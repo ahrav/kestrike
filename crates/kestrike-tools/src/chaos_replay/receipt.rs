@@ -168,7 +168,7 @@ pub(super) fn foreign(path: &Path) -> String {
 /// A user who can rename the entries of the scratch parent can put another directory of the caller's
 /// under the scratch tree's name. The parent's owner can rename entries. Group and other writers can
 /// rename them when the sticky bit is clear.
-pub(super) fn exposed(parent: &fs::Metadata, user: u32) -> Option<&'static str> {
+pub(crate) fn exposed(parent: &fs::Metadata, user: u32) -> Option<&'static str> {
     if parent.uid() != user && parent.uid() != 0 {
         Some("it belongs to another account than the effective user and root")
     } else if parent.mode() & 0o022 != 0 && parent.mode() & 0o1000 == 0 {
@@ -178,7 +178,7 @@ pub(super) fn exposed(parent: &fs::Metadata, user: u32) -> Option<&'static str> 
     }
 }
 
-pub(super) fn effective_user() -> u32 {
+pub(crate) fn effective_user() -> u32 {
     // SAFETY: `geteuid` takes no argument, touches no memory of the caller and always succeeds.
     unsafe { libc::geteuid() }
 }
@@ -358,6 +358,7 @@ fn spawned_in(mut command: Command, top: &File) -> io::Result<Child> {
             Ok(())
         });
     }
+    process::exec_last(&mut command, process::Environment::Cleared)?;
     command.spawn()
 }
 

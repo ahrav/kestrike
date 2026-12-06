@@ -18,7 +18,8 @@ use crate::failover::bounds::Bounds;
 use crate::native::{ArenaRegistration, Environment, registration_tests};
 use crate::storage::Phase;
 use crate::storage::device::{
-    ReservationLimits, SpdkAttachError, scripted_attached, scripted_silent, scripted_silent_at,
+    ReservationLimits, SpdkAttachError, cell_cpus_of, scripted_attached, scripted_silent,
+    scripted_silent_at,
 };
 use crate::storage::owner_fixture::{
     Device, TestPlatform, arena_on, heap_storage_on, storage_over,
@@ -519,6 +520,51 @@ fn the_soak_s_recovery_helpers_run_on_every_allowed_cpu_but_the_owner_core() {
     let mut expected = allowed;
     expected.remove(core);
     assert_eq!(limits.cpus, expected);
+}
+
+#[test]
+fn the_soak_s_recovery_cpus_equal_the_cell_rig_s_for_one_mask() {
+    let rules = |mask: CpuSet, owner: usize| {
+        let core = u32::try_from(owner).unwrap();
+        let soak = recovery(core).map(|limits| limits.cpus).ok();
+        let rig = cell_cpus_of(Ok(mask), Ok(core))
+            .map(|pair| pair.recovery())
+            .ok();
+        (soak, rig)
+    };
+    let compared = || {
+        let mask = CpuSet::current().unwrap();
+        let first = mask.cpus().next().expect("the thread may use a CPU");
+        let last = mask.cpus().last().unwrap();
+        let outside = (0..).find(|&cpu| !mask.contains(cpu)).unwrap();
+        for owner in [first, last, outside] {
+            let rest: Vec<usize> = mask.cpus().filter(|&cpu| cpu != owner).collect();
+            let held = (!rest.is_empty()).then(|| CpuSet::from_cpus(&rest).unwrap());
+            assert_eq!(
+                rules(mask, owner),
+                (held, held),
+                "the soak's set and the rig's, each against the CPUs of {mask:?} other than the owner's {owner}"
+            );
+        }
+        mask
+    };
+    compared();
+    let lowest = CpuSet::current().unwrap().cpus().next().unwrap();
+    let lone = CpuSet::from_cpus(&[lowest]).unwrap();
+    let alone = || {
+        lone.apply_current().unwrap();
+        (compared(), rules(lone, lowest))
+    };
+    let (one, refused) = std::thread::scope(|scope| scope.spawn(alone).join().unwrap());
+    assert_eq!(
+        one, lone,
+        "the comparison's thread may use CPU {lowest} alone"
+    );
+    assert_eq!(
+        refused,
+        (None, None),
+        "the soak's rule and the rig's each refuse a mask of the owner's CPU {lowest} alone"
+    );
 }
 
 /// What the scripted driver's quiesce saw just before it read the registers

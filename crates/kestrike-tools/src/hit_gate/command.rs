@@ -1,6 +1,9 @@
 //! One library entry serves the hit gate's commands `check`, `schedule` and `judge`. [`run`] parses its
-//! arguments before any read, reads the manifest and the catalog, then the command's own inputs, and
-//! writes the command's text once, after every read and check. [`run`] returns 0, 1, 2 or 120.
+//! arguments before any file read. A help request writes its help text and returns, and a usage
+//! fault writes its refusal and returns. For arguments that parse, `run` reads the manifest and the
+//! catalog, then the command's own inputs, ends at the first refused read with its refusal, and
+//! writes its result once, after every read and check: `judge`'s receipt to its `--output`, or else
+//! the command's text to standard output. [`run`] returns 0, 1, 2 or 120.
 
 use std::ffi::OsString;
 use std::io::{self, Write};
@@ -136,6 +139,9 @@ fn usage(help: &str) -> &str {
 /// `/dev/null` for a standard stream closed at the process's start, so `run` writes that stream's
 /// text there and returns the command's exit. An attached `--`, as in `--main=--`, is the value
 /// `--`, and `-h=` is a usage fault with exit 2.
+///
+/// `run` writes each stream's text as its UTF-8 bytes. Each help text is fixed whatever the
+/// terminal's width: each usage, the description and each option's help stand on a line of their own.
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
     let (stdout, stderr) = (io::stdout(), io::stderr());
     command(

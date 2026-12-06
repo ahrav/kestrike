@@ -479,6 +479,58 @@ pub(crate) fn warmed(mut authority: ServingAuthority, source: WarmSource) -> Ser
     authority
 }
 
+pub(crate) fn install_run() -> usize {
+    super::INSTALL_RUN
+}
+
+/// The second tenure uses the first tenure's checkpoint as its warm source. The tuple holds the fullest lane's
+/// pending entries before one install tick, the slots that tick makes resident, the entries pending after it, and
+/// whether the load is then at its publication stage.
+pub(crate) fn install_tick() -> (usize, usize, usize, bool) {
+    let arena = arena_on(TestPlatform::heap(4096));
+    let mut rig = Simulated::new(&arena, Fault::ControllerReset);
+    let captured = before(&mut rig, ServingAuthority::fixture_under(session_at(3, 2)));
+    let mut authority = ServingAuthority::fixture_under(session_at(3, 3));
+    let storage = storage(1);
+    let record = ShardRecord {
+        generation: ShardGeneration::new(authority.session().generation().get()).unwrap(),
+        checkpoint: Some(captured.named),
+        cut: 0,
+        ancestry: Ancestry::new(&[]).unwrap(),
+        ..record()
+    };
+    let coverage = fenced(&[key(COVERED)]);
+    let source = WarmSource::new(&record, layout(), authority.session(), &coverage);
+    authority.warm = source.map(Box::new);
+    let mut volume = rig.attach(&storage, authority);
+    let mut out = Vec::with_capacity(16);
+    let at = |volume: &RigVolume<'_, '_, _>, stage| super::tests::stage(volume) == Some(stage);
+    wait(Simulated::PATIENCE, "the install stage", || {
+        if !at(&volume, super::Stage::Install) {
+            rig.step(&mut volume, &mut out);
+            out.clear();
+        }
+        at(&volume, super::Stage::Install).then_some(())
+    });
+    let pending = |volume: &RigVolume<'_, '_, _>| -> Vec<usize> {
+        let warm = volume.metadata.warm.as_ref().expect("a staged warm load");
+        let entries = |lane| {
+            let runs = super::lane_runs(&warm.converted, &warm.merges[lane], warm.split, lane);
+            runs.iter().map(|run| run.len()).sum()
+        };
+        (0..warm.split.lanes).map(entries).collect()
+    };
+    let lane = pending(&volume).into_iter().max().unwrap_or(0);
+    let resident = super::tests::resident(&storage);
+    volume.warm_step();
+    let installed = super::tests::resident(&storage) - resident;
+    let left = pending(&volume).into_iter().sum();
+    let publishing = at(&volume, super::Stage::Publish);
+    drop(out);
+    rig.close(volume);
+    (lane, installed, left, publishing)
+}
+
 /// The pool's residuals against the cycle's account, with `installed` the entries the warm load installed, and its
 /// retirement counts.
 fn inventory(

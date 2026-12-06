@@ -1180,24 +1180,22 @@ class Lane(unittest.TestCase):
         self.assertEqual(rerun, json.loads(Path(receipt).read_text()))
 
     def test_the_hit_gate_admits_a_run_this_lane_wrote_once_its_roles_name_two_hosts(self):
-        """`hit-gate.py admit` reads the lane's receipts. One run of the hit-gate profile's two roles through this
-        lane, each role with its own mappings file and peer, credits under the real `judge_profile` and binds its
-        samples by the observe line the lane recorded. With both receipts naming one instance the run is refused
-        for the shared host, and with two instances it is admitted with the facts the lane wrote."""
-        spec = importlib.util.spec_from_file_location("hit_gate", ROOT / "scripts/hit-gate.py")
-        gate = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(gate)
+        """One run of the hit-gate profile's two roles through this lane, each role with its own mappings file and
+        peer, writes the two receipts the hit gate's admission reads. Each receipt holds, in every member that
+        admission reads, the value this run gave the lane, and the lane's `judge_profile` credits both receipts. The
+        samples' records are the draws of seed 7 under the manifest's weights `[1, 1, 1, 1]`."""
         cell = "net::host_pair_tests::hit_gate::the_client_drives_the_open_loop_hit_gate"
         q = self.manifest["qualification"]
         q.update(offered_rate=3, build_environment={"CARGO_PROFILE_DEV_OPT_LEVEL": "3"})
         q["protocol"].update(requests=5)
         workload, seed = q["workloads"]["request-weighted"], 7
+        self.assertEqual(workload["weights"], [1, 1, 1, 1], "the records below are seed 7's draws under these weights")
         header = {"workload": "request-weighted", "records": workload["records"], "weights": workload["weights"],
                   "rate": 3, "requests": 5, "seed": seed, "previous": "none", "slots": 2, "source": 0,
                   "started_unix_ms": 0}
         text = json.dumps(header) + "\n" + "".join(
-            f'[{t},{t},{t},{t + 200},{gate.draw(seed, i, workload["weights"])},"hit",0]\n'
-            for i, t in enumerate(i * 1_000_000 // 3 for i in range(5)))
+            f'[{t},{t},{t},{t + 200},{record},"hit",0]\n'
+            for record, t in zip([3, 2, 0, 2, 1], (i * 1_000_000 // 3 for i in range(5))))
         samples = self.state / "run.samples"
         samples.write_text(text)
         digest = hashlib.sha256(text.encode()).hexdigest()
@@ -1227,27 +1225,37 @@ class Lane(unittest.TestCase):
         manifest = self.write_manifest()
         document, bound = json.loads(manifest.read_text()), hashlib.sha256(manifest.read_bytes()).hexdigest()
         receipts = [self.receipt(owner_err)[1], self.receipt(err)[1]]
+        # A recorder selects this case by name, runs it through the `run = {"id": "gate-1"` assignment and reads
+        # `manifest`, `receipts` and `samples` from its locals.
         run = {"id": "gate-1", "workload": "request-weighted", "receipts": receipts}
-
-        def name_hosts(*instances):
-            for path, instance in zip(receipts, instances):
-                receipt = json.loads(Path(path).read_text())
-                receipt["hardware"]["host"]["instance"] = instance
-                Path(path).write_text(json.dumps(receipt))
-
-        name_hosts("i-one", "i-one")
-        with self.assertRaisesRegex(gate.Refusal, "roles share the host 'i-one'"):
-            gate.admit(gate.lane_module(), document, bound, run, self.revision, seed)
-        name_hosts("i-owner", "i-client")
-        admitted = gate.admit(gate.lane_module(), document, bound, run, self.revision, seed)
-        self.assertEqual(admitted["file"], digest)
-        self.assertEqual(len(admitted["samples"]), 5)
-        self.assertEqual(admitted["identity"]["owner"],
-                         {"instance": "i-owner", "functions": [[pci_function()]], "volumes": ["vol-0abc"],
-                          "address": "10.0.1.5"})
-        self.assertEqual(admitted["identity"]["client"],
-                         {"instance": "i-client", "functions": [[pci_function()]], "volumes": [None],
-                          "address": "10.0.1.7"})
+        written = [json.loads(Path(path).read_text()) for path in run["receipts"]]
+        lane = lane_module()
+        self.assertEqual(lane.judge_profile(document["platforms"], "hit-gate", document["profiles"]["hit-gate"],
+                                            written, bound, self.revision), (True, []))
+        probed = subprocess.run([self.env.get("RUSTC", "rustc"), "-vV"], cwd=self.checkout, env=self.env,
+                                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+        rustc = (probed.stdout or probed.stderr).strip()
+        instance = lane.host_facts()["instance"]
+        for (role, peer, volume, address), receipt in zip((("owner", "10.0.1.7", "vol-0abc", "10.0.1.5"),
+                                                           ("client", "10.0.1.5", None, "10.0.1.7")), written):
+            with self.subTest(role=role):
+                section = receipt["hardware"]
+                self.assertEqual((section["role"], section["episode"], section["host"]["instance"]),
+                                 (role, "gate-1", instance))
+                sha256 = hashlib.sha256(mappings[role].read_bytes()).hexdigest()
+                for case in section["cases"]:
+                    self.assertEqual({key: case["mappings"][key] for key in ("volume", "sha256", "address", "functions")},
+                                     {"volume": volume, "sha256": sha256, "address": address,
+                                      "functions": [pci_function()]})
+                    self.assertEqual((case["mappings_after"], case["inputs"]["KESTRIKE_PEER"]), (sha256, peer))
+        client = written[1]["hardware"]
+        self.assertEqual((client["build_environment"], client["toolchain"], client["dependencies"]),
+                         ({"CARGO_PROFILE_DEV_OPT_LEVEL": "3"}, {"rustc": rustc, "cargo": "cargo 1.99.0 (fake)"},
+                          ["kestrike 0.1.0"]))
+        (case,) = [case for case in client["cases"] if case["id"] == cell]
+        self.assertEqual([entry["detail"] for entry in case["observed"] if entry["name"] == "hit-gate"],
+                         [f"samples 5 hits 5 sha256 {digest}"])
+        self.assertEqual(case["inputs"]["KESTRIKE_HIT_SAMPLES"], str(samples))
 
     def test_roles_on_different_platform_rows_never_credit_one_profile(self):
         """The judge credits a profile only when every role's receipt names the same platform row."""

@@ -22,7 +22,7 @@ use super::sim::Sim;
 use super::tape::Tape;
 use super::tools::sha256_of;
 use crate::storage::owner_fixture::TestPlatform;
-use crate::storage::{Disk, MAX_READ_AHEAD, PoolKind, QuiesceStatus};
+use crate::storage::{Disk, IO_UNIT, MAX_READ_AHEAD, PoolKind, QuiesceStatus};
 
 const DEFAULT: &str = r#"{"read_ops":2,"read_commands":4,"read_ahead":0,"buffer_bytes":16384,"table_depth":8,"metadata_commands":1}"#;
 const WIDE: &str = r#"{"read_ops":5,"read_commands":6,"read_ahead":2,"buffer_bytes":32768,"table_depth":12,"metadata_commands":2}"#;
@@ -331,6 +331,18 @@ fn refused_as(scratch: &Scratch, text: &str) -> Option<String> {
     refusal(&whole, &[("SHAPE", file.to_str().unwrap())])
 }
 
+fn checked_as(scratch: &Scratch, text: &str) -> Shape {
+    let (mut whole, file) = shaped(scratch);
+    std::fs::write(&file, text).unwrap();
+    whole.insert(VARIABLE.to_owned(), file.to_str().unwrap().to_owned());
+    let read = on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into)));
+    let read = read.unwrap_or_else(|refused| panic!("{refused}"));
+    Shape {
+        cpus: None,
+        ..read.plan.shape
+    }
+}
+
 #[test]
 fn the_input_check_reads_the_record_onto_the_plan_s_shape() {
     let scratch = Scratch::new();
@@ -370,7 +382,7 @@ fn a_record_the_attach_refuses_ends_the_input_check_with_the_product_s_variant()
     let scratch = Scratch::new();
     let refused = |text: &str| refused_as(&scratch, text);
     let named = |variant: &str| Some(format!("{REFUSED}: {variant}"));
-    assert_eq!(refused(DEFAULT), None);
+    let built = checked_as(&scratch, DEFAULT);
     let crowded = member(DEFAULT, "metadata_commands", "2");
     assert_eq!(refused(&crowded), named("MetadataCommandsOutOfRange"));
     let over = (MAX_READ_AHEAD + 1).to_string();
@@ -399,29 +411,42 @@ fn a_record_the_attach_refuses_ends_the_input_check_with_the_product_s_variant()
         assert_eq!(refused(&member(DEFAULT, name, "0")), named(why), "{name}");
     }
     let record = |ops: u64| member(DEFAULT, "read_ops", &ops.to_string());
-    let charge = |ops: u64| charged(&with(&plan().shape, &record(ops))).unwrap() as u64;
+    let charge = |ops: u64| charged(&with(&built, &record(ops))).unwrap() as u64;
     let each = (charge(2000) - charge(1000)) / 1000;
     let edge = 1 << 28;
     let (under, over) = (edge / each / 2, edge / each * 3 / 2);
     assert!(charge(under) < edge && charge(over) > edge, "{each}");
     assert_eq!(refused(&record(under)), None);
     assert_eq!(refused(&record(over)), named("Envelope"));
-    let default = with(&plan().shape, DEFAULT);
-    let exact = charged(&default).unwrap();
-    assert_eq!(held(&default, exact), Ok(()));
+    let default = &built;
+    let exact = charged(default).unwrap();
+    assert_eq!(held(default, exact), Ok(()));
     assert_eq!(
-        held(&default, exact - 1),
+        held(default, exact - 1),
         Err(format!("{REFUSED}: Envelope"))
     );
     assert!(include_str!("shape.rs").contains("    held(shape, ENGINE_BUDGET)\n"));
+    let (whole, _) = shaped(&scratch);
+    let unfiled = |population: u64| {
+        let from = "\"volume_gib\":1,\"population_objects\":8,";
+        let sizes = format!("\"volume_gib\":1024,\"population_objects\":{population},");
+        let workload = super::measure_tests::WORKLOAD;
+        assert_eq!(workload.matches(from).count(), 1);
+        let file = scratch.path().join("populous.json");
+        std::fs::write(&file, workload.replacen(from, &sizes, 1)).unwrap();
+        let file = ("WORKLOAD", file.to_str().unwrap());
+        refusal(&whole, &[file, ("BYTES", "1099511627776")])
+    };
+    assert_eq!(unfiled(8), None);
+    assert_eq!(unfiled(600_000), named("Envelope"));
     let large = member(&record(6000), "buffer_bytes", "2097152");
-    let [backing, records] = with(&plan().shape, &large).pools().unwrap().charges();
+    let [backing, records] = with(&built, &large).pools().unwrap().charges();
     assert!(records < 1 << 28 && backing > DRY_BACKING);
     let bound =
         format!("the buffer pools take {backing} bytes, above the input check's {DRY_BACKING}");
     assert_eq!(refused(&large), named(&bound));
     let many = member(&record(4_500_000), "buffer_bytes", "4096");
-    let [backing, records] = with(&plan().shape, &many).pools().unwrap().charges();
+    let [backing, records] = with(&built, &many).pools().unwrap().charges();
     assert!(records > edge as usize && backing > DRY_BACKING);
     let bound = format!("the buffer pools' records take {records} bytes, above {edge}");
     assert_eq!(refused(&many), named(&bound));
@@ -436,10 +461,12 @@ fn a_record_the_attach_refuses_ends_the_input_check_with_the_product_s_variant()
     assert!(at.iter().all(|at| at.0 == 1) && at.is_sorted(), "{at:?}");
     let half = member(DEFAULT, "buffer_bytes", "524288");
     let quarter = member(DEFAULT, "buffer_bytes", "262144");
-    let charge = |text: &str| charged(&with(&plan().shape, text));
-    assert_eq!(charge(&half), charge(&quarter));
+    let bytes_for = |text: &str| charged(&with(&built, text));
+    let (half_bytes, quarter_bytes) = (bytes_for(&half), bytes_for(&quarter));
+    assert!(half_bytes.is_ok());
+    assert_eq!(half_bytes, quarter_bytes);
     let window = crate::storage::checkpoint::READ_LEN as usize;
-    assert_eq!(recovery(&with(&plan().shape, &half)), (window, 24 * window));
+    assert_eq!(recovery(&with(&built, &half)), (window, 24 * window));
     assert_eq!(refused(&half), None);
     let overflow = named("read_ops, read_ahead: the buffer pools");
     assert_eq!(refused(&record(u64::from(u32::MAX))), overflow);
@@ -669,7 +696,7 @@ fn every_record_of_the_command_states_the_shape_read_or_null() {
         (&end.record["shape"], &end.record["form"]),
         (&shape, &1.into())
     );
-    assert!(end.record["io"].is_null());
+    assert_eq!(end.record.get("io"), Some(&serde_json::Value::Null));
     let tape = Err("tape".to_owned());
     let end = ended((&inputs, "made"), tape, released(), judge, provenance());
     assert_eq!(end.record.get("shape"), Some(&serde_json::Value::Null));
@@ -735,6 +762,10 @@ fn the_usage_text_names_the_variable_its_members_the_refusal_and_the_key() {
         "records take more than 2^28 bytes",
         "charges the warm attach at a checkpoint of one unit",
         "again behind each turn's deliveries",
+        "The get asks once more for each chunk whose grant merged into a kept grant, up to read_ahead grants ahead.",
+        "A shape has a warm guard where the bitmaps a\nwarm load keeps take at most 2^26 bytes: 8 bytes for each 64 key slots, one more than the keys, and 8 for each 64\nof the payload's 4096-byte units, the payload being KESTRIKE_CELL_BYTES less its metadata prefix, each count rounded up\nto a multiple of 64; a tenure of such a shape can open warm.",
+        "The input check runs the build's attach checks on the selected shape, the default one included, with this\nharness's reservation limits, a heap arena and no device.",
+        "a shape those checks refuse (a table_depth below 8",
         "above the 192 commands that the pinned driver's default\nI/O queue of 256 entries holds (Table)",
         "for this and each other KESTRIKE_CELL variable",
         "Zeroing checks the live driver for its own four-command table, uses the device transfer limit for its\nwrites, and checks the persistence profile and prefix area. It does not check the grant against the shape's\ntable depth before writing. Each volume attach checks that depth against the live grant and checks the plan\nagainst the device's transfer and atomic-write geometry, starting with the load's first open after zeroing. A\nrefusal at zeroing before the load ends the run with exit 1 and its cut but no open entry; a refusal at open\nends it with exit 1, its cut and that open's entry.",
@@ -743,6 +774,47 @@ fn the_usage_text_names_the_variable_its_members_the_refusal_and_the_key() {
     for word in words {
         assert!(USAGE.contains(word), "{word}");
     }
+    let folded = USAGE.split_whitespace().collect::<Vec<_>>().join(" ");
+    let first = folded.find("warm guard").unwrap();
+    assert!(folded[first..].starts_with("warm guard where the bitmaps"));
+    let sized = |keys: u64, units: u64| {
+        let keyed = Shape {
+            keys,
+            ..plan().shape
+        };
+        let prefix = keyed.layout().unwrap().units;
+        assert!(prefix > 0);
+        Shape {
+            bytes: (prefix + units) * IO_UNIT as u64,
+            ..keyed
+        }
+    };
+    for (keys, slot_words) in [(63, 1), (64, 2)] {
+        let edge = ((1 << 23) - slot_words) * 64;
+        assert_eq!(sized(keys, edge).guard(), Ok(Some(1 << 26)), "{keys}");
+        assert_eq!(sized(keys, edge + 1).guard(), Ok(None), "{keys}");
+    }
+    let owner = include_str!("owner.rs");
+    assert_eq!(
+        owner
+            .matches("const GUARD_LIMIT: usize = 1 << 26;\n")
+            .count(),
+        1
+    );
+    let body = &owner[owner.find("    pub(super) fn guard(&self)").unwrap()..];
+    let body = &body[..body.find("\n    }\n").unwrap()];
+    let guard = [
+        "        let slots = self.keys.checked_add(1).ok_or(\"keys: past u64\")?;\n",
+        "        let words = slots.div_ceil(64) + (payload / IO_UNIT).div_ceil(64) as u64;\n",
+        "            .and_then(|words| words.checked_mul(8));\n",
+        "        Ok(guard.filter(|&guard| guard <= GUARD_LIMIT))",
+    ];
+    for line in guard {
+        assert_eq!(body.matches(line).count(), 1, "{line}");
+    }
+    let ops = include_str!("ops.rs");
+    let merged = "if let (Ok(Grant::Merged), Some(reading)) = (granted, reading) {\n                        reading.ahead =\n                            (reading.ahead.saturating_add(1)).min(self.storage.read_ahead);\n";
+    assert_eq!(ops.matches(merged).count(), 1);
 }
 
 #[test]
@@ -875,12 +947,19 @@ fn the_dry_charge_of_a_shape_with_a_warm_guard_holds_a_warm_source_of_one_unit()
         ..with(&plan().shape, WIDE)
     };
     let record = |ops: usize| member(DEFAULT, "read_ops", &ops.to_string());
-    let bare = |ops: usize| charge_of(&with(&plan().shape, &record(ops)), None);
-    let envelope = charge_of(&default, Some(1)) - charge_of(&default, None);
+    let scratch = Scratch::new();
+    let built = checked_as(&scratch, DEFAULT);
+    assert!(built.guard().unwrap().is_some());
+    let bare = |ops: usize| charge_of(&with(&built, &record(ops)), None);
+    let envelope = charge_of(&built, Some(1)) - charge_of(&built, None);
     let each = (bare(2000) - bare(1000)) / 1000;
     let ops = 1000 + (ENGINE_BUDGET - envelope / 2 - bare(1000)) / each;
-    assert!(bare(ops) <= ENGINE_BUDGET && bare(ops) + envelope > ENGINE_BUDGET);
-    let scratch = Scratch::new();
+    let candidate = with(&built, &record(ops));
+    let (cold, warm) = (charge_of(&candidate, None), charge_of(&candidate, Some(1)));
+    assert!(
+        cold <= ENGINE_BUDGET && warm > ENGINE_BUDGET,
+        "{cold} {warm}"
+    );
     let refused = refused_as(&scratch, &record(ops));
     assert_eq!(refused, Some(format!("{REFUSED}: Envelope")));
     assert!(!scratch.path().join("state").exists());

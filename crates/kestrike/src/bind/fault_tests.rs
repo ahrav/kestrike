@@ -85,8 +85,18 @@ fn with_secondary() -> (Fixture, FakeMetadata) {
 
 struct Case {
     name: &'static str,
+    body: &'static str,
     bound: Duration,
     run: fn(),
+}
+
+macro_rules! cases {
+    ($(case($name:expr, $run:expr $(,)?)),* $(,)?) => {
+        [$(Case {
+            body: stringify!($run),
+            ..case($name, $run)
+        }),*]
+    };
 }
 
 /// The frozen inventory of the binder's filesystem-fault and refusal cases.
@@ -122,7 +132,7 @@ const REQUIRED: [&str; 29] = [
     "exclusion/guards-before-restore",
 ];
 
-const CASES: [Case; 29] = [
+const CASES: [Case; 29] = cases![
     case("publication/fault-free", publication_fault_free),
     case("publication/stale-temporary", publication_stale_temporary),
     case("publication/temporary-unlink", publication_temporary_unlink),
@@ -169,6 +179,7 @@ const CASES: [Case; 29] = [
 const fn case(name: &'static str, run: fn()) -> Case {
     Case {
         name,
+        body: "",
         bound: BOUND,
         run,
     }
@@ -178,12 +189,14 @@ fn witness(case: &Case) {
     Run::start(case).judge();
 }
 
-/// `Run` holds a case invocation's worker and completion receiver for
-/// `Run::judge`.
+type Wait<'a> = Box<dyn FnOnce(&Receiver<()>, Duration) -> Result<(), RecvTimeoutError> + 'a>;
+
+/// A replacement `wait` can observe the timeout `Run::judge` uses.
 struct Run<'a> {
     case: &'a Case,
     returned: Receiver<()>,
     worker: JoinHandle<()>,
+    wait: Wait<'a>,
 }
 
 impl<'a> Run<'a> {
@@ -198,17 +211,12 @@ impl<'a> Run<'a> {
             case,
             returned,
             worker,
+            wait: Box::new(Receiver::recv_timeout),
         }
     }
 
     fn judge(self) {
-        self.judge_by(Receiver::recv_timeout)
-    }
-
-    /// The wait is a parameter so that a control reads the duration the
-    /// judge hands it without waiting that long.
-    fn judge_by(self, wait: impl FnOnce(&Receiver<()>, Duration) -> Result<(), RecvTimeoutError>) {
-        match wait(&self.returned, self.case.bound) {
+        match (self.wait)(&self.returned, self.case.bound) {
             Ok(()) => self.worker.join().unwrap(),
             Err(RecvTimeoutError::Disconnected) => {
                 std::panic::resume_unwind(self.worker.join().unwrap_err())
@@ -232,6 +240,76 @@ fn run_case(name: &str) {
 #[test]
 fn every_required_fault_case_is_witnessed() {
     witness_all(&CASES, &REQUIRED);
+}
+
+/// `check_pairing` requires `case.body` to match `case.name` with `/` and
+/// `-` replaced by `_`.
+fn check_pairing(cases: &[Case]) {
+    for case in cases {
+        let named = case.name.replace(['/', '-'], "_");
+        assert!(
+            case.body == named,
+            "{} runs the body {} where its name reads {named}",
+            case.name,
+            case.body
+        );
+    }
+}
+
+#[test]
+fn each_declared_case_runs_the_body_of_its_own_name() {
+    check_pairing(&CASES);
+}
+
+#[test]
+fn a_row_with_another_name_s_body_fails_by_both_names() {
+    let swapped = cases![case("publication/create", publication_write)];
+    let payload = std::panic::catch_unwind(|| check_pairing(&swapped))
+        .expect_err("a row that runs another name's body is refused");
+    assert_eq!(
+        payload.downcast_ref::<String>().map(String::as_str),
+        Some(
+            "publication/create runs the body publication_write where its name reads publication_create"
+        )
+    );
+}
+
+#[test]
+fn each_row_under_another_body_s_text_fails_by_its_own_name() {
+    for at in 0..CASES.len() {
+        let own = CASES[at].body;
+        let next = CASES[(at + 1) % CASES.len()].body;
+        for wrong in [next.to_owned(), own.replacen('_', "", 1), String::new()] {
+            let mut rows = CASES;
+            rows[at].body = wrong.clone().leak();
+            let payload = std::panic::catch_unwind(|| check_pairing(&rows))
+                .expect_err("a row under another body's text is refused");
+            let name = CASES[at].name;
+            let text = format!("{name} runs the body {wrong} where its name reads {own}");
+            assert_eq!(payload.downcast_ref::<String>(), Some(&text));
+        }
+    }
+}
+
+#[test]
+fn a_row_runs_the_body_whose_text_it_records() {
+    static RAN: Mutex<[bool; 2]> = Mutex::new([false; 2]);
+    fn control_marks() {
+        RAN.lock().unwrap()[0] = true;
+    }
+    fn control_notes() {
+        RAN.lock().unwrap()[1] = true;
+    }
+    let [marks, notes] = cases![
+        case("control/marks", control_marks),
+        case("control/notes", control_notes),
+    ];
+    witness(&marks);
+    let ran = (marks.body, *RAN.lock().unwrap());
+    assert_eq!(ran, ("control_marks", [true, false]));
+    witness(&notes);
+    let ran = (notes.body, *RAN.lock().unwrap());
+    assert_eq!(ran, ("control_notes", [true, true]));
 }
 
 /// The check of [`every_required_fault_case_is_witnessed`]: witnesses every
@@ -1436,10 +1514,17 @@ static HUNG: Gate = Gate::new();
 fn negative_control_a_case_past_its_deadline_is_missing_evidence() {
     let late = [Case {
         name: "control/late",
+        body: "",
         bound: Duration::from_millis(50),
         run: || HUNG.hold(),
     }];
+    let began = Instant::now();
     let payload = judged_while_held(&HUNG, || witness_all(&late, &["control/late"]));
+    let judged = began.elapsed();
+    assert!(
+        judged < Duration::from_secs(10),
+        "the judge waited {judged:?}"
+    );
     let text = payload.downcast_ref::<String>().map(String::as_str);
     // The assertion's message is fixed, so only the judge's resumed panic
     // meets the expected panic text.
@@ -1454,6 +1539,7 @@ fn negative_control_a_case_past_its_deadline_is_missing_evidence() {
 fn a_late_pass_the_parent_finds_already_sent_is_witnessed() {
     let late = Case {
         name: "control/late-and-sent",
+        body: "",
         bound: Duration::from_millis(1),
         run: || thread::sleep(Duration::from_millis(5)),
     };
@@ -1474,6 +1560,7 @@ fn a_late_pass_the_parent_finds_already_sent_is_witnessed() {
 fn a_panicking_case_fails_with_its_own_panic() {
     let panics = [Case {
         name: "control/panics",
+        body: "",
         bound: BOUND,
         run: || panic!("scripted check 7 refused the run"),
     }];
@@ -1501,8 +1588,9 @@ fn each_required_name_no_case_witnesses_fails_by_its_own_name() {
         let rest: Vec<Case> = (REQUIRED.iter().filter(|name| **name != missing))
             .map(|name| case(name, || ()))
             .collect();
-        let payload = std::panic::catch_unwind(|| witness_all(&rest, &REQUIRED))
-            .expect_err("a required name that lacks a case is unwitnessed");
+        let Err(payload) = std::panic::catch_unwind(|| witness_all(&rest, &REQUIRED)) else {
+            panic!("{missing} lacks a case, and the check passed");
+        };
         assert_eq!(
             payload.downcast_ref::<String>(),
             Some(&format!("{missing} is required but no case witnessed it"))
@@ -1532,6 +1620,7 @@ fn a_case_that_returns_behind_ten_seconds_is_witnessed() {
 fn the_judge_waits_the_bound_its_case_declares() {
     let brief = Case {
         name: "control/brief",
+        body: "",
         bound: Duration::from_millis(250),
         run: || (),
     };
@@ -1540,10 +1629,12 @@ fn the_judge_waits_the_bound_its_case_declares() {
         (&CASES[0], Duration::from_secs(300)),
     ] {
         let mut waited = None;
-        Run::start(case).judge_by(|returned, bound| {
+        let mut run = Run::start(case);
+        run.wait = Box::new(|returned, bound| {
             waited = Some(bound);
             returned.recv_timeout(WATCHDOG)
         });
+        run.judge();
         assert_eq!(waited, Some(declared), "{}", case.name);
     }
 }

@@ -41,7 +41,7 @@ impl Context {
 
     pub(super) fn run(
         &self,
-        command: &mut Command,
+        command: Command,
         stderr: run::Stderr,
         deadline: Option<Duration>,
     ) -> Result<run::Ran, run::Failure> {

@@ -66,6 +66,8 @@ const TAGGED: &str = r"<[^<>\n]*>|[*_~`]";
 static OTHER: LazyLock<Regex> = LazyLock::new(|| classes::compiled(&other()));
 static ODD: LazyLock<Regex> = LazyLock::new(|| classes::compiled(&format!("<|{}", other())));
 
+/// `OTHER` matches the link syntax that sends [`plainly`] to its reading of each line: a `][`, a `![`,
+/// and a `](` whose destination reaches a delimiter or the end of the text before its closing `)`.
 fn other() -> String {
     format!(r#"\]\[|!\[|\]\({DESTINATION}(?:[\s\x1c-\x1f(<>"'\\%&]|\z)"#)
 }
@@ -106,6 +108,7 @@ fn folded(pattern: &str) -> String {
     format!("(?i:{})", pattern.replace('i', r"[i\x{130}\x{131}]"))
 }
 
+/// The highest effect a runbook's text states, as [`stated_effect`] reads it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Effect {
     Risky,
@@ -230,6 +233,9 @@ pub fn shown(text: &str) -> Result<String, Refusal> {
     decoded(&unlinked(text), false)
 }
 
+/// `readings` returns the three forms of `text` that the searches of [`routed`] read, in the order
+/// of [`Readings`].
+///
 /// # Errors
 ///
 /// `readings` returns the fault of [`decoded`], which reads `text` itself ahead of its [`unlinked`]

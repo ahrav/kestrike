@@ -16,6 +16,7 @@ use crate::hit_gate::statistics::GRANTS;
 use crate::hit_gate::statistics::tests::{case, granting, number};
 use crate::hit_gate::test_support::{
     CAMPAIGN, CANDIDATE, CELL, DIGEST, MAIN, SEED, UNFIT_LIMIT, document, filled, padded,
+    placed_again,
 };
 use crate::hit_gate::{ENVELOPE, Kind, Refusal, check};
 use crate::json::{self, Object, Value};
@@ -26,8 +27,10 @@ static RECORDED: LazyLock<Value> = LazyLock::new(|| {
     json::parse(include_str!("judgment_recorded.json")).expect("the recorded file is JSON")
 });
 
-const RECORD: &str = "record the gate's receipts again with `python3 -I -B record.py OUT` from the \
-     checkout's top, with the recorder of the newest comment of pull request 654 that gives its text";
+const RECORD: &str = "record the gate's receipts again with `python3 -I -B record.py OUT` from the top \
+     of a checkout of commit 03158855b88a152aed10f333d5d8ad9be557997f, the last to hold the whole \
+     scripts/hit-gate.py, with the changed inputs committed on top, with the recorder of the newest \
+     comment of pull request 654 that gives its text";
 
 const IDLE: &str = "request-weighted/idle/0";
 
@@ -3210,7 +3213,7 @@ fn a_receipt_whose_value_finds_no_room_is_the_cells_one_reason_and_its_bound_sta
         .next()
         .expect("a receipt holds a member");
     let key = first.to_str().expect("a key is UTF-8");
-    fs::write(path, padded(&receipt, key)).expect("the case's own receipt is written again");
+    placed_again(path, padded(&receipt, key).as_bytes());
     let unfit = limited(UNFIT_LIMIT, || judged_by(&arranged, &campaign))
         .expect("the judgment goes on to the next cell");
     let idle = cell(&unfit, IDLE);

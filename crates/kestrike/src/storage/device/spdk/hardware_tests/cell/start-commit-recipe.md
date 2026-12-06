@@ -2,18 +2,24 @@
 
 The executor under this directory builds in two trees: the tree of the commit that holds this file, and a
 checkout of the start commit `a6887b8829ef52ac6262eb9e3ec8a1675a2bddf3` that receives the harness alone.
-The harness is five things:
+The harness is six things:
 
 1. this directory, `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/`;
 2. the line `mod cell;` in `crates/kestrike/src/storage/device/spdk/hardware_tests.rs`;
-3. the test function `warmed` and the default method `Rig::read_failure` in
-   `crates/kestrike/src/storage/volume/warm_cycle_tests.rs`, carried as `cell/warmed.patch`, a diff against the
-   start commit's file;
-4. the three golden files the cases of `cell/` include from `crates/kestrike-tools/tests/measure/`:
+3. the test functions `warmed`, `install_run` and `install_tick` and the default method `Rig::read_failure` in
+   `crates/kestrike/src/storage/volume/warm_cycle_tests.rs`,
+   carried as `cell/warmed.patch`, a diff against the start commit's file;
+4. the test build's definition of the warm load's install tick `INSTALL_RUN` in
+   `crates/kestrike/src/storage/volume/warm.rs`, carried as `cell/tick.patch`, one hunk against the start
+   commit's file;
+5. the three golden files the cases of `cell/` include from `crates/kestrike-tools/tests/measure/`:
    `tape.jsonl`, `samples.jsonl` and `workload.json`;
-5. `cell/binding_start.rs` copied over `cell/binding.rs`.
+6. `cell/binding_start.rs` copied over `cell/binding.rs`.
 
-The start checkout also resolves the kind's dependency set, which every later build of the kind is held to.
+The kind's dependency set comes from the `Cargo.lock` the repository tracks at its root. The start commit tracks
+none, so the start checkout takes a copy of the head's tracked file and lets Cargo adapt it once to the start
+tree's manifests. The adapted file is kept as `start-form.lock` in the kind's directory, and every later build
+of the kind is held to the first build's listing of the executable's packages.
 
 Two files of the executor may name an item of the crate's `bind` module, and no other does: `cell/binding.rs`, the
 binding file's head form, and `cell/binding/kinds.rs`, the other kinds' file that the one line `mod kinds;` of
@@ -66,126 +72,720 @@ checkpoint and for a zeroing's metadata area. In `cell/binding.rs` the seal is t
 block-write verdict the storage holds, and the area is built under the verdict of the driver's attach facts,
 each with its case. In `cell/binding_start.rs` the seal is the CRC kernel and the area is built from the
 profile and the units, which are the arguments the checkpoint and the metadata area of the start commit take.
-A baseline on the start form and a run on the head form differ by the verdict's read at those two places and
-by nothing inside a timed span: a clean stop's checkpoint and a zeroing each end ahead of the next span's
-first clock reading.
+In the binding file's own calls, a baseline on the start form and a run on the head form differ by the verdict's
+read at those two places, and neither read stands inside a timed span: a clean stop's checkpoint and a zeroing
+each end ahead of the next span's first clock reading. The two forms are two builds of the crate's test
+executable, and the recipe does not hold their compiled code equal outside the closure listing: the compiler may
+inline a function in one form and call it in the other, on a timed path too. A comparison of the two forms is a
+comparison of their rows.
+
+## The install tick
+
+The warm load installs at most `INSTALL_RUN` entries a lane, and publishes as many pairs a destination, in one
+tick. A build outside tests compiles `1 << 20`. A test build reads `KESTRIKE_MEASURE_INSTALL_RUN` at compile
+time: unset, the tick is 16; `shipped`, it is `1 << 20`; any other value, the empty one included, fails the
+build. Each block builds the crate's test executable three times: with the lane's values and with `--release`,
+each with the variable unset, and once more with `--release` and the variable set to `shipped` as the prefix of
+that one command, the measure build. No workflow, hook or lane script sets the variable. The measure
+executable keeps the test build's publication run of 4 pairs and group bits of 2, so a measure on it is no
+timing of a shipped build's warm open.
+
+The ignored case `storage::device::spdk::hardware_tests::cell::measure::built_at_the_shipped_tick`, the probe,
+asserts that the tick reads `1 << 20` and names the tick it found when it fails; it opens no real device: the
+fixture attaches a simulated one. At that
+tick it then runs one install tick of a warm load over the simulated device, where one lane holds 23
+entries, and asserts that the tick makes all of them resident, leaves none pending and moves the load to its
+publication stage; it names the three counts when it fails. A block
+starts it by its exact name on each of its three executables, with no build between an executable's build and
+its probe: the block holds each ordinary executable's SHA-256 from its build to its probe and ends where a
+command between them rebuilt the file. It ends unless the two ordinary executables each read one case failed
+with `install_run found 16` and exit 101, and the measure executable reads one case passed and exit 0; the
+exit is the probe's own status, which the block compares apart from the probe's output. The probe and the
+capture of its output run together 300 seconds at most and are killed five seconds later where they outlive
+their end signal, so a process that the probe left behind with the output open ends the capture at that
+bound and the block ends there. The block takes 65,536
+bytes of its output at most, counts the bytes it took, and ends where that count reached the bound or where
+the output holds another count of result lines than one.
 
 ## Commands
 
 Run them in bash from the root of a checkout of the commit that holds this file. `head` is that commit. Each
-block starts with `set -e -o pipefail`, so it ends at the first command that fails, a command that feeds a
-pipeline included: a `cargo tree` that fails ends its block ahead of the listing's hash and comparison.
+block is one parenthesized command, which runs in a subshell: paste or run it whole, as a command of its
+own. It sets `set -e -o pipefail` inside the parentheses, so it ends at the first failure that its own text
+does not handle, a command that feeds a pipeline included, and nothing of the block runs behind such a
+refusal: a `cargo tree` that fails ends its block ahead of the listing's hash and comparison, and the one
+inside `depends` ends it ahead of the filters. A block handles some failures itself, in an `if` or with
+`||`, where its text names the next step. That holds for a block run as a command of its own. As the
+condition of an `if`, or ahead of `||` or `&&`, bash ignores the `set -e` inside the parentheses and the
+block runs past a refusal, and bash's manual names a command behind `!` beside them: a block is run in
+none of those places. Each block sets every name it uses, `kind`
+included, so the later block needs nothing of the first block's shell. A
+block that ends at a failed command while a staged file of its own stands in `$kind` removes that file as
+it ends.
 
 ```bash
+(
 set -e -o pipefail
+test -z "${KESTRIKE_MEASURE_INSTALL_RUN+set}"
+names="$(git rev-parse --local-env-vars)"
+test -n "$names"
+for name in $names; do
+  test -z "${!name+set}" || { printf 'the environment sets %s\n' "$name" >&2; false; }
+done
+export GIT_NO_REPLACE_OBJECTS=1
+test "$(git rev-parse --show-toplevel)" = "$(pwd -P)"
+case "$(pwd -P)" in *[{}]*) echo "the checkout's path holds a brace" >&2; false ;; esac
+export CARGO_TERM_COLOR=never CARGO_TERM_QUIET=false CARGO_TERM_VERBOSE=false
 start=a6887b8829ef52ac6262eb9e3ec8a1675a2bddf3
 head="$(git rev-parse HEAD)"
 cell=crates/kestrike/src/storage/device/spdk/hardware_tests/cell
 measure=crates/kestrike-tools/tests/measure
-tree=../kestrike-start
+volume=crates/kestrike/src/storage/volume
+parent=crates/kestrike/src/storage/device/spdk/hardware_tests.rs
+overlay=("$cell" "$measure/tape.jsonl" "$measure/samples.jsonl" "$measure/workload.json")
+probe=storage::device::spdk::hardware_tests::cell::measure::built_at_the_shipped_tick
+root="$(pwd -P)"
+tree="${root%/*}/kestrike-start"
+export CARGO_TARGET_DIR="$tree/target" CARGO_BUILD_BUILD_DIR="$tree/target" \
+  CARGO_RESOLVER_LOCKFILE_PATH="$tree/Cargo.lock"
+built() {
+  awk '{ print > "/dev/stderr" }
+    /^ *Executable unittests src\/lib\.rs \(/ { sub(/^[^(]*\(/, ""); sub(/\)$/, ""); print; n++ }
+    END { exit n != 1 }'
+}
+bound() {
+  awk '/^\{"reason":"compiler-artifact",/ && /"target":\{"kind":\["bin"\],[^}]*"name":"kestrike-bind",/ &&
+      match($0, /"executable":"[^"\\]*"/) { print substr($0, RSTART + 14, RLENGTH - 15); n++ }
+    END { if (n != 1) print "bound: read " n + 0 " binder paths with no escape, not one" > "/dev/stderr"
+      exit n != 1 }'
+}
+clean() {
+  local status marked
+  status="$(git -C "$1" status --porcelain --untracked-files=all)" || return 1
+  marked="$(git -C "$1" ls-files -v | awk '!/^H /')" || return 1
+  test -z "$status$marked" || {
+    { printf 'clean: %s reads\n' "$1"; printf '%s\n' ${status:+"$status"} ${marked:+"$marked"}; } >&2
+    return 1; }
+  test "$(git -C "$1" rev-parse HEAD)" = "$head"
+}
+overlaid() {
+  local entry path blob marked found wanted
+  test "$(git -C "$tree" rev-parse HEAD)" = "$start" || return 1
+  marked="$(git -C "$tree" ls-files -v | awk '!/^H /')" || return 1
+  test -z "$marked" || { printf 'clean: %s reads\n%s\n' "$tree" "$marked" >&2; return 1; }
+  git -C "$root" ls-tree -r -z "$head" -- "${overlay[@]}" | while IFS= read -r -d '' entry; do
+    path="${entry#*$'\t'}" blob="${entry%%$'\t'*}"
+    blob="${blob##* }"
+    test "$path" != "$cell/binding.rs" || blob="$(git -C "$root" rev-parse "$head:$cell/binding_start.rs")"
+    test -f "$tree/$path" && test ! -L "$tree/$path" || exit 1
+    test "$(git hash-object --no-filters -- "$tree/$path")" = "$blob" || exit 1; done || return 1
+  found="$(git -C "$tree" status --porcelain -z --untracked-files=all "$@" | LC_ALL=C sort -z \
+    | sha256sum)" || return 1
+  wanted="$({ printf ' M %s\0' "$parent" "$volume/warm.rs" "$volume/warm_cycle_tests.rs"
+      git -C "$root" ls-tree -r -z --name-only "$head" -- "${overlay[@]}" | sed -z 's/^/?? /'; } \
+    | LC_ALL=C sort -z | sha256sum)" || return 1
+  test "$found" = "$wanted" || {
+    git -C "$tree" status --porcelain --untracked-files=all "$@" >&2; return 1; }
+  sha256sum --quiet -c <<EOF
+445e6b370a85d3290f23592fa9e0ca93971ed896c4db568779408a60398423d2  $tree/$parent
+ae644d8d6c1b027a6385fe2981622bd27d5ed37f0c826fbcaa2ff522fb0a7168  $tree/$volume/warm_cycle_tests.rs
+bbe11e7d81e091e459bf714ad552aca9cc3a606a28d6d491fd181a29dfa88f2e  $tree/$volume/warm.rs
+EOF
+}
+packages() {
+  LC_ALL=C awk '/\r/ || !(/^\[\[package\]\]$/ || /^(name|version|source|checksum) = "[^"]*"$/ ||
+      /^dependencies = \[$/ || /^ "[^"]*",$/ || /^\]$/ || /^version = [0-9]+$/ || /^#/ || /^$/) {
+      print "packages: line " NR " stands outside the forms Cargo writes" > "/dev/stderr"; bad = 1; exit }
+    /^\[\[package\]\]$/ { if (n != "") print n, v, s, c; n = v = s = c = "" }
+    $1 == "name" { n = $3 } $1 == "version" { v = $3 } $1 == "source" { s = $3 } $1 == "checksum" { c = $3 }
+    END { if (bad) exit 1; if (n != "") print n, v, s, c }' | LC_ALL=C sort
+}
+adapted() {
+  local tracked own change rows added
+  tracked="$(git -C "$root" cat-file blob "$head:Cargo.lock" | packages)" || return 1
+  own="$(packages < Cargo.lock)" || return 1
+  change="$(diff /dev/fd/3 /dev/fd/4 3<<<"$tracked" 4<<<"$own")" || test "$?" = 1 || return 1
+  rows="$(grep '^[<>]' <<<"$change")" || test "$?" = 1 || return 1
+  printf 'adapted: packages left out (<) and packages added or moved (>):\n%s\n' "$rows" >&2
+  added="$(grep -c '^>' <<<"$rows")" || test "$?" = 1 || return 1
+  test -n "$own" && test "$added" = 0
+}
+listing() {
+  cargo tree --locked -p kestrike -e normal,build,dev --prefix none -f '{p} {f}' \
+    | ROOT=" ($(pwd -P)/" LC_ALL=C awk '{ at = index($0, ENVIRON["ROOT"]); if (at)
+        $0 = substr($0, 1, at + 1) substr($0, at + length(ENVIRON["ROOT"])); print }' \
+    | sed -e 's/ (\*)$//' -e 's/ *$//' | LC_ALL=C sort -u
+}
+reads() {
+  local want="$1" file="$2" text code=0 line
+  text="$(timeout -k 5 300 bash -c 'set -o pipefail; "$1" --ignored --exact "$2" 2>&1 | head -c 65536' \
+      reads "$file" "$probe"
+    code=$?; printf x; exit "$code")" || code=$?
+  text="${text%x}"
+  printf '%s\nexit %s\n' "$text" "$code" >&2
+  test "$code" = "$want" || return 1
+  test "$(printf '%s' "$text" | wc -c)" -lt 65536 || return 1
+  test "$(grep -c '^test result: ' <<<"$text")" = 1 || return 1
+  shift 2
+  for line; do grep -qx -- "$line" <<<"$text" || return 1; done
+}
+plain() {
+  local name
+  for name; do
+    test ! -L "$name" && { test ! -e "$name" || test -f "$name"; } || return 1
+  done
+}
+regular() {
+  local name
+  for name; do test -f "$name" && test ! -L "$name" || return 1; done
+}
+undo() {
+  if test -n "$staged" && test ! -e "$staged" && test -e "$paired"; then
+    if test -n "$earlier"; then mv -f -T "$earlier" "$copy" || earlier=; else rm -f -- "$copy"; fi
+  fi
+  rm -f -- ${staged:+"$staged"} ${paired:+"$paired"} ${earlier:+"$earlier"} ${summed:+"$summed"}
+}
+clean "$root"
 
 git worktree add --detach "$tree" "$start"
-git archive "$head" "$cell" "$measure/tape.jsonl" "$measure/samples.jsonl" "$measure/workload.json" \
-  | tar -x -C "$tree"
-git -C "$tree" apply "$cell/warmed.patch"
-sed -i 's/^mod warm_cycle;$/mod cell;\nmod warm_cycle;/' \
-  "$tree/crates/kestrike/src/storage/device/spdk/hardware_tests.rs"
+git archive "$head" "${overlay[@]}" | tar -x -C "$tree"
+sha256sum --quiet -c <<EOF
+91040ca3cba1dcf97ca0e737d56dcc62b150059923f9013d0910d16c04b38854  $tree/$cell/warmed.patch
+40ff9a44d548f4b9290b83eb8891a9789558d1501cf20513d6d13fb65891df1f  $tree/$cell/tick.patch
+EOF
+git -C "$tree" apply "$cell/warmed.patch" "$cell/tick.patch"
+sed -i 's/^mod warm_cycle;$/mod cell;\nmod warm_cycle;/' "$tree/$parent"
 git -C "$tree" diff --stat
-test "$(git -C "$tree" diff --numstat | cut -f1,2 | sort | tr '\t\n' '+ ')" = "1+0 11+0 "
-cp "$tree/$cell/binding_start.rs" "$tree/$cell/binding.rs"
+test ! -L "$tree/$cell/binding.rs"
+cp --remove-destination "$tree/$cell/binding_start.rs" "$tree/$cell/binding.rs"
+overlaid --ignored
+test ! -L "$tree/target" || { echo "target is a link in $tree" >&2; false; }
 kind="$(cd .. && pwd)/kestrike-kind"
-mkdir "$kind"
 cd "$tree"
 test ! -e Cargo.lock
+test ! -L Cargo.lock
+test ! -L "$kind"
+test -e "$kind/start-form.lock" || mkdir "$kind"
+test -d "$kind"
+plain "$kind/.publish.lock"
+exec 9>> "$kind/.publish.lock"
+flock -n 9 || { echo "another run holds $kind" >&2; false; }
+if test -e "$kind/start-form.lock"; then
+  regular "$kind/start-form.lock" "$kind/closure.txt"
+  (set -C; cat "$kind/start-form.lock" > Cargo.lock)
+  listing | cmp - "$kind/closure.txt"
+else
+  (set -C; git -C "$root" cat-file blob "$head:Cargo.lock" > Cargo.lock)
+  cargo metadata --format-version 1 > /dev/null
+  adapted
+  seeded= closure=
+  trap 'rm -f -- ${seeded:+"$seeded"} ${closure:+"$closure"}' EXIT
+  seeded="$(mktemp "$kind/start-form.XXXXXX")"
+  closure="$(mktemp "$kind/closure.XXXXXX")"
+  cp Cargo.lock "$seeded"
+  listing >| "$closure"
+  chmod 0644 "$seeded" "$closure"
+  mv -T "$closure" "$kind/closure.txt"
+  mv -T "$seeded" "$kind/start-form.lock" || { rm -f -- "$kind/closure.txt"; false; }
+  trap - EXIT
+  printf 'start-form.lock is seeded from the tracked Cargo.lock of %s\n' "$head"
+fi
 
-CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \
-  cargo test -p kestrike --lib --no-run
-cp Cargo.lock "$kind/Cargo.lock"
-cargo tree --locked -p kestrike -e normal,build,dev --prefix none -f '{p} {f}' \
-  | ROOT=" ($(pwd -P)/" LC_ALL=C awk '{ at = index($0, ENVIRON["ROOT"]); if (at)
-      $0 = substr($0, 1, at + 1) substr($0, at + length(ENVIRON["ROOT"])); print }' \
-  | sed -e 's/ (\*)$//' -e 's/ *$//' | LC_ALL=C sort -u > "$kind/closure.txt"
+lane="$(CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \
+  cargo test --locked -p kestrike --lib --no-run 2>&1 | built)"
+held="$(sha256sum "$lane")"
 CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \
   cargo test --locked -p kestrike --lib -- storage::device::spdk::hardware_tests::cell::
 CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \
   cargo test --locked -p kestrike --lib -- storage::device::spdk::hardware_tests::cell:: --ignored --list
+sha256sum --quiet -c <<<"$held"
+reads 101 "$lane" 'install_run found 16' 'test result: FAILED\. 0 passed; 1 failed; .*'
 
-cargo test --locked -p kestrike --lib --release --no-run
+release="$(cargo test --locked -p kestrike --lib --release --no-run 2>&1 | built)"
+held="$(sha256sum "$release")"
 cargo test --locked -p kestrike --lib --release -- storage::device::spdk::hardware_tests::cell::
-sha256sum "$kind/Cargo.lock" Cargo.lock "$kind/closure.txt"
+sha256sum --quiet -c <<<"$held"
+reads 101 "$release" 'install_run found 16' 'test result: FAILED\. 0 passed; 1 failed; .*'
+
+measured="$(KESTRIKE_MEASURE_INSTALL_RUN=shipped cargo test --locked -p kestrike --lib --release --no-run \
+  2>&1 | built)"
+copy="$kind/measure-$start-$head" kept="$kind/bind-$start-$head" pair="$kind/pair-$start-$head.sha256"
+staged= paired= earlier= summed=
+trap undo EXIT
+staged="$(mktemp "$kind/measure.XXXXXX")"
+cp "$measured" "$staged"
+chmod 0755 "$staged"
+reads 0 "$staged" 'test result: ok\. 1 passed; 0 failed; .*'
+digest="$(sha256sum < "$staged")"
+binder="$(cargo build --locked --release -p kestrike --bin kestrike-bind \
+  --message-format=json-render-diagnostics | bound)"
+paired="$(mktemp "$kind/bind.XXXXXX")"
+cp "$binder" "$paired"
+chmod 0755 "$paired"
+second="$(sha256sum < "$paired")"
+clean "$root"
+regular "$kind/start-form.lock" "$kind/closure.txt"
+overlaid
+cmp Cargo.lock "$kind/start-form.lock"
+sums="$(sha256sum "$kind/start-form.lock" Cargo.lock "$kind/closure.txt")"
+if regular "$copy" "$kept" "$pair"; then
+  (cd "$kind" && sha256sum -c "${pair##*/}") || echo "the earlier pair fails its check" >&2
+fi
+plain "$copy" "$kept" "$pair"
+summed="$(mktemp "$kind/pair.XXXXXX")"
+printf '%s  %s\n' "${digest%% *}" "${copy##*/}" "${second%% *}" "${kept##*/}" >| "$summed"
+chmod 0644 "$summed"
+trap '' HUP INT QUIT TERM USR1 USR2 ALRM VTALRM PROF XCPU XFSZ PIPE
+test ! -e "$copy" || { earlier="$(mktemp "$kind/measure.XXXXXX")"; ln -f "$copy" "$earlier"; }
+mv -f -T "$staged" "$copy"
+mv -f -T "$paired" "$kept"
+rm -f -- ${earlier:+"$earlier"}; earlier=
+mv -f -T "$summed" "$pair"
+trap - EXIT
+trap - HUP INT QUIT TERM USR1 USR2 ALRM VTALRM PROF XCPU XFSZ PIPE
+printf '%s  %s\n' "${digest%% *}" "$copy" "${second%% *}" "$kept"
+printf '%s\n' "$sums"
+)
 ```
 
 ## A later build of the kind
 
-The start checkout is the first build of a kind: it starts with no `Cargo.lock`, and the file its first Cargo
-command leaves is the kind's lock file, kept in `$kind` beside the listing of the executable's packages. Every
-later build of the kind (this commit's tree, each candidate's tree) runs these commands from the root of its own
-checkout, with `kind` set as above:
+The start checkout is the first build of a kind. The start commit tracks no `Cargo.lock`, so its tree starts
+with none. The block writes the head's tracked `Cargo.lock` into the start tree as a working copy, `cargo
+metadata` adapts that copy once to the start tree's manifests, and the block keeps the adapted file as
+`$kind/start-form.lock` beside the listing of the executable's packages. A further tree of the start form is
+the same block run where `$kind/start-form.lock` stands: it copies the kept file, adapts nothing and compares
+its listing with the kind's. Every later build of the kind (this commit's tree, each candidate's tree) builds
+under the `Cargo.lock` its own commit tracks and runs these commands from the root of its own checkout, which
+stands beside the kind's directory as the first build's checkout does:
 
 ```bash
+(
 set -e -o pipefail
-cp "$kind/Cargo.lock" Cargo.lock
-cargo metadata --format-version 1 > /dev/null
-cargo tree --locked -p kestrike -e normal,build,dev --prefix none -f '{p} {f}' \
+test -z "${KESTRIKE_MEASURE_INSTALL_RUN+set}"
+names="$(git rev-parse --local-env-vars)"
+test -n "$names"
+for name in $names; do
+  test -z "${!name+set}" || { printf 'the environment sets %s\n' "$name" >&2; false; }
+done
+export GIT_NO_REPLACE_OBJECTS=1
+test "$(git rev-parse --show-toplevel)" = "$(pwd -P)"
+case "$(pwd -P)" in *[{}]*) echo "the checkout's path holds a brace" >&2; false ;; esac
+export CARGO_TERM_COLOR=never CARGO_TERM_QUIET=false CARGO_TERM_VERBOSE=false
+head="$(git rev-parse HEAD)"
+probe=storage::device::spdk::hardware_tests::cell::measure::built_at_the_shipped_tick
+built() {
+  awk '{ print > "/dev/stderr" }
+    /^ *Executable unittests src\/lib\.rs \(/ { sub(/^[^(]*\(/, ""); sub(/\)$/, ""); print; n++ }
+    END { exit n != 1 }'
+}
+bound() {
+  awk '/^\{"reason":"compiler-artifact",/ && /"target":\{"kind":\["bin"\],[^}]*"name":"kestrike-bind",/ &&
+      match($0, /"executable":"[^"\\]*"/) { print substr($0, RSTART + 14, RLENGTH - 15); n++ }
+    END { if (n != 1) print "bound: read " n + 0 " binder paths with no escape, not one" > "/dev/stderr"
+      exit n != 1 }'
+}
+clean() {
+  local status marked
+  status="$(git -C "$1" status --porcelain --untracked-files=all)" || return 1
+  marked="$(git -C "$1" ls-files -v | awk '!/^H /')" || return 1
+  test -z "$status$marked" || {
+    { printf 'clean: %s reads\n' "$1"; printf '%s\n' ${status:+"$status"} ${marked:+"$marked"}; } >&2
+    return 1; }
+  test "$(git -C "$1" rev-parse HEAD)" = "$head"
+}
+reads() {
+  local want="$1" file="$2" text code=0 line
+  text="$(timeout -k 5 300 bash -c 'set -o pipefail; "$1" --ignored --exact "$2" 2>&1 | head -c 65536' \
+      reads "$file" "$probe"
+    code=$?; printf x; exit "$code")" || code=$?
+  text="${text%x}"
+  printf '%s\nexit %s\n' "$text" "$code" >&2
+  test "$code" = "$want" || return 1
+  test "$(printf '%s' "$text" | wc -c)" -lt 65536 || return 1
+  test "$(grep -c '^test result: ' <<<"$text")" = 1 || return 1
+  shift 2
+  for line; do grep -qx -- "$line" <<<"$text" || return 1; done
+}
+plain() {
+  local name
+  for name; do
+    test ! -L "$name" && { test ! -e "$name" || test -f "$name"; } || return 1
+  done
+}
+regular() {
+  local name
+  for name; do test -f "$name" && test ! -L "$name" || return 1; done
+}
+undo() {
+  if test -n "$staged" && test ! -e "$staged" && test -e "$paired"; then
+    if test -n "$earlier"; then mv -f -T "$earlier" "$copy" || earlier=; else rm -f -- "$copy"; fi
+  fi
+  rm -f -- ${staged:+"$staged"} ${paired:+"$paired"} ${earlier:+"$earlier"} ${summed:+"$summed"}
+}
+depends() {
+  local found
+  test -n "$listed" || return 1
+  case $'\n'"$listed" in *$'\n'"$1 v"*) ;; *) return 0 ;; esac
+  found="$(cargo tree --locked -p "$1" -e normal,build,dev --target all --all-features --depth 1 \
+    --prefix none -f '{p}' | sed -e 1d -e 's/ (\*)$//' | LC_ALL=C sort -u | paste -s -d ',')" || return 1
+  test "$found" = "$2" || {
+    printf 'depends: Cargo resolves %s with the dependencies: %s\n' "$1" "$found" >&2
+    return 1; }
+}
+locked() {
+  local blob
+  test -f Cargo.lock && test ! -L Cargo.lock || return 1
+  blob="$(git rev-parse --verify "$head:Cargo.lock")" || return 1
+  test "$(git hash-object --no-filters Cargo.lock)" = "$blob"
+}
+root="$(pwd -P)"
+export CARGO_TARGET_DIR="$root/target" CARGO_BUILD_BUILD_DIR="$root/target" \
+  CARGO_RESOLVER_LOCKFILE_PATH="$root/Cargo.lock"
+test ! -L "$root/target" || { echo "target is a link in $root" >&2; false; }
+kind="$(cd .. && pwd)/kestrike-kind"
+clean "$root"
+locked
+test ! -L "$kind"
+test -d "$kind"
+plain "$kind/.publish.lock"
+exec 9>> "$kind/.publish.lock"
+flock -n 9 || { echo "another run holds $kind" >&2; false; }
+listed="$(cargo tree --locked -p kestrike -e normal,build,dev --prefix none -f '{p} {f}' \
   | ROOT=" ($(pwd -P)/" LC_ALL=C awk '{ at = index($0, ENVIRON["ROOT"]); if (at)
       $0 = substr($0, 1, at + 1) substr($0, at + length(ENVIRON["ROOT"])); print }' \
-  | sed -e 's/ (\*)$//' -e 's/ *$//' | LC_ALL=C sort -u | cmp - "$kind/closure.txt"
+  | sed -e 's/ (\*)$//' -e 's/ *$//' | LC_ALL=C sort -u)"
+whole="$(sha256sum <<<"$listed")"
+printf '%s  the whole listing of %s\n' "${whole%% *}" "$head"
+depends unit-test-attribute ''
+depends kept-threads 'libc v0.2.191,loom v0.7.2'
+regular "$kind/closure.txt"
+grep -v -x -F 'unit-test-attribute v0.1.0 (proc-macro) (crates/unit-test-attribute)' <<<"$listed" \
+  | grep -v -x -F 'kept-threads v0.1.0 (crates/kept-threads) child' \
+  | cmp - "$kind/closure.txt"
 
-CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \
-  cargo test --locked -p kestrike --lib --no-run
+lane="$(CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \
+  cargo test --locked -p kestrike --lib --no-run 2>&1 | built)"
+held="$(sha256sum "$lane")"
 CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \
   cargo test --locked -p kestrike --lib -- storage::device::spdk::hardware_tests::cell::
+sha256sum --quiet -c <<<"$held"
+reads 101 "$lane" 'install_run found 16' 'test result: FAILED\. 0 passed; 1 failed; .*'
 
-cargo test --locked -p kestrike --lib --release --no-run
+release="$(cargo test --locked -p kestrike --lib --release --no-run 2>&1 | built)"
+held="$(sha256sum "$release")"
 cargo test --locked -p kestrike --lib --release -- storage::device::spdk::hardware_tests::cell::
-sha256sum "$kind/Cargo.lock" Cargo.lock "$kind/closure.txt"
+sha256sum --quiet -c <<<"$held"
+reads 101 "$release" 'install_run found 16' 'test result: FAILED\. 0 passed; 1 failed; .*'
+
+measured="$(KESTRIKE_MEASURE_INSTALL_RUN=shipped cargo test --locked -p kestrike --lib --release --no-run \
+  2>&1 | built)"
+copy="$kind/measure-$head-$head" kept="$kind/bind-$head-$head" pair="$kind/pair-$head-$head.sha256"
+staged= paired= earlier= summed=
+trap undo EXIT
+staged="$(mktemp "$kind/measure.XXXXXX")"
+cp "$measured" "$staged"
+chmod 0755 "$staged"
+reads 0 "$staged" 'test result: ok\. 1 passed; 0 failed; .*'
+digest="$(sha256sum < "$staged")"
+binder="$(cargo build --locked --release -p kestrike --bin kestrike-bind \
+  --message-format=json-render-diagnostics | bound)"
+paired="$(mktemp "$kind/bind.XXXXXX")"
+cp "$binder" "$paired"
+chmod 0755 "$paired"
+second="$(sha256sum < "$paired")"
+clean "$root"
+locked
+regular "$kind/start-form.lock" "$kind/closure.txt"
+sums="$(sha256sum "$kind/start-form.lock" Cargo.lock "$kind/closure.txt")"
+if regular "$copy" "$kept" "$pair"; then
+  (cd "$kind" && sha256sum -c "${pair##*/}") || echo "the earlier pair fails its check" >&2
+fi
+plain "$copy" "$kept" "$pair"
+summed="$(mktemp "$kind/pair.XXXXXX")"
+printf '%s  %s\n' "${digest%% *}" "${copy##*/}" "${second%% *}" "${kept##*/}" >| "$summed"
+chmod 0644 "$summed"
+trap '' HUP INT QUIT TERM USR1 USR2 ALRM VTALRM PROF XCPU XFSZ PIPE
+test ! -e "$copy" || { earlier="$(mktemp "$kind/measure.XXXXXX")"; ln -f "$copy" "$earlier"; }
+mv -f -T "$staged" "$copy"
+mv -f -T "$paired" "$kept"
+rm -f -- ${earlier:+"$earlier"}; earlier=
+mv -f -T "$summed" "$pair"
+trap - EXIT
+trap - HUP INT QUIT TERM USR1 USR2 ALRM VTALRM PROF XCPU XFSZ PIPE
+printf '%s  %s\n' "${digest%% *}" "$copy" "${second%% *}" "$kept"
+printf '%s\n' "$sums"
+)
 ```
+
+## Reading a pair
+
+Whoever uses a pair (a measured run, the device-tests check of the cell stack) runs these commands first, as
+a command of its own, with `kind` set to the kind's directory, `trees` to the pair's two commits as
+`<T>-<H>`, and `into` to a directory of its own that holds neither copy's name:
+
+```bash
+(
+set -e -o pipefail
+test -n "$kind"; test -n "$trees"; test -n "$into"
+case "$into" in /*) ;; *) into="./$into" ;; esac
+test ! -L "$kind"; test -d "$kind"; test ! -L "$into"; test -d "$into"
+measure="measure-$trees" binder="bind-$trees" pair="pair-$trees.sha256"
+for name in "$measure" "$binder"; do test ! -e "$into/$name"; test ! -L "$into/$name"; done
+test -f "$kind/.publish.lock"; test ! -L "$kind/.publish.lock"
+exec 9< "$kind/.publish.lock"
+flock -n -s 9 || { echo "a run holds $kind" >&2; false; }
+rows="$(cat "$kind/$pair")"
+test "$(sed -e 's/^[0-9a-f]\{64\}  //' <<<"$rows")" = "$measure"$'\n'"$binder"
+cp "$kind/$measure" "$kind/$binder" "$into/" && chmod 0755 "$into/$measure" "$into/$binder" \
+  && (cd -- "$into" && sha256sum --strict -c <<<"$rows") || {
+  rm -f -- "$into/$measure" "$into/$binder"; false; }
+)
+```
+
+The block takes the lock a writer holds on the kind's directory, `flock` on `$kind/.publish.lock`, shared
+and without waiting, ahead of its read of the pair file, and holds it to its end, behind the check of the
+copies: it ends, with a message, while a publishing block, the first block or a later build, holds that
+lock, and a publishing block ends while a reader holds it. Two readers do not refuse each other. It reads
+the pair file once. It ends where the lock file or the pair file is missing, and where the pair file holds
+anything but two rows, the measure copy's final name and then the binder's, each behind a SHA-256 value
+and two spaces; empty lines behind the second row are not read and end nothing. It copies both files into
+`$into` and takes the SHA-256 of each copy there: it ends, with both copies removed, where a copy fails or
+either digest is not the value the pair file names. It takes `into` as given: a relative value names a
+directory under the block's working directory, and the block puts `./` ahead of it, so that its checks, its
+copy, its `cd` for the digests and its cleanup name that one directory and `cd` searches no `CDPATH`. Behind
+the copy it sets both copies' mode to 0755, so they start under a caller's umask that strips execute bits;
+where that fails it removes both and ends. Behind a pass the reader uses the two files in `$into`.
+
+A pass says that the two files in `$into` hold the bytes whose SHA-256 values the writer recorded in the
+pair file, for as long as those files stand unchanged. It does not say which build a copy came from. It
+gives no durability: nothing here is synced, so behind a loss of power the check is run again. It says
+nothing of a run's staged files, which a later run or a caller may remove.
 
 ## What each step holds
 
-- The function `warmed` with its comment reaches the start checkout as the file `cell/warmed.patch`, a diff
-  against the start commit's `storage/volume/warm_cycle_tests.rs`: four added lines for the default
-  `Rig::read_failure` that the cell's rigs override, and seven for `warmed`. The archive's extraction puts the
-  file into the start tree, and `git apply` reads it there. This commit's own file may differ from the start
-  commit's in other lines, which the baseline does not take; a case of `cell/` holds the added lines of each of
-  the patch's two hunks to one run of lines in this tree's file. The line
+- Each block first ends where `KESTRIKE_MEASURE_INSTALL_RUN` stands in its environment, set or empty, so every
+  ordinary build of the block is made with the variable unset. It ends next where the environment sets a
+  variable that `git rev-parse --local-env-vars` names, such as `GIT_DIR`, `GIT_WORK_TREE` or
+  `GIT_INDEX_FILE`, and where `git rev-parse --show-toplevel` reads another directory than the block's own,
+  read with `pwd -P`, so the commit the block captures and both of its reads are of the checkout it stands
+  in. In a later build that is the checkout Cargo builds. In the first block it is the checkout whose recipe
+  runs, and the tree Cargo builds is the start tree, which the block makes at the start commit and holds by
+  the overlay's checks. Between those two checks it exports `GIT_NO_REPLACE_OBJECTS`, so a replacement ref turns no read of
+  a commit, a tree or a blob. It ends, with a message, where the checkout's path holds `{` or `}`, which Cargo
+  takes for a variable of the lock path. It then sets Cargo's color, quiet and verbose
+  settings, so the line that names an executable reads alike under the caller's environment and configuration,
+  and Cargo's target and build directories to `target` under the tree it builds, which Git ignores, whatever
+  the caller's environment and configuration name. Two trees therefore share no Cargo output: Cargo calls a
+  unit fresh by its sources' modification times, so in a directory that another tree's build filled, a tree
+  whose files are older than that build takes the other tree's executable for its own. On the same line the
+  block exports `CARGO_RESOLVER_LOCKFILE_PATH` as the path of `Cargo.lock` at the root of the tree it builds,
+  ahead of its first Cargo command. In one run of `cargo metadata` under Cargo 1.99.0, with `--locked` and
+  without it, that export put the read and the write of the lock at the tree's file over a lock path in
+  the caller's environment; no other Cargo command and no lock path set in a configuration file was run.
+  Ahead of its first Cargo command it ends, with a message, where
+  `target` in the tree it builds is a symbolic link.
+- Each block reads its checkout twice: ahead of its first build, and again behind every build of the block,
+  the binder's included, and ahead of the copy's rename, so no Cargo command stands behind the second read.
+  A later build ends at either read where its checkout, read by its path, reads another `HEAD` than the commit
+  it captured, where the status lists a modified, staged or untracked file, ignored files apart, where the
+  index marks an entry assume-unchanged or skip-worktree, or where a command of the read fails; a read that
+  finds a listed file or a marked entry prints what it read. The first block ends at its first read on the
+  same conditions for the checkout it started in. At its second read it ends where that checkout, read by its
+  path, fails the same read, or where the start tree reads another `HEAD` than the start commit or fails the
+  checks of the overlay, which a later entry gives, run again with ignored files apart. A second read
+  that ends a block removes the staged files, so it puts no file under a copy's final name, and an earlier
+  copy of that name stays as it stood.
+- The two reads have a limit. In a later build the checkout read the captured commit with a clean status at
+  both reads. In the first block the checkout the block started in read its commit clean at both reads, and
+  the start tree read the start commit with exactly the prescribed overlay at its own two reads, ahead of the
+  first Cargo command and behind the block's last build. The name `measure-<T>-<H>` and the printed digests
+  say that much, and they do not say that every build read those bytes. An edit, or a switch to another
+  commit, made and taken back between the two reads is not seen and may be in the measure executable or the
+  binder. A later build's reads list no ignored file, and the first block lists ignored files at the start
+  tree's first read alone, so what an earlier build left in a later tree's target directory enters by
+  Cargo's own freshness check alone. A block therefore rests on its caller, who runs it in a clone or
+  worktree made for that run that no other process writes. A later build made in a fresh private checkout of
+  the captured commit closes this limit; the blocks make none.
+- The functions `warmed`, `install_run` and `install_tick` and the default method `Rig::read_failure` reach the
+  start checkout as the file
+  `cell/warmed.patch`, a diff against the start commit's `storage/volume/warm_cycle_tests.rs`, in two hunks: four added lines for the
+  default `Rig::read_failure` that the cell's rigs override, and 59 for the three functions. The test build's
+  definition of `INSTALL_RUN` reaches it as the file `cell/tick.patch`, one hunk against the start commit's
+  `storage/volume/warm.rs` whose changed lines stand behind the line `#[cfg(test)]`, so no line that a build
+  outside tests compiles changes in either form. The archive's extraction puts both files into the start tree,
+  and `git apply` reads them there behind the check of their SHA-256 values against the ones this text states.
+  This commit's own files may differ from the start commit's in other lines, which the baseline does not take;
+  the cases of `cell/` hold the added lines of each hunk of the two patches to one run of lines in this tree's
+  file, the tick's added
+  lines to the place directly behind a `#[cfg(test)]` line and ahead of a blank line of this tree's `warm.rs`,
+  the tick's removed line to no line of it, and each patch's digest to the one stated above. The line
   `mod cell;` is added ahead of `mod warm_cycle;` by the `sed` command (GNU sed), since the base branch changed
   a second place of `hardware_tests.rs` (the name of the driver's attach for a test build), which the baseline
-  does not take. `git -C "$tree" diff --stat` then reads one added line and eleven added lines for the two
-  files, and the `test` command behind it fails where the start tree's diff reads anything else: a line the
-  `sed` did not add, or a later change that reached one of the two files. The recipe ends there, and the line
-  and the function are then taken by hand.
-- `git status --short` in the start checkout lists the two modified files, `cell/` and
-  `crates/kestrike-tools/tests/measure/` as the whole difference from the start commit.
-- The repository tracks no `Cargo.lock`. A kind's measured runs are built from one resolved set of the packages
-  the executable links. The start checkout resolves that set: `test ! -e Cargo.lock` fails where a lock file
-  stands ahead of its first build. A later build copies the kind's lock file and lets `cargo metadata` adapt
-  it once without `--locked`: Cargo keeps every locked version and adds or removes only the packages that
-  tree's own manifests ask for. The `cmp` then compares the packages of `kestrike`'s normal, build and dev
-  dependencies, each by name, version, source and enabled features, with the first build's listing, byte for
-  byte, and the build ends there where they differ. A line of the listing is a package as `cargo tree` prints
+  does not take.
+- Ahead of the first Cargo command the block holds the start tree to what it overlays, by path and content:
+  the start tree's `HEAD` is the start commit; no entry of its index is marked assume-unchanged or
+  skip-worktree, read as `clean` reads a checkout and printed as `clean` prints it; each file the archive
+  brought is a regular file and no link,
+  and is the head's blob at its path, compared by `git hash-object`, with `cell/binding.rs` held to the head's
+  blob of `cell/binding_start.rs`, which the block put in its place: the copy ends the block at a link under
+  that name and replaces the entry it finds. The start tree's status, listed down to files with ignored files
+  among them, reads the three modified tracked files and the archive's paths and nothing else: the block takes
+  the SHA-256 of each sorted listing with its own status and compares the two. The three
+  modified files match the SHA-256 values this text states. A
+  changed byte of an overlaid file, a tracked file changed outside the three, a path the archive did not bring
+  or a patch that reached its file otherwise ends the block there, and the overlay is then taken by hand. The
+  block runs the same checks again at its second read, with ignored files left out of the status, since the
+  start commit's `.gitignore` names the two entries the block leaves in the start tree, the working copy of
+  the lock file and the target directory. Where an earlier run of the block left the start tree, the block
+  ends at `git worktree add`, which refuses a directory that holds an entry or is a registered worktree. Where
+  the kind's directory stands and holds no `start-form.lock`, the block ends at `mkdir`, which refuses a
+  directory that stands.
+- The repository tracks `Cargo.lock` at its root. A kind's measured runs are built from one resolved set of
+  the packages the executable links, but for the named lines: `kept-threads` is a library that a later tree's
+  test executable links and the start form's does not. A later build runs every Cargo command with `--locked` under the file
+  its commit tracks, and each read of its checkout ends the block where that file is modified. Beside each
+  read the function `locked` holds the file itself: a regular file and no link, whose blob, taken without
+  filters, is the commit's. The start
+  commit tracks no `Cargo.lock`, so the first block gives the start tree a working copy: it ends where an
+  entry of that name stands in the tree, and it creates the file exclusively from the head's blob of
+  `Cargo.lock`. `cargo metadata` then adapts the copy once without `--locked`, to the start tree's manifests.
+  The function `adapted` prints each package of the tracked file that the adapted file leaves out, and ends
+  the block where the adapted file holds a package, by name, version, source and checksum, that the tracked
+  file does not hold, so the start tree takes no package from a fresh resolve. `packages`, which reads both
+  files for it, ends the block with the line's number where a file holds a carriage return or a line outside
+  the forms Cargo writes: the `[[package]]` header, `name`, `version`, `source` and `checksum` as
+  `key = "value"`, `dependencies = [`, a quoted row with its comma, `]`, the file's `version = N`, a comment
+  line and an empty line. `adapted` takes `diff`'s own
+  status and ends the block above 1, and each `grep` that filters the rows stands in a step of its own that
+  ends the block above 1, so a comparison that failed does not read as no package added. Ahead of any read
+  or write under `$kind` the block ends where that name is a link, and behind the `mkdir` of a first build
+  where it is no directory. The block takes a
+  lock on the kind's directory ahead of its first write there, `flock` on `$kind/.publish.lock` without
+  waiting, and holds it to its end, so one run stages into a kind at a time and a second run ends with a
+  message. It stages
+  the adapted file and the listing of the executable's packages under fresh names in `$kind`, then renames
+  the listing to `$kind/closure.txt` and the lock file last to `$kind/start-form.lock`, outside every tree,
+  and prints the commit whose tracked file seeded it. A kind directory that holds `start-form.lock` therefore
+  holds the whole listing. A block that ends between those steps removes what it staged, and the listing
+  where the lock file's rename failed. The next run then ends at `git worktree add`, since the start tree
+  stands; with the start tree removed it ends at `mkdir`, which refuses the kind's directory that stands.
+  Every Cargo command behind that carries `--locked`, so Cargo writes no lock file, and at its second read
+  the block compares the working copy with the kept file byte for byte and ends where they differ; a change
+  of the working copy made and taken back ahead of that comparison is not seen.
+- Where `$kind/start-form.lock` stands, the first block builds a further tree of the start form: it creates
+  the working copy exclusively from the kept file, runs no `cargo metadata`, and compares the tree's listing
+  with `$kind/closure.txt` in place of writing it. Its Cargo commands all carry `--locked`, and its second
+  read compares the working copy with the kept file as the first build's does.
+- The `cmp` of a later build, and of a further tree of the start form, compares the packages of `kestrike`'s
+  normal, build and dev dependencies, each by name, version, source and enabled features, with the first
+  build's listing, byte for byte, and the build ends there where they differ. A line of the listing is a
+  package as `cargo tree` prints
   it (`{p}`: the name, the version, the source of a package from a path or a Git revision, and the mark of a
   procedural macro) and its enabled features (`{f}`). The `awk` cuts one thing: the checkout's own root at the
   front of a path source, found as the bytes of ` (`, the root and `/` and compared byte for byte, so a crate
   of the workspace reads alike in every tree, whatever characters the root's path holds. The `sed` cuts the
   mark `(*)` of a package printed before, with the spaces at a line's end. The listing is sorted and its
-  repeated lines dropped by their bytes (`LC_ALL=C`), so it reads alike under every locale. Every Cargo
-  command behind that carries `--locked`, so Cargo refuses a further change of the tree's lock file.
-- A `cmp` that fails means the later tree's manifests change a package of the executable's closure, its source
-  or its features, so that tree cannot be built under the kind's set. Such a candidate is built only by a
-  ruling that names each line that differs.
-- Each build ends with three SHA-256 values: the kind's lock file, the tree's own lock file (the same bytes in
-  the start checkout, the adapted file in a later tree) and the closure listing. Whoever starts a measured run
-  records the tree's lock digest beside the executable's; the command's own `RECORD` holds the executable's.
-  A kind's first build fixes its lock file. A first build made later may resolve other versions of packages
-  outside the closure, so its lock file can read another digest; the listing's digest is the one that must
-  be equal between the two forms, and between the builds of one kind on two hosts.
-- Each `--no-run` build prints the path of its test executable. The `--release` test executable of each form
-  is the one a measured run starts, by its ignored case
-  `storage::device::spdk::hardware_tests::cell::measure::measure`; the executable built with the lane's values
-  is the one whose plain cases run with the checks on. The executable's SHA-256 identifies the build in a
-  run's record.
+  repeated lines dropped by their bytes (`LC_ALL=C`), so it reads alike under every locale.
+- A later build prints the SHA-256 of its whole listing and then takes two lines out of it ahead of the `cmp`,
+  each by a whole-line, fixed-text filter of its own:
+  `unit-test-attribute v0.1.0 (proc-macro) (crates/unit-test-attribute)` and
+  `kept-threads v0.1.0 (crates/kept-threads) child`. They are the two lines a later tree may hold beyond the
+  first build's listing. The first crate is the `#[test]` attribute of the library's unit-test targets. The
+  second is the supervisor that runs one case alone in a child process, taken with the feature `child` alone.
+  Both are dev-dependencies of the library's test targets, which the start commit's manifest does not name.
+  The two lines are no leave to leave out test-support crates: each line is named by itself, and the `cmp`
+  compares every other line of the listing. Another version, path or feature of either crate leaves a line
+  that neither filter takes, and so does a third crate's line, so the `cmp` ends the build there. A
+  dependency either crate gains is held by the lock file: the listing holds each package once, so a
+  dependency on a package it already names with the features it lists, such as `quote`, leaves every line as
+  it stood. Ahead of the filters the function `depends` reads each crate's dependencies as Cargo resolves
+  them under the tracked `Cargo.lock`: one `cargo tree --locked` on the crate, over every target and feature
+  and over normal, build and dev edges, so the read is of the lock as Cargo reads it, whatever its spelling.
+  It drops the crate's own row and the mark of a repeated row and takes each remaining row once, whole. A row
+  is a package as the `cargo tree` of Cargo 1.99.0 printed it in the runs made for this text: its name and
+  version and, for a package from a path or a Git revision, its source in parentheses; a package from
+  crates.io printed none, and no run was made with a package from another registry. The block compares
+  those rows with the reviewed set, which this text states as literals: none for `unit-test-attribute`, and
+  `libc v0.2.191` and `loom v0.7.2`, both from crates.io, for `kept-threads`, as the tracked `Cargo.lock`
+  resolved them when the set was reviewed. It reads no expected value from the tree's own lock file. The
+  block ends where either crate resolves with another row, a package of an allowed name at another version
+  or from another source included, and it prints the crate and the rows it read. A crate that the
+  listing does not name is skipped. A change that ends the block here asks a ruling of its own: another
+  version, path or feature of either crate, a third crate's line, or another dependency of either crate,
+  by name, version or source.
+  A kind's first build writes its whole listing as the kind's, and a further
+  tree of the start form compares its whole listing with that file.
+- A `cmp` that fails means the later tree's manifests or its tracked lock file change a package of the
+  executable's closure, its source or its features, so that tree cannot be built under the kind's set. Such a
+  candidate is built only by a ruling that names each line that differs.
+- Each build ends with three SHA-256 values: the kept file `start-form.lock`, the tree's own lock file (the
+  same bytes in a start tree, the tracked file in a later tree) and the kind's listing, `closure.txt`. A later
+  build prints two digests of a listing: at its start the digest of its own whole listing, beside its commit,
+  and at its end the digest of the kind's listing, which the kind's first build wrote. Whoever starts a
+  measured run records the tree's lock digest beside the executable's; the command's own `RECORD` holds the
+  executable's. A kind's first build fixes `start-form.lock`. The kind's listing's digest is the one that
+  must be equal between the builds of one kind, on one host and on two; a later tree's whole listing reads
+  another digest where it holds a named line beyond the kind's listing.
+- Each `--no-run` build prints the path of its test executable, and the block reads the path from that output
+  and ends where it reads none or more than one. The executable built with the lane's values is the one whose
+  plain cases run with the checks on. The measure build writes the path the `--release` build wrote, so when a
+  block ends the target directory's `--release` test executable is the measure build's, and a later ordinary
+  `--release` build there compiles the crate again. The block copies the measure executable into `$kind` under
+  a fresh name and probes that file. A block that ends ahead of the rename removes the file, so a refused
+  probe puts no file under the final name, and an earlier copy of that name stays as it stood. Behind a pass
+  it takes the file's SHA-256 and, behind the binder's build and the second read, renames the file to
+  `$kind/measure-<T>-<H>`, with `<T>` the full commit of the tree built and `<H>` the full commit whose recipe
+  ran (the start commit and `head` in the first block, the checkout's `HEAD` twice in a later build), in place
+  of an earlier copy of that name, and prints that SHA-256 beside the name.
+- Ahead of the first rename the block takes the three SHA-256 values it prints at its end, and ahead of each
+  read of `$kind/start-form.lock` and `$kind/closure.txt` it ends where the name is a link or no regular file,
+  so a later build ends ahead of both renames where either is missing. It ends where a final name stands as
+  a link or as anything but a regular file. Where an earlier measure copy stands, the
+  block keeps it under a fresh name in `$kind` while it renames. From the line ahead of that keep to the
+  pair file's rename the block ignores `HUP`, `INT`, `QUIT`, `TERM`, `USR1`, `USR2`, `ALRM`, `VTALRM`, `PROF`,
+  `XCPU`, `XFSZ` and `PIPE`, and the commands it starts there inherit that, so an interrupt sent to the
+  block's process group ends neither the block nor a rename's child there; an `INT` that reaches the shell
+  alone does not end bash while a child runs. Behind that rename and the
+  trap's disarm it restores the twelve, ahead of the lines that print the digests, so a block held at its
+  output ends at a signal. Where the block ends between the two
+  renames by a failed rename, the `EXIT` trap puts that earlier measure copy
+  back under its final name, or removes the new copy where none stood, so the two final names hold the
+  copies of one build or the entries that stood. Where putting it back
+  fails too, the earlier measure copy stays in `$kind` under its fresh name. Behind both renames the block
+  writes the pair's two digests into `$kind/pair-<T>-<H>.sha256`, in the form of `sha256sum` with the two
+  final names relative to `$kind`, staged under a fresh name and renamed last. Where the two final names
+  and that file stand at a block's tail, the block runs `sha256sum -c` on it, prints what it finds and goes
+  on, since its renames replace the pair.
+- A signal outside that list that ends the shell between the first rename and the pair file's rename can
+  leave the final names with copies of two builds, without the earlier measure copy, or beside the pair
+  file of an earlier pair. What each signal does was observed in one run a signal, on one aarch64 Linux
+  host under bash 5.2.15, with the signal sent to the shell alone while a rename's child waited. There,
+  for `ILL`, `TRAP`, `ABRT`, `BUS`, `FPE`, `SEGV` and `SYS` bash ran the `EXIT`
+  trap while the rename's child still ran, so that rename can land behind the trap's put-back. `KILL`, and a
+  signal whose default action ends the shell with no trap, there `STKFLT`, `IO`, `PWR` and the real-time
+  signals, put nothing back and removed nothing, and the rename's child finished. A signal that reaches a
+  child as well can end that child or fail its command. A loss
+  of power can do the same and can lose a rename that had returned: the block syncs neither the files nor
+  `$kind`. The block's commands promise no state of `$kind` behind such an end; a reader relies on the
+  check of the section "Reading a pair" alone.
+- The copy is the executable a measured run starts, by its ignored case
+  `storage::device::spdk::hardware_tests::cell::measure::measure`, and a run counts where its record's
+  `executable_sha256` equals the printed digest and its `warm.install_run` reads 1048576. The same copy is the
+  executable the device-tests check of the cell stack runs its case from and whose digest its proof holds; the
+  ordinary `--release` test executable is named in no gate file that runs the cache.
+- Each block also builds the binder, `kestrike-bind`, in its tree under that tree's lock file: the device-tests check
+  of the cell stack binds with the binder of the same tree as the test executable, since the binding record's
+  form differs between the start commit and the head. The block reads the binder's path from that build's own
+  artifact record and ends where it reads none or more than one, or a path that the record writes with an
+  escape, and names the count it read. It copies the binder into `$kind` under a fresh name, takes that file's
+  SHA-256 and, behind the second read, renames it to `$kind/bind-<T>-<H>` beside the measure copy of the same
+  two commits, in place of an earlier copy of that name, and prints that SHA-256 beside the name. That copy is
+  the binder the device-tests check binds with, so a later build that writes the target directory leaves it as
+  it stood. The copy is taken behind the binder build's exit: a build that writes the same target directory
+  between the two is not seen.
 - The `cell::` cases pass in both builds of the start checkout, and the listing of the ignored cases names
-  six: `commands::check`, `commands::fill`, `commands::owner`, `commands::start`, `commands::stop` and
-  `measure::measure`. The test files of `cell/` name the binding file's own items, so the same text
-  runs over either form.
+  seven: `commands::check`, `commands::fill`, `commands::owner`, `commands::start`, `commands::stop`,
+  `measure::built_at_the_shipped_tick` and `measure::measure`. A later tree's ignored listing may hold cases
+  the start form lacks. The test files of `cell/` name the binding file's
+  own items, so the same text runs over either form.

@@ -5,6 +5,7 @@
 mod command;
 mod descriptors;
 mod inputs;
+mod manifests;
 mod reference;
 
 use std::ffi::{OsStr, OsString};

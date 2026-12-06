@@ -413,26 +413,7 @@ fn answered(calls: &[libc::c_long], verdict: u32) {
     }
     filter.push(statement(libc::BPF_RET, libc::SECCOMP_RET_ALLOW));
     filter.push(statement(libc::BPF_RET, verdict));
-    let program = libc::sock_fprog {
-        len: u16::try_from(filter.len()).unwrap(),
-        filter: filter.as_mut_ptr(),
-    };
-    let (set, unused): (libc::c_ulong, libc::c_ulong) = (1, 0);
-    let (mode, flags): (libc::c_long, libc::c_long) = (libc::SECCOMP_SET_MODE_FILTER.into(), 0);
-    // SAFETY: `PR_SET_NO_NEW_PRIVS` takes no memory argument. `program`
-    // points at `filter`, and both live through the `seccomp` call, during
-    // which the kernel copies the statements.
-    let (unprivileged, installed) = unsafe {
-        (
-            libc::prctl(libc::PR_SET_NO_NEW_PRIVS, set, unused, unused, unused),
-            libc::syscall(libc::SYS_seccomp, mode, flags, &raw const program),
-        )
-    };
-    assert_eq!(unprivileged, 0, "premise: this thread sets no_new_privs");
-    assert_eq!(
-        installed, 0,
-        "premise: this thread installs a seccomp filter"
-    );
+    crate::seccomp::install(&filter, 0);
 }
 
 fn failed_spawn() -> (std::io::ErrorKind, String, u64) {
