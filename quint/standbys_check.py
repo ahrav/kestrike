@@ -898,8 +898,10 @@ ITEM = re.compile(r"  (pure val|pure def|action|def|val|type|var|const) (\w+)")
 # The items a case's instance drops when nothing the case checks names them. Constants, types and variables stay.
 PRUNABLE = ("action", "def", "val", "pure def")
 WORD = re.compile(r"[A-Za-z_]\w*")
-# A string or a comment of the model. A brace inside one is text and opens or closes nothing.
-QUOTED = re.compile(r'"[^"]*"|//[^\n]*|/\*.*?\*/', re.DOTALL)
+# A string or a comment of the model. A brace inside one is text and opens or closes nothing. A match that is a
+# quote alone or `/*` alone is the opening of a string or of a block comment that has no end in the text: one with
+# an end is longer.
+QUOTED = re.compile(r'"[^"]*"|//[^\n]*|/\*.*?\*/|"|/\*', re.DOTALL)
 
 
 def entries(case):
@@ -919,11 +921,28 @@ def items(text, case_name):
     two spaces of indentation, or, after an item's opening line, a line of that item's body: one indented past two
     spaces or one that starts with `  }`, which closes the body of an item that holds an open brace, so no body line
     follows it. An item holds an open brace while its opening line and the body lines after it count more `{` than
-    `}`, the braces inside a string or a comment left out. Any other nonblank line raises ValueError, as do a doc
-    comment that no item follows, a line that closes a brace its item does not hold open and an item that ends with
-    a brace open."""
+    `}`, the braces inside a string or a comment left out. A string ends at the next quote and a block comment at the
+    next `*/`, on whatever line that stands. One that has no end raises ValueError, and so does one that continues
+    onto a nonblank line that is not indented past two spaces, so no doc comment, opening line or closing line
+    begins inside a string or a comment, and every line one continues onto is blank or a body line. Any other
+    nonblank line raises ValueError, as do a doc comment that no item follows, a line that closes a brace its item
+    does not hold open and an item that ends with a brace open."""
     lines = text.split("\n")
-    bare = QUOTED.sub(lambda quoted: re.sub("[{}]", " ", quoted[0]), text).split("\n")
+
+    def blanked(quoted):
+        span = quoted[0]
+        if span in ('"', "/*") or "\n" in span:
+            at = text.count("\n", 0, quoted.start())
+            if span in ('"', "/*"):
+                raise ValueError(f"{case_name}: the model holds a string or a block comment that has no end: "
+                                 f"{lines[at]!r}")
+            for line in lines[at + 1:at + 1 + span.count("\n")]:
+                if line.strip() and not line.startswith("   "):
+                    raise ValueError(f"{case_name}: the model holds a string or a block comment that continues onto "
+                                     f"a line not indented past two spaces: {line!r}")
+        return span.replace("{", " ").replace("}", " ")
+
+    bare = QUOTED.sub(blanked, text).split("\n")
     last = max(at for at, line in enumerate(lines) if line == "}")
     first = next(at for at, line in enumerate(lines) if line.startswith("module ")) + 1
     found, block, opened, closed, depth = [], [], None, False, 0

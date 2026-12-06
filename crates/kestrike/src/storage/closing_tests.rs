@@ -1068,10 +1068,20 @@ fn the_attached_pair_reads_and_sets_only_while_live() {
         None,
         "the pair reads behind the verdict"
     );
+    assert_eq!(
+        storage.with_suffix_attached(|_, pair| pair),
+        Ok(None),
+        "the pair a suffix closure takes reads behind the verdict"
+    );
     storage
         .set_block_write(super::device::BlockWrite::Sealed)
         .unwrap();
     assert_eq!(storage.attached_pair(), Some((shard, 9)));
+    assert_eq!(
+        storage.with_suffix_attached(|_, pair| pair),
+        Ok(storage.attached_pair()),
+        "a suffix closure takes the pair `attached_pair` reads"
+    );
     storage.close();
     for _ in 0..6 {
         service_all(&storage);

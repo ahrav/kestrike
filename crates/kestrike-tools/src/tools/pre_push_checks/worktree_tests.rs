@@ -1,8 +1,9 @@
 use std::io::Cursor;
 
 use super::{
-    Entries, Exposure, Gap, Kernel, Mapping, Reading, Root, Status, Taken, Unusable, Walk, barred,
-    exposed, letters, mapping, placed, planted, remapped, taken, unrunnable, walked, writable,
+    Entries, Exposure, Gap, Kernel, Mapping, Reading, Root, Status, Taken, Unusable, Walk, advice,
+    barred, exposed, letters, mapping, placed, planted, remapped, taken, unrunnable, walked,
+    writable,
 };
 use crate::hook::{Check, ORDER};
 
@@ -619,6 +620,7 @@ fn off_linux_each_linux_only_row_is_skipped_with_its_line() {
                 Check::HostStop
                     | Check::Gameday
                     | Check::Suite
+                    | Check::TlaCheck
                     | Check::Replay
                     | Check::Links
                     | Check::LinksSelfTest
@@ -642,6 +644,11 @@ fn off_linux_each_linux_only_row_is_skipped_with_its_line() {
         line,
         "the suite tool's cases run on Linux alone, so this host runs none of them"
     );
+    let line = unrunnable(Check::TlaCheck, false).expect("the row is skipped off Linux");
+    assert_eq!(
+        line,
+        "the hook runs the TLC runner library's cases on Linux alone, so this host runs none of them"
+    );
     let line = unrunnable(Check::Replay, false).expect("the row is skipped off Linux");
     assert_eq!(
         line,
@@ -658,6 +665,27 @@ fn off_linux_each_linux_only_row_is_skipped_with_its_line() {
         "the links check's cases run on Linux alone, so this host runs none of them; the workspace \
          job runs them with every case of the crate once its workflow is enabled, and no CI job runs \
          them until then"
+    );
+}
+
+/// The row of the TLC runner library's cases alone carries a sentence for its failure.
+#[test]
+fn the_tlc_library_s_row_alone_carries_advice_for_its_failure() {
+    for row in ORDER {
+        assert_eq!(
+            advice(row.check).is_some(),
+            row.check == Check::TlaCheck,
+            "{:?}",
+            row.check
+        );
+    }
+    let line = advice(Check::TlaCheck).expect("the row carries advice");
+    assert_eq!(
+        line,
+        "a change of tla/check.py records each *_recorded.json under \
+         crates/kestrike-tools/src/tla_check/ again, with the recorder that document's head holds \
+         under command (python3 -I -B, from the top of a clean checkout); where a row's answer \
+         changes, the Rust module owes the same change in this pull request"
     );
 }
 
@@ -3259,7 +3287,11 @@ fn a_tip_stands_under_the_checkout_only_for_a_cargo_row_that_runs_on_this_host()
     for row in ORDER {
         let cargo = matches!(
             row.check,
-            Check::HostStop | Check::Gameday | Check::Suite | Check::LinksSelfTest
+            Check::HostStop
+                | Check::Gameday
+                | Check::Suite
+                | Check::LinksSelfTest
+                | Check::TlaCheck
         );
         assert_eq!(placed(row.check, true), cargo, "{:?}", row.check);
         assert!(!placed(row.check, false), "{:?}", row.check);

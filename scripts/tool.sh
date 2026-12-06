@@ -42,8 +42,8 @@ prepare() {
   # and which would end it at a failed assignment to a readonly variable. The check reads the first line
   # of what is left for each name in turn and stops at the first name whose attributes it refuses, so a
   # line it reads is never text of a value. A line that is no record of its name is a failed read. Both
-  # loops take each name from the positional parameters by its number, and compare the one name the
-  # launcher leaves alone with `[`, which reads letters exactly.
+  # loops use positional parameters to preserve each variable name's spelling. Both loops exempt only
+  # `CARGO_BUILD_JOBS`, even when `nocasematch` is set: prefix removal matches case under that option.
   set -- RUSTUP_HOME CARGO_HOME RUSTUP_TOOLCHAIN RUSTUP_AUTO_INSTALL RUSTFLAGS CARGO_ENCODED_RUSTFLAGS \
     RUSTDOCFLAGS CARGO_ENCODED_RUSTDOCFLAGS RUSTDOC RUSTC RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER \
     CARGO_BUILD_BUILD_DIR "${!CARGO_PROFILE_@}" "${!CARGO_BUILD_@}" "${!CARGO_TARGET_@}" ||
@@ -51,14 +51,14 @@ prepare() {
   value=$(
     set +e
     for ((at = 1; at <= $#; at++)); do
-      if [ "${!at}" != CARGO_BUILD_JOBS ]; then
+      if [[ -n ${!at#CARGO_BUILD_JOBS} ]]; then
         printf -v "${!at}" ''
         builtin declare -p "${!at}"
       fi
     done 2>/dev/null
   ) || true
   for ((at = 1; at <= $#; at++)); do
-    if [ "${!at}" != CARGO_BUILD_JOBS ]; then
+    if [[ -n ${!at#CARGO_BUILD_JOBS} ]]; then
       line=${value%%[=$'\n']*}
       value=${value#*$'\n'}
       [[ $line == 'declare -'+([![:space:]])" ${!at}" ]] ||
@@ -188,11 +188,12 @@ prepare() {
     wrapper=/usr/bin/env
   fi
 
-  # The loop takes each name from the positional parameters by its number, as the attribute check does,
-  # so the name it unsets is the name bash listed.
+  # Direct positional lookup preserves the spelling of each name Bash listed. The loop exempts only
+  # `CARGO_BUILD_JOBS`, by the attribute check's test: prefix removal matches case even with
+  # `nocasematch` set, and Bash evaluates `[[` as shell syntax before function lookup.
   set -- "${!CARGO_PROFILE_@}" "${!CARGO_BUILD_@}" "${!CARGO_TARGET_@}"
   for ((at = 1; at <= $#; at++)); do
-    [[ ${!at} == CARGO_BUILD_JOBS ]] || unset "${!at}"
+    [[ -z ${!at#CARGO_BUILD_JOBS} ]] || unset "${!at}"
   done
   unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS RUSTDOCFLAGS CARGO_ENCODED_RUSTDOCFLAGS RUSTDOC
   # The full name `<pin>-<host>`, which the list showed, names the toolchain directory that Cargo reads

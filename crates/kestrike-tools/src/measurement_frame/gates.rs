@@ -6,6 +6,13 @@
 //! ungated line declares the target. A crate root ends a walk as ungated. Each recursive call adds
 //! a distinct file to the trail, and a trail of [`DEPTH`] files ends the walk with a fault.
 //!
+//! The walk above a declaring file can return a refusal, whatever its reason: no file declares that
+//! file, or a file on its own walk cannot be read or listed. Such a file places nothing. The walk
+//! keeps the first such refusal it meets and reads on: one ungated line of a placed file answers
+//! ungated, and where none is found the kept refusal is the answer. A file directly above the target
+//! that cannot itself be read or listed refuses the target at once; the refusal of a file beside the
+//! target that cannot is kept the same way.
+//!
 //! A [`Place`] holds a path's text as its caller spelled it. The walk compares places, looks names
 //! up among the tracked names, matches a module's name against the lister's rows and writes its
 //! sentences by that text, and encodes a place to bytes for `lstat` and the open alone. A tracked
@@ -271,11 +278,14 @@ fn declares_path(text: &Text, name: &[u8]) -> bool {
 /// above it hold no `mod` line that declares it, or no file stands above it and it is no crate
 /// root. `gates` builds `Absent` at those two ends alone and only for the target that no trail
 /// stands below, after `gates` has listed the tracked regular files above that target, scanned
-/// the tracked regular `.rs` files beside a target other than `mod.rs`, and kept no refusal.
+/// the tracked regular `.rs` files beside a target other than `mod.rs`, and kept no refusal of
+/// the walk above a declaring file or of that scan. A kept refusal is the answer in place of an
+/// absence end, as `Other`.
 /// `Undecoded` holds the
 /// refusal `decoded` wraps when a file above a walked file, or beside one where [`PATHED`] matches,
-/// is not UTF-8. The walk propagates `Undecoded` immediately from any depth: the scan of the
-/// files beside, which retains a sibling's parent-walk refusal, returns `Undecoded` instead.
+/// is not UTF-8. The walk propagates `Undecoded` immediately from any depth: the loop over the
+/// declaring files above and the scan of the files beside, which each retain a parent-walk
+/// refusal, return `Undecoded` instead.
 /// `Other` holds every other refusal and every fault. Either absence end yields `Other` when the
 /// walk is recursive.
 ///
@@ -427,6 +437,7 @@ impl Walk<'_> {
             }
         }
         let mut gates = Vec::new();
+        let mut unplaced = None;
         for (parent, file) in &parents {
             if files(below).any(|passed| passed == parent) {
                 continue;
@@ -438,6 +449,8 @@ impl Walk<'_> {
                 let content = self.decoded(parent, &data)?;
                 self.declarations(parent, content)?
             };
+            let mut found = Vec::new();
+            let mut refused = None;
             for row in rows.iter() {
                 if *row.kind() != "module"
                     || !declares_module(row.text().as_bytes(), name.as_bytes())
@@ -445,17 +458,33 @@ impl Walk<'_> {
                     continue;
                 }
                 if *row.build() == "gated" {
-                    gates.push(true);
+                    found.push(true);
                     continue;
                 }
-                gates.push(self.gates(parent, Some(&walked))?);
+                match self.gates(parent, Some(&walked)) {
+                    Ok(gate) => found.push(gate),
+                    Err(Stopped::Other(error)) if error.kind() == Kind::Refused => {
+                        refused = Some(error);
+                        break;
+                    }
+                    Err(stopped) => return Err(stopped),
+                }
+            }
+            match refused {
+                Some(error) => {
+                    unplaced.get_or_insert(error);
+                }
+                None => gates.extend(found),
             }
         }
-        if gates.iter().all(|gate| *gate)
-            && target.name() != "mod.rs"
-            && !self.beside(&walked, &mut gates)?
-        {
+        if !gates.iter().all(|gate| *gate) {
             return Ok(false);
+        }
+        if target.name() != "mod.rs" && !self.beside(&walked, &mut gates, &mut unplaced)? {
+            return Ok(false);
+        }
+        if let Some(error) = unplaced {
+            return Err(error.into());
         }
         let absent = |refusal| match below {
             None => Stopped::Absent(refusal),
@@ -483,12 +512,17 @@ impl Walk<'_> {
                 " declares it, and it is no crate root"
             ))));
         }
-        Ok(!gates.is_empty() && gates.iter().all(|gate| *gate))
+        Ok(!gates.is_empty())
     }
 }
 
 impl Walk<'_> {
-    fn beside(&mut self, walked: &Trail<'_>, gates: &mut Vec<bool>) -> Result<bool, Stopped> {
+    fn beside(
+        &mut self,
+        walked: &Trail<'_>,
+        gates: &mut Vec<bool>,
+        unplaced: &mut Option<Refusal>,
+    ) -> Result<bool, Stopped> {
         let target = walked.file;
         let folder = target.parent();
         let listed = Arc::clone(&self.listed);
@@ -497,7 +531,6 @@ impl Walk<'_> {
             .and_then(|_| names_in(&listed, &self.root, &folder));
         let rust = Text::from(".rs");
         let file_name = target.name();
-        let mut unplaced = None;
         for sibling in names
             .into_iter()
             .flatten()
@@ -558,7 +591,7 @@ impl Walk<'_> {
                 return Ok(false);
             }
         }
-        unplaced.map_or(Ok(true), |error| Err(error.into()))
+        Ok(true)
     }
 }
 
@@ -582,14 +615,15 @@ impl Walk<'_> {
 /// is not UTF-8 among the files the walk decodes. For `target` and each declaring file it recurses
 /// into, the walk decodes every tracked candidate above that file, declaring or not, and each file
 /// beside it that [`PATHED`] matches; the walk reads the files beside a file other than `mod.rs`
-/// while every declaring line above it is gated. A refusal of a file above ends that file's walk
-/// at once. A file that is not UTF-8 ends the whole walk at once, whether the target's own walk
-/// decodes it or the walk above a file beside does, ahead of any refusal a scan kept. A scan of
-/// the files beside keeps the first other refusal it meets of a read, of the lister or of the
-/// walk above a file beside, and returns that refusal if the scan
-/// finishes with every placement gated. If the scan encounters a fault first, it returns the
-/// fault. `<path>` is the file's path below `sources.root()`, and `<offset>` is the length of its
-/// longest UTF-8 prefix.
+/// while every declaring line above it is gated. A refusal of the read or of the lister of a file
+/// above ends that file's walk at once. A file that is not UTF-8 ends the whole walk at once,
+/// whether the target's own walk decodes it, the walk above a declaring file does or the walk
+/// above a file beside does, ahead of any refusal the walk kept. The walk keeps the first other
+/// refusal it meets of the walk above a declaring file, of the read or the lister of a file
+/// beside, or of the walk above a file beside, and reads on: an ungated line of a placed file
+/// answers `Ok(false)`, and the walk returns the kept refusal when it finishes with every
+/// placement gated. If the walk encounters a fault first, it returns the fault. `<path>` is the
+/// file's path below `sources.root()`, and `<offset>` is the length of its longest UTF-8 prefix.
 /// It returns a fault when `target` is outside the root, when the walk is deeper than [`DEPTH`]
 /// modules, when `lstat` fails with an error other than `ENOENT`, `ENOTDIR`, `EBADF`, `ELOOP` or a
 /// NUL byte in the path, when the lister or the runner of Git's listing faults, and when the walk's

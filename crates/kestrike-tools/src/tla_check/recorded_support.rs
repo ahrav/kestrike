@@ -201,6 +201,45 @@ pub(super) fn replay(
     count
 }
 
+/// The spelling Python's `repr` gives a code point that Unicode 13.0 leaves unassigned: `\u` and four
+/// hexadecimal digits up to U+FFFF, `\U` and eight above it.
+fn escape_of(code: char) -> String {
+    let point = u32::from(code);
+    if point < 0x10000 {
+        format!("\\u{point:04x}")
+    } else {
+        format!("\\U{point:08x}")
+    }
+}
+
+/// `unescaped` reads `written`, the `repr` of a Python text, a tuple or a list with the fixed words of a
+/// sentence around it, as [`crate::text::Text::repr`] writes each code point of `codes`: an escape of
+/// the code point behind an even count of backslashes becomes the code point, and one behind an odd
+/// count follows a backslash that `repr` doubled and stays verbatim. A caller passes the part of a
+/// sentence that stands clear of the texts a refusal writes verbatim, such as a case's name.
+pub(super) fn unescaped(written: &str, codes: &[char]) -> String {
+    let mut text = written.to_owned();
+    for &code in codes {
+        let escape = escape_of(code);
+        let mut turned = String::with_capacity(text.len());
+        let mut rest = text.as_str();
+        while let Some(at) = rest.find(&escape) {
+            let before = &rest[..at];
+            let slashes = before.len() - before.trim_end_matches('\\').len();
+            turned.push_str(before);
+            if slashes.is_multiple_of(2) {
+                turned.push(code);
+            } else {
+                turned.push_str(&escape);
+            }
+            rest = &rest[at + escape.len()..];
+        }
+        turned.push_str(rest);
+        text = turned;
+    }
+    text
+}
+
 pub(super) fn value(text: &str) -> Value {
     Value::String(Text::from(text))
 }

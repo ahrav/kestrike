@@ -1491,7 +1491,10 @@ pub(crate) fn handoff_witnesses(report: &super::Report) -> Vec<(bool, &'static s
     let changed =
         (report.hosts.role_changes.iter()).any(|&(_, of, host)| of == shard && host == to);
     let arm = (report.volumes.arm.iter()).any(|&(of, host, _)| of == shard && host == to);
-    let last = report.shards[shard as usize - 1].recoveries.last();
+    // A report that holds no row of the handed shard, or of a shard its histories name, reads no recovery and no
+    // neighbour offer there: the witness that reads it is unreached.
+    let row_of = |shard: u32| super::hosts::row_of(report, shard);
+    let last = row_of(shard).and_then(|row| row.recoveries.last());
     let full = last.is_some_and(|last| {
         last.host.get() == to
             && last
@@ -1502,7 +1505,7 @@ pub(crate) fn handoff_witnesses(report: &super::Report) -> Vec<(bool, &'static s
         let owned = versions
             .first()
             .is_some_and(|first| first.owner.get() == from);
-        owned && of.get() != shard && report.shards[of.get() as usize - 1].neighbour.offered > 0
+        owned && of.get() != shard && row_of(of.get()).is_some_and(|row| row.neighbour.offered > 0)
     });
     let verified = (log.states.iter())
         .any(|&(round, _, state, _)| round > transfer.round && state == State::Idle);
@@ -1517,7 +1520,7 @@ pub(crate) fn handoff_witnesses(report: &super::Report) -> Vec<(bool, &'static s
 /// The handed shard's recovery after `transfer`: its last recovery, when that one stands at a tenure above the tenure
 /// that the request the sink handed to the outgoing owner binds. The boot tenure's recovery, and any recovery that
 /// came before the request was handed, stand at or below that tenure, whichever host ran them, and a report whose
-/// sink handed the outgoing owner no request it took has none.
+/// sink handed the outgoing owner no request it took has none, as a report that holds no row of the shard has none.
 fn recovered_after<'r>(
     report: &'r super::Report,
     transfer: &Transfer,
@@ -1525,7 +1528,7 @@ fn recovered_after<'r>(
     let handed = (report.waves.handed.iter()).find(|handed| {
         handed.taken && (handed.host, handed.shard) == (transfer.from, transfer.shard)
     })?;
-    let recoveries = &report.shards[transfer.shard as usize - 1].recoveries;
+    let recoveries = &super::hosts::row_of(report, transfer.shard)?.recoveries;
     (recoveries.last()).filter(|recovery| recovery.tenure > handed.tenure)
 }
 

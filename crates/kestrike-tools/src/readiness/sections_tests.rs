@@ -1022,3 +1022,62 @@ fn rested_digest_reports_the_first_fault_in_source_order() {
         "{found}"
     );
 }
+
+/// The address in a tag's `href` resolves with each line feed dropped. A name of the README with a
+/// line feed inside it, as a character reference or as written, cites the whole README, so the
+/// entry's digest covers every byte of it.
+#[test]
+fn a_readme_name_with_a_line_feed_inside_it_cites_the_whole_readme() {
+    for link in [
+        "Edit it as <a href=\"README.m&#10;d#editing-the-directory-file\">the README</a> states.\n",
+        "Edit it as <a href=\"README.m\nd#editing-the-directory-file\">the README</a> states.\n",
+    ] {
+        let cited = cited_anchors(link).expect("the link decodes");
+        assert_eq!(cited, BTreeSet::from([String::new()]), "{link:?}");
+    }
+    assert!(
+        cited_anchors("Edit it as README.m d.\n")
+            .expect("the text decodes")
+            .is_empty()
+    );
+}
+
+/// An anchor behind a code span leads no line, so the scan records none for it, and a README that
+/// holds one is outside the form in which a linked anchor resolves.
+#[test]
+fn an_anchor_behind_a_code_span_takes_the_readme_out_of_its_form() {
+    let shared = |first: &str| {
+        format!(
+            "# Runbooks\n\n{first}\n\nStep one.\n\n## Target\n\nStep two.\n\n## Other\n\nRead it.\n"
+        )
+    };
+    assert!(!sectioned(&shared("- `flag` <a id=\"target\"></a>")));
+    assert!(sectioned(&shared("- `flag` and no more")));
+}
+
+/// With each code span's two sides joined, the anchor behind a leading span leads its line, so the
+/// README forms sections in that reading and in no other. A tag that no reading takes for a leading
+/// anchor keeps the README out of form in both, and a README with no `<` is in form in both.
+#[test]
+fn a_readme_whose_anchor_follows_a_span_forms_sections_only_with_the_span_taken_out() {
+    let shared = |first: &str| {
+        format!("# Runbooks\n\n{first}\n\n## Gate\n\nStep one.\n\n## Other\n\nRead it.\n")
+    };
+    for first in ["`x`<a id=\"t\"></a>", "- `flag` <a id=\"target\"></a>"] {
+        assert!(!sectioned(&shared(first)), "{first}");
+        assert!(super::sectioned_joined(&shared(first)), "{first}");
+    }
+    // A README with a source's path on its last line, in form only with the span taken out.
+    let cited = "# Runbooks\n\n`x`<a id=\"t\"></a>\n\n## Gate\n\nStep one.\n\n## Other\n\nRun scripts/hit-gate.py.\n";
+    assert!(!sectioned(cited));
+    assert!(super::sectioned_joined(cited));
+    for (first, formed) in [
+        ("<a id=\"t\"></a>", true),
+        ("Step zero.", true),
+        ("`x`<b>bold</b>", false),
+        ("`x` and `<a id=\"t\"></a>", false),
+    ] {
+        assert_eq!(sectioned(&shared(first)), formed, "{first}");
+        assert_eq!(super::sectioned_joined(&shared(first)), formed, "{first}");
+    }
+}

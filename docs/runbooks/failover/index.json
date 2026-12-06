@@ -809,6 +809,16 @@
      "path": "crates/kestrike/src/failover/report/status/build.rs",
      "symbol": "pub fn finish",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/reconcile.rs",
+     "symbol": "fn unheld",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/plan.rs",
+     "symbol": "fn replacements",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -1677,6 +1687,41 @@
     {
      "path": "crates/kestrike/src/failover/zone_loop/plan.rs",
      "symbol": "fn assess",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/plan.rs",
+     "symbol": "pub(crate) fn pending",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/plan.rs",
+     "symbol": "fn replacements",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/plan.rs",
+     "symbol": "pub(crate) fn hold_due",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/reconcile.rs",
+     "symbol": "fn unheld",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/store/client.rs",
+     "symbol": "pub(crate) fn flip",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/volume/authority.rs",
+     "symbol": "pub(super) fn authority_terminal",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/identity.rs",
+     "symbol": "pub fn decode",
      "sha256": null
     }
    ],

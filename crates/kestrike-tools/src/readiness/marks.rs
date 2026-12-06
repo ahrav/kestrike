@@ -3,7 +3,7 @@
 //! Each `LazyLock` compiles its pattern on first access.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 use std::sync::LazyLock;
 
@@ -173,8 +173,64 @@ fn outside(line: &str) -> Vec<&str> {
     parts
 }
 
-/// For each `(number, line)` of `shown`, the line's parts outside [`spans`] joined, or `None` where
-/// the line's code spans cannot be told; a later pair of a number replaces the earlier entry.
+/// Of a line's text with its spans' sides joined (`older`) and its text with the letter in each
+/// span's place (`lettered`), the one whose answers are the stricter for each user of the plain
+/// form: the first of the two that fails [`tagged`], else the first that fails [`bare`], else the
+/// one that holds `]:` where the other holds none, and `lettered` where the two agree. A text that
+/// satisfies [`bare`] satisfies [`tagged`], so the text returned fails each of the two that either
+/// text fails, and where both satisfy [`bare`] it holds `]:` where either does.
+fn stricter<'a>(older: String, lettered: Cow<'a, str>) -> Cow<'a, str> {
+    let older_stands = if !tagged(&lettered) {
+        false
+    } else if !tagged(&older) {
+        true
+    } else if !bare(&lettered) {
+        false
+    } else {
+        !bare(&older) || older.contains("]:") && !lettered.contains("]:")
+    };
+    if older_stands {
+        Cow::Owned(older)
+    } else {
+        lettered
+    }
+}
+
+/// Whether each line of `shown` that holds `<` has an entry of text in `rest`, the map
+/// [`unspanned`] gives for `shown`, and satisfies [`tagged`] with each span's two sides joined: the
+/// reading of a text's visible lines before a span took the letter.
+pub fn joined_tagged<'a>(
+    shown: impl IntoIterator<Item = (usize, &'a str)>,
+    rest: &BTreeMap<usize, Option<Cow<'a, str>>>,
+) -> bool {
+    shown.into_iter().all(|(at, line)| {
+        !line.contains('<')
+            || rest.get(&at).is_some_and(Option::is_some) && tagged(&outside(line).concat())
+    })
+}
+
+/// [`unspanned_beside`] over `shown` with no line led by a fence run.
+pub fn unspanned<'a>(
+    shown: impl IntoIterator<Item = (usize, &'a str)>,
+) -> BTreeMap<usize, Option<Cow<'a, str>>> {
+    unspanned_beside(shown, &BTreeSet::new())
+}
+
+/// For each `(number, line)` of `shown` whose number is outside `runs`, the line's parts outside
+/// [`spans`] joined by the letter `x`, one for each span, or `None` where the line's code spans
+/// cannot be told; a later pair of a number replaces the earlier entry. The page shows a span as
+/// code between the texts on its two sides, and the letter keeps them apart: the two form no link
+/// and no definition across the span, and an anchor behind a span that leads a line leads nothing.
+///
+/// A line whose number is in `runs` gets no entry. It continues the run of lines it stands in,
+/// makes that run read again, and keeps what the run holds of [`bare`] for the lines above it.
+///
+/// A line is read only where both readings of its spans read it. What [`spans`] takes for a code
+/// span may be no code on the page, where a definition, a table's cells or a raw HTML block is read
+/// ahead of it, and there the texts on its two sides meet. So where the text with the letter and the
+/// text with the span's two sides joined differ in plain form, the line's entry is the stricter of
+/// the two ([`stricter`]): a user that asks [`bare`], [`tagged`] or whether the text holds `]:`
+/// gets the refusal of either reading.
 ///
 /// A run of lines ends ahead of a line whose number does not follow the previous number by one, and
 /// at a line of spaces and tabs alone, which starts the next run. Once a run is unread, each of its
@@ -183,12 +239,17 @@ fn outside(line: &str) -> Vec<&str> {
 /// [`bare`] rejects a part before a span, or where such a part ends inside a web address (`://` or
 /// `www.` in any case, followed by no space, tab, line feed, vertical tab, form feed or carriage
 /// return) or inside a footnote's label (`[^` followed by no `]`).
-pub fn unspanned<'a>(
+pub fn unspanned_beside<'a>(
     shown: impl IntoIterator<Item = (usize, &'a str)>,
+    runs: &BTreeSet<usize>,
 ) -> BTreeMap<usize, Option<Cow<'a, str>>> {
     let mut rest = BTreeMap::new();
     let (mut last, mut loose, mut plain): (Option<usize>, bool, bool) = (None, false, true);
     for (at, line) in shown {
+        if runs.contains(&at) {
+            (last, loose) = (Some(at), false);
+            continue;
+        }
         if last.and_then(|last| last.checked_add(1)) != Some(at)
             || line.trim_matches([' ', '\t']).is_empty()
         {
@@ -204,7 +265,7 @@ pub fn unspanned<'a>(
         let text = if ahead.is_empty() {
             Cow::Borrowed(line)
         } else {
-            Cow::Owned(parts.concat())
+            Cow::Owned(parts.join("x"))
         };
         loose = loose
             || text.contains('`')
@@ -213,6 +274,11 @@ pub fn unspanned<'a>(
                 .iter()
                 .any(|part| !bare(part) || ADDRESS.is_match(part) || FOOTNOTE.is_match(part));
         plain = plain && behind.iter().all(|part| bare(part));
+        let text = if ahead.is_empty() {
+            text
+        } else {
+            stricter(parts.concat(), text)
+        };
         rest.insert(at, (!loose).then_some(text));
     }
     rest

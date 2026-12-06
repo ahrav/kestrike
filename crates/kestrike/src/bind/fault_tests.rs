@@ -282,11 +282,12 @@ fn each_row_under_another_body_s_text_fails_by_its_own_name() {
         for wrong in [next.to_owned(), own.replacen('_', "", 1), String::new()] {
             let mut rows = CASES;
             rows[at].body = wrong.clone().leak();
-            let payload = std::panic::catch_unwind(|| check_pairing(&rows))
-                .expect_err("a row under another body's text is refused");
             let name = CASES[at].name;
+            let Err(payload) = std::panic::catch_unwind(|| check_pairing(&rows)) else {
+                panic!("{name}: check_pairing accepted the body text {wrong:?}")
+            };
             let text = format!("{name} runs the body {wrong} where its name reads {own}");
-            assert_eq!(payload.downcast_ref::<String>(), Some(&text));
+            assert_eq!(payload.downcast_ref::<String>(), Some(&text), "{name}");
         }
     }
 }

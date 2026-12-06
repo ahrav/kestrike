@@ -2261,3 +2261,136 @@ fn a_stand_in_that_cannot_log_its_start_runs_no_body() {
     assert_eq!(ran(&tool), (Some(97), String::new()));
     assert_eq!(starts(&log), ["tool"]);
 }
+
+/// A requirement of the README's check that one reading alone meets stays unmet. The README leads
+/// with a code span ahead of an anchor, so its visible lines handle fences only with the span taken
+/// out, and the check reads it twice. Its first section cites its anchored file inside a fenced
+/// block alone. With the path spelled with emphasis marks, the reading of every line as plain text
+/// cites the file and the reading with fences, which takes the fenced line as written, cites none:
+/// the sections list then anchors a source that the section does not cite. With the path as the
+/// `id` of a leading anchor it is the other way round, and the list is refused as well. With the
+/// path as written in the fence, both readings cite it and the list holds.
+#[test]
+fn a_listed_source_that_one_reading_alone_cites_is_refused() {
+    let rows = rows();
+    let row = named(
+        &rows,
+        "a list that anchors each cited source under its section",
+    );
+    let planted = planted(row);
+    let readme = readme_of(row.args.get("readme")).expect("the row's README is a text");
+    let cited = "The check is `scripts/hit-gate.py`.";
+    assert_eq!(readme.matches(cited).count(), 1);
+    let fenced = |path: &str| {
+        let block = format!("`x`<a id=\"t\"></a>\n\n~~~\n{path}\n~~~");
+        readme.replace(cited, &block)
+    };
+    let checked = |readme: &str| {
+        check_sections(
+            member(row.args, "sections"),
+            Some(readme),
+            &mut Seen::default(),
+            &mut built(&planted.root, &planted.tools),
+        )
+    };
+    let held = checked(&fenced("scripts/hit-gate.py")).expect("both readings cite the file");
+    assert!(held.contains_key(&Text::from("scripts/hit-gate.py")));
+    // The first path is cited by the plain reading alone, the second by the reading with fences alone:
+    // the `id` of a leading anchor is taken out ahead of the plain reading's match.
+    for path in [
+        "scripts/hit-*gate*.py",
+        "<a id=\"scripts/hit-gate.py\"></a>",
+    ] {
+        let refusal = checked(&fenced(path)).expect_err("one reading cites none");
+        assert_eq!(
+            refusal.sentence().to_string(),
+            "malformed runbook index: the sections list anchors scripts/hit-gate.py for section \
+             'runbooks' of docs/runbooks/failover/README.md, which cites no such source",
+            "{path}"
+        );
+    }
+}
+
+/// A README whose anchor stands behind a leading code span forms sections only with the span taken
+/// out. Its listed sections are then held to their extents as well as to the whole text: a source
+/// that another section alone cites leaves its section's requirement unmet, in a fenced block and
+/// outside one, and a section name the README lacks is refused. A list that names the citing section
+/// holds, and the sections returned span the whole README, as [`bound_sources`] reads them for a
+/// README outside the form.
+#[test]
+fn a_readme_that_forms_sections_only_with_a_span_taken_out_is_held_to_their_extents() {
+    let rows = rows();
+    let row = named(
+        &rows,
+        "a list that anchors each cited source under its section",
+    );
+    let planted = planted(row);
+    let path = "scripts/hit-gate.py";
+    let listed = |anchor: &str| {
+        json::parse(&format!(
+            "[{{\"anchor\": \"{anchor}\", \"sources\": [{{\"path\": \"{path}\", \"symbol\": \"def read_open\"}}]}}]"
+        ))
+        .expect("the list parses")
+    };
+    let checked = |anchor: &str, readme: &str| {
+        check_sections(
+            &listed(anchor),
+            Some(readme),
+            &mut Seen::default(),
+            &mut built(&planted.root, &planted.tools),
+        )
+    };
+    let led = "`x`<a id=\"t\"></a>";
+    let fence = format!("~~~\n{path}\nscripts/hit-*gate*.py\n~~~");
+    let lines = format!("{path}\nscripts/hit-*gate*.py");
+    let unmet = |anchor: &str| {
+        format!(
+            "malformed runbook index: the sections list anchors {path} for section '{anchor}' of \
+             {README}, which cites no such source"
+        )
+    };
+    // Under section B a fence holds the path and the path with emphasis marks; then the fence with
+    // the path alone, and the two lines outside a fence. Under section A a fence holds the path
+    // with emphasis marks and the path as the `id` of a leading anchor, ahead of a bare heading B;
+    // then the path's one line in the fence's place.
+    let ided = format!("~~~\nscripts/hit-*gate*.py\n<a id=\"{path}\"></a>\n~~~");
+    let refusals = [
+        ("a", format!("# A\n\n{led}\n\n# B\n\n{fence}\n")),
+        ("a", format!("# A\n\n{led}\n\n# B\n\n~~~\n{path}\n~~~\n")),
+        ("a", format!("# A\n\n{led}\n\n# B\n\n{lines}\n")),
+        ("b", format!("# A\n\n{led}\n\n{ided}\n\n# B\n")),
+        ("b", format!("# A\n\n{led}\n\n{path}\n\n# B\n")),
+    ];
+    for (anchor, readme) in &refusals {
+        let refusal = checked(anchor, readme).expect_err("another section alone cites the source");
+        assert_eq!(refusal.sentence().to_string(), unmet(anchor), "{readme:?}");
+    }
+    let third = |first: &str| {
+        format!("# Runbooks\n\n{first}\n\n## Gate\n\nStep one.\n\n## Other\n\nRun {path}.\n")
+    };
+    let refusal = checked("gate", &third(led)).expect_err("the other section cites the source");
+    assert_eq!(refusal.sentence().to_string(), unmet("gate"));
+    let refusal = checked("nowhere", &third(led)).expect_err("the README holds no such section");
+    assert_eq!(
+        refusal.sentence().to_string(),
+        format!(
+            "malformed runbook index: the sections list names sections ['nowhere'], which {README} \
+             does not hold"
+        )
+    );
+    // The control: the citing section is the listed one. Behind the span the README is one span
+    // for the sections returned; with the anchor leading its line it is in form, and the section
+    // keeps its extent.
+    for (first, span) in [(led, (0, 12)), ("<a id=\"t\"></a>", (8, 12))] {
+        let held = checked("other", &third(first)).expect("the listed section cites the source");
+        let (_, cited, declared) = &held[&Text::from(path)];
+        assert_eq!(cited, &[10], "{first}");
+        let found: Vec<(&str, usize, usize)> = declared
+            .iter()
+            .map(|(anchor, first, last, _)| {
+                (anchor.to_str().expect("an anchor is UTF-8"), *first, *last)
+            })
+            .collect();
+        assert_eq!(found, [("other", span.0, span.1)], "{first}");
+    }
+}
