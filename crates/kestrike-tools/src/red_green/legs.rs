@@ -35,7 +35,6 @@ use super::run::{
 use super::runner;
 use super::tree::{self, Entries};
 use crate::environ::{self, Environ};
-use crate::git;
 use crate::process::{self, FIRST_PAUSE, POLL as PAUSE, drain, joined};
 use crate::python;
 use crate::text::{Text, text};
@@ -310,17 +309,20 @@ impl<'a> Run<'a> {
             .expect("the lock is held before any leg")
             .try_clone()
             .map_err(|error| could_not_run(&error))?;
-        let mut command = git::command(&env, "python3");
+        let mut command = std::process::Command::new("python3");
         command
             .args(&argv)
             .current_dir(tree)
             .stdin(Stdio::from(lock))
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .stderr(Stdio::piped())
+            .env_clear();
+        environ::give(&mut command, &env);
         session(&mut command);
         let started = Instant::now();
         self.check()?;
-        let spawned = (self.facts.spawn)(&mut command);
+        let spawned = process::exec_last(&mut command, process::Environment::Cleared)
+            .and_then(|()| (self.facts.spawn)(&mut command));
         let mut child = match spawned {
             Ok(child) => child,
             Err(error) => {

@@ -1312,12 +1312,15 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "for first_hit_ms, the first counted hit carries a reading no earlier than check's reading ahead of its request and no later than check's reading at its receipt",
         "for refill_s, check read its clock at the last counted hit and every key whose last ledger line is a fill answers a counted hit",
         "that deadline bounds the admission of a step, and a step admitted ahead of it may complete behind it",
-        "the last start's end record is unreadable; behind a warm or cold open, the last start's owner has ended",
+        "the last start's end record is unreadable; behind a warm or cold open with a pattern record, the last start's owner has ended",
         "behind a refused open, a clean end record stands, the socket's probe fails or an owner listens and the connect fails",
         "no owner answers within the limit, the channel ends or a wait reaches the limit",
         "acknowledges a read or answers a refill with anything but an acknowledgment",
         "a ledger append fails",
-        "Behind a refused open, check reads the end record ahead of the ledger, so a clean end record ends check with the ledger as it stood",
+        "fill and check read the pattern record and the last start's end record ahead of the ledger, so each exit behind those reads leaves the ledger as it stood: fill's exit 1 behind a refused open or an ended owner, and check's exit 1 behind an unreadable end record, an ended owner or a clean end record beside a refused open",
+        "A ledger that the reader would refuse is not reached there",
+        "A status-0 end record counts toward stop's exit 0 only beside a warm or cold open record of the last start",
+        "Where stop ended no unit now and the last start's end record claims no clean stop, stop makes a final scan. In its final scan, stop reads the listed open records up to the first it refuses, including one its read finds gone.",
         "a check with no event, of a cut or of a replace finds its open under a session below the ledger's last line's",
         "a check of a cut or of a replace finds a pattern line under its open's session",
         "below 160 on a bound volume",
@@ -1331,6 +1334,8 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "An input file (the workload, the manifest, the peer's two files) whose path lies in the state directory or passes through an entry of it is refused with exit 2 by each command that reads it",
         "Behind a failed launch or wait, start releases the device only where its unit never started or is shown ended; else it releases nothing, names the unit and exits 1, and stop ends the unit and releases",
         "fill and check exit 2 where a record of the cycle that they read is refused: an open, end, tenure, took or ready record above the last start; the last start's start, open, tenure or ready record, an open record of the last start with no tenure record, and a warm or cold open with no ready record; and, where the last open names no owner file, a record of an earlier start",
+        "check exits 2 too behind a warm or cold open with no pattern record, which it reads ahead of the end record",
+        "fill and check exit 2 too where the pattern record that they read ahead of the ledger cannot be read or names another workload, seed or key count",
         "The unit's stop timeout is half of KESTRIKE_CELL_LIMIT_S: the owner drains for at most a quarter of the limit, which leaves it a quarter for its clean stop before the service manager kills it, and stop waits one whole limit for the unit's end",
     ] {
         assert!(unwrapped.contains(sentence), "{sentence}");
@@ -1467,6 +1472,18 @@ fn a_clean_stop_is_read_from_the_owner_file_note_or_the_last_tenures_end_record(
         ("another run", end_record(&other_run, 1, Ended::Clean)),
         ("another ordinal", end_record(base, 2, Ended::Clean)),
         (
+            "another cycle's pending text",
+            super::exercise::pending_end_record(&other_cycle, 1),
+        ),
+        (
+            "another run's pending text",
+            super::exercise::pending_end_record(&other_run, 1),
+        ),
+        (
+            "another ordinal's pending text",
+            super::exercise::pending_end_record(base, 2),
+        ),
+        (
             "no run and cycle",
             "{\"form\":1,\"ordinal\":1,\"status\":0}\n".to_owned(),
         ),
@@ -1478,8 +1495,21 @@ fn a_clean_stop_is_read_from_the_owner_file_note_or_the_last_tenures_end_record(
             "an end record of {what}"
         );
     }
+    cycle.publish("end", 1, &super::exercise::pending_end_record(base, 1));
+    assert_eq!(
+        clean(dir, 2, &second, base),
+        Ok(false),
+        "a pending clean end beside an accepted open"
+    );
     cycle.publish("end", 1, &clean_line);
     assert_eq!(clean(dir, 2, &second, base), Ok(true));
+    cycle.publish("end", 2, &super::exercise::pending_end_record(base, 2));
+    let third = noted(3, Opened::Cold, false);
+    assert_eq!(
+        clean(dir, 3, &third, base),
+        Ok(false),
+        "a pending clean end of the last tenure ahead of an older tenure's clean line"
+    );
     noted(2, Opened::Refused, false);
     cycle.publish("end", 2, &end_record(base, 2, Ended::Failed));
     let third = noted(3, Opened::Cold, false);
@@ -3738,6 +3768,18 @@ fn a_clean_end_record_with_no_accepted_open_or_with_no_start_is_refused_by_clean
             .is_err_and(|error| error.contains(unopened)),
         "a clean end record beside no open record: {no_open:?}"
     );
+    let pending = |ordinal| {
+        let text = super::exercise::pending_end_record(base, ordinal);
+        cycle.publish("end", ordinal, &text);
+    };
+    pending(1);
+    let no_open = read();
+    assert!(
+        no_open
+            .as_ref()
+            .is_err_and(|error| error.contains(unopened)),
+        "a pending clean end record beside no open record: {no_open:?}"
+    );
     ended(1, Ended::Failed);
 
     let accepted = super::owner::OpenRecord {
@@ -3761,6 +3803,14 @@ fn a_clean_end_record_with_no_accepted_open_or_with_no_start_is_refused_by_clean
             .as_ref()
             .is_err_and(|error| error.contains(unopened)),
         "a clean end record beside a refused open: {refused_open:?}"
+    );
+    pending(3);
+    let refused_open = read();
+    assert!(
+        refused_open
+            .as_ref()
+            .is_err_and(|error| error.contains(unopened)),
+        "a pending clean end record beside a refused open: {refused_open:?}"
     );
     ended(3, Ended::Failed);
 

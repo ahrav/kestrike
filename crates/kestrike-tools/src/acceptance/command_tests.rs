@@ -249,10 +249,18 @@ struct Ran {
     err: String,
 }
 
+/// `ran` runs `command` with the thread's limit lifted, so a case that needs a limit calls
+/// [`ran_within`].
 fn ran(top: &Path, args: &[String], sources: &mut Sources) -> Ran {
+    ran_within(usize::MAX, top, args, sources)
+}
+
+/// `ran_within` runs `command` alone with `limit` as the thread's limit and decodes the two
+/// streams after `limited` returns.
+fn ran_within(limit: usize, top: &Path, args: &[String], sources: &mut Sources) -> Ran {
     let args: Vec<OsString> = args.iter().map(OsString::from).collect();
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let exit = command(top, &args, sources, &mut out, &mut err);
+    let exit = limited(limit, || command(top, &args, sources, &mut out, &mut err));
     Ran {
         exit,
         out: String::from_utf8(out).expect("the output is UTF-8"),
@@ -1515,14 +1523,14 @@ fn an_inputs_file_whose_value_finds_no_room_is_refused_and_the_earlier_receipt_s
         "--output",
         &format!("{dir}/fitting.json"),
     ]);
-    let fitting = limited(UNFIT_LIMIT, || ran(twin.root(), &unpadded, &mut sources));
+    let fitting = ran_within(UNFIT_LIMIT, twin.root(), &unpadded, &mut sources);
     assert_eq!(
         fitting,
         expect(1, "", ""),
         "the inputs file without its padding is judged under the limit"
     );
     let before = listing(&scratch.0);
-    let refused = limited(UNFIT_LIMIT, || ran(twin.root(), &args, &mut sources));
+    let refused = ran_within(UNFIT_LIMIT, twin.root(), &args, &mut sources);
     assert_eq!(refused, expect(2, "", "acceptance: refused: \n"));
     assert_eq!(listing(&scratch.0), before);
     let passed = ran(twin.root(), &args, &mut sources);

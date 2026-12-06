@@ -1,15 +1,14 @@
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::{Child, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use super::{REJECTED, Stop};
-use crate::environ::Environ;
-use crate::git;
-use crate::process::{self, GroupStop, GroupStopped, Interrupt, POLL};
+use crate::environ::{self, Environ};
+use crate::process::{self, Environment, GroupStop, GroupStopped, Interrupt, Leader, POLL};
 use crate::text::text;
 
 /// Each group-stop grace period starts when `stop_group` sends the corresponding signal and uses the
@@ -32,11 +31,15 @@ pub enum Supervised {
 /// The caller must remain the child's sole waiter until `supervise` returns and use `SIG_DFL` or a
 /// handler for SIGCHLD with `SA_NOCLDWAIT` clear. The leader's PID then identifies its group throughout
 /// shutdown. The caller's process must be permitted to signal the child and every member of its group.
-/// Where the kernel refuses a signal, as for a member under another user ID, the reap of the leader
-/// waits with no bound and that member can outlive the call.
+/// Where the kernel refuses the group's signal or the leader's own SIGKILL, as for a leader under
+/// another user ID, the stop returns the first error as a fault. If cleanup cannot send SIGKILL
+/// directly to the leader, it calls `try_wait` once, which can reap an exited leader. A group member
+/// the caller lacks permission to signal can outlive the call.
 ///
 /// A spawn that fails, or an environment name that holds `=` after its first byte, gives
-/// `Ok(Supervised::Unstarted(error))` with both files truncated and no child started.
+/// `Ok(Supervised::Unstarted(error))` with both files truncated and no child started. A program the
+/// kernel refuses with `ENOEXEC`, as it refuses an executable text file with no `#!` line, is such a
+/// failed spawn: `Exec format error`.
 ///
 /// # Errors
 ///
@@ -77,6 +80,20 @@ pub(crate) fn supervised(
     let ended = || interrupt.recorded().is_some();
     let waited = process::leader_left_by(child.id(), None, POLL, &ended);
     let stop = GroupStop::new(GRACE, None, None, POLL).with_second_grace();
+    let stopped = process::stop_group(&mut child, &stop);
+    concluded(interrupt, program, waited, stopped)
+}
+
+/// `concluded` returns the first applicable outcome of a supervised run: a group-stop fault from
+/// `stopped`, the stop's result; then a failed read of the leader's state in `waited`, the result
+/// of the wait for the leader's exit; then a signal recorded in `interrupt`; then the exit code of
+/// the status that `stopped` carries. `program` is the command's name in both faults.
+fn concluded(
+    interrupt: &Interrupt,
+    program: &OsStr,
+    waited: io::Result<Leader>,
+    stopped: io::Result<GroupStopped>,
+) -> Result<Supervised, Stop> {
     let failed = |error: &dyn std::fmt::Display| {
         Stop::Fault(text!(
             "supervise: the group of ",
@@ -85,7 +102,7 @@ pub(crate) fn supervised(
             error.to_string()
         ))
     };
-    let status = match process::stop_group(&mut child, &stop) {
+    let status = match stopped {
         Ok(GroupStopped::Reaped(status)) => status,
         Ok(GroupStopped::ReapedElsewhere) => {
             return Err(failed(&"another waiter reaped its leader"));
@@ -109,8 +126,27 @@ pub(crate) fn supervised(
 
 /// `start_leader` truncates `stdout`, then `stderr`, and starts `argv` in `cwd` as the leader of a new
 /// session, with inherited stdin, output redirected to the two files and exactly `environ` as its
-/// environment. It returns the started child unwaited, or `Ok(Err(error))` where the spawn fails or an
+/// environment: one entry a name, each with its first value. It returns the started child unwaited,
+/// or `Ok(Err(error))` where the spawn fails, [`process::exec_last`] refuses the command or an
 /// environment name holds `=` after its first byte, with both files truncated and no child started.
+///
+/// `start_leader` calls [`process::exec_last`] behind its session hook, directly ahead of the spawn.
+/// On every C library but musl that call registers the crate's last hook, and the child then
+/// searches a program named without a `/` along the `PATH` of `environ`, or along the C library's
+/// default path where `environ` holds none, and reads a relative entry against `cwd`. A file the
+/// kernel refuses with `ENOEXEC`, as it refuses an executable text file with no `#!` line, ends the
+/// search and fails the spawn with `Exec format error`. A program with a `#!` line that the search
+/// finds gets as its script operand the candidate the search tried: a relative path for a relative
+/// entry, the name alone for an empty entry and, for an entry that ends in a `/`, that entry, a
+/// second `/` and the name, as `/a//name` for the entry `/a/`. The second `/` counts toward the
+/// kernel's bound on a path's length, `PATH_MAX`: a candidate that fits the bound only without
+/// that `/` ends the search at that candidate and fails the spawn with
+/// `ENAMETOOLONG`. On every C library but musl, [`process::exec_last`] also refuses, before the
+/// spawn, a NUL byte in a variable's name or value and a searched program of more than `NAME_MAX`
+/// bytes. Under musl, whose `execvp` starts no shell, the call registers no hook: the standard
+/// library starts the program with musl's search, a file the kernel refuses with `ENOEXEC` fails
+/// the spawn there as well, and a NUL byte and an over-long name are errors of the standard
+/// library's own start. On each C library such an error comes back as `Ok(Err(error))`.
 ///
 /// The child's PID names its process group while the caller holds the child unreaped. A caller that
 /// signals that group must be permitted to signal the child and every member of its group, and must
@@ -137,19 +173,24 @@ pub(crate) fn start_leader(
     };
     process::refuse_ignored_sigchld()
         .map_err(|reason| Stop::Fault(text!("supervise: ", reason)))?;
-    if let Err(error) = crate::environ::check(environ) {
+    if let Err(error) = environ::check(environ) {
         return Ok(Err(error));
     }
-    let mut command = git::command(environ, program);
+    let mut command = Command::new(program);
     command
         .args(args)
         .stdin(Stdio::inherit())
         .stdout(out)
-        .stderr(err);
+        .stderr(err)
+        .env_clear();
+    environ::give(&mut command, environ);
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
     }
     session(&mut command);
+    if let Err(error) = process::exec_last(&mut command, Environment::Cleared) {
+        return Ok(Err(error));
+    }
     Ok(command.spawn())
 }
 
@@ -170,7 +211,7 @@ fn truncated(path: &Path) -> Result<File, Stop> {
 /// `session` makes the child lead its own session, sets each of SIGINT, SIGTERM and SIGHUP that has a
 /// handler to its default action, keeps an ignored one ignored, unblocks the three, and sets SIGXFSZ to
 /// its default action.
-fn session(command: &mut std::process::Command) {
+fn session(command: &mut Command) {
     let handled = process::handled_set();
     // SAFETY: the hook runs in the forked child before `exec` and calls `setsid`, `child_defaults` and
     // `file_size_signal_default`, which their contracts state are async-signal-safe; the error path

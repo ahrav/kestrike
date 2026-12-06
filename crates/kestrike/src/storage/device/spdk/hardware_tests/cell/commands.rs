@@ -28,7 +28,7 @@ use super::state;
 use super::tools::{children_awaited, limits_as_errors, sha256_of};
 use super::units::{
     OWNER_CASE, POLL, Systemd, Units, Unlaunched, awaited, cased_words, ended, none_above, prefix,
-    ready_digest, ready_name, ready_record, stop_exit, unit_name,
+    ready_name, ready_record, stop_exit, unit_name,
 };
 use crate::net::serving::Serving;
 use crate::storage::os::clock_ticks;
@@ -52,7 +52,7 @@ type Var<'v> = &'v dyn Fn(&str) -> Option<std::ffi::OsString>;
 pub(crate) type Publish<'p> = &'p mut dyn FnMut(&Path, &str, &[u8]) -> std::io::Result<()>;
 
 fn usage(why: &str) -> i32 {
-    eprintln!("cell: {why}\n{USAGE}");
+    told(format_args!("{why}\n{USAGE}"));
     2
 }
 
@@ -906,6 +906,37 @@ fn untook(dir: &Path, ordinal: u64, boot: &str, early: bool) -> bool {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum Held {
+    Confirmed,
+    Pending,
+    Other,
+    Absent,
+    Unread(std::io::ErrorKind),
+}
+
+fn held(dir: &Path, name: &str, (pending, line): (&str, &str)) -> Held {
+    match state::read(dir, name) {
+        Ok(Some(text)) if text == line => Held::Confirmed,
+        Ok(Some(text)) if text == pending => Held::Pending,
+        Ok(Some(_)) => Held::Other,
+        Ok(None) => Held::Absent,
+        Err(error) => Held::Unread(error.kind()),
+    }
+}
+
+fn confirmed(dir: &Path, name: &str, (pending, line): (&str, &str), publish: Publish<'_>) -> Held {
+    let Err(error) = publish(dir, name, line.as_bytes()) else {
+        return Held::Confirmed;
+    };
+    let read = held(dir, name, (pending, line));
+    told(format_args!(
+        "{name}'s confirmation: {:?}; {name} holds {read:?}",
+        error.kind()
+    ));
+    read
+}
+
 pub(crate) fn published(
     dir: &Path,
     name: &str,
@@ -1172,7 +1203,8 @@ fn served(
     exit
 }
 
-/// `end_published` returns exit status 1 if publication fails or `ended` equals `Ended::Failed`; otherwise it returns 0.
+/// `end_published` returns 0 when `ended` equals `Ended::Clean` and either the clean line's publication succeeds or a
+/// call to `state::read` after a publication error returns the clean line. Otherwise, `end_published` returns 1.
 pub(crate) fn end_published(base: &Base, ordinal: u64, ended: Ended) -> i32 {
     end_published_by(base, ordinal, ended, &mut state::publish)
 }
@@ -1183,22 +1215,22 @@ pub(crate) fn end_published_by(
     ended: Ended,
     publish: Publish<'_>,
 ) -> i32 {
-    let (line, spare) = (
-        end_record(base, ordinal, ended),
-        end_record(base, ordinal, Ended::Failed),
-    );
-    match published(
-        &base.state,
-        &record_name("end", ordinal),
-        (&line, &spare),
-        publish,
-    ) {
-        Ok(()) => i32::from(ended == Ended::Failed),
-        Err(error) => {
-            eprintln!("cell: the end record: {:?}", error.kind());
-            1
+    let (dir, name) = (&base.state, record_name("end", ordinal));
+    let spare = end_record(base, ordinal, Ended::Failed);
+    if ended == Ended::Failed {
+        if let Err(error) = published(dir, &name, (&spare, &spare), publish) {
+            told(format_args!("the end record: {:?}", error.kind()));
         }
+        return 1;
     }
+    let pending = super::exercise::pending_end_record(base, ordinal);
+    if let Err(error) = published(dir, &name, (&pending, &spare), publish) {
+        told(format_args!("the end record: {:?}", error.kind()));
+        return 1;
+    }
+    let line = end_record(base, ordinal, Ended::Clean);
+    let read = confirmed(dir, &name, (&pending, &line), publish);
+    i32::from(read != Held::Confirmed)
 }
 
 fn idle(units: &mut dyn Units, base: &Base) -> Result<(), i32> {
@@ -1674,19 +1706,21 @@ pub(crate) fn announced(
     if !open_published(base, ordinal, record, &mut state::publish) {
         return false;
     }
-    match readied(base, ordinal, workload_sha256) {
-        Ok(()) => true,
-        Err(error) => {
-            told(format_args!("the ready record: {:?}", error.kind()));
-            if let Err(kept) = state::remove(&base.state, &ready_name(ordinal)) {
-                told(format_args!(
-                    "the ready record's removal: {:?}",
-                    kept.kind()
-                ));
-            }
-            false
+    let (dir, name) = (&base.state, ready_name(ordinal));
+    let pending = super::units::pending_ready_record(base, ordinal, workload_sha256);
+    if let Err(error) = state::publish(dir, &name, pending.as_bytes()) {
+        told(format_args!("the ready record: {:?}", error.kind()));
+        if let Err(kept) = state::remove(dir, &name) {
+            told(format_args!(
+                "the ready record's removal: {:?}",
+                kept.kind()
+            ));
         }
+        return false;
     }
+    let line = ready_record(base, ordinal, workload_sha256);
+    let read = confirmed(dir, &name, (&pending, &line), &mut state::publish);
+    matches!(read, Held::Confirmed | Held::Unread(_))
 }
 
 pub(crate) fn last_open(exercise: &Exercise, workload: &[u8]) -> Result<(u64, Opening), String> {
@@ -1702,14 +1736,15 @@ pub(crate) fn last_open(exercise: &Exercise, workload: &[u8]) -> Result<(u64, Op
             "start {last} holds an open record and no tenure record"
         ));
     }
-    match ready_digest(dir, last, base)? {
-        Some(loaded) if loaded != sha256_of(workload) => {
+    match super::units::ready_state(dir, last, base)? {
+        Some((loaded, _)) if loaded != sha256_of(workload) => {
             let name = Reader::name("WORKLOAD");
             Err(format!(
                 "{name}: the owner of start {last} loaded another workload"
             ))
         }
-        None if opening.open != Opened::Refused => Err(format!(
+        Some((_, true)) => Ok((last, opening)),
+        _ if opening.open != Opened::Refused => Err(format!(
             "the owner of start {last} left no ready record behind its open"
         )),
         _ => Ok((last, opening)),
@@ -1855,7 +1890,6 @@ pub(crate) fn filled<C: Call>(
         let peered = peer.as_ref().map(beside);
         let pattern = successor_pattern(pattern, &opening, peered)?;
         let header = exercise.header();
-        blank(&exercise.base.state, &header)?;
         if peered.is_some() {
             let empty = Ledger {
                 header,
@@ -1875,6 +1909,9 @@ pub(crate) fn filled<C: Call>(
     }
     if let Err(why) = unended(&exercise.base, last) {
         return failed(&why);
+    }
+    if let Err(reason) = blank(&exercise.base.state, &exercise.header()) {
+        return usage(&reason);
     }
     let dir = exercise.base.state.as_path();
     let filled = connect(exercise, &pattern, &opening).and_then(|mut call| {
@@ -2058,7 +2095,12 @@ pub(crate) fn checked<C: Call>(
         let (last, opening) = last_open(exercise, &workload)?;
         let start = started(dir, last, base)?;
         let clean = clean(dir, last, &opening, base)?;
-        patterned(exercise, &workload)?;
+        let (_, stands) = patterned(exercise, &workload)?;
+        if !stands && opening.open != Opened::Refused {
+            return Err(format!(
+                "the owner of start {last} opened and no pattern record stands"
+            ));
+        }
         let peer = peer(exercise)?;
         let pattern = successor_pattern(pattern, &opening, peer.as_ref().map(beside))?;
         Ok((pattern, opening, start, clean, peer, last))
@@ -2067,9 +2109,19 @@ pub(crate) fn checked<C: Call>(
         Ok(taken) => taken,
         Err(reason) => return usage(&reason),
     };
-    let ended = end_status(dir, last, base);
-    if opening.open == Opened::Refused && matches!(ended, Ok(Some(0))) {
+    let ended = super::exercise::ending(dir, last, base);
+    if opening.open == Opened::Refused && matches!(ended, Ok(Some((_, true)))) {
         return failed("a clean end record stands beside a refused open");
+    }
+    let ended = match ended {
+        Err(error) => return failed(&error),
+        Ok(None) => Ok(()),
+        Ok(Some((status, _))) => Err(format!(
+            "the owner of start {last} has ended with status {status}"
+        )),
+    };
+    if let (Err(why), true) = (&ended, opening.open != Opened::Refused) {
+        return failed(why);
     }
     let peered = peer.as_ref().map(beside);
     let (ledger, mut book, strayed) = match ledgered(exercise, &pattern, &opening, peered) {
@@ -2087,13 +2139,6 @@ pub(crate) fn checked<C: Call>(
         event: exercise.event,
         peer: peered,
         start_us,
-    };
-    let ended = match ended {
-        Err(error) => return failed(&error),
-        Ok(None) => Ok(()),
-        Ok(Some(status)) => Err(format!(
-            "the owner of start {last} has ended with status {status}"
-        )),
     };
     let mut call = match opening.open {
         Opened::Refused => match listening(&exercise.base.state) {

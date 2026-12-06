@@ -25,6 +25,8 @@
 //! [`try_parse_unique`], [`try_indented_by_nonfinite`] and [`try_indented_in_order_by`] return a
 //! failed reservation as [`Unfit`]. Every other reader and writer of the module calls the same code
 //! and passes a failed reservation to [`std::alloc::handle_alloc_error`], which ends the process.
+//! A command that reports an [`Unfit`] builds its refusal line through the allocator, and a failed
+//! allocation there ends the process.
 
 use std::alloc::{Layout as Request, handle_alloc_error};
 use std::cmp::Ordering;
@@ -34,7 +36,7 @@ use std::fmt::{self, Write as _};
 use std::ops::Range;
 
 use crate::decimal::{Unfolded, spells_shortest, try_nearest_double};
-use crate::python::repr_float;
+use crate::python::{FLOAT_TEXT_BYTES, repr_float, with_float_text};
 pub use crate::text::Text;
 
 /// The deepest nesting of arrays and objects the reader takes.
@@ -328,7 +330,8 @@ impl std::error::Error for Error {}
 /// A failed reservation of the reader or a writer. `bytes` records the additional byte count, capped
 /// at `usize::MAX`. The allocator's request for a grown buffer can be larger. `Unfit::end` passes the
 /// allocation error handler a layout of `bytes` bytes with alignment 1 when `bytes <= isize::MAX as
-/// usize`; otherwise it passes the one-byte layout of `u8`.
+/// usize`; otherwise it passes the one-byte layout of `u8`. A writer also returns an `Unfit` of
+/// [`FLOAT_TEXT_BYTES`] bytes if a float's text exceeds that array. The text of every `f64` fits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Unfit {
     bytes: usize,
@@ -1222,6 +1225,8 @@ pub fn indented_in_order_by(value: &Value, width: u8) -> String {
 /// # Errors
 ///
 /// The error stands for the text, or for its form of two spaces per level, that found no room.
+/// The writer also returns `Unfit` if a float's text exceeds [`FLOAT_TEXT_BYTES`] bytes. The text
+/// of every `f64` fits.
 pub fn try_indented_in_order_by(value: &Value, width: u8) -> Result<String, Unfit> {
     reindented(&written(value, Layout::IN_ORDER)?, width)
 }
@@ -1238,7 +1243,8 @@ pub fn indented_by_nonfinite(value: &Value, width: u8) -> String {
 /// # Errors
 ///
 /// The error stands for the text, for its form of two spaces per level, or for the list of an
-/// object's members in key order, that found no room.
+/// object's members in key order, that found no room. The writer also returns `Unfit` if a
+/// float's text exceeds [`FLOAT_TEXT_BYTES`] bytes. The text of every `f64` fits.
 pub fn try_indented_by_nonfinite(value: &Value, width: u8) -> Result<String, Unfit> {
     reindented(&written(value, Layout::SORTED_NONFINITE)?, width)
 }
@@ -1415,24 +1421,51 @@ impl From<Unfit> for Unwritten {
     }
 }
 
-/// Appends the text of `value` to `out`. Each growth of `out` and the list of an object's members in
-/// key order stand behind a reservation. Keys of an object are distinct, so the unstable sort gives
-/// the one order of the keys.
+/// Appends the text of `value` to `out`. `write` reserves capacity before growing `out` or
+/// collecting members in key order.
+///
+/// `write_items` calls `write` for each array element and `write_member` for each object member,
+/// and `write_member` calls `write` for the member's value. The key, separator, closing-bracket
+/// and primitive writers finish before the next nested call, so nothing they hold stays live
+/// across it. A build at optimization level 0 keeps each of them as a call, so their temporaries
+/// stay out of the frames a nested value holds: `write` handles [`MAX_DEPTH`] nested objects on a
+/// 2 MiB thread stack in the default dev profile.
+///
+/// At optimization level 0, the explicit `match` on `in_key_order(object)` limits the recursive
+/// frame size, and `write_key` and `write_separator` borrow `inner` to reuse the caller's
+/// `Layout`. `write_primitive` and `write_close` take values, the smaller form where a build at
+/// optimization level 1 inlines them.
 fn write(value: &Value, out: &mut String, layout: Layout) -> Result<(), Unwritten> {
     match value {
-        Value::Object(object) if layout.sort_keys => {
-            let mut members: Vec<&(Text, Value)> = Vec::new();
-            members.try_reserve_exact(object.len()).map_err(|_| Unfit {
-                bytes: object.len().saturating_mul(size_of::<&(Text, Value)>()),
-            })?;
-            members.extend(object.iter());
-            members.sort_unstable_by(|left, right| left.0.cmp(&right.0));
-            write_items(&members, ("{", "}"), layout, out, |member, out, inner| {
+        Value::Object(object) if layout.sort_keys => match in_key_order(object) {
+            Ok(members) => write_items(&members, ("{", "}"), layout, out, |member, out, inner| {
                 write_member(member, out, inner)
-            })?;
-        }
-        Value::Object(object) => write_items(&object.0, ("{", "}"), layout, out, write_member)?,
-        Value::Array(items) => write_items(items, ("[", "]"), layout, out, write)?,
+            }),
+            Err(unfit) => Err(Unwritten::Unfit(unfit)),
+        },
+        Value::Object(object) => write_items(&object.0, ("{", "}"), layout, out, write_member),
+        Value::Array(items) => write_items(items, ("[", "]"), layout, out, write),
+        _ => write_primitive(value, out, layout),
+    }
+}
+
+/// `in_key_order` reserves space for all member references before collecting them. Keys of an
+/// object are distinct, so the unstable sort gives the one order of the keys.
+fn in_key_order(object: &Object) -> Result<Vec<&(Text, Value)>, Unfit> {
+    let mut members: Vec<&(Text, Value)> = Vec::new();
+    members.try_reserve_exact(object.len()).map_err(|_| Unfit {
+        bytes: object.len().saturating_mul(size_of::<&(Text, Value)>()),
+    })?;
+    members.extend(object.iter());
+    members.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+    Ok(members)
+}
+
+/// Appends the text of a string, a number, a boolean or null. `write` passes it these four kinds,
+/// and an array or an object goes back to `write`.
+fn write_primitive(value: &Value, out: &mut String, layout: Layout) -> Result<(), Unwritten> {
+    match value {
+        Value::Object(_) | Value::Array(_) => return write(value, out, layout),
         Value::String(text) => write_string(text, out, layout.ascii)?,
         Value::Integer(integer) => {
             if integer.negative {
@@ -1440,7 +1473,13 @@ fn write(value: &Value, out: &mut String, layout: Layout) -> Result<(), Unwritte
             }
             push(out, &integer.digits)?;
         }
-        Value::Float(value) if value.is_finite() => push(out, &repr_float(*value))?,
+        Value::Float(value) if value.is_finite() => {
+            // `with_float_text` fails where a float's text exceeds its array. The writer returns
+            // that failure as an `Unfit` of the array's capacity.
+            with_float_text(*value, |text| push(out, text)).map_err(|_| Unfit {
+                bytes: FLOAT_TEXT_BYTES,
+            })??;
+        }
         Value::Float(value) if layout.finite_only => {
             return Err(Unwritten::NonFinite(NonFinite(*value)));
         }
@@ -1459,6 +1498,11 @@ fn write_member(
     out: &mut String,
     inner: Layout,
 ) -> Result<(), Unwritten> {
+    write_key(key, out, &inner)?;
+    write(member, out, inner)
+}
+
+fn write_key(key: &Text, out: &mut String, inner: &Layout) -> Result<(), Unfit> {
     write_string(key, out, inner.ascii)?;
     push(
         out,
@@ -1467,8 +1511,7 @@ fn write_member(
         } else {
             ":"
         },
-    )?;
-    write(member, out, inner)
+    )
 }
 
 fn write_items<T>(
@@ -1478,26 +1521,44 @@ fn write_items<T>(
     out: &mut String,
     mut each: impl FnMut(&T, &mut String, Layout) -> Result<(), Unwritten>,
 ) -> Result<(), Unwritten> {
-    let line = |out: &mut String, depth: usize| {
-        push(out, "\n")?;
-        spaces(out, 2 * depth)
-    };
     push(out, open)?;
     let inner = layout.inner();
     for (at, item) in items.iter().enumerate() {
-        if at > 0 {
-            push(out, if inner.spaced { ", " } else { "," })?;
-        }
-        if let Some(depth) = inner.depth {
-            line(out, depth)?;
-        }
+        write_separator(at, out, &inner)?;
         each(item, out, inner)?;
     }
-    if let (Some(depth), false) = (layout.depth, items.is_empty()) {
-        line(out, depth)?;
-    }
-    push(out, close)?;
+    write_close(close, out, layout.depth, items.is_empty())?;
     Ok(())
+}
+
+/// Appends the separator before item `at`: the comma after an earlier item and, in an indented
+/// layout, the line break and the indentation of the items' depth. `inner` is the layout of the
+/// items.
+fn write_separator(at: usize, out: &mut String, inner: &Layout) -> Result<(), Unfit> {
+    if at > 0 {
+        push(out, if inner.spaced { ", " } else { "," })?;
+    }
+    match inner.depth {
+        Some(depth) => write_line(out, depth),
+        None => Ok(()),
+    }
+}
+
+fn write_close(
+    close: &str,
+    out: &mut String,
+    depth: Option<usize>,
+    empty: bool,
+) -> Result<(), Unfit> {
+    if let (Some(depth), false) = (depth, empty) {
+        write_line(out, depth)?;
+    }
+    push(out, close)
+}
+
+fn write_line(out: &mut String, depth: usize) -> Result<(), Unfit> {
+    push(out, "\n")?;
+    spaces(out, 2 * depth)
 }
 
 /// `write_string` quotes `text`. It copies each run of printable ASCII other than `"` and `\` in one

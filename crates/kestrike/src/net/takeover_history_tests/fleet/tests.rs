@@ -2654,10 +2654,12 @@ fn each_sweep_refuses_a_run_that_stops_before_it_runs() {
 
 /// The catalog's credit of one run and the sweeps' refusals of runs that miss it. An entry is met only by its
 /// required outcome: a legal entry by credit pass, and not by a failed verdict or a missing witness; a hostile entry
-/// and a required failure not by a legal pass. An entry of a hostile profile requires the hostile outcome. On copies
-/// of the host loss's report, a hosted scenario's hostile entry is met by the hostile credit beside every witness
-/// alone, and its required failure by a verdict of its rule beside every witness or by an outcome of its rule, and
-/// not beside a failed verdict of another rule that the credit reads. A run is credited only beside an equal replay.
+/// and a required failure not by a legal pass, nor, in a run with no hosts, beside an unrun verdict, the census's
+/// included, which the credit of such a run reads. An entry of a hostile profile requires the hostile outcome. On
+/// copies of the host loss's report, a hosted scenario's hostile entry is met by the hostile credit beside every
+/// witness alone, and its required failure by a verdict of its rule beside every witness or by an outcome of its
+/// rule, and not beside a failed verdict of another rule that the credit reads. A run is credited only beside an
+/// equal replay.
 /// Each sweep returns an error for a run that misses its entry's outcome: the catalog's sweep over roots
 /// (`catalog::swept`), its digest lines (`catalog::digests`) and the drawn cycles' sweep (`cycles::discover`). The
 /// cycles' sweep requires credit pass under every profile, refuses a run whose replay is another report, and sends
@@ -2722,6 +2724,25 @@ fn the_sweeps_credit_only_the_required_outcome_beside_an_equal_replay() {
         ..legal.clone()
     };
     assert!(!another.met(&failed), "a failure of another rule");
+    // Beside the required failure, every other verdict the credit would read has passed. The credit of a run with
+    // no hosts reads every named verdict, the census's too, which its scenario does not judge: a copy of the passing
+    // report with an unrun census verdict has that verdict as its credit. The failed copy with an unrun retained-set
+    // verdict does not meet the entry, and neither does the failed copy with the unrun census verdict.
+    let unreserved = Some(Verdict::Unrun(oracles::NO_RESERVATION));
+    assert_eq!(report.verdicts.census, None);
+    assert!(!report.config.scenario.judges("census cap"));
+    let mut counted = report.clone();
+    counted.verdicts.census = unreserved.clone();
+    assert_eq!(Some(counted.credit()), unreserved);
+    let mut unswept = failed.clone();
+    unswept.verdicts.retained = Verdict::Unrun(oracles::UNSWEPT);
+    assert!(!failing.met(&unswept), "beside an unrun verdict");
+    let mut uncounted = failed.clone();
+    uncounted.verdicts.census = unreserved;
+    assert!(
+        !failing.met(&uncounted),
+        "beside an unrun verdict its scenario does not judge"
+    );
 
     // A hosted scenario's entry reads the scenario's outcome beside the credit. A hostile entry is met by the hostile
     // credit of a run that reached every witness, and not by a hostile run short of one.

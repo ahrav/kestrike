@@ -1361,7 +1361,9 @@ impl Config {
     /// its field reads true from the slot's move on, whether or not the plant was made ([`Report::planted`]). A change
     /// that moves lines of those reports alone keeps the tag: a recording of such a run made ahead of the change
     /// carries the same identity. It replays to the moved report where the run takes the recorded decisions, and stops
-    /// by [`Stopped::Choice`] where the run's decisions leave the tape.
+    /// by [`Stopped::Choice`] where the run's decisions leave the tape. The catalog's line of a run (`catalog::line`)
+    /// is no line of its report: it names the verdicts the run's scenario judges out of a report that holds them
+    /// all, and a change that moves that line over an equal report keeps the tag.
     pub(crate) fn identity(&self) -> String {
         self.identity_tagged(IDENTITY_TAG)
     }

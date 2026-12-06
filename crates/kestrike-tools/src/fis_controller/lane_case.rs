@@ -15,10 +15,11 @@
 //! thread that starts it. A signal the controller ignores stays ignored in the case and one it
 //! catches is at its default there; the standard library sets SIGPIPE back to its default.
 //!
-//! A program file with no interpreter line that the system refuses to execute starts under `/bin/sh`
-//! where the start goes through `execvp`: where the launch holds the reservation, and where the
-//! program is a bare name found on the environment's `PATH`. A program named by a path, started
-//! without the reservation, fails with `ENOEXEC`.
+//! On every C library but musl, each start registers a last `pre_exec` hook, `process::exec_last`,
+//! which calls `execve` on each candidate along the `PATH` of the case's environment; under musl
+//! the standard library starts the program by musl's `execvp`. A program file with no
+//! interpreter line that the system refuses to execute fails the start with `ENOEXEC`, with and
+//! without the reservation, named by a path or as a bare name found on that `PATH`.
 //!
 //! A started case is held until a look or a wait reaps it; the exit code it then reads is kept, so
 //! a signal goes to the case's process id only while the case is held unreaped and the id names it.
@@ -37,7 +38,7 @@ use super::failure::{Failure, SystemError};
 use super::seam::{Case, Launch};
 use crate::environ;
 use crate::host_stop::{Record, SLICE, sleep};
-use crate::process::refuse_ignored_sigchld;
+use crate::process::{Environment, exec_last, refuse_ignored_sigchld};
 use crate::python::returncode;
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -75,8 +76,11 @@ impl LaneStart {
             .stdout(launch.log.try_clone()?)
             .stderr(launch.log.try_clone()?);
         let child = match launch.reservation {
-            Some(reservation) => reservation.spawn_holding(command)?,
-            None => command.spawn()?,
+            Some(reservation) => reservation.spawn_holding(command, Environment::Cleared)?,
+            None => {
+                exec_last(&mut command, Environment::Cleared)?;
+                command.spawn()?
+            }
         };
         Ok(LaneCase {
             child,

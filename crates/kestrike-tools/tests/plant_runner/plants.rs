@@ -347,26 +347,43 @@ fn the_first_broken_rule_is_named() {
     ]);
 }
 
-/// A plant's name is its directory's name: it must not be the score's name, may hold at most 245 code
-/// points, must equal the record's id and be printable ASCII without edge spaces. The bound counts code
-/// points, so a name of 123 `é`, 246 bytes, passes it and is refused as no printable ASCII.
+/// A plant's directory name may be `score.json`: uncommitted it differs from `HEAD`, and committed it
+/// is a plant of the run.
 #[test]
 fn the_directory_name_is_the_id() {
-    let named = |name: &str| {
+    let written = |name: &str| {
         let repository = Repository::new();
         let directory = format!("verification/plants/{name}");
         let mut members = members(name, "src/lib.rs");
         members[0].1 = format!("\"{}\"", name.replace('\t', "\\t"));
         repository.write(&format!("{directory}/plant.json"), record(&members));
         repository.write(&format!("{directory}/plant.patch"), patch("src/lib.rs"));
+        (repository, directory)
+    };
+    let named = |name: &str| {
+        let (repository, directory) = written(name);
         let found = repository.refused(&repository.call(&[]));
         (found, directory)
     };
-    let (found, _) = named("score.json");
+    let (found, directory) = named("score.json");
     assert_eq!(
         found,
-        "rejected: score.json: id is another name than score.json, the path of the run's score"
+        format!(
+            "rejected: the plant store differs from HEAD at {directory}/plant.json; commit the plants \
+             first"
+        )
     );
+    let (repository, _) = written("score.json");
+    repository.commit();
+    let Outcome::Run(inputs) = repository.prepare(&repository.call(&[])) else {
+        panic!("a committed plant named score.json runs");
+    };
+    let ids: Vec<String> = inputs
+        .plants()
+        .iter()
+        .map(|plant| plant.id().to_string())
+        .collect();
+    assert_eq!(ids, ["alpha", "beta", "score.json"]);
     let long = "p".repeat(246);
     let (found, _) = named(&long);
     assert_eq!(

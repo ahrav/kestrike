@@ -23,9 +23,10 @@ Each tenure attaches with the bounds of the shape record KESTRIKE_CELL_SHAPE nam
 variable is unset, holds the harness's bounds: a command table of 8
 over a requested SPDK queue depth of 10, 4 read commands, 1 metadata command, 2 reservation commands, a read-ahead
 of 0 and buffers of 16384 bytes, whatever rates.concurrency reads, and read operations of the larger of
-rates.concurrency and 2. RECORD states the
-bounds of the run's last attach under io, and under shape the record that was read: null for the default, else
-an object of the file's sha256 and its six members. Two runs compare by the six members; the digest names the file.
+rates.concurrency and 2. RECORD states under io the bounds the run's last volume attach was tried with, also
+where that attach was refused, and null where the run tried no volume attach; under shape it states the record
+that was read: null for the default, else an object of the file's sha256 and its six members. Two runs compare by
+the six members; the digest names the file.
 A recovery helper pool of the test build waits up to 60 seconds at each receive of a running job's terminal,
 and one poll of the owner makes up to 34 such receives back to back, the tenure's adoption bound, where a
 shipped build's receive returns at once: the warm load of restart reaps the device's completions once in each
@@ -85,13 +86,17 @@ buffer_bytes, the read pool the larger of read_ops * (1 + read_ahead) and 4, plu
 and the maintenance pool metadata_commands. Each attach's command table is table_depth deep over a requested SPDK
 queue of the larger of 10 and table_depth. Each get asks the volume for read_ahead grants ahead, at its start and
 again behind each turn's deliveries, until the volume has added them or the read's last command is submitted.
-The input check runs the build's attach checks on the record with this harness's reservation limits, a heap
-arena and no device.
+The get asks once more for each chunk whose grant merged into a kept grant, up to read_ahead grants ahead.
+The input check runs the build's attach checks on the selected shape, the default one included, with this
+harness's reservation limits, a heap arena and no device.
 Exit 2 with the reason `shape-record: ` and the attach's variant, or the text of the plan's or the pools' check:
-a record those checks refuse (a table_depth below 8, or above the 192 commands that the pinned driver's default
+a shape those checks refuse (a table_depth below 8, or above the 192 commands that the pinned driver's default
 I/O queue of 256 entries holds (Table), or a zero in a member other than read_ahead), read_ops below
 rates.concurrency, pools whose records take more than 2^28 bytes or whose backing is over 32 GiB, or a dry
-charge above the 2^28 bytes of a tenure's attach budget (Envelope). The dry charge is what the build's attach
+charge above the 2^28 bytes of a tenure's attach budget (Envelope). A shape has a warm guard where the bitmaps a
+warm load keeps take at most 2^26 bytes: 8 bytes for each 64 key slots, one more than the keys, and 8 for each 64
+of the payload's 4096-byte units, the payload being KESTRIKE_CELL_BYTES less its metadata prefix, each count rounded up
+to a multiple of 64; a tenure of such a shape can open warm. The dry charge is what the build's attach
 charge computes for the plan at the workload's population over the heap arena and no device: the cold plan's
 where the shape has no warm guard.
 The input check refuses pool backing over 32 GiB before creating storage or the heap arena; at or below that cap,
@@ -227,11 +232,7 @@ impl Reader<'_> {
 
     pub(crate) fn run(&self) -> Result<String, String> {
         let run = self.text("RUN")?;
-        let word = |byte: u8| byte.is_ascii_alphanumeric() || b"._-".contains(&byte);
-        Self::held(
-            "RUN",
-            (1..=64).contains(&run.len()) && run.bytes().all(word),
-        )?;
+        Self::held("RUN", super::ledger::named(&run))?;
         Ok(run)
     }
 
@@ -567,14 +568,14 @@ impl Workload {
         ]
     }
 
-    pub(crate) fn classes(&self) -> Option<Vec<Class>> {
-        (self.metadata_bytes.iter())
-            .zip(&self.object_bytes)
-            .map(|(&metadata, &body)| {
-                Some(Class {
-                    metadata: usize::try_from(metadata).ok()?,
-                    body: usize::try_from(body).ok()?,
-                })
+    pub(crate) fn classes(&self) -> Vec<Class> {
+        let sized = |bytes: u64| {
+            usize::try_from(bytes).expect("`parse` bounds a class's record by `MAX_RECORD`")
+        };
+        (self.metadata_bytes.iter().zip(&self.object_bytes))
+            .map(|(&metadata, &body)| Class {
+                metadata: sized(metadata),
+                body: sized(body),
             })
             .collect()
     }
@@ -614,20 +615,11 @@ impl Workload {
     }
 
     pub(crate) fn plan(&self, run: &str, bytes: u64, limit_us: u64) -> Plan {
-        let sized = |bytes: u64| {
-            usize::try_from(bytes).expect("`parse` bounds a class's record by `MAX_RECORD`")
-        };
-        let classes = (self.metadata_bytes.iter().zip(&self.object_bytes))
-            .map(|(&metadata, &body)| Class {
-                metadata: sized(metadata),
-                body: sized(body),
-            })
-            .collect();
         Plan {
             shape: Shape {
                 bytes,
                 keys: self.population_objects,
-                classes,
+                classes: self.classes(),
                 concurrency: self.concurrency,
                 record: None,
                 cpus: None,

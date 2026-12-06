@@ -146,6 +146,39 @@ pub struct Handover<'w> {
 pub type BringUp<'s, 'a, 'm, P, D, T> =
     Result<Owner<'s, 'a, 'm, P, D, T>, Box<Unbrought<'s, 'a, 'm, P, D, T>>>;
 
+/// Brings `tenure` to a `Live` owner over the tenure's arena.
+///
+/// Each poll runs at `now_us()`, microseconds on a monotonic clock. The volume's tick, [`serve`] and [`teardown`]
+/// read the same clock for every later poll of the returned owner, including an owner returned short of `Live`.
+/// Paced recovery reads drain the host's recovery I/O share as ticks elapse. Every owner under one share uses the
+/// same clock unit and rate. The tenure's serving clock is distinct from the attachment's physical clock.
+///
+/// The loop ends when the bootstrap leaves its initializing states: a completed load, a refused load or an
+/// authority withdrawal. A bootstrap completes on device and authority progress as the clock advances. A caller
+/// ends a stalled bring-up with [`Storage::withdraw`] on the attachment's storage, from `now_us` or from another
+/// thread. Withdrawal leaves the owner in custody.
+///
+/// A tenure whose record names no checkpoint starts cold. A loaded volume begins replay at position 0 of the
+/// storage's feed contract and reports it complete at once, so a `Live` warm tenure honors the invalidations its
+/// fenced coverage and its certified suffixes carry.
+///
+/// # Errors
+///
+/// `bring_up` returns [`Exit::Fault`] when the storage's facade is already issued, or when [`Volume::attach`], the
+/// facade, its registration, [`Owner::start`] or [`Owner::install_coverage`] refuses. A refused attach and an
+/// issued facade return the driver and leave the storage's facade and attach untouched.
+///
+/// When the bootstrap or the replay ends short of `Live`:
+/// - a withdrawal that requested the flip parks as [`Exit::Retire`] at its target;
+/// - `MetadataOutcome::ForeignFormat` under a standing authority whose basis is the record yields [`Exit::Fault`]
+///   with [`SINGLE_REACH_FOREIGN`];
+/// - `MetadataOutcome::ForeignFormat` under any other standing authority parks as [`Exit::Retire`] at the tenure's
+///   `(g, owner, E)` (STORED-FORMAT-RETIRES);
+/// - every other end is [`Exit::Held`] at that tenure.
+///
+/// A turn that unwinds ends [`Rerun::Unwound`] with the owner in builds whose panics unwind; [`Volume::attach`] and
+/// [`Owner::start`] take the driver by value and run outside that boundary. [`Unbrought::unpublished`] holds the
+/// HELD-LOAD status if all `held.tries` hand-over attempts fail.
 #[expect(clippy::too_many_arguments)]
 pub fn bring_up<'s, 'a, 'm, P, D, T>(
     gate: &HostGate,

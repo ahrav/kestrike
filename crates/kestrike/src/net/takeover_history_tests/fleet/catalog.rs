@@ -11,7 +11,9 @@
 //! to the matching credit for `Required::Hostile` and `Required::Fails`. A `Required::Fails` whose rule the
 //! scenario's own outcome judges is met when `hosts::expected(report)` returns that failure. The credit names one
 //! failed verdict, so a `Required::Fails` also requires that every verdict of `Report::failures` fails by its rule:
-//! a run that breaks a second rule beside the required one does not end in the required outcome.
+//! a run that breaks a second rule beside the required one does not end in the required outcome. A failed credit
+//! also reads no verdict behind the failures, so a `Required::Fails` requires that none of those the credit of the
+//! run without its failures would read is `Unrun` or `Inconclusive` (`Entry::open`).
 
 use std::collections::BTreeMap;
 
@@ -64,8 +66,9 @@ impl Entry {
 
     /// Whether `report` ends in the entry's required outcome. For a hosted scenario, a hostile entry and a required
     /// failure also require `hosts::expected(report)` to pass, except that `Required::Fails(rule)` also accepts a
-    /// failure with the same `rule`. A required failure is the run's only one: every failed verdict the credit reads
-    /// (`Report::failures`) carries `rule`.
+    /// failure with the same `rule`. A required failure is all the run falls short by: every failed verdict the
+    /// credit reads (`Report::failures`) carries `rule`, and no verdict the credit would read behind them is open
+    /// (`Entry::open`).
     pub(crate) fn met(&self, report: &Report) -> bool {
         let credit = report.credit();
         let reached = || !report.config.scenario.hosted() || hosts::expected(report).passed();
@@ -75,7 +78,8 @@ impl Entry {
             Required::Fails(rule) => {
                 let outcome = || hosts::expected(report).rule() == Some(rule);
                 let alone = Self::other_failure(report, rule).is_none();
-                (reached() || outcome()) && credit.rule() == Some(rule) && alone
+                let decided = Self::open(report).is_none();
+                (reached() || outcome()) && credit.rule() == Some(rule) && alone && decided
             }
         }
     }
@@ -83,6 +87,18 @@ impl Entry {
     /// The first failed verdict the credit of `report` reads that fails by another rule than `rule`.
     fn other_failure<'a>(report: &'a Report, rule: &str) -> Option<&'a Verdict> {
         report.failures().find(|failed| failed.rule() != Some(rule))
+    }
+
+    /// The first `Unrun` or `Inconclusive` verdict among those the credit of `report` reads once no verdict fails:
+    /// every named verdict of a run with no hosts, and of a host scenario's run those its scenario judges
+    /// (`Scenario::judges`).
+    fn open(report: &Report) -> Option<&Verdict> {
+        let scenario = report.config.scenario;
+        let read = |name: &str| !scenario.hosted() || scenario.judges(name);
+        let undecided =
+            |verdict: &Verdict| matches!(verdict, Verdict::Unrun(_) | Verdict::Inconclusive(_));
+        let mut named = report.verdicts.named().into_iter();
+        named.find_map(|(name, verdict)| (read(name) && undecided(verdict)).then_some(verdict))
     }
 
     /// Credits one run of the entry: `report` meets the required outcome and `replayed`, the replay of its recording,
@@ -93,8 +109,9 @@ impl Entry {
     /// `replayed to` and the replay's result when it stopped or differs, and otherwise the credit of a report that
     /// misses the required outcome. Neither names the entry or the root, which each caller puts ahead of the reason. A
     /// report whose credit is the failure the entry requires misses the outcome by a failed verdict of another rule,
-    /// or by its host verdict: a missing witness or an outcome that fails by another rule ([`Entry::met`]). The
-    /// error is that failed verdict, and with none of another rule the host verdict.
+    /// by an open verdict (`Entry::open`), or by its host verdict: a missing witness or an outcome that fails by
+    /// another rule ([`Entry::met`]). The error is that failed verdict, with none of another rule the open verdict,
+    /// and with none open the host verdict.
     pub(crate) fn credited(
         &self,
         report: &Report,
@@ -109,8 +126,8 @@ impl Entry {
         let credit = report.credit();
         match self.required {
             Required::Fails(rule) if credit.rule() == Some(rule) => {
-                let other = Self::other_failure(report, rule).map(Verdict::word);
-                Err(other.unwrap_or_else(|| hosts::expected(report).word()))
+                let other = Self::other_failure(report, rule).or_else(|| Self::open(report));
+                Err(other.map_or_else(|| hosts::expected(report).word(), Verdict::word))
             }
             _ => Err(credit.word()),
         }

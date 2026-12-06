@@ -13,9 +13,7 @@ const USAGE: &str = "usage: scan-research-artifacts [-h] [--head HEAD]";
 
 const HELP: &str = concat!(
     "usage: scan-research-artifacts [-h] [--head HEAD]\n\n",
-    "Refuse a commit whose tree holds a benchmark's path or attribute line or a\n",
-    "profiler's output. Bench targets, benchmark harness crates and admissions come\n",
-    "with the next ticket.\n\n",
+    "Refuse a commit whose tree holds a benchmark target or a profiler's output.\n\n",
     "optional arguments:\n",
     "  -h, --help   show this help message and exit\n",
     "  --head HEAD\n",

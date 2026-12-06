@@ -7,6 +7,7 @@ use sha2::{Digest, Sha256};
 
 use super::device::io_shape;
 use super::inputs::{Inputs, USAGE, Workload};
+use super::inputs_tests::given;
 use super::measure::{
     checked, finished, guarded, load_figures, published, sealed, sealed_by, shed,
 };
@@ -52,27 +53,102 @@ fn read(variables: &HashMap<String, String>) -> Result<Inputs, String> {
     Inputs::read(&|name| variables.get(name).cloned().map(Into::into))
 }
 
-/// `run` executes on a scoped thread restricted to the first three CPUs in the caller's permitted set, or all of them if fewer than three are permitted. The caller retains its affinity mask.
+/// `low_cpus` returns up to three of `set`'s lowest CPU IDs below `bound`, in ascending order.
+pub(crate) fn low_cpus(set: &CpuSet, bound: usize) -> Vec<usize> {
+    set.cpus().filter(|&cpu| cpu < bound).take(3).collect()
+}
+
+/// `on_low_cpus` runs `run` on a scoped thread restricted to the caller's three lowest permitted CPU IDs below `RTE_MAX_LCORE`, or both if exactly two qualify. If fewer than two qualify, `on_low_cpus` panics with the bound, permitted set, and qualifying IDs. The caller retains its affinity mask.
 pub(crate) fn on_low_cpus<T: Send>(run: impl FnOnce() -> T + Send) -> T {
-    let masked = || {
-        let lowest: Vec<usize> = CpuSet::current().unwrap().cpus().take(3).collect();
-        let mask = CpuSet::from_cpus(&lowest).unwrap();
-        mask.apply_current().unwrap();
+    on_two_low_cpus(run).unwrap_or_else(|premise| panic!("{premise}"))
+}
+
+/// `on_two_low_cpus` runs `run` as `on_low_cpus` does, and returns the text of `on_low_cpus`'s panic as its error where fewer than two CPUs qualify.
+pub(crate) fn on_two_low_cpus<T: Send>(run: impl FnOnce() -> T + Send) -> Result<T, String> {
+    on_cpus_below(usize::try_from(spdk_sys::RTE_MAX_LCORE).unwrap(), run)
+}
+
+fn on_cpus_below<T: Send>(bound: usize, run: impl FnOnce() -> T + Send) -> Result<T, String> {
+    let permitted = CpuSet::current().unwrap();
+    let low = low_cpus(&permitted, bound);
+    if low.len() < 2 {
+        return Err(format!(
+            "the case needs two permitted CPUs below the driver's lcore bound {bound}: {permitted:?} holds {low:?}"
+        ));
+    }
+    let masked = move || {
+        CpuSet::from_cpus(&low).unwrap().apply_current().unwrap();
         run()
     };
     std::thread::scope(|scope| match scope.spawn(masked).join() {
-        Ok(ran) => ran,
+        Ok(ran) => Ok(ran),
         Err(panic) => std::panic::resume_unwind(panic),
     })
 }
 
+pub(crate) fn of_this_thread(pair: &super::owner::Cpus) -> bool {
+    let mask = CpuSet::current().unwrap();
+    let owner = pair.owner();
+    mask.contains(owner as usize) && cpus_of(Ok(mask), Ok(owner)).as_ref() == Ok(pair)
+}
+
 #[test]
-fn a_run_on_low_cpus_holds_the_three_lowest_permitted_cpus_and_leaves_its_starter_s_mask() {
+fn the_low_cpus_of_a_set_are_its_three_lowest_below_the_bound() {
+    let bound = usize::try_from(spdk_sys::RTE_MAX_LCORE).unwrap();
+    assert_eq!(
+        bound, 128,
+        "the made sets straddle the driver's lcore bound"
+    );
+    let low = |cpus: &[usize]| low_cpus(&CpuSet::from_cpus(cpus).unwrap(), bound);
+    assert_eq!(low(&[126, 127, 128, 129]), [126, 127]);
+    assert_eq!(low(&[0, 1, 2, 3]), [0, 1, 2]);
+    assert_eq!(low(&[127, 128, 129]), [127]);
+    assert_eq!(low(&[200, 201]), Vec::<usize>::new());
+}
+
+#[test]
+fn a_run_on_low_cpus_holds_the_low_cpus_and_leaves_its_starter_s_mask_and_one_low_cpu_fails_it() {
+    let bound = usize::try_from(spdk_sys::RTE_MAX_LCORE).unwrap();
     let permitted = CpuSet::current().unwrap();
-    let lowest: Vec<usize> = permitted.cpus().take(3).collect();
-    let held = on_low_cpus(|| CpuSet::current().unwrap());
+    let lowest = low_cpus(&permitted, bound);
+    let starter = std::thread::current().id();
+    let ran = || (std::thread::current().id(), CpuSet::current().unwrap());
+    let (worker, held) = on_low_cpus(ran);
+    assert_ne!(worker, starter, "the run has a thread of its own");
     assert_eq!(held, CpuSet::from_cpus(&lowest).unwrap());
     assert_eq!(CpuSet::current().unwrap(), permitted);
+    let (worker, two) = on_cpus_below(lowest[1] + 1, ran).unwrap();
+    assert_ne!(worker, starter, "the bounded run has a thread of its own");
+    assert_eq!(
+        two,
+        CpuSet::from_cpus(&lowest[..2]).unwrap(),
+        "the bound holds"
+    );
+    assert_eq!(CpuSet::current().unwrap(), permitted, "behind the bound");
+    let lone = CpuSet::from_cpus(&lowest[..1]).unwrap();
+    let one = || {
+        lone.apply_current().unwrap();
+        std::panic::catch_unwind(|| on_low_cpus(|| ())).unwrap_err()
+    };
+    let failed = std::thread::scope(|scope| scope.spawn(one).join().unwrap());
+    let why = failed.downcast_ref::<String>().unwrap();
+    let premise =
+        format!("the case needs two permitted CPUs below the driver's lcore bound {bound}: ");
+    assert_eq!(why, &format!("{premise}{lone:?} holds {:?}", &lowest[..1]));
+}
+
+#[test]
+fn a_bound_with_fewer_than_two_cpus_below_it_refuses_the_run_and_its_closure_stays_unrun() {
+    let permitted = CpuSet::current().unwrap();
+    let ran = std::sync::atomic::AtomicBool::new(false);
+    let run = || ran.store(true, std::sync::atomic::Ordering::SeqCst);
+    let refused = on_cpus_below(0, run);
+    let premise = format!(
+        "the case needs two permitted CPUs below the driver's lcore bound 0: {permitted:?} holds []"
+    );
+    assert_eq!(refused, Err(premise));
+    let ran = ran.into_inner();
+    assert!(!ran, "the refused run's closure ran");
 }
 
 pub(crate) fn inputs(state: &Path) -> Inputs {
@@ -216,6 +292,34 @@ fn a_missing_or_malformed_variable_is_refused_by_name() {
     assert_eq!(read(&candidate), Err("KESTRIKE_CELL_TARGETS".to_owned()));
     candidate.insert("KESTRIKE_CELL_TARGETS".to_owned(), "/t.json".to_owned());
     assert_eq!(read(&candidate).unwrap().targets, Some("/t.json".into()));
+    let order = [
+        ("RUN", ""),
+        ("CYCLE", "+1"),
+        ("DEVICE", "nvme1n1"),
+        ("BYTES", "0"),
+        ("STATE", "relative"),
+        ("LIMIT_S", "0"),
+        ("WC_MANIFEST", "wc.json"),
+        ("WORKLOAD", "workload.json"),
+        ("SEED", "six"),
+        ("COMMIT", "0123"),
+        ("TOOLS", "kestrike-tools"),
+        ("TOP", "."),
+        ("CLASS", "pilot"),
+        ("TARGETS", "t.json"),
+        ("SHAPE", "shape.json"),
+    ];
+    for (at, (first, _)) in order.iter().enumerate() {
+        let malformed = given(&whole, &order[at..]);
+        let named = format!("KESTRIKE_CELL_{first}");
+        assert_eq!(read(&malformed), Err(named));
+    }
+    let beside = given(&whole, &[("CLASS", "candidate"), ("SHAPE", "shape.json")]);
+    for (targets, first) in [("t.json", "TARGETS"), ("/t.json", "SHAPE")] {
+        let malformed = given(&beside, &[("TARGETS", targets)]);
+        let named = format!("KESTRIKE_CELL_{first}");
+        assert_eq!(read(&malformed), Err(named), "{targets}");
+    }
 }
 
 pub(crate) const WORKLOAD: &str = r#"{"kind":"made","inputs":[],
@@ -691,6 +795,19 @@ fn a_run_whose_restart_is_refused_for_its_envelope_ends_with_exit_1_and_names_th
     let refused = run(short);
     let cut = refused.cut.as_ref().map(|cut| cut.what.as_str());
     assert_eq!(cut, Some("open refused Envelope"));
+    let first = run(0);
+    let first_cut = first.cut.as_ref().map(|cut| cut.what.as_str());
+    assert_eq!(
+        (first_cut, first.opens.len()),
+        (Some("open refused Envelope"), 1)
+    );
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let depth = plan.shape.values().table_depth;
+    let io = io_shape(&plan.shape.storage(true).unwrap(), &arena, depth).unwrap();
+    let attempted = Provenance {
+        io: Some(io.clone()),
+        ..provenance()
+    };
 
     let scratch = Scratch::new();
     let inputs = inputs(scratch.path());
@@ -700,7 +817,7 @@ fn a_run_whose_restart_is_refused_for_its_envelope_ends_with_exit_1_and_names_th
         Ok(&refused),
         released(),
         unstarted,
-        provenance(),
+        attempted,
     );
     assert_eq!((end.exit, end.measures.len()), (1, 0));
     let mut printed = Vec::new();
@@ -714,6 +831,7 @@ fn a_run_whose_restart_is_refused_for_its_envelope_ends_with_exit_1_and_names_th
         (&1.into(), &0.into())
     );
     assert_eq!(record["cut"], "open refused Envelope");
+    assert_eq!(record["io"], io, "the record keeps io beside a cut");
     let opens = record["opens"].as_array().unwrap();
     assert_eq!(opens.len(), 2);
     assert_eq!(
@@ -1025,6 +1143,47 @@ fn a_refused_input_is_named_before_any_effect() {
     );
     let refused = checked(&|name| candidate.get(name).cloned().map(Into::into)).err();
     assert_eq!(refused, named("TARGETS"));
+    std::fs::create_dir(scratch.path().join("up")).unwrap();
+    let upward = scratch.path().join("up/../state");
+    let (kept, absent) = (state.join("cell-tape"), scratch.path().join("absent"));
+    let (upward, kept) = (upward.to_str().unwrap(), kept.to_str().unwrap());
+    let absent = absent.to_str().unwrap();
+    let classed = [("CLASS", "candidate"), ("TARGETS", absent)];
+    let pairs: [(&[(&str, &str)], _, _); 6] = [
+        (&[], ("STATE", upward), ("TOP", kept)),
+        (&[], ("TOP", kept), ("WORKLOAD", absent)),
+        (&[], ("SEED", "9"), ("BYTES", "2147483648")),
+        (&[], ("SHAPE", absent), ("TOOLS", absent)),
+        (&[], ("SHAPE", kept), ("WORKLOAD", absent)),
+        (&classed, ("TARGETS", kept), ("WORKLOAD", absent)),
+    ];
+    let first_of = |changes: &[(&str, &str)]| {
+        let bad = given(&whole, changes);
+        checked(&|name| bad.get(name).cloned().map(Into::into)).err()
+    };
+    for (under, first, later) in pairs {
+        let alone = [under, &[later][..]].concat();
+        assert_eq!(first_of(&alone), named(later.0), "{later:?}");
+        let both = [under, &[first, later][..]].concat();
+        assert_eq!(first_of(&both), named(first.0), "{first:?}");
+    }
+    let walked = [
+        "WC_MANIFEST",
+        "WORKLOAD",
+        "TOOLS",
+        "TOP",
+        "TARGETS",
+        "SHAPE",
+    ];
+    for (at, first) in walked.iter().enumerate() {
+        let class = match walked[at..].contains(&"TARGETS") {
+            true => "candidate",
+            false => "baseline",
+        };
+        let mut inside = vec![("CLASS", class)];
+        inside.extend(walked[at..].iter().map(|name| (*name, kept)));
+        assert_eq!(first_of(&inside), named(first));
+    }
     let crowded = WORKLOAD
         .replace(
             r#""population_objects":8"#,
@@ -1037,6 +1196,8 @@ fn a_refused_input_is_named_before_any_effect() {
         .err()
         .unwrap();
     assert_eq!(unplaced, "KESTRIKE_CELL_WORKLOAD: keys: the entry cap");
+    assert_eq!(refusal("BYTES", "2147483648"), named("BYTES"));
+    assert_eq!(refusal("SHAPE", absent), Some(unplaced));
     std::fs::write(&workload, "{").unwrap();
     let malformed = checked(&|name| whole.get(name).cloned().map(Into::into))
         .err()
@@ -1062,72 +1223,94 @@ fn the_input_check_gives_the_recovery_the_thread_s_cpus_less_the_owner_s_and_ref
         workload.to_str().unwrap().to_owned(),
     );
     let check = || checked(&|name| whole.get(name).cloned().map(Into::into));
-    std::thread::scope(|scope| {
-        scope
-            .spawn(|| {
-                let permitted = CpuSet::current().unwrap();
-                let lowest: Vec<usize> = permitted.cpus().take(3).collect();
-                let mask = CpuSet::from_cpus(&lowest).unwrap();
-                mask.apply_current().unwrap();
-                let read = check().unwrap_or_else(|why| panic!("{why}"));
-                let cpus = (read.plan.shape.cpus).expect("the checked plan's shape holds the pair");
-                let owner = usize::try_from(cpus.owner()).unwrap();
-                let mut recovery = mask;
-                recovery.remove(owner);
-                assert!(mask.contains(owner), "{cpus:?} {mask:?}");
-                assert_eq!((cpus.recovery(), read.cpus), (recovery, cpus));
-                let tape = Tape::parse(TAPE).unwrap();
-                let sized = read.workload.sized(&read.plan, &tape).unwrap();
-                assert_eq!(sized.shape.cpus, Some(cpus));
-                let unset = Shape {
-                    cpus: None,
-                    ..read.plan.shape.clone()
-                };
-                let spare = recovery.cpus().next().unwrap();
-                let both = CpuSet::from_cpus(&[owner, spare]).unwrap();
-                let two = cpus_of(Ok(both), Ok(cpus.owner())).unwrap();
-                let of_two = Shape {
-                    cpus: Some(two),
-                    ..unset.clone()
-                };
-                let lone = CpuSet::from_cpus(&[spare]).unwrap();
-                let four = CpuSet::from_cpus(&[3, 7, 11, 200]).unwrap();
-                let of_four = Shape {
-                    cpus: Some(cpus_of(Ok(four), Ok(7)).unwrap()),
-                    ..unset.clone()
-                };
-                let three = CpuSet::from_cpus(&[3, 11, 200]).unwrap();
-                for (shape, held) in [(&unset, mask), (&of_two, lone), (&of_four, three)] {
-                    for warm in [false, true] {
-                        let (_, config, _) = shape.plan(warm).unwrap();
-                        assert_eq!(config.volume().recovery.cpus, held, "warm: {warm}");
-                    }
-                }
-                CpuSet::from_cpus(&[owner])
-                    .unwrap()
-                    .apply_current()
-                    .unwrap();
-                for (shape, warm) in [&read.plan.shape, &sized.shape]
-                    .into_iter()
-                    .flat_map(|shape| [(shape, false), (shape, true)])
-                {
-                    let (_, config, _) = shape.plan(warm).unwrap();
-                    assert_eq!(config.volume().recovery.cpus, recovery, "warm: {warm}");
-                }
-                let refused = check().err().unwrap();
-                let alone =
-                    format!("recovery-cpus: the thread may use the owner's CPU {owner} alone");
-                assert_eq!(refused, alone);
-                CpuSet::from_cpus(&[spare])
-                    .unwrap()
-                    .apply_current()
-                    .unwrap();
-                let moved =
-                    format!("recovery-cpus: the thread may use the owner's CPU {spare} alone");
-                assert_eq!(super::owner::cpus().err(), Some(moved));
-            })
-            .join()
+    let shallow = scratch.path().join("shape.json");
+    let depth_7 = serde_json::json!({
+        "read_ops": 2,
+        "read_commands": 4,
+        "read_ahead": 0,
+        "buffer_bytes": 16384,
+        "table_depth": 7,
+        "metadata_commands": 1,
+    });
+    std::fs::write(&shallow, depth_7.to_string()).unwrap();
+    let shape = shallow.to_str().unwrap();
+    let absent = scratch.path().join("absent");
+    let absent = absent.to_str().unwrap();
+    let targets = [("CLASS", "candidate"), ("TARGETS", absent)];
+    let rows: [(&[(&str, &str)], &str); 5] = [
+        (&[("SHAPE", shape)], "shape-record: BurstAboveDepth"),
+        (&[("TOOLS", absent)], "KESTRIKE_CELL_TOOLS"),
+        (&targets, "KESTRIKE_CELL_TARGETS"),
+        (
+            &[("SHAPE", shape), targets[0], targets[1]],
+            "shape-record: BurstAboveDepth",
+        ),
+        (
+            &[("TOOLS", absent), targets[0], targets[1]],
+            "KESTRIKE_CELL_TOOLS",
+        ),
+    ];
+    on_low_cpus(|| {
+        let mask = CpuSet::current().unwrap();
+        let read = check().unwrap_or_else(|why| panic!("{why}"));
+        let cpus = (read.plan.shape.cpus).expect("the checked plan's shape holds the pair");
+        let owner = usize::try_from(cpus.owner()).unwrap();
+        let mut recovery = mask;
+        recovery.remove(owner);
+        assert!(mask.contains(owner), "{cpus:?} {mask:?}");
+        assert_eq!((cpus.recovery(), read.cpus), (recovery, cpus));
+        let tape = Tape::parse(TAPE).unwrap();
+        let sized = read.workload.sized(&read.plan, &tape).unwrap();
+        assert_eq!(sized.shape.cpus, Some(cpus));
+        let unset = Shape {
+            cpus: None,
+            ..read.plan.shape.clone()
+        };
+        let spare = recovery.cpus().next().unwrap();
+        let both = CpuSet::from_cpus(&[owner, spare]).unwrap();
+        let two = cpus_of(Ok(both), Ok(cpus.owner())).unwrap();
+        let of_two = Shape {
+            cpus: Some(two),
+            ..unset.clone()
+        };
+        let lone = CpuSet::from_cpus(&[spare]).unwrap();
+        let four = CpuSet::from_cpus(&[3, 7, 11, 200]).unwrap();
+        let of_four = Shape {
+            cpus: Some(cpus_of(Ok(four), Ok(7)).unwrap()),
+            ..unset.clone()
+        };
+        let three = CpuSet::from_cpus(&[3, 11, 200]).unwrap();
+        for (shape, held) in [(&unset, mask), (&of_two, lone), (&of_four, three)] {
+            for warm in [false, true] {
+                let (_, config, _) = shape.plan(warm).unwrap();
+                assert_eq!(config.volume().recovery.cpus, held, "warm: {warm}");
+            }
+        }
+        CpuSet::from_cpus(&[owner])
+            .unwrap()
+            .apply_current()
             .unwrap();
+        for (shape, warm) in [&read.plan.shape, &sized.shape]
+            .into_iter()
+            .flat_map(|shape| [(shape, false), (shape, true)])
+        {
+            let (_, config, _) = shape.plan(warm).unwrap();
+            assert_eq!(config.volume().recovery.cpus, recovery, "warm: {warm}");
+        }
+        let refused = check().err().unwrap();
+        let alone = format!("recovery-cpus: the thread may use the owner's CPU {owner} alone");
+        assert_eq!(refused, alone);
+        let first = rows.map(|(changes, _)| {
+            let bad = given(&whole, changes);
+            checked(&|var| bad.get(var).cloned().map(Into::into)).err()
+        });
+        assert_eq!(first, rows.map(|(_, named)| Some(named.to_owned())));
+        CpuSet::from_cpus(&[spare])
+            .unwrap()
+            .apply_current()
+            .unwrap();
+        let moved = format!("recovery-cpus: the thread may use the owner's CPU {spare} alone");
+        assert_eq!(super::owner::cpus().err(), Some(moved));
     });
     assert!(!state.exists());
     let source = include_str!("measure.rs");
@@ -1166,13 +1349,16 @@ fn under_one_mask_the_pair_s_owner_is_each_cpu_the_thread_is_moved_to() {
     std::thread::scope(|scope| {
         scope
             .spawn(|| {
-                let permitted = CpuSet::current().unwrap();
-                let lowest: Vec<usize> = permitted.cpus().take(3).collect();
-                let mask = CpuSet::from_cpus(&lowest).unwrap();
-                assert!(mask.len() >= 2, "the thread may use {mask:?} alone");
+                let permitted: Vec<usize> = CpuSet::current().unwrap().cpus().collect();
+                assert!(
+                    permitted.len() >= 3,
+                    "the case needs three permitted CPUs, so its mask leaves the lowest out: {permitted:?}"
+                );
+                let shifted: Vec<usize> = permitted[1..].iter().copied().take(3).collect();
+                let mask = CpuSet::from_cpus(&shifted).unwrap();
                 // SAFETY: Any thread may call `sched_getcpu` to query its current CPU.
                 let running = || usize::try_from(unsafe { libc::sched_getcpu() }).ok();
-                for &target in &lowest {
+                for &target in &shifted {
                     let mut recovery = mask;
                     recovery.remove(target);
                     let turn = || {
@@ -1469,6 +1655,49 @@ fn the_record_and_the_usage_text_state_the_io_bounds_of_an_attach() {
     for phrase in &stated {
         assert!(USAGE.contains(phrase.as_str()), "{phrase}");
     }
+    let tried = "RECORD states under io the bounds the run's last volume attach was tried with, also\nwhere that attach was refused, and null where the run tried no volume attach;";
+    assert!(USAGE.contains(tried));
+    let device = include_str!("device.rs");
+    assert_eq!(device.matches("self.io").count(), 3);
+    let from = device.find("    fn try_attach<'s>(").unwrap();
+    let body = &device[from..];
+    let body = &body[..body.find("\n    }\n").unwrap()];
+    let at = |body: &str, line: &str| {
+        assert_eq!(body.matches(line).count(), 1, "{line}");
+        body.find(line).unwrap()
+    };
+    let assigned = "\n        let disk = self.start()?;\n        self.io = io_shape(storage, self.arena, self.depth).ok();\n        let clock = crate::storage::portable::scripted::ScriptedClock::trusted();\n        let mut budget = EngineBudget::new(ENGINE_BUDGET);\n        match Volume::attach(\n";
+    at(body, assigned);
+    assert_eq!(body.matches("self.io").count(), 1);
+    let from = device
+        .find("    fn over<C: FnMut() -> Option<u64>>(")
+        .unwrap();
+    let stretch = &device[from..];
+    let stretch = &stretch[..stretch.find("\n    }\n").unwrap()];
+    let merge = "\n        let ended = run.stretch(&mut rig, stretch);\n        let Spdk {\n            registration,\n            authorities,\n            unstopped,\n            io,\n            started,\n            ..\n        } = rig;\n        self.unstopped = unstopped || registration.is_some();\n        self.io = io.or(self.io.take());\n";
+    at(stretch, merge);
+    assert!(stretch.ends_with("\n        ended"));
+    assert_eq!(stretch.matches("ended").count(), 2);
+    let measure = include_str!("measure.rs");
+    let body_of = |signature: &str| {
+        let body = &measure[at(measure, signature)..];
+        &body[..body.find("\n}\n").unwrap()]
+    };
+    let driven = body_of("\nfn driven<T>(");
+    let handed = "\n    let ran = run(&mut bench);\n    reported(&mut bench.started);\n    *io = bench.io.take();\n    let idle = !bench.unstopped;\n    drop(bench);\n";
+    at(driven, handed);
+    let words = driven.split(|letter: char| !(letter.is_alphanumeric() || letter == '_'));
+    assert_eq!(words.filter(|word| *word == "io").count(), 4);
+    let recorded = "\n    let ended = ended(\n        (&inputs, &workload.kind),\n        ran.as_ref().map_err(Clone::clone),\n        released,\n        judge,\n        provenance,\n    );\n";
+    at(body_of("\npub(crate) fn command("), recorded);
+    let carried = [
+        "\n    let driven = driven(of, io, (lock, env), custody, run, last);\n",
+        "tenures(&of, &mut provenance.io, &mut custody, run, last)",
+        "provenance.io",
+    ];
+    for line in carried {
+        at(measure, line);
+    }
 
     let scratch = Scratch::new();
     let inputs = inputs(scratch.path());
@@ -1493,7 +1722,7 @@ fn the_record_and_the_usage_text_state_the_io_bounds_of_an_attach() {
     );
     let unbound = Err("bind: Posture".to_owned());
     let end = ended((&inputs, "made"), unbound, released(), judge, provenance());
-    assert!(end.record["io"].is_null());
+    assert_eq!(end.record.get("io"), Some(&serde_json::Value::Null));
 }
 
 #[test]

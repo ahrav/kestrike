@@ -361,6 +361,51 @@
    "rehearsal": null
   },
   {
+   "id": "RB-bind-volume",
+   "file": "docs/runbooks/failover/RB-bind-volume.md",
+   "kind": "procedure",
+   "actions": [
+    {
+     "path": "crates/kestrike/src/bind/binder.rs",
+     "symbol": "fn move_to_vfio",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/bind/identity.rs",
+     "symbol": "pub fn check_unused",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/bind/identity.rs",
+     "symbol": "pub fn resolve",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/bind/walk.rs",
+     "symbol": "pub(crate) fn opened_through",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/bind/rings.rs",
+     "symbol": "pub(crate) fn registered_through",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/bind/kind.rs",
+     "symbol": "pub fn stated",
+     "sha256": null
+    }
+   ],
+   "alarms": [],
+   "status": "DRAFT",
+   "verified_sha256": null,
+   "verified_revision": null,
+   "rungs": [],
+   "paths": [],
+   "limitations": [],
+   "rehearsal": null
+  },
+  {
    "id": "RB-blocker",
    "file": "docs/runbooks/failover/RB-blocker.md",
    "kind": "procedure",

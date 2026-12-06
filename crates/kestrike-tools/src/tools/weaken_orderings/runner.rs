@@ -33,7 +33,7 @@ use crate::orderings::sources::{Reader, Unread, diagnostic_sites, kernel_texts, 
 use crate::orderings::verdicts::{LOOM_REBUILT, case_exit, genmc_result, loom_result};
 use crate::ownership::PathError;
 use crate::paths::{Outside, single};
-use crate::process::{Interrupt, captured};
+use crate::process::{Environment, Interrupt, captured};
 use crate::python::{hexdigest, returncode, truthy};
 use crate::red_green::tree::{Malformed, SUBMODULE, named_entries, tree_difference};
 use crate::shell::join;
@@ -249,7 +249,7 @@ fn git(top: &Path) -> Command {
 fn same_tree(top: &Path, revision: &str, copy: &Path, interrupt: &Interrupt) -> Result<(), Halt> {
     let mut listing = git(top);
     listing.args(["ls-tree", "-r", "-z", revision]);
-    with_defaults(&mut listing);
+    with_defaults(&mut listing, Environment::Inherited)?;
     let listed = crate::process::capture(&mut listing, interrupt)??;
     let code = returncode(listed.status);
     if code != 0 {
@@ -310,11 +310,11 @@ impl<'l> Runner<'l> {
         let interrupt = launch.interrupt;
         let mut parse = git(top);
         parse.args(["rev-parse", "HEAD"]);
-        with_defaults(&mut parse);
         let shown = format!(
             "['git', '-C', {}, 'rev-parse', 'HEAD']",
             text_of(top).repr()
         );
+        with_defaults(&mut parse, Environment::Inherited)?;
         let parsed = crate::process::capture(&mut parse, interrupt)??;
         let code = returncode(parsed.status);
         if code != 0 {
@@ -330,22 +330,22 @@ impl<'l> Runner<'l> {
         let copy = work.join("copy");
         let mut archive = git(top);
         archive.args(["archive", &revision]).stdout(Stdio::piped());
-        with_defaults(&mut archive);
+        with_defaults(&mut archive, Environment::Inherited)?;
         let mut archiving = archive.spawn()?;
         let mut tar = Command::new("tar");
         tar.arg("-x").arg("-C").arg(&copy);
         if let Some(stream) = archiving.stdout.take() {
             tar.stdin(stream);
         }
-        with_defaults(&mut tar);
-        let extracting = match tar.spawn() {
-            Ok(extracting) => extracting,
-            Err(error) => {
-                let _ = archiving.kill();
-                let _ = archiving.wait();
-                return Err(error.into());
-            }
-        };
+        let extracting =
+            match with_defaults(&mut tar, Environment::Inherited).and_then(|()| tar.spawn()) {
+                Ok(extracting) => extracting,
+                Err(error) => {
+                    let _ = archiving.kill();
+                    let _ = archiving.wait();
+                    return Err(error.into());
+                }
+            };
         // The command holds this process's copy of the pipe's read end; dropping it leaves `tar` the only
         // reader, so `git archive` gets a broken pipe when `tar` ends early.
         drop(tar);
@@ -553,7 +553,7 @@ impl Runner<'_> {
                 .stdin(Stdio::inherit())
                 .stdout(sink)
                 .stderr(Stdio::piped());
-            with_defaults(&mut command);
+            with_defaults(&mut command, Environment::Cleared)?;
             let child = command.spawn()?;
             let done = captured(child, self.launch.interrupt)??;
             let code = returncode(done.status);

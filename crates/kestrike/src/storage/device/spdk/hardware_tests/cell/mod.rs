@@ -21,7 +21,7 @@ mod measure;
 mod measure_steps_tests;
 mod measure_tests;
 mod ops;
-mod owner;
+pub(super) mod owner;
 mod owner_tests;
 mod pattern;
 mod phases;

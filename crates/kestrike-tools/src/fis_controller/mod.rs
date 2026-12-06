@@ -16,11 +16,7 @@
 //! with an optional byte-order mark. [`entry`] rejects UTF-16 and UTF-32 input. Each of the two
 //! reads takes 991 nested arrays and objects and ends the run at the 992nd. A custody marker is
 //! read under the JSON reader's own limit of 1,000, and a marker nested deeper reads as unreadable
-//! and holds the host.
-//! A failed write of standard error changes the exit for a refused command line, to 120, and for
-//! the close-out's lines `receipt: ` and `receipt unwritten: `, to the rejected input's 2. The
-//! controller preserves the run's exit status even if stderr rejects the uncaught-error line, the
-//! stdout-failure line, or `quarantine marker unwritten: `. The
+//! and holds the host. The
 //! child of an `--aws` call and the child [`Aws::starts`] starts inherit each descriptor above 2
 //! that the controller's process holds open across exec.
 //!

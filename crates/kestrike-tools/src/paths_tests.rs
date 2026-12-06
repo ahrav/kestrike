@@ -40,6 +40,26 @@ pub(crate) fn on_main_thread_stack(body: impl FnOnce() + Send + 'static) {
 /// that already exists is left as it is and the next name is tried.
 pub(crate) struct Scratch(pub(crate) PathBuf);
 
+/// `held_beneath` counts this process's descriptors whose target lies at or under `root`, skipping a
+/// descriptor that closes between the listing and its lookup and one whose `read_link` fails with
+/// `ENAMETOOLONG`.
+#[cfg(target_os = "linux")]
+pub(crate) fn held_beneath(root: &Path) -> usize {
+    fs::read_dir("/proc/self/fd")
+        .expect("the descriptors list")
+        .filter_map(|entry| {
+            let entry = entry.expect("the descriptors list");
+            match fs::read_link(entry.path()) {
+                Ok(target) => Some(target),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Err(error) if error.raw_os_error() == Some(libc::ENAMETOOLONG) => None,
+                Err(error) => panic!("{}: {error}", entry.path().display()),
+            }
+        })
+        .filter(|target| target.starts_with(root))
+        .count()
+}
+
 /// `root_id` returns the id under which this process reads the initial user namespace's root: the
 /// owner of the kernel's overflow file, which that root owns, or 0 where the file gives no status.
 /// In a user namespace that maps this user alone, the directories of root read as the overflow id,
