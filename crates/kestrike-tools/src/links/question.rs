@@ -13,9 +13,10 @@
 /// request. It loads `tla/check.py` as the module `model_links_runner` and, only where that loaded,
 /// `scripts/judge-verus.py` as `model_links_judge`, each entered in `sys.modules` before it runs,
 /// and answers with number 0: `ok`, or the file whose load raised an `Exception` or a `SystemExit`
-/// with `str(error)`; after a failed load it reads nothing. It then reads one JSON request a line and
-/// writes one JSON answer a line that repeats the request's `n`. Each error text in an answer is
-/// `format(error)`, which returns `str(error)` when `object.__format__` handles the exception.
+/// with that error's text, or with the kind `rendering` and the class and text of the error that
+/// rendering that text raised; a failed load ends the question. After both files load, it reads one
+/// JSON request a line and writes one JSON answer a line that repeats the request's `n`. Each error
+/// text in an answer follows the rendering that [`Failed`](super::Failed) defines.
 ///
 /// At the end of its input the question exits 0; an interrupt ends it with exit status 130, and a
 /// closed answer descriptor or a request line without its line feed with exit status 1, each without
