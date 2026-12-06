@@ -140,6 +140,8 @@ pub(super) struct Script {
     /// Results for the next completion polls in place of the completed count, each with whether the poll runs its callbacks first; an empty queue runs them and answers the count.
     pub(super) poll: VecDeque<(i32, bool)>,
     pub(super) poll_limits: Vec<u32>,
+    pub(super) spend: VecDeque<u32>,
+    pub(super) poll_returns: Vec<i32>,
     /// When set, completion polls that run callbacks model abort fanout beyond the native polling limit: the callback of every queued command the device has finished runs, each past the limit with an abort status.
     pub(super) fanout: bool,
     /// Commands the device has finished by each of the next completion polls that run callbacks, oldest first; an empty queue finishes every queued command.
@@ -782,6 +784,11 @@ unsafe impl Native for Scripted {
         for (submission, status) in replay {
             run_io(submission, status);
         }
+        if let Some(cap) = SCRIPT.with_borrow_mut(|script| script.spend.pop_front()) {
+            let rc = i32::try_from(limit.min(cap)).unwrap();
+            SCRIPT.with_borrow_mut(|script| script.poll_returns.push(rc));
+            return answered(rc, Answer::Rc(rc));
+        }
         let (scripted, ready): (Option<i32>, Vec<usize>) = SCRIPT.with_borrow_mut(|script| {
             let (rc, runs) = script
                 .poll
@@ -810,6 +817,7 @@ unsafe impl Native for Scripted {
             run_io(submission, Some(raw));
         }
         let rc = scripted.unwrap_or(reaped as i32);
+        SCRIPT.with_borrow_mut(|script| script.poll_returns.push(rc));
         answered(rc, Answer::Rc(rc))
     }
 

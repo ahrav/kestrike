@@ -293,7 +293,8 @@ fn warm_on<R>(
     }
     let _facts = facts(area);
     let mut card = Card::new(c_pair(), &a_holds_c_registered());
-    let mut named = None;
+    let key = crate::storage::store::Key::Shard(crate::storage::store_tests::shard());
+    let (mut named, mut versions) = (None, 0);
     let result = inline(|| {
         takeover_with(
             commands,
@@ -302,12 +303,24 @@ fn warm_on<R>(
             (c_host(), &mut card, &stored_c()),
             |storage, volume, control| {
                 named = Some(shard_now(&records));
+                versions = records.0.borrow().versions(&key).len();
                 at(storage, Some(T0));
                 body(storage, volume, control)
             },
         )
     });
-    (result, named == Some(shard_now(&records)))
+    let checkpoint = named.map(|record| record.checkpoint);
+    let uncleared = records.0.borrow().versions(&key)[versions..]
+        .iter()
+        .all(|item| {
+            use crate::failover::records::Record;
+            Some(
+                crate::failover::records::ShardRecord::decode(&item.value)
+                    .unwrap()
+                    .checkpoint,
+            ) == checkpoint
+        });
+    (result, named == Some(shard_now(&records)) && uncleared)
 }
 
 fn slot_read(submitted: Submitted) -> bool {
@@ -1663,7 +1676,10 @@ fn verified_warm(case: &str, seen: Ended, roots: &[u64], kept: bool) {
         [0, IO_UNIT as u64],
         "{case}: the gate's two root reads"
     );
-    assert!(kept, "{case}: the record keeps its checkpoint named");
+    assert!(
+        kept,
+        "{case}: every shard record version since the start keeps the checkpoint named"
+    );
 }
 
 #[test]
