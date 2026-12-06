@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-volume-grants-read-the-latched-device-loss",
+  "kind": "contract-change",
+  "changed": "Four items that verification/models/links.json cites now read the device loss the driver latched and refuse behind it, with every grant made as before while no loss is latched. WritableFill::receive_piece of storage/writable.rs, cited by the OSubmit row of tla/Lifecycle.tla and the Fill row of tla/Recovery.tla, reads the loss through Volume::is_lost at the head of each pass of its copy loop, behind the retried flush and each flushed segment and ahead of the next extent, and answers Lost where the call took no byte, else the bytes taken ahead of the loss. WritableFill::publish of storage/publication.rs, cited by the OPublish and SPublish rows of tla/Lifecycle.tla and the Publish row of tla/Recovery.tla, reads it through Volume::is_lost in the closure of its visibility bracket, behind the authority's admission, and refuses Closed with the index unchanged; its precheck still refuses Lost. Volume::begin_replay and Volume::complete_replay of storage/volume/readiness.rs, cited by the FreshAck and Recover rows of tla/Recovery.tla, read it through Volume::observe_loss as their first statement, and a loss they read withdraws the readiness and answers Ended(Withheld). Each of these rows keeps its pairing: a refusal behind a device loss is a step the models do not take, the refusing paths change no code site an action maps to, and no model changes. The same change adds the loss read to authority_terminal, authority_renewal, format_from and pass_gate, which no row cites. The obligation record volume-grants-read-the-latched-device-loss is new; no existing record's invariant changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "volume-grants-read-the-latched-device-loss",
+    "reason": "Its invariant states that behind a latched loss the owner renews no window, admits no medium command, takes no further fill bytes and publishes nothing, and that with no loss latched each grant is made as before; its tests are the three table cases of storage::volume::loss_grant_tests, whose witness rows fail with each read taken out."
+  }
+}
