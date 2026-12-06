@@ -888,9 +888,15 @@ The code tells a volume of another format from a damaged one by the root pair:
   confirming read that fails or completes short stores a refusing answer, a failure that also withdraws the
   authority included. Before the answer is stored, a close or a device loss the volume observes stops the attach
   with no outcome and no answer; a confirming read whose completion never arrives ends the attach held with no
-  outcome and no answer at the step that reads it outstanding more than `BOOTSTRAP_COMMAND_BOUND_US` (30,000,000
-  microseconds of awake time, assumed and unmeasured) past its stamp, the sample of its accepted submit or, where
-  that sample failed, the first valid sample of a later check, unless one of those ends it first, and a
+  outcome and no answer at a step in a tick whose poll ran with room and drained the driver, where a valid sample
+  reads it outstanding strictly more than `BOOTSTRAP_COMMAND_BOUND_US` (30,000,000 microseconds of awake time,
+  assumed and unmeasured) past its stamp, the sample of its accepted submit or, where that sample failed, once, the
+  first valid sample of a later check at or above the highest sample the bootstrap has observed, unless one of
+  those ends it first. Such a count starts at that later check: it omits the awake time between the acceptance and
+  the stamp, can run short of the read's awake age and never over it, and is no admission age; a failed sample
+  starts no count and shows no expiry, nothing is rebased, and while samples keep failing no count starts or
+  advances and no finite time to the end holds. A tick whose poll is skipped or full defers
+  that end, and no finite time to it holds while every poll is. A
   withdrawal of the readiness, or of a record-basis tenure's authority, ends
   the host's bring-up while that read is still in the device. Behind the readiness move a withdrawal leaves the
   outcome and the answer as they stand, a withdrawal that lands between the move and the store included, and so

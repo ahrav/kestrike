@@ -350,12 +350,18 @@ and approvals.
     watermark holds that presence in the process alone (`Presence`, `storage/store/watermark.rs`), and a client
     that opens takes its first observation of each shard record as given: `TBD - BLOCKS EXECUTION`.
   - A bootstrap metadata command whose completion never arrives ends the open held. On this tree the open ends
-    held at a check of the metadata step that reads, on a valid sample of the platform's monotonic clock and
-    while the owner polls, more than `BOOTSTRAP_COMMAND_BOUND_US` (30,000,000 microseconds of awake time, so a
-    suspend of the host adds nothing; `storage/volume/metadata.rs`) since the stamp of a command still
-    outstanding: the sample of its accepted submit or, where that sample failed, the first valid sample of a
-    later check. A terminal delivered in that check's step wins, and the device command itself stays in the
-    command table's custody.
+    held at a check of the metadata step in a tick whose poll ran with room and drained what the driver held,
+    on a valid sample of the platform's monotonic clock strictly more than `BOOTSTRAP_COMMAND_BOUND_US`
+    (30,000,000 microseconds of awake time, so a suspend of the host adds nothing; `storage/volume/metadata.rs`)
+    past the stamp of a command still outstanding: the sample of its accepted submit or, where that sample
+    failed, once, the first valid sample of a later check at or above the highest sample the bootstrap has
+    observed. Such a count starts at that later check: it omits the awake time between the acceptance and the
+    stamp, can run short of the command's awake age and never over it, and is no admission age. A failed sample
+    starts no count and shows no expiry, and nothing is rebased; while samples keep failing no count starts or
+    advances and no finite time to a held exit holds. The terminals the tick picked apply first, so a terminal
+    delivered in that tick wins. A tick whose poll found no room in its output, or whose pick filled its limit,
+    defers the expiry to a later tick; no finite time to a held exit holds while every tick's poll is skipped or
+    full. The device command itself stays in the command table's custody.
     The bound is assumed and unmeasured. Before a production gate of a sealed kind opens, a measured figure
     stands for each kind it gates, on that kind's real devices under load and the recovery share's throttle,
     from the accepted submit to the terminal the owner observes: a healthy warm recovery, a refused load's scan
