@@ -1853,7 +1853,8 @@ impl Host {
             };
         }
         let root = CString::new(self.root.as_os_str().as_bytes()).ok()?;
-        mount_id(libc::AT_FDCWD, &root, 0).map(|found| found.stx_mnt_id)
+        let flags = libc::AT_NO_AUTOMOUNT | libc::AT_STATX_DONT_SYNC;
+        mount_id(libc::AT_FDCWD, &root, flags).map(|found| found.stx_mnt_id)
     }
 
     /// `entry`, a file or directory under [`proc`](Self::proc) or
