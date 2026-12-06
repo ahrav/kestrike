@@ -7,6 +7,7 @@
 use std::collections::BTreeSet;
 use std::ops::ControlFlow;
 
+use super::record::keyed;
 use super::{Context, GAMEDAYS, dated, filled, need};
 use crate::acceptance::demoted;
 use crate::gameday::PACKAGE;
@@ -248,10 +249,6 @@ fn revision(value: &Value) -> bool {
     matches!(value, Value::String(revision) if COMMIT.fullmatch(revision))
 }
 
-fn exactly(object: &Object, keys: &[&str]) -> bool {
-    object.len() == keys.len() && keys.iter().all(|key| object.get(key).is_some())
-}
-
 fn at<'a>(object: &'a Object, key: &str) -> &'a Value {
     object.get(key).unwrap_or(&Value::Null)
 }
@@ -285,7 +282,7 @@ fn lanes_held(lanes: Option<&Value>) -> bool {
             Some(Value::String(module)) if !module.is_empty() => Some(module),
             Some(_) => return false,
         };
-        if !(exactly(lane, &["evidence", "job", "module"])
+        if !(keyed(lane, &["evidence", "job", "module"])
             && !job.is_empty()
             && text(at(lane, "evidence"))
             && pairs.insert((job, module)))
@@ -364,7 +361,7 @@ fn profiles(ctx: &Context) -> Result<Profiles<'_>, Refusal> {
 }
 
 fn files_held(files: &Value) -> bool {
-    matches!(files, Value::Object(files) if exactly(files, &["episode", "lane"])
+    matches!(files, Value::Object(files) if keyed(files, &["episode", "lane"])
         && text(at(files, "episode"))
         && given(files.get("lane")).is_none_or(text))
 }
@@ -505,7 +502,7 @@ fn review_held<'a>(
     let Value::Object(review) = review else {
         return Ok(None);
     };
-    if !exactly(review, &REVIEW_KEYS) {
+    if !keyed(review, &REVIEW_KEYS) {
         return Ok(None);
     }
     let item = member(at(review, "item"))

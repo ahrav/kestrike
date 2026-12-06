@@ -13,7 +13,7 @@ use kestrike_tools::temp_dir::make_temp_dir;
 use kestrike_tools::text::Text;
 
 use super::cuts::cut_all;
-use super::held::held_in;
+use super::held::{document_in, held_in};
 use super::read::{Form, read_file, read_text};
 use super::walking::{Kind, tbd_holds, walk};
 use super::{Cut, Region, Step, cut, document, hand, held, table, top};
@@ -54,14 +54,19 @@ impl Tree {
 
     /// `walk` reads the tables of the case's `tables` directory against the documents of its
     /// `documents` directory.
-    fn walk(&self, kind: Kind) -> Vec<String> {
+    pub(super) fn walk(&self, kind: Kind) -> Vec<String> {
         walk(&self.0.join("tables"), &self.0.join("documents"), kind)
     }
 
-    fn row(&self, row: &str) -> Vec<String> {
+    pub(super) fn row(&self, row: &str) -> Vec<String> {
         let table = read_text("tables/t.json", &format!("{{\"rows\": [{row}]}}"))
             .unwrap_or_else(|refused| panic!("{}", refused.join("\n")));
         held_in(&self.0, &table.rows()[0])
+    }
+
+    /// `document` reads `path` below the case's directory as the row check reads a row's document.
+    pub(super) fn document(&self, path: &str) -> Result<String, String> {
+        document_in(&self.0, path)
     }
 }
 
@@ -79,8 +84,12 @@ fn os(code: i32) -> String {
     io::Error::from_raw_os_error(code).to_string()
 }
 
+pub(super) fn row_on(document: &str, region: &str, keys: &str) -> String {
+    format!(r#"{{"case": "c", "document": "{document}", "region": {region}{keys}}}"#)
+}
+
 fn words(region: &str, keys: &str) -> String {
-    format!(r#"{{"case": "c", "document": "doc.md", "region": {region}{keys}}}"#)
+    row_on("doc.md", region, keys)
 }
 
 fn text(region: Result<Region, String>) -> String {
@@ -680,9 +689,13 @@ fn every_row_of_the_committed_table_holds_through_held() {
 const LINE: &str = "tables/t.json row 0 case c: document doc.md: ";
 
 fn failed(lines: Vec<String>, reasons: &[&str]) {
+    failed_on("doc.md", lines, reasons);
+}
+
+pub(super) fn failed_on(document: &str, lines: Vec<String>, reasons: &[&str]) {
     let asked: Vec<String> = reasons
         .iter()
-        .map(|reason| format!("{LINE}{reason}"))
+        .map(|reason| format!("tables/t.json row 0 case c: document {document}: {reason}"))
         .collect();
     assert_eq!(lines, asked);
 }

@@ -9,7 +9,7 @@ use super::receipt::{self, Failed, Judging, LIMITS, Ledger, Top, Unheld, exposed
 use super::replay::{replay_within, unopened};
 use super::{JUDGE_WAIT, Stopped, replay};
 use crate::json;
-use crate::paths::tests::{Scratch, names_in};
+use crate::paths::tests::{Scratch, held_beneath, names_in};
 use crate::process::{Interrupt, Interrupted};
 use crate::process_support::{Stat, marker, records};
 use crate::restart::{Start, runs_its_own_rows, started_again};
@@ -675,6 +675,100 @@ fn a_python3_that_cannot_be_started_makes_the_receipt_unreplayable() {
     );
 }
 
+/// A `python3` without an interpreter line makes the receipt unreplayable with the kernel's
+/// `ENOEXEC`, and its text never runs. The same marker under an interpreter line ahead of the
+/// stand-in's own text runs, and the replay judges the receipt.
+#[test]
+fn a_python3_without_an_interpreter_line_makes_the_receipt_unreplayable_and_no_shell_runs_it() {
+    for interpreter in [false, true] {
+        let tree = Tree::new("replay-refused-python");
+        tree.stored(&held());
+        tree.judge(COPY);
+        let stand_in = tree.path("bin/python3");
+        let own = fs::read_to_string(&stand_in).expect("the stand-in reads");
+        let body = own
+            .strip_prefix("#!/bin/sh\n")
+            .expect("the stand-in starts with its interpreter line");
+        let line = if interpreter { "#!/bin/sh\n" } else { "" };
+        fs::remove_file(&stand_in).expect("the stand-in is removed");
+        crate::fixtures::tests::script(
+            &stand_in,
+            &format!("{line}echo ran > \"${{0%/*}}/ran\"\n{body}"),
+        );
+        let lines = lines_of(&tree);
+        assert_eq!(tree.path("bin/ran").exists(), interpreter);
+        if interpreter {
+            assert_eq!(lines, Vec::<String>::new());
+            assert_eq!(tree.calls(), 1, "{}", tree.log());
+        } else {
+            assert_eq!(
+                lines,
+                [path_of(
+                    " cannot be replayed: python3 cannot be started: Exec format error (os error 8)"
+                )]
+            );
+        }
+    }
+}
+
+/// A relative entry of the judge's `PATH` is read against the held top: a `python3` under that
+/// entry of the held top starts, in the held top, where another directory took the top's name
+/// too, and holds no variable of the test process beside the ones it is given. A `python3` under
+/// the same entry of the directory that took the name starts no judge.
+#[test]
+fn a_relative_entry_of_the_judge_s_path_is_read_against_the_held_top() {
+    let probe = crate::process::tests::probe(crate::process::tests::ambient());
+    let text = format!(
+        "#!/bin/sh\n/bin/pwd -P > \"$0.where\"\n\
+         {probe}\n"
+    );
+    for (replaced, in_held) in [(false, true), (true, true), (true, false)] {
+        let tree = Tree::new("replay-relative-path");
+        let (scratch, top) = held_top(&tree);
+        let place = if replaced {
+            taken(&tree, &scratch)
+        } else {
+            scratch.clone()
+        };
+        let home = if in_held { &place } else { &scratch };
+        fs::create_dir(home.join("rel")).expect("the entry's directory is made");
+        crate::fixtures::tests::script(&home.join("rel/python3"), &text);
+        let ledger = Ledger::new(&json::parse("{}").expect("the ledger parses")).expect("no rows");
+        let environ = vec![("PATH".into(), "rel".into())];
+        let interrupt = Interrupt::new();
+        let judging = Judging {
+            top: &top,
+            environ: &environ,
+            interrupt: &interrupt,
+            limit: JUDGE_WAIT,
+            ledger: &ledger,
+        };
+        let started = receipt::started(&judging, &[]).map_err(in_words);
+        let arm = format!("replaced {replaced}, in the held top {in_held}");
+        if in_held {
+            let output = started.unwrap_or_else(|error| panic!("{arm}: {error}"));
+            assert!(output.status.success(), "{arm}: {output:?}");
+            assert_eq!(output.stdout, b"absent\n", "{arm}");
+            let ran = fs::read_to_string(place.join("rel/python3.where")).expect("the place");
+            assert_eq!(
+                Path::new(ran.trim_end()),
+                fs::canonicalize(&place).expect("the held top resolves"),
+                "{arm}"
+            );
+        } else {
+            assert_eq!(
+                started.map(|output| output.status),
+                Err(
+                    "refused: python3 cannot be started: No such file or directory (os error 2)"
+                        .to_owned()
+                ),
+                "{arm}"
+            );
+            assert!(!scratch.join("rel/python3.where").exists(), "{arm}");
+        }
+    }
+}
+
 #[test]
 fn the_receipts_are_the_entries_the_pattern_names() {
     let tree = Tree::new("replay-pattern");
@@ -827,14 +921,53 @@ static RESUMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 /// The id of the thread the handler holds, 0 for none. A delivery to another thread returns at once,
 /// as one does that was pending when the case unblocked the signal.
 static ARMED: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+/// Set by a delivery to the armed thread that the handler let pass: the thread stood outside a
+/// blocked system call.
+static MISSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-extern "C" fn stall(_signal: libc::c_int) {
+/// Whether the delivery whose saved registers `context` holds ended a system call with `EINTR`: the
+/// register of the call's result then holds `-EINTR`. Of the replaying thread's waits, a handler
+/// ends the sleep of its capture's pause that way. Its waits for a child and for a lock restart
+/// under `SA_RESTART`, and for a restarted call that register holds the call's number on x86_64
+/// and its first argument on aarch64. On an architecture with no arm here the function reads no
+/// register and counts every delivery as one that ended a call.
+///
+/// # Safety
+///
+/// `context` is the third argument of a handler installed with `SA_SIGINFO`.
+unsafe fn ended_a_blocked_call(context: *mut libc::c_void) -> bool {
+    let context = context.cast::<libc::ucontext_t>();
+    // SAFETY: the kernel hands such a handler a valid `ucontext_t` that outlives the handler.
+    #[cfg(target_arch = "x86_64")]
+    let result = Some(unsafe { (*context).uc_mcontext.gregs[libc::REG_RAX as usize] });
+    // SAFETY: as above.
+    #[cfg(target_arch = "aarch64")]
+    let result = Some(unsafe { (*context).uc_mcontext.regs[0] }.cast_signed());
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    let result = None::<i64>;
+    result.is_none_or(|result| result == -i64::from(libc::EINTR))
+}
+
+/// # Safety
+///
+/// The kernel calls `stall` as a handler installed with `SA_SIGINFO`, which makes `context` the
+/// saved `ucontext_t` of the delivery.
+unsafe extern "C" fn stall(
+    _signal: libc::c_int,
+    _info: *mut libc::siginfo_t,
+    context: *mut libc::c_void,
+) {
     use std::sync::atomic::Ordering;
-    // SAFETY: `gettid` takes no argument. `__errno_location` returns a pointer to the calling
+    // SAFETY: `gettid` takes no argument. `context` is what `ended_a_blocked_call` requires, by
+    // this function's own contract. `__errno_location` returns a pointer to the calling
     // thread's `errno` that remains valid for the thread's lifetime. `poll` with a null array and a
     // count of 0 reads no caller memory.
     unsafe {
         if ARMED.load(Ordering::SeqCst) != libc::gettid() {
+            return;
+        }
+        if !ended_a_blocked_call(context) {
+            MISSED.store(true, Ordering::SeqCst);
             return;
         }
         let errno = libc::__errno_location();
@@ -870,8 +1003,9 @@ impl Stalling {
         // `pthread_sigmask` the replaced mask into `mask`; both outlive the calls.
         unsafe {
             let mut action: libc::sigaction = std::mem::zeroed();
-            action.sa_sigaction = stall as extern "C" fn(libc::c_int) as usize;
-            action.sa_flags = libc::SA_RESTART;
+            let handler: unsafe extern "C" fn(_, _, _) = stall;
+            action.sa_sigaction = handler as usize;
+            action.sa_flags = libc::SA_RESTART | libc::SA_SIGINFO;
             libc::sigemptyset(&mut action.sa_mask);
             let mut found: libc::sigaction = std::mem::zeroed();
             assert_eq!(libc::sigaction(libc::SIGUSR2, &action, &mut found), 0);
@@ -940,22 +1074,45 @@ fn a_judge_that_ends_inside_the_last_pause_before_the_limit_is_compared_and_one_
         let stalling = Stalling::installed();
         // SAFETY: `pthread_self` and `gettid` take no argument and identify the calling thread.
         let (replayer, thread) = unsafe { (libc::pthread_self(), libc::gettid()) };
+        if cfg!(any(target_arch = "x86_64", target_arch = "aarch64")) {
+            // A signal this thread sends itself is delivered at that call's return, outside a
+            // blocked call, and the handler lets it pass. With `RESUMED` set a handler that held
+            // the delivery would record the hold and return.
+            RESUMED.store(true, Ordering::SeqCst);
+            MISSED.store(false, Ordering::SeqCst);
+            ARMED.store(thread, Ordering::SeqCst);
+            // SAFETY: `replayer` is the calling thread.
+            assert_eq!(unsafe { libc::pthread_kill(replayer, libc::SIGUSR2) }, 0);
+            let passed = MISSED.load(Ordering::SeqCst) && !STALLED.load(Ordering::SeqCst);
+            assert!(passed, "a delivery outside a blocked call is let pass");
+            RESUMED.store(false, Ordering::SeqCst);
+            ARMED.store(0, Ordering::SeqCst);
+        }
         let lines = std::thread::scope(|scope| {
             scope.spawn(|| {
                 let _resumed = Resumed;
                 until("the judge starts", || started(&tree).is_some());
                 let judge = started(&tree).expect("the judge started");
-                until("the replaying thread pauses in its capture", || {
-                    pausing(thread)
-                });
                 ARMED.store(thread, Ordering::SeqCst);
-                // SAFETY: `replayer` is the thread that runs this scope, and the scope joins the
-                // signalling thread before the scope returns, so `replayer` remains valid during
-                // `pthread_kill`.
-                assert_eq!(unsafe { libc::pthread_kill(replayer, libc::SIGUSR2) }, 0);
-                until("the replaying thread is held", || {
-                    STALLED.load(Ordering::SeqCst)
-                });
+                // On x86_64 and aarch64 the handler holds the thread only where its delivery ended
+                // the pause itself, so a signal that reached a turn already begun is sent again at
+                // the next pause. On another architecture the handler holds every delivery.
+                until(
+                    "the replaying thread is held in a pause of its capture",
+                    || {
+                        if pausing(thread) {
+                            MISSED.store(false, Ordering::SeqCst);
+                            // SAFETY: `replayer` is the thread that runs this scope, and the scope
+                            // joins the signalling thread before the scope returns, so `replayer`
+                            // remains valid during `pthread_kill`.
+                            assert_eq!(unsafe { libc::pthread_kill(replayer, libc::SIGUSR2) }, 0);
+                            until("the signal is delivered", || {
+                                STALLED.load(Ordering::SeqCst) || MISSED.load(Ordering::SeqCst)
+                            });
+                        }
+                        STALLED.load(Ordering::SeqCst)
+                    },
+                );
                 let passed = Instant::now() + LIMIT + Duration::from_millis(50);
                 let behind = || Instant::now() >= passed;
                 if !inside {
@@ -3027,22 +3184,6 @@ fn a_judge_starts_with_the_standard_descriptors_and_none_of_the_replay_s() {
     }
 }
 
-fn descriptors_beneath(top: &Path) -> usize {
-    fs::read_dir("/proc/self/fd")
-        .expect("the descriptors list")
-        .filter_map(|entry| {
-            let entry = entry.expect("the descriptors list");
-            match fs::read_link(entry.path()) {
-                Ok(target) => Some(target),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-                Err(error) if error.raw_os_error() == Some(libc::ENAMETOOLONG) => None,
-                Err(error) => panic!("{}: {error}", entry.path().display()),
-            }
-        })
-        .filter(|target| target.starts_with(top))
-        .count()
-}
-
 #[test]
 fn opened_at_opens_each_set_of_flags_its_callers_pass() {
     use std::os::fd::AsFd;
@@ -3089,11 +3230,7 @@ fn opened_at_refuses_a_creation_and_opens_nothing() {
             "{entry:?} with {flags:#o}"
         );
         assert!(names_in(top).is_empty(), "{flags:#o} makes no entry");
-        assert_eq!(
-            descriptors_beneath(top),
-            1,
-            "{flags:#o} opens no descriptor"
-        );
+        assert_eq!(held_beneath(top), 1, "{flags:#o} opens no descriptor");
     }
     let made = fs::OpenOptions::new()
         .write(true)
@@ -3101,10 +3238,6 @@ fn opened_at_refuses_a_creation_and_opens_nothing() {
         .open(top.join("new"))
         .expect("the control makes the entry");
     assert_eq!(names_in(top), ["new"], "the control's entry is seen");
-    assert_eq!(
-        descriptors_beneath(top),
-        2,
-        "the control's descriptor is seen"
-    );
+    assert_eq!(held_beneath(top), 2, "the control's descriptor is seen");
     drop(made);
 }

@@ -2,7 +2,7 @@
 //! cause exits 1, a plant left out of the count exits 3, and each refused input exits 2 with no
 //! stand-in call, no work directory and no score.
 
-use super::fixture::{CAUSE, Fixture, patch_of, shown, text_of, write_plant};
+use super::fixture::{CAUSE, Fixture, names_in, patch_of, shown, text_of, write_plant};
 
 fn discard(path: &std::path::Path) {
     let _ = std::fs::remove_dir_all(path);
@@ -341,12 +341,14 @@ fn a_linked_plant_store_is_rejected() {
     let mut fx = Fixture::new();
     let moved = fx.scratch.join("elsewhere");
     behind_link(&fx.store, &moved);
+    let before = names_in(&moved);
     let done = fx.run(&["p-miss"], &[]);
     fx.rejected(
         &done,
         "is a link; the plant store must be a directory of the checkout",
     );
     assert!(!moved.join("score.json").exists());
+    assert_eq!(names_in(&moved), before);
 }
 
 /// A verification directory that is a link refuses the run.
@@ -355,12 +357,102 @@ fn a_linked_verification_directory_is_rejected() {
     let mut fx = Fixture::new();
     let moved = fx.scratch.join("elsewhere");
     behind_link(&fx.repo.join("verification"), &moved);
+    let before = names_in(&moved.join("plants"));
     let done = fx.run(&["p-miss"], &[]);
     fx.rejected(
         &done,
         "is a link; the plant store must be a directory of the checkout",
     );
     assert!(!moved.join("plants/score.json").exists());
+    assert_eq!(names_in(&moved.join("plants")), before);
+}
+
+/// Returns the expected stderr when the runner rejects `place` as the score directory.
+fn no_score_directory(place: &std::path::Path, kind: &str) -> String {
+    format!(
+        "plant-runner rejected: {}\n",
+        super::repository::no_score_directory(place, kind)
+    )
+}
+
+/// When `target` or `target/plants` is a symlink, the runner reports the symlink's path and preserves
+/// the score's bytes. After the run, the score's parent directory contains only `score.json`.
+#[test]
+fn a_linked_score_directory_is_rejected_and_a_score_behind_it_stays() {
+    let mut fx = Fixture::new();
+    let elsewhere = fx.scratch.join("elsewhere");
+    let plants = fx.score_dir().to_path_buf();
+    let target = plants.parent().expect("a directory").to_path_buf();
+    for (linked, sentinel) in [
+        (&target, elsewhere.join("plants/score.json")),
+        (&plants, elsewhere.join("score.json")),
+    ] {
+        let behind = sentinel.parent().expect("a directory");
+        std::fs::create_dir_all(behind).expect("made");
+        std::fs::write(&sentinel, "another run's score\n").expect("written");
+        std::fs::create_dir_all(linked.parent().expect("a directory")).expect("made");
+        std::os::unix::fs::symlink(&elsewhere, linked).expect("linked");
+        let before = fx.state();
+        let done = fx.run(&["p-miss"], &[]);
+        assert_eq!(done.code, 2, "{}", done.stderr);
+        assert_eq!(done.stderr, no_score_directory(linked, "a link"));
+        assert_eq!(done.stdout, "");
+        assert!(fx.calls(&[]).is_empty());
+        assert!(!fx.work.exists());
+        assert_eq!(
+            std::fs::read_to_string(&sentinel).expect("reads"),
+            "another run's score\n"
+        );
+        assert_eq!(names_in(behind), ["score.json"]);
+        assert_eq!(fx.state(), before);
+        std::fs::remove_file(linked).expect("unlinked");
+        std::fs::remove_dir_all(&elsewhere).expect("removed");
+    }
+}
+
+/// When `target` or `target/plants` is a regular file, the runner reports its path and leaves the
+/// file's bytes.
+#[test]
+fn a_file_where_the_score_s_directory_belongs_is_rejected() {
+    let mut fx = Fixture::new();
+    let plants = fx.score_dir().to_path_buf();
+    let target = plants.parent().expect("a directory").to_path_buf();
+    for place in [&target, &plants] {
+        std::fs::create_dir_all(place.parent().expect("a directory")).expect("made");
+        std::fs::write(place, "a file named as a directory\n").expect("written");
+        let done = fx.run(&["p-miss"], &[]);
+        assert_eq!(done.code, 2, "{}", done.stderr);
+        assert_eq!(done.stderr, no_score_directory(place, "no directory"));
+        assert!(fx.calls(&[]).is_empty());
+        assert!(!fx.work.exists());
+        assert_eq!(
+            std::fs::read_to_string(place).expect("reads"),
+            "a file named as a directory\n"
+        );
+        std::fs::remove_file(place).expect("removed");
+    }
+}
+
+#[test]
+fn a_linked_target_is_named_before_what_stands_at_its_plants() {
+    let mut fx = Fixture::new();
+    let (elsewhere, further) = (fx.scratch.join("elsewhere"), fx.scratch.join("further"));
+    let target = fx.repo.join("target");
+    std::fs::create_dir(&elsewhere).expect("made");
+    std::fs::create_dir(&further).expect("made");
+    std::os::unix::fs::symlink(&elsewhere, &target).expect("linked");
+    std::fs::write(elsewhere.join("plants"), "a file behind the link\n").expect("written");
+    let done = fx.run(&["p-miss"], &[]);
+    assert_eq!(done.code, 2, "{}", done.stderr);
+    assert_eq!(done.stderr, no_score_directory(&target, "a link"));
+    std::fs::remove_file(elsewhere.join("plants")).expect("removed");
+    std::os::unix::fs::symlink(&further, elsewhere.join("plants")).expect("linked");
+    let done = fx.run(&["p-miss"], &[]);
+    assert_eq!(done.code, 2, "{}", done.stderr);
+    assert_eq!(done.stderr, no_score_directory(&target, "a link"));
+    assert!(fx.calls(&[]).is_empty());
+    assert!(!fx.work.exists());
+    assert!(names_in(&further).is_empty());
 }
 
 /// A store with no plant refuses the run.
@@ -699,29 +791,79 @@ fn an_unknown_plant_is_rejected() {
     fx.rejected(&done, "no plant named p-none");
 }
 
-/// A plant at the score's path refuses the run before any work, and the directory stays.
+/// The runner judges a committed plant named `score.json` and keeps its directory in the store. The
+/// score is a file in `target/plants`.
 #[test]
-fn a_plant_at_the_score_s_path_is_rejected_before_any_work() {
+fn a_plant_named_as_the_score_s_file_is_a_plant_like_another() {
     let mut fx = Fixture::new();
-    write_plant(
+    let place = write_plant(
         &fx.store,
         "score.json",
         ("pass", &["a"], CAUSE, "base"),
         &[],
         None,
     );
-    fx.commit("a plant at the score's path");
-    let done = fx.run(&[], &[]);
-    assert_eq!(done.code, 2, "{}", done.stderr);
-    assert!(
-        done.stderr
-            .contains("score.json: id is another name than score.json"),
-        "{}",
-        done.stderr
+    fx.commit("a plant with the name of the score's file");
+    let done = fx.run(&["score.json"], &[]);
+    assert_eq!(done.code, 0, "{}", done.stderr);
+    fx.verdict(
+        "score.json",
+        "missed",
+        "each expected profile reached 300 runs",
     );
-    assert!(fx.calls(&[]).is_empty());
-    assert!(!fx.work.exists());
-    assert!(fx.score.is_dir());
+    assert_eq!(names_in(&place), ["plant.json", "plant.patch"]);
+    assert!(fx.score.is_file());
+    assert_eq!(names_in(fx.score_dir()), ["score.json"]);
+    assert_eq!(
+        fx.git(&[
+            "-c",
+            "core.excludesFile=/dev/null",
+            "status",
+            "--porcelain",
+            "--untracked-files=all"
+        ]),
+        "?? target/plants/score.json\n"
+    );
+}
+
+/// An untracked file at `verification/plants/score.json` makes the store differ from `HEAD`, and the
+/// run leaves the file's bytes.
+#[test]
+fn a_file_at_the_score_s_old_path_in_the_store_is_rejected() {
+    let mut fx = Fixture::new();
+    let old = fx.store.join("score.json");
+    std::fs::write(&old, "{}\n").expect("written");
+    let done = fx.run(&["p-miss"], &[]);
+    fx.rejected(
+        &done,
+        "the plant store differs from HEAD at verification/plants/score.json; commit the plants first",
+    );
+    assert_eq!(std::fs::read_to_string(&old).expect("reads"), "{}\n");
+    assert!(!fx.repo.join("target").exists());
+}
+
+/// When `verification/plants/score.json` matches `HEAD`, the store passes the clean-tree check: the
+/// run judges the plant, leaves the tracked file's bytes and writes its score under `target/plants`.
+#[test]
+fn a_tracked_file_at_the_score_s_old_path_stays_and_the_run_scores_under_target() {
+    let mut fx = Fixture::new();
+    let old = fx.store.join("score.json");
+    std::fs::write(&old, "a tracked file at the old path\n").expect("written");
+    fx.commit("a head that tracks a file at the score's old path");
+    let done = fx.run(&["p-miss"], &[]);
+    assert_eq!(done.code, 0, "{}", done.stderr);
+    fx.verdict("p-miss", "missed", "each expected profile reached 300 runs");
+    let (written, _) = fx.results();
+    assert_eq!(text_of(written.get("commit").expect("a commit")), fx.head);
+    assert_eq!(
+        std::fs::read_to_string(&old).expect("reads"),
+        "a tracked file at the old path\n"
+    );
+    assert_eq!(names_in(fx.score_dir()), ["score.json"]);
+    assert_eq!(
+        fx.git(&["status", "--porcelain", "--", "verification/plants"]),
+        ""
+    );
 }
 
 /// A plant id of 245 bytes keeps its proof logs, whose names take 255 bytes; one of 246 refuses the run.
@@ -793,18 +935,7 @@ fn a_score_that_cannot_be_written_exits_4_with_the_results() {
     );
     assert!(!done.stdout.contains("plants at commit"), "{}", done.stdout);
     assert!(fx.score.is_dir());
-    let staged = std::fs::read_dir(&fx.store)
-        .expect("lists")
-        .filter(|entry| {
-            entry
-                .as_ref()
-                .expect("an entry")
-                .file_name()
-                .to_string_lossy()
-                .starts_with(".score.json.")
-        })
-        .count();
-    assert_eq!(staged, 0);
+    assert_eq!(names_in(fx.score_dir()), ["score.json"]);
 }
 
 #[test]
@@ -1195,10 +1326,13 @@ fn the_help_is_printed_on_standard_output_or_exits_120() {
     assert_eq!(status.code(), Some(120));
 }
 
-/// The shim fails the head's date read, which runs before any worktree.
+/// The shim fails the head's date read, which runs before any worktree. The run ends before its
+/// score write, so the existing `target` directory stays empty.
 #[test]
 fn a_failure_outside_a_plant_exits_4_with_its_line() {
     let mut fx = Fixture::new();
+    let target = fx.repo.join("target");
+    std::fs::create_dir(&target).expect("made");
     let (name, path) = fx.git_shim("--format=%cI", "echo 'fatal: no date' >&2; exit 128");
     let done = fx.run(&["p-miss"], &[(name, &path)]);
     assert_eq!(done.code, 4, "{}", done.stderr);
@@ -1208,6 +1342,7 @@ fn a_failure_outside_a_plant_exits_4_with_its_line() {
     assert!(fx.calls(&[]).is_empty());
     assert!(!fx.score.exists());
     assert!(!fx.work.join("plants").exists());
+    assert!(names_in(&target).is_empty());
 }
 
 /// A standard output opened read-only refuses the score's lines: the score stands, and the tool exits

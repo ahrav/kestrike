@@ -308,7 +308,7 @@ fn campaign(args: &[String], out: &mut File) -> i32 {
     let logged = Value::Array(args.iter().map(|arg| string(arg)).collect());
     append(&log, &format!("{}\n", json::text(&logged)));
     if let Some(block) = var("STANDIN_BLOCK_SCORE") {
-        let _ = fs::create_dir(block);
+        let _ = fs::create_dir_all(block);
     }
     let place = log
         .parent()

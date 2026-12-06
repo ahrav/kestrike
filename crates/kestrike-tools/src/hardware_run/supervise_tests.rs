@@ -3276,3 +3276,104 @@ fn a_held_member_ends_when_its_test_process_dies_abruptly() {
     }
     assert!(ended, "the watch ended the stopped member");
 }
+
+/// Each arm calls [`Lane::supervise`] with either the path to `case` or its name along a `PATH`
+/// of its directory alone. The text writes its own `/proc` record to `marker` beside its file and
+/// one line to each standard stream. With no interpreter line the start is [`Error::Unstarted`]
+/// with the kernel's refusal, the sentinel is gone, both output files are empty and no marker
+/// stands; behind `#!/bin/sh` the same text runs as the leader of its session and group, writes
+/// the two files and leaves its group's marker.
+#[test]
+fn a_case_without_an_interpreter_line_is_unstarted_and_no_shell_runs_it() {
+    let body = "read -r record < /proc/self/stat\necho \"$record\" > \"${0%/*}/marker\"\necho out\n\
+                echo err >&2\n";
+    for (interpreter, named) in [(false, true), (false, false), (true, true), (true, false)] {
+        let arm = format!("interpreter line {interpreter}, named by a path {named}");
+        let place = Place::new("run-unrunnable-text");
+        let bin = place.scratch.0.join("bin");
+        fs::create_dir(&bin).expect("the directory is made");
+        let line = if interpreter { "#!/bin/sh\n" } else { "" };
+        crate::fixtures::tests::script(&bin.join("case"), &format!("{line}{body}"));
+        let program = if named {
+            bin.join("case").into_os_string()
+        } else {
+            OsString::from("case")
+        };
+        let argv = [program];
+        let environ: Environ = vec![("PATH".into(), bin.clone().into_os_string())];
+        let start = Start {
+            argv: &argv,
+            environ: &environ,
+            cwd: Some(&place.scratch.0),
+            stdout: place.stdout(),
+            stderr: place.stderr(),
+        };
+        let interrupt = Interrupt::new();
+        let mut lane = live(
+            &place,
+            &place.observer,
+            role("owner", "{}"),
+            &interrupt,
+            System,
+        );
+        let mut entry = entry();
+        let outcome = lane
+            .supervise(&case("60"), &mut entry, &start)
+            .map(|supervised| {
+                let mut reaped = Reaped::new(supervised);
+                let exited = ended(&reaped, Held::Ended(0));
+                let finished = lane.end(&mut reaped.0, &mut entry);
+                assert!(
+                    finished.is_ok(),
+                    "{arm}: the ending step reaps: {finished:?}"
+                );
+                (reaped.0.pid().to_string(), exited)
+            });
+        let written = |file: &Path| fs::read_to_string(file).expect("the output is read");
+        let marker = bin.join("marker");
+        let stands = marker.try_exists().expect("the marker's entry reads");
+        assert_eq!(stands, interpreter, "{arm}");
+        let streams = (written(place.stdout()), written(place.stderr()));
+        match outcome {
+            Ok((leader, exited)) => {
+                assert!(interpreter, "{arm}: the start returned a case");
+                let ran = Ended::Exited {
+                    status: 0,
+                    descendants: false,
+                };
+                assert_eq!(exited, ran, "{arm}");
+                let record = written(&marker);
+                let pid = record.split_whitespace().next().expect("the record's id");
+                let fields: Vec<&str> = record
+                    .rsplit_once(')')
+                    .expect("the record names its command")
+                    .1
+                    .split_whitespace()
+                    .collect();
+                assert_eq!(
+                    [pid, fields[2], fields[3]],
+                    [leader.as_str(); 3],
+                    "{arm}: the program is the case and leads its group and session"
+                );
+                assert_eq!(streams, ("out\n".to_owned(), "err\n".to_owned()), "{arm}");
+                assert_eq!(place.markers(), [format!("{leader}.json")], "{arm}");
+            }
+            Err(error) => {
+                assert!(!interpreter, "{arm}: the start fails: {error}");
+                assert_eq!(
+                    error.to_string(),
+                    "the case cannot be started: Exec format error (os error 8)",
+                    "{arm}"
+                );
+                match error {
+                    Error::Unstarted(error) => {
+                        assert_eq!(error.raw_os_error(), Some(libc::ENOEXEC), "{arm}");
+                    }
+                    other => panic!("{arm}: the spawn fails, not {other:?}"),
+                }
+                assert_eq!(streams, (String::new(), String::new()), "{arm}");
+                assert_eq!(place.markers(), Vec::<String>::new(), "{arm}");
+            }
+        }
+    }
+}

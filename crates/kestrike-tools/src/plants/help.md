@@ -20,14 +20,13 @@ the runner applies them only in its scratch worktrees.
 
 The run judges the invoking checkout's `HEAD`, and the plant store must match
 it: a path under the store that `git status` reports, ignored files included,
-is rejected, except one whose file name, leading dots removed, starts with
-`score.json`, which the check passes over in a plant directory too. So a store
-file staged as a rename to `score.json` passes that check, and the run writes
-its score over it. The runner runs on Linux alone: it reads the umask the
+is rejected. The runner runs on Linux alone: it reads the umask the
 score's file takes from the `Umask:` line of `/proc/thread-self/status`
 before any worktree, and a host without it ends the run there with exit 4.
 In that checkout the
-run writes `verification/plants/score.json` and leaves the index, the refs,
+run writes `target/plants/score.json`, a path the repository ignores, in
+directories it makes where the checkout holds none, and
+leaves the index, the refs,
 the stash, the configuration and every other file as they were. Its Git
 commands read no replacement object (`refs/replace`). Its work lies
 in `--work`, by default a new directory under `$TMPDIR`, which it keeps as
@@ -198,24 +197,27 @@ the head, and for a miss its `miss_cause`. A swept miss is one sample: a
 rerun at the same commit builds another archive and sweeps other seeds. The
 base archive's digest is null when no seed check built it or its build failed.
 The `campaign` digest is of the file read at the start; replacing the binary
-during a run is unsupported. A reason names the work directory as `<work>`.
+during a run is unsupported, and so is replacing `target` or `target/plants`
+of the checkout, which the run judges once, at its start. A reason names the work directory as `<work>`.
 
 Exit 0: every plant is caught or missed and every miss has its cause. Exit 1:
 a miss has no `miss_cause`. Exit 3: no miss lacks its cause, and a plant has
 no verdict, is not live or has a patch that does not apply, so the score
 counts fewer plants than the run selected. Exit 4: the run could not write its score, left a
 worktree it could not remove or could not list, failed to write a line to standard
-error, could not read its umask, or failed outside a plant, SIGCHLD ignored at its start included.
+error, could not read its umask, could not read the entry of the plant store, of its parent, of
+`target` or of `target/plants` to test it, or failed outside a plant otherwise, SIGCHLD ignored at
+its start included.
 Exit 120: standard output refused its last lines, the score's lines once the score is written,
 which stays, or the help, with no score written. Exit 2:
 rejected input, found before any worktree: a plant whose record or patch is
 missing, no regular file or malformed, whose record or patch passes 1 MiB or
-differs from the regular file `HEAD` holds, whose id is `score.json`, passes 245 bytes or is one `campaign` cannot take
+differs from the regular file `HEAD` holds, whose id passes 245 bytes or is one `campaign` cannot take
 in `plant-<id>`, whose `proof` holds a NUL or is no UTF-8 text, that names a
 profile `campaign` cannot take, or whose
 patch changes other paths than its `files` or renames, copies, deletes or changes a mode; a plant store that is
-a link, differs from `HEAD` by a path the check above does not pass over
-(ignored files included) or cannot be read;
+a link, differs from `HEAD` (ignored files included) or cannot be read;
+a `target` or `target/plants` of the checkout that is a link or no directory;
 an unknown `--plant`; a `--runs` below 300; a Git variable that points Git at
 another repository or index; a checkout whose `Cargo.lock` is missing, a link or no regular file; a `--campaign`
 that names no executable; a work directory inside the checkout, under an

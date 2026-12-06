@@ -106,7 +106,7 @@ fn runs(fx: &Fixture, head: &str, held: &str) -> String {
     run.stderr
 }
 
-fn real(path: &Path) -> PathBuf {
+pub(super) fn real(path: &Path) -> PathBuf {
     match (path.parent(), path.file_name()) {
         (Some(parent), Some(name)) => fs::canonicalize(parent)
             .unwrap_or_else(|error| panic!("{}: {error}", parent.display()))

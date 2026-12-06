@@ -384,7 +384,7 @@ such a directory. The runner runs on Linux alone and reads its umask from
 `/proc/thread-self/status`. It starts `python3`, the first on `PATH`, for
 each proof rerun and for each check of a rerun's verdict by the head's copy
 of `scripts/reproduce-test.py`. The runner sweeps each plant's archive
-in a scratch worktree and writes `verification/plants/score.json`, which reads
+in a scratch worktree and writes `target/plants/score.json`, which reads
 "k of n plants at commit C". A run with `--plant` writes a score over the
 selected plants and names them in its `settings`. A swept miss is one
 sample: a rerun at the same commit builds another archive and sweeps other
