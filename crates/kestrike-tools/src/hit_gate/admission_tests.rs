@@ -2176,6 +2176,23 @@ fn a_rejected_reservation_for_a_listed_peers_entries_is_a_fault() {
     assert_eq!(outcome(4), (Kind::Refused, TWO_ENTRIES.to_owned()));
 }
 
+/// A single-entry listing reserves its buffer once at the full listing
+/// length, so the listing buffer holds the closing bracket's byte. To isolate the
+/// listing buffer, the test subtracts the bytes requested by `push_range`, `strip`, and `repr`.
+#[test]
+fn the_listing_of_one_entry_asks_for_its_whole_length_once() {
+    let peer = Text::from("x".repeat(62));
+    let (entry, entry_bytes) = crate::heap::asked(|| {
+        let mut entry = Text::new();
+        entry.push_range(&peer, 0..62);
+        entry.strip().repr()
+    });
+    let (listed, bytes) =
+        crate::heap::asked(|| super::listing(&peer).expect("the listing fits in memory"));
+    assert_eq!(listed, format!("[{entry}]"));
+    assert_eq!(bytes - entry_bytes, listed.len());
+}
+
 const SHARED: &str = "run r0's roles share the host 'i-owner'; the gate measures a remote client";
 
 /// A role keyed by the lone surrogate U+D800 and a role keyed by the six characters `\ud800` are two

@@ -844,6 +844,32 @@ fn a_weight_that_is_no_integer_or_weights_that_sum_to_zero_are_a_fault() {
             "{name}: {gate:?}"
         );
     }
+    let floats = workload_edit("weights", parsed("[1.0, 1.0, 1.0, 1.0]"));
+    let setup = Setup {
+        q: &floats,
+        ..SETUP
+    };
+    let outcome = |grants: usize| {
+        let (result, _) = granting(grants, || arranged(&setup));
+        let fault = result.expect_err("float weights");
+        (fault.kind(), fault.sentence().to_string())
+    };
+    assert_eq!(
+        outcome(1),
+        (
+            Kind::Fault,
+            "the run's workload's weights do not fit in memory".to_owned()
+        ),
+        "the weights' reservation comes ahead of their conversion"
+    );
+    assert_eq!(
+        outcome(2),
+        (
+            Kind::Fault,
+            "the run's workload's weight 0 is no integer from 0 to 18446744073709551615: 1.0"
+                .to_owned()
+        )
+    );
 }
 
 #[test]
@@ -2061,23 +2087,27 @@ fn a_later_line_that_is_no_json_comes_ahead_of_a_held_refusal_or_fault() {
     let zero = |q: &mut Value| as_object_mut(q).insert("offered_rate", integer_value(0));
     let floats = workload_edit("weights", parsed("[1.0, 1.0, 1.0, 1.0]"));
     let no_length = workload_edit("records", integer_value(5));
-    let rows: [(&str, QEdit<'_>, Samples<'_>, &str); 5] = [
+    let unfit = "the run's workload's weights do not fit in memory";
+    let rows: [(&str, QEdit<'_>, Samples<'_>, &str, &str); 5] = [
         (
             "the schedule",
             &|_| {},
             &schedule,
             "sample 1's intended send is off the fixed-interval schedule",
+            unfit,
         ),
         (
             "the draw",
             &|_| {},
             &drawn,
             "sample 1's record is not the seeded draw",
+            unfit,
         ),
         (
             "a rate of zero",
             &zero,
             &no_rate,
+            "the samples header's rate is 0, by which the schedule divides",
             "the samples header's rate is 0, by which the schedule divides",
         ),
         (
@@ -2085,15 +2115,17 @@ fn a_later_line_that_is_no_json_comes_ahead_of_a_held_refusal_or_fault() {
             &floats,
             &standard,
             "the run's workload's weight 0 is no integer from 0 to 18446744073709551615: 1.0",
+            unfit,
         ),
         (
             "records with no length",
             &no_length,
             &standard,
             "the run's workload's records have no length: 5",
+            "the run's workload's records have no length: 5",
         ),
     ];
-    for (name, q, samples, held) in rows {
+    for (name, q, samples, held, one_grant) in rows {
         let alone = Setup {
             q,
             text: samples,
@@ -2104,6 +2136,12 @@ fn a_later_line_that_is_no_json_comes_ahead_of_a_held_refusal_or_fault() {
             result.expect_err(name).sentence().to_string(),
             held,
             "{name}"
+        );
+        let (result, _) = granting(1, || arranged(&alone));
+        assert_eq!(
+            result.expect_err(name).sentence().to_string(),
+            one_grant,
+            "{name}: the samples' reservation alone is granted"
         );
         let (result, _) = granting(0, || arranged(&alone));
         let fault = result.expect_err(name);

@@ -129,8 +129,8 @@ pub(crate) fn read_named(path: &Value, what: &str) -> Result<Vec<u8>, Refusal> {
 /// records' length, divide by the header's rate and convert the weights, each when a sample first
 /// reaches it. Records with no length, a header rate of 0, and weights that are no list of integers
 /// from 0 to 2⁶⁴ − 1, that sum to 0 or whose reservation fails are faults then, so a file of no
-/// sample returns none of them. A failed reservation for the samples is a fault whatever the file
-/// holds behind its header. `bound_samples` decodes the printed
+/// sample returns none of them. Where every sample line parses, a failed reservation for the samples
+/// is a fault ahead of each check of a sample. `bound_samples` decodes the printed
 /// count before checking that `qualification.protocol.requests` is an integer, so a count that
 /// fails to decode is the fault where both fail.
 pub fn bound_samples(
@@ -471,7 +471,8 @@ fn weight_list(weights: &Value) -> Result<Vec<u64>, Refusal> {
 
 /// `checked_samples` parses each line of `body` once and returns immediately on malformed JSON.
 /// `checked_samples` retains the first error from sample reservation or validation while it parses
-/// the remaining lines, and returns that error if every line parses.
+/// the remaining lines, and returns that error if every line parses. It releases the samples and the
+/// converted weights in the statement that retains a validation error.
 fn checked_samples(
     body: &[u8],
     count: usize,
@@ -483,7 +484,10 @@ fn checked_samples(
     let mut held = room(&mut samples, count, "the samples of a run").err();
     let mut weights = None;
     let mut length = None;
-    let mut checked = |i: usize, value: &Value, first: Option<u64>| {
+    let mut checked = |i: usize,
+                       value: &Value,
+                       first: Option<u64>,
+                       weights: &mut Option<Vec<u64>>| {
         let shape = || {
             Refusal::refused(text!(
                 "sample ",
@@ -507,7 +511,7 @@ fn checked_samples(
             )));
         }
         let list = match weights {
-            Some(ref list) => list,
+            Some(list) => &*list,
             None => weights.insert(weight_list(plan.weights)?),
         };
         let drawn = draw(seed, i as u64, list)
@@ -527,9 +531,10 @@ fn checked_samples(
     for (i, line) in lines.enumerate() {
         let value = parse(line, &what)?;
         if held.is_none() {
-            match checked(i, &value, samples.first().map(Sample::intended)) {
+            let first = samples.first().map(Sample::intended);
+            match checked(i, &value, first, &mut weights) {
                 Ok(sample) => samples.push(sample),
-                Err(refusal) => (held, samples) = (Some(refusal), Vec::new()),
+                Err(refusal) => (held, samples, weights) = (Some(refusal), Vec::new(), None),
             }
         }
     }
