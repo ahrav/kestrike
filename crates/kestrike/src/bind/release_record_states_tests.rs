@@ -171,7 +171,6 @@ fn release_within_bound(fixture: &Fixture, planted: Planted) -> (Outcome, Option
         let raw = binder.release(&[]);
         let listing = listing(&binder.state_dir);
         let owner_lock_free = OwnerLock::acquire(&binder.state_dir).is_ok();
-        let result = released(raw, planted);
         let kernel = &binder.kernel;
         let logs = Logs {
             writes: kernel.writes.borrow().len(),
@@ -184,7 +183,7 @@ fn release_within_bound(fixture: &Fixture, planted: Planted) -> (Outcome, Option
             listing,
             owner_lock_free,
         };
-        let _sent = done.send((result, behind));
+        let _sent = done.send((raw, behind));
     });
     let answer = answer.recv_timeout(RELEASE_BOUND);
     if matches!(answer, Err(RecvTimeoutError::Timeout)) {
@@ -207,7 +206,7 @@ fn release_within_bound(fixture: &Fixture, planted: Planted) -> (Outcome, Option
     }
     let joined = releaser.join();
     match (answer, joined) {
-        (Ok((result, behind)), Ok(())) => (result, Some(behind)),
+        (Ok((raw, behind)), Ok(())) => (released(raw, planted), Some(behind)),
         (Err(RecvTimeoutError::Timeout), _) => (Outcome::Expired, None),
         _ => (Outcome::Panicked, None),
     }
@@ -271,7 +270,6 @@ fn release_with(planted: Planted) -> (Premises, Judged) {
     let binder = new_binder(&fixture);
     let bound = bind_eni(&binder, None, &FakeMetadata::new()).is_ok();
     drop(binder);
-    let driver_before = observed(&fixture, ENI_BDF).0;
     let state_dir = fixture.state_dir();
     let name = mappings_path(&state_dir);
     let record = snapshot(&name);
@@ -280,6 +278,7 @@ fn release_with(planted: Planted) -> (Premises, Judged) {
     let record = record.unwrap_or_default();
     let planted_target = planted.link_target(&fixture.root);
     let before = listing(&state_dir);
+    let driver_before = observed(&fixture, ENI_BDF).0;
     let (released, behind) = if bound && planted_bytes.is_some() {
         release_within_bound(&fixture, planted)
     } else {

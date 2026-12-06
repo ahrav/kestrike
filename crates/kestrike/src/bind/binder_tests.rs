@@ -1672,6 +1672,7 @@ fn a_first_lookup_that_fails_otherwise_refuses_where_the_reader_finds_no_record(
     // Root searches a directory of mode 0o000, so the case needs another user.
     // SAFETY: `geteuid` has no caller-side safety preconditions.
     if unsafe { libc::geteuid() } == 0 {
+        println!("not run: root searches a directory of mode 0o000, so no first lookup fails");
         return;
     }
     let fixture = Fixture::new(4096);
@@ -1684,10 +1685,18 @@ fn a_first_lookup_that_fails_otherwise_refuses_where_the_reader_finds_no_record(
         .map(drop)
         .map_err(|error| error.kind());
     let runs = std::rc::Rc::new(std::cell::Cell::new(0_usize));
-    let (counted, dir) = (std::rc::Rc::clone(&runs), other.clone());
+    let acted = std::rc::Rc::new(std::cell::Cell::new((false, false)));
+    let (counted, seen, dir, name) = (
+        std::rc::Rc::clone(&runs),
+        std::rc::Rc::clone(&acted),
+        other.clone(),
+        record.clone(),
+    );
     let ahead = super::replay_control::ahead_of("consultRead", move || {
         counted.set(counted.get() + 1);
-        drop(fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)));
+        let reopened = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).is_ok();
+        let absent = matches!(fs::symlink_metadata(&name), Err(ref error) if error.kind() == io::ErrorKind::NotFound);
+        seen.set((reopened, absent));
     });
     let manifest = Fixture::manifest_of(&fixture.host);
     let metadata = FakeMetadata::new();
@@ -1721,9 +1730,15 @@ fn a_first_lookup_that_fails_otherwise_refuses_where_the_reader_finds_no_record(
         drop(binder.release(&[]));
     }
     assert_eq!(
-        (closed, first, runs.get(), absent),
-        (true, Err(io::ErrorKind::PermissionDenied), 1, true),
-        "premise: the first lookup fails with PermissionDenied, the act ran once and reopened the directory, which holds no record"
+        (closed, first, runs.get(), acted.get(), absent),
+        (
+            true,
+            Err(io::ErrorKind::PermissionDenied),
+            1,
+            (true, true),
+            true
+        ),
+        "premise: the first lookup fails with PermissionDenied, the act ran once, reopened the directory and found the name absent ahead of the read, and the directory holds no record"
     );
     assert_eq!(
         (refused_denied, wrote, recorded, driver.as_deref()),
@@ -3813,11 +3828,7 @@ fn one_test_child(id: &str, base: &Path, deadline: std::time::Duration) -> Resul
 
 /// In the child, where [`RELEASE_BASE`] is set, runs `body` on that base. In the parent, makes a scratch base, runs
 /// [`one_test_child`] on it and removes it once the child is reaped, whatever the child's verdict.
-pub(super) fn in_a_child_with_its_base(
-    id: &str,
-    deadline: std::time::Duration,
-    body: impl FnOnce(&Path),
-) {
+fn in_a_child_with_its_base(id: &str, deadline: std::time::Duration, body: impl FnOnce(&Path)) {
     if let Some(base) = std::env::var_os(RELEASE_BASE) {
         println!("entered {id}");
         return body(Path::new(&base));

@@ -422,28 +422,36 @@ fn the_ownership_check_answers_before_the_recheck_reads_the_change() {
 
 #[test]
 fn a_change_inside_the_ownership_check_refuses_with_no_neighbor_change() {
+    let valid = OtherRecord::Eni.record().unwrap_or_default();
+    let line = OtherRecord::Eni.device_line();
     for (change, driver) in [
         (Change::DriverLinkRemoved, None),
         (Change::NetdevRenamed, Some("ena")),
     ] {
-        let record = OtherRecord::Eni.record();
-        let line = OtherRecord::Eni.device_line();
-        let (premises, judged) = bind_over(
-            change,
-            &record.unwrap_or_default(),
-            Some(&line),
-            Hold::InsideTheCheck,
-        );
-        assert_eq!(
-            premises,
-            premises_formed(),
-            "premise ({change:?}): the act changes the ENI under its device lock inside the ownership check, which then reads a regular record of another device"
-        );
-        assert_eq!(
-            judged,
-            refused_before_the_next_hops(driver),
-            "({change:?}) a change made inside a passing ownership check refuses with Changed and no neighbor flush, solicitation, driver write or record"
-        );
+        for (record, device_line, ended) in [
+            (valid.as_str(), Some(line.as_str()), Ended::Changed),
+            ("not a record\n", None, Ended::Mappings),
+        ] {
+            let (premises, judged) = bind_over(change, record, device_line, Hold::InsideTheCheck);
+            assert_eq!(
+                premises,
+                Premises {
+                    record_names_another_device: device_line.is_some(),
+                    ..premises_formed()
+                },
+                "premise ({change:?}, second owner's record names a device: {}): the act changes the ENI under its device lock inside the ownership check, which then reads the second owner's regular record",
+                device_line.is_some()
+            );
+            assert_eq!(
+                judged,
+                Judged {
+                    ended,
+                    ..refused_before_the_next_hops(driver)
+                },
+                "({change:?}, second owner's record names a device: {}) behind a change made inside the ownership check, the check reads the second owner's record: a malformed one refuses with Mappings, and a record of another device passes the check and the recheck refuses with Changed; neither leaves a neighbor flush, solicitation, driver write or record",
+                device_line.is_some()
+            );
+        }
     }
 }
 

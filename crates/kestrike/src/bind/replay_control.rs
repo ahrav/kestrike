@@ -296,9 +296,18 @@ mod ahead_tests {
     use std::cell::Cell;
     use std::panic::{self, AssertUnwindSafe};
     use std::rc::Rc;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
-    use super::super::binder_tests::in_a_child_with_its_base;
     use super::{ahead_of, before};
+
+    struct Witness(Arc<AtomicBool>);
+
+    impl Drop for Witness {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
 
     fn counted(runs: &Rc<Cell<usize>>) -> impl FnOnce() + 'static {
         let runs = Rc::clone(runs);
@@ -327,16 +336,22 @@ mod ahead_tests {
     #[test]
     fn a_spent_registration_dropped_while_the_thread_ends_leaves_the_thread_to_end() {
         let id = "bind::replay_control::ahead_tests::a_spent_registration_dropped_while_the_thread_ends_leaves_the_thread_to_end";
-        in_a_child_with_its_base(id, std::time::Duration::from_secs(60), |_| {
-            let ended = std::thread::spawn(|| {
+        crate::exact_child::run(id, std::time::Duration::from_secs(60), || {
+            let dropped = Arc::new(AtomicBool::new(false));
+            let witness = Witness(Arc::clone(&dropped));
+            let ended = std::thread::spawn(move || {
                 let runs = Rc::new(Cell::new(0));
                 let spent = ahead_of("aheadStep", counted(&runs));
                 before("aheadStep", "");
-                std::mem::forget(ahead_of("laterStep", move || drop(spent)));
+                std::mem::forget(ahead_of("laterStep", move || drop((spent, witness))));
                 runs.get()
             })
             .join();
-            assert_eq!(ended.ok(), Some(1));
+            assert_eq!(
+                (ended.ok(), dropped.load(Ordering::SeqCst)),
+                (Some(1), true),
+                "(the spent act's runs from a thread that ended, the pending act dropped by the thread's end)"
+            );
         });
     }
 
