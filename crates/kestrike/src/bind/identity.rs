@@ -1729,10 +1729,16 @@ impl Host {
             None => (at.parent().unwrap_or(at), at.file_name()),
         };
         let held = beneath(root, dir).map_err(|_| refused())?;
-        if id.is_some_and(|id| self.mount_root_id(&held) != Some(id)) {
+        // `path` uses the alias as the base for `name`, so the alias and
+        // `held` must identify the same directory.
+        let mut path = PathBuf::from(format!("/proc/thread-self/fd/{}", held.as_raw_fd()));
+        let aliased = match (fs::metadata(&path), held.metadata()) {
+            (Ok(alias), Ok(held)) => (alias.dev(), alias.ino()) == (held.dev(), held.ino()),
+            _ => false,
+        };
+        if !aliased || id.is_some_and(|id| self.mount_root_id(&held) != Some(id)) {
             return Err(refused());
         }
-        let mut path = PathBuf::from(format!("/proc/thread-self/fd/{}", held.as_raw_fd()));
         path.extend(name);
         Ok(Pinned { _held: held, path })
     }
