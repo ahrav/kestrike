@@ -47,7 +47,9 @@ use crate::storage::warm_sim::{
     REFUSE_ABSENT, REPLAY_PLANT, RETAIN_ABSENT, ReplayPlant, sequence_storage, storage,
     wide_storage,
 };
-use crate::storage::warm_sim::{SuffixRecord, checkpoint_entries, expiry_of, range_records};
+use crate::storage::warm_sim::{
+    SuffixRecord, block_records_at, checkpoint_entries, expiry_of, range_records,
+};
 use crate::storage::warm_sim::{
     block_unit, live_only_insert, mark_drained, region, shard_store_with, suffix_block,
     tenure_replacing,
@@ -1122,6 +1124,7 @@ fn retired_after_gets(
     };
     let (mut first, mut second, mut turns) = (None, None, 0);
     let (mut opened_at, mut durable_at_return, mut uncertified) = (None, None, None);
+    let mut removal_unit = None;
     let (mut after_gets, mut before, mut after, mut last) = (None, None, None, None);
     let (served, _) = stage.serve_until(
         |rounds, _, stop| {
@@ -1152,6 +1155,10 @@ fn retired_after_gets(
                 let freed = returned(&holders);
                 if freed {
                     durable_at_return = storage.with_suffix(|log| log.durable()).ok();
+                    removal_unit = opened_at.map(|(_, lsn)| {
+                        let at = block_unit(lsn) as usize * IO_UNIT;
+                        media.borrow()[at..at + IO_UNIT].to_vec()
+                    });
                 }
                 if freed || turns == 400 {
                     before = Some(holders);
@@ -1172,8 +1179,8 @@ fn retired_after_gets(
     );
     assert_eq!(served.exit, Exit::Stopped);
     let (session, lsn) = opened_at.expect("the suffix log read at the first step");
-    let removal_records = match durable_at_return {
-        Some(durable) if durable > lsn => range_records(&media.borrow(), session, lsn..lsn + 1),
+    let removal_records = match (durable_at_return, removal_unit) {
+        (Some(durable), Some(unit)) if durable > lsn => block_records_at(&unit, 0, session, lsn),
         _ => Vec::new(),
     };
     let retired = Retired {
