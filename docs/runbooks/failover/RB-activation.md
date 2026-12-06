@@ -522,10 +522,12 @@ and approvals.
      that check.
 
   No production command makes the three reads, and none prints a reading of the shipped reader: the probe's
-  command of each read reads `TBD - BLOCKS EXECUTION`, and where the owner reader's own fresh trusted reading
-  behind its construction cannot be observed, read 3 reads blocked and not passed. Confirm on each host the order
-  of starts, the three reads and its architecture's bullet below. A change of a host's architecture, its daemon's
-  running executable or its order of starts before step 13 is signed takes this step again.
+  command of each read, which would construct a reader by `SegmentV2::open` and take its `read`, reads
+  `TBD - BLOCKS EXECUTION`, so each read reads blocked and not passed until a probe exists, and where the owner
+  reader's own fresh trusted reading behind its construction cannot be observed, read 3 reads blocked and not
+  passed. Confirm on each host the order of starts, the three reads and its architecture's bullet below. A change
+  of a host's architecture, its daemon's running executable, its order of starts or the configured clock
+  contract before step 13 is signed takes this step again.
 
   The three reads are necessary and not sufficient: the cache's own reader also checks the marker's length and
   magic, that the reading is not in the future, its floor behind its own construction and a suspend, the
