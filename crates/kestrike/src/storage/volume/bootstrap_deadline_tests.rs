@@ -2,27 +2,33 @@
 //! A check whose valid sample exceeds that stamp by more than [`BOOTSTRAP_COMMAND_BOUND_US`](super::metadata::BOOTSTRAP_COMMAND_BOUND_US) ends the open held.
 //! Timeout cases script the platform's clock samples and hold the selected command's completion in the simulated device.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use super::super::device::sim::{Captured, Fault, Media, SimControl, media};
 use super::super::device::{BlockWrite, CommandToken, DeviceStatus, Disk, Operation};
 use super::super::owner::Storage;
 use super::super::readiness::State;
-use super::super::recovery::{MetadataOutcome, Slot};
-use super::super::test_platform::TestPlatform;
+use super::super::recovery::MetadataOutcome;
+use super::super::test_platform::{IN_SAMPLE, TestPlatform};
 use super::super::volume_fixture::{MEDIA, OneBlock, fixture_format};
 use super::Volume;
-use super::bootstrap_tests::{arena, attach, over, read_starts};
-use super::gate_fixture::{ZeroClock, arena_with, bounds_of, limits};
-use super::helpers::PARK;
+use super::attach::Owner;
+use super::authority::AuthorityRefusal;
+use super::authority_tests::Clock;
+use super::bootstrap_tests::{arena, attach, over, read_starts, run};
+use super::gate_fixture::{arena as gate_arena, attach_reserving};
 use super::metadata::{BOOTSTRAP_COMMAND_BOUND_NS as BOUND, Phase};
-use super::sealed_sim_tests::{CANDIDATES, constructed};
-use super::volume_tests::storage as plain;
-use crate::failover::takeover::tests::{
-    Card, a_holds_c_registered, c_host, c_pair, stored_c, takeover_of,
+use super::sealed_sim_tests::{CANDIDATES, torn_wide_beside_valid};
+use super::volume_tests::{
+    TICK, arena_with as open_arena, attach as attach_open, last_submitted, storage as open_storage,
+    storage as plain,
 };
+use crate::failover::takeover::tests::{Card, a_holds_c_registered, c_host, c_pair, stored_c};
 use crate::storage::store_tests::client;
 use crate::storage::warm_sim::{
-    Successor, append_suffix_as, attach_successor, block_unit, object_key, removal_of, shard_store,
-    storage as warm_storage, storage_reading, tenure_a_with, tick,
+    Successor, append_suffix_as, block_unit, inline, object_key, removal_of, shard_store,
+    takeover_with, tenure_a_with, tick,
 };
 use crate::storage::{IO_UNIT, ServingAuthority};
 
@@ -135,10 +141,15 @@ fn root_reads(before: &[Submitted]) -> usize {
         .count()
 }
 
+fn mapped<D: Disk>(volume: &Tested<'_, '_, D>, token: CommandToken) -> bool {
+    (volume.tokens.iter().flatten()).any(|mapped| mapped.token == token)
+}
+
 fn held_past<D: Disk>(
     storage: &Storage<TestPlatform>,
     volume: &mut Tested<'_, '_, D>,
     control: &SimControl,
+    late: Option<Fault>,
     pick: impl Fn(&Tested<'_, '_, D>, &[Submitted], Submitted) -> bool,
 ) -> [Ended; 3] {
     at(storage, Some(T0));
@@ -153,12 +164,24 @@ fn held_past<D: Disk>(
     at(storage, Some(T0 + BOUND + 1));
     tick(volume, control);
     let expired = ended(storage, volume);
+    assert!(
+        volume.metadata.commands.iter().all(Option::is_none) && mapped(volume, token),
+        "the expiry empties the cells and the table keeps the held command"
+    );
+    let (stale, failed) = (volume.report().stale, volume.report().metadata_failed);
+    if let Some(fault) = late {
+        control.fault(token, fault);
+    }
     control.release(token);
     ticks(volume, control, 4);
+    assert!(
+        !mapped(volume, token) && volume.report().stale == stale && control.pending() == 0,
+        "premise: the owner applied the held command's late terminal"
+    );
     assert_eq!(
-        control.pending(),
-        0,
-        "premise: the late completion was delivered"
+        volume.report().metadata_failed - failed,
+        u64::from(late.is_some()),
+        "premise: the late terminal ended as released"
     );
     [at_bound, expired, ended(storage, volume)]
 }
@@ -206,28 +229,18 @@ fn cold<R>(
     body(&storage, &mut volume, &control)
 }
 
-fn unformatted<D: Disk>(volume: &mut Tested<'_, '_, D>, control: &SimControl) {
-    for _ in 0..ROUNDS {
-        if volume.metadata_outcome() == MetadataOutcome::Unformatted {
-            volume
-                .format_from(fixture_format)
-                .expect("premise: the format is accepted");
-            return;
-        }
-        tick(volume, control);
-    }
-    panic!(
-        "premise: the bootstrap never waited unformatted\n{}",
-        control.describe()
+fn unformatted(
+    volume: &mut super::super::volume_fixture::TestVolume<'_, '_>,
+    control: &SimControl,
+) {
+    assert_eq!(
+        run(volume, control),
+        MetadataOutcome::Unformatted,
+        "premise: the bootstrap waits unformatted"
     );
-}
-
-fn wide_slot_a(unit: u32) -> Media {
-    let store = media(MEDIA);
-    let records = |block: &mut [u8]| block[12..16].copy_from_slice(&unit.to_le_bytes());
-    constructed(&store, Slot::A, records, false);
-    constructed(&store, Slot::B, |_| {}, false);
-    store
+    volume
+        .format_from(fixture_format)
+        .expect("premise: the format is accepted");
 }
 
 fn content(n: u8) -> Vec<u8> {
@@ -236,15 +249,15 @@ fn content(n: u8) -> Vec<u8> {
 
 fn warm<R>(
     area: BlockWrite,
-    refused: bool,
+    other_encoding: bool,
     body: impl for<'s> FnOnce(&'s Storage<TestPlatform>, &mut Successor<'s, '_>, &SimControl) -> R,
 ) -> R {
-    warm_on(area, refused, 1, body).0
+    warm_on(area, other_encoding, 1, body).0
 }
 
 fn warm_on<R>(
     area: BlockWrite,
-    refused: bool,
+    other_encoding: bool,
     commands: u32,
     body: impl for<'s> FnOnce(&'s Storage<TestPlatform>, &mut Successor<'s, '_>, &SimControl) -> R,
 ) -> (R, bool) {
@@ -255,7 +268,7 @@ fn warm_on<R>(
     let entry = (a.entries.iter())
         .find(|entry| entry.key == object_key(REMOVED))
         .expect("premise: the checkpoint holds the removed object");
-    let write = match (refused, area) {
+    let write = match (other_encoding, area) {
         (false, _) => area,
         (true, BlockWrite::Atomic) => BlockWrite::Sealed,
         (true, BlockWrite::Sealed) => BlockWrite::Atomic,
@@ -271,23 +284,21 @@ fn warm_on<R>(
     }
     let _facts = facts(area);
     let mut card = Card::new(c_pair(), &a_holds_c_registered());
-    let taken = takeover_of(&records, c_host())
-        .run(&mut client(&records), &stored_c(), &mut card)
-        .expect("the takeover");
-    let own = taken.fenced().own();
-    let (authority, _fencing) =
-        ServingAuthority::restarted(bounds_of(limits()), Box::new(ZeroClock), taken);
-    let named = shard_record(&records);
-    let (storage, buffers) = match commands {
-        1 => (warm_storage(1), arena_with(4, 9)),
-        _ => (storage_reading(commands, 2), successor_arena(commands)),
-    };
-    at(&storage, Some(T0));
-    let (mut volume, control, _) = attach_successor(&storage, &buffers, &a.media, authority, own);
-    PARK.with(|park| park.set(true));
-    let result = body(&storage, &mut volume, &control);
-    PARK.with(|park| park.set(false));
-    (result, shard_record(&records) == named)
+    let mut named = None;
+    let result = inline(|| {
+        takeover_with(
+            commands,
+            &records,
+            &a.media,
+            (c_host(), &mut card, &stored_c()),
+            |storage, volume, control| {
+                named = Some(shard_record(&records));
+                at(storage, Some(T0));
+                body(storage, volume, control)
+            },
+        )
+    });
+    (result, named == Some(shard_record(&records)))
 }
 
 fn shard_record(
@@ -297,35 +308,6 @@ fn shard_record(
         crate::storage::store::Key::Shard(crate::storage::store_tests::shard()),
     );
     *read.expect("the shard record").value()
-}
-
-fn successor_arena(maintenance: u32) -> super::super::device::BufferArena<TestPlatform> {
-    use super::super::device::{BufferConfig, PoolKind, PoolSpec};
-    use super::super::volume_fixture::BUFFER;
-    let pool = |kind, count, buffer_len| PoolSpec {
-        kind,
-        count,
-        buffer_len,
-    };
-    let pools = [
-        pool(PoolKind::ReadResponse, 4, BUFFER),
-        pool(PoolKind::ReceiveWrite, 9, BUFFER),
-        pool(PoolKind::Maintenance, maintenance, 4096),
-        pool(PoolKind::Reservation, 2, 4096),
-    ];
-    let validated = BufferConfig {
-        hugepage: super::super::os::HugepageSize::TwoMiB,
-        nodes: super::super::placement::NodeMask::from_nodes(&[0]).expect("node 0"),
-        pools: &pools,
-    }
-    .validate()
-    .expect("valid");
-    super::super::device::BufferArena::initialize(
-        &validated,
-        TestPlatform::heap(4096),
-        &mut super::super::ledger::EngineBudget::new(usize::MAX),
-    )
-    .expect("arena")
 }
 
 fn slot_read(submitted: Submitted) -> bool {
@@ -346,26 +328,47 @@ fn facts(area: BlockWrite) -> Option<OneBlock> {
     (area == BlockWrite::Sealed).then(|| OneBlock::hold(area))
 }
 
+const LATE: [Option<Fault>; 2] = [None, Some(Fault::Status(DeviceStatus::Kernel(-5)))];
+
+fn wider_piece<D: Disk>(
+    volume: &Tested<'_, '_, D>,
+    before: &[Submitted],
+    submitted: Submitted,
+) -> bool {
+    submitted.reads
+        && !before.is_empty()
+        && volume.metadata.wider.is_some()
+        && matches!(volume.metadata.phase, Phase::ProbeA)
+}
+
+fn later_write(before: &[Submitted], submitted: Submitted) -> bool {
+    !submitted.reads && before.iter().any(|earlier| !earlier.reads)
+}
+
 #[test]
 fn each_kind_of_bootstrap_command_held_past_the_bound_ends_the_open_held_and_decides_nothing() {
     for area in AREAS {
         let held = facts(area);
-        let seen = cold(&media(MEDIA), |storage, volume, control| {
-            assert!(
-                matches!(volume.metadata.phase, Phase::Gate { .. })
-                    && volume.metadata.commands.iter().all(Option::is_none),
-                "{area:?}: no cell holds a command before the gate passes"
-            );
-            held_past(storage, volume, control, |_, _, submitted| {
-                submitted.reads && submitted.start == 0
-            })
-        });
-        held_as_it_stood(&format!("{area:?} root probe"), seen);
-        let seen = cold(&media(MEDIA), |storage, volume, control| {
-            unformatted(volume, control);
-            held_past(storage, volume, control, |_, _, submitted| !submitted.reads)
-        });
-        held_as_it_stood(&format!("{area:?} RESET root write"), seen);
+        for late in LATE {
+            let seen = cold(&media(MEDIA), |storage, volume, control| {
+                assert!(
+                    matches!(volume.metadata.phase, Phase::Gate { .. })
+                        && volume.metadata.commands.iter().all(Option::is_none),
+                    "{area:?}: no cell holds a command before the gate passes"
+                );
+                held_past(storage, volume, control, late, |_, _, submitted| {
+                    submitted.reads && submitted.start == 0
+                })
+            });
+            held_as_it_stood(&format!("{area:?} root probe, late {late:?}"), seen);
+            let seen = cold(&media(MEDIA), |storage, volume, control| {
+                unformatted(volume, control);
+                held_past(storage, volume, control, late, |_, _, submitted| {
+                    !submitted.reads
+                })
+            });
+            held_as_it_stood(&format!("{area:?} RESET root write, late {late:?}"), seen);
+        }
         drop(held);
         let warm_rows: &[WarmRow] = match area {
             BlockWrite::Atomic => &[(false, "slot", slot_read), (false, "suffix", suffix_read)],
@@ -375,13 +378,15 @@ fn each_kind_of_bootstrap_command_held_past_the_bound_ends_the_open_held_and_dec
                 (true, "slot", slot_read),
             ],
         };
-        for &(refused, name, read) in warm_rows {
-            let seen = warm(area, refused, |storage, volume, control| {
+        for &(other_encoding, name, read) in warm_rows {
+            let seen = warm(area, other_encoding, |storage, volume, control| {
                 assert!(
                     volume.table.reservation_limits().is_some(),
                     "premise: the successor's driver states reservation limits"
                 );
-                held_past(storage, volume, control, |_, _, submitted| read(submitted))
+                held_past(storage, volume, control, None, |_, _, submitted| {
+                    read(submitted)
+                })
             });
             if area == BlockWrite::Atomic {
                 assert!(
@@ -390,23 +395,21 @@ fn each_kind_of_bootstrap_command_held_past_the_bound_ends_the_open_held_and_dec
                 );
             }
             held_as_it_stood(
-                &format!("{area:?} warm {name} read, refused {refused}"),
+                &format!(
+                    "{area:?} warm {name} read, suffix in the other encoding {other_encoding}"
+                ),
                 seen,
             );
         }
     }
     let held = facts(BlockWrite::Sealed);
-    let seen = cold(&wide_slot_a(12_288), |storage, volume, control| {
-        held_past(storage, volume, control, |volume, before, submitted| {
-            submitted.reads
-                && !before.is_empty()
-                && volume.metadata.wider.is_some()
-                && matches!(volume.metadata.phase, Phase::ProbeA)
-        })
-    });
+    let seen = cold(
+        &torn_wide_beside_valid(12_288),
+        |storage, volume, control| held_past(storage, volume, control, None, wider_piece),
+    );
     held_as_it_stood("a piece of the wider slot A read", seen);
     let seen = cold(&media(MEDIA), |storage, volume, control| {
-        held_past(storage, volume, control, |volume, _, submitted| {
+        held_past(storage, volume, control, None, |volume, _, submitted| {
             submitted.reads
                 && submitted.start == CANDIDATES[0]
                 && matches!(volume.metadata.phase, Phase::Scan { .. })
@@ -415,21 +418,33 @@ fn each_kind_of_bootstrap_command_held_past_the_bound_ends_the_open_held_and_dec
     held_as_it_stood("a slot B candidate read", seen);
     drop(held);
     let seen = warm(BlockWrite::Sealed, true, |storage, volume, control| {
-        held_past(storage, volume, control, |volume, before, submitted| {
-            submitted.reads
-                && submitted.start < ROOT_BYTES
-                && root_reads(before) == 2
-                && volume.metadata.cold_reads
-        })
+        held_past(
+            storage,
+            volume,
+            control,
+            None,
+            |volume, before, submitted| {
+                submitted.reads
+                    && submitted.start < ROOT_BYTES
+                    && root_reads(before) == 2
+                    && volume.metadata.cold_reads
+            },
+        )
     });
     held_as_it_stood("a delayed cold-root read behind a refused load", seen);
     let seen = warm(BlockWrite::Sealed, true, |storage, volume, control| {
-        held_past(storage, volume, control, |volume, before, submitted| {
-            submitted.reads
-                && submitted.start == 0
-                && root_reads(before) == 7
-                && volume.metadata.confirming
-        })
+        held_past(
+            storage,
+            volume,
+            control,
+            None,
+            |volume, before, submitted| {
+                submitted.reads
+                    && submitted.start == 0
+                    && root_reads(before) == 7
+                    && volume.metadata.confirming
+            },
+        )
     });
     held_as_it_stood("the confirming read", seen);
 }
@@ -461,8 +476,8 @@ fn stepped<D: Disk>(
     volume: &mut Tested<'_, '_, D>,
     control: &SimControl,
     step: u64,
-) -> (Ended, u64) {
-    let (mut seen, mut held) = (0, Vec::new());
+) -> (Ended, u64, usize) {
+    let (mut seen, mut held, mut checked) = (0, Vec::new(), 0);
     for k in 0..ROUNDS as u64 {
         at(storage, Some(T0 + k * step));
         if volume.metadata_outcome() == MetadataOutcome::Unformatted {
@@ -470,7 +485,13 @@ fn stepped<D: Disk>(
                 .format_from(fixture_format)
                 .expect("premise: the format is accepted");
         } else if !volume.readiness().initializing() {
-            return (ended(storage, volume), k * step);
+            return (ended(storage, volume), k * step, checked);
+        }
+        if !held.is_empty() {
+            tick(volume, control);
+            if outstanding(volume) > 0 && volume.readiness().initializing() {
+                checked += 1;
+            }
         }
         for token in held.drain(..) {
             control.release(token);
@@ -485,6 +506,22 @@ fn stepped<D: Disk>(
         seen = all.len();
     }
     panic!("premise: the open never ended\n{}", control.describe());
+}
+
+fn opened_across_bounds(case: &str, (seen, spent, checked): (Ended, u64, usize)) {
+    assert_eq!(
+        (seen.outcome, seen.closed),
+        (MetadataOutcome::Open, false),
+        "{case}: {seen:?}"
+    );
+    assert!(
+        spent >= 4 * BOUND,
+        "{case}: premise: the open spans bounds, {spent}"
+    );
+    assert!(
+        checked > 0,
+        "{case}: premise: a check read a held command at a count of the bound"
+    );
 }
 
 #[test]
@@ -510,31 +547,15 @@ fn a_warm_open_whose_commands_complete_opens_with_the_gates_two_root_reads() {
 fn an_open_several_bounds_long_whose_commands_each_complete_inside_the_bound_opens() {
     for area in AREAS {
         let held = facts(area);
-        let (seen, spent) = cold(&media(MEDIA), |storage, volume, control| {
+        let seen = cold(&media(MEDIA), |storage, volume, control| {
             stepped(storage, volume, control, BOUND)
         });
-        assert_eq!(
-            (seen.outcome, seen.closed),
-            (MetadataOutcome::Open, false),
-            "{area:?}"
-        );
-        assert!(
-            spent >= 4 * BOUND,
-            "{area:?}: premise: the open spans bounds, {spent}"
-        );
+        opened_across_bounds(&format!("{area:?} cold"), seen);
         drop(held);
-        let (seen, spent) = warm(area, false, |storage, volume, control| {
+        let seen = warm(area, false, |storage, volume, control| {
             stepped(storage, volume, control, BOUND)
         });
-        assert_eq!(
-            (seen.outcome, seen.closed),
-            (MetadataOutcome::Open, false),
-            "{area:?}"
-        );
-        assert!(
-            spent >= 4 * BOUND,
-            "{area:?}: premise: the open spans bounds, {spent}"
-        );
+        opened_across_bounds(&format!("{area:?} warm"), seen);
     }
 }
 
@@ -590,6 +611,16 @@ fn a_count_equal_to_the_bound_keeps_the_open_loading() {
     });
     assert_eq!(end(at_bound), LOADING, "{at_bound:?}");
     assert_eq!(end(seen), WAITING, "{seen:?}");
+    const THIRTY_SECONDS_NS: u64 = 30_000_000_000;
+    let seen = probe_held(|storage, volume, control, _token| {
+        at(storage, Some(T0 + THIRTY_SECONDS_NS));
+        ticks(volume, control, 4);
+        let at_bound = end(ended(storage, volume));
+        at(storage, Some(T0 + THIRTY_SECONDS_NS + 1));
+        tick(volume, control);
+        [at_bound, end(ended(storage, volume))]
+    });
+    assert_eq!(seen, [LOADING, HELD], "the bound is thirty seconds");
 }
 
 #[test]
@@ -610,13 +641,14 @@ fn a_terminal_first_delivered_a_step_after_the_expiry_meets_a_held_open_and_the_
         at(storage, Some(T0 + BOUND + 1));
         tick(volume, control);
         let expired = ended(storage, volume);
+        assert!(mapped(volume, token), "premise: the table keeps the probe");
         control.release(token);
-        ticks(volume, control, 8);
-        assert_eq!(
-            control.pending(),
-            0,
-            "premise: the late completion was delivered"
+        tick(volume, control);
+        assert!(
+            !mapped(volume, token) && control.pending() == 0,
+            "premise: the owner applied the probe's terminal a step after the expiry"
         );
+        ticks(volume, control, 8);
         (expired, ended(storage, volume))
     });
     assert_eq!(end(expired), HELD, "{expired:?}");
@@ -742,11 +774,11 @@ fn a_successful_reset_write_delivered_at_the_boundary_opens() {
         let seen = cold(&media(MEDIA), |storage, volume, control| {
             unformatted(volume, control);
             let token = hold_first(volume, control, |_, before, submitted| {
-                !submitted.reads && before.iter().any(|earlier| !earlier.reads)
+                later_write(before, submitted)
             });
             at(storage, Some(T0 + BOUND + 1));
             control.release(token);
-            stepped_from(storage, volume, control, T0 + BOUND + 1)
+            settled(storage, volume, control)
         });
         assert_eq!(
             (seen.outcome, seen.closed),
@@ -801,7 +833,7 @@ fn a_resubmitted_reset_write_waits_a_whole_bound_from_its_own_sample() {
             control.fault(first, Fault::Status(DeviceStatus::Kernel(-5)));
             control.release(first);
             let _again = hold_first(volume, control, |_, before, submitted| {
-                !submitted.reads && before.iter().any(|earlier| !earlier.reads)
+                later_write(before, submitted)
             });
             assert_eq!(
                 volume.report().metadata_failed,
@@ -818,24 +850,19 @@ fn a_resubmitted_reset_write_waits_a_whole_bound_from_its_own_sample() {
 fn a_second_wider_piece_waits_a_whole_bound_from_its_own_sample() {
     const SECOND: u64 = T0 + BOUND - 10;
     let _held = facts(BlockWrite::Sealed);
-    let seen = cold(&wide_slot_a(12_288), |storage, volume, control| {
-        let piece = |volume: &super::super::volume_fixture::TestVolume<'_, '_>,
-                     before: &[Submitted],
-                     submitted: Submitted| {
-            submitted.reads
-                && !before.is_empty()
-                && volume.metadata.wider.is_some()
-                && matches!(volume.metadata.phase, Phase::ProbeA)
-        };
-        let first = hold_first(volume, control, piece);
-        let pieces = submissions(control).len();
-        at(storage, Some(SECOND));
-        control.release(first);
-        let _second = hold_first(volume, control, |volume, before, submitted| {
-            before.len() >= pieces && piece(volume, before, submitted)
-        });
-        waits_a_bound_from(storage, volume, control, SECOND)
-    });
+    let seen = cold(
+        &torn_wide_beside_valid(12_288),
+        |storage, volume, control| {
+            let first = hold_first(volume, control, wider_piece);
+            let pieces = submissions(control).len();
+            at(storage, Some(SECOND));
+            control.release(first);
+            let _second = hold_first(volume, control, |volume, before, submitted| {
+                before.len() >= pieces && wider_piece(volume, before, submitted)
+            });
+            waits_a_bound_from(storage, volume, control, SECOND)
+        },
+    );
     assert_eq!(seen, [LOADING, LOADING, HELD]);
 }
 
@@ -875,7 +902,9 @@ fn a_driver_that_states_no_reservation_limits_expires_alike() {
             volume.table.reservation_limits().is_none(),
             "premise: the simulated driver states no reservation limits"
         );
-        held_past(storage, volume, control, |_, _, submitted| submitted.reads)
+        held_past(storage, volume, control, None, |_, _, submitted| {
+            submitted.reads
+        })
     });
     held_as_it_stood("no reservation limits", seen);
 }
@@ -974,6 +1003,266 @@ fn a_loss_latched_at_the_expirys_tick_ends_lost_with_the_outcome_bootstrapping()
     assert!(seen.1, "the volume reads the latched loss: {seen:?}");
     assert_eq!(seen.0.outcome, MetadataOutcome::Bootstrapping, "{seen:?}");
     assert!(seen.0.closed, "{seen:?}");
+}
+
+#[test]
+fn a_valid_sample_the_readiness_check_took_stands_when_the_steps_own_sample_fails() {
+    let stamped = probe_held(|storage, volume, control, _token| {
+        let taken = storage.platform.samples_taken();
+        storage.platform.ticks(&[Some(T0 + BOUND + 1), None]);
+        tick(volume, control);
+        (
+            end(ended(storage, volume)),
+            storage.platform.samples_taken() - taken,
+        )
+    });
+    assert_eq!(
+        stamped,
+        (HELD, 2),
+        "the step checks with the overdue sample the readiness check took"
+    );
+    const T1: u64 = T0 + 2 * BOUND;
+    let unstamped = cold(&media(MEDIA), |storage, volume, control| {
+        at(storage, None);
+        let _token = hold_first(volume, control, |_, _, submitted| submitted.reads);
+        ticks(volume, control, 4);
+        storage.platform.ticks(&[Some(T1), None]);
+        tick(volume, control);
+        at(storage, Some(T1 + BOUND));
+        ticks(volume, control, 4);
+        let at_bound = end(ended(storage, volume));
+        at(storage, Some(T1 + BOUND + 1));
+        tick(volume, control);
+        [at_bound, end(ended(storage, volume))]
+    });
+    assert_eq!(
+        unstamped,
+        [LOADING, HELD],
+        "the count runs from the sample the readiness check took"
+    );
+}
+
+#[test]
+fn a_sample_below_an_earlier_valid_sample_starts_no_count() {
+    const HIGHER: u64 = T0 + BOUND / 2;
+    for failed_submit in [false, true] {
+        let seen = cold(&media(MEDIA), |storage, volume, control| {
+            let first = hold_first(volume, control, |_, _, submitted| submitted.reads);
+            at(storage, Some(HIGHER));
+            tick(volume, control);
+            at(storage, (!failed_submit).then_some(T0));
+            control.release(first);
+            let _second = hold_first(volume, control, |_, _, submitted| {
+                submitted.reads && submitted.token != first
+            });
+            assert_eq!(
+                outstanding(volume),
+                1,
+                "premise: the second probe is outstanding"
+            );
+            at(storage, Some(T0));
+            ticks(volume, control, 4);
+            at(storage, Some(T0 + BOUND + 1));
+            ticks(volume, control, 4);
+            let recovered = end(ended(storage, volume));
+            at(storage, Some(T0 + 2 * BOUND + 1));
+            ticks(volume, control, 4);
+            let at_bound = end(ended(storage, volume));
+            at(storage, Some(T0 + 2 * BOUND + 2));
+            tick(volume, control);
+            [recovered, at_bound, end(ended(storage, volume))]
+        });
+        assert_eq!(
+            seen,
+            [LOADING, LOADING, HELD],
+            "failed submit sample {failed_submit}: the count starts at the first sample at or above {HIGHER}"
+        );
+    }
+}
+
+#[test]
+fn a_resubmitted_reset_write_whose_sample_fails_counts_from_the_first_valid_later_check() {
+    for area in AREAS {
+        let _held = facts(area);
+        let seen = cold(&media(MEDIA), |storage, volume, control| {
+            unformatted(volume, control);
+            let first = hold_first(volume, control, |_, _, submitted| !submitted.reads);
+            at(storage, None);
+            control.fault(first, Fault::Status(DeviceStatus::Kernel(-5)));
+            control.release(first);
+            let _again = hold_first(volume, control, |_, before, submitted| {
+                later_write(before, submitted)
+            });
+            assert_eq!(
+                volume.report().metadata_failed,
+                1,
+                "premise: the first write failed and the retry is the resubmission"
+            );
+            at(storage, Some(T0 + BOUND + 1));
+            ticks(volume, control, 4);
+            let first_check = end(ended(storage, volume));
+            at(storage, Some(T0 + 2 * BOUND + 1));
+            ticks(volume, control, 4);
+            let at_bound = end(ended(storage, volume));
+            at(storage, Some(T0 + 2 * BOUND + 2));
+            tick(volume, control);
+            [first_check, at_bound, end(ended(storage, volume))]
+        });
+        assert_eq!(seen, [LOADING, LOADING, HELD], "{area:?}");
+    }
+}
+
+#[test]
+fn a_command_held_while_a_report_timeout_closes_the_staging_window_still_expires() {
+    const START: u64 = 10;
+    let arena = gate_arena();
+    let storage = plain(2);
+    let (mut volume, control, registry) =
+        attach_reserving(&storage, &arena, ServingAuthority::fixture());
+    let time = Rc::new(Cell::new(START));
+    volume.set_serving_clock(Box::new(Clock(Rc::clone(&time))));
+    at(&storage, Some(T0));
+    let _token = hold_first(&mut volume, &control, |_, _, submitted| {
+        submitted.reads && submitted.start == 0
+    });
+    let period = volume.authority.bounds.report_period();
+    let deadline = volume.authority.bounds.report_deadline();
+    registry.borrow_mut().budget = Some(0);
+    time.set(START + period);
+    tick(&mut volume, &control);
+    time.set(START + period + deadline + 1);
+    ticks(&mut volume, &control, 4);
+    assert_eq!(
+        (
+            volume.authority_report().refusal,
+            volume.metadata_staging_admitted(),
+            volume.readiness(),
+            outstanding(&volume)
+        ),
+        (
+            Some(AuthorityRefusal::ReportTimeout),
+            false,
+            State::Loading,
+            1
+        ),
+        "premise: a Report timeout closed the staging window while the probe is outstanding"
+    );
+    at(&storage, Some(T0 + BOUND));
+    ticks(&mut volume, &control, 4);
+    let at_bound = end(ended(&storage, &volume));
+    at(&storage, Some(T0 + BOUND + 1));
+    tick(&mut volume, &control);
+    assert_eq!([at_bound, end(ended(&storage, &volume))], [LOADING, HELD]);
+}
+
+#[test]
+fn an_older_command_in_a_later_cell_expires_at_its_own_stamp_beside_a_younger_one() {
+    const YOUNGER: u64 = T0 + BOUND / 2;
+    let seen = warm_on(BlockWrite::Atomic, false, 2, |storage, volume, control| {
+        let first = hold_first(volume, control, |_, _, submitted| {
+            slot_read(submitted) || suffix_read(submitted)
+        });
+        let older = hold_first(volume, control, |_, _, submitted| {
+            submitted.token != first && (slot_read(submitted) || suffix_read(submitted))
+        });
+        let cell_of = |volume: &Successor<'_, '_>, token: CommandToken| {
+            (volume.tokens.iter().flatten())
+                .find(|mapped| mapped.token == token)
+                .map(|mapped| mapped.owner)
+        };
+        let older_cell = cell_of(volume, older);
+        at(storage, None);
+        control.release(first);
+        let younger = hold_first(volume, control, |_, _, submitted| {
+            submitted.token != first
+                && submitted.token != older
+                && (slot_read(submitted) || suffix_read(submitted))
+        });
+        let (Some(Owner::Metadata(older_cell)), Some(Owner::Metadata(younger_cell))) =
+            (older_cell, cell_of(volume, younger))
+        else {
+            panic!("premise: both reads hold metadata cells");
+        };
+        assert!(
+            outstanding(volume) == 2 && younger_cell < older_cell,
+            "premise: two reads are outstanding, the older in the later cell"
+        );
+        at(storage, Some(YOUNGER));
+        ticks(volume, control, 4);
+        at(storage, Some(T0 + BOUND));
+        ticks(volume, control, 4);
+        let at_bound = end(ended(storage, volume));
+        at(storage, Some(T0 + BOUND + 1));
+        tick(volume, control);
+        [at_bound, end(ended(storage, volume))]
+    });
+    assert_eq!(
+        seen,
+        ([LOADING, HELD], true),
+        "the older read expires while the younger is inside its bound"
+    );
+}
+
+#[test]
+fn a_loss_latched_behind_the_expirys_check_ends_lost_with_the_outcome_bootstrapping() {
+    let seen = probe_held(|storage, volume, control, _token| {
+        let fired = Rc::new(Cell::new(false));
+        let (gone, hook) = (control.clone(), Rc::clone(&fired));
+        at(storage, Some(T0 + BOUND + 1));
+        IN_SAMPLE.with(|slot| {
+            slot.set(Some(Box::new(move || {
+                gone.set_gone();
+                hook.set(true);
+            })))
+        });
+        tick(volume, control);
+        (end(ended(storage, volume)), volume.lost, fired.get())
+    });
+    assert_eq!(
+        seen,
+        (HELD, true, true),
+        "the expiry ends the open held and the tick's later read latches the loss"
+    );
+}
+
+#[test]
+fn an_open_volumes_metadata_command_takes_no_sample_and_never_expires() {
+    use super::super::checkpoint::PossiblyNamed;
+    let storage = open_storage(2);
+    let arena = open_arena(4, 1);
+    let (mut volume, control) = attach_open(&storage, &arena, TICK);
+    let possible = PossiblyNamed::new(
+        (crate::net::ownership::Shard::new(7).unwrap(), 2),
+        super::placement_tests::test_layout(),
+        None,
+    );
+    volume
+        .stage_unit_read(&possible, (0, 0))
+        .expect("premise: the unit read is staged");
+    at(&storage, Some(T0));
+    let taken = storage.platform.samples_taken();
+    assert_eq!(
+        volume.metadata_step(1),
+        1,
+        "premise: the step submits the unit read"
+    );
+    let sampled = storage.platform.samples_taken() - taken;
+    control.hold(last_submitted(&control));
+    for sample in [T0, T0 + BOUND + 1, T0 + 3 * BOUND] {
+        at(&storage, Some(sample));
+        let _ = volume.metadata_step(1);
+    }
+    assert_eq!(
+        (
+            sampled,
+            outstanding(&volume),
+            volume.metadata.is_open(),
+            storage.is_closed(),
+            volume.readiness()
+        ),
+        (0, 1, true, false, State::Live),
+        "an open volume's command takes no sample and stays outstanding"
+    );
 }
 
 #[test]

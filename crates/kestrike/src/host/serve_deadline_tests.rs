@@ -3,11 +3,13 @@
 use std::cell::Cell;
 
 use super::tests::{
-    Wire, attachment, endpoint, inline, release, restarted, unread, warm_volume, warm_volume_from,
+    Wire, attachment, endpoint, inline, release, restarted, turns, unread, warm_volume,
+    warm_volume_from,
 };
 use super::{Custody, bring_up};
+use crate::failover::report::RecoveryStatus;
 use crate::failover::restart::tests::shard_now;
-use crate::host::fallback::{self, Held, Verdict};
+use crate::host::fallback::{Fallback, Held, Verdict, fall_back};
 use crate::host::recover_tests::own_holds;
 use crate::host::{Exit, HostGate};
 use crate::storage::device::sim::{Captured, Media, SimControl};
@@ -15,7 +17,8 @@ use crate::storage::device::{BlockWrite, CommandToken, Operation};
 use crate::storage::gate_fixture::{Ticking, arena_with};
 use crate::storage::owner_fixture::set_clock;
 use crate::storage::store::sim::Shared;
-use crate::storage::volume_fixture::{DEPTH, OneBlock};
+use crate::storage::store_tests::client;
+use crate::storage::volume_fixture::OneBlock;
 use crate::storage::warm_sim::{storage, suffix_block};
 use crate::storage::{EngineBudget, IO_UNIT, MetadataOutcome};
 
@@ -52,6 +55,7 @@ struct Seen {
     target: crate::failover::retire::Target,
     outcome: Option<MetadataOutcome>,
     verdict: Option<Verdict>,
+    fallen: Fallback,
     held: bool,
     loaded_before: bool,
 }
@@ -65,10 +69,8 @@ fn held_bring_up(store: &Shared, media: &Media, nth_root_read: usize) -> Seen {
     set_clock(&volume_storage, &[Some(T0)]);
     let held = Cell::new(None);
     let loaded_before = Cell::new(false);
-    let turn = Cell::new(0_u64);
+    let mut turn = turns(&control);
     let now_us = || {
-        turn.set(turn.get() + 1);
-        assert!(turn.get() < 4_000, "the bring-up never ended");
         if held.get().is_none()
             && let Some(&token) = root_reads(&control).get(nth_root_read)
         {
@@ -78,21 +80,16 @@ fn held_bring_up(store: &Shared, media: &Media, nth_root_read: usize) -> Seen {
         } else if held.get().is_some() {
             set_clock(&volume_storage, &[Some(PAST)]);
         }
-        control.tick(64);
-        turn.get() * 100
+        turn()
     };
     let wire = Wire::new();
     let receive = wire.pool();
     let mut budget = EngineBudget::new(1 << 26);
-    let attachment = super::Attachment {
-        depth: DEPTH,
-        ..attachment(&volume_storage)
-    };
     let brought = inline(|| {
         bring_up(
             &HostGate::qualified(),
             tenure,
-            attachment,
+            attachment(&volume_storage),
             endpoint(&wire, &receive),
             &mut budget,
             None,
@@ -103,17 +100,26 @@ fn held_bring_up(store: &Shared, media: &Media, nth_root_read: usize) -> Seen {
     let Err(mut unbrought) = brought else {
         panic!("the bring-up reached Live");
     };
-    let verdict = fallback::verdict(&mut unbrought).map(|decided| decided.verdict());
+    let verdict = unbrought.decided().map(|decided| decided.verdict());
     let outcome = match &unbrought.custody {
         Custody::Driver { .. } => None,
         Custody::Volume { volume, .. } => Some(volume.metadata_outcome()),
         Custody::Owner(owner) => Some(owner.volume_metadata_outcome()),
     };
+    let exit = unbrought.exit.clone();
+    let mut recovery = RecoveryStatus::NO_ATTEMPT;
+    let fallen = fall_back(
+        &HostGate::qualified(),
+        &mut unbrought,
+        &mut client(store),
+        &mut recovery,
+    );
     let seen = Seen {
-        exit: unbrought.exit.clone(),
+        exit,
         target,
         outcome,
         verdict,
+        fallen,
         held: held.get().is_some(),
         loaded_before: loaded_before.get(),
     };
@@ -141,7 +147,12 @@ fn ended_held(case: &str, store: &Shared, seen: &Seen) {
     assert_eq!(
         seen.verdict,
         Some(Verdict::Hold(Held::Outcome)),
-        "{case}: the fallback holds on the outcome: {seen:?}"
+        "{case}: the bring-up stored a hold on the outcome: {seen:?}"
+    );
+    assert_eq!(
+        seen.fallen,
+        Fallback::Held(Held::Outcome),
+        "{case}: the fallback holds on the stored verdict: {seen:?}"
     );
     assert!(
         shard_now(store).checkpoint.is_some(),
