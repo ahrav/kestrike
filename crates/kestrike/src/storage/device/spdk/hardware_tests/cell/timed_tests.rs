@@ -711,6 +711,66 @@ fn a_sink_that_refuses_a_sample_ends_the_loop_with_its_cut() {
     assert_eq!((taken.len(), ops.filled.len()), (3, 4));
 }
 
+struct Failing {
+    inner: Scripted,
+    polls: u32,
+    at: u32,
+    failure: &'static str,
+}
+
+impl Ops for Failing {
+    fn start(&mut self, id: u64, request: Request) -> Option<Outcome> {
+        self.inner.start(id, request)
+    }
+
+    fn poll(&mut self) {
+        self.polls += 1;
+        self.inner.poll();
+    }
+
+    fn failed(&self) -> Option<String> {
+        (self.polls >= self.at).then(|| self.failure.to_owned())
+    }
+
+    fn settle(&mut self, ended: &mut Vec<(u64, Outcome)>) {
+        self.inner.settle(ended);
+    }
+}
+
+#[test]
+fn a_failed_read_step_ends_the_loop_at_that_poll_with_its_cut() {
+    let rows: Vec<Row> = (0..7).map(|key| row(None, Op::Fill, key)).collect();
+    let mut ops = Failing {
+        inner: Scripted::new(1, &[]),
+        polls: 0,
+        at: 3,
+        failure: "Withdrawn { cause: Flipped }",
+    };
+    let (mut now, mut taken) = (0, Vec::new());
+    let mut clock = || {
+        now += 10;
+        Some(now)
+    };
+    let ended = run(
+        &mut ops,
+        &mut clock,
+        (&rows, &CLASSES),
+        Mode::Closed,
+        bounds(1),
+        &mut kept(&mut taken),
+    );
+    assert_eq!(
+        ended.map_err(|cut| cut.what),
+        Err("read-step Withdrawn { cause: Flipped }".to_owned())
+    );
+    assert_eq!(ops.polls, 3, "the loop ends at the poll that failed");
+    assert_eq!(
+        (taken.len(), ops.inner.filled.len()),
+        (2, 2),
+        "the failed poll's operation settles no sample"
+    );
+}
+
 #[test]
 fn an_outcome_at_start_ends_ahead_of_the_next_start_and_a_step_follows_each_pass() {
     let (samples, _) = inline(&[7, 0]);
