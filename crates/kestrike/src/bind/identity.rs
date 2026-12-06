@@ -1847,9 +1847,11 @@ impl Host {
             (Ok(alias), Ok(held)) => (alias.dev(), alias.ino()) == (held.dev(), held.ino()),
             _ => false,
         };
-        let followed = CString::new(alias.as_os_str().as_bytes()).ok();
+        let Ok(followed) = CString::new(alias.as_os_str().as_bytes()) else {
+            return false;
+        };
         let root = |alias| self.mount_root_id(held, alias);
-        same && id.is_none_or(|id| root(None) == Some(id) && root(followed.as_deref()) == Some(id))
+        same && id.is_none_or(|id| root(None) == Some(id) && root(Some(&followed)) == Some(id))
     }
 
     /// `held_sysfs` opens the resolved `sys` base beneath the resolved root
