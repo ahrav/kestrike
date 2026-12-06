@@ -53,55 +53,116 @@ fn a_file_is_published_whole_and_an_entry_of_another_kind_is_refused() {
 
 #[test]
 fn a_publish_refuses_an_entry_at_its_name_that_is_not_the_file_it_wrote() {
-    use super::binding::{RecordStep, SCRIPT, Script};
-    let scratch = Scratch::new();
-    let dir = scratch.path();
-    publish(dir, "record", b"one\n").unwrap();
-    let staged = dir.join("record.tmp");
-    let script = Script {
-        outcomes: Vec::new(),
-        reached: Vec::new(),
-        observe: Box::new(move |at| {
-            if at == RecordStep::Rename {
-                std::fs::remove_file(&staged).unwrap();
-                std::fs::write(&staged, b"other\n").unwrap();
-            }
-        }),
+    use super::binding::RecordStep;
+    use std::cell::Cell;
+    use std::os::unix::fs::MetadataExt;
+    use std::rc::Rc;
+    let identity_of = |path: &std::path::Path| {
+        let meta = std::fs::symlink_metadata(path).unwrap();
+        (meta.dev(), meta.ino())
     };
-    SCRIPT.with(|slot| *slot.borrow_mut() = Some(script));
-    let published = publish(dir, "record", b"two\n");
-    let script = SCRIPT.with(|slot| slot.borrow_mut().take()).unwrap();
-    assert!(
-        script
-            .reached
-            .iter()
-            .any(|(at, _)| *at == RecordStep::Rename)
+    for (bytes, what) in [
+        (&b"other\n"[..], "other bytes"),
+        (b"two\n", "the bytes written"),
+    ] {
+        let scratch = Scratch::new();
+        let dir = scratch.path().to_owned();
+        publish(&dir, "record", b"one\n").unwrap();
+        let (staged, replaced) = (dir.join("record.tmp"), Rc::new(Cell::new(None)));
+        let held = Rc::clone(&replaced);
+        let observe = Box::new(move |at| {
+            if at == RecordStep::Rename {
+                let written = identity_of(&staged);
+                std::fs::remove_file(&staged).unwrap();
+                std::fs::write(&staged, bytes).unwrap();
+                assert_ne!(identity_of(&staged), written, "{what}");
+                held.set(Some(identity_of(&staged)));
+            }
+        });
+        let (published, reached) =
+            super::owner_tests::scripted(Vec::new(), observe, || publish(&dir, "record", b"two\n"));
+        assert!(reached.iter().any(|(at, _)| *at == RecordStep::Rename));
+        let refused = published.unwrap_err();
+        let named = format!(
+            "{} is another entry than the file written",
+            dir.join("record").display()
+        );
+        let kind = std::io::ErrorKind::Other;
+        assert_eq!(
+            (refused.kind(), refused.to_string()),
+            (kind, named),
+            "{what}"
+        );
+        assert_eq!(
+            Some(identity_of(&dir.join("record"))),
+            replaced.get(),
+            "{what}"
+        );
+        assert_eq!(std::fs::read(dir.join("record")).unwrap(), bytes, "{what}");
+    }
+
+    let scratch = Scratch::new();
+    let dir = scratch.path().to_owned();
+    let staged = dir.join("record.tmp");
+    let alias = dir.join("alias");
+    let observe = Box::new(move |at| {
+        if at == RecordStep::Rename {
+            std::fs::hard_link(&staged, &alias).unwrap();
+            std::fs::remove_file(&staged).unwrap();
+            std::os::unix::fs::symlink(&alias, &staged).unwrap();
+        }
+    });
+    let (published, _) =
+        super::owner_tests::scripted(Vec::new(), observe, || publish(&dir, "record", b"two\n"));
+    assert_eq!(published.unwrap_err().kind(), std::io::ErrorKind::Other);
+    let link = std::fs::symlink_metadata(dir.join("record")).unwrap();
+    assert!(link.file_type().is_symlink(), "a link to the written file");
+
+    let scratch = Scratch::new();
+    let dir = scratch.path().to_owned();
+    let record = dir.join("record");
+    let observe = Box::new(move |at| {
+        if at == RecordStep::DirectorySync {
+            std::fs::remove_file(&record).unwrap();
+        }
+    });
+    let (published, _) =
+        super::owner_tests::scripted(Vec::new(), observe, || publish(&dir, "record", b"two\n"));
+    let kind = std::io::ErrorKind::NotFound;
+    assert_eq!(
+        published.unwrap_err().kind(),
+        kind,
+        "a name removed behind the rename"
     );
-    let refused = published.unwrap_err();
-    let named = format!(
-        "{} is another entry than the file written",
-        dir.join("record").display()
-    );
-    assert_eq!(refused.to_string(), named);
-    assert_eq!(read(dir, "record").unwrap().as_deref(), Some("other\n"));
+}
+
+fn names_a_record_writer(text: &str) -> bool {
+    let tokens = crate::oracle::guard_tests::tokens(text);
+    (tokens.iter()).any(|token| matches!(*token, "write_kept" | "write_bytes"))
 }
 
 #[test]
-fn only_the_state_module_of_the_cell_calls_the_bind_module_s_record_writers() {
+fn only_the_state_module_of_the_cell_names_write_kept_or_write_bytes() {
     let cell = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("src/storage/device/spdk/hardware_tests/cell");
     let mut sources = Vec::new();
     crate::oracle::guard_tests::sources(&cell, &cell, &mut sources);
     let unchecked: Vec<&str> = (sources.iter())
         .filter(|(path, text)| {
-            let writes = text.contains("write_kept(") || text.contains("write_bytes(");
-            path != "state.rs" && !path.ends_with("_tests.rs") && writes
+            path != "state.rs" && !path.ends_with("_tests.rs") && names_a_record_writer(text)
         })
         .map(|(path, _)| path.as_str())
         .collect();
     assert_eq!(
         unchecked,
         Vec::<&str>::new(),
-        "a call of write_kept or write_bytes outside state.rs"
+        "a code reference to write_kept or write_bytes outside state.rs"
     );
+    for (text, names) in [
+        ("let write = Files::write_kept;\n", true),
+        ("Files::write_bytes (path, b\"x\")?;\n", true),
+        ("// write_kept(path)\nlet text = \"write_bytes(\";\n", false),
+    ] {
+        assert_eq!(names_a_record_writer(text), names, "{text}");
+    }
 }

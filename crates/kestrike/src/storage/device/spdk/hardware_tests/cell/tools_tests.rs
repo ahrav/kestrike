@@ -487,94 +487,66 @@ fn a_child_keeps_its_number_until_the_wait_behind_the_default_disposition() {
     assert_eq!(ended(Some('Z')).ok(), Some(Some(3)));
 }
 
-/// `unset_outputs` reports sorted, 1-based line numbers for `.status()` and `.spawn()` matches. A `.stdout(` match in
-/// the statement prefix suppresses the report, and so does an earlier statement since the nearest preceding `fn `
-/// that contains both `.stdout(` and `<name>.` when the receiver scan finds `<name>.` or `<name>(`. The scanner masks
-/// line comments, block comments through the first `*/`, and ordinary and raw strings. It also masks three-byte `'x'`
-/// forms and backslash-prefixed character forms through the next apostrophe. Masking preserves newlines.
+/// `unset_outputs` reports sorted, 1-based line numbers for `.status()` and `.spawn()` calls whose own method
+/// chain sets no `.stdout(..)`, and for each `Command::status` or `Command::spawn` path call.
 fn unset_outputs(text: &str) -> Vec<usize> {
-    let bytes = text.as_bytes();
-    let word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
-    let mut code = bytes.to_vec();
-    let mut at = 0;
-    while at < bytes.len() {
-        let rest = &bytes[at..];
-        let raw = (at == 0 || !word(bytes[at - 1]))
-            .then(|| rest.strip_prefix(b"br").or_else(|| rest.strip_prefix(b"r")))
-            .flatten()
-            .map(|tail| (tail.iter().take_while(|byte| **byte == b'#').count(), tail))
-            .filter(|(hashes, tail)| tail.get(*hashes) == Some(&b'"'));
-        let end = if let Some((hashes, tail)) = raw {
-            let opened = at + (rest.len() - tail.len()) + hashes + 1;
-            let closing = format!("\"{}", "#".repeat(hashes));
-            text[opened..]
-                .find(&closing)
-                .map_or(bytes.len(), |close| opened + close + closing.len())
-        } else if rest.starts_with(b"//") {
-            at + rest
-                .iter()
-                .position(|byte| *byte == b'\n')
-                .unwrap_or(rest.len())
-        } else if rest.starts_with(b"/*") {
-            text[at + 2..]
-                .find("*/")
-                .map_or(bytes.len(), |close| at + 2 + close + 2)
-        } else if rest.starts_with(b"\"") {
-            let mut close = at + 1;
-            while close < bytes.len() && bytes[close] != b'"' {
-                close += if bytes[close] == b'\\' { 2 } else { 1 };
-            }
-            close + 1
-        } else if rest.starts_with(b"'\\") {
-            let close = rest[2..].iter().position(|byte| *byte == b'\'');
-            at + 2 + close.map_or(0, |close| close + 1)
-        } else if rest.len() > 2 && rest[0] == b'\'' && rest[2] == b'\'' {
-            at + 3
-        } else {
-            at += 1;
-            continue;
-        };
-        let end = end.min(bytes.len());
-        for byte in &mut code[at..end] {
-            if *byte != b'\n' {
-                *byte = b' ';
-            }
-        }
-        at = end.max(at + 1);
-    }
-    let code = String::from_utf8_lossy(&code).into_owned();
+    let tokens = crate::oracle::guard_tests::tokens(text);
+    let line = |token: &str| {
+        let at = (token.as_ptr() as usize).saturating_sub(text.as_ptr() as usize);
+        text[..at.min(text.len())].matches('\n').count() + 1
+    };
     let mut unset = Vec::new();
-    for start in [".status()", ".spawn()"] {
-        for (found, _) in code.match_indices(start) {
-            let function = code[..found].rfind("fn ").unwrap_or(0);
-            let statement = code[..found]
-                .rfind([';', '{', '}'])
-                .map_or(0, |end| end + 1)
-                .max(function);
-            let chain = &code[statement..found];
-            let bound = match chain.find('=') {
-                Some(at) if !chain[at + 1..].starts_with('=') => &chain[at + 1..],
-                _ => chain,
-            };
-            let receiver: String = (bound.trim_start().chars())
-                .take_while(|letter| letter.is_ascii_alphanumeric() || *letter == '_')
-                .collect();
-            let named = (bound.trim_start().strip_prefix(receiver.as_str()))
-                .is_some_and(|tail| tail.is_empty() || tail.starts_with(['.', '(']))
-                && !receiver.is_empty();
-            let earlier = code[function..statement].split(';').any(|earlier| {
-                let called = format!("{receiver}.");
-                let named_at =
-                    |(at, _): (usize, &str)| at == 0 || !word(earlier.as_bytes()[at - 1]);
-                earlier.contains(".stdout(") && earlier.match_indices(&called).any(named_at)
-            });
-            if !chain.contains(".stdout(") && !(named && earlier) {
-                unset.push(code[..found].matches('\n').count() + 1);
-            }
+    for (at, start) in tokens.iter().enumerate() {
+        if at == 0 || !matches!(*start, "status" | "spawn") || tokens.get(at + 1) != Some(&"(") {
+            continue;
+        }
+        let set = match tokens[at - 1] {
+            "." if tokens.get(at + 2) == Some(&")") => chain_sets_stdout(&tokens[..at - 1]),
+            "::" if at >= 2 && tokens[at - 2] == "Command" => false,
+            _ => continue,
+        };
+        if !set {
+            unset.push(line(start));
         }
     }
     unset.sort_unstable();
     unset
+}
+
+fn chain_sets_stdout(before: &[&str]) -> bool {
+    let mut end = before.len();
+    loop {
+        while end > 0 && before[end - 1] == "?" {
+            end -= 1;
+        }
+        if end == 0 || before[end - 1] != ")" {
+            return false;
+        }
+        let mut depth = 0_usize;
+        let mut open = None;
+        for at in (0..end).rev() {
+            match before[at] {
+                ")" => depth += 1,
+                "(" => {
+                    depth -= 1;
+                    if depth == 0 {
+                        open = Some(at);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        match open {
+            Some(open) if open >= 2 && before[open - 2] == "." => {
+                if before[open - 1] == "stdout" {
+                    return true;
+                }
+                end = open - 2;
+            }
+            _ => return false,
+        }
+    }
 }
 
 #[test]
@@ -611,10 +583,15 @@ fn every_process_start_of_the_cell_s_test_files_sets_its_standard_output() {
         [8, 11],
         "an inherited standard output"
     );
-    let set = (inherited.replace("entry.stdin(", "entry.stdout(Stdio::null()).stdin(")).replace(
-        "\"true\").spawn()",
-        "\"true\").stdout(Stdio::null()).spawn()",
-    );
+    let set = inherited
+        .replace(
+            ".stderr(full.unwrap()).status()",
+            ".stderr(full.unwrap()).stdout(Stdio::null()).status()",
+        )
+        .replace(
+            "\"true\").spawn()",
+            "\"true\").stdout(Stdio::null()).spawn()",
+        );
     assert_eq!(
         unset_outputs(&set),
         Vec::<usize>::new(),
@@ -638,12 +615,29 @@ fn every_process_start_of_the_cell_s_test_files_sets_its_standard_output() {
         "    let suffixed = mand.status();\n",
         "}\n",
     );
-    assert_eq!(unset_outputs(two), [3, 7, 8], "starts of one function");
+    assert_eq!(unset_outputs(two), [3, 6, 7, 8], "starts of one function");
     let masked = "fn case() {\n    let a = r##\"x.spawn()\"#\"##;\n    /* b.status()\n */ let c = br\"d.spawn()\";\n}\n";
     assert_eq!(
         unset_outputs(masked),
         Vec::<usize>::new(),
         "raw strings and block comments"
+    );
+    let unseen = concat!(
+        "fn unseen() {\n",
+        "    let mut command = Command::new(\"true\");\n",
+        "    if quiet { command.stdout(Stdio::null()); }\n",
+        "    let branched = command.status();\n",
+        "    let (a, b) = (Command::new(\"x\").stdout(Stdio::null()).spawn(), Command::new(\"y\").spawn());\n",
+        "    let qualified = Command::spawn(&mut command);\n",
+        "    let spaced = Command::new(\"z\") . spawn ( );\n",
+        "    /* a /* nested */ c.spawn() */ let d = '\"'; let e = Command::new(\"w\")./* x */status();\n",
+        "    let f = Command::new(\"v\").stdout(Stdio::null())?.spawn();\n",
+        "}\n",
+    );
+    assert_eq!(
+        unset_outputs(unseen),
+        [4, 5, 6, 7, 8],
+        "a branch, a second command of a statement, a path call, spaced and commented calls"
     );
 }
 
@@ -1261,9 +1255,9 @@ fn a_tool_s_output_is_staged_while_the_command_s_thread_reads_its_clock() {
     };
     let child = || {
         let mut command = Command::new("/bin/sh");
-        command.args(["-c", &body]).stdin(Stdio::null()).stdout(out);
+        command.args(["-c", &body]).stdin(Stdio::null());
         let quiet = super::binding::spawn_quiet();
-        let spawned = command.spawn();
+        let spawned = command.stdout(out).spawn();
         drop(quiet);
         drop(command);
         spawned.map_err(|error| format!("{:?}", error.kind()))

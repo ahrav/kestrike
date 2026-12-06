@@ -16,10 +16,10 @@ use super::state;
 use super::tools::Watched;
 use super::units::{
     LISTING_BYTES, Listing, Live, OWNER_CASE, Ran, Runner, Stopped, Systemd, TOOL_PATH, Units,
-    Unlaunched, Waited, awaited, census, closed, ended, jobs_words, launched, list_words,
-    live_units, named, none_above, over_budget, own_unit, pending_ready_record, queued_units, ran,
-    ready_digest, ready_record, reaped, run_words, show_words, stop_exit, stop_exit_by,
-    stop_status, stop_timeout_ms, stop_words, system_tool, unit_name, waited,
+    Unlaunched, Waited, awaited, awaited_by, census, closed, ended, jobs_words, launched,
+    list_words, live_units, named, none_above, over_budget, own_unit, pending_ready_record,
+    queued_units, ran, ready_digest, ready_record, reaped, run_words, show_words, stop_exit,
+    stop_exit_by, stop_status, stop_timeout_ms, stop_words, system_tool, unit_name, waited,
 };
 
 #[derive(Default)]
@@ -772,17 +772,36 @@ impl Units for ListedOnce {
     }
 }
 
-/// `awaited` returns the deadline error when the post-sleep clock reading equals `limit`.
+/// `awaited_by` returns the deadline error when the post-sleep clock reading equals `limit`, and caps each pause
+/// at the smaller of `POLL` and the remaining time.
 #[test]
 fn the_start_wait_reads_nothing_behind_a_sleep_that_reaches_its_limit() {
-    let scratch = Scratch::new();
-    let (dir, base) = (scratch.path(), base(scratch.path()));
     let late = Err("the open record did not stand inside the limit".to_owned());
-    for (readings, what) in [
-        (vec![Some(0), Some(9)], "at the limit behind the sleep"),
-        (vec![Some(0), None], "unreadable behind the sleep"),
-        (vec![Some(9)], "a wait that enters at its limit"),
+    let poll_us = u64::try_from(super::units::POLL.as_micros()).unwrap();
+    let (nine, poll) = (Duration::from_micros(9), super::units::POLL);
+    for (readings, limit, pauses, what) in [
+        (
+            vec![Some(0), Some(9)],
+            9,
+            vec![nine],
+            "at the limit behind the sleep",
+        ),
+        (
+            vec![Some(0), None],
+            9,
+            vec![nine],
+            "unreadable behind the sleep",
+        ),
+        (vec![Some(9)], 9, vec![], "a wait that enters at its limit"),
+        (
+            vec![Some(0), Some(2 * poll_us)],
+            2 * poll_us,
+            vec![poll],
+            "more than a poll left, at the limit behind the sleep",
+        ),
     ] {
+        let scratch = Scratch::new();
+        let (dir, base) = (scratch.path(), base(scratch.path()));
         let mut units = Fake {
             live: vec![unit_name(&base, 1)],
             ..Fake::default()
@@ -790,14 +809,18 @@ fn the_start_wait_reads_nothing_behind_a_sleep_that_reaches_its_limit() {
         let mut taken = 0;
         let mut scripted = || {
             taken += 1;
+            if taken == 1 {
+                std::fs::create_dir(dir.join(record_name("ready", 1))).unwrap();
+            }
             readings.get(taken - 1).copied().flatten()
         };
-        let began = Instant::now();
-        let waited = awaited((dir, &base, 1), &mut units, (&mut scripted, 9));
-        let slept = began.elapsed();
+        let mut asked = Vec::new();
+        let mut pause = |pause: Duration| asked.push(pause);
+        let at = (dir, &base, 1);
+        let waited = awaited_by(at, &mut units, (&mut scripted, limit), &mut pause);
         assert_eq!((waited, units.listings), (late.clone(), 1), "{what}");
         assert_eq!(taken, readings.len(), "{what}");
-        assert!(slept < super::units::POLL, "{what}: {slept:?}");
+        assert_eq!(asked, pauses, "{what}");
     }
 }
 

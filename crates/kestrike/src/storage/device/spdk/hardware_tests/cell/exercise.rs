@@ -40,7 +40,10 @@ Required variables:
                              /var/run as spelled and as resolved;
                              its path spelled as its components, with no parent step, no final link
                              and no white space;
-                             its path with /owner.sock fits a Unix socket address, 107 bytes at most
+                             its path with /owner.sock fits a Unix socket address, 107 bytes at most;
+                             a scan of its records counts each of its entries and refuses past 16384:
+                             start, fill and check then exit 2, and stop exits 1 behind the unit's end
+                             and the release
   KESTRIKE_CELL_LIMIT_S      seconds of CLOCK_MONOTONIC each wait of a command may take, 1 to 604800. start
                              and the owner refuse a limit whose eighth is below twice its rig's patience, one
                              for a checkpoint's last write and one for the close:
@@ -120,9 +123,9 @@ stop ended no unit now and the last start's end record claims no clean stop, sto
 scan, stop reads the listed open records up to the first it refuses, including one its read finds gone.
 check exits 0 where it printed both RESULT and CLOCK, whether RESULT's ok reads true or false: a rule that
 fails stands in RESULT's reason_code and leaves the exit at 0. Behind inputs it took, check exits 1, with no RESULT
-unless standard output took RESULT and refused CLOCK: the last start's end record is unreadable; behind a warm
-or cold open with a pattern record, the last start's owner has ended; behind a refused open, a clean end record
-stands, the socket's
+unless standard output took RESULT and refused CLOCK: the last start's end record's contents are unreadable or
+malformed; behind a warm or cold open with a pattern record, the last start's owner has ended; behind a refused
+open, an end record that claims a clean stop stands, the socket's
 probe fails or an owner listens and the connect fails; no owner
 answers within the limit, the channel ends or a wait reaches the limit; the owner answers another run or cycle,
 answers an accepted open under another session than its open record's, refuses or fails the read of a key,
@@ -133,8 +136,10 @@ standard output refuses RESULT or CLOCK. A ledger whose rows the reader refuses 
 a session below the session of the row before it, or under a session no tenure activated, is such a row.
 fill and check read the pattern record and the last start's end record ahead of the ledger, so each exit behind
 those reads leaves the ledger as it stood: fill's exit 1 behind a refused open, an ended owner or an end record
-whose contents are unreadable or malformed, and check's exit 1 behind an unreadable end record, an ended owner or
-a clean end record beside a refused open. An end record's name whose entry is no regular file exits 2 ahead of
+whose contents are unreadable or malformed, and check's exit 1 behind an end record whose contents are unreadable
+or malformed, an owner that ended behind a warm or cold open, or an end record that claims a clean stop beside a
+refused open. Beside a refused open, a failed end record leaves check going on to the ledger and the probe. An
+end record's name whose entry is no regular file exits 2 ahead of
 those reads. A ledger that the reader would refuse is not reached there.
 first_hit_ms runs from the start's reading to the owner's reading of the first counted hit. refill_s, behind a
 cold open that rule 3 admits, runs from the start's reading to check's own reading at the last counted hit. A
@@ -320,13 +325,7 @@ pub(crate) fn ordinals(dir: &Path, kind: &str) -> std::io::Result<Vec<u64>> {
     let prefix = format!("cell-{kind}.");
     let invalid = |what: String| std::io::Error::new(std::io::ErrorKind::InvalidData, what);
     let mut ordinals = Vec::new();
-    for (visited, entry) in std::fs::read_dir(dir)?.enumerate() {
-        if visited >= SCAN_ENTRIES {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::QuotaExceeded,
-                format!("the state directory holds more than {SCAN_ENTRIES} entries"),
-            ));
-        }
+    for entry in budgeted(std::fs::read_dir(dir)?, SCAN_ENTRIES) {
         let entry = entry?;
         let name = entry.file_name();
         let Some(rest) = name.as_bytes().strip_prefix(prefix.as_bytes()) else {
@@ -346,6 +345,32 @@ pub(crate) fn ordinals(dir: &Path, kind: &str) -> std::io::Result<Vec<u64>> {
         ordinals.push(ordinal);
     }
     Ok(ordinals)
+}
+
+/// `budgeted` forwards errors unchanged and counts only successful entries toward `budget`. In place of the
+/// first successful entry past `budget`, `budgeted` yields one `QuotaExceeded` error and stops polling `entries`.
+pub(crate) fn budgeted<T>(
+    mut entries: impl Iterator<Item = std::io::Result<T>>,
+    budget: usize,
+) -> impl Iterator<Item = std::io::Result<T>> {
+    let (mut visited, mut over) = (0_usize, false);
+    std::iter::from_fn(move || {
+        if over {
+            return None;
+        }
+        let entry = entries.next()?;
+        if entry.is_ok() {
+            visited += 1;
+        }
+        if visited > budget {
+            over = true;
+            return Some(Err(std::io::Error::new(
+                std::io::ErrorKind::QuotaExceeded,
+                format!("the state directory holds more than {budget} entries"),
+            )));
+        }
+        Some(entry)
+    })
 }
 
 fn canonical(digits: &[u8]) -> Option<u64> {

@@ -1539,17 +1539,6 @@ fn a_create_whose_directory_sync_fails_leaves_another_file_that_took_the_ledgers
         if exchanged && linked {
             let through = std::fs::read_to_string(&path).unwrap();
             assert_eq!(through, unterminated, "{what}: through the link");
-            std::fs::remove_file(&path).unwrap();
-            std::os::unix::fs::symlink(&names[1], &path).unwrap();
-            let dangling = std::fs::read_to_string(&path).map_err(|error| error.kind());
-            assert_eq!(dangling, Err(io::ErrorKind::NotFound), "a link to no file");
-            std::fs::rename(&names[0], &fresh).unwrap();
-            let moved = std::fs::read_to_string(&names[0]).map_err(|error| error.kind());
-            assert_eq!(
-                moved,
-                Err(io::ErrorKind::NotFound),
-                "a saved name moved away"
-            );
         }
         if !exchanged {
             let kept = std::fs::read_to_string(&fresh).unwrap();
@@ -1562,7 +1551,13 @@ fn a_create_whose_directory_sync_fails_leaves_another_file_that_took_the_ledgers
         let dir = scratch.path().join("state");
         std::fs::create_dir(&dir).unwrap();
         let path = dir.join(LEDGER);
-        let (names, fresh, replacement) = two_names_and_a_file_for_the_ledgers_name(&scratch);
+        let (names, fresh, _) = two_names_and_a_file_for_the_ledgers_name(&scratch);
+        let replacement = format!("{} \n", serde_json::to_string(&header()).unwrap());
+        std::fs::write(&fresh, &replacement).unwrap();
+        let replaced = {
+            let meta = std::fs::metadata(&fresh).unwrap();
+            (meta.dev(), meta.ino())
+        };
         let (from, to, other) = (path.clone(), names.clone(), fresh.clone());
         let observe = Box::new(move |step| {
             if step != RecordStep::DirectorySync || !other.exists() {
@@ -1584,28 +1579,22 @@ fn a_create_whose_directory_sync_fails_leaves_another_file_that_took_the_ledgers
         let what = format!("two saved names, the original changed on the error path: {changed}");
         assert_eq!(created.map(drop).unwrap_err(), left, "{what}");
         assert_eq!(std::fs::metadata(&names[0]).unwrap().nlink(), 2, "{what}");
+        let expected = match changed {
+            true => format!("{unterminated}\n"),
+            false => unterminated.clone(),
+        };
         for name in &names {
             let saved = std::fs::read_to_string(name).unwrap();
-            assert_eq!(saved == unterminated, !changed, "{what}: {saved}");
+            assert_eq!(saved, expected, "{what}: {}", name.display());
         }
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
             replacement,
             "{what}"
         );
-        assert!(
-            std::fs::symlink_metadata(&path).unwrap().is_file(),
-            "{what}"
-        );
-        if changed {
-            continue;
-        }
-        for name in names.iter().chain([&path]) {
-            std::fs::rename(name, &fresh).unwrap();
-            let read = std::fs::read_to_string(name).map_err(|error| error.kind());
-            assert_eq!(read, Err(io::ErrorKind::NotFound), "{}", name.display());
-            std::fs::rename(&fresh, name).unwrap();
-        }
+        let at_path = std::fs::symlink_metadata(&path).unwrap();
+        assert!(at_path.is_file(), "{what}");
+        assert_eq!((at_path.dev(), at_path.ino()), replaced, "{what}");
     }
 }
 
