@@ -4,6 +4,7 @@
 //! raw output only with such a receipt. `RunReceipt::text` prints the members of `RECEIPT_KEYS`
 //! and `DEVICE_KEYS` in that order, and `RunReceipt::read` takes them in any order.
 
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -54,6 +55,7 @@ const SIGCHLD_MASK: u64 = 1 << 16;
 
 pub type Link = fn(&Path, &Path) -> io::Result<()>;
 pub type DirectorySync = fn(&Path) -> io::Result<()>;
+pub type Unlink = fn(&Path) -> io::Result<()>;
 
 const USAGE: &str = "usage: measure-judge samples --workload FILE --samples FILE [--targets FILE]
        measure-judge fio --workload FILE --output FILE [--receipt FILE] [--targets FILE]
@@ -174,8 +176,9 @@ file type through that descriptor; takes DEVICE from the path by the colon rule 
 to the rules of form above; refuses where two of --job, --output, --receipt and the name of
 --receipt with .part behind it name one file of one directory, compared by the directory's
 resolved path and the last name, or where one of them exists, and makes --job with the fio-job
-text, --output empty and the .part name, each by an exclusive create at mode 0644 under the
-umask; starts --fio, an absolute
+text, --output empty and the .part name, each by an exclusive create at mode 0644, which the
+kernel reduces by the process's umask or, in a directory with a default ACL, sets from 0644 and
+that ACL in the umask's place; starts --fio, an absolute
 path, with exactly the arguments of the command above, standard input null and its standard
 output on the tool's standard error, and waits for its exit with no timeout and no retry, so a
 caller bounds the run; reads the identity of --device again and requires the first, holding the
@@ -186,18 +189,25 @@ it and its directory and exits 0. --job and --output stand with ./ ahead of them
 paths, and --device, --fio, --job and --output are UTF-8. The mount list is read once, ahead of
 the creates: a procfs mounted behind that read is not seen, nor a name that names another file in
 fio through a file system of another type. fio-run trusts the mount list of the mount namespace it
-runs in, and a process with the right to mount there can put another list over the name. Beside
+runs in, and a process with the right to mount there can put another list over the name. A
+relative name is walked from the working directory: fio-run refuses it where that directory
+stands on a mount of type proc in the list, and where the path the directory reports names
+another directory, as it does behind a mount put over that path. Beside
 the mount list, fio-run reads the SigIgn line of /proc/self/status, the mask of the signals the
 process ignores, which a parent passes on through exec, and refuses the run ahead of the creates
-where SIGCHLD is in that mask, or where the line is absent or does not parse, since the kernel
-then reaps fio and fio's exit could not be read; the check sees that mask alone, and a parent's
+where SIGCHLD is in that mask, since the kernel
+then reaps fio and fio's exit could not be read; it refuses the run as well where that name opens
+as no regular file on the device of /proc, where its text ends in no line feed, and where the
+line is absent, repeated or does not parse; the check sees that mask alone, and a parent's
 SA_NOCLDWAIT is outside it. A failed
 start, a status other than 0, an end by a signal or a step refused ahead of the link publishes no
 receipt and exits 1, and fio-run writes nothing to
 standard output. A refusal behind the creates leaves the job file and the output and removes the
 .part name where it still names the file fio-run staged; where the check before the link or the
-check ahead of the removal finds that the name names another file, is absent or is unread, or
-where the removal fails, the name stays as it is and standard error says which, so a run after it
+check ahead of the removal finds that the name names another file, is absent or is unread, the
+name stays as it is and standard error says which; where the unlink reports an error, fio-run
+reads the name once more, unlinks nothing further, and standard error says whether the name then
+holds the staged file, is absent, names another file or is unread; so a run after it
 names new paths. The same check stands ahead of each other removal of the .part name:
 behind a failed collection, a failed write, sync or link of the receipt, a refusal behind the
 link, and a link that published the receipt; a .part name that names another file than the one
@@ -226,12 +236,15 @@ receipt is written to the .part name, synced, linked to --receipt, which the lin
 no file stands there, and the .part name is removed; standard error names a .part name that stays
 behind the link. Behind the link, fio-run reads --receipt with no link followed and compares its
 device and inode with those of the staged file, which it holds open from its create; where
---receipt names another file or is unread, fio-run exits 1 and leaves that entry. This check
+--receipt names another file, is absent or is unread, fio-run exits 1, says which and leaves the
+name as it is. This check
 detects a foreign file at the receipt's name and cannot prevent one from becoming visible there.
 Where the directory of --receipt is not synced behind the link, fio-run removes
-the receipt again and exits 1; where the unlink of that removal fails, standard error says that the
-receipt stands and binds the output, where --receipt names another file, is absent or is unread,
-standard error says that instead and fio-run unlinks nothing, and where the sync of the directory
+the receipt again and exits 1; where the unlink of that removal reports an error, fio-run reads
+--receipt once more, and standard error says that the receipt stands and binds the output where
+the name still holds the staged file, and otherwise that the name is absent, names another file
+or is unread; where --receipt names another file, is absent or is unread ahead of the unlink,
+standard error says that instead and fio-run unlinks nothing; and where the sync of the directory
 behind the unlink fails, standard error says that the removal is not synced. That removal first
 compares --receipt with the staged file, held open until then, and
 leaves an entry that names another file. Where the link reports an error and --receipt holds the
@@ -766,10 +779,10 @@ fn collected(run: &FioRun) -> Result<(), String> {
         Workload::read(&bytes).map_err(|refusal| named(&run.workload, refusal.to_string()))?;
     let text =
         fio::job_file(&workload).map_err(|refusal| named(&run.workload, refusal.to_string()))?;
-    let procfs = mounted_procfs().map_err(|reason| {
+    let (procfs, proc) = mounted_procfs().map_err(|reason| {
         format!("the procfs mounts are unknown, so no path is checked against them: {reason}")
     })?;
-    exit_readable()?;
+    exit_readable(proc)?;
     for name in [&run.device, &run.fio, &run.job, &run.output] {
         if through_proc(name, &procfs)? {
             return Err(format!(
@@ -862,8 +875,11 @@ fn collected(run: &FioRun) -> Result<(), String> {
             receipt.text().as_bytes(),
             |from, to| fs::hard_link(from, to),
             synced,
+            |name| fs::remove_file(name),
         ),
-        Err(reason) => Err(unstaged(&part, &staged, reason)),
+        Err(reason) => Err(unstaged(&part, &staged, reason, |name| {
+            fs::remove_file(name)
+        })),
     }
 }
 
@@ -888,20 +904,51 @@ fn entry(path: &Path) -> Result<(PathBuf, OsString), String> {
 }
 
 /// The kernel reaps a child of a process that ignores SIGCHLD before `wait` reads the child's exit.
-/// Before fio starts, `exit_readable` requires exactly one `SigIgn:` line in `STATUS` with a
-/// hexadecimal `u64` mask whose `SIGCHLD_MASK` bit is clear.
-fn exit_readable() -> Result<(), String> {
+/// `exit_readable` checks that precondition of fio's wait before fio starts. `proc` is the device
+/// number of /proc.
+fn exit_readable(proc: u64) -> Result<(), String> {
+    let unread =
+        |error: io::Error| format!("{STATUS} is unread: {error}, so fio's exit could not be read");
+    let status = OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NONBLOCK | O_NOCTTY)
+        .open(STATUS)
+        .map_err(unread)?;
+    let from = status.metadata().map_err(unread)?;
+    if !from.is_file() {
+        return Err(format!(
+            "{STATUS} is no regular file, so fio's exit could not be read"
+        ));
+    }
+    sigchld_delivered(status, from.dev(), proc)
+}
+
+/// The caller supplies the text of `/proc/self/status` as `status` and the device number of its
+/// file as `from`. `sigchld_delivered` returns `Ok` if the text holds exactly one `SigIgn:` line
+/// whose hexadecimal `u64` mask has the `SIGCHLD_MASK` bit clear. It returns `Err` if `from`
+/// differs from `proc`, the device number of /proc, on a read error, past `FILE_MAX_BYTES`, and on
+/// a last line with no newline.
+pub fn sigchld_delivered(status: impl Read, from: u64, proc: u64) -> Result<(), String> {
     let unread = |reason: String| format!("{reason}, so fio's exit could not be read");
+    if from != proc {
+        return Err(unread(format!(
+            "{STATUS} is read from a file off the procfs at /proc"
+        )));
+    }
     let mut bytes = Vec::new();
-    File::open(STATUS)
-        .and_then(|file| file.take(FILE_MAX_BYTES + 1).read_to_end(&mut bytes))
+    status
+        .take(FILE_MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
         .map_err(|error| unread(format!("{STATUS} is unread: {error}")))?;
     if bytes.len() as u64 > FILE_MAX_BYTES {
         return Err(unread(format!(
             "{STATUS} is longer than {FILE_MAX_BYTES} bytes"
         )));
     }
-    let lines: Vec<&[u8]> = bytes
+    let Some(text) = bytes.strip_suffix(b"\n") else {
+        return Err(unread(format!("{STATUS} ends with no newline")));
+    };
+    let lines: Vec<&[u8]> = text
         .split(|byte| *byte == b'\n')
         .filter_map(|line| line.strip_prefix(b"SigIgn:"))
         .collect();
@@ -924,7 +971,7 @@ fn exit_readable() -> Result<(), String> {
     }
 }
 
-fn mounted_procfs() -> Result<Vec<u64>, String> {
+fn mounted_procfs() -> Result<(Vec<u64>, u64), String> {
     let proc = fs::metadata("/proc").map_err(|error| format!("\"/proc\": {error}"))?;
     let list = OpenOptions::new()
         .read(true)
@@ -934,7 +981,7 @@ fn mounted_procfs() -> Result<Vec<u64>, String> {
     let from = list
         .metadata()
         .map_err(|error| format!("{MOUNTS}: {error}"))?;
-    procfs_devices(list, from.dev(), proc.dev())
+    procfs_devices(list, from.dev(), proc.dev()).map(|devices| (devices, proc.dev()))
 }
 
 /// `procfs_devices` reads `/proc/self/mountinfo` records from `list`, a file on the device `from`,
@@ -959,6 +1006,7 @@ pub fn procfs_devices(list: impl Read, from: u64, proc: u64) -> Result<Vec<u64>,
         return Err(format!("{MOUNTS} ends with no newline"));
     };
     let mut devices = Vec::new();
+    let mut ids = BTreeSet::new();
     for (at, line) in lines.split(|byte| *byte == b'\n').enumerate() {
         let malformed = || format!("{MOUNTS}: line {} is no mount", at + 1);
         let fields: Vec<&[u8]> = line.split(|byte| *byte == b' ').collect();
@@ -966,11 +1014,20 @@ pub fn procfs_devices(list: impl Read, from: u64, proc: u64) -> Result<Vec<u64>,
         if !fields.iter().take(2).all(digits) {
             return Err(malformed());
         }
+        if !ids.insert(fields[0]) {
+            return Err(format!(
+                "{MOUNTS}: line {} repeats the mount id of an earlier line",
+                at + 1
+            ));
+        }
         let separator = fields.iter().skip(6).position(|field| *field == b"-");
         let tail = separator.map(|separator| &fields[separator + 7..]);
         let (Some([kind, _, _]), Some(number)) = (tail, fields.get(2)) else {
             return Err(malformed());
         };
+        if kind.is_empty() || fields[3..6].iter().any(|field| field.is_empty()) {
+            return Err(malformed());
+        }
         let number = std::str::from_utf8(number).map_err(|_| malformed())?;
         let part = |text: &str| match text.bytes().all(|byte| byte.is_ascii_digit()) {
             true => text.parse::<u32>().ok().map(u64::from),
@@ -999,18 +1056,43 @@ pub fn procfs_devices(list: impl Read, from: u64, proc: u64) -> Result<Vec<u64>,
 /// `through_proc` returns `true` when a path component's device number appears in `procfs`.
 pub fn through_proc(path: &Path, procfs: &[u64]) -> Result<bool, String> {
     let named = |error: io::Error| format!("{path:?}: {error}");
+    let held = fs::metadata(".").map_err(named)?;
+    let from = fs::canonicalize(".").map_err(named)?;
+    walked(path, procfs, &from, (held.dev(), held.ino()))
+}
+
+pub fn walked(path: &Path, procfs: &[u64], from: &Path, held: (u64, u64)) -> Result<bool, String> {
+    let named = |error: io::Error| format!("{path:?}: {error}");
+    if path.is_relative() {
+        if procfs.contains(&held.0) {
+            return Ok(true);
+        }
+        let named_from = fs::metadata(from).map_err(named)?;
+        if (named_from.dev(), named_from.ino()) != held {
+            return Err(format!(
+                "{path:?}: the working directory is another directory than the one its path \
+                 {from:?} names"
+            ));
+        }
+    }
     let mut pending: Vec<OsString> = Vec::new();
     let push = |pending: &mut Vec<OsString>, path: &Path| {
         let parts = path.components().rev();
         pending.extend(parts.map(|part| part.as_os_str().to_owned()));
     };
     push(&mut pending, path);
-    let mut at = fs::canonicalize(".").map_err(named)?;
+    let mut at = from.to_owned();
+    let mut directory = true;
     let mut links = 0;
     while let Some(part) = pending.pop() {
         match part.to_str() {
             Some("/") => at = PathBuf::from("/"),
             Some(".") => {}
+            Some("..") if !directory => {
+                return Err(format!(
+                    "{path:?}: a .. step leaves {at:?}, which is no directory"
+                ));
+            }
             Some("..") => {
                 at.pop();
             }
@@ -1024,6 +1106,7 @@ pub fn through_proc(path: &Path, procfs: &[u64]) -> Result<bool, String> {
         if procfs.contains(&meta.dev()) {
             return Ok(true);
         }
+        directory = meta.is_dir();
         if meta.file_type().is_symlink() {
             links += 1;
             if links > LINKS_MAX {
@@ -1033,6 +1116,7 @@ pub fn through_proc(path: &Path, procfs: &[u64]) -> Result<bool, String> {
             }
             let target = fs::read_link(&at).map_err(named)?;
             at.pop();
+            directory = true;
             push(&mut pending, &target);
         }
     }
@@ -1144,6 +1228,7 @@ pub fn published(
     bytes: &[u8],
     link: Link,
     sync: DirectorySync,
+    unlink: Unlink,
 ) -> Result<(), String> {
     let unwritten = |reason: String| format!("{path:?}: the receipt is not written: {reason}");
     let written = staged.write_all(bytes).and_then(|()| staged.sync_all());
@@ -1154,43 +1239,54 @@ pub fn published(
                 "{part:?} names another file, which stays"
             )));
         }
-        Err(error) => return Err(unstaged(part, &staged, unwritten(error.to_string()))),
+        Err(error) => {
+            return Err(unstaged(
+                part,
+                &staged,
+                unwritten(error.to_string()),
+                unlink,
+            ));
+        }
     }
     if let Err(error) = link(part, path) {
-        let reason = match same_file(&staged, path) {
-            Ok(true) => {
+        let reason = match seen(&staged, path) {
+            Seen::Staged => {
                 let stands =
                     format!("{path:?}: the link reports an error, and the receipt stands: {error}");
-                withdrawn(path, &staged, stands, sync)
+                withdrawn(path, &staged, stands, sync, unlink)
             }
-            Err(lookup) if lookup.kind() != io::ErrorKind::NotFound => format!(
+            Seen::Unread(lookup) => format!(
                 "{path:?}: the link reports an error, and whether the receipt stands is unknown: \
                  {error}; {lookup}"
             ),
-            Ok(false) | Err(_) => unwritten(error.to_string()),
+            Seen::Other => unwritten(format!("{error}; {path:?} names another file, which stays")),
+            Seen::Absent => unwritten(format!("{error}; {path:?} is absent")),
         };
-        return Err(unstaged(part, &staged, reason));
+        return Err(unstaged(part, &staged, reason, unlink));
     }
     // `link` resolves `part` by name again, so `published` verifies that `path` names `staged`.
-    let reason = match same_file(&staged, path) {
-        Ok(true) => None,
-        Ok(false) => Some(format!(
+    let reason = match seen(&staged, path) {
+        Seen::Staged => None,
+        Seen::Other => Some(format!(
             "{path:?} names another file than the receipt fio-run wrote, which stays"
         )),
-        Err(error) => Some(format!(
+        Seen::Absent => Some(format!(
+            "{path:?} is absent behind the link, and no receipt stands there"
+        )),
+        Seen::Unread(error) => Some(format!(
             "{path:?} is unread behind the link, and what it names stays: {error}"
         )),
     };
     if let Some(reason) = reason {
-        return Err(unstaged(part, &staged, reason));
+        return Err(unstaged(part, &staged, reason, unlink));
     }
-    if let Err(kept) = removed(part, &staged) {
+    if let Err(kept) = removed(part, &staged, unlink) {
         let _ = writeln!(io::stderr(), "{NAME}: fio-run: {}", kept.note(part));
     }
     let parent = directory(path);
     sync(parent).map_err(|error| {
         let reason = format!("{parent:?} is not synced: {error}");
-        withdrawn(path, &staged, reason, sync)
+        withdrawn(path, &staged, reason, sync, unlink)
     })
 }
 
@@ -1199,11 +1295,27 @@ fn same_file(file: &File, name: &Path) -> io::Result<bool> {
     Ok((made.dev(), made.ino()) == (at.dev(), at.ino()))
 }
 
+enum Seen {
+    Staged,
+    Other,
+    Absent,
+    Unread(io::Error),
+}
+
+fn seen(staged: &File, name: &Path) -> Seen {
+    match same_file(staged, name) {
+        Ok(true) => Seen::Staged,
+        Ok(false) => Seen::Other,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Seen::Absent,
+        Err(error) => Seen::Unread(error),
+    }
+}
+
 enum Kept {
     Other,
     Absent,
     Unread(io::Error),
-    Unremoved(io::Error),
+    Unremoved(io::Error, Seen),
 }
 
 impl Kept {
@@ -1214,38 +1326,55 @@ impl Kept {
             }
             Kept::Absent => format!("{name:?} is absent, and fio-run removes nothing there"),
             Kept::Unread(error) => format!("{name:?} is unread, and what it names stays: {error}"),
-            Kept::Unremoved(error) => format!("{name:?} is not removed: {error}"),
+            Kept::Unremoved(error, Seen::Staged) => format!("{name:?} is not removed: {error}"),
+            Kept::Unremoved(error, Seen::Absent) => format!(
+                "{name:?}: the unlink reports an error, and the name is absent behind it: {error}"
+            ),
+            Kept::Unremoved(error, Seen::Other) => format!(
+                "{name:?}: the unlink reports an error, and the name names another file behind \
+                 it, which stays: {error}"
+            ),
+            Kept::Unremoved(error, Seen::Unread(lookup)) => format!(
+                "{name:?}: the unlink reports an error, and what the name names behind it is \
+                 unknown: {error}; {lookup}"
+            ),
         }
     }
 }
 
-/// If another entry replaces `name` after `same_file` returns `Ok(true)`, `remove_file` can unlink
-/// the replacement.
-fn removed(name: &Path, staged: &File) -> Result<(), Kept> {
-    match same_file(staged, name) {
-        Ok(true) => fs::remove_file(name).map_err(Kept::Unremoved),
-        Ok(false) => Err(Kept::Other),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Err(Kept::Absent),
-        Err(error) => Err(Kept::Unread(error)),
+/// If another entry replaces `name` after `seen` returns `Seen::Staged`, `unlink` can remove the
+/// replacement.
+fn removed(name: &Path, staged: &File, unlink: Unlink) -> Result<(), Kept> {
+    match seen(staged, name) {
+        Seen::Staged => unlink(name).map_err(|error| Kept::Unremoved(error, seen(staged, name))),
+        Seen::Other => Err(Kept::Other),
+        Seen::Absent => Err(Kept::Absent),
+        Seen::Unread(error) => Err(Kept::Unread(error)),
     }
 }
 
-fn unstaged(part: &Path, staged: &File, reason: String) -> String {
-    match removed(part, staged) {
+fn unstaged(part: &Path, staged: &File, reason: String, unlink: Unlink) -> String {
+    match removed(part, staged, unlink) {
         Ok(()) => reason,
         Err(kept) => format!("{reason}; {}", kept.note(part)),
     }
 }
 
-fn withdrawn(path: &Path, staged: &File, reason: String, sync: DirectorySync) -> String {
-    match removed(path, staged) {
+fn withdrawn(
+    path: &Path,
+    staged: &File,
+    reason: String,
+    sync: DirectorySync,
+    unlink: Unlink,
+) -> String {
+    match removed(path, staged, unlink) {
         Ok(()) => match sync(directory(path)) {
             Ok(()) => format!("{reason}; the receipt is removed"),
             Err(error) => {
                 format!("{reason}; the receipt is removed, and the removal is not synced: {error}")
             }
         },
-        Err(Kept::Unremoved(left)) => {
+        Err(Kept::Unremoved(left, Seen::Staged)) => {
             format!("{reason}; the receipt stands and binds the output: {left}")
         }
         Err(kept) => format!("{reason}; {}", kept.note(path)),
