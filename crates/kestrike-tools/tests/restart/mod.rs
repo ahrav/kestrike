@@ -36,7 +36,7 @@ pub(crate) use run::{
 #[cfg(target_os = "linux")]
 pub(crate) use sigchld::waitable;
 #[cfg(target_os = "linux")]
-pub(crate) use token::{TOKEN, claimed, claimed_by};
+pub(crate) use token::{TOKEN, bound_the_chain, claimed, claimed_by};
 pub(crate) use token::{expect_child, started_again, unclaimed};
 #[cfg(target_os = "linux")]
 pub(crate) use traced::try_trace_me;

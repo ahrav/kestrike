@@ -15,7 +15,9 @@ use kestrike_tools::args::Parsed;
 use kestrike_tools::json::Value;
 use kestrike_tools::tools::mutants_diff::{self, INTERRUPT, Run};
 
-use crate::restart::{Start, bounded, started_again, without_token, without_token_under};
+use crate::restart::{
+    Start, bound_the_chain, bounded, started_again, without_token, without_token_under,
+};
 
 use super::fixture::{
     self, Fixture, HANGUP_PAUSE, MARKER_LIMIT, Plan, RUN_LIMIT, SOURCE, lib_rs, listed, two_mutants,
@@ -496,6 +498,7 @@ fn each_window_passes_where_the_runner_ignores_the_signals_and_blocks_sigxfsz() 
         println!("{HOSTILE_STATE}{state:?}");
         return;
     }
+    bound_the_chain();
     let mut probe = Command::new("/usr/bin/env");
     probe
         .args(options)
