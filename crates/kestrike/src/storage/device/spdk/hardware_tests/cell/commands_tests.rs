@@ -1878,6 +1878,52 @@ fn fill_beside_a_changing_workload_file_records_the_digest_of_the_workload_it_pa
 }
 
 #[test]
+fn a_stop_past_the_scan_budget_ends_the_cycle_s_units_and_releases_the_device_and_then_exits_1() {
+    let _quiet = super::binding::spawn_quiet();
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    identified(dir);
+    let held = std::fs::read_dir(dir).unwrap().count();
+    for entry in held..=super::exercise::SCAN_ENTRIES {
+        std::fs::File::create_new(dir.join(format!("foreign-{entry}"))).unwrap();
+    }
+    let live = || Fake {
+        live: vec![UNIT.to_owned()],
+        stopped: Vec::new(),
+        lingering: 0,
+    };
+    let mut now = 0_u64;
+    let mut clock = || {
+        now += 1;
+        Some(now)
+    };
+    let (mut units, mut releases) = (live(), 0);
+    let release = |_| {
+        releases += 1;
+        true
+    };
+    let refused = stopped(&base, &mut units, (&mut clock, false), release);
+    let quota = Err("the state directory: QuotaExceeded".to_owned());
+    assert_eq!(
+        (refused, releases),
+        (quota, 1),
+        "the release ahead of the scan"
+    );
+    assert_eq!(
+        units.stopped,
+        [UNIT],
+        "the cycle's unit ended ahead of the scan"
+    );
+    let (mut units, mut released) = (live(), Vec::new());
+    let release = |serial: &str, _| {
+        released.push(serial.to_owned());
+        true
+    };
+    let exit = stop_run(&base, &mut units, &mut clock, release, (Some(BOOT), false));
+    assert_eq!((exit, released.len(), units.stopped.len()), (1, 1, 1));
+}
+
+#[test]
 fn stop_takes_no_lifecycle_lock_that_comes_free_at_or_past_its_window_s_end() {
     let _quiet = super::binding::spawn_quiet();
     let scratch = Scratch::new();
