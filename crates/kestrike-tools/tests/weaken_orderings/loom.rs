@@ -203,6 +203,7 @@ fn the_loom_build_runs_without_the_operators_build_overrides() {
         ("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "1"),
     ]);
     ambient.push(("CARGO_BUILD_JOBS", None));
+    ambient.push(("RUSTC_BOOTSTRAP", None));
     let ran = fixture.run_with(
         &[RUN_FENCE],
         Opts {
@@ -234,6 +235,39 @@ fn the_loom_build_runs_without_the_operators_build_overrides() {
         string(get(get(ran.report(), "pins"), "release codegen units")),
         "16"
     );
+}
+
+#[test]
+fn an_operators_rustc_bootstrap_reaches_the_loom_build() {
+    let fixture = Fixture::new("bootstrap");
+    fixture.commit();
+    let mut ambient = env(&[("RUSTC_BOOTSTRAP", "kestrike")]);
+    ambient.push(("CARGO_BUILD_JOBS", None));
+    let ran = fixture.run_with(
+        &[RUN_FENCE],
+        Opts {
+            env: ambient,
+            ..Opts::default()
+        },
+    );
+    assert_eq!(ran.code(), Some(0), "{}", ran.stderr);
+    let target = fixture.resolved("work/target-loom").display().to_string();
+    let calls = fixture.stub_calls();
+    assert!(!calls.is_empty());
+    // The loom environment drops `RUSTC`, `RUSTC_WRAPPER` and `RUSTC_WORKSPACE_WRAPPER` by exact name, so
+    // `RUSTC_BOOTSTRAP=kestrike` stands in each build call, where it lets the `kestrike` crate use
+    // unstable features on the pinned stable compiler.
+    for call in calls {
+        let wanted = [
+            ("CARGO_BUILD_BUILD_DIR", target.as_str()),
+            ("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "16"),
+            ("CARGO_TARGET_DIR", target.as_str()),
+            ("RUSTC_BOOTSTRAP", "kestrike"),
+            ("RUSTFLAGS", "--cfg loom"),
+        ]
+        .map(|(name, value)| (name.to_owned(), value.to_owned()));
+        assert_eq!(pairs(get(&call, "env")), wanted.into(), "{call:?}");
+    }
 }
 
 #[test]
