@@ -694,6 +694,10 @@ pub(crate) fn range_records(
     session: u64,
     lsns: std::ops::Range<u64>,
 ) -> Vec<super::super::super::recovery::delta::Record> {
+    assert!(
+        lsns.start <= lsns.end && lsns.end <= super::super::super::recovery::LSN_LIMIT + 1,
+        "the range {lsns:?} runs backwards or past the last LSN"
+    );
     let (mut assembler, mut records, mut closed) = (Default::default(), Vec::new(), true);
     for lsn in lsns {
         let unit = block_unit(lsn) as usize;
@@ -739,6 +743,30 @@ fn a_record_that_spans_two_blocks_decodes_once_from_their_range() {
         media[at..at + IO_UNIT].copy_from_slice(&block[..]);
     }
     assert_eq!(range_records(&media, session, 0..2), records);
+}
+
+#[test]
+#[should_panic(expected = "runs backwards or past the last LSN")]
+fn a_reversed_range_is_refused() {
+    let media = vec![0; layout().units as usize * IO_UNIT];
+    let reversed = std::ops::Range { start: 2, end: 0 };
+    range_records(&media, predecessor_session().get(), reversed);
+}
+
+/// `range_records` returns an empty vector when `lsns.start == lsns.end <= LSN_LIMIT + 1` and panics when
+/// `lsns.end > LSN_LIMIT + 1`.
+#[test]
+#[should_panic(expected = "runs backwards or past the last LSN")]
+fn a_range_past_the_last_lsn_is_refused() {
+    let media = vec![0; layout().units as usize * IO_UNIT];
+    let session = predecessor_session().get();
+    let limit = super::super::super::recovery::LSN_LIMIT;
+    assert_eq!(range_records(&media, session, 2..2), Vec::new());
+    assert_eq!(
+        range_records(&media, session, limit + 1..limit + 1),
+        Vec::new()
+    );
+    range_records(&media, session, limit + 1..limit + 2);
 }
 
 /// The storage key of object `n`.
