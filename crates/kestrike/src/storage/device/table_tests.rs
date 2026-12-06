@@ -2483,6 +2483,81 @@ unsafe impl super::Disk for Recording {
     }
 }
 
+struct Silent(SimDisk);
+
+// SAFETY: `Silent` forwards every submit to the simulated device with the caller's arguments unchanged, so the device's contract holds.
+unsafe impl super::Disk for Silent {
+    fn geometry(&self) -> super::DeviceGeometry {
+        self.0.geometry()
+    }
+
+    unsafe fn submit_read(
+        &mut self,
+        token: CommandToken,
+        device: DeviceRange,
+        memory: super::DmaRange,
+    ) -> Result<(), SubmitRefusal> {
+        // SAFETY: the caller satisfies `submit_read`'s preconditions for the unchanged arguments.
+        unsafe { self.0.submit_read(token, device, memory) }
+    }
+
+    unsafe fn submit_write(
+        &mut self,
+        token: CommandToken,
+        device: DeviceRange,
+        memory: super::DmaRange,
+    ) -> Result<(), SubmitRefusal> {
+        // SAFETY: the caller satisfies `submit_write`'s preconditions for the unchanged arguments.
+        unsafe { self.0.submit_write(token, device, memory) }
+    }
+
+    fn pick_completions(&mut self, sink: &mut super::CompletionSink<'_>) {
+        self.0.pick_completions(sink);
+    }
+
+    fn quiesce(&mut self) -> super::QuiesceStatus {
+        self.0.quiesce()
+    }
+
+    fn lost(&self) -> bool {
+        self.0.lost()
+    }
+}
+
+#[test]
+fn a_driver_that_defines_no_drained_reads_false_behind_a_pick_its_device_drained() {
+    use super::Disk;
+    let (arena, _log) = arena();
+    let (disk, _control) = sim(config(33));
+    let mut silent = Silent(disk);
+    let mut picked = Vec::with_capacity(4);
+    silent.pick_completions(&mut super::CompletionSink::new(&mut picked, 4));
+    assert!(
+        picked.is_empty() && silent.0.drained(),
+        "premise: the simulated device's empty pick reads true"
+    );
+    assert!(
+        !silent.drained(),
+        "the trait's default reads false behind that pick"
+    );
+    let mut table = CommandTable::new(silent, &arena, 4, &mut EngineBudget::new(usize::MAX))
+        .map_err(|(error, _)| error)
+        .unwrap();
+    let mut out = Vec::with_capacity(4);
+    assert_eq!(
+        table.poll(&mut out),
+        PollReport {
+            delivered: 0,
+            stale: 0,
+            limit: 4,
+            drained: false,
+        },
+        "the table reports the default behind an empty pick with room"
+    );
+    drop((out, table));
+    assert!(arena.release().is_ok());
+}
+
 fn reported<'a>(
     table: &mut CommandTable<'a, Recording>,
     out: &mut Vec<Terminal<'a>>,
@@ -2511,14 +2586,18 @@ fn the_poll_report_carries_the_recorded_pick_and_its_word() {
     let second = table.submit_read(buffer, block(1)).unwrap();
     let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
     let third = table.submit_read(buffer, block(2)).unwrap();
+    let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
+    let fourth = table.submit_read(buffer, block(3)).unwrap();
     let mut tokens = Vec::new();
-    for (word, room, posted, injected, delivered, stale) in [
-        (Some(false), 4, 0, false, 0, 0),
-        (Some(true), 4, 0, false, 0, 0),
-        (Some(false), 4, 1, false, 1, 0),
-        (Some(true), 4, 0, true, 0, 1),
-        (Some(true), 1, 1, false, 1, 0),
-        (None, 4, 1, false, 1, 0),
+    for (word, room, posted, injected, (delivered, stale, picked_limit, picked_word)) in [
+        (Some(false), 4, 0, false, (0, 0, 4, false)),
+        (Some(true), 4, 0, false, (0, 0, 4, true)),
+        (Some(false), 4, 1, false, (1, 0, 4, false)),
+        (Some(true), 4, 0, true, (0, 1, 4, true)),
+        (Some(false), 4, 0, true, (0, 1, 4, false)),
+        (Some(true), 1, 1, false, (1, 0, 1, true)),
+        (None, 1, 2, false, (1, 0, 1, false)),
+        (None, 8, 0, false, (1, 0, 4, true)),
     ] {
         let mut out = Vec::with_capacity(room);
         WORD.set(word);
@@ -2550,16 +2629,16 @@ fn the_poll_report_carries_the_recorded_pick_and_its_word() {
         );
         assert_eq!(
             (limit, raw, said),
-            (room, delivered + stale, word.unwrap_or(true)),
-            "{word:?}, room {room}: premise: the pick's room, its raw count and the word"
+            (picked_limit, delivered + stale, picked_word),
+            "{word:?}, room {room}: premise: the pick's limit, its raw count and the word"
         );
         tokens.extend(out.iter().map(Terminal::token));
     }
     tokens.sort_by_key(|token| token.raw());
     assert_eq!(
         tokens,
-        vec![first, second, third],
-        "premise: the third, fifth and sixth polls delivered the three reads, each once"
+        vec![first, second, third, fourth],
+        "premise: the third, sixth, seventh and eighth polls delivered the four reads, each once"
     );
     let mut out = Vec::with_capacity(4);
     WORD.set(Some(true));
@@ -2579,7 +2658,7 @@ fn the_poll_report_carries_the_recorded_pick_and_its_word() {
     );
     drop(none);
     let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
-    table.submit_read(buffer, block(3)).unwrap();
+    table.submit_read(buffer, block(4)).unwrap();
     control.set_quiesce(QuiesceMode::Reset);
     let stopped = (0..8).any(|_| {
         let progress = table.quiesce(&mut out);

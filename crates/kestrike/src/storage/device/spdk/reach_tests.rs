@@ -2393,7 +2393,7 @@ enum Recorded {
 thread_local! {
     /// `RECORDED` preserves the call order of picks and `drained` results within each thread.
     static RECORDED: std::cell::RefCell<Vec<Recorded>> = const { std::cell::RefCell::new(Vec::new()) };
-    static READS: std::cell::RefCell<Vec<u64>> = const { std::cell::RefCell::new(Vec::new()) };
+    static READS: std::cell::RefCell<Vec<(u64, u64)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 struct Recording<'l>(SpdkDisk<'l, Scripted>);
@@ -2413,7 +2413,7 @@ unsafe impl Disk for Recording<'_> {
         // SAFETY: the caller satisfies `submit_read`'s preconditions for the unchanged `token`, `device` and `memory`.
         let accepted = unsafe { self.0.submit_read(token, device, memory) };
         if accepted.is_ok() {
-            READS.with_borrow_mut(|reads| reads.push(token.raw()));
+            READS.with_borrow_mut(|reads| reads.push((token.raw(), device.start())));
         }
         accepted
     }
@@ -2549,7 +2549,7 @@ fn overdue_probe<R>(
             .expect("premise: the attach allocated the qpair")
             .0
     });
-    let cap = (entries / 4).clamp(1, 128);
+    let cap = super::limits::completion_cap(entries);
     ready_reads(512);
     let storage = crate::storage::owner_fixture::hardware_storage_on(512 << 10, 3 * 16384, 64);
     let authority = ServingAuthority::fixture_pair_under(
@@ -2585,9 +2585,10 @@ fn overdue_probe<R>(
         let _ = volume.poll_storage(0, &mut out);
         out.clear();
     }
-    let token = READS
+    let (token, start) = READS
         .with_borrow(|reads| reads.first().copied())
         .expect("premise: a probe read is accepted");
+    assert_eq!(start, 0, "premise: the probe reads slot A's root block");
     let _ = volume.poll_storage(0, &mut out);
     out.clear();
     SCRIPT.with_borrow_mut(|script| script.poll.clear());
@@ -2741,11 +2742,19 @@ fn an_overdue_bootstrap_read_behind_a_native_poll_that_spends_its_budget_stays_o
             let _ = volume.poll_storage(0, &mut out);
             out.clear();
         }
-        assert!(
-            volume.metadata_outcome() != MetadataOutcome::Bootstrapping
-                || volume.report().metadata_submitted > 1,
-            "the bootstrap goes on past the probe: {:?}",
-            volume.metadata_outcome()
+        let reads = READS.with_borrow(Clone::clone);
+        assert_eq!(
+            (
+                reads.iter().map(|read| read.1).collect::<Vec<_>>(),
+                volume.metadata_outcome(),
+                volume.report().metadata_submitted
+            ),
+            (
+                vec![0, crate::storage::IO_UNIT as u64],
+                MetadataOutcome::Unformatted,
+                2
+            ),
+            "behind the applied probe of slot A the bootstrap reads slot B's root block and ends its two probes unformatted"
         );
         assert!(!storage.is_closed(), "the open is not held");
     });
@@ -2756,6 +2765,34 @@ fn an_overdue_bootstrap_read_the_native_layer_never_completes_ends_the_open_held
  {
     use crate::storage::{MetadataOutcome, Readiness};
     overdue_probe("0000:5d:16.1", |storage, volume, probe| {
+        SCRIPT.with_borrow_mut(|script| script.spend.push_back(probe.cap));
+        let spent = ticked(volume);
+        assert_eq!(
+            (
+                spent.native.1,
+                spent.delivered,
+                spent.stale,
+                spent.word,
+                spent.flag
+            ),
+            (
+                i32::try_from(spent.native.0.min(probe.cap)).unwrap(),
+                0,
+                0,
+                false,
+                false
+            ),
+            "premise: the first native poll spends its effective budget, moves nothing and leaves the tick's flag false: {spent:?}"
+        );
+        assert_eq!(
+            (
+                volume.metadata_outcome(),
+                volume.readiness(),
+                storage.is_closed()
+            ),
+            (MetadataOutcome::Bootstrapping, Readiness::Loading, false),
+            "premise: the overdue read stays loading behind the spent poll"
+        );
         SCRIPT.with_borrow_mut(|script| script.finished.push_back(0));
         let proved = ticked(volume);
         let (native, returned) = proved.native;
@@ -2799,7 +2836,7 @@ fn an_overdue_bootstrap_read_the_native_layer_never_completes_ends_the_open_held
                 storage.is_closed()
             ),
             (MetadataOutcome::Bootstrapping, Readiness::Withheld, true),
-            "the probe read is stamped and overdue at this clock reading: the first proved empty poll ends the open held"
+            "the probe read is stamped and overdue at this clock reading and the spent poll gave it no later stamp: the first proved empty poll at the same reading ends the open held"
         );
         assert_eq!(
             volume.report().metadata_done,

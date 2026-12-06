@@ -261,7 +261,12 @@ fn warm<R>(
     other_encoding: bool,
     body: impl for<'s> FnOnce(&'s Storage<TestPlatform>, &mut Successor<'s, '_>, &SimControl) -> R,
 ) -> R {
-    warm_on(area, other_encoding, 1, body).0
+    let (seen, kept) = warm_on(area, other_encoding, 1, body);
+    assert!(
+        kept,
+        "no record version between the endpoints clears the checkpoint and the cold fallback's decision over the ended volume is a hold"
+    );
+    seen
 }
 
 fn warm_on<R>(
@@ -294,7 +299,7 @@ fn warm_on<R>(
     let _facts = facts(area);
     let mut card = Card::new(c_pair(), &a_holds_c_registered());
     let key = crate::storage::store::Key::Shard(crate::storage::store_tests::shard());
-    let (mut named, mut versions) = (None, 0);
+    let (mut named, mut versions, mut drops) = (None, 0, false);
     let result = inline(|| {
         takeover_with(
             commands,
@@ -302,10 +307,13 @@ fn warm_on<R>(
             &a.media,
             (c_host(), &mut card, &stored_c()),
             |storage, volume, control| {
-                named = Some(shard_now(&records));
+                let record = shard_now(&records);
                 versions = records.0.borrow().versions(&key).len();
                 at(storage, Some(T0));
-                body(storage, volume, control)
+                let result = body(storage, volume, control);
+                drops = fallback_drops(volume, &record);
+                named = Some(record);
+                result
             },
         )
     });
@@ -320,7 +328,29 @@ fn warm_on<R>(
                     .checkpoint,
             ) == checkpoint
         });
-    (result, named == Some(shard_now(&records)) && uncleared)
+    (
+        result,
+        named == Some(shard_now(&records)) && uncleared && !drops,
+    )
+}
+
+fn fallback_drops(
+    volume: &Successor<'_, '_>,
+    record: &crate::failover::records::ShardRecord,
+) -> bool {
+    use crate::host::fallback::{Account, Verdict, decide, identity};
+    let warm = volume.recovery_report().warm;
+    let account = Account {
+        outcome: volume.metadata_outcome(),
+        cause: warm.cause,
+        unread_units: warm.unread_units,
+        unread_blocks: warm.suffix_missed,
+        authority: volume.authority_state(),
+        identity: identity(record, volume.format_id()),
+        covered: true,
+        cold_root: warm.cold_root,
+    };
+    decide(&account) == Verdict::Drop
 }
 
 fn slot_read(submitted: Submitted) -> bool {
@@ -1444,19 +1474,19 @@ fn a_late_stamp_waits_for_a_sample_at_or_above_the_highest_one_the_bootstrap_obs
         at(storage, Some(T0 + BOUND + 1));
         checks(volume, control, 4);
         let below = end(ended(storage, volume));
-        at(storage, Some(HIGH));
+        at(storage, Some(HIGH + 5));
         checks(volume, control, 1);
-        at(storage, Some(HIGH + BOUND));
+        at(storage, Some(HIGH + 5 + BOUND));
         checks(volume, control, 4);
         let at_bound = end(ended(storage, volume));
-        at(storage, Some(HIGH + BOUND + 1));
+        at(storage, Some(HIGH + 5 + BOUND + 1));
         checks(volume, control, 1);
         [below, at_bound, end(ended(storage, volume))]
     });
     assert_eq!(
         seen,
         [LOADING, LOADING, HELD],
-        "a check sample below the highest one observed starts no count"
+        "a check sample below the highest one observed starts no count, and the count starts at the first check sample above it"
     );
 }
 
@@ -2007,10 +2037,8 @@ enum Bracket {
 }
 
 fn cold_root_read_behind_a_recovery_reading(
-    bracket: Bracket,
+    (bracket, floor, submit): (Bracket, u64, u64),
 ) -> ([(MetadataOutcome, State, bool); 3], bool) {
-    const HIGH: u64 = T0 + 3 * BOUND;
-    const LOW: u64 = T0 + BOUND;
     warm(BlockWrite::Sealed, true, |storage, volume, control| {
         let staged = match bracket {
             Bracket::Staged(before, after) => [before, after],
@@ -2045,25 +2073,31 @@ fn cold_root_read_behind_a_recovery_reading(
                 "premise: the recovery bracket reads the monotonic clock twice"
             );
         }
-        at(storage, Some(LOW));
+        at(storage, Some(submit));
         let token = hold_first(volume, control, |volume, before, submitted| {
             submitted.reads
                 && submitted.start < ROOT_BYTES
                 && root_reads(before) == 2
                 && volume.metadata.cold_reads
         });
-        at(storage, Some(LOW + BOUND + 1));
+        let past_the_submit = submit + BOUND + 1;
+        at(storage, Some(past_the_submit));
         ticks(volume, control, 4);
-        let below = end(ended(storage, volume));
-        at(storage, Some(HIGH));
+        let past = end(ended(storage, volume));
+        let stamp = if past_the_submit >= floor {
+            past_the_submit
+        } else {
+            floor + 5
+        };
+        at(storage, Some(stamp));
         ticks(volume, control, 4);
-        at(storage, Some(HIGH + BOUND));
+        at(storage, Some(stamp + BOUND));
         ticks(volume, control, 4);
         let at_bound = end(ended(storage, volume));
-        at(storage, Some(HIGH + BOUND + 1));
+        at(storage, Some(stamp + BOUND + 1));
         tick(volume, control);
         (
-            [below, at_bound, end(ended(storage, volume))],
+            [past, at_bound, end(ended(storage, volume))],
             mapped(volume, token),
         )
     })
@@ -2072,19 +2106,22 @@ fn cold_root_read_behind_a_recovery_reading(
 #[test]
 fn a_recovery_reading_above_the_floor_keeps_a_lower_cold_root_submit_sample_from_stamping() {
     const HIGH: u64 = T0 + 3 * BOUND;
+    const LOW: u64 = T0 + BOUND;
     let rows = [
-        Bracket::Direct(Some(HIGH), Some(HIGH)),
-        Bracket::Direct(Some(T0), Some(HIGH)),
-        Bracket::Direct(None, Some(HIGH)),
-        Bracket::Direct(Some(HIGH), Some(T0)),
-        Bracket::Direct(Some(HIGH), None),
-        Bracket::Staged(Some(T0), Some(HIGH)),
+        (Bracket::Direct(Some(HIGH), Some(HIGH)), HIGH, LOW),
+        (Bracket::Direct(Some(T0), Some(HIGH)), HIGH, LOW),
+        (Bracket::Direct(None, Some(HIGH)), HIGH, LOW),
+        (Bracket::Direct(Some(HIGH), Some(T0)), HIGH, LOW),
+        (Bracket::Direct(Some(HIGH), None), HIGH, LOW),
+        (Bracket::Staged(Some(T0), Some(HIGH)), HIGH, LOW),
+        (Bracket::Direct(Some(T0 - 2), Some(T0 - 1)), T0, T0 - 1),
+        (Bracket::Direct(None, None), T0, T0 - 1),
     ];
-    let seen = rows.map(|bracket| (bracket, cold_root_read_behind_a_recovery_reading(bracket)));
-    let counted = rows.map(|bracket| (bracket, ([LOADING, LOADING, HELD], true)));
+    let seen = rows.map(|row| (row, cold_root_read_behind_a_recovery_reading(row)));
+    let counted = rows.map(|row| (row, ([LOADING, LOADING, HELD], true)));
     assert_eq!(
         seen, counted,
-        "under each bracket's two readings the cold-root read counts from the first sample at or above the higher recovery reading and stays in the table's custody"
+        "in each row of a bracket, the floor behind it and a submit sample below that floor, the cold-root read counts from the first check sample at or above the floor, which reads above it, and stays in the table's custody"
     );
 }
 
@@ -2212,5 +2249,30 @@ fn the_reserving_doubles_word_reads_false_behind_a_pick_that_fails_at_a_latched_
         (out.len(), disk.drained()),
         (0, false),
         "behind a true pick, a pick that fails at a latched loss reads the word false"
+    );
+}
+
+#[test]
+fn an_expiry_behind_a_refused_load_leaves_the_cold_fallbacks_decision_a_hold() {
+    let (seen, kept) = warm_on(BlockWrite::Sealed, true, 1, |storage, volume, control| {
+        let _token = hold_first(volume, control, |volume, before, submitted| {
+            submitted.reads
+                && submitted.start < ROOT_BYTES
+                && root_reads(before) == 2
+                && volume.metadata.cold_reads
+        });
+        at(storage, Some(T0 + BOUND + 1));
+        ticks(volume, control, 4);
+        let warm = volume.recovery_report().warm;
+        (end(ended(storage, volume)), warm.cause, warm.cold_root)
+    });
+    assert!(
+        kept,
+        "no record version clears the checkpoint and the cold fallback's decision over the ended volume is a hold: {seen:?}"
+    );
+    assert_eq!(
+        seen,
+        (HELD, Some(crate::storage::LoadCause::Limit), false),
+        "the load refused with the cause `Limit` and the expiry ends the open held with no root answer"
     );
 }

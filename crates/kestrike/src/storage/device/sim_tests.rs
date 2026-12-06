@@ -2489,32 +2489,52 @@ fn drained_reads_true_only_after_a_pick_that_took_every_open_posted_completion()
         disk.drained(),
         "with nothing open, a pick with no room leaves nothing behind"
     );
-    let held = arena.acquire(PoolKind::ReadResponse).unwrap();
-    submit(&mut disk, Operation::Read, 3, block(3), &held).unwrap();
+    let held: Vec<_> = (0..2)
+        .map(|_| arena.acquire(PoolKind::ReadResponse).unwrap())
+        .collect();
+    for (raw, buffer) in (3..).zip(&held) {
+        submit(&mut disk, Operation::Read, raw, block(raw), buffer).unwrap();
+    }
+    let closed = control.select(Stage::Post, 0).unwrap();
     assert_eq!(
-        control.select(Stage::Post, 0).unwrap().effect,
-        Effect::Posted,
-        "premise: the read's completion posts behind a closed gate"
+        (closed.token, closed.effect),
+        (token(3), Effect::Posted),
+        "premise: token 3's completion posts behind a closed gate"
+    );
+    control.post(token(4));
+    let (done, refused) = pick(&mut disk, 0);
+    assert_eq!(
+        (done.len(), refused, disk.drained()),
+        (0, 1, false),
+        "premise: a sink that refuses token 4's open completion reads false"
     );
     let (done, refused) = pick(&mut disk, 2);
     assert_eq!(
         (
-            done.len(),
+            done.iter()
+                .map(|completion| completion.token)
+                .collect::<Vec<_>>(),
             refused,
             control.candidates(Stage::Admit).len(),
             control.deliverable()
         ),
-        (0, 0, 1, 0),
-        "premise: the pick delivers nothing and the closed completion stays posted"
+        (vec![token(4)], 0, 1, 0),
+        "premise: the pick delivers the open completion and the closed one stays posted"
     );
     assert!(
         disk.drained(),
-        "a pick that leaves only a closed posted completion behind reads true"
+        "behind a pick that read false, a pick that leaves only a closed posted completion behind reads true"
     );
     assert_eq!(
         control.select(Stage::Admit, 0).unwrap().effect,
         Effect::Admitted,
         "premise: the completion's gate opens"
+    );
+    let (done, refused) = pick(&mut disk, 0);
+    assert_eq!(
+        (done.len(), refused, disk.drained()),
+        (0, 1, false),
+        "behind its admit a sink that refuses the completion reads false"
     );
     let (done, refused) = pick(&mut disk, 2);
     assert_eq!(
@@ -2525,11 +2545,11 @@ fn drained_reads_true_only_after_a_pick_that_took_every_open_posted_completion()
             refused
         ),
         (vec![token(3)], 0),
-        "behind its admit the next pick delivers the completion"
+        "the next pick with room delivers the admitted completion"
     );
     assert!(
         disk.drained(),
-        "a pick that took the admitted completion reads true"
+        "behind a pick that read false, a pick that took the admitted completion reads true"
     );
     assert_eq!(control.outstanding(), 0);
     drop((buffers, held));

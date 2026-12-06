@@ -15,7 +15,7 @@ use super::super::disk::{CommandToken, Completion, CompletionSink, Disk, DmaRang
 use super::super::geometry::DeviceRange;
 use super::super::status::DeviceStatus;
 use super::disk::{CanaryError, SpdkDisk, attached};
-use super::limits::{Limits, NamespaceFacts};
+use super::limits::{Limits, NamespaceFacts, completion_cap};
 use super::native::Native;
 use super::statistics::StatisticsFailure;
 use super::statistics_tests;
@@ -142,6 +142,8 @@ pub(super) struct Script {
     pub(super) poll_limits: Vec<u32>,
     pub(super) spend: VecDeque<u32>,
     pub(super) poll_returns: Vec<i32>,
+    /// The I/O qpair's entry count.
+    pub(super) entries: Option<u32>,
     /// When set, completion polls that run callbacks model abort fanout beyond the native polling limit: the callback of every queued command the device has finished runs, each past the limit with an abort status.
     pub(super) fanout: bool,
     /// Commands the device has finished by each of the next completion polls that run callbacks, oldest first; an empty queue finishes every queued command.
@@ -786,6 +788,7 @@ unsafe impl Native for Scripted {
         }
         if let Some(cap) = SCRIPT.with_borrow_mut(|script| script.spend.pop_front()) {
             let rc = i32::try_from(limit.min(cap)).unwrap();
+            within_the_cap(limit, rc);
             SCRIPT.with_borrow_mut(|script| script.poll_returns.push(rc));
             return answered(rc, Answer::Rc(rc));
         }
@@ -817,6 +820,7 @@ unsafe impl Native for Scripted {
             run_io(submission, Some(raw));
         }
         let rc = scripted.unwrap_or(reaped as i32);
+        within_the_cap(limit, rc);
         SCRIPT.with_borrow_mut(|script| script.poll_returns.push(rc));
         answered(rc, Answer::Rc(rc))
     }
@@ -998,6 +1002,20 @@ unsafe impl Native for Scripted {
 
 pub(super) fn limits(depth: u32) -> Limits {
     facts().limits(depth).unwrap()
+}
+
+fn within_the_cap(limit: u32, rc: i32) {
+    let entries = SCRIPT.with_borrow(|script| {
+        (script.entries)
+            .or(script.allocated.map(|allocated| allocated.0))
+            .unwrap_or(facts().max_queue_size)
+    });
+    let cap = completion_cap(entries);
+    let most = if limit == 0 { cap } else { limit.min(cap) };
+    assert!(
+        i64::from(rc) <= i64::from(most),
+        "a completion poll of limit {limit} on a qpair of {entries} entries returns at most {most}, and the script returns {rc}"
+    );
 }
 
 /// A 1 GiB namespace of 512-byte sectors with a 128 KiB transfer limit.
@@ -2128,6 +2146,21 @@ fn polls() -> usize {
     calls().iter().filter(|call| **call == Call::Poll).count()
 }
 
+fn admin_polls() -> usize {
+    calls().iter().filter(|call| **call == Call::Admin).count()
+}
+
+fn stop_and_detach(mut disk: SpdkDisk<'_, Scripted>, address: &str) {
+    assert!(
+        (0..4).any(|_| disk.quiesce() == QuiesceStatus::Stopped),
+        "{address}: the driver proves its stop"
+    );
+    assert!(
+        disk.detach(&Unregistered::scripted()) && !attached().contains(address),
+        "the stopped driver detaches and its address leaves the attached set"
+    );
+}
+
 #[test]
 fn drained_reads_true_only_for_a_healthy_poll_below_its_effective_budget_that_delivers_everything()
 {
@@ -2166,6 +2199,7 @@ fn drained_reads_true_only_for_a_healthy_poll_below_its_effective_budget_that_de
         "behind a true pick, a pick with no room polls nothing and reads false"
     );
     assert_eq!(polls() - before, 2, "premise: neither false pick polled");
+    stop_and_detach(disk, "scripted:drained-true");
 }
 
 fn last_poll_limit() -> Option<u32> {
@@ -2194,9 +2228,12 @@ fn a_poll_that_spends_its_effective_budget_reads_false() {
     for (entries, cap, depth, room, native) in [
         (256, 64, 100, 100, 100),
         (256, 64, 8, 4, 4),
+        (256, 64, 4, 16, 4),
         (32, 8, 16, 16, 16),
+        (1024, 128, 200, 200, 200),
     ] {
         SCRIPT.take();
+        SCRIPT.with_borrow_mut(|script| script.entries = Some(entries));
         let limits = NamespaceFacts {
             max_queue_size: entries,
             ..facts()
@@ -2208,10 +2245,8 @@ fn a_poll_that_spends_its_effective_budget_reads_false() {
             (entries, depth),
             "premise: the driver's queue holds {entries} entries and accepts {depth} commands"
         );
-        let mut disk = SpdkDisk::<Scripted>::scripted(
-            &format!("scripted:drained-budget-{entries}-{depth}"),
-            limits,
-        );
+        let address = format!("scripted:drained-budget-{entries}-{depth}");
+        let mut disk = SpdkDisk::<Scripted>::scripted(&address, limits);
         let budget: usize = native.min(cap);
         let spent = i32::try_from(budget).unwrap();
         submit_one(&mut disk, 0).unwrap();
@@ -2221,11 +2256,16 @@ fn a_poll_that_spends_its_effective_budget_reads_false() {
             "{entries} entries, depth {depth}: premise: a true pick that delivers token 0's success"
         );
         submit_one(&mut disk, 1).unwrap();
+        assert_eq!(
+            picked(&mut disk, 0),
+            (Vec::new(), false),
+            "{entries} entries, depth {depth}: premise: a pick with no room reads false"
+        );
         SCRIPT.with_borrow_mut(|script| script.poll.push_back((spent - 1, false)));
         assert_eq!(
             picked(&mut disk, room),
             (Vec::new(), true),
-            "{entries} entries, depth {depth}, room {room}: a healthy poll that returns one below its effective budget {budget} and stages nothing reads true"
+            "{entries} entries, depth {depth}, room {room}: behind a pick that read false, a healthy poll that returns one below its effective budget {budget} and stages nothing reads true"
         );
         SCRIPT.with_borrow_mut(|script| script.poll.push_back((spent, false)));
         assert_eq!(
@@ -2244,7 +2284,31 @@ fn a_poll_that_spends_its_effective_budget_reads_false() {
             (vec![limit; 4], vec![1, spent - 1, spent, 1]),
             "{entries} entries, depth {depth}: each of the four native polls ran with limit {native} (the effective budget {budget} against the cap {cap}) and returned 1, the budget less one, the budget, then 1"
         );
+        stop_and_detach(disk, &address);
     }
+
+    SCRIPT.take();
+    let address = "scripted:drained-budget-delivered";
+    let mut disk = SpdkDisk::<Scripted>::scripted(address, limits(8));
+    for token in 0..5 {
+        submit_one(&mut disk, token).unwrap();
+    }
+    assert_eq!(
+        picked(&mut disk, 4),
+        ((0..4).map(succeeded).collect(), false),
+        "a poll that delivers four of five completions into a room of four spends its effective budget and reads false"
+    );
+    assert_eq!(
+        picked(&mut disk, 4),
+        (vec![succeeded(4)], true),
+        "the next poll delivers the fifth token's success and reads true"
+    );
+    assert_eq!(
+        native_polls(),
+        (vec![4, 4], vec![4, 1]),
+        "premise: the two native polls ran with limit 4 and returned 4, the budget, then 1"
+    );
+    stop_and_detach(disk, address);
 }
 
 #[test]
@@ -2274,6 +2338,34 @@ fn a_failed_poll_a_stopping_driver_and_certified_work_left_in_staging_read_false
         "a gone driver polls nothing and reads false"
     );
 
+    stop_and_detach(disk, "scripted:drained-failed");
+
+    SCRIPT.take();
+    let mut disk = SpdkDisk::<Scripted>::scripted("scripted:drained-flagged", limits(8));
+    submit_one(&mut disk, 0).unwrap();
+    assert_eq!(
+        drained_pick(&mut disk, 8),
+        (1, true),
+        "premise: a true pick"
+    );
+    submit_one(&mut disk, 1).unwrap();
+    SCRIPT.with_borrow_mut(|script| {
+        script.poll.push_back((0, false));
+        script.failed.push_back(true);
+    });
+    assert_eq!(
+        drained_pick(&mut disk, 8),
+        (0, false),
+        "behind a true pick, a poll that returns below its budget while the controller's failure flag reads set reads false"
+    );
+    assert_eq!(
+        (native_polls(), disk.lost()),
+        ((vec![8, 8], vec![1, 0]), true),
+        "premise: the second native poll returned 0, below its budget of 8, and the failure flag turned the driver gone"
+    );
+
+    stop_and_detach(disk, "scripted:drained-flagged");
+
     SCRIPT.take();
     let mut disk = SpdkDisk::<Scripted>::scripted("scripted:drained-gone", limits(8));
     submit_one(&mut disk, 0).unwrap();
@@ -2298,6 +2390,8 @@ fn a_failed_poll_a_stopping_driver_and_certified_work_left_in_staging_read_false
         ((0, false), 0),
         "behind a true pick, a gone driver with a command outstanding polls nothing and reads false"
     );
+
+    stop_and_detach(disk, "scripted:drained-gone");
 
     SCRIPT.take();
     let mut disk = SpdkDisk::<Scripted>::scripted("scripted:drained-event", limits(8));
@@ -2330,6 +2424,8 @@ fn a_failed_poll_a_stopping_driver_and_certified_work_left_in_staging_read_false
         "premise: both native polls ran with limit 8 and returned 1, below the budget, and the second staged an abort that left the driver gone"
     );
 
+    stop_and_detach(disk, "scripted:drained-event");
+
     SCRIPT.take();
     let mut disk = SpdkDisk::<Scripted>::scripted("scripted:drained-left", limits(8));
     submit_one(&mut disk, 0).unwrap();
@@ -2353,12 +2449,14 @@ fn a_failed_poll_a_stopping_driver_and_certified_work_left_in_staging_read_false
         (2, false),
         "behind a true pick, a poll that leaves a certified terminal behind its delivery reads false"
     );
-    let before = native_polls();
+    let before = (native_polls(), admin_polls());
     assert_eq!(
-        (drained_pick(&mut disk, 2), native_polls()),
+        (drained_pick(&mut disk, 2), (native_polls(), admin_polls())),
         ((1, false), before),
-        "delivering staged work alone reads false and adds no native poll to the trace"
+        "delivering staged work alone reads false and adds no native poll and no admin poll to the trace"
     );
+
+    stop_and_detach(disk, "scripted:drained-left");
 
     SCRIPT.take();
     let mut disk = SpdkDisk::<Scripted>::scripted("scripted:drained-stopping", limits(8));
@@ -2379,6 +2477,7 @@ fn a_failed_poll_a_stopping_driver_and_certified_work_left_in_staging_read_false
         (0, false),
         "behind a true pick, a stopping driver polls nothing and reads false"
     );
+    stop_and_detach(disk, "scripted:drained-stopping");
 
     for detached in [false, true] {
         SCRIPT.take();
@@ -2406,11 +2505,14 @@ fn a_failed_poll_a_stopping_driver_and_certified_work_left_in_staging_read_false
             disk.drained(),
             "premise: detached {detached}: the word still reads the last pick's true"
         );
-        let before = (native_polls(), polls());
+        let before = (native_polls(), polls(), admin_polls());
         assert_eq!(
-            (drained_pick(&mut disk, 8), (native_polls(), polls())),
+            (
+                drained_pick(&mut disk, 8),
+                (native_polls(), polls(), admin_polls())
+            ),
             ((0, false), before),
-            "detached {detached}: behind a true pick, a pick with room on a driver past its proved stop makes no native poll and reads false"
+            "detached {detached}: behind a true pick, a pick with room on a driver past its proved stop makes no native poll and no admin poll and reads false"
         );
         assert!(
             detached || disk.detach(&Unregistered::scripted()),
