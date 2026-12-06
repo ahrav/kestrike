@@ -13,6 +13,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::{
@@ -82,6 +83,8 @@ fn a_control_child() {
 /// The child reports `passing` on stdin EOF and exits with code 5 if the
 /// wait reaches [`STRAY`]. With `chatter` it reports a line at each period
 /// while it waits.
+/// The child also exits with code 5 if the reader disconnects before
+/// delivering a result.
 fn released(chatter: Option<Duration>) {
     let (told, ended) = std::sync::mpsc::channel();
     let reader = std::thread::spawn(move || {
@@ -96,8 +99,9 @@ fn released(chatter: Option<Duration>) {
         }
         match ended.recv_timeout(chatter.map_or(left, |period| period.min(left))) {
             Ok(read) => break read,
-            Err(_) if chatter.is_some() => report("chattering"),
-            Err(_) => {}
+            Err(RecvTimeoutError::Disconnected) => std::process::exit(5),
+            Err(RecvTimeoutError::Timeout) if chatter.is_some() => report("chattering"),
+            Err(RecvTimeoutError::Timeout) => {}
         }
     };
     read.expect("premise: the child's standard input is a pipe");
@@ -214,8 +218,10 @@ fn run_runs_its_body_in_the_child_alone() {
     });
 }
 
+/// At its deadline, `drain_until` leaves any remaining queued lines for a
+/// later drain.
 #[test]
-fn a_drain_of_a_running_childs_pipe_ends_at_its_deadline() {
+fn a_drain_ends_at_its_deadline() {
     let (send, lines) = std::sync::mpsc::channel();
     for line in ["one", "two", "three"] {
         send.send(line.to_owned()).unwrap();
@@ -225,7 +231,7 @@ fn a_drain_of_a_running_childs_pipe_ends_at_its_deadline() {
         reader: None,
     };
     let began = Instant::now();
-    let open = pipe.drain_until(began + Duration::from_millis(200), true);
+    let open = pipe.drain_until(began + Duration::from_millis(200));
     let took = began.elapsed();
     assert_eq!(open, ["one", "two", "three"]);
     assert!(
@@ -233,20 +239,18 @@ fn a_drain_of_a_running_childs_pipe_ends_at_its_deadline() {
         "{took:?}"
     );
     send.send("late".to_owned()).unwrap();
-    let past = pipe.drain_until(Instant::now(), true);
+    let past = pipe.drain_until(Instant::now());
     assert_eq!(
         past,
         Vec::<String>::new(),
-        "a drain of a running child's pipe takes a line behind its deadline"
-    );
-    assert_eq!(
-        pipe.drain_until(Instant::now(), false),
-        ["late"],
-        "a drain of a reaped child's pipe leaves a queued line behind"
+        "a drain takes a line behind its deadline"
     );
     drop(send);
-    let closed = pipe.drain_until(Instant::now() + Duration::from_secs(5), false);
-    assert_eq!(closed, Vec::<String>::new());
+    let began = Instant::now();
+    let closed = pipe.drain_until(began + Duration::from_secs(5));
+    let took = began.elapsed();
+    assert_eq!(closed, ["late"], "a drain's deadline loses a queued line");
+    assert!(took < Duration::from_secs(5), "{took:?}");
 }
 
 /// A child that has ended with both its pipes closed leaves no reader
