@@ -382,6 +382,7 @@
             "failover::flip::tests::a_bound_bump_whose_reply_is_lost_or_whose_commit_stands_at_another_version_yields_no_witness",
             "failover::flip::tests::a_bound_bump_witness_holds_its_acknowledged_write_when_a_second_writer_commits_behind_it",
             "failover::flip::tests::concurrent_flips_one_winner",
+            "failover::flip::tests::each_label_write_refuses_on_one_guard_alone_and_changes_only_the_label",
             "failover::flip::tests::each_tenure_writer_refuses_on_its_rule",
             "failover::flip_for_tests::a_request_the_read_record_admits_flips_the_shard_to_its_spare",
             "failover::flip_for_tests::a_spare_that_changes_between_rounds_is_a_conflict",
