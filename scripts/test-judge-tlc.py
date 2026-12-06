@@ -2585,6 +2585,21 @@ class LogReaders(unittest.TestCase):
                   'Init == note = "state 1" /\\ mode = IdleState\nNext == mode\' = IdleState\n====\n')
         self.assertEqual(state_strings(module), ['"state 1"'])
 
+    def test_no_registered_case_holds_a_line_break_other_than_lf(self):
+        """No module and no configuration the runner leaves in a registered case's directory, the case's mutation
+        applied, holds a line-break character other than LF: CR, VT, FF, U+001C to U+001E, NEL, U+2028 or U+2029.
+        Each file's bytes are decoded with no newline translation, and the committed configuration and target of
+        each case are read as bytes beside the inputs the runner derives from them through a text read.
+        The mask ends a string at each of them, so no string a registered case's files hold is cut by the mask.
+        The search finds a U+2028 inside a module's string."""
+        breaks = set(CHECK.LINE_BREAKS) - {"\n"}
+        self.assertEqual(breaks, set("\r\v\f\x1c\x1d\x1e\x85\u2028\u2029"))
+        registered = (*CASES.values(), *SCHEDULED.values())
+        texts = {data for case in registered for data in retained_inputs(case).values()}
+        texts |= {(ROOT / "tla" / name).read_bytes() for case in registered for name in (case.base, case.target)}
+        self.assertEqual(sorted({char for data in texts for char in breaks & set(data.decode())}), [])
+        self.assertEqual(breaks & set('---- MODULE P ----\nNote == "a\u2028b"\n====\n'), {"\u2028"})
+
     def test_configuration_words_keep_strings_whole(self):
         """A string literal is one word, so a keyword inside it starts no statement and two strings that differ in
         their spacing differ; a keyword of TLC's grammar ends the statement before it."""
