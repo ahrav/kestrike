@@ -996,7 +996,7 @@ pub(super) fn authorize<'a, R: CellRig<'a>>(rig: &R, line: &[u8]) -> Result<(), 
     state::publish(device, &entry(serial), record.as_bytes()).map_err(failed)
 }
 
-/// For a canonical owner file matching this serial and an earlier session, a [`scoped`] refusal ends `open` before session selection and preserves the owner file and the scope line. If [`scoped`], `placed`, and `sourced` accept the file, `open` attempts a warm load. A load refusal triggers a cold open under the next session.
+/// `open` goes directly to a cold open if the owner file is absent, is noncanonical, or names another serial. For a canonical owner file matching the device serial, a [`scoped`] refusal ends `open` before session selection and preserves both the owner file and the scope line. If `placed` or `sourced` refuses the scoped file, `open` goes directly to a cold open. If all three checks accept the file, `open` attempts a warm load. If the load is refused and the refused warm volume shuts, `open` attempts a cold open under the next session. Before attaching cold, `open` removes the owner file if present and syncs the directory even if the file was absent.
 pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
     rig: &mut R,
     dir: &Path,

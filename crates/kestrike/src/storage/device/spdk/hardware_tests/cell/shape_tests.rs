@@ -775,8 +775,9 @@ fn the_usage_text_names_the_variable_its_members_the_refusal_and_the_key() {
     for sentence in [
         format!("the checkpoint's further units are charged at the clean stop ahead of the restart, against the attach budget of {budget}, before the stop writes or publishes anything"),
         "cuts the run at that stop with `warm-envelope` and the refusal named, ahead of the restart's first reading, and emits no MEASURE line".to_owned(),
-        "A clean stop publishes cell-owner-scope, the run, the cycle, KESTRIKE_CELL_BYTES and the SHA-256 of the owner line, ahead of the owner file cell-owner.".to_owned(),
-        "whose cell-owner-scope is absent or not canonical (owner-unbound) or names another digest, run, cycle or byte count (owner-scope), with nothing attached and both files kept".to_owned(),
+        "A clean stop publishes cell-owner-scope, one line that holds the run, the cycle, KESTRIKE_CELL_BYTES and the SHA-256 of the owner line, ahead of the owner file cell-owner.".to_owned(),
+        "For an owner file that is not canonical or names another device, an open goes on to a cold attach and removes the file ahead of it.".to_owned(),
+        "An open refuses a canonical owner file naming this device whose cell-owner-scope is absent or not canonical (owner-unbound), cannot be read (owner-file) or names another digest, run, cycle or byte count (owner-scope), with nothing attached and both files kept.".to_owned(),
         "The run zeroes ahead of its serve stretch and its refill, and each zeroing removes the owner file, so a measured run meets no such file.".to_owned(),
         "No exercise command zeroes: there such a file stands until the operator empties the state directory.".to_owned(),
     ] {

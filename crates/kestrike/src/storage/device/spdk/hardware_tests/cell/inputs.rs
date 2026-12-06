@@ -105,12 +105,14 @@ Where the shape has a warm guard the input check charges the warm attach at a ch
 checkpoint's further units are charged at the clean stop ahead of the restart, against the attach budget of
 2^28 bytes, before the stop writes or publishes anything: a shape that fails there cuts the run at that stop
 with `warm-envelope` and the refusal named, ahead of the restart's first reading, and emits no MEASURE line.
-A clean stop publishes cell-owner-scope, the run, the cycle, KESTRIKE_CELL_BYTES and the SHA-256 of the owner
-line, ahead of the owner file cell-owner. An open refuses an owner file of this device whose cell-owner-scope is
-absent or not canonical (owner-unbound) or names another digest, run, cycle or byte count (owner-scope), with
-nothing attached and both files kept. The run zeroes ahead of its serve stretch and its refill, and each
-zeroing removes the owner file, so a measured run meets no such file. No exercise command zeroes: there such a
-file stands until the operator empties the state directory. A clean stop also publishes, ahead of cell-owner-scope,
+A clean stop publishes cell-owner-scope, one line that holds the run, the cycle, KESTRIKE_CELL_BYTES and the SHA-256
+of the owner line, ahead of the owner file cell-owner. For an owner file that is not canonical or names another
+device, an open goes on to a cold attach and removes the file ahead of it. An open refuses a canonical owner file
+naming this device whose cell-owner-scope is absent or not canonical (owner-unbound), cannot be read (owner-file)
+or names another digest, run, cycle or byte count (owner-scope), with nothing attached and both files kept. The
+run zeroes ahead of its serve stretch and its refill, and each zeroing removes the owner file, so a measured run
+meets no such file. No exercise command zeroes: there such a file stands until the operator empties the state
+directory. A clean stop also publishes, ahead of cell-owner-scope,
 the device's authorization of its warm open: one line in the device directory /var/lib/kestrike-cell, outside every
 state directory, under the hex SHA-256 of the volume's serial, holding the serial and the SHA-256 of the owner line.
 An open loads an owner file only where that line names it; any other owner file that passes those checks opens cold

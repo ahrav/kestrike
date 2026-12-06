@@ -685,6 +685,10 @@ fn an_owner_file_of_another_device_opens_cold_as_the_fallback() {
         }
         let storages = Storages::default();
         let (record, tenure) = opened(&mut rig, scratch.path(), &storages);
+        if text.ends_with(b" ") {
+            let left = state::read(scratch.path(), state::OWNER).unwrap();
+            assert_eq!(left, None, "the open removes the noncanonical file");
+        }
         assert_eq!(
             (
                 record.open,
@@ -6810,15 +6814,19 @@ fn an_owner_file_of_another_run_cycle_byte_count_or_digest_is_refused_with_nothi
     );
 
     let lower = shape().bytes - (1 << 20);
-    let [lowered, raised] =
-        [lower, shape().bytes + (1 << 20)].map(|bytes| Shape { bytes, ..shape() });
+    let [lowered, raised, wrapped] = [lower, shape().bytes + (1 << 20), shape().bytes + (1 << 32)]
+        .map(|bytes| Shape { bytes, ..shape() });
     type Change = fn(&mut Sim<'_>, u64);
-    let changes: [(&str, Change, &Shape); 5] = [
+    let changes: [(&str, Change, &Shape); 9] = [
         ("run", |rig, _| rig.run = "another-run".to_owned(), &shape()),
+        ("run", |rig, _| rig.run.push('2'), &shape()),
+        ("run", |rig, _| rig.run.truncate(1), &shape()),
         ("cycle", |rig, _| rig.cycle += 1, &shape()),
         ("cycle", |rig, _| rig.cycle -= 1, &shape()),
+        ("cycle", |rig, _| rig.cycle += 1 << 32, &shape()),
         ("bytes", |rig, bytes| rig.bytes = bytes, &lowered),
         ("bytes", |rig, bytes| rig.bytes = bytes, &raised),
+        ("bytes", |rig, bytes| rig.bytes = bytes, &wrapped),
     ];
     for (member, change, shape) in changes {
         change(&mut rig, shape.bytes);
@@ -6839,6 +6847,18 @@ fn an_owner_file_of_another_run_cycle_byte_count_or_digest_is_refused_with_nothi
     assert_eq!(first.1.as_deref(), Some("cycle"), "cycle ahead of bytes");
     rig.run = "another-run".to_owned();
 
+    let unguarded = Shape {
+        bytes: 5 << 40,
+        ..shape()
+    };
+    assert_eq!(unguarded.guard(), Ok(None));
+    (rig.bytes, rig.cap) = (shape().bytes, Some(unguarded.bytes));
+    let first = refusal(&mut rig, dir, &unguarded);
+    let run = ("owner-scope".to_owned(), Some("run".to_owned()));
+    assert_eq!(first, run, "a shape with no warm guard");
+    assert!(kept(&rig, dir) == standing);
+    (rig.bytes, rig.cap) = (lower, None);
+
     let mut other = file.clone();
     other.captured.entries += 1;
     state::publish(dir, state::OWNER, other.line().as_bytes()).unwrap();
@@ -6854,6 +6874,16 @@ fn an_owner_file_of_another_run_cycle_byte_count_or_digest_is_refused_with_nothi
     state::publish(dir, state::OWNER, file.line().as_bytes()).unwrap();
     assert!(kept(&rig, dir) == standing);
 
+    let mut tail = bound.clone();
+    let last = tail.owner_sha256.pop().unwrap();
+    tail.owner_sha256.push(if last == '0' { '1' } else { '0' });
+    state::publish(dir, state::SCOPE, tail.line().as_bytes()).unwrap();
+    assert_eq!(refusal(&mut rig, dir, &shape()), digest, "the last digit");
+    let read = state::read(dir, state::SCOPE).unwrap();
+    assert_eq!(read, Some(tail.line()), "the differing scope line stands");
+    state::publish(dir, state::SCOPE, bound.line().as_bytes()).unwrap();
+    assert!(kept(&rig, dir) == standing);
+
     let storages = Storages::default();
     let (record, mut tenure) = opened(&mut rig, dir, &storages);
     assert_eq!(
@@ -6865,7 +6895,7 @@ fn an_owner_file_of_another_run_cycle_byte_count_or_digest_is_refused_with_nothi
     stop(&mut rig, tenure).unwrap();
 }
 
-/// With an owner file present, a missing or empty scope line, a dropped final newline, an extra space before `"run"`, an extra `more` member, or a line longer than `state::SCOPE_LIMIT` yields `Opened::Refused` with reason code `owner-unbound`. Refusal preserves the owner file, scope state, and medium bytes. A directory at `state::SCOPE` yields `owner-file`. The next open after zeroing is cold. A scope line alone also yields `Opened::Cold`.
+/// With a canonical owner file of this device present, a missing or empty scope line, a dropped final newline, an extra space before `"run"`, an extra `more` member, or a line longer than `state::SCOPE_LIMIT` yields `Opened::Refused` with reason code `owner-unbound`. Refusal preserves the owner file, scope state, and medium bytes. A directory at `state::SCOPE` yields `owner-file`. The next open after zeroing is cold. A scope line alone also yields `Opened::Cold`.
 #[test]
 fn an_owner_file_with_no_canonical_scope_line_is_refused_and_kept_until_a_zeroing() {
     let scratch = Scratch::new();
@@ -6898,6 +6928,14 @@ fn an_owner_file_with_no_canonical_scope_line_is_refused_and_kept_until_a_zeroin
         assert!(kept(&rig, dir) == standing, "{text:?}");
         assert_eq!(standing.0, Some(file.line()), "the owner file stands");
     }
+    let mut invalid = scope.clone().into_bytes();
+    invalid[scope.find(super::sim::RUN).unwrap()] = 0xff;
+    state::publish(dir, state::SCOPE, &invalid).unwrap();
+    let medium = rig.media.borrow().clone();
+    assert_eq!(refusal(&mut rig, dir, &shape()), unbound, "no UTF-8");
+    assert_eq!(std::fs::read(dir.join(state::SCOPE)).unwrap(), invalid);
+    assert_eq!(state::read(dir, state::OWNER).unwrap(), Some(file.line()));
+    assert!(*rig.media.borrow() == medium);
     state::remove(dir, state::SCOPE).unwrap();
     std::fs::create_dir(dir.join(state::SCOPE)).unwrap();
     let medium = rig.media.borrow().clone();
@@ -6932,10 +6970,21 @@ fn an_owner_file_with_no_canonical_scope_line_is_refused_and_kept_until_a_zeroin
         let storages = Storages::default();
         let (record, tenure) = opened(&mut rig, dir, &storages);
         assert_eq!(record.open, Opened::Warm, "a line of the bound's length");
-        stop(&mut rig, tenure).unwrap();
+        let again = clean_stop(&mut rig, tenure).unwrap();
+        let written = OwnerScope {
+            owner_sha256: super::tools::sha256_of(again.line().as_bytes()),
+            ..OwnerScope::parse(&line).unwrap()
+        };
+        assert_ne!(again, file, "the stop publishes its own capture");
+        let owner = state::read(dir, state::OWNER).unwrap();
+        assert_eq!(owner, Some(again.line()), "the stop's owner line");
+        assert_eq!(written.line().len(), state::SCOPE_LIMIT);
+        let read = state::read(dir, state::SCOPE).unwrap();
+        assert_eq!(read, Some(written.line()), "the writer admits its bound");
     }
     let storages = Storages::default();
-    let (_, tenure) = opened(&mut rig, dir, &storages);
+    let (record, tenure) = opened(&mut rig, dir, &storages);
+    assert_eq!((record.open, record.fallback), (Opened::Warm, false));
     rig.run = "r".repeat(pad + 1);
     let scoped = state::read(dir, state::SCOPE).unwrap();
     let cut = clean_stop(&mut rig, tenure).unwrap_err();
@@ -7201,6 +7250,18 @@ fn a_warm_tenure_that_only_read_keeps_its_owner_file_through_a_refused_charge() 
     assert!(kept(&rig, dir) == standing, "the files and the units stand");
     assert!(!rig.attached());
 
+    for (passes, cut) in [(0, "limit"), (1, "warm-envelope Envelope")] {
+        rig.budget = charge;
+        let storages = Storages::default();
+        let (record, tenure) = open(&mut rig, dir, &broad(), &storages, &mut || Ok(()));
+        assert_eq!(record.open, Opened::Warm, "{record:?}");
+        rig.budget = charge - 1;
+        let stopped = owner::clean_stop(&mut rig, tenure.unwrap(), &mut admitting(passes));
+        assert_eq!(stopped, Err(Cut::new(cut)), "{passes} readings pass");
+        assert!(kept(&rig, dir) == standing, "{passes} readings pass");
+        assert!(!rig.attached());
+    }
+
     rig.budget = charge;
     let storages = Storages::default();
     let (record, tenure) = open(&mut rig, dir, &broad(), &storages, &mut || Ok(()));
@@ -7254,6 +7315,13 @@ fn the_planner_names_a_charge_past_the_budget_a_refused_plan_and_the_last_sessio
         Ok(None),
         "no guard, no charge"
     );
+    let oversized = Shape {
+        keys: u64::MAX,
+        ..shape()
+    };
+    let why = oversized.guard().unwrap_err();
+    let failed = Err(Cut::new(format!("warm-envelope {why}")));
+    assert_eq!(planned(&rig, &oversized, &file), failed, "a failed guard");
     rig.budget = charge;
     let depth = std::mem::replace(&mut rig.depth, 0);
     let refused = Err(Cut::new("warm-envelope Table"));
@@ -7266,15 +7334,25 @@ fn the_planner_names_a_charge_past_the_budget_a_refused_plan_and_the_last_sessio
     let last = u64::from(crate::net::ownership::ActivatedEpoch::MAX);
     let mut ended = file.clone();
     ended.session = top << 32 | last;
+    ended.captured.named.session = ended.session;
+    assert_eq!(OwnerFile::parse(&ended.line()).as_ref(), Some(&ended));
     let unnamed = Err(Cut::new("warm-envelope Session"));
     assert_eq!(planned(&rig, &shape(), &ended), unnamed);
+    let unguarded = planned(&rig, &large, &ended);
+    assert_eq!(unguarded, Ok(None), "no guard ahead of the session");
+    let ahead = planned(&rig, &oversized, &ended);
+    assert_eq!(ahead, failed, "a failed guard ahead of the session");
     ended.session = top << 32 | (last - 2);
+    ended.captured.named.session = ended.session;
+    assert_eq!(OwnerFile::parse(&ended.line()).as_ref(), Some(&ended));
     assert_eq!(
         planned(&rig, &shape(), &ended),
         Ok(Some(charge)),
         "the last attempt that a later one of its generation follows"
     );
     ended.session = (top - 1) << 32 | last;
+    ended.captured.named.session = ended.session;
+    assert_eq!(OwnerFile::parse(&ended.line()).as_ref(), Some(&ended));
     assert_eq!(planned(&rig, &shape(), &ended), Ok(Some(charge)));
     rig.stop_driver(disk).unwrap();
 
@@ -7330,39 +7408,176 @@ fn the_planner_names_a_charge_past_the_budget_a_refused_plan_and_the_last_sessio
     assert_eq!(short, Err(Cut::new("warm-envelope Envelope")));
 }
 
+/// While the live table holds reservation buffers, `owner::enveloped` over `Dry::attached` must match `Volume::attach_charge` computed with all reservation buffers free, using the same driver geometry, attach facts, and reservation limits. A budget one byte below that charge yields `Cut::new("warm-envelope Envelope")`.
 #[test]
-fn a_clean_stop_cut_at_a_publish_step_publishes_no_owner_file_and_the_next_open_is_cold() {
+fn the_stop_s_snapshot_of_a_table_that_reports_reservation_limits_plans_the_build_s_charge() {
+    use crate::storage::device::sim::{SimConfig, sim_attached};
+    use crate::storage::portable::scripted::ScriptedClock;
+    use crate::storage::recovery::session_at;
+    use crate::storage::volume_fixture::{TICK, config_for, facts_for};
+    use crate::storage::{Disk, EngineBudget, Volume, gate_fixture};
+    let layout = shape().admitted().unwrap();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let storages = Storages::default();
+    let (_, mut tenure) = opened(&mut rig, dir, &storages);
+    drive(&mut rig, dir, &mut tenure, &all(Op::Fill));
+    let file = clean_stop(&mut rig, tenure).unwrap();
+    let plain = rig.driver().unwrap();
+    let dry = super::shape::Dry::of(&plain);
+    let unreserved = owner::enveloped(&rig, &dry, (&shape(), layout), &file);
+    let unreserved = unreserved.unwrap().unwrap();
+    rig.stop_driver(plain).unwrap();
+
+    let limits = gate_fixture::limits();
+    let (media, depth) = (std::rc::Rc::clone(&rig.media), rig.depth);
+    let transfer = arena.config().pool(PoolKind::ReadResponse).buffer_len;
+    let driver = || {
+        let base = config_for(7);
+        let config = SimConfig {
+            capacity: shape().bytes,
+            max_transfer: transfer,
+            queue_depth: base.queue_depth.max(u32::from(depth)),
+            ..base
+        };
+        let facts = facts_for(shape().bytes, transfer);
+        let (disk, _) = sim_attached(config, std::rc::Rc::clone(&media), facts);
+        gate_fixture::reserving(disk).0
+    };
+    let next = || session_at(file.session >> 32, (file.session as u32) / 2);
+    let authority = ServingAuthority::fixture_limits_under(limits, next());
+    let source = owner::sourced(layout, &file, &authority).unwrap();
+    let reference = driver();
+    let all_free = arena.report(PoolKind::Reservation);
+    assert_eq!(all_free.free, all_free.count);
+    let expected = Volume::attach_charge(
+        &shape().storage(true).unwrap(),
+        &arena,
+        &reference,
+        &*ScriptedClock::trusted(),
+        &crate::storage::warm_cycle::warmed(authority, source),
+        depth,
+        TICK,
+    )
+    .unwrap();
+    assert_ne!(expected, unreserved, "the reservation limits are charged");
+
+    let cold = shape().storage(false).unwrap();
+    let attached = Volume::attach(
+        &cold,
+        &arena,
+        driver(),
+        ScriptedClock::trusted(),
+        ServingAuthority::fixture_limits_under(limits, next()),
+        depth,
+        TICK,
+        &mut EngineBudget::new(super::owner::ENGINE_BUDGET),
+    );
+    let mut volume = attached.map_err(|(error, _)| error).expect("attach");
+    let held = arena.report(PoolKind::Reservation);
+    assert!(held.free < held.count, "the live table holds {held:?}");
+    let dry = super::shape::Dry::attached(&mut volume);
+    assert_eq!(dry.reservation_limits(), Some(limits));
+    assert_eq!(dry.geometry(), reference.geometry());
+    assert_eq!(dry.attach_facts(), reference.attach_facts());
+    assert!(dry.attach_facts().is_some());
+    rig.budget = expected;
+    let fits = owner::enveloped(&rig, &dry, (&shape(), layout), &file);
+    assert_eq!(fits, Ok(Some(expected)));
+    rig.budget = expected - 1;
+    let short = owner::enveloped(&rig, &dry, (&shape(), layout), &file);
+    assert_eq!(short, Err(Cut::new("warm-envelope Envelope")));
+    drop(volume);
+}
+
+/// For a cold tenure, `EIO` at the scope file sync, scope rename, scope directory sync, or owner file rename ends publication at the failed step. `clean_stop` returns the corresponding `owner-scope` or `owner-file` cut and leaves both staging paths clear. The scope line survives exactly when its rename succeeded. The owner file remains unpublished, so the next open is cold.
+#[test]
+fn a_clean_stop_cut_ahead_of_the_owner_file_s_rename_publishes_no_owner_file_and_the_next_open_is_cold()
+ {
     let scratch = Scratch::new();
     let dir = scratch.path();
     let arena = shape().arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, shape().bytes);
     zero(&mut rig, dir, &shape()).unwrap();
     let (pass, failed) = (Scripted::Pass, Scripted::Errno(libc::EIO));
+    let kind = std::io::Error::from_raw_os_error(libc::EIO).kind();
     let (sync, rename) = (RecordStep::DirectorySync, RecordStep::Rename);
+    let filed = (RecordStep::FileSync, pass);
+    let (synced, renamed) = ((sync, pass), (rename, pass));
     let cuts = [
-        (sync, "owner-scope ", 2, None),
-        (rename, "owner-file ", 3, Some(())),
+        (
+            vec![filed, (RecordStep::FileSync, failed)],
+            "owner-scope",
+            2,
+            false,
+        ),
+        (vec![renamed, (rename, failed)], "owner-scope", 2, false),
+        (
+            vec![(sync, pass), synced, (sync, failed)],
+            "owner-scope",
+            2,
+            true,
+        ),
+        (
+            vec![renamed, (rename, pass), (rename, failed)],
+            "owner-file",
+            3,
+            true,
+        ),
     ];
-    for (step, cut, creates, scope) in cuts {
+    for (script, cut, creates, stands) in cuts {
+        let fault = script[script.len() - 1].0;
         let storages = Storages::default();
         let (record, mut tenure) = opened(&mut rig, dir, &storages);
-        assert_eq!((record.open, record.owner_file), (Opened::Cold, false));
+        assert_eq!(
+            (record.open, record.owner_file, record.fallback),
+            (Opened::Cold, false, false)
+        );
         drive(&mut rig, dir, &mut tenure, &all(Op::Fill));
         state::remove(dir, state::SCOPE).unwrap();
-        let authorization = (step, pass);
-        let script = vec![authorization, (step, pass), (step, failed)];
-        let (stopped, reached) =
-            scripted(script, Box::new(|_| {}), || clean_stop(&mut rig, tenure));
-        let stopped = stopped.unwrap_err();
-        assert!(stopped.what.starts_with(cut), "{stopped:?}");
-        assert!(reached.contains(&(step, Some(failed))), "{reached:?}");
+        let staged = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let (seen, owner) = (std::rc::Rc::clone(&staged), dir.join("cell-owner.tmp"));
+        let lined = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let (noted, scope) = (std::rc::Rc::clone(&lined), dir.join("cell-owner-scope.tmp"));
+        let observe = Box::new(move |step| {
+            if step == RecordStep::Rename
+                && let Ok(bytes) = std::fs::read(&owner)
+            {
+                *seen.borrow_mut() = Some(bytes);
+            }
+            if step == RecordStep::Rename
+                && let Ok(bytes) = std::fs::read(&scope)
+            {
+                *noted.borrow_mut() = Some(bytes);
+            }
+        });
+        let (stopped, reached) = scripted(script, observe, || clean_stop(&mut rig, tenure));
+        assert_eq!(stopped, Err(Cut::new(format!("{cut} {kind:?}"))));
+        assert_eq!(reached.last(), Some(&(fault, Some(failed))), "{reached:?}");
         let made = |at: &&(RecordStep, _)| at.0 == RecordStep::Create;
         assert_eq!(reached.iter().filter(made).count(), creates, "{reached:?}");
         assert_eq!(state::read(dir, state::OWNER).unwrap(), None);
-        assert!(!dir.join("cell-owner.tmp").exists());
-        if scope.is_some() {
-            let line = state::read(dir, state::SCOPE).unwrap().unwrap();
-            assert!(OwnerScope::parse(&line).is_some(), "{line:?}");
+        for name in ["cell-owner.tmp", "cell-owner-scope.tmp"] {
+            assert!(!dir.join(name).exists(), "{name}");
+        }
+        let line = state::read(dir, state::SCOPE).unwrap();
+        assert_eq!(line.is_some(), stands, "{fault:?}: {line:?}");
+        let digest = staged.borrow().as_deref().map(super::tools::sha256_of);
+        assert_eq!(digest.is_some(), creates == 3, "the staged owner line");
+        if let Some(line) = line {
+            let renamed = lined.borrow().clone();
+            let stands = Some(line.clone().into_bytes());
+            assert_eq!(stands, renamed, "{fault:?}: the line staged at its rename");
+            let scope = OwnerScope::parse(&line).unwrap();
+            let bound = OwnerScope {
+                run: super::sim::RUN.to_owned(),
+                cycle: super::sim::CYCLE,
+                bytes: shape().bytes,
+                owner_sha256: digest.unwrap_or_else(|| scope.owner_sha256.clone()),
+            };
+            assert_eq!(scope, bound, "{fault:?}");
         }
         assert!(!rig.attached());
     }
@@ -7370,6 +7585,52 @@ fn a_clean_stop_cut_at_a_publish_step_publishes_no_owner_file_and_the_next_open_
     let (record, tenure) = opened(&mut rig, dir, &storages);
     assert_eq!((record.open, record.owner_file), (Opened::Cold, false));
     assert!(!record.fallback);
+    stop(&mut rig, tenure).unwrap();
+}
+
+/// For a cold tenure, `EIO` at the owner file's directory sync follows the owner file's rename. `clean_stop` returns the `owner-file` cut with that sync as the last step reached, the running filesystem shows the owner file beside the scope line that binds its bytes, and the next open is warm with every filled key a hit.
+#[test]
+fn a_clean_stop_cut_at_the_owner_file_s_directory_sync_leaves_both_files_and_the_next_open_is_warm()
+{
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    zero(&mut rig, dir, &shape()).unwrap();
+    let (pass, failed) = (Scripted::Pass, Scripted::Errno(libc::EIO));
+    let kind = std::io::Error::from_raw_os_error(libc::EIO).kind();
+    let sync = RecordStep::DirectorySync;
+    let storages = Storages::default();
+    let (record, mut tenure) = opened(&mut rig, dir, &storages);
+    assert_eq!((record.open, record.owner_file), (Opened::Cold, false));
+    drive(&mut rig, dir, &mut tenure, &all(Op::Fill));
+    let synced = (sync, pass);
+    let script = vec![(sync, pass), synced, (sync, pass), (sync, failed)];
+    let (stopped, reached) = scripted(script, Box::new(|_| {}), || clean_stop(&mut rig, tenure));
+    assert_eq!(stopped, Err(Cut::new(format!("owner-file {kind:?}"))));
+    assert_eq!(reached.last(), Some(&(sync, Some(failed))), "{reached:?}");
+    let renamed = |at: &&(RecordStep, _)| at.0 == RecordStep::Rename;
+    assert_eq!(reached.iter().filter(renamed).count(), 3, "{reached:?}");
+    assert!(!rig.attached());
+    let owner = state::read(dir, state::OWNER).unwrap().unwrap();
+    let file = OwnerFile::parse(&owner).unwrap();
+    assert_eq!(Some(file.session), record.session);
+    let scope = state::read(dir, state::SCOPE).unwrap().unwrap();
+    let bound = OwnerScope {
+        run: super::sim::RUN.to_owned(),
+        cycle: super::sim::CYCLE,
+        bytes: shape().bytes,
+        owner_sha256: super::tools::sha256_of(owner.as_bytes()),
+    };
+    assert_eq!(OwnerScope::parse(&scope), Some(bound));
+    let storages = Storages::default();
+    let (record, mut tenure) = opened(&mut rig, dir, &storages);
+    assert_eq!(
+        (record.open, record.reason_code.as_str(), record.fallback),
+        (Opened::Warm, "Open", false)
+    );
+    let hits = drive(&mut rig, dir, &mut tenure, &all(Op::Get));
+    assert!(hits.iter().all(|&hit| hit == Outcome::Hit), "{hits:?}");
     stop(&mut rig, tenure).unwrap();
 }
 

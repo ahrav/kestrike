@@ -71,11 +71,13 @@ A clean stop publishes cell-owner-scope, one line that holds the run, the cycle,
 SHA-256 of the owner line, ahead of the owner file cell-owner. A shape has a warm guard where the bitmaps a warm
 load keeps take at most 2^26 bytes, as the measure's usage text sizes them; for such a shape the clean stop first
 charges the warm attach of its checkpoint against the budget of one attach, 2^28 bytes, and, where that charge
-is refused, ends with `warm-envelope` and the refusal named, writing and publishing nothing. An open refuses an
-owner file of this device whose cell-owner-scope is absent or not canonical (owner-unbound) or names another
-digest, run, cycle or byte count (owner-scope), with nothing attached and both files kept. A zeroing removes the
-owner file, and the measure command zeroes ahead of its serve stretch and its refill. No command here zeroes:
-such a file stands, and each later start is refused the same way, until the operator empties the state directory.
+is refused, ends with `warm-envelope` and the refusal named, writing and publishing nothing. For an owner file
+that is not canonical or names another device, an open goes on to a cold attach and removes the file ahead of
+it. An open refuses a canonical owner file naming this device whose cell-owner-scope is absent or not canonical
+(owner-unbound), cannot be read (owner-file) or names another digest, run, cycle or byte count (owner-scope),
+with nothing attached and both files kept. A zeroing removes the owner file, and the measure command zeroes
+ahead of its serve stretch and its refill. No command here zeroes: such a file stands, and each later start is
+refused the same way, until the operator empties the state directory.
 A clean stop also publishes, ahead of cell-owner-scope, the device's authorization of its warm open: one line in
 the device directory /var/lib/kestrike-cell, outside every state directory, under the hex SHA-256 of the volume's
 serial, holding the serial and the SHA-256 of the owner line. An open loads an owner file only where that line
