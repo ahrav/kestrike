@@ -1109,8 +1109,10 @@ mod starts {
     /// number the unreaped leader holds, so a member that still runs ends with the probe, and
     /// reaps the leader within ten seconds. It returns what the last look read: the leader's end,
     /// [`Held::Running`] for a probe that ran past the minute, or [`Held::Gone`], behind which it
-    /// sends no signal.
+    /// sends no signal. It starts no probe under a SIGCHLD action that lets the kernel reap one,
+    /// since the group's number could then pass to other processes ahead of the signal.
     fn supervised(mut probe: Command, place: &Path) -> Held {
+        crate::process::refuse_ignored_sigchld().expect("the case needs a waitable SIGCHLD");
         let stream = |name: &str| {
             let mut options = fs::OpenOptions::new();
             options.write(true).create_new(true);

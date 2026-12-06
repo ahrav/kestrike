@@ -1966,7 +1966,7 @@ fn a_wrapper_on_the_path_is_started_by_one_spelling_at_each_probe_and_each_run()
         if !empty {
             fs::create_dir(&first).expect("the directory is made");
         }
-        let record = "{ printf '%s' \"$0\"; printf '|%s' \"$@\"; printf '\\n'; } >> \"$NAMES\"";
+        let record = "{ printf '%s\\0' \"$0\" \"$@\"; printf '\\n'; } >> \"$NAMES\"";
         fixture::executable(
             &first.join("cargo"),
             &delegating(true, record, "REAL_CARGO"),
@@ -2009,8 +2009,9 @@ fn a_wrapper_on_the_path_is_started_by_one_spelling_at_each_probe_and_each_run()
         } else {
             (absolute("cargo"), absolute("git"))
         };
-        // A record holds the path a wrapper was started by and each of its arguments, with `|`
-        // between them. Its role is the command behind Git's leading `-C` and `-c` pairs.
+        // A record holds the path a wrapper was started by and each of its arguments, each
+        // behind a NUL, and ends in a line feed. Its role is the command behind Git's leading
+        // `-C` and `-c` pairs.
         let role = |fields: &[&str]| -> String {
             let mut rest = &fields[1..];
             while let [flag, _, tail @ ..] = rest
@@ -2021,7 +2022,7 @@ fn a_wrapper_on_the_path_is_started_by_one_spelling_at_each_probe_and_each_run()
             match rest {
                 ["rev-parse", "--show-toplevel"] => "top".to_owned(),
                 ["rev-parse", "--verify", .., revision] => format!("verify {revision}"),
-                ["diff", ..] => "diff".to_owned(),
+                ["diff", "--text", ..] => "diff".to_owned(),
                 ["worktree", act, ..] => format!("worktree {act}"),
                 ["mutants", "--version"] => "version".to_owned(),
                 ["-vV"] => "-vV".to_owned(),
@@ -2031,8 +2032,8 @@ fn a_wrapper_on_the_path_is_started_by_one_spelling_at_each_probe_and_each_run()
             }
         };
         let found: Vec<(&str, String)> = recorded
-            .lines()
-            .map(|line| line.split('|').collect::<Vec<_>>())
+            .split_terminator("\0\n")
+            .map(|record| record.split('\0').collect::<Vec<_>>())
             .map(|fields| (fields[0], role(&fields)))
             .collect();
         let expected = [

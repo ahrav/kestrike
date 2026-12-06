@@ -662,11 +662,11 @@ children take the environment as the caller hands it. Where the tool differs fro
   whose interpreter is missing pass the search on, and a candidate the kernel refuses with
   `ENOEXEC` fails the Git start, which ends the scan with exit 1 at its first Git command, where
   the script tries the next entry. The tool refuses a start under a glibc below 2.28, and below
-  2.29 for a start that names a working directory, which no Git start of this scan does. A
-  candidate behind
+  2.29 for a start that names a working directory, which no Git start of this scan does. On Linux
+  a candidate behind
   an empty `PATH` entry is `./` and the name, where the script tries the name alone, the same
-  file. For a `PATH` entry of `PATH_MAX` bytes or more ahead of the last the tool refuses a start
-  that its script makes, and the scan ends with exit 1: the script's interpreter passes such an
+  file. For a `PATH` entry of `PATH_MAX` bytes or more ahead of the last the tool refuses, on
+  Linux, a start that its script makes, and the scan ends with exit 1: the script's interpreter passes such an
   entry over with its error kept and tries the next one.
 - Where SIGCHLD is ignored or set with `SA_NOCLDWAIT`, or another thread reaps a Git child the scan
   needs, the wait for Git fails and the tool exits 1, where the script reads the wait as status 0

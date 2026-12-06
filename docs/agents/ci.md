@@ -3133,7 +3133,9 @@ reads pathspecs with their magic whatever pathspec mode
 (`GIT_LITERAL_PATHSPECS` and its kin) the push set; the checks and the scan
 start in that environment too.
 
-The tool starts Git and each check by the program's name, which is looked up
+The tool starts Git and each check whose program is a name (`python3`,
+`bash`, `cargo`) by that name, and a check that runs the tool's own image by
+that image's path. A name is looked up
 along the `PATH` the child receives, the first `PATH` of the push's
 environment, with `PATH` once or twice alike. On Linux the tool lists the
 candidates itself and tries each in order by one start of the standard
