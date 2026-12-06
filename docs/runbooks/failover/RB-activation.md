@@ -519,35 +519,36 @@ and approvals.
   recovering owner process configures, whose scale attach compares with the scale the owner names to its reader
   alone (ONE-CONTRACT of the warm stage); the segment names no time scale, so that scale is the one the host's
   time source fixes. Confirm that the scale each owner process passes to `SegmentV2::open` equals the `scale` of
-  its own `ClockContract`; where they differ, attach refuses with `AttachError::ClockScale`. Confirm, from the
-  deployment's evidence, that the contract in effect when each retained checkpoint or suffix was written equals
-  the one each owner process that can recover it configures; that every owner process that writes a shard's
-  checkpoint or suffix and every owner process that can recover it, by a restart or a takeover, configures one
-  `ClockContract`; and that each host's time source and its leap-second policy follow the scale of every contract
-  its owner processes configure. A checkpoint's write time is not the time its pairs were formed: a warm install
-  copies each expiry pair into its restored entry (`Placed::restored`), and the next capture writes that pair
-  into a newer checkpoint unchanged. Confirm, from a record of the deployment, that the contract did not change
-  across the lineage of each shard's retained state for as long as a carried pair can survive, so that the
-  contract each retained pair was first formed under equals the one each recovering owner process configures, and
-  that across the same lineage the time source and the leap-second policy of each host that wrote that state
-  followed that contract's scale: a pair formed on another scale keeps its deadline when the host's time source
-  is corrected later. The read of that record: `TBD - BLOCKS EXECUTION`. Where that evidence is missing or two
-  contracts differ, the gate stays closed. No read of the preflight shows this agreement: a trusted reading
-  inside the contract's width says nothing of the scale the host's time source follows. The read of a host's time
-  source and its leap-second policy: `TBD - BLOCKS EXECUTION`. One premise stands beside this agreement, which
-  the repository does not check: that the contract's rate-error bound (`rate_error_ppb`) covers how far the rate
-  of `CLOCK_MONOTONIC` on the writing host and on each recovering host departs from true time, clock-discipline
-  slew included. Recovery converts a pair's remaining life through the recovering owner process's configured
-  bound, and equal contracts do not show that the bound holds on a host. This step does not choose between the
-  two answers to that premise: whether a deployment serves late under a stated clock-fault budget or withholds on
-  an unproven bound is the maintainers' decision (#84). Where no source shows that a contract's rate-error bound
-  covers its writing and recovering hosts, the step passes only beside the maintainers' recorded decision to
-  accept late service under a clock-fault budget that the record states; without that record the line reads
-  blocked. The read of that decision's record: `TBD - BLOCKS EXECUTION`. A second premise stands beside it, which
-  the repository does not check either and which makes no pass condition: a trusted reading's bounds lie to
-  either side of the reader's realtime sample by the error bound the daemon's segment declares at the snapshot's
-  `as_of` instant, grown to the reader's monotonic sample by the drift rate the segment declares, and the reader
-  takes both values as the daemon wrote them.
+  its own `ClockContract`; where they differ and no earlier check of attach refuses, attach refuses with
+  `AttachError::ClockScale`. Confirm, from the deployment's evidence, that the contract in effect when each
+  retained checkpoint or suffix was written equals the one each owner process that can recover it configures;
+  that every owner process that writes a shard's checkpoint or suffix and every owner process that can recover
+  it, by a restart or a takeover, configures one `ClockContract`; and that each host's time source and its
+  leap-second policy follow the scale of every contract its owner processes configure. A checkpoint's write time
+  is not the time its pairs were formed: a warm install copies each expiry pair into its restored entry
+  (`Placed::restored`), and the next capture writes that pair into a newer checkpoint unchanged. Confirm, from a
+  record of the deployment, that the contract did not change across the lineage of each shard's retained state
+  for as long as a carried pair can survive, so that the contract each retained pair was first formed under
+  equals the one each recovering owner process configures, and that across the same lineage the time source and
+  the leap-second policy of each host that wrote that state followed that contract's scale: a pair formed on
+  another scale keeps its deadline when the host's time source is corrected later. The read of that record: `TBD
+  - BLOCKS EXECUTION`. Where that evidence is missing or two contracts differ, the gate stays closed. No read of
+  the preflight shows this agreement: a trusted reading inside the contract's width says nothing of the scale the
+  host's time source follows. The read of a host's time source and its leap-second policy: `TBD - BLOCKS
+  EXECUTION`. One premise stands beside this agreement, which the repository does not check: that the contract's
+  rate-error bound (`rate_error_ppb`) covers how far the rate of `CLOCK_MONOTONIC` on the writing host and on
+  each recovering host departs from true time, clock-discipline slew included. Recovery converts a pair's
+  remaining life through the recovering owner process's configured bound, and equal contracts do not show that
+  the bound holds on a host. This step does not choose between the two answers to that premise: whether a
+  deployment serves late under a stated clock-fault budget or withholds on an unproven bound is the maintainers'
+  decision (#84). Where no source shows that a contract's rate-error bound covers its writing and recovering
+  hosts, the step passes only beside the maintainers' recorded decision to accept late service under a
+  clock-fault budget that the record states; without that record the line reads blocked. The read of that
+  decision's record: `TBD - BLOCKS EXECUTION`. A second premise stands beside it, which the repository does not
+  check either and which makes no pass condition: a trusted reading's bounds lie to either side of the reader's
+  realtime sample by the error bound the daemon's segment declares at the snapshot's `as_of` instant, grown to
+  the reader's monotonic sample by the drift rate the segment declares, and the reader takes both values as the
+  daemon wrote them.
 
   The order of starts: the daemon starts before the cache's process constructs its reader (`SegmentV2::open`). A
   segment (by default `DEFAULT_SEGMENT`) or a marker device (by default `DEFAULT_MARKER`) that the reader cannot
