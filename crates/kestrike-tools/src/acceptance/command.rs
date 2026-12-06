@@ -251,7 +251,9 @@ fn delivered(
 /// `inputs file`; [`judge`] then checks the record and the inputs file. A refusal of an earlier step
 /// stands ahead of a later one's. The record and inputs file digests come from the bytes that
 /// `commanded` parses. Behind a named `--output`, `commanded` returns the receipt after
-/// `write_receipt` succeeds and propagates any write refusal.
+/// `write_receipt` succeeds and propagates any write refusal. If `commanded` cannot reserve memory
+/// while parsing the record or the inputs file, or while it renders the `check` or receipt text, it
+/// returns [`Refusal::unfit`].
 fn commanded(
     top: &Path,
     word: &str,
@@ -283,7 +285,8 @@ fn commanded(
             for key in ["assumptions", "excluded"] {
                 printed.insert(key, at(&record, key, "the acceptance record")?.clone());
             }
-            let mut text = json::indented_in_order_by(&Value::Object(printed), 1);
+            let mut text = json::try_indented_in_order_by(&Value::Object(printed), 1)?;
+            text.try_reserve(1).map_err(|_| Refusal::unfit())?;
             text.push('\n');
             return Ok(Ended::Printed(text));
         }
@@ -321,7 +324,7 @@ fn commanded(
         &inputs_sha256,
         &judge_sha256,
     )?);
-    let text = hit_gate::render(&receipt);
+    let text = hit_gate::render(&receipt)?;
     match values.get("--output") {
         Some(output) if !output.is_empty() && output != OsStr::new("--") => {
             hit_gate::write_receipt(Path::new(output), &text)?;

@@ -25,7 +25,7 @@
 //! dropped. `judge` requires every residual to read zero. The retired bytes of the dropped reservations and the pool's
 //! waste are printed beside the residuals. [`witness`], [`residuals`] and
 //! [`persisted`] format the three lines each hardware case prints and the package profiles declare, in the shapes
-//! `scripts/recovery-packages.py` parses; `scripts/recovery-package-lines.json` holds one fixed instance of each
+//! the tools crate's `recovery_packages` library parses; `scripts/recovery-package-lines.json` holds one fixed instance of each
 //! line, which the formatters and the package judge's tests both read.
 
 use std::time::{Duration, Instant};

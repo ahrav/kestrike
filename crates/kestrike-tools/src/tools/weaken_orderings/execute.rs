@@ -22,8 +22,8 @@ use super::halt::Halt;
 use crate::json::Value;
 use crate::ownership::PathError;
 use crate::process::{
-    FIRST_PAUSE, GroupStop, GroupStopped, Interrupt, Leader, child_defaults, exit_code,
-    file_size_signal_default, handled_set, leader, stop_group,
+    Environment, FIRST_PAUSE, GroupStop, GroupStopped, Interrupt, Leader, child_defaults,
+    exec_last, exit_code, file_size_signal_default, handled_set, leader, stop_group,
 };
 use crate::python::round;
 
@@ -64,8 +64,15 @@ impl<'a> Launch<'a> {
 
 /// `with_defaults` makes the child reset each handled signal it catches to its default action, keep one
 /// it inherited ignored as ignored, unblock the three and take SIGXFSZ at its default before it runs its
-/// program.
-pub(super) fn with_defaults(command: &mut Command) {
+/// program, which it runs through the hook of [`exec_last`]. `environment` tells whether `command`'s
+/// environment was cleared, and the caller passes `command` with its program, arguments and
+/// environment set, directly ahead of its start.
+///
+/// # Errors
+///
+/// `with_defaults` returns the errors of [`exec_last`]. After an error `command` keeps the signal
+/// hook this call registered, so the caller drops the command.
+pub(super) fn with_defaults(command: &mut Command, environment: Environment) -> io::Result<()> {
     let handled = handled_set();
     // SAFETY: the hook runs in the forked child before `exec` and calls only `sigaction`, `sigprocmask`
     // and `signal`, which are async-signal-safe, on its own copy of an initialized set.
@@ -75,11 +82,17 @@ pub(super) fn with_defaults(command: &mut Command) {
             file_size_signal_default()
         });
     }
+    exec_last(command, environment)
 }
 
 /// `lead_session` makes the child lead a new session, and so a process group of its own, with the signals
-/// as [`with_defaults`] leaves them.
-fn lead_session(command: &mut Command) {
+/// as [`with_defaults`] leaves them, and run its program as [`with_defaults`] does.
+///
+/// # Errors
+///
+/// `lead_session` returns the errors of [`exec_last`]. After an error `command` keeps the session
+/// hook and the signal hook this call registered, so the caller drops the command.
+fn lead_session(command: &mut Command, environment: Environment) -> io::Result<()> {
     // SAFETY: the hook runs in the forked child before `exec` and calls only `setsid`, which is
     // async-signal-safe.
     unsafe {
@@ -90,7 +103,7 @@ fn lead_session(command: &mut Command) {
             Ok(())
         });
     }
-    with_defaults(command);
+    with_defaults(command, environment)
 }
 
 /// `stop` ends the process group that `child` leads: SIGTERM, then SIGKILL once the leader has exited,
@@ -170,12 +183,15 @@ fn supervised(
         .stdin(Stdio::inherit())
         .stdout(sink.try_clone()?)
         .stderr(sink);
-    if let Some(env) = env {
-        command.env_clear().envs(env.iter().cloned());
-    }
-    lead_session(&mut command);
-    let mut child = command
-        .spawn()
+    let environment = match env {
+        Some(env) => {
+            command.env_clear().envs(env.iter().cloned());
+            Environment::Cleared
+        }
+        None => Environment::Inherited,
+    };
+    let mut child = lead_session(&mut command, environment)
+        .and_then(|()| command.spawn())
         .map_err(|error| Halt::failed(format!("{}: {error}", program.to_string_lossy())))?;
     (launch.started)(&child);
     let waited = waited(child.id(), started.checked_add(deadline), launch.interrupt);

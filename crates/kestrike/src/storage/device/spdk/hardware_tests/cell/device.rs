@@ -106,10 +106,17 @@ pub(crate) fn unmarked<E>(
 pub(crate) fn started(
     cpus: Option<Cpus>,
 ) -> impl FnOnce(&Recorded) -> Result<Environment, Refused> {
+    initialized(cpus, Environment::initialize)
+}
+
+pub(crate) fn initialized<E, F>(
+    cpus: Option<Cpus>,
+    initialize: impl FnOnce(&EnvConfig<'_>) -> Result<E, F>,
+) -> impl FnOnce(&Recorded) -> Result<E, Refused> {
     move |nvme| {
         let core = cpus.ok_or_else(|| Refused::new("recovery-cpus"))?.owner();
         let allowed = [address(nvme.bdf())];
-        Environment::initialize(&EnvConfig {
+        initialize(&EnvConfig {
             core,
             hugepage_dir: Path::new(HUGEPAGES),
             allowed: &allowed,

@@ -40,6 +40,9 @@ SEEDED = {root: tuple(range(0x7900, 0x7904)) for root in loss_check.ROOTS}
 # From these three roots seed 0x7903 draws the trace of seed 0x7901, state for state, so each takes 0x7904 in its place.
 for _root in ("issued", "released", "failed"):
     SEEDED[_root] = (0x7900, 0x7901, 0x7902, 0x7904)
+# From the racing root seed 0x7901 draws a trace `left_out` names, a settling write that clears the spare it retired,
+# so that root takes 0x7904 in its place.
+SEEDED["racing"] = (0x7900, 0x7902, 0x7903, 0x7904)
 FREE = 20
 # `--timeout` defaults to `TIMEOUT` seconds per `quint run`.
 TIMEOUT = 300
@@ -119,7 +122,8 @@ REPLAY_RECIPES = {
     "replay_crashedAbandons": (_CREATED + ["lose(3)", 'begin(1, "abandon", 1)', "crash(1)"] + _op(1, "abandon", 1, 1)
                                + ["crash(1)"] + _op(1, "abandon", 1, 3)
                                + ["crash(1)"] + _op(1, "abandon", 1, 3) + ["unknown(1)"] + _op(1, "abandon", 1, 2)
-                               + ["crash(1)"] + _op(1, "abandon", 1, 4) + ["crash(1)"]),
+                               + ["crash(1)"] + _op(1, "abandon", 1, 4) + ["crash(1)"]
+                               + _op(1, "abandon", 1, 3) + ["crash(1)"]),
     "replay_crashedFlips": (_CREATED + ['begin(1, "flip", 1)', "crash(1)"] + _op(1, "flip", 1, 2) + ["crash(1)"]
                             + _op(1, "flip", 1, 3) + ["crash(1)"]
                             + _op(1, "flip", 1, 4) + ["crash(1)"] + _op(1, "flip", 1, 3) + ["crash(1)"]
@@ -149,6 +153,10 @@ REPLAY_RECIPES = {
                                  + _typed("retire", 1, 1, 2) + ["unknown(0)"] + _typed("retire", 1, 1, 1) + ["crash(0)"]
                                  + _typed("retire", 1, 1, 2) + ['typed("flip", 2, 3)', "crash(0)"]
                                  + _typed("flip", 2, 3, 1) + ["crash(0)"]),
+    "replay_typedFlipBesideSpare": loss_check.SPARED + _typed("flip", 1, 2, 1),
+    "replay_typedFlipOverOtherSpare": (["lose(2)"] + _op(2, "replacement", 2, 3) + _op(2, "create", 2, 3)
+                                       + ['call(2, "make", true)', "request(2)", "request(2)"] + _op(2, "flip", 2, 4)
+                                       + _typed("flip", 2, 1, 1)),
     "replay_unknownReceiptWrites": (_OPENED + ["impair(2)"] + _op(1, "create", 1, 1) + ["unknown(1)"]
                                     + _op(0, "release", 1, 2) + ["recover(2)"] + _op(1, "create", 1, 3)
                                     + ['call(1, "make", true)', "request(1)", "unknown(1)"] + _op(2, "create", 1, 2)
@@ -187,7 +195,9 @@ def left_out(states):
     read, follows its retired-state write and follows a volume read that finds the volume retired, in an abandon and
     in a typed retirement alike. A trace is left out where such a
     write changes what a later model step reads: an attach write while an abandon of that volume holds its volume
-    read and that abandon then sends a retirement write the model commits, a create's provision read of a provisioned volume whose attach is written, a retirement whose settling
+    read and that abandon then sends a retirement write the model commits, an attach write of a shard's first volume
+    while a flip of that shard holds its read of the volume it displaces and then sends a naming write of it the
+    model commits, a create's provision read of a provisioned volume whose attach is written, a retirement whose settling
     write fails because a shard write committed since its shard read, a settling write that clears the retired
     volume from the spare slot, and a settling write followed by a shard write of a flip of that shard that read the
     shard record before it."""
@@ -223,7 +233,8 @@ STATE = "lossCase::loss::st"
 
 def _attach_reason(states, at, attached):
     """Adds to `attached` the volume whose attach write the step at `at` makes, and names an abandon of it that holds
-    its volume read and then sends a retirement write the model commits."""
+    its volume read and then sends a retirement write the model commits, or a flip that displaces it, holds its read
+    of it and then sends a naming write of it the model commits."""
     pre, post = states[at - 1][STATE], states[at][STATE]
     ev = post["ev"]
     p, act, op, pc, res = ev["proc"], ev["act"], ev["op"], ev["pc"], ev["res"]
@@ -244,7 +255,28 @@ def _attach_reason(states, at, attached):
         if q != p and proc["op"] == "abandon" and proc["vol"] == attach and proc["pc"] in ("named", "retire") \
                 and _retires(states, at, q):
             return f"state {at}: the attach of volume {attach} precedes the retirement write of process {q}"
+        # The first volume of the model's shard `s` is volume `s`. A process holds a `dver` above 0 only in a flip,
+        # from its read of the volume it displaces until its naming write of that volume is acknowledged.
+        if proc["shard"] == attach and proc["dver"] > 0 and _displaces(states, at, q):
+            return f"state {at}: the attach of volume {attach} precedes the naming write of process {q}"
     return None
+
+
+def _displaces(states, at, q):
+    """Whether process `q`, after the step at `at` and before it leaves its flip, sends a naming write of the volume
+    it displaces that commits in the model: a write the model's condition admits, or a write with a lost reply that
+    changes the volume record."""
+    for index in range(at + 1, len(states)):
+        before, after = states[index - 1][STATE], states[index][STATE]
+        ev = after["ev"]
+        if ev["proc"] == q and ev["pc"] == "displace" and ev["act"] == "write":
+            return ev["res"] != "condition"
+        if ev["proc"] == q and ev["pc"] == "displace" and ev["act"] == "unknown":
+            vol = before["procs"][q]["shard"]
+            return after["vrecs"][vol] != before["vrecs"][vol]
+        if after["procs"][q]["op"] != "flip":
+            return False
+    return False
 
 
 def _retires(states, at, q):

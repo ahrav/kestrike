@@ -10,14 +10,13 @@ use std::net::{SocketAddr, ToSocketAddrs};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Instant;
 
+use kept_threads::Workers;
 use ureq::config::Config;
 use ureq::http::Uri;
 use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
 use ureq::unversioned::transport::{
     ConnectionDetails, Connector, DefaultConnector, NextTimeout, Transport,
 };
-
-use crate::workers::Workers;
 
 pub(crate) const LOOKUPS: usize = 4;
 
@@ -72,7 +71,7 @@ impl Connector<()> for Dial {
 /// waits for it until the time ureq allows has passed since the call. An
 /// IP-literal host resolves in place. A lookup refused because all
 /// `LOOKUPS` helpers are busy or because no helper may start while the
-/// process's orphans are at their bound (`workers::LIVE_ORPHANS`), a
+/// process's orphans are at their bound (`kept_threads::LIVE_ORPHANS`), a
 /// helper that cannot start, a lookup that fails and a wait that times out
 /// each return an `Unsent` error.
 #[derive(Debug)]

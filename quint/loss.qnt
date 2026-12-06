@@ -9,8 +9,11 @@
 /// reconciler or the operator may crash before any pending request of its step, the first one included; a request
 /// already sent stays committed. A volume record names the shard it belongs to, or none: the create under a receipt
 /// names the receipt's shard, a flip names its shard on the volume it activates and on the volume it displaces, and
-/// the retirement, the spare naming and the flip judge that name before they write. The operator also runs a step
-/// whose caller names the shard by hand (`typed`), the step that puts those judgments to another shard's volume.
+/// the retirement, the spare naming and the flip judge that name before they write. The record of a shard's first
+/// volume names none until a flip of its shard displaces it: shard 1's starts provisioned, the unused record
+/// `Reconciler::provision` leaves until the volume's first use, and shard 2's starts active. The operator also runs
+/// a step whose caller names the shard by hand (`typed`), the step that puts those judgments to another shard's
+/// volume.
 module loss {
   const BOUND: int
   /// A shard's replacement receipt for the generation after the first: the attempt, its phase (`open`, `issued`,
@@ -91,6 +94,13 @@ module loss {
   pure def done(res: str): Step = {p: IDLE, res: res}
   /// A shard's first volume, the one its shard record names active at generation 1 and its flip displaces.
   pure def first(shard: int): int = shard
+  /// The state the record of a shard's first volume starts in. Shard 1's reads provisioned: the unused record
+  /// `Reconciler::provision` leaves until the volume's first use, which the spare naming reads as unused and refuses
+  /// since it names no shard. Shard 2's reads active, a first volume in use.
+  pure def firstState(shard: int): int = if (shard == 1) PROVISIONED else ACTIVE
+  /// The state a flip's write leaves on the record of the volume it displaces: the higher of its state and active,
+  /// so a displaced volume never reads unused again.
+  pure def displacedState(state: int): int = if (state < ACTIVE) ACTIVE else state
   pure def other(shard: int): int = if (shard == 1) 2 else 1
   /// Whether a volume record that names `named` belongs to `shard`: the judgment of a retirement
   /// (RETIRE-UNDER-NAMED-SHARD) and of a spare naming (NAME-UNDER-NAMED-SHARD), which refuse a record that names
@@ -143,7 +153,8 @@ module loss {
   /// The store after the process's write commits. A flip write stores generation 2, the one after the generation 1
   /// its step's shard reread admits, whatever the stored record holds when the write commits. The create's volume
   /// record names the shard of its receipt; the flip's `fence` write names the flip's shard on the spare it
-  /// activates, and its `displace` write on the first volume it displaces; a retired-state write keeps the name.
+  /// activates, and its `displace` write names it on the first volume it displaces and leaves that record at or past
+  /// active; a retired-state write keeps the name.
   pure def committed(s: State, p: Proc): State =
     if (RWRITES.contains(p.pc)) {
       val r = receiptWrite(p)
@@ -159,7 +170,8 @@ module loss {
     else if (p.pc == "fence") {...s,
       vrecs: s.vrecs.set(p.vol, {...s.vrecs.get(p.vol), shard: p.shard, ver: p.vver + 1})}
     else if (p.pc == "displace") {...s,
-      vrecs: s.vrecs.set(first(p.shard), {...s.vrecs.get(first(p.shard)), shard: p.shard, ver: p.dver + 1})}
+      vrecs: s.vrecs.set(first(p.shard), {state: displacedState(s.vrecs.get(first(p.shard)).state), shard: p.shard,
+        ver: p.dver + 1})}
     else if (p.pc == "spare") {...s, shards: s.shards.set(p.shard, {...s.shards.get(p.shard), spare: p.vol, ver: p.sver + 1}),
       spares: s.spares.union(Set(activation(p, s.shards.get(p.shard))))}
     else {...s, shards: s.shards.set(p.shard, {g: 2, active: p.vol, spare: 0, ver: p.sver + 1}),
@@ -272,7 +284,7 @@ module loss {
     st' = {
       shards: SHARDS.mapBy(s => {g: 1, active: s, spare: 0, ver: 1}),
       rcpts: SHARDS.mapBy(_ => NONE),
-      vrecs: SHARDS.mapBy(_ => {state: ACTIVE, ver: 1, shard: 0}),
+      vrecs: SHARDS.mapBy(s => {state: firstState(s), ver: 1, shard: 0}),
       vols: SHARDS.mapBy(s => {shard: s, health: AVAILABLE}),
       hostLost: Set(), prov: Map(), next: 3, procs: PROCS.mapBy(_ => IDLE),
       issued: Set(), made: Set(), recorded: Set(), calls: Set(), spares: Set(), flips: Set(), retires: Set(),
@@ -302,8 +314,8 @@ module loss {
   }
   /// The operator starts a step whose caller names the shard by hand: the retirement of `vol` under `shard`, for a
   /// volume of the other shard or for the shard's own first volume once the control plane reported it lost, or the
-  /// flip steps under `shard` for the volume the other shard's receipt records as created. The step takes no
-  /// observation and carries no receipt.
+  /// flip steps under `shard` for the volume the other shard's receipt records as created or for the other shard's
+  /// first volume. The step takes no observation and carries no receipt.
   action typed(op: str, shard: int, vol: int): bool = {
     val theirs = receipts.get(other(shard))
     val started = {...IDLE, op: op, shard: shard, pc: if (op == "flip") "shard" else "volume", vol: vol}
@@ -311,7 +323,7 @@ module loss {
       processes.get(OPERATOR).op == "idle",
       op == "retire" implies (volumes.get(vol).shard != shard
         or (vol == first(shard) and volumes.get(vol).health == LOST)),
-      op == "flip" implies (theirs.phase == "created" and theirs.vol == vol),
+      op == "flip" implies ((theirs.phase == "created" and theirs.vol == vol) or vol == first(other(shard))),
       st' = {...st, procs: processes.set(OPERATOR, started),
         ev: {...envEvent("typed", shard), op: op, pc: started.pc, vol: vol}}
     }
@@ -510,7 +522,10 @@ module loss {
   /// displaced both name that shard.
   val flipNamesShard = SHARDS.forall(s => shardRecs.get(s).g > 1
     implies volRecs.get(first(s)).shard == s and volRecs.get(shardRecs.get(s).active).shard == s)
-  val ShardFromRecords = madeKeepsShard and flipNamesShard
+  /// Once a shard's generation moved, the record of the volume it displaced reads active or retired: the flip's
+  /// write that names the shard on it leaves it at or past active, whatever state it read.
+  val displacedLeftActive = SHARDS.forall(s => shardRecs.get(s).g > 1 implies volRecs.get(first(s)).state >= ACTIVE)
+  val ShardFromRecords = madeKeepsShard and flipNamesShard and displacedLeftActive
   /// Every committed retired-state write was made by a step given the shard the volume's record names.
   val retireNamesShard = retireWrites.forall(r => volRecs.get(r.vol).shard == r.shard)
   /// No volume that a shard record names active is retired.
@@ -620,6 +635,11 @@ module loss {
   val witnessRetireAbsent = ev.op == "retire" and ev.res == "absent"
   /// A typed flip step refuses to name spare a volume whose record names the other shard.
   val witnessSpareForeign = ev.op == "flip" and ev.pc == "volume" and ev.res == "foreign"
+    and volRecs.get(ev.vol).shard != 0
+  /// A typed flip step refuses to name spare an unused volume whose record names no shard: the other shard's first
+  /// volume, provisioned.
+  val witnessSpareUnnamed = ev.op == "flip" and ev.pc == "volume" and ev.res == "foreign"
+    and volRecs.get(ev.vol) == {state: PROVISIONED, ver: 1, shard: 0}
   /// A flip names its shard on the volume it displaces.
   val witnessDisplacedNamed = ev.act == "write" and ev.pc == "displace" and ev.res == "ok"
   /// A flip finds the volume it displaces named by the other reconciler's flip and owes it no write.

@@ -52,6 +52,10 @@ const SCRATCH_PREFIX: &str = "readiness-rerun-";
 /// `profiles.json` and `record.json`.
 const OUTPUT_PREFIX: &[u8] = b"output-";
 const RECORD_WHAT: &str = "the game-day judge's record";
+/// `JUDGED_RECORD_LIMIT` exceeds every file size, so the rerun reads its own record whole: the
+/// game-day judge that the rerun built from the checkout wrote the record into a directory of mode
+/// 0700 that the rerun made.
+const JUDGED_RECORD_LIMIT: u64 = u64::MAX;
 
 /// `rerun` runs the game-day judge on `evidence` under the parsed game-day `catalog`, null where the
 /// catalog is absent, and the parsed fault-injection `profiles`. `Ok` holds one of three objects:
@@ -249,8 +253,7 @@ pub fn judged_record(path: &Path) -> Option<Value> {
 
 fn parsed(path: &Path) -> Option<Value> {
     let what = Text::from(RECORD_WHAT);
-    // `Some(u64::MAX)` overrides the reader's default size limit, so the record is read whole.
-    let bytes = read_file(path, Form::Text, &what, Some(u64::MAX)).ok()?;
+    let bytes = read_file(path, Form::Text, &what, Some(JUDGED_RECORD_LIMIT)).ok()?;
     recovery_packages::parse(&bytes, &what).ok()
 }
 
@@ -460,13 +463,7 @@ fn started(
     environ::remove(&mut given, "SHELLOPTS");
     environ::check(&given).map_err(|error| cannot_start(&error.to_string()))?;
     let mut judge = git::command(&given, program);
-    // On Linux, the standard library builds the environment of a command with a recorded change from
-    // `std::env::vars_os` and those changes; a command with none inherits this process's raw
-    // environment block. The two removals record a change on every command, so a raw entry that
-    // `vars_os` skips, such as `=X`, stays out of the child.
     judge
-        .env_remove("BASH_ENV")
-        .env_remove("SHELLOPTS")
         .args(words)
         .arg("--fresh-build")
         .arg(&paths.build)
@@ -479,7 +476,7 @@ fn started(
         .stdin(Stdio::null())
         .stdout(cloned(out)?)
         .stderr(cloned(err)?);
-    let spawned = judge.spawn();
+    let spawned = git::ready(&mut judge).and_then(|judge| judge.spawn());
     // The command holds a descriptor of each output file; dropping it makes the two closes in
     // `inside` the last of each file in this process.
     drop(judge);

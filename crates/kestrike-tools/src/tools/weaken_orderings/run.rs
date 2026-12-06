@@ -17,60 +17,99 @@ use super::runner::{
     Checked, Failure, Runner, Runs, Source, json_path, os_of, recorded, replaying, text_of,
 };
 use crate::genmc::package_sources;
+use crate::git::REPOSITORY_VARIABLES;
 use crate::json::{self, Integer, Object, Text, Value};
 use crate::orderings::check::{CATALOG, Models, check_models, row_entries};
 use crate::orderings::sites::EXTERNAL;
 use crate::ownership::status;
 use crate::plants::{Gate, UNANNOUNCED};
 use crate::process::{
-    INTERRUPT, Interrupt, Interrupted, blocked, capture, install_handlers, refuse_ignored_sigchld,
+    Environment, INTERRUPT, Interrupt, Interrupted, blocked, capture, install_handlers,
+    refuse_ignored_sigchld,
 };
 use crate::production_text::blanked;
 use crate::python::{hexdigest, repr, returncode, str_of, truthy};
 use crate::text::{newlines, text};
 
 /// The paths whose difference from `HEAD` refuses a run: the tools crate, which holds the judgments the
-/// run makes, the build's configuration, the launcher and the workflow whose `STABLE` pin it builds
-/// with. The launcher builds the tool from the working tree, so these are the files a report's revision
-/// must name. A lane the run starts runs in the copy, which holds the tree of `HEAD` whatever the
-/// working tree holds.
-const JUDGING: [&str; 5] = [
+/// run makes, the build's configuration, the launcher, the workflow whose `STABLE` pin it builds
+/// with, and the root `Cargo.lock`, from which the launcher's locked build resolves the tool's
+/// dependencies. The launcher builds the tool from the working tree, so these are the files a
+/// report's revision must name. Each lane runs in the copy, which holds the tree of
+/// `HEAD` whatever the working tree holds.
+const JUDGING: [&str; 6] = [
     "crates/kestrike-tools",
     "Cargo.toml",
     ".cargo/config.toml",
     "scripts/tool.sh",
     ".github/workflows/agent-checks.yml",
+    "Cargo.lock",
 ];
 
 fn texts(items: &[Text]) -> String {
     repr(&listed(items))
 }
 
-/// `differs` holds where `git status` in `top` names a path of [`JUDGING`]: a change against `HEAD`,
-/// staged or not, or an untracked file that no ignore rule covers; a status that exits nonzero counts as
-/// a difference, and its standard error is written to `err`. Git reads each object as the repository
-/// stores it, as the copy's Git calls do.
+/// `differs` returns the clause that ends the refusal where a path of [`JUDGING`] in `top` differs
+/// from `HEAD`. `git status` names a change against `HEAD`, staged or
+/// not, and an untracked file that no ignore rule covers: the clause is empty. `git ls-files -v`
+/// tags an index entry marked assume-unchanged or skip-worktree, whose change that status passes
+/// over, with another letter than `H`: the clause names the first such path. A Git call that
+/// exits nonzero counts as a difference, and `differs` writes the call's standard error to `err`.
+/// `differs` returns `None` only when both Git calls succeed, `git status` emits nothing, and
+/// every nonempty `git ls-files -v` entry starts with `H `. Both calls run with the file-system
+/// monitor off, and the status compares each submodule's checked-out commit. Both calls pass
+/// `--work-tree=.` behind `-C top`, so they read `top` as the work tree whatever `core.worktree`
+/// of the repository's configuration names. Git reads
+/// each object as the repository stores it, as the copy's Git calls do.
 ///
 /// # Errors
 ///
-/// A recorded signal, or a status that cannot start or whose output cannot be read.
-fn differs(top: &Path, err: &mut impl Write) -> Result<bool, Halt> {
-    let mut git = Command::new("git");
-    git.args(["--no-optional-locks", "-C"])
-        .arg(top)
-        .args(["status", "--porcelain", "-z", "--untracked-files=all", "--"])
-        .args(JUDGING)
-        .env("GIT_NO_REPLACE_OBJECTS", "1");
-    with_defaults(&mut git);
-    let listed = capture(&mut git, &INTERRUPT)??;
-    if !listed.status.success() {
-        let _ = err.write_all(&listed.stderr);
-        let _ = err.flush();
+/// A recorded signal, or a Git call that cannot start or whose output cannot be read.
+fn differs(top: &Path, err: &mut impl Write) -> Result<Option<Text>, Halt> {
+    let mut listing = |args: &[&str]| -> Result<(bool, Vec<u8>), Halt> {
+        let mut git = Command::new("git");
+        git.args(["--no-optional-locks", "-c", "core.fsmonitor=false", "-C"])
+            .arg(top)
+            .arg("--work-tree=.")
+            .args(args)
+            .arg("--")
+            .args(JUDGING)
+            .env("GIT_NO_REPLACE_OBJECTS", "1");
+        with_defaults(&mut git, Environment::Inherited)?;
+        let listed = capture(&mut git, &INTERRUPT)??;
+        if !listed.status.success() {
+            let _ = err.write_all(&listed.stderr);
+            let _ = err.flush();
+        }
+        Ok((listed.status.success(), listed.stdout))
+    };
+    let all = "--ignore-submodules=none";
+    let (read, status) = listing(&["status", "--porcelain", "-z", "--untracked-files=all", all])?;
+    if !read || !status.is_empty() {
+        return Ok(Some(Text::new()));
     }
-    Ok(!listed.status.success() || !listed.stdout.is_empty())
+    let (read, entries) = listing(&["ls-files", "-v", "-z"])?;
+    let mut entries = entries.split(|byte| *byte == 0);
+    let marked = entries.find(|entry| !entry.is_empty() && !entry.starts_with(b"H "));
+    Ok(match marked {
+        _ if !read => Some(Text::new()),
+        Some(entry) => {
+            let path = entry.get(2..).unwrap_or(entry);
+            let path = Text::from_os(std::os::unix::ffi::OsStrExt::from_bytes(path)).repr();
+            Some(text!(
+                ": the index entry of ",
+                path,
+                " is marked to be skipped"
+            ))
+        }
+        None => None,
+    })
 }
 
-/// `checked_work` refuses a work directory inside the checkout, `top` resolved, which the refusal names;
+/// `checked_work` refuses a start when any [`REPOSITORY_VARIABLES`] entry is set,
+/// regardless of its value; a
+/// work directory inside the checkout, `top` resolved, which the refusal names;
 /// one that cannot be listed; one that is not empty; a checkout whose judging paths differ from `HEAD`,
 /// with Git's standard error on `err` where its status fails; and a work directory that cannot hold the
 /// copy, in that order, and then makes `work/copy` and `work/evidence`.
@@ -79,6 +118,12 @@ fn differs(top: &Path, err: &mut impl Write) -> Result<bool, Halt> {
 ///
 /// Each refusal above, `top` that cannot be resolved, or a status that cannot run, as [`differs`] says.
 fn checked_work(top: &Path, work: &Path, err: &mut impl Write) -> Result<(), Halt> {
+    let set = |name: &&str| std::env::var_os(name).is_some();
+    let set: Vec<&str> = REPOSITORY_VARIABLES.into_iter().filter(set).collect();
+    if !set.is_empty() {
+        let effect = " would point the run's Git commands at another repository or index";
+        return Err(Halt::stop(2, text!(set.join(", "), effect, "; unset them")));
+    }
     let resolved = crate::paths::resolve(top).map_err(Halt::failed)?;
     if work.starts_with(&resolved) {
         return Err(Halt::stop(
@@ -117,12 +162,13 @@ fn checked_work(top: &Path, work: &Path, err: &mut impl Write) -> Result<(), Hal
         }
         Ok(false) => {}
     }
-    if differs(top, err)? {
+    if let Some(marked) = differs(top, err)? {
         return Err(Halt::stop(
             2,
             text!(
                 texts(&JUDGING.map(Text::from)),
-                " differ from HEAD, so the report's revision would not name the code that judged it"
+                " differ from HEAD, so the report's revision would not name the code that judged it",
+                marked
             ),
         ));
     }
@@ -486,8 +532,12 @@ impl Report {
 
 /// `captured_text` runs `command`, killing it on a signal recorded in `interrupt`, and returns its exit
 /// code and its standard output as UTF-8.
-fn captured_text(command: &mut Command, interrupt: &Interrupt) -> Result<(i32, String), Halt> {
-    with_defaults(command);
+fn captured_text(
+    command: &mut Command,
+    environment: Environment,
+    interrupt: &Interrupt,
+) -> Result<(i32, String), Halt> {
+    with_defaults(command, environment)?;
     let output = capture(command, interrupt)??;
     let text = String::from_utf8(output.stdout).map_err(Halt::failed)?;
     Ok((returncode(output.status), text))
@@ -695,10 +745,11 @@ fn checked_catalog(
         } else {
             member("error")
         };
-        return Err(Halt::stop(
-            2,
-            text!("check refuses the copy's catalog: ", str_of(&shown)),
-        ));
+        let mut reason = text!("check refuses the copy's catalog: ", str_of(&shown));
+        if let Value::String(stop) = member("stop") {
+            reason = text!(reason, "; stop: ", stop.repr());
+        }
+        return Err(Halt::stop(2, reason));
     }
     let seen = reads.seen.into_inner();
     let source = match seen.get(CATALOG) {
@@ -778,7 +829,7 @@ fn run(
         .current_dir(&runner.copy)
         .env_clear()
         .envs(lane_env(&runner.environ, work, &runner.pins));
-    let (code, listed) = captured_text(&mut tree, launch.interrupt)?;
+    let (code, listed) = captured_text(&mut tree, Environment::Cleared, launch.interrupt)?;
     let words = Text::from(listed.as_str()).split();
     let resolved = match (code, words.get(1)) {
         (0, Some(version)) => version.clone(),
@@ -806,7 +857,7 @@ fn run(
     );
     let mut rustc = Command::new("rustc");
     rustc.args([stable.as_str(), "--version"]);
-    let (_, version) = captured_text(&mut rustc, launch.interrupt)?;
+    let (_, version) = captured_text(&mut rustc, Environment::Inherited, launch.interrupt)?;
     pins.insert("rustc", Value::String(Text::from(version.as_str()).strip()));
     pins.insert("host", Value::String(machine()?));
     pins.insert("cpus", cpus());

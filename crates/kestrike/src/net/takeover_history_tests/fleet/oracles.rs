@@ -5719,7 +5719,8 @@ pub(crate) fn successive_verdict(report: &super::Report) -> Option<Verdict> {
 /// an unnamed host (`Ending::Unnamed`) with no command, after a read of the volume record and of its shard's record
 /// whose reply names H0 in no role and is the version, whole and at the store version the store acknowledged its
 /// write at, that a takeover of its shard on another host wrote by one bump through the lineage preempt
-/// ([`bumped_once`]), whose returned target the shard's record ends at; in a
+/// ([`bumped_once`]), from a record that names the takeover's host standby under its returned target's generation
+/// ([`admitted`]), whose returned target the shard's record ends at; in a
 /// stopped-successor cell, a takeover refused at its stopped command after its compare-and-swap, with a restart on its
 /// host that returned a tenure as s2's next incarnation in the log; and in the third-host cell, s2's activations in
 /// order: its boot tenure, then the tenure of each of two takeovers that served by one bump through the lineage
@@ -5975,7 +5976,9 @@ pub(crate) fn successive_witnesses(
             });
             // Each wait's own read of its shard's record returned the version, at the store version the store
             // acknowledged its write at, that a takeover of its shard on another host wrote by one bump through the
-            // lineage preempt, and the shard's record ends at the target that takeover returned.
+            // lineage preempt, and the shard's record ends at the target that takeover returned. The record that
+            // takeover read, the last version at the count it read and the one the first reply to its own read carried
+            // whole, names its host standby under that target's generation.
             let ended = |shard: u32| end_of(shard).map(crate::failover::retire::Target::of);
             let after = !taken.is_empty()
                 && restarted == taken
@@ -5985,9 +5988,16 @@ pub(crate) fn successive_witnesses(
                         let served = bumped_once(taker, stopped_commands(true));
                         let bound =
                             served.is_some_and(|(_, target)| Some(target) == ended(of.shard));
+                        let admitted =
+                            served.is_some_and(|(_, target)| admitted(report, taker, target));
                         let read = served.is_some_and(|(_, target)| read_bump(of, taker, target))
                             && taker.round <= of.round;
-                        taker.shard == of.shard && taker.takeover && taker.host != old && bound && read
+                        taker.shard == of.shard
+                            && taker.takeover
+                            && taker.host != old
+                            && bound
+                            && admitted
+                            && read
                     });
                     // Each of the wait's two role reads is one no outage stopped: its row counts more reads than
                     // stopped requests.

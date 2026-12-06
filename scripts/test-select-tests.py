@@ -119,10 +119,9 @@ FLEET_JUDGED = {name: group for group in FLEET_SCENARIOS_ROW["judged"] for name 
 # The outcome a run line of each hostile catalog entry carries, from its profile to its reached situations: the verdicts
 # the row's hostile table names for it, in their order, each with the word its run prints, and the credit and the
 # count of situations the table declares. Every verdict of a store-kill run passes; the foreign registrant's run fails
-# `volume kept` by its credit and leaves `untouched shards` unrun.
+# `volume kept` by its credit and passes every other verdict its line names.
 FLEET_FLIP = "FAIL [a recovery requested a flip with no volume lost] at 1 requests"
-FLEET_FOREIGN_WORDS = {"volume kept": FLEET_FLIP,
-                       "untouched shards": "unrun [no request reached an untouched shard during a recovery]"}
+FLEET_FOREIGN_WORDS = {"volume kept": FLEET_FLIP}
 FLEET_HOSTILE = {
     name: f"profile {outcome['profile']}: "
           + "; ".join(f"{verdict} {FLEET_FOREIGN_WORDS.get(verdict, 'pass') if name == 'foreign' else 'pass'}"
@@ -1043,15 +1042,25 @@ class SelectTests(unittest.TestCase):
                          (CREDIT_MODEL_TESTS, CREDIT_MODEL_TESTS, 0))
 
     def test_each_loom_module_key_filters_only_its_own_module(self):
-        source = ROOT / "crates/kestrike/src"
-        names = set()
-        for path in source.rglob("*.rs"):
-            names.update(path.relative_to(source).with_suffix("").parts)
-            names.update(re.findall(r"\b(?:mod|fn)\s+(\w+)", path.read_text(encoding="utf-8")))
+        """A module's key is the lane's test filter, so within the crate whose library the module's entry
+        declares, the one crate of the inventory that holds that target, no other module or fn name holds it."""
+        def names_of(crate):
+            source = ROOT / "crates" / crate / "src"
+            names = set()
+            for path in source.rglob("*.rs"):
+                names.update(path.relative_to(source).with_suffix("").parts)
+                names.update(re.findall(r"\b(?:mod|fn)\s+(\w+)", path.read_text(encoding="utf-8")))
+            return names
+
+        names = {}
         for module, declared in INVENTORY["loom"].items():
             with self.subTest(module=module):
+                crates = [crate for crate, held in INVENTORY["ordinary"].items() if declared["target"] in held["targets"]]
+                self.assertEqual(len(crates), 1, (declared["target"], crates))
+                held = names.setdefault(crates[0], names_of(crates[0]))
                 self.assertTrue(all(f"::{module}::" in f"::{name}" for name in declared["tests"]), declared["tests"])
-                self.assertEqual(sorted(name for name in names if module in name), [module])
+                self.assertEqual(sorted(name for name in held if module in name), [module])
+        self.assertEqual(set(names), {"kestrike", "kept-threads"})
 
     def test_a_loom_ignore_row_is_keyed_by_module(self):
         name = "storage::credit_model::dropping_both_fences_hides_a_credit"
@@ -1626,10 +1635,10 @@ class SelectTests(unittest.TestCase):
                 interpreted[(name, re.sub(r"\\(.)", r"\1", cause))] += 1
         self.assertEqual(unexplained, [], "cfg_attr(miri, ignore) attributes without cause text on a test fn")
         # Under the interpreter a test keeps its ordinary ignore text, which takes precedence over a miri attribute.
-        kestrike = {row["id"].rsplit("::", 1)[-1]: row["cause"] for row in REGISTRY["rows"] if row["cfg"] == "ordinary" and row["target"] == "kestrike"}
+        kestrike = {(row["id"].rsplit("::", 1)[-1], row["cause"]) for row in REGISTRY["rows"] if row["cfg"] == "ordinary" and row["target"] == "kestrike"}
         effective = Counter(interpreted)
         for (name, cause), count in source.items():
-            if kestrike.get(name) == cause:
+            if (name, cause) in kestrike:
                 effective[(name, cause)] += count
         for cfg, expected in (("ordinary", source), ("miri", effective)):
             cfgs = (cfg, "loom", "asan") if cfg == "ordinary" else (cfg,)
@@ -1884,6 +1893,7 @@ class SelectTests(unittest.TestCase):
         cell_path = "storage::device::spdk::hardware_tests::cell::"
         measure = f"{cell_path}measure::measure"
         cases = [measure] + [f"{cell_path}commands::{case}" for case in ("owner", "start", "stop", "fill", "check")]
+        cases += [f"{cell_path}binding::kinds::{case}" for case in ("measure", "owner", "start", "stop")]
         required = {(cfg, "kestrike", case) for case in cases for cfg in ("miri", "ordinary")}
         cell = [row for row in REGISTRY["rows"] if "::hardware_tests::cell::" in row["id"]]
         self.assertEqual({(row["cfg"], row["target"], row["id"]) for row in cell}, required)
@@ -1904,6 +1914,29 @@ class SelectTests(unittest.TestCase):
         self.assertFalse(held(moved))
         self.assertFalse(held(rows + [dict(second[0], **{"class": "hardware-privileged"})]))
         self.assertEqual(self.with_registry(self.registry(lambda rows: None))[0], 0)
+
+        files = {"measure": "measure.rs", "commands": "commands.rs", "binding::kinds": "binding/kinds.rs"}
+        directory = ROOT / "crates/kestrike/src/storage/device/spdk/hardware_tests/cell"
+
+        def misattributed(rows):
+            wrong = []
+            for row in rows:
+                if "::hardware_tests::cell::" not in row["id"]:
+                    continue
+                module, name = row["id"][len(cell_path):].rsplit("::", 1)
+                text = (directory / files[module]).read_text(encoding="utf-8")
+                own = [re.sub(r"\\(.)", r"\1", cause) for cause, found in IGNORE_ATTRIBUTE.findall(text) if found == name]
+                if own != [row["cause"]]:
+                    wrong.append((row["cfg"], row["id"]))
+            return sorted(wrong)
+
+        self.assertEqual(misattributed(rows), [])
+        pair = (f"{cell_path}commands::owner", f"{cell_path}binding::kinds::owner")
+        cause = {row["id"]: row["cause"] for row in rows if row["id"] in pair and row["cfg"] == "ordinary"}
+        self.assertEqual(len(set(cause.values())), 2)
+        swapped = [dict(row, cause=cause[pair[1 - pair.index(row["id"])]]) if row["id"] in pair else row for row in rows]
+        self.assertTrue(held(swapped))
+        self.assertEqual(misattributed(swapped), sorted((cfg, case) for case in pair for cfg in ("miri", "ordinary")))
 
     def test_a_row_with_two_classes_or_an_unknown_class_fails(self):
         def second_class(rows):
@@ -2938,11 +2971,11 @@ class SelectTests(unittest.TestCase):
         unrun, flip = "credit unrun [a hostile profile earns no credit]", f"credit {FLEET_FLIP}"
         self.assertEqual(FLEET_SCENARIOS_ROW["hostile"]["foreign"]["credit"], FLEET_FLIP)
         # The verdicts the table names for the two regressed-read entries; the two restart entries hold the first four,
-        # and the foreign registrant's entry holds `settle or blocker` as well.
+        # and the foreign registrant's entry holds those four and `settle or blocker`.
         store_kill = ["one owner per tenure", "volume kept", "retained set", "host share", "untouched shards"]
         for name, verdicts in (("page-regressed", store_kill), ("record-regressed", store_kill),
                                ("restart-lost-write", store_kill[:4]), ("restart-stale-current-read", store_kill[:4]),
-                               ("foreign", [*store_kill[:3], "settle or blocker", *store_kill[3:]])):
+                               ("foreign", [*store_kill[:3], "settle or blocker", store_kill[3]])):
             self.assertEqual(FLEET_SCENARIOS_ROW["hostile"][name]["verdicts"], verdicts)
         paused = FLEET_JUDGED["zone-paused"]["situations"]
 
@@ -2985,6 +3018,9 @@ class SelectTests(unittest.TestCase):
             ("a foreign run that keeps its volume", edited(" foreign root 3 ", f"volume kept {FLEET_FLIP}", "volume kept pass"),
              f"foreign root 3 fails no verdict, not by its credit {FLEET_FLIP}"),
             ("a foreign run short of its witness", edited(" foreign root 3 ", "situations 1 of 1", "situations 0 of 1"), None),
+            # A foreign run's line is a member only with every verdict but `volume kept` passed.
+            ("a foreign run with an unrun verdict",
+             edited(" foreign root 4 ", "host share pass", "host share unrun [no recovery charged its share]"), None),
             # The member expression accepts each of the five hostile lines below, so the judge alone refuses it: the
             # line names other verdicts than the row's hostile table holds for its scenario, or fails a verdict at
             # another place than its credit names.

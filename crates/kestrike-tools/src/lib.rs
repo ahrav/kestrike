@@ -20,8 +20,12 @@ pub mod gameday;
 pub mod genmc;
 pub mod git;
 #[cfg(target_os = "linux")]
+pub mod guest_binder;
+#[cfg(target_os = "linux")]
 pub mod hardware_host;
 pub mod hardware_lane;
+#[cfg(target_os = "linux")]
+pub mod hardware_run;
 #[cfg(test)]
 mod heap;
 #[cfg(target_os = "linux")]
@@ -53,11 +57,13 @@ pub mod process;
 mod process_support;
 pub mod production_text;
 pub mod python;
+pub mod qualified_envelope;
 #[cfg(target_os = "linux")]
 pub mod readiness;
 #[cfg(target_os = "linux")]
 pub mod recovery_packages;
 pub mod red_green;
+pub mod research_artifacts;
 #[cfg(test)]
 mod restart;
 pub mod rust_text;

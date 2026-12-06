@@ -10,7 +10,8 @@
 //! object of the manifest at [`MANIFEST`], so every lane receipt's `manifest_sha256` binds the
 //! protocol it ran under, and `judge` credits a run only through
 //! [`crate::hardware_lane::judge_profile`] under the current manifest digest. For a help request,
-//! [`run`] prints the help text and returns 0, the manifest unread and each file as it was. For
+//! [`run`] returns 0 once it has written the help text, the manifest unread and each file as it
+//! was. For
 //! any other arguments that parse, [`run`] first reads the manifest with [`read_document`], which
 //! checks the whole manifest with [`crate::hardware_lane::check_manifest`]. `check` checks the
 //! qualification with [`check`] and prints the open items that keep a judgment from passing.
@@ -29,12 +30,22 @@
 //!
 //! The gate receipt holds the envelope [`ENVELOPE`], `manifest_sha256`, `campaign_sha256`,
 //! `judge_sha256`, the campaign id, revisions and seed, the open items, the cell results as
-//! `cells`, the pacing selection, the recovery result, the preservation handoff when there is one,
-//! and the verdict. `cells` keys a cell's result by its workload, phase and share joined by `/`,
-//! the declared cells first, and a cell whose key an earlier cell holds replaces that result for
-//! the receipt and for every rule below that reads the results. A cell judged run by run lists, as
-//! `bound`, the host instances and volumes of each run [`admit`] returned before the cell's first
-//! refusal, and, where its judgment returns, the run ids and samples digests it admitted as `runs`.
+//! `cells`, the campaign's own reasons as `reasons` (its blocker, each repeated run identity, the
+//! cells on another identity and each safety gap), the pacing selection, the recovery result, the
+//! preservation handoff when there is one, and the verdict. `cells` keys a cell's result by its
+//! workload, phase and share joined by `/`. [`judge`] inserts the declared cells' results first and
+//! the results for cells outside the manifest next; the written receipt sorts its keys. A later
+//! cell with the same key replaces the earlier result, and the receipt and every rule below that
+//! reads the results use the replacement. The verdict of a declared cell outside the pacing phase
+//! enters the campaign's verdicts before that replacement and stays there, and the outside cell adds
+//! its own `inconclusive`.
+//!
+//! A cell judged run by run lists, as `bound`, the host instances and volumes bound from each run
+//! [`admit`] returned, up to the cell's first refusal: a run whose predecessor check then refuses it
+//! is bound, and a role-binding fault keeps the ids bound before the faulting role. The cell lists
+//! the run ids and samples digests as `runs` where every run is admitted and the cell's judgment
+//! returns; a refusal that follows a run's admission, as a wrong predecessor or two runs that hold
+//! the same sample lines, leaves `runs` out.
 //! [`judge`] records the `campaign_sha256` and `judge_sha256` its caller passes, null for an absent
 //! campaign digest. [`run`] passes the SHA-256 of the campaign file's bytes and the hit gate
 //! judge's build-time digest, [`crate::judges::digest`] of `hit_gate`: the SHA-256 of one line per
@@ -46,8 +57,7 @@
 //! The campaign file is a JSON object the campaign driver writes. Receipts bind the campaign id,
 //! revisions and runs; the safety object is the driver's own statement, which [`safety_gaps`]
 //! checks for completeness, for consistency with the campaign id, and against the host instances
-//! and volumes the admitted runs' receipts bind. The ids in `bound` are those of the runs [`admit`]
-//! returns ahead of a cell's first refusal, in the cells judged run by run. Which ids are standing,
+//! and volumes the admitted runs' receipts bind. Which ids are standing,
 //! and the object's teardown and residue lists, come from the driver's declaration.
 //!
 //! - `campaign`: `hit-gate-` and the seed in 16 hexadecimal digits, as [`campaign_id`] writes it
@@ -117,10 +127,15 @@
 //! PCI functions and ENI address, and the runs share the toolchain and the client plan, the runs of
 //! each revision one dependency set, and every run must have built under the qualification's
 //! `build_environment`, which pins the Cargo profile's optimization level ([`OPT_LEVEL`]). The
-//! cells that admit their runs must match on each role's host instance, volumes, PCI functions and
-//! ENI address, on the toolchain and on each revision's dependency set across the campaign; where
-//! the admitted cells differ in any of them, the campaign gains a reason and an `inconclusive`
-//! verdict.
+//! cells whose judgment returns, each with every run admitted, must match on each role's host
+//! instance, volumes, PCI functions and ENI address, on the toolchain and on each revision's
+//! dependency set across the campaign; where they differ in any of them, the campaign gains a
+//! reason and an `inconclusive` verdict. A cell refused after its runs are admitted, as one whose
+//! two runs hold the same sample lines, carries no identity, and the comparison passes over it. A
+//! role named `toolchain` takes each run's toolchain entry, so the runs of a cell and the cells of the
+//! campaign match where they differ in the displaced toolchain. The revisions' dependency digests take
+//! the entry of a role named `dependencies` in the cell's identity, so cells match where they differ
+//! in that role's hardware, which the runs of one cell still compare.
 //!
 //! # The latencies
 //!
@@ -141,10 +156,11 @@
 //! probability at most 1 / (null_blocks + 1), and [`check`] holds the protocol's `band_coverage` to
 //! at most null_blocks / (null_blocks + 1). The band applies to the candidate blocks on the
 //! assumption that they share the null blocks' noise: it is the campaign's measured A/A spread,
-//! which correlated EBS tails can exceed. The comparison passes when every candidate block's d plus
-//! the band is at most the tolerance, fails when every candidate block's d minus the band exceeds
-//! it, and is inconclusive otherwise, when the band itself exceeds the tolerance, or when a
-//! declared block is missing.
+//! which correlated EBS tails can exceed. The comparison is inconclusive where a declared block is
+//! missing, where the count of null or of candidate contrasts differs from its declared count, where
+//! there is no band, or where the band exceeds the tolerance. Otherwise it passes when every
+//! candidate block's d plus the band is at most the tolerance, fails when every candidate block's d
+//! minus the band exceeds it, and is inconclusive for any other spread.
 //!
 //! # The verdict
 //!
@@ -174,8 +190,11 @@
 //! requires the manifest's recovery object, which predeclares its bounds, to name its blocker, and
 //! [`judge`] writes that blocker as the recovery result's reason and adds an `inconclusive`
 //! verdict. A failed preservation qualification makes the verdict `handoff` whatever was measured.
-//! A missing declared cell or any absent evidence leaves its cell `inconclusive`, and a safety gap
-//! adds a reason and an `inconclusive` verdict. [`worst`] combines the verdicts: `handoff`, then
+//! A missing declared cell is `inconclusive`. A cell with a missing block and no generator-limited
+//! run fails where
+//! the candidate arm breaches a ceiling or the non-hit bound, and absent evidence leaves the cell
+//! `inconclusive` where no candidate bound fails. A safety gap adds a reason and an `inconclusive`
+//! verdict. [`worst`] combines the verdicts: `handoff`, then
 //! `fail`, then `inconclusive`, and `pass` only where there is a verdict and every one is `pass`.
 
 mod admission;

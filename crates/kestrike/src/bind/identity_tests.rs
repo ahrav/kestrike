@@ -1,5 +1,6 @@
 //! Controller resolution and the in-use checks over a fixture host tree.
 
+use std::array;
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
@@ -13,7 +14,8 @@ use std::thread;
 use std::time::Duration;
 
 use super::fixture::{
-    BDF, Fixture, TRACER, VOLUME, hold_readers, hold_ring, make_fifo, release, ring_info,
+    BDF, Fixture, TRACER, VOLUME, hold_readers, hold_ring, inotify_premise, make_fifo, release,
+    ring_info,
 };
 use super::host::Host;
 use super::identity::{Controller, ControllerIdentity, IdentityError};
@@ -2357,10 +2359,9 @@ pub(super) const BURST: usize = 8;
 /// exits.
 pub(super) fn burst() {
     thread::scope(|short| {
-        let started = (0..BURST)
-            .map(|_| short.spawn(|| drop(fs::File::open("/proc/self/stat"))))
-            .collect();
-        joined(started, || ());
+        let mut started: [_; BURST] =
+            array::from_fn(|_| Some(short.spawn(|| drop(fs::File::open("/proc/self/stat")))));
+        joined(&mut started, || ());
     });
 }
 
@@ -4395,7 +4396,11 @@ fn check_beside_a_moving_backstore(moves: bool) -> BackstoreCheck {
 
     // SAFETY: the call takes no pointer.
     let watch = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
-    assert!(watch >= 0);
+    assert!(
+        watch >= 0,
+        "{}",
+        inotify_premise(io::Error::last_os_error())
+    );
     let add = |path: &Path, mask: u32| {
         let path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
         // SAFETY: `path` is a NUL-terminated string that outlives the call.
@@ -5839,7 +5844,11 @@ fn read_beside_a_moving_ring(moves: bool, early_holds: bool) -> RingReading {
 
     // SAFETY: the call takes no pointer.
     let watch = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
-    assert!(watch >= 0);
+    assert!(
+        watch >= 0,
+        "{}",
+        inotify_premise(io::Error::last_os_error())
+    );
     let add = |path: &Path, mask: u32| {
         let path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
         // SAFETY: `path` is a NUL-terminated string that outlives the call.
@@ -6563,7 +6572,11 @@ fn check_beside_a_moving_export(moves: bool) -> ExportCheck {
 
     // SAFETY: the call takes no pointer.
     let watch = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
-    assert!(watch >= 0);
+    assert!(
+        watch >= 0,
+        "{}",
+        inotify_premise(io::Error::last_os_error())
+    );
     let add = |path: &Path, mask: u32| {
         let path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
         // SAFETY: `path` is a NUL-terminated string that outlives the call.
@@ -7389,7 +7402,7 @@ fn fail_directory_reads() {
         k,
     };
     // The system call's number is the first word of `seccomp_data`.
-    let mut filter = [
+    let filter = [
         statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0),
         statement(
             libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K,
@@ -7399,30 +7412,7 @@ fn fail_directory_reads() {
         statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW),
         statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ERRNO | libc::EIO as u32),
     ];
-    let program = libc::sock_fprog {
-        len: filter.len() as u16,
-        filter: filter.as_mut_ptr(),
-    };
-    let (set, unused): (libc::c_ulong, libc::c_ulong) = (1, 0);
-    let (mode, flags): (libc::c_long, libc::c_long) = (libc::SECCOMP_SET_MODE_FILTER.into(), 0);
-    let address = (&raw const program) as usize as libc::c_long;
-    // SAFETY: `PR_SET_NO_NEW_PRIVS` takes only scalar arguments.
-    let unprivileged =
-        unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, set, unused, unused, unused) };
-    assert_eq!(
-        unprivileged,
-        0,
-        "premise: this thread sets no_new_privs: {}",
-        io::Error::last_os_error()
-    );
-    // SAFETY: the kernel copies the filter `program` points at during the call.
-    let installed = unsafe { libc::syscall(libc::SYS_seccomp, mode, flags, address) };
-    assert_eq!(
-        installed,
-        0,
-        "premise: this thread installs a seccomp filter: {}",
-        io::Error::last_os_error()
-    );
+    crate::seccomp::install(&filter, 0);
 }
 
 /// `resolve` returns `Err(IdentityError::Unverifiable("controllers"))` when the controller listing opens and its

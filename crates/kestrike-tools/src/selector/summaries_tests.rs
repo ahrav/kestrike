@@ -1,3 +1,9 @@
+//! These tests check `parse_summaries` and `target_of` against the rows of `summaries_recorded.json`,
+//! whose first member names the commit, the interpreter's release and the machine. Each row of
+//! `parse_summaries` holds a run's text and the script's result: the targets with their summaries, a
+//! refusal's code and reason, or the class of the exception raised. Each row of `target_of` holds a line
+//! and the target the script returned. `STATED` names the rows where the library's result is its own.
+
 use std::sync::LazyLock;
 
 use super::{EXECUTION_MISMATCH, Error, Summary, parse_summaries, target_of};
@@ -13,7 +19,14 @@ const HEADER: &str =
     "     Running unittests src/lib.rs (target/debug/deps/kestrike-b42c7cc1393e6040)";
 
 /// `STATED` lists the rows whose library result differs from the script's by a stated difference.
-const STATED: [&str; 9] = [
+const STATED: [&str; 16] = [
+    "ignored of 4301 digits",
+    "filtered of 4301 digits",
+    "passed of 4301 digits that open with zeros",
+    "4301 digits, then a marker",
+    "ignored sums past 4300 digits",
+    "filtered sums past 4300 digits",
+    "failed and filtered sum past 4300 digits",
     "later digit",
     "surrogate in a name",
     "surrogate in a header",
@@ -402,6 +415,10 @@ fn a_count_of_4300_digits_is_read_and_one_of_4301_is_a_fault_where_the_script_ra
         ("passed of 4301 digits", "passed"),
         ("failed of 4301 digits", "failed"),
         ("sum past 4300 digits, then 4301 digits", "failed"),
+        ("ignored of 4301 digits", "ignored"),
+        ("filtered of 4301 digits", "filtered"),
+        ("passed of 4301 digits that open with zeros", "passed"),
+        ("4301 digits, then a marker", "passed"),
     ] {
         assert_eq!(*text_of(at(script(name), "raised")), "ValueError");
         let sentence = format!(
@@ -432,6 +449,26 @@ fn a_sum_past_4300_digits_is_a_fault_where_the_script_holds_it() {
             "the passed count in kestrike sums past 4300 digits"
         )))
     );
+    for (name, keys) in [
+        ("ignored sums past 4300 digits", &["ignored"][..]),
+        ("filtered sums past 4300 digits", &["filtered"]),
+        (
+            "failed and filtered sum past 4300 digits",
+            &["failed", "filtered"],
+        ),
+    ] {
+        for key in keys {
+            let held = at(script_summary(name, &Text::from("kestrike")), key);
+            assert_eq!(*text_of(at(held, "text")), sum.as_str(), "{name}");
+            assert_eq!(*at(held, "digits"), Value::Integer(count(4301)), "{name}");
+        }
+        let sentence = format!("the {} count in kestrike sums past 4300 digits", keys[0]);
+        assert_eq!(
+            parse_row(name),
+            Err(Error::Fault(Text::from(sentence))),
+            "{name}"
+        );
+    }
     let two = "two sums past 4300 digits under two targets";
     script_summary(two, &Text::from("tools"));
     let found = parse_row(two);

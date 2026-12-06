@@ -240,11 +240,21 @@ target_dir() {
   export CARGO_TARGET_DIR="$HOME/.cache/kestrike-target/$CACHE_KEY${1:+-$1}"
 }
 
+# Runs a command with its output in the evidence file of the step's name. Behind the command it writes one line to
+# the lane's output, which a job's log keeps: the step's name and the whole seconds the command took, and where
+# the command is `deadline`, the limit it ran under. A deadline holds a multiple of its step's measured run on the
+# runner class that runs the lane, and these lines are that measure for the runner of the job. A command that
+# fails states its seconds ahead of the last lines of its file.
 step() {
-  local name=$1 code
+  local name=$1 code=0 began=$SECONDS limit=
   shift
-  "$@" > "$EVIDENCE/$name.txt" 2>&1 || {
-    code=$?
+  if [ "$1" = deadline ]; then
+    limit=$2
+    [ "$limit" != --drain ] || limit=$3
+  fi
+  "$@" > "$EVIDENCE/$name.txt" 2>&1 || code=$?
+  echo "$name took $((SECONDS - began)) s${limit:+ of its $limit deadline}"
+  [ "$code" -eq 0 ] || {
     [ "$code" -ne 124 ] || printf '124\n' > "$EVIDENCE/exit.txt"
     tail -n 40 "$EVIDENCE/$name.txt"
     fail "$name failed; see $name.txt in the evidence"
@@ -606,22 +616,35 @@ print(lane["arch"], " ".join(lane["features"]))' "$lane")
   qualified "$lane"
 }
 
+# The crate whose library holds the Loom module: the one crate of the
+# inventory whose ordinary targets include the module's declared target.
+loom_crate() {
+  python3 -c 'import json, sys
+inventory = json.load(open("scripts/test-inventory.json"))
+target = inventory["loom"].get(sys.argv[1], {}).get("target")
+crates = [crate for crate, declared in inventory["ordinary"].items() if target in declared["targets"]]
+if len(crates) != 1:
+    sys.exit(f"Loom module {sys.argv[1]} declares target {target}, which {len(crates)} crates of the inventory hold")
+print(crates[0])' "$1"
+}
+
 loom() {
-  local module=$1 version
+  local module=$1 version crate
   toolchain_pins
   target_dir loom
   unset "${!LOOM_@}"
   env | { grep '^LOOM_' || true; } > "$EVIDENCE/loom-env.txt"
   [ ! -s "$EVIDENCE/loom-env.txt" ] || fail "LOOM_* variables survived clearing"
-  version=$("${STABLE_CARGO[@]}" tree --locked -p kestrike -i loom --target all --depth 0 \
+  crate=$(loom_crate "$module") || fail "no crate holds Loom module $module"
+  version=$("${STABLE_CARGO[@]}" tree --locked -p "$crate" -i loom --target all --depth 0 \
     --prefix none | awk '{print $2; exit}')
   [ "$version" = "v$LOOM" ] || fail "loom $version, pinned $LOOM"
   printf '%s\n' "${TOOLCHAIN_PINS[@]}" "- loom $version" > "$EVIDENCE/pins.txt"
   export RUSTFLAGS="--cfg loom"
   unset CARGO_ENCODED_RUSTFLAGS
-  LIST=(deadline 15m "${STABLE_CARGO[@]}" test --locked -p kestrike --lib --release "$module")
+  LIST=(deadline 15m "${STABLE_CARGO[@]}" test --locked -p "$crate" --lib --release "$module")
   listings --cfg loom --module "$module"
-  RUN=("${STABLE_CARGO[@]}" test --locked -p kestrike --lib --release "$module" --no-fail-fast)
+  RUN=("${STABLE_CARGO[@]}" test --locked -p "$crate" --lib --release "$module" --no-fail-fast)
   judge 60m --cfg loom --module "$module"
 }
 
@@ -644,9 +667,12 @@ ASAN_RUN_MINUTES=20
 # SPDK_PKG_CONFIG_PATH names, judged under the asan cfg, with the qualified
 # envelope the receipt binds written to qualified.json. The install's own
 # -lasan selects the sanitized generated directory; an unsanitized install is
-# refused before any build.
+# refused before any build, and so is a host other than x86-64: the lane
+# builds for ASAN_TARGET, and the sanitized install records are of x86-64
+# installs.
 asan() {
   local sysroot runtime llvm symbolizer version envelope archive sanitized
+  [ "$(uname -m)" = x86_64 ] || fail "the ASan lane needs a native x86-64 host, not $(uname -m)"
   export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
   pins
   native_identity
@@ -2402,10 +2428,16 @@ if failed_after_credit:
 targets = report["targets"]
 if lane == "loom":
     counts = targets.get(module, {})
-    sources = [path.read_text() for path in Path("crates/kestrike/src").rglob(f"{module}.rs")]
+    # The module's sources stand in the one crate whose ordinary targets include its declared target.
+    target = inventory["loom"][module]["target"]
+    crates = [crate for crate, declared in inventory["ordinary"].items() if target in declared["targets"]]
+    if len(crates) != 1:
+        raise ValueError(f"expected one crate for Loom {module}'s target {target}, found {len(crates)}")
+    tree = Path("crates") / crates[0] / "src"
+    sources = [path.read_text() for path in tree.rglob(f"{module}.rs")]
     # Inline models have no module-named file; take only their block, not sibling models' bounds.
     inline = re.compile(rf"(?ms)^(?P<indent>[ \t]*)mod {re.escape(module)} \{{\n.*?^(?P=indent)\}}")
-    for path in Path("crates/kestrike/src").rglob("*.rs"):
+    for path in tree.rglob("*.rs"):
         sources.extend(match.group() for match in inline.finditer(path.read_text()))
     if len(sources) != 1:
         raise ValueError(f"expected one source for Loom {module}, found {len(sources)}")

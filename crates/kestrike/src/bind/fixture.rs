@@ -12,6 +12,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Output, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -83,7 +84,7 @@ pub(super) struct Fixture {
 /// A fixture made [`unlisted`](Fixture::unlisted) holds only paths and no
 /// open descriptor, and stays outside this count, so its test may spawn
 /// while it holds it.
-static LIVE: (Mutex<u32>, Condvar) = (Mutex::new(0), Condvar::new());
+pub(super) static LIVE: (Mutex<u32>, Condvar) = (Mutex::new(0), Condvar::new());
 
 /// A fixture's or a lock-holding test's membership in [`LIVE`].
 pub(super) struct Live;
@@ -103,11 +104,66 @@ impl Drop for Live {
 }
 
 /// Holds off new fixtures, once none lives, for the guard's life.
+/// [`spawn_quiet`] panics with the remaining membership count and [`QUIET`]
+/// if the count is positive when the wait ends.
 pub(crate) fn spawn_quiet() -> MutexGuard<'static, u32> {
+    quiet_within(QUIET, &EXPIRED)
+}
+
+pub(super) static EXPIRED: AtomicBool = AtomicBool::new(false);
+
+/// How long [`spawn_quiet`] waits for the last membership of [`LIVE`] to
+/// end.
+pub(super) const QUIET: Duration = Duration::from_secs(300);
+
+/// Returns the guard of [`LIVE`] once its count is zero, waiting at most
+/// `bound` from the call's entry into the wait with the lock held. A count
+/// still above zero at the bound sets `expired`, drops the guard and panics
+/// with the count and the bound. While `expired` is set, a call that finds
+/// the count above zero panics immediately and names the earlier expiry. A
+/// call that finds the count at zero clears `expired` and returns the
+/// guard, and the next call that finds live memberships waits up to its
+/// `bound`. The panic leaves the count unchanged.
+pub(super) fn quiet_within(bound: Duration, expired: &AtomicBool) -> MutexGuard<'static, u32> {
+    quiet_noting(bound, expired, || ())
+}
+
+/// [`quiet_within`], calling `waiting` with the lock of [`LIVE`] held each
+/// time the wait finds the count above zero. The first call follows the read
+/// of `expired` as unset and precedes the wait's first release of the lock.
+pub(super) fn quiet_noting(
+    bound: Duration,
+    expired: &AtomicBool,
+    mut waiting: impl FnMut(),
+) -> MutexGuard<'static, u32> {
     let live = LIVE.0.lock().unwrap_or_else(PoisonError::into_inner);
-    LIVE.1
-        .wait_while(live, |live| *live > 0)
-        .unwrap_or_else(PoisonError::into_inner)
+    let latched = expired.load(Ordering::Relaxed);
+    let live = if latched {
+        live
+    } else {
+        LIVE.1
+            .wait_timeout_while(live, bound, |live| {
+                if *live > 0 {
+                    waiting();
+                }
+                *live > 0
+            })
+            .unwrap_or_else(PoisonError::into_inner)
+            .0
+    };
+    if *live == 0 {
+        expired.store(false, Ordering::Relaxed);
+        return live;
+    }
+    expired.store(true, Ordering::Relaxed);
+    let count = *live;
+    drop(live);
+    if latched {
+        panic!(
+            "{count} memberships live and an earlier wait of this process expired: this call did not wait"
+        )
+    }
+    panic!("{count} memberships live after {bound:?}: a fixture or a lock-holding test stays live")
 }
 
 /// Runs `command` to its end with no standard input and returns its captured
@@ -522,8 +578,31 @@ pub(super) fn host_at(root: &Path) -> Host {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
+        use std::io::Write;
+        if std::thread::panicking()
+            && let Err(refused) = super::changes::Changes::new()
+        {
+            let premise = inotify_premise(refused);
+            let _ = writeln!(io::stderr(), "at the fixture's drop, {premise}");
+        }
         let _ = fs::remove_dir_all(&self.root);
     }
+}
+
+/// For a failed inotify allocation, `inotify_premise` reports `error`, its
+/// errno (0 if unavailable) and the host's per-user limit of instances. If
+/// the limit read fails, `inotify_premise` reports `unreadable` with the
+/// read error; a process at its descriptor limit fails that read with
+/// `EMFILE`.
+pub(crate) fn inotify_premise(error: io::Error) -> String {
+    let limit = match fs::read_to_string("/proc/sys/fs/inotify/max_user_instances") {
+        Ok(limit) => limit.trim().to_owned(),
+        Err(unread) => format!("unreadable ({unread})"),
+    };
+    let errno = error.raw_os_error().unwrap_or(0);
+    format!(
+        "premise: the kernel grants an inotify instance; it refused one with errno {errno} ({error}) under fs.inotify.max_user_instances {limit}"
+    )
 }
 
 #[derive(Clone, Copy)]

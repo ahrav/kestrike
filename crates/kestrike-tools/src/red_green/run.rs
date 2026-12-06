@@ -94,7 +94,12 @@ pub struct Facts<'a> {
     /// `make_temp(prefix, parent)` makes the run's temporary directory under `parent`.
     pub make_temp: &'a dyn Fn(&str, &Path) -> Result<PathBuf, TempDirError>,
     /// `spawn(command)` starts a leg's runner from `command`, which holds its program, arguments,
-    /// directory, environment, streams and session. The child it returns is unwaited, and the run is its
+    /// directory, environment, streams and session. Under glibc, `command` arrives with a final
+    /// `pre_exec` hook whose `execve` image is fixed: the hook starts the program, the arguments and the variables the
+    /// run gave, so a spawner's change of one of them, or a hook it registers, stays out of the runner,
+    /// while its change of a stream or the directory takes effect. The run's session hook owns the
+    /// runner's process group: the runner leads a new session and its group. The child it
+    /// returns is unwaited, and the run is its
     /// only waiter: the run sends it SIGTERM by its process ID only while `try_wait` reports it running.
     pub spawn: &'a dyn Fn(&mut Command) -> io::Result<Child>,
     /// The record into which the handlers write the first of the handled signals.
@@ -174,13 +179,18 @@ impl Done {
     }
 }
 
-fn git_command<S: AsRef<OsStr>>(env: &Environ, args: &[S], cwd: Option<&Path>) -> Command {
+fn git_command<S: AsRef<OsStr>>(
+    env: &Environ,
+    args: &[S],
+    cwd: Option<&Path>,
+) -> io::Result<Command> {
     let mut command = git::command(env, "git");
     command.args(args);
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
     }
-    command
+    git::ready(&mut command)?;
+    Ok(command)
 }
 
 fn done(output: Output) -> Done {
@@ -203,7 +213,10 @@ pub(super) fn git_step<S: AsRef<OsStr>>(
     cwd: Option<&Path>,
     interrupt: &Interrupt,
 ) -> Result<io::Result<Done>, Interrupted> {
-    let output = process::capture(&mut git_command(env, args, cwd), interrupt)?;
+    let output = match git_command(env, args, cwd) {
+        Ok(mut command) => process::capture(&mut command, interrupt)?,
+        Err(error) => Err(error),
+    };
     settled(output, interrupt)
 }
 
@@ -224,13 +237,14 @@ pub(super) fn settled(
 ///
 /// # Errors
 ///
-/// `git_whole` propagates errors from [`collected`].
+/// `git_whole` propagates errors from the command's preparation by [`git::ready`] and from
+/// [`collected`].
 pub(super) fn git_whole<S: AsRef<OsStr>>(
     env: &Environ,
     args: &[S],
     cwd: Option<&Path>,
 ) -> io::Result<Done> {
-    collected(&mut git_command(env, args, cwd)).map(done)
+    collected(&mut git_command(env, args, cwd)?).map(done)
 }
 
 /// `collected` inherits standard input, reads both output pipes in the calling thread until each ends

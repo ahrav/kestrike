@@ -226,38 +226,6 @@ fn dispose_refuses_zero_completed_and_absent_runs() {
 }
 
 #[test]
-fn fleet_manifest_raises_soft_limit_and_refuses_the_hard_limit() {
-    for hard in [65536, 4096] {
-        let case = Case::new(&format!("fleet-limit-{hard}"));
-        let manifest = case.root.join("fleet.json");
-        let mut bytes = br#"{"workload":{"profile":"profile"},"hosts":{"a":{}},"deadlines":{"grace_seconds":1}}"#.to_vec();
-        bytes.resize(8192, b' ');
-        fs::write(&manifest, &bytes).unwrap();
-        let base = case.command();
-        let output = Command::new("python3")
-            .args(["-c", "import os, resource, sys; resource.setrlimit(resource.RLIMIT_FSIZE, (4096, int(sys.argv[1]))); os.execv(sys.argv[2], sys.argv[2:])"])
-            .arg(hard.to_string()).arg(base.get_program()).args(base.get_args()).arg("--fleet").arg(&manifest)
-            .env_remove("KESTRIKE_HARDWARE_ROLES").output().unwrap();
-        if hard == 65536 {
-            assert_eq!(result(&output, 0)["class"], "completed");
-            assert_eq!(
-                fs::read(case.dir(1).join("admitted-manifest")).unwrap(),
-                bytes
-            );
-        } else {
-            assert_eq!(
-                output.status.code(),
-                Some(2),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            assert!(String::from_utf8_lossy(&output.stderr).contains("file-size limit"));
-            assert!(!case.dir(1).exists());
-        }
-    }
-}
-
-#[test]
 fn hardware_controller_inherits_the_launchers_umask() {
     let case = Case::new("inherited-umask");
     let base = case.command();

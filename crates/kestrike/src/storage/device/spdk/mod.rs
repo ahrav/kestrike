@@ -119,6 +119,8 @@ pub(super) use disk::DriverWitness;
 pub use disk::{HostIdFailure, SpdkAttachError, SpdkConfig, SpdkDisk};
 #[cfg(test)]
 pub(crate) use disk_tests::{Call, Scripted, calls};
+#[cfg(test)]
+pub(crate) use hardware_tests::cpus_of as cell_cpus_of;
 pub use limits::LimitsError;
 #[cfg(test)]
 pub(super) use limits::MAX_COMMAND;

@@ -83,10 +83,10 @@ refused: its fio version reads exactly fio-3.32. measure-judge fio refuses, each
   the judge admits up to writes + floor(bytes / (span - least + 1)) syncs.
 The job file writes the whole span of DEVICE, the prefill first; its data is lost.
 The fio output is the file that fio writes under --output in
-  fio --filename='DEVICE' --size=BYTES --output-format=json --output='FILE' './JOBFILE'
+  fio --filename='DEVICE' --size=BYTES --output-format=json --output='FILE' 'JOBFILE'
 where BYTES is sizes.volume_gib * 2^30 in decimal digits and JOBFILE is the path of the file that
-holds the fio-job text. That path stands with ./ ahead of it, or as an absolute path without the
-./, so that fio reads no option and no standard input in it. FILE stands with ./ ahead of it, or
+holds the fio-job text. That path stands with ./ ahead of it, or as an absolute path, so that fio
+reads no option and no standard input in it. FILE stands with ./ ahead of it, or
 as an absolute path, as JOBFILE does: measure-judge fio refuses a value of its own --output that
 begins with two dashes. The quotes
 are the single quotes of a POSIX shell (sh, bash, dash, zsh), in which fio receives each quoted
@@ -104,7 +104,9 @@ with the workload file its job file was printed from. DEVICE
 is the word fio takes as its file name, and it names one path: each colon of the path takes one
 added backslash right before it, also where the path already holds a backslash there, and fio takes
 out the added one alone. The word holds no colon without that backslash, no ';', '#' or control
-byte, no white space at either end, and is not '-'. DEVICE is UTF-8: fio writes each byte of the
+byte, no white space at either end, and is not '-'. A '$' of DEVICE reaches fio as written: fio
+replaces ${NAME} and the keywords $pagesize, $mb_memory and $ncpus in the values of a job file, and
+DEVICE is a word of its command line. DEVICE is UTF-8: fio writes each byte of the
 word into its JSON as it is, with one backslash added ahead of a backslash and a double quote, and
 measure-judge fio refuses an output that is not UTF-8. measure-judge fio refuses an output whose
 file name breaks these rules of form.
@@ -119,7 +121,9 @@ workload, shape and devices files and prints raw-shape-read-rate and raw-shape-w
 sum over the devices of a job's io_bytes * 1000 / runtime on its driven side, with low and high the
 sums of each job's bw_min * 1024 and bw_max * 1024, widened to hold the value: sums of each job's
 least and greatest window, no measured bound of the sum. Standard error holds one note for each
-device of each rate section with its word and rate. fio truncates the file it is given under
+device of each rate section with its word and rate. JOBFILE of the command below is the path of the
+file that holds the fio-shape-job text, with ./ ahead of it or as an absolute path, so that fio
+reads no option and no standard input in it. fio truncates the file it is given under
 --output before it reads the job file, so the operator names a new regular file in a directory the
 operator controls, and no path that resolves to a device, to the workload, shape or devices file, or
 to a file to keep. The output is the file fio writes under --output, with no --filename: each job
@@ -128,7 +132,7 @@ each device's whole span and the write rate writes over it. Each name is a dispo
 nothing else using it, and a word whose device fio-shape leaves unchecked; fio opens a name that is
 no absolute path from the directory it starts in. Before fio runs, the operator verifies on its host
 each device's identity, that nothing else uses it and that no two share a block, and then runs
-  fio --size=BYTES --output-format=json --output='FILE' './JOBFILE'
+  fio --size=BYTES --output-format=json --output='FILE' 'JOBFILE'
 Each name stays bound to the same verified disposable device, with nothing else using it, until fio
 exits. Of an output, fio-shape alone refuses a filename among the global options and a job whose
 groupid is not its section's. It reads past no notice line ahead of the JSON, where measure-judge

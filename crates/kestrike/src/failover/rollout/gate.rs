@@ -226,7 +226,8 @@ pub enum Reason {
     /// An earlier color of the release lacks full evidence.
     Order,
     /// Another release has actions in flight, or the host has an unverified action or reports an exit or roll in
-    /// progress.
+    /// progress. Beside [`State::Held`] it is the refusal of a retry whose host, or whose transfer's target, another
+    /// unreleased action of the gate holds ([`Gate::retry`]).
     Busy,
     /// The flight holds as many hosts as the host cap, or more.
     HostCap,
@@ -431,6 +432,7 @@ impl Reason {
     }
 
     /// A refusal the zone waits out in `Verifying`: a cap, the spacing, the canary or a host's unverified action.
+    /// [`Gate::retry`] holds on a `Busy` for another unreleased action of the gate.
     fn waits(self) -> bool {
         matches!(
             self,
@@ -1716,7 +1718,12 @@ impl Gate {
     /// and, for a wave action, a current authorization of its release, whatever color that authorization names, as
     /// [`Gate::deliverable`] reads it. The retry of its release's canary is checked as the canary
     /// ([`Gate::canary`]), and the retry of any other row waits on the canary as a new candidate does. A refused
-    /// retry keeps the original action unreleased.
+    /// retry keeps the original action unreleased. Its refusal holds the zone, but for a cap, the spacing, the canary
+    /// and a host whose own report shows an exit or a roll in progress, which the zone waits out in `Verifying`. A
+    /// retry refused `Busy` for another unreleased action of the gate ([`Gate::overlaps`]) holds: where that action
+    /// resumed in place as well, each one's retry is refused for the other and neither is released, so the hold
+    /// stands, with the hold-alarm timer running, until one of the two is released on its evidence or by an
+    /// `Abandon`.
     fn retry(
         &mut self,
         at: usize,
@@ -1772,15 +1779,25 @@ impl Gate {
         };
         if let Err(reason) = checked {
             self.actions[at].progress = Progress::Unverified;
-            let state = if reason.waits() {
-                State::Verifying
-            } else {
-                State::Held
-            };
+            let waits = reason.waits() && !(reason == Reason::Busy && self.overlaps(at));
+            let state = if waits { State::Verifying } else { State::Held };
             return (state, Some(reason));
         }
         self.admit(retry, out);
         (State::Admitting, None)
+    }
+
+    /// Whether another unreleased action holds the host of the action at `at`, or the target of its transfer, as
+    /// its own host or as its transfer's target. No admission leaves two unreleased actions on one host
+    /// ([`Gate::check_in_place`]); a rebuilt log can hold them ([`Gate::rebuild`]).
+    fn overlaps(&self, at: usize) -> bool {
+        let action = &self.actions[at].action;
+        let held = |host: Host| {
+            (self.unreleased()).any(|other| {
+                other.id != action.id && (other.host == host || target(other) == Some(host))
+            })
+        };
+        held(action.host) || target(action).is_some_and(held)
     }
 
     fn admit(&mut self, action: Action, out: &mut Vec<Action>) {
@@ -1873,6 +1890,9 @@ impl Gate {
     /// evidence of another generation, and a shard that a host gained after it read finished, hold the slot from the
     /// admission of their next restart, an abandoned one included.
     fn owes(&self, release: u64, host: Host, record: &ShardRecord) -> bool {
+        if self.verified(release, host, record).is_some() {
+            return false;
+        }
         let begun = (self.actions.iter()).any(|admitted| {
             let action = &admitted.action;
             let (shard, generation, _) = action.shard;
@@ -1881,10 +1901,14 @@ impl Gate {
                 && shard == record.shard
                 && generation == record.generation
         });
-        let restarted = self.evidence(release, host, record.shard).next().is_some();
-        let finished =
-            (self.wave.as_ref()).is_some_and(|started| started.finished_hosts.contains(&host));
-        self.verified(release, host, record).is_none() && (begun || !(restarted || finished))
+        begun
+            || !(self.evidence(release, host, record.shard).next().is_some()
+                || self.read_finished(host))
+    }
+
+    /// Whether `host` is recorded as finished under the installed release ([`Gate::finish`]).
+    fn read_finished(&self, host: Host) -> bool {
+        (self.wave.as_ref()).is_some_and(|started| started.finished_hosts.contains(&host))
     }
 
     /// Whether `host` holds a verified action of `release`.
@@ -1904,18 +1928,18 @@ impl Gate {
             return;
         };
         let (id, color) = (started.release.id, started.authorization.wave.color);
-        let finished: Vec<Host> = (observation.hosts.iter())
-            .filter(|fact| fact.placement.color == color)
-            .map(|fact| fact.host)
-            .filter(|host| !started.finished_hosts.contains(host))
-            .filter(|&host| {
-                self.holds(id, host)
-                    && self.unreleased().all(|action| action.host != host)
-                    && !(observation.owned(host)).any(|record| self.owes(id, host, record))
-            })
-            .collect();
-        if let Some(started) = self.wave.as_mut() {
-            started.finished_hosts.extend(finished);
+        // Each host is recorded as it is judged: a host's judgment reads its own place in the set and no other
+        // host's, so a host recorded here changes nothing for the hosts after it.
+        for fact in &observation.hosts {
+            let host = fact.host;
+            let finished = fact.placement.color == color
+                && !self.read_finished(host)
+                && self.holds(id, host)
+                && self.unreleased().all(|action| action.host != host)
+                && !(observation.owned(host)).any(|record| self.owes(id, host, record));
+            if finished && let Some(started) = self.wave.as_mut() {
+                started.finished_hosts.insert(host);
+            }
         }
     }
 

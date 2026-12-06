@@ -1,0 +1,40 @@
+[package]
+name = "kept-threads"
+version = "0.1.0"
+edition = "2024"
+description = "Keeps the handles of threads their owner cannot join where it stands, and joins each once its thread has finished, so no handle drops unjoined."
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/ahrav/kestrike"
+publish = false
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(loom)"] }
+
+# What the tests of the crates that keep threads here use. A crate names
+# either feature in its dev-dependencies only, so no shipped build compiles
+# it.
+#
+# `child` is the supervisor of a case that runs alone in a child process.
+# It defines no symbol of the C library, so Miri's shims and a sanitizer
+# runtime's interceptors of the two calls below stand in a test executable
+# that links it alone.
+#
+# `test-support` adds the reads of a list by thread, the count of detached
+# threads and the hold of a thread start. The last two define
+# `pthread_detach` and `pthread_create` for the executable that links
+# them: Miri refuses a program that defines either, and a sanitizer's
+# runtime registers no thread that starts through them. A crate whose
+# test targets a Miri or sanitizer lane builds takes `child` alone.
+[features]
+child = []
+test-support = ["child"]
+
+# The supervisor of the feature `child` names its child by a process
+# descriptor, which it opens and signals through the C library's `syscall`.
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2.189"
+
+# The model kernel of the list and the worker sets. Run it with
+# `RUSTFLAGS="--cfg loom" cargo test -p kept-threads --lib --release kept_model`.
+[target.'cfg(loom)'.dev-dependencies]
+loom = "=0.7.2"

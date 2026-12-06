@@ -347,8 +347,9 @@ class VerifyReceipts(unittest.TestCase):
     def loom_evidence(self, module, name=None, **kwargs):
         declared = INVENTORY["loom"][module]
         runnable = [t for t in declared["tests"] if t not in declared["ignored"]]
+        # The lane runs the library test target the module's entry declares, so the listing's header names it.
         return self.evidence(
-            name or module, runnable, declared["ignored"], header=LOOM_HEADER,
+            name or module, runnable, declared["ignored"], header=LOOM_HEADER.replace("kestrike", declared["target"]),
             cfg_args=("--cfg", "loom", "--module", module), **kwargs,
         )
 
@@ -5157,7 +5158,7 @@ class Intake(unittest.TestCase):
         self.assertEqual({row["id"]: row["lacks"] for row in opened["open_escapes"]},
                          dict.fromkeys(("dsw-1114", "dsw-122"), caused))
         self.assertEqual({e["id"]: e["covers"] for e in opened["open_exclusions"]},
-                         {"bind-and-failover": 32, "panic-during-unwinding": 4, "slot-load-size": 1,
+                         {"bind-and-failover": 33, "panic-during-unwinding": 4, "slot-load-size": 1,
                           "volume-close-after-cancel": 1})
         escapes = {name for name, row in rows.items() if row["kind"] == "escape"}
         self.assertLessEqual(set(self.ORIGINAL_ESCAPES), escapes)

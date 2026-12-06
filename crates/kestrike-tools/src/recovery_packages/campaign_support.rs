@@ -303,7 +303,11 @@ impl Campaigns {
         adopted(&mut found, recorded);
         assert_eq!(json::line(&summary(&found)), json::line(recorded), "{key}");
         if let Some(rendered) = member(row(&key), "rendered") {
-            assert_eq!(render(&found), recorded_text(rendered), "{key}");
+            assert_eq!(
+                render(&found).expect("the text fits"),
+                recorded_text(rendered),
+                "{key}"
+            );
         }
         receipt
     }

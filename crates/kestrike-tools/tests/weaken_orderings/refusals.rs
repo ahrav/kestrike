@@ -2,8 +2,11 @@
 //! copy's catalog, GenMC declaration and Cargo configuration, and a planted file with line endings a text
 //! restore changes.
 
+use std::ffi::OsStr;
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
+use std::path::Path;
 
 use kestrike_tools::genmc::package_sources;
 use kestrike_tools::genmc::read_decoded;
@@ -12,6 +15,7 @@ use kestrike_tools::orderings::check::{GENMC, check};
 use kestrike_tools::orderings::sites::EXTERNAL;
 
 use super::fixture::*;
+use crate::restart::shell_word;
 
 #[test]
 fn a_work_directory_inside_the_checkout_or_unusable_is_refused() {
@@ -106,6 +110,22 @@ fn a_run_whose_judging_scripts_differ_from_head_is_refused() {
             ran.stderr
         );
         nothing_ran(&fixture, &ran);
+        git(&fixture.repo, &["update-index", "--assume-unchanged", name]);
+        replace_entry(&fixture.repo, name, &changed);
+        let ran = fixture.run_with(
+            &[RUN_FENCE],
+            Opts {
+                work: Some(fixture.work(&format!("marked-{index}"))),
+                ..Opts::default()
+            },
+        );
+        let unmark = ["update-index", "--no-assume-unchanged", name];
+        git(&fixture.repo, &unmark);
+        restore_entry(&fixture.repo, name);
+        assert_eq!(ran.code(), Some(2), "{name}: {}", ran.stderr);
+        let marked = format!("judged it: the index entry of '{name}' is marked to be skipped\n");
+        assert!(ran.stderr.ends_with(&marked), "{name}: {}", ran.stderr);
+        nothing_ran(&fixture, &ran);
     }
     let staged = "scripts/tool.sh";
     let changed = [head_bytes(&fixture.repo, staged).as_slice(), b"\n"].concat();
@@ -165,6 +185,270 @@ fn a_run_whose_judging_scripts_differ_from_head_is_refused() {
             ["survived"; 2],
             "{unread}"
         );
+    }
+}
+
+/// The launcher's locked build resolves the tool's dependencies from the root `Cargo.lock`.
+/// When the working tree's `Cargo.lock` differs from `HEAD`, `run` rejects the start and lists
+/// the judging paths before it copies files or starts a lane. An index entry marked
+/// assume-unchanged or skip-worktree hides the changed lock from `git status`; `run` rejects
+/// that start too and names the entry. With the lock restored and the marks cleared, the run
+/// of the same tree completes.
+#[test]
+fn a_run_whose_cargo_lock_differs_from_head_is_refused() {
+    let fixture = Fixture::new("differ-lock");
+    fixture.commit();
+    let lock = "Cargo.lock";
+    let mut changed = head_bytes(&fixture.repo, lock);
+    changed.push(b'\n');
+    replace_entry(&fixture.repo, lock, &changed);
+    let work = fixture.work("dirty-lock");
+    let ran = fixture.run_with(
+        &[RUN_FENCE],
+        Opts {
+            work: Some(work.clone()),
+            ..Opts::default()
+        },
+    );
+    assert!(!work.exists(), "the refused run made its work directory");
+    assert_eq!(ran.code(), Some(2), "{}", ran.stderr);
+    let refusal = "'.github/workflows/agent-checks.yml', 'Cargo.lock'] differ from HEAD, so the \
+                   report's revision would not name the code that judged it";
+    assert!(ran.stderr.contains(refusal), "{}", ran.stderr);
+    nothing_ran(&fixture, &ran);
+    restore_entry(&fixture.repo, lock);
+    let marks = [
+        ("--assume-unchanged", "--no-assume-unchanged", "assumed"),
+        ("--skip-worktree", "--no-skip-worktree", "skipped"),
+    ];
+    for (mark, unmark, name) in marks {
+        git(&fixture.repo, &["update-index", mark, lock]);
+        replace_entry(&fixture.repo, lock, &changed);
+        let status = git(&fixture.repo, &["status", "--porcelain", "--", lock]);
+        assert_eq!(
+            status, "",
+            "{mark}: the status passes over the changed lock"
+        );
+        let work = fixture.work(name);
+        let ran = fixture.run_with(
+            &[RUN_FENCE],
+            Opts {
+                work: Some(work.clone()),
+                ..Opts::default()
+            },
+        );
+        git(&fixture.repo, &["update-index", unmark, lock]);
+        restore_entry(&fixture.repo, lock);
+        assert_eq!(ran.code(), Some(2), "{mark}: {}", ran.stderr);
+        let marked = "would not name the code that judged it: the index entry of 'Cargo.lock' is \
+                      marked to be skipped\n";
+        assert!(ran.stderr.ends_with(marked), "{mark}: {}", ran.stderr);
+        assert!(
+            !work.exists(),
+            "{mark}: the refused run made its work directory"
+        );
+        nothing_ran(&fixture, &ran);
+    }
+    let ran = fixture.run_with(
+        &[RUN_FENCE],
+        Opts {
+            work: Some(fixture.work("restored-lock")),
+            ..Opts::default()
+        },
+    );
+    assert_eq!(ran.code(), Some(0), "{}", ran.stderr);
+    assert_eq!(results(ran.report(), RUN_FENCE), ["survived"; 2]);
+}
+
+fn started(fixture: &Fixture, name: &str, env: Vec<Setting>) -> Ran {
+    let work = Some(fixture.work(name));
+    let opts = Opts {
+        work,
+        env,
+        ..Opts::default()
+    };
+    fixture.run_with(&[RUN_FENCE], opts)
+}
+
+/// `GIT_DIR` and `GIT_WORK_TREE` select the clean second checkout. The relative `GIT_INDEX_FILE`
+/// selects only its index. The lock of the checkout the run names differs from `HEAD`. `run`
+/// refuses each start by the variables' names before any Git call. With no such variable, the same
+/// checkout's changed `Cargo.lock` triggers the refusal; restoring the lock lets the run complete.
+#[test]
+fn a_run_under_a_variable_that_names_another_repository_is_refused() {
+    let fixture = Fixture::new("git-variables");
+    fixture.commit();
+    git(
+        &fixture.base,
+        &["clone", "-q", "--shared", "repo", "second"],
+    );
+    let second = fixture.base.join("second");
+    let (store, tree) = (second.join(".git"), second.clone());
+    let (store, tree) = (
+        store.to_str().expect("UTF-8"),
+        tree.to_str().expect("UTF-8"),
+    );
+    let lock = "Cargo.lock";
+    let changed = [head_bytes(&fixture.repo, lock).as_slice(), b"\n"].concat();
+    replace_entry(&fixture.repo, lock, &changed);
+    let rows = [
+        (
+            "GIT_DIR, GIT_WORK_TREE",
+            env(&[("GIT_DIR", store), ("GIT_WORK_TREE", tree)]),
+        ),
+        (
+            "GIT_INDEX_FILE",
+            env(&[("GIT_INDEX_FILE", "../second/.git/index")]),
+        ),
+    ];
+    for (names, set) in rows {
+        let ran = started(&fixture, names, set);
+        assert_eq!(ran.code(), Some(2), "{names}: {}", ran.stderr);
+        let refusal = format!(
+            "weaken-orderings: {names} would point the run's Git commands at another repository \
+             or index; unset them\n"
+        );
+        assert_eq!(ran.stderr, refusal, "{names}");
+        assert!(!fixture.work(names).exists(), "{names}: a work directory");
+        nothing_ran(&fixture, &ran);
+    }
+    let ran = started(&fixture, "unset", vec![]);
+    assert_eq!(ran.code(), Some(2), "{}", ran.stderr);
+    assert!(ran.stderr.contains("differ from HEAD"), "{}", ran.stderr);
+    restore_entry(&fixture.repo, lock);
+    let ran = started(&fixture, "restored", vec![]);
+    assert_eq!(ran.code(), Some(0), "{}", ran.stderr);
+}
+
+/// `core.worktree` in the checkout's configuration names the clean second checkout, so the
+/// fixture's `git status --porcelain` prints nothing for the changed `Cargo.lock` of the checkout
+/// the run names. `run` passes `--work-tree=.` behind `-C` to its two Git calls of the `HEAD`
+/// check, which read the named checkout, and refuses the start. With the lock restored the run
+/// completes under the same setting.
+#[test]
+fn a_run_whose_cargo_lock_changed_behind_a_configured_work_tree_is_refused() {
+    let fixture = Fixture::new("differ-worktree");
+    fixture.commit();
+    git(
+        &fixture.base,
+        &["clone", "-q", "--shared", "repo", "second"],
+    );
+    let second = fixture.base.join("second");
+    let second = second.to_str().expect("UTF-8");
+    let lock = "Cargo.lock";
+    let recorded = head_bytes(&fixture.repo, lock);
+    let changed = [recorded.as_slice(), b"\n"].concat();
+    replace_entry(&fixture.repo, lock, &changed);
+    let shown = git(&fixture.repo, &["status", "--porcelain", "--", lock]);
+    assert_eq!(
+        shown, " M Cargo.lock\n",
+        "the status names the changed lock"
+    );
+    git(&fixture.repo, &["config", "core.worktree", second]);
+    let hidden = git(&fixture.repo, &["status", "--porcelain", "--", lock]);
+    assert_eq!(hidden, "", "the setting hides the changed lock");
+    let ran = started(&fixture, "redirected", vec![]);
+    assert_eq!(ran.code(), Some(2), "{}", ran.stderr);
+    assert!(ran.stderr.contains("differ from HEAD"), "{}", ran.stderr);
+    assert!(!fixture.work("redirected").exists(), "a work directory");
+    nothing_ran(&fixture, &ran);
+    fs::write(fixture.repo.join(lock), &recorded).expect("written");
+    let ran = started(&fixture, "restored", vec![]);
+    assert_eq!(ran.code(), Some(0), "{}", ran.stderr);
+}
+
+/// The repository's file-system monitor hook reports no changed path, so the fixture's
+/// `git status --porcelain` prints nothing for a changed `Cargo.lock`. `run` turns the monitor
+/// off for its Git calls and refuses the start; with the lock restored the run completes.
+#[test]
+fn a_run_whose_cargo_lock_changed_behind_a_file_system_monitor_is_refused() {
+    let fixture = Fixture::new("differ-monitor");
+    fixture.commit();
+    let hook = fixture.base.join("monitor");
+    executable(&hook, "#!/bin/sh\nprintf 'token\\0'\n");
+    git(
+        &fixture.repo,
+        &["config", "core.fsmonitor", &shell_word(&hook)],
+    );
+    git(&fixture.repo, &["status"]);
+    let lock = "Cargo.lock";
+    let recorded = head_bytes(&fixture.repo, lock);
+    let changed = [recorded.as_slice(), b"\n"].concat();
+    replace_entry(&fixture.repo, lock, &changed);
+    let hidden = git(&fixture.repo, &["status", "--porcelain"]);
+    assert_eq!(hidden, "", "the monitor hides the changed lock");
+    let ran = started(&fixture, "monitored", vec![]);
+    assert_eq!(ran.code(), Some(2), "{}", ran.stderr);
+    assert!(ran.stderr.contains("differ from HEAD"), "{}", ran.stderr);
+    nothing_ran(&fixture, &ran);
+    replace_entry(&fixture.repo, lock, &recorded);
+    let ran = started(&fixture, "restored", vec![]);
+    assert_eq!(ran.code(), Some(0), "{}", ran.stderr);
+}
+
+/// A submodule under `crates/kestrike-tools` stands at another commit than the one `HEAD`
+/// records, and `submodule.sub.ignore` is `all`, so the fixture's `git status --porcelain` prints
+/// nothing. `run` asks Git for every submodule's state and refuses the start; with the
+/// recorded commit checked out the run completes.
+#[test]
+fn a_run_whose_submodule_under_a_judged_path_moved_is_refused() {
+    let fixture = Fixture::new("differ-submodule");
+    let path = "crates/kestrike-tools/sub";
+    let sub = fixture.repo.join(path);
+    fs::create_dir(&sub).expect("made");
+    git(&sub, &["init", "-q"]);
+    git(&sub, &["commit", "-q", "--allow-empty", "-m", "recorded"]);
+    let modules = format!("[submodule \"sub\"]\n\tpath = {path}\n\turl = ./sub\n");
+    replace_entry(&fixture.repo, ".gitmodules", modules.as_bytes());
+    fixture.commit();
+    git(&fixture.repo, &["config", "submodule.sub.ignore", "all"]);
+    git(&sub, &["commit", "-q", "--allow-empty", "-m", "moved"]);
+    let hidden = git(&fixture.repo, &["status", "--porcelain"]);
+    assert_eq!(hidden, "", "the setting hides the moved submodule");
+    let ran = started(&fixture, "moved", vec![]);
+    assert_eq!(ran.code(), Some(2), "{}", ran.stderr);
+    assert!(ran.stderr.contains("differ from HEAD"), "{}", ran.stderr);
+    nothing_ran(&fixture, &ran);
+    git(&sub, &["reset", "-q", "--hard", "HEAD~1"]);
+    let ran = started(&fixture, "recorded", vec![]);
+    assert_eq!(ran.code(), Some(0), "{}", ran.stderr);
+}
+
+/// The refusal for a marked index entry prints the entry's path as a quoted text with its
+/// escapes, so a byte that is no UTF-8 prints apart from U+FFFD, and a line feed prints apart
+/// from a backslash before an `n`.
+#[test]
+fn a_marked_entry_is_named_apart_from_its_look_alike() {
+    let fixture = Fixture::new("marked-names");
+    let directory = "crates/kestrike-tools";
+    let names: [(&[u8], &str); 4] = [
+        (b"odd\xff", r"odd\udcff"),
+        ("odd\u{fffd}".as_bytes(), "odd\u{fffd}"),
+        (b"line\nfeed", r"line\nfeed"),
+        (br"line\nfeed", r"line\\nfeed"),
+    ];
+    let path = |name: &[u8]| Path::new(directory).join(OsStr::from_bytes(name));
+    for (name, _) in names {
+        fs::File::create_new(fixture.repo.join(path(name))).expect("made");
+    }
+    fixture.commit();
+    for (index, (name, shown)) in names.into_iter().enumerate() {
+        let path = path(name);
+        let mark = |mark: &'static str| {
+            [
+                OsStr::new("update-index"),
+                OsStr::new(mark),
+                path.as_os_str(),
+            ]
+        };
+        git(&fixture.repo, &mark("--assume-unchanged"));
+        let ran = started(&fixture, &format!("marked-{index}"), vec![]);
+        git(&fixture.repo, &mark("--no-assume-unchanged"));
+        assert_eq!(ran.code(), Some(2), "{shown}: {}", ran.stderr);
+        let marked =
+            format!("it: the index entry of '{directory}/{shown}' is marked to be skipped\n");
+        assert!(ran.stderr.ends_with(&marked), "{shown}: {}", ran.stderr);
+        nothing_ran(&fixture, &ran);
     }
 }
 
@@ -467,6 +751,7 @@ fn a_refused_catalog_or_declaration_stops_the_run() {
         "{}",
         ran.stderr
     );
+    assert!(!ran.stderr.contains("; stop: "), "{}", ran.stderr);
     nothing_ran(&fixture, &ran);
     let declaration = fixture.repo.join(GENMC);
     let mut declared = read_json(&declaration);
@@ -966,6 +1251,12 @@ fn a_copy_whose_scoped_file_or_model_source_holds_a_lone_carriage_return_stops_t
             ran.stderr
         );
         assert!(ran.stderr.contains(&wanted), "{name}: {}", ran.stderr);
+        let stop = format!(
+            "]; stop: '{file}:{line}: a source that holds a carriage return with no line feed behind \
+             it; no file is excluded, and each file the declarations would exclude counts as \
+             production'\n"
+        );
+        assert!(ran.stderr.ends_with(&stop), "{name}: {}", ran.stderr);
         nothing_ran(&fixture, &ran);
         replace_entry(&fixture.repo, &file, committed.as_bytes());
         fixture.commit();
@@ -978,4 +1269,48 @@ fn a_copy_whose_scoped_file_or_model_source_holds_a_lone_carriage_return_stops_t
         },
     );
     assert_eq!(ran.code(), Some(0), "{}", ran.stderr);
+}
+
+/// A `git` or a `tar` first on `PATH` without an interpreter line fails its start with the kernel's
+/// `ENOEXEC` (os error 8), and its text never runs: the run exits 1 with no report. The same text
+/// behind an interpreter line writes its marker and hands over to the host's program, and the run
+/// reports.
+#[test]
+fn a_git_or_a_tar_without_an_interpreter_line_fails_its_start_and_no_shell_runs_it() {
+    use crate::scratch_support::{MARK, delegating, executable_on};
+    let path = std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into());
+    for (program, delegate) in [("git", "REAL_GIT"), ("tar", "REAL_TAR")] {
+        let real = executable_on(program, &path);
+        for interpreter in [false, true] {
+            let fixture = Fixture::new("refused-start");
+            fixture.commit();
+            executable(
+                &fixture.base.join("bin").join(program),
+                &delegating(interpreter, MARK, delegate),
+            );
+            let real = real.to_str().expect("a UTF-8 path").to_owned();
+            let ran = fixture.run_with(
+                &[RUN_FENCE],
+                Opts {
+                    env: vec![(delegate, Some(real))],
+                    ..Opts::default()
+                },
+            );
+            let marker = fixture.base.join("bin/ran").exists();
+            let arm = format!("{program}, interpreter line {interpreter}: {}", ran.stderr);
+            assert_eq!(marker, interpreter, "{arm}");
+            if interpreter {
+                assert_eq!(ran.code(), Some(0), "{arm}");
+                assert!(ran.report.is_some(), "{arm}");
+            } else {
+                assert_eq!(ran.code(), Some(1), "{arm}");
+                assert_eq!(
+                    ran.stderr.lines().last(),
+                    Some("weaken-orderings: Exec format error (os error 8)"),
+                    "{arm}"
+                );
+                assert!(ran.report.is_none(), "{arm}");
+            }
+        }
+    }
 }

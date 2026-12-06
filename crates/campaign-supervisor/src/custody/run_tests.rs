@@ -859,6 +859,34 @@ fn interrupted_poll_recomputes_the_absolute_watchdog_deadline() {
 
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
+fn an_interrupted_gate_spawn_runs_again_and_the_gate_reaches_release() {
+    let _processes = processes();
+    let (hosted, mut custody, store) = prepared(5150);
+    let (result, reached) = at_point(Step::Spawn, Outcome::Errno(libc::EINTR), || {
+        lifecycle(&hosted, &mut custody, &store)
+    });
+    result.unwrap().unwrap();
+    let count = |at: Step| reached.iter().filter(|step| **step == at).count();
+    assert_eq!(
+        (
+            count(Step::Spawn),
+            count(Step::Spawned),
+            count(Step::Started)
+        ),
+        (2, 1, 1)
+    );
+    assert!(reached.contains(&Step::ReleasedGate));
+    assert!(reached.contains(&Step::Released));
+    let started = store.read_record::<Started>(store.root(), &name("started"));
+    assert!(started.unwrap().is_some());
+    assert_eq!(
+        fs::read(hosted.case.root.join("effect")).unwrap(),
+        b"effect"
+    );
+}
+
+#[test]
+#[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn replacement_between_inode_check_and_kill_preserves_its_member() {
     let _processes = processes();
     let (hosted, mut custody, store) = prepared(5200);

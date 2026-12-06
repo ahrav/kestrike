@@ -37,9 +37,13 @@ The run judges the head commit, in this order:
    with `-p kestrike --in-diff DIFF --list --json` into `list.json`, each
    mutant with its name, file and `diff`.
 4. It runs `cargo mutants --in-place -p kestrike --in-diff DIFF` in the
-   worktree, in its own process group, with `--lib -- --skip bind:: --skip
-   native:: --skip soak` after the tool's first `--`, or the shell-split
-   words of `--tests=ARGS` in their place. It sets
+   worktree, in its own process group, with `--lib --test net_unit -- --skip
+   bind:: --skip native:: --skip soak` after the tool's first `--`, the two
+   targets that hold the crate's unit tests, or the shell-split
+   words of `--tests=ARGS` in their place. On a head whose `kestrike`
+   package has no `net_unit` test target the default fails the baseline;
+   for such a head pass
+   `--tests='--lib -- --skip bind:: --skip native:: --skip soak'`. It sets
    `CARGO_PROFILE_DEV_OPT_LEVEL=1`, `CARGO_PROFILE_DEV_DEBUG=line-tables-only`,
    `RUSTUP_TOOLCHAIN` to the `STABLE` pin of
    `.github/workflows/agent-checks.yml` (the one line that holds, after
@@ -53,7 +57,17 @@ The run judges the head commit, in this order:
    it sets, and a `*RUSTFLAGS` value that sets debug assertions; the rest of
    the environment passes through. The tool writes into the run directory's
    `tool/`, runs one mutant at a time, and on SIGTERM stops the process groups
-   of its cargo commands before it exits.
+   of its cargo commands before it exits. Ahead of a mutant's tests the tool
+   builds every test target of the package, whatever the test arguments
+   name, so a mutant's rebuild compiles the library's test target,
+   `net_unit` and `sim_worker` side by side wherever Cargo has the jobs, and
+   each of the three compilers holds the crate's whole module tree: on eight
+   jobs the first two peaked at 11.4 and 10.0 GiB, so the host needs room
+   for the three side by side. `CARGO_BUILD_JOBS` passes through and does
+   not bound the compilers: the tool gives Cargo a jobserver with one slot
+   for each CPU, and Cargo takes its slots from that jobserver whatever the
+   variable holds. A compiler the kernel kills for memory fails its build,
+   and the tool counts a mutant whose build fails as unviable.
 5. It reads the tool's `outcomes.json`, writes `report.json` and prints the
    result line and one `missed:` line per missed mutant.
 

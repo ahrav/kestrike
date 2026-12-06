@@ -516,6 +516,21 @@ pub(super) fn drained(view: &ZoneView, records: &ShardRecords, host: Host) -> bo
     retiring(view, host) && (volume.live(host).is_none() || unended)
 }
 
+/// `items` as a list that takes one allocation, of `bound` entries, at its first item, and none for no item.
+/// `bound` is the count the caller expects `items` to stay within; past it the list grows as any list does. A list
+/// collected from a filter starts at four entries and doubles: a reallocation at the fifth, ninth and seventeenth
+/// item.
+pub(super) fn presized<T>(bound: usize, items: impl Iterator<Item = T>) -> Vec<T> {
+    let mut items = items;
+    let Some(first) = items.next() else {
+        return Vec::new();
+    };
+    let mut list = Vec::with_capacity(bound);
+    list.push(first);
+    list.extend(items);
+    list
+}
+
 fn free(gauge: Gauge) -> u64 {
     match gauge {
         Gauge::Known { used, limit } => limit.get().saturating_sub(used),
@@ -1202,7 +1217,9 @@ impl<'a> Zone<'a> {
         // A draining named standby keeps its role, so it takes back its shard's census entry. DRAIN-YIELDS leaves no
         // other draining host as `fixed`: such a slot host has failed for its slot or is among the tick's ends.
         let keeps = |host| fixed == Some(host);
-        let mut hosts: Vec<&HostView> = (self.view.hosts.iter())
+        // The directory lists a host once, so at most one view passes for a `fixed` host.
+        let bound = fixed.map_or(self.view.hosts.len(), |_| 1);
+        let eligible = (self.view.hosts.iter())
             .filter(|view| {
                 let state = view.entry.state;
                 state == DirectoryState::Active
@@ -1210,8 +1227,8 @@ impl<'a> Zone<'a> {
             })
             .filter(|view| view.verdict == HostEvidence::Live && view.entry.host != record.owner)
             .filter(|view| fixed.is_none_or(|host| view.entry.host == host))
-            .filter(|view| !self.stuck(records, view.entry.host))
-            .collect();
+            .filter(|view| !self.stuck(records, view.entry.host));
+        let mut hosts: Vec<&HostView> = presized(bound, eligible);
         if hosts.is_empty() {
             return Err(none(Blocker::NoEligibleHost));
         }
@@ -1236,15 +1253,16 @@ impl<'a> Zone<'a> {
         }
         let pair_bounds = self.bounds.bounds();
         let first = hosts.iter().map(|view| view.entry.host).min();
-        let mut attachable: Vec<(&HostView, Attach)> = (hosts.into_iter())
+        let candidates = hosts.len();
+        let open = (hosts.into_iter())
             .map(|view| {
                 (
                     view,
                     Attach::of(&records.active, view.entry.host, pair_bounds),
                 )
             })
-            .filter(|(_, attach)| *attach != Attach::Closed)
-            .collect();
+            .filter(|(_, attach)| *attach != Attach::Closed);
+        let mut attachable: Vec<(&HostView, Attach)> = presized(candidates, open);
         if attachable.is_empty() {
             let bound = first.and_then(|host| Closed::of(&records.active, host, pair_bounds));
             return Err((ShardState::Closed, Blocker::AttachClosed, bound));

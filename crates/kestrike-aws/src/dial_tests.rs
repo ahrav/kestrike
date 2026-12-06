@@ -18,11 +18,14 @@ use ureq::Timeout;
 use ureq::unversioned::transport::{NextTimeout, time};
 
 use super::{LOOKUPS, Lookup};
-use crate::detaches::process_detaches;
-use crate::starts::before_next_start;
-use crate::workers::tests::{busy, eventually, is_child, orphans_left, passes_in_a_child};
+use kept_threads::Workers;
+use kept_threads::child;
+use kept_threads::detaches::process_detaches;
+use kept_threads::starts::before_next_start;
+use kept_threads::wait::{WAIT, eventually};
 
-const WAIT: Duration = Duration::from_secs(10);
+/// Bounds the run of a case's child process.
+const CHILD_DEADLINE: Duration = Duration::from_secs(60);
 
 /// The timeout ureq hands a lookup with `after` left of the send.
 fn within(after: Duration) -> NextTimeout {
@@ -49,6 +52,15 @@ fn local() -> SocketAddr {
 fn prompt_lookup(_: &str) -> io::Result<Vec<SocketAddr>> {
     thread::sleep(Duration::from_millis(30));
     Ok(vec![local()])
+}
+
+/// This executable holds a thread start: an armed act runs once, on the
+/// thread that armed it, before the thread it starts runs. Without this,
+/// a case that holds a start would pass in an executable whose starts
+/// reach the C library directly.
+#[test]
+fn an_armed_act_runs_once_before_the_arming_threads_next_start() {
+    kept_threads::starts::assert_holds_a_start();
 }
 
 /// A lookup's timeout runs from its call, so the start of its helper
@@ -163,8 +175,7 @@ fn dying_lookup(target: &str) -> io::Result<Vec<SocketAddr>> {
 #[test]
 fn lookups_do_not_wait_for_the_exit_of_a_helper_whose_thread_has_ended() {
     let name = "dial::tests::lookups_do_not_wait_for_the_exit_of_a_helper_whose_thread_has_ended";
-    if !is_child("exit") {
-        passes_in_a_child(name, "exit");
+    if !child::enters(name, CHILD_DEADLINE) {
         return;
     }
     let lookup = Lookup::new(dying_lookup);
@@ -221,8 +232,7 @@ const BOUND: usize = 15 + LOOKUPS;
 fn a_process_that_makes_and_drops_lookups_keeps_a_bounded_number_of_helpers() {
     let name =
         "dial::tests::a_process_that_makes_and_drops_lookups_keeps_a_bounded_number_of_helpers";
-    if !is_child("bound") {
-        passes_in_a_child(name, "bound");
+    if !child::enters(name, CHILD_DEADLINE) {
         return;
     }
     let before = threads();
@@ -265,8 +275,7 @@ fn mixed_lookup(target: &str) -> io::Result<Vec<SocketAddr>> {
 #[test]
 fn no_thread_of_the_process_detaches_a_lookups_helper() {
     let name = "dial::tests::no_thread_of_the_process_detaches_a_lookups_helper";
-    if !is_child("detaches") {
-        passes_in_a_child(name, "detaches");
+    if !child::enters(name, CHILD_DEADLINE) {
         return;
     }
     let before = process_detaches();
@@ -277,9 +286,9 @@ fn no_thread_of_the_process_detaches_a_lookups_helper() {
     for _ in 0..3 {
         let found = lookup.wait("absent.invalid:80".to_owned(), within(WAIT));
         assert_eq!(outcome(found), Err(io::ErrorKind::NotFound));
-        assert!(eventually(|| busy(&lookup.helpers) == 1));
+        assert!(eventually(|| lookup.helpers.busy() == 1));
     }
     thread::spawn(move || drop(lookup)).join().unwrap();
-    assert!(eventually(|| orphans_left() == 0));
+    assert!(eventually(|| Workers::orphans_left() == 0));
     assert_eq!(process_detaches() - before, 0);
 }

@@ -1,60 +1,175 @@
+use std::collections::BTreeSet;
 use std::fs;
-use std::path::Path;
-use std::process::Command;
+use std::io::Read;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::time::SystemTime;
 
 use kestrike_tools::genmc::{package_sources, read_decoded};
 use kestrike_tools::json::{self, Value};
-use kestrike_tools::orderings::check::check;
+use kestrike_tools::orderings::check::{check, check_built};
 use kestrike_tools::orderings::sites::EXTERNAL;
+use kestrike_tools::python::hexdigest;
 
-use super::fixture::{Fixture, head_bytes, replace_entry};
+use super::fixture::{Fixture, head_bytes, own_git, replace_entry};
 use super::standins::scoped_files;
 use super::{Scratch, tool, top};
 
-fn status(top: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
-        .args(["--no-optional-locks", "-C"])
-        .arg(top)
-        .args(["status", "--porcelain", "--untracked-files=all"])
-        .args(args)
-        .output()
-        .expect("git starts");
-    assert!(output.status.success(), "{output:?}");
-    String::from_utf8(output.stdout).expect("UTF-8")
+/// The directories of the checkout that hold every file `check` reads: the crate's sources, and the
+/// catalog, the declarations and the kernel package.
+const READ: [&str; 2] = ["crates/kestrike/src", "verification"];
+
+/// `exported` makes the directory `tree` in `scratch`, unpacks into it the archive `git archive` writes
+/// for `HEAD` of the checkout `top` under [`READ`], and returns the path to `tree`. Git reads the
+/// commit's objects with lazy fetching off and writes one file in `scratch`, which this function
+/// removes. The archive's mask keeps each directory writable by its owner, and `tar` runs without
+/// `TAR_OPTIONS`. `tree` gets the epoch as its modification time, so an entry made in it later moves
+/// that time on a clock of any resolution.
+fn exported(top: &Path, scratch: &Path) -> PathBuf {
+    let (packed, tree) = (scratch.join("tree.tar"), scratch.join("tree"));
+    fs::create_dir(&tree).expect("made");
+    let mut archive = Command::new("git");
+    archive.arg("-C").arg(top).args(["-c", "tar.umask=0002"]);
+    archive.args(["archive", "--format=tar", "-o"]).arg(&packed);
+    archive.args(["HEAD", "--"]).args(READ);
+    let archive = own_git(&mut archive).env("GIT_NO_LAZY_FETCH", "1");
+    let archived = archive.output().expect("git starts");
+    assert!(archived.status.success(), "{archived:?}");
+    let mut unpack = Command::new("tar");
+    unpack.arg("-xf").arg(&packed).arg("-C").arg(&tree);
+    let unpacked = unpack.env_remove("TAR_OPTIONS").output();
+    let unpacked = unpacked.expect("tar starts");
+    assert!(unpacked.status.success(), "{unpacked:?}");
+    fs::remove_file(&packed).expect("removed");
+    let holder = fs::File::open(&tree).expect("opens");
+    holder.set_modified(SystemTime::UNIX_EPOCH).expect("set");
+    tree
 }
 
-fn snapshot(top: &Path) -> (String, String) {
-    (
-        status(top, &[]),
-        status(
-            top,
-            &["--ignored", "--", "scripts", "verification", "evidence"],
-        ),
-    )
+/// `listing` holds `root` and every entry under it, each with its path, its mode, which names its kind,
+/// and its modification and change times; a regular file also with its size and the SHA-256 digest of
+/// its bytes, and a link with its target text. `listing` treats each link as a leaf, and takes a regular
+/// file's status and bytes from one descriptor. A write can change the recorded times while preserving
+/// the same entries and bytes, as a file made and removed again does to its directory.
+pub(super) fn listing(root: &Path) -> BTreeSet<(PathBuf, String)> {
+    let mut found = BTreeSet::new();
+    let mut pending = vec![root.to_owned()];
+    while let Some(path) = pending.pop() {
+        let mut status = fs::symlink_metadata(&path).expect("stats");
+        let held = if status.is_dir() {
+            let entries = fs::read_dir(&path).expect("lists");
+            pending.extend(entries.map(|entry| entry.expect("lists").path()));
+            String::new()
+        } else if status.is_file() {
+            let mut open = fs::OpenOptions::new();
+            open.read(true);
+            open.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+            let mut file = open.open(&path).expect("opens");
+            status = file.metadata().expect("stats");
+            assert!(status.is_file(), "{} stays a file", path.display());
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes).expect("reads");
+            format!("{} bytes {}", bytes.len(), hexdigest(&bytes))
+        } else if status.is_symlink() {
+            format!("{:?}", fs::read_link(&path).expect("reads"))
+        } else {
+            String::new()
+        };
+        let modified = (status.mtime(), status.mtime_nsec());
+        let changed = (status.ctime(), status.ctime_nsec());
+        let mode = status.mode();
+        found.insert((path, format!("{mode:o} {modified:?} {changed:?} {held}")));
+    }
+    found
 }
 
-/// `check` on the checkout exits 0 and prints the report the library's check gives, and leaves the
-/// working directory it starts in empty and the checkout's status, ignored files included, as it was.
+/// The variable a lane sets to the record of its own build of the kernel crate's library, which the
+/// case on the checkout then passes to `check --record`.
+const RECORD: &str = "WEAKEN_BUILD_RECORD";
+
+fn agreed(run: &Output, root: &Path, record: Option<&Path>, label: &str) -> u8 {
+    let read = |path: &str| read_decoded(root, path);
+    let (expected, code) = match record {
+        None => check(&read, root, root, EXTERNAL, &package_sources),
+        Some(record) => check_built(&read, root, root, EXTERNAL, &package_sources, record),
+    };
+    assert_eq!(run.status.code(), Some(i32::from(code)), "{label}: {run:?}");
+    let printed = std::str::from_utf8(&run.stdout).expect("UTF-8");
+    assert_eq!(
+        json::parse(printed).expect("one JSON report"),
+        expected,
+        "{label}"
+    );
+    let report = format!("{}\n", json::indented_in_order(&expected));
+    assert_eq!(printed, report, "{label}");
+    code
+}
+
+/// `check` on the checkout exits 0, prints the report the library's check gives for the same tree and
+/// preserves the listing of its working directory. Other processes write in the checkout, so the case
+/// compares listings around a second run, on a tree exported from `HEAD` under [`READ`]: `check`
+/// preserves the listing of the scratch directory, which holds the exported tree and the command's
+/// working directory, and gives the code and the report of the library's check for that tree. The
+/// working tree's binary can refuse the data of `HEAD` with code 1. Code 2 on that tree has two
+/// causes. `HEAD` lacks an input of the check, which fails the case. Or an uncommitted change pairs
+/// a rule of the working tree's reader with the data it reads, and `HEAD` holds the older data: the
+/// case then holds the code and the report to the library's check, as it holds code 1. `git status`
+/// over [`READ`] and the tools crate's sources tells the two apart. Where [`RECORD`] names a file,
+/// the run on the checkout passes it as `--record`. In the control the case makes one empty file in
+/// the tree, and the two
+/// listings differ at that file and at the tree's directory alone.
 #[test]
 fn the_command_prints_the_report_and_writes_nothing() {
     let top = top();
-    let before = snapshot(&top);
     let scratch = Scratch::new("check");
-    let run = tool(&top, &["check"], &scratch.0);
+    let start = scratch.0.join("start");
+    fs::create_dir(&start).expect("made");
+    let empty = listing(&scratch.0);
+    let record = std::env::var_os(RECORD).map(std::path::absolute);
+    let record = record.map(|record| record.expect("the working directory resolves"));
+    let mut command = Command::new(super::BINARY);
+    command.arg(&top).args(["weaken-orderings", "check"]);
+    match &record {
+        Some(record) => {
+            println!("check takes the build record {}", record.display());
+            command.arg("--record").arg(record);
+        }
+        None => println!("{RECORD} names no build record: check runs with none"),
+    }
+    let run = command.current_dir(&start).output();
+    let run = run.expect("the binary starts");
     assert_eq!(
-        run.status.code(),
-        Some(0),
-        "{}",
-        String::from_utf8_lossy(&run.stderr)
+        agreed(&run, &top, record.as_deref(), "on the checkout"),
+        0,
+        "{run:?}"
     );
-    let read = |path: &str| read_decoded(&top, path);
-    let (expected, code) = check(&read, &top, &top, EXTERNAL, &package_sources);
-    assert_eq!(code, 0);
-    let printed = String::from_utf8(run.stdout).expect("UTF-8");
-    assert_eq!(json::parse(&printed).expect("one JSON report"), expected);
-    assert_eq!(printed, format!("{}\n", json::indented_in_order(&expected)));
-    assert_eq!(fs::read_dir(&scratch.0).expect("lists").count(), 0);
-    assert_eq!(snapshot(&top), before);
+    assert_eq!(listing(&scratch.0), empty);
+
+    let tree = exported(&top, &scratch.0);
+    let ahead = listing(&scratch.0);
+    let run = tool(&tree, &["check"], &start);
+    let behind = listing(&scratch.0);
+    let changed: Vec<_> = ahead.symmetric_difference(&behind).collect();
+    assert!(changed.is_empty(), "the run changed {changed:?}");
+    let label = format!("on `HEAD` under {READ:?}");
+    if agreed(&run, &tree, None, &label) == 2 {
+        let mut status = Command::new("git");
+        status.args(["--no-optional-locks", "-c", "core.fsmonitor=false", "-C"]);
+        status.arg(&top).arg("--work-tree=.");
+        status.args(["status", "--porcelain", "--untracked-files=all", "--"]);
+        status.args(READ).arg("crates/kestrike-tools/src");
+        let status = own_git(&mut status).output().expect("git starts");
+        assert!(status.status.success(), "{status:?}");
+        let lacks = "`HEAD` lacks an input of the check";
+        assert!(!status.stdout.is_empty(), "{label}: {lacks}: {run:?}");
+    }
+    let made = tree.join("made");
+    fs::File::create_new(&made).expect("made");
+    let planted = listing(&scratch.0);
+    let differing = planted.symmetric_difference(&ahead);
+    let differing: BTreeSet<&Path> = differing.map(|(path, _)| path.as_path()).collect();
+    assert_eq!(differing, BTreeSet::from([tree.as_path(), made.as_path()]));
 }
 
 /// A tree that holds none of the check's inputs exits 2 with the report of one member, `error`, naming
@@ -211,30 +326,36 @@ fn a_report_past_the_file_size_limit_exits_120() {
 }
 
 /// The walk of the crate's sources holds one directory open at a time, so a chain of 100
-/// directories fits within the child's descriptor limit. The hook sets the soft `RLIMIT_NOFILE`
-/// to the smaller of 64 and the hard limit in the child alone. In the control one directory
-/// stands in the chain's place and the report is the same.
+/// directories fits within the child's descriptor limit. The hook computes the soft
+/// `RLIMIT_NOFILE` it installs, the smaller of 64 and the hard limit, and requests `FD_CLOEXEC`
+/// for the descriptor numbers from 3 up to that limit, the numbers the child can allocate below
+/// it. Descriptors that `fcntl` successfully marks close at `exec`. The hook then sets the soft
+/// limit in the
+/// child alone. The leaf holds a `macro` item, and the report's `stop` names it at the chain's
+/// end. In the control one directory stands in the chain's place.
 #[test]
 fn the_check_walks_a_chain_of_directories_under_a_low_open_file_limit() {
     use std::os::unix::process::CommandExt;
     let top = top();
-    let mut reports = Vec::new();
     for depth in [100, 1] {
         let scratch = Scratch::new("check-nofile");
         copy_tracked(&top, "verification", &scratch.0);
         let mut deep = scratch.0.join("crates/kestrike/src");
+        let mut place = String::from("crates/kestrike/src");
         for _ in 0..depth {
             deep.push("d");
+            place.push_str("/d");
         }
         fs::create_dir_all(&deep).expect("made");
-        fs::write(deep.join("leaf.rs"), "").expect("written");
+        fs::write(deep.join("leaf.rs"), "macro leaf() {}\n").expect("written");
         let mut command = Command::new(super::BINARY);
         command
             .arg(&scratch.0)
             .args(["weaken-orderings", "check"])
             .current_dir(&scratch.0);
         // SAFETY: the hook runs in the forked child before `exec`. It passes a local `rlimit` to
-        // `getrlimit` and `setrlimit` and calls `last_os_error` if either fails.
+        // `getrlimit` and `setrlimit`, calls `fcntl` with integer arguments, and calls
+        // `last_os_error` if `getrlimit` or `setrlimit` fails.
         unsafe {
             command.pre_exec(|| {
                 let mut limit: libc::rlimit = std::mem::zeroed();
@@ -242,6 +363,10 @@ fn the_check_walks_a_chain_of_directories_under_a_low_open_file_limit() {
                     return Err(std::io::Error::last_os_error());
                 }
                 limit.rlim_cur = limit.rlim_max.min(64);
+                let below = libc::c_int::try_from(limit.rlim_cur).unwrap_or(libc::c_int::MAX);
+                for descriptor in 3..below {
+                    libc::fcntl(descriptor, libc::F_SETFD, libc::FD_CLOEXEC);
+                }
                 if libc::setrlimit(libc::RLIMIT_NOFILE, &limit) != 0 {
                     return Err(std::io::Error::last_os_error());
                 }
@@ -256,9 +381,15 @@ fn the_check_walks_a_chain_of_directories_under_a_low_open_file_limit() {
         };
         assert_eq!(report.get("error"), None, "depth {depth}");
         assert_eq!(report.get("credited"), Some(&Value::Bool(false)));
-        reports.push(printed);
+        let line = format!(
+            "{place}/leaf.rs:1: a `macro` item; no file is excluded, and each file the \
+             declarations would exclude counts as production"
+        );
+        let Some(Value::String(stop)) = report.get("stop") else {
+            panic!("depth {depth}: the report holds the stop's line: {printed}");
+        };
+        assert_eq!(stop.to_string(), line, "depth {depth}");
     }
-    assert_eq!(reports[0], reports[1]);
 }
 
 /// The help written to a standard output that refuses every write exits 120.

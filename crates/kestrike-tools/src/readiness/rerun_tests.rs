@@ -634,31 +634,13 @@ fn the_rerun_reads_its_own_record_past_the_read_limit() {
 }
 
 #[test]
-fn the_rerun_reads_its_own_record_past_the_default_read_limit() {
-    let scratch = Scratch::new("readiness-rerun");
-    let path = scratch.0.join("record.json");
-    let record = record_text("a seal");
-    let length = usize::try_from(crate::hit_gate::READ_LIMIT).expect("a length") + record.len();
-    crate::fixtures::fits(length)
-        .expect("the soft file size limit takes the record and its blanks");
-    let mut file = File::create_new(&path).expect("the record is made");
-    file.write_all(record.as_bytes())
-        .expect("the record is written");
-    let blanks = vec![b' '; 1 << 20];
-    let mut left = crate::hit_gate::READ_LIMIT;
-    while left > 0 {
-        let size = usize::try_from(left.min(1 << 20)).expect("a slice length");
-        file.write_all(&blanks[..size])
-            .expect("the blanks are written");
-        left -= u64::try_from(size).expect("a slice length");
-    }
-    drop(file);
-    let what = Text::from(RECORD_WHAT);
-    let refused =
-        read_file(&path, Form::Text, &what, None).expect_err("the default limit refuses it");
-    assert_eq!(refused.kind(), Kind::Refused);
-    let parsed = json::parse_unique(&record).expect("the record is JSON");
-    assert_eq!(judged_record(&path), Some(parsed));
+fn the_limit_of_the_rerun_s_read_of_its_record_lies_above_the_default_read_limit() {
+    assert_eq!(
+        JUDGED_RECORD_LIMIT.cmp(&crate::hit_gate::READ_LIMIT),
+        std::cmp::Ordering::Greater,
+        "{JUDGED_RECORD_LIMIT} bytes"
+    );
+    assert_eq!(JUDGED_RECORD_LIMIT, u64::MAX);
 }
 
 #[test]

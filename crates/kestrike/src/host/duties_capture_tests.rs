@@ -1451,7 +1451,8 @@ fn a_first_publish_that_commits_with_a_lost_reply_still_opens_the_suffix() {
 fn a_recorded_layout_over_another_prefix_stops_the_open() {
     let store = fresh_tests::store(fresh_tests::shard_record(0), fresh_tests::volume_record());
     staged_fresh(store, |mut stage| {
-        assert_ne!(fresh_tests::volume_record().layout.units, layout().units);
+        let (recorded, attached) = (fresh_tests::volume_record().layout.units, layout().units);
+        assert_ne!(recorded, attached);
         let mut duties = capture_duties(&stage);
         let storage = stage.storage;
         let stopped = Cell::new(None::<u64>);
