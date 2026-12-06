@@ -136,6 +136,16 @@ fn field<const N: usize>(event: &[u8], at: usize) -> [u8; N] {
         .expect("a field lies inside its event's metadata")
 }
 
+/// The child opens the file for reading in a process other than the one that holds the watch.
+pub(super) fn read_elsewhere(path: &Path) -> Vec<u8> {
+    let read = std::process::Command::new("cat")
+        .arg(path)
+        .output()
+        .expect("`cat` starts");
+    assert!(read.status.success(), "`cat` reads the file: {read:?}");
+    read.stdout
+}
+
 fn value(json: &str) -> Value {
     parse(json).expect("a JSON value")
 }

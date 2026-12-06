@@ -106,7 +106,8 @@ fn a_recorded_signal_starts_no_child() {
     let ran = logged(&started(&first, &argv, &env, &scratch.0), &interrupt);
     assert_eq!(ran.expect("the child runs"), (0, String::new()));
     assert!(opens.any(), "a child that starts opens its program");
-    std::fs::read(&program).expect("the program reads");
+    let read = crate::plants::tests::read_elsewhere(&program);
+    assert_eq!(read, b"#!/bin/true\n", "another process reads the program");
     interrupt.record(libc::SIGHUP);
     let Err(Stopped::Halt(halt)) = logged(&started(&log, &argv, &env, &scratch.0), &interrupt)
     else {
@@ -328,7 +329,11 @@ fn a_signal_recorded_before_the_question_starts_no_python3() {
         Ok(true)
     );
     assert!(opens.any(), "a question that starts opens the stand-in");
-    std::fs::read(&python3).expect("the stand-in reads");
+    let read = crate::plants::tests::read_elsewhere(&python3);
+    assert_eq!(
+        read, b"#!/bin/sh\necho true\n",
+        "another process reads the stand-in"
+    );
     interrupt.record(libc::SIGTERM);
     assert_eq!(
         counts(&staged, 0, &Text::from("line"), &interrupt),

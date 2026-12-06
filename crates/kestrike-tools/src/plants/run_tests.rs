@@ -203,7 +203,8 @@ fn a_signal_recorded_before_a_git_step_starts_no_git() {
         "{called:?}"
     );
     assert!(opens.any(), "a Git that starts is opened");
-    std::fs::read(&git).expect("the program reads");
+    let read = crate::plants::tests::read_elsewhere(&git);
+    assert_eq!(read, b"#!/bin/true\n", "another process reads the program");
     interrupt.record(libc::SIGINT);
     let called = super::git::text_until(&env, &scratch.0, &args, &interrupt);
     assert!(
