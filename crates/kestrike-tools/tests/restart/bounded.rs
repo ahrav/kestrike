@@ -23,9 +23,9 @@ const REAP: Duration = Duration::from_secs(10);
 /// `bounded` starts `command` as a process-group leader and returns its output. The child must
 /// exit and close both streams within `limit` of the monotonic clock reading taken before the
 /// start. The child gets `SIGKILL` when the thread that started it ends; that signal reaches the
-/// direct child alone. When the clock reads past the deadline, `bounded` sends `SIGKILL` to the
-/// child and its first group. `bounded` compares the clock with the deadline once `spawn` has
-/// returned, so a start that stays inside `spawn` runs without a bound.
+/// direct child alone. When the clock reads past the deadline, `bounded` stops the run through
+/// [`Held::kill`]. `bounded` compares the clock with the deadline once `spawn` has returned, so a
+/// start that stays inside `spawn` runs without a bound.
 ///
 /// # Panics
 ///
