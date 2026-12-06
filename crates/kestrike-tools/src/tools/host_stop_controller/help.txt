@@ -17,10 +17,12 @@ counts a suspend, and a stop leaves only while the two clocks have moved within 
 run's start. `roles.json` holds the SHA-256 of the `--package` bytes, which the judge requires `DIR/package.json` to
 hold: the operator copies the package there first. The operator file, the snapshot and the reviewed record stay outside
 DIR, where the judge admits no file outside its layout. Marks need Linux: DIR's file system takes unnamed files
-(`O_TMPFILE`), and `/proc/self/fd` resolves to link one to a name. `seal` also needs DIR on a file system that serves
-reads past the page cache (`O_DIRECT`): a disk file system, or tmpfs from Linux 6.6 on. A file system that takes the
-flag and still serves the read from its cache returns the cached bytes to that read, so a seal there after a refused
-sync shows no more than the first read: restore the collections from their source before sealing again.
+(`O_TMPFILE`), and `/proc/self/fd` resolves to link one to a name. The operator keeps DIR and every file below it on a
+disk file system whose `O_DIRECT` read reaches storage: `seal` asks for each file's read past the page cache and refuses
+a DIR whose file system refuses such a read. Some file systems take the flag and answer the read from their cache, tmpfs
+from Linux 6.6 on and ext4 mounted `data=journal` among them: a read-back there shows no more than the first read, and
+tmpfs holds no file across a restart of the host. After a refused sync, on any file system, restore the collections from
+their source before sealing again.
 
 The operator file, kept outside the repository:
   {region, identity, approval, instances, snapshot, snapshot_max_age_seconds, alarms, effect_timeout_seconds,
@@ -185,7 +187,8 @@ than the package's collected files (the judge's `collected`: each `records/` fil
 and each observation file of its world), a collected file malformed, holding another line count than its coverage entry
 or spanned past the seal's time. The judge's witness checks against `roles.json` run in the judge alone. It reads every
 file relative to the descriptor of its directory, following no link, syncs each file it reads and reads it again on the
-same descriptor past the page cache (`O_DIRECT`), then syncs `records/`, `injection/` and DIR, before the mark. It
+same descriptor with `O_DIRECT` set, which asks for a read past the page cache, then syncs `records/`, `injection/` and
+DIR, before the mark. It
 writes `collected.json` {time, files}: `time` the wall clock read at its start, at or after the run window's end, and
 `files` the SHA-256 of `coverage.json`, of each collected file and of each mark that stands in `injection/`, the bytes
 as it read them; it prints the mark's own SHA-256, also (exit 1) for a mark it linked whose sync then failed, which

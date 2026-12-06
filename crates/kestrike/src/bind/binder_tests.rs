@@ -3948,23 +3948,25 @@ fn answer_reads(path: &std::path::Path, first: &'static [u8]) -> std::thread::Jo
     })
 }
 
-/// Names the scratch base of the release case's child in that child's environment. Only that child's command sets
-/// it.
+/// `RELEASE_BASE` names the scratch base of a child started by [`one_test_child_polled`].
 const RELEASE_BASE: &str = "KESTRIKE_RELEASE_CASE_BASE";
 
 /// [`REAP`] bounds how long [`one_test_child`] waits for the child's exit status after calling `kill`, even if
 /// `kill` returns an error.
 const REAP: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// `Ok(None)` means the poll found `child` running and the clock check after it reached or passed `until`.
+const WAIT_POLL: std::time::Duration = std::time::Duration::from_millis(10);
+
+/// `Ok(None)` means `poll` found `child` running and the clock check after it reached or passed `until`.
 fn wait_until(
     child: &mut std::process::Child,
+    poll: &mut impl FnMut(&mut std::process::Child) -> io::Result<Option<std::process::ExitStatus>>,
     until: std::time::Instant,
 ) -> io::Result<Option<std::process::ExitStatus>> {
     loop {
-        match child.try_wait()? {
+        match poll(child)? {
             None if std::time::Instant::now() < until => {
-                std::thread::sleep(std::time::Duration::from_millis(10));
+                std::thread::sleep(WAIT_POLL);
             }
             ended => return Ok(ended),
         }
@@ -3983,6 +3985,20 @@ fn wait_until(
 /// an error or reaches its [`REAP`] deadline with the child still running.
 fn one_test_child(id: &str, base: &Path, deadline: std::time::Duration) -> Result<(), String> {
     let started = start_one_test(id, base, base, deadline)?;
+    if started.passed_one_test() && started.entered_by_its_base(id) {
+        return Ok(());
+    }
+    Err(started.text())
+}
+
+fn one_test_child_polled(
+    id: &str,
+    base: &Path,
+    deadline: std::time::Duration,
+    poll: impl FnMut(&mut std::process::Child) -> io::Result<Option<std::process::ExitStatus>>,
+    reap: std::time::Duration,
+) -> Result<(), String> {
+    let started = start_one_test_polled(id, base, base, deadline, poll, reap)?;
     if started.passed_one_test() && started.entered_by_its_base(id) {
         return Ok(());
     }
@@ -4020,6 +4036,18 @@ fn start_one_test(
     outputs: &Path,
     deadline: std::time::Duration,
 ) -> Result<Started, String> {
+    let poll = std::process::Child::try_wait;
+    start_one_test_polled(id, base, outputs, deadline, poll, REAP)
+}
+
+fn start_one_test_polled(
+    id: &str,
+    base: &Path,
+    outputs: &Path,
+    deadline: std::time::Duration,
+    mut poll: impl FnMut(&mut std::process::Child) -> io::Result<Option<std::process::ExitStatus>>,
+    reap: std::time::Duration,
+) -> Result<Started, String> {
     use std::time::Instant;
     let output = |name: &str| {
         fs::File::create_new(outputs.join(name)).map_err(|error| format!("create {name}: {error}"))
@@ -4036,16 +4064,16 @@ fn start_one_test(
     let spawned = command.spawn();
     drop(quiet);
     let mut child = spawned.map_err(|error| format!("spawn: {error}"))?;
-    let ended = match wait_until(&mut child, Instant::now() + deadline) {
+    let ended = match wait_until(&mut child, &mut poll, Instant::now() + deadline) {
         Ok(Some(status)) => Ok(status),
         Ok(None) => {
             let killed = child.kill();
-            match wait_until(&mut child, Instant::now() + REAP) {
+            match wait_until(&mut child, &mut poll, Instant::now() + reap) {
                 Ok(Some(_)) => Err(format!(
                     "stalled: killed at its deadline of {deadline:?} and reaped"
                 )),
                 unreaped => panic!(
-                    "{id}: child {} is not reaped {REAP:?} after its kill ({killed:?}): {unreaped:?}; the cleanup could not be completed and {} stays",
+                    "{id}: child {} is not reaped: after its kill ({killed:?}) the wait bounded by {reap:?} returned {unreaped:?}; the cleanup could not be completed and {} stays",
                     child.id(),
                     outputs.display()
                 ),
@@ -4067,13 +4095,7 @@ fn start_one_test(
     })
 }
 
-/// In the child, where [`RELEASE_BASE`] is set, runs `body` on that base. In the parent, makes a scratch base, runs
-/// [`one_test_child`] on it and removes it once the child is reaped, whatever the child's verdict.
-fn in_a_child_with_its_base(id: &str, deadline: std::time::Duration, body: impl FnOnce(&Path)) {
-    if let Some(base) = std::env::var_os(RELEASE_BASE) {
-        println!("entered {id}");
-        return body(Path::new(&base));
-    }
+fn assert_exited_children_wait() {
     // SAFETY: all-zero bytes are a valid `sigaction`, and a null new action makes the call only store the current
     // one in `current`.
     let current = unsafe {
@@ -4090,8 +4112,38 @@ fn in_a_child_with_its_base(id: &str, deadline: std::time::Duration, body: impl 
         !ignored && !unwaited,
         "premise: an exited child stays until this process waits; SIGCHLD reads ignored {ignored}, SA_NOCLDWAIT {unwaited}"
     );
-    let base = crate::scratch::own_dir(&std::env::temp_dir(), "release-case", 0o700);
-    let verdict = one_test_child(id, &base, deadline);
+}
+
+/// In the child, where [`RELEASE_BASE`] is set, runs `body` on that base. In the parent, makes a scratch base, runs
+/// [`one_test_child`] on it and removes it once the child is reaped, whatever the child's verdict.
+fn in_a_child_with_its_base(id: &str, deadline: std::time::Duration, body: impl FnOnce(&Path)) {
+    child_or_parent(id, "release-case", body, |base| {
+        one_test_child(id, base, deadline)
+    });
+}
+
+fn child_or_parent(
+    id: &str,
+    prefix: &str,
+    child: impl FnOnce(&Path),
+    parent: impl FnOnce(&Path) -> Result<(), String>,
+) {
+    if let Some(base) = std::env::var_os(RELEASE_BASE) {
+        println!("entered {id}");
+        return child(Path::new(&base));
+    }
+    assert_exited_children_wait();
+    let base = crate::scratch::own_dir(&std::env::temp_dir(), prefix, 0o700);
+    let verdict = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| parent(&base)))
+        .unwrap_or_else(|payload| {
+            let kept = base.display();
+            // `eprintln!` uses libtest's capture and can panic on a write error. The inner `catch_unwind`
+            // preserves the parent's panic payload if reporting fails.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                eprintln!("{id}: the parent side panicked and {kept} stays");
+            }));
+            std::panic::resume_unwind(payload)
+        });
     let removed = fs::remove_dir_all(&base);
     if let Err(failure) = verdict {
         panic!(
@@ -4100,6 +4152,119 @@ fn in_a_child_with_its_base(id: &str, deadline: std::time::Duration, body: impl 
         )
     }
     removed.unwrap_or_else(|error| panic!("{id}: remove {}: {error}", base.display()));
+}
+
+#[test]
+fn child_or_parent_keeps_the_base_of_a_parent_side_that_panics() {
+    let id = "bind::binder_tests::child_or_parent_keeps_the_base_of_a_parent_side_that_panics";
+    let own = format!("{id}: the parent side's own panic");
+    let mut seen = None;
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        child_or_parent(
+            id,
+            "supervision-case",
+            |_| panic!("{id}: the child side ran in the parent"),
+            |base| {
+                seen = Some(base.to_path_buf());
+                panic!("{own}")
+            },
+        );
+    }));
+    let base = seen.expect("the parent side ran");
+    let kept = base.is_dir();
+    let removed = fs::remove_dir_all(&base);
+    assert_eq!(panic_text(caught), own);
+    assert!(kept, "child_or_parent removed {}", base.display());
+    removed.unwrap_or_else(|error| panic!("remove {}: {error}", base.display()));
+}
+
+#[test]
+fn child_or_parent_removes_the_base_of_a_parent_side_that_returns() {
+    let id = "bind::binder_tests::child_or_parent_removes_the_base_of_a_parent_side_that_returns";
+    for verdict in [Ok(()), Err("the parent side's own failure".to_owned())] {
+        let mut seen = None;
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            child_or_parent(
+                id,
+                "supervision-case",
+                |_| panic!("{id}: the child side ran in the parent"),
+                |base| {
+                    seen = Some((base.to_path_buf(), base.is_dir()));
+                    verdict.clone()
+                },
+            );
+        }));
+        let (base, made) = seen.expect("the parent side ran");
+        assert!(
+            made,
+            "the parent side found no directory at {}",
+            base.display()
+        );
+        let left = fs::symlink_metadata(&base).map(|meta| meta.file_type());
+        assert!(
+            matches!(&left, Err(error) if error.kind() == io::ErrorKind::NotFound),
+            "{verdict:?}: child_or_parent left {}: {left:?}",
+            base.display()
+        );
+        match verdict {
+            Ok(()) => assert!(caught.is_ok(), "child_or_parent {}", outcome_text(&caught)),
+            Err(failure) => {
+                assert!(
+                    caught.is_err(),
+                    "child_or_parent returned behind the parent side's failure: {failure}"
+                );
+                assert_eq!(
+                    panic_text(caught),
+                    format!(
+                        "{id} in a child under {}, removed Ok(()): {failure}",
+                        base.display()
+                    )
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn child_or_parent_refuses_a_process_whose_exited_children_do_not_wait() {
+    let id =
+        "bind::binder_tests::child_or_parent_refuses_a_process_whose_exited_children_do_not_wait";
+    crate::exact_child::run(id, std::time::Duration::from_secs(60), || {
+        for (handler, flags) in [(libc::SIG_IGN, 0), (libc::SIG_DFL, libc::SA_NOCLDWAIT)] {
+            // SAFETY: all-zero bytes are a valid `sigaction`, and `action` is one initialized record. The changed
+            // disposition stays inside this one-case child, which starts no child of its own.
+            let set = unsafe {
+                let mut action: libc::sigaction = std::mem::zeroed();
+                action.sa_sigaction = handler;
+                action.sa_flags = flags;
+                libc::sigaction(libc::SIGCHLD, &action, std::ptr::null_mut())
+            };
+            assert_eq!(set, 0, "{}", io::Error::last_os_error());
+            let mut ran = false;
+            let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                child_or_parent(
+                    id,
+                    "supervision-case",
+                    |_| panic!("{id}: the child side ran in the parent"),
+                    |_| {
+                        ran = true;
+                        Ok(())
+                    },
+                );
+            }));
+            let (ignored, unwaited) = (handler == libc::SIG_IGN, flags != 0);
+            assert!(
+                !ran,
+                "child_or_parent ran its parent side where SIGCHLD reads ignored {ignored}, SA_NOCLDWAIT {unwaited}"
+            );
+            assert_eq!(
+                panic_text(caught),
+                format!(
+                    "premise: an exited child stays until this process waits; SIGCHLD reads ignored {ignored}, SA_NOCLDWAIT {unwaited}"
+                )
+            );
+        }
+    });
 }
 
 #[test]
@@ -4164,15 +4329,311 @@ fn release_does_not_verify_an_override_it_could_not_read() {
             assert!(mappings_path(&fixture.state_dir()).exists(), "{first:?}");
             drop((binder, fixture));
             let feeder = feeder.recv().unwrap();
-            let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            let bound = std::time::Duration::from_secs(10);
+            let until = std::time::Instant::now() + bound;
             while !feeder.is_finished() {
                 assert!(
                     std::time::Instant::now() < until || feeder.is_finished(),
-                    "{first:?}: the feeder outlived its fixture"
+                    "{first:?}: the feeder's thread has not ended {bound:?} behind the first read"
                 );
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
             feeder.join().unwrap();
+        }
+    });
+}
+
+/// The child's 60 s sleep exceeds the 200 ms stall deadline.
+const STALL: std::time::Duration = std::time::Duration::from_millis(200);
+
+const UNREAPED_CASE_REAP: std::time::Duration = std::time::Duration::from_millis(100);
+
+const LEFT_CHILD_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+const LEFT_CHILD_POLL: std::time::Duration = std::time::Duration::from_millis(10);
+
+/// The unreaped case runs in the test process, so its poll assertion enforces the same 60-second hang limit as the
+/// harness.
+const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(60);
+
+fn supervision_case(id: &str, child: impl FnOnce(&Path), parent: impl FnOnce(&Path)) {
+    let parent = |base: &Path| {
+        parent(base);
+        Ok(())
+    };
+    child_or_parent(id, "supervision-case", child, parent);
+}
+
+fn sleep_past_the_deadline(_: &Path) {
+    std::thread::sleep(std::time::Duration::from_secs(60));
+}
+
+/// The failed-wait case's child returns once its parent has made `released` under `base`, so a kill the supervision
+/// sent on its failed wait would reach a running child.
+fn return_once_released(base: &Path) {
+    let until = std::time::Instant::now() + LEFT_CHILD_WAIT;
+    loop {
+        // The clock reading precedes the look for `released`, so a release made ahead of the deadline is found
+        // before a late reading can fail the child.
+        let late = std::time::Instant::now() >= until;
+        if base.join("released").exists() {
+            return;
+        }
+        assert!(
+            !late,
+            "the parent made no release within {LEFT_CHILD_WAIT:?}"
+        );
+        std::thread::sleep(LEFT_CHILD_POLL);
+    }
+}
+
+fn outcome_text<T: std::fmt::Debug>(caught: &std::thread::Result<T>) -> String {
+    match caught {
+        Ok(returned) => format!("returned {returned:?}"),
+        Err(payload) => payload.downcast_ref::<String>().map_or_else(
+            || "panicked with no text".to_owned(),
+            |text| format!("panicked: {text}"),
+        ),
+    }
+}
+
+fn panic_text<T: std::fmt::Debug>(caught: std::thread::Result<T>) -> String {
+    match caught {
+        Ok(returned) => panic!("the supervision returned {returned:?}"),
+        Err(payload) => match payload.downcast::<String>() {
+            Ok(text) => *text,
+            Err(_) => panic!("the supervision panicked with no text"),
+        },
+    }
+}
+
+/// `pid` names an unreaped child of this process that no other code waits for.
+fn reap_left(pid: u32) -> std::process::ExitStatus {
+    use std::os::unix::process::ExitStatusExt;
+    let pid = libc::pid_t::try_from(pid).expect("a process ID fits pid_t");
+    let mut status = 0;
+    let mut poll = |until: std::time::Instant| loop {
+        // SAFETY: `status` is writable for one `int`.
+        let found = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+        if found == pid {
+            return Some(std::process::ExitStatus::from_raw(status));
+        }
+        assert_eq!(found, 0, "wait for {pid}: {}", io::Error::last_os_error());
+        if std::time::Instant::now() >= until {
+            return None;
+        }
+        std::thread::sleep(LEFT_CHILD_POLL);
+    };
+    if let Some(ended) = poll(std::time::Instant::now() + LEFT_CHILD_WAIT) {
+        return ended;
+    }
+    // SAFETY: `kill` reads no memory.
+    let killed = unsafe { libc::kill(pid, libc::SIGKILL) };
+    let reaped = poll(std::time::Instant::now() + REAP);
+    panic!(
+        "child {pid} did not end within {LEFT_CHILD_WAIT:?}: kill returned {killed}, then the wait read {reaped:?} within {REAP:?}"
+    )
+}
+
+#[test]
+fn the_release_case_supervision_returns_a_stall_behind_a_kill_and_a_reap() {
+    use std::os::unix::process::ExitStatusExt;
+    let id =
+        "bind::binder_tests::the_release_case_supervision_returns_a_stall_behind_a_kill_and_a_reap";
+    supervision_case(id, sleep_past_the_deadline, |base| {
+        let mut polled = Vec::new();
+        let poll = |child: &mut std::process::Child| {
+            let status = child.try_wait();
+            let read = status.as_ref().copied().map_err(io::Error::kind);
+            polled.push((std::time::Instant::now(), read));
+            status
+        };
+        // The spawn guard waits for `holder` to drop `live`. The child's `STALL` interval starts after that wait.
+        let live = super::fixture::Live::enter();
+        let called = std::time::Instant::now();
+        let holder = std::thread::spawn(move || {
+            std::thread::sleep(STALL * 2);
+            let released = std::time::Instant::now();
+            drop(live);
+            released
+        });
+        let ended = one_test_child_polled(id, base, STALL, poll, REAP);
+        let released = holder.join().unwrap();
+        let failure = ended.expect_err("a stalled child passed");
+        let stalled = format!("stalled: killed at its deadline of {STALL:?} and reaped");
+        assert!(failure.starts_with(&stalled), "{failure}");
+        assert!(base.is_dir(), "the supervision removed {}", base.display());
+        let reads: Vec<_> = polled.iter().map(|(_, read)| *read).collect();
+        let last = reads.last().copied();
+        assert!(
+            matches!(last, Some(Ok(Some(status))) if status.signal() == Some(libc::SIGKILL)),
+            "{reads:?}"
+        );
+        let first = polled.first().map(|(at, _)| *at).unwrap();
+        let held = first.duration_since(called);
+        assert!(
+            held >= STALL,
+            "premise: the spawn waits for the case's membership; the first poll came {held:?} after the call"
+        );
+        let ended_at = polled.iter().find(|(_, read)| matches!(read, Ok(Some(_))));
+        // `released` precedes the child spawn, which precedes the start of the `STALL` interval, so the
+        // kill follows `released` by at least `STALL`. `REAP / 2` from the first poll guards against a hang.
+        let ran = ended_at.map(|(at, _)| (at.duration_since(released), at.duration_since(first)));
+        assert!(
+            ran.is_some_and(
+                |(from_release, from_first)| from_release >= STALL && from_first < REAP / 2
+            ),
+            "the child ended {ran:?} after the membership's release and after the first poll; required at least {STALL:?} after the release and under {:?} after the first poll: {reads:?}",
+            REAP / 2
+        );
+    });
+}
+
+#[test]
+fn the_release_case_supervision_panics_with_the_child_and_the_base_on_a_failed_first_wait() {
+    let id = "bind::binder_tests::the_release_case_supervision_panics_with_the_child_and_the_base_on_a_failed_first_wait";
+    supervision_case(id, return_once_released, |base| {
+        let mut ids = Vec::new();
+        let poll = |child: &mut std::process::Child| {
+            ids.push(child.id());
+            Err(io::Error::other("a scripted failed wait"))
+        };
+        let deadline = std::time::Duration::from_secs(60);
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            one_test_child_polled(id, base, deadline, poll, REAP)
+        }));
+        let Some(&pid) = ids.first() else {
+            panic!(
+                "the supervision polled no child; it {}",
+                outcome_text(&caught)
+            )
+        };
+        let entry = format!("entered {id}");
+        let until = std::time::Instant::now() + LEFT_CHILD_WAIT / 2;
+        let held = loop {
+            let stdout = fs::read_to_string(base.join("stdout"))
+                .unwrap_or_else(|error| format!("unread: {error}"));
+            if stdout.lines().any(|line| line.ends_with(&entry))
+                || std::time::Instant::now() >= until
+            {
+                break stdout;
+            }
+            std::thread::sleep(LEFT_CHILD_POLL);
+        };
+        let released = fs::File::create_new(base.join("released"));
+        let status = reap_left(pid);
+        assert!(base.is_dir(), "the supervision removed {}", base.display());
+        released.unwrap_or_else(|error| panic!("release child {pid}: {error}"));
+        let text = panic_text(caught);
+        assert_eq!(ids.len(), 1, "the supervision's polls: {text}");
+        for part in [
+            id.to_owned(),
+            format!("child {pid} "),
+            "a scripted failed wait".to_owned(),
+            base.display().to_string(),
+        ] {
+            assert!(text.contains(&part), "{text:?} names {part:?}");
+        }
+        assert!(status.success(), "child {pid} ended with {status}");
+        assert!(
+            held.lines().any(|line| line.ends_with(&entry)),
+            "child {pid} printed no entry line within {:?}, ahead of its release: {held}",
+            LEFT_CHILD_WAIT / 2
+        );
+    });
+}
+
+#[test]
+fn the_release_case_supervision_panics_with_the_child_and_the_base_on_a_child_unreaped_at_its_bound()
+ {
+    use std::os::unix::process::ExitStatusExt;
+    let id = "bind::binder_tests::the_release_case_supervision_panics_with_the_child_and_the_base_on_a_child_unreaped_at_its_bound";
+    supervision_case(id, sleep_past_the_deadline, |base| {
+        let zero = std::time::Duration::ZERO;
+        let arms = [
+            ("running", zero, false, "returned Ok(None);"),
+            (
+                "running-past-a-deadline",
+                UNREAPED_CASE_REAP,
+                false,
+                "returned Ok(None);",
+            ),
+            ("failing", zero, true, "a scripted failed wait"),
+        ];
+        for (arm, deadline, fails_from_second, unreaped) in arms {
+            let base = crate::scratch::own_dir(base, arm, 0o700);
+            let mut polls = Vec::new();
+            let mut before_the_kill = None;
+            let poll = |child: &mut std::process::Child| {
+                let now = std::time::Instant::now();
+                polls.push((child.id(), now));
+                let since = now.duration_since(polls[0].1);
+                assert!(
+                    since < HANG_GUARD,
+                    "{arm}: the supervision still polled {since:?} after its first poll"
+                );
+                if polls.len() == 1 {
+                    // The first poll outlasts the deadline, so the kill follows this poll's return, and
+                    // `before_the_kill` precedes the start of the reap interval.
+                    // The extra `UNREAPED_CASE_REAP * 2` puts the kill behind a reap cutoff counted from the deadline.
+                    std::thread::sleep(deadline + UNREAPED_CASE_REAP * 2);
+                    before_the_kill = Some(std::time::Instant::now());
+                }
+                if fails_from_second && polls.len() > 1 {
+                    Err(io::Error::other("a scripted failed wait"))
+                } else {
+                    Ok(None)
+                }
+            };
+            let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                one_test_child_polled(id, &base, deadline, poll, UNREAPED_CASE_REAP)
+            }));
+            let (Some(&(pid, _)), Some(before_the_kill)) = (polls.first(), before_the_kill) else {
+                panic!(
+                    "{arm}: the supervision polled no child; it {}",
+                    outcome_text(&caught)
+                )
+            };
+            let status = reap_left(pid);
+            let text = panic_text(caught);
+            for part in [
+                id.to_owned(),
+                format!("child {pid} "),
+                format!("{UNREAPED_CASE_REAP:?}"),
+                "(Ok(()))".to_owned(),
+                unreaped.to_owned(),
+                base.display().to_string(),
+            ] {
+                assert!(text.contains(&part), "{arm}: {text:?} names {part:?}");
+            }
+            let polled_for = polls
+                .last()
+                .map(|&(_, at)| at.duration_since(before_the_kill));
+            let scheduling_slack = std::time::Duration::from_millis(10);
+            let least = UNREAPED_CASE_REAP - scheduling_slack;
+            assert!(
+                fails_from_second || polled_for.is_some_and(|polled| polled >= least),
+                "{arm}: the supervision made its last poll {polled_for:?} after the poll ahead of its kill; required at least {least:?}"
+            );
+            // Each poll of the reap wait after its first follows a sleep of at least `WAIT_POLL` and a clock check
+            // under the cutoff, and the first wait ends at its first poll, so the count holds on any host.
+            let most =
+                2 + usize::try_from(UNREAPED_CASE_REAP.as_nanos() / WAIT_POLL.as_nanos()).unwrap();
+            assert!(
+                polls.len() <= most,
+                "{arm}: the supervision polled {} times; its reap bound allows at most {most}",
+                polls.len()
+            );
+            assert!(
+                base.is_dir(),
+                "{arm}: the supervision removed {}",
+                base.display()
+            );
+            assert_eq!(
+                status.signal(),
+                Some(libc::SIGKILL),
+                "{arm}: child {pid} ended with {status}"
+            );
         }
     });
 }
