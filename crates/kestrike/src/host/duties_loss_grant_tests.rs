@@ -69,15 +69,23 @@ fn staging(call: Staging, lost: bool) -> Granted {
             let granted = match call {
                 Staging::UnitWrite => unit(owner.stage_unit_write(&possible, &mut staged, 0)),
                 Staging::UnitRead => unit(owner.stage_unit_read(&possible, (1, 0))),
-                Staging::Encode => Ok(owner
-                    .encode(Encode {
+                Staging::Encode => {
+                    let encode = Encode {
                         reservation,
                         cut,
                         input: 0,
                         budget: EngineBudget::unlimited(),
                         kept: Vec::new(),
-                    })
-                    .is_ok()),
+                    };
+                    let queued = format!("{encode:?}");
+                    match owner.encode(encode) {
+                        Ok(()) => Ok(true),
+                        Err(returned) if format!("{returned:?}") == queued => Ok(false),
+                        Err(returned) => Err(format!(
+                            "a refused encode returns its job as queued: {returned:?}"
+                        )),
+                    }
+                }
                 Staging::Discard => Ok(owner.discard(Leftovers {
                     saved: Vec::new(),
                     units: vec![Box::new([0; UNIT_LEN])],
@@ -103,31 +111,56 @@ fn publish_snapshot(duties: &mut CaptureDuties<'_>) -> Option<(String, String)> 
         })
 }
 
-fn lane(lost: bool) -> Granted {
+fn lane(lost: bool, adopts: bool) -> Granted {
     staged_over(warm_volume_certified(0), |mut stage: Stage<'_>| {
         let mut duties = capture_duties_under(&stage, policy_every(1_000_000));
         duties.lane.inline_mut().defer();
         let store = stage.store.clone();
         let control = stage.rounds.control.clone();
+        let requests = || store.0.borrow().requests(&Key::Shard(shard()));
         let mut granted = Err("premise: the pass queues its Publish".to_owned());
         let (served, _) = stage.serve_until(
             |_, _, _| {},
             |owner, now| {
                 let exit = duties.turn(owner, now);
-                if !matches!(duties.capture.as_ref()?.pass, Pass::Publishing { .. }) {
+                let capture = duties.capture.as_ref()?;
+                if !matches!(capture.pass, Pass::Publishing { .. }) {
                     while duties.lane.inline_mut().release_deferred() {}
                     return exit;
                 }
+                let abandoned = capture.abandoned;
                 let Some(queued) = publish_snapshot(&mut duties) else {
                     granted = Err("premise: the Publish waits deferred on the lane".into());
                     return Some(Exit::Stopped);
                 };
-                let requests = store.0.borrow().requests(&Key::Shard(shard()));
+                let before = requests();
                 if lost {
                     control.set_gone();
                 }
                 duties.lane.inline_mut().release_deferred();
-                let issued = store.0.borrow().requests(&Key::Shard(shard())) - requests;
+                if adopts {
+                    let adopted = duties.turn(owner, now);
+                    let capture = duties.capture.as_ref()?;
+                    granted = match (
+                        capture.refusal,
+                        capture.abandoned - abandoned,
+                        duties.unsettled.is_none(),
+                        adopted,
+                    ) {
+                        (None, 0, true, None) if requests() > before => Ok(true),
+                        (Some(WriteRefused::Lost), 1, true, None | Some(Exit::Rerun(Rerun::ControllerEvent)))
+                            if requests() == before =>
+                        {
+                            Ok(false)
+                        }
+                        found => Err(format!(
+                            "the owner's turn adopts the Publish as committed, or as refused Lost with no request, \
+                             no unsettled write and no withdrawal: (refusal, abandoned, settled, exit) = {found:?}"
+                        )),
+                    };
+                    return Some(Exit::Stopped);
+                }
+                let issued = requests() - before;
                 granted = match duties.lane.poll() {
                     Some(Done::Publish {
                         possible,
@@ -174,9 +207,13 @@ fn staging_and_a_queued_publish_refuse_behind_a_latched_device_loss_and_proceed_
             )),
         }
     }
-    match lane(true) {
-        Ok(false) => {}
-        found => departures.push(format!("witness lane: the Publish refuses Lost: {found:?}")),
+    for adopts in [false, true] {
+        match lane(true, adopts) {
+            Ok(false) => {}
+            found => departures.push(format!(
+                "witness lane, adopted {adopts}: the Publish refuses Lost: {found:?}"
+            )),
+        }
     }
     for call in STAGINGS {
         match staging(call, false) {
@@ -186,9 +223,13 @@ fn staging_and_a_queued_publish_refuse_behind_a_latched_device_loss_and_proceed_
             )),
         }
     }
-    match lane(false) {
-        Ok(true) => {}
-        found => departures.push(format!("control lane: the Publish commits: {found:?}")),
+    for adopts in [false, true] {
+        match lane(false, adopts) {
+            Ok(true) => {}
+            found => departures.push(format!(
+                "control lane, adopted {adopts}: the Publish commits: {found:?}"
+            )),
+        }
     }
     assert!(departures.is_empty(), "{departures:#?}");
 }

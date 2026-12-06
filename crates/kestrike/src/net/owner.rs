@@ -2425,15 +2425,6 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.loss_word()
     }
 
-    /// A loss detected at grant ends admission for the rest of the attach.
-    fn grant_lost(&mut self) -> bool {
-        let lost = lost_at_grant(&self.volume);
-        if lost {
-            self.admission.lose();
-        }
-        lost
-    }
-
     pub(crate) fn closing(&self) -> bool {
         self.admission == Admission::Closed || self.volume.is_closed()
     }
@@ -3140,7 +3131,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                     .serving_token()
                     .filter(|token| self.admits_reply(*token))
                     .ok_or(DropReason::Declined)?;
-                if self.grant_lost() {
+                if grant_lost(&self.volume, &mut self.admission) {
                     return Err(DropReason::Declined);
                 }
                 let tenure = super::owner_view::tenure_of(token);
@@ -3855,8 +3846,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             {
                 return None;
             }
-            if lost_at_grant(&self.volume) {
-                self.admission.lose();
+            if grant_lost(&self.volume, &mut self.admission) {
                 replies[at] = None;
                 *waiting -= 1;
                 continue;
@@ -3972,8 +3962,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         if binding.is_some() && !self.admits_reply(token) {
             return Some(0);
         }
-        if lost_at_grant(&self.volume) {
-            self.admission.lose();
+        if grant_lost(&self.volume, &mut self.admission) {
             return Some(0);
         }
         let mut bytes = [0; super::ownership::OwnershipBody::FIXED_LEN
@@ -5388,6 +5377,18 @@ fn lost_at_grant<P: Platform, D: Disk>(volume: &Volume<'_, '_, P, D>) -> bool {
     volume.is_lost()
 }
 
+/// A loss detected at grant ends admission for the rest of the attach.
+fn grant_lost<P: Platform, D: Disk>(
+    volume: &Volume<'_, '_, P, D>,
+    admission: &mut Admission,
+) -> bool {
+    let lost = lost_at_grant(volume);
+    if lost {
+        admission.lose();
+    }
+    lost
+}
+
 /// The owner's send side for one batch of the transfer core's frames.
 struct Sender<'o, 's, 'a, P: Platform, D: Disk, T> {
     volume: &'o Volume<'s, 'a, P, D>,
@@ -5525,7 +5526,6 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
         let mut outgoing = [EMPTY; N];
         // Each outgoing frame's position among the frames pulled this round.
         let mut position = [0; N];
-        let mut refusal = [false; N];
         let mut sendable = 0;
         for (encoded, slot) in headers.iter().zip(staged.iter()) {
             let Some(frame) = slot else {
@@ -5537,7 +5537,6 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
                 payload: frame.payload,
             };
             position[sendable] = frame.position;
-            refusal[sendable] = frame.refusal;
             sendable += 1;
         }
         // A call fails only when it took nothing; the owner charges the failure to the leading datagram and sends the rest in a further call, and a closed transport fails them all.
@@ -5555,16 +5554,8 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
                 return (pulled, true);
             }
             if lost_at_grant(volume) {
-                let mut kept = accepted;
-                for at in accepted..sendable {
-                    if refusal[at] {
-                        outgoing[kept] = outgoing[at];
-                        position[kept] = position[at];
-                        refusal[kept] = true;
-                        kept += 1;
-                    }
-                }
-                sendable = kept;
+                sendable =
+                    keep_refusals(&staged, &mut outgoing, &mut position, (accepted, sendable));
                 if accepted == sendable {
                     break;
                 }
@@ -5590,6 +5581,25 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
         }
         (pulled, !more)
     }
+}
+
+/// `keep_refusals` compacts frames marked `refusal` at the front of `outgoing[accepted..sendable]` in their original
+/// order, with their positions, and returns the new end of the range.
+fn keep_refusals<T: Copy>(
+    staged: &[Option<Staged<'_, '_>>],
+    outgoing: &mut [T],
+    position: &mut [usize],
+    (accepted, sendable): (usize, usize),
+) -> usize {
+    let mut kept = accepted;
+    for at in accepted..sendable {
+        if staged[position[at]].is_some_and(|frame| frame.refusal) {
+            outgoing[kept] = outgoing[at];
+            position[kept] = position[at];
+            kept += 1;
+        }
+    }
+    kept
 }
 
 /// A frame of a send round encoded into its header buffer and awaiting its tag or its send.

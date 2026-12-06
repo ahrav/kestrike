@@ -1,10 +1,14 @@
 //! The tests compare owner replies with the device available and with device loss latched.
 
-use super::tests::{install_view, query_body, ready_for, session_header, token};
+use std::cell::Cell;
+use std::rc::Rc;
+
+use super::tests::{install_view, query_body, session_header, token};
 use super::*;
 use crate::net::owner_tests::PRINCIPALS;
 use crate::net::owner_view::tenure_of;
 use crate::net::put_tests::{Scene, scene};
+use crate::storage::gate_fixture::Latching;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Site {
@@ -23,10 +27,56 @@ const SITES: [Site; 5] = [
     Site::Round,
 ];
 
-type Granted = Result<bool, String>;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Latch {
+    Unlatched,
+    BeforeTheCall,
+    AtReading(usize),
+}
 
-fn sent_kinds(scene: &mut Scene<'_, '_>) -> Vec<Kind> {
-    scene.sent(0).iter().map(|header| header.kind).collect()
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Outcome {
+    granted: usize,
+    readings: usize,
+    admission_lost: bool,
+}
+
+struct Twenty;
+
+impl crate::storage::ServingClock for Twenty {
+    fn now_us(&self) -> Option<u64> {
+        Some(20)
+    }
+}
+
+fn latched(scene: &mut Scene<'_, '_>, latch: Latch) -> Rc<Cell<usize>> {
+    let readings = Rc::new(Cell::new(0));
+    let at = match latch {
+        Latch::AtReading(at) => at,
+        Latch::Unlatched | Latch::BeforeTheCall => usize::MAX,
+    };
+    scene.owner.set_serving_clock(Box::new(Latching {
+        inner: Box::new(Twenty),
+        control: scene.control.clone(),
+        armed: Rc::new(Cell::new(Some((0, at)))),
+        readings: Rc::clone(&readings),
+    }));
+    if latch == Latch::BeforeTheCall {
+        scene.control.set_gone();
+    }
+    readings
+}
+
+fn outcome(scene: &Scene<'_, '_>, granted: usize, readings: &Rc<Cell<usize>>) -> Outcome {
+    Outcome {
+        granted,
+        readings: readings.get(),
+        admission_lost: scene.owner.admission == Admission::Lost,
+    }
+}
+
+fn kinds_toward(scene: &mut Scene<'_, '_>, peer: usize) -> Vec<Kind> {
+    scene.sent(peer).iter().map(|header| header.kind).collect()
 }
 
 fn waits_toward_owner(scene: &Scene<'_, '_>, kind: Kind) -> bool {
@@ -39,7 +89,7 @@ fn waits_toward_owner(scene: &Scene<'_, '_>, kind: Kind) -> bool {
     found
 }
 
-fn confirm(scene: &mut Scene<'_, '_>, lost: bool) -> Granted {
+fn confirm(scene: &mut Scene<'_, '_>, latch: Latch) -> Result<Outcome, String> {
     let peer = PeerId(0);
     let before = scene.owner.sessions.active(peer).map(|active| active.epoch);
     let start = scene.turn;
@@ -53,15 +103,13 @@ fn confirm(scene: &mut Scene<'_, '_>, lost: bool) -> Granted {
             let _ = spare.poll(now);
         }
         if waits_toward_owner(scene, Kind::Confirm) {
-            if lost {
-                scene.control.set_gone();
-            }
+            let readings = latched(scene, latch);
             scene.owner.receive_batch(now);
             let after = scene.owner.sessions.active(peer).map(|active| active.epoch);
             let ready = scene.owner.replies[0].is_some_and(|reply| reply.kind == Kind::Ready);
             return match (after != before, ready) {
-                (true, true) => Ok(true),
-                (false, false) => Ok(false),
+                (true, true) => Ok(outcome(scene, 1, &readings)),
+                (false, false) => Ok(outcome(scene, 0, &readings)),
                 found => Err(format!(
                     "a CONFIRM activates its session and queues its READY together: (activated, queued) = \
                      {found:?}"
@@ -74,33 +122,45 @@ fn confirm(scene: &mut Scene<'_, '_>, lost: bool) -> Granted {
     Err("premise: the replacement sends a CONFIRM within 64 turns".into())
 }
 
-fn ready(scene: &mut Scene<'_, '_>, lost: bool) -> Granted {
-    let own = tenure_of(token(scene));
-    let ready = ready_for(scene, own);
-    if !scene.owner.reply(ready) {
-        return Err("premise: the owner queues the READY".into());
-    }
-    let _ = sent_kinds(scene);
-    if lost {
-        scene.control.set_gone();
-    }
-    let sent = scene.owner.report.sent;
-    let left = scene.owner.send_replies(0);
-    let kinds = sent_kinds(scene);
-    let granted = kinds == [Kind::Ready] && scene.owner.report.sent == sent + 1;
-    let dropped = kinds.is_empty() && scene.owner.report.sent == sent;
-    let released = scene.owner.replies[0].is_none() && scene.owner.waiting_replies() == 0;
-    match (granted, dropped, released, left.is_some()) {
-        (true, false, true, true) => Ok(true),
-        (false, true, true, true) => Ok(false),
-        found => Err(format!(
-            "the READY is sent or dropped, its slot released and the batch goes on: (sent, dropped, released, \
-             goes on) = {found:?}, kinds {kinds:?}"
-        )),
-    }
+fn ready_of(scene: &Scene<'_, '_>, peer: PeerId) -> Result<Bootstrap, String> {
+    let active =
+        (scene.owner.sessions.active(peer)).ok_or("premise: the peer's session is active")?;
+    let (owner_nonce, client_nonce) = (scene.owner.sessions.nonces(peer))
+        .ok_or("premise: the peer's session holds its nonces")?;
+    Ok(Bootstrap {
+        tenure: Some(tenure_of(token(scene))),
+        peer,
+        kind: Kind::Ready,
+        owner_nonce,
+        client_nonce,
+        epoch: active.epoch,
+        caps: active.caps,
+        sequence: 1,
+    })
 }
 
-fn ownership(scene: &mut Scene<'_, '_>, kind: Kind, lost: bool) -> Granted {
+fn ready(scene: &mut Scene<'_, '_>, latch: Latch) -> Result<Outcome, String> {
+    for peer in [PeerId(0), PeerId(1)] {
+        let ready = ready_of(scene, peer)?;
+        if !scene.owner.reply(ready) {
+            return Err(format!("premise: the owner queues the READY of {peer:?}"));
+        }
+    }
+    let _ = (kinds_toward(scene, 0), kinds_toward(scene, 1));
+    let readings = latched(scene, latch);
+    let left = scene.owner.send_replies(0);
+    let sent = [kinds_toward(scene, 0), kinds_toward(scene, 1)].concat();
+    let readies = sent.iter().filter(|kind| **kind == Kind::Ready).count();
+    if readies != sent.len() || left.is_none() || scene.owner.waiting_replies() != 0 {
+        return Err(format!(
+            "each READY is sent or dropped, its slot released, and the batch goes on: sent {sent:?}, \
+             returned {left:?}"
+        ));
+    }
+    Ok(outcome(scene, readies, &readings))
+}
+
+fn ownership(scene: &mut Scene<'_, '_>, kind: Kind, latch: Latch) -> Result<Outcome, String> {
     install_view(scene);
     let body = query_body(kind, token(scene).shard, None);
     let header = session_header(scene, 0, kind, body.len());
@@ -116,24 +176,22 @@ fn ownership(scene: &mut Scene<'_, '_>, kind: Kind, lost: bool) -> Granted {
             "premise: the reply to a {kind:?} is bound to its session tenure exactly for a PROBE: {bound}"
         ));
     }
-    let _ = sent_kinds(scene);
-    if lost {
-        scene.control.set_gone();
-    }
+    let _ = kinds_toward(scene, 0);
+    let readings = latched(scene, latch);
     let sent = scene.owner.report.sent;
     let spent = scene.owner.send_ownership(scene.turn * 100);
-    let kinds = sent_kinds(scene);
+    let kinds = kinds_toward(scene, 0);
     let taken = scene.owner.ownership[0].is_none();
     match (spent, kinds.len(), scene.owner.report.sent - sent, taken) {
-        (Some(1), 1, 1, true) => Ok(true),
-        (Some(0), 0, 0, true) => Ok(false),
+        (Some(1), 1, 1, true) => Ok(outcome(scene, 1, &readings)),
+        (Some(0), 0, 0, true) => Ok(outcome(scene, 0, &readings)),
         found => Err(format!(
             "the claim reply is sent or dropped: (spent, frames, counted, taken) = {found:?}, kinds {kinds:?}"
         )),
     }
 }
 
-fn round(scene: &mut Scene<'_, '_>, lost: bool) -> Granted {
+fn round(scene: &mut Scene<'_, '_>, latch: Latch) -> Result<Outcome, String> {
     let token = token(scene);
     let epoch = (scene.owner.sessions.active(PeerId(0)))
         .ok_or("premise: client 0 holds an active session")?
@@ -158,11 +216,13 @@ fn round(scene: &mut Scene<'_, '_>, lost: bool) -> Granted {
         body_crc: 0,
         digest: None,
     };
-    let frames = [frame(Kind::Complete, 1), frame(Kind::Error, 2)];
-    let _ = sent_kinds(scene);
-    if lost {
-        scene.control.set_gone();
-    }
+    let frames = [
+        frame(Kind::PutError, 1),
+        frame(Kind::Complete, 2),
+        frame(Kind::Error, 3),
+    ];
+    let _ = kinds_toward(scene, 0);
+    let readings = latched(scene, latch);
     let owner = &mut scene.owner;
     let mut sender = Sender {
         volume: &owner.volume,
@@ -177,48 +237,66 @@ fn round(scene: &mut Scene<'_, '_>, lost: bool) -> Granted {
         report: &mut owner.report,
     };
     let consumed = sender.send(&mut frames.into_iter());
-    let kinds = sent_kinds(scene);
-    match (consumed, kinds.as_slice()) {
-        (2, [Kind::Complete, Kind::Error]) => Ok(true),
-        (2, [Kind::Error]) => Ok(false),
-        found => Err(format!(
-            "the round sends both frames, or its ERROR frame alone, and counts both: (counted, kinds) = {found:?}"
-        )),
+    let kinds = kinds_toward(scene, 0);
+    let refusals: Vec<_> = (kinds.iter().copied())
+        .filter(|kind| *kind != Kind::Complete)
+        .collect();
+    if consumed != 3 || refusals != [Kind::PutError, Kind::Error] {
+        return Err(format!(
+            "the round counts all three frames and sends both refusals in order: counted {consumed}, kinds \
+             {kinds:?}"
+        ));
     }
+    let completes = kinds.len() - refusals.len();
+    Ok(outcome(scene, completes, &readings))
 }
 
-fn granted(site: Site, lost: bool) -> Granted {
-    let mut granted = Err("premise: the scene ran".to_owned());
+fn run(site: Site, latch: Latch) -> Result<Outcome, String> {
+    let mut ran = Err("premise: the scene ran".to_owned());
     scene(&PRINCIPALS, |mut scene| {
-        granted = match site {
-            Site::Confirm => confirm(&mut scene, lost),
-            Site::Ready => ready(&mut scene, lost),
-            Site::Holder => ownership(&mut scene, Kind::WhoHolds, lost),
-            Site::Bound => ownership(&mut scene, Kind::Probe, lost),
-            Site::Round => round(&mut scene, lost),
+        ran = match site {
+            Site::Confirm => confirm(&mut scene, latch),
+            Site::Ready => ready(&mut scene, latch),
+            Site::Holder => ownership(&mut scene, Kind::WhoHolds, latch),
+            Site::Bound => ownership(&mut scene, Kind::Probe, latch),
+            Site::Round => round(&mut scene, latch),
         };
     });
-    granted
+    ran
+}
+
+fn judged(site: Site, row: &str, latch: Latch, granted: usize, departures: &mut Vec<String>) {
+    let lost = latch != Latch::Unlatched && site != Site::Round;
+    match run(site, latch) {
+        Ok(found) if (found.granted, found.admission_lost) == (granted, lost) => {}
+        found => departures.push(format!(
+            "{row} {site:?} under {latch:?}: {granted} granted and admission lost {lost}: {found:?}"
+        )),
+    }
 }
 
 #[test]
 fn a_reply_site_withholds_its_reply_behind_a_latched_device_loss_and_grants_it_with_none() {
     let mut departures = Vec::new();
     for site in SITES {
-        match granted(site, true) {
-            Ok(false) => {}
-            found => departures.push(format!(
-                "witness {site:?}: behind the latched loss the site withholds its reply: {found:?}"
-            )),
-        }
-    }
-    for site in SITES {
-        match granted(site, false) {
-            Ok(true) => {}
-            found => departures.push(format!(
-                "control {site:?}: with no loss latched the site grants its reply: {found:?}"
-            )),
-        }
+        let full = if site == Site::Ready { 2 } else { 1 };
+        let readings = match run(site, Latch::Unlatched) {
+            Ok(control) if control.granted == full && !control.admission_lost => control.readings,
+            found => {
+                departures.push(format!(
+                    "control {site:?}: with no loss latched the site grants its reply: {found:?}"
+                ));
+                continue;
+            }
+        };
+        judged(site, "witness", Latch::BeforeTheCall, 0, &mut departures);
+        judged(
+            site,
+            "witness",
+            Latch::AtReading(readings),
+            full - 1,
+            &mut departures,
+        );
     }
     assert!(departures.is_empty(), "{departures:#?}");
 }
