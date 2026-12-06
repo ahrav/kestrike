@@ -4,9 +4,10 @@
 //!
 //! [`Workflow`] permits only spaces and line feeds as white space, so its lines and their indentation
 //! are the ones a YAML parser reads. The readers find the job, its keys, its steps and the review
-//! action's inputs by whole lines at the indentation the committed workflow gives them. A block
-//! scalar's lines stand deeper than the key that opens it, so a line at a mapping's own indentation
-//! is a key of that mapping, a sequence entry or a comment.
+//! action's inputs by whole lines at the indentation the committed workflow gives them.
+//! [`Workflow::job`] checks the frame against [`FRAME`] before returning the lines under `review:`.
+//! The readers support the block style of the committed workflow: a key and its value on one line,
+//! or a `|` or `>-` scalar under its key line.
 
 use std::collections::HashMap;
 use std::fs;
@@ -39,6 +40,45 @@ pub const FLAGS: [&str; 7] = [
 ];
 
 const PLAIN: &str = "[A-Za-z0-9._-]+";
+
+/// The frame of the committed workflow: its top-level key lines, then the lines under `jobs:` that
+/// [`Workflow::frame`] selects. The six-space lines outside the frame are the text of the job's
+/// condition and the entries of its `permissions` and `env`, which [`Workflow::condition`] and
+/// [`Workflow::job_mapping`] read.
+pub const FRAME: [&str; 32] = [
+    "name: claude-code-review",
+    "on:",
+    "permissions: {}",
+    "concurrency:",
+    "jobs:",
+    "  review:",
+    "    if: >-",
+    "    runs-on: ubuntu-24.04",
+    "    environment: claude-review",
+    "    timeout-minutes: 30",
+    "    permissions:",
+    "    env:",
+    "    steps:",
+    "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+    "        with:",
+    "      - name: Pinned rustfmt",
+    "        run: rustup toolchain install \"$STABLE\" --profile minimal --component rustfmt",
+    "      - name: Diff of the reviewed commits",
+    "        env:",
+    "        run: |",
+    "      - name: Existing review comments",
+    "        env:",
+    "        run: |",
+    "      - name: Rust format check",
+    "        run: |",
+    "        env:",
+    "      - uses: anthropics/claude-code-action@2dca132ff0e0c4094ce6048b422c6915a071210b",
+    "        id: review",
+    "        with:",
+    "      - name: Post review summary",
+    "        env:",
+    "        run: |",
+];
 
 /// `root` is the repository's top directory with every link on its path followed.
 pub fn root() -> PathBuf {
@@ -195,8 +235,9 @@ impl Arguments {
     }
 }
 
-/// Each case reads the workflow once. `text` and `lines` hold the file with its line ends normalized and
-/// its expressions unrendered; `prompt` holds the prompt block with [`render`]'s expressions written in.
+/// A `Workflow` holds one workflow text: the committed file through [`Self::read`], which normalizes
+/// its line ends, or a changed text through [`Self::of`]. `text` and `lines` hold the text with its
+/// expressions unrendered; `prompt` holds the prompt block with [`render`]'s expressions written in.
 pub struct Workflow {
     pub text: String,
     pub lines: Vec<String>,
@@ -233,23 +274,54 @@ impl Workflow {
         }
     }
 
-    /// `block_after`, `step` and `step_named` return unrendered text.
-    pub fn block_after(&self, header: &str) -> String {
-        block_after(&self.lines, header)
+    /// `frame` skips blank lines and comments. It returns unindented lines and lines after `jobs:`
+    /// indented one to nine spaces. At six spaces, `frame` selects lines starting with `      - `. It
+    /// trims trailing spaces from each result.
+    pub fn frame(&self) -> Vec<&str> {
+        let jobs = only(&self.lines, "jobs:");
+        let framed = |at: usize, line: &str| match indent(line) {
+            0 => true,
+            6 => at > jobs && line.starts_with("      - "),
+            depth => at > jobs && depth <= 9,
+        };
+        let lines = self.lines.iter().enumerate();
+        lines
+            .filter(|(at, line)| !passed_over(line) && framed(*at, line))
+            .map(|(_, line)| rstrip(line))
+            .collect()
     }
 
     /// `job` returns the lines of the job `review`: those under the one line `  review:` of the
-    /// mapping under the one line `jobs:`, up to the end of the job's mapping.
+    /// mapping under the one line `jobs:`, up to the end of the job's mapping. A further top-level
+    /// key, job, job key, step or step key adds a line to the frame, and a selected line in another
+    /// spelling or at another indentation changes one.
     ///
     /// # Panics
     ///
-    /// `job` panics if `jobs:` occurs other than once in the workflow or `  review:` occurs other than
-    /// once in the `jobs:` mapping.
+    /// `job` panics if [`Self::frame`] differs from [`FRAME`].
     pub fn job(&self) -> &[String] {
+        assert_eq!(
+            self.frame(),
+            FRAME,
+            "the workflow's top-level keys, its job's keys and its steps with their keys are the \
+             committed ones, each line as written"
+        );
         let jobs = only(&self.lines, "jobs:") + 1;
         let jobs = &self.lines[jobs..mapping_end(&self.lines, jobs, 0)];
         let job = only(jobs, "  review:") + 1;
         &jobs[job..mapping_end(jobs, job, 2)]
+    }
+
+    /// `condition` returns the job's condition with each run of white space as one space: the lines
+    /// under the job's line `    if: >-`, up to the first nonblank line indented by four spaces or
+    /// fewer.
+    pub fn condition(&self) -> String {
+        let job = self.job();
+        let start = only(job, "    if: >-") + 1;
+        let folded = job[start..]
+            .iter()
+            .take_while(|line| lstrip(line).is_empty() || indent(line) > 4);
+        spaced(&folded.cloned().collect::<Vec<String>>().join(" "))
     }
 
     /// `steps` returns the lines of each step of the job, in order. A step runs from a line that
@@ -310,18 +382,35 @@ impl Workflow {
     }
 
     /// `action_with` returns the lines of the `with:` mapping of the review action's step: those behind
-    /// the step's line `        with:` up to the end of that mapping.
+    /// the step's line `        with:` up to the end of that mapping. Each line is blank, a comment, a
+    /// key line at ten spaces, or a deeper line under a key line that ends in `: |`. YAML joins a
+    /// deeper line under any other key line to that key's value.
     ///
     /// # Panics
     ///
-    /// The workflow names the action other than once, or the action's step holds no line `        with:`.
+    /// `action_with` panics if the `uses: <ACTION>` substring occurs zero or multiple times, the
+    /// search for the exact line `        with:` reaches the end of the step, or a line of the mapping
+    /// has another form.
     fn action_with(&self) -> Vec<String> {
         let action = format!("uses: {ACTION}");
         assert_eq!(self.text.matches(&action).count(), 1, "{action}");
         let step = lines(&self.step(ACTION));
         let start = step.iter().position(|line| line == "        with:");
         let start = start.expect("the action's step holds `        with:`") + 1;
-        step[start..mapping_end(&step, start, 8)].to_vec()
+        let inputs = &step[start..mapping_end(&step, start, 8)];
+        let mut scalar = false;
+        for line in inputs.iter().filter(|line| !passed_over(line)) {
+            let key = indent(line) == 10;
+            assert!(
+                key || scalar && indent(line) > 10,
+                "the line {line:?} of the action's `with:` mapping is no key line at ten spaces and \
+                 stands under no `|` scalar"
+            );
+            if key {
+                scalar = rstrip(line).ends_with(": |");
+            }
+        }
+        inputs.to_vec()
     }
 
     /// `action_inputs` returns the key lines in the `with:` mapping for the review action: the lines
@@ -472,7 +561,7 @@ static INPUT_KEY: LazyLock<Regex> = LazyLock::new(|| {
     compiled(r#"\A {10}(?:"([A-Za-z0-9_-]+)"|'([A-Za-z0-9_-]+)'|([A-Za-z0-9_-]+)) *:(?: |\z)"#)
 });
 
-fn only(lines: &[String], wanted: &str) -> usize {
+pub fn only(lines: &[String], wanted: &str) -> usize {
     let found: Vec<usize> = (0..lines.len())
         .filter(|&at| rstrip(&lines[at]) == wanted)
         .collect();

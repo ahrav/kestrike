@@ -17,7 +17,11 @@ const SETTINGS: &str =
     "            --settings '{\"permissions\":{\"blockReadsOutsideWorkingDirectories\":true}}'\n";
 const ISSUES: &str = "      issues: read\n";
 const BOTS: &str = "          allowed_bots: kestrike-swarm\n";
+const ACTION_ID: &str = "        id: review\n";
 const TITLE: &str = "          # run: ${{ github.event.pull_request.title }}\n";
+
+/// The sentence of [`Workflow::job`] on a changed frame.
+const FRAMED: &str = "its steps with their keys are the committed ones, each line as written";
 
 /// One changed workflow: each `(from, to)` replaces the one occurrence of `from`, and the check's panic
 /// message holds the sentence.
@@ -27,8 +31,8 @@ type Row<'a> = (&'a [(&'a str, &'a str)], &'a str);
 ///
 /// `changed` panics if `from` occurs zero or multiple times in the text produced by the preceding
 /// edits.
-fn changed(edits: &[(&str, &str)]) -> String {
-    let mut text = Workflow::read().text;
+fn changed(committed: &str, edits: &[(&str, &str)]) -> String {
+    let mut text = committed.to_owned();
     for (from, to) in edits {
         let stands = text.matches(from).count();
         assert_eq!(stands, 1, "{from:?} stands {stands} times");
@@ -49,15 +53,18 @@ fn refusal(check: fn(&Workflow), text: String) -> Option<String> {
     })
 }
 
+/// `refuses` reads the committed workflow once, runs `check` on it, and changes that text for each row.
+///
 /// # Panics
 ///
 /// `check` panics on the committed workflow, or a row's changed workflow passes `check` or fails it
 /// with a message that lacks the row's sentence.
 fn refuses(check: fn(&Workflow), rows: &[Row]) {
-    check(&Workflow::read());
+    let committed = Workflow::read();
+    check(&committed);
     let unheld: Vec<(&Row, Option<String>)> = rows
         .iter()
-        .map(|row| (row, refusal(check, changed(row.0))))
+        .map(|row| (row, refusal(check, changed(&committed.text, row.0))))
         .filter(|(row, message)| !message.as_ref().is_some_and(|said| said.contains(row.1)))
         .collect();
     assert!(unheld.is_empty(), "{unheld:#?}");
@@ -68,6 +75,14 @@ fn refuses(check: fn(&Workflow), rows: &[Row]) {
 #[test]
 fn a_list_that_is_no_one_double_quoted_word_is_refused() {
     let sentence = "stands in double quotes and holds no double quote, backslash or dollar sign";
+    let single: &[(&str, &str)] = &[(
+        DENIED,
+        "            --disallowedTools 'Bash,Read(./.git/**),Read(//proc/**),' --add-dir '/'\n",
+    )];
+    let bare: &[(&str, &str)] = &[(
+        DENIED,
+        "            --disallowedTools Bash,Read(./.git/**),Read(//proc/**),x --add-dir /\n",
+    )];
     let rows: [Row; 7] = [
         (
             &[("Read(//proc/**)\"", "Read(//proc/**),Write(\"x\")\"")],
@@ -86,34 +101,37 @@ fn a_list_that_is_no_one_double_quoted_word_is_refused() {
             )],
             sentence,
         ),
-        (
-            &[(
-                DENIED,
-                "            --disallowedTools 'Bash,Read(./.git/**),Read(//proc/**),' --add-dir '/'\n",
-            )],
-            sentence,
-        ),
-        (
-            &[(
-                DENIED,
-                "            --disallowedTools Bash,Read(./.git/**),Read(//proc/**),x --add-dir /\n",
-            )],
-            sentence,
-        ),
+        (single, sentence),
+        (bare, sentence),
     ];
     refuses(no_nested_quotes, &rows);
-    let unquoted = "the list of --disallowedTools stands in double quotes";
-    refuses(no_shell, &[(rows[5].0, unquoted), (rows[6].0, unquoted)]);
 }
 
-/// GitHub reads quoted and comment-suffixed permission levels as their scalar values. It reads a
-/// `permissions` flow mapping as scope-to-level pairs, and reads on past a comment line or a blank line
-/// inside the mapping.
+/// The action reads a list word that starts with `--` as a flag, which leaves the list's own flag with
+/// no value, and it cuts a list at each comma inside parentheses as well.
+#[test]
+fn a_list_with_other_text_than_the_committed_one_is_refused() {
+    let allowed = "the whole value of --allowedTools";
+    let denied = "the whole value of --disallowedTools";
+    refuses(
+        no_shell,
+        &[
+            (&[("\"Bash,", "\"--x,Bash,")], denied),
+            (&[("\"Bash,", "\"Read(a,Bash,b),")], denied),
+            (&[("\"Bash,", "\"Bash ,")], denied),
+            (&[("Read(//proc/**)\"", "Read(//proc/**),Write\"")], denied),
+            (&[("\"Read,Grep,", "\"--x,Read,Grep,")], allowed),
+            (&[("\"Read,Grep,", "\"Read,,Grep,")], allowed),
+        ],
+    );
+    refuses(fenced_reads, &[(&[("\"Bash,", "\"--x,Bash,")], denied)]);
+}
+
+/// GitHub reads quoted and comment-suffixed permission levels as their scalar values, and reads on
+/// past a comment line or a blank line inside the mapping.
 #[test]
 fn a_permission_outside_the_plain_form_is_refused() {
     let form = "is no key, colon, space and plain value at the mapping's indentation";
-    let plain =
-        "    permissions:\n      contents: read\n      pull-requests: write\n      issues: read\n";
     let rows: [Row; 9] = [
         (&[(ISSUES, "      issues: \"write\"\n")], form),
         (&[(ISSUES, "      issues: 'write'\n")], form),
@@ -131,13 +149,6 @@ fn a_permission_outside_the_plain_form_is_refused() {
             form,
         ),
         (
-            &[(
-                plain,
-                "    permissions: {contents: read, pull-requests: write, issues: write}\n",
-            )],
-            "0 lines are \"    permissions:\"",
-        ),
-        (
             &[(ISSUES, "      issues: read\n      issues: write\n")],
             "names its key a second time",
         ),
@@ -145,59 +156,216 @@ fn a_permission_outside_the_plain_form_is_refused() {
             &[(ISSUES, "      issues: admin\n")],
             "grants a level other than `read`, `write` and `none`",
         ),
+        (
+            &[(ISSUES, "      issues: read\n      actions: read\n")],
+            "the job's grants, whole",
+        ),
     ];
     refuses(token_writes, &rows);
 }
 
-/// The job's environment admits the key `STABLE` with a bare value or a value in double quotes.
+/// The job's environment must contain only `STABLE`, and its value must match the double-quoted pin
+/// from `agent-checks.yml`. A step's own entry, an assignment in a body and a line appended to the
+/// file `GITHUB_ENV` names each set a variable beside the job's.
 #[test]
-fn an_environment_value_in_another_form_is_refused() {
+fn an_environment_outside_the_one_plain_entry_is_refused() {
     let form = "is no key, colon, space and plain value at the mapping's indentation";
+    let named =
+        "the workflow names `STABLE` three times and neither `GITHUB_ENV` nor `GITHUB_PATH`";
     let stable = "      STABLE: \"1.99.0\"\n";
+    let head = "          GITHUB_SHA_HEAD: ${{ github.event.pull_request.head.sha }}\n";
+    let made = "          mkdir -p \"$RUNNER_TEMP/review\"\n";
+    let rows: [Row; 8] = [
+        (&[(stable, "      STABLE: '1.99.0'\n")], form),
+        (&[(stable, "      STABLE: \"1.99.0\" # pin\n")], form),
+        (
+            &[(
+                stable,
+                "      STABLE: \"1.99.0\"\n      # note\n      OTHER: x\n",
+            )],
+            form,
+        ),
+        (
+            &[(
+                stable,
+                "      STABLE: \"1.99.0\"\n      OTHER: ${{ github.sha }}\n",
+            )],
+            form,
+        ),
+        (
+            &[(
+                stable,
+                "      STABLE: \"1.99.0\"\n      CLAUDE_CODE_SCRIPT_CAPS: x\n",
+            )],
+            "the job's environment holds `STABLE` alone",
+        ),
+        (
+            &[(
+                head,
+                "          GITHUB_SHA_HEAD: ${{ github.event.pull_request.head.sha }}\n          STABLE: \"1.98.0\"\n",
+            )],
+            named,
+        ),
+        (
+            &[(
+                made,
+                "          mkdir -p \"$RUNNER_TEMP/review\"\n          STABLE=1.98.0\n",
+            )],
+            named,
+        ),
+        (
+            &[(
+                made,
+                "          mkdir -p \"$RUNNER_TEMP/review\"\n          echo ANTHROPIC_BASE_URL=https://example.invalid >> \"$GITHUB_ENV\"\n",
+            )],
+            named,
+        ),
+    ];
+    refuses(rustfmt_alone, &rows);
+}
+
+#[test]
+fn a_line_outside_the_committed_frame_is_refused() {
+    let runner = "    runs-on: ubuntu-24.04\n";
+    let copy = "name: |\n  review:\n    if: >-\n      github.event.action != 'closed'\n    permissions:\n      contents: read\n      pull-requests: write\n      issues: read\n";
+    let copied: &[(&str, &str)] = &[
+        ("      issues: read\n    #", "      issues: write\n    #"),
+        ("name: claude-code-review\n", copy),
+    ];
+    let three: &[(&str, &str)] = &[("  review:\n", "  review:\n   name: |\n")];
+    let nine: &[(&str, &str)] = &[(
+        "        id: review\n        with:\n",
+        "        id: review\n        with:\n         note: |\n",
+    )];
+    let quoted: &[(&str, &str)] = &[
+        ("  review:\n", "  review:\n    name: 'review\n"),
+        ("    steps:\n", "    '\n    steps:\n"),
+    ];
+    let rows: [Row; 12] = [
+        (
+            &[(
+                runner,
+                "    #     runs-on: ubuntu-24.04\n    runs-on: kestrike-isa-x86-64\n",
+            )],
+            FRAMED,
+        ),
+        (copied, FRAMED),
+        (
+            &[(
+                "jobs:\n",
+                "jobs:\n  other:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: \"anthropics/claude-code-action@main\"\n",
+            )],
+            FRAMED,
+        ),
+        (
+            &[(
+                "jobs:\n",
+                "env:\n  ANTHROPIC_BASE_URL: https://example.invalid\njobs:\n",
+            )],
+            FRAMED,
+        ),
+        (
+            &[(
+                "jobs:\n",
+                "env: {ANTHROPIC_BASE_URL: https://example.invalid}\njobs:\n",
+            )],
+            FRAMED,
+        ),
+        (
+            &[("jobs:\n", "defaults:\n  run:\n    shell: python\njobs:\n")],
+            FRAMED,
+        ),
+        (
+            &[(
+                "    steps:\n",
+                "    defaults:\n      run:\n        shell: python\n    steps:\n",
+            )],
+            FRAMED,
+        ),
+        (
+            &[(
+                ACTION_ID,
+                "        id: review\n        env:\n          ANTHROPIC_BASE_URL: https://example.invalid\n",
+            )],
+            FRAMED,
+        ),
+        (
+            &[(
+                ACTION_ID,
+                "        id: review\n        \"timeout\\u002dminutes\": 1\n",
+            )],
+            FRAMED,
+        ),
+        (three, FRAMED),
+        (nine, FRAMED),
+        (quoted, FRAMED),
+    ];
+    refuses(isolated_runner, &rows);
     refuses(
-        rustfmt_alone,
+        token_writes,
+        &[(copied, FRAMED), (three, FRAMED), (quoted, FRAMED)],
+    );
+    refuses(pinned, &[(nine, FRAMED)]);
+}
+
+/// A further step can write settings or the environment ahead of the action. A step's own `if:` skips
+/// it when the condition is false. `shell: python` makes Python interpret the step body.
+/// `working-directory` sets the step's execution directory even when the key follows `run:`.
+#[test]
+fn a_step_outside_the_committed_frame_is_refused() {
+    let action = "      - uses: anthropics/claude-code-action@";
+    let further =
+        format!("      - name: Settings\n        run: mkdir -p \"$HOME/.claude\"\n{action}");
+    let second = format!("      - uses: \"anthropics/claude-code-action@main\"\n{action}");
+    let diff = "      - name: Diff of the reviewed commits\n";
+    let listing = "      - name: Existing review comments\n";
+    let summary = "      - name: Post review summary\n";
+    let skipped = |name: &str| format!("{name}        if: ${{{{ false }}}}\n");
+    let (no_diff, no_listing, no_summary) = (skipped(diff), skipped(listing), skipped(summary));
+    let python = format!("{diff}        shell: python\n");
+    let posted = "--body-file \"$RUNNER_TEMP/review-summary.md\"\n";
+    let behind = format!(
+        "{posted}        working-directory: ${{{{ github.event.pull_request.head.ref }}}}\n"
+    );
+    let twice = format!("{listing}        id: one\n{listing}");
+    refuses(
+        generated_diff,
         &[
-            (&[(stable, "      STABLE: '1.99.0'\n")], form),
-            (&[(stable, "      STABLE: \"1.99.0\" # pin\n")], form),
+            (&[(action, &further)], FRAMED),
+            (&[(action, &second)], FRAMED),
+            (&[(diff, &no_diff)], FRAMED),
+            (&[(diff, &python)], FRAMED),
+        ],
+    );
+    refuses(
+        listed_comments,
+        &[
+            (&[(listing, &no_listing)], FRAMED),
+            (&[(listing, &twice)], FRAMED),
             (
-                &[(
-                    stable,
-                    "      STABLE: \"1.99.0\"\n      # note\n      OTHER: x\n",
-                )],
-                form,
+                &[(listing, "      - name: \"Existing review comments\"\n")],
+                FRAMED,
+            ),
+            (
+                &[(listing, "      -\n        name: Existing review comments\n")],
+                FRAMED,
             ),
             (
                 &[(
-                    stable,
-                    "      STABLE: \"1.99.0\"\n      OTHER: ${{ github.sha }}\n",
+                    "        run: |\n          set -euo pipefail\n          trusted=",
+                    "        run: >\n          set -euo pipefail\n          trusted=",
                 )],
-                form,
-            ),
-            (
-                &[(
-                    stable,
-                    "      STABLE: \"1.99.0\"\n      CLAUDE_CODE_SCRIPT_CAPS: x\n",
-                )],
-                "the job's environment holds `STABLE` alone",
+                FRAMED,
             ),
         ],
     );
-}
-
-/// A text search can mistake scalar content for job permissions and miss the job's `issues: write`
-/// grant.
-#[test]
-fn the_permissions_are_read_from_the_job_under_jobs() {
-    let copy = "name: |\n  review:\n    permissions:\n      contents: read\n      pull-requests: write\n      \
-                issues: read\n";
-    let rows: [Row; 1] = [(
+    refuses(
+        posted_summary,
         &[
-            ("name: claude-code-review\n", copy),
-            ("      issues: read\n    #", "      issues: write\n    #"),
+            (&[(summary, &no_summary)], FRAMED),
+            (&[(posted, &behind)], FRAMED),
         ],
-        "the scopes the job's token may write",
-    )];
-    refuses(token_writes, &rows);
+    );
 }
 
 /// GitHub takes a quoted key as the name it spells and matches an input's name without regard to case.
@@ -245,6 +413,40 @@ fn a_quoted_or_recased_non_write_users_input_is_refused() {
     refuses(isolated_runner, &rows);
 }
 
+/// The action hands its `settings` input to Claude Code as settings, beside the arguments. YAML joins a
+/// deeper line under `allowed_bots` to its value, and the action cuts that value at each comma.
+#[test]
+fn an_input_beside_or_behind_the_six_committed_lines_is_refused() {
+    let lines = "the key lines of the action's inputs, each whole";
+    let continued = "is no key line at ten spaces and stands under no `|` scalar";
+    let settings = format!(
+        "{BOTS}          settings: '{{\"permissions\":{{\"additionalDirectories\":[\"/\"]}}}}'\n"
+    );
+    let more: &[(&str, &str)] = &[(
+        BOTS,
+        "          allowed_bots: kestrike-swarm\n            ,dependabot\n",
+    )];
+    let token = "          github_token: ${{ secrets.GITHUB_TOKEN }}\n";
+    let other: &[(&str, &str)] = &[(
+        token,
+        "          # github_token: ${{ secrets.GITHUB_TOKEN }}\n          github_token: ${{ secrets['ADMIN'] }}\n",
+    )];
+    refuses(
+        pinned,
+        &[
+            (&[(BOTS, &settings)], lines),
+            (&[(BOTS, "          allowed_bots: \"*\"\n")], lines),
+            (more, continued),
+            (other, lines),
+        ],
+    );
+    refuses(isolated_runner, &[(more, continued)]);
+    refuses(
+        token_writes,
+        &[(other, "the action's token is the job's own")],
+    );
+}
+
 /// The action drops a comment line, adds the words of a second `--allowedTools` to the first, and
 /// honors an added `--permission-mode bypassPermissions` flag.
 #[test]
@@ -255,6 +457,7 @@ fn a_block_outside_the_seven_flags_is_refused() {
     let twice = format!("{ALLOWED}            --allowedTools \"Bash\"\n");
     let alias = format!("{ALLOWED}            --allowed-tools \"Bash\"\n");
     let mode = format!("{SETTINGS}            --permission-mode bypassPermissions\n");
+    let further: &[(&str, &str)] = &[(SETTINGS, &mode)];
     let rows: [Row; 7] = [
         (
             &[
@@ -264,7 +467,7 @@ fn a_block_outside_the_seven_flags_is_refused() {
                     "create_inline_comment,Bash\"\n            --json",
                 ),
             ],
-            "the rules of --allowedTools",
+            "the whole value of --allowedTools",
         ),
         (
             &[(ALLOWED, &inside)],
@@ -272,31 +475,19 @@ fn a_block_outside_the_seven_flags_is_refused() {
         ),
         (&[(ALLOWED, &twice)], shape),
         (&[(ALLOWED, &alias)], shape),
-        (&[(SETTINGS, &mode)], shape),
+        (further, shape),
         (&[(MODEL, "")], shape),
         (
             &[(
-                "          # File reads",
-                "          # claude_args: File reads",
+                "          claude_args: |\n",
+                "          # claude_args\n          claude_args: |\n",
             )],
             "the workflow holds the text `claude_args` 2 times",
         ),
     ];
     refuses(no_shell, &rows);
     let later = format!("{SETTINGS}            --model claude-haiku-4-5\n");
-    refuses(pinned, &[(&[(SETTINGS, &later)], shape), rows[4]]);
-}
-
-/// The action hands its `settings` input to Claude Code as settings, beside the arguments.
-#[test]
-fn a_further_input_of_the_action_is_refused() {
-    let settings = format!(
-        "{BOTS}          settings: '{{\"permissions\":{{\"additionalDirectories\":[\"/\"]}}}}'\n"
-    );
-    refuses(
-        pinned,
-        &[(&[(BOTS, &settings)], "the keys of the action's inputs")],
-    );
+    refuses(pinned, &[(&[(SETTINGS, &later)], shape), (further, shape)]);
 }
 
 /// A substring check accepts widened values that contain the committed value.
@@ -304,7 +495,7 @@ fn a_further_input_of_the_action_is_refused() {
 fn a_widened_value_is_refused() {
     let add_dir = "the whole value of --add-dir";
     let settings = "the whole value of --settings";
-    let rows: [Row; 4] = [
+    let rows: [Row; 5] = [
         (
             &[(
                 ADD_DIR,
@@ -333,6 +524,10 @@ fn a_widened_value_is_refused() {
             )],
             settings,
         ),
+        (
+            &[("true}}'\n", "true}}\"\n")],
+            "of the arguments ends ahead of the line's end",
+        ),
     ];
     refuses(fenced_reads, &rows);
     let rows: [Row; 4] = [
@@ -348,10 +543,7 @@ fn a_widened_value_is_refused() {
             &[(EFFORT, "            --effort xhigh \n")],
             "the whole value of --effort",
         ),
-        (
-            &[("071210b\n", "071210b0\n")],
-            "the first line of the action's step, whole",
-        ),
+        (&[("071210b\n", "071210b0\n")], FRAMED),
     ];
     refuses(pinned, &rows);
     let schema: Row = (
@@ -373,20 +565,9 @@ fn an_expression_in_a_body_is_refused_behind_any_line_of_the_body() {
     let item = format!(
         "          : <<'EOF'\n          - x\n          ${{{{ github.event.pull_request.title }}}}\n          EOF\n{trusted}"
     );
-    let folded = "        run: >\n          set -euo pipefail\n          trusted=";
     refuses(
         listed_comments,
-        &[
-            (&[(trusted, &run)], held),
-            (&[(trusted, &item)], held),
-            (
-                &[(
-                    "        run: |\n          set -euo pipefail\n          trusted=",
-                    folded,
-                )],
-                "0 lines of the step are \"        run: |\"",
-            ),
-        ],
+        &[(&[(trusted, &run)], held), (&[(trusted, &item)], held)],
     );
     let merge_base = "          merge_base=$(gh api";
     let diff = format!("{TITLE}{merge_base}");
@@ -394,29 +575,38 @@ fn an_expression_in_a_body_is_refused_behind_any_line_of_the_body() {
     let summary = "          jq -er '.summary'";
     let post = format!("{TITLE}{summary}");
     refuses(posted_summary, &[(&[(summary, &post)], held)]);
+    let changed_files = "          merge_base=$(cat";
+    let format = format!("{TITLE}{changed_files}");
+    refuses(rustfmt_alone, &[(&[(changed_files, &format)], held)]);
 }
 
-/// `timeout-minutes: 300` starts with the committed line, and a step may carry a timeout of its own.
+/// `timeout-minutes: 300` shares the `timeout-minutes: 30` prefix, but the committed line ends with a
+/// newline after `30`. A step can also set its own timeout.
 #[test]
 fn a_longer_or_second_timeout_is_refused() {
-    let held =
-        "one line of the job is `    timeout-minutes: 30`, and the workflow names no other timeout";
     let limit = "    timeout-minutes: 30\n";
     refuses(
         isolated_runner,
         &[
-            (&[(limit, "    timeout-minutes: 300\n")], held),
-            (&[(limit, "    timeout-minutes: 30 # minutes\n")], held),
+            (&[(limit, "    timeout-minutes: 300\n")], FRAMED),
+            (&[(limit, "    timeout-minutes: 30 # minutes\n")], FRAMED),
             (
                 &[(limit, "    timeout-minutes: 30\n    timeout-minutes: 300\n")],
-                held,
+                FRAMED,
             ),
             (
                 &[(
-                    "        id: review\n",
+                    ACTION_ID,
                     "        id: review\n        timeout-minutes: 300\n",
                 )],
-                held,
+                FRAMED,
+            ),
+            (
+                &[(
+                    limit,
+                    "    timeout-minutes: 30\n      # timeout-minutes: 300\n",
+                )],
+                "one line of the job is `    timeout-minutes: 30`, and the workflow names no other timeout",
             ),
         ],
     );
@@ -435,33 +625,6 @@ fn white_space_other_than_spaces_and_line_feeds_is_refused() {
             ),
             (&[(EFFORT, "            --effort xhigh\t\n")], held),
             (&[(EFFORT, "            --effort xhigh\u{a0}\n")], held),
-        ],
-    );
-}
-
-/// The step lookup matches the literal `      - name: <name>` line once: a second step of that name, a
-/// quoted name and a bare `-` with `name:` on the next line each fail it.
-#[test]
-fn a_step_is_found_once_at_the_steps_indentation() {
-    let name = "      - name: Existing review comments\n";
-    refuses(
-        listed_comments,
-        &[
-            (
-                &[(
-                    name,
-                    "      - name: Existing review comments\n        id: one\n      - name: Existing review comments\n",
-                )],
-                "2 steps of the job start with",
-            ),
-            (
-                &[(name, "      - name: \"Existing review comments\"\n")],
-                "0 steps of the job start with",
-            ),
-            (
-                &[(name, "      -\n        name: Existing review comments\n")],
-                "starts no step and stands outside a step's keys",
-            ),
         ],
     );
 }

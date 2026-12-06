@@ -250,7 +250,7 @@ fn isolated_runner(workflow: &Workflow) {
         (1, 1),
         "one line of the job is `    timeout-minutes: 30`, and the workflow names no other timeout"
     );
-    assert_eq!(spaced(&workflow.block_after("if: >-")), CONDITION);
+    assert_eq!(workflow.condition(), CONDITION, "the job's condition");
     assert!(!workflow.text.contains("allowed_non_write_users:"));
     let keys = workflow.input_keys();
     assert!(
@@ -305,11 +305,9 @@ fn the_model_token_is_reachable_only_from_the_default_branchs_copy_of_the_workfl
             "github.event.pull_request.base.ref == github.event.repository.default_branch"
         )
     );
-    let action = workflow.step(ACTION);
-    assert!(
-        action.contains("claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}"),
-        "{action}"
-    );
+    let inputs = workflow.action_inputs();
+    let token = "          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}";
+    assert!(inputs.iter().any(|line| line == token), "{inputs:?}");
     assert_eq!(text.matches("secrets.CLAUDE_CODE_OAUTH_TOKEN").count(), 1);
     let named = compiled(&format!(r"secrets\.({WORD}+)"));
     let secrets: HashSet<&str> = named
@@ -347,20 +345,25 @@ fn pinned(workflow: &Workflow) {
         ),
         "the first line of the action's step, whole"
     );
-    // A further input, as `settings` or `additional_permissions`, widens what the arguments fence.
+    // Inputs such as `settings` or `additional_permissions` can expand the permissions set by
+    // `claude_args`. Changing `allowed_bots` can also grant access to additional bots.
     assert_eq!(
-        workflow.input_keys(),
+        workflow.action_inputs(),
         [
-            "claude_code_oauth_token",
-            "github_token",
-            "allowed_bots",
-            "classify_inline_comments",
-            "prompt",
-            "claude_args"
+            "          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}",
+            "          github_token: ${{ secrets.GITHUB_TOKEN }}",
+            "          allowed_bots: kestrike-swarm",
+            "          classify_inline_comments: \"false\"",
+            "          prompt: |",
+            "          claude_args: |"
         ],
-        "the keys of the action's inputs"
+        "the key lines of the action's inputs, each whole"
     );
 }
+
+/// The action takes a list word that starts with `--` as a flag of its own and cuts a list at every
+/// comma, inside parentheses or outside, so the cases compare the list's whole text.
+const DENIED: (Quote, &str) = (Quote::Double, "Bash,Read(./.git/**),Read(//proc/**)");
 
 /// Claude Code permits its built-in read-only Bash commands by default, and the action leaves its token
 /// in `.git/config` and the job environment, so the workflow denies `Bash` to block shell access to the
@@ -371,6 +374,15 @@ fn model_has_no_shell() {
 }
 
 fn no_shell(workflow: &Workflow) {
+    let arguments = workflow.arguments();
+    assert_eq!(
+        arguments.value("--allowedTools"),
+        (
+            Quote::Double,
+            "Read,Grep,Glob,mcp__github_inline_comment__create_inline_comment"
+        ),
+        "the whole value of --allowedTools"
+    );
     assert_eq!(
         workflow.rules(),
         [
@@ -380,6 +392,11 @@ fn no_shell(workflow: &Workflow) {
             "mcp__github_inline_comment__create_inline_comment"
         ],
         "the rules of --allowedTools"
+    );
+    assert_eq!(
+        arguments.value("--disallowedTools"),
+        DENIED,
+        "the whole value of --disallowedTools"
     );
     let denied = workflow.denied();
     assert!(
@@ -399,10 +416,15 @@ fn file_reads_are_fenced_to_the_checkout_and_the_review_directory() {
 }
 
 fn fenced_reads(workflow: &Workflow) {
+    let arguments = workflow.arguments();
+    assert_eq!(
+        arguments.value("--disallowedTools"),
+        DENIED,
+        "the whole value of --disallowedTools"
+    );
     let denied = workflow.denied();
     assert!(denied.iter().any(|rule| rule == "Read(./.git/**)"));
     assert!(denied.iter().any(|rule| rule == "Read(//proc/**)"));
-    let arguments = workflow.arguments();
     assert_eq!(
         arguments.value("--settings"),
         (
@@ -428,17 +450,8 @@ fn fenced_reads(workflow: &Workflow) {
 fn after_run(step: &str) -> String {
     let lines = workflow::lines(step);
     let keys = workflow::indent(&lines[0]) + 2;
-    let header = format!("{}run: |", " ".repeat(keys));
-    let found: Vec<usize> = (0..lines.len())
-        .filter(|&at| workflow::rstrip(&lines[at]) == header)
-        .collect();
-    assert_eq!(
-        found.len(),
-        1,
-        "{} lines of the step are {header:?}",
-        found.len()
-    );
-    let body = lines[found[0] + 1..]
+    let header = workflow::only(&lines, &format!("{}run: |", " ".repeat(keys)));
+    let body = lines[header + 1..]
         .iter()
         .take_while(|line| strip_str(line).is_empty() || workflow::indent(line) > keys);
     body.cloned().collect::<Vec<String>>().join("\n")
@@ -484,22 +497,14 @@ fn generated_diff(workflow: &Workflow) {
     );
 }
 
-/// `diff_body` returns the lines in the step `Diff of the reviewed commits` after `        run: |` up to
-/// the first nonblank line indented by fewer than ten code points, each with its first ten code points
-/// cut.
 #[cfg(target_os = "linux")]
 fn diff_body(workflow: &Workflow) -> String {
-    let step = workflow::lines(&workflow.step_named("Diff of the reviewed commits"));
-    let start = step.iter().position(|line| line == "        run: |");
-    let start = start.expect("the step holds `        run: |`") + 1;
-    let mut body = Vec::new();
-    for line in &step[start..] {
-        if !strip_str(line).is_empty() && workflow::indent(line) < 10 {
-            break;
-        }
-        body.push(line.chars().skip(10).collect::<String>());
-    }
-    body.join("\n")
+    let body = after_run(&workflow.step_named("Diff of the reviewed commits"));
+    let cut: Vec<String> = body
+        .split('\n')
+        .map(|line| line.chars().skip(10).collect())
+        .collect();
+    cut.join("\n")
 }
 
 #[cfg(target_os = "linux")]
@@ -783,6 +788,7 @@ fn rust_format_check_runs_rustfmt_alone_with_the_pinned_toolchain() {
 
 fn rustfmt_alone(workflow: &Workflow) {
     let step = workflow.step_named("Rust format check");
+    no_expression(&step);
     assert!(step.contains(r#"rustup run "$STABLE" rustfmt --check --edition 2024"#));
     // `git diff --name-only` quotes a path outside ASCII; `-z` with `xargs -0` passes it as it is.
     assert!(step.contains("git diff -z --name-only"));
@@ -804,6 +810,15 @@ fn rustfmt_alone(workflow: &Workflow) {
         "the job's environment holds `STABLE` alone"
     );
     assert_eq!(env.get("STABLE"), Some(&format!("\"{}\"", &pin[1])));
+    // The job's entry, the install step and the format step each name `STABLE` once. A step's own
+    // `env` entry and an assignment in a body would name it again, and a line appended to the file
+    // `GITHUB_ENV` or `GITHUB_PATH` names sets a variable or a path for each later step.
+    let named = |name| workflow.text.matches(name).count();
+    assert_eq!(
+        (named("STABLE"), named("GITHUB_ENV"), named("GITHUB_PATH")),
+        (3, 0, 0),
+        "the workflow names `STABLE` three times and neither `GITHUB_ENV` nor `GITHUB_PATH`"
+    );
     let install = r#"rustup toolchain install "\$STABLE" --profile minimal --component rustfmt"#;
     assert!(compiled(install).is_match(&workflow.text));
     let manifests = manifests(&root());
@@ -882,7 +897,7 @@ fn posted_summary(workflow: &Workflow) {
 /// The action parses `claude_args` as shell words. Inside a double-quoted word its parser gives a
 /// meaning to three code points: `"` closes the word, `\` takes the next code point as written, and `$`
 /// starts a variable's name; GitHub writes an expression that starts with `$` into the word first. A
-/// list that holds none of the three is one word that the action reads as written.
+/// list that holds none of the three is one word whose text is the text between the quotes.
 #[test]
 fn allowlist_contains_no_nested_quotes() {
     no_nested_quotes(&Workflow::read());
@@ -915,7 +930,7 @@ fn draft_close_and_retarget_cancel_a_running_review() {
     for event in ["converted_to_draft", "closed", "edited"] {
         assert!(types.contains(event), "{event} in {types}");
     }
-    let condition = spaced(&workflow.block_after("if: >-"));
+    let condition = workflow.condition();
     assert!(
         condition.contains(
             "github.event.action != 'closed' && \
@@ -937,9 +952,12 @@ fn model_reachable_token_cannot_write_repository_contents() {
 }
 
 fn token_writes(workflow: &Workflow) {
-    let action = workflow.step(ACTION);
-    let token = compiled(r"github_token: \$\{\{ secrets\.GITHUB_TOKEN \}\}");
-    assert!(token.is_match(&action), "{action}");
+    let inputs = workflow.action_inputs();
+    let token = "          github_token: ${{ secrets.GITHUB_TOKEN }}";
+    assert!(
+        inputs.iter().any(|line| line == token),
+        "the action's token is the job's own: {inputs:?}"
+    );
     let grants = workflow.job_permissions();
     assert!(!grants.contains_key("id-token"), "{grants:?}");
     let writes: HashSet<&str> = grants
@@ -953,6 +971,20 @@ fn token_writes(workflow: &Workflow) {
         "the scopes the job's token may write"
     );
     assert_eq!(grants.get("contents").map(String::as_str), Some("read"));
+    let mut all: Vec<(&str, &str)> = grants
+        .iter()
+        .map(|(scope, level)| (scope.as_str(), level.as_str()))
+        .collect();
+    all.sort_unstable();
+    assert_eq!(
+        all,
+        [
+            ("contents", "read"),
+            ("issues", "read"),
+            ("pull-requests", "write")
+        ],
+        "the job's grants, whole"
+    );
 }
 
 #[test]
@@ -1554,17 +1586,21 @@ fn the_word_class_holds_the_letters_of_unicode_13_alone() {
     );
 }
 
-/// The three assigned code points of `CASED_APART` are those of Unicode 13.0 beside which the
-/// toolchain's `to_lowercase` chooses another form of sigma than Unicode 13.0's tables do, found by
-/// lowercasing a capital sigma beside each code point with both sets of tables.
+/// The three assigned code points of `CASED_APART` come from two probes of each scalar value `c`,
+/// lowercased whole with Python 3.9.25, whose tables are Unicode 13.0.0, and with the toolchain:
+/// `AΣcA`, where the sigma is final only if `c` is uncased and ends the scan, and `cΣ`, where it is
+/// final only if `c` is cased and ends the scan. `CASED_APART` includes a code point when the sigma of
+/// either probe takes another form and Unicode 13.0 assigns the code point. The probes find a
+/// difference that changes a lowercase result; a code point that both tables skip shows none.
 #[test]
 fn the_casing_exceptions_stand_for_the_toolchains_unicode_version() {
     assert_eq!(
         char::UNICODE_VERSION,
         (17, 0, 0),
         "the toolchain's tables are of another Unicode version than the one `CASED_APART` was derived \
-         for: derive again the code points of Unicode 13.0 whose Cased or Case_Ignorable value these \
-         tables read apart, and write them into `CASED_APART` with a row for each in \
+         for: lowercase `AΣcA` and `cΣ` for each scalar value `c` with Python 3.9.25 (Unicode 13.0.0) \
+         and with this toolchain, write each code point of Unicode 13.0 beside which a sigma takes \
+         another form into `CASED_APART`, and give each a row in \
          `heading_anchors_refuse_a_title_that_unicode_13_lowercases_apart`"
     );
 }
