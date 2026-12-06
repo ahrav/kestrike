@@ -9,6 +9,7 @@ use std::fmt;
 use crate::gameday::finite;
 use crate::json::{Integer, Value};
 use crate::python::repr_float;
+use crate::text::{Piece, Text};
 
 /// `Number` is an integer or a float, as a JSON number or a clock reading holds it. An integer is held
 /// in an `i128`, so a sum or a difference of integers stays exact while its result fits an `i128`.
@@ -152,6 +153,12 @@ impl fmt::Display for Number {
             Kind::Integer(integer) => write!(f, "{integer}"),
             Kind::Float(float) => f.write_str(&repr_float(float)),
         }
+    }
+}
+
+impl Piece for Number {
+    fn push_to(&self, text: &mut Text) {
+        text.push_str(&self.to_string());
     }
 }
 

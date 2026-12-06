@@ -4,51 +4,9 @@
 use super::number::Number;
 use crate::text::Text;
 
-/// A part of a sentence.
-pub(crate) trait Piece {
-    fn put(&self, out: &mut Text);
-}
-
-impl Piece for str {
-    fn put(&self, out: &mut Text) {
-        out.push_str(self);
-    }
-}
-
-impl Piece for String {
-    fn put(&self, out: &mut Text) {
-        out.push_str(self);
-    }
-}
-
-impl Piece for Text {
-    fn put(&self, out: &mut Text) {
-        out.push_text(self);
-    }
-}
-
-impl Piece for Number {
-    fn put(&self, out: &mut Text) {
-        out.push_str(&self.to_string());
-    }
-}
-
-impl<T: Piece + ?Sized> Piece for &T {
-    fn put(&self, out: &mut Text) {
-        (**self).put(out);
-    }
-}
-
-/// `sentence!(a, b, ...)` is the [`Text`] of its pieces in order.
-macro_rules! sentence {
-    ($($piece:expr),+ $(,)?) => {{
-        let mut sentence = $crate::text::Text::new();
-        $($crate::host_stop::words::Piece::put(&$piece, &mut sentence);)+
-        sentence
-    }};
-}
-
-pub(crate) use sentence;
+/// `sentence!(a, b, ...)` is the [`Text`] of its pieces in order; a [`Number`] stands as its decimal
+/// text.
+pub(crate) use crate::text::text as sentence;
 
 /// Python's `repr` of the sorted list of `items`.
 pub(crate) fn sorted_texts<'a>(items: impl IntoIterator<Item = &'a Text>) -> String {
