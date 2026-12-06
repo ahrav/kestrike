@@ -9,10 +9,7 @@
 //! qualified group. When a plain keyword of [`KEYWORDS`] or `_` precedes a rooted `::`, the path starts
 //! at that `::`. A `.` before the path makes the call a method, and a `$` or a name that is no such
 //! keyword directly before the path's first token makes its callee one the matcher cannot delimit; each
-//! is a defect. A path's leading `<` directly behind a brace group starts the call where
-//! [`Members::settled`] reads the group as a statement's end and [`Table::placed`] is false for the
-//! call's group; behind every other brace group the `<` may be a comparison, and the callee is one the
-//! matcher cannot delimit. A macro fragment is a `$` directly ahead of a name other than `crate`, of a parenthesis
+//! is a defect. A macro fragment is a `$` directly ahead of a name other than `crate`, of a parenthesis
 //! group, which is the body of a repetition, or of a brace group; the body of a repetition belongs to
 //! the level the repetition stands in. A fragment may stand for any run of tokens, so a fence call is
 //! one the matcher cannot delimit where a fragment stands ahead of its name in its statement, the `$`
@@ -390,22 +387,16 @@ struct Walk {
     closes: BTreeMap<usize, usize>,
 }
 
-/// What [`Members::statements`] reads from a group whose entries are statements: `ends` maps the
-/// position of each brace group that ends a statement to whether the compiler ends the statement
-/// there too, and `undecided` holds the range of each flow statement whose body the walk cannot name.
 struct Statements {
-    ends: BTreeMap<usize, bool>,
+    ends: BTreeSet<usize>,
     undecided: Vec<Range<usize>>,
 }
 
 /// How [`Members::statement`] ends the statement at `at`: `Block` holds the position of the brace group
 /// that ends it, and `Runs` the position `next` behind its `;`, or the group's length; `undecided` marks
-/// a flow statement whose entries up to `next` hold a brace group. `settled` is set where the tokens
-/// show that the compiler ends the statement at `end`: a block with no `async` or `move` ahead of it,
-/// a `loop` body, the last body of a flow statement with a [`Members::plain`] header, an item's body
-/// and a braced macro's group.
+/// a flow statement whose entries up to `next` hold a brace group.
 enum Statement {
-    Block { end: usize, settled: bool },
+    Block(usize),
     Runs { next: usize, undecided: bool },
 }
 
@@ -515,7 +506,7 @@ impl<'t> Members<'t> {
             Some(Token::Group {
                 bracket: Bracket::Brace,
                 ..
-            }) => self.statements().ends.contains_key(&before),
+            }) => self.statements().ends.contains(&before),
             _ => false,
         }
     }
@@ -940,14 +931,14 @@ impl<'t> Members<'t> {
     fn statements(&self) -> &Statements {
         self.statements.get_or_init(|| {
             let mut statements = Statements {
-                ends: BTreeMap::new(),
+                ends: BTreeSet::new(),
                 undecided: Vec::new(),
             };
             let mut at = 0;
             while self.statement_list && at < self.len() {
                 let next = match self.statement(at) {
-                    Statement::Block { end, settled } => {
-                        statements.ends.insert(end, settled);
+                    Statement::Block(end) => {
+                        statements.ends.insert(end);
                         end + 1
                     }
                     Statement::Runs { next, undecided } => {
@@ -967,39 +958,6 @@ impl<'t> Members<'t> {
         let ranges = &self.statements().undecided;
         let next = ranges.partition_point(|range| range.end <= at);
         ranges.get(next).is_some_and(|range| range.contains(&at))
-    }
-
-    /// Whether the brace group at `at` ends a statement for the walk and for the compiler and the
-    /// read entry behind it is its neighbour among the group's entries, so that entry starts a
-    /// statement. A test-only element between the two can leave text behind its first block, which
-    /// the walk reads as production text even though that text continues the test-only statement.
-    fn settled(&self, at: usize) -> bool {
-        let neighbours = self
-            .entry(at)
-            .zip(self.entry(at + 1))
-            .is_some_and(|(block, next)| block.place() + 1 == next.place());
-        neighbours && self.statements().ends.get(&at) == Some(&true)
-    }
-
-    /// Whether the header of a flow statement, the entries of `from..end`, shows the compiler the
-    /// bodies [`Members::flow_end`] reads. Each brace group in a plain header stands directly ahead
-    /// of `else`, and its keywords are `let`, `in`, `as`, `mut`, `ref`, `else` and an `if` directly
-    /// behind `else`. The operand of `return` or `break` may be a struct literal, a closure with a
-    /// return type, which `->` marks, takes a block as its body, and a brace group of a pattern, of
-    /// a nested flow expression or behind another keyword may be an operand.
-    fn plain(&self, from: usize, end: usize) -> bool {
-        (from..end).all(|place| {
-            if self.bracket(place) == Some(Bracket::Brace) {
-                self.word(place + 1, "else")
-            } else if self.keyword(place) {
-                ["let", "in", "as", "mut", "ref", "else"]
-                    .iter()
-                    .any(|word| self.word(place, word))
-                    || (self.word(place, "if") && self.word(place - 1, "else"))
-            } else {
-                self.sign(place) != Some("->")
-            }
-        })
     }
 
     /// The statement at position `at`, past its attributes, doc comments, label and the words `pub`,
@@ -1044,25 +1002,20 @@ impl<'t> Members<'t> {
             }
         }
         let mut flow = false;
-        let mut settled = true;
         let end = if self.bracket(at) == Some(Bracket::Brace) {
-            settled = !(first..at).any(|word| self.word(word, "async") || self.word(word, "move"));
             Some(at)
         } else if ["if", "match", "while", "for", "loop"]
             .iter()
             .any(|word| self.word(at, word))
         {
             flow = !self.word(at, "loop");
-            let end = self.flow_end(at);
-            settled = !flow || end.is_some_and(|end| self.plain(at + 1, end));
-            end
+            self.flow_end(at)
         } else if ["fn", "impl", "trait", "mod", "struct", "enum"]
             .iter()
             .any(|word| self.word(at, word))
             || self.text(at) == Some("macro_rules")
             || (self.text(at) == Some("union") && self.name(at + 1))
         {
-            settled = self.text(at) != Some("macro_rules") || self.sign(at + 1) == Some("!");
             match self.item_body(at + 1) {
                 Some(place) if self.sign(place) == Some(";") => {
                     return Statement::Runs {
@@ -1076,7 +1029,7 @@ impl<'t> Members<'t> {
             self.braced_macro(at)
         };
         if let Some(end) = end {
-            return Statement::Block { end, settled };
+            return Statement::Block(end);
         }
         let next = (at..self.len())
             .find(|&place| self.sign(place) == Some(";"))
@@ -1533,18 +1486,6 @@ impl<'t> Table<'t> {
     fn around(&self, group: Option<usize>) -> impl Iterator<Item = usize> + '_ {
         std::iter::successors(group, |&holder| self.entry(holder)?.group())
     }
-
-    /// Whether `group` or a group around it is a macro invocation's input, the matcher of a
-    /// `macro_rules!` arm, or the arm's body, the group directly behind the `=>` of a
-    /// [`Table::matcher`].
-    fn placed(&self, group: Option<usize>) -> bool {
-        self.around(group).any(|holder| {
-            let arm = self.before(holder).and_then(|arrow| self.before(arrow));
-            self.input(holder)
-                || self.matcher(holder)
-                || arm.is_some_and(|matcher| self.matcher(matcher))
-        })
-    }
 }
 
 /// Whether the group at `group` of `tokens`, or a group around it, is the matcher of a
@@ -1694,16 +1635,9 @@ fn fence_calls(table: Table<'_>) -> Fences {
             Some("::") => start.checked_sub(1).and_then(|close| members.paired(close)),
             _ => None,
         };
-        // `starts` holds where the path's own `<` stands directly behind a brace group that
-        // `Members::settled` reads as a statement's end, in a group for which `Table::placed`
-        // is false. Every other `<` directly behind a brace group may be a comparison.
         let braced = angle
             .and_then(|open| open.checked_sub(1))
-            .is_some_and(|before| {
-                let starts =
-                    angle == Some(start) && members.settled(before) && !table.placed(entry.group());
-                members.bracket(before) == Some(Bracket::Brace) && !starts
-            });
+            .is_some_and(|before| members.bracket(before) == Some(Bracket::Brace));
         if undelimited(members, start) || (boundary && members.undecided(at)) || braced {
             fences
                 .stray
