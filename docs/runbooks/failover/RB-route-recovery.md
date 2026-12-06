@@ -170,8 +170,8 @@ The label `unrestorable` can mean an untrusted clock. It reads for an entry the 
 withheld, for an entry the warm install cannot restore and for the recovery clock's refused verdict, and the
 label alone tells none apart: where the entry carries the account `entries.retention` and its `slot_withheld`
 reads above 0, the slot decode withheld entries and selected the refusal ahead of the clock's verdict, which
-shows nothing of the clock, and a zero or an absent account leaves the suffix, the install and the clock
-undistinguished. The clock's verdict gives the refusal only where no earlier refusal stands at that load, so
+shows nothing of the clock; a zero leaves the suffix, the install and the clock undistinguished, and an absent
+account leaves all four. The clock's verdict gives the refusal only where no earlier refusal stands at that load, so
 where the slot's verdict refuses nothing, a load with an unread unit and a clock error reads `unreadable`.
 [RB-activation step 12](RB-activation.md#step-12-a-warm-restart-reads-a-trusted-clock) states the clock's
 prerequisite and its preflight. At this revision the shipped reader reads untrusted on AArch64 with the daemon or
@@ -208,8 +208,9 @@ records what the host holds now and prescribes no act: this guide holds no mutat
   access cannot be shown to match the owner's reads blocked, and a blocked read, or one that reaches the
   Timeout's bound, is recorded as it stands and holds up no escalation. Where the entry carries
   `entries.retention`, record its `slot_withheld` before the clock's candidates: above 0, the slot decode
-  selected the refusal ahead of the clock's verdict, which shows nothing of the clock; a zero or an absent
-  account leaves every candidate standing. This step does not say which reading caused
+  selected the refusal ahead of the clock's verdict, which shows nothing of the clock; a zero rules out an entry
+  the slot decode withheld and leaves the other candidates standing, and an absent account leaves every
+  candidate standing. This step does not say which reading caused
   the refusal: the held report keeps the refusal's kind alone, and the refused process has ended. It names the
   candidate causes that the observations leave, as candidates, and says so in the record:
   - a missing input: an input the reader cannot open at its construction stays absent for the reader's life,
