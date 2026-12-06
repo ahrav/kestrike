@@ -3,11 +3,11 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 15 |
+| Revision | 16 |
 | Status | DRAFT |
-| Outcome | Every condition of activation that no code enforces is confirmed and recorded before the change that opens the production gate, or that gives an ungated pairing write a caller outside the zone loop's actuation (step 8), ships; or the gate stays closed and no such caller ships. |
-| Applies to / excludes | The change that gives `HostGate`, `StandbyGate` and `OperatorRelease` a production constructor, ships an owner process and its supervisor, and lets the reconciler service actuate; and a change that gives an ungated pairing write a caller outside the zone loop's actuation, an operator's retire command among them. The ungated pairing writes are the four that take no gate and take a volume and a shard from their caller as separate inputs: `Reconciler::retire`, `Reconciler::retire_spare`, `Reconciler::add_spare` and `Reconciler::create_shard` (step 8). Excludes the readiness gates of `verification/readiness/failover.json`, which `bash scripts/tool.sh readiness judge` judges through `judge` of `crates/kestrike-tools/src/readiness/receipt.rs`. |
-| Entry conditions | A change that opens one of the gates, or that gives an ungated pairing write a caller outside the zone loop's actuation, is proposed. |
+| Outcome | Every condition of activation that no code enforces is confirmed and recorded before the change that opens the production gate or a production gate of a sealed kind (step 9), or that gives an ungated pairing write a caller outside the zone loop's actuation (step 8), ships; or the gate stays closed and no such caller ships. |
+| Applies to / excludes | The change that gives `HostGate`, `StandbyGate` and `OperatorRelease` a production constructor, ships an owner process and its supervisor, and lets the reconciler service actuate; a change that opens a production gate of a sealed kind (step 9); and a change that gives an ungated pairing write a caller outside the zone loop's actuation, an operator's retire command among them. The ungated pairing writes are the four that take no gate and take a volume and a shard from their caller as separate inputs: `Reconciler::retire`, `Reconciler::retire_spare`, `Reconciler::add_spare` and `Reconciler::create_shard` (step 8). Excludes the readiness gates of `verification/readiness/failover.json`, which `bash scripts/tool.sh readiness judge` judges through `judge` of `crates/kestrike-tools/src/readiness/receipt.rs`. |
+| Entry conditions | A change that opens one of the gates or a production gate of a sealed kind, or that gives an ungated pairing write a caller outside the zone loop's actuation, is proposed. |
 | Global abort | Any step below fails or reads `TBD - BLOCKS EXECUTION`: the gate stays closed, and no caller of an ungated pairing write outside the zone loop's actuation ships. |
 | Required access | The proposed change, the fleet's deployment configuration, `{config}` and `{directory_file}` of each zone. |
 | Decision authority | `{escalation_owner}` approves; `{approver}` checks each step's evidence. |
@@ -317,7 +317,9 @@ and approvals.
 - **Effect:** READ-ONLY
 - **Precondition:** the change ships an owner process, or opens a production gate of a sealed kind.
 - **Target proof:** each place of the change that builds an owner process's serving duties (`Duties::new`,
-  `host/duties.rs`), with the builder calls behind it, and each place of the change that calls the cold fallback.
+  `host/duties.rs`), with the builder calls behind it, each place of the change that calls the cold fallback, and
+  each sealed kind whose production gate the change opens, with the measured figure of the bootstrap deadline for
+  that kind and, for a kind served over the SPDK driver, the case of issue #1671.
 - **Action:** confirm that every such place builds the duties through `Duties::capturing`, `Duties::rolling` and
   `Duties::requesting`, and ends the tenure before it serves when `Duties::capturing` refuses the policy
   (`Uncaptured`, `host/duties_capture.rs`). Every deployed owner publishes checkpoints, and a tenure bound
@@ -363,11 +365,12 @@ and approvals.
     assumes faithful monotonic readings: a single false forward reading raises the highest sample, so every lower
     reading after it starts no count and shows no expiry until the clock reaches that reading, and a check in a
     drained tick that takes that reading compares every older stamp with it, while a check in any other tick
-    compares none. The terminals the tick picked apply first, so a terminal
-    delivered in that tick wins. No finite time to a held exit holds without drained ticks and progress of the
+    compares none. A terminal delivered in that tick is applied ahead of the deadline's check, so the deadline does
+    not act in that tick, while a loss the same pick observed still ends the bootstrap lost. No finite time to a
+    held exit holds without drained ticks and progress of the
     clock: not while every tick skips its pick, its pick returns a completion, a stale one among them, or its driver
     does not state the queue empty. A driver that states nothing reads no expiry, the measurement cell's capped
-    driver among them until its own ticket forwards the word. With a standing authority, a stamp and valid advancing
+    driver among them until its own ticket (#1608) forwards the word. With a standing authority, a stamp and valid advancing
     samples, the open ends held at the first drained tick strictly past the bound with the command still
     outstanding. The device command itself stays in the command table's custody. The bound of 30,000,000
     microseconds is assumed and unmeasured; the condition below the list adopts it against a measured figure.
@@ -399,18 +402,20 @@ and approvals.
   over the SPDK driver.
 - **Expected invariant:** every tenure of a deployed owner serves under duties built through all three builders,
   a composition that drops meets the four conditions, and a change that opens a production gate of a sealed kind
-  carries the bootstrap deadline's measured figure for each kind it gates.
+  carries the bootstrap deadline's measured figure for each kind it gates and, for a kind served over the SPDK
+  driver, stands on the case of issue #1671.
 - **Timeout:** none.
 - **Deviation:** a place builds serving duties without one of the three builders, or lets a tenure serve after
   `Duties::capturing` refused its policy: the gate stays closed. A place calls the cold fallback with one of the
   four conditions unmet: the gate stays closed. A change opens a production gate of a sealed kind with no measured
-  figure of the bootstrap deadline for a kind it gates: the gate stays closed.
+  figure of the bootstrap deadline for a kind it gates: the gate stays closed. A change opens a production gate of
+  a sealed kind served over the SPDK driver while the case of issue #1671 does not stand: the gate stays closed.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** each place that builds serving duties, with its three builder calls and what it does with
   `Uncaptured`; each place that calls the cold fallback, with the evidence of each of the four conditions; for a
   change that opens a production gate of a sealed kind, the measured figure for each kind it gates and the margin
-  the bound is adopted with.
+  the bound is adopted with, and for a kind served over the SPDK driver the case of issue #1671 with its result.
 
 ### Step 10: A change of the report schema has a stated rollout
 
