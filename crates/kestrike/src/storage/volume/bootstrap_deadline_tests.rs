@@ -1779,12 +1779,36 @@ fn an_overdue_read_whose_success_waits_behind_a_pick_that_proved_nothing_opens_w
     let (twin, _) = warm_on(BlockWrite::Sealed, false, 1, |storage, volume, control| {
         let _token = hold_first(volume, control, |_, _, submitted| slot_read(submitted));
         at(storage, Some(T0 + BOUND + 1));
-        (decisive(volume, 16), end(ended(storage, volume)))
+        spend_picks(1);
+        let spent = decisive(volume, 16);
+        let waited = end(ended(storage, volume));
+        let proved = decisive(volume, 16);
+        (spent, waited, proved, end(ended(storage, volume)))
     });
+    spend_picks(0);
     assert_eq!(
-        (twin.0.drained, twin.0.eligible, twin.1),
-        (true, true, HELD),
-        "premise: the arrangement stamps its read at or before T0, so a proved pick past the bound ends the open held"
+        (
+            twin.0.picks,
+            twin.0.delivered,
+            twin.0.stale,
+            twin.0.drained,
+            twin.0.eligible,
+            twin.1
+        ),
+        (1, 0, 0, false, false, LOADING),
+        "premise: the twin's read, never released, waits behind the same spent pick"
+    );
+    assert_eq!(
+        (
+            twin.2.picks,
+            twin.2.delivered,
+            twin.2.stale,
+            twin.2.drained,
+            twin.2.eligible,
+            twin.3
+        ),
+        (1, 0, 0, true, true, HELD),
+        "premise: the arrangement stamps its read at or before T0 and the spent pick gives it no later stamp, so a proved empty pick at the same clock reading ends the open held"
     );
 }
 
