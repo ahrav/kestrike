@@ -150,6 +150,7 @@ fn episode(address: &str, read_commands: u32, reserving: bool) -> Seen {
             extended_host_id: false,
             reservations: false,
             share_fits: true,
+            shared_namespace: false,
         }),
         "the replaced pages clear CTRATT bit 0 and ONCS bit 5, and the seeded share fits"
     );
