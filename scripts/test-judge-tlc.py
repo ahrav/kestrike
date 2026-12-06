@@ -2386,7 +2386,7 @@ class LogReaders(unittest.TestCase):
         and an empty action list. A bare string for the actions raises TypeError; a case whose
         `ends` or `coverage` is a bare string or a list or holds a name other than a run of word characters, and a
         liveness case or a case of a temporal
-        outcome that declares `ends`, are refused at construction."""
+        outcome, `Temporal property` or `Temporal properties`, that declares `ends`, are refused at construction."""
         initial = f"{TRACE}\nState 1: <Initial predicate>\n"
         exclude = "State 2: <Exclude(1) line 160, col 5 to line 167, col 60 of module Recovery>\n"
         ack = "State 3: <Ack(1) line 170, col 5 to line 175, col 60 of module Recovery>\n"
@@ -2498,7 +2498,9 @@ class LogReaders(unittest.TestCase):
                     dataclasses.replace(case, **{field_name: names})
         for label, changed in (("a liveness case", dataclasses.replace(CASES["live-drain"], ends=())),
                                ("a temporal outcome", dataclasses.replace(case, ends=(),
-                                                                          expected="Error: Temporal property P was violated."))):
+                                                                          expected="Error: Temporal property P was violated.")),
+                               ("a temporal outcome in the plural", dataclasses.replace(case, ends=(),
+                                                                                        expected="Error: Temporal properties were violated."))):
             with self.subTest(f"{label} that declares ends"):
                 with self.assertRaisesRegex(ValueError, "a temporal counterexample is a lasso"):
                     dataclasses.replace(changed, ends=("Exclude",))
