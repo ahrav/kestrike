@@ -5,8 +5,10 @@ violation "reached". Each control case must reach its witness. Each mutant case 
 must reach the target it names, or break `endBounded` where its `end` case says so, or, where a premise of the
 configuration excludes the target, leave it unreached. `lateEnd` ends a renewed window one tick late, so its reach of
 H1 in `L` and of H2 in `D` is a hit at the deadline tick that the target's oracle names. `lapsed` starts F serving
-with a lapsed window and its reads spent, so N's acknowledgment finds an F that cannot admit: H3 stays unreached
-in `D` and `U`, which holds the window in H3's oracle.
+with a lapsed window and its reads spent, and `unrenewed` with that window, its reads left and every naming reply
+refused, so N's acknowledgment finds an F that cannot admit: H3 stays unreached in `D` and `U`. The `lapsed` cases
+fail an H3 oracle that takes a live, serving F with any window; the `unrenewed` cases fail that oracle and one that
+reads F's remaining reads in place of its window.
 The `lock` case of a configuration checks that N commits only while F holds no lock, which `U` must break; its
 `end` case checks that a serving F's window that ends past the clock ends at or below its last naming send plus
 `DELTA`; and its `bound`
@@ -42,6 +44,8 @@ MUTANTS = {
     "lateEnd": [("at + DELTA else later(m.end, at + DELTA)}", "at + DELTA + 1 else later(m.end, at + DELTA + 1)}")],
     "lapsed": [("sent: 1, lastSend: 0,", "sent: F_READS, lastSend: 0,"),
                ("start: 0, end: DELTA,", "start: 0, end: 0,")],
+    "unrenewed": [('if (res == "naming") r.pre else true', 'res != "naming"'),
+                  ("start: 0, end: DELTA,", "start: 0, end: 0,")],
 }
 MUTANT_CASES = (("L", "answerTime", "H1", "violation"), ("L", "answerTime", "end", "violation"),
                 ("L", "answerTime", "H2", "ok"), ("L", "answerTime", "H3", "ok"), ("L", "answerTime", "H4", "ok"),
@@ -50,7 +54,8 @@ MUTANT_CASES = (("L", "answerTime", "H1", "violation"), ("L", "answerTime", "end
                 ("D", "anyRecord", "end", "violation"),
                 ("U", "answerTime", "H1", "violation"), ("U", "anyRecord", "H2", "violation"),
                 ("L", "lateEnd", "H1", "violation"), ("D", "lateEnd", "H2", "violation"),
-                ("D", "lapsed", "H3", "ok"), ("U", "lapsed", "H3", "ok"))
+                ("D", "lapsed", "H3", "ok"), ("U", "lapsed", "H3", "ok"),
+                ("D", "unrenewed", "H3", "ok"), ("U", "unrenewed", "H3", "ok"))
 LOCK_OUTCOME = {"L": "ok", "D": "ok", "U": "violation"}
 LONGEST = {"L": 26, "D": 26, "U": 23}
 END_WATCH = "H1"
