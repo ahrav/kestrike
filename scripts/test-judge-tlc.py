@@ -541,6 +541,19 @@ class JudgeTlc(unittest.TestCase):
         self.written[name, "tlc.log"] = planted
         self.refused(2, f"{name}'s tlc.log is not UTF-8", write=False)
 
+    def test_a_sany_log_that_is_not_utf8_is_read_with_replacement(self):
+        """`exclude-keeps-binding`'s `sany.log` with a byte that is not UTF-8 on a line of its own behind its parse
+        lines, its digest rebound to those bytes, still credits the profile: the judge decodes `sany.log` with
+        replacement and finds the clean parse in it."""
+        name = "exclude-keeps-binding"
+        planted = self.logs[name]["sany.log"].encode() + b"\xff\n"
+        self.results[name]["logs"]["sany.log"] = hashlib.sha256(planted).hexdigest()
+        self.write()
+        (self.evidence / "tlc" / name / "sany.log").write_bytes(planted)
+        self.written[name, "sany.log"] = planted
+        report, _ = self.judge(write=False)
+        self.assertEqual((report["code"], report["reason"]), (0, None), report)
+
     def test_a_header_behind_the_counterexample_is_a_mismatch(self):
         """`exclude-keeps-binding`'s trace ends with `Ack`, and a well-formed `Exclude` header stands behind the
         state-count summary, alone or behind a `Finished` line; each, with the result's digest rebound, is refused
@@ -590,7 +603,8 @@ class JudgeTlc(unittest.TestCase):
         """`exclude-keeps-binding` names `Exclude` as its counterexample's last step. Planted at its last `Exclude`
         step, each with the result's digest rebound and the outcome and state counts kept: a numbered `Ack` header
         without its location after it, a well-formed `Ack` step after it, a well-formed `Ack` header joined to its
-        line, an `Ack` header behind a letter, an `Ack` header behind a CR inside a string of a value line, an `Ack`
+        line, an `Ack` header behind a letter, the named step behind a CR on an `Ack` step's line, which a judge
+        that read the CR as a line end would credit, an `Ack` header behind a CR inside a string of a value line, an `Ack`
         header behind a stray quote, an `Ack` header with a letter ordinal or with a mark glued to `State`, an
         `Ack` step followed by an `Exclude` header whose module stands in quotes behind a location inside a string, an `Ack`
         header whole inside a string of a value line, and a lasso's `Back to state` line
@@ -605,6 +619,8 @@ class JudgeTlc(unittest.TestCase):
                                ("a header joined to the step's line", exclude[:-1] + ack),
                                ("a value line with a header behind a CR inside a string", exclude + f'/\\ x = "a\r{ack[:-1]}"\n'),
                                ("a header behind a letter", exclude + "x" + ack),
+                               ("the named step behind a CR on an Ack step's line",
+                                exclude.replace("<Exclude", "<Ack")[:-1] + "\r" + exclude.replace("State 3", "State 4")),
                                ("a header behind a stray quote", exclude + '"' + ack.replace("(1)", '("x")')),
                                ("a header with a letter ordinal", exclude + ack.replace("State 4", "State X")),
                                ("the named step with its module in quotes behind another step",
