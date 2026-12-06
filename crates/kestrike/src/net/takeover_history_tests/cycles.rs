@@ -2014,7 +2014,7 @@ fn reclaim(
         let before = read.value().pairs.clone();
         let requested = pairs.clone();
         let job = Job::Drop {
-            read,
+            read: read.shared(),
             pairs,
             session: serving.owner.tenure().get(),
         };

@@ -329,15 +329,30 @@ pub(crate) mod plant {
 /// (VOLUME-MEMO).
 pub type SharedVolume = Arc<VolumeRecord>;
 
+#[cfg(test)]
 impl<R: Clone> Read<Arc<R>> {
-    /// The read with a value of its own, for a write over it: [`Client::replace`] takes its base read by the
-    /// record's own type. The value is copied unless this read is its one holder.
-    pub fn unshared(self) -> Read<R> {
+    /// The read with a value of its own, which a test compares with a plain read. The value is copied unless this
+    /// read is its one holder.
+    pub(crate) fn unshared(self) -> Read<R> {
         Read {
             key: self.key,
             version: self.version,
             sent_at: self.sent_at,
             value: Arc::try_unwrap(self.value).unwrap_or_else(|shared| R::clone(&shared)),
+        }
+    }
+}
+
+#[cfg(test)]
+impl<R> Read<R> {
+    /// The read with its value in an allocation of its own, the form [`Client::read_volume`] returns, for a test
+    /// that hands a plain read or a write's result to a holder of a shared one.
+    pub(crate) fn shared(self) -> Read<Arc<R>> {
+        Read {
+            key: self.key,
+            version: self.version,
+            sent_at: self.sent_at,
+            value: Arc::new(self.value),
         }
     }
 }
@@ -932,7 +947,9 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     }
 
     /// Writes `next` over `read` by an exact-version compare-and-swap on `read`'s version, after the caller checked
-    /// its predicate over `read`'s value, and returns the value the acknowledged write committed. For a shard record,
+    /// its predicate over `read`'s value, and returns the value the acknowledged write committed. `read` holds the
+    /// record `R` or a value that holds one, as [`Client::read_volume`] returns it; the write borrows that record
+    /// for the successor check and leaves it as it stands. For a shard record,
     /// once the committed value passes the watermark check, the checkpoint `next` names becomes the one adopted at
     /// its generation, the floor [`Regression::Checkpoint`] enforces.
     ///
@@ -943,7 +960,11 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// `next` is a shard record of another store instance, and [`StoreError::Codec`] when `next` does not encode. After
     /// the request: [`StoreError::Refused`] when the store refused the write, [`StoreError::Unknown`] when its outcome
     /// is unknown, and [`StoreError::Regression`] or [`StoreError::Log`] after the store committed it.
-    pub fn replace<R: Tracked>(&mut self, read: &Read<R>, next: R) -> Result<Read<R>, StoreError> {
+    pub fn replace<R: Tracked, V: Borrow<R>>(
+        &mut self,
+        read: &Read<V>,
+        next: R,
+    ) -> Result<Read<R>, StoreError> {
         let written = self.replace_one(read, next);
         self.settle_one(written)
     }
@@ -972,22 +993,23 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     }
 
     /// `replace_one` leaves raised marks in memory for the settle step to persist.
-    fn replace_one<R: Tracked>(
+    fn replace_one<R: Tracked, V: Borrow<R>>(
         &mut self,
-        read: &Read<R>,
+        read: &Read<V>,
         next: R,
     ) -> Result<(Read<R>, bool), StoreError> {
         self.admit()?;
-        next.succeeds(&read.value).map_err(StoreError::Successor)?;
+        next.succeeds(read.value.borrow())
+            .map_err(StoreError::Successor)?;
         self.exact_one(read, next)
     }
 
     /// Writes `next` over `read` by an exact-version compare-and-swap on `read`'s version, after the namespace check
     /// (NAMESPACE) and [`Tracked::lend`], and leaves raised marks in memory for the settle step to persist. Every
-    /// exact-version write goes through it.
-    fn exact_one<R: Tracked>(
+    /// exact-version write goes through it. It takes `read`'s key and version alone.
+    fn exact_one<R: Tracked, V>(
         &mut self,
-        read: &Read<R>,
+        read: &Read<V>,
         mut next: R,
     ) -> Result<(Read<R>, bool), StoreError> {
         self.namespaced(&next)?;
@@ -1309,10 +1331,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     }
 
     /// Makes the mark `result` raised durable with one log write and returns the result; a failed write withdraws
-    /// the client and replaces the result with [`StoreError::Log`]. Every single-record read and write ends
-    /// here, so the body is inlined into each: as a function of its own it costs each store request a call and
-    /// the result's copy through memory.
-    #[inline]
+    /// the client and replaces the result with [`StoreError::Log`].
     fn settle_one<R>(
         &mut self,
         result: Result<(Read<R>, bool), StoreError>,
