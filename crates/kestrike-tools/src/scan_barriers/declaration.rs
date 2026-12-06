@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use super::refusal::{End, Fault, Refusal};
+use super::refusal::{Class, End, Fault, Refusal};
 use super::words::Order;
 use crate::json::{self, DEPTH_REASON, Object, Value};
 use crate::python;
@@ -63,13 +63,16 @@ pub fn load_declaration(path: &Path) -> Result<Vec<Site>, End> {
     let content = std::str::from_utf8(&bytes).map_err(|error| unreadable(&error))?;
     let declaration = json::parse(content).map_err(|error| {
         if error.reason() == DEPTH_REASON {
-            End::from(Fault::new(text!(
-                "the declaration ",
-                shown,
-                " nests deeper than ",
-                json::MAX_DEPTH,
-                " levels"
-            )))
+            End::from(Fault::new(
+                Class::RecursionError,
+                text!(
+                    "the declaration ",
+                    shown,
+                    " nests deeper than ",
+                    json::MAX_DEPTH,
+                    " levels"
+                ),
+            ))
         } else {
             unreadable(&error)
         }
@@ -122,13 +125,16 @@ pub fn declared(sites: &Value) -> Result<Vec<Site>, End> {
         let order = match object.get("order") {
             Some(Value::String(name)) => Order::named(name),
             Some(kind @ (Value::Array(_) | Value::Object(_))) => {
-                return Err(End::from(Fault::new(text!(
-                    "the order of the declared site ",
-                    site.repr(),
-                    " is a ",
-                    python::type_name(kind),
-                    ", which names no order"
-                ))));
+                return Err(End::from(Fault::new(
+                    Class::TypeError,
+                    text!(
+                        "the order of the declared site ",
+                        site.repr(),
+                        " is a ",
+                        python::type_name(kind),
+                        ", which names no order"
+                    ),
+                )));
             }
             _ => None,
         };

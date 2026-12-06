@@ -300,8 +300,8 @@ fn number(value: u64) -> Value {
 
 #[test]
 fn each_recorded_image_gets_the_recorded_tables_extents_and_judgment() {
-    let declared_sites = default_sites();
     for row in rows("images") {
+        let declared_sites = sites(get(row, "sites"));
         let row_name = name(row);
         let image = unhex(string(get(row, "image")));
         if let build @ Value::Object(_) = get(row, "build") {
@@ -432,6 +432,13 @@ fn judged_image(
 /// recursion limit of the JSON reader, and an unhashable `order`.
 const DECLARATION_FAULTS: [&str; 2] = ["RecursionError", "TypeError"];
 
+/// The rows whose `int` message the case leaves unread: Python 3.9's `repr` escapes a digit that
+/// Unicode assigned after 13.0, and `Text::repr` writes it as it is.
+const UNREAD_MESSAGES: [&str; 2] = [
+    "a word with a digit Unicode assigned behind version 13.0",
+    "a word with a digit Unicode assigned behind version 13.0 ahead of two bad words",
+];
+
 #[test]
 fn each_recorded_declaration_gets_the_recorded_sites_or_refusal() {
     let scratch = Scratch::new("scan-barriers-declarations");
@@ -471,8 +478,9 @@ fn each_recorded_declaration_gets_the_recorded_sites_or_refusal() {
                     assert_eq!(*refusal.sentence(), recorded, "{row_name}");
                 }
             }
-            (Err(End::Fault(_)), (key, value)) if *key == "raised" => {
+            (Err(End::Fault(fault)), (key, value)) if *key == "raised" => {
                 assert!(DECLARATION_FAULTS.contains(&string(value)), "{row_name}");
+                assert_eq!(fault.class().name(), string(value), "{row_name}");
             }
             (outcome, recorded) => panic!("{row_name}: {outcome:?} for the recorded {recorded:?}"),
         }
@@ -481,6 +489,7 @@ fn each_recorded_declaration_gets_the_recorded_sites_or_refusal() {
 
 #[test]
 fn each_recorded_record_gets_the_recorded_judgment() {
+    let mut unread = Vec::new();
     for row in rows("judged") {
         let row_name = name(row);
         let declared_sites = sites(get(row, "sites"));
@@ -492,13 +501,28 @@ fn each_recorded_record_gets_the_recorded_judgment() {
             }
             (Err(Malformed::Sentence(sentence)), (key, value)) if *key == "malformed" => {
                 assert_eq!(sentence, string(value), "{row_name}");
+                let end = Malformed::Sentence(sentence).end();
+                assert!(matches!(end, End::Refused(_)), "{row_name}");
             }
             (Err(malformed @ Malformed::Raised(..)), (key, value)) if *key == "raised" => {
                 assert_eq!(malformed.class().name(), string(value), "{row_name}");
+                let recorded = string(get(get(row, "answer"), "text"));
+                if recorded.starts_with("invalid literal for int()") {
+                    if UNREAD_MESSAGES.contains(&row_name) {
+                        unread.push(row_name);
+                    } else {
+                        assert_eq!(malformed.to_string(), recorded, "{row_name}");
+                    }
+                }
+                match malformed.end() {
+                    End::Refused(_) => assert_eq!(string(value), "ValueError", "{row_name}"),
+                    End::Fault(fault) => assert_eq!(fault.class().name(), string(value)),
+                }
             }
             (outcome, recorded) => panic!("{row_name}: {outcome:?} for the recorded {recorded:?}"),
         }
     }
+    assert_eq!(unread, UNREAD_MESSAGES);
 }
 
 fn row_named(key: &str, wanted: &str) -> &'static Value {
@@ -511,6 +535,7 @@ fn row_named(key: &str, wanted: &str) -> &'static Value {
 #[test]
 fn the_planted_failures_judge_fail_and_the_planted_shapes_malformed() {
     let failing = [
+        ("T:112 a site lists the functions it calls", "begin"),
         ("T:119 an acquire-only barrier at a release site", "begin"),
         ("T:126 weak barriers at the acquire site", "run"),
         ("T:131 a barrier in the following symbol", "begin"),

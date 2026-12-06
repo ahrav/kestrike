@@ -21,10 +21,9 @@ pub use elf::{
 };
 pub use extent::{hex, site_extent};
 pub use judge::{
-    ADDRESS, CREDITED, Class, Judgment, LIMITS, MISSING, Malformed, REFUSED, SHA256, judge,
-    judge_site,
+    ADDRESS, CREDITED, Judgment, LIMITS, MISSING, Malformed, REFUSED, SHA256, judge, judge_site,
 };
-pub use refusal::{End, Fault, Refusal};
+pub use refusal::{Class, End, Fault, Refusal};
 pub use words::{
     DMB_BASE, DMB_MASK, DMB_OPTIONS, Order, RELEASE, SUFFICIENT, call_offset, decode, sufficient,
     word_value,

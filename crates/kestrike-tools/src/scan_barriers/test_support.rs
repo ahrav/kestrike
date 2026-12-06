@@ -150,6 +150,7 @@ pub(crate) fn elf(functions: &[Planted], shape: Shape) -> Vec<u8> {
     for header in headers {
         image.extend_from_slice(&header);
     }
-    image.truncate(image.len().saturating_sub(shape.truncate));
+    assert!(shape.truncate <= image.len(), "the cut fits the image");
+    image.truncate(image.len() - shape.truncate);
     image
 }

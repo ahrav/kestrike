@@ -57,7 +57,7 @@ pub struct Function {
 }
 
 impl Function {
-    /// The name contains U+FFFD for each invalid UTF-8 sequence.
+    /// The symbol's mangled name, with U+FFFD for each invalid UTF-8 sequence.
     pub fn name(&self) -> &str {
         &self.name
     }

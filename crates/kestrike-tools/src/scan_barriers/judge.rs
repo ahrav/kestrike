@@ -1,13 +1,13 @@
 //! `judge` reads an extents record and the declared sites alone, so a record judged again gives the
 //! same entries as the scan that wrote it. A malformed record ends the judgment with no entry.
 
-use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::LazyLock;
 
 use regex::Regex;
 
 use super::declaration::Site;
+use super::refusal::{Class, End, Fault, Refusal};
 use super::words::{decode, sufficient, word_value};
 use crate::classes::compiled;
 use crate::json::{Integer, Object, Value};
@@ -27,29 +27,10 @@ pub const LIMITS: [&str; 2] = [
 pub static ADDRESS: LazyLock<Regex> = LazyLock::new(|| compiled(r"\A0x[0-9a-f]{1,16}\z"));
 pub static SHA256: LazyLock<Regex> = LazyLock::new(|| compiled(r"\A[0-9a-f]{64}\z"));
 
-/// The class of the exception Python raises where an expression of the judgment meets a value of
-/// another type or a missing member.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Class {
-    AttributeError,
-    KeyError,
-    TypeError,
-    ValueError,
-}
-
-impl Class {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::AttributeError => "AttributeError",
-            Self::KeyError => "KeyError",
-            Self::TypeError => "TypeError",
-            Self::ValueError => "ValueError",
-        }
-    }
-}
-
 /// `Sentence` carries a validation message from `judge`. `Raised` pairs the Python exception class
-/// with a tool message identifying the member that triggered the exception.
+/// with the tool's statement: for `ValueError`, the message of a word that is no hexadecimal
+/// literal; for `KeyError`, the record and the missing key; for `AttributeError` and `TypeError`,
+/// the record and the type it holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Malformed {
     Sentence(Text),
@@ -61,6 +42,17 @@ impl Malformed {
         match self {
             Self::Sentence(_) => Class::ValueError,
             Self::Raised(class, _) => *class,
+        }
+    }
+
+    /// The scan command treats `ValueError` as a refusal with exit status 2, and every other class
+    /// ends it as a fault with exit status 1.
+    pub fn end(self) -> End {
+        match self {
+            Self::Sentence(text) | Self::Raised(Class::ValueError, text) => {
+                End::Refused(Refusal::new(text))
+            }
+            Self::Raised(class, text) => End::Fault(Fault::new(class, text)),
         }
     }
 }
@@ -75,12 +67,11 @@ impl fmt::Display for Malformed {
 
 impl std::error::Error for Malformed {}
 
-/// The exit code, the entries in declaration order and the credited flag of one judgment.
+/// The exit code and the entries in declaration order of one judgment.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Judgment {
     code: u8,
     entries: Vec<Value>,
-    credited: bool,
 }
 
 impl Judgment {
@@ -95,16 +86,15 @@ impl Judgment {
     }
 
     pub fn credited(&self) -> bool {
-        self.credited
+        self.code == CREDITED
     }
 }
 
-fn text_value(text: &Text) -> Value {
-    Value::String(text.clone())
-}
-
-fn missing(whose: Text, key: &str) -> Malformed {
-    Malformed::Raised(Class::KeyError, text!(whose, " holds no member ", key))
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Verdict {
+    Pass,
+    Fail,
+    Refused,
 }
 
 fn member<'a>(
@@ -112,7 +102,9 @@ fn member<'a>(
     whose: impl Fn() -> Text,
     key: &str,
 ) -> Result<&'a Value, Malformed> {
-    record.get(key).ok_or_else(|| missing(whose(), key))
+    record
+        .get(key)
+        .ok_or_else(|| Malformed::Raised(Class::KeyError, text!(whose(), " holds no member ", key)))
 }
 
 /// `judge_site` returns a verdict entry for `site`: `refused` when `extent` contains a `refused`
@@ -130,9 +122,13 @@ fn member<'a>(
 ///
 /// [`Malformed`] for the first check that fails.
 pub fn judge_site(site: &Site, extent: &Value) -> Result<Value, Malformed> {
+    judged_site(site, extent).map(|(_, entry)| Value::Object(entry))
+}
+
+fn judged_site(site: &Site, extent: &Value) -> Result<(Verdict, Object), Malformed> {
     let mut entry = Object::new();
-    entry.insert("site", text_value(site.site()));
-    entry.insert("symbol", text_value(site.symbol()));
+    entry.insert("site", Value::String(site.site().clone()));
+    entry.insert("symbol", Value::String(site.symbol().clone()));
     entry.insert("order", Value::String(Text::from(site.order().name())));
     let whose = || text!("the extent of ", site.site().clone());
     let Value::Object(record) = extent else {
@@ -154,7 +150,7 @@ pub fn judge_site(site: &Site, extent: &Value) -> Result<Value, Malformed> {
         }
         entry.insert("verdict", Value::String(Text::from("refused")));
         entry.insert("reason", reason.clone());
-        return Ok(Value::Object(entry));
+        return Ok((Verdict::Refused, entry));
     }
     let size = member(record, whose, "size")?;
     let address = member(record, whose, "address")?;
@@ -208,20 +204,21 @@ pub fn judge_site(site: &Site, extent: &Value) -> Result<Value, Malformed> {
                 .map_err(|statement| Malformed::Raised(Class::ValueError, statement))?,
         );
     }
-    let fits = Integer::from(4 * values.len()) == *bytes;
-    let Some(values) = values
-        .into_iter()
-        .collect::<Option<Vec<u32>>>()
-        .filter(|_| fits)
-    else {
-        return Err(Malformed::Sentence(text!(
+    let count = || {
+        Malformed::Sentence(text!(
             whose(),
             " holds ",
             words.len(),
             " words for ",
             bytes.clone(),
             " bytes"
-        )));
+        ))
+    };
+    if Integer::from(4 * values.len()) != *bytes {
+        return Err(count());
+    }
+    let Some(values) = values.into_iter().collect::<Option<Vec<u32>>>() else {
+        return Err(count());
     };
     let barriers: Vec<Value> = values
         .iter()
@@ -236,9 +233,7 @@ pub fn judge_site(site: &Site, extent: &Value) -> Result<Value, Malformed> {
             Some(Value::Object(barrier))
         })
         .collect();
-    let credited = barriers.iter().any(|barrier| {
-        matches!(barrier, Value::Object(object) if object.get("sufficient") == Some(&Value::Bool(true)))
-    });
+    let credited = values.iter().any(|&word| sufficient(site.order(), word));
     let count = barriers.len();
     entry.insert("address", address.clone());
     entry.insert("size", size.clone());
@@ -246,7 +241,7 @@ pub fn judge_site(site: &Site, extent: &Value) -> Result<Value, Malformed> {
     entry.insert("barriers", Value::Array(barriers));
     entry.insert("calls", Value::Array(calls.clone()));
     let (verdict, reason) = if credited {
-        ("pass", Value::Null)
+        (Verdict::Pass, Value::Null)
     } else {
         let reason = text!(
             "no ",
@@ -255,11 +250,12 @@ pub fn judge_site(site: &Site, extent: &Value) -> Result<Value, Malformed> {
             count,
             " DMB words"
         );
-        ("fail", Value::String(reason))
+        (Verdict::Fail, Value::String(reason))
     };
-    entry.insert("verdict", Value::String(Text::from(verdict)));
+    let name = if credited { "pass" } else { "fail" };
+    entry.insert("verdict", Value::String(Text::from(name)));
     entry.insert("reason", reason);
-    Ok(Value::Object(entry))
+    Ok((verdict, entry))
 }
 
 /// `judge` expects `extents` to be a record whose `machine` is `aarch64`, whose `sha256` is 64
@@ -295,15 +291,14 @@ pub fn judge(extents: &Value, sites: &[Site]) -> Result<Judgment, Malformed> {
         )));
     }
     let recorded = member(record, || Text::from("the extents record"), "sites")?;
-    let absent = {
-        let mut absent = Object::new();
-        absent.insert(
-            "refused",
-            Value::String(Text::from("the extents record no extent for the site")),
-        );
-        Value::Object(absent)
-    };
+    let mut absent = Object::new();
+    absent.insert(
+        "refused",
+        Value::String(Text::from("the extents record no extent for the site")),
+    );
+    let absent = Value::Object(absent);
     let mut entries = Vec::with_capacity(sites.len());
+    let mut verdicts = Vec::with_capacity(sites.len());
     for site in sites {
         let Value::Object(by_site) = recorded else {
             return Err(Malformed::Raised(
@@ -318,29 +313,16 @@ pub fn judge(extents: &Value, sites: &[Site]) -> Result<Judgment, Malformed> {
         let extent = by_site
             .get_text(site.site())
             .filter(|extent| python::truthy(extent));
-        entries.push(judge_site(site, extent.unwrap_or(&absent))?);
+        let (verdict, entry) = judged_site(site, extent.unwrap_or(&absent))?;
+        verdicts.push(verdict);
+        entries.push(Value::Object(entry));
     }
-    let verdicts: BTreeSet<&str> = entries
-        .iter()
-        .filter_map(|entry| match entry {
-            Value::Object(object) => match object.get("verdict") {
-                Some(Value::String(verdict)) => verdict.to_str(),
-                _ => None,
-            },
-            _ => None,
-        })
-        .collect();
-    let credited = verdicts.len() == 1 && verdicts.contains("pass");
-    let code = if verdicts.contains("refused") {
+    let code = if verdicts.contains(&Verdict::Refused) {
         REFUSED
-    } else if credited {
+    } else if !verdicts.is_empty() && verdicts.iter().all(|verdict| *verdict == Verdict::Pass) {
         CREDITED
     } else {
         MISSING
     };
-    Ok(Judgment {
-        code,
-        entries,
-        credited,
-    })
+    Ok(Judgment { code, entries })
 }

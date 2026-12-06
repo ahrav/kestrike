@@ -19,14 +19,47 @@ pub fn hex(value: i128) -> String {
     }
 }
 
-fn sized(address: u64, size: u64) -> Object {
-    let mut object = Object::new();
-    object.insert(
+fn sized(record: &mut Object, address: u64, size: u64) {
+    record.insert(
         "address",
         Value::String(Text::from(hex(i128::from(address)))),
     );
-    object.insert("size", Value::Integer(Integer::from(size)));
-    object
+    record.insert("size", Value::Integer(Integer::from(size)));
+}
+
+/// The bytes of the one match's extent in `image`, or the first problem that refuses it.
+fn admitted<'a>(
+    image: &'a [u8],
+    headers: &[Header],
+    symbol: &Function,
+) -> Result<&'a [u8], &'static str> {
+    let (value, size) = (symbol.value(), symbol.size());
+    if size == 0 {
+        return Err("zero size");
+    }
+    if value % 4 != 0 || size % 4 != 0 {
+        return Err("an address or size that is not a multiple of four");
+    }
+    let index = usize::from(symbol.shndx());
+    let Some(section) = (0 < index)
+        .then(|| headers.get(index))
+        .flatten()
+        .filter(|section| section.kind() == SHT_PROGBITS && section.flags() & SHF_EXECINSTR != 0)
+    else {
+        return Err("a section that is not executable PROGBITS");
+    };
+    let (low, high) = (
+        u128::from(section.addr()),
+        u128::from(section.addr()) + u128::from(section.size()),
+    );
+    if u128::from(value) < low || u128::from(value) + u128::from(size) > high {
+        return Err("an extent outside its section");
+    }
+    let start = u128::from(section.offset()) + (u128::from(value) - low);
+    if start + u128::from(size) > image.len() as u128 {
+        return Err("an extent past the end of the file");
+    }
+    Ok(&image[start as usize..(start + u128::from(size)) as usize])
 }
 
 /// `site_extent` returns the extent record of `site` given `matches`, the function symbols whose
@@ -63,50 +96,26 @@ pub fn site_extent(
         );
         let extents = matches
             .iter()
-            .map(|found| Value::Object(sized(found.value(), found.size())))
+            .map(|found| {
+                let mut extent = Object::new();
+                sized(&mut extent, found.value(), found.size());
+                Value::Object(extent)
+            })
             .collect();
         record.insert("extents", Value::Array(extents));
         return Value::Object(record);
     };
     let (value, size) = (symbol.value(), symbol.size());
-    let index = usize::from(symbol.shndx());
-    let section = (0 < index).then(|| headers.get(index)).flatten();
-    let problem = if size == 0 {
-        Some("zero size")
-    } else if value % 4 != 0 || size % 4 != 0 {
-        Some("an address or size that is not a multiple of four")
-    } else if section.is_none_or(|section| {
-        section.kind() != SHT_PROGBITS || section.flags() & SHF_EXECINSTR == 0
-    }) {
-        Some("a section that is not executable PROGBITS")
-    } else {
-        let section = section.expect("a section stands behind the PROGBITS check");
-        let (low, high) = (
-            u128::from(section.addr()),
-            u128::from(section.addr()) + u128::from(section.size()),
-        );
-        let end = u128::from(value) + u128::from(size);
-        if u128::from(value) < low || end > high {
-            Some("an extent outside its section")
-        } else if u128::from(section.offset()) + (u128::from(value) - low) + u128::from(size)
-            > image.len() as u128
-        {
-            Some("an extent past the end of the file")
-        } else {
-            None
+    let mut record = Object::new();
+    let bytes = match admitted(image, headers, symbol) {
+        Ok(bytes) => bytes,
+        Err(problem) => {
+            record.insert("refused", Value::String(Text::from(problem)));
+            sized(&mut record, value, size);
+            return Value::Object(record);
         }
     };
-    let mut record = Object::new();
-    if let Some(problem) = problem {
-        record.insert("refused", Value::String(Text::from(problem)));
-        for (key, member) in sized(value, size).into_members() {
-            record.insert(key, member);
-        }
-        return Value::Object(record);
-    }
-    let section = section.expect("a section stands behind every problem check");
-    let start = (section.offset() + (value - section.addr())) as usize;
-    let words: Vec<u32> = image[start..start + size as usize]
+    let words: Vec<u32> = bytes
         .as_chunks::<4>()
         .0
         .iter()
@@ -126,9 +135,7 @@ pub fn site_extent(
             Value::String(named.cloned().unwrap_or_else(|| Text::from(hex(target))))
         })
         .collect();
-    for (key, member) in sized(value, size).into_members() {
-        record.insert(key, member);
-    }
+    sized(&mut record, value, size);
     let words = words
         .iter()
         .map(|word| Value::String(Text::from(format!("{word:#010x}"))))

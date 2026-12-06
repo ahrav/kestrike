@@ -1,6 +1,6 @@
 //! A [`Refusal`] holds the sentence a barrier rule gives for an input it rejects, and a [`Fault`] holds
-//! the tool's one-line statement. A caller prefixes a refusal's sentence with `refused: ` and exits with
-//! status 2, and prints a fault's statement and exits with status 1.
+//! the class of the exception Python raises past the rules' own refusals, with the tool's one-line
+//! statement.
 
 use std::fmt;
 
@@ -28,27 +28,61 @@ impl fmt::Display for Refusal {
 
 impl std::error::Error for Refusal {}
 
+/// The class of a Python exception that a barrier rule stands for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Class {
+    AttributeError,
+    KeyError,
+    RecursionError,
+    TypeError,
+    ValueError,
+}
+
+impl Class {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::AttributeError => "AttributeError",
+            Self::KeyError => "KeyError",
+            Self::RecursionError => "RecursionError",
+            Self::TypeError => "TypeError",
+            Self::ValueError => "ValueError",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Fault(Text);
+pub struct Fault {
+    class: Class,
+    statement: Text,
+}
 
 impl Fault {
-    pub(crate) fn new(statement: impl Into<Text>) -> Self {
-        Self(statement.into())
+    pub(crate) fn new(class: Class, statement: impl Into<Text>) -> Self {
+        Self {
+            class,
+            statement: statement.into(),
+        }
+    }
+
+    pub fn class(&self) -> Class {
+        self.class
     }
 
     pub fn statement(&self) -> &Text {
-        &self.0
+        &self.statement
     }
 }
 
 impl fmt::Display for Fault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
+        self.statement.fmt(f)
     }
 }
 
 impl std::error::Error for Fault {}
 
+/// `Refused` ends a command with `refused: ` and the sentence and exit status 2; `Fault` ends it with
+/// the statement and exit status 1.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum End {
     Refused(Refusal),

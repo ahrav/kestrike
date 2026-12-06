@@ -36,18 +36,16 @@ pub const SUFFICIENT: [(&str, &[u32]); 2] = [
 /// The memory order a declared site needs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Order {
-    Release,
-    Acquire,
+    Release = 0,
+    Acquire = 1,
 }
 
 impl Order {
     /// The order whose [`SUFFICIENT`] key is `name`.
     pub fn named(name: &Text) -> Option<Self> {
-        match name.to_str()? {
-            "release" => Some(Self::Release),
-            "acquire" => Some(Self::Acquire),
-            _ => None,
-        }
+        [Self::Release, Self::Acquire]
+            .into_iter()
+            .find(|order| *name == order.name())
     }
 
     pub fn name(self) -> &'static str {
@@ -92,6 +90,24 @@ pub fn sufficient(order: Order, word: u32) -> bool {
     order.sufficient().contains(&word)
 }
 
+fn ascii_form(text: &Text) -> Option<Vec<u8>> {
+    text.to_str()?
+        .chars()
+        .map(|c| {
+            let code = u32::from(c);
+            if c.is_ascii() {
+                Some(code as u8)
+            } else if int_space(code) {
+                Some(b' ')
+            } else {
+                digit_value(c)
+                    .filter(|_| !is_later_digit(code))
+                    .map(|value| b'0' + value as u8)
+            }
+        })
+        .collect()
+}
+
 /// The parser follows Python 3.9's `int(text, 16)` and returns `Some(value)` for an integer from 0 to
 /// 2^32 - 1 and `None` for any other integer.
 ///
@@ -103,27 +119,16 @@ pub fn sufficient(order: Order, word: u32) -> bool {
 /// # Errors
 ///
 /// For invalid syntax, an unsupported code point, or a lone surrogate, the parser returns `Err`
-/// containing `invalid literal for int() with base 16: ` followed by `text.repr()`.
+/// containing `invalid literal for int() with base 16: ` followed by the first 200 characters of
+/// `text.repr()`.
 pub fn word_value(text: &Text) -> Result<Option<u32>, Text> {
     let refused = || {
         let mut statement = Text::from("invalid literal for int() with base 16: ");
-        statement.push_str(&text.repr());
+        let shown: String = text.repr().chars().take(200).collect();
+        statement.push_str(&shown);
         statement
     };
-    let mut ascii = Vec::with_capacity(text.len());
-    for c in text.to_str().ok_or_else(refused)?.chars() {
-        let code = u32::from(c);
-        ascii.push(if code < 0x7F {
-            code as u8
-        } else if int_space(code) {
-            b' '
-        } else {
-            match digit_value(c) {
-                Some(value) if !is_later_digit(code) => b'0' + value as u8,
-                _ => return Err(refused()),
-            }
-        });
-    }
+    let ascii = ascii_form(text).ok_or_else(refused)?;
     let space = |byte: &u8| matches!(byte, b' ' | b'\t' | b'\n' | 0x0B | 0x0C | b'\r');
     let mut rest = &ascii[ascii.iter().take_while(|byte| space(byte)).count()..];
     let negative = match rest.first() {
