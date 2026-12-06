@@ -39,7 +39,7 @@ serde_json = "1.0"
 unit-test-attribute = { path = "../unit-test-attribute" }
 
 # The protocol model kernels. Run one with, for example,
-# `RUSTFLAGS="--cfg loom" cargo test -p kestrike --lib --release grace_model`
+# `RUSTFLAGS="--cfg loom" CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo test -p kestrike --lib --release grace_model`
 # (or `policy_model` for policy membership).
 [target.'cfg(loom)'.dev-dependencies]
 loom = "=0.7.2"
