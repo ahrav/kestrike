@@ -13,7 +13,7 @@
 //! that kills it there kills it between two steps. When the binder call
 //! returns, the child sends `result` with the call's result.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Write};
@@ -71,36 +71,49 @@ struct Control {
     guards: BTreeMap<String, (i32, u64, u64)>,
 }
 
-type Act = (&'static str, Box<dyn FnOnce()>);
+type Act = (u64, &'static str, Box<dyn FnOnce()>);
 
 thread_local! {
     static CONTROL: RefCell<Option<Control>> = const { RefCell::new(None) };
     static ACT: RefCell<Option<Act>> = const { RefCell::new(None) };
+    static REGISTRATIONS: Cell<u64> = const { Cell::new(0) };
 }
 
-/// The registration of this thread's one act. Dropping it cancels the act
-/// while the act is pending.
+/// The registration of one act on this thread. Dropping it cancels the
+/// pending act only when that act's token matches `token`.
 #[must_use = "dropping the registration cancels its act"]
-pub(super) struct Ahead(PhantomData<*const ()>);
+pub(super) struct Ahead {
+    token: u64,
+    thread: PhantomData<*const ()>,
+}
 
 impl Drop for Ahead {
     fn drop(&mut self) {
-        ACT.set(None);
+        let cancelled = ACT.with_borrow_mut(|act| act.take_if(|(token, ..)| *token == self.token));
+        drop(cancelled);
     }
 }
 
 /// Registers `act` for one execution on this thread before a step named
 /// `phase`.
 pub(super) fn ahead_of(phase: &'static str, act: impl FnOnce() + 'static) -> Ahead {
-    let earlier = ACT.replace(Some((phase, Box::new(act))));
-    assert!(earlier.is_none(), "a thread holds one act at a time");
-    Ahead(PhantomData)
+    assert!(
+        ACT.with_borrow(Option::is_none),
+        "a thread holds one act at a time"
+    );
+    let token = REGISTRATIONS.get();
+    REGISTRATIONS.set(token.wrapping_add(1));
+    ACT.set(Some((token, phase, Box::new(act))));
+    Ahead {
+        token,
+        thread: PhantomData,
+    }
 }
 
-fn act_ahead_of(phase: &str) {
+pub(super) fn act_ahead_of(phase: &str) {
     let act = ACT.with_borrow_mut(|act| {
-        act.take_if(|(named, _)| *named == phase)
-            .map(|(_, act)| act)
+        act.take_if(|(_, named, _)| *named == phase)
+            .map(|(.., act)| act)
     });
     // The act runs after the borrow of `ACT` ends, so it can register another act.
     if let Some(act) = act {
@@ -274,5 +287,53 @@ pub(super) fn network_phase(mode: &str, line: &str) -> Option<&'static str> {
         "release" => Some("networkBatch"),
         "rollback" => Some("rollbackNetworkBatch"),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod ahead_tests {
+    use std::cell::Cell;
+    use std::panic::{self, AssertUnwindSafe};
+    use std::rc::Rc;
+
+    use super::{ahead_of, before};
+
+    fn counted(runs: &Rc<Cell<usize>>) -> impl FnOnce() + 'static {
+        let runs = Rc::clone(runs);
+        move || runs.set(runs.get() + 1)
+    }
+
+    #[test]
+    fn dropping_a_spent_registration_keeps_the_next_act_pending() {
+        let (first, second) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+        let spent = ahead_of("aheadStep", counted(&first));
+        before("aheadStep", "");
+        let pending = ahead_of("aheadStep", counted(&second));
+        drop(spent);
+        before("aheadStep", "");
+        before("aheadStep", "");
+        drop(pending);
+        assert_eq!((first.get(), second.get()), (1, 1));
+    }
+
+    #[test]
+    fn dropping_a_pending_registration_cancels_its_act() {
+        let runs = Rc::new(Cell::new(0));
+        drop(ahead_of("aheadStep", counted(&runs)));
+        before("aheadStep", "");
+        assert_eq!(runs.get(), 0);
+    }
+
+    #[test]
+    fn a_refused_second_registration_keeps_the_first_act_pending() {
+        let (first, second) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+        let pending = ahead_of("aheadStep", counted(&first));
+        let refused = panic::catch_unwind(AssertUnwindSafe(|| {
+            drop(ahead_of("aheadStep", counted(&second)));
+        }));
+        before("aheadStep", "");
+        drop(pending);
+        assert!(refused.is_err(), "a second pending registration panics");
+        assert_eq!((first.get(), second.get()), (1, 0));
     }
 }

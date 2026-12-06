@@ -878,10 +878,17 @@ impl<K: Kernel> Binder<K> {
             if own.as_ref().map(identity) == Some(identity(&directory)) {
                 continue;
             }
-            let mappings = match Mappings::read(&mappings_path(state_dir)) {
+            let path = mappings_path(state_dir);
+            let mappings = match Mappings::read(&path) {
                 Ok(mappings) => mappings,
                 Err(MappingsError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
-                    continue;
+                    #[cfg(test)]
+                    super::replay_control::act_ahead_of("confirmAbsent");
+                    match fs::symlink_metadata(&path) {
+                        Err(absent) if absent.kind() == io::ErrorKind::NotFound => continue,
+                        Err(lookup) => return Err(BindError::Mappings(MappingsError::Io(lookup))),
+                        Ok(_) => return Err(BindError::Mappings(MappingsError::Io(error))),
+                    }
                 }
                 Err(error) => return Err(BindError::Mappings(error)),
             };

@@ -2,9 +2,9 @@
 //! without writing.
 
 use std::fs::{self, OpenOptions};
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{FileTypeExt, OpenOptionsExt, symlink};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::Duration;
@@ -13,9 +13,10 @@ use super::binder::{BindError, Binder, mappings_path};
 use super::binder_tests::{bind_eni, new_binder, observed};
 use super::fixture::{ENI_BDF, FakeKernel, FakeMetadata, Fixture, make_fifo};
 use super::lock::OwnerLock;
-use super::mappings::{MAPPINGS_BYTES, MAPPINGS_NAME, MappingsError};
+use super::mappings::{MAPPINGS_BYTES, MAPPINGS_NAME, Mappings, MappingsError};
 
 const RELEASE_BOUND: Duration = Duration::from_secs(10);
+const SNAPSHOT_BYTES: u64 = MAPPINGS_BYTES + 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Planted {
@@ -35,20 +36,42 @@ const MISSING: &str = "missing-record";
 enum Outcome {
     Released,
     Io(ErrorKind, Option<i32>),
-    MappingsUnasserted,
+    MappingsUnasserted(Seen),
     Other(String),
     Expired,
-    Disconnected,
     Panicked,
+}
+
+#[derive(Debug)]
+struct Seen(String);
+
+impl PartialEq for Seen {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Seen {}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Target {
+    BoundRecord,
+    Absent,
+    Other,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 enum Entry {
     Absent,
-    File(bool),
+    File {
+        as_planted: bool,
+    },
     Directory,
     Fifo,
-    Link(String, bool),
+    Link {
+        target_as_planted: bool,
+        target: Target,
+    },
     Other,
 }
 
@@ -58,6 +81,13 @@ struct Logs {
     runs: usize,
     solicits: usize,
     group_opens: usize,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Behind {
+    logs: Logs,
+    listing: Option<Vec<std::ffi::OsString>>,
+    owner_lock_free: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -111,6 +141,14 @@ impl Planted {
         planted.ok().map(|()| record.to_vec())
     }
 
+    fn link_target(self, root: &Path) -> Option<PathBuf> {
+        match self {
+            Self::LinkToRecord => Some(root.join(KEPT)),
+            Self::LinkToNothing => Some(root.join(MISSING)),
+            _ => None,
+        }
+    }
+
     fn asserts_io(self) -> bool {
         matches!(self, Self::Fifo | Self::LinkToRecord)
     }
@@ -122,12 +160,14 @@ fn released(result: Result<(), BindError>, asserts_io: bool) -> Outcome {
         Err(BindError::Mappings(MappingsError::Io(error))) if asserts_io => {
             Outcome::Io(error.kind(), error.raw_os_error())
         }
-        Err(BindError::Mappings(_)) if !asserts_io => Outcome::MappingsUnasserted,
+        Err(BindError::Mappings(error)) if !asserts_io => {
+            Outcome::MappingsUnasserted(Seen(format!("{error:?}")))
+        }
         Err(other) => Outcome::Other(format!("{other:?}")),
     }
 }
 
-fn release_within_bound(fixture: &Fixture, planted: Planted) -> (Outcome, Option<Logs>) {
+fn release_within_bound(fixture: &Fixture, planted: Planted) -> (Outcome, Option<Behind>) {
     let (host, state_dir) = (fixture.host.clone(), fixture.state_dir());
     let name = mappings_path(&state_dir);
     let asserts_io = planted.asserts_io();
@@ -140,6 +180,8 @@ fn release_within_bound(fixture: &Fixture, planted: Planted) -> (Outcome, Option
             state_dir,
         };
         let result = released(binder.release(&[]), asserts_io);
+        let listing = listing(&binder.state_dir);
+        let owner_lock_free = OwnerLock::acquire(&binder.state_dir).is_ok();
         let kernel = &binder.kernel;
         let logs = Logs {
             writes: kernel.writes.borrow().len(),
@@ -147,10 +189,22 @@ fn release_within_bound(fixture: &Fixture, planted: Planted) -> (Outcome, Option
             solicits: kernel.solicits.borrow().len(),
             group_opens: kernel.group_opens.borrow().len(),
         };
-        let _sent = done.send((result, logs));
+        let behind = Behind {
+            logs,
+            listing,
+            owner_lock_free,
+        };
+        let _sent = done.send((result, behind));
     });
     let answer = answer.recv_timeout(RELEASE_BOUND);
+    if matches!(answer, Err(RecvTimeoutError::Timeout)) {
+        let _written = writeln!(
+            std::io::stderr(),
+            "row {planted:?}: no answer within {RELEASE_BOUND:?}; joining its release"
+        );
+    }
     if answer.is_err() && planted == Planted::Fifo {
+        // A writer's open of the FIFO ends a reader's blocking open of it, so the join below returns.
         while !releaser.is_finished() {
             drop(
                 OpenOptions::new()
@@ -161,19 +215,29 @@ fn release_within_bound(fixture: &Fixture, planted: Planted) -> (Outcome, Option
             thread::sleep(Duration::from_millis(10));
         }
     }
-    if matches!(answer, Err(RecvTimeoutError::Timeout)) && planted != Planted::Fifo {
-        eprintln!("row {planted:?}: no answer within {RELEASE_BOUND:?}; joining its release");
-    }
     let joined = releaser.join();
     match (answer, joined) {
-        (Ok((result, logs)), Ok(())) => (result, Some(logs)),
+        (Ok((result, behind)), Ok(())) => (result, Some(behind)),
         (Err(RecvTimeoutError::Timeout), _) => (Outcome::Expired, None),
-        (_, Err(_)) => (Outcome::Panicked, None),
-        (Err(RecvTimeoutError::Disconnected), Ok(())) => (Outcome::Disconnected, None),
+        _ => (Outcome::Panicked, None),
     }
 }
 
-fn entry_at(name: &Path, planted: &[u8], bound: &[u8]) -> Entry {
+fn snapshot(path: &Path) -> Option<Vec<u8>> {
+    Mappings::read_bytes(path, SNAPSHOT_BYTES, |_| true).ok()
+}
+
+fn target_at(target: &Path, bound: &[u8]) -> Target {
+    match fs::symlink_metadata(target) {
+        Err(error) if error.kind() == ErrorKind::NotFound => Target::Absent,
+        Ok(meta) if meta.is_file() && snapshot(target).as_deref() == Some(bound) => {
+            Target::BoundRecord
+        }
+        _ => Target::Other,
+    }
+}
+
+fn entry_at(name: &Path, planted: &[u8], bound: &[u8], planted_target: Option<&Path>) -> Entry {
     let meta = match fs::symlink_metadata(name) {
         Ok(meta) => meta,
         Err(error) if error.kind() == ErrorKind::NotFound => return Entry::Absent,
@@ -181,15 +245,16 @@ fn entry_at(name: &Path, planted: &[u8], bound: &[u8]) -> Entry {
     };
     let kind = meta.file_type();
     if kind.is_symlink() {
-        let target = fs::read_link(name).unwrap_or_default();
-        let holds = fs::read(&target).is_ok_and(|bytes| bytes == bound);
-        let target = target
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned());
-        return Entry::Link(target.unwrap_or_default(), holds);
+        let target = fs::read_link(name).ok();
+        return Entry::Link {
+            target_as_planted: planted_target.is_some() && target.as_deref() == planted_target,
+            target: planted_target.map_or(Target::Other, |target| target_at(target, bound)),
+        };
     }
     if kind.is_file() {
-        Entry::File(fs::read(name).is_ok_and(|bytes| bytes == planted))
+        Entry::File {
+            as_planted: snapshot(name).as_deref() == Some(planted),
+        }
     } else if kind.is_dir() {
         Entry::Directory
     } else if kind.is_fifo() {
@@ -218,18 +283,26 @@ fn release_with(planted: Planted) -> (Premises, Judged) {
     let driver_before = observed(&fixture, ENI_BDF).0;
     let state_dir = fixture.state_dir();
     let name = mappings_path(&state_dir);
-    let record = fs::read(&name).unwrap_or_default();
-    let planted_bytes = planted.plant(&name, &fixture.root, &record);
+    let record = snapshot(&name);
+    let planted_bytes =
+        (record.as_deref()).and_then(|record| planted.plant(&name, &fixture.root, record));
+    let record = record.unwrap_or_default();
+    let planted_target = planted.link_target(&fixture.root);
     let before = listing(&state_dir);
-    let (released, logs) = release_within_bound(&fixture, planted);
-    let after = listing(&state_dir);
+    let (released, behind) = release_within_bound(&fixture, planted);
     let judged = Judged {
         released,
-        logs,
+        logs: behind.as_ref().map(|behind| behind.logs),
         driver: observed(&fixture, ENI_BDF).0,
-        entry: entry_at(&name, planted_bytes.as_deref().unwrap_or_default(), &record),
-        listing_kept: before.is_some() && before == after,
-        owner_lock_free: OwnerLock::acquire(&state_dir).is_ok(),
+        entry: entry_at(
+            &name,
+            planted_bytes.as_deref().unwrap_or_default(),
+            &record,
+            planted_target.as_deref(),
+        ),
+        listing_kept: before.is_some()
+            && behind.as_ref().map(|behind| &behind.listing) == Some(&before),
+        owner_lock_free: behind.is_some_and(|behind| behind.owner_lock_free),
     };
     let premises = Premises {
         bound,
@@ -254,7 +327,7 @@ fn refused(released: Outcome, entry: Entry) -> Judged {
 #[test]
 fn a_release_restores_only_from_a_regular_record_and_refuses_every_other_state_with_no_write() {
     let eloop = std::io::Error::from_raw_os_error(libc::ELOOP).kind();
-    let unasserted = || Outcome::MappingsUnasserted;
+    let unasserted = || Outcome::MappingsUnasserted(Seen(String::new()));
     let rows = [
         (Planted::Record, None),
         (Planted::Nothing, Some(refused(unasserted(), Entry::Absent))),
@@ -273,19 +346,25 @@ fn a_release_restores_only_from_a_regular_record_and_refuses_every_other_state_w
             Planted::LinkToRecord,
             Some(refused(
                 Outcome::Io(eloop, Some(libc::ELOOP)),
-                Entry::Link(KEPT.to_owned(), true),
+                Entry::Link {
+                    target_as_planted: true,
+                    target: Target::BoundRecord,
+                },
             )),
         ),
         (
             Planted::LinkToNothing,
             Some(refused(
                 unasserted(),
-                Entry::Link(MISSING.to_owned(), false),
+                Entry::Link {
+                    target_as_planted: true,
+                    target: Target::Absent,
+                },
             )),
         ),
         (
             Planted::PastTheBound,
-            Some(refused(unasserted(), Entry::File(true))),
+            Some(refused(unasserted(), Entry::File { as_planted: true })),
         ),
     ];
     let formed = Premises {
@@ -297,6 +376,7 @@ fn a_release_restores_only_from_a_regular_record_and_refuses_every_other_state_w
         .into_iter()
         .map(|(planted, expected)| {
             let (premises, judged) = release_with(planted);
+            println!("row {planted:?}: {:?}", judged.released);
             (planted, premises, judged, expected)
         })
         .collect();

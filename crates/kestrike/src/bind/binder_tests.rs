@@ -1314,6 +1314,9 @@ fn a_device_another_owner_records_refuses() {
     let dangling = fixture.root.join("owner-8");
     fs::create_dir_all(&dangling).unwrap();
     symlink(fixture.root.join("no-record"), mappings_path(&dangling)).unwrap();
+    let linked_elsewhere = fixture.root.join("owner-9");
+    fs::create_dir_all(&linked_elsewhere).unwrap();
+    symlink(mappings_path(&eni_owner), mappings_path(&linked_elsewhere)).unwrap();
     let manifest = Fixture::manifest_of(&fixture.host);
     let writes = binder.kernel.writes.borrow().len();
     stale_gateway(&fixture);
@@ -1333,6 +1336,7 @@ fn a_device_another_owner_records_refuses() {
         (Some(VOLUME), None, vec![mappings_path(&other)], None),
         (Some(VOLUME), None, vec![linked], None),
         (Some(VOLUME), None, vec![dangling], None),
+        (Some(VOLUME), None, vec![linked_elsewhere], None),
     ];
     let mut missed = Vec::new();
     for (volume, eni, others, recorded) in cases {
@@ -1380,6 +1384,114 @@ fn a_device_another_owner_records_refuses() {
     );
     assert_eq!(observed(&fixture, BDF).0.as_deref(), Some("nvme"));
     assert_eq!(observed(&fixture, ENI_BDF).0.as_deref(), Some("ena"));
+}
+
+#[test]
+fn a_release_refuses_a_link_at_another_owner_s_record_name_with_no_write() {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    bind_eni(&binder, None, &FakeMetadata::new()).unwrap();
+    let own = mappings_path(&fixture.state_dir());
+    let record = fs::read(&own).unwrap();
+    let other = fixture.root.join("owner-2");
+    fs::create_dir_all(&other).unwrap();
+    fs::write(mappings_path(&other), &record).unwrap();
+    let linked = fixture.root.join("owner-7");
+    fs::create_dir_all(&linked).unwrap();
+    symlink(mappings_path(&other), mappings_path(&linked)).unwrap();
+    let dangling = fixture.root.join("owner-8");
+    fs::create_dir_all(&dangling).unwrap();
+    symlink(fixture.root.join("no-record"), mappings_path(&dangling)).unwrap();
+    let (writes, runs) = (
+        binder.kernel.writes.borrow().len(),
+        binder.kernel.runs.borrow().len(),
+    );
+    let mut missed = Vec::new();
+    for others in [linked, dangling] {
+        let refused = binder.release(std::slice::from_ref(&others));
+        let kept = fs::read(&own).is_ok_and(|bytes| bytes == record);
+        let moved = (
+            binder.kernel.writes.borrow().len() - writes,
+            binder.kernel.runs.borrow().len() - runs,
+        );
+        let driver = observed(&fixture, ENI_BDF).0;
+        let device_lock_free = DeviceLock::acquire(&fixture.device_locks(), ENI_BDF).is_ok();
+        let owner_lock_free = OwnerLock::acquire(&fixture.state_dir()).is_ok();
+        let link_kept = fs::symlink_metadata(mappings_path(&others))
+            .is_ok_and(|meta| meta.file_type().is_symlink());
+        if !(matches!(refused, Err(BindError::Mappings(_)))
+            && kept
+            && moved == (0, 0)
+            && driver.as_deref() == Some("vfio-pci")
+            && device_lock_free
+            && owner_lock_free
+            && link_kept)
+        {
+            missed.push(format!(
+                "{others:?}: {refused:?}, record kept {kept}, writes and runs {moved:?}, driver {driver:?}, device lock free {device_lock_free}, owner lock free {owner_lock_free}, link kept {link_kept}"
+            ));
+        }
+    }
+    assert!(
+        missed.is_empty(),
+        "a release refuses a link at another owner's record name with Mappings, keeps its own record and the link, writes nothing and frees its locks: {missed:#?}"
+    );
+    binder.release(&[]).unwrap();
+    assert_eq!(observed(&fixture, ENI_BDF).0.as_deref(), Some("ena"));
+}
+
+#[test]
+fn an_entry_standing_where_the_reader_found_no_record_refuses_the_bind() {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    let other = fixture.root.join("owner-2");
+    fs::create_dir_all(&other).unwrap();
+    let manifest = Fixture::manifest_of(&fixture.host);
+    let metadata = FakeMetadata::new();
+    let mut seen = Vec::new();
+    for plants in [false, true] {
+        let runs = std::rc::Rc::new(std::cell::Cell::new(0_usize));
+        let (counted, name) = (std::rc::Rc::clone(&runs), mappings_path(&other));
+        let ahead = super::replay_control::ahead_of("confirmAbsent", move || {
+            counted.set(counted.get() + 1);
+            if plants {
+                fs::write(&name, "format=4\n").unwrap();
+            }
+        });
+        let writes = binder.kernel.writes.borrow().len();
+        let result = binder.bind(&BindRequest {
+            device: None,
+            eni: Some(EniRequest {
+                id: ENI,
+                peers: &PEERS,
+                metadata: &metadata,
+            }),
+            posture: ALLOWLISTED,
+            wc: &manifest,
+            others: std::slice::from_ref(&other),
+        });
+        drop(ahead);
+        let wrote = binder.kernel.writes.borrow().len() != writes;
+        let recorded = mappings_path(&fixture.state_dir()).exists();
+        let driver = observed(&fixture, ENI_BDF).0;
+        let refused = matches!(
+            result,
+            Err(BindError::Mappings(MappingsError::Io(ref error)))
+                if error.kind() == io::ErrorKind::NotFound
+        );
+        seen.push((plants, runs.get(), refused, wrote, recorded, driver));
+        if recorded {
+            binder.release(&[]).unwrap();
+        }
+    }
+    assert_eq!(
+        seen,
+        [
+            (false, 1, false, true, true, Some("vfio-pci".to_owned())),
+            (true, 1, true, false, false, Some("ena".to_owned())),
+        ],
+        "(entry planted, act runs, refused with Mappings(Io(NotFound)), driver written, recorded, ENI driver): an absent record reads as one that records nothing; an entry standing at the name once the reader answered NotFound refuses the bind before any driver write or record"
+    );
 }
 
 /// A bind that finds a requested device's lock held by another bind moves
