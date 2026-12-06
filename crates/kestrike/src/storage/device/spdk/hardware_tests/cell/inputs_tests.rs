@@ -1183,3 +1183,72 @@ fn a_state_directory_that_overlaps_the_device_directory_is_refused_as_the_inputs
     assert_eq!(refused.as_deref(), Some("KESTRIKE_CELL_STATE"));
     assert_eq!(std::fs::symlink_metadata(device).is_ok(), present);
 }
+
+#[test]
+fn the_reader_refuses_an_overlap_or_an_unread_state_path_and_returns_the_kind_of_an_unread_device_directory()
+ {
+    use super::owner::Overlap;
+    use std::io::ErrorKind;
+    let scratch = Scratch::new();
+    let whole = admitted(&scratch);
+    let state = scratch.path().join("state");
+    let stepped = scratch.path().join("missing/../state");
+    let read = |state: &Path, overlap: Overlap| {
+        let changed = given(&whole, &[("STATE", state.to_str().unwrap())]);
+        let reader = Reader(&|name| changed.get(name).cloned().map(Into::into));
+        let placed = |asked: &Path| {
+            assert_eq!(asked, state);
+            overlap
+        };
+        let read = reader.base_by(&placed);
+        read.map(|(base, unread)| (base.state, unread))
+    };
+    let refused = Err("KESTRIKE_CELL_STATE".to_owned());
+    let link = scratch.path().join("looping");
+    std::os::unix::fs::symlink(&link, &link).unwrap();
+    let looping = std::fs::metadata(&link).unwrap_err().kind();
+    assert_eq!(format!("{looping:?}"), "FilesystemLoop");
+    let unread = super::owner::overlap(&state, &link);
+    assert_eq!(unread, Overlap::DeviceUnread(looping));
+    let rows = [
+        (&state, Overlap::Apart, Ok((state.clone(), None))),
+        (&state, Overlap::Overlapping, refused.clone()),
+        (
+            &state,
+            Overlap::StateUnread(ErrorKind::PermissionDenied),
+            refused.clone(),
+        ),
+        (
+            &state,
+            Overlap::StateUnread(ErrorKind::InvalidInput),
+            refused.clone(),
+        ),
+        (
+            &state,
+            Overlap::DeviceUnread(looping),
+            Ok((state.clone(), Some(looping))),
+        ),
+        (
+            &stepped,
+            Overlap::StateUnread(ErrorKind::InvalidInput),
+            Ok((stepped.clone(), None)),
+        ),
+        (&stepped, Overlap::Overlapping, refused.clone()),
+        (
+            &stepped,
+            Overlap::DeviceUnread(looping),
+            Ok((stepped.clone(), Some(looping))),
+        ),
+    ];
+    for (row, (state, overlap, expected)) in rows.into_iter().enumerate() {
+        assert_eq!(read(state, overlap), expected, "row {row}");
+    }
+    let source = include_str!("inputs.rs");
+    let refusing = "(_, Some(kind)) => Err(format!(\"device-directory view {kind:?}\")),";
+    let stopping = "self.base_by(&placed).map(|(base, _)| base)";
+    for wired in [refusing, stopping] {
+        assert_eq!(source.matches(wired).count(), 1, "{wired}");
+    }
+    let stop = "pub(crate) fn stop_of(var: Var<'_>, kind: Kind<'_>) -> i32 {\n    let base = match Reader(var).stop_base() {";
+    assert_eq!(include_str!("commands.rs").matches(stop).count(), 1);
+}

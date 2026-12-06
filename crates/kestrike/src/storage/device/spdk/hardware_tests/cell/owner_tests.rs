@@ -8216,6 +8216,8 @@ fn both_usage_texts_state_the_device_directory_and_the_authorization_s_limits() 
         "whose mount namespace, root, /var/lib or /var/lib/kestrike-cell is not the one process 1 of the host sees, or cannot be compared with it",
         "or whose /var/lib or an ancestor of it is owned by a user other than root or writable by its group or others",
         "The device directory and /var/lib stay in place for the tenure",
+        "A device directory that is a symbolic link or holds a directory is refused the same way (device-directory)",
+        "Between two tenures no mount covers the device directory: the host's mount table is the operator's",
         "a staging directory a process left when it ended stays until the operator removes it with `rmdir /var/lib/.kestrike-cell.staging.<pid>`, or until a later process given the same ID removes it while it stands empty",
         "a file or a non-empty directory there cuts the stop (owner-authorization)",
         "The owner line holds 128 bits drawn at that stop: a later clean stop draws its own 128 bits, so its owner line differs from an earlier one's unless the two draws are equal",
@@ -8451,7 +8453,12 @@ pub(super) fn own_uid() -> u32 {
 fn bound_admission() -> super::sim::Admission {
     let owner = own_uid();
     Box::new(move |dir: &std::path::Path| {
-        super::device::admitted_device_dir(dir, owner, &|_| Ok((7, 11, 1))).map(drop)
+        let absent = std::fs::symlink_metadata(dir).is_err();
+        let view = |path: &std::path::Path| match absent && path.file_name() == dir.file_name() {
+            true => Err(std::io::ErrorKind::NotFound.into()),
+            false => Ok((7, 11, 1)),
+        };
+        super::device::admitted_device_dir(dir, owner, &view).map(drop)
     })
 }
 
@@ -8639,17 +8646,16 @@ fn an_open_and_a_zeroing_refuse_a_state_directory_that_overlaps_the_device_direc
     assert!(std::fs::symlink_metadata(&looping).unwrap().is_symlink());
 }
 
-/// Bind mounts can give one directory two paths. `overlaps_by` reports overlap when either directory shares a filesystem identity with the other directory or one of its ancestors. It also reports overlap on `PermissionDenied`. `open` and `zero` report `state-directory` when the state directory is at or inside a staging path beside the device directory.
 #[test]
 fn a_state_directory_that_shares_an_identity_or_a_staging_name_with_the_device_directory_overlaps()
 {
+    use owner::Overlap::{Apart, DeviceUnread, Overlapping, StateUnread};
+    use std::path::PathBuf;
     let scratch = Scratch::new();
-    let (state, device) = (
-        scratch.path().join("a/b/state"),
-        scratch.path().join("c/d/device"),
-    );
-    let reading = |named: Vec<(std::path::PathBuf, (u64, u64))>,
-                   failing: Option<std::path::PathBuf>| {
+    let root = std::fs::canonicalize(scratch.path()).unwrap();
+    let at = |below: &str| root.join(below);
+    let (state, device) = (at("a/b/state"), at("c/d/device"));
+    let reading = |named: Vec<(PathBuf, (u64, u64))>, failing: Option<PathBuf>| {
         move |path: &std::path::Path| {
             if failing.as_deref() == Some(path) {
                 return Err(std::io::ErrorKind::PermissionDenied.into());
@@ -8660,37 +8666,94 @@ fn a_state_directory_that_shares_an_identity_or_a_staging_name_with_the_device_d
                 .ok_or(std::io::ErrorKind::NotFound.into())
         }
     };
-    let (a, c) = (scratch.path().join("a"), scratch.path().join("c"));
+    let denied = std::io::ErrorKind::PermissionDenied;
+    let alias = vec![(at("a/b"), (9, 9)), (at("c/d"), (9, 9))];
+    let unrelated = vec![(at("a/b"), (5, 6)), (at("c/d"), (9, 9))];
+    let stands = |dir: (u64, u64), other: PathBuf, read: (u64, u64)| {
+        vec![(state.clone(), dir), (other, read)]
+    };
     let rows = [
         (
-            vec![(state.clone(), (1, 2)), (device.clone(), (3, 4))],
+            state.clone(),
+            stands((1, 2), device.clone(), (3, 4)),
             None,
-            false,
+            Apart,
         ),
         (
-            vec![(state.clone(), (1, 2)), (device.clone(), (1, 2))],
+            state.clone(),
+            stands((1, 2), device.clone(), (1, 2)),
             None,
-            true,
+            Overlapping,
         ),
         (
-            vec![(a.clone(), (1, 2)), (device.clone(), (1, 2))],
+            state.clone(),
+            vec![(at("a"), (1, 2)), (device.clone(), (1, 2))],
             None,
-            true,
+            Overlapping,
         ),
         (
-            vec![(state.clone(), (1, 2)), (c.clone(), (1, 2))],
+            state.clone(),
+            stands((1, 2), at("c"), (1, 2)),
             None,
-            true,
+            Overlapping,
         ),
-        (vec![(state.clone(), (1, 2))], Some(c.clone()), true),
-        (vec![(device.clone(), (3, 4))], Some(a.clone()), true),
+        (
+            state.clone(),
+            vec![(state.clone(), (1, 2))],
+            Some(at("c")),
+            DeviceUnread(denied),
+        ),
+        (
+            state.clone(),
+            vec![(device.clone(), (3, 4))],
+            Some(at("a")),
+            StateUnread(denied),
+        ),
+        (at("a/b/device"), alias.clone(), None, Overlapping),
+        (at("a/b/device/state"), alias.clone(), None, Overlapping),
+        (
+            at("a/b/.device.staging.7"),
+            alias.clone(),
+            None,
+            Overlapping,
+        ),
+        (
+            at("a/b/.device.staging.7/state"),
+            alias.clone(),
+            None,
+            Overlapping,
+        ),
+        (at("a/b/devices/state"), alias, None, Apart),
+        (at("a/b/device/state"), unrelated, None, Apart),
     ];
-    for (row, (named, failing, overlap)) in rows.into_iter().enumerate() {
+    for (row, (dir, named, failing, overlap)) in rows.into_iter().enumerate() {
         let read = reading(named, failing);
         assert_eq!(
-            owner::overlaps_by(&state, &device, &read),
+            owner::overlap_by(&dir, &device, &read),
             overlap,
             "row {row}"
+        );
+    }
+
+    for name in ["y/real", "z/real"] {
+        std::fs::create_dir_all(at(name)).unwrap();
+    }
+    let (state_link, device_link) = (at("state-link"), at("device-link"));
+    std::os::unix::fs::symlink(at("y/real"), &state_link).unwrap();
+    std::os::unix::fs::symlink(at("z/real"), &device_link).unwrap();
+    let (linked, held) = (state_link.join("state"), device_link.join("device"));
+    for (above, overlap) in [((3, 4), Overlapping), ((5, 6), Apart)] {
+        let read = reading(vec![(at("y"), above), (device.clone(), (3, 4))], None);
+        assert_eq!(
+            owner::overlap_by(&linked, &device, &read),
+            overlap,
+            "{above:?}"
+        );
+        let read = reading(vec![(at("z"), above), (state.clone(), (3, 4))], None);
+        assert_eq!(
+            owner::overlap_by(&state, &held, &read),
+            overlap,
+            "{above:?}"
         );
     }
 

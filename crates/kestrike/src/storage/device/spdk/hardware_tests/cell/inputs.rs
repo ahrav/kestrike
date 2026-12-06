@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use super::json::{self, Field, Value};
 use super::ops::{Class, Request, STAGED_LIMIT, overstaged};
-use super::owner::Shape;
+use super::owner::{Overlap, Shape};
 use super::phases::Plan;
 use super::tape::Tape;
 use super::timed::Row;
@@ -137,8 +137,10 @@ must see the host's device directory: an open, a clean stop or a zeroing whose m
 /var/lib/kestrike-cell is not the one process 1 of the host sees, or cannot be compared with it, or whose
 /var/lib or an ancestor of it is owned by a user other than root or writable by its group or others, is refused
 (device-directory) ahead of any use of the device directory; the caller's root must be the same mount as process
-1's root, by its mount id. The device directory and /var/lib stay in place for the tenure: a rename or replacement
-of either between the admission and a later step lies outside the claim. The first clean stop creates the device
+1's root, by its mount id. A device directory that is a symbolic link or holds a directory is refused the same
+way (device-directory). The device directory and /var/lib stay in place for the tenure: a rename or replacement
+of either between the admission and a later step lies outside the claim. Between two tenures no mount covers the
+device directory: the host's mount table is the operator's. The first clean stop creates the device
 directory under a lock on /var/lib at the staging name /var/lib/.kestrike-cell.staging.<pid> of its own process
 and removes only that name, where it is an empty directory of the cell's user; a file or a non-empty directory
 there cuts the stop (owner-authorization), and a staging directory a process left when it ended stays until the
@@ -229,25 +231,55 @@ pub(crate) struct Base {
     pub(crate) wc_manifest: PathBuf,
 }
 
+/// `Placed` classifies a state path's overlap with the cell's device directory.
+pub(crate) type Placed<'p> = &'p dyn Fn(&std::path::Path) -> Overlap;
+
+fn placed(state: &std::path::Path) -> Overlap {
+    super::owner::overlap(state, std::path::Path::new(super::device::DEVICE_DIR))
+}
+
 impl Reader<'_> {
     pub(crate) fn base(&self) -> Result<Base, String> {
-        Ok(Base {
-            run: self.run()?,
-            cycle: self.number("CYCLE")?,
-            device: self.device()?,
-            bytes: self.bytes()?,
-            state: self.state()?,
-            limit_s: self.limit_s()?,
-            wc_manifest: self.path("WC_MANIFEST")?,
-        })
+        match self.base_by(&placed)? {
+            (base, None) => Ok(base),
+            (_, Some(kind)) => Err(format!("device-directory view {kind:?}")),
+        }
     }
 
-    fn state(&self) -> Result<PathBuf, String> {
+    /// When `base_by` succeeds with `Some(kind)` from `Overlap::DeviceUnread`, `stop_base` returns the `Base` and `base` returns `Err(format!("device-directory view {kind:?}"))`. Otherwise both methods return the same result.
+    pub(crate) fn stop_base(&self) -> Result<Base, String> {
+        self.base_by(&placed).map(|(base, _)| base)
+    }
+
+    /// On success, `base_by` pairs the `Base` with `Some(kind)` for `Overlap::DeviceUnread(kind)` and `None` otherwise. It returns `Err(Self::name("STATE"))` for `Overlap::Overlapping`. For `Overlap::StateUnread`, it continues validation if the state path contains `Component::ParentDir` and returns the same error otherwise.
+    pub(crate) fn base_by(
+        &self,
+        placed: Placed<'_>,
+    ) -> Result<(Base, Option<std::io::ErrorKind>), String> {
+        let (run, cycle) = (self.run()?, self.number("CYCLE")?);
+        let (device, bytes) = (self.device()?, self.bytes()?);
+        let (state, unread) = self.state(placed)?;
+        let (limit_s, wc_manifest) = (self.limit_s()?, self.path("WC_MANIFEST")?);
+        let base = Base {
+            run,
+            cycle,
+            device,
+            bytes,
+            state,
+            limit_s,
+            wc_manifest,
+        };
+        Ok((base, unread))
+    }
+
+    fn state(&self, placed: Placed<'_>) -> Result<(PathBuf, Option<std::io::ErrorKind>), String> {
         let state = self.path("STATE")?;
-        let device = std::path::Path::new(super::device::DEVICE_DIR);
-        match super::owner::overlaps(&state, device) {
-            true => Err(Self::name("STATE")),
-            false => Ok(state),
+        let stepped = (state.components()).any(|part| part == std::path::Component::ParentDir);
+        match placed(&state) {
+            Overlap::Apart => Ok((state, None)),
+            Overlap::DeviceUnread(kind) => Ok((state, Some(kind))),
+            Overlap::StateUnread(_) if stepped => Ok((state, None)),
+            Overlap::Overlapping | Overlap::StateUnread(_) => Err(Self::name("STATE")),
         }
     }
 

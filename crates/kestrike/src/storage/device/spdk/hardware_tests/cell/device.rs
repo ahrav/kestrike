@@ -31,31 +31,47 @@ const HOST_ROOT: &str = "/proc/1/root";
 /// `Viewed` reads the device number, the inode number and the mount id of the entry a path names.
 pub(crate) type Viewed<'v> = &'v dyn Fn(&Path) -> std::io::Result<(u64, u64, u64)>;
 
-/// `viewed` follows symbolic links and reads the device number, inode number, and mount ID from one `O_PATH` descriptor. It returns `InvalidData` if reading the descriptor's fdinfo fails or [`mount_id`] rejects its contents.
+/// `viewed` follows symbolic links and reads the device number, inode number, and mount ID through one `O_PATH` descriptor.
 pub(crate) fn viewed(path: &Path) -> std::io::Result<(u64, u64, u64)> {
-    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-    use std::os::unix::io::AsRawFd;
+    viewed_by(path, &identified)
+}
+
+/// `Identified` reads the device number, the inode number and the mount id of an open descriptor.
+pub(crate) type Identified<'i> = &'i dyn Fn(&std::fs::File) -> std::io::Result<(u64, u64, u64)>;
+
+pub(crate) fn viewed_by(path: &Path, read: Identified<'_>) -> std::io::Result<(u64, u64, u64)> {
+    use std::os::unix::fs::OpenOptionsExt;
     let file = (std::fs::OpenOptions::new().read(true))
         .custom_flags(libc::O_PATH)
         .open(path)?;
+    read(&file).map_err(|error| match error.kind() {
+        std::io::ErrorKind::NotFound => std::io::ErrorKind::InvalidData.into(),
+        _ => error,
+    })
+}
+
+/// `identified` returns `(device number, inode number, mount ID)` for `file`. It returns `InvalidData` if `statx` omits `STATX_MNT_ID` from the result mask.
+fn identified(file: &std::fs::File) -> std::io::Result<(u64, u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::io::AsRawFd;
     let meta = file.metadata()?;
-    let fdinfo = format!("/proc/thread-self/fdinfo/{}", file.as_raw_fd());
-    let text = std::fs::read_to_string(fdinfo);
-    let text = text.map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
-    Ok((meta.dev(), meta.ino(), mount_id(&text)?))
+    let mut found = std::mem::MaybeUninit::<libc::statx>::uninit();
+    let flags = libc::AT_EMPTY_PATH | libc::AT_NO_AUTOMOUNT;
+    let (fd, mask) = (file.as_raw_fd(), libc::STATX_MNT_ID);
+    // SAFETY: the path is a NUL-terminated empty string and `found` is writable for one `statx` record.
+    let result = unsafe { libc::statx(fd, c"".as_ptr(), flags, mask, found.as_mut_ptr()) };
+    if result != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: a zero result means the kernel filled the whole record.
+    let found = unsafe { found.assume_init() };
+    if found.stx_mask & mask == 0 {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    Ok((meta.dev(), meta.ino(), found.stx_mnt_id))
 }
 
-/// `mount_id` parses the first `mnt_id:` line of an fdinfo text. It returns `InvalidData` when the line is missing or its trimmed value is empty, holds a byte other than an ASCII digit, or exceeds `u64`.
-pub(crate) fn mount_id(fdinfo: &str) -> std::io::Result<u64> {
-    let line = fdinfo.lines().find_map(|line| line.strip_prefix("mnt_id:"));
-    let digits = line
-        .map(str::trim)
-        .filter(|digits| !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()));
-    let mount = digits.and_then(|digits| digits.parse::<u64>().ok());
-    mount.ok_or_else(|| std::io::ErrorKind::InvalidData.into())
-}
-
-/// `admitted_device_dir` requires `dir` to have a file name and an absolute parent that passes [`private_state_dir`] for `owner`. `viewed` must then read the same device number, inode number and mount id in the caller's view and in the view of process 1 for four pairs: the mount namespace, the root directory, the parent, and `dir`, where `NotFound` in both views also matches. A failed check returns a `device-directory` refusal.
+/// `admitted_device_dir` requires a named path whose absolute parent passes [`private_state_dir`] for `owner`. It refuses a symbolic link with `view <kind>`, using the error kind from `viewed(dir)` or `InvalidData` on success. The caller and process 1 must see matching device numbers, inode numbers, and mount IDs for the mount namespace, root, parent, and `dir`. Paired `NotFound` results match only when the pair permits absence. If `dir` exists, the function refuses an immediate subdirectory with `entry directory` and reports listing or file-type errors as `view <kind>`. Failed checks produce a `device-directory` refusal.
 pub(crate) fn admitted_device_dir<'d>(
     dir: &'d Path,
     owner: u32,
@@ -71,6 +87,17 @@ pub(crate) fn admitted_device_dir<'d>(
         .ok_or_else(|| refused("parent".to_owned()))?;
     private_state_dir(parent, owner)
         .map_err(|shared| refused(format!("parent {}", shared.display())))?;
+    let view = |kind: std::io::ErrorKind| refused(format!("view {kind:?}"));
+    match std::fs::symlink_metadata(dir) {
+        Ok(meta) if meta.is_symlink() => {
+            let followed = viewed(dir).err().map(|error| error.kind());
+            return Err(view(followed.unwrap_or(std::io::ErrorKind::InvalidData)));
+        }
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            return Err(view(error.kind()));
+        }
+        _ => {}
+    }
     let host = Path::new(HOST_ROOT).join(parent.strip_prefix("/").unwrap_or(parent));
     let pairs = [
         (
@@ -91,12 +118,22 @@ pub(crate) fn admitted_device_dir<'d>(
         Err(error) if absent && error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error.kind()),
     };
+    let mut stands = false;
     for (caller, host, absent) in &pairs {
-        let seen = standing(caller, *absent).map_err(|kind| refused(format!("view {kind:?}")))?;
+        let seen = standing(caller, *absent).map_err(view)?;
         let hosted = standing(host, *absent);
         let hosted = hosted.map_err(|kind| refused(format!("host view {kind:?}")))?;
         if seen != hosted {
             return Err(refused("mount view".to_owned()));
+        }
+        stands = seen.is_some();
+    }
+    if stands {
+        for entry in std::fs::read_dir(dir).map_err(|error| view(error.kind()))? {
+            let kind = entry.and_then(|entry| entry.file_type());
+            if kind.map_err(|error| view(error.kind()))?.is_dir() {
+                return Err(refused("entry directory".to_owned()));
+            }
         }
     }
     Ok(dir)

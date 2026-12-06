@@ -1621,7 +1621,7 @@ fn stop_command(var: Var<'_>) -> i32 {
 }
 
 pub(crate) fn stop_of(var: Var<'_>, kind: Kind<'_>) -> i32 {
-    let base = match Reader(var).base() {
+    let base = match Reader(var).stop_base() {
         Ok(base) => base,
         Err(reason) => return usage(&reason),
     };

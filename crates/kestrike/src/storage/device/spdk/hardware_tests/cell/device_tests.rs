@@ -800,7 +800,10 @@ fn a_device_directory_whose_parent_its_group_or_others_can_write_is_refused() {
         .create(&parent)
         .unwrap();
     let device = parent.join("device");
-    let same = |_: &Path| Ok((7, 11, 1));
+    let same = |path: &Path| match path.ends_with("device") && !device.exists() {
+        true => Err(std::io::ErrorKind::NotFound.into()),
+        false => Ok((7, 11, 1)),
+    };
     let shared = format!("parent {}", parent.display());
     for present in [false, true] {
         if present {
@@ -899,9 +902,18 @@ fn a_device_directory_seen_in_another_mount_view_or_in_none_is_refused() {
         (at(2, Ok(None), Ok(None)), refusal("view NotFound")),
     ];
     for (row, (readings, expected)) in rows.into_iter().enumerate() {
+        let stands = expected.is_ok() && readings[6] != Ok(None);
+        if stands {
+            std::fs::create_dir(&device).unwrap();
+        }
         let admitted = admitted_device_dir(&device, own_uid(), &views(readings));
         assert_eq!(admitted, expected, "row {row}");
+        if stands {
+            std::fs::remove_dir(&device).unwrap();
+        }
     }
+    let unlisted = admitted_device_dir(&device, own_uid(), &views(at(3, mounted, mounted)));
+    assert_eq!(unlisted, refusal("view NotFound"), "no directory to list");
     reads.take();
     admitted_device_dir(&device, own_uid(), &views(at(3, Ok(None), Ok(None)))).unwrap();
     assert_eq!(reads.take(), paths);
@@ -940,34 +952,77 @@ fn the_real_reader_reads_one_mount_id_inside_a_mount_and_another_across_mounts()
         viewed(Path::new("/proc")).unwrap(),
     );
     assert_ne!(root.2, proc.2);
+    let table = std::fs::read_to_string("/proc/self/mountinfo").unwrap();
+    let mut mounted = table.lines().filter_map(|line| {
+        let mut fields = line.split(' ');
+        let id = fields.next()?.parse::<u64>().ok()?;
+        (fields.nth(3)? == "/proc").then_some(id)
+    });
+    assert_eq!(mounted.next_back(), Some(proc.2), "the mount id of /proc");
 }
 
 #[test]
-fn a_mount_id_is_the_one_decimal_value_of_the_first_mnt_id_line() {
-    use super::device::mount_id;
-    let text = |value: &str| format!("pos:\t0\nflags:\t012000000\nmnt_id:{value}\nino:\t77\n");
-    assert_eq!(mount_id(&text("\t25")).unwrap(), 25);
-    assert_eq!(mount_id(&text("\t0")).unwrap(), 0);
-    assert_eq!(mount_id(&text(" 18446744073709551615 ")).unwrap(), u64::MAX);
-    assert_eq!(mount_id(&text("\t25\nmnt_id:\tx")).unwrap(), 25);
-    let refused = [
-        "",
-        "\t",
-        "\t25x",
-        "\tx25",
-        "\t-1",
-        "\t+1",
-        "\t2 5",
-        "\t0x19",
-        "\t18446744073709551616",
-        "\tx\nmnt_id:\t25",
+fn a_not_found_behind_a_successful_open_reads_invalid_data_and_an_absent_path_reads_not_found() {
+    use super::device::viewed_by;
+    use std::io::ErrorKind;
+    let scratch = Scratch::new();
+    let failing = |kind: ErrorKind| move |_: &std::fs::File| Err(kind.into());
+    let lost = viewed_by(scratch.path(), &failing(ErrorKind::NotFound)).unwrap_err();
+    assert_eq!(lost.kind(), ErrorKind::InvalidData);
+    let denied = viewed_by(scratch.path(), &failing(ErrorKind::PermissionDenied)).unwrap_err();
+    assert_eq!(denied.kind(), ErrorKind::PermissionDenied);
+    let unread = |_: &std::fs::File| -> std::io::Result<(u64, u64, u64)> {
+        panic!("an absent path gives no descriptor to read")
+    };
+    let missing = viewed_by(&scratch.path().join("missing"), &unread).unwrap_err();
+    assert_eq!(missing.kind(), ErrorKind::NotFound);
+    assert_eq!(
+        viewed_by(scratch.path(), &|_| Ok((1, 2, 3))).unwrap(),
+        (1, 2, 3)
+    );
+}
+
+#[test]
+fn a_link_at_the_device_directory_s_name_and_a_directory_inside_it_are_refused() {
+    use super::device::{admitted_device_dir, viewed};
+    let scratch = super::commands_tests::private_scratch();
+    let made = |path: &Path| {
+        std::fs::DirBuilder::new().mode(0o700).create(path).unwrap();
+    };
+    let target = scratch.path().join("target");
+    made(&target);
+    let rows = [
+        ("dangling", scratch.path().join("missing"), "view NotFound"),
+        ("linked", target.clone(), "view InvalidData"),
     ];
-    for value in refused {
-        let kind = mount_id(&text(value)).unwrap_err().kind();
-        assert_eq!(kind, std::io::ErrorKind::InvalidData, "{value:?}");
+    for (name, to, reason) in rows {
+        let link = scratch.path().join(name);
+        std::os::unix::fs::symlink(&to, &link).unwrap();
+        let admitted = admitted_device_dir(&link, own_uid(), &viewed);
+        assert_eq!(admitted, refusal(reason), "{name}");
+        assert_eq!(std::fs::read_link(&link).unwrap(), to, "{name}");
     }
-    let absent = mount_id("pos:\t0\nflags:\t012000000\nino:\t77\n").unwrap_err();
-    assert_eq!(absent.kind(), std::io::ErrorKind::InvalidData);
+
+    let same = |_: &Path| Ok((7, 11, 1));
+    let device = scratch.path().join("device");
+    made(&device);
+    std::fs::write(device.join("entry"), b"kept\n").unwrap();
+    let admitted = admitted_device_dir(&device, own_uid(), &same);
+    assert_eq!(admitted.map(Path::to_owned), Ok(device.clone()));
+    made(&device.join("inner"));
+    let held = admitted_device_dir(&device, own_uid(), &same);
+    assert_eq!(held, refusal("entry directory"));
+    assert!(device.join("inner").is_dir());
+    std::fs::remove_dir(device.join("inner")).unwrap();
+    if own_uid() != 0 {
+        std::fs::set_permissions(&device, std::fs::Permissions::from_mode(0o300)).unwrap();
+        let unlisted = admitted_device_dir(&device, own_uid(), &same);
+        assert_eq!(unlisted, refusal("view PermissionDenied"));
+        std::fs::set_permissions(&device, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let admitted = admitted_device_dir(&device, own_uid(), &same);
+    assert_eq!(admitted.map(Path::to_owned), Ok(device.clone()));
+    assert_eq!(std::fs::read(device.join("entry")).unwrap(), b"kept\n");
 }
 
 #[test]
