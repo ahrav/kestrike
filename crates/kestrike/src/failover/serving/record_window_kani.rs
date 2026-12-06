@@ -134,8 +134,8 @@ mod verification {
                 Step::Refresh(at) => {
                     if self.latest.is_none_or(|close| at > close) {
                         self.sealed = None;
-                        self.start = Some(later(self.start, at));
-                        self.renewed = Some(later(self.renewed, at));
+                        self.start = Some(self.start.map_or(at, |start| start.max(at)));
+                        self.renewed = Some(self.renewed.map_or(at, |sent| sent.max(at)));
                     }
                     None
                 }
@@ -144,7 +144,7 @@ mod verification {
                 Step::Expire(at) => Some(at),
             };
             if let Some(at) = close {
-                self.latest = Some(later(self.latest, at));
+                self.latest = Some(self.latest.map_or(at, |close| close.max(at)));
                 self.sealed = Some(self.sealed.map_or(at, |sealed| sealed.min(at)));
                 self.renewed = None;
             }
@@ -331,7 +331,7 @@ mod verification {
             let earlier_expiry =
                 matches!(step, Step::Expire(at) if traced.is_some_and(|traced| at < traced));
             if let Some(at) = close {
-                traced = Some(later(traced, at));
+                traced = Some(traced.map_or(at, |traced| traced.max(at)));
             }
             let (now, answer) = observe(&machine, token);
             let admitted = matches!(answer, Outcome::Admitted(_));
