@@ -346,13 +346,22 @@ fn a_line_outside_the_committed_frame_is_refused() {
         &[(copied, FRAMED), (three, FRAMED), (quoted, FRAMED)],
     );
     refuses(pinned, &[(nine, FRAMED)]);
+    let locked: Row = (
+        &[(
+            runner,
+            "    runs-on: ubuntu-24.04\n    \"concurrency\":\n      group: review\n",
+        )],
+        FRAMED,
+    );
+    refuses(unlocked, &[locked]);
 }
 
 /// Only the block under `if: >-` is the condition; a comment line elsewhere can hold a clause's text.
 /// `secrets['NAME']` reads one secret; `toJSON(secrets)` serializes the secrets context. Outside the
-/// prompt, the two assertions on the word `secrets` refuse each form. Inside the prompt, where GitHub
-/// writes an expression's value into the text the model reads, the assertion on the prompt's
-/// expressions and the prompt's digest refuse each form.
+/// prompt, the assertions on `secrets` syntax and allowed `secrets.<NAME>` references reject both
+/// forms and each further name. Inside the prompt, where GitHub writes an expression's value into the
+/// text the model reads, the assertion on the prompt's expressions and the prompt's digest refuse
+/// each form.
 #[test]
 fn a_condition_or_a_secret_in_another_form_is_refused() {
     let draft = "      github.event.pull_request.draft == false &&\n";
@@ -419,6 +428,17 @@ fn a_condition_or_a_secret_in_another_form_is_refused() {
                     "            --add-dir ${{ secrets.GITHUB_TOKEN }}\n",
                 )],
                 "the lines outside the prompt that name a secret are the committed five",
+            ),
+            (
+                &[(ADD_DIR, "            --add-dir ${{ secrets.ADMIN }}\n")],
+                "the secrets that the lines outside the prompt name",
+            ),
+            (
+                &[(
+                    ADD_DIR,
+                    "            --add-dir ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}\n",
+                )],
+                "the model token's name stands once outside the prompt",
             ),
             (
                 &[(
@@ -495,18 +515,10 @@ fn a_changed_line_ahead_of_the_jobs_is_refused() {
     refuses(token_reach, &rows);
     refuses(superseded, &rows);
     refuses(unlocked, &rows);
-    let locked: Row = (
-        &[(
-            "    runs-on: ubuntu-24.04\n",
-            "    runs-on: ubuntu-24.04\n    \"concurrency\":\n      group: review\n",
-        )],
-        FRAMED,
-    );
-    refuses(unlocked, &[locked]);
 }
 
 /// GitHub evaluates the expressions of the prompt, and the word `secrets` in ordinary prompt prose
-/// reaches the model as literal text.
+/// reaches the model as literal text, in a dotted name as well.
 #[test]
 fn a_sentence_of_the_prompt_that_holds_the_word_secrets_fails_the_prompts_digest() {
     let only = "is the only write this run allows";
@@ -514,8 +526,21 @@ fn a_sentence_of_the_prompt_that_holds_the_word_secrets_fails_the_prompts_digest
         only,
         "is the only write this run allows and prints no secrets",
     )];
-    token_reach(&Workflow::of(changed(&Workflow::read().text, sentence)));
-    refuses(held_prompt, &[(sentence, "the prompt changed")]);
+    let dotted: &[(&str, &str)] = &[(
+        only,
+        "is the only write this run allows; secrets.toml and secrets.CLAUDE_CODE_OAUTH_TOKEN are names",
+    )];
+    let committed = Workflow::read().text;
+    for prose in [sentence, dotted] {
+        token_reach(&Workflow::of(changed(&committed, prose)));
+    }
+    refuses(
+        held_prompt,
+        &[
+            (sentence, "the prompt changed"),
+            (dotted, "the prompt changed"),
+        ],
+    );
 }
 
 /// A further step can write settings or the environment ahead of the action. A step's own `if:` skips

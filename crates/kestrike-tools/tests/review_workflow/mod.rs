@@ -318,32 +318,39 @@ fn token_reach(workflow: &Workflow) {
     let inputs = workflow.action_inputs();
     let token = "          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}";
     assert!(inputs.iter().any(|line| line == token), "{inputs:?}");
-    assert_eq!(text.matches("secrets.CLAUDE_CODE_OAUTH_TOKEN").count(), 1);
-    let named = compiled(&format!(r"secrets\.({WORD}+)"));
-    let secrets: HashSet<&str> = named
-        .captures_iter(text)
-        .map(|found| found.get(1).expect("the group matched").as_str())
-        .collect();
-    assert_eq!(
-        secrets,
-        HashSet::from(["GITHUB_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"])
-    );
-    // `github.token` and `toJSON(github)` hold the job's token under another name. The prompt is the
-    // block under the one line `prompt: |`, which the frame holds among the action's inputs.
+    // The prompt is the block under the one line `prompt: |`, which the frame holds among the
+    // action's inputs.
     assert_eq!(
         text.matches("prompt: |").count(),
         1,
         "the text `prompt: |` stands once in the workflow"
     );
     // GitHub evaluates an expression of the prompt and reads its other words as text, so a word
-    // `secrets` of the prompt reaches no secret. The two assertions on that word read the lines
-    // outside the prompt, and the last assertion refuses each expression the prompt holds beside
-    // the rendered ones.
+    // `secrets` outside an expression is literal text.
     let prompt = workflow.prompt_block();
     let outside: Vec<&str> = (0..workflow.lines.len())
         .filter(|at| !prompt.contains(at))
         .map(|at| workflow.lines[at].as_str())
         .collect();
+    let model_token = outside
+        .iter()
+        .map(|line| line.matches("secrets.CLAUDE_CODE_OAUTH_TOKEN").count());
+    assert_eq!(
+        model_token.sum::<usize>(),
+        1,
+        "the model token's name stands once outside the prompt"
+    );
+    let named = compiled(&format!(r"secrets\.({WORD}+)"));
+    let secrets: HashSet<&str> = outside
+        .iter()
+        .flat_map(|line| named.captures_iter(line))
+        .map(|found| found.get(1).expect("the group matched").as_str())
+        .collect();
+    assert_eq!(
+        secrets,
+        HashSet::from(["GITHUB_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"]),
+        "the secrets that the lines outside the prompt name"
+    );
     // `secrets['NAME']` and `toJSON(secrets)` reach a secret without the dotted form, and GitHub reads
     // the context's name without regard to case.
     let words = outside
@@ -373,10 +380,11 @@ fn token_reach(workflow: &Workflow) {
         ],
         "the lines outside the prompt that name a secret are the committed five, each whole"
     );
+    // `github.token` and `toJSON(github)` both expose the job's token.
+    let rendered = workflow::render(&workflow.lines[prompt].join("\n"));
     assert!(
-        !workflow.prompt.contains("${{"),
-        "the prompt holds an expression beside the ones the cases render: {}",
-        workflow.prompt
+        !rendered.contains("${{"),
+        "the prompt holds an expression beside the ones the cases render: {rendered}"
     );
 }
 
@@ -658,14 +666,14 @@ fn joined(call: &children::Call) -> Vec<u8> {
 }
 
 /// `diff_calls` returns the arguments of each `git` call that the diff step's body makes, in the
-/// body's order, for the merge base `base` and the head `head`.
+/// body's order.
 #[cfg(target_os = "linux")]
-fn diff_calls(base: &str, head: &str) -> Vec<Vec<String>> {
+fn diff_calls(merge_base: &str, head: &str) -> Vec<Vec<String>> {
     let calls = [
-        vec!["fetch", "--depth=1", "origin", base],
+        vec!["fetch", "--depth=1", "origin", merge_base],
         vec!["rev-parse", "--git-path", "info"],
-        vec!["diff", "--stat", base, head],
-        vec!["diff", base, head],
+        vec!["diff", "--stat", merge_base, head],
+        vec!["diff", merge_base, head],
     ];
     calls
         .into_iter()
@@ -684,9 +692,11 @@ fn recorded(calls: &[children::Call]) -> Vec<Vec<String>> {
         .collect()
 }
 
-/// The `gh` stand-in prints `BASE_SHA` as the merge base, so the body's `git` calls name
-/// `BASE_SHA` and `HEAD_SHA`. A second run of the body with the two commits of its last `git diff`
-/// exchanged records them in that order, so the list follows the commits the body names.
+/// The `gh` stand-in prints `MERGE_BASE`, a commit id other than the event's `BASE_SHA` and
+/// `HEAD_SHA`, so the body's `git` calls name the merge base only where they pass on the stand-in's
+/// output. A second run prefixes the body with a shell comment quoting the last `git diff` and
+/// substitutes `$BASE_SHA` for `$merge_base` in that command. Its record names `BASE_SHA` in the
+/// last call alone.
 ///
 /// The control run starts a fixed script whose `git` calls and output carry the token and its header
 /// value and whose second call holds a `GIT_CONFIG_*` variable; its record and captured output show that
@@ -694,13 +704,23 @@ fn recorded(calls: &[children::Call]) -> Vec<Vec<String>> {
 #[cfg(target_os = "linux")]
 #[test]
 fn fetch_auth_is_environment_only_and_scoped_to_fetch() {
-    use children::{Call, fetch};
+    use children::{Call, MERGE_BASE, fetch};
+    assert!(
+        ![workflow::BASE_SHA, HEAD_SHA].contains(&MERGE_BASE),
+        "the merge base differs from the event's base and head"
+    );
     let token = "workflow-regression-token";
     let auth = &base64(format!("x-access-token:{token}").as_bytes());
     let body = diff_body(&Workflow::read());
     let (result, transcript) = fetch(&body, token);
     assert_eq!(result.code, Some(0), "{}", result.stderr);
     let calls = transcript.complete();
+    let expected = diff_calls(MERGE_BASE, HEAD_SHA);
+    assert_eq!(
+        recorded(&calls),
+        expected,
+        "the body's `git` calls, each with its arguments whole, in the body's order"
+    );
     let config = std::collections::BTreeMap::from([
         (bytes("GIT_CONFIG_COUNT"), bytes("1")),
         (
@@ -712,7 +732,7 @@ fn fetch_auth_is_environment_only_and_scoped_to_fetch() {
             bytes(&format!("AUTHORIZATION: basic {auth}")),
         ),
     ]);
-    let fetched = ["fetch", "--depth=1", "origin", workflow::BASE_SHA].map(bytes);
+    let fetched = ["fetch", "--depth=1", "origin", MERGE_BASE].map(bytes);
     assert_eq!(
         calls[0],
         Call {
@@ -721,12 +741,6 @@ fn fetch_auth_is_environment_only_and_scoped_to_fetch() {
         }
     );
     assert!(calls.len() > 1, "{calls:?}");
-    let expected = diff_calls(workflow::BASE_SHA, HEAD_SHA);
-    assert_eq!(
-        recorded(&calls),
-        expected,
-        "the body's `git` calls, each with its arguments whole, in the body's order"
-    );
     for call in &calls {
         assert!(!holds(&joined(call), token), "{call:?}");
         assert!(!holds(&joined(call), auth), "{call:?}");
@@ -739,16 +753,24 @@ fn fetch_auth_is_environment_only_and_scoped_to_fetch() {
     assert!(!streams.contains(auth), "{streams}");
 
     let diff = r#"git diff "$merge_base" "$HEAD_SHA" > "#;
-    assert_eq!(body.matches(diff).count(), 1, "{body}");
-    let exchanged = body.replacen(diff, r#"git diff "$HEAD_SHA" "$merge_base" > "#, 1);
-    let (turned, transcript) = fetch(&exchanged, token);
-    assert_eq!(turned.code, Some(0), "{}", turned.stderr);
-    let turned = recorded(&transcript.complete());
-    let last = ["diff", HEAD_SHA, workflow::BASE_SHA].map(str::to_owned);
+    let quoting = format!("# {diff}/dev/null\n{body}");
+    let live = quoting.split('\n').filter(|line| line.starts_with(diff));
+    assert_eq!(live.count(), 1, "one line starts with {diff:?}: {quoting}");
+    let made: Vec<String> = quoting
+        .split('\n')
+        .map(|line| match line.strip_prefix(diff) {
+            Some(rest) => format!(r#"git diff "$BASE_SHA" "$HEAD_SHA" > {rest}"#),
+            None => line.to_owned(),
+        })
+        .collect();
+    let (other, transcript) = fetch(&made.join("\n"), token);
+    assert_eq!(other.code, Some(0), "{}", other.stderr);
+    let mut moved = expected;
+    moved[3][1] = workflow::BASE_SHA.to_owned();
     assert_eq!(
-        (&turned[..3], turned[3..].to_vec()),
-        (&expected[..3], vec![last.to_vec()]),
-        "the record of a body that diffs the head against the merge base"
+        recorded(&transcript.complete()),
+        moved,
+        "the record of a body whose last call names the event's base"
     );
 
     let shown = format!(
