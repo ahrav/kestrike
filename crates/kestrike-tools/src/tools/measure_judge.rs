@@ -198,15 +198,18 @@ runs in, and a process with the right to mount there can put another list over t
 status name read below stands under the same trust. A
 relative name is walked from the working directory: fio-run refuses it where that directory
 stands on a mount of type proc in the list, and where the path the directory reports names
-another directory or another mount than the directory fio-run holds, by the mnt_id lines of both
-under /proc/self/fdinfo, as it does behind a mount put over that path. Beside
+another directory than the one fio-run holds, by device and inode, or another mount, by the
+mnt_id lines of the two held directories under /proc/self/fdinfo, as it does behind a mount put
+over that path. Beside
 the mount list, fio-run reads the SigIgn line of /proc/self/status, the mask of the signals the
 process ignores, which a parent passes on through exec, and refuses the run ahead of the creates
 where SIGCHLD is in that mask, since the kernel
 then reaps fio and fio's exit could not be read; it refuses the run as well where that name opens
 as no regular file on the device of /proc, where its text ends in no line feed, and where the
-line is absent, repeated or does not parse. It refuses the run too where the text's one Tgid
-line does not hold fio-run's own process id, as where another process's status stands at that
+text does not hold exactly one SigIgn line of one tab and exactly sixteen hexadecimal digits. It
+refuses the run too where the text does not hold exactly one Tgid line of one tab and a decimal
+number, or where that number is not fio-run's own process id, as where another process's status
+stands at that
 name or the procfs at /proc gives fio-run another id than its own. A failed
 start, a status other than 0, an end by a signal or a step refused ahead of the link publishes no
 receipt and exits 1, and fio-run writes nothing to
@@ -225,9 +228,10 @@ the job file, the output, the .part name and, where the signal arrives behind th
 receipt. The syncs ahead of the creates show that both directories take a sync; a file system
 that refuses a hard link is still met only behind fio's run. Where the publication is refused
 ahead of its link, by a failed write or sync of the staged receipt or by a .part name that names
-another file, is absent or is unread, fio-run reads --receipt once, and standard error says that
-the name is absent, names another file, is unread, or holds the staged file, complete, not
-written whole or written and not synced. fio starts in
+another file, is absent or is unread, fio-run looks --receipt up at most once: standard error
+says that the name is absent, names another file, is unread, or holds the staged file, complete,
+not written whole or written and not synced, or, where the staged file's handle gives no
+attributes, that what the name holds is unknown, with no lookup of the name. fio starts in
 fio-run's process group, and fio-run sends it no signal; fio's job processes can run in sessions
 of their own. A caller that ends a run starts fio-run in a process group of its own, ends that
 group and waits until no process of the run, fio's jobs included, uses DEVICE before DEVICE is
