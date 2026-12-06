@@ -2361,4 +2361,42 @@ fn a_failed_poll_a_stopping_driver_and_certified_work_left_in_staging_read_false
         (0, false),
         "behind a true pick, a stopping driver polls nothing and reads false"
     );
+
+    for detached in [false, true] {
+        SCRIPT.take();
+        let mut disk = SpdkDisk::<Scripted>::scripted(
+            &format!("scripted:drained-stopped-{detached}"),
+            limits(8),
+        );
+        submit_one(&mut disk, 0).unwrap();
+        assert_eq!(
+            drained_pick(&mut disk, 8),
+            (1, true),
+            "premise: a true pick"
+        );
+        assert_eq!(
+            (disk.quiesce(), disk.quiesce()),
+            (QuiesceStatus::Pending, QuiesceStatus::Stopped),
+            "premise: the stop is proved"
+        );
+        assert_eq!(
+            detached && disk.detach(&Unregistered::scripted()),
+            detached,
+            "premise: detached {detached}: the stopped driver detaches"
+        );
+        assert!(
+            disk.drained(),
+            "premise: detached {detached}: the word still reads the last pick's true"
+        );
+        let before = (native_polls(), polls());
+        assert_eq!(
+            (drained_pick(&mut disk, 8), (native_polls(), polls())),
+            ((0, false), before),
+            "detached {detached}: behind a true pick, a pick with room on a driver past its proved stop makes no native poll and reads false"
+        );
+        assert!(
+            detached || disk.detach(&Unregistered::scripted()),
+            "the stopped driver detaches"
+        );
+    }
 }

@@ -2146,3 +2146,28 @@ fn an_overdue_sample_below_the_floor_ends_no_stamped_command_and_the_floor_sampl
     );
     assert!(seen.2, "the device command stays in the table's custody");
 }
+
+#[test]
+fn the_reserving_doubles_word_reads_false_behind_a_pick_that_fails_at_a_latched_loss() {
+    use super::super::device::CompletionSink;
+    use super::super::volume_fixture::{BUFFER, device_with};
+    let (disk, control) = device_with(7, BUFFER);
+    let (mut disk, registry) = super::gate_fixture::reserving(disk);
+    let mut out = Vec::with_capacity(4);
+    disk.pick_completions(&mut CompletionSink::new(&mut out, 4));
+    assert!(
+        out.is_empty() && disk.drained(),
+        "premise: an empty pick primes the word true"
+    );
+    registry.borrow_mut().gone_at_pick = Some((control.clone(), true));
+    disk.pick_completions(&mut CompletionSink::new(&mut out, 4));
+    assert!(
+        registry.borrow().gone_at_pick.is_none() && disk.lost(),
+        "premise: the pick took the latched loss and returned at its failure"
+    );
+    assert_eq!(
+        (out.len(), disk.drained()),
+        (0, false),
+        "behind a true pick, a pick that fails at a latched loss reads the word false"
+    );
+}
