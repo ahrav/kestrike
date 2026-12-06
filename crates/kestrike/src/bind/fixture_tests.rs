@@ -335,8 +335,10 @@ fn a_child_held_before_its_exec_ends_where_its_gate_is_dropped_unwritten() {
 fn a_child_held_before_its_exec_fails_its_spawn_where_its_gate_stays_unwritten_past_the_watch() {
     let id = "bind::fixture_tests::a_child_held_before_its_exec_fails_its_spawn_where_its_gate_stays_unwritten_past_the_watch";
     crate::exact_child::run(id, Duration::from_secs(60), || {
+        let began = Instant::now();
         let (spawner, pid, release) = held_within(id, HeldSpawn::Status, BRIEF, LET_IN);
         let spawned = spawn_ended(id, spawner, Some(pid), LET_IN);
+        let took = began.elapsed();
         drop(release);
         let spawned =
             spawned.unwrap_or_else(|left| panic!("the gate stays open and unwritten, and {left}"));
@@ -345,6 +347,10 @@ fn a_child_held_before_its_exec_fails_its_spawn_where_its_gate_stays_unwritten_p
             refused,
             Some(libc::ETIMEDOUT),
             "the hook did not end at its watch of {BRIEF:?}: {spawned:?}"
+        );
+        assert!(
+            took >= BRIEF,
+            "the spawn failed {took:?} after the helper's call, ahead of its watch of {BRIEF:?}"
         );
         assert_eq!(*spawn_quiet(), 0);
     });
