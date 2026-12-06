@@ -9,7 +9,7 @@
 | Applies to / excludes | The change that gives `HostGate`, `StandbyGate` and `OperatorRelease` a production constructor, ships an owner process and its supervisor, and lets the reconciler service actuate; and a change that gives an ungated pairing write a caller outside the zone loop's actuation, an operator's retire command among them. The ungated pairing writes are the four that take no gate and take a volume and a shard from their caller as separate inputs: `Reconciler::retire`, `Reconciler::retire_spare`, `Reconciler::add_spare` and `Reconciler::create_shard` (step 8). Excludes the readiness gates of `verification/readiness/failover.json`, which `bash scripts/tool.sh readiness judge` judges through `judge` of `crates/kestrike-tools/src/readiness/receipt.rs`. |
 | Entry conditions | A change that opens one of the gates, or that gives an ungated pairing write a caller outside the zone loop's actuation, is proposed. |
 | Global abort | Any step below fails or reads `TBD - BLOCKS EXECUTION`: the gate stays closed, and no caller of an ungated pairing write outside the zone loop's actuation ships. |
-| Required access | The proposed change, the fleet's deployment configuration, `{config}` and `{directory_file}` of each zone, and `{report_viewer}`. The release descriptor, the executable of each digest and the command that prints a release's listed sets and a build's declared set, which step 11 reads, and their access: `TBD - BLOCKS EXECUTION`. Each listed host's launch record, which step 11 reads and `{approver}` reads again at step 13's signature, and its access: `TBD - BLOCKS EXECUTION`. The reads of step 12 on each host that runs an owner process (its architecture, its clock daemon's package and running executable, and the preflight's three reads), and the reread of each host's architecture, its daemon's running executable digest, its order of starts and the configured clock contract that `{approver}` makes at step 13's signature, and their access: `TBD - BLOCKS EXECUTION`. The owner reader's own reading behind its construction, and each host's time source with its leap-second policy, which step 12 reads, and their access: `TBD - BLOCKS EXECUTION`. |
+| Required access | The proposed change, the fleet's deployment configuration, `{config}` and `{directory_file}` of each zone, and `{report_viewer}`. The release descriptor, the executable of each digest and the command that prints a release's listed sets and a build's declared set, which step 11 reads, and their access: `TBD - BLOCKS EXECUTION`. Each listed host's launch record, which step 11 reads and `{approver}` reads again at step 13's signature, and its access: `TBD - BLOCKS EXECUTION`. The reads of step 12 on each host that runs an owner process (its architecture, its clock daemon's package and running executable, and the preflight's three reads), and the reread of each host's architecture, its daemon's running executable digest, its order of starts and the configured clock contract that `{approver}` makes at step 13's signature, and their access: `TBD - BLOCKS EXECUTION`. The owner reader's own reading behind its construction, each host's time source with its leap-second policy, and the deployment's records of the contract in effect when each retained checkpoint or suffix was written, which step 12 reads, and their access: `TBD - BLOCKS EXECUTION`. |
 | Decision authority | `{escalation_owner}` approves; `{approver}` checks each step's evidence. |
 | Highest effect and overlays | IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED (step 13, the decision to open the gate) |
 | Execution ownership | `{runbook_owner}` executes; `{approver}` checks. |
@@ -499,8 +499,9 @@ and approvals.
   starts the daemon and the cache's process; the segment and marker paths, the scale, the read attempts and the
   suspend-bracket limit that the change's owner passes to `SegmentV2::open`, whose default paths are
   `DEFAULT_SEGMENT` and `DEFAULT_MARKER`, and the user the cache's process runs under; the host's time source
-  with its leap-second policy; and the clock contract the change configures (`ClockContract`) on each host that
-  writes a shard's checkpoint or suffix and on each host that can recover it by a restart or a takeover.
+  with its leap-second policy; the clock contract the change configures (`ClockContract`) on each host that
+  writes a shard's checkpoint or suffix and on each host that can recover it by a restart or a takeover; and the
+  deployment's records of the contract in effect when each retained checkpoint or suffix was written.
 - **Action:** confirm on each host the order of starts, the three reads of the preflight, the owner reader's own
   reading, the one contract and its architecture's bullet below. A warm restart loads saved state only under a
   trusted reading of the bounded-clock daemon's segment. The warm stage takes one reading and, where no earlier
@@ -519,8 +520,9 @@ and approvals.
   or suffix was written equals the one each host that can recover it configures; that every host that writes a
   shard's checkpoint or suffix and every host that can recover it, by a restart or a takeover, configures one
   `ClockContract`; and that each host's time source and its leap-second policy follow that contract's scale. Where
-  that evidence is missing or two contracts differ, the gate stays closed. The read of a host's time source and
-  its leap-second policy: `TBD - BLOCKS EXECUTION`.
+  that evidence is missing or two contracts differ, the gate stays closed. No read of the preflight shows this
+  agreement: a trusted reading inside the contract's width says nothing of the scale the host's time source
+  follows. The read of a host's time source and its leap-second policy: `TBD - BLOCKS EXECUTION`.
 
   The order of starts: the daemon starts before the cache's process constructs its reader (`SegmentV2::open`).
   A segment (by default `DEFAULT_SEGMENT`) or a marker device (by default `DEFAULT_MARKER`) that the reader cannot
