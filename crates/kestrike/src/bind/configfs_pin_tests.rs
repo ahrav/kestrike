@@ -509,6 +509,36 @@ fn a_stack_listed_with_its_top_record_first_plants_the_top_record_s_mount_id() {
 }
 
 #[test]
+fn a_cover_of_a_judged_listing_in_the_second_table_alone_refuses_with_its_label() {
+    let rows = [
+        ("/sys/class/rnbd-server", "rnbd"),
+        ("/sys/bus/xen-backend", "xen-backends"),
+        ("/proc/kallsyms", "layouts"),
+        ("/proc/1234", "processes"),
+    ];
+    for (cover, label) in rows {
+        let covered = format!("{TABLE}tmpfs {cover} tmpfs rw 0 0\n");
+        let first = Fixture::new(4096);
+        first.mounts(&covered);
+        assert_eq!(
+            first.host.check_unused("nvme1n1").map(drop),
+            Err(IdentityError::Unverifiable(label)),
+            "premise: the first table lists a tmpfs at {cover}"
+        );
+        assert_eq!(
+            checked_with_a_second_table(&covered),
+            Err(IdentityError::Unverifiable(label)),
+            "the second table alone lists a tmpfs at {cover}"
+        );
+    }
+    assert_eq!(
+        checked_with_a_second_table(&format!("{TABLE}tmpfs /mnt tmpfs rw 0 0\n")),
+        Ok(()),
+        "control: the second table alone lists a tmpfs off every judged path"
+    );
+}
+
+#[test]
 fn a_second_table_that_gives_a_held_mount_id_to_another_type_refuses() {
     assert_eq!(
         checked_with_a_second_table(TABLE),

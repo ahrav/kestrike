@@ -17,7 +17,7 @@
 //! driver writes refer to the kernel object the sysfs resolution named.
 
 use std::borrow::Cow;
-use std::cell::{Cell, OnceCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::BTreeSet;
 use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fmt;
@@ -685,7 +685,7 @@ impl Host {
         let unreadable = |_| IdentityError::Unverifiable("mounts");
         let text = self.mount_table().map_err(unreadable)?;
         let mounts = Mounts::of(&text, self).map_err(unreadable)?;
-        let shown = |entry: &Path| self.shown(&mounts, entry).ok().and_then(Self::read);
+        let shown = |entry: &Path| self.judged(&mounts, "dev", entry).ok().and_then(Self::read);
         let number = shown(&self.sys.join("class/block").join(namespace).join("dev"))
             .as_deref()
             .and_then(device_number)
@@ -698,7 +698,9 @@ impl Host {
             .collect::<Option<_>>()
             .ok_or(IdentityError::Unverifiable("devices"))?;
         let configfs = self.configfs_reached(&mounts)?;
-        let swaps = shown(&self.proc.join("swaps")).ok_or(IdentityError::Unverifiable("swaps"))?;
+        let swaps = (self.judged(&mounts, "swaps", &self.proc.join("swaps")).ok())
+            .and_then(Self::read)
+            .ok_or(IdentityError::Unverifiable("swaps"))?;
         // A use handed between a descriptor and a loop device while the walk
         // runs is in one of the two loop readings: a loop device configured
         // before the walk read the descriptor's table is in the second, one
@@ -718,7 +720,7 @@ impl Host {
         let symbols = self.proc.join("kallsyms");
         // A mount over the symbol table shows its own text, which can lack
         // the symbols of a driver the kernel's image holds.
-        let uncovered = || match self.shown(&mounts, &symbols) {
+        let uncovered = || match self.judged(&mounts, "layouts", &symbols) {
             Ok(_) => Ok(()),
             Err(_) => Err(IdentityError::Unverifiable("layouts")),
         };
@@ -787,7 +789,9 @@ impl Host {
                         } else {
                             block.join(device).join("holders")
                         };
-                        let listed = self.shown(&mounts, &holders).and_then(fs::read_dir);
+                        let listed = self
+                            .judged(&mounts, "holders", &holders)
+                            .and_then(fs::read_dir);
                         match listed.map(|mut entries| entries.next()) {
                             Ok(None) => Ok(false),
                             Ok(Some(Ok(_))) => Ok(true),
@@ -809,7 +813,10 @@ impl Host {
             // table, so one of them under a mount is no evidence.
             let walked = ["sys/kernel/osrelease", "loadavg", "uptime", "stat"];
             if self.process_covered(&mounts)
-                || (walked.iter()).any(|read| self.shown(&mounts, &self.proc.join(read)).is_err())
+                || (walked.iter()).any(|read| {
+                    self.judged(&mounts, "processes", &self.proc.join(read))
+                        .is_err()
+                })
             {
                 return Err(IdentityError::Unverifiable("processes"));
             }
@@ -942,7 +949,7 @@ impl Host {
                     return Err(IdentityError::Unverifiable(use_));
                 }
             }
-            self.configfs_kept(&configfs)?;
+            self.configfs_kept(&mounts, &configfs)?;
             // The walk matched only the nodes resolved before it. A process that
             // moved its use to a partition added since then, under a new name or
             // under a listed name after that partition was deleted, held a
@@ -1001,7 +1008,7 @@ impl Host {
         block: &Path,
         namespace: &str,
     ) -> Result<Vec<String>, IdentityError> {
-        let entries: Vec<_> = (self.shown(mounts, block))
+        let entries: Vec<_> = (self.judged(mounts, "partitions", block))
             .and_then(fs::read_dir)
             .and_then(|entries| entries.map(|entry| Ok(entry?.file_name())).collect())
             .map_err(|_| IdentityError::Unverifiable("partitions"))?;
@@ -1053,7 +1060,10 @@ impl Host {
     fn xen_backend_pass(&self, mounts: &Mounts<'_>) -> Result<Vec<(u32, u32)>, IdentityError> {
         let unverifiable = || IdentityError::Unverifiable("xen-backends");
         let listing = self.sys.join("bus/xen-backend/devices");
-        let entries = match self.shown(mounts, &listing).and_then(fs::read_dir) {
+        let entries = match self
+            .judged(mounts, "xen-backends", &listing)
+            .and_then(fs::read_dir)
+        {
             Ok(entries) => entries,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(_) => return Err(unverifiable()),
@@ -1065,7 +1075,7 @@ impl Host {
                 continue;
             }
             let device = entry.path().join("physical_device");
-            let text = (self.shown(mounts, &device).ok())
+            let text = (self.judged(mounts, "xen-backends", &device).ok())
                 .and_then(Self::read)
                 .ok_or_else(unverifiable)?;
             let (major, minor) = text.trim().split_once(':').ok_or_else(unverifiable)?;
@@ -1144,7 +1154,7 @@ impl Host {
     ) -> Result<(T, u64), IdentityError> {
         let counter = self.sys.join("kernel/uevent_seqnum");
         let sequence = || {
-            (self.shown(mounts, &counter).ok())
+            (self.judged(mounts, what, &counter).ok())
                 .and_then(Self::read)
                 .and_then(|text| text.parse::<u64>().ok())
                 .ok_or(IdentityError::Unverifiable(what))
@@ -1184,7 +1194,7 @@ impl Host {
         let unverifiable = |_| IdentityError::Unverifiable("loops");
         let listing = self.sys.join("block");
         let mut backing = Vec::new();
-        let devices = (self.shown(mounts, &listing))
+        let devices = (self.judged(mounts, "loops", &listing))
             .and_then(fs::read_dir)
             .map_err(unverifiable)?;
         for entry in devices {
@@ -1195,7 +1205,10 @@ impl Host {
             let file = entry.path().join("loop/backing_file");
             // A cover is no absence: under one the entry can be missing
             // while the kernel keeps the loop device configured.
-            match self.shown(mounts, &file).and_then(fs::read_to_string) {
+            match self
+                .judged(mounts, "loops", &file)
+                .and_then(fs::read_to_string)
+            {
                 Ok(path) => {
                     // Only the last newline is the kernel's; one before it is the path's.
                     let path = path.strip_suffix('\n').unwrap_or(&path).to_owned();
@@ -1454,7 +1467,7 @@ impl Host {
         // A mount at or above a directory shows its own entries there, and
         // one at a LUN's `file` its own text, so each legacy listing and
         // each legacy LUN's `file` is read only where no mount covers it.
-        let uncovered = |path: PathBuf| match self.shown(mounts, &path) {
+        let uncovered = |path: PathBuf| match self.judged(mounts, "gadgets", &path) {
             Ok(_) => Ok(path),
             Err(_) => Err(unverifiable()),
         };
@@ -1703,7 +1716,8 @@ impl Host {
             Some(_) => listed.iter().any(|&(_, _, covered)| !covered),
             None => {
                 let filesystems = self.proc.join("filesystems");
-                let kernel = (self.shown(mounts, &filesystems).ok()).and_then(Self::read);
+                let kernel =
+                    (self.judged(mounts, "configfs", &filesystems).ok()).and_then(Self::read);
                 // Each line is a file system's name after `nodev` or an empty field.
                 let named = |line: &str| line.split('\t').nth(1) == Some("configfs");
                 kernel.is_some_and(|kernel| !kernel.lines().any(named))
@@ -1768,6 +1782,8 @@ impl Host {
     /// directory. `configfs_chosen` rejects directories containing nested
     /// mounts. From its open on, a held descriptor keeps its mount's ID from
     /// reuse, so the ID names the held mount in the table read here.
+    /// `configfs_kept` then passes each entry recorded in `first` through
+    /// [`shown`](Self::shown) under the reread table.
     ///
     /// # Errors
     ///
@@ -1775,11 +1791,24 @@ impl Host {
     /// and `Unverifiable("configfs")` when the pairs differ, when
     /// [`aliased`](Self::aliased) returns false for a pin, or when
     /// [`configfs_chosen`](Self::configfs_chosen) refuses the table.
-    fn configfs_kept(&self, pinned: &[Pinned]) -> Result<(), IdentityError> {
+    /// `Unverifiable` with an entry's recorded label when the reread table
+    /// covers the entry, and `Unverifiable("processes")` when
+    /// [`process_covered`](Self::process_covered) returns true for the
+    /// reread table.
+    fn configfs_kept(&self, first: &Mounts<'_>, pinned: &[Pinned]) -> Result<(), IdentityError> {
         let unreadable = |_| IdentityError::Unverifiable("mounts");
         let text = self.mount_table().map_err(unreadable)?;
         let mounts = Mounts::of(&text, self).map_err(unreadable)?;
         self.configfs_chosen(&mounts, Some(pinned))?;
+        let mut judged = first.judged.take();
+        judged.sort_unstable();
+        judged.dedup();
+        for (entry, what) in judged {
+            (self.shown(&mounts, &entry)).map_err(|_| IdentityError::Unverifiable(what))?;
+        }
+        if self.process_covered(&mounts) {
+            return Err(IdentityError::Unverifiable("processes"));
+        }
         let aliased = pinned.iter().all(|pin| {
             let alias = (pin.id).map_or(pin.path.parent(), |_| Some(&pin.path));
             alias.is_some_and(|alias| self.aliased(alias, &pin.held, pin.id))
@@ -1987,6 +2016,7 @@ impl Host {
     /// `entry`, so a caller that reads `NotFound` as absence does not read
     /// a cover as one.
     pub(super) fn shown<'a>(&self, mounts: &Mounts<'_>, entry: &'a Path) -> io::Result<&'a Path> {
+        (mounts.judged.borrow_mut()).push((entry.to_owned(), "mounts"));
         let debug = self.sys.join("kernel/debug");
         let covered = if entry.starts_with(&self.proc) {
             self.procfs_covered(mounts, entry)
@@ -2001,6 +2031,19 @@ impl Host {
         } else {
             Ok(entry)
         }
+    }
+
+    fn judged<'a>(
+        &self,
+        mounts: &Mounts<'_>,
+        what: &'static str,
+        entry: &'a Path,
+    ) -> io::Result<&'a Path> {
+        let shown = self.shown(mounts, entry);
+        if let Some(last) = mounts.judged.borrow_mut().last_mut() {
+            last.1 = what;
+        }
+        shown
     }
 
     /// `shown_link` judges a link that leads outside `proc`, such as a
@@ -2243,7 +2286,7 @@ impl Host {
         let registered = controller.join(generic);
         let mut entries = vec![controller];
         match self
-            .shown(mounts, &registered)
+            .judged(mounts, "devices", &registered)
             .and_then(fs::symlink_metadata)
         {
             Ok(_) => entries.push(registered),
@@ -2252,7 +2295,7 @@ impl Host {
         }
         let identified = |entry: &PathBuf| -> Option<Node> {
             let number = entry.join("dev");
-            let number = self.shown(mounts, &number).ok()?;
+            let number = self.judged(mounts, "devices", &number).ok()?;
             // A fixture's devices are regular files, identified at the
             // path under `dev` that carries the sysfs entry's name.
             #[cfg(test)]
@@ -2383,7 +2426,7 @@ impl Host {
     fn loop_record(&self, mounts: &Mounts<'_>, name: &OsStr) -> Option<Node> {
         let path = self.dev.join(name);
         let number = self.sys.join("block").join(name).join("dev");
-        let number = self.shown(mounts, &number).ok()?;
+        let number = self.judged(mounts, "loops", &number).ok()?;
         #[cfg(test)]
         if self.file_nodes {
             return Self::node(&path);
@@ -2448,8 +2491,8 @@ impl Host {
     fn layout_module_idle(&self, mounts: &Mounts<'_>) -> Result<bool, IdentityError> {
         let module = self.sys.join("module/blocklayoutdriver");
         let count = module.join("refcnt");
-        let count =
-            (self.shown(mounts, &count)).map_err(|_| IdentityError::Unverifiable("layouts"))?;
+        let count = (self.judged(mounts, "layouts", &count))
+            .map_err(|_| IdentityError::Unverifiable("layouts"))?;
         if matches!(fs::symlink_metadata(&module), Err(error) if error.kind() == io::ErrorKind::NotFound)
         {
             return Ok(false);
@@ -2492,8 +2535,8 @@ impl Host {
     fn rnbd_exports(&self, mounts: &Mounts<'_>) -> Result<Vec<OsString>, IdentityError> {
         let unverifiable = |_| IdentityError::Unverifiable("rnbd");
         let listing = self.sys.join("class/rnbd-server/ctl/devices");
-        let listing =
-            (self.shown(mounts, &listing)).map_err(|_| IdentityError::Unverifiable("rnbd"))?;
+        let listing = (self.judged(mounts, "rnbd", &listing))
+            .map_err(|_| IdentityError::Unverifiable("rnbd"))?;
         let reading = || -> Result<BTreeSet<OsString>, IdentityError> {
             match fs::read_dir(listing) {
                 Ok(entries) => entries
@@ -2987,6 +3030,9 @@ pub(super) struct Mounts<'a> {
     /// that root, each resolved at its first use. `None` caches a failed
     /// resolution or containment check.
     bases: [OnceCell<Option<PathBuf>>; 3],
+    /// Each entry [`Host::shown`] judged under this table, with the label
+    /// [`Host::judged`] recorded for it or `mounts`.
+    judged: RefCell<Vec<(PathBuf, &'static str)>>,
 }
 
 impl<'a> Mounts<'a> {
@@ -3017,6 +3063,7 @@ impl<'a> Mounts<'a> {
             links,
             root_holders: Vec::new(),
             bases: Default::default(),
+            judged: RefCell::default(),
         };
         let count = mounts.table.len();
         let (mut walked, mut done) = (vec![false; count], vec![false; count]);
