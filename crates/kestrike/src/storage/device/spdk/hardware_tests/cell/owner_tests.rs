@@ -8862,7 +8862,6 @@ pub(super) fn staged_mode(path: &std::path::Path) -> Option<u32> {
         .map(|meta| meta.mode() & 0o7777)
 }
 
-/// Under a set-group-ID parent, first installation starts with a mode 0700 staging directory and an absent device path. On EIO, cleanup removes the staging directory, leaves the device path absent, and releases the parent lock. The next clean stop removes the current process's empty mode 02700 staging directory, preserves entries at other processes' staging paths, and installs the authorized device directory at mode 0700. The first open after successful installation is warm. A file at the current process's staging path or another creator's lock on the parent causes clean stop to fail with `owner-authorization` before publication.
 #[test]
 fn a_first_creation_cut_ahead_of_its_installation_leaves_no_device_directory_and_the_next_tenure_creates_it()
  {
