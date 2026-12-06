@@ -450,7 +450,8 @@ and approvals.
   digest, the format list, a directory version, a reported digest, the deployment revision, the change's code or
   a process binding before step 12 is signed
   takes this step again, and step 12 decides on the new record; an entry whose digest and set are unchanged keeps
-  its comparison. At the signature of step 12, `{approver}` confirms from current launch evidence, the read of
+  its comparison with its artifact, and its comparison with the target where the target's digest and set are
+  unchanged too. At the signature of step 12, `{approver}` confirms from current launch evidence, the read of
   each listed host's launch record made again then, that each
   recorded binding still holds and that no process that reads or writes a format family runs on a listed host
   beyond those the record lists: a changed binding or a process beyond the record's takes this step again, also
@@ -466,8 +467,9 @@ and approvals.
   that release is installed). A release whose every entry matches lifts no other step's block.
 - **Expected invariant:** the release lists one format set for the target and for each digest a zone host may
   still report, in one entry or in several entries with equal sets, every listed set equals the declared set of
-  the artifact with its digest in every family, and every process of a host that reads or writes a format family
-  runs a build as the action states.
+  the artifact with its digest in every family, every process of a host that reads or writes a format family
+  runs a build as the action states, and the build with each digest a zone host may still report and the
+  release's target are compatible in both directions (`rollout::compatible`).
 - **Timeout:** none.
 - **Deviation:** the change names no release; a listed host's deployment record cannot be read, or a host on
   which a build that seals a host report has run shows no readable build digest; the change does not show that
@@ -476,9 +478,9 @@ and approvals.
   digest cannot be obtained, or the SHA-256 computed over it differs from that digest; an entry is missing for
   the target or for a digest a zone host may still report; a digest is listed more than once with unequal sets;
   an artifact's declaration cannot be read; a listed set differs from the artifact's declared set in any
-  family, a family that only one of the two holds among them; or the build with a digest a zone host may still
-  report, the build a host's deployment starts there to seal its first report among them, and the release's
-  target fail `rollout::compatible` in either direction: the gate stays closed.
+  family, a family that only one of the two holds among them; or a build with a digest a zone host may still
+  report, the build a host's deployment starts on that host to seal its first report among them, fails
+  `rollout::compatible` with the release's target in either direction: the gate stays closed.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the release id, its target digest and its whole format list as read; each zone's directory
@@ -495,7 +497,7 @@ and approvals.
 - **Effect:** IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED
 - **Precondition:** steps 1 to 11 hold with evidence.
 - **Target proof:** the change's commit, and the launch record of each host step 11 lists, read again at the
-  signature.
+  signature as step 11's Target proof reads it.
 - **Action:** `{escalation_owner}` decides whether the change ships; `{approver}` makes both halves of step 11's
   recheck from current launch evidence, that each recorded binding still holds and that no process that reads or
   writes a format family runs on a listed host beyond those the record lists, and signs the record only where
