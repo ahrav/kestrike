@@ -540,11 +540,15 @@ impl<'c, 'a, S: Seam, F: Files> Controller<'c, 'a, S, F> {
             match publish(files, &injection, OsStr::new(&file), data) {
                 Ok(()) => {
                     written.push(name);
+                    may_stand.retain(|listed| *listed != name);
                     Ok(())
                 }
                 Err(unwritten) => {
                     if unwritten.stands() {
                         written.push(name);
+                    }
+                    if unwritten.linked() {
+                        may_stand.retain(|listed| *listed != name);
                     }
                     if matches!(unwritten, Unwritten::MayStand { .. }) {
                         may_stand.push(name);

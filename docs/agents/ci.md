@@ -2062,11 +2062,12 @@ covers a change made outside the controller. `seal --operator F --evidence DIR`,
 has ended and every collection named in `DIR/coverage.json` is in DIR, writes
 `collected.json`: the SHA-256 of `coverage.json`, of each collected file and
 of each mark under `injection/`, dated by the wall clock at its start, and prints the mark's own SHA-256,
-also for a mark it linked whose sync then failed (exit 1), since that mark
-stands or may stand again after a crash, and for a mark whose link's outcome is
+also for a mark it linked whose sync then failed (exit 1), whether that mark is
+removed with the removal synced, removed with the removal unsynced or left
+standing, and for a mark whose link's outcome is
 unknown (exit 1, on the line
-`host-stop-controller: the mark that may stand: injection/collected.json sha256 <digest>`),
-where it is the digest of the bytes the seal passed to its link. It makes no AWS call. It lists DIR, `records/` and `injection/` as the judge
+`host-stop-controller: the mark that may stand: injection/collected.json sha256 <digest>`):
+in each the digest is of the bytes the seal passed to its link, and the error's sentence names which outcome holds. It makes no AWS call. It lists DIR, `records/` and `injection/` as the judge
 does and refuses an entry outside the layout before it reads any file but
 `package.json`. It reads each file relative to the descriptor of its
 directory, following no link, syncs each file and reads it again past the

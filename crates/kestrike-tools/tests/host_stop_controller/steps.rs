@@ -35,6 +35,7 @@ pub(crate) enum Step<'p> {
     Link(&'p OsStr),
     /// The look at this name after a link to it returned an error.
     Standing(&'p OsStr),
+    LinkCount,
     Unlink(&'p OsStr),
     /// The `flock` of the directory open on this file, before the lock is attempted.
     TryLock(&'p File),
@@ -191,6 +192,11 @@ impl Files for Steps {
     fn standing(&self, directory: &File, created: FileId, name: &OsStr) -> io::Result<Standing> {
         self.enter(&Step::Standing(name))?;
         Disk.standing(directory, created, name)
+    }
+
+    fn link_count(&self, file: &File) -> io::Result<u64> {
+        self.enter(&Step::LinkCount)?;
+        Disk.link_count(file)
     }
 
     fn unlink(&self, directory: &File, name: &OsStr) -> io::Result<()> {

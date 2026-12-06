@@ -527,6 +527,87 @@ fn a_final_stopped_mark_that_may_stand_is_named_so_by_the_abort_paths_write() {
             "made {made}: {detail}"
         );
     }
+
+    let mut case = Case::new("run-stopped-removed");
+    let (mut linked, mut failed) = (0, false);
+    case.plant(Box::new(move |_, step| {
+        if links(step, "stopped.json") {
+            linked += 1;
+        }
+        (linked == 2 && !failed && matches!(step, Step::Fsync(_))).then(|| {
+            failed = true;
+            std::io::Error::from_raw_os_error(libc::EIO)
+        })
+    }));
+    unmade(&case, "stopped.json", libc::EIO);
+    look_fails(&case, "stopped.json");
+    assert_eq!(case.run(), 1, "{}", case.output());
+    let mark = case.evidence.join("injection/stopped.json");
+    assert_eq!(
+        case.stderr(),
+        format!(
+            "host-stop-controller: {}\nhost-stop-controller: stopped.json is unwritten: \
+             Unwritten: {} cannot be synced, so the mark is removed: Input/output error\n",
+            may_stand(&mark, EIO, DENIED),
+            mark.display()
+        )
+    );
+    assert_eq!(names(&case), ["abort", "roles", "stop"]);
+}
+
+#[test]
+fn abort_json_stands_at_the_first_stream_write_behind_a_mark_that_may_stand() {
+    for name in ["stop.json", "stopped.json"] {
+        let mut case = Case::new("run-abort-first");
+        let looked = looks(&case, name);
+        made_then_fails(&case, name, libc::EIO);
+        look_fails(&case, name);
+        let held: Rc<RefCell<Option<Vec<String>>>> = Rc::default();
+        let (seen, injection) = (Rc::clone(&held), case.evidence.join("injection"));
+        case.writes = Some(Rc::new(move |_| {
+            if looked.get() >= 1 && seen.borrow().is_none() {
+                *seen.borrow_mut() = Some(listing(&injection));
+            }
+            None
+        }));
+        assert_eq!(case.run(), 1, "{name}: {}", case.output());
+        let first = held.borrow().clone().expect("a stream was written");
+        assert!(
+            first.contains(&"abort.json".to_owned()),
+            "{name}: {first:?}"
+        );
+    }
+}
+
+#[test]
+fn a_seal_beside_another_file_whose_link_count_cannot_be_read_may_stand_and_exits_1() {
+    let mut case = Case::new("seal-other-uncounted");
+    let root = case.restored_copy();
+    case.advance_to(window_end().0 + 30.0);
+    let passed = synced_before_the_link(&case);
+    let (mark, mut planted) = (root.join("injection/collected.json"), false);
+    let other = mark.clone();
+    case.plant(Box::new(move |_, step| {
+        if !planted && links(step, "collected.json") {
+            planted = true;
+            fs::write(&other, b"another writer's seal\n").expect("the other file is made");
+        }
+        None
+    }));
+    case.fail_once(libc::ESTALE, |step| matches!(step, Step::LinkCount));
+    let at = case.lengths();
+    assert_eq!(case.seal_at(&root), 1, "{}", case.output());
+    let (out, err) = case.since(at);
+    let sha = passed.borrow().clone().expect("the seal synced its mark");
+    assert_eq!(
+        err,
+        format!(
+            "host-stop-controller: {}\n",
+            may_stand(&mark, "File exists", "Stale file handle")
+        )
+    );
+    assert_eq!(out, may_stand_digest(&sha));
+    assert_eq!(fs::read(&mark).expect("reads"), b"another writer's seal\n");
 }
 
 /// An evidence path of about 3,950 bytes puts the words `may stand` past the abort detail's cap of

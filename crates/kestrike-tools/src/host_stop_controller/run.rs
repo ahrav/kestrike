@@ -208,12 +208,7 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
             }
         };
         if self.written.contains(&"roles") {
-            // The abort mark caps its detail at `DETAIL_MAX` characters, which a long evidence path
-            // can reach inside the sentence, so standard error takes the sentence whole.
-            if let Some(sentence) = may_stand {
-                self.cx.say(Stream::Err, &text!(TOOL, sentence));
-            }
-            let code = self.abort(cause, guardrail, &detail);
+            let code = self.abort(cause, guardrail, &detail, may_stand);
             drop(held);
             return Ok(code);
         }
@@ -632,7 +627,13 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
     /// lone surrogate has no UTF-8 form, which the mark's layout requires; the cut can end inside an
     /// escape. The escape reads at most [`DETAIL_MAX`] code points of the detail. It makes no call
     /// that changes an instance; returns 1.
-    fn abort(&mut self, cause: &'static str, guardrail: Option<Text>, detail: &Text) -> u8 {
+    fn abort(
+        &mut self,
+        cause: &'static str,
+        guardrail: Option<Text>,
+        detail: &Text,
+        may_stand: Option<Text>,
+    ) -> u8 {
         self.deadline = None;
         let mut text = if !self.sent {
             Text::from("no stop request was sent")
@@ -672,12 +673,23 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         mark.insert("time", Value::Float(time));
         mark.insert("detail", Value::String(cut.clone()));
         let mark = Value::Object(mark);
-        self.abort_mark("abort", &mark);
+        if let Some(line) = self.abort_mark("abort", &mark) {
+            self.cx.say(Stream::Err, &line);
+        }
+        let mut retried = None;
         if let Some(shown) = self.shown.clone()
             && self.written.contains(&"abort")
             && !self.written.contains(&"stopped")
         {
-            self.abort_mark("stopped", &shown);
+            retried = self.abort_mark("stopped", &shown);
+        }
+        // The abort mark caps its detail at `DETAIL_MAX` characters, which a long evidence path
+        // can reach inside the sentence, so standard error takes the sentence whole.
+        if let Some(sentence) = may_stand {
+            self.cx.say(Stream::Err, &text!(TOOL, sentence));
+        }
+        if let Some(line) = retried {
+            self.cx.say(Stream::Err, &line);
         }
         let mut line = Text::from(format!("{TOOL}aborted on {cause}"));
         if let Some(guardrail) = &guardrail {
@@ -714,17 +726,15 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
 }
 
 impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
-    /// Writes the mark `name` in the abort path, and prints on standard error a line that says it
+    /// Writes the mark `name` in the abort path, and returns the line for standard error that says it
     /// stands with its durability unknown, may stand or is unwritten when the write fails or
     /// panics. For a mark absent from `self.written`, the line says `may stand` if this write or
     /// an earlier write of the same mark in this run ended with a link of unknown outcome. A write
     /// that panics inside its hold leaves the record unheld.
-    fn abort_mark(&mut self, name: &'static str, value: &Value) {
+    fn abort_mark(&mut self, name: &'static str, value: &Value) -> Option<Text> {
         let wrote = caught(|| self.mark(name, value));
         self.cx.record.end_hold();
-        let Err(halt) = wrote else {
-            return;
-        };
+        let halt = wrote.err()?;
         let standing = if self.written.contains(&name) {
             "stands with its durability unknown"
         } else if self.may_stand.contains(&name) {
@@ -735,7 +745,7 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         let failed = halt_text(halt);
         let mut line = Text::from(format!("{TOOL}{name}.json {standing}: "));
         line.push_text(&failed);
-        self.cx.say(Stream::Err, &line);
+        Some(line)
     }
 }
 

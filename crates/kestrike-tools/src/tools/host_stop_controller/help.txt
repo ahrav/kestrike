@@ -109,9 +109,10 @@ with `; restoration steps sha256 ` and the SHA-256 of the restoration steps text
 `stopped.json` when the stop was shown, `abort.json` counts as written and no `stopped.json` of this run counts yet. A
 write of either mark that fails is named on standard error, as unwritten, as standing with its durability unknown or as
 a mark that may stand, and the run still exits 1, so exit 1 alone does not say which
-of the two stands. A `stop.json` or a final `stopped.json` that may stand takes the run onto the abort path with its
-whole sentence on standard error, since the detail is cut to its length; the abort path then makes its own write of
-`stopped.json` under the rule above and names a failure of that write as a mark that may stand. A lone surrogate in the
+of the two stands. A `stop.json` or a final `stopped.json` that may stand takes the run onto the abort path, which
+writes `abort.json` and makes its own write of `stopped.json` under the rule above before it prints that mark's whole
+sentence on standard error, since the detail is cut to its length; a failure of that second write is named behind the
+sentence, as a mark that may stand unless the second write confirmed its link. A lone surrogate in the
 detail's text, from a reply's field or a byte of DIR with no UTF-8 form, is
 written as the six characters `\udXXX` before the detail is cut to its length. It reads the target's status once when a
 request may have left, prints that read and GD-2's restoration steps from the catalog, and exits 1. It sends no call
@@ -191,9 +192,11 @@ same descriptor with `O_DIRECT` set, which asks for a read past the page cache, 
 DIR, before the mark. It
 writes `collected.json` {time, files}: `time` the wall clock read at its start, at or after the run window's end, and
 `files` the SHA-256 of `coverage.json`, of each collected file and of each mark that stands in `injection/`, the bytes
-as it read them; it prints the mark's own SHA-256, also (exit 1) for a mark it linked whose sync then failed, which
-stands or may stand again after a crash, and for a mark that may stand behind a link of unknown outcome. The printed
-digest is of the bytes this seal passed to its link and does not show that the mark stands. The judge
+as it read them; it prints the mark's own SHA-256, also (exit 1) for a mark it linked whose sync then failed, whether
+that mark is removed with the removal synced, removed with the removal unsynced or left standing, and for a mark that
+may stand behind a link of unknown outcome. In each of these the printed
+digest is of the bytes this seal passed to its link, the error's sentence names which of them holds, and the digest
+does not show that the mark stands. The judge
 refuses a file whose bytes differ from the digest the seal names for it, a named file
 that is missing and a mark the seal does not name (a restoration dated at or after the run window's end plus
 `clock_error_seconds` excepted), so a row removed from a collection after the seal, with its count lowered to match, and
