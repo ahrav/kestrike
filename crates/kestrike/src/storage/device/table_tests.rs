@@ -2506,11 +2506,32 @@ fn the_poll_report_carries_the_recorded_pick_and_its_word() {
     .map_err(|(error, _)| error)
     .unwrap();
     let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
-    let token = table.submit_read(buffer, block(0)).unwrap();
-    let mut out = Vec::with_capacity(4);
-    for (word, posted, delivered) in [(Some(false), 0, 0), (Some(true), 0, 0), (None, 1, 1)] {
+    let first = table.submit_read(buffer, block(0)).unwrap();
+    let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
+    let second = table.submit_read(buffer, block(1)).unwrap();
+    let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
+    let third = table.submit_read(buffer, block(2)).unwrap();
+    let mut tokens = Vec::new();
+    for (word, room, posted, injected, delivered, stale) in [
+        (Some(false), 4, 0, false, 0, 0),
+        (Some(true), 4, 0, false, 0, 0),
+        (Some(false), 4, 1, false, 1, 0),
+        (Some(true), 4, 0, true, 0, 1),
+        (Some(true), 1, 1, false, 1, 0),
+        (None, 4, 1, false, 1, 0),
+    ] {
+        let mut out = Vec::with_capacity(room);
         WORD.set(word);
         control.tick(posted);
+        if injected {
+            control.inject(
+                Completion {
+                    token: CommandToken::from_raw(2 << 16 | 3),
+                    status: DeviceStatus::Kernel(LEN as i32),
+                },
+                Injection::Foreign,
+            );
+        }
         let (report, picked) = reported(&mut table, &mut out);
         let [Picked::Pick { limit, raw }, Picked::Drained(said)] = picked[..] else {
             panic!(
@@ -2520,25 +2541,27 @@ fn the_poll_report_carries_the_recorded_pick_and_its_word() {
         assert_eq!(
             report,
             PollReport {
-                delivered: raw.checked_sub(report.stale).unwrap(),
-                stale: 0,
+                delivered,
+                stale,
                 limit,
                 drained: said,
             },
-            "{word:?}: the report copies the recorded pick"
+            "{word:?}, room {room}, {delivered} delivered, {stale} stale: the report copies the recorded pick and its word"
         );
         assert_eq!(
             (limit, raw, said),
-            (4, delivered, word.unwrap_or(true)),
-            "{word:?}: premise: the pick's room, its raw count and the word"
+            (room, delivered + stale, word.unwrap_or(true)),
+            "{word:?}, room {room}: premise: the pick's room, its raw count and the word"
         );
+        tokens.extend(out.iter().map(Terminal::token));
     }
+    tokens.sort_by_key(|token| token.raw());
     assert_eq!(
-        out.iter().map(Terminal::token).collect::<Vec<_>>(),
-        vec![token],
-        "premise: the third poll delivered the read"
+        tokens,
+        vec![first, second, third],
+        "premise: the third, fifth and sixth polls delivered the three reads, each once"
     );
-    out.clear();
+    let mut out = Vec::with_capacity(4);
     WORD.set(Some(true));
     let mut none = Vec::with_capacity(0);
     assert_eq!(
@@ -2556,7 +2579,7 @@ fn the_poll_report_carries_the_recorded_pick_and_its_word() {
     );
     drop(none);
     let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
-    table.submit_read(buffer, block(1)).unwrap();
+    table.submit_read(buffer, block(3)).unwrap();
     control.set_quiesce(QuiesceMode::Reset);
     let stopped = (0..8).any(|_| {
         let progress = table.quiesce(&mut out);
