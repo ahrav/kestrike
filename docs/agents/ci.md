@@ -2753,9 +2753,53 @@ require:
   where the launcher and the `workspace` job build with the workflow's pinned
   one. It
   builds without `--target`, so its outputs stand in `target/tools/debug`
-  beside the launcher's `target/tools/<host>/debug`. The package and its
-  `tools` test executable compile again at each tip, whose worktree has a new
-  path and new file times. While the row's `cargo` builds it holds the
+  beside the launcher's `target/tools/<host>/debug`. A tip that holds the
+  row's lock gets its worktree at one name,
+  `target/pre-push.d/kestrike-pre-push-row`, which the tool makes by an
+  exclusive `mkdir` of mode 0700 once it holds the lock and removes before
+  it ends its hold. Every push adds that worktree anew, and the file times of
+  a new checkout make Cargo build the package's four units again at each
+  tip: the build script, the library, the `tools` test executable and the
+  binary. At the one path rustc's incremental cache makes that short. At a
+  new path it does not: the tools crate's build script prints
+  `cargo::rerun-if-changed` with absolute paths and writes absolute paths
+  into generated sources, so at a new path it runs again and rustc's
+  incremental cache misses for the library and the test executable. Measured
+  on an r8gb.8xlarge (32 vCPUs, aarch64, Cargo 1.99.0, Git 2.50.1) with three
+  pushes of one tip for each row, each behind an earlier push of the same
+  checkout, a row takes these seconds, its cases' time included:
+
+  | row | at a drawn name | at the one name | its cases |
+  | --- | --- | --- | --- |
+  | suite tool | 63.6 to 65.7 | 15.3 to 15.8 | 3.6 |
+  | host stop controller | 70.6 to 71.3 | 22.6 to 22.7 | 11.0 |
+  | game-day judge | 95.8 to 100.9 | 23.5 to 23.6 | 4.0 |
+  | links check | 99.5 to 101.5 | 25.4 to 25.9 | 5.7 |
+
+  The suite row stands under 20 seconds, also at a tip that changes one case
+  file (15.2) or a file outside the crate (15.3). The other three rows stand
+  3 to 6 seconds over it: their cases take longer, and the two rows with
+  `--lib` compile the library's unit-test executable too. Where a directory
+  stands at that name when a push takes the lock, or Git lists a worktree
+  there, with its directory or without, an earlier push left it: a tool that
+  SIGKILL ended, a host that went down during a push, and a check or a
+  `git worktree add` that could not be stopped each leave one, and a process
+  of that push may still run in it. The push uses, writes and removes
+  nothing of it. It prints
+  `pre-push: TIP: an earlier push left the worktree PATH, or Git still lists it, so this tip's checks run in a worktree of a drawn name, where a Cargo row compiles the tools crate whole; once no process of that push runs, remove it with git worktree remove --force --force -- PATH, and where Git answers that it cannot, delete that directory and run the command again`
+  and runs the tip's checks beside it in a worktree named
+  `kestrike-pre-push-` and eight letters drawn at random, where a row takes
+  the seconds of the table's second column. The command removes a worktree
+  that Git lists, one whose directory is gone included; for a directory that
+  holds no `.git` file Git answers
+  `validation failed, cannot remove working tree`, or that the path
+  `is not a working tree` where it lists none there; deleting the
+  directory, and then the command once more where Git lists the worktree,
+  frees the name (run on Git 2.50.1). A tip whose row lock is
+  refused runs at a drawn name too. To find a listed worktree the tool runs
+  `git worktree list --porcelain -z` once for each tip that holds the lock
+  and compares each listed path with the resolved path of the name, which is
+  the spelling Git records. While the row's `cargo` builds it holds the
   directory's build lock, so a `scripts/tool.sh` call in the same checkout
   waits for it, with no bound of the row's. Where the push's configuration
   names the host as the build target (`build.target` or `CARGO_BUILD_TARGET`),
@@ -3101,8 +3145,9 @@ require:
   that SIGKILL ends leaves its worktree under
   `target/pre-push.d`, registered, and the lock held while its `cargo` or a
   process that `cargo` started runs; a push started behind the kill waits
-  for the lock and runs the row once they have ended, or fails the row after
-  600 seconds. No system cleaner removes that
+  for the lock and runs the row once they have ended, at a drawn name and
+  behind the line above that names the worktree the kill left, or fails the
+  row after 600 seconds. No system cleaner removes that
   worktree. `git worktree list` shows it, and
   `git worktree remove --force --force PATH` removes it; with no push that
   builds into the same directory running
@@ -3392,7 +3437,8 @@ scratch directory's status, where the working directory of a relative
 path, a scratch path that leads through more than 256 entries, a scratch path that names no directory when the tool makes a
 worktree's directory, reading
 standard input, making or removing the worktree's directory, making or
-reading the tool's directory under `target`, opening, locking or unlocking
+reading the tool's directory under `target`, listing Git's worktrees for
+a tip that holds the row's lock, opening, locking or unlocking
 the row's lock file, reading a directory the row judges, starting or
 waiting for a check or for `git worktree add`, starting Git where the start
 fails with a system error, or reading or
@@ -3456,7 +3502,8 @@ default disposition before it starts any child. It reads the record after
 reading the scratch directory's status, after
 reading standard input, after checking the form of each ref line, after each
 Git read of a ref line's plan and of the
-guard, after each scan, after each line it prints, and while it waits for
+guard, after each scan, after Git lists the worktrees for a tip that holds
+the row's lock, after each line it prints, and while it waits for
 `git worktree add`, a check or the lock of `target/pre-push.d`; once it reads a record it starts no further
 Git read, scan or check. Each check,
 `git worktree add` and `git worktree remove` leads a process group of its own.
@@ -3502,7 +3549,8 @@ the sentences below, is deleted by hand.
 A `git worktree add` that could not be stopped, since its SIGKILL or the
 wait behind it failed, leaves the worktree in place with the line that names
 these sentences, and Git may or may not have registered it. PATH in that
-line is the tool's own directory, `kestrike-pre-push-` and eight letters the
+line is the tool's own directory, `kestrike-pre-push-row` for a tip that
+holds the row's lock and else `kestrike-pre-push-` and eight letters the
 tool drew at random; write it as one word of the shell in the commands
 below, and for a path that is no UTF-8, which the line shows with escapes,
 name the directory itself. Once no process
@@ -3513,9 +3561,10 @@ registration and ahead of its checkout, delete the directory PATH and run the co
 Where Git answers that PATH `is not a working tree`, as where the add ended ahead of
 the registration, delete the directory PATH and look under the repository's
 common `.git/worktrees` directory for the entry that the add left. The
-tool's worktree names end in eight letters drawn at random, so one entry of
-exactly PATH's last name that holds no `gitdir` file or an empty one is this
-add's: delete it by hand. Where an entry with a number behind that name
+tool's worktree names are its own, the row's one name or eight letters drawn
+at random, so one entry of exactly PATH's last name that holds no `gitdir`
+file or an empty one is this add's, or for the row's name an earlier add's
+of the tool that ended the same way: delete it by hand. Where an entry with a number behind that name
 stands beside it, or a `gitdir` file there names another path, delete
 neither by hand and run `git worktree prune` once no add is at work in the
 repository; `prune` acts on every worktree entry of the repository and keeps
