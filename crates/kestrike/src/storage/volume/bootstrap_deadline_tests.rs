@@ -1854,3 +1854,112 @@ fn an_omitted_terminal_waits_at_equality_and_behind_an_unproved_pick_and_ends_he
     assert_eq!(seen.4, seen.2, "the late terminal changes nothing");
     assert!(kept, "the record keeps its checkpoint named");
 }
+
+#[test]
+fn a_recovery_reading_above_the_floor_keeps_a_lower_cold_root_submit_sample_from_stamping() {
+    const HIGH: u64 = T0 + 3 * BOUND;
+    const LOW: u64 = T0 + BOUND;
+    let seen = warm(BlockWrite::Sealed, true, |storage, volume, control| {
+        for _ in 0..ROUNDS {
+            if volume.metadata.cold_reads || !volume.readiness().initializing() {
+                break;
+            }
+            tick(volume, control);
+        }
+        assert!(
+            volume.metadata.cold_reads && root_reads(&submissions(control)) == 2,
+            "premise: the load refused and no delayed cold-root read is submitted yet"
+        );
+        at(storage, Some(HIGH));
+        let _ = volume.recovery_sample();
+        at(storage, Some(LOW));
+        let token = hold_first(volume, control, |volume, before, submitted| {
+            submitted.reads
+                && submitted.start < ROOT_BYTES
+                && root_reads(before) == 2
+                && volume.metadata.cold_reads
+        });
+        at(storage, Some(LOW + BOUND + 1));
+        ticks(volume, control, 4);
+        let below = end(ended(storage, volume));
+        at(storage, Some(HIGH));
+        ticks(volume, control, 4);
+        at(storage, Some(HIGH + BOUND));
+        ticks(volume, control, 4);
+        let at_bound = end(ended(storage, volume));
+        at(storage, Some(HIGH + BOUND + 1));
+        tick(volume, control);
+        (
+            [below, at_bound, end(ended(storage, volume))],
+            mapped(volume, token),
+        )
+    });
+    assert_eq!(
+        seen,
+        ([LOADING, LOADING, HELD], true),
+        "the cold-root read counts from the first sample at or above the recovery reading and stays in the table's custody"
+    );
+}
+
+#[test]
+fn a_deferred_expiry_behind_a_full_pick_still_stamps_an_unstamped_sibling_with_its_valid_sample() {
+    const T1: u64 = T0 + BOUND + 5;
+    let (seen, kept) = warm_on(BlockWrite::Atomic, false, 2, |storage, volume, control| {
+        let warm_read = |submitted: Submitted| slot_read(submitted) || suffix_read(submitted);
+        let first = hold_first(volume, control, |_, _, submitted| warm_read(submitted));
+        let older = hold_first(volume, control, |_, _, submitted| {
+            submitted.token != first && warm_read(submitted)
+        });
+        at(storage, None);
+        control.release(first);
+        let younger = hold_first(volume, control, |_, _, submitted| {
+            submitted.token != first && submitted.token != older && warm_read(submitted)
+        });
+        assert_eq!(
+            outstanding(volume),
+            2,
+            "premise: both reads are outstanding"
+        );
+        volume.scratch = Vec::with_capacity(1);
+        control.inject(
+            crate::storage::device::Completion {
+                token: CommandToken::from_raw(u64::MAX - 1),
+                status: DeviceStatus::Kernel(0),
+            },
+            super::super::device::sim::Injection::Foreign,
+        );
+        at(storage, Some(T1));
+        let full = decisive(volume, control, 16);
+        let deferred = end(ended(storage, volume));
+        volume.scratch = Vec::with_capacity(16);
+        at(storage, Some(T1 + BOUND / 2));
+        control.release(older);
+        tick(volume, control);
+        assert!(
+            mapped(volume, younger) && !mapped(volume, older),
+            "premise: the older read applied and the younger is still held"
+        );
+        at(storage, Some(T1 + BOUND));
+        ticks(volume, control, 4);
+        let at_bound = end(ended(storage, volume));
+        at(storage, Some(T1 + BOUND + 1));
+        tick(volume, control);
+        (full, [deferred, at_bound, end(ended(storage, volume))])
+    });
+    assert_eq!(
+        seen.0,
+        Pick {
+            room: 1,
+            raw: 1,
+            stale: 1,
+            eligible: false
+        },
+        "premise: a stale completion filled the deferring tick's one-slot pick"
+    );
+    assert_eq!(
+        seen.1,
+        [LOADING, LOADING, HELD],
+        "the younger read counts from the full tick's sample"
+    );
+    assert!(kept, "the record keeps its checkpoint named");
+}
