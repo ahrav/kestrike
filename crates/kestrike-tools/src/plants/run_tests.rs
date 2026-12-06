@@ -49,6 +49,7 @@ fn the_lockfile_check_reads_one_regular_file_through_one_descriptor_and_a_bound(
     let read = lock_bytes(open_lock(&regular).expect("opens"), lock).expect("reads");
     assert_eq!(read.as_deref(), Some(&lock[..]));
     let long = scratch.0.join("long");
+    crate::plants::tests::sizable(1 << 40);
     std::fs::File::create(&long)
         .and_then(|file| file.set_len(1 << 40))
         .expect("a sparse file is made");

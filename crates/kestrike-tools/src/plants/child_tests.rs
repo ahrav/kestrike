@@ -210,6 +210,7 @@ fn a_question_stream_is_read_whole_within_the_bound_and_refused_past_it() {
     file.seek(std::io::SeekFrom::Start(3)).expect("an offset");
     assert_eq!(sampled(&file).expect("the stream reads"), b"an answer");
     assert_eq!(file.stream_position().expect("an offset"), 3);
+    crate::plants::tests::sizable(QUESTION_BOUND + 1);
     file.set_len(QUESTION_BOUND).expect("the length is set");
     assert_eq!(
         sampled(&file).expect("a stream at the bound reads").len() as u64,
@@ -311,26 +312,30 @@ fn an_answer_that_is_no_utf_8_is_no_answer() {
 }
 
 /// A signal recorded before the question starts no `python3`, and the caller reads the record after:
-/// the watch holds no open of the stand-in. The same question with no signal recorded is answered by
-/// the stand-in, which the watch shows opened first.
+/// the watch holds no open of the stand-in. Mode `0o100` distinguishes a start from an ordinary read:
+/// the watch records an `exec` of the stand-in, whereas a read attempt denied by the mode leaves the
+/// watch empty.
 #[test]
 fn a_signal_recorded_before_the_question_starts_no_python3() {
     let scratch = Scratch::new("question-signal");
     let env = stand_in(&scratch.0, "#!/bin/sh\necho true\n");
-    let opens = Opens::of(&scratch.0.join("python3"));
+    let python3 = scratch.0.join("python3");
+    let opens = Opens::of(&python3);
     let names = names(&scratch.0);
     let staged = staged(&env, &scratch.0, &names, [b"", b""]);
     let interrupt = Interrupt::new();
-    assert_eq!(
-        counts(&staged, 0, &Text::from("line"), &interrupt),
-        Ok(true)
-    );
+    let line = Text::from("line");
+    let refused = Err(Text::from("`python3` did not start: a signal was recorded"));
+    assert_eq!(counts(&staged, 0, &line, &interrupt), Ok(true));
     assert!(opens.any(), "a question that starts opens the stand-in");
-    interrupt.record(libc::SIGTERM);
-    assert_eq!(
-        counts(&staged, 0, &Text::from("line"), &interrupt),
-        Err(Text::from("`python3` did not start: a signal was recorded"))
+    opens.unreadable(&python3);
+    assert_ne!(counts(&staged, 0, &line, &interrupt), refused);
+    assert!(
+        opens.any(),
+        "a question that starts opens the stand-in of mode 0100"
     );
+    interrupt.record(libc::SIGTERM);
+    assert_eq!(counts(&staged, 0, &line, &interrupt), refused);
     assert!(!opens.any(), "no question started");
 }
 

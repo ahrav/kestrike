@@ -2,7 +2,7 @@
 //! float is none; `count` holds for a positive integer; `text` holds for a string with a code point outside
 //! the whitespace `str.isspace` takes. The status readers `unlisted_replay` and `held_suspects` on the
 //! statuses the judgment cannot reach. `Opens`, the watch by which the tests of this library's children
-//! see a start.
+//! see a start. A case calls `sizable` before it sizes a file, since SIGXFSZ ends the whole test process.
 
 use std::fs::File;
 use std::io::Read;
@@ -43,15 +43,23 @@ impl Opens {
         Self(queue)
     }
 
-    /// `inert` writes at `path` a program that exits 0 with no output, watches it and leaves it
-    /// executable and unreadable. Its interpreter opens no script, so a record of this watch is an
-    /// `exec` of the program or an open by a process that needs no read permission.
+    /// `inert` writes at `path` a program that exits 0 with no output, watches it and leaves it as
+    /// [`Opens::unreadable`] does. Its interpreter, `/bin/true`, exits at once, so a record of this
+    /// watch is an `exec` of the program or an open by a process that needs no read permission.
     pub(super) fn inert(path: &Path) -> Self {
         crate::fixtures::tests::script(path, "#!/bin/true\n");
         let opens = Self::of(path);
+        opens.unreadable(path);
+        opens
+    }
+
+    /// `unreadable` sets the watched program at `path` to mode `0o100`, execute for its owner, then
+    /// takes the records the queue holds. An `exec` needs the execute bit and queues a record. An
+    /// open for reading or writing by a process that needs the permission fails and queues none.
+    pub(super) fn unreadable(&self, path: &Path) {
         let execute = std::os::unix::fs::PermissionsExt::from_mode(0o100);
         std::fs::set_permissions(path, execute).expect("the program is left executable alone");
-        opens
+        self.any();
     }
 
     /// `any` takes the queued records and holds when the queue held one since the last call.
@@ -68,6 +76,33 @@ impl Opens {
 
 fn value(json: &str) -> Value {
     parse(json).expect("a JSON value")
+}
+
+/// `sizable` returns when `len` fits `usize` and the soft file size limit admits a file of `len`
+/// bytes. Sizing a file past that limit raises SIGXFSZ, whose default action ends the whole test
+/// process.
+///
+/// # Panics
+///
+/// `sizable` panics, which fails the calling case alone, when `len` exceeds `usize::MAX` or
+/// `getrlimit` fails. If [`crate::fixtures::fits`] rejects the length and `getrlimit` succeeds, the
+/// panic reports `len` and the soft limit.
+pub(super) fn sizable(len: u64) {
+    let length = usize::try_from(len).expect("a file's length fits usize");
+    if crate::fixtures::fits(length).is_ok() {
+        return;
+    }
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `getrlimit` writes one `rlimit` through the pointer, which refers to a live local.
+    let read = unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) };
+    assert_eq!(read, 0, "the file size limit reads");
+    panic!(
+        "the case sizes a file to {len} bytes and the soft file size limit (RLIMIT_FSIZE) is {} bytes",
+        limit.rlim_cur
+    );
 }
 
 #[test]
