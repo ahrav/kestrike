@@ -2012,8 +2012,9 @@ fn a_leader_that_no_reading_reports_as_ended_leaves_the_row_unstopped_at_the_dea
     );
 }
 
-/// Each arm ends a row's `cargo` through `kept_by`: the group's SIGKILL fails, the poll behind the
-/// leader's SIGKILL fails, or the first probe fails with no signal recorded and the poll behind the
+/// Each arm ends a row's `cargo` through `kept_by`: the group's SIGKILL fails, the leader's own
+/// SIGKILL fails, the poll behind the leader's SIGKILL fails, or the first probe fails with no
+/// signal recorded and the poll behind the
 /// stop fails too. The row is then not stopped: the check's line and the kept worktree's line are
 /// written and neither removal runs. Behind the failed group kill the leader has ended when
 /// `kept_by` returns, so its own SIGKILL was sent. The control is a stop that succeeds, behind which
@@ -2024,7 +2025,7 @@ fn a_kill_or_a_wait_behind_it_that_fails_leaves_the_worktree_in_place() {
     let _serial = serial();
     let scratch = crate::paths::tests::Scratch::new("row-unstopped");
     let tree = scratch.0.join("tree");
-    let run = |recorded: bool, group_kill_fails: bool, failing_from: Option<u32>| {
+    let run = |recorded: bool, kill_fails: [bool; 2], failing_from: Option<u32>| {
         let mut leader = leader("exec sleep 600");
         let start = Instant::now();
         let readings = Cell::new(0);
@@ -2040,11 +2041,11 @@ fn a_kill_or_a_wait_behind_it_that_fails_leaves_the_worktree_in_place() {
             }
         };
         let pauses = RefCell::new(Vec::new());
+        let refused = || Err(std::io::Error::from_raw_os_error(libc::EPERM));
         let kill = |target: Target<'_>| match target {
-            Target::Group(_) if group_kill_fails => {
-                Err(std::io::Error::from_raw_os_error(libc::EPERM))
-            }
+            Target::Group(_) if kill_fails[0] => refused(),
             Target::Group(group) => killed(Target::Group(group)),
+            Target::Leader(_) if kill_fails[1] => refused(),
             Target::Leader(leader) => {
                 sent.set(true);
                 killed(Target::Leader(leader))
@@ -2070,7 +2071,7 @@ fn a_kill_or_a_wait_behind_it_that_fails_leaves_the_worktree_in_place() {
             kept_line(&tree, &tip()),
         ]
     };
-    let (ended_as, has_ended, kept_tree) = run(true, true, None);
+    let (ended_as, has_ended, kept_tree) = run(true, [true, false], None);
     assert_eq!(ended_as, format!("unstopped 143: {permission}"));
     assert_eq!(
         has_ended,
@@ -2078,14 +2079,21 @@ fn a_kill_or_a_wait_behind_it_that_fails_leaves_the_worktree_in_place() {
         "the leader's own SIGKILL was sent behind the failed group kill"
     );
     assert_eq!(kept_tree, (kept(&permission.to_string()), 0, 0, Err(143)));
-    let (ended_as, _, kept_tree) = run(true, false, Some(2));
+    let (ended_as, _, kept_tree) = run(true, [false, true], None);
+    assert_eq!(
+        ended_as,
+        format!("unstopped 143: {permission}"),
+        "a leader whose own SIGKILL fails is not stopped, though its group's SIGKILL was sent"
+    );
+    assert_eq!(kept_tree, (kept(&permission.to_string()), 0, 0, Err(143)));
+    let (ended_as, _, kept_tree) = run(true, [false, false], Some(2));
     assert_eq!(ended_as, format!("unstopped 143: {argument}"));
     assert_eq!(kept_tree, (kept(&argument.to_string()), 0, 0, Err(143)));
-    let (ended_as, _, kept_tree) = run(false, false, Some(1));
+    let (ended_as, _, kept_tree) = run(false, [false, false], Some(1));
     let both = format!("{argument}; the stop that followed failed: {argument}");
     assert_eq!(ended_as, format!("unstopped 1: {both}"));
     assert_eq!(kept_tree, (kept(&both), 0, 0, Err(1)));
-    let (ended_as, has_ended, stopped) = run(true, false, None);
+    let (ended_as, has_ended, stopped) = run(true, [false, false], None);
     assert_eq!(ended_as, "cancelled 143");
     assert_eq!(has_ended, Ok(true));
     assert_eq!(stopped, (vec![], 1, 1, Err(143)), "the stop succeeds");
@@ -2098,7 +2106,7 @@ fn a_kill_or_a_wait_behind_it_that_fails_leaves_the_worktree_in_place() {
         (0, 0, Err(129)),
         "a signal recorded by the row's end outranks the exit 1"
     );
-    for unwritten in [0, 1] {
+    for (unwritten, recorded, code) in [(0, 0, 120), (1, 0, 120), (0, libc::SIGHUP, 129)] {
         let written = Cell::new(0);
         let say = |_: &str| {
             written.set(written.get() + 1);
@@ -2111,11 +2119,14 @@ fn a_kill_or_a_wait_behind_it_that_fails_leaves_the_worktree_in_place() {
         let unremoved = || -> (bool, Option<String>) { panic!("the worktree's removal runs") };
         let uncleared = || -> std::io::Result<()> { panic!("the directory's removal runs") };
         let ended = Err(unstopped());
+        RECORD.store(recorded, Ordering::SeqCst);
         let result = cleared(ended, &tree, &tip(), say, unremoved, uncleared, || ());
+        RECORD.store(0, Ordering::SeqCst);
         assert_eq!(
             (result, written.get()),
-            (Err(120), 2),
-            "a line that cannot be written is exit 120, and the other line is still written"
+            (Err(code), 2),
+            "a line that cannot be written is exit 120 behind a recorded signal's code, and the \
+             other line is still written"
         );
     }
     let reader = std::io::Error::other("no thread");
