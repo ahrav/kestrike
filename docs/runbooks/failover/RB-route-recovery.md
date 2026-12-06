@@ -228,7 +228,10 @@ records what the host holds now and prescribes no act: this guide holds no mutat
     held. A header of another magic or of generation zero fails its attempt as a file being rewritten where the
     attempt's other header refuses nothing; a marker device absent or short reads as an unavailable marker,
     behind the reader's earlier checks;
-  - the marker: an unavailable or wrong marker gives its own cause, behind the reader's earlier checks;
+  - the marker: an unavailable or wrong marker gives its own cause, behind the reader's earlier checks. A marker
+    device the reader could not open at its construction reads so for the reader's life, since the reader opens
+    it once; one that is open and returns a short or foreign read reads so at that reading, and the next reading
+    reads the device again;
   - the writer's order on AArch64: at this revision the shipped reader reads untrusted there with the daemon or
     without it, so every warm load there that no earlier refusal ends is refused; it is the cause only where
     every earlier check of the reader's verdict passed;
