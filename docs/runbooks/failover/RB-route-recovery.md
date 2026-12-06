@@ -3,13 +3,13 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 17 |
+| Revision | 18 |
 | Status | DRAFT |
 | Outcome | The operator knows what the recovery alarm means and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `replacement-held` and `volume-unnamed` name their procedures directly. An owner entry that reads `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch` or `slot-unreadable` fires no row of this guide; [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported) routes it. |
 | Entry conditions | A recovery alarm fired, or a host report read by hand shows an owner entry with `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch` or `slot-unreadable`. |
 | Global abort | A step would act: every action is a step of the procedure the table names. |
-| Required access | `{report_viewer}`; `{state_dir}`; `{store_read_role}`. |
+| Required access | `{report_viewer}`; `{state_dir}`; `{store_read_role}`. The host reads of step C1 (the refusing host's architecture and the preflight's three reads) and their access: `TBD - BLOCKS EXECUTION`. |
 | Decision authority | `{oncall}` |
 | Highest effect and overlays | READ-ONLY |
 | Execution ownership | `{oncall}` |
@@ -56,7 +56,10 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
 - **Action:** open the procedure the row names.
 - **Expected invariant:** every action is that procedure's.
 - **Timeout:** none.
-- **Deviation:** the row reads "Observation": record the reading and escalate as it says.
+- **Deviation:** the row reads "Observation": record the reading and escalate as it says. A `load-refused` entry
+  whose `entries.load_refusal` reads `unrestorable` goes to
+  [the section on a warm load refused unrestorable](#a-warm-load-refused-unrestorable) and its step C1 before
+  the escalation.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the procedure opened.
@@ -156,3 +159,62 @@ differs from the present build's, or cannot be read, open RB-blocker at step 1 f
 step 3 sends the entry to step M1, which tells such a volume from a stale write on a slot of a volume of the
 present build's format, which stays this guide's observation. On an `nvme` or `hdd` device an equal write version
 leaves a second cause beside damage: a block-write verdict that changed between attaches, which step M1 names.
+
+## A warm load refused `unrestorable`
+
+The label `unrestorable` can mean an untrusted clock. It reads for an entry the slot decode or the suffix
+withheld, for an entry the warm install cannot restore and for the recovery clock's refused verdict, and the
+report tells none apart. The clock's verdict gives the refusal only where no earlier refusal stands at that load,
+so a load with an unread unit and a clock error reads `unreadable`. The warm stage refuses on the clock where
+the clock contract the root records does not decode or names another scale than the configured one, the reading
+is untrusted, no monotonic sample precedes it, or the reading is wider than the configured contract's maximum
+uncertainty (`stage_warm` in `storage/volume/warm.rs`).
+[RB-activation step 12](RB-activation.md#step-12-a-warm-restart-reads-a-trusted-clock) states the clock's
+prerequisite and its preflight.
+
+The refused load leaves admission closed, the bring-up held where its authority carries no flip request, nothing
+written to the device or the shard record by the refused load, and the checkpoint still named. Each next start
+is refused the same way where it reaches the same warm stage with the same earlier checks passing and the cause
+still stands; this is no unattended cold fallback. No step deletes, formats or detaches saved state:
+[RB-blocker](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses) states the rule against formatting,
+detaching or deleting a refused volume by hand. Step C1 records what the host holds now and prescribes no act:
+this guide holds no mutating step.
+
+### Step C1: Record the clock's observations on the refusing host
+
+- **Effect:** READ-ONLY
+- **Precondition:** a `load-refused` entry whose `entries.load_refusal` reads `unrestorable` (step G2).
+- **Target proof:** the host whose report carries the entry; its segment (`DEFAULT_SEGMENT`), its marker device
+  (`DEFAULT_MARKER`) and the clock contract its configuration holds.
+- **Action:** read what the host holds now and record each as an observation: the host's architecture, and the
+  three reads of the preflight of RB-activation step 12: whether the segment is readable; whether the marker
+  device is readable and its marker equals the one the segment's snapshot records; and whether a fresh trusted
+  reading inside the clock contract stands behind a writer's update. No production command makes the third read.
+  It is an operator's probe that opens the segment and the marker device behind its own start, waits for a
+  snapshot the daemon writes behind that start, and compares the reading's width with the contract's maximum
+  uncertainty; it needs read access to both files, the host's clocks and the configured contract. No such probe
+  ships: `TBD - BLOCKS EXECUTION`, and the third read reads blocked. This step does not say which reading caused
+  the refusal: the held report keeps the refusal's kind alone, and the refused process has ended. It names the
+  candidate causes that the observations leave, as candidates, and says so in the record:
+  - a missing input: a segment absent at the reader's construction, or short when the reader reads it, reads as
+    missing, and a marker device absent there or short reads as an unavailable marker; an input the reader could
+    not open at its construction stays absent for the reader's life, and a path created behind the process's
+    start but ahead of the reader's construction is read;
+  - the marker: an unavailable or wrong marker gives its own cause, behind the reader's earlier checks;
+  - the writer's order on AArch64: it is the cause only where every earlier check of the reader's verdict
+    passed;
+  - a reading outside the contract: a status other than synchronized or free-running, a passed void-after
+    instant, disruption support off or no snapshot behind the reader's floor; a trusted reading wider than the
+    contract's bound reads as too wide for that reading.
+
+  Where the observations leave no clock cause, the label's other causes stand as candidates. Record any other
+  cause as read.
+- **Expected invariant:** each observation is recorded with its time, and each cause it leaves is named as a
+  candidate.
+- **Timeout:** none.
+- **Deviation:** record the readings and escalate to `{escalation_owner}` with the entry, the architecture and
+  each observation.
+- **Retry or reconcile:** none.
+- **Rollback or roll-forward:** none.
+- **Evidence:** the entry, the host's architecture, each read with its time and its result, a blocked read
+  included, and the candidate causes named.
