@@ -865,9 +865,7 @@ The tool `fis-controller` and its cases start Python in these places, each for o
   that name, which `crates/kestrike-tools/tests/fis_support/role.rs` answers in the test executable, and
   `crates/kestrike-tools/tests/fis_controller/judge.rs` puts a shell stand-in of that name on `PATH`; neither
   starts Python, and the cases read the stand-in's log `python3.log`.
-- The host records' unit cases: `clock_tests.rs`, `probe_tests.rs` and `reservation_tests.rs` under
-  `crates/kestrike-tools/src/hardware_host/` start `/usr/bin/python3` to read its monotonic clock, to read
-  a file's record lock and to hold a file's `flock` beside the module's own reading, and a comment of
+- The host records' unit cases: under `crates/kestrike-tools/src/hardware_host/`, a comment of
   `custody_tests.rs` names a value that interpreter gives.
 
 Two texts still name the deleted script, and each stays: `scripts/hardware-profiles.json` and
