@@ -786,6 +786,77 @@ class Results(Fixture):
         planted = [(proof[0], proof[proof.index("--test") + 1]) for proof in proofs if proof[0] != "base"]
         self.assertEqual(sorted(planted), [("catch", "a::test"), ("otherproof", "b::test"), ("pass", "a::test")])
 
+    def test_a_plant_s_proof_reruns_in_the_test_target_its_record_names(self):
+        """A record that holds `target` names the test target of `kestrike` that builds its proof, as the unit
+        tests of `failover` build in `failover_unit`; one without it names a test of the library's target. The
+        runner hands the helper that target on the head and on the plant, so a proof the library's executable does
+        not list is rerun where it builds. The head reruns one proof per target and test: a second plant with the
+        same test in another target is a rerun of its own. The score keeps the record's `target` beside its
+        `proof`, and a record without one holds none."""
+        write_plant(self.store, "p-moved", "otherproof", ["a"], CAUSE, "base", fields={"target": "failover_unit"})
+        self.commit("a proof of another test target")
+        done = self.run_plants("p-miss", "p-moved")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        proofs = self.proof_log()
+        reruns = [(proof[0], proof[proof.index("--target") + 1], proof[proof.index("--test") + 1]) for proof in proofs]
+        self.assertEqual(sorted(reruns), [("base", "failover_unit", "a::test"), ("base", "lib", "a::test"),
+                                          ("otherproof", "failover_unit", "a::test"), ("pass", "lib", "a::test")])
+        for proof, (_, target, _) in zip(proofs, reruns):
+            self.assertEqual(proof[6:14], ["--package", "kestrike", "--target", target, "--attempts", "1",
+                                           "--test", "a::test"])
+        _, plants = self.results()
+        self.assertEqual(plants["p-moved"]["target"], "failover_unit")
+        self.assertEqual(plants["p-moved"]["proof_exits"], {"head": 0, "plant": 1})
+        self.assertNotIn("target", plants["p-miss"])
+
+    def test_a_target_that_does_not_build_on_the_head_fails_its_own_proofs_and_leaves_the_other_target_s_judged(self):
+        """The unit-test targets build apart, so a target whose tests do not build (exit 3) gives that reason to
+        every proof of that target not yet rerun, under the target's name, and reruns none of them. The library's
+        proof reruns ahead of that target here and keeps its verdict; the case below holds the proofs that rerun
+        behind an unbuilt target."""
+        write_plant(self.store, "p-moved", "otherproof", ["a"], CAUSE, "base",
+                    fields={"proof": "b::test", "target": "failover_unit"})
+        write_plant(self.store, "p-moved-too", "otherproof", ["a"], CAUSE, "base",
+                    fields={"proof": "c::test", "target": "failover_unit"})
+        self.commit("two proofs of another test target")
+        done = self.run_plants("p-moved", "p-moved-too", "p-miss",
+                               env={"STANDIN_HEAD_PROOFS": json.dumps({"b::test": 3})})
+        self.assertEqual(done.returncode, 3, done.stderr)
+        for name in ("p-moved", "p-moved-too"):
+            self.verdict(name, "no verdict", "the head's tests of the target failover_unit do not build, so no proof "
+                                             "reruns on the head: the rerun of the proof b::test exited 3; its verdict "
+                                             "is in proof/head-1.out and its build output under proof/artifacts/head-1")
+        self.verdict("p-miss", "missed", "each expected profile reached 300 runs")
+        heads = [(proof[proof.index("--target") + 1], proof[proof.index("--test") + 1])
+                 for proof in self.proof_log() if proof[0] == "base"]
+        self.assertEqual(heads, [("lib", "a::test"), ("failover_unit", "b::test")])
+        self.assertFalse((self.work / "proof" / "head-2.out").exists(), "the second proof of the unbuilt target is not rerun")
+
+    def test_a_library_that_does_not_build_on_the_head_leaves_the_proofs_of_another_target_rerun_and_judged(self):
+        """The store's plants rerun in the order of their names, so the target that reruns first is the one that
+        fails here: the library's proof exits 3 on the head, and the two proofs of `failover_unit` behind it still
+        rerun there, each in a rerun of its own, and are judged. A run that stopped its head reruns at the first
+        unbuilt target would leave those two with no rerun and no verdict."""
+        write_plant(self.store, "p-moved", "otherproof", ["a"], CAUSE, "base",
+                    fields={"proof": "b::test", "target": "failover_unit"})
+        write_plant(self.store, "p-moved-too", "otherproof", ["a"], CAUSE, "base",
+                    fields={"proof": "c::test", "target": "failover_unit"})
+        self.commit("two proofs of another test target")
+        done = self.run_plants("p-miss", "p-moved", "p-moved-too",
+                               env={"STANDIN_HEAD_PROOFS": json.dumps({"a::test": 3})})
+        self.assertEqual(done.returncode, 3, done.stderr)
+        self.verdict("p-miss", "no verdict", "the head's library tests do not build, so no proof reruns on the head: "
+                                             "the rerun of the proof a::test exited 3; its verdict is in "
+                                             "proof/head-0.out and its build output under proof/artifacts/head-0")
+        for name in ("p-moved", "p-moved-too"):
+            record = self.verdict(name, "missed", "each expected profile reached 300 runs")
+            self.assertEqual(record["proof_exits"], {"head": 0, "plant": 1})
+        heads = [(proof[proof.index("--target") + 1], proof[proof.index("--test") + 1])
+                 for proof in self.proof_log() if proof[0] == "base"]
+        self.assertEqual(heads, [("lib", "a::test"), ("failover_unit", "b::test"), ("failover_unit", "c::test")])
+        for label in ("head-1", "head-2"):
+            self.assertTrue((self.work / "proof" / f"{label}.out").is_file(), label)
+
     def test_a_plant_whose_proof_fails_on_the_head_is_not_live(self):
         done = self.run_plants("p-miss", env={"STANDIN_HEAD_PROOFS": json.dumps({"a::test": 1})})
         self.assertEqual(done.returncode, 3, done.stderr)
@@ -904,6 +975,18 @@ class Results(Fixture):
         cases = (
             ({"proof": "a::\u0000test"}, "proof holds no NUL and is UTF-8 text"),
             ({"proof": "a::\udcfftest"}, "proof holds no NUL and is UTF-8 text"),
+            ({"target": "lib"}, "target names a test target in letters, digits, `_` and `-`"),
+            ({"target": ""}, "target names a test target in letters, digits, `_` and `-`"),
+            ({"target": "net unit"}, "target names a test target in letters, digits, `_` and `-`"),
+            ({"target": "a/b"}, "target names a test target in letters, digits, `_` and `-`"),
+            ({"target": "f\u00e9"}, "target names a test target in letters, digits, `_` and `-`"),
+            ({"target": ["failover_unit"]}, "target names a test target in letters, digits, `_` and `-`"),
+            ({"target": None}, "target names a test target in letters, digits, `_` and `-`"),
+            # A name the helper would read as an option, or as the end of its options.
+            ({"target": "--release"}, "target names a test target in letters, digits, `_` and `-` behind a first letter or digit"),
+            ({"target": "-"}, "target names a test target in letters, digits, `_` and `-` behind a first letter or digit"),
+            ({"target": "--"}, "target names a test target in letters, digits, `_` and `-` behind a first letter or digit"),
+            ({"target": "_unit"}, "target names a test target in letters, digits, `_` and `-` behind a first letter or digit"),
             ({"expected": ["a\u0000b"]}, "expected is a list of profile names campaign can take"),
             ({"expected": ["a\udcff"]}, "expected is a list of profile names campaign can take"),
         )

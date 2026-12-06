@@ -14,7 +14,10 @@ defects the store draws on), `fix` (`pull_request` and `commit`), `files`
 plant), `expected` (the profiles the run sweeps for the plant, which the
 guide's rule selects) and `miss_cause` (null, or `cause`, one of
 `environment`, `workload`, `ordering` and `property`, with `evidence`, one
-sentence). `docs/agents/simulation.md` ("Score the planted defects") gives the
+sentence). A record whose proof builds in a test target of `kestrike`
+other than the library's, as the unit tests of `failover` do in
+`failover_unit`, also holds `target`, that target's name; a record without
+it names a test of the library's target. `docs/agents/simulation.md` ("Score the planted defects") gives the
 rule for `expected` and the meaning of each cause. Plants stay patch files:
 the runner applies them only in its scratch worktrees.
 
@@ -39,7 +42,8 @@ head under `<work>/plants/<id>/` with Git hooks disabled, it:
    Git refuses (exit 1) is `does not apply` and no miss, and a check that
    fails otherwise leaves no verdict;
 2. reruns the plant's `proof` with `scripts/reproduce-test.py --package
-   kestrike --target lib --test PROOF --attempts 1` of the head, once on
+   kestrike --target lib --test PROOF --attempts 1` of the head, with the
+   record's `target` in the place of `lib` where it holds one, once on
    the head and once on the plant, in one more worktree of the head under
    `<work>/proof/` with the run's `Cargo.lock` and a Cargo target directory
    of its own, which Cargo resolves from (`CARGO_RESOLVER_LOCKFILE_PATH`).
@@ -58,7 +62,7 @@ head under `<work>/plants/<id>/` with Git hooks disabled, it:
    1 without its verdict line, a changed or missing `Cargo.lock`, a patch
    that changes a `Cargo.lock` the head tracks, or a helper
    that cannot start or prints no UTF-8 text. A build failure on the head
-   gives every proof not yet rerun there that reason. A setup of the proof's
+   gives every proof of the same target not yet rerun there that reason. A setup of the proof's
    worktree or of the helper's check that fails, an apply or a reset there
    that fails, or a rerun that changes the `Cargo.lock`, leaves that plant
    and every later one with no verdict. When the proof's worktree or target
@@ -138,7 +142,7 @@ sweep, the base archive's build digest, the SHA-256 of the `campaign` binary
 that judged the run, and the plants `--plant` selected (null for the whole
 store). A run with `--plant` writes a score over the selected plants alone.
 For each plant it holds `id`, `row`, `fix`, `files` and `proof` from its
-record, the result and its reason, the proof's exits on the head and on the
+record, and `target` where the record holds one, the result and its reason, the proof's exits on the head and on the
 plant, the planted commit and tree, the archive's
 build digest, the campaign, the profiles, the counts, each profile's runs,
 `next`, run range, passes and suspects, the root's control and history
@@ -160,7 +164,9 @@ shared-directory refusals it applies, or failed outside a plant. Exit 2:
 rejected input, found before any worktree: a plant whose record or patch is
 missing, no regular file or malformed, whose record or patch passes 1 MiB or
 differs from the regular file `HEAD` holds, whose id passes 245 bytes or is one `campaign` cannot take
-in `plant-<id>`, whose `proof` holds a NUL or is no UTF-8 text, that names a
+in `plant-<id>`, whose `proof` holds a NUL or is no UTF-8 text, whose `target`
+is `lib` or no name of letters, digits, `_` and `-` behind a first letter or
+digit, that names a
 profile `campaign` cannot take, or whose
 patch changes other paths than its `files` or renames, copies, deletes or changes a mode; a plant store that is
 a link, differs from `HEAD` (ignored files included) or cannot be read;
@@ -206,6 +212,9 @@ CATCH_CLASSES = ("violation", "panic")
 IDENTITY = {"GIT_AUTHOR_NAME": "plant-runner", "GIT_AUTHOR_EMAIL": "plant-runner@invalid",
             "GIT_COMMITTER_NAME": "plant-runner", "GIT_COMMITTER_EMAIL": "plant-runner@invalid"}
 FIELDS = ("id", "row", "fix", "files", "restores", "proof", "expected", "miss_cause")
+# The one field a record may hold beside `FIELDS`: the test target of `kestrike` that builds the proof, where
+# that is not the library's.
+TARGET = "target"
 PINS = ("build", "executable", "platform", "toolchain")
 COUNTERS = ("next", "runs", "pass", "suspects")
 HANDLED = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
@@ -218,7 +227,10 @@ BACKLOG = "backlog holds "
 BACKLOG_END = "; dispose findings or raise backlog"
 OMITTED = "omitted refusals:"
 RECORD_BOUND = 1 << 20
-PROOF = ("--package", "kestrike", "--target", "lib", "--attempts", "1")
+PACKAGE = ("--package", "kestrike")
+# The helper's name for the library's test target, which a record without `target` names.
+LIBRARY = "lib"
+ATTEMPTS = ("--attempts", "1")
 HELPER = ("reproduce-test.py", "select-tests.py")
 REPLAY_DIFFERS = "replay differs"
 # The longest plant id whose proof logs, `plant-<id>.out` and `plant-<id>.err`, fit a file name of 255 bytes.
@@ -267,7 +279,7 @@ class NoVerdict(Exception):
 
 
 class Unbuilt(NoVerdict):
-    """A proof rerun whose library tests did not build (exit 3), an ending no test ID changes."""
+    """A proof rerun whose test target did not build (exit 3), an ending no test ID of that target changes."""
 
 
 class Relocked(NoVerdict):
@@ -403,6 +415,20 @@ def profile_name(value):
             and "," not in value and "/" not in value and value not in (".", ".."))
 
 
+def target_name(value):
+    """Whether `value` names a test target a record may hold: ASCII letters, digits, `_` and `-` behind a first
+    letter or digit, so the helper never reads the name as an option, and not `lib`, which a record names by
+    holding no target, so each target has one spelling."""
+    return (text(value) and value != LIBRARY and value[0].isascii() and value[0].isalnum()
+            and all(c.isascii() and (c.isalnum() or c in "_-") for c in value))
+
+
+def proof_of(plant):
+    """The rerun a plant asks for: its proof's test target, the library's where the record holds none, and its
+    proof."""
+    return plant.get(TARGET, LIBRARY), plant["proof"]
+
+
 def load_plant(top, head, directory):
     """The record of the plant in `directory`, checked field by field, with its patch's paths checked by Git.
 
@@ -421,8 +447,9 @@ def load_plant(top, head, directory):
         record = loads(data)
     except (OSError, ValueError, RecursionError) as error:
         raise Rejected(f"{name}: plant.json is unreadable: {error}") from error
-    if not isinstance(record, dict) or sorted(record) != sorted(FIELDS):
-        raise Rejected(f"{name}: plant.json holds exactly the fields {', '.join(FIELDS)}")
+    if not isinstance(record, dict) or sorted(set(record) - {TARGET}) != sorted(FIELDS):
+        raise Rejected(f"{name}: plant.json holds exactly the fields {', '.join(FIELDS)}, and {TARGET} where its "
+                       "proof builds in another test target than the library's")
     fix = record["fix"]
     checks = (
         (len(name) <= ID_BOUND, f"id holds at most {ID_BOUND} bytes, so the proof's logs plant-<id>.out and "
@@ -435,6 +462,9 @@ def load_plant(top, head, directory):
         (strings(record["files"]) and record["files"], "files is a nonempty list of paths"),
         (text(record["restores"]) and text(record["proof"]), "restores and proof are nonempty text"),
         (argument(record["proof"]), "proof holds no NUL and is UTF-8 text a process takes as an argument"),
+        (TARGET not in record or target_name(record[TARGET]),
+         "target names a test target in letters, digits, `_` and `-` behind a first letter or digit, and a proof of "
+         "the library's target holds none"),
         (strings(record["expected"]) and all(profile_name(item) for item in record["expected"]),
          "expected is a list of profile names campaign can take"),
         (record["miss_cause"] is None or cause(record["miss_cause"]), "miss_cause is null or a cause with evidence"),
@@ -672,13 +702,15 @@ class Run:
         with os.fdopen(descriptor, "rb") as lock:
             return stat.S_ISREG(os.fstat(lock.fileno()).st_mode) and lock.read(len(self.lock) + 1) == self.lock
 
-    def proof(self, tree, proof, label):
-        """The exit of the head's `reproduce-test.py` for `proof` in the proof's worktree `tree` as it stands,
-        logged as `label`: 0 or 1 beside the verdict line the staged helper's own check accepts for that exit,
-        with the run's Cargo.lock still in the tree, or a `NoVerdict` that names any other ending."""
+    def proof(self, tree, rerun, label):
+        """The exit of the head's `reproduce-test.py` for the test target and proof `rerun` holds, in the proof's
+        worktree `tree` as it stands, logged as `label`: 0 or 1 beside the verdict line the staged helper's own
+        check accepts for that exit, with the run's Cargo.lock still in the tree, or a `NoVerdict` that names any
+        other ending."""
         place = self.proof_place
-        argv = [sys.executable, str(place / "scripts" / HELPER[0]), *PROOF, "--test", proof,
-                "--artifacts", str(place / "artifacts" / label)]
+        target, proof = rerun
+        argv = [sys.executable, str(place / "scripts" / HELPER[0]), *PACKAGE, "--target", target, *ATTEMPTS,
+                "--test", proof, "--artifacts", str(place / "artifacts" / label)]
         env = cargo_env(str(place / "target"), lockfile=tree / "Cargo.lock")
         code, out = self.process(place / label, argv, "reproduce-test.py", cwd=tree, env=env, session=True)
         log = (place / label).relative_to(self.args.work)
@@ -709,13 +741,15 @@ class Run:
     def prove_head(self, proofs):
         """Makes the proof's worktree with the run's Cargo.lock, copies the head's helper scripts out of it, so a
         plant's patch changes neither leg's judge, loads the verdict check from that copy, and reruns each of
-        `proofs` on the head, so the head builds once.
+        `proofs`, a test target with a proof each, on the head, so the head
+        builds each named target once.
 
         A failure of that setup is kept in `proof_failure`, so every plant
         reports the first cause. A head rerun that fails is kept for its
         proof, so every plant of that proof reports the same reason. A head
-        whose library tests do not build (exit 3) fails every proof not yet
-        rerun with that reason, since no test ID changes the build. A rerun
+        whose tests of a target do not build (exit 3) fails every proof of
+        that target not yet rerun with that reason, since no test ID changes
+        the target's build. A rerun
         that leaves the tree without the run's Cargo.lock ends the head's
         reruns and is kept in `proof_failure`, since the tree no longer holds
         the run's resolution.
@@ -743,15 +777,18 @@ class Run:
             return
         self.proof_tree = tree
         for number, proof in enumerate(proofs):
+            if proof in self.on_head:
+                continue
             try:
                 self.on_head[proof] = self.proof(tree, proof, f"head-{number}")
             except Relocked as error:
                 self.proof_failure = error
                 return
             except Unbuilt as error:
-                shared = NoVerdict(f"the head's library tests do not build, so no proof reruns on the head: {error}")
-                self.on_head.update(dict.fromkeys(proofs[number:], shared))
-                return
+                target = proof[0]
+                named = "library tests" if target == LIBRARY else f"tests of the target {target}"
+                shared = NoVerdict(f"the head's {named} do not build, so no proof reruns on the head: {error}")
+                self.on_head.update(dict.fromkeys((later for later in proofs[number:] if later[0] == target), shared))
             except NoVerdict as error:
                 self.on_head[proof] = error
 
@@ -770,7 +807,7 @@ class Run:
         """
         if self.proof_failure is not None:
             raise self.proof_failure
-        head = self.on_head[plant["proof"]]
+        head = self.on_head[proof_of(plant)]
         if isinstance(head, NoVerdict):
             raise head
         tree = self.proof_tree
@@ -779,7 +816,7 @@ class Run:
             try:
                 if not self.holds_lock(tree):
                     raise NoVerdict(f"the patch of the plant {plant['id']} changes the run's Cargo.lock")
-                planted = self.proof(tree, plant["proof"], f"plant-{plant['id']}")
+                planted = self.proof(tree, proof_of(plant), f"plant-{plant['id']}")
             finally:
                 git(tree, "reset", "--hard", "--quiet")
         except Relocked as error:
@@ -1079,7 +1116,7 @@ def run_store(run, plants):
     """
     entries = []
     for plant in plants:
-        record = {key: plant[key] for key in ("id", "row", "fix", "files", "proof")}
+        record = {key: plant[key] for key in ("id", "row", "fix", "files", "proof", TARGET) if key in plant}
         record.update(campaign=f"plant-{plant['id']}", profiles=plant["expected"], proof_exits=None, commit=None,
                       tree=None, archive=None)
         record.update(counts=None, runs={}, controls=None, histories=None, keys={}, head_failures=[])
@@ -1088,7 +1125,7 @@ def run_store(run, plants):
             print(f"{plant['id']}: {record['result']}", file=sys.stderr, flush=True)
     applying = [(plant, record) for plant, record, _ in entries if "result" not in record]
     if applying:
-        run.prove_head(list(dict.fromkeys(plant["proof"] for plant, _ in applying)))
+        run.prove_head(list(dict.fromkeys(proof_of(plant) for plant, _ in applying)))
     for plant, record in applying:
         settle(run, plant, record, prove)
         print(f"{plant['id']}: proof {record.get('result') or record['proof_exits']}", file=sys.stderr, flush=True)

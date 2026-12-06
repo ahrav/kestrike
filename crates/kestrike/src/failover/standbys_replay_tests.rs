@@ -50,6 +50,13 @@
 //! successful replies, the designation's read, `StandbyRecorded` and the enrolled pair, are compared by their status
 //! alone.
 
+// The tests of this module build in the library's test target, where
+// `failover`'s own `unit_test!` would give them to `failover_unit`: the
+// Quint check of the model runs the replay there by name.
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
+}
+
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::rc::Rc;

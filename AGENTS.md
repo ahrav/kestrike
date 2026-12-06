@@ -94,8 +94,10 @@ next. List every behavior change, including small ones.
   `cargo test -p kestrike --lib -- net::` and then
   `cargo test -p kestrike --test net_unit -- net::` for a change under
   `crates/kestrike/src/net/`, whose unit tests build in the library's
-  target and in `net_unit`. Run the two as separate commands, one after the
-  other: each target's compiler holds 9 to 11 GiB, and one Cargo command that
+  target and in `net_unit`; a change under `crates/kestrike/src/failover/`
+  takes `--lib -- failover::` and then `--test failover_unit -- failover::`
+  the same way. Run the two as separate commands, one after the
+  other: each target's compiler holds 6 to 10 GiB, and one Cargo command that
   names both targets starts the two compilers side by side. Add the tests of
   any module whose callers the change reaches. Run `cargo test --workspace`
   only when a change

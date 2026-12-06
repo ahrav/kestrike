@@ -61,6 +61,13 @@
 //! witness's fields are private to `reconcile`, so the replay reads them in
 //! its `Debug` text.
 
+// The tests of this module build in the library's test target, where
+// `failover`'s own `unit_test!` would give them to `failover_unit`: the
+// Quint check of the model runs the replay there by name.
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
+}
+
 use std::collections::BTreeSet;
 
 use serde_json::Value;

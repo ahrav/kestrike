@@ -1,10 +1,11 @@
 //! The `net` module's unit tests: the crate's module tree compiled under
 //! `cfg(test)` with the test harness, keeping the tests the tree hands to
 //! `net_unit_test!` and dropping the ones it hands to `library_unit_test!`,
-//! which the library's test target keeps. Each test of the tree is therefore
-//! a test of exactly one of the two targets, under the same path in both
-//! listings' terms, and neither compiler type-checks, monomorphises or
-//! generates code for the other's tests.
+//! which the library's test target keeps, and to `failover_unit_test!`, which
+//! `failover_unit` keeps. Each test of the tree is therefore a test of
+//! exactly one of the three targets, under the same path in every listing's
+//! terms, and no compiler type-checks, monomorphises or generates code for
+//! another target's tests.
 //!
 //! The dropped tests' fixtures compile here without the tests that use
 //! them, so the target allows the dead code and the unused imports and
@@ -18,7 +19,7 @@
     unused_macros,
     clippy::disallowed_methods,
     clippy::disallowed_types,
-    reason = "the target compiles the fixtures of the library target's unit tests without those tests, and unit tests can exercise host code outside the simulation harness"
+    reason = "the target compiles the fixtures of the other targets' unit tests without those tests, and unit tests can exercise host code outside the simulation harness"
 )]
 
 ::core::include!("mod.rs");
@@ -43,3 +44,8 @@ macro_rules! net_unit_test {
     ($($test:tt)*) => {};
 }
 pub(crate) use net_unit_test;
+
+macro_rules! failover_unit_test {
+    ($($test:tt)*) => {};
+}
+pub(crate) use failover_unit_test;

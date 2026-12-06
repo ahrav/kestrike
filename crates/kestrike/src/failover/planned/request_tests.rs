@@ -1,3 +1,10 @@
+// The tests of this module build in the library's test target, where
+// `failover`'s own `unit_test!` would give them to `failover_unit`: the
+// `isa-aarch64` lane runs a test of this module there by name.
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
+}
+
 use std::cell::Cell;
 
 use super::*;
