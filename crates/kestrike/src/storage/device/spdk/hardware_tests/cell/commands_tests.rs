@@ -2247,25 +2247,87 @@ struct Effects {
     acts: u32,
 }
 
-fn tree(dir: &Path) -> Vec<(std::path::PathBuf, u32, Vec<u8>)> {
-    let mut names = Vec::new();
+/// `TREE_ENTRIES` limits the total entry count across one `tree` walk.
+const TREE_ENTRIES: usize = 1_024;
+/// `TREE_BYTES` limits the sum of regular file lengths across one `tree` walk.
+const TREE_BYTES: u64 = 8 << 20;
+
+/// Each entry under a walked directory: its path, its mode, a link's target and a regular file's bytes.
+type Tree = Vec<(std::path::PathBuf, u32, Option<std::path::PathBuf>, Vec<u8>)>;
+
+/// `tree` snapshots every entry under `dir` and panics with `dir`'s name past `TREE_ENTRIES` entries or
+/// `TREE_BYTES` file bytes in sum.
+fn tree(dir: &Path) -> Tree {
+    let (mut names, mut bytes_read) = (Vec::new(), 0_u64);
     let mut open = vec![dir.to_owned()];
     while let Some(level) = open.pop() {
         for entry in std::fs::read_dir(&level).unwrap() {
             let path = entry.unwrap().path();
             let meta = std::fs::symlink_metadata(&path).unwrap();
+            assert!(
+                names.len() < TREE_ENTRIES,
+                "{}: past {TREE_ENTRIES} entries",
+                dir.display()
+            );
             let bytes = match meta.is_file() {
-                true => std::fs::read(&path).unwrap(),
+                true => {
+                    bytes_read = bytes_read.saturating_add(meta.len());
+                    assert!(
+                        bytes_read <= TREE_BYTES,
+                        "{}: past {TREE_BYTES} bytes of files",
+                        dir.display()
+                    );
+                    std::fs::read(&path).unwrap()
+                }
                 false => Vec::new(),
             };
+            let target = meta
+                .is_symlink()
+                .then(|| std::fs::read_link(&path).unwrap());
             if meta.is_dir() {
                 open.push(path.clone());
             }
-            names.push((path, meta.permissions().mode(), bytes));
+            names.push((path, meta.permissions().mode(), target, bytes));
         }
     }
     names.sort();
     names
+}
+
+#[test]
+fn the_snapshot_of_a_tree_holds_link_targets_and_ends_at_its_budgets() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    std::os::unix::fs::symlink("one", dir.join("link")).unwrap();
+    let one = tree(dir);
+    std::fs::remove_file(dir.join("link")).unwrap();
+    std::os::unix::fs::symlink("two", dir.join("link")).unwrap();
+    let two = tree(dir);
+    assert_eq!(one.len(), 1);
+    assert_ne!(one, two, "one link's target");
+    for entry in 1..TREE_ENTRIES {
+        std::fs::File::create_new(dir.join(format!("entry-{entry}"))).unwrap();
+    }
+    assert_eq!(tree(dir).len(), TREE_ENTRIES, "at the entry budget");
+    std::fs::create_dir(dir.join("past")).unwrap();
+    let past = std::panic::catch_unwind(|| tree(dir)).unwrap_err();
+    let text = past.downcast_ref::<String>().unwrap();
+    assert_eq!(
+        *text,
+        format!("{}: past {TREE_ENTRIES} entries", dir.display())
+    );
+
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let half = usize::try_from(TREE_BYTES / 2).unwrap();
+    std::fs::write(dir.join("first"), vec![0_u8; half]).unwrap();
+    std::fs::write(dir.join("second"), vec![0_u8; half]).unwrap();
+    assert_eq!(tree(dir).len(), 2, "at the byte budget");
+    std::fs::write(dir.join("third"), b"x").unwrap();
+    let past = std::panic::catch_unwind(|| tree(dir)).unwrap_err();
+    let text = past.downcast_ref::<String>().unwrap();
+    let named = format!("{}: past {TREE_BYTES} bytes of files", dir.display());
+    assert_eq!(*text, named);
 }
 
 /// A nonzero `Effects` count of a run identifies a command entry that reached a monitored operation past its guard.
@@ -3565,7 +3627,13 @@ fn an_owner_whose_error_stream_is_a_full_device_reaches_its_hold_behind_an_unpro
     if let Some(dir) = std::env::var_os(STATE) {
         let dir = Path::new(&dir);
         let lock = OwnerLock::acquire(dir).unwrap();
-        let hold = |dir: &Path| super::measure::mark_written(dir, || Some(BOOT.to_owned()), || {});
+        let unwritten = || {
+            panic!(
+                "an_owner_whose_error_stream_is_a_full_device_reaches_its_hold_behind_an_unproven_stop: the stop mark's write failed"
+            )
+        };
+        let hold =
+            |dir: &Path| super::measure::mark_written(dir, || Some(BOOT.to_owned()), unwritten);
         let unproven = super::measure::Stopped::Unproven("a driver's stop is unproven".to_owned());
         let custody = (1, None, false);
         assert!(!yielded(dir, custody, unproven, lock, |_| Ok(()), hold));
@@ -4261,11 +4329,18 @@ fn check_behind_an_opened_owner_with_no_pattern_record_exits_2_and_writes_nothin
     }
 }
 
-/// An end record makes check and fill exit 1 before socket access.
+/// An end record makes check and fill exit 1 before socket access behind a warm or a cold open. After a refused
+/// open, fill exits 1 for every end record, and check exits 1 for clean, pending clean and unreadable end records.
 #[test]
 fn check_and_fill_behind_an_ended_owner_exit_1_without_reaching_the_socket() {
-    for ledger in ["of one refused row", "absent", "torn", "of one act"] {
-        let cell = Cell::new(Opened::Warm);
+    for (open, ledger) in [Opened::Warm, Opened::Cold, Opened::Refused]
+        .into_iter()
+        .flat_map(|open| {
+            ["of one refused row", "absent", "torn", "of one act"].map(|ledger| (open, ledger))
+        })
+    {
+        let cell = Cell::new(open);
+        assert_eq!(cell.opened(), open);
         let base = &cell.exercise.base;
         let (pattern, _) = patterned(&cell.exercise, &cell.exercise.snapshot().unwrap()).unwrap();
         state::publish(cell.dir(), "cell-pattern", pattern.as_bytes()).unwrap();
@@ -4297,25 +4372,82 @@ fn check_and_fill_behind_an_ended_owner_exit_1_without_reaching_the_socket() {
         ] {
             std::fs::write(cell.dir().join(record_name("end", 1)), &end).unwrap();
             let before = tree(cell.dir());
-            let what = format!("a ledger {ledger}, the end record {end}");
-            let (mut out, mut clock) = (Vec::new(), || Some(3_000_000));
-            let exit = checked(
-                &cell.exercise,
-                &seen,
-                (probed, refused),
-                &mut clock,
-                &mut out,
-            );
-            assert_eq!((exit, out.as_slice()), (1, &b""[..]), "{what}");
-            assert_eq!(tree(cell.dir()), before, "{what}: check");
+            let what = format!("{open:?}, a ledger {ledger}, the end record {end}");
+            let failed = end == end_record(base, 1, super::exercise::Ended::Failed);
+            if open != Opened::Refused || !failed {
+                let (mut out, mut clock) = (Vec::new(), || Some(3_000_000));
+                let exit = checked(
+                    &cell.exercise,
+                    &seen,
+                    (probed, refused),
+                    &mut clock,
+                    &mut out,
+                );
+                assert_eq!((exit, out.as_slice()), (1, &b""[..]), "{what}");
+                assert_eq!(tree(cell.dir()), before, "{what}: check");
+            }
             assert_eq!(filled(&cell.exercise, refused), 1, "{what}");
             assert_eq!(tree(cell.dir()), before, "{what}: fill");
         }
-        if ledger.starts_with("of one") {
+        if open != Opened::Refused && ledger.starts_with("of one") {
             std::fs::remove_file(cell.dir().join(record_name("end", 1))).unwrap();
             assert_eq!(filled(&cell.exercise, refused), 2, "no end record");
         }
     }
+}
+
+#[test]
+fn a_state_directory_past_the_scan_budget_refuses_each_scan_and_one_at_it_reads_as_without_its_foreign_entries()
+ {
+    use super::exercise::{SCAN_ENTRIES, opening, ordinals};
+    let foreign = |dir: &Path, from: usize, count: usize| {
+        for entry in from..from + count {
+            std::fs::File::create_new(dir.join(format!("foreign-{entry}"))).unwrap();
+        }
+    };
+    let quota = || "the state directory: QuotaExceeded".to_owned();
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    let stop = |dir: &Path| super::units::stop_exit_by(dir, &base, false, &mut opening);
+    let empty = stop(dir);
+    assert_eq!(empty, Ok(0), "an empty directory");
+    foreign(dir, 0, SCAN_ENTRIES);
+    assert_eq!(
+        ordinals(dir, "open").map_err(|error| error.kind()),
+        Ok(Vec::new())
+    );
+    assert_eq!(stop(dir), empty, "at the budget");
+    foreign(dir, SCAN_ENTRIES, 1);
+    let past = ordinals(dir, "open").unwrap_err();
+    let named = format!("the state directory holds more than {SCAN_ENTRIES} entries");
+    assert_eq!(
+        (past.kind(), past.to_string()),
+        (std::io::ErrorKind::QuotaExceeded, named)
+    );
+    assert_eq!(stop(dir), Err(quota()), "past the budget");
+
+    let cell = Cell::new(Opened::Warm);
+    cell.pattern_published();
+    let open = |cell: &Cell| {
+        let workload = cell.exercise.snapshot().unwrap();
+        last_open(&cell.exercise, &workload).map(|(last, opening)| (last, opening.open))
+    };
+    let answered = open(&cell);
+    assert_eq!(answered, Ok((1, Opened::Warm)));
+    let held = std::fs::read_dir(cell.dir()).unwrap().count();
+    foreign(cell.dir(), 0, SCAN_ENTRIES - held);
+    assert_eq!(open(&cell), answered, "at the budget");
+    foreign(cell.dir(), SCAN_ENTRIES - held, 1);
+    assert_eq!(open(&cell), Err(quota()), "past the budget");
+    let dial = |_: &Exercise, _: &Pattern, _: &Opening| -> Result<&mut Mem, String> {
+        panic!("a command connected past the scan's budget")
+    };
+    let probed = |_: &Path| -> Result<bool, String> { panic!("check probed the socket") };
+    assert_eq!(filled(&cell.exercise, dial), 2, "fill");
+    let (mut out, mut clock) = (Vec::new(), || Some(3_000_000));
+    let seen = seen("b1", true);
+    let exit = checked(&cell.exercise, &seen, (probed, dial), &mut clock, &mut out);
+    assert_eq!((exit, out.as_slice()), (2, &b""[..]), "check");
 }
 
 #[test]
@@ -5040,7 +5172,7 @@ fn a_ready_record_whose_confirmation_fails_ends_the_owner_unless_the_confirmed_t
             true,
         ),
     ];
-    fn settled(dir: &Path) -> Vec<(std::path::PathBuf, u32, Vec<u8>)> {
+    fn settled(dir: &Path) -> Tree {
         let staged = |path: &std::path::PathBuf| path.extension() == Some("tmp".as_ref());
         tree(dir)
             .into_iter()

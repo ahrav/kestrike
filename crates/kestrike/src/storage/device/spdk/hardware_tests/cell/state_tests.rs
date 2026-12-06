@@ -50,3 +50,54 @@ fn a_file_is_published_whole_and_an_entry_of_another_kind_is_refused() {
     left.sort();
     assert_eq!(left, ["fifo", "link", "long", "taken", "target"]);
 }
+
+#[test]
+fn a_publish_refuses_an_entry_at_its_name_that_is_not_the_file_it_wrote() {
+    use super::binding::{RecordStep, SCRIPT, Script};
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    publish(dir, "record", b"one\n").unwrap();
+    let staged = dir.join("record.tmp");
+    let script = Script {
+        outcomes: Vec::new(),
+        reached: Vec::new(),
+        observe: Box::new(move |at| {
+            if at == RecordStep::Rename {
+                std::fs::remove_file(&staged).unwrap();
+                std::fs::write(&staged, b"other\n").unwrap();
+            }
+        }),
+    };
+    SCRIPT.with(|slot| *slot.borrow_mut() = Some(script));
+    let published = publish(dir, "record", b"two\n");
+    let script = SCRIPT.with(|slot| slot.borrow_mut().take()).unwrap();
+    assert!(
+        script
+            .reached
+            .iter()
+            .any(|(at, _)| *at == RecordStep::Rename)
+    );
+    let refused = published.unwrap_err();
+    let named = format!(
+        "{} is another entry than the file written",
+        dir.join("record").display()
+    );
+    assert_eq!(refused.to_string(), named);
+    assert_eq!(read(dir, "record").unwrap().as_deref(), Some("other\n"));
+    let cell = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/storage/device/spdk/hardware_tests/cell");
+    let mut sources = Vec::new();
+    crate::oracle::guard_tests::sources(&cell, &cell, &mut sources);
+    let unchecked: Vec<&str> = (sources.iter())
+        .filter(|(path, text)| {
+            let writes = text.contains("write_kept(") || text.contains("write_bytes(");
+            path != "state.rs" && !path.ends_with("_tests.rs") && writes
+        })
+        .map(|(path, _)| path.as_str())
+        .collect();
+    assert_eq!(
+        unchecked,
+        Vec::<&str>::new(),
+        "a record written past publish"
+    );
+}

@@ -467,7 +467,10 @@ fn a_child_keeps_its_number_until_the_wait_behind_the_default_disposition() {
     let ended = |last: Option<char>| {
         let exits = ["-c", "exit 3"];
         let quiet = super::binding::spawn_quiet();
-        let mut child = std::process::Command::new("/bin/sh").args(exits).spawn();
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(exits)
+            .stdout(Stdio::null())
+            .spawn();
         drop(quiet);
         let child = child.as_mut().unwrap();
         let began = Instant::now();
@@ -482,6 +485,114 @@ fn a_child_keeps_its_number_until_the_wait_behind_the_default_disposition() {
     assert_eq!(children_awaited(), Ok(()));
     assert!(!ignored(libc::SIGCHLD));
     assert_eq!(ended(Some('Z')).ok(), Some(Some(3)));
+}
+
+/// `unset_outputs` reports sorted, 1-based line numbers for `.status()` and `.spawn()` matches that precede the
+/// first `.stdout(` after the nearest preceding `fn ` match, or after the start of `text` if no `fn ` precedes them.
+/// It masks `//` comments and recognized literal forms while preserving newlines for line numbering.
+fn unset_outputs(text: &str) -> Vec<usize> {
+    let bytes = text.as_bytes();
+    let mut code = bytes.to_vec();
+    let mut at = 0;
+    while at < bytes.len() {
+        let rest = &bytes[at..];
+        let end = if rest.starts_with(b"//") {
+            at + rest
+                .iter()
+                .position(|byte| *byte == b'\n')
+                .unwrap_or(rest.len())
+        } else if rest.starts_with(b"r#\"") {
+            let close = text[at + 3..]
+                .find("\"#")
+                .map_or(bytes.len(), |close| close + 2);
+            at + 3 + close
+        } else if rest.starts_with(b"\"") {
+            let mut close = at + 1;
+            while close < bytes.len() && bytes[close] != b'"' {
+                close += if bytes[close] == b'\\' { 2 } else { 1 };
+            }
+            close + 1
+        } else if rest.starts_with(b"'\\") {
+            let close = rest[2..].iter().position(|byte| *byte == b'\'');
+            at + 2 + close.map_or(0, |close| close + 1)
+        } else if rest.len() > 2 && rest[0] == b'\'' && rest[2] == b'\'' {
+            at + 3
+        } else {
+            at += 1;
+            continue;
+        };
+        let end = end.min(bytes.len());
+        for byte in &mut code[at..end] {
+            if *byte != b'\n' {
+                *byte = b' ';
+            }
+        }
+        at = end.max(at + 1);
+    }
+    let code = String::from_utf8_lossy(&code).into_owned();
+    let mut unset = Vec::new();
+    for start in [".status()", ".spawn()"] {
+        for (found, _) in code.match_indices(start) {
+            let function = code[..found].rfind("fn ").unwrap_or(0);
+            if !code[function..found].contains(".stdout(") {
+                unset.push(code[..found].matches('\n').count() + 1);
+            }
+        }
+    }
+    unset.sort_unstable();
+    unset
+}
+
+#[test]
+fn every_process_start_of_the_cell_s_test_files_sets_its_standard_output() {
+    let cell = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/storage/device/spdk/hardware_tests/cell");
+    let mut tree = Vec::new();
+    crate::oracle::guard_tests::sources(&cell, &cell, &mut tree);
+    let tests: Vec<_> = (tree.iter())
+        .filter(|(path, _)| path.ends_with("_tests.rs"))
+        .collect();
+    assert!(tests.len() > 20, "{}", tests.len());
+    let unset: Vec<(&str, Vec<usize>)> = (tests.iter())
+        .map(|(path, text)| (path.as_str(), unset_outputs(text)))
+        .filter(|(_, lines)| !lines.is_empty())
+        .collect();
+    assert_eq!(unset, Vec::new());
+    let inherited = concat!(
+        "fn an_exit_2_of_each_entry() {\n",
+        "    let entry = |case: &str| {\n",
+        "        let mut entry = std::process::Command::new(std::env::current_exe().unwrap());\n",
+        "        entry.stdin(std::process::Stdio::null());\n",
+        "        entry\n",
+        "    };\n",
+        "    let full = std::fs::OpenOptions::new().write(true).open(\"/dev/full\");\n",
+        "    let unwritten = entry(\"measure\").stderr(full.unwrap()).status().unwrap();\n",
+        "}\n",
+        "fn spawned() {\n",
+        "    let child = std::process::Command::new(\"true\").spawn();\n",
+        "}\n",
+    );
+    assert_eq!(
+        unset_outputs(inherited),
+        [8, 11],
+        "an inherited standard output"
+    );
+    let set = (inherited.replace("entry.stdin(", "entry.stdout(Stdio::null()).stdin(")).replace(
+        "\"true\").spawn()",
+        "\"true\").stdout(Stdio::null()).spawn()",
+    );
+    assert_eq!(
+        unset_outputs(&set),
+        Vec::<usize>::new(),
+        "a null standard output"
+    );
+    let quoted =
+        "fn case() {\n    let text = \"a.spawn()\";\n    // b.status()\n    let c = '\"';\n}\n";
+    assert_eq!(
+        unset_outputs(quoted),
+        Vec::<usize>::new(),
+        "literals and comments"
+    );
 }
 
 fn unnamed_stage(scratch: &Scratch) -> Option<std::fs::File> {
@@ -1022,6 +1133,7 @@ fn the_wait_for_a_result_and_a_child_s_pause_each_last_their_bound() {
     let spawned = Command::new("/bin/sh")
         .args(["-c", ":"])
         .stdin(Stdio::null())
+        .stdout(Stdio::null())
         .spawn();
     drop(quiet);
     let mut child = spawned.unwrap();

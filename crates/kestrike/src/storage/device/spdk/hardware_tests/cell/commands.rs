@@ -27,8 +27,8 @@ use super::rules::{Case, Event, Opening, Peer};
 use super::state;
 use super::tools::{children_awaited, limits_as_errors, sha256_of};
 use super::units::{
-    OWNER_CASE, POLL, Runner, Systemd, Units, Unlaunched, awaited, cased_words, ended, none_above,
-    prefix, ready_name, ready_record, stop_exit, unit_name,
+    OWNER_CASE, POLL, Runner, Systemd, Units, Unlaunched, awaited, beside_refused, cased_words,
+    ended, none_above, prefix, ready_name, ready_record, stop_exit, unit_name,
 };
 use crate::net::serving::Serving;
 use crate::storage::os::clock_ticks;
@@ -2167,19 +2167,15 @@ pub(crate) fn checked<C: Call>(
         Ok(taken) => taken,
         Err(reason) => return usage(&reason),
     };
-    let ended = super::exercise::ending(dir, last, base);
-    if opening.open == Opened::Refused && matches!(ended, Ok(Some((_, true)))) {
-        return failed("a clean end record stands beside a refused open");
-    }
-    let ended = match ended {
-        Err(error) => return failed(&error),
-        Ok(None) => Ok(()),
-        Ok(Some((status, _))) => Err(format!(
-            "the owner of start {last} has ended with status {status}"
-        )),
-    };
-    if let (Err(why), true) = (&ended, opening.open != Opened::Refused) {
-        return failed(why);
+    match (opening.open, super::exercise::ending(dir, last, base)) {
+        (_, Err(error)) => return failed(&error),
+        (Opened::Refused, Ok(Some((_, true)))) => return failed(&beside_refused(last)),
+        (Opened::Warm | Opened::Cold, Ok(Some((status, _)))) => {
+            return failed(&format!(
+                "the owner of start {last} has ended with status {status}"
+            ));
+        }
+        (Opened::Refused, Ok(Some((_, false)))) | (_, Ok(None)) => {}
     }
     let peered = peer.as_ref().map(beside);
     let (ledger, mut book, strayed) = match ledgered(exercise, &pattern, &opening, peered) {
@@ -2207,12 +2203,10 @@ pub(crate) fn checked<C: Call>(
             },
             Err(error) => return failed(&error),
         },
-        Opened::Warm | Opened::Cold => {
-            match ended.and_then(|()| connect(exercise, &pattern, &opening)) {
-                Ok(call) => Some(call),
-                Err(error) => return failed(&error),
-            }
-        }
+        Opened::Warm | Opened::Cold => match connect(exercise, &pattern, &opening) {
+            Ok(call) => Some(call),
+            Err(error) => return failed(&error),
+        },
     };
     let call = call.as_mut().map(|call| call as &mut dyn Call);
     match super::exercise::check(&scene, (ledger, &mut book), call, clock) {

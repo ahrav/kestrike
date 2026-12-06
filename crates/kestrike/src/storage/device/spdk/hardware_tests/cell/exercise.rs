@@ -132,9 +132,10 @@ line's; a check of a cut or of a replace finds a pattern line under its open's s
 standard output refuses RESULT or CLOCK. A ledger whose rows the reader refuses is a refused input; a row under
 a session below the session of the row before it, or under a session no tenure activated, is such a row.
 fill and check read the pattern record and the last start's end record ahead of the ledger, so each exit behind
-those reads leaves the ledger as it stood: fill's exit 1 behind a refused open or an ended owner, and check's exit 1
-behind an unreadable end record, an ended owner or a clean end record beside a refused open. A ledger that the
-reader would refuse is not reached there.
+those reads leaves the ledger as it stood: fill's exit 1 behind a refused open, an ended owner or an end record
+whose contents are unreadable or malformed, and check's exit 1 behind an unreadable end record, an ended owner or
+a clean end record beside a refused open. An end record's name whose entry is no regular file exits 2 ahead of
+those reads. A ledger that the reader would refuse is not reached there.
 first_hit_ms runs from the start's reading to the owner's reading of the first counted hit. refill_s, behind a
 cold open that rule 3 admits, runs from the start's reading to check's own reading at the last counted hit. A
 hit counts where its bytes are the pattern's at the version of its key's last ledger fill, and a refill counts
@@ -302,12 +303,30 @@ pub(crate) fn record_name(kind: &str, ordinal: u64) -> String {
     format!("cell-{kind}.{ordinal}")
 }
 
+/// `ordinals` counts every directory entry toward `SCAN_ENTRIES`, including staging entries and entries with
+/// unrelated names.
+pub(crate) const SCAN_ENTRIES: usize = 16_384;
+
+/// `ordinals` lists the ordinals of the regular files named `cell-<kind>.<ordinal>` in `dir`, and skips each staging
+/// name `cell-<kind>.<ordinal>.tmp`. On success it has visited every entry of `dir`.
+///
+/// # Errors
+///
+/// A name under the prefix that holds no canonical ordinal, or a matching entry that is no regular file, ends the
+/// walk with `InvalidData`; an entry's own error ends it with that error. At entry `SCAN_ENTRIES + 1` the walk ends
+/// with `QuotaExceeded`, whose text names the budget.
 pub(crate) fn ordinals(dir: &Path, kind: &str) -> std::io::Result<Vec<u64>> {
     use std::os::unix::ffi::OsStrExt;
     let prefix = format!("cell-{kind}.");
     let invalid = |what: String| std::io::Error::new(std::io::ErrorKind::InvalidData, what);
     let mut ordinals = Vec::new();
-    for entry in std::fs::read_dir(dir)? {
+    for (visited, entry) in std::fs::read_dir(dir)?.enumerate() {
+        if visited >= SCAN_ENTRIES {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::QuotaExceeded,
+                format!("the state directory holds more than {SCAN_ENTRIES} entries"),
+            ));
+        }
         let entry = entry?;
         let name = entry.file_name();
         let Some(rest) = name.as_bytes().strip_prefix(prefix.as_bytes()) else {
@@ -478,7 +497,8 @@ pub(crate) fn opening(
         return Ok(None);
     };
     let line = format!("{value}\n");
-    let opening = Opening::parse(&line).ok_or("the open record's fields")?;
+    let opening = Opening::parse(&line)
+        .ok_or_else(|| format!("{}'s fields do not parse", record_name("open", ordinal)))?;
     Ok(Some((opening, line)))
 }
 

@@ -2,7 +2,7 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
 use super::binding::Files;
@@ -18,6 +18,8 @@ pub(crate) fn sync_directory(dir: &Path) -> io::Result<()> {
 }
 
 /// `publish` replaces a regular file in full and returns an error if `dir/name` is a directory or a symbolic link.
+/// It reports success only where the entry at `dir/name` after the rename has the device and inode of the file
+/// it wrote. On a device or inode mismatch, `publish` returns an error and leaves the target entry in place.
 pub(crate) fn publish(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     let target = dir.join(name);
     if let Ok(meta) = fs::symlink_metadata(&target)
@@ -28,11 +30,19 @@ pub(crate) fn publish(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
             format!("{} is no regular file", target.display()),
         ));
     }
-    Files::write_bytes(&target, bytes).inspect_err(|_| {
+    let written = Files::write_kept(&target, bytes).inspect_err(|_| {
         let mut staged = target.clone().into_os_string();
         staged.push(".tmp");
         let _ = fs::remove_file(staged);
-    })
+    })?;
+    let (entry, file) = (fs::symlink_metadata(&target)?, written.metadata()?);
+    if (entry.dev(), entry.ino()) != (file.dev(), file.ino()) {
+        return Err(io::Error::other(format!(
+            "{} is another entry than the file written",
+            target.display()
+        )));
+    }
+    Ok(())
 }
 
 pub(crate) fn read_bounded(dir: &Path, name: &str, limit: usize) -> io::Result<Option<Vec<u8>>> {
