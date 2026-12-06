@@ -84,6 +84,7 @@ pub(crate) mod bundle;
 pub(crate) mod campaign_fuzz;
 pub(crate) mod catalog;
 pub(crate) mod cluster;
+pub(crate) mod fleet;
 mod peer;
 mod recovery;
 mod relation;
@@ -749,6 +750,9 @@ enum WorldKind {
     /// A cluster run of this shape, which sets its own operations, so the
     /// plan's operation budgets stay unused.
     Cluster(&'static cluster::Shape),
+    /// A run of the fleet world under this profile, which runs its own
+    /// scenario, so the plan's operation budgets stay unused.
+    Fleet(&'static fleet::Shape),
 }
 
 impl Plan {
@@ -768,7 +772,7 @@ impl Plan {
     fn recovery(&self) -> Option<Recovery> {
         match self.world {
             WorldKind::Recovery(recovery) => Some(recovery),
-            WorldKind::Mixed | WorldKind::Cluster(_) => None,
+            WorldKind::Mixed | WorldKind::Cluster(_) | WorldKind::Fleet(_) => None,
         }
     }
 

@@ -2477,6 +2477,28 @@ every figure of spend.
   and still judge nothing of them. The `miss_cause` is `null` because the record's cause described a miss that no
   longer happens; a later run that misses the plant then exits 1 for a miss without its cause, which is the signal
   wanted. `docs/agents/simulation.md` states the rule for a history in `expected`.
+- 2026-12-05 23:32. The fleet catalog gains the legal scenario `standby-across-flip`, which judges a standby's attach record whose
+  volume write commits across a flip by the verdict of the zone loop's `RecordAttach` step: the step returns no
+  witness, so its row waits `OwnerNotReady`, and a row that advances fails the run under the rule text "a standby's
+  attach record returned its witness on a volume a flip displaced". The flip is the operator's exit B of
+  RB-retirement for a shard whose owner parked on a volume of an earlier format and whose record names no standby,
+  and the flip's shard write is parked in the store double (`Arm::Hold`) and released by a write hook ahead of the
+  step's volume write. Reason: the obligation record `admitted-set-enrollment-is-not-ownership` states that a
+  standby's step returns no witness when a flip's shard write lands between its reads and its volume write, and one
+  library test held that clause; the fleet ran both standby steps over the production zone loop and host wait and
+  judged neither. Three options were weighed. The outcome the ticket named, no attach request and no Register on the
+  displaced volume, holds with and without the read after the write, since `host::stand_by` discards the result of
+  `enroll_standby` and the loop's `Attach` step reads the shard record itself, so it cannot separate the two and
+  stays an assertion of the scenario's test. A judgment by the count of store reads of the enrolling host's view
+  period would separate them and would judge a request count where the property is about the witness. The step's
+  verdict is the witness as the loop receives it, so the scenario judges that. The flip is the operator's and not the
+  loop's own: a shard whose volume reads lost or whose record holds a pending receipt plans `Replace` steps and no
+  standby step (`assess` in `failover/zone_loop/plan.rs`), so the loop's flip never meets its own attach record,
+  while a bring-up that parked with a retirement request carries no serving state and the loop reads no request for
+  its shard. A delayed write (`Arm::Delay`) cannot form the order, because the store applies it at the next request,
+  which is the step's first read; the parked write and its release ahead of the step's one volume write form it on
+  every root tried, 1 to 40. The scenario judges the attach record alone: the enrollment's result reaches no caller,
+  so no fleet verdict can read it, and the library test stays its one witness.
 - 2026-12-05 23:34. On a path that loses long datagrams after their send call returned, the
   transport keeps the datagram sizes its frames give: a poll's GET frames pack
   up to eight to a 1,536-byte datagram, GETs that retry in one poll pack again,
@@ -2514,6 +2536,41 @@ every figure of spend.
   of those decisions changes them with it. The tests model the path with `Net::retain` in the action of each
   sender's poll, which the link documents as a path that drops one kind of
   traffic, so the link gains no fault and the audit no reason.
+- 2026-12-06 00:08. The simulation worker lists the sweep profile `fleet-standby-across-flip`, whose run is one run of the fleet
+  scenario `standby-across-flip` under the manifest's root, with its control
+  `fleet-standby-across-flip-advanced`, and the plant `r12-standby-recheck` names the profile in `expected` with no
+  miss cause. The fleet's report maps to the bundle's terminal: credit pass with the flip formed is a complete pass,
+  a failure of the scenario's witness rule is a violation under that rule's text, and every other failed fleet rule
+  or missed witness is unsuccessful under its text. The bundle's chooser makes one decision, the fleet's root, so
+  the tape names the run and a counting bundle holds a decision, which the supervisor requires of one. The rule text
+  enters the worker's catalog under a new scope,
+  `fleet`, which the supervisor's catalog parser reads, and the supervisor declares the control beside the profile.
+  The catalog's version stays 1. A supervisor built ahead of this change refuses a catalog that holds the scope
+  `fleet`, as a rule line whose scope is outside its words (`Rules::parse` in `protocol/rules.rs`), and holds its
+  sweep of an archive of this change at the catalog's read. A sweep host takes supervisor and archive from one head:
+  the publisher builds `campaign` from the archive's commit, and the runner takes it from each build it fetches.
+  Reason: the plant was missed with the cause `environment`, since no sweep profile ran the planted file, and the
+  fleet scenario that judges its order ran in the long-run lane alone, so the plant score could not count it. Three
+  choices were made. The violation names the Contain obligation, because a bundle's violation carries one of the
+  oracle's eight obligations and the property is a case of that one's rule, an unauthorized state produces the
+  typed rejection before a prohibited effect; the agreed property stays the obligation record
+  `admitted-set-enrollment-is-not-ownership`. The profile raises a violation for its own rule alone and ends
+  unsuccessful under any other failed fleet rule, because the worker's rule catalog holds each text a violation can
+  carry and the fleet's other rules are judged by the fleet's own rows; the cost is that a sweep reports such a
+  run as uncredited and not as a suspect, which `docs/agents/simulation.md` tells a reader to classify from the
+  fleet's report. The control replaces the step's verdict in the report and plants nothing in the fleet's run, so it
+  shows that the profile's rule reads the step's row, and the plant itself shows that the scenario reaches the
+  production code. The scope `fleet` is listed in no row of the supervisor's texts a sweep may leave uncaught: a
+  sweep that names no fleet profile lists the text under `unlisted_uncaught`, which carries no verdict and says what
+  is true of that sweep. One limit is stated with the second choice: the profile raises a violation for its own
+  rule alone, so a fleet run that fails another rule is no suspect of the sweep. Two endings outside the fleet's
+  report were ruled in review. A run for which the fleet returned no report ends unsuccessful under the text of its
+  stop, a wait that passed its turn budget under a text of its own with the wait's round as the run's turns,
+  because a stall is a liveness result of the fleet and a refusal of the run's shape is a harness defect, and one
+  key for both hid the first. A run whose fleet rounds pass the manifest's turn limit ends inconclusive at that
+  limit, with no credit, because a bundle that counts turns past its declared bound breaks what the limit states
+  for every other profile; the fleet takes no bound of rounds from outside, so the limit is applied to the run's
+  count and the fleet's own wait budget bounds its time.
 - 2026-12-06 00:45. `scripts/subject-lists.py` holds no lexer and no reading of a `mod` item of
   its own. It loads `scripts/verify-receipts.py`, as `scripts/rust-lane.sh`
   loads `scripts/select-tests.py`, and takes from it the code of each text

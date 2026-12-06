@@ -541,65 +541,87 @@ impl Fleet<'_> {
     }
 
     /// The operator's exit B of RB-retirement for cell `at`, whose owner parked with a retirement request on its
-    /// volume's stored format: once a shard read holds the parked tenure's `(g, owner, E)` with that volume active, the
-    /// zone double's provider creates a spare, which the reconciler provisions with the shard named on its record,
-    /// as a create under the shard's replacement receipt leaves it, and records attached to the named
-    /// standby's host, and which the zone double then lists attached to that host's instance alone (LISTED-SPARE);
-    /// the reconciler names it the shard's spare, `flip_for` serves the request under the operator's release and
-    /// `retire` retires the refused volume. The flipped shard's owner then starts on the spare cold
-    /// ([`Fleet::activate_fresh`]). A step that refuses ends the act and leaves the request standing.
+    /// volume's stored format, with the spare on the named standby's host: the flip ([`Fleet::flip_to_spare`]) and
+    /// then the refused volume's retirement ([`Fleet::retire_refused`]). The flipped shard's owner then starts on the
+    /// spare cold ([`Fleet::activate_fresh`]). A step that refuses ends the act and leaves the request standing.
     pub(super) fn serve_retirement(&mut self, at: usize) {
+        let Some(host) = self.record_now(at).standby else {
+            return;
+        };
+        if let Some(refused) = self.flip_to_spare(at, host, false) {
+            self.retire_refused(at, refused);
+        }
+    }
+
+    /// Exit B's steps up to the flip, for cell `at` and a spare on `host`: once a shard read holds the parked
+    /// tenure's `(g, owner, E)` with that volume active, the zone double's provider creates a spare, which the
+    /// reconciler provisions with the shard named on its record, as a create under the shard's replacement receipt
+    /// leaves it, and records attached to `host`, and which the zone double then lists attached to that host's
+    /// instance alone (LISTED-SPARE); the reconciler names it the shard's spare, and `flip_for` serves the request
+    /// under the operator's release. Returns the refused volume once the flip committed. With `parked`, the flip's
+    /// shard write is delayed: the store parks it (`reconcile::Parking`), `flip_for` returns the unknown reply, and
+    /// the refused volume is returned with the shard record still naming it active. A step that refuses returns
+    /// `None` and leaves the request standing.
+    pub(super) fn flip_to_spare(
+        &mut self,
+        at: usize,
+        host: crate::failover::records::Host,
+        parked: bool,
+    ) -> Option<VolumeId> {
         use crate::failover::loss::Provider as _;
+        use crate::failover::reconcile::{ReconcileError, Reconciler};
         use crate::failover::retire::{Retirement, Role, Target, Trigger};
+        use crate::storage::store::sim::MemLog;
+        use crate::storage::store::{Client, StoreError};
         // The operator serves a request a host raised, and nothing on a shard that raised none.
         if self.cells[at].flip_requests == 0 {
-            return;
+            return None;
         }
         let record = self.record_now(at);
         let (shard, target, refused) = (record.shard, Target::of(&record), record.active);
-        let Some(host) = record.standby else {
-            return;
-        };
-        let Some(layout) = self.volume_record(refused).map(|held| held.layout) else {
-            return;
-        };
+        let layout = self.volume_record(refused).map(|held| held.layout)?;
         let zone = self.zone_of(at);
-        let Some(double) = self.double(zone) else {
-            return;
-        };
+        let double = self.double(zone)?;
         let token = format!("spare-{}", shard.get());
-        let Ok(spare) = double.provider.create(&token, layout) else {
-            return;
-        };
+        let spare = double.provider.create(&token, layout).ok()?;
         let available = VolumeCondition {
             state: ListedVolumeState::Available,
             status: VolumeStatus::Ok,
         };
         double.volume(spare, available);
         let mut reconciler = self.recon_client(0);
-        if reconciler.provision_for(shard, spare, layout).is_err() {
-            return;
-        }
+        reconciler.provision_for(shard, spare, layout).ok()?;
         let era = crate::failover::records::ERA;
-        let Ok(attached) = reconciler.record_attach(spare, host, era) else {
-            return;
-        };
+        let attached = reconciler.record_attach(spare, host, era).ok()?;
         let instance = crate::failover::sim::instance_of_host(host);
         if let Some(double) = self.double(zone) {
             double.attach(spare, instance);
         }
-        if reconciler.add_spare(shard, target, &attached).is_err() {
-            return;
-        }
+        reconciler.add_spare(shard, target, &attached).ok()?;
         let trigger = Trigger::Format { version: 0x8003 };
-        let Some(request) = Retirement::new(refused, Role::Active, target, trigger) else {
-            return;
-        };
+        let request = Retirement::new(refused, Role::Active, target, trigger)?;
         let release = OperatorRelease::diagnosed();
-        if reconciler.flip_for(&release, shard, &request).is_err() {
-            return;
+        if !parked {
+            reconciler.flip_for(&release, shard, &request).ok()?;
+            return Some(refused);
         }
-        let retired = reconciler.retire(shard, refused);
+        let parking = super::reconcile::Parking {
+            inner: self.recon_store(0),
+            key: Key::Shard(shard),
+        };
+        let client = Client::open(parking, MemLog::default());
+        let mut delayed = Reconciler::new(client.expect("the operator's store client"));
+        let flipped = delayed.flip_for(&release, shard, &request);
+        let unknown = Err(ReconcileError::Store(StoreError::Unknown));
+        (flipped == unknown).then_some(refused)
+    }
+
+    /// Exit B's last step for cell `at`, whose shard record names the spare active: `retire` retires `refused`, the
+    /// volume the flip displaced.
+    pub(super) fn retire_refused(&mut self, at: usize, refused: VolumeId) {
+        let record = self.record_now(at);
+        let (shard, spare) = (record.shard, record.active);
+        let retired = self.recon_client(0).retire(shard, refused);
         let requests = self.cells[at].flip_requests;
         self.volumes
             .served_retirements
