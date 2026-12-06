@@ -170,17 +170,22 @@ Pull requests and pushes to `main` run, in dependency order:
    command: its name, the whole seconds the command took and the
    deadline it ran under, as `build took 897 s of its 31m deadline`. A
    step's own output stays in its evidence file, so these lines are what
-   a job's log holds of a step's time on the runner that ran it. Only
-   `step` writes the line. The suite runs from `judge` under its
-   60-minute watchdog, and the probe of the suite's hold runs in
-   `suite_hold` under its 30 seconds, neither through `step`, so a
+   a job's log holds of a step's time on the runner that ran it. In
+   this lane only `step` writes the line. The suite runs from `judge`
+   under its 60-minute watchdog, and the probe of the suite's hold runs
+   in `suite_hold` under its 30 seconds, neither through `step`, so a
    job's log holds no line for those 60.5 of the lane's 159.5 minutes
-   of deadlines. The figures above are an aarch64 host's under a runner
-   service's limits. Judge a step's deadline, and change one, against
-   the lines of the runner class that runs the job: for this lane
-   `kestrike-vm-build` on a push or a pull request and
-   `kestrike-ci-heavy` on the schedule and a dispatch, as
-   [Runner roles](#runner-roles) lists them.
+   of deadlines. The TLC run and a Kani batch are no steps either,
+   since their exit statuses are the judges' to read, and their lanes
+   write the same line behind each: `tlc` beside the limit the tool
+   check and the identity left the run, and `kani-1`, `kani-2` and on
+   beside the seconds the total left each batch, then `kani-run`, the
+   seconds of all batches beside the total. The figures above are an
+   aarch64 host's under a runner service's limits. Judge a step's
+   deadline, and change one, against the lines of the runner class
+   that runs the job: for this lane `kestrike-vm-build` on a push or a
+   pull request and `kestrike-ci-heavy` on the schedule and a dispatch,
+   as [Runner roles](#runner-roles) lists them.
 
    The protocol contract case's target directory holds nothing the
    build steps built, so where that directory is empty the `contract`
@@ -315,10 +320,46 @@ when the step's test selection or the nightly pin changes.
   are wider: a `scheduled` receipt credits both record sets and a `pr` receipt
   credits only the `pr` records. TLC's two profiles hold the same cases.
   `scripts/rust-lane.sh` holds the Kani run deadlines, 30 minutes for `pr`
-  and 210 for `scheduled`, and the measurement behind them. The lane runs
-  Kani at two workers for `pr` and three for `scheduled`, or at
+  and a measured total for `scheduled`, and the measurement behind them.
+  The two `scheduled` limits that span a whole run, the Kani total and the
+  TLC lane's allowance from its start, each hold twice a measure the script
+  declares beside its rule, `KANI_MEASURED_SECONDS` and
+  `TLC_MEASURED_SECONDS`: the seconds of the profile's longest scheduled
+  run on `kestrike-ci-heavy`, where a run that its limit stopped counts at
+  that limit. A scheduled job's log states the figure to compare, in the
+  lines `kani-run took` and `tlc-lane took`; the line `tlc took` states the
+  model check's seconds alone, without the tool check, the identity and
+  the judgment that the TLC measure holds. A run that takes longer than the
+  declared measure moves the measure, and the `timeout` of the lane's
+  workflow step and the job's `timeout-minutes` move with it. The lane
+  script's self-test holds each of the two steps to its lane's deadlines
+  and five minutes and no more, so a measure or a step that moves alone, up
+  or down, fails it; it holds a job's `timeout-minutes` to ten minutes or
+  more above the job's steps, so a job's limit raised alone passes. The lane runs
+  Kani at two workers for `pr` and four for `scheduled`, or at
   `CARGO_BUILD_JOBS` where that is lower, with two malloc arenas
   (`MALLOC_ARENA_MAX=2`); `KANI_JOBS` sets another count within the bound.
+  Four is the CPU quota of a runner service, and a worker is one
+  single-threaded CBMC process. The count acts on the `scheduled` batches
+  of several harnesses alone: the declaration gives each proof it weighs a
+  batch of its own, where a second worker has no harness to take, and the
+  profile's peak, like that of the 35-batch cut at three workers below, is
+  one of those proofs'. The figures below of `pr` and of `scheduled` as one
+  `cargo kani` are of another shape: one `kani-driver` holds the results of
+  41 to 222 harnesses, and more of them at once with every worker, so there
+  the count acts on memory. The batches of several harnesses hold the
+  proofs of weight 1,
+  whose processes together stay far under the memory-high threshold at
+  four workers: each of the sixteen such batches of the 40-batch cut ran
+  at four workers in a scope of its own with the runner's limits and no
+  swap, on an aarch64 m8g.2xlarge (Neoverse V2, 8 CPUs), one reading a
+  batch, recorded on 2026-12-04, with self-tests running beside most of
+  them. Each exited 0 with no memory-high event, the largest peak was
+  3.25 GiB, and the sixteen took 9,453 seconds together without their
+  compiles. In such a scope
+  the profile's largest proof, alone in its batch, peaked at 9.38 GiB with
+  no memory-high event. No run on the x86-64 runner has measured the
+  profile at four workers; the first scheduled run there is that measure.
   Every figure here is from an aarch64 host, a whole Graviton4 socket unless
   another is named, on 2026-11-23 and 2026-11-24, on 2026-11-26 for the
   45-harness `pr` runs, on 2026-12-03 for the 47-harness ones on the
@@ -342,7 +383,7 @@ when the step's test selection or the nightly pin changes.
   peaked at 10.1 to 10.7 GiB, and at four workers they reached the threshold
   in three of four runs with two arenas and were killed for memory in both
   runs with the allocator's default arenas. The `scheduled` profile holds
-  232 harnesses, the deploy gate's `room` harness among them, which verifies
+  233 harnesses, the deploy gate's `room` harness among them, which verifies
   in 14 seconds on an aarch64 host. At three workers under the four-CPU quota
   with a 40 GiB memory maximum the command over 222 of them, build included,
   took 184 minutes, its
@@ -371,12 +412,17 @@ when the step's test selection or the nightly pin changes.
   times with no memory-high event. Four runs that shared a 16-vCPU Graviton4 host
   peaked at 10.39 GiB in 263 to 288 minutes. One run alone on that host
   peaked at 10.51 GiB in 280 minutes, build included, with 32,736
-  CPU-seconds of verification. The 210-minute deadline is shorter than that
-  run, and than the 230 minutes the runner's 0.82 gives for it: a
-  `scheduled` run that reaches the deadline is judged a timeout and credits
-  no record. The declared cut is 40 batches now, since the four harnesses
-  over the standby credit of the pending count each run alone; no
-  `scheduled` run has measured it.
+  CPU-seconds of verification. The scheduled total rests on no figure of that
+  host: it holds twice the longest scheduled run on the runner class. A
+  `scheduled` run that reaches the total is judged a timeout and credits no
+  record. The declared cut is 41 batches now, since the four harnesses over
+  the standby credit of the pending count and the sealed unit's spread and
+  gather proof each run alone; no `scheduled` run has measured it. That proof,
+  `storage::recovery::sector_kani::verification::spread_moves_each_logical_byte_outside_the_tags_and_gather_restores_it_and_zeroes_the_tail`,
+  stands in `scheduled` alone at weight 14: on 2026-12-05, measured alone
+  under the lane's CBMC argument on a 32-vCPU Graviton4 share, its CBMC
+  process peaked at 1.57 GiB resident and wrote 1.46 GB of JSON, and a run of
+  it alone that built the crate took 94 seconds, 59 of them in verification.
   A revision is fit for
   the runner when each profile at its default worker count peaks at or below
   10.5 GiB under the runner's limits with no memory-high event. The
@@ -531,11 +577,26 @@ when the step's test selection or the nightly pin changes.
   of `kestrike`, the library's and `net_unit`, and builds the two in a
   step each, `build` and `build-net`, since each compiles Kestrike's
   whole module tree and the two sanitized compilers at once pass a runner's
-  memory. Its deadlines derive from `verification/asan/measurement.json`,
-  taken on a workstation against a native sanitized install, before the unit
-  tests built as two targets.
-  Re-measure on the runner, against the portable sanitized install, at the
-  lane's first
+  memory. It sets `ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1`:
+  leak detection is off and earns no credit, and the sanitizer's allocator
+  returns null for a size it refuses, as the system allocator does, so a
+  test of a reservation that must be refused sees the refusal where the
+  sanitizer would otherwise end the process.
+  The two build steps run on two Cargo jobs, the lane's own count
+  (`ASAN_BUILD_JOBS`), which each step names on its command line, where
+  Cargo takes it ahead of the workflow's `CARGO_BUILD_JOBS`: under a
+  four-CPU mask on an x86-64 host the process tree of `build` peaked at
+  13,066 MiB on four jobs, above a runner's 12,288 MiB, and at 11,377 MiB on
+  two.
+  Its deadlines derive from `verification/asan/measurement.json`,
+  taken at that count on an x86-64 host of 16 CPUs under a four-CPU mask,
+  against the portable sanitized install: four times the 931 s of the
+  longer build step gives each build step 63 minutes, ten times the run's
+  713 s gives the run 119, and each listing, which builds nothing, keeps
+  two. The five sum to 249 minutes; the workflow's step holds five minutes
+  beyond them, and the job adds the toolchain step and ten minutes of
+  margin.
+  Re-measure on the runner at the lane's first
   dispatch and whenever the suite or toolchain grows, and update the record.
   The runner's install is the portable sanitized one, built with
   `crates/spdk-sys/native/install.sh build /opt/spdk-v25.05.1-asan --target-arch=x86-64-v2 --enable-asan`;
@@ -2558,7 +2619,8 @@ process that uses it: on the pinned toolchain the linker driver creates three
 files for each link, exclusively and with mode 0600, and unlinks them, and
 rustc's own link directory stands beside the output under `target/tools`.
 A tip whose checks include, on Linux, the game-day judge's cases, the host
-stop controller's cases, the suite tool's cases or the links check's cases gets
+stop controller's cases, the suite tool's cases, the links check's cases or
+the cases of the TLC runner's library module gets
 its worktree under `target/pre-push.d` of the checkout in place of the scratch
 directory, and every check of that tip runs there; the bullet on those cases
 below states that directory's rules. On another host those rows are skipped,
@@ -2568,7 +2630,8 @@ runs in the hook. The chaos contract check, the receipt
 replay and the judges' test run in the hook and by hand; no CI job runs
 them. The hook also runs the host stop controller's Rust cases, which the
 `workspace` job runs with every case of the crate, and the Rust cases of the
-game-day judge, the links check and the suite tool; the `workspace` job runs
+game-day judge, the links check, the suite tool and the TLC runner's library
+module; the `workspace` job runs
 them with every case of the crate once its workflow is enabled, and no CI job
 runs them until then.
 
@@ -3138,9 +3201,56 @@ require:
   `scripts/test-registry.json`, `verification/obligations.json`) runs them at
   a tip that holds `crates/kestrike-tools/tests/suite_with_selection/mod.rs`.
   On a host other than Linux the row prints that the cases run on Linux alone
-  and runs nothing.
+  and runs nothing;
+- the unit cases of the TLC runner's library module,
+  `cargo test --locked --package kestrike-tools --lib -- tla_check::`,
+  built into `target/tools` as the host stop controller's row above is, last
+  in the run order. Each recorded document of the module
+  (`case_recorded.json`, `configuration_recorded.json` and
+  `log_recorded.json` under `crates/kestrike-tools/src/tla_check/`) names the
+  blob of `tla/check.py` it was recorded from, and of each other file its
+  rows read, and the cases refuse a tree that holds another blob, so an edit
+  of the script fails them until each document is recorded again. A change
+  at or under `crates/kestrike-tools/src/tla_check/`, which holds the module,
+  its cases and the recorded documents, runs them at any tip; at a tip that
+  holds the tools crate and lacks the cases, the library's test executable
+  builds and the filter matches no case, and at a tip cut before the crate
+  the row fails, as each Cargo row that runs at any tip does. A change to
+  `tla/check.py`, to
+  one of the four base configurations the generated configurations start
+  from (`tla/Device.cfg`, `tla/Identity.cfg`, `tla/Lifecycle.cfg`,
+  `tla/Recovery.cfg`) or to `verification/tlc/expected.json`, the checker's
+  declaration of its cases, runs them at a tip that holds
+  `crates/kestrike-tools/src/tla_check/mod.rs`, so a branch cut before the
+  module runs nothing for this row. Where the row's command exits other than
+  0, its entry in the list of failures holds the command and behind it what a
+  change of the script owes:
+  `pre-push: failed: cargo test --locked --package kestrike-tools --lib -- tla_check::: a change of tla/check.py records each *_recorded.json under crates/kestrike-tools/src/tla_check/ again, with the recorder that document's head holds under command (python3 -I -B, from the top of a clean checkout); where a row's answer changes, the Rust module owes the same change in this pull request`.
+  The recorder of a document is the string its head holds as
+  `recorded.command`, decoded from the JSON and saved alone as a file outside
+  the checkout. A writer commits the script's change and runs each of the
+  three files as `python3 -I -B` from the top of the clean checkout, under
+  Python 3.9.25, the release each head names as `python`, with its standard
+  output written outside the checkout. The recorders of the configuration
+  and of the log refuse another release; the recorder of the cases checks
+  none and writes the release it ran under into its head. Once every
+  recorder has run, the three outputs take the documents' places; a recorder
+  refuses a checkout that holds a change,
+  so an output written over its document fails the next recorder. A
+  recorder asserts what it expects of the script, the counts of its cases
+  among them: where a change of the script moves such a count, the writer
+  changes the assertion in the saved file ahead of the run, and the new
+  document holds the changed recorder as its `command`. A change of a base
+  configuration alone owes the same recording of
+  `configuration_recorded.json`, the one document whose `inputs` name the
+  bases; `verification/tlc/expected.json` stands in no document, and the
+  cases compare it with the declared cases. The row
+  prints the same sentence for a failure with another cause, as a case that
+  a change of the module itself breaks. On a host other than Linux the row
+  prints that the hook runs the cases on Linux alone and runs nothing, so a
+  writer there runs the row's command on a Linux host before the push.
 
-The four rows that run Rust cases name their inputs by one rule: the row's
+The five rows that run Rust cases name their inputs by one rule: the row's
 own modules and tool root, the directories its cases are written in and the
 support directories those cases take helpers from (`host_stop_support/`,
 `process_support/` and `fis_support/` of `crates/kestrike-tools/tests/` for
@@ -3174,7 +3284,15 @@ four files those cases read from the tree: the selection judge and the
 inventory, the registry and the catalog that judge loads. Its cases start the
 tool's binary and the stand-ins they write, so the lists end there, and they
 take their scratch root from `crates/kestrike-tools/tests/scratch_support.rs`,
-which no row names. A library
+which no row names. The row of the TLC runner's library module runs with
+`--lib` and names the module's directory and the six files its cases read
+from the tree; its cases start no test executable again, so it names neither
+directory of that helper. A case of
+`crates/kestrike-tools/tests/pre_push_checks/functions.rs` reads the script
+and the inputs each recorded document names and the base of each declared
+case, and fails where one of them does not select the row; it holds the six
+files as a list of its own too, so a new file is added to that list and to
+the row's. A library
 module outside those lists that the cases compile against (`text`, `json`,
 `paths` and the like) selects no row of cases: the `workspace` job runs every
 case of the crate on a change to it once its workflow is enabled, and no CI
@@ -3373,8 +3491,9 @@ at a tip that holds the registry or the tool's root
 tip that holds `crates/kestrike-tools/tests/model_links/mod.rs`, the contract
 check only
 at a tip that holds `chaos/ledger.json`, the replay only beside it, and the
-judges' test, the game-day judge's cases, the host stop controller's cases and
-the suite tool's cases each only at a tip that holds it; it also
+judges' test, the game-day judge's cases, the host stop controller's cases,
+the suite tool's cases and the cases of the TLC runner's library module each
+only at a tip that holds it; it also
 guards that tip's chaos records. A deleted ref needs no check, and a blank
 line is skipped.
 
@@ -3693,7 +3812,8 @@ pull request that cites a mutation report, follow
   `CARGO_BUILD_TARGET=x86_64-unknown-linux-gnu`,
   `CARGO_UNSTABLE_BUILD_STD=std`, the workspace profile variables,
   `RUSTFLAGS="-Zsanitizer=address -Cforce-frame-pointers=yes"`, and
-  `ASAN_OPTIONS=detect_leaks=0`, as `scripts/rust-lane.sh asan` sets them.
+  `ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1`, as
+  `scripts/rust-lane.sh asan` sets them.
 - A change to a site that `verification/orderings/expected.json` catalogs,
   or to a test one of its rows names, reruns those rows with the `run`
   command of `bash scripts/tool.sh weaken-orderings` on an aarch64 host. The pull
@@ -4086,7 +4206,9 @@ Each Linux VM has eight vCPUs, 32 GiB RAM, and a 256 GiB disk. Each of its two
 runner services uses a separate non-admin account and work directory, a
 four-CPU quota, and a 12 GiB memory maximum, with autostart enabled. Each job
 uses four Cargo workers and four Rust test threads, except the workspace
-lane's step, which the workflow gives two Cargo workers, and the qualified lanes
+lane's step, which the workflow gives two Cargo workers, the ASan lane's two
+build steps, which name two Cargo jobs (`ASAN_BUILD_JOBS`) on their command
+lines, and the qualified lanes
 of a libtest target, which `rust-lane.sh` runs on one test thread so libtest
 prints each case's start line. Miri runs single-threaded;
 Loom admits at most two matrix jobs at once; TLC and Quint's TLC runs declare

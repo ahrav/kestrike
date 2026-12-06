@@ -177,6 +177,10 @@ impl<'a> Rig<'a> for Watched<'a, '_> {
         }
     }
 
+    fn read_failure(&self) -> Option<String> {
+        self.sim.read_failure()
+    }
+
     fn fault(&mut self, volume: RigVolume<'_, 'a, Self::Disk>, captured: Captured) {
         self.sim.fault(volume, captured);
     }
@@ -187,6 +191,10 @@ impl<'a> Rig<'a> for Watched<'a, '_> {
 }
 
 impl<'a> CellRig<'a> for Watched<'a, '_> {
+    fn records(&mut self) -> Option<&mut super::binding::Records> {
+        self.sim.records()
+    }
+
     fn arena(&self) -> &'a BufferArena<TestPlatform> {
         self.sim.arena()
     }
