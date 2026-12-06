@@ -27,7 +27,8 @@ const TRACE_HEADINGS: [&str; 2] = [
 ];
 
 /// `outcomes` returns the lines of `log` that start with `Model checking completed.` or `Error: `, in
-/// log order, skipping exact matches of [`TRACE_HEADINGS`]. A carriage return ends a line of its own,
+/// log order, skipping the two whole-line trace headings TLC prints ahead of a trace. A carriage
+/// return ends a line of its own,
 /// so `\r\n` leaves an empty line between its two code points.
 pub fn outcomes(log: &str) -> Vec<String> {
     log.split(|c: char| text::is_line_break(u32::from(c)))
@@ -436,8 +437,6 @@ fn numbered(lines: &[&str], start: usize, end: usize) -> Option<Vec<String>> {
     opened.then_some(found)
 }
 
-/// `steps` gives an empty list both for a trace of the initial state alone and for a block
-/// [`numbered`] refuses, so a caller cannot tell the two apart.
 pub fn steps(log: &str) -> Vec<String> {
     let (lines, start, end) = counterexample(log);
     numbered(&lines, start, end).unwrap_or_default()
@@ -450,9 +449,11 @@ pub fn takes_step<S: AsRef<str>>(log: &str, actions: &[S]) -> bool {
         .any(|step| actions.iter().any(|action| action.as_ref() == step))
 }
 
-/// `ends_with` returns true when [`numbered`] reads the block and its last step names an action in
-/// `actions`. Behind the block, a line that [`HEADER`] or [`SPAN`] matches whole is report data; any
-/// other line there with a header candidate makes the answer false.
+/// `ends_with` is false where a line of the counterexample's block that holds a double quote exceeds
+/// 65,536 code points. Otherwise it is true when the block's lines that hold `state` are the initial
+/// state and then steps numbered 2, 3 and so on, and its last step names an action in `actions`.
+/// Behind the block, a whole line of a coverage report's header or span form is report data; any other
+/// line there with a header candidate makes the answer false.
 pub fn ends_with<S: AsRef<str>>(log: &str, actions: &[S]) -> bool {
     let (lines, start, end) = counterexample(log);
     if lines[end..].iter().any(|line| {
