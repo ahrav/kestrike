@@ -194,6 +194,8 @@ mod metadata;
 #[cfg(test)]
 mod metadata_tests;
 #[cfg(test)]
+mod mount_order_tests;
+#[cfg(test)]
 mod network_tests;
 #[cfg(test)]
 mod next_hop_recheck_tests;

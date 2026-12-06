@@ -2009,7 +2009,7 @@ impl Host {
             return on_path.iter().any(|&(_, at_base)| at_base.is_some());
         }
         let indices: Vec<usize> = candidates.iter().map(|&(index, _)| index).collect();
-        mounts.on_top(&indices).is_some_and(|top| {
+        mounts.on_top(&indices).is_none_or(|top| {
             let at_base = candidates.iter().any(|&(index, at)| index == top && at);
             !at_base || !table[top].whole(own)
         })
@@ -2950,7 +2950,9 @@ impl<'a> Mounts<'a> {
     /// For each parent-link ancestor of a candidate, `on_top` marks the
     /// ancestor's first occurrence in `candidates`, if present. It returns
     /// the last unmarked candidate, so list order breaks a tie between
-    /// candidates the links leave unordered.
+    /// candidates the links leave unordered. Two unmarked candidates
+    /// attached to one parent at one mount point give `None`: the table
+    /// leaves the path lookup result ambiguous.
     fn on_top(&self, candidates: &[usize]) -> Option<usize> {
         let mut under = vec![false; candidates.len()];
         let find = position(candidates);
@@ -2968,6 +2970,15 @@ impl<'a> Mounts<'a> {
             }
         }
         let mut tops = candidates.iter().zip(&under).filter(|&(_, &under)| !under);
+        if tops.clone().nth(1).is_some() {
+            let mut attached: Vec<(u64, Cow<'_, Path>)> = (tops.clone())
+                .filter_map(|(&top, _)| Some((self.table[top].attached()?, self.table[top].point())))
+                .collect();
+            attached.sort_unstable();
+            if attached.windows(2).any(|pair| pair[0] == pair[1]) {
+                return None;
+            }
+        }
         tops.next_back().map(|(&candidate, _)| candidate)
     }
 
