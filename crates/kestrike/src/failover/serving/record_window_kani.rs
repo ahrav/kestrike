@@ -413,7 +413,10 @@ mod verification {
                         == Outcome::Moved {
                             to: state,
                             effect: Effect::Renew { until: u64::MAX },
-                        },
+                        }
+                    && closes.holds(now, delta)
+                    && admitted
+                    && now == u64::MAX - 1,
                 "a renewal's end saturates"
             );
             kani::cover!(
@@ -446,7 +449,9 @@ mod verification {
             );
             kani::cover!(
                 matches!(step, Step::Refresh(at) if before.closed.is_some_and(|closed| closed.checked_add(1) == Some(at)))
-                    && matches!(outcome, Outcome::Moved { .. }),
+                    && matches!(outcome, Outcome::Moved { .. })
+                    && closes.holds(now, delta)
+                    && admitted,
                 "a refresh sent one after the close renews"
             );
             kani::cover!(
