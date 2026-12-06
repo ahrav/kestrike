@@ -278,8 +278,8 @@ fn a_name_holding_an_equals_sign_stops_the_call() {
     assert_eq!(done.code, 3, "the recorder ran");
 }
 
-/// The given `PATH` differs from the test process's, so the call names the file it selected along
-/// that `PATH`. A selected script without an interpreter line fails the start of the text call, the
+/// The given `PATH` differs from the test process's, and the start tries each candidate along
+/// that `PATH`. A first candidate without an interpreter line fails the start of the text call, the
 /// interruptible text call and the bytes call with `ENOEXEC` and never runs; the same script with
 /// `#!/bin/sh` writes one marker line for each call and exits 5.
 #[test]

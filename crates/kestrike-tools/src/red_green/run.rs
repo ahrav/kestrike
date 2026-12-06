@@ -83,6 +83,16 @@ pub const TEMP_PREFIX: &str = "kestrike-red-green-";
 /// The remote-tracking ref whose merge base with the head is the default base.
 const MAIN: &str = "refs/remotes/origin/main";
 
+/// Git prints an object ID as its digits and one line feed. `full_id` accepts that exact form at `len`
+/// digits, so a name, an abbreviated ID and an ID of the other hash width each give `None`.
+fn full_id(reply: &[u8], len: usize) -> Option<Text> {
+    reply
+        .strip_suffix(b"\n")
+        .and_then(|id| std::str::from_utf8(id).ok())
+        .filter(|id| git::is_object_id(id) && id.len() == len)
+        .map(Text::from)
+}
+
 /// The host facts a caller may replace. The run reads its environment, its working directory, its
 /// process ID and the clock itself, so a caller that varies those starts a process of its own.
 pub struct Facts<'a> {
@@ -173,19 +183,24 @@ impl Done {
     pub fn error(&self) -> Text {
         Text::from_os(OsStr::from_bytes(&self.stderr)).strip()
     }
-
-    pub fn text(&self) -> Text {
-        Text::from_os(OsStr::from_bytes(&self.stdout))
-    }
 }
 
-fn git_command<S: AsRef<OsStr>>(env: &Environ, args: &[S], cwd: Option<&Path>) -> Command {
-    let mut command = git::command(env, "git");
-    command.args(args);
-    if let Some(cwd) = cwd {
-        command.current_dir(cwd);
-    }
-    command
+fn git_started<S: AsRef<OsStr>>(
+    env: &Environ,
+    args: &[S],
+    cwd: Option<&Path>,
+) -> io::Result<Child> {
+    git::spawned(env, "git", |command| {
+        command
+            .args(args)
+            .stdin(Stdio::inherit())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Some(cwd) = cwd {
+            command.current_dir(cwd);
+        }
+        Ok(())
+    })
 }
 
 fn done(output: Output) -> Done {
@@ -208,7 +223,10 @@ pub(super) fn git_step<S: AsRef<OsStr>>(
     cwd: Option<&Path>,
     interrupt: &Interrupt,
 ) -> Result<io::Result<Done>, Interrupted> {
-    let output = process::capture(&mut git_command(env, args, cwd), interrupt)?;
+    let output = match git_started(env, args, cwd) {
+        Ok(child) => process::captured(child, interrupt)?,
+        Err(error) => Err(error),
+    };
     settled(output, interrupt)
 }
 
@@ -229,29 +247,25 @@ pub(super) fn settled(
 ///
 /// # Errors
 ///
-/// `git_whole` propagates errors from [`collected`].
+/// `git_whole` propagates errors from the start by [`git::spawned`] and from [`collected`].
 pub(super) fn git_whole<S: AsRef<OsStr>>(
     env: &Environ,
     args: &[S],
     cwd: Option<&Path>,
 ) -> io::Result<Done> {
-    collected(&mut git_command(env, args, cwd)).map(done)
+    collected(git_started(env, args, cwd)?).map(done)
 }
 
-/// `collected` inherits standard input, reads both output pipes in the calling thread until each ends
-/// and reaps the child with [`read_both`]. If `read_both` returns an error, `collected` attempts to kill
-/// the child and waits for it if the kill succeeds; a child that `read_both` has reaped gets no signal.
+/// `collected` reads both output pipes of `child`, started with both piped, in the calling thread
+/// until each ends and reaps the child with [`read_both`]. If `read_both` returns an error, `collected`
+/// attempts to kill the child and waits for it if the kill succeeds; a child that `read_both` has
+/// reaped gets no signal.
 ///
 /// # Errors
 ///
 /// `collected` retries interrupted polls and reads. It returns other poll or read errors, a buffer that
-/// cannot grow as an error of kind [`io::ErrorKind::OutOfMemory`], and spawn, kill, or wait failures.
-pub(super) fn collected(command: &mut Command) -> io::Result<Output> {
-    let mut child = command
-        .stdin(Stdio::inherit())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
+/// cannot grow as an error of kind [`io::ErrorKind::OutOfMemory`], and kill or wait failures.
+pub(super) fn collected(mut child: Child) -> io::Result<Output> {
     let pipes = [
         child
             .stdout
@@ -447,31 +461,36 @@ impl Checks<'_> {
         done.map_err(|error| Halt::Failed(text!("git: ", error.to_string())))
     }
 
-    /// `commit` is the full ID of the commit `rev` names.
-    fn commit(&self, rev: &Text) -> Result<Text, Halt> {
+    /// `commit` is the full ID of the commit `rev` names. Git's reply must be one full object ID and
+    /// one line feed, of `len` digits where the caller gives a length.
+    fn commit(&self, rev: &Text, len: Option<usize>) -> Result<Text, Halt> {
         let spec = os(&text!(rev, "^{commit}"));
         let args = ["rev-parse", "--verify", "--quiet", "--end-of-options"].map(OsStr::new);
-        let found = self.git(&[&args[..], &[spec.as_os_str()]].concat())?;
+        let args = [&args[..], &[spec.as_os_str()]].concat();
+        let found = self.git(&args)?;
         if found.code != 0 {
             return Err(Halt::Rejected(text!(rev.repr(), " names no commit")));
         }
-        Ok(found.text().strip())
+        let len = len.unwrap_or(found.stdout.len().saturating_sub(1));
+        full_id(&found.stdout, len)
+            .ok_or_else(|| Halt::Rejected(text!("git ", words(&args), " printed no object ID")))
     }
 
     /// `main_id` returns the object ID that [`MAIN`] names. `git show-ref --verify` reads a ref by its
     /// exact name: a loose or packed ref, or a symbolic ref that resolves. The exact read keeps the
     /// default base on the remote-tracking ref alone. After a failed read, `main_id` checks the exit
     /// of a second, quiet read. Exit 1 means Git read no ref of that name: the clone holds none, or
-    /// holds one that is unreadable, malformed or a symbolic ref to an absent ref. Any other exit
-    /// rejects the run with the first read's standard error.
+    /// holds one that is unreadable, malformed, a symbolic ref to an absent ref or a chain of symbolic
+    /// refs longer than Git follows. Any other exit rejects the run with the first read's standard
+    /// error.
     ///
     /// On a file system that folds case, Git opens a loose ref file whose name differs from [`MAIN`]
     /// in case alone.
     ///
-    /// The reply must be a full object ID of the length of `head`, the full ID Git printed for the
-    /// head in this repository. Git reads an ID of the other hash's length as a name, which a tag or
-    /// a branch can carry.
-    fn main_id(&self, head: &str) -> Result<Text, Halt> {
+    /// The reply must be a full object ID of the length of `head`, the full ID that [`Self::commit`]
+    /// returned for the head in this repository. Git reads an ID of the other hash's length as a
+    /// name, which a tag or a branch can carry.
+    fn main_id(&self, head: &Text) -> Result<Text, Halt> {
         let read = ["show-ref", "--verify", "--hash", "--", MAIN].map(OsStr::new);
         let found = self.git(&read)?;
         if found.code != 0 {
@@ -482,30 +501,34 @@ impl Checks<'_> {
                 text!("git ", words(&read), ": ", found.error())
             }));
         }
-        found
-            .stdout
-            .strip_suffix(b"\n")
-            .and_then(|id| std::str::from_utf8(id).ok())
-            .filter(|id| git::is_object_id(id) && id.len() == head.len())
-            .map(Text::from)
+        full_id(&found.stdout, head.len())
             .ok_or_else(|| Halt::Rejected(text!("git ", words(&read), " printed no object ID")))
     }
 
     /// `main_base` returns the merge base of `head` and the commit [`MAIN`] names, which is the
     /// default base. `main_base` passes `git merge-base` the object ID that [`Self::main_id`] read,
     /// so the base comes from that one read of the ref whatever the clone's refs hold afterward.
-    /// `main_base` requires a full object ID for `head` because [`Self::main_id`] uses its length to
-    /// validate the ref's object ID.
+    /// `head` is the full object ID that [`Self::commit`] returned, and [`Self::main_id`] uses its
+    /// length to validate the ref's object ID.
+    ///
+    /// Git searches for a ref spelled as a full object ID before it accepts the ID, and an entry of
+    /// that spelling can block the search or add a warning. The call runs with
+    /// `core.warnAmbiguousRefs` off, which makes Git skip that search for both operands. The reply
+    /// must be one full object ID of the head's length and one line feed, and the caller uses that
+    /// ID directly as the base.
     fn main_base(&self, head: &Text) -> Result<Text, Halt> {
-        let Some(id) = head.to_str().filter(|id| git::is_object_id(id)) else {
-            return Err(Halt::Rejected(Text::from(
-                "git rev-parse --verify printed no object ID for the head",
-            )));
-        };
-        let main = self.main_id(id)?;
-        let found = self.git(&[OsStr::new("merge-base"), &os(&main), &os(head)])?;
+        let main = self.main_id(head)?;
+        let found = self.git(&[
+            OsStr::new("-c"),
+            OsStr::new("core.warnAmbiguousRefs=false"),
+            OsStr::new("merge-base"),
+            &os(&main),
+            &os(head),
+        ])?;
+        let call = text!("git merge-base ", short(&main), " ", short(head));
         match found.code {
-            0 => Ok(found.text().strip()),
+            0 => full_id(&found.stdout, head.len())
+                .ok_or_else(|| Halt::Rejected(text!(call, " printed no object ID"))),
             1 => Err(Halt::Rejected(text!(
                 "the head ",
                 short(head),
@@ -513,14 +536,7 @@ impl Checks<'_> {
                 MAIN,
                 "; name --base"
             ))),
-            _ => Err(Halt::Rejected(text!(
-                "git merge-base ",
-                short(&main),
-                " ",
-                short(head),
-                ": ",
-                found.error()
-            ))),
+            _ => Err(Halt::Rejected(text!(call, ": ", found.error()))),
         }
     }
 
@@ -584,12 +600,11 @@ impl Checks<'_> {
         }
         options::check_expect(&options).map_err(Halt::Rejected)?;
         options::check_watchdog(options.watchdog).map_err(Halt::Rejected)?;
-        let head = self.commit(&options.head)?;
+        let head = self.commit(&options.head, None)?;
         let base = match &options.base {
-            Some(base) => base.clone(),
+            Some(base) => self.commit(base, Some(head.len()))?,
             None => self.main_base(&head)?,
         };
-        let base = self.commit(&base)?;
         let ancestor = self.git(&[
             OsStr::new("merge-base"),
             OsStr::new("--is-ancestor"),

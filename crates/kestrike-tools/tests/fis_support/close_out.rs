@@ -343,6 +343,8 @@ pub(crate) struct Campaigned {
     pub(crate) marker: Option<Vec<u8>>,
     pub(crate) waits: Vec<Option<Duration>>,
     pub(crate) signals: Vec<&'static str>,
+    /// The count of writes that standard error refused.
+    pub(crate) refusals: usize,
 }
 
 #[derive(Debug)]
@@ -444,18 +446,41 @@ pub(crate) struct Served {
     pub(crate) err_broken: bool,
 }
 
-#[derive(Default)]
-struct Sink {
-    bytes: Vec<u8>,
-    broken: bool,
+/// A stream that takes each write into `taken`, except that it refuses with `EPIPE` each write
+/// whose bytes start with `refused` once it has taken `passes` such writes. An empty `refused`
+/// matches every write, and `refusals` counts the refused writes. A formatted line reaches
+/// `write` in pieces, starting with the literal prefix.
+pub(crate) struct Refusing {
+    pub(crate) refused: Option<&'static str>,
+    pub(crate) passes: usize,
+    pub(crate) refusals: usize,
+    pub(crate) taken: Vec<u8>,
 }
 
-impl io::Write for Sink {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        if self.broken {
-            return Err(io::Error::from_raw_os_error(libc::EPIPE));
+impl Refusing {
+    pub(crate) fn of(refused: Option<&'static str>, passes: usize) -> Self {
+        Self {
+            refused,
+            passes,
+            refusals: 0,
+            taken: Vec::new(),
         }
-        self.bytes.extend_from_slice(bytes);
+    }
+}
+
+impl io::Write for Refusing {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if self
+            .refused
+            .is_some_and(|refused| bytes.starts_with(refused.as_bytes()))
+        {
+            if self.passes == 0 {
+                self.refusals += 1;
+                return Err(io::Error::from_raw_os_error(libc::EPIPE));
+            }
+            self.passes -= 1;
+        }
+        self.taken.extend_from_slice(bytes);
         Ok(bytes.len())
     }
 
@@ -668,7 +693,7 @@ impl Scene {
             Parsed::Run(command) => command,
             other => panic!("the command's words are read, not {other:?}"),
         };
-        let mut err = Vec::new();
+        let mut err = Refusing::of(self.err_refused, self.err_passes);
         let fired = vec![false; taps.len()];
         let mut tapped = Tapped {
             stage: Stage {
@@ -692,14 +717,15 @@ impl Scene {
             &mut err,
             delivered,
         );
-        let receipt = fs::read(self.receipt_path()).ok();
+        let receipt = standing(&self.receipt_path());
         let handle = self.handle.as_ref().expect("the scene holds its case");
         Campaigned {
             code,
-            err: String::from_utf8(err).expect("the error lines are UTF-8"),
+            err: String::from_utf8(err.taken).expect("the error lines are UTF-8"),
             calls: fis.calls(),
             receipt,
-            marker: fs::read(self.marker()).ok(),
+            marker: standing(&self.marker()),
+            refusals: err.refusals,
             waits: handle.waits(),
             signals: handle.signals(),
         }
@@ -802,14 +828,8 @@ impl Scene {
             profiles_sha256: self.profiles_sha256.as_deref(),
         };
         let manifest = check_manifest(&self.profiles).expect("the scene's profiles are admitted");
-        let mut out = Sink {
-            broken: out_broken,
-            ..Sink::default()
-        };
-        let mut err = Sink {
-            broken: err_broken,
-            ..Sink::default()
-        };
+        let mut out = Refusing::of(out_broken.then_some(""), 0);
+        let mut err = Refusing::of(err_broken.then_some(""), 0);
         let mut expected = None;
         let fired = vec![false; taps.len()];
         let mut tapped = Tapped {
@@ -864,8 +884,8 @@ impl Scene {
         let marker_path = self.marker();
         let closed = Closed {
             result,
-            out: String::from_utf8(out.bytes).expect("the verdict line is UTF-8"),
-            err: String::from_utf8(err.bytes).expect("the receipt's line is UTF-8"),
+            out: String::from_utf8(out.taken).expect("the verdict line is UTF-8"),
+            err: String::from_utf8(err.taken).expect("the receipt's line is UTF-8"),
             receipt: standing(&receipt_path),
             marker: standing(&marker_path),
             marker_path,

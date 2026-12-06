@@ -200,6 +200,11 @@
      "path": "crates/kestrike/src/failover/rollout/formats.rs",
      "symbol": "pub fn compatible",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/portable/segment_v2.rs",
+     "symbol": "pub struct SegmentV2",
+     "sha256": null
     }
    ],
    "alarms": [],
@@ -910,6 +915,11 @@
     {
      "path": "crates/kestrike/src/failover/rollout/grade.rs",
      "symbol": "pub fn grade",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/restart.rs",
+     "symbol": "pub fn run",
      "sha256": null
     },
     {

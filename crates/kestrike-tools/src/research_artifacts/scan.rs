@@ -42,7 +42,7 @@ enum Unjudged {
 
 /// `scan` judges the tree of the commit `head` names and returns 0 for no refusal, 1 for a refusal, 2
 /// for a Git command that exits with a status its step rejects or a manifest or an admissions file the
-/// scan cannot read, 1 for Git that cannot start or whose wait fails, a name of the commit that is no
+/// scan cannot read, 1 for a Git the scan needs that cannot start or whose wait fails, a name of the commit that is no
 /// UTF-8, a work tree's top that cannot be entered or a `git grep` record of no form Git writes (a
 /// counted line's number is ASCII digits behind an optional `-`), and 120 for a write that failed.
 /// When the tree holds no
@@ -50,9 +50,10 @@ enum Unjudged {
 /// `refusals`, then writes the summary to `summary`. The line of a scan with no verdict goes to
 /// `summary`, and so does the error of a failed write to `refusals`.
 ///
-/// Git starts in `environ` and the process's working directory, with `--no-replace-objects`; where the
-/// `PATH` of `environ` differs from the process's, the scan tries to start the first candidate with
-/// execute permission, and a start that fails there returns 1. The
+/// Git starts in `environ` and the process's working directory, with `--no-replace-objects`; the
+/// start tries each candidate along the `PATH` of `environ` by the rule of [`git::spawned`], and a
+/// start that fails returns 1, except the start of the one `git cat-file --batch-check`, behind
+/// whose failure the scan reads each path again. The
 /// `git grep` child alone takes a copy of `environ` with `LC_ALL=C`, so its pattern reads bytes: it
 /// selects lines with `bench` or `feature` after the first `#` when the bytes before `#` are ASCII
 /// spaces, ASCII control bytes or bytes from 0x80 up, and `scan` then judges each selected line from
@@ -72,7 +73,11 @@ enum Unjudged {
 /// The caller catches or ignores SIGXFSZ and ignores SIGPIPE, so a write past the soft file size limit
 /// fails with `EFBIG`, a write to a pipe with no reader fails with `EPIPE`, and `scan` returns 120. The
 /// caller also leaves SIGCHLD at a disposition that keeps a child's status, without `SA_NOCLDWAIT`, and
-/// reaps no Git child of the scan itself: otherwise the wait for Git fails and `scan` returns 1.
+/// reaps no Git child of the scan itself: otherwise, on Linux, the wait for a Git child the scan
+/// needs that started fails and `scan` returns 1, and a failed wait for the one
+/// `git cat-file --batch-check` makes the scan resolve each path again. On a target other than
+/// Linux, a Git start that fails behind the standard library's fork under an ignored SIGCHLD or
+/// `SA_NOCLDWAIT`, or whose forked child another thread reaps, panics in the standard library.
 pub fn scan(
     environ: &Environ,
     head: &OsStr,
@@ -227,13 +232,15 @@ fn listed(environ: &Environ, commit: &str, reads: &[&Entry]) -> bool {
         names.push(0);
     }
     let words = ["cat-file", "--batch-check=%(objectname)", "-Z"];
-    git::git_command(environ)
-        .arg("--no-replace-objects")
-        .args(words)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
+    let started = git::git_spawned(environ, |git| {
+        git.arg("--no-replace-objects")
+            .args(words)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        Ok(())
+    });
+    started
         .and_then(|child| git::fed(child, &names))
         .is_ok_and(|output| {
             let ids = reads

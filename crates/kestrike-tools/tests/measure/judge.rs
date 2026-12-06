@@ -1515,6 +1515,24 @@ fn each_shape_word_exits_3_where_its_standard_output_takes_no_write() {
     assert_eq!(read(&kept), before);
 }
 
+const TAPE_SHAPE: [&str; 2] = [
+    "fio-shape-job prints the job file of the raw mode at a shape, and exits as fio-job does.",
+    "These statuses hold for the faults the tool detects.",
+];
+const JUDGE_SHAPE: [&str; 2] = [
+    "measure-judge fio-shape judges the output of the job file of measure-tape fio-shape-job",
+    "A samples file is read up to 8 GiB,",
+];
+
+/// Each bound must occur exactly once in `usage`, with `opening` before `closing`.
+fn shape_section<'a>(usage: &'a str, [opening, closing]: [&str; 2]) -> &'a str {
+    let place = |bound: &str| match usage.match_indices(bound).collect::<Vec<_>>()[..] {
+        [(place, _)] => place,
+        ref places => panic!("{bound:?} stands {} times in {usage}", places.len()),
+    };
+    &usage[place(opening)..place(closing)]
+}
+
 #[test]
 fn each_shape_word_s_usage_fault_exits_2_with_its_flags_and_fio_s_command() {
     let (workload, shape, devices) = (
@@ -1658,10 +1676,10 @@ fn each_shape_word_s_usage_fault_exits_2_with_its_flags_and_fio_s_command() {
             }
         };
         assert!(text.contains(usage), "{args:?}: {text}");
-        let file = if args[0] == "fio-shape-job" {
-            "OUTPUT"
+        let (file, bounds) = if args[0] == "fio-shape-job" {
+            ("OUTPUT", TAPE_SHAPE)
         } else {
-            "FILE"
+            ("FILE", JUDGE_SHAPE)
         };
         let command = format!("fio --size=BYTES --output-format=json --output='{file}' 'JOBFILE'");
         let whole = |line: &str| line.strip_prefix("  ") == Some(command.as_str());
@@ -1669,8 +1687,10 @@ fn each_shape_word_s_usage_fault_exits_2_with_its_flags_and_fio_s_command() {
             text.split('\n').any(whole),
             "{args:?}: one line holds {command}"
         );
-        let flat = text.split_whitespace().collect::<Vec<&str>>().join(" ");
+        let flattened = text.split_whitespace().collect::<Vec<&str>>().join(" ");
+        let flat = shape_section(&flattened, bounds);
         for sentence in [
+            command.as_str(),
             "no --filename: each job names its own device",
             "the first job of a section alone holds stonewall=1",
             "verifies on its host each device's identity, that nothing else uses it and that no two share a block",
@@ -1739,6 +1759,7 @@ fn each_shape_usage_says_ahead_of_fio_s_command_that_the_run_overwrites_every_na
     let texts = [
         (
             tool(&["fio-shape-job"]),
+            TAPE_SHAPE,
             "The ",
             ". fio-shape-job and measure-judge fio-shape read the names alone, and fio opens",
             "fio runs the job file with no --filename: ",
@@ -1746,26 +1767,25 @@ fn each_shape_usage_says_ahead_of_fio_s_command_that_the_run_overwrites_every_na
         ),
         (
             judge(&["fio-shape"]),
+            JUDGE_SHAPE,
             "That ",
             ", and a word whose device fio-shape leaves unchecked; fio opens",
             "The output is the file fio writes under --output, with no --filename: ",
             "FILE",
         ),
     ];
-    for (run, opening, next, runs, file) in texts {
+    for (run, bounds, opening, next, runs, file) in texts {
         assert_eq!(run.status.code(), Some(2), "{}", stderr(&run));
         let text = stderr(&run);
-        let flat = text.split_whitespace().collect::<Vec<&str>>().join(" ");
+        let flattened = text.split_whitespace().collect::<Vec<&str>>().join(" ");
+        let flat = shape_section(&flattened, bounds);
         let sentence = format!("each job names its own device. {opening}{overwrite}{next}");
         assert_eq!(flat.matches(&sentence).count(), 1, "{sentence}: {text}");
         let named = "JOBFILE of the command below is the path of the file that holds the \
                      fio-shape-job text, with ./ ahead of it or as an absolute path, so that fio \
                      reads no option and no standard input in it.";
-        assert_eq!(flat.matches(named).count(), 1, "{named}: {text}");
         let output = format!("{named} {truncates} {runs}{sentence}");
         assert_eq!(flat.matches(&output).count(), 1, "{output}: {text}");
-        assert_eq!(flat.matches(truncates).count(), 1, "{truncates}: {text}");
-        assert_eq!(flat.matches(overwrite).count(), 1, "{overwrite}: {text}");
         assert_eq!(flat.matches(verify).count(), 1, "{verify}: {text}");
         let (warned, verified) = (flat.find(overwrite), flat.find(verify));
         assert!(
@@ -1775,14 +1795,17 @@ fn each_shape_usage_says_ahead_of_fio_s_command_that_the_run_overwrites_every_na
         let command = format!("fio --size=BYTES --output-format=json --output='{file}' 'JOBFILE'");
         let bound = format!("and then runs {command} {stays}");
         assert_eq!(flat.matches(&bound).count(), 1, "{bound}: {text}");
-        assert_eq!(flat.matches(stays).count(), 1, "{stays}: {text}");
-        assert_eq!(flat.matches(&command).count(), 1, "{command}: {text}");
+        // Counting in the whole usage keeps each sentence unique across sections.
+        for sentence in [named, truncates, overwrite, verify, stays, &command] {
+            assert_eq!(flattened.matches(sentence).count(), 1, "{sentence}: {text}");
+        }
         let ran = flat.find(&command);
         assert!(
             warned < ran && verified < ran,
             "the warning and the check stand ahead of the command: {text}"
         );
         let whole = |line: &&str| line.strip_prefix("  ") == Some(command.as_str());
+        // Counting in the whole usage keeps the command's line unique across sections.
         assert_eq!(
             text.split('\n').filter(whole).count(),
             1,

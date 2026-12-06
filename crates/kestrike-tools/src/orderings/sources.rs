@@ -113,7 +113,8 @@ use sha2::{Digest, Sha256};
 
 use super::check_guard::{KEYWORDS, is_segment};
 use super::sites::{
-    Members, SourceRefusal, direct_entries, ident, in_production, lexed_alike, line_of, opener,
+    Members, SourceRefusal, direct_entries, ident, in_matcher, in_production, lexed_alike, line_of,
+    opener,
 };
 use crate::classes::{SPACE, WORD, bounded_iter, compiled, is_word};
 use crate::genmc::{INCLUDED, WALK_DEPTH, check_names, is_file, no_nul, under_target, walk};
@@ -128,7 +129,7 @@ use crate::rust_tokens::{self, Bracket, Entry, Kind as Token, LiteralKind, Token
 use crate::text::{lone_return, newlines};
 
 /// The crate whose module tree holds the model sources and the included production files.
-const CRATE: &str = "crates/kestrike/src";
+pub(super) const CRATE: &str = "crates/kestrike/src";
 
 /// The name of every refusal this module gives.
 const SCOPE_FILE: &str = "scope file";
@@ -178,8 +179,7 @@ fn placed(root: &Path, path: &str) -> Result<Option<String>, Outside> {
     if path.starts_with('/') {
         plain(Path::new(path))?;
     }
-    within(root, &root.join(path))
-        .map_err(|walked| plain(Path::new(&normpath(path))).err().unwrap_or(walked))?;
+    within(root, &root.join(path)).map_err(|walked| climbed(path, walked))?;
     if !stepped(root, path) {
         return Ok(None);
     }
@@ -188,6 +188,13 @@ fn placed(root: &Path, path: &str) -> Result<Option<String>, Outside> {
         .to_str()
         .ok_or_else(|| Outside::textless(path.to_owned()))?;
     Ok(Some(joined(home, name(path))))
+}
+
+/// `climbed` returns the error from [`plain`] for the path's lexical normal form where that form is
+/// absolute or climbs by `..`, and `walked`, the refusal of the path's walk, for every other path.
+pub(super) fn climbed(path: &str, walked: Outside) -> Outside {
+    let lexical = plain(Path::new(&normpath(path)));
+    lexical.err().unwrap_or(walked)
 }
 
 /// `stepped` checks the parent steps, intermediate symlinks, and final name of `path` under `root`.
@@ -1571,14 +1578,6 @@ pub fn module_source(test: &str, root: &Path, read: Reader<'_>) -> Result<Option
     Ok(module_file(test, root, read)?.map(|(_, text)| text))
 }
 
-/// The contents of the string literals of `text` passed to an assertion, a panic or an `expect`.
-pub fn diagnostics(text: &str) -> Result<Vec<String>, rust_tokens::Refusal> {
-    Ok(diagnostic_sites(text)?
-        .into_iter()
-        .map(|(content, _)| content)
-        .collect())
-}
-
 fn message_commas(name: &str) -> Option<usize> {
     match name {
         "assert" | "debug_assert" => Some(1),
@@ -1588,7 +1587,49 @@ fn message_commas(name: &str) -> Option<usize> {
     }
 }
 
+/// The message literals of `text`, each with the line of its assertion, panic or `expect`, in the
+/// order of their literals.
+///
+/// # Errors
+///
+/// `diagnostic_sites` returns the token reader's error if the reader rejects `text`.
 pub fn diagnostic_sites(text: &str) -> Result<Vec<(String, usize)>, rust_tokens::Refusal> {
+    Ok(message_literals(text)?.0)
+}
+
+fn string(entry: &Entry) -> Option<Range<usize>> {
+    match entry.kind() {
+        Token::Literal {
+            kind:
+                LiteralKind::Str
+                | LiteralKind::RawStr
+                | LiteralKind::ByteStr
+                | LiteralKind::RawByteStr
+                | LiteralKind::CStr
+                | LiteralKind::RawCStr,
+            content: Some(content),
+        } => Some(content.clone()),
+        _ => None,
+    }
+}
+
+/// The message literals of a text, each with the line of its assertion, panic or `expect`, and the
+/// text's candidate literals: the contents of the string literals that stand in a group which
+/// yields no message, directly or in the body of a macro repetition there. A candidate may be the
+/// message of its group: the group holds a [`Members::fragment`], a fragment or the operator of a
+/// repetition stands in the place of its macro's or its callee's name, or it is the group of an
+/// `expect` call that holds a [`Members::attribute`]. The matcher of a `macro_rules!` arm matches
+/// input tokens, so `message_literals` skips a group inside it when collecting candidates.
+pub type Messages = (Vec<(String, usize)>, Vec<String>);
+
+/// `message_literals` tokenizes `text` once. A message is the one-entry string literal at the
+/// message argument of `assert!`, `debug_assert!` and their `_eq` and `_ne` forms, of `panic!` and
+/// `unreachable!`, and of a `.expect(..)` call, where [`Members::split`] gives that argument.
+///
+/// # Errors
+///
+/// `message_literals` returns the token reader's error if the reader rejects `text`.
+pub fn message_literals(text: &str) -> Result<Messages, rust_tokens::Refusal> {
     let tokens = rust_tokens::read(text)?;
     let groups = tokens
         .entries()
@@ -1596,7 +1637,7 @@ pub fn diagnostic_sites(text: &str) -> Result<Vec<(String, usize)>, rust_tokens:
         .enumerate()
         .filter(|(_, entry)| matches!(entry.kind(), Token::Group { .. }))
         .map(|(index, _)| Some(index));
-    let mut found = Vec::new();
+    let (mut found, mut unsplit) = (Vec::new(), Vec::new());
     for holder in std::iter::once(None).chain(groups) {
         let around = Members::new(text, direct_entries(&tokens, holder));
         for at in 0..around.len() {
@@ -1604,59 +1645,76 @@ pub fn diagnostic_sites(text: &str) -> Result<Vec<(String, usize)>, rust_tokens:
             else {
                 continue;
             };
-            let named = match at.checked_sub(1).and_then(|before| around.sign(before)) {
-                Some("!") => at
-                    .checked_sub(2)
-                    .filter(|&name| {
-                        name.checked_sub(1).and_then(|dollar| around.sign(dollar)) != Some("$")
-                    })
-                    .and_then(|name| Some((name, message_commas(around.ident(name)?)?))),
-                _ if *bracket == Bracket::Parenthesis
-                    && around.ident(at.wrapping_sub(1)) == Some("expect") =>
-                {
-                    at.checked_sub(2)
-                        .filter(|&dot| around.sign(dot) == Some("."))
-                        .map(|dot| (dot + 1, 0))
-                }
-                _ => None,
-            };
-            let (Some((name, commas)), Some(group)) = (named, around.index(at)) else {
+            let bang = at
+                .checked_sub(1)
+                .filter(|&bang| around.sign(bang) == Some("!"));
+            let (Some(name), Some(group)) = (bang.unwrap_or(at).checked_sub(1), around.index(at))
+            else {
                 continue;
             };
-            let members = Members::new(text, direct_entries(&tokens, Some(group)));
-            let (arguments, _) = members.split();
-            let message = arguments
-                .get(commas)
-                .filter(|argument| argument.len() == 1)
-                .and_then(|argument| members.entry(argument.start));
-            let content = match message.map(Entry::kind) {
-                Some(Token::Literal {
-                    kind:
-                        LiteralKind::Str
-                        | LiteralKind::RawStr
-                        | LiteralKind::ByteStr
-                        | LiteralKind::RawByteStr
-                        | LiteralKind::CStr
-                        | LiteralKind::RawCStr,
-                    content: Some(content),
-                }) => content.clone(),
+            let fragment = around.expands(name);
+            let call = bang.is_none() && *bracket == Bracket::Parenthesis;
+            let method = call
+                && name
+                    .checked_sub(1)
+                    .is_some_and(|dot| around.sign(dot) == Some("."));
+            let commas = match (bang, around.ident(name)) {
+                (Some(_), _) if fragment => None,
+                (Some(_), Some(name)) => match message_commas(name) {
+                    Some(commas) => Some(commas),
+                    None => continue,
+                },
+                (None, _) if call && fragment => None,
+                (None, Some("expect")) if method => Some(0),
                 _ => continue,
             };
-            if let Some(entry) = around.entry(name) {
-                found.push((content.start, text[content].to_owned(), entry.line()));
+            let members = Members::new(text, direct_entries(&tokens, Some(group)));
+            let message = commas.and_then(|commas| {
+                let arguments = members.split();
+                let argument = arguments.get(commas).filter(|range| range.len() == 1)?;
+                string(members.entry(argument.start)?)
+            });
+            let dropped = bang.is_none() && members.attribute().is_some();
+            let unsure = commas.is_none() || dropped || members.fragment().is_some();
+            match (message, around.entry(name)) {
+                (Some(content), Some(entry)) => {
+                    found.push((content.start, text[content].to_owned(), entry.line()));
+                }
+                _ if unsure && !in_matcher(text, &tokens, group) => {
+                    let mut bodies = vec![members];
+                    while let Some(body) = bodies.pop() {
+                        for at in 0..body.len() {
+                            let Some(entry) = body.entry(at) else {
+                                continue;
+                            };
+                            if let Some(content) = string(entry) {
+                                unsplit.push(text[content].to_owned());
+                            }
+                            let repeated = self::bracket(entry) == Some(Bracket::Parenthesis)
+                                && at.checked_sub(1).and_then(|dollar| body.sign(dollar))
+                                    == Some("$");
+                            if let (true, Some(index)) = (repeated, body.index(at)) {
+                                let held = direct_entries(&tokens, Some(index));
+                                bodies.push(Members::new(text, held));
+                            }
+                        }
+                    }
+                }
+                _ => {}
             }
         }
     }
     found.sort_by_key(|&(start, ..)| start);
-    Ok(found
+    let found = found
         .into_iter()
         .map(|(_, content, line)| (content, line))
-        .collect())
+        .collect();
+    Ok((found, unsplit))
 }
 
 /// (path, line) of the one assertion, panic or `expect` in the model source of loom test `test` whose
 /// message literal holds `failure`, or `None` when no model source or other than one such literal
-/// stands there.
+/// stands there, or when a candidate literal of [`message_literals`] holds `failure` too.
 ///
 /// # Errors
 ///
@@ -1670,7 +1728,7 @@ pub fn loom_site(
     let Some((path, text)) = module_file(test, root, read)? else {
         return Ok(None);
     };
-    let sites = diagnostic_sites(&text).map_err(|refusal| Unread::NoRust {
+    let (sites, unsplit) = message_literals(&text).map_err(|refusal| Unread::NoRust {
         file: path.clone(),
         line: refusal.line(),
         reason: refusal.reason().to_string(),
@@ -1681,7 +1739,7 @@ pub fn loom_site(
         .map(|(_, line)| line)
         .collect();
     Ok(match lines.as_slice() {
-        [line] => Some((path, *line)),
+        [line] if !unsplit.iter().any(|content| content.contains(failure)) => Some((path, *line)),
         _ => None,
     })
 }

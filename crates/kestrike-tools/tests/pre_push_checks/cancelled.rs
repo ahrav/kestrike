@@ -506,9 +506,6 @@ fn a_check_that_ignores_the_recorded_signals_still_ends() {
     signal(tool.id(), libc::SIGTERM);
     let run = finished(tool);
     let ended = group_ended(leader);
-    if !ended {
-        killpg(leader, libc::SIGKILL);
-    }
     assert_eq!(run.code, Some(128 + libc::SIGTERM), "{}", run.stderr);
     let announced = announced(&head, "test-select-tests.py");
     assert!(run.stderr.ends_with(&announced), "{}", run.stderr);

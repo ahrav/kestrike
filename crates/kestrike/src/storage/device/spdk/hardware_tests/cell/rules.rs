@@ -1,6 +1,5 @@
 //! `Case::verdict` names the first rule an exercise's answers fail, judged against the pattern, the ledger and the open record of the judged start.
 
-use std::cmp::Ordering;
 use std::collections::HashMap;
 
 use super::ledger::{Ledger, Line, named};
@@ -196,9 +195,11 @@ pub(crate) struct Peer<'c> {
 
 /// `Boundary` is the former owner's exclusion, the instant its authority to acknowledge ends. Every acknowledgment the former owner started has finished by then.
 ///
-/// `last_seq` is the former ledger's last sequence number at the boundary, or `None` for an empty ledger. `replies` records the former owner's reply outcomes after the boundary.
+/// `former` and `successor` are the open sessions of the two tenures at the exclusion, each an open record's `session`. The pair names the former owner by its open, so one boundary serves the check from either cell. Each cell draws its session numbers from its own store, so the other cell's open can carry `former`; `histories` then checks `last_seq` against that cell's ledger. `histories` requires `former` below `successor` in every case with a boundary. Where the case has a peer and both opens are accepted under distinct sessions, `histories` requires `(former, successor)` to equal the open sessions in ascending order before it checks `last_seq` or `replies`. `last_seq` is the former ledger's last sequence number at the boundary, or `None` for an empty ledger. `histories` checks `last_seq` against that ledger if exactly one of two open sessions equals `former`. For a lone participant, equal open sessions, two open sessions that both differ from `former`, or an open with no session beside an open whose session differs from `former`, `histories` permits `last_seq` to exceed every ledger. `replies` records the former owner's reply outcomes after the boundary; `histories` checks `replies` in each of these states.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Boundary<'b> {
+    pub(crate) former: u64,
+    pub(crate) successor: u64,
     pub(crate) last_seq: Option<u64>,
     pub(crate) replies: &'b [(Op, Outcome)],
 }
@@ -229,7 +230,7 @@ impl Boundary<'_> {
 /// `Six` names the part of rule 6 that fails.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Six {
-    /// Rule 6 requires an accepted peer open whose session differs from the case owner's session.
+    /// Rule 6 requires a peer whose open and the owner's open name distinct sessions; `Opened::Refused` disqualifies either open.
     Peer,
     /// Rule 6 requires a takeover boundary to judge the former owner's acts.
     BoundaryAbsent,
@@ -333,6 +334,13 @@ struct Judged<'j> {
     unwritten: Option<Act>,
 }
 
+/// `here` is `true` when this cell owns the former ledger.
+struct Roles<'r> {
+    here: bool,
+    formers: &'r Ledger,
+    successors: &'r Ledger,
+}
+
 impl Case<'_> {
     fn hits(&self) -> impl Iterator<Item = (u64, u64, bool)> {
         (self.answers.iter().enumerate()).filter_map(|(key, answer)| match answer {
@@ -341,22 +349,52 @@ impl Case<'_> {
         })
     }
 
-    fn against(&self, order: Ordering) -> bool {
-        let peer = (self.peer)
-            .filter(|peer| peer.open.open != Opened::Refused)
-            .and_then(|peer| peer.open.session);
-        (self.open.session.zip(peer)).is_some_and(|(own, other)| own.cmp(&other) == order)
+    fn here(&self) -> Option<bool> {
+        if self.peer?.open.open == Opened::Refused {
+            return None;
+        }
+        self.roles().map(|roles| roles.here)
     }
 
-    /// The opens' sessions order the two owners: `ordered` returns the former owner's ledger and the successor's session. It returns `None` where the case has no peer, an open names no session, or the two sessions are equal.
-    fn ordered(&self) -> Option<(&Ledger, u64)> {
-        let Peer { open, ledger, .. } = self.peer?;
-        let (own, other) = self.open.session.zip(open.session)?;
-        match own.cmp(&other) {
-            Ordering::Less => Some((self.ledger, other)),
-            Ordering::Greater => Some((ledger, own)),
-            Ordering::Equal => None,
+    fn partners(&self) -> Option<(u64, u64)> {
+        let peer = self.peer?;
+        let refused = [self.open.open, peer.open.open].contains(&Opened::Refused);
+        let (own, other) = self.open.session.zip(peer.open.session)?;
+        (own != other && !refused).then_some((own, other))
+    }
+
+    fn mismatched(&self) -> Option<Boundary<'_>> {
+        let pair = self.boundary?;
+        if pair.former >= pair.successor {
+            return Some(pair);
         }
+        let (own, other) = self.partners()?;
+        ((pair.former, pair.successor) != (own.min(other), own.max(other))).then_some(pair)
+    }
+
+    /// Before calling `roles`, `histories` requires `boundary.former < boundary.successor`. For two accepted opens with distinct sessions, `histories` requires `(boundary.former, boundary.successor)` to match the open sessions in ascending order before checking `last_seq` or `replies`. When `histories` reaches `roles`, it checks `last_seq` against the matching participant's ledger if exactly one of two open sessions equals `boundary.former`. For a lone participant, equal open sessions, two sessions that both differ from `boundary.former`, or an open with no session beside an open whose session differs from `boundary.former`, `roles` returns `None`; `histories` permits `last_seq` to exceed every ledger and still checks `replies`. With no boundary, `roles` returns the participant with the lower open `session` as the former when both opens name a session.
+    fn roles(&self) -> Option<Roles<'_>> {
+        let Peer { open, ledger, .. } = self.peer?;
+        let (own, other) = (self.open.session, open.session);
+        if own == other {
+            return None;
+        }
+        let here = match self.boundary {
+            Some(boundary) if own == Some(boundary.former) => true,
+            Some(boundary) if other == Some(boundary.former) => false,
+            Some(_) => return None,
+            None => own? < other?,
+        };
+        let (formers, successors) = if here {
+            (self.ledger, ledger)
+        } else {
+            (ledger, self.ledger)
+        };
+        Some(Roles {
+            here,
+            formers,
+            successors,
+        })
     }
 
     fn admissible(&self) -> Result<(usize, Option<Act>, Option<Act>), String> {
@@ -485,7 +523,13 @@ impl Case<'_> {
             }
             unwritten = past.next();
         }
-        let former = self.ordered().map(|(former, _)| former);
+        if let Some(pair) = self.mismatched() {
+            return Err(format!(
+                "the takeover boundary's pair, former {} and successor {}, is not the two opens' sessions with the former's below",
+                pair.former, pair.successor
+            ));
+        }
+        let former = self.roles().map(|roles| roles.formers);
         if (former.zip(self.boundary)).is_some_and(|(former, boundary)| !boundary.held(former)) {
             return Err(
                 "the takeover boundary marks a line the former's ledger does not hold".to_owned(),
@@ -535,8 +579,7 @@ impl Judged<'_> {
         let case = self.case;
         // For a successor case, `inherited` groups the former's lines by key so rule 1 can credit a version the former issued.
         let inherited = (case.peer)
-            .filter(|peer| case.event == Event::Successor && peer.open.open != Opened::Refused)
-            .filter(|_| case.against(Ordering::Greater))
+            .filter(|_| case.event == Event::Successor && case.here() == Some(false))
             .map(|peer| index(&peer.ledger.lines, case.pattern.keys));
         case.hits().all(|(key, version, intact)| {
             let own = &own[key as usize];
@@ -567,7 +610,7 @@ impl Judged<'_> {
         let tail = &case.ledger.lines[self.written..];
         let skipped =
             (self.next.map(|act| act.key)).filter(|key| !tail.iter().any(|line| line.key == *key));
-        let lifted = case.event == Event::Successor && case.against(Ordering::Less);
+        let lifted = case.event == Event::Successor && case.here() == Some(true);
         case.open.open == Opened::Warm
             && (lifted
                 || (0..case.pattern.keys).all(|key| {
@@ -590,42 +633,34 @@ impl Judged<'_> {
 
     fn rule_6(&self) -> Result<(), Six> {
         let case = self.case;
-        let Some(Peer {
-            open: peer,
-            ledger: theirs,
-            ..
-        }) = case.peer
-        else {
-            return Err(Six::Peer);
-        };
-        let (Some(own), Some(other)) = (case.open.session, peer.session) else {
-            return Err(Six::Peer);
-        };
-        if own == other || [case.open.open, peer.open].contains(&Opened::Refused) {
+        if case.partners().is_none() {
             return Err(Six::Peer);
         }
         let boundary = case.boundary.ok_or(Six::BoundaryAbsent)?;
-        let (former, successor) = case.ordered().ok_or(Six::Peer)?;
-        let late_line = (former.lines.iter()).any(|line| boundary.behind(line));
+        let Roles {
+            here,
+            formers,
+            successors,
+        } = case.roles().ok_or(Six::Peer)?;
+        let late_line = (formers.lines.iter()).any(|line| boundary.behind(line));
         if late_line || boundary.late() {
             return Err(Six::Late);
         }
-        let successors = if own < other { theirs } else { case.ledger };
-        let tenure = (former.lines.iter().map(|line| line.session)).fold(own.min(other), u64::max);
-        if !former.lines.iter().all(|line| line.session < successor)
+        let tenure =
+            (formers.lines.iter().map(|line| line.session)).fold(boundary.former, u64::max);
+        if !formers
+            .lines
+            .iter()
+            .all(|line| line.session < boundary.successor)
             || !(successors.lines.iter()).all(|line| line.session > tenure)
-            || (own < other && case.hits().next().is_some())
+            || (here && case.hits().next().is_some())
         {
             return Err(Six::Sessions);
         }
-        let pattern = (own > other).then(|| case.pattern.steps());
-        let unwritten = if own < other {
-            self.next
-        } else {
-            self.unwritten
-        };
+        let pattern = (!here).then(|| case.pattern.steps());
+        let unwritten = if here { self.next } else { self.unwritten };
         let issued =
-            (former.lines.iter().map(|line| line.version)).chain(unwritten.map(|act| act.version));
+            (formers.lines.iter().map(|line| line.version)).chain(unwritten.map(|act| act.version));
         if let Some(floor) = issued.max() {
             let versions = (successors.lines.iter().map(|line| line.version))
                 .chain(pattern.into_iter().flatten().map(|act| act.version));
@@ -634,14 +669,14 @@ impl Judged<'_> {
             }
         }
         let lost = unwritten.filter(|act| act.op == Op::Fill).map(|act| Line {
-            seq: former.lines.len() as u64,
+            seq: formers.lines.len() as u64,
             op: act.op,
             key: act.key,
             version: act.version,
             session: tenure,
         });
-        let mut merged: Vec<&Line> = (case.ledger.lines.iter())
-            .chain(&theirs.lines)
+        let mut merged: Vec<&Line> = (formers.lines.iter())
+            .chain(&successors.lines)
             .chain(&lost)
             .collect();
         merged.sort_by_key(|line| (line.session, line.seq));
