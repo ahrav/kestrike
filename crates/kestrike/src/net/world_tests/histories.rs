@@ -58,6 +58,7 @@ mod keyops;
 mod late_results;
 mod lent_commands;
 mod lost_completes;
+mod lost_publications;
 mod lost_results;
 mod middle_fragments;
 mod named_gets;
@@ -1038,6 +1039,7 @@ fn activated(marks: &[&'static str]) -> Vec<Obligation> {
         .chain(&refused::CHECKS)
         .chain(&middle_fragments::CHECKS)
         .chain(&command_tokens::CHECKS)
+        .chain(&lost_publications::CHECKS)
         .filter(|(check, _)| marks.contains(check))
         .map(|&(_, obligation)| obligation)
         .collect()
@@ -6598,6 +6600,7 @@ pub(crate) fn every() -> impl Iterator<Item = &'static History> {
         .chain(held_writes::HELD_WRITES.iter())
         .chain(second_gets::SECOND_GETS.iter())
         .chain(retained_rows::RETAINED_ROWS.iter())
+        .chain(lost_publications::LOST_PUBLICATIONS.iter())
         .chain(warm_loads::WARM_LOADS.iter())
         .chain(root_slots::ROOT_SLOTS.iter())
         .chain(scenarios())
@@ -6910,8 +6913,8 @@ mod tests {
     pub(super) const ROOTS: [u64; 3] = [11, 4_302_617_955_180_736_441, 15_611_090_472_388_207_913];
 
     /// The families that each hold one property's history, its sibling and
-    /// the controls of their checks.
-    const SIBLING_FAMILIES: [&[super::History]; 11] = [
+    /// the controls and falsifiers of their checks.
+    const SIBLING_FAMILIES: [&[super::History]; 12] = [
         &super::healed_uploads::HEALED_UPLOADS,
         &super::stalled_uploads::STALLED_UPLOADS,
         &super::resolved_uploads::RESOLVED_UPLOADS,
@@ -6923,12 +6926,14 @@ mod tests {
         &super::held_writes::HELD_WRITES,
         &super::second_gets::SECOND_GETS,
         &super::retained_rows::RETAINED_ROWS,
+        &super::lost_publications::LOST_PUBLICATIONS,
     ];
 
     /// Each sibling family's control declares the rule its family's check
-    /// raises and a premise its run marks before that check, and the
-    /// families hold no other history that expects a failure. The seeded
-    /// test below runs each control under the pinned roots.
+    /// raises and a premise its run marks before that check, and each
+    /// falsifier declares the premise its run leaves unformed. The families
+    /// hold no other history that expects a failure. The seeded test below
+    /// runs each of them under the pinned roots.
     #[test]
     fn every_sibling_family_control_fails_through_its_named_check() {
         use crate::oracle::Obligation::{Bytes, Contain, History, Resources};
@@ -6953,13 +6958,22 @@ mod tests {
                 Contain,
                 "a PUT frame naming a GET changed more than its counter",
             ),
+            (
+                "lp1-ready-fill-judged-as-published",
+                History,
+                "a ready fill was published on a lost volume",
+            ),
         ];
+        let unsuccessful = [(
+            "lp1-ready-fill-on-a-live-volume-judged-as-lost",
+            "the volume was lost under the ready fill",
+        )];
         let controls: Vec<_> = SIBLING_FAMILIES
             .into_iter()
             .flatten()
             .filter(|history| history.expect != Expect::Pass)
             .collect();
-        assert_eq!(controls.len(), killed.len());
+        assert_eq!(controls.len(), killed.len() + unsuccessful.len());
         for (name, obligation, rule) in killed {
             let control = controls.iter().find(|h| h.name == name).expect(name);
             assert_eq!(
@@ -6968,6 +6982,10 @@ mod tests {
                 "{name}"
             );
             assert!(!control.premise.is_empty(), "{name} declares its premise");
+        }
+        for (name, witness) in unsuccessful {
+            let falsifier = controls.iter().find(|h| h.name == name).expect(name);
+            assert_eq!(falsifier.expect, Expect::Unsuccessful(witness), "{name}");
         }
     }
 

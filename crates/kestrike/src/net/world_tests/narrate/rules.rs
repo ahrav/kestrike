@@ -230,6 +230,7 @@ const MIXED: &[&str] = &[
     "a pressured upload outlived its one deadline",
     "a proven stop kept a command on the device",
     "a qualified GET missed the visible version's exact bytes",
+    "a ready fill was published on a lost volume",
     "a refused GET's wire identity stayed unsettled",
     "a rejected upload erased the incumbent",
     "a relaunch replaced the shared media",

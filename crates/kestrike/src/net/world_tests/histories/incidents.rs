@@ -4079,7 +4079,7 @@ fn allow(world: &mut Mixed<'_, '_, '_>, object: Vec<u8>) {
 /// the reservation is not marked written. The storage holds the abandoned
 /// extent until the write's terminal or the proven stop, so an abort of that
 /// fill returns and the owner keeps operating on its lost volume.
-fn i6_receive(world: &mut Mixed<'_, '_, '_>, unwinds: bool) -> u64 {
+pub(super) fn i6_receive(world: &mut Mixed<'_, '_, '_>, unwinds: bool) -> u64 {
     let Some(mut fill) = fill(world.storage(), &key(2), VERSION_B_LEN) else {
         return STAY;
     };
@@ -4121,7 +4121,7 @@ fn i6_receive_submitted(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
 }
 
 /// Aborts the kept fill while its one write command is still counted.
-fn i6_abort(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+pub(super) fn i6_abort(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     let fill = world.history.fill.take().expect("a kept fill");
     let aborted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fill.abort()));
     if aborted.is_err() {
