@@ -312,7 +312,8 @@ fn a_layout_the_tool_refuses_inside_a_user_namespace_is_named() {
     let (real, link) = (fx.temp.join("real"), fx.temp.join("link"));
     directory(&real, 0o700);
     symlink(&real, &link).expect("the link is made");
-    for point in [&real, &link] {
+    let resolved = fs::canonicalize(&real).expect("the directory resolves");
+    for point in [&resolved, &link] {
         let listed = line(point.to_str().expect("UTF-8"), "fuse");
         assert_eq!(
             refused_inside(Some(b"65534\n"), Some(listed.as_bytes()), 1000, &[&link]),
