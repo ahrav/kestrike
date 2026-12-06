@@ -22,10 +22,10 @@ const REFUSED: Result<(), IdentityError> = Err(IdentityError::Unverifiable("conf
 const CHILD_DEADLINE: Duration = Duration::from_secs(60);
 const DESCRIPTORS: u32 = 1024;
 
-const NO_USER_NAMESPACE: i32 = 3;
-const NO_ID_MAP: i32 = 4;
-const NO_CHROOT: i32 = 5;
-const NO_MOUNT: i32 = 6;
+pub(super) const NO_USER_NAMESPACE: i32 = 3;
+pub(super) const NO_ID_MAP: i32 = 4;
+pub(super) const NO_CHROOT: i32 = 5;
+pub(super) const NO_MOUNT: i32 = 6;
 const PIN_REFUSED: i32 = 10;
 const LISTING_READ: i32 = 11;
 const WALK_REACHED: i32 = 12;
@@ -101,7 +101,7 @@ fn aliased(alias: &str) -> Fixture {
 
 /// A new user namespace grants its creator the capabilities `chroot` and
 /// `mount` require.
-fn own_user_namespace(more: libc::c_int) -> Result<(), i32> {
+pub(super) fn own_user_namespace(more: libc::c_int) -> Result<(), i32> {
     // SAFETY: both calls read this process's credentials.
     let (user, group) = unsafe { (libc::geteuid(), libc::getegid()) };
     // SAFETY: `unshare` takes its flags by value, and the forked copy has
@@ -138,7 +138,7 @@ fn checked_under(root: &Path) -> i32 {
     }
 }
 
-fn in_a_copy(run: impl FnOnce() -> i32) -> i32 {
+pub(super) fn in_a_copy(run: impl FnOnce() -> i32) -> i32 {
     let copy = unsafe { libc::fork() };
     assert!(copy >= 0, "fork failed");
     if copy == 0 {
@@ -200,7 +200,7 @@ enum Alias {
     Rebound,
 }
 
-fn mounted(source: &Path, over: &Path, kind: &CStr, flags: libc::c_ulong) -> bool {
+pub(super) fn mounted(source: &Path, over: &Path, kind: &CStr, flags: libc::c_ulong) -> bool {
     let source = CString::new(source.as_os_str().as_bytes()).unwrap();
     let over = CString::new(over.as_os_str().as_bytes()).unwrap();
     // SAFETY: the three strings are NUL-terminated and outlive the call,
@@ -332,12 +332,97 @@ fn checked_after(fixture: &Fixture, change: impl FnOnce() + Send) -> Result<(), 
 }
 
 fn checked_with_a_second_table(second: &str) -> Result<(), IdentityError> {
+    checked_with_second_records(&mountinfo(second, "/"))
+}
+
+fn checked_with_second_records(records: &str) -> Result<(), IdentityError> {
     let fixture = Fixture::new(4096);
     fixture.mounts(TABLE);
     let table = fixture.host.proc.join("thread-self/mountinfo");
     checked_after(&fixture, || {
-        fs::write(&table, mountinfo(second, "/")).unwrap();
+        fs::write(&table, records).unwrap();
     })
+}
+
+fn checked_at_counter_read(
+    at: usize,
+    change: impl FnOnce(&Path) + Send,
+) -> (Result<(), IdentityError>, usize) {
+    let fixture = Fixture::new(4096);
+    fixture.mounts(TABLE);
+    let table = fixture.host.proc.join("thread-self/mountinfo");
+    let counter = fixture.host.sys.join("kernel/uevent_seqnum");
+    let staged = fixture.root.join("staged");
+    make_fifo(&counter);
+    let (done, reads) = (AtomicBool::new(false), AtomicUsize::new(0));
+    thread::scope(|scope| {
+        let writer = scope.spawn(|| {
+            let mut change = Some(change);
+            while let Ok(mut sink) = fs::OpenOptions::new().write(true).open(&counter) {
+                if done.load(Ordering::Relaxed) {
+                    break;
+                }
+                make_fifo(&staged);
+                fs::rename(&staged, &counter).unwrap();
+                if reads.fetch_add(1, Ordering::Relaxed) + 1 == at
+                    && let Some(change) = change.take()
+                {
+                    change(&table);
+                }
+                let _sent = sink.write_all(b"7065\n");
+            }
+        });
+        let checked = fixture.host.check_unused("nvme1n1").map(drop);
+        done.store(true, Ordering::Relaxed);
+        let _reader = release(&counter);
+        writer.join().unwrap();
+        (checked, reads.load(Ordering::Relaxed))
+    })
+}
+
+#[test]
+fn a_table_changed_behind_both_configfs_scans_refuses() {
+    let (idle, reads) = checked_at_counter_read(0, |_| ());
+    assert_eq!(
+        (idle, reads >= 4),
+        (Ok(()), true),
+        "premise: an idle host, and two loop readings that each read the uevent counter twice"
+    );
+    let moved = mountinfo(&TABLE.replace("/config", "/moved"), "/");
+    assert_eq!(
+        checked_at_counter_read(reads, |table| fs::write(table, &moved).unwrap()).0,
+        REFUSED,
+        "the table changes at the last read of the uevent counter, which ends the second \
+         loop reading, behind every second configfs reading"
+    );
+    let unreadable = Err(IdentityError::Unverifiable("mounts"));
+    assert_eq!(
+        checked_at_counter_read(reads, |table| fs::remove_file(table).unwrap()).0,
+        unreadable,
+        "the table is absent at the closing read alone"
+    );
+    assert_eq!(
+        checked_at_counter_read(reads, |table| fs::write(table, "20 20 0:20 / / rw\n")
+            .unwrap())
+        .0,
+        unreadable,
+        "the table's one record lacks its separator at the closing read alone"
+    );
+}
+
+#[test]
+fn a_second_table_that_changes_a_held_mount_s_id_alone_refuses() {
+    let listed = mountinfo(TABLE, "/");
+    let renumbered = listed.replace("22 22 0:22 / /config", "23 23 0:22 / /config");
+    assert_ne!(
+        renumbered, listed,
+        "premise: the configfs record carries mount ID 22"
+    );
+    assert_eq!(
+        checked_with_second_records(&renumbered),
+        REFUSED,
+        "the second table lists a configfs mount of another ID at the pinned directory"
+    );
 }
 
 fn watch(path: &Path) -> OwnedFd {

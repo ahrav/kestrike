@@ -1,9 +1,10 @@
 //! A missed controller lookup answers `NotFound` only for the listing of the
 //! sysfs base it holds open.
 
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::fs;
 use std::io::Write;
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
 use std::path::Path;
@@ -11,6 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
+use super::configfs_pin_tests::{NO_MOUNT, in_a_copy, mounted, own_user_namespace};
 use super::fixture::{Fixture, VOLUME, make_fifo, mountinfo, release};
 use super::host::Host;
 use super::identity::IdentityError;
@@ -246,6 +248,57 @@ fn missed_under(root: &Path) -> i32 {
         Err(IdentityError::Unverifiable("controllers")) => REFUSED,
         _ => ANSWERED,
     }
+}
+
+fn missed_on_a_mounted_base(root: &Path, kind: &CStr) -> i32 {
+    if let Err(refused) = own_user_namespace(libc::CLONE_NEWNS | libc::CLONE_NEWNET) {
+        return refused;
+    }
+    let sys = root.join("sys");
+    if !mounted(Path::new("none"), &sys, kind, 0) {
+        return NO_MOUNT;
+    }
+    let held = fs::File::open(&sys).unwrap();
+    let info = fs::read_to_string(format!("/proc/self/fdinfo/{}", held.as_raw_fd())).unwrap();
+    let id = (info.lines())
+        .find_map(|line| line.strip_prefix("mnt_id:\t"))
+        .expect("premise: procfs reports the descriptor's mount ID");
+    let table = format!(
+        "1 1 0:20 / / rw - xfs /dev/nvme0n1p1 rw\n{id} {id} 0:21 / /sys rw - sysfs sysfs rw\n"
+    );
+    fs::write(root.join("proc/thread-self/mountinfo"), table).unwrap();
+    let Ok(path) = CString::new(root.as_os_str().as_bytes()) else {
+        return NO_CHROOT;
+    };
+    // SAFETY: `path` is a NUL-terminated string that outlives the call.
+    if unsafe { libc::chroot(path.as_ptr()) } != 0 || std::env::set_current_dir("/").is_err() {
+        return NO_CHROOT;
+    }
+    match Host::system().resolve(&DeviceRequest::ebs(ABSENT)) {
+        Err(IdentityError::NotFound) => CERTIFIED,
+        Err(IdentityError::Unverifiable("controllers")) => REFUSED,
+        _ => ANSWERED,
+    }
+}
+
+#[test]
+fn a_held_base_that_is_a_mount_s_root_certifies_a_miss_only_on_sysfs() {
+    exact_child::run(
+        "bind::held_sysfs_tests::a_held_base_that_is_a_mount_s_root_certifies_a_miss_only_on_sysfs",
+        CHILD_DEADLINE,
+        || {
+            let outcomes = [c"sysfs", c"tmpfs"].map(|kind| {
+                let fixture = Fixture::new(4096);
+                in_a_copy(|| missed_on_a_mounted_base(&fixture.root, kind))
+            });
+            assert_eq!(
+                outcomes,
+                [CERTIFIED, REFUSED],
+                "the base is the root of the mount whose ID its sysfs record carries: a sysfs \
+                 mounted there (control), then a tmpfs, which fstatfs alone tells from it"
+            );
+        },
+    );
 }
 
 #[test]

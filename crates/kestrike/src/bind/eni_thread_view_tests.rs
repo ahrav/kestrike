@@ -3,7 +3,7 @@
 
 use std::fs;
 use std::net::Ipv4Addr;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{MetadataExt, symlink};
 use std::path::Path;
 use std::thread;
 use std::time::Duration;
@@ -23,6 +23,8 @@ const NO_ID_MAP: i32 = 4;
 const NO_NETWORK_NAMESPACE: i32 = 5;
 const SHARED_REFUSED: i32 = 6;
 const SPLIT_ADMITTED: i32 = 7;
+const SHARED_THREAD_REFUSED: i32 = 8;
+const NO_SPLIT: i32 = 9;
 
 /// Separate copies let tests change a table in one proc view while
 /// preserving its contents in the other.
@@ -261,16 +263,27 @@ fn the_capture_and_the_next_hops_refuse_a_thread_in_another_namespace() {
         fixture.host.next_hops(&kernel, &eni, &peers).is_ok(),
         "premise: the next hops in one namespace"
     );
+    let acts = || (kernel.runs.borrow().len(), kernel.solicits.borrow().len());
+    assert!(
+        acts().0 > 0,
+        "premise: the next hops in one namespace read the neighbors through ip"
+    );
     in_another_namespace(&fixture);
     assert_eq!(
         fixture.host.net_state(&kernel, "ens6").map(drop),
         Err(EniError::Unverifiable("addresses")),
         "the capture"
     );
+    let before = acts();
     assert_eq!(
         fixture.host.next_hops(&kernel, &eni, &peers).map(drop),
         Err(EniError::Unverifiable("neighbors")),
         "the next hops"
+    );
+    assert_eq!(
+        acts(),
+        before,
+        "the refused next hops run no command and send no solicitation"
     );
     let runs = kernel.runs.borrow().len();
     let _refused = fixture.host.net_state(&kernel, "ens6");
@@ -281,9 +294,10 @@ fn the_capture_and_the_next_hops_refuse_a_thread_in_another_namespace() {
     );
 }
 
+const STOCK: &str = "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n";
+
 #[test]
 fn a_mount_at_a_namespace_file_refuses_the_comparison() {
-    const STOCK: &str = "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n";
     let resolve = |cover: &str| {
         let fixture = Fixture::new(512);
         fixture.mounts(&format!("{STOCK}{cover}"));
@@ -308,6 +322,46 @@ fn a_mount_at_a_namespace_file_refuses_the_comparison() {
     );
 }
 
+#[test]
+fn each_namespace_file_is_judged_at_its_own_spelled_and_resolved_path() {
+    let refused = Err(EniError::Unverifiable("route"));
+    let apart = |cover: &str| {
+        let fixture = split();
+        fixture.mounts(&format!("{STOCK}{cover}"));
+        fixture.host.leader_network("route")
+    };
+    assert_eq!(
+        apart(""),
+        Ok(()),
+        "premise: the two files stand in separate directories, with no mount at either"
+    );
+    for task in ["self", "thread-self"] {
+        assert_eq!(
+            apart(&format!("tmpfs /proc/{task}/ns/net tmpfs rw 0 0\n")),
+            refused,
+            "a mount at {task}/ns/net, a path the other file's lookup does not pass"
+        );
+    }
+    let numbered = |cover: &str| {
+        let fixture = Fixture::new(512);
+        let proc = &fixture.host.proc;
+        fs::rename(proc.join("self"), proc.join("77")).unwrap();
+        symlink("77", proc.join("self")).unwrap();
+        fixture.mounts(&format!("{STOCK}{cover}"));
+        fixture.host.leader_network("route")
+    };
+    assert_eq!(
+        numbered(""),
+        Ok(()),
+        "premise: both task links lead to the directory 77"
+    );
+    assert_eq!(
+        numbered("tmpfs /proc/77/ns/net tmpfs rw 0 0\n"),
+        refused,
+        "a mount at the resolved path of both files, which neither spelled path names"
+    );
+}
+
 fn guarded(second: Result<&str, &str>) -> Result<(), EniError> {
     let fixture = split();
     let table = fixture.host.proc.join("thread-self/mountinfo");
@@ -326,7 +380,6 @@ fn guarded(second: Result<&str, &str>) -> Result<(), EniError> {
 
 #[test]
 fn a_route_covered_in_the_table_read_behind_the_namespace_reads_refuses() {
-    const STOCK: &str = "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n";
     exact_child::run(
         "bind::eni_thread_view_tests::a_route_covered_in_the_table_read_behind_the_namespace_reads_refuses",
         CHILD_DEADLINE,
@@ -514,10 +567,25 @@ fn live_namespaces() -> i32 {
     if !mapped {
         return NO_ID_MAP;
     }
+    let shared = || Host::system().leader_network("route");
+    if !matches!(
+        thread::scope(|scope| scope.spawn(shared).join()),
+        Ok(Ok(()))
+    ) {
+        return SHARED_THREAD_REFUSED;
+    }
     let on_thread = || {
         // SAFETY: `unshare` takes its flags by value.
         if unsafe { libc::unshare(libc::CLONE_NEWNET) } != 0 {
             return NO_NETWORK_NAMESPACE;
+        }
+        let named = |task: &str| {
+            let file = fs::metadata(format!("/proc/{task}/ns/net")).ok()?;
+            Some((file.dev(), file.ino()))
+        };
+        if !matches!((named("thread-self"), named("self")), (Some(own), Some(leader)) if own != leader)
+        {
+            return NO_SPLIT;
         }
         match Host::system().leader_network("route") {
             Err(EniError::Unverifiable("route")) => 0,
@@ -553,6 +621,14 @@ fn the_running_host_s_namespace_files_tell_a_thread_in_its_own_network_namespace
                 NO_NETWORK_NAMESPACE => panic!("unshare(CLONE_NEWNET) refused on the thread"),
                 SHARED_REFUSED => panic!(
                     "a thread in its leader's network namespace is refused on the running host"
+                ),
+                SHARED_THREAD_REFUSED => panic!(
+                    "a spawned thread in its leader's network namespace is refused on the \
+                     running host"
+                ),
+                NO_SPLIT => panic!(
+                    "premise: behind unshare(CLONE_NEWNET) the thread's and the leader's \
+                     namespace files read as two files"
                 ),
                 SPLIT_ADMITTED => panic!(
                     "a thread in a network namespace of its own is admitted on the running host"
