@@ -188,7 +188,7 @@ fn every_row_names_one_of_the_recorded_readers() {
         "uncovered",
     ];
     assert_eq!(functions, expected.into_iter().collect());
-    assert_eq!(ROWS.len(), 936);
+    assert_eq!(ROWS.len(), 948);
 }
 
 const TERMINAL: usize = 169;
@@ -231,7 +231,7 @@ fn a_step_is_a_whole_state_line_that_names_an_action() {
     let count = replay(&ROWS, "steps", as_written, |arguments| {
         Ok(values(&steps(log_of(arguments, 0))))
     });
-    assert_eq!(count, 150);
+    assert_eq!(count, 156);
 }
 
 #[test]
@@ -282,7 +282,7 @@ fn takes_step_and_ends_with_give_each_recorded_answer() {
             .as_ref()
             .is_err_and(|raised| raised.class == "TypeError")
     }));
-    assert_eq!(replay_actions(&listed, "ends_with", ends_with), 350);
+    assert_eq!(replay_actions(&listed, "ends_with", ends_with), 356);
 }
 
 #[test]
