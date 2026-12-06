@@ -86,7 +86,9 @@ case $caps in '' | *[!0-9a-f]*) caps=0 ;; esac
 # process with no error, a /proc mounted with `hidepid` can leave processes out of its listing, and a mount over
 # a tree of /sys changes the names and numbers the read looks for. So the mount table names /proc once and as
 # procfs with no `hidepid`, /sys once and as sysfs, and no mount at or inside a process's directory or the block,
-# class or devices tree of /sys, or no scan runs.
+# class or devices tree of /sys, or no scan runs. A second row at either root refuses whatever its type, a
+# harmless doubled mount among them, and a row below /proc that is no process's directory counts nowhere. The
+# test holds in any mount namespace whose table meets it.
 mounts=$(cat /proc/self/mounts 2>/dev/null) || refuse "cannot read the mount table"
 mounted() { printf '%s\n' "$mounts" | grep -c -E "^[^ ]+ $1"; }
 [ "$(mounted '/proc ')" -eq 1 ] && [ "$(mounted '/proc proc ')" -eq 1 ] ||
