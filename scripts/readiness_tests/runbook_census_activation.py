@@ -375,6 +375,33 @@ class Runbooks(RunbookCase):
                      "designation of a shard without a census entry"):
             self.assertIn(mark, raised)
 
+    def test_a_committed_cap_raise_counts_a_named_standby_whose_live_attach_is_unenrolled(self):
+        # Item 3 of the capacity proof leaves out every host whose attach of the volume is live and unenrolled, since
+        # no status field shows the stuck set. `Zone::stuck` returns false for the record's named standby, and it is
+        # the one read of that set in the candidate filter of `Zone::choose`, so the planner takes that host at any
+        # age of its attach. `Zone::holds_slot` reads the set for the slot's in-flight unit and bars no candidate.
+        # Step 3 names that host the shard's one candidate, so it states that item 3 does not bar it.
+        capacity = self.capacity()
+        for mark in (" 3. holds no stuck attach of the shard's active volume",
+                     "do not count a host whose attach of the volume is live and unenrolled"):
+            with self.subTest("item 3 of the capacity proof", mark=mark):
+                self.assertIn(mark, capacity)
+        raised = self.step("RB-census.md", 3).partition("**Precondition:**")[2].partition("- **Target proof:**")[0]
+        for mark in ("count no other host for it. Item 3 does not bar that host and holds for every other",
+                     "the planner's candidate filter never reads the named standby's own unenrolled entry as stuck "
+                     "(`Zone::stuck` in `failover/zone_loop/plan.rs`)",
+                     "so count that host whatever the age of its live, unenrolled attach. Item 6 counts one role less "
+                     "for that host"):
+            with self.subTest("step 3 lifts item 3 for the shard's one candidate", mark=mark):
+                self.assertIn(mark, raised)
+        plan = (ROOT / "crates/kestrike/src/failover/zone_loop/plan.rs").read_text(encoding="utf-8")
+        for code in ("let keeps = record.standby == Some(host);\n        let seq = volume\n            .live(host)\n"
+                     "            .filter(|_| !keeps && volume.enrolled(host).is_none());\n"
+                     "        seq.is_some_and(|seq| self.stuck.contains(&(volume.volume, seq)))",
+                     ".filter(|view| !self.stuck(records, view.entry.host));"):
+            with self.subTest("the code the step is written from", code=code):
+                self.assertEqual(plan.count(code), 1)
+
     def test_a_committed_census_runbook_reads_cap_below_as_null_or_the_cap_and_the_shard_count(self):
         census = (ROOT / rd.RUNBOOKS / "RB-census.md").read_text(encoding="utf-8")
         self.assertIn("`cap_below` reading non-null and `census-cap-below-shards` still firing",

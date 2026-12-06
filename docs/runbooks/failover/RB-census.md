@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 19 |
+| Revision | 20 |
 | Status | DRAFT |
 | Outcome | A shard that needs only a standby keeps serving without one, in a named state. A shard with a fresh need, whose owner was lost, has no serving owner until the census admits a fresh host for it: that outage is the expected reading and no part of a met outcome. The census admits each once the cap is raised or an entry is released by its recorded rule; no entry is evicted. A shard whose candidates fail another of the planner's checks then reads that blocker, which the full census had masked, and the procedure the Verification row names for that blocker takes it from there. A shard whose enrollment names no blocker shows its host-side blocker where it has one, which the full census had masked as well, and the procedure step 3's Deviation opens for that blocker takes it from there. A shard whose owner reads lost and that the raise leaves `Protected` with `QuorumUnreachable` goes by the procedure step 3's Deviation opens for that blocker. |
 | Applies to / excludes | A zone whose standby census lists `population_cap` shards; a configured cap below the zone's shard count; and a census that is full under a cap at or above the directory's shard count, where `cap_below` reads null because entries of shards the directory does not list hold places (step 3). Excludes a shard with a slot that cannot attach ([RB-attach-slots](RB-attach-slots.md)). |
@@ -122,12 +122,14 @@
   for a shard whose need is fresh, count a candidate in any partition and color. And where the record of a shard
   with no census entry names a standby that holds a live attach of the active volume, that host is the shard's
   one candidate until the loop reads it lost, in any partition and color and also where the directory reads it
-  `draining`: count no other host for it. Item 6 counts one role less for that host: the reservation turns the
-  record's designation of it for this shard into the census entry and adds no role, so leave that designation out
-  of its roles in all, and a host that stands at the directory's `host_roles_max` with it counted passes
-  (`Zone::roles` and `Zone::fits`). Its standby roles are held to `standbys_per_host_max` as item 6 states, which
-  counts no designation of a shard without a census entry. A shard with no such candidate stays without a standby
-  after the raise, under its own blocker.
+  `draining`: count no other host for it. Item 3 does not bar that host and holds for every other: the planner's
+  candidate filter never reads the named standby's own unenrolled entry as stuck (`Zone::stuck` in
+  `failover/zone_loop/plan.rs`), so count that host whatever the age of its live, unenrolled attach. Item 6
+  counts one role less for that host: the reservation turns the record's designation of it for this shard into
+  the census entry and adds no role, so leave that designation out of its roles in all, and a host that stands at
+  the directory's `host_roles_max` with it counted passes (`Zone::roles` and `Zone::fits`). Its standby roles are
+  held to `standbys_per_host_max` as item 6 states, which counts no designation of a shard without a census
+  entry. A shard with no such candidate stays without a standby after the raise, under its own blocker.
   No deploy work is in flight in the zone. `status.json` prints `gate` as null while the loop holds no deploy
   phase, which this service never opens, and otherwise as `gate.state` and `gate.reason` under their variant names
   ([the reconciler guide](../../agents/reconciler.md#status-output)). The check passes on `gate` null; on
