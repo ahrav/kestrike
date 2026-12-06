@@ -7,7 +7,7 @@ use std::os::unix::fs::symlink;
 
 use super::super::fixture::Fixture;
 use super::refused_attributes_tests::walked;
-use super::{Directory, Node, Os, Procfs};
+use super::{Directory, Node, Os, Procfs, read_count};
 
 fn procfs(fixture: &Fixture) -> Procfs<'_> {
     let path = CString::new(fixture.host.proc.as_os_str().as_encoded_bytes()).unwrap();
@@ -15,6 +15,21 @@ fn procfs(fixture: &Fixture) -> Procfs<'_> {
         root: Directory::open(libc::AT_FDCWD, &path).unwrap(),
         proc: &fixture.host.proc,
         own: false,
+    }
+}
+
+/// `read_count` rejects lengths above `c_int::MAX` because `getdents64`
+/// keeps its remaining count in a signed `int`.
+#[test]
+fn a_read_count_carries_lengths_through_the_largest_int_and_refuses_longer_ones() {
+    let largest = usize::try_from(libc::c_int::MAX).unwrap();
+    assert_eq!(read_count(4096).unwrap(), 4096);
+    assert_eq!(
+        read_count(largest).unwrap(),
+        libc::c_long::from(libc::c_int::MAX)
+    );
+    for length in [largest + 1, 1 << 32] {
+        assert!(read_count(length).is_err(), "{length}");
     }
 }
 
