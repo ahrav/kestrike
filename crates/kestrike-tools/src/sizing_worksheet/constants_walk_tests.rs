@@ -925,10 +925,12 @@ fn the_kept_anchor_holds_one_of_the_four_kinds_with_its_problem() {
 }
 
 /// `undecided` returns each matching line's 1-based number and its text without leading white
-/// space. A trimmed line that begins with `#[cfg_attr(` matches when a `path` in it stands ahead
-/// of `=` with only white space between them. A trimmed line that begins with `#[path`, optional
-/// white space and `=` matches unless its trimmed value starts with `"`, `r"` or `r#`. An empty
-/// value matches. `undecided` reads each line on its own.
+/// space. A trimmed line that begins with `#[cfg_attr(` starts an attribute whose text runs through
+/// the first line from it that holds `)]`, or through the last line where none does; the line
+/// matches when a `path` in that text stands ahead of `=` with only white space between them, a
+/// line break included. A trimmed line that begins with `#[path`, optional white space and `=`
+/// matches unless its trimmed value starts with `"`, `r"` or `r#`. An empty value matches.
+/// `undecided` reads a `#[path` line on its own.
 fn undecided(source: &str) -> Vec<(usize, &str)> {
     fn valued(text: &str) -> Option<&str> {
         text.trim_start().strip_prefix('=').map(str::trim_start)
@@ -938,19 +940,26 @@ fn undecided(source: &str) -> Vec<(usize, &str)> {
             .iter()
             .any(|open| value.starts_with(open))
     };
-    let lines = source.lines().map(str::trim_start).enumerate();
-    lines
-        .filter(|(_, line)| match line.strip_prefix("#[path") {
-            Some(rest) => valued(rest).is_some_and(|value| !literal(value)),
-            None => {
-                line.starts_with("#[cfg_attr(")
-                    && line
-                        .split("path")
-                        .skip(1)
-                        .any(|rest| valued(rest).is_some())
-            }
-        })
-        .map(|(at, line)| (at + 1, line))
+    let lines: Vec<&str> = source.lines().map(str::trim_start).collect();
+    let attribute = |at: usize| {
+        let ends = lines[at..].iter().position(|line| line.contains(")]"));
+        let last = ends.map_or(lines.len() - 1, |ends| at + ends);
+        lines[at..=last].join("\n")
+    };
+    let matched = |at: usize, line: &str| match line.strip_prefix("#[path") {
+        Some(rest) => valued(rest).is_some_and(|value| !literal(value)),
+        None => {
+            line.starts_with("#[cfg_attr(")
+                && attribute(at)
+                    .split("path")
+                    .skip(1)
+                    .any(|rest| valued(rest).is_some())
+        }
+    };
+    let numbered = lines.iter().enumerate();
+    numbered
+        .filter(|(at, line)| matched(*at, line))
+        .map(|(at, line)| (at + 1, *line))
         .collect()
 }
 
@@ -963,9 +972,18 @@ fn undecided(source: &str) -> Vec<(usize, &str)> {
 fn the_crates_of_the_committed_structural_inputs_hold_no_cfg_attr_path_and_no_computed_path() {
     let planted = "#[cfg_attr(unix, path = \"a.rs\")]\nmod a;\n    #[path = concat!(\"b\", \".rs\")]\n\
                    \"#[cfg_attr(unix, path = \\\"c.rs\\\")] mod c;\"\n#[path = \"d.rs\"]\n\
-                   // #[cfg_attr(unix, path = \"e.rs\")]\n#[cfg_attr(test, allow(dead_code))]\n";
-    let found: Vec<usize> = undecided(planted).iter().map(|(at, _)| *at).collect();
-    assert_eq!(found, [1, 3]);
+                   // #[cfg_attr(unix, path = \"e.rs\")]\n#[cfg_attr(test, allow(dead_code))]\n\
+                   #[cfg_attr(\n    unix,\n    path = \"f.rs\"\n)]\nmod f;\n\
+                   #[cfg_attr(\n    test,\n    allow(dead_code)\n)]\n#[path = \"g.rs\"]\nmod g;\n";
+    let found: Vec<(usize, &str)> = undecided(planted);
+    assert_eq!(
+        found,
+        [
+            (1, "#[cfg_attr(unix, path = \"a.rs\")]"),
+            (3, "#[path = concat!(\"b\", \".rs\")]"),
+            (8, "#[cfg_attr(")
+        ]
+    );
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let root = root.canonicalize().expect("the checkout resolves");
     let worksheet = load(&root.join(WORKSHEET), Form::Path).expect("the worksheet loads");
