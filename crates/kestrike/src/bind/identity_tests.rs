@@ -7757,7 +7757,7 @@ fn a_mount_table_whose_parent_links_loop_or_repeat_an_id_is_unreadable() {
         );
     }
     let unreadable = Some(IdentityError::Unverifiable("mounts"));
-    for links in [["20 21", "21 20"], ["21 1", "21 20"]] {
+    for links in [["20 21", "21 20"], ["21 1", "21 20"], ["20 1", "20 20"]] {
         let refused = (
             Err(IdentityError::Unverifiable("mounts")),
             unreadable.clone(),
