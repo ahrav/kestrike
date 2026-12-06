@@ -41,10 +41,15 @@ one whose parameter group or whose header's end the reader cannot find,
 as in `fn NAME $params {..}`, `fn NAME<$($t)*>() {..}` and `fn NAME() $body fn other() {}`, ends
 the exemption for that hook in the file, so
 each `S::NAME` call of the file is a site. A group behind `!` and the
-operator of a repetition counts as a macro's tokens, whatever the
+operator of a repetition counts as a macro's tokens where the operator
+stands directly behind the repetition's body or behind a separator of
+one entry (one sign, a name, a lifetime or a literal; `::`, `->`, `=>` and `..` are
+one entry each), whatever the
 repetition's body ends in, so
 `let _ = $($b &&)? !{ fn NAME() {} false };` ends the exemption too:
-define the hook outside such an expression. A
+define the hook outside such an expression; behind a separator of two
+or three signs (`$($b) && + !{ fn NAME() {} }`) the brace group is read
+as a block and an `fn NAME() {}` in it as a definition of the hook. A
 fence name before a parenthesis group is a call. Its path runs back over
 `::`, names, raw ones included, a turbofish, generic arguments behind a
 name, a `$` directly before the fence name, a leading `::` and a leading
@@ -239,12 +244,14 @@ or directly in a brace group, with no repetition's body around them. In
 a parenthesis or square group, in a repetition's body and in a group
 inside one, the ordering is read as any other. A path that a
 fragment builds may be a mention of a strength constant, so
-a path to the constant `NAME` with a fragment or a repetition anywhere
-in its qualifier (`$any::NAME`, `$($q)?::NAME`, `<$t>::NAME`) leaves
+a path to the constant `NAME` with a fragment or a repetition among
+the entries of its qualifier (`$any::NAME`, `$($q)?::NAME`, `<$t>::NAME`) leaves
 `NAME` unread, and `S::$any`, or such a path to a fragment, leaves
 every constant of the file unread. Write the
 mention out. A qualifier whose fragment stands ahead of a generic list
-(`$q::<u8>::NAME`) and a `::` inside a repetition's body
+(`$q::<u8>::NAME`), a fragment inside a parenthesis, square or brace
+group of the qualifier's list (`<($s)>::NAME`) and a `::` inside a
+repetition's body
 (`$($s::)?NAME`) are not read as mentions. A `>` directly ahead of the
 name's `::` that pairs with no `<` counts as the close of a list where
 a fragment stands ahead of it in its statement, since the fragment may
@@ -256,12 +263,14 @@ A group ahead of `=>` anywhere else is read as code.
 
 An assertion with a fragment directly in its group gives no message
 literal, as the `reference` entry below states: put the fragment in
-parentheses. A string literal in a parenthesis group directly behind a
-fragment's name or a repetition's operator, and in a group behind `!`
-and either of them, is a candidate whatever the fragment stands for,
+parentheses. A string literal that stands directly in a parenthesis
+group directly behind a
+fragment's name or a repetition's operator, or directly in a group behind `!`
+and either of them, or in a repetition's body there, is a candidate whatever the fragment stands for,
 so an operator's fragment (`"left" $op ("shared")`) and a repetition
 ahead of a unary `!` (`true && $($b &&)? !("m" == "n")`) give
-candidates too: keep an assertion's failure text out of such a group. What no rule here reads: a fragment that stands for a
+candidates too: keep an assertion's failure text out of such a group; a
+literal inside a further group of it (`v.$m(("m"))`) is no candidate. What no rule here reads: a fragment that stands for a
 whole ordering or a whole mention (`Ordering::$v`, `x.store(v, $o)`,
 `x.load($o)` given `S::NAME`) is no site, no mention and no refusal,
 and where its macro is invoked from another file nothing reads what it
