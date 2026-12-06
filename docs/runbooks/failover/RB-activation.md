@@ -584,19 +584,27 @@ and approvals.
     states stand as premises beside it, which the repository does not check either: among them, that each header
     read takes the generation from one daemon store, that the daemon's update rate times the longest stall
     between one attempt's two header reads stays below 32,767 updates, and that every suspend lasts longer than
-    twice the bracket limit. One more premise stands beside them, which the module doc does not state and the
-    repository does not check: that the daemon does not restart between one attempt's two header reads. A restart
-    sets the file's generation to zero and starts its sequence again, and an attempt compares the two header
-    generations alone, with no field of the segment that names the daemon's start, so an early even generation
-    can return in fewer updates than a full rollover. The host's row in this step's record holds the architecture, the daemon's package
+    twice the bracket limit. Beside them stands a gap in the reader that the repository does not check: a daemon
+    that restarts rewrites the file in place and starts its generations again, an attempt compares the two header
+    generations alone, and the header holds no field that names the daemon's start (the marker the reader
+    compares later is the hypervisor's), so behind a restart two equal generations can belong to two lifetimes of
+    the daemon and bracket a body that was not written whole, and neither the reader nor the preflight tells them
+    apart. The host's row in this step's record holds the architecture, the daemon's package
     with its version and build or the words that no package is deployed, the source revision, lock, profile and
     toolchain of the executable that runs where it was built from source, and the running executable's digest. It
     blocks a warm deployment unless that digest equals the digest of an executable whose writer a reading in
     machine order showed in the order this bullet's premise states; another executable needs its own reading. This
-    tree records no such reading: `TBD - BLOCKS EXECUTION`.
+    tree records no such reading: `TBD - BLOCKS EXECUTION`. Beside the writer's condition the row holds one more
+    blocking condition: whatever the writer's digest reads, a warm deployment on x86-64 stays blocked at this
+    revision of the reader until the owner's executable is built from a revision that holds the commit at which
+    a reader that refuses a read spanning a restart of the daemon landed, and the record names that commit; a
+    restart policy of the daemon, a quiet interval at the preflight or a fixed wait behind a restart is not that
+    condition. This tree holds no such reader: `TBD - BLOCKS EXECUTION`.
 - **Expected invariant:** every host that runs an owner process is an x86-64 host whose daemon executable has
   the digest of an executable whose writer a reading in machine order showed in the order the x86-64 bullet
-  states, the daemon starts before the cache's process, each of the three reads passes on each host, the owner
+  states, the owner's executable is built from a revision that holds the commit, named in the record, at which a
+  reader that refuses a read spanning a restart of the daemon landed, the daemon starts before the cache's
+  process, each of the three reads passes on each host, the owner
   reader's own fresh trusted reading behind its construction is observed on each host, and every host that
   writes or can recover a shard's saved state configures one clock contract, the one its retained checkpoints and
   suffixes were written under, whose scale its time source follows;
@@ -606,7 +614,9 @@ and approvals.
   verdict fails the read.
 - **Deviation:** a host runs on AArch64; a host's daemon executable has no reading of its writer in machine
   order, a reading shows a body store ahead of the odd generation's store, a body store behind the even
-  generation's store or a non-temporal store, or its digest cannot be read; the daemon starts after the cache's
+  generation's store or a non-temporal store, or its digest cannot be read; the owner's executable is built from
+  a revision that does not hold the commit at which a reader that refuses a read spanning a restart of the daemon
+  landed, no such reader has landed, or the record names no such commit; the daemon starts after the cache's
   process; the owner reader's own fresh trusted reading behind its construction cannot be observed; two hosts
   that write or can recover one shard configure different clock contracts, the contract a retained checkpoint or
   suffix was written under cannot be shown or differs from the recovering host's, or a host's time source does not
@@ -621,7 +631,9 @@ and approvals.
   suffix was written, with the deployment's evidence of it; the three reads, each with its result and its time against the
   daemon's start; the owner reader's own reading behind its construction, or the words that it cannot be
   observed; on x86-64 the reading of the executable in machine order whose digest the running executable's
-  digest equals, with the order it shows; and `{approver}`'s reread at step 13's signature.
+  digest equals, with the order it shows; on x86-64 the revision the owner's executable is built from and the
+  commit at which a reader that refuses a read spanning a restart of the daemon landed, or the words that no such
+  reader has landed, in which case the line reads blocked; and `{approver}`'s reread at step 13's signature.
 
 ### Step 13: Decide
 
