@@ -8,7 +8,9 @@ use super::super::device::IO_UNIT;
 use super::super::ledger::LedgerOverflow;
 use super::super::seeded::SplitMix64;
 use super::allocator::{ExtentConfigError, ExtentStateError, bound};
-use super::bitmap::{Change, levels, longest, pack_narrow, run_in, space_base, span};
+use super::bitmap::{
+    Change, levels, longest, longest_partial, pack_narrow, run_in, space_base, span,
+};
 use super::index::{SATURATED, index_nodes, run_key};
 use super::summary::Summary;
 use super::{
@@ -765,19 +767,20 @@ fn an_adversarial_return_stays_within_its_literal_bound() {
     allocator.check(METADATA_UNITS);
 }
 
+fn scanned_longest(x: u64) -> u64 {
+    let (mut best, mut run) = (0, 0);
+    for bit in 0..64 {
+        run = if x >> bit & 1 == 1 { run + 1 } else { 0 };
+        best = best.max(run);
+    }
+    best
+}
+
 /// `run_in` and `longest` agree with a bit-by-bit scan on edge words and lengths.
 #[test]
 fn in_word_run_searches_agree_with_a_bit_scan() {
     let naive_run = |x: u64, n: u64| {
         (0..=64 - n.min(64)).find(|&i| n <= 64 && (i..i + n).all(|bit| x >> bit & 1 == 1))
-    };
-    let naive_longest = |x: u64| {
-        let (mut best, mut run) = (0, 0);
-        for bit in 0..64 {
-            run = if x >> bit & 1 == 1 { run + 1 } else { 0 };
-            best = best.max(run);
-        }
-        best
     };
     for x in [
         0,
@@ -788,9 +791,42 @@ fn in_word_run_searches_agree_with_a_bit_scan() {
         1 << 63,
         0x00FF_FF00_0000_FFFF,
     ] {
-        assert_eq!(longest(x), naive_longest(x), "{x:#x}");
+        assert_eq!(longest(x), scanned_longest(x), "{x:#x}");
         for n in [1, 2, 32, 33, 63, 64, 65] {
             assert_eq!(run_in(x, n), naive_run(x, n), "{x:#x} {n}");
+        }
+    }
+}
+
+/// The seeded cases cover expected set-bit fractions of 1/8, 1/4, 1/2, 3/4, and 7/8.
+#[test]
+fn the_longest_run_reads_of_a_word_with_a_clear_bit_match_its_bit_scan() {
+    // The fixed words cover zero, runs touching either end, two runs with the longer one at lower bit indices, two runs with the longer one at higher bit indices, two tied 16-bit runs, three runs with the longest in the middle, a single interior run, and both alternating-bit patterns.
+    for x in [
+        0,
+        1,
+        1 << 63,
+        u64::MAX >> 1,
+        u64::MAX << 1,
+        0x0000_00F0_0000_0FFE,
+        0x0000_0FF0_0000_000E,
+        0x00FF_FF00_0000_FFFF,
+        0x0E00_FFF0_0000_0006,
+        0x0000_0000_0FF0_0000,
+        0x5555_5555_5555_5555,
+        0xAAAA_AAAA_AAAA_AAAA,
+    ] {
+        assert_eq!(longest_partial(x), scanned_longest(x), "{x:#x}");
+        assert_eq!(longest(x), scanned_longest(x), "{x:#x}");
+    }
+    let mut rng = SplitMix64::new(11);
+    for _ in 0..4096 {
+        let (a, b, c) = (rng.next_u64(), rng.next_u64(), rng.next_u64());
+        for x in [a & b & c, a & b, a, a | b, a | b | c] {
+            if x != u64::MAX {
+                assert_eq!(longest_partial(x), scanned_longest(x), "{x:#x}");
+            }
+            assert_eq!(longest(x), scanned_longest(x), "{x:#x}");
         }
     }
 }
