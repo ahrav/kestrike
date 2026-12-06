@@ -247,8 +247,9 @@ pub fn untagged(text: &str) -> String {
 /// path ends at the first `?` or `#`, whichever comes earlier.
 /// [`linked_source`] writes each character from U+0000 through U+0020 as a percent escape before
 /// calling `urlsplit`, so every input from the runbook and README checks passes the strip and the
-/// filter unchanged. The recorded rows of `citations_recorded.json` call `urlsplit` directly and
-/// exercise both steps.
+/// filter unchanged. Both steps apply to unescaped destinations passed directly to `urlsplit`. The
+/// recorded rows of `citations_recorded.json` call `urlsplit` directly, exercise both steps and
+/// specify the expected results.
 fn urlsplit(target: &str) -> Option<String> {
     let url: String = target
         .trim_start_matches(|c: char| c <= ' ')

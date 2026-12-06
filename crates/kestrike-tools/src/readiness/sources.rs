@@ -448,7 +448,8 @@ fn listed(sections: &Value) -> Option<Listed<'_>> {
 /// section names a unique README anchor (the empty anchor covers the whole README) and the
 /// production sources it cites, each by a `{path, symbol}` anchor that [`anchored_source`] resolves
 /// with the anchors `seen` of this check. Each README line that a reading of [`source_readings`]
-/// finds citing a production source lies in a listed section that anchors that file. A README that
+/// finds citing a production source lies in a listed section that anchors that file. The lines
+/// returned for a source are those that the first reading cites. A README that
 /// [`sectioned`]
 /// rejects is one span, so each listed section counts as the whole README. Where such a README forms
 /// sections with each code span's two sides joined
@@ -473,6 +474,7 @@ fn listed(sections: &Value) -> Option<Listed<'_>> {
 /// refusal and fault of [`source_readings`] unchanged, and propagates
 /// each fault of [`anchored_source`]. A cited path with no listed anchor is a [`Refusal::fault`],
 /// which the refusal of an unanchored citing line precedes.
+/// A refusal or fault from the scan of either reading precedes both bindings.
 pub fn check_sections(
     sections: &Value,
     readme: Option<&str>,
@@ -555,9 +557,9 @@ fn sections_with(
     }
     let anchored_paths: Vec<Text> = digests.keys().cloned().collect();
     let folder = README.rsplit_once('/').map_or("", |(folder, _)| folder);
-    // The README's rule holds under each reading of its citations. The first reading is bound
-    // ahead of the second, so its refusal stands where both refuse, and the sections bound are
-    // those of the first reading.
+    // Each reading must satisfy the section citation checks. A scan failure in either reading takes
+    // precedence over a binding failure. The first reading is bound ahead of the second, so its
+    // refusal stands where both bindings refuse.
     let (first, second) = source_readings(readme, &anchored_paths, folder, sources)?;
     let bound = |citations| bound_sections(citations, &listed, &digests, &span_of, &whole);
     let mut read = bound(first)?;
