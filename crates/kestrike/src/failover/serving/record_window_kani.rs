@@ -118,8 +118,6 @@ mod verification {
     /// A refresh renews when `latest` is unset or its send time exceeds `latest`, the greatest close so far.
     /// `sealed` holds the earliest close since the last renewing refresh and bars observations at or after that time.
     /// `start` holds the latest send time of a renewing refresh; a failed read sent after it closes the window.
-    /// `renewed` holds the latest send time of a renewing refresh since the last close; observations from `start`
-    /// to before that time plus `delta` admit.
     #[derive(Clone, Copy)]
     struct Closes {
         latest: Option<u64>,
@@ -133,7 +131,9 @@ mod verification {
             let close = match step {
                 Step::Refresh(at) => {
                     if self.latest.is_none_or(|close| at > close) {
-                        self.sealed = None;
+                        if self.sealed.take().is_some() {
+                            self.renewed = None;
+                        }
                         self.start = Some(self.start.map_or(at, |start| start.max(at)));
                         self.renewed = Some(self.renewed.map_or(at, |sent| sent.max(at)));
                     }
@@ -146,7 +146,6 @@ mod verification {
             if let Some(at) = close {
                 self.latest = Some(self.latest.map_or(at, |close| close.max(at)));
                 self.sealed = Some(self.sealed.map_or(at, |sealed| sealed.min(at)));
-                self.renewed = None;
             }
             close
         }
@@ -156,7 +155,8 @@ mod verification {
         }
 
         fn holds(self, now: u64, delta: u64) -> bool {
-            self.start.is_some_and(|start| start <= now)
+            self.sealed.is_none()
+                && self.start.is_some_and(|start| start <= now)
                 && self
                     .renewed
                     .is_some_and(|sent| now < sent.saturating_add(delta))
@@ -262,6 +262,16 @@ mod verification {
                     .window_start()
                     .is_some_and(|start| start <= now && now - start < delta),
                 "an admission lies less than delta after the window's start"
+            );
+            assert!(
+                closes.start.is_some_and(|start| start <= now),
+                "an admission lies at or after the tracker's start"
+            );
+            assert!(
+                closes
+                    .renewed
+                    .is_some_and(|sent| now < sent.saturating_add(delta)),
+                "an admission lies before the tracker's renewal send time plus delta"
             );
         }
     }
