@@ -879,9 +879,17 @@ impl<K: Kernel> Binder<K> {
                 continue;
             }
             let path = mappings_path(state_dir);
+            let ahead = fs::symlink_metadata(&path);
+            #[cfg(test)]
+            super::replay_control::act_ahead_of("consultRead");
             let mappings = match Mappings::read(&path) {
                 Ok(mappings) => mappings,
                 Err(MappingsError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+                    match ahead {
+                        Err(absent) if absent.kind() == io::ErrorKind::NotFound => {}
+                        Err(lookup) => return Err(BindError::Mappings(MappingsError::Io(lookup))),
+                        Ok(_) => return Err(BindError::Mappings(MappingsError::Io(error))),
+                    }
                     #[cfg(test)]
                     super::replay_control::act_ahead_of("confirmAbsent");
                     match fs::symlink_metadata(&path) {

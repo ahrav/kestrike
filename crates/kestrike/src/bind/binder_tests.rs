@@ -1532,6 +1532,61 @@ fn an_entry_standing_where_the_reader_found_no_record_refuses_the_bind() {
     );
 }
 
+/// An entry that stands at another owner's record name at the first lookup
+/// and is gone by the read refuses the bind with `Mappings(Io(NotFound))`.
+#[test]
+fn an_entry_that_stood_ahead_of_a_not_found_read_refuses_the_bind() {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    let other = fixture.root.join("owner-2");
+    fs::create_dir_all(&other).unwrap();
+    let record = mappings_path(&other);
+    let planted = fs::write(&record, "format=4\n").is_ok();
+    let runs = std::rc::Rc::new(std::cell::Cell::new(0_usize));
+    let (counted, removed) = (std::rc::Rc::clone(&runs), record.clone());
+    let ahead = super::replay_control::ahead_of("consultRead", move || {
+        counted.set(counted.get() + 1);
+        drop(fs::remove_file(&removed));
+    });
+    let manifest = Fixture::manifest_of(&fixture.host);
+    let metadata = FakeMetadata::new();
+    let result = binder.bind(&BindRequest {
+        device: None,
+        eni: Some(EniRequest {
+            id: ENI,
+            peers: &PEERS,
+            metadata: &metadata,
+        }),
+        posture: ALLOWLISTED,
+        wc: &manifest,
+        others: std::slice::from_ref(&other),
+    });
+    drop(ahead);
+    let refused_not_found = matches!(
+        result,
+        Err(BindError::Mappings(MappingsError::Io(ref error)))
+            if error.kind() == io::ErrorKind::NotFound
+    );
+    let result = format!("{result:?}");
+    let gone = !record.exists();
+    let wrote = !untouched(&binder);
+    let recorded = mappings_path(&fixture.state_dir()).exists();
+    let driver = observed(&fixture, ENI_BDF).0;
+    if recorded {
+        drop(binder.release(&[]));
+    }
+    assert_eq!(
+        (planted, runs.get(), gone),
+        (true, 1, true),
+        "premise: the record stood at the first lookup, the act ran once and removed it ahead of the read"
+    );
+    assert_eq!(
+        (refused_not_found, wrote, recorded, driver.as_deref()),
+        (true, false, false, Some("ena")),
+        "an entry present at the first lookup whose read answers NotFound refuses with Mappings(Io(NotFound)), though it is gone at the second lookup: {result}"
+    );
+}
+
 /// A bind that finds a requested device's lock held by another bind moves
 /// nothing and writes no record, and a release refuses with `Lock` while a
 /// recorded device's lock is held. A lock held before the bind refuses
