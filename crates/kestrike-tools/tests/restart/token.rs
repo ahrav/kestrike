@@ -108,8 +108,8 @@ pub(crate) fn claimed(place: OsString) -> Option<PathBuf> {
 pub(crate) fn claimed_by(place: OsString, parent: u32) -> Option<PathBuf> {
     let place = PathBuf::from(place);
     let token = place.join(TOKEN);
-    let named = place.is_absolute() && parent != 0;
-    (named && made_by(&token, parent) && removed(&token)).then_some(place)
+    let claims = place.is_absolute() && made_by(&token, parent) && parent != 0;
+    (claims && removed(&token)).then_some(place)
 }
 
 /// Returns `true` where `token` is a regular file whose bytes are the decimal digits of
