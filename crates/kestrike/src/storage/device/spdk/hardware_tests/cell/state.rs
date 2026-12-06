@@ -1,9 +1,11 @@
 //! Files of the state directory: published by an exclusive create and a rename, read through one descriptor.
 
+use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::binding::Files;
 
@@ -92,14 +94,17 @@ pub(crate) fn retire(dir: &Path, name: &str) -> io::Result<()> {
     remove(dir, name)
 }
 
-/// `held_private` returns `Ok(false)` where no entry stands at `dir` and `Ok(true)` for a directory of mode 0700 that the process's user owns. It returns `InvalidData` for any other entry, a symbolic link at `dir` included.
 pub(crate) fn held_private(dir: &Path) -> io::Result<bool> {
+    private_dir(dir, fs::metadata("/proc/self")?.uid())
+}
+
+/// `private_dir` returns `Ok(false)` where no entry stands at `dir` and `Ok(true)` for a directory of mode 0700 that `user` owns. It returns `InvalidData` for any other entry, a symbolic link at `dir` included.
+pub(crate) fn private_dir(dir: &Path, user: u32) -> io::Result<bool> {
     let meta = match fs::symlink_metadata(dir) {
         Ok(meta) => meta,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(error),
     };
-    let user = fs::metadata("/proc/self")?.uid();
     if !meta.is_dir() || meta.uid() != user || meta.mode() & 0o7777 != 0o700 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -109,13 +114,25 @@ pub(crate) fn held_private(dir: &Path) -> io::Result<bool> {
     Ok(true)
 }
 
-/// `made_private` creates `dir` with mode 0700 where no entry stands. On success, it has synced the parent to persist the directory entry and then received `Ok(true)` from [`held_private`], even when another caller created `dir`.
+/// `Install` renames a staged directory onto its live name and returns `AlreadyExists` where an entry stands at the live name.
+pub(crate) type Install<'i> = &'i dyn Fn(&Path, &Path) -> io::Result<()>;
+
 pub(crate) fn made_private(dir: &Path) -> io::Result<()> {
+    made_private_by(dir, &aside)
+}
+
+/// `made_private_by` preserves an existing private directory at `dir`. If `dir` is missing, it clears the [`staging`] name: it removes an empty directory owned by the process's user, propagates removal errors, and returns `InvalidData` for other owners or entry types. Staging-directory creation errors propagate immediately. After creation, `finished` sets mode 0700, verifies the directory with [`held_private`], and syncs it before `install` runs. If `finished` or `install` fails, `made_private_by` attempts to remove the staged directory and propagates the original error unless it is `AlreadyExists`. Before returning success, `made_private_by` syncs the parent and verifies that the process's user owns a mode-0700 directory at `dir`.
+pub(crate) fn made_private_by(dir: &Path, install: Install<'_>) -> io::Result<()> {
     if !held_private(dir)? {
-        match fs::DirBuilder::new().mode(0o700).create(dir) {
-            Ok(()) => fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?,
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error),
+        let staged = staging(dir)?;
+        cleared(&staged)?;
+        fs::DirBuilder::new().mode(0o700).create(&staged)?;
+        let built = finished(&staged).and_then(|()| install(&staged, dir));
+        if let Err(error) = built {
+            let _ = fs::remove_dir(&staged);
+            if error.kind() != io::ErrorKind::AlreadyExists {
+                return Err(error);
+            }
         }
     }
     let parent = dir.parent().filter(|parent| !parent.as_os_str().is_empty());
@@ -123,5 +140,49 @@ pub(crate) fn made_private(dir: &Path) -> io::Result<()> {
     match held_private(dir)? {
         true => Ok(()),
         false => Err(io::ErrorKind::NotFound.into()),
+    }
+}
+
+/// `staging` names the directory that [`made_private_by`] builds for `dir`: `.<name>.staging` beside it.
+pub(crate) fn staging(dir: &Path) -> io::Result<PathBuf> {
+    let name = dir.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+    let mut staged = OsString::from(".");
+    staged.push(name);
+    staged.push(".staging");
+    Ok(dir.with_file_name(staged))
+}
+
+fn cleared(staged: &Path) -> io::Result<()> {
+    let meta = match fs::symlink_metadata(staged) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    if !meta.is_dir() || meta.uid() != fs::metadata("/proc/self")?.uid() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{} is no staged directory", staged.display()),
+        ));
+    }
+    fs::remove_dir(staged)
+}
+
+fn finished(staged: &Path) -> io::Result<()> {
+    fs::set_permissions(staged, fs::Permissions::from_mode(0o700))?;
+    if !held_private(staged)? {
+        return Err(io::ErrorKind::NotFound.into());
+    }
+    fs::File::open(staged)?.sync_all()
+}
+
+/// `aside` uses `renameat2` with `RENAME_NOREPLACE` to rename `from` to `to`. Where `to` exists, it keeps both entries and returns `AlreadyExists`.
+pub(crate) fn aside(from: &Path, to: &Path) -> io::Result<()> {
+    let name = |path: &Path| std::ffi::CString::new(path.as_os_str().as_bytes());
+    let (from, to) = (name(from)?, name(to)?);
+    let (cwd, flags) = (libc::AT_FDCWD, libc::RENAME_NOREPLACE);
+    // SAFETY: `from` and `to` are `CString`s owned by this function, so both pointers name readable NUL-terminated strings until `renameat2` returns.
+    match unsafe { libc::renameat2(cwd, from.as_ptr(), cwd, to.as_ptr(), flags) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
     }
 }

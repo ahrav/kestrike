@@ -775,3 +775,86 @@ fn a_release_behind_a_refused_bind_is_held_to_the_stale_record_for_a_reuse_alone
     assert!(source.contains("let whole = held_to(device.step, device.bound.as_ref(), wrote);"));
     assert!(!source.contains("release(&device.serial, device.bound.as_ref()"));
 }
+
+fn uid() -> u32 {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata("/proc/self").unwrap().uid()
+}
+
+fn refusal(reason: &str) -> Result<&'static Path, Refused> {
+    Err(Refused {
+        reason: Some(reason.to_owned()),
+        ..Refused::new("device-directory")
+    })
+}
+
+/// `admitted_device_dir` refuses the device directory if the parent grants group or other write permission, preserving the directory's prior existence and contents. For a mode-0700 parent, admission also requires the expected owner.
+#[test]
+fn a_device_directory_whose_parent_its_group_or_others_can_write_is_refused() {
+    use super::device::admitted_device_dir;
+    let scratch = Scratch::new();
+    let parent = scratch.path().join("parent");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&parent)
+        .unwrap();
+    let device = parent.join("device");
+    let same = |_: &Path| Ok((7, 11));
+    let shared = format!("parent {}", parent.display());
+    for present in [false, true] {
+        if present {
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&device)
+                .unwrap();
+            std::fs::write(device.join("entry"), b"kept\n").unwrap();
+        }
+        for mode in [0o720, 0o702, 0o770, 0o707] {
+            std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(mode)).unwrap();
+            let admitted = admitted_device_dir(&device, uid(), &same);
+            assert_eq!(admitted, refusal(&shared), "{mode:o} {present}");
+            assert_eq!(device.exists(), present, "{mode:o}");
+        }
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let admitted = admitted_device_dir(&device, uid(), &same);
+        assert_eq!(admitted.map(Path::to_owned), Ok(device.clone()));
+    }
+    assert_eq!(std::fs::read(device.join("entry")).unwrap(), b"kept\n");
+    let other = admitted_device_dir(&device, uid() + 1, &same);
+    assert!(other.is_err_and(|refused| refused.code == "device-directory"));
+}
+
+/// `admitted_device_dir` requires matching parent readings in the caller's view and under `/proc/1/root`. It returns a `device-directory` refusal if the readings differ or the host read fails with `PermissionDenied`.
+#[test]
+fn a_device_directory_seen_in_another_mount_view_or_in_none_is_refused() {
+    use super::device::admitted_device_dir;
+    let scratch = Scratch::new();
+    let device = scratch.path().join("device");
+    let host = Path::new("/proc/1/root").join(scratch.path().strip_prefix("/").unwrap());
+    let reads = std::cell::RefCell::new(Vec::new());
+    let views = |host_view: std::io::Result<(u64, u64)>| {
+        let (reads, host, caller) = (&reads, host.clone(), scratch.path().to_owned());
+        move |path: &Path| {
+            reads.borrow_mut().push(path.to_owned());
+            match path {
+                path if path == caller => Ok((7, 11)),
+                path if path == host => host_view
+                    .as_ref()
+                    .map(|view| *view)
+                    .map_err(|error| std::io::Error::from(error.kind())),
+                _ => panic!("an unexpected reading of {path:?}"),
+            }
+        }
+    };
+    let equal = admitted_device_dir(&device, uid(), &views(Ok((7, 11))));
+    assert_eq!(equal.map(Path::to_owned), Ok(device.clone()));
+    assert_eq!(reads.take(), [scratch.path().to_owned(), host.clone()]);
+    for view in [(7, 12), (8, 11)] {
+        let differs = admitted_device_dir(&device, uid(), &views(Ok(view)));
+        assert_eq!(differs, refusal("mount view"), "{view:?}");
+    }
+    let denied = Err(std::io::ErrorKind::PermissionDenied.into());
+    let unreadable = admitted_device_dir(&device, uid(), &views(denied));
+    assert_eq!(unreadable, refusal("host view PermissionDenied"));
+    assert!(!device.exists());
+}

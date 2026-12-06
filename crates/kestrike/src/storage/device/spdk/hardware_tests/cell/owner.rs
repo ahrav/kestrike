@@ -463,8 +463,8 @@ pub(crate) trait CellRig<'a>: Rig<'a> {
     /// A fresh driver whose reported capacity is the byte count the owner may write.
     fn driver(&mut self) -> Result<Self::Disk, Refused>;
 
-    /// `device_dir` returns the device's private cell directory, outside every state directory. It holds the warm open's authorization at `entry(serial)`.
-    fn device_dir(&self) -> &Path;
+    /// `device_dir` returns the device's private cell directory, outside every state directory. The directory holds the warm open's authorization at `entry(serial)`.
+    fn device_dir(&self) -> Result<&Path, Refused>;
 
     /// Advances the device of a driver that a command table holds.
     fn service(&mut self);
@@ -608,8 +608,36 @@ fn retire_owner((device, serial): (&Path, &str), dir: &Path) -> std::io::Result<
     state::retire(dir, state::OWNER)
 }
 
-fn overlaps(dir: &Path, device: &Path) -> bool {
-    dir.starts_with(device) || device.starts_with(dir)
+pub(crate) fn overlaps(dir: &Path, device: &Path) -> bool {
+    let nested = |dir: &Path, device: &Path| dir.starts_with(device) || device.starts_with(dir);
+    let device_resolved = (device.parent().zip(device.file_name()))
+        .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidInput))
+        .and_then(|(parent, name)| Ok(resolved(parent)?.join(name)));
+    nested(dir, device)
+        || match (resolved(dir), device_resolved) {
+            (Ok(dir), Ok(device)) => nested(&dir, &device),
+            _ => true,
+        }
+}
+
+/// `resolved` canonicalizes the longest existing prefix of `path` and appends the missing suffix. Each suffix component must be `Component::Normal`; `resolved` returns `InvalidInput` on violation. Only `NotFound` triggers a parent lookup; `resolved` propagates other lookup errors.
+fn resolved(path: &Path) -> std::io::Result<PathBuf> {
+    let mut standing = path;
+    loop {
+        match std::fs::symlink_metadata(standing) {
+            Ok(_) => break,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                standing = standing.parent().ok_or(error)?;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    let below = path.strip_prefix(standing).unwrap_or(path);
+    let plain = |part| matches!(part, std::path::Component::Normal(_));
+    if !below.components().all(plain) {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    Ok(std::fs::canonicalize(standing)?.join(below))
 }
 
 pub(crate) struct Tenure<'s, 'a, D: crate::storage::Disk> {
@@ -661,7 +689,7 @@ impl OwnerScope {
     }
 }
 
-/// `Authorization` authorizes a warm open for the device serial and the SHA-256 digest of the owner line published by a clean stop. `Authorization::parse` accepts a line only if serializing the parsed record reproduces the input bytes.
+/// `Authorization` binds the device serial to the SHA-256 digest of the owner line a clean stop published.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Authorization {
     pub(crate) serial: String,
@@ -676,16 +704,6 @@ impl Authorization {
             "owner_sha256": self.owner_sha256,
         });
         format!("{value}\n")
-    }
-
-    pub(crate) fn parse(text: &str) -> Option<Self> {
-        let value: serde_json::Value = serde_json::from_str(text.strip_suffix('\n')?).ok()?;
-        let object = value.as_object()?;
-        let authorization = Self {
-            serial: object.get("serial")?.as_str()?.to_owned(),
-            owner_sha256: object.get("owner_sha256")?.as_str()?.to_owned(),
-        };
-        (authorization.line() == text).then_some(authorization)
     }
 }
 
@@ -955,29 +973,26 @@ fn scoped<'a, R: CellRig<'a>>(
     }
 }
 
-/// `authorized` returns `Ok(true)` when `state::held_private` returns `Ok(true)` and a record within `state::AUTHORIZATION_LIMIT` parses and matches both `rig.serial()` and the SHA-256 of `file.line()`. Directory-check and entry-read errors produce an `owner-file` refusal. All other outcomes yield `Ok(false)`.
-pub(super) fn authorized<'a, R: CellRig<'a>>(rig: &R, file: &OwnerFile) -> Result<bool, Refused> {
+/// `authorized` returns `Ok(true)` when `state::held_private(device)` returns `Ok(true)` and the record at `entry(serial)`, read within `state::AUTHORIZATION_LIMIT` bytes, equals byte for byte the [`Authorization`] line of `serial` and the SHA-256 of `file.line()`. Directory-check and entry-read errors produce an `owner-file` refusal. All other outcomes yield `Ok(false)`.
+pub(super) fn authorized(device: &Path, serial: &str, file: &OwnerFile) -> Result<bool, Refused> {
     let failed = |error: std::io::Error| Refused {
         reason: Some(format!("authorization {:?}", error.kind())),
         ..Refused::new("owner-file")
     };
-    let device = rig.device_dir();
     if !state::held_private(device).map_err(failed)? {
         return Ok(false);
     }
     let limit = state::AUTHORIZATION_LIMIT;
-    let bytes = state::read_bounded(device, &entry(rig.serial()), limit).map_err(failed)?;
-    let text = bytes.filter(|bytes| bytes.len() <= limit);
-    let record = (text.and_then(|bytes| String::from_utf8(bytes).ok()))
-        .and_then(|text| Authorization::parse(&text));
-    Ok(record.is_some_and(|record| {
-        record.serial == rig.serial() && record.owner_sha256 == sha256_of(file.line().as_bytes())
-    }))
+    let bytes = state::read_bounded(device, &entry(serial), limit).map_err(failed)?;
+    let expected = Authorization {
+        serial: serial.to_owned(),
+        owner_sha256: sha256_of(file.line().as_bytes()),
+    };
+    Ok(bytes.is_some_and(|bytes| bytes.len() <= limit && bytes == expected.line().as_bytes()))
 }
 
-/// `authorize` returns a `Cut` before changing the device directory if the serialized authorization exceeds `state::AUTHORIZATION_LIMIT` bytes.
-pub(super) fn authorize<'a, R: CellRig<'a>>(rig: &R, line: &[u8]) -> Result<(), Cut> {
-    let serial = rig.serial();
+/// `authorize` creates `device` if missing and publishes an [`Authorization`] at `entry(serial)` binding `serial` to the SHA-256 of `line`. If the serialized record exceeds `state::AUTHORIZATION_LIMIT` bytes, `authorize` returns a `Cut` before changing `device`.
+pub(super) fn authorize(device: &Path, serial: &str, line: &[u8]) -> Result<(), Cut> {
     let record = Authorization {
         serial: serial.to_owned(),
         owner_sha256: sha256_of(line),
@@ -991,7 +1006,6 @@ pub(super) fn authorize<'a, R: CellRig<'a>>(rig: &R, line: &[u8]) -> Result<(), 
     }
     let failed =
         |error: std::io::Error| Cut::new(format!("owner-authorization {:?}", error.kind()));
-    let device = rig.device_dir();
     state::made_private(device).map_err(failed)?;
     state::publish(device, &entry(serial), record.as_bytes()).map_err(failed)
 }
@@ -1024,7 +1038,11 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
         cut: None,
     };
     let attempt = (|| -> Result<Tenure<'s, 'a, R::Disk>, Refused> {
-        if !dir.is_absolute() || overlaps(dir, rig.device_dir()) {
+        if !dir.is_absolute() {
+            return Err(Refused::new("state-directory"));
+        }
+        let device = rig.device_dir()?.to_owned();
+        if overlaps(dir, &device) {
             return Err(Refused::new("state-directory"));
         }
         let standing = standing(rig, dir).inspect_err(|_| record.owner_file = true)?;
@@ -1055,7 +1073,7 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
             }
         }
         if let Some(file) = placing
-            && !authorized(rig, file)?
+            && !authorized(&device, rig.serial(), file)?
         {
             placing = None;
             record.fallback = true;
@@ -1075,7 +1093,7 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
                         Ok(volume) => {
                             record.open = Opened::Warm;
                             record.reason_code = label(&MetadataOutcome::Open);
-                            let marks = Marks::new(dir, (rig.device_dir(), rig.serial()));
+                            let marks = Marks::new(dir, (&device, rig.serial()));
                             let shape = carried;
                             return Ok(Tenure {
                                 volume,
@@ -1109,7 +1127,7 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
                 authority
             }
         };
-        let mut marks = Marks::new(dir, (rig.device_dir(), rig.serial()));
+        let mut marks = Marks::new(dir, (&device, rig.serial()));
         marks.retire().map_err(|kind| Refused {
             reason: Some(format!("{kind:?}")),
             ..Refused::new("owner-file")
@@ -1248,7 +1266,8 @@ fn checkpoint<'a, R: CellRig<'a>>(
     };
     // A charge refusal returns before owner-file retirement and checkpoint-unit writes.
     enveloped(rig, &Dry::attached(volume), (shape, layout), &file)?;
-    retire_owner((rig.device_dir(), rig.serial()), dir).map_err(failed)?;
+    let device = rig.device_dir().map_err(Cut::from)?.to_owned();
+    retire_owner((&device, rig.serial()), dir).map_err(failed)?;
     let mut out = Vec::with_capacity(EVENTS);
     for unit in 0..stage.units().len() as u32 {
         // A refusal ends the unit writes.
@@ -1284,7 +1303,7 @@ fn checkpoint<'a, R: CellRig<'a>>(
     if line.len() > state::OWNER_LIMIT {
         return Err(Cut::new(format!("owner-file {} bytes", line.len())));
     }
-    authorize(rig, line.as_bytes())?;
+    authorize(&device, rig.serial(), line.as_bytes())?;
     bound(rig, dir, (shape.bytes, &line))?;
     state::publish(dir, state::OWNER, line.as_bytes()).map_err(failed)?;
     Ok(file)
@@ -1306,7 +1325,11 @@ pub(crate) fn zero<'a, R: CellRig<'a>>(
     admit: &mut dyn FnMut() -> Result<(), Cut>,
 ) -> Result<(), Cut> {
     use crate::storage::{CommandTable, DeviceRange, Disk, PersistenceProfile, PoolKind, Terminal};
-    if !dir.is_absolute() || overlaps(dir, rig.device_dir()) {
+    if !dir.is_absolute() {
+        return Err(Cut::new("state-directory"));
+    }
+    let device = rig.device_dir().map_err(Cut::from)?.to_owned();
+    if overlaps(dir, &device) {
         return Err(Cut::new("state-directory"));
     }
     let end = shape.prefix().map_err(Cut::new)?;
@@ -1317,7 +1340,7 @@ pub(crate) fn zero<'a, R: CellRig<'a>>(
     admit_store(dir)?;
     // A refusal returns with the owner file, the soak store and the medium unchanged.
     admit()?;
-    retire_owner((rig.device_dir(), rig.serial()), dir)
+    retire_owner((&device, rig.serial()), dir)
         .map_err(|error| Cut::new(format!("owner-file {:?}", error.kind())))?;
     admit()?;
     let disk = rig.driver().map_err(Cut::from)?;
@@ -1519,17 +1542,6 @@ fn clear(root: &File, names: Vec<std::ffi::CString>) -> Result<(), Cut> {
     Ok(())
 }
 
-fn aside(from: &Path, to: &Path) -> std::io::Result<()> {
-    let name = |path: &Path| std::ffi::CString::new(path.as_os_str().as_bytes());
-    let (from, to) = (name(from)?, name(to)?);
-    let (cwd, flags) = (libc::AT_FDCWD, libc::RENAME_NOREPLACE);
-    // SAFETY: `from` and `to` are `CString`s owned by this function, so both pointers name readable NUL-terminated strings until `renameat2` returns.
-    match unsafe { libc::renameat2(cwd, from.as_ptr(), cwd, to.as_ptr(), flags) } {
-        0 => Ok(()),
-        _ => Err(std::io::Error::last_os_error()),
-    }
-}
-
 pub(super) fn identity(root: &File) -> std::io::Result<(u64, String)> {
     use std::os::unix::fs::MetadataExt;
     let meta = root.metadata()?;
@@ -1679,7 +1691,7 @@ fn set_aside(dir: &Path, name: &str, line: &str) -> Result<(), Cut> {
     let failed = |error: std::io::Error| Cut::new(format!("soak-store {:?}", error.kind()));
     let removed = dir.join(format!("{}.removed", crate::soak::STORE_DIR));
     state::publish(dir, RETIRING, line.as_bytes()).map_err(failed)?;
-    aside(&dir.join(name), &removed)
+    state::aside(&dir.join(name), &removed)
         .and_then(|()| state::sync_directory(dir))
         .map_err(failed)
 }
@@ -1764,7 +1776,7 @@ pub(super) fn keep_store_with(dir: &Path, mounted: Mounted<'_>) -> Result<(), Cu
         retired(dir, KEPT, (staged, earlier, marker))?;
     }
     state::publish(dir, KEEPING, line.as_bytes()).map_err(failed)?;
-    aside(&store, &kept)
+    state::aside(&store, &kept)
         .and_then(|()| state::sync_directory(dir))
         .map_err(failed)
 }
@@ -1830,7 +1842,7 @@ pub(super) fn recover_store_with(dir: &Path, mounted: Mounted<'_>) -> Result<(),
     let (staged, live, marker) = store_admitted(dir, crate::soak::STORE_DIR, mounted, owner)?;
     let (_, replacement, _) = kept_admitted(dir, mounted, owner)?;
     let install = || {
-        aside(&kept, &store)
+        state::aside(&kept, &store)
             .and_then(|()| state::sync_directory(dir))
             .map_err(failed)
     };

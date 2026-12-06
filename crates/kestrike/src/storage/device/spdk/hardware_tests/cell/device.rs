@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use super::super::super::disk::{SpdkConfig, SpdkDisk};
 use super::super::{CONFIG, PATIENCE, TICK, Unreachable, address};
-use super::binding::{Host, OwnerLock, Recorded, admitted_volume, attach};
+use super::binding::{Host, OwnerLock, Recorded, admitted_volume, attach, private_state_dir};
 use super::cap::Capped;
 use super::measure::{Untenured, marked};
 use super::owner::{CellRig, Cpus, Cut, ENGINE_BUDGET, Refused, Shape, drawn_behind_zero, variant};
@@ -26,6 +26,40 @@ use crate::storage::{
 const HUGEPAGES: &str = "/dev/hugepages";
 const TEARDOWN: Duration = Duration::from_secs(30);
 pub(crate) const DEVICE_DIR: &str = "/var/lib/kestrike-cell";
+const HOST_ROOT: &str = "/proc/1/root";
+
+/// `Viewed` reads the device number and the inode number of the entry a path names.
+pub(crate) type Viewed<'v> = &'v dyn Fn(&Path) -> std::io::Result<(u64, u64)>;
+
+/// `viewed` reads the device number and the inode number of the entry `path` names, following symbolic links.
+pub(crate) fn viewed(path: &Path) -> std::io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path).map(|meta| (meta.dev(), meta.ino()))
+}
+
+/// `admitted_device_dir` requires `dir` to have a file name and an absolute parent that passes [`private_state_dir`] for `owner`. `viewed` must read the same device and inode for the parent in the caller's mount view and under `/proc/1/root`. A failed check returns a `device-directory` refusal before access to `dir`.
+pub(crate) fn admitted_device_dir<'d>(
+    dir: &'d Path,
+    owner: u32,
+    viewed: Viewed<'_>,
+) -> Result<&'d Path, Refused> {
+    let refused = |reason: String| Refused {
+        reason: Some(reason),
+        ..Refused::new("device-directory")
+    };
+    let parent = (dir.parent())
+        .filter(|parent| parent.is_absolute() && dir.file_name().is_some())
+        .ok_or_else(|| refused("parent".to_owned()))?;
+    private_state_dir(parent, owner)
+        .map_err(|shared| refused(format!("parent {}", shared.display())))?;
+    let host = Path::new(HOST_ROOT).join(parent.strip_prefix("/").unwrap_or(parent));
+    let caller = viewed(parent).map_err(|error| refused(format!("view {:?}", error.kind())))?;
+    let seen = viewed(&host).map_err(|error| refused(format!("host view {:?}", error.kind())))?;
+    if caller != seen {
+        return Err(refused("mount view".to_owned()));
+    }
+    Ok(dir)
+}
 
 pub(crate) fn limits() -> Result<ReservationLimits, Refused> {
     ReservationLimits::new(2, 2, 10, 10).map_err(|_| Refused::new("limits"))
@@ -490,8 +524,8 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
         }
     }
 
-    fn device_dir(&self) -> &Path {
-        Path::new(DEVICE_DIR)
+    fn device_dir(&self) -> Result<&Path, Refused> {
+        admitted_device_dir(Path::new(DEVICE_DIR), 0, &viewed)
     }
 
     fn driver(&mut self) -> Result<Self::Disk, Refused> {

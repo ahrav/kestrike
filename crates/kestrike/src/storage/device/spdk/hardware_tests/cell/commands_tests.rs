@@ -3314,6 +3314,22 @@ fn listed(dir: &std::path::Path) -> Vec<std::ffi::OsString> {
 }
 
 #[test]
+fn ruled_refuses_a_state_directory_that_overlaps_the_device_directory() {
+    let device = std::path::Path::new(super::device::DEVICE_DIR);
+    let present = std::fs::symlink_metadata(device).is_ok();
+    let holding = device.parent().unwrap().to_owned();
+    for state in [device.to_owned(), device.join("state"), holding] {
+        let why = ruled_by(&base(&state), euid()).unwrap_err();
+        let expected = format!(
+            "KESTRIKE_CELL_STATE: a directory apart from {}",
+            device.display()
+        );
+        assert_eq!(why, expected, "{state:?}");
+    }
+    assert_eq!(std::fs::symlink_metadata(device).is_ok(), present);
+}
+
+#[test]
 fn ruled_admits_a_private_state_directory_and_refuses_each_broken_rule_with_nothing_written() {
     let scratch = Scratch::new();
     let dir = scratch.path().join("state");

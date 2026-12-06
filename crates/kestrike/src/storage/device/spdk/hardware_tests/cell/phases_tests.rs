@@ -215,7 +215,7 @@ impl<'a> CellRig<'a> for Watched<'a, '_> {
         Ok(volume)
     }
 
-    fn device_dir(&self) -> &std::path::Path {
+    fn device_dir(&self) -> Result<&std::path::Path, Refused> {
         self.sim.device_dir()
     }
 
