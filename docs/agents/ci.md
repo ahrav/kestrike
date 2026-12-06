@@ -1718,7 +1718,9 @@ match, a span widened after it, or an abort or restoration mark removed, added o
 seal names, and the judge refuses it. A restoration dated at or after the run window's end plus
 `clock_error_seconds` may stand unsealed. The seal itself is a file
 of DIR, checked for shape: a seal removed and written again over changed files, by the controller or another writer,
-reads to the judge as the first one does. The record carries the seal's SHA-256 and time, and `seal` prints that digest.
+reads to the judge as the first one does. The record carries the SHA-256 and time of the seal the judge read, and a
+`seal` that wrote that mark printed the same digest; the digest `seal` prints for a mark that may stand is of the bytes
+of that attempt.
 The inputs file of `readiness judge` pins the printed digest as GD-2's `seal_sha256`, outside DIR, and `judge`
 refuses a record or a directory whose seal differs from it, so a second seal over changed files is told from the first
 there, and a record of the judge run alone establishes no origin of DIR. The run's producers write every file of DIR,

@@ -189,7 +189,8 @@ same descriptor past the page cache (`O_DIRECT`), then syncs `records/`, `inject
 writes `collected.json` {time, files}: `time` the wall clock read at its start, at or after the run window's end, and
 `files` the SHA-256 of `coverage.json`, of each collected file and of each mark that stands in `injection/`, the bytes
 as it read them; it prints the mark's own SHA-256, also (exit 1) for a mark it linked whose sync then failed, which
-stands or may stand again after a crash, and for a mark that may stand behind a link of unknown outcome. The judge
+stands or may stand again after a crash, and for a mark that may stand behind a link of unknown outcome. The printed
+digest is of the bytes this seal passed to its link and does not show that the mark stands. The judge
 refuses a file whose bytes differ from the digest the seal names for it, a named file
 that is missing and a mark the seal does not name (a restoration dated at or after the run window's end plus
 `clock_error_seconds` excepted), so a row removed from a collection after the seal, with its count lowered to match, and
