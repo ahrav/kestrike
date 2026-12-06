@@ -569,7 +569,10 @@ and approvals.
   represented. The same decision governs it: where no source shows that the error bound and the drift rate a
   host's daemon declares hold that host's realtime error, on each host that wrote the retained state and on each
   recovering host, the step passes only beside that recorded decision, and without it the line reads blocked. The
-  read of a source for a daemon's declared values: `TBD - BLOCKS EXECUTION`.
+  read of a source for a daemon's declared values: `TBD - BLOCKS EXECUTION`. A bound's two reads stand for each
+  other: where the maintainers' decision for a bound is recorded, that bound's source read is not made and is no
+  blocked read of this step, at this take and at the reread; where no decision is recorded, the source's read is
+  owed, and its mark blocks.
 
   The order of starts: the daemon starts before the cache's process constructs its reader (`SegmentV2::open`). A
   segment (by default `DEFAULT_SEGMENT`) or a marker device (by default `DEFAULT_MARKER`) that the reader cannot
@@ -639,13 +642,13 @@ and approvals.
   retained state's contracts and of its writing hosts' time sources; and the source of each contract's rate-error
   bound and of each daemon's declared error bound and drift rate, or the maintainers' recorded decision on them:
   a difference, or an owner process on a listed host that the record does not list, takes this step again, and a
-  value that cannot be read blocks the signature. The three reads, each owner reader's own observation and the
-  reading of the daemon's writer in machine order are not made again at the signature: they stand for the inputs
-  the record names, and a change of one of those inputs takes them again with the step. Step 11's recheck at the
-  same signature confirms from current launch evidence that each process runs the build its record binds and that
-  no process beyond the record's runs on a listed host; it reads no source revision and no commit of the reader's
-  repair, which this reread reads for each owner process's executable. The record covers the daemon executable
-  whose digest it names alone.
+  value this step owes that cannot be read blocks the signature. The three reads, each owner reader's own
+  observation and the reading of the daemon's writer in machine order are not made again at the signature: they
+  stand for the inputs the record names, and a change of one of those inputs takes them again with the step. Step
+  11's recheck at the same signature confirms from current launch evidence that each process runs the build its
+  record binds and that no process beyond the record's runs on a listed host; it reads no source revision and no
+  commit of the reader's repair, which this reread reads for each owner process's executable. The record covers
+  the daemon executable whose digest it names alone.
 
   The three reads are necessary and not sufficient: the cache's own reader also checks the marker's length and
   magic, that the reading is not in the future, its floor behind its own construction and a suspend, the
@@ -740,7 +743,7 @@ and approvals.
   be read; no source shows that a contract's rate-error bound, or the error bound and the drift rate a host's
   daemon declares, covers each host that wrote the retained state and each recovering host, and the record holds
   no decision of the maintainers to accept late service under a stated clock-fault budget for that bound; or a
-  read fails or reads blocked: the gate stays closed.
+  read this step owes fails or reads blocked: the gate stays closed.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** for each host its architecture; the daemon's package, version and build, or the words that no
@@ -754,21 +757,22 @@ and approvals.
   contract of each owner process that writes or can recover a shard, with its `rate_error_ppb` and its
   `provenance` and the source the provenance names, with what it shows of each host that wrote the retained state
   and of each recovering host, or the words that no source shows the bound, which the record carries to step 13's
-  decision in those words; the source that shows that the error bound and the drift rate each host's daemon
-  declares hold that host's realtime error, or the words that no source shows them; for each bound that no source
-  shows, the maintainers' recorded decision to accept late service with its stated clock-fault budget, with that
-  bound's source read recorded as not made, or the words that none is recorded, in which case the line reads
-  blocked; the contract in effect when each retained checkpoint or suffix was written, with the deployment's
-  evidence of it, and the deployment's record, across the lineage of the retained state, of the contract and of
-  each writing host's time source and leap-second policy; the three reads for each distinct set of reader inputs,
-  each with its result and its time against the daemon's start and against the start of the cache's process; each
-  owner reader's own reading behind its construction with its trust, the cause the reader gives where it is
-  untrusted, its earliest and latest bounds and whether a monotonic sample stood ahead of it, or the words that
-  it cannot be observed, in which case the line reads blocked; on x86-64 the reading of the executable in machine
-  order whose digest the running executable's digest equals, with the order it shows; and on x86-64, for each
-  owner process's executable, the revision it is built from and the commit at which a reader that refuses a read
-  spanning a restart of the daemon landed, with the line read blocked where no such reader has landed, where that
-  revision does not hold the commit, where the record names no such commit, or where either cannot be read.
+  decision in those words; the source that shows that the error bound and the drift rate the daemon declares hold
+  the realtime error of each host that wrote the retained state and of each recovering host, or the words that no
+  source shows them; for each bound that no source shows, the maintainers' recorded decision to accept late
+  service with its stated clock-fault budget, with that bound's source read recorded as not made, or the words
+  that none is recorded, in which case the line reads blocked; the contract in effect when each retained
+  checkpoint or suffix was written, with the deployment's evidence of it, and the deployment's record, across the
+  lineage of the retained state, of the contract and of each writing host's time source and leap-second policy;
+  the three reads for each distinct set of reader inputs, each with its result and its time against the daemon's
+  start and against the start of the cache's process; each owner reader's own reading behind its construction
+  with its trust, the cause the reader gives where it is untrusted, its earliest and latest bounds and whether a
+  monotonic sample stood ahead of it, or the words that it cannot be observed, in which case the line reads
+  blocked; on x86-64 the reading of the executable in machine order whose digest the running executable's digest
+  equals, with the order it shows; and on x86-64, for each owner process's executable, the revision it is built
+  from and the commit at which a reader that refuses a read spanning a restart of the daemon landed, with the
+  line read blocked where no such reader has landed, where that revision does not hold the commit, where the
+  record names no such commit, or where either cannot be read.
 
 ### Step 13: Decide
 
