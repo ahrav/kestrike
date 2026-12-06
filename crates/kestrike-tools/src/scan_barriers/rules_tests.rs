@@ -675,3 +675,26 @@ fn a_declaration_path_reads_its_parent_component_through_the_file_system() {
         .expect("the declaration the file system resolves is read");
     assert_eq!(*found[0].site(), "real");
 }
+
+#[test]
+fn a_failed_close_behind_a_whole_read_refuses_the_declaration() {
+    let scratch = Scratch::new("scan-barriers-close");
+    let content = r#"{"sites": [{"site": "a", "symbol": "s", "order": "release"}]}"#;
+    let path = planted(&scratch, "decl.json", content.as_bytes());
+    let closed = super::declaration::loaded(&path, crate::fixtures::close);
+    assert!(closed.is_ok(), "{closed:?}");
+    let failing = |file| {
+        crate::fixtures::close(file)?;
+        Err(std::io::Error::from_raw_os_error(libc::EIO))
+    };
+    let refused = super::declaration::loaded(&path, failing);
+    let prefix = text!(
+        "unreadable declaration ",
+        Text::from_os(path.as_os_str()),
+        ": "
+    );
+    assert!(
+        matches!(&refused, Err(End::Refused(refusal)) if refusal.sentence().starts_with(&prefix)),
+        "{refused:?}"
+    );
+}

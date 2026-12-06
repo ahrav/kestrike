@@ -4,11 +4,14 @@
 
 use std::collections::HashSet;
 use std::ffi::OsString;
+use std::fs::File;
+use std::io::{self, Read as _};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
 use super::refusal::{Class, End, Fault, Refusal};
 use super::words::Order;
+use crate::fixtures;
 use crate::json::{self, DEPTH_REASON, Object, Value};
 use crate::paths::pure_bytes;
 use crate::python;
@@ -56,6 +59,16 @@ impl Site {
 /// with a `sites` member. The function propagates errors from [`declared`]. JSON nesting beyond
 /// [`json::MAX_DEPTH`] causes `load_declaration` to return [`End::Fault`].
 pub fn load_declaration(path: &Path) -> Result<Vec<Site>, End> {
+    loaded(path, fixtures::close)
+}
+
+/// Like [`load_declaration`], `loaded` opens the file once and reads it to EOF through that
+/// descriptor. `loaded` calls `close` even if the read fails. If the close fails, `loaded` returns
+/// [`End::Refused`] with the close error.
+pub(super) fn loaded(
+    path: &Path,
+    close: impl FnOnce(File) -> io::Result<()>,
+) -> Result<Vec<Site>, End> {
     let shown = Text::from_os(path.as_os_str());
     let unreadable = |statement: &dyn std::fmt::Display| {
         End::from(Refusal::new(text!(
@@ -66,7 +79,11 @@ pub fn load_declaration(path: &Path) -> Result<Vec<Site>, End> {
         )))
     };
     let pure = PathBuf::from(OsString::from_vec(pure_bytes(path.as_os_str().as_bytes())));
-    let bytes = std::fs::read(pure).map_err(|error| unreadable(&error))?;
+    let mut file = File::open(pure).map_err(|error| unreadable(&error))?;
+    let mut bytes = Vec::new();
+    let read = file.read_to_end(&mut bytes);
+    close(file).map_err(|error| unreadable(&error))?;
+    read.map_err(|error| unreadable(&error))?;
     let content = std::str::from_utf8(&bytes).map_err(|error| unreadable(&error))?;
     let declaration = json::parse(content).map_err(|error| {
         if error.reason() == DEPTH_REASON {
