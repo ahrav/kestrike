@@ -424,8 +424,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     state: row.state,
                     blocker: match (latching, hold) {
                         (true, _) => Some(Blocker::CorrelatedHold),
-                        (false, Some(hold)) => Some(hold),
-                        (false, None) => row.blocker,
+                        (false, Some(hold)) if row.blocker != Some(Blocker::CorrelatedHold) => {
+                            Some(hold)
+                        }
+                        _ => row.blocker,
                     },
                     enrolled,
                 })

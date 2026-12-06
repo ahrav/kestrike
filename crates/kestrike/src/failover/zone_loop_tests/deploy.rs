@@ -3240,6 +3240,12 @@ fn a_due_hold_on_a_watched_shard_whose_owner_reports_a_device_hold_halts_as_a_he
 /// names shard 1. The tick's survey holds twelve shards numbered from 1, each a copy of shard 1 whose records show
 /// a held restart of the owner and whose row carries `LossUnconfirmed`.
 fn view_under_rows(rows: u8) -> (Vec<(u32, Option<Blocker>)>, u32) {
+    view_with_a_held_row(rows, None)
+}
+
+/// [`view_under_rows`] with the survey's row of the shard `held`, where it names one, reading `ReplacementHeld`
+/// under the correlated hold in place of `LossUnconfirmed`.
+fn view_with_a_held_row(rows: u8, held: Option<u32>) -> (Vec<(u32, Option<Blocker>)>, u32) {
     use crate::failover::zone_loop::observe::ShardView;
     use crate::failover::zone_loop::plan::owner_hold;
     let mut zone = Zone::new();
@@ -3272,7 +3278,12 @@ fn view_under_rows(rows: u8) -> (Vec<(u32, Option<Blocker>)>, u32) {
     row.blocker = Some(Blocker::LossUnconfirmed);
     survey.status.shards = (1..=12)
         .map(|number| {
+            let mut row = row;
             row.shard = shard(number);
+            if held == Some(number) {
+                row.state = ShardState::ReplacementHeld;
+                row.blocker = Some(Blocker::CorrelatedHold);
+            }
             row
         })
         .collect();
@@ -3311,6 +3322,32 @@ fn the_view_names_the_owner_s_hold_on_every_shard_in_its_one_pass_once_the_gate_
         .map(|number| (number, Some(Blocker::RestartHeld)))
         .collect();
     assert_eq!((read, steps), (wanted, 0));
+}
+
+/// PASS-SHARE, the survey's correlated hold: a shard whose survey row reads `ReplacementHeld` under the
+/// correlated hold and whose records show the owner's hold carries the correlated hold in the view under one row
+/// of the gate and under two, on the shard the gate's rows name and on another. Below the share the step leaves
+/// it in place, and above the share the view's pass does; each other shard reads as it does with no such row.
+#[test]
+fn a_correlated_hold_that_the_survey_names_stands_ahead_of_the_owner_s_hold_under_one_row_and_under_two()
+ {
+    for held in [1, 12] {
+        for (rows, steps) in [(1, 1), (2, 0)] {
+            let (read, stepped) = view_with_a_held_row(rows, Some(held));
+            let (plain, _) = view_under_rows(rows);
+            let wanted: Vec<(u32, Option<Blocker>)> = (plain.into_iter())
+                .map(|(number, blocker)| match number == held {
+                    true => (number, Some(Blocker::CorrelatedHold)),
+                    false => (number, blocker),
+                })
+                .collect();
+            assert_eq!(
+                (read, stepped),
+                (wanted, steps),
+                "shard {held}, {rows} rows"
+            );
+        }
+    }
 }
 
 /// A retained earlier artifact, the target of [`rollback_of`].
