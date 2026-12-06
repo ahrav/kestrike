@@ -1087,7 +1087,7 @@
   {"case": "the_committed_recovery_guide_records_the_clock_observations_of_a_warm_load_refused_unrestorable",
    "document": "docs/runbooks/failover/RB-route-recovery.md",
    "region": [{"step": "C1", "field": "Target proof"}],
-   "equals": "the host whose report carries the entry; its segment and its marker device, on the paths the owner passes to `SegmentV2::open` (by default `DEFAULT_SEGMENT` and `DEFAULT_MARKER`), with the settings and the user the cache's process takes; and the clock contract its configuration holds."},
+   "equals": "the host whose report carries the entry and, on it, the owner process of the entry's volume; its segment and its marker device, on the paths that owner process passes to `SegmentV2::open` (by default `DEFAULT_SEGMENT` and `DEFAULT_MARKER`), with the settings and the user it takes; and the clock contract its configuration holds."},
   {"case": "the_committed_recovery_guide_records_the_clock_observations_of_a_warm_load_refused_unrestorable",
    "document": "docs/runbooks/failover/RB-route-recovery.md",
    "region": [{"step": "C1", "field": "Action"}, {"before": "- a missing input: "}],

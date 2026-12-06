@@ -191,9 +191,10 @@ records what the host holds now and prescribes no act: this guide holds no mutat
 - **Effect:** READ-ONLY
 - **Precondition:** a `load-refused` entry whose `entries.load_refusal` reads `unrestorable`, reached by step G2
   or by RB-blocker's step 3.
-- **Target proof:** the host whose report carries the entry; its segment and its marker device, on the paths the
-  owner passes to `SegmentV2::open` (by default `DEFAULT_SEGMENT` and `DEFAULT_MARKER`), with the settings and
-  the user the cache's process takes; and the clock contract its configuration holds.
+- **Target proof:** the host whose report carries the entry and, on it, the owner process of the entry's volume;
+  its segment and its marker device, on the paths that owner process passes to `SegmentV2::open` (by default
+  `DEFAULT_SEGMENT` and `DEFAULT_MARKER`), with the settings and the user it takes; and the clock contract its
+  configuration holds.
 - **Action:** read what the host holds now, as it stands and with no process stopped or started, and record
   each as an observation: the host's architecture, and the three reads of the preflight of RB-activation step
   12: whether the segment is readable; whether the marker device is readable and its marker equals the one the
