@@ -137,7 +137,8 @@ coded!(GateRefusal:
 );
 coded!(MetadataOutcome:
     Bootstrapping, Unformatted, Open, SlotUnreadable { slot }, Unsupported { slot, version }, FormatMismatch,
-    TiedRoots, StaleSession, EntropyUnavailable, MetadataFailed, Collided, ForeignFormat { slot, version };
+    TiedRoots, StaleSession, EntropyUnavailable, MetadataFailed, Collided, ForeignFormat { slot, version },
+    OtherDevice, BlankDevice;
     wraps Unfenced, Unloadable
 );
 coded!(SingleReachCheck:
