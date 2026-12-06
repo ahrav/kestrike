@@ -4509,6 +4509,8 @@ fn a_state_directory_past_the_scan_budget_refuses_each_scan_and_one_at_it_reads_
 #[test]
 fn start_fill_and_check_keep_their_reserve_of_the_scan_budget_and_write_nothing_past_it() {
     use super::exercise::{CHECK_RESERVE, FILL_RESERVE, SCAN_ENTRIES, START_RESERVE};
+    let reserves = [START_RESERVE, FILL_RESERVE, CHECK_RESERVE];
+    assert_eq!(reserves, [64, 8, 8], "each command's reserve");
     let filled_to = |dir: &Path, entries: usize| {
         let held = std::fs::read_dir(dir).unwrap().count();
         for entry in held..entries {
