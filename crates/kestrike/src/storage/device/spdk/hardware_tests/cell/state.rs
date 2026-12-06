@@ -9,6 +9,8 @@ use super::binding::Files;
 
 pub(crate) const OWNER: &str = "cell-owner";
 pub(crate) const OWNER_LIMIT: usize = 1 << 20;
+pub(crate) const SCOPE: &str = "cell-owner-scope";
+pub(crate) const SCOPE_LIMIT: usize = 4096;
 pub(crate) const TEXT_LIMIT: usize = 1 << 20;
 
 pub(crate) fn sync_directory(dir: &Path) -> io::Result<()> {
