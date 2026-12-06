@@ -102,7 +102,7 @@ fn local_for(role: Role, store: &Shared, log: &fresh_tests::Log) -> fresh_tests:
     }
 }
 
-fn recovered<'a>(
+pub(crate) fn recovered<'a>(
     store: &Shared,
     (device, stated): (&Media, bool),
     arena: &'a BufferArena<TestPlatform>,
@@ -165,7 +165,9 @@ where
     )
 }
 
-fn tenure<'a>(recovery: Recovery<'a, TestPlatform, SimDisk>) -> Tenure<'a, TestPlatform, SimDisk> {
+pub(crate) fn tenure<'a>(
+    recovery: Recovery<'a, TestPlatform, SimDisk>,
+) -> Tenure<'a, TestPlatform, SimDisk> {
     match recovery {
         Recovery::Tenure(tenure) => *tenure,
         Recovery::Ended(ended) => panic!("the sequence ended {:?} {:?}", ended.exit, ended.refusal),
