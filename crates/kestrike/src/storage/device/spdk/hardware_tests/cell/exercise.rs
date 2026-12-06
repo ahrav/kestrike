@@ -43,7 +43,9 @@ Required variables:
                              its path with /owner.sock fits a Unix socket address, 107 bytes at most;
                              a scan of its records counts each of its entries and refuses past 16384:
                              start, fill and check then exit 2, and stop exits 1 behind the unit's end
-                             and the release
+                             and the release; start, fill and check also exit 2, writing nothing, where
+                             the entries and the command's reserve (64 for start, 8 for fill, 8 for
+                             check) pass 16384
   KESTRIKE_CELL_LIMIT_S      seconds of CLOCK_MONOTONIC each wait of a command may take, 1 to 604800. start
                              and the owner refuse a limit whose eighth is below twice its rig's patience, one
                              for a checkpoint's last write and one for the close:
@@ -311,6 +313,34 @@ pub(crate) fn record_name(kind: &str, ordinal: u64) -> String {
 /// `ordinals` counts every directory entry toward `SCAN_ENTRIES`, including staging entries and entries with
 /// unrelated names.
 pub(crate) const SCAN_ENTRIES: usize = 16_384;
+
+/// `START_RESERVE` budgets 64 state-directory entries for `start`.
+pub(crate) const START_RESERVE: usize = 64;
+/// `FILL_RESERVE` budgets 8 state-directory entries for `fill`.
+pub(crate) const FILL_RESERVE: usize = 8;
+/// `CHECK_RESERVE` budgets 8 state-directory entries for `check`.
+pub(crate) const CHECK_RESERVE: usize = 8;
+
+/// `reserved` returns `Ok(())` when the scan succeeds within `SCAN_ENTRIES.saturating_sub(reserve)` entries.
+///
+/// # Errors
+///
+/// For a `QuotaExceeded` entry error, `reserved` returns `the state directory: QuotaExceeded; {command} reserves
+/// {reserve} of the scan's {SCAN_ENTRIES} entries`. For all other errors, `reserved` returns
+/// `the state directory: {kind:?}`, where `kind` is `error.kind()`.
+pub(crate) fn reserved(dir: &Path, command: &str, reserve: usize) -> Result<(), String> {
+    let unread = |error: std::io::Error| format!("the state directory: {:?}", error.kind());
+    let room = SCAN_ENTRIES.saturating_sub(reserve);
+    for entry in budgeted(std::fs::read_dir(dir).map_err(unread)?, room) {
+        entry.map_err(|error| match error.kind() {
+            std::io::ErrorKind::QuotaExceeded => format!(
+                "the state directory: QuotaExceeded; {command} reserves {reserve} of the scan's {SCAN_ENTRIES} entries"
+            ),
+            _ => unread(error),
+        })?;
+    }
+    Ok(())
+}
 
 /// `ordinals` lists the ordinals of the regular files named `cell-<kind>.<ordinal>` in `dir`, and skips each staging
 /// name `cell-<kind>.<ordinal>.tmp`. On success it has visited every entry of `dir`.
