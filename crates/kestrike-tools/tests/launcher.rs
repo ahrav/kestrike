@@ -1301,6 +1301,24 @@ fn each_refused_state_exits_127_and_starts_no_binary() {
         let line = format!("the variable {name} is readonly");
         refused_at_startup(&format!("a readonly {name}"), &startup, &line);
     }
+    // Bash through 5.2 rejects `[` as a function name in POSIX mode, so each row starts the launcher in
+    // the default mode.
+    for status in [1, 0] {
+        let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
+        let startup = format!("[() {{ return {status}; }}\nreadonly RUSTFLAGS\n");
+        fs::write(tree.at("startup.sh"), &startup).expect("the startup file is written");
+        let file = tree.at("startup.sh").display().to_string();
+        let env = [("BASH_ENV", file.as_str()), ("RUSTFLAGS", "caller's value")];
+        let output = tree.start(
+            &tree.launcher(),
+            &tree.at("caller"),
+            &tree.default_path(),
+            &env,
+            &["scan-weakened-tests"],
+        );
+        let line = "the variable RUSTFLAGS is readonly";
+        refused_early(&tree, &format!("{startup:?}"), &output, line);
+    }
 
     // `unset` and `export` of a name reference act on its target, so the name itself would reach the
     // build unset or with the target's name as its value.
