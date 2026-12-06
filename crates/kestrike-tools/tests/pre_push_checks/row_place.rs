@@ -7,6 +7,8 @@ use super::push::{Fixture, HOLDS_LOCK, ROW_LOCK, STUB, directory};
 
 pub(super) const INPUT: &str = "scripts/host-stop-fixtures/operator.json";
 
+pub(super) const ROW_TREE: &str = "kestrike-pre-push-row";
+
 pub(super) fn row(fx: &Fixture) -> (String, String) {
     let held = fx.commit(&[(HOST_STOP_CASES, "")]);
     let head = fx.commit(&[(INPUT, "{}\n")]);
@@ -40,7 +42,7 @@ fn in_own(fx: &Fixture, worktree: &str) {
         .file_name()
         .expect("the worktree has a name")
         .to_string_lossy();
-    assert!(name.starts_with("kestrike-pre-push-"), "{name}");
+    assert_eq!(name, ROW_TREE);
     assert!(!worktree.exists(), "{name} is removed");
 }
 
@@ -103,6 +105,7 @@ fn runs(fx: &Fixture, head: &str, held: &str) -> String {
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     assert_eq!(fx.ran(), [HOST_STOP_RUN], "{}", run.stderr);
     assert_eq!(fx.worktrees(), 1);
+    in_own(fx, &fx.cargo_dirs()[0]);
     run.stderr
 }
 
@@ -371,7 +374,7 @@ fn every_check_of_a_tip_with_the_row_runs_in_the_one_worktree_under_the_checkout
     );
     assert_eq!(
         fx.lines(".git"),
-        ["add no", "remove no"],
+        ["list no", "add no", "remove no"],
         "Git's children hold no descriptor of the lock"
     );
     let logged = fs::read_to_string(fx.logged(".where")).expect("the check logs its directory");

@@ -13,6 +13,16 @@
 //! removal reads the directory as no working tree and fails, and the tool names the worktree it could not
 //! remove.
 //!
+//! A tip that holds the row lock uses [`ROW_TREE`] under [`own`] when [`left`] claims that name by an
+//! exclusive `mkdir`. `run_checks` holds the lock through the cleanup attempt, and a
+//! successful removal frees the name for the next push. The tools crate's build script prints and
+//! writes the worktree's absolute paths, so at the same path rustc's incremental cache answers for
+//! unchanged code. Each push creates a fresh worktree and index. An interrupted push can leave its
+//! worktree at [`ROW_TREE`]: a tool that SIGKILL ended, a host that went down during a push, and a
+//! check or an add that could not be stopped, whose process may still run there. A later push
+//! leaves that tree intact: [`row_tree`] prints [`left_line`] and calls [`make_tree`], which draws a
+//! name. When the row lock is refused, `run_checks` calls `make_tree(Some(&parent))` directly.
+//!
 //! The parent is the run's scratch directory. A
 //! user whom a directory's mode gives write access while it has no sticky bit can rename or remove any
 //! entry of it, and so can the directory's owner. Such a user could swap the worktree's
@@ -106,6 +116,9 @@ const NAME_ATTEMPTS: usize = 10_000;
 
 pub(super) const OWN: &str = "pre-push.d";
 
+/// A tip holding the row lock claims this name under [`own`] when it is available.
+pub(super) const ROW_TREE: &str = "kestrike-pre-push-row";
+
 pub(super) const LOCK: &str = "pre-push.lock";
 
 /// The most bytes of one configuration file that [`differs`] compares.
@@ -194,7 +207,8 @@ pub(super) enum Ended {
 ///
 /// When any check satisfies `placed(*check, linux)`, `run_checks` calls `row_lock` for
 /// `top.join(TOOLS_TARGET)` before creating the worktree directory. If `row_lock` succeeds,
-/// `run_checks` retains the lock through the worktree cleanup attempt.
+/// `run_checks` creates the directory through [`row_tree`] and retains the lock through the
+/// worktree cleanup attempt.
 /// `run_checks` releases the lock if `cancel::lingering` finds the group of every recorded leader gone.
 /// Otherwise, it drops its descriptor so that a process holding an inherited descriptor can keep
 /// the lock held. A `cargo` that has not ended at the bound of [`cancel::kept`] is such a leader: the row
@@ -221,10 +235,6 @@ pub(super) fn run_checks(
     checks: &[Check],
     base: Option<&Text>,
 ) -> Result<Vec<String>, Exit> {
-    let refused = |error: Unusable| match cancel::check() {
-        Ok(()) => error.exit(),
-        Err(code) => code,
-    };
     let linux = cfg!(target_os = "linux");
     let cleanup = |tree: &Path, ran: Result<Vec<String>, Ended>, end: &dyn Fn()| {
         let (remove, clear) = (|| remove(environ, tree), || fs::remove_dir_all(tree));
@@ -238,12 +248,16 @@ pub(super) fn run_checks(
     let parent = own(top).map_err(refused)?;
     let target = top.join(TOOLS_TARGET);
     let lock = row_lock(&target, tip)?;
+    let tree = match &lock {
+        Ok(_) => row_tree(environ, &parent, tip),
+        Err(_) => make_tree(Some(&parent)).map_err(refused),
+    };
     let mut unit = Unit {
         target,
         lock: lock.as_ref().map_err(String::as_str),
         groups: Vec::new(),
     };
-    let made = make_tree(Some(&parent)).map_err(refused).map(|tree| {
+    let made = tree.map(|tree| {
         let ran = checks_in(environ, top, &tree, tip, checks, base, Some(&mut unit));
         (tree, ran)
     });
@@ -425,20 +439,104 @@ struct Unit<'a> {
     groups: Vec<(Child, PathBuf)>,
 }
 
-/// `kept_line` names the worktree `tree` of `tip` that [`cleared`] leaves in place, and the command
-/// that removes it, with the path as one word of a POSIX shell. For a path that is no UTF-8 the line
-/// names the command without the path, which no text of the line can carry as it stands.
-pub(super) fn kept_line(tree: &Path, tip: &Text) -> String {
-    let path = shown(tree);
-    let stays = format!(
-        "pre-push: {}: the worktree {path} stays, since a process of the check may still run in it; \
-         once none does, remove it with git worktree remove --force --force",
-        short(tip)
-    );
-    match tree.to_str() {
-        Some(_) => format!("{stays} -- {}", crate::shell::join([&path])),
-        None => format!("{stays} and the worktree's path as one argument"),
+/// `refused` returns the recorded signal's exit code if present. Otherwise, `refused` calls
+/// `error.exit()` to print the diagnostic and return its exit code.
+fn refused(error: Unusable) -> Exit {
+    match cancel::check() {
+        Ok(()) => error.exit(),
+        Err(code) => code,
     }
+}
+
+/// `row_tree` creates a worktree directory for the tip holding the row lock. It uses
+/// `own/ROW_TREE` when [`left`] claims that name. If the name is taken, `row_tree` prints
+/// [`left_line`]'s diagnostic before [`make_tree`] creates a randomly named directory under `own`.
+///
+/// # Errors
+///
+/// The exit code: `128 + n` for a recorded signal, 120 where the line cannot be written, and 1
+/// after reporting a [`left`] or [`make_tree`] fault with the prefix `pre-push-checks: `.
+fn row_tree(environ: &Environ, own: &Path, tip: &Text) -> Result<PathBuf, Exit> {
+    let tree = own.join(ROW_TREE);
+    if !left(environ, own, &tree).map_err(refused)? {
+        return Ok(tree);
+    }
+    let said = say(&left_line(&tree, tip));
+    cancel::check()?;
+    said?;
+    make_tree(Some(own)).map_err(refused)
+}
+
+/// `left` returns `true` if Git lists the resolved `own/ROW_TREE` path or `mkdir` reports that
+/// `tree` already exists. Git records a worktree's resolved path and lists a worktree whose
+/// directory is gone. `left` returns `false` after creating `tree` with mode 0700.
+///
+/// # Errors
+///
+/// `own` fails to resolve, `git worktree list` fails to start or exits nonzero, `mkdir` fails with
+/// an error other than an existing entry, or a signal is recorded when the listing returns.
+fn left(environ: &Environ, own: &Path, tree: &Path) -> Result<bool, Unusable> {
+    let fault = |at: &Path, error: io::Error| Unusable::Fault(format!("{}: {error}", shown(at)));
+    let resolved = fs::canonicalize(own).map_err(|error| fault(own, error))?;
+    let args = ["worktree", "list", "--porcelain", "-z"];
+    let listing = git::output(environ, &args);
+    cancel::check().map_err(Unusable::Cancelled)?;
+    let listing = listing.map_err(|error| Unusable::Fault(error.to_string()))?;
+    if !listing.status.success() {
+        return Err(Unusable::Fault(
+            git::failed(&args, &listing.stderr).to_string(),
+        ));
+    }
+    let named = [b"worktree ", resolved.join(ROW_TREE).as_os_str().as_bytes()].concat();
+    if listing
+        .stdout
+        .split(|byte| *byte == 0)
+        .any(|field| field == named)
+    {
+        return Ok(true);
+    }
+    match DirBuilder::new().mode(0o700).create(tree) {
+        Ok(()) => Ok(false),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(true),
+        Err(error) => Err(fault(tree, error)),
+    }
+}
+
+/// `removal` is the command that removes the worktree `tree`, with the path as one word of a POSIX
+/// shell. For a non-UTF-8 path, `removal` tells the user to supply the path as one argument. A
+/// `String` can represent only valid UTF-8.
+fn removal(tree: &Path) -> String {
+    let command = "git worktree remove --force --force";
+    match tree.to_str() {
+        Some(_) => format!("{command} -- {}", crate::shell::join([&shown(tree)])),
+        None => format!("{command} and the worktree's path as one argument"),
+    }
+}
+
+/// `left_line` names the [`ROW_TREE`] path that an earlier push left or Git still lists, where the
+/// checks of `tip` run at a drawn name, and the command that removes it.
+pub(super) fn left_line(tree: &Path, tip: &Text) -> String {
+    format!(
+        "pre-push: {}: an earlier push left the worktree {}, or Git still lists it, so this tip's \
+         checks run in a worktree of a drawn name, where a Cargo row compiles the tools crate whole; \
+         once no process of that push runs, remove it with {}, and where Git answers that it cannot, \
+         delete that directory and run the command again",
+        short(tip),
+        shown(tree),
+        removal(tree)
+    )
+}
+
+/// [`cleared`] uses this message for [`Ended::Unstopped`], when a check process may still be using
+/// `tree`.
+pub(super) fn kept_line(tree: &Path, tip: &Text) -> String {
+    format!(
+        "pre-push: {}: the worktree {} stays, since a process of the check may still run in it; \
+         once none does, remove it with {}",
+        short(tip),
+        shown(tree),
+        removal(tree)
+    )
 }
 
 /// `unadded_line` names the worktree `tree` of `tip` that [`cleared`] leaves in place behind a

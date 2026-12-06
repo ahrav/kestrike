@@ -199,6 +199,7 @@ else lock=own; fi
 printf '%s %s %s\n' "${CARGO_BUILD_BUILD_DIR-unset}" "${CARGO_CACHE_RUSTC_INFO-unset}" "$lock" >> "$STUB_LOG.build"
 printf '%s\n' "$#" "$@" >> "$STUB_LOG.args"
 pwd -P >> "$STUB_LOG.cwd"
+if [ -n "${STUB_IN_TREE-}" ]; then eval "$STUB_IN_TREE"; fi
 holds_lock >> "$STUB_LOG.lock"
 printf '%s\n' "$$" >> "$STUB_LOG.leaders"
 if [ -n "${STUB_LEAVE_AT-}" ] && [ "$(wc -l < "$STUB_LOG.leaders")" -ne "$STUB_LEAVE_AT" ]; then STUB_LEAVE=; fi

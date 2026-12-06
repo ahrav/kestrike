@@ -11,7 +11,8 @@ use super::push::{
     Fixture, LIMIT, ROW_LOCK, Tool, alive, directory, finished, group_ended, process_id, signal,
     waited,
 };
-use super::row_place::{INPUT, entries, own, real, row};
+use super::row_place::{INPUT, ROW_TREE, entries, own, real, row};
+use super::row_tree::{drawn, left_line, row_tree, said};
 
 const WAITING: &str = "waiting for the lock";
 
@@ -252,6 +253,11 @@ fn pair(tops: Tops) -> Pair {
     let errors = [first_errors.whole(), second_errors.whole()];
     assert_eq!(codes, [Some(0), Some(0)], "{errors:?}");
     assert_eq!(fx.worktrees(), 1);
+    let trees = tops.each_ref().map(|top| {
+        let tree = real(&top.join("target/pre-push.d").join(ROW_TREE));
+        tree.display().to_string()
+    });
+    assert_eq!(fx.cargo_dirs(), trees);
     let units = fs::read_to_string(fx.logged(".units")).expect("the stand-in logs each unit");
     Pair {
         tips: [first, second],
@@ -490,6 +496,8 @@ fn a_second_push_waits_until_the_first_push_s_worktree_is_removed() {
     assert_eq!(fx.ran(), [HOST_STOP_RUN, HOST_STOP_RUN]);
     assert_eq!(fx.worktrees(), 1);
     assert_eq!(entries(&own(&fx)), Vec::<String>::new());
+    let tree = row_tree(&fx).display().to_string();
+    assert_eq!(fx.cargo_dirs(), [tree.clone(), tree]);
 }
 
 fn reaped(pid: libc::pid_t) -> Option<libc::c_int> {
@@ -632,6 +640,8 @@ fn a_signal_while_the_row_s_cargo_runs_ends_its_group_and_unlocks() {
     assert_eq!(fx.ran(), [HOST_STOP_RUN, HOST_STOP_RUN]);
     assert_eq!(fx.worktrees(), 1);
     assert_eq!(entries(&own(&fx)), Vec::<String>::new());
+    let tree = row_tree(&fx).display().to_string();
+    assert_eq!(fx.cargo_dirs(), [tree.clone(), tree]);
 }
 
 #[test]
@@ -661,8 +671,8 @@ fn a_killed_push_leaves_the_lock_held_until_its_cargo_ends_and_a_second_push_wai
         "the lock stays held while the killed tool's cargo runs"
     );
     let left = entries(&own(&fx));
-    assert_eq!(left.len(), 1, "{left:?}");
-    assert!(left[0].starts_with("kestrike-pre-push-"), "{left:?}");
+    assert_eq!(left, [ROW_TREE]);
+    let standing = entries(&row_tree(&fx));
     assert_eq!(fx.worktrees(), 2);
     fx.unset("STUB_HOLD");
     let (second, errors) = start(&fx, &fx.top, &input);
@@ -687,7 +697,13 @@ fn a_killed_push_leaves_the_lock_held_until_its_cargo_ends_and_a_second_push_wai
         locked(&probe),
         "the lock is free once both pushes have ended"
     );
+    let line = left_line(&own(&fx).join(ROW_TREE), &head);
+    assert_eq!(said(&errors.whole()), [line]);
+    let dirs = fx.cargo_dirs();
+    assert_eq!(dirs[0], row_tree(&fx).display().to_string());
+    drawn(&dirs[1], &fx);
     assert_eq!(entries(&own(&fx)), left);
+    assert_eq!(entries(&row_tree(&fx)), standing);
     let tree = own(&fx).join(&left[0]);
     fx.git(&[
         "worktree",

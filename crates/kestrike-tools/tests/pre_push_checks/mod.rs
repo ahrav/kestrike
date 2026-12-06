@@ -20,6 +20,8 @@ mod repository;
 #[cfg(target_os = "linux")]
 pub(crate) mod row_place;
 #[cfg(target_os = "linux")]
+mod row_tree;
+#[cfg(target_os = "linux")]
 mod row_unit;
 mod scanned;
 mod selected;
