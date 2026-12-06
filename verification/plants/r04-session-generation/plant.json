@@ -15,10 +15,8 @@
     "faulted",
     "cluster-broad",
     "cluster-pressure",
-    "cluster-swarm"
+    "cluster-swarm",
+    "ro1-cancel-across-an-owner-restart"
   ],
-  "miss_cause": {
-    "cause": "workload",
-    "evidence": "Every traced run of six profiles, the five expected and `cluster-long`, calls the planted `of_session` (a scratch trace there panicked in all 127,486 upload, 128,028 faulted, 128,518 cluster-broad, 128,359 cluster-pressure, 115,537 cluster-swarm and 454,807 cluster-long runs on the code of commit c6a14e9f1), and a trace at a frame of the active epoch below the session's first wire generation, the one frame the plant sends and the head drops, fired in none of 261,651 runs of the five other than cluster-long and none of 2,051,103 runs of all 21 live profiles with their controls and histories on that code, so no run offered the send filter a frame of the active epoch from before the session's first wire generation; `cluster-long` stays out of `expected`, although each of its traced runs calls `of_session`, because the profile has no passing run at the default counts."
-  }
+  "miss_cause": null
 }
