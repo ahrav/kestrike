@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check session, detector, route, tenure, prefix, coverage, capture, preserve, suffix, saturation, key-operation, fill, watchdog, burst, join, binder, creation, standbys and loss types, reachability, safety, controls and Rust replay, and search the overlap hunt's targets.
+"""Check session, detector, route, tenure, prefix, coverage, capture, preserve, suffix, saturation, key-operation, fill, watchdog, burst, join, binder, creation, standbys and loss types, reachability, safety, controls and Rust replay, and run the overlap model's cases.
 
 Session cases import `session.qnt`; detector, route, tenure, prefix, coverage, capture, preserve, suffix, saturation, key-operation, fill, watchdog, burst, binder, standbys and overlap cases import
 their model, apply their mutations and may restrict the scheduler to a legal
