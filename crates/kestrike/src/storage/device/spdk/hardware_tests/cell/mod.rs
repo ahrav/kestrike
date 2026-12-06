@@ -20,6 +20,8 @@ mod ledger_tests;
 mod measure;
 mod measure_steps_tests;
 mod measure_tests;
+mod merge;
+mod merge_tests;
 mod ops;
 pub(super) mod owner;
 mod owner_tests;

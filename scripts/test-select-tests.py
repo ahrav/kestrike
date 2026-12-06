@@ -1892,7 +1892,7 @@ class SelectTests(unittest.TestCase):
     def test_the_cell_commands_rows_take_the_class_cell_privileged(self):
         cell_path = "storage::device::spdk::hardware_tests::cell::"
         measure = f"{cell_path}measure::measure"
-        cases = [measure] + [f"{cell_path}commands::{case}" for case in ("owner", "start", "stop", "fill", "check")]
+        cases = [measure, f"{cell_path}merge::merge"] + [f"{cell_path}commands::{case}" for case in ("owner", "start", "stop", "fill", "check")]
         cases += [f"{cell_path}binding::kinds::{case}" for case in ("measure", "owner", "start", "stop")]
         required = {(cfg, "kestrike", case) for case in cases for cfg in ("miri", "ordinary")}
         cell = [row for row in REGISTRY["rows"] if "::hardware_tests::cell::" in row["id"]]
@@ -1915,7 +1915,7 @@ class SelectTests(unittest.TestCase):
         self.assertFalse(held(rows + [dict(second[0], **{"class": "hardware-privileged"})]))
         self.assertEqual(self.with_registry(self.registry(lambda rows: None))[0], 0)
 
-        files = {"measure": "measure.rs", "commands": "commands.rs", "binding::kinds": "binding/kinds.rs"}
+        files = {"measure": "measure.rs", "merge": "merge.rs", "commands": "commands.rs", "binding::kinds": "binding/kinds.rs"}
         directory = ROOT / "crates/kestrike/src/storage/device/spdk/hardware_tests/cell"
 
         def misattributed(rows):
