@@ -349,6 +349,18 @@ fn token_reach(workflow: &Workflow) {
         ],
         "the lines that name a secret are the committed five, each whole"
     );
+    // `github.token` and `toJSON(github)` hold the job's token under another name. The prompt is the
+    // block under the first line `prompt: |`, which the frame holds among the action's inputs.
+    assert_eq!(
+        text.matches("prompt: |").count(),
+        1,
+        "the text `prompt: |` stands once in the workflow"
+    );
+    assert!(
+        !workflow.prompt.contains("${{"),
+        "the prompt holds an expression beside the ones the cases render: {}",
+        workflow.prompt
+    );
 }
 
 #[test]
@@ -535,6 +547,30 @@ fn held_bodies(workflow: &Workflow) {
              the workflow's edit"
         );
     }
+}
+
+const PROMPT: &str = "f040e78607038d219f1feb8911d63863761aa5cb7494e09da9f902198d3dc501";
+
+/// The prompt cases search the prompt for the texts they name, and a further sentence keeps those
+/// texts. `held_prompt` compares the SHA-256 of the lines under the action's `prompt: |`, as the
+/// workflow writes them, with its constant.
+#[test]
+fn the_prompt_has_the_digest_the_case_holds() {
+    held_prompt(&Workflow::read());
+}
+
+fn held_prompt(workflow: &Workflow) {
+    let start = workflow::only(&workflow.lines, "          prompt: |") + 1;
+    let written: Vec<&str> = workflow.lines[start..]
+        .iter()
+        .map(String::as_str)
+        .take_while(|line| strip_str(line).is_empty() || workflow::indent(line) > 10)
+        .collect();
+    assert_eq!(
+        kestrike_tools::measure::sha256::hex(written.join("\n").as_bytes()),
+        PROMPT,
+        "the prompt changed; set its digest again in the same pull request as the workflow's edit"
+    );
 }
 
 /// `gh pr diff` follows the live pull request and the API diff stops at 300 files, so a step of the

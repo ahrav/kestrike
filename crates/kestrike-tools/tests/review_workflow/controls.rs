@@ -4,8 +4,8 @@
 
 use super::workflow::Workflow;
 use super::{
-    fenced_reads, generated_diff, held_bodies, isolated_runner, listed_comments, no_nested_quotes,
-    no_shell, pinned, posted_summary, rustfmt_alone, token_reach, token_writes,
+    fenced_reads, generated_diff, held_bodies, held_prompt, isolated_runner, listed_comments,
+    no_nested_quotes, no_shell, pinned, posted_summary, rustfmt_alone, token_reach, token_writes,
 };
 
 const MODEL: &str = "            --model claude-opus-5-5\n";
@@ -358,6 +358,7 @@ fn a_condition_or_a_secret_in_another_form_is_refused() {
     let kept = "    runs-on: ubuntu-24.04\n    # github.event.pull_request.base.ref == github.event.repository.default_branch\n";
     let dotted = "the workflow names `secrets` in the form `secrets.<NAME>` alone";
     let review = "            Review pull request ";
+    let rendered = "the prompt holds an expression beside the ones the cases render";
     refuses(
         token_reach,
         &[
@@ -398,6 +399,33 @@ fn a_condition_or_a_secret_in_another_form_is_refused() {
                     "            ${{ secrets.GITHUB_TOKEN }} Review pull request ",
                 )],
                 "the lines that name a secret are the committed five",
+            ),
+            (
+                &[(
+                    review,
+                    "            ${{ github.token }} Review pull request ",
+                )],
+                rendered,
+            ),
+            (
+                &[(
+                    review,
+                    "            ${{ toJSON(github) }} Review pull request ",
+                )],
+                rendered,
+            ),
+            (
+                &[
+                    (
+                        "closed, edited]\n",
+                        "closed, edited]\n  workflow_dispatch:\n    inputs:\n      note:\n        description: |\n          prompt: |\n            Review\n",
+                    ),
+                    (
+                        review,
+                        "            ${{ github.token }} Review pull request ",
+                    ),
+                ],
+                "the text `prompt: |` stands once in the workflow",
             ),
         ],
     );
@@ -780,6 +808,19 @@ fn a_body_with_a_guarded_command_or_a_further_line_is_refused() {
         (&[(made, &more)], "`Diff of the reviewed commits` changed"),
     ];
     refuses(held_bodies, &rows);
+}
+
+/// The prompt cases search for the texts they name, and a changed word beside those texts keeps them.
+#[test]
+fn a_changed_word_of_the_prompt_is_refused() {
+    let only = "is the only write this run allows";
+    refuses(
+        held_prompt,
+        &[(
+            &[(only, "is one write this run allows")],
+            "the prompt changed",
+        )],
+    );
 }
 
 /// `timeout-minutes: 300` shares the `timeout-minutes: 30` prefix, but the committed line ends with a
