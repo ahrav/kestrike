@@ -143,16 +143,22 @@ Pull requests and pushes to `main` run, in dependency order:
    file times is what ties a unit the step found built to this
    checkout. The copy is taken right behind the `build` step, so a
    later build into the target directory leaves it as it is, and a
-   held test process cannot change it. A `build` step whose messages
-   name no such library, or more than one, fails the lane ahead of the
-   listings, and so does a copy that fails. A record the check refuses
+   held test process cannot change it; a build that lands between the
+   step's end and the copy is the window that remains. A `build` step
+   whose messages name no such library, or more than one, fails the
+   lane ahead of the listings with the count in its sentence, and so
+   does a copy that fails. The lookup takes a library by the kind
+   `lib`, as the lookup of the `verus` lane does, so a manifest of the
+   kernel crate that declares a crate type gives a count of none and
+   fails the lane there. A record the check refuses
    fails the case and with it the lane, and a stale record gives the
    check's result with no record, as
    `bash scripts/tool.sh weaken-orderings --help` states; a green
    lane's evidence names the record the check was given and does not
    say whether the check found it fresh. The workspace receipt binds
-   the files it bound without the record: `build.txt` and
-   `build-record.d` are none of them. A run of the suite outside this
+   the files it bound without the record: `build-record.d` is a file
+   of the evidence directory that no receipt's inputs hold, as
+   `build.txt` is. A run of the suite outside this
    lane sets no `WEAKEN_BUILD_RECORD`, the landing gate's suite command
    among them, so there the case runs with no record and only a lane
    run holds an exclusion against a build.

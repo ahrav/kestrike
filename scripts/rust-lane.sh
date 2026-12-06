@@ -535,14 +535,14 @@ workspace() {
   # them, sum to 159.5 of the 165 minutes the workflow gives the lane's step.
   # The `build` step also prints Cargo's artifact messages, which name each unit's files whether the step compiled
   # the unit or found it built. The message of the kernel crate's library built outside `cfg(test)` names its
-  # `.rlib`, and the dependency file rustc wrote for that unit stands beside it under the unit's name. The suite's
-  # run gets that file's path as `WEAKEN_BUILD_RECORD`, and the case of the tools crate that runs
-  # `weaken-orderings check` on the checkout passes it as `--record`. The message selects the unit among the
-  # target directory's units. Lanes of other checkouts build the same unit into that directory, and Cargo's
-  # comparison of file times ties a unit it found built to this checkout. The lane copies the file into the
-  # evidence at once, with the time the check compares with the sources' times, so the suite reads the record as
-  # this build step left it. Later builds update the target directory, while the suite's hold preserves the
-  # evidence copy during test execution. Where the
+  # `.rlib`, and the dependency file rustc wrote for that unit stands beside it under the unit's name. The lookup
+  # requires `lib` in the target's `kind`, as the lookup of `verus` does, so a build whose `kestrike` artifacts
+  # all lack that kind gives a count of zero and fails the lane. Lanes of other checkouts build the same unit into
+  # the target directory, so the lane copies the file into the evidence at once, with the time the check compares
+  # with the sources' times; a build that lands between the `build` step's end and the copy is the window that
+  # remains. The suite's run gets the copy's path as `WEAKEN_BUILD_RECORD`, the suite's hold preserves the copy
+  # during test execution, and the case of the tools crate that runs `weaken-orderings check` on the checkout
+  # passes it as `--record`. Where the
   # `build` step fails, the 40 lines `step` prints may hold message lines, and build.txt holds the compiler's errors.
   built=(python3 scripts/peak-rss.py run "${STABLE_CARGO[@]}" test --locked --workspace --no-run)
   rm -f "$EVIDENCE/build-worker-peak.txt" "$EVIDENCE/build-net-peak.txt" "$EVIDENCE/build-peak.txt"

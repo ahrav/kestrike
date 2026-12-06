@@ -3868,7 +3868,7 @@ class LaneCancellation(unittest.TestCase):
         self.assertEqual(replaced, cut.count("deadline "), "every deadline of the cut lines is a count of minutes")
         bound = matched(r"(?m)^COMPILER_PEAK_MIB=\d+$", script).group(0)
         program = (f'set -Eeuo pipefail\nmkdir -p "$EVIDENCE"\nSTABLE_CARGO=(cargo "+$STABLE")\n{bound}\nCHILD= TIMER=\n'
-                   f"{functions}trap on_signal TERM INT\n{scaled}")
+                   f"{functions}trap on_signal TERM INT\n{scaled}" 'printf "%s" "$record" > "$EVIDENCE/given.txt"\n')
         state = self.dir / "stand-in"
         state.mkdir()
         self.record.parent.mkdir()
@@ -3954,6 +3954,7 @@ class LaneCancellation(unittest.TestCase):
         self.record.write_text("another checkout's build\n")
         copy = evidence / "build-record.d"
         self.assertEqual((copy.read_text(), copy.stat().st_mtime_ns), ("the library's dependency file\n", 10**18))
+        self.assertEqual((evidence / "given.txt").read_text(), str(copy), "the lane's lines leave the copy's path for the suite's run")
         self.assertEqual((evidence / "list.txt").read_text(), finished + "member::a_case: test\n\n1 test, 0 benchmarks\n")
         self.assertEqual((evidence / "ignored.txt").read_text(), finished + "\n0 tests, 0 benchmarks\n")
         self.assertFalse((evidence / "exit.txt").exists(), "no step reached its deadline")
