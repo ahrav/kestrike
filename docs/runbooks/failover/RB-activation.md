@@ -757,25 +757,26 @@ and approvals.
   takes and those the probe used for it, and the deployment's evidence, or a reference to it, that binds those
   paths to the daemon's segment and the hypervisor's device; the scale each owner process passes to its reader
   beside its own contract's scale; the host's time source and its leap-second policy; the configured clock
-  contract of each owner process that writes or can recover a shard, with its `rate_error_ppb` and its
-  `provenance` and the source the provenance names, with what it shows of each host that wrote the retained state
-  and of each recovering host, or the words that no source shows the bound, which the record carries to step 13's
-  decision in those words; the source that shows that the error bound and the drift rate the daemon declares hold
-  the realtime error of each host that wrote the retained state and of each recovering host, or the words that no
-  source shows them; for each bound that no source shows, the maintainers' recorded decision to accept late
-  service with its stated clock-fault budget, with that bound's source read recorded as not made, or the words
-  that none is recorded, in which case the line reads blocked; the contract in effect when each retained
-  checkpoint or suffix was written, with the deployment's evidence of it, and the deployment's record, across the
-  lineage of the retained state, of the contract and of each writing host's time source and leap-second policy;
-  the three reads for each distinct set of reader inputs and contract, each with its result and its time against
-  the daemon's start and against the start of the cache's process; each owner reader's own reading behind its
-  construction with its trust, the cause the reader gives where it is untrusted, its earliest and latest bounds
-  and whether a monotonic sample stood ahead of it, or the words that it cannot be observed, in which case the
-  line reads blocked; on x86-64 the reading of the executable in machine order whose digest the running
-  executable's digest equals, with the order it shows; and on x86-64, for each owner process's executable, the
-  revision it is built from and the commit at which a reader that refuses a read spanning a restart of the daemon
-  landed, with the line read blocked where no such reader has landed, where that revision does not hold the
-  commit, where the record names no such commit, or where either cannot be read.
+  contract of each owner process that writes or can recover a shard; that contract's `rate_error_ppb`; its
+  `provenance`; the read of the source the provenance names, with what it shows of each host that wrote the
+  retained state and of each recovering host, or the words that no source shows the bound, which the record
+  carries to step 13's decision in those words, or the words that the read was not made beside a recorded
+  decision; the error bound and the drift rate the daemon declares; the read of the source that shows that they
+  hold the realtime error of each host that wrote the retained state and of each recovering host, or the words
+  that no source shows them, or the words that the read was not made beside a recorded decision; for each bound
+  that no source shows, the maintainers' recorded decision to accept late service with its stated clock-fault
+  budget, or the words that none is recorded, in which case the line reads blocked; the contract in effect when
+  each retained checkpoint or suffix was written, with the deployment's evidence of it, and the deployment's
+  record, across the lineage of the retained state, of the contract and of each writing host's time source and
+  leap-second policy; the three reads for each distinct set of reader inputs and contract, each with its result
+  and its time against the daemon's start and against the start of the cache's process; each owner reader's own
+  reading behind its construction with its trust, the cause the reader gives where it is untrusted, its earliest
+  and latest bounds and whether a monotonic sample stood ahead of it, or the words that it cannot be observed, in
+  which case the line reads blocked; on x86-64 the reading of the executable in machine order whose digest the
+  running executable's digest equals, with the order it shows; and on x86-64, for each owner process's
+  executable, the revision it is built from and the commit at which a reader that refuses a read spanning a
+  restart of the daemon landed, with the line read blocked where no such reader has landed, where that revision
+  does not hold the commit, where the record names no such commit, or where either cannot be read.
 
 ### Step 13: Decide
 
