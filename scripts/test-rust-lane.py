@@ -4715,9 +4715,10 @@ class LaneCancellation(unittest.TestCase):
 
     def a_held_lane_with_a_target_that_is_no_directory(self, take, error):
         """Run a held lane in a stand-in checkout where `take` made `target` an entry that is no directory, and return
-        the entry's path. The lane makes nothing in the entry's place and runs the suite: a held test process's build
-        below `target` ends with `error`, the suite's output and exit status stand in the evidence, and `peak_bound`
-        judges the record. Where the kernel refuses a domain, the case skips with the refusal."""
+        the entry's path. The lane holds the evidence, as its summary says, makes nothing in the entry's place and runs
+        the suite: a held test process's build below `target` ends with `error`, the suite's output and exit status
+        stand in the evidence, and `peak_bound` judges the record. Where the kernel refuses a domain, the case skips
+        with the refusal."""
         refusal = landlock_refusal()
         if refusal:
             self.skipTest(f"this host's kernel offers no Landlock domain that holds a directory: {refusal}")
@@ -4729,6 +4730,7 @@ class LaneCancellation(unittest.TestCase):
               'os.makedirs(os.path.join(os.environ["CARGO_MANIFEST_DIR"], "../../target/tools"))')])
         self.assertEqual((ran.returncode, ran.stderr), (1, ""), ran.stdout)
         self.assertIn("::error::the library's test process kestrike-0123abcd (exit 0) peaked at ", ran.stdout)
+        self.assertIn(self.held_line(evidence), (self.dir / "summary.md").read_text())
         self.assertEqual(((evidence / "run.txt").read_text(), (evidence / "exit.txt").read_text()),
                          (f"a build directory below the entry: {error}\n", "0\n"))
         return taken
