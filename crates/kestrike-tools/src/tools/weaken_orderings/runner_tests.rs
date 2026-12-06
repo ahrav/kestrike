@@ -1631,3 +1631,45 @@ fn a_recorded_read_with_a_lone_carriage_return_is_refused_again_and_no_file_is_r
         "the copy's file holds the model"
     );
 }
+
+/// `site_of` gives the line of the one message literal that holds the failure. When a string literal
+/// inside the assertion's macro repetition contains the failure too, `site_of` returns `Ok(None)`;
+/// when that literal holds different text, the parsed message's line stands.
+#[test]
+fn a_failure_an_unsplit_assertion_also_holds_has_no_site() {
+    let failure = Value::String(Text::from("the slot is held"));
+    let site = |candidate: &str| {
+        let text = format!(
+            "fn f() {{\n    assert!(held, \"the slot is held\");\n    assert!(true $( && $b, \"{candidate}\")?);\n}}\n"
+        );
+        match super::site_of("m.rs", &text, &failure) {
+            Ok(site) => site,
+            Err(_) => panic!("site_of reads {candidate:?}"),
+        }
+    };
+    assert_eq!(
+        (site("the slot is held"), site("another text")),
+        (None, Some(("m.rs".to_owned(), 2)))
+    );
+}
+
+/// A failure that is no text fails where the model holds a message literal, and where it holds only
+/// a candidate literal, which may be a message after expansion. A model with neither gives
+/// `Ok(None)`.
+#[test]
+fn a_failure_that_is_no_text_fails_where_the_model_holds_only_a_candidate() {
+    let failure = json::parse("7").expect("parses");
+    let judged = |body: &str| {
+        let text = format!("fn f() {{\n    {body}\n}}\n");
+        super::site_of("m.rs", &text, &failure)
+    };
+    let no_text =
+        "a loom entry's failure is no text, so no message literal of its model can hold it";
+    for body in ["assert!(held, \"m\");", "assert!(true $( && $b, \"m\")?);"] {
+        assert!(
+            matches!(judged(body), Err(Halt::Failed(message)) if message == no_text),
+            "{body}"
+        );
+    }
+    assert!(matches!(judged("let _ = \"m\";"), Ok(None)));
+}
