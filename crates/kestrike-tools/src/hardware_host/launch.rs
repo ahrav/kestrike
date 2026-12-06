@@ -99,15 +99,17 @@ pub fn git_revision_until<E>(
     if let Err(error) = admitted {
         return Ok(Err(RevisionError::Start(error)));
     }
-    let mut command = crate::git::command(environ, "git");
-    command
-        .arg("-C")
-        .arg(top.join("scripts"))
-        .args(["rev-parse", "HEAD"])
-        .stdin(Stdio::inherit())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let child = match crate::git::ready(&mut command).and_then(|git| git.spawn()) {
+    let started = crate::git::spawned(environ, "git", |command| {
+        command
+            .arg("-C")
+            .arg(top.join("scripts"))
+            .args(["rev-parse", "HEAD"])
+            .stdin(Stdio::inherit())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        Ok(())
+    });
+    let child = match started {
         Ok(child) => child,
         Err(error) => return Ok(Err(RevisionError::Start(error))),
     };
