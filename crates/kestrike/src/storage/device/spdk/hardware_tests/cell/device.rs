@@ -28,16 +28,29 @@ const TEARDOWN: Duration = Duration::from_secs(30);
 pub(crate) const DEVICE_DIR: &str = "/var/lib/kestrike-cell";
 const HOST_ROOT: &str = "/proc/1/root";
 
-/// `Viewed` reads the device number and the inode number of the entry a path names.
-pub(crate) type Viewed<'v> = &'v dyn Fn(&Path) -> std::io::Result<(u64, u64)>;
+/// `Viewed` reads the device number, the inode number and the mount id of the entry a path names.
+pub(crate) type Viewed<'v> = &'v dyn Fn(&Path) -> std::io::Result<(u64, u64, u64)>;
 
-/// `viewed` reads the device number and the inode number of the entry `path` names, following symbolic links.
-pub(crate) fn viewed(path: &Path) -> std::io::Result<(u64, u64)> {
-    use std::os::unix::fs::MetadataExt;
-    std::fs::metadata(path).map(|meta| (meta.dev(), meta.ino()))
+/// `viewed` follows symbolic links and reads the device number, inode number, and mount ID using the same `O_PATH` descriptor. It returns `InvalidData` unless the descriptor's fdinfo contains a `mnt_id:` line whose trimmed value consists of ASCII digits and fits in a `u64`.
+pub(crate) fn viewed(path: &Path) -> std::io::Result<(u64, u64, u64)> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    use std::os::unix::io::AsRawFd;
+    let file = (std::fs::OpenOptions::new().read(true))
+        .custom_flags(libc::O_PATH)
+        .open(path)?;
+    let meta = file.metadata()?;
+    let fdinfo = format!("/proc/thread-self/fdinfo/{}", file.as_raw_fd());
+    let text = std::fs::read_to_string(fdinfo)?;
+    let line = text.lines().find_map(|line| line.strip_prefix("mnt_id:"));
+    let digits = line
+        .map(str::trim)
+        .filter(|digits| !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()));
+    let mount = digits.and_then(|digits| digits.parse::<u64>().ok());
+    let mount = mount.ok_or(std::io::ErrorKind::InvalidData)?;
+    Ok((meta.dev(), meta.ino(), mount))
 }
 
-/// `admitted_device_dir` requires `dir` to have a file name and an absolute parent that passes [`private_state_dir`] for `owner`. `viewed` must then read the same device and inode in the caller's view and in the view of process 1 for four pairs: the mount namespace, the root directory, the parent, and `dir`, where `NotFound` in both views also matches. A failed check returns a `device-directory` refusal.
+/// `admitted_device_dir` requires `dir` to have a file name and an absolute parent that passes [`private_state_dir`] for `owner`. `viewed` must then read the same device number, inode number and mount id in the caller's view and in the view of process 1 for four pairs: the mount namespace, the root directory, the parent, and `dir`, where `NotFound` in both views also matches. A failed check returns a `device-directory` refusal.
 pub(crate) fn admitted_device_dir<'d>(
     dir: &'d Path,
     owner: u32,

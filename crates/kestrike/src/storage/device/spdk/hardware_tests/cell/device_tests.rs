@@ -799,7 +799,7 @@ fn a_device_directory_whose_parent_its_group_or_others_can_write_is_refused() {
         .create(&parent)
         .unwrap();
     let device = parent.join("device");
-    let same = |_: &Path| Ok((7, 11));
+    let same = |_: &Path| Ok((7, 11, 1));
     let shared = format!("parent {}", parent.display());
     for present in [false, true] {
         if present {
@@ -834,7 +834,7 @@ fn a_device_directory_whose_parent_its_group_or_others_can_write_is_refused() {
 #[test]
 fn a_device_directory_seen_in_another_mount_view_or_in_none_is_refused() {
     use super::device::admitted_device_dir;
-    type Reading = Result<Option<(u64, u64)>, std::io::ErrorKind>;
+    type Reading = Result<Option<(u64, u64, u64)>, std::io::ErrorKind>;
     let scratch = Scratch::new();
     let device = scratch.path().join("device");
     let host = Path::new("/proc/1/root").join(scratch.path().strip_prefix("/").unwrap());
@@ -863,8 +863,8 @@ fn a_device_directory_seen_in_another_mount_view_or_in_none_is_refused() {
         }
     };
     let denied = Err(std::io::ErrorKind::PermissionDenied);
-    let (space, root) = (Ok(Some((3, 4))), Ok(Some((5, 2))));
-    let (parent, mounted) = (Ok(Some((7, 11))), Ok(Some((9, 1))));
+    let (space, root) = (Ok(Some((3, 4, 20))), Ok(Some((5, 2, 21))));
+    let (parent, mounted) = (Ok(Some((7, 11, 22))), Ok(Some((9, 1, 23))));
     let at = |pair: usize, caller: Reading, host: Reading| {
         let mut readings = [space, space, root, root, parent, parent, Ok(None), Ok(None)];
         (readings[2 * pair], readings[2 * pair + 1]) = (caller, host);
@@ -872,19 +872,26 @@ fn a_device_directory_seen_in_another_mount_view_or_in_none_is_refused() {
     };
     let differs = refusal("mount view");
     let host_denied = refusal("host view PermissionDenied");
-    let rows: [([Reading; 8], Result<&Path, Refused>); 16] = [
+    let rows: [([Reading; 8], Result<&Path, Refused>); 20] = [
         (at(3, Ok(None), Ok(None)), Ok(&device)),
         (at(3, mounted, mounted), Ok(&device)),
-        (at(0, space, Ok(Some((3, 5)))), differs.clone()),
+        (at(0, space, Ok(Some((3, 5, 20)))), differs.clone()),
         (at(0, space, denied), host_denied.clone()),
-        (at(1, root, Ok(Some((6, 2)))), differs.clone()),
+        (at(1, root, Ok(Some((6, 2, 21)))), differs.clone()),
+        (at(1, root, Ok(Some((5, 2, 30)))), differs.clone()),
+        (
+            at(1, root, Err(std::io::ErrorKind::InvalidData)),
+            refusal("host view InvalidData"),
+        ),
         (at(1, root, denied), host_denied.clone()),
-        (at(2, parent, Ok(Some((7, 12)))), differs.clone()),
-        (at(2, parent, Ok(Some((8, 11)))), differs.clone()),
+        (at(2, parent, Ok(Some((7, 12, 22)))), differs.clone()),
+        (at(2, parent, Ok(Some((7, 11, 31)))), differs.clone()),
+        (at(2, parent, Ok(Some((8, 11, 22)))), differs.clone()),
         (at(2, parent, denied), host_denied.clone()),
         (at(3, mounted, Ok(None)), differs.clone()),
         (at(3, Ok(None), mounted), differs.clone()),
-        (at(3, mounted, Ok(Some((9, 2)))), differs),
+        (at(3, mounted, Ok(Some((9, 2, 23)))), differs.clone()),
+        (at(3, mounted, Ok(Some((9, 1, 32)))), differs),
         (at(3, Ok(None), denied), host_denied),
         (at(0, Ok(None), Ok(None)), refusal("view NotFound")),
         (at(1, Ok(None), Ok(None)), refusal("view NotFound")),

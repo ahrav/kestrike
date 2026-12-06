@@ -8090,6 +8090,12 @@ fn both_usage_texts_state_the_device_directory_and_the_authorization_s_limits() 
         "by its spelling or by its resolved path",
         "Every tenure must see the host's device directory",
         "is refused (device-directory) ahead of any use of the device directory",
+        "or by its device and inode where a bind mount gives one directory two names",
+        "as is one at or inside a staging name /var/lib/.kestrike-cell.staging.<pid>",
+        "the caller's root must be the same mount as process 1's root, by its mount id",
+        "The device directory and /var/lib stay in place for the tenure",
+        "a staging directory a process left when it ended stays until the operator removes it with `rmdir /var/lib/.kestrike-cell.staging.<pid>`",
+        "a file or a non-empty directory there cuts the stop (owner-authorization)",
     ];
     for usage in [super::exercise::USAGE, super::inputs::USAGE] {
         let usage = folded(usage);
@@ -8241,7 +8247,7 @@ pub(super) fn own_uid() -> u32 {
 fn bound_admission() -> super::sim::Admission {
     let owner = own_uid();
     Box::new(move |dir: &std::path::Path| {
-        super::device::admitted_device_dir(dir, owner, &|_| Ok((7, 11))).map(drop)
+        super::device::admitted_device_dir(dir, owner, &|_| Ok((7, 11, 1))).map(drop)
     })
 }
 
@@ -8425,6 +8431,76 @@ fn an_open_and_a_zeroing_refuse_a_state_directory_that_overlaps_the_device_direc
     assert!(std::fs::symlink_metadata(&looping).unwrap().is_symlink());
 }
 
+/// Bind mounts can give one directory two paths. `overlaps_by` reports overlap when either directory shares a filesystem identity with the other directory or one of its ancestors. It also reports overlap on `PermissionDenied`. `open` and `zero` report `state-directory` when the state directory is at or inside a staging path beside the device directory.
+#[test]
+fn a_state_directory_that_shares_an_identity_or_a_staging_name_with_the_device_directory_overlaps()
+{
+    let scratch = Scratch::new();
+    let (state, device) = (
+        scratch.path().join("a/b/state"),
+        scratch.path().join("c/d/device"),
+    );
+    let reading = |named: Vec<(std::path::PathBuf, (u64, u64))>,
+                   failing: Option<std::path::PathBuf>| {
+        move |path: &std::path::Path| {
+            if failing.as_deref() == Some(path) {
+                return Err(std::io::ErrorKind::PermissionDenied.into());
+            }
+            let found = named.iter().find(|(name, _)| name == path);
+            found
+                .map(|(_, read)| *read)
+                .ok_or(std::io::ErrorKind::NotFound.into())
+        }
+    };
+    let (a, c) = (scratch.path().join("a"), scratch.path().join("c"));
+    let rows = [
+        (
+            vec![(state.clone(), (1, 2)), (device.clone(), (3, 4))],
+            None,
+            false,
+        ),
+        (
+            vec![(state.clone(), (1, 2)), (device.clone(), (1, 2))],
+            None,
+            true,
+        ),
+        (
+            vec![(a.clone(), (1, 2)), (device.clone(), (1, 2))],
+            None,
+            true,
+        ),
+        (
+            vec![(state.clone(), (1, 2)), (c.clone(), (1, 2))],
+            None,
+            true,
+        ),
+        (vec![(state.clone(), (1, 2))], Some(c.clone()), true),
+        (vec![(device.clone(), (3, 4))], Some(a.clone()), true),
+    ];
+    for (row, (named, failing, overlap)) in rows.into_iter().enumerate() {
+        let read = reading(named, failing);
+        assert_eq!(
+            owner::overlaps_by(&state, &device, &read),
+            overlap,
+            "row {row}"
+        );
+    }
+
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let device = rig.device_path.clone();
+    let staged = state::staging(&device, 7).unwrap();
+    private(&staged);
+    for dir in [staged.clone(), staged.join("state")] {
+        let storages = Storages::default();
+        let (record, tenure) = open(&mut rig, &dir, &shape(), &storages, &mut || Ok(()));
+        assert!(tenure.is_none(), "{dir:?}");
+        assert_eq!(record.reason_code, "state-directory", "{dir:?}");
+        let cut = zero(&mut rig, &dir, &shape()).unwrap_err();
+        assert_eq!(cut.what, "state-directory", "{dir:?}");
+    }
+}
+
 pub(super) fn staged_mode(path: &std::path::Path) -> Option<u32> {
     use std::os::unix::fs::MetadataExt;
     std::fs::symlink_metadata(path)
@@ -8432,7 +8508,7 @@ pub(super) fn staged_mode(path: &std::path::Path) -> Option<u32> {
         .map(|meta| meta.mode() & 0o7777)
 }
 
-/// Under a set-group-ID parent, an EIO during first installation leaves the device path and the current process's staging path absent. The next clean stop installs the authorized device directory at mode 0700 and clears the current process's staging path. When an ended process and a live process both have mode 02700 staging directories, the clean stop removes the ended process's directory and preserves the live process's directory at mode 02700. The next open is warm in either case.
+/// Under a set-group-ID parent, first installation starts with a mode 0700 staging directory and an absent device path. On EIO, cleanup removes the staging directory, leaves the device path absent, and releases the parent lock. The next clean stop removes the current process's empty mode 02700 staging directory, preserves entries at other processes' staging paths, and installs the authorized device directory at mode 0700. The first open after successful installation is warm. A file at the current process's staging path or another creator's lock on the parent causes clean stop to fail with `owner-authorization` before publication.
 #[test]
 fn a_first_creation_cut_ahead_of_its_installation_leaves_no_device_directory_and_the_next_tenure_creates_it()
  {
@@ -8449,41 +8525,80 @@ fn a_first_creation_cut_ahead_of_its_installation_leaves_no_device_directory_and
     rig.device_path = parent.join("device");
     let (device, name) = (rig.device_path.clone(), owner::entry(rig.serial()));
     let staging = state::staging(&device, std::process::id()).unwrap();
-    let ended = state::staging(&device, i32::MAX as u32).unwrap();
-    assert!(
-        !std::path::Path::new("/proc")
-            .join(i32::MAX.to_string())
-            .exists()
-    );
-    let live = state::staging(&device, 1).unwrap();
-    let failed = |_: &std::path::Path, _: &std::path::Path| {
+    let installs = std::cell::Cell::new(0);
+    let failed = |staged: &std::path::Path, live: &std::path::Path| {
+        installs.set(installs.get() + 1);
+        assert_eq!(
+            (staged_mode(staged), staged_mode(live)),
+            (Some(0o700), None)
+        );
         Err(std::io::Error::from_raw_os_error(libc::EIO))
     };
     let cut = state::made_private_by(&device, &failed).unwrap_err();
-    assert_eq!(cut.raw_os_error(), Some(libc::EIO));
+    assert_eq!((cut.raw_os_error(), installs.get()), (Some(libc::EIO), 1));
     assert_eq!((staged_mode(&device), staged_mode(&staging)), (None, None));
-    for round in 0..2 {
-        if round == 1 {
-            for left in [&ended, &live] {
-                std::fs::create_dir(left).unwrap();
-                std::fs::set_permissions(left, PermissionsExt::from_mode(0o2700)).unwrap();
-                assert_eq!(staged_mode(left), Some(0o2700));
-            }
+    let unlocked = std::fs::File::open(&parent).unwrap();
+    state::locked(&unlocked).unwrap();
+    drop(unlocked);
+
+    std::fs::create_dir(&staging).unwrap();
+    std::fs::set_permissions(&staging, PermissionsExt::from_mode(0o2700)).unwrap();
+    let ended = |pid: u32| state::staging(&device, pid).unwrap();
+    assert!(!std::path::Path::new("/proc/2147483647").exists());
+    let (planted, full) = (ended(i32::MAX as u32), ended(2147483646));
+    let (empty, live) = (ended(2147483645), ended(1));
+    std::fs::write(&planted, b"a file\n").unwrap();
+    private(&full);
+    std::fs::write(full.join("entry"), b"kept\n").unwrap();
+    private(&empty);
+    private(&live);
+    let others = [&planted, &full, &empty, &live];
+    let modes: Vec<_> = others.iter().map(|other| staged_mode(other)).collect();
+    let file = stopped_clean(&mut rig, &dir);
+    assert_eq!(
+        (staged_mode(&device), staged_mode(&staging)),
+        (Some(0o700), None)
+    );
+    let after: Vec<_> = others.iter().map(|other| staged_mode(other)).collect();
+    assert_eq!(
+        after, modes,
+        "each entry at another process's staging name stays"
+    );
+    assert_eq!(std::fs::read(full.join("entry")).unwrap(), b"kept\n");
+    let digest = super::tools::sha256_of(file.line().as_bytes());
+    let authorization = state::read(&device, &name).unwrap();
+    assert!(authorization.is_some_and(|line| line.contains(&digest)));
+    let storages = Storages::default();
+    let (warm, tenure) = opened(&mut rig, &dir, &storages);
+    assert_eq!(warm.open, Opened::Warm);
+    stop(&mut rig, tenure).unwrap();
+
+    for row in ["InvalidData", "WouldBlock"] {
+        std::fs::remove_dir_all(&device).unwrap();
+        let holder = std::fs::File::open(&parent).unwrap();
+        if row == "WouldBlock" {
+            state::locked(&holder).unwrap();
+        } else {
+            std::fs::write(&staging, b"a file\n").unwrap();
         }
-        let file = stopped_clean(&mut rig, &dir);
-        assert_eq!(staged_mode(&device), Some(0o700), "round {round}");
-        assert_eq!(staged_mode(&staging), None, "round {round}");
-        assert_eq!(staged_mode(&ended), None, "round {round}");
-        let authorization = state::read(&device, &name).unwrap();
-        let digest = super::tools::sha256_of(file.line().as_bytes());
-        assert!(authorization.is_some_and(|line| line.contains(&digest)));
+        let storages = Storages::default();
+        let (_, mut tenure) = opened(&mut rig, &dir, &storages);
+        drive(&mut rig, &dir, &mut tenure, &all(Op::Fill));
+        let cut = clean_stop(&mut rig, tenure).unwrap_err();
+        assert_eq!(cut.what, format!("owner-authorization {row}"));
+        assert_eq!(staged_mode(&device), None, "{row}");
+        assert_eq!(state::read(&dir, state::OWNER).unwrap(), None, "{row}");
+        drop(holder);
+        if row == "InvalidData" {
+            assert_eq!(std::fs::read(&staging).unwrap(), b"a file\n");
+            std::fs::remove_file(&staging).unwrap();
+        }
+        stopped_clean(&mut rig, &dir);
         let storages = Storages::default();
         let (warm, tenure) = opened(&mut rig, &dir, &storages);
-        assert_eq!(warm.open, Opened::Warm, "round {round}");
+        assert_eq!(warm.open, Opened::Warm, "{row}");
         stop(&mut rig, tenure).unwrap();
-        std::fs::remove_dir_all(&device).unwrap();
     }
-    assert_eq!(staged_mode(&live), Some(0o2700), "a live process's staging");
 }
 
 /// After a `checkpoint-unit` or `capture` cut of a clean stop, the device authorization and `state::OWNER` both read as `None` before the next open.

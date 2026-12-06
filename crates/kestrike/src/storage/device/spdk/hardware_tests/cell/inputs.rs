@@ -119,11 +119,19 @@ An open loads an owner file only where that line names it; any other owner file 
 the shape's layout opens cold as the fallback with the reason Unauthorized, and an unreadable line, or a device
 directory that is no directory of mode 0700 of the cell's user, refuses the open (owner-file). A state directory
 at, inside or holding the device directory is refused (state-directory), by its spelling or by its resolved
-path, and the run refuses such a KESTRIKE_CELL_STATE as it reads its inputs, ahead of any act. Every tenure
+path, or by its device and inode where a bind mount gives one directory two names, as is one at or inside a staging
+name /var/lib/.kestrike-cell.staging.<pid>, and the run refuses such a KESTRIKE_CELL_STATE as it reads its inputs,
+ahead of any act. Every tenure
 must see the host's device directory: an open, a clean stop or a zeroing whose mount namespace, root, /var/lib or
 /var/lib/kestrike-cell is not the one process 1 of the host sees, or cannot be compared with it, or whose
 /var/lib or an ancestor of it is owned by a user other than root or writable by its group or others, is refused
-(device-directory) ahead of any use of the device directory. A cold open, a tenure's first fill
+(device-directory) ahead of any use of the device directory; the caller's root must be the same mount as process
+1's root, by its mount id. The device directory and /var/lib stay in place for the tenure: a rename or replacement
+of either between the admission and a later step lies outside the claim. The first clean stop creates the device
+directory under a lock on /var/lib at the staging name /var/lib/.kestrike-cell.staging.<pid> of its own process
+and removes only that name, where it is an empty directory of the cell's user; a file or a non-empty directory
+there cuts the stop (owner-authorization), and a staging directory a process left when it ended stays until the
+operator removes it with `rmdir /var/lib/.kestrike-cell.staging.<pid>`. A cold open, a tenure's first fill
 or invalidation, a clean stop and a zeroing revoke the line durably ahead of their first write. The state
 directory's owner lock holds one user of the device from the line's read through each revocation inside that
 directory; no lock spans two state directories, so the claim covers tenures of one device that run one after

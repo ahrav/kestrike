@@ -609,15 +609,64 @@ fn retire_owner((device, serial): (&Path, &str), dir: &Path) -> std::io::Result<
 }
 
 pub(crate) fn overlaps(dir: &Path, device: &Path) -> bool {
+    overlaps_by(dir, device, &dir_identity)
+}
+
+/// `Identity` reads the device number and the inode number of the entry a path names.
+pub(crate) type Identity<'i> = &'i dyn Fn(&Path) -> std::io::Result<(u64, u64)>;
+
+fn dir_identity(path: &Path) -> std::io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path).map(|meta| (meta.dev(), meta.ino()))
+}
+
+/// `overlaps_by` treats equal or nested paths as overlapping. It compares the supplied paths, then compares resolved `dir` with the resolved parent of `device` joined to its original filename. It also reports overlap if either directory's identity matches the other directory or one of its ancestors, or if resolved `dir` or an ancestor has the staging prefix beside `device`. Path-resolution and staging-prefix failures count as overlap. Identity checks skip `NotFound` and count other errors as overlap.
+pub(crate) fn overlaps_by(dir: &Path, device: &Path, identity: Identity<'_>) -> bool {
     let nested = |dir: &Path, device: &Path| dir.starts_with(device) || device.starts_with(dir);
     let device_resolved = (device.parent().zip(device.file_name()))
         .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidInput))
         .and_then(|(parent, name)| Ok(resolved(parent)?.join(name)));
-    nested(dir, device)
-        || match (resolved(dir), device_resolved) {
-            (Ok(dir), Ok(device)) => nested(&dir, &device),
-            _ => true,
+    if nested(dir, device) {
+        return true;
+    }
+    let (Ok(dir_resolved), Ok(device_resolved)) = (resolved(dir), device_resolved) else {
+        return true;
+    };
+    if nested(&dir_resolved, &device_resolved) {
+        return true;
+    }
+    let staged = state::staging_prefix(&device_resolved).ok();
+    let beside = device_resolved.parent();
+    let staging = |level: &Path| {
+        let name = level.file_name().map(|name| name.as_bytes());
+        let prefix = staged.as_ref().map(|prefix| prefix.as_bytes());
+        level.parent() == beside && name.zip(prefix).is_some_and(|(n, p)| n.starts_with(p))
+    };
+    if staged.is_none() || dir_resolved.ancestors().any(staging) {
+        return true;
+    }
+    type Chain = (Option<(u64, u64)>, Vec<(u64, u64)>);
+    let chain = |path: &Path| -> Result<Chain, ()> {
+        let mut own = None;
+        let mut above = Vec::new();
+        for (at, level) in path.ancestors().enumerate() {
+            match identity(level) {
+                Ok(read) if at == 0 => own = Some(read),
+                Ok(read) => above.push(read),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return Err(()),
+            }
         }
+        Ok((own, above))
+    };
+    let (Ok((dir_own, dir_above)), Ok((device_own, device_above))) = (chain(dir), chain(device))
+    else {
+        return true;
+    };
+    let within = |own: Option<(u64, u64)>, other: Option<(u64, u64)>, above: &[(u64, u64)]| {
+        own.is_some_and(|own| other == Some(own) || above.contains(&own))
+    };
+    within(device_own, dir_own, &dir_above) || within(dir_own, device_own, &device_above)
 }
 
 /// `resolved` canonicalizes the longest existing prefix of `path` and appends the missing suffix. Each suffix component must be `Component::Normal`; `resolved` returns `InvalidInput` on violation. Only `NotFound` triggers a parent lookup; `resolved` propagates other lookup errors.

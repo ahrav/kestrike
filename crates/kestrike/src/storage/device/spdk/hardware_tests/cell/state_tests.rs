@@ -102,9 +102,10 @@ fn a_first_creation_under_a_set_group_id_parent_installs_mode_0700() {
     );
 }
 
-/// `made_private_by` preserves an existing private directory and its entries. If another creator installs the live directory between the check and the rename, `made_private_by` preserves that directory and clears the staging name. If the staging name holds a file, `made_private_by` returns `InvalidData` and preserves the file.
+/// `made_private_by` preserves an existing private directory and its entries. If another creator installs the live directory between the check and the rename, `made_private_by` preserves the winner and removes its own staging directory. It succeeds for mode 0700 and returns `InvalidData` for mode 0750. If this process's staging path holds a file or a non-empty directory, `made_private` preserves the entry and returns `InvalidData`. If another process's staging path holds a file, `made_private` preserves the file and creates the live directory.
 #[test]
 fn a_live_directory_that_stands_is_kept_and_a_foreign_staging_entry_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
     let scratch = Scratch::new();
     let device = scratch.path().join("device");
     let mut creating = std::fs::DirBuilder::new();
@@ -117,24 +118,52 @@ fn a_live_directory_that_stands_is_kept_and_a_foreign_staging_entry_is_refused()
     made_private_by(&device, &unused).unwrap();
     assert_eq!(std::fs::read(device.join("entry")).unwrap(), b"kept\n");
 
-    let raced = scratch.path().join("raced");
-    let racing = |staged: &std::path::Path, live: &std::path::Path| {
-        creating.create(live).unwrap();
-        std::fs::write(live.join("entry"), b"theirs\n").unwrap();
-        aside(staged, live)
-    };
-    made_private_by(&raced, &racing).unwrap();
-    assert_eq!(std::fs::read(raced.join("entry")).unwrap(), b"theirs\n");
-    assert_eq!(
-        staged_mode(&staging(&raced, std::process::id()).unwrap()),
-        None
-    );
+    for (name, winner, entry) in [
+        ("raced", 0o700, true),
+        ("empty", 0o700, false),
+        ("open", 0o750, false),
+    ] {
+        let raced = scratch.path().join(name);
+        let racing = |staged: &std::path::Path, live: &std::path::Path| {
+            creating.create(live).unwrap();
+            std::fs::set_permissions(live, std::fs::Permissions::from_mode(winner)).unwrap();
+            if entry {
+                std::fs::write(live.join("entry"), b"theirs\n").unwrap();
+            }
+            aside(staged, live)
+        };
+        let made = made_private_by(&raced, &racing);
+        match winner {
+            0o700 => made.unwrap(),
+            _ => assert_eq!(made.unwrap_err().kind(), std::io::ErrorKind::InvalidData),
+        }
+        assert_eq!(staged_mode(&raced), Some(winner), "{name}");
+        assert_eq!(
+            std::fs::read(raced.join("entry")).ok().is_some(),
+            entry,
+            "{name}"
+        );
+        let staged = staging(&raced, std::process::id()).unwrap();
+        assert_eq!(staged_mode(&staged), None, "{name}");
+    }
 
     let foreign = scratch.path().join("foreign");
-    let staged = staging(&foreign, i32::MAX as u32).unwrap();
-    std::fs::write(&staged, b"a file\n").unwrap();
+    let own = staging(&foreign, std::process::id()).unwrap();
+    std::fs::write(&own, b"a file\n").unwrap();
     let refused = made_private(&foreign).unwrap_err();
     assert_eq!(refused.kind(), std::io::ErrorKind::InvalidData);
-    assert_eq!(std::fs::read(&staged).unwrap(), b"a file\n");
+    assert_eq!(std::fs::read(&own).unwrap(), b"a file\n");
+    std::fs::remove_file(&own).unwrap();
+    creating.create(&own).unwrap();
+    std::fs::write(own.join("entry"), b"kept\n").unwrap();
+    let refused = made_private(&foreign).unwrap_err();
+    assert_eq!(refused.kind(), std::io::ErrorKind::InvalidData);
+    assert_eq!(std::fs::read(own.join("entry")).unwrap(), b"kept\n");
     assert_eq!(staged_mode(&foreign), None);
+    std::fs::remove_dir_all(&own).unwrap();
+    let other = staging(&foreign, i32::MAX as u32).unwrap();
+    std::fs::write(&other, b"a file\n").unwrap();
+    made_private(&foreign).unwrap();
+    assert_eq!(std::fs::read(&other).unwrap(), b"a file\n");
+    assert_eq!(staged_mode(&foreign), Some(0o700));
 }

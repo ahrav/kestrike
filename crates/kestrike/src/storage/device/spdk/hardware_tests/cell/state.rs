@@ -121,26 +121,52 @@ pub(crate) fn made_private(dir: &Path) -> io::Result<()> {
     made_private_by(dir, &aside)
 }
 
-/// `made_private_by` preserves an existing private directory at `dir`. If `dir` is missing, it first applies [`cleared`], then creates the staged directory at [`staging`] for this process; creation errors propagate immediately. After creation, `finished` sets mode 0700, verifies the directory with [`held_private`], and syncs it before `install` runs. If `finished` or `install` fails, `made_private_by` attempts to remove the staged directory and propagates the original error unless it is `AlreadyExists`. Before returning success, `made_private_by` syncs the parent and verifies that the process's user owns a mode-0700 directory at `dir`.
+/// `made_private_by` preserves an existing private directory at `dir`. If `dir` is missing, it takes an exclusive lock on an opened descriptor of the parent through [`locked`] and holds it until [`staged_into`] returns. Before returning success, `made_private_by` syncs the parent and verifies that the process's user owns a mode-0700 directory at `dir`.
 pub(crate) fn made_private_by(dir: &Path, install: Install<'_>) -> io::Result<()> {
-    if !held_private(dir)? {
-        cleared(dir)?;
-        let staged = staging(dir, std::process::id())?;
-        fs::DirBuilder::new().mode(0o700).create(&staged)?;
-        let built = finished(&staged).and_then(|()| install(&staged, dir));
-        if let Err(error) = built {
-            let _ = fs::remove_dir(&staged);
-            if error.kind() != io::ErrorKind::AlreadyExists {
-                return Err(error);
-            }
-        }
-    }
     let parent = dir.parent().filter(|parent| !parent.as_os_str().is_empty());
-    fs::File::open(parent.unwrap_or(Path::new(".")))?.sync_all()?;
+    let parent = parent.unwrap_or(Path::new("."));
+    if !held_private(dir)? {
+        let held = fs::File::open(parent)?;
+        locked(&held)?;
+        let built = staged_into(dir, install);
+        drop(held);
+        built?;
+    }
+    fs::File::open(parent)?.sync_all()?;
     match held_private(dir)? {
         true => Ok(()),
         false => Err(io::ErrorKind::NotFound.into()),
     }
+}
+
+const LOCK_TRIES: u32 = 100;
+const LOCK_PAUSE: std::time::Duration = std::time::Duration::from_millis(10);
+
+/// `locked` makes up to `LOCK_TRIES` attempts to acquire an exclusive lock on `file`, waiting `LOCK_PAUSE` between attempts. It returns `WouldBlock` if the final attempt encounters contention.
+pub(crate) fn locked(file: &fs::File) -> io::Result<()> {
+    for _ in 1..LOCK_TRIES {
+        match file.try_lock() {
+            Ok(()) => return Ok(()),
+            Err(fs::TryLockError::WouldBlock) => std::thread::sleep(LOCK_PAUSE),
+            Err(fs::TryLockError::Error(error)) => return Err(error),
+        }
+    }
+    Ok(file.try_lock()?)
+}
+
+/// `staged_into` applies [`cleared`] to this process's [`staging`] name, creates the staged directory there, and runs `finished` before `install`: `finished` sets mode 0700, verifies the directory with [`held_private`], and syncs it. If `finished` or `install` fails, `staged_into` attempts to remove the staged directory and propagates the original error unless it is `AlreadyExists`.
+fn staged_into(dir: &Path, install: Install<'_>) -> io::Result<()> {
+    let staged = staging(dir, std::process::id())?;
+    cleared(&staged)?;
+    fs::DirBuilder::new().mode(0o700).create(&staged)?;
+    let built = finished(&staged).and_then(|()| install(&staged, dir));
+    if let Err(error) = built {
+        let _ = fs::remove_dir(&staged);
+        if error.kind() != io::ErrorKind::AlreadyExists {
+            return Err(error);
+        }
+    }
+    Ok(())
 }
 
 /// `staging` names the directory that process `pid` builds for `dir`: `.<name>.staging.<pid>` beside it.
@@ -150,7 +176,7 @@ pub(crate) fn staging(dir: &Path, pid: u32) -> io::Result<PathBuf> {
     Ok(dir.with_file_name(staged))
 }
 
-fn staging_prefix(dir: &Path) -> io::Result<OsString> {
+pub(crate) fn staging_prefix(dir: &Path) -> io::Result<OsString> {
     let name = dir.file_name().ok_or(io::ErrorKind::InvalidInput)?;
     let mut prefix = OsString::from(".");
     prefix.push(name);
@@ -158,41 +184,21 @@ fn staging_prefix(dir: &Path) -> io::Result<OsString> {
     Ok(prefix)
 }
 
-/// `cleared` considers a [`staging`] entry for cleanup only if its PID is the process's own or the `/proc/<pid>` lookup returns `NotFound`. It returns `InvalidData` if the entry has the wrong type or owner: cleanup requires a directory owned by the process's user. `cleared` removes empty directories and accepts `NotFound` during entry inspection or removal as successful cleanup. It propagates other errors, including removal failures for non-empty directories.
-fn cleared(dir: &Path) -> io::Result<()> {
-    let prefix = staging_prefix(dir)?;
-    let parent = dir.parent().filter(|parent| !parent.as_os_str().is_empty());
-    let (user, own) = (fs::metadata("/proc/self")?.uid(), std::process::id());
-    let gone = |error: &io::Error| error.kind() == io::ErrorKind::NotFound;
-    for entry in fs::read_dir(parent.unwrap_or(Path::new(".")))? {
-        let entry = entry?;
-        let name = entry.file_name();
-        let digits = name.as_bytes().strip_prefix(prefix.as_bytes());
-        let digits = digits.and_then(|digits| std::str::from_utf8(digits).ok());
-        let Some(pid) = digits.and_then(|digits| digits.parse::<u32>().ok()) else {
-            continue;
-        };
-        let process = fs::symlink_metadata(Path::new("/proc").join(pid.to_string()));
-        let ended = process.as_ref().is_err_and(gone);
-        if digits != Some(pid.to_string().as_str()) || (pid != own && !ended) {
-            continue;
-        }
-        let meta = match fs::symlink_metadata(entry.path()) {
-            Err(error) if gone(&error) => continue,
-            meta => meta?,
-        };
-        if !meta.is_dir() || meta.uid() != user {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("{} is no staged directory", entry.path().display()),
-            ));
-        }
-        match fs::remove_dir(entry.path()) {
-            Err(error) if gone(&error) => {}
-            removed => removed?,
-        }
+/// `cleared` removes an empty directory owned by the process's user at `staged`. It preserves the entry and returns `InvalidData` if metadata identifies a non-directory or a different owner, or if the directory iterator yields an item. Errors opening the directory propagate.
+fn cleared(staged: &Path) -> io::Result<()> {
+    let meta = match fs::symlink_metadata(staged) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        meta => meta?,
+    };
+    let user = fs::metadata("/proc/self")?.uid();
+    let own = meta.is_dir() && meta.uid() == user;
+    if !own || fs::read_dir(staged)?.next().is_some() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{} is no empty staged directory", staged.display()),
+        ));
     }
-    Ok(())
+    fs::remove_dir(staged)
 }
 
 fn finished(staged: &Path) -> io::Result<()> {
