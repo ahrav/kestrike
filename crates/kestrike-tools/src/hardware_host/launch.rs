@@ -107,7 +107,7 @@ pub fn git_revision_until<E>(
         .stdin(Stdio::inherit())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let child = match command.spawn() {
+    let child = match crate::git::ready(&mut command).and_then(|git| git.spawn()) {
         Ok(child) => child,
         Err(error) => return Ok(Err(RevisionError::Start(error))),
     };

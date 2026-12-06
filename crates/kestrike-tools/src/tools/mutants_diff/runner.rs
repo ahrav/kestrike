@@ -107,9 +107,8 @@ fn failed(path: &Path) -> impl FnOnce(io::Error) -> Stop + '_ {
 
 /// `output` runs `command` with standard input inherited and returns its output.
 fn output(command: &mut Command) -> Result<Output, Stop> {
-    command
-        .stdin(Stdio::inherit())
-        .output()
+    crate::git::ready(command.stdin(Stdio::inherit()))
+        .and_then(|git| git.output())
         .map_err(|error| Stop::fatal(Fault::os(&error, Some(OsStr::new("git"))).to_text()))
 }
 
