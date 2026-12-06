@@ -112,8 +112,12 @@ fn replay_outcomes(rows: &[Row]) -> usize {
     })
 }
 
-fn replay_actions(function: &str, reader: fn(&str, &[String]) -> bool) -> usize {
-    replay(&ROWS, function, as_written, |arguments| {
+/// These rows pass a bare string for `actions`. [`ends_with`] takes `&[String]`; the script raises
+/// `TypeError` for each row.
+const BARE: [&str; 2] = ["Exclude", "OldServe"];
+
+fn replay_actions(rows: &[Row], function: &str, reader: fn(&str, &[String]) -> bool) -> usize {
+    replay(rows, function, as_written, |arguments| {
         Ok(Value::Bool(reader(
             log_of(arguments, 0),
             &actions_of(&arguments[1]),
@@ -135,7 +139,7 @@ fn every_row_names_one_of_the_recorded_readers() {
         "uncovered",
     ];
     assert_eq!(functions, expected.into_iter().collect());
-    assert_eq!(ROWS.len(), 436);
+    assert_eq!(ROWS.len(), 569);
 }
 
 const TERMINAL: usize = 169;
@@ -170,7 +174,7 @@ fn an_action_is_covered_by_its_last_coverage_line_with_a_generated_state() {
         let case = case_of(object_of(&arguments[0]));
         uncovered(&case, log_of(arguments, 1)).map(|missing| values(&missing))
     });
-    assert_eq!(count, 32);
+    assert_eq!(count, 33);
 }
 
 #[test]
@@ -178,7 +182,7 @@ fn a_step_is_a_whole_state_line_that_names_an_action() {
     let count = replay(&ROWS, "steps", as_written, |arguments| {
         Ok(values(&steps(log_of(arguments, 0))))
     });
-    assert_eq!(count, 28);
+    assert_eq!(count, 56);
 }
 
 #[test]
@@ -195,7 +199,7 @@ fn listed_gives_each_recorded_section_or_sentence() {
         listed(log_of(arguments, 0))
             .map(|sections| Value::Array(sections.iter().map(section).collect()))
     });
-    assert_eq!(count, 113);
+    assert_eq!(count, 115);
     let refusals: BTreeSet<&str> = ROWS
         .iter()
         .filter(|row| row.function == "listed")
@@ -218,8 +222,18 @@ fn parsed_gives_each_recorded_answer() {
 
 #[test]
 fn takes_step_and_ends_with_give_each_recorded_answer() {
-    assert_eq!(replay_actions("takes_step", takes_step), 12);
-    assert_eq!(replay_actions("ends_with", ends_with), 12);
+    assert_eq!(replay_actions(&ROWS, "takes_step", takes_step), 12);
+    let (bare, listed): (Vec<Row>, Vec<Row>) = rows_of("ends_with")
+        .into_iter()
+        .partition(|row| matches!(row.arguments[1], Value::String(_)));
+    let skipped: Vec<&str> = bare.iter().map(|row| text_of(&row.arguments[1])).collect();
+    assert_eq!(skipped, BARE);
+    assert!(bare.iter().all(|row| {
+        row.result
+            .as_ref()
+            .is_err_and(|raised| raised.class == "TypeError")
+    }));
+    assert_eq!(replay_actions(&listed, "ends_with", ends_with), 112);
 }
 
 #[test]
