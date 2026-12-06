@@ -971,8 +971,9 @@ fn in_role(bench: &Path, mode: &str, path: Option<OsString>) {
 
 /// The role's `PATH` holds an executable `git` whose interpreter line names no file ahead of a
 /// stand-in that writes its working directory to `places` and one record to its output. The
-/// standard library's search skips the executable with the missing interpreter and starts the
-/// stand-in.
+/// shared start tries each candidate of the role's `PATH` by one start of the standard library:
+/// the start of the executable with the missing interpreter fails with `ENOENT`, the search
+/// passes on, and the stand-in starts.
 #[test]
 fn the_listing_starts_git_by_the_caller_s_own_search_and_in_the_inherited_directory() {
     let bench = Scratch::new("tracked-role");

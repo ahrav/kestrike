@@ -870,6 +870,11 @@ fn a_child_another_wait_reaped_is_a_wait_fault_at_the_limit_and_gets_no_signal()
         if readings == 1 { origin } else { origin + LONG }
     });
     drop(looking);
+    assert_eq!(
+        readings, 2,
+        "a count other than two shows that the runner did not reach its limit inside the drain \
+         of the child's streams"
+    );
     let (leader, member) = joined.take().expect("the runner looked at its child");
     let member = member.expect("the member joins the leader's group and the leader is reaped");
     let refusal = outcome.expect_err("a child another wait reaped cannot be waited for");
