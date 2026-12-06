@@ -213,6 +213,9 @@ pending receipt step 2 admits, does not wait for it.
 
 - **Effect:** READ-ONLY
 - **Precondition:** step 4 committed.
+  Single reach: this replacement step is for a shard of shared reach (`Reach::Shared`); for a shard whose record
+  states single reach (`Reach::Instance` or `Reach::Attached`), stop and escalate as [RB-blocker's single-reach
+  stop](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one) states.
 - **Target proof:** the shard row.
 - **Action:** read the shard row on later ticks: `Replacing` with its `phase` (`Open`, `Issued`, `Created`).
 - **Expected invariant:** the loop starts no new replacement while `replacements_inflight_max` (default 1) are in
