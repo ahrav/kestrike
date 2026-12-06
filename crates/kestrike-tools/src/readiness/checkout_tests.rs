@@ -23,7 +23,8 @@ use crate::measurement_frame::tracked_tree::{
     commit, environ, git, refused, started, tracked_tree,
 };
 use crate::paths::tests::Scratch;
-use crate::process_support::Stat;
+use crate::process::tests::{Held, pin_of, waitable};
+use crate::process_support::{Pinned, Stat};
 use crate::readiness::record_support::{CONTEXT, admitted_rows};
 use crate::restart::{Start, role_needs_its_token, started_again};
 use crate::text::Text;
@@ -384,6 +385,9 @@ fn runs(pid: u32) -> bool {
 /// refusal keeps the polling error after the reader reaps the child. If the polling callback kills
 /// the running child, the refusal reports `git status exited -9`. Where the polling callback reaps
 /// the child by its id and then fails, the cleanup finds `ECHILD` and the refusal keeps that error.
+/// The child the callback reaps leads a process group, and a [`Reserved`] keeps the child's id in
+/// use from before the callback's reap until the cleanup has returned, so the cleanup's wait by the
+/// reserved id returns `ECHILD`.
 #[test]
 fn a_wait_that_raises_ends_the_git_child_before_the_error_goes_on() {
     let scratch = Scratch::new("checkout-raises");
@@ -429,13 +433,18 @@ fn a_wait_that_raises_ends_the_git_child_before_the_error_goes_on() {
         )
     );
 
+    let scratch = Scratch::new("checkout-raises-reaped");
+    let (environ, start) = traced(&scratch, "run-leading");
     let mut children = BTreeSet::new();
+    let mut reserved = None;
     let outcome = listed(&scratch.0, &environ, &mut |child: &mut Child| {
         let pid = id_of(child);
         children.insert(pid);
+        reserved = Some(Reserved::of(child));
         ended_by_id(pid);
         Err(io::Error::other("the wait is interrupted"))
     });
+    start.expect_taken();
     assert_eq!(
         refused(outcome),
         (
@@ -444,6 +453,9 @@ fn a_wait_that_raises_ends_the_git_child_before_the_error_goes_on() {
         )
     );
     assert_eq!(children.len(), 1, "one git child started: {children:?}");
+    reserved
+        .expect("the look reserved the child's id")
+        .released();
 }
 
 const LIMITED: &str = "KESTRIKE_TOOLS_CHECKOUT_LIMITED_STARTED";
@@ -729,14 +741,17 @@ const TRACED_DIRECTORY: &str = "KESTRIKE_TOOLS_CHECKOUT_TRACED_DIRECTORY";
 const TRACED_PROGRAM: &str = "KESTRIKE_TOOLS_CHECKOUT_TRACED_PROGRAM";
 const TRACED_ROLE: &str = "readiness::checkout::tests::role_of_the_traced_git";
 
-/// In its role the test executable writes its process id into the file `pid` of the directory
-/// `TRACED_DIRECTORY` names. Where the file `mode` there starts with `stop`, the role calls
+/// In its role the test executable reads the file `mode` of the directory `TRACED_DIRECTORY` names.
+/// Where `mode` ends in `-leading`, the role makes itself the leader of a new process group in its
+/// session and takes the text ahead of `-leading` as its mode. The role then writes its process id
+/// into the file `pid` of the same directory. Where the mode starts with `stop`, the role calls
 /// `trace_me` and replaces itself with `/usr/bin/sleep`, and that `execve` stops it for its tracer;
-/// where `mode` holds `stop-closed`, the sleep's standard output and standard error are `/dev/null`.
-/// For any other `mode` the test function returns and the role exits 0. Before `trace_me`, the role
-/// checks that `/usr/bin/sleep` is a regular file and, under `stop-closed`, opens `/dev/null` for both
-/// outputs; `sleep.exec()` immediately follows `trace_me`. A failed file check or `/dev/null` open
-/// ends the role before tracing begins.
+/// where the mode is `run`, the role replaces itself with `/usr/bin/sleep` untraced. Under
+/// `stop-closed` and under `run`, the sleep's standard output and standard error are `/dev/null`.
+/// For any other mode the test function returns and the role exits 0. Before `trace_me`, the role
+/// checks that `/usr/bin/sleep` is a regular file and, under `stop-closed` and under `run`, opens
+/// `/dev/null` for each of the two outputs; `sleep.exec()` immediately follows `trace_me`. A failed
+/// file check or `/dev/null` open ends the role before tracing begins.
 #[test]
 fn role_of_the_traced_git() {
     if started_again(TRACED).is_none() {
@@ -745,9 +760,19 @@ fn role_of_the_traced_git() {
     let directory =
         PathBuf::from(std::env::var_os(TRACED_DIRECTORY).expect("the role is given a directory"));
     let mode = fs::read_to_string(directory.join("mode")).expect("the mode is read");
+    let mode = match mode.strip_suffix("-leading") {
+        Some(mode) => {
+            // SAFETY: `setpgid` reads two integers and no memory.
+            let led = unsafe { libc::setpgid(0, 0) };
+            assert_eq!(led, 0, "setpgid: {}", io::Error::last_os_error());
+            mode
+        }
+        None => mode.as_str(),
+    };
     fs::write(directory.join("pid"), std::process::id().to_string())
         .expect("the role's id is recorded");
-    if mode.starts_with("stop") {
+    let stops = mode.starts_with("stop");
+    if stops || mode == "run" {
         let program = Path::new("/usr/bin/sleep");
         assert!(
             fs::metadata(program).is_ok_and(|found| found.is_file()),
@@ -756,7 +781,7 @@ fn role_of_the_traced_git() {
         );
         let mut sleep = Command::new(program);
         sleep.arg("30");
-        if mode == "stop-closed" {
+        if mode == "stop-closed" || mode == "run" {
             let null = || {
                 fs::OpenOptions::new()
                     .write(true)
@@ -765,7 +790,9 @@ fn role_of_the_traced_git() {
             };
             sleep.stdout(null()).stderr(null());
         }
-        crate::restart::trace_me();
+        if stops {
+            crate::restart::trace_me();
+        }
         panic!("the role is replaced: {}", sleep.exec());
     }
 }
@@ -800,7 +827,10 @@ fn traced(scratch: &Scratch, mode: &str) -> (Environ, Start) {
 /// after `listed` returns, `Stat::read` returns `Ok(None)` for the id the role recorded and the
 /// callback observed. Under `stop`, `sleep` keeps the stderr pipe open, and the callback reads the
 /// state `t`, a stop for a tracer, when it reports the stop. Where the callback kills and reaps the
-/// stopped child before reporting the stop, `listed` returns the same fault. Under `stop-closed` the
+/// stopped child before reporting the stop, `listed` returns the same fault; the child the callback
+/// reaps leads a process group, and a [`Reserved`] keeps the child's id in use from before the
+/// callback's reap until `listed` has returned, so the SIGKILL `listed` then sends to the reserved id
+/// returns `ESRCH`. Under `stop-closed` the
 /// callback returns `Ok(None)`, so the wait observes the stop after both pipes reach EOF. Under `exit`
 /// the role exits 0 and the list is empty.
 #[test]
@@ -823,9 +853,15 @@ fn a_git_that_stops_for_its_tracer_is_killed_and_reaped_behind_the_fault() {
 
     for reaped_by_the_case in [false, true] {
         let scratch = Scratch::new("checkout-traced");
-        let (environ, start) = traced(&scratch, "stop");
+        let mode = if reaped_by_the_case {
+            "stop-leading"
+        } else {
+            "stop"
+        };
+        let (environ, start) = traced(&scratch, mode);
         let mut stopped = None;
         let mut ids = BTreeSet::new();
+        let mut reserved = None;
         let outcome = listed(&scratch.0, &environ, &mut |child: &mut Child| {
             let pid = id_of(child);
             ids.insert(pid);
@@ -833,6 +869,7 @@ fn a_git_that_stops_for_its_tracer_is_killed_and_reaped_behind_the_fault() {
             if found.is_some_and(|status| status.stopped_signal().is_some()) {
                 stopped = Some(Stat::read(pid).map(|stat| stat.map(|stat| stat.state)));
                 if reaped_by_the_case {
+                    reserved = Some(Reserved::of(child));
                     ended_by_id(pid);
                 }
             }
@@ -849,6 +886,14 @@ fn a_git_that_stops_for_its_tracer_is_killed_and_reaped_behind_the_fault() {
             "the look saw the child stopped for its tracer: {stopped:?}"
         );
         gone(&scratch, &ids);
+        assert_eq!(
+            reserved.is_some(),
+            reaped_by_the_case,
+            "the look reserved the id of the child it reaped"
+        );
+        if let Some(reserved) = reserved {
+            reserved.released();
+        }
     }
 
     let scratch = Scratch::new("checkout-traced-closed");
@@ -880,8 +925,11 @@ fn id_of(child: &Child) -> libc::pid_t {
     libc::pid_t::try_from(child.id()).expect("a process id fits pid_t")
 }
 
-/// `ended_by_id` sends SIGKILL to `pid`, a child of this process that no wait has reaped, and waits
-/// for that id until a wait reports its end.
+/// `ended_by_id` sends SIGKILL to `pid` and waits for that id until a wait reports its end. The
+/// caller passes the id of a child of this process that no wait has reaped, so the id names that
+/// child for the signal and for the wait. The reap frees the id for a new process unless a process
+/// group still uses it. A caller whose next step signals or waits by `pid` holds a [`Reserved`] of
+/// the child from before this call until that step has returned.
 fn ended_by_id(pid: libc::pid_t) {
     // SAFETY: `kill` reads two integers and no memory.
     let sent = unsafe { libc::kill(pid, libc::SIGKILL) };
@@ -897,6 +945,121 @@ fn ended_by_id(pid: libc::pid_t) {
         if libc::WIFEXITED(status) || libc::WIFSIGNALED(status) {
             return;
         }
+    }
+}
+
+/// How long [`Reserved::of`] waits for a `git` child to lead a process group of its own.
+const LEADS: Duration = Duration::from_secs(30);
+
+/// A `git` child's process id, kept in use across the child's reap. `leader` pins the child, which
+/// leads a process group whose id is its process id. `member` is a `/usr/bin/sleep` the case starts
+/// in that group and holds until [`Reserved::ended`] reaps it. While the case holds `member`
+/// unreaped, running or ended, the kernel keeps the group's id in use: a new process gets another
+/// id, and once the `git` child is reaped a signal to the id as a process returns `ESRCH` and a wait
+/// for the id returns `ECHILD`. Dropping a `Reserved` calls [`Reserved::ended`], then sends SIGKILL
+/// through the pin to a `git` child that is still unreaped.
+struct Reserved {
+    leader: Pinned,
+    member: Option<Held>,
+}
+
+fn in_group(member: &Child, group: libc::pid_t) -> bool {
+    let member = id_of(member);
+    waitable(member, false) == Some(false)
+        && matches!(Stat::read(member), Ok(Some(stat)) if stat.group == group)
+}
+
+impl Reserved {
+    /// `of` pins `child`, a child of this process that no wait has reaped, waits up to [`LEADS`]
+    /// until `child` leads a process group of its own, and starts the member in that group. The
+    /// member's standard streams are `/dev/null`, and it exits by itself after 120 seconds. `of`
+    /// returns once it has read `child` as unreaped and leading its group, and the member as
+    /// running in that group.
+    ///
+    /// # Panics
+    ///
+    /// `child` ends or [`LEADS`] passes before `child` leads a group of its own; the member cannot
+    /// start in the group, as when `child` has ended and its group is gone; or one of the reads
+    /// after the member's start fails. Unwinding drops each guard `of` holds: the member's
+    /// [`Held`], which kills and reaps the member, and the pin, which sends SIGKILL to an unreaped
+    /// `child`.
+    fn of(child: &mut Child) -> Self {
+        let leader = pin_of(child);
+        let pid = leader.pid;
+        let leads = || matches!(Stat::read(pid), Ok(Some(stat)) if stat.group == pid);
+        let begun = Instant::now();
+        while !leads() {
+            assert!(
+                !leader.ended() && begun.elapsed() < LEADS,
+                "the child {pid} leads a process group of its own within {LEADS:?}"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let member = Command::new("/usr/bin/sleep")
+            .arg("120")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(pid)
+            .spawn()
+            .unwrap_or_else(|error| panic!("a member joins the group {pid}: {error}"));
+        let member = Held::new(member);
+        assert!(
+            !leader.reaped() && leads(),
+            "the child {pid} is unreaped and leads its own group"
+        );
+        assert!(in_group(&member, pid), "the group {pid} holds the member");
+        Self {
+            leader,
+            member: Some(member),
+        }
+    }
+
+    /// `ended` sends SIGKILL to the group of the `git` child's id and reaps the member, which
+    /// empties that group once the `git` child is reaped. It returns the member's status, the error
+    /// of the signal or of the wait, or `None` where an earlier call took the member. Where the
+    /// signal fails, the drop of the member's [`Held`] kills and reaps the member.
+    fn ended(&mut self) -> Option<io::Result<ExitStatus>> {
+        let mut member = self.member.take()?;
+        // SAFETY: `killpg` reads two integers and no memory. `member` is a child of this process in
+        // the group of the id `self.leader.pid`, and only this call waits for it, so the member is
+        // unreaped and the id names that group alone.
+        if unsafe { libc::killpg(self.leader.pid, libc::SIGKILL) } == -1 {
+            return Some(Err(io::Error::last_os_error()));
+        }
+        Some(member.wait())
+    }
+
+    /// `released` asserts that the pin reads the `git` child as reaped, that a wait for the child's
+    /// id finds no child of this process, and that the member still runs in the group of that id,
+    /// which therefore stayed in use since [`Reserved::of`]. It then calls [`Reserved::ended`] and
+    /// asserts that SIGKILL ended the member: the signal to the reserved id reached the member's
+    /// group.
+    fn released(mut self) {
+        let pid = self.leader.pid;
+        assert!(self.leader.reaped(), "the child {pid} is reaped");
+        assert_eq!(
+            waitable(pid, false),
+            None,
+            "the id {pid} names no child of this process"
+        );
+        assert!(
+            self.member
+                .as_deref()
+                .is_some_and(|member| in_group(member, pid)),
+            "the group {pid} holds the member"
+        );
+        let ended = self.ended();
+        assert!(
+            matches!(&ended, Some(Ok(status)) if status.signal() == Some(libc::SIGKILL)),
+            "a SIGKILL to the group {pid} ends its member: {ended:?}"
+        );
+    }
+}
+
+impl Drop for Reserved {
+    fn drop(&mut self) {
+        self.ended();
     }
 }
 
