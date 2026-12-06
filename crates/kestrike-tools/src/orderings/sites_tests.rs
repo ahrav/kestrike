@@ -689,7 +689,7 @@ fn a_name_longer_than_any_compiled_pattern_reads_as_a_shorter_one_does() {
 const NBSP: &str = "\u{a0}";
 
 #[test]
-fn a_gap_of_any_length_is_refused_as_no_break_spaces_and_read_as_a_comment() {
+fn each_sampled_gap_is_refused_as_no_break_spaces_and_read_as_a_comment() {
     let method = |spaces: usize| {
         format!(
             "pub(crate) fn peek(state: &AtomicU64) -> u64 {{\n    state.load{}(Ordering::Acquire)\n}}\n",
@@ -760,7 +760,7 @@ fn a_gap_of_any_length_is_refused_as_no_break_spaces_and_read_as_a_comment() {
     assert_eq!(
         ops(&method(191)),
         ["load"],
-        "a comment of 191 code points between a method's name and its group"
+        "a comment of 195 code points between a method's name and its group"
     );
     assert_eq!(ops(&method(192)), ["load"]);
     let definition = |count: usize| format!("fn/*{}*/fence() {{}}\n", commented(count));
