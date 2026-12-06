@@ -325,6 +325,12 @@ fn judged(name: &str, expected: Expected, case: &mut Case, found: &Refusal) {
             );
         }
         Expected::Owner(part, owner) => {
+            let root = Text::from_os(case.tree.root().as_os_str()).repr();
+            assert!(
+                !part.ends_with('\'') || root.starts_with('\''),
+                "{name}: the library writes the scratch path as {root}, so the runner's \
+                 temporary directory holds a single quote and no double quote"
+            );
             assert!(found.to_string().contains(part), "{name}: {found}");
             assert_eq!(*found, owner(case), "{name}");
         }
