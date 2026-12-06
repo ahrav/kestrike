@@ -3884,10 +3884,22 @@ class SubjectLists(unittest.TestCase):
             '    #[path = "../second.rs"]\n    mod b;\n}\nmod gone;\n'
             '#[cfg(kani)]\n#[path = "clock_stub.rs"]\nmod clock;\n#[cfg(not(kani))]\nmod clock;\n'
             '#[cfg(kani)]\n#[path = "alt"]\nmod shelf {\n    mod item;\n}\n'
-            '#[cfg(not(kani))]\nmod shelf {\n    mod item;\n}\nmod host;\nmod twice;\nmod joined;\n'),
+            '#[cfg(not(kani))]\nmod shelf {\n    mod item;\n}\nmod host;\nmod twice;\nmod joined;\n'
+            'mod lost;\nmod far;\nmod cut;\n'),
         # A file with no value of its own that includes one with an item that has a value.
         WALKED_SOURCE + "joined.rs": 'pub fn f() {}\ninclude!("parts.inc");\n',
         WALKED_SOURCE + "parts.inc": '#[path = "sent.rs"]\nmod sent;\n',
+        # A file that includes one which the tree lacks, under a condition, ahead of an item with a value.
+        WALKED_SOURCE + "lost.rs": (
+            '#[cfg(feature = "made")]\ninclude!("made.rs");\n#[path = "found.rs"]\nmod kept;\n'),
+        # A file that includes one under a condition that no build meets. The included file holds an item with
+        # a value.
+        WALKED_SOURCE + "cut.rs": '#[cfg(false)]\ninclude!("parts.inc");\npub fn f() {}\n',
+        # A file that includes one of another directory, which holds an item with a value and a block around
+        # one. `sent.rs` stands in both directories.
+        WALKED_SOURCE + "far.rs": 'include!("inc/parts.rs");\n',
+        WALKED_SOURCE + "inc/parts.rs": (
+            '#[path = "sent.rs"]\nmod sent;\nmod near {\n    #[path = "item.rs"]\n    mod item;\n}\n'),
         # `twice.rs` is named by a value of `host.rs` and by its name in the root file. In its block it names
         # one file twice, by a value and by the file's own name, and that file names one more the same way,
         # at a place that only its module by name leads to.
@@ -3906,8 +3918,9 @@ class SubjectLists(unittest.TestCase):
             '//! A module that no build compiles.\n#![cfg(false)]\n#[path = "third.rs"]\nmod c;\n'
             '#[path = "fourth.rs"]\nmod d;\n'),
         **{WALKED_SOURCE + name: "pub fn f() {}\n" for name in (
-            "alt/item.rs", "cafe.rs", "child.rs", "clock.rs", "clock_stub.rs", "first.rs", "fourth.rs", "ghost.rs",
-            "marked.rs", "second.rs", "sent.rs", "shelf/item.rs", "third.rs")},
+            "alt/item.rs", "cafe.rs", "child.rs", "clock.rs", "clock_stub.rs", "first.rs", "found.rs", "fourth.rs",
+            "ghost.rs", "inc/near/item.rs", "inc/sent.rs", "marked.rs", "second.rs", "sent.rs", "shelf/item.rs",
+            "third.rs")},
         WALKED_SOURCE + "marks.rs": (
             "use crate::cafe\u0301::f;\n#[proof]\nfn g() {\n    crate::cafe\u0301::f();\n}\n"),
         WALKED_SOURCE + "arms.rs": "#[proof]\nfn f() {\n    crate::macros::named::ghost::f();\n}\n",
@@ -3917,8 +3930,15 @@ class SubjectLists(unittest.TestCase):
             "    crate::gone::d::f();\n}\n"),
         WALKED_SOURCE + "clocks.rs": "use crate::clock::now;\n#[proof]\nfn f() {\n    crate::shelf::item::f();\n}\n",
         WALKED_SOURCE + "joins.rs": "#[proof]\nfn f() {\n    crate::joined::sent::f();\n}\n",
+        WALKED_SOURCE + "losses.rs": "#[proof]\nfn f() {\n    crate::lost::kept::f();\n}\n",
+        WALKED_SOURCE + "cuts.rs": "#[proof]\nfn f() {\n    crate::cut::sent::f();\n}\n",
+        WALKED_SOURCE + "fars.rs": (
+            "#[proof]\nfn f() {\n    crate::far::sent::f();\n    crate::far::near::item::f();\n}\n"),
         WALKED_SOURCE + "prose.rs": (
-            "// The harness reads crate::host\u2019s items and crate::held\u2014each of them.\n#[proof]\nfn f() {}\n"),
+            "// The harness reads crate::host\u2019s items and crate::held\u2014each of them.\n"
+            "// It cites \u201ccrate::joined\u201d, the pair crate::macros\u2014crate::gone and crate::cafe\u0301 "
+            "by its mark.\n"
+            "#[proof]\nfn f() {}\n"),
         WALKED_SOURCE + "turns.rs": (
             "use crate::twice::inner::y;\n#[proof]\nfn f() {\n    crate::twice::inner::y::deep::w::f();\n}\n"),
     }
@@ -3941,9 +3961,23 @@ class SubjectLists(unittest.TestCase):
         # An item of a file that another includes is an item of the file that includes it: `sent.rs` is the
         # module `joined::sent`, by the value in `parts.inc`.
         WALKED_SOURCE + "joins.rs": [WALKED_SOURCE + "sent.rs"],
+        # An `include!` of a file that cannot be read adds no item and takes none: no build compiles the call
+        # where the file is absent, and the item beside it still names its file by its value.
+        WALKED_SOURCE + "losses.rs": [WALKED_SOURCE + "found.rs"],
+        # An `include!` under `#[cfg(false)]` is a call of no build, so the item of its file is none of the
+        # file that holds the call: `sent.rs` is no module `cut::sent`, and the path ends at `cut.rs`.
+        WALKED_SOURCE + "cuts.rs": [WALKED_SOURCE + "cut.rs"],
+        # An included file owns its directory, as rustc reads it: a value of its item is relative to that
+        # directory and not to the one of the file that includes it, and the directory of its block stands
+        # there too.
+        WALKED_SOURCE + "fars.rs": [WALKED_SOURCE + "inc/near/item.rs", WALKED_SOURCE + "inc/sent.rs"],
         # A path written in a comment ends where its characters stop being a name, at the mark of prose
-        # behind it, though that mark stands outside ASCII.
-        WALKED_SOURCE + "prose.rs": [WALKED_SOURCE + "held.rs", WALKED_SOURCE + "host.rs"],
+        # behind it, though that mark stands outside ASCII. Such a mark is no character of a name ahead of a
+        # path either: a path starts behind a quotation mark, and a dash between two paths leaves two. A
+        # combining mark continues a name in a comment as in code, so the last path names the module of the
+        # whole word.
+        WALKED_SOURCE + "prose.rs": [WALKED_SOURCE + name for name in (
+            "gone.rs", "held.rs", "host.rs", "joined.rs", "macros.rs", "marked.rs")],
         # The chain from the module `twice` reaches `y.rs` by the value first, as `twice::inner::named`. The
         # item beside it declares the file by its name, so it is `twice::inner::y` as well. From that module
         # alone its block reaches `w.rs`, by a value and by the file's name in turn: a file that a chain
@@ -4090,8 +4124,12 @@ class SubjectLists(unittest.TestCase):
     def test_the_program_ends_with_2_where_the_script_it_loads_cannot_be_loaded(self):
         # The program takes its code view and its walk from `scripts/verify-receipts.py` beside it. A copy with
         # no such script, and one beside a script that fails on load, reads no code: each form ends with 2 and
-        # names the script, where an uncaught fault would end with 1, the status of a list that differs.
-        for name, beside in (("no script", None), ("a script that fails on load", "raise ValueError('broken')\n")):
+        # names the script, where an uncaught fault would end with 1, the status of a list that differs. A script
+        # that ends its own load, with a message or with a status, ends the program the same way: its exit with a
+        # message would be status 1 as well.
+        for name, beside in (("no script", None), ("a script that fails on load", "raise ValueError('broken')\n"),
+                             ("a script that exits on load", "import sys\nsys.exit('broken')\n"),
+                             ("a script that exits with a status on load", "raise SystemExit(7)\n")):
             for form in ("check", "write"):
                 with self.subTest(control=name, form=form), tempfile.TemporaryDirectory(prefix="kestrike-lists-") as top:
                     scripts = Path(top, "scripts")
@@ -4103,6 +4141,38 @@ class SubjectLists(unittest.TestCase):
                                           capture_output=True, text=True)
                     self.assertEqual(done.returncode, 2, done.stderr)
                     self.assertIn("subject-lists: scripts/verify-receipts.py cannot be loaded: ", done.stderr)
+                    self.assertNotIn("Traceback", done.stderr)
+
+    def test_the_program_ends_with_2_where_the_lexer_of_the_script_it_loads_cannot_be_loaded(self):
+        # `scripts/verify-receipts.py` loads its lexer, `scripts/judge-rc11.py`, at its first code view, which the
+        # program asks for only when it reads a harness. In a checkout whose script loads and whose map matches
+        # harnesses, a lexer that is absent, that fails on load, that ends its own load or that holds no
+        # `rust_lexemes` ends each form with 2 and one line that names the lexer. With the lexer in place the
+        # same checkout passes, so the status is the lexer's.
+        beside = ("subject-lists.py", "verify-receipts.py", "test-inventory.json", "rust-lane.sh")
+        for name, lexer in (("the lexer", True), ("no lexer", None),
+                            ("a lexer that fails on load", "raise ValueError('broken')\n"),
+                            ("a lexer that exits on load", "import sys\nsys.exit('broken')\n"),
+                            ("a lexer that exits with a status on load", "raise SystemExit(7)\n"),
+                            ("a lexer with no rust_lexemes", "")):
+            for form in ("check", "write"):
+                with self.subTest(control=name, form=form), contextlib.ExitStack() as stack:
+                    scripts = self.checkout(stack) / "scripts"
+                    scripts.mkdir()
+                    for script in beside:
+                        shutil.copy(ROOT / "scripts" / script, scripts)
+                    if lexer is True:
+                        shutil.copy(ROOT / "scripts/judge-rc11.py", scripts)
+                    elif lexer is not None:
+                        (scripts / "judge-rc11.py").write_text(lexer, encoding="utf-8")
+                    done = subprocess.run((sys.executable, str(scripts / "subject-lists.py"), form),
+                                          capture_output=True, text=True)
+                    if lexer is True:
+                        self.assertEqual(done.returncode, 0, done.stderr)
+                        continue
+                    self.assertEqual(done.returncode, 2, done.stderr)
+                    self.assertIn("subject-lists: scripts/judge-rc11.py, the lexer of scripts/verify-receipts.py, "
+                                  "cannot be loaded: ", done.stderr)
                     self.assertNotIn("Traceback", done.stderr)
 
     def test_a_list_path_that_is_a_link_or_leads_out_of_the_checkout_is_refused(self):

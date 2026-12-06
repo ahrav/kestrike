@@ -24,10 +24,11 @@ nested in it, a string, a byte string, a C string, the raw form of each, and a c
 literal. A brace, a comma, a semicolon and a word in one of them is no syntax.
 
 The program holds no lexer and no reading of a `mod` item of its own. It loads `scripts/verify-receipts.py`,
-which stands beside it, and takes from it the code of each text (`rust_views`, on the lexer that the judge
-of the receipts loads) and each step from a `mod` item to the files that the item names (`module_names` and
-`module_steps`, on which that script's `module_walk` takes a test ID to its file). A `mod` item is therefore
-read here as it is read there:
+which stands beside it, and with it the lexer that the script loads, `scripts/judge-rc11.py`. It takes from
+the script the code of each text (`rust_views`, on that lexer, which the judge of the receipts loads too)
+and each step from a `mod` item to the files that the item names (`module_names` and `module_steps`, on
+which that script's `module_walk` takes a test ID to its file). A `mod` item is therefore read here as it is
+read there:
 
 - An item opens a line, behind the lines of its attributes, as rustfmt writes it. An item that shares a line
   with an attribute or with the brace of the block around it is not read.
@@ -38,13 +39,16 @@ read here as it is read there:
   no module: only an item that stands in its file's top or in the inline `mod` blocks around it does.
 - An item under `#[cfg(any())]` or `#[cfg(false)]`, which no build compiles, names no file, and neither
   does an item in a block under one, nor any item of a block or a file that opens with the inner form,
-  `#![cfg(any())]` or `#![cfg(false)]`. The attribute is one of these itself: the same words inside a
-  `cfg_attr` are attributes only where its condition holds, which is not weighed, so the item below them
-  names its file.
+  `#![cfg(any())]` or `#![cfg(false)]`. A file opens with it behind a shebang line too, which rustc passes
+  over. The attribute is one of these itself: the same words inside a `cfg_attr` are attributes only where
+  its condition holds, which is not weighed, so the item below them names its file.
 - Where two or more items of one name stand in one place, as one under `#[cfg(kani)]` with a `path` value
   beside one under `#[cfg(not(kani))]` without, each names its files, and the module is all of them.
 - An item of a file that another includes with `include!("file")`, at a line's start, is an item of the
-  place that includes it.
+  place that includes it. The included file owns its directory: `mod x;` in a file included as
+  `"inc/parts.rs"` names `inc/x.rs`, and a `path` value there is relative to `inc/`. An included file that
+  the shared walk cannot read adds no item, and the file that includes it keeps its own. A call under
+  `#[cfg(any())]` or `#[cfg(false)]` is in no build, and its file adds no item either.
 - A file that the shared walk cannot read, one that is no UTF-8 or one with a block comment that its end
   cuts, declares nothing.
 
@@ -79,7 +83,9 @@ read here as it is read there:
 - Each `use` declaration of the code, from the word `use` to the next semicolon, gives the full paths of
   its tree (`a::{b, c::d as e}` gives `a::b` and `a::c::d`). Each qualified path that starts with `crate::`
   or `super::` counts wherever it stands: in the code, in a signature or a body, with or without comments
-  between its segments, and written in a comment or a literal.
+  between its segments, and written in a comment or a literal. In the words of a comment or a literal a
+  character outside ASCII that continues no identifier, as a quotation mark or a dash of prose, is read as a
+  blank: a path starts behind one, and two paths that one joins are two.
 - `crate::x` is the module `x` of the crate. A run of `super` in the block is counted from the block, whose
   parent is the file's module. In a file read whole it is counted both from the file's module and from a
   module inside the file, since such a file imports at its top and inside its harness module. A file that
@@ -123,8 +129,9 @@ the tree before the change, and the job refuses it.
 Exit 0: `write` wrote each list, or `check` found each list as `write` gives it. Exit 1: `check` prints one
 line for each list that differs. Exit 2: a call with other arguments, a map that cannot be read, an entry
 whose `listed_in` is not one path below the top of the checkout without a glob character, is a symbolic link
-or resolves to a place outside the checkout, a failed git command, or a `scripts/verify-receipts.py` that
-cannot be loaded.
+or resolves to a place outside the checkout, a failed git command, or a `scripts/verify-receipts.py` or its
+lexer, `scripts/judge-rc11.py`, that cannot be loaded: one that is absent, fails on load or ends its load with
+an exit of its own.
 """
 
 import bisect
@@ -155,12 +162,19 @@ def load_receipts():
     return module
 
 
+LOADED = "scripts/verify-receipts.py"
 try:
     RECEIPTS = load_receipts()
-except Exception as fault:  # The program reads no code without the script, whatever stops the load.
+    # The script loads its lexer at its first code view, which `lists` asks for. Loaded here, a lexer that is
+    # absent or fails on load ends the program as the script's own fault does.
+    LOADED = "scripts/judge-rc11.py, the lexer of scripts/verify-receipts.py,"
+    RECEIPTS.rust_lexer()
+# The program reads no code without the script and its lexer, whatever stops the load: a fault, or an exit of the
+# loaded file itself, whose status would stand for the program's.
+except (Exception, SystemExit) as fault:
     if __name__ != "__main__":
         raise
-    print(f"subject-lists: scripts/verify-receipts.py cannot be loaded: {fault!r}", file=sys.stderr)
+    print(f"subject-lists: {LOADED} cannot be loaded: {fault!r}", file=sys.stderr)
     sys.exit(2)
 # A `use` declaration up to its semicolon, read over masked code.
 USE = re.compile(r"\buse\s+([^;]+);")
@@ -391,7 +405,12 @@ def subjects(tree, path, text, declared):
     start, end = block or (0, len(text))
     named = [full for use in USE.findall(code[start:end]) for full in use_paths(" ".join(use.split()))]
     named += QUALIFIED.findall(code[start:end])
-    named += [found.group(1) for found in WRITTEN.finditer(text, start, end)
+    # The words of a comment or a literal hold marks of prose that code does not: a quotation mark or a dash
+    # outside ASCII is no character of a name there, so a path starts behind one and ends ahead of one. They are
+    # read over a copy of the text, of equal length, in which each character outside ASCII that continues no
+    # identifier is a blank.
+    prose = re.sub(r"[^\x00-\x7f]", lambda mark: mark[0] if ("_" + mark[0]).isidentifier() else " ", text)
+    named += [found.group(1) for found in WRITTEN.finditer(prose, start, end)
               if code[found.start()] != text[found.start()]]
     placed, rust = {}, sorted(file for file in tree if file.endswith(".rs"))
     for file, modules in declared.items():

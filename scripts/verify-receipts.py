@@ -818,8 +818,20 @@ def module_file(test, crate="*"):
 def crate_roots(source):
     """Return each crate root of the package whose sources are `source`, `lib.rs` then `main.rs`: the root file's
     text with each `include!` of a sibling file in its code replaced by that file's text, beside the directory its
-    modules resolve under. An `include!` line inside a comment or a literal stays as written. A package with a
-    library and a binary has both roots, and a directory with neither has none."""
+    modules resolve under. An `include!` line inside a comment or a literal stays as written, and so does the line
+    of a file that cannot be read: rustc refuses a build that compiles such a call, so a tree that builds holds it
+    behind a condition. The file is read by `crate_source`, the reader of the shared walk, which passes over the
+    same call, so what cannot be read is one thing in both: a file that is absent, no regular file of the crate,
+    no UTF-8, over the byte bound or cut inside a block comment, which would take each item behind the call
+    with it. A package with a library and a binary has both roots, and a directory with neither has none."""
+    def spliced(found, code):
+        if code[found.end() - 1] != ";":
+            return found[0]
+        try:
+            return crate_source(source / found[1], source.parent)[1]
+        except Unreadable:
+            return found[0]
+
     roots = []
     for name in ("lib.rs", "main.rs"):
         path = source / name
@@ -827,10 +839,7 @@ def crate_roots(source):
             text = path.read_text(encoding="utf-8")
             code = masked(text)
             include = r'^[ \t]*(?:::)?(?:core::|std::)?include!\("([^"/]+)"\);'
-            text = re.sub(
-                include,
-                lambda m, code=code: (source / m.group(1)).read_text(encoding="utf-8") if code[m.end() - 1] == ";" else m.group(0),
-                text, flags=re.M)
+            text = re.sub(include, lambda found, code=code: spliced(found, code), text, flags=re.M)
             roots.append((text, source))
     return roots
 
@@ -1291,13 +1300,15 @@ VISIBILITY = r"(?:pub(?:\([^)]*\))?\s+)?"
 
 
 BRACE = re.compile(r"[{}]")
+PARENTHESIS = re.compile(r"[()]")
 
 
-def closing(masked, opened):
-    """Return the offset past the brace that closes the one at `opened` in masked code, or None."""
+def closing(masked, opened, pair=BRACE):
+    """Return the offset past the brace that closes the one at `opened` in masked code, or None; with `pair` as
+    `PARENTHESIS`, past the parenthesis that closes the one at `opened`."""
     depth = 0
-    for brace in BRACE.finditer(masked, opened):
-        depth += 1 if brace[0] == "{" else -1
+    for brace in pair.finditer(masked, opened):
+        depth += 1 if brace[0] in "{(" else -1
         if depth == 0:
             return brace.end()
     return None
@@ -1388,14 +1399,21 @@ UNBUILT = re.compile(r"#\[\s*cfg\s*\(\s*(?:any\s*\(\s*\)|false)\s*\)\s*\]")
 # condition that no build meets.
 INNER_ATTRIBUTE = re.compile(r"\s*#\s*!\s*(" + ATTRIBUTE[1:] + ")")
 UNBUILT_INNER = re.compile(r"\[\s*cfg\s*\(\s*(?:any\s*\(\s*\)|false)\s*\)\s*\]")
+# Over masked code: a file's first line where it is a shebang, `#!` with no `[` behind it, next to it or
+# behind blank and comments, where the `[` makes the line an inner attribute.
+SHEBANG = re.compile(r"#!(?!\s*\[)[^\n]*")
 
 
 def unbuilt_scope(masked, scope):
     """Whether the scope `(start, end)` of masked code, a file's whole code or an inline `mod` block from its
     opening brace, opens with an inner attribute `#![cfg(any())]` or `#![cfg(false)]`, alone or among its other
     inner attributes: no build compiles such a module, so it declares nothing. The words of such a condition
-    inside a `cfg_attr` are an attribute only where its condition holds, which is not weighed."""
+    inside a `cfg_attr` are an attribute only where its condition holds, which is not weighed. A shebang at a
+    file's first byte is passed over, as rustc passes it over, and the file's inner attributes open behind its
+    line."""
     at = scope[0] + masked.startswith("{", scope[0])
+    if not at and (shebang := SHEBANG.match(masked)):
+        at = shebang.end()
     while found := INNER_ATTRIBUTE.match(masked, at, scope[1]):
         if UNBUILT_INNER.fullmatch(found[1]):
             return True
@@ -1424,6 +1442,9 @@ def direct_matches(masked, scope, kind, name):
 
 
 INCLUDE = r'^[ \t]*(?:(?:::)?(?:core|std)::)?include!\(\s*(?=")'
+# Over masked code: what stands between an attribute and the call it is an attribute of, blank and the call's
+# other attributes.
+ATTRIBUTES_BELOW = re.compile(rf"\s*(?:{ATTRIBUTE}\s*)*")
 # Over masked code, the word `path` and its `=` ahead of a string: a string's first character, its quote or the `r`
 # of a raw string, stays in masked code.
 PATH_VALUE = re.compile(r'\bpath\s*=\s*(?=r|")')
@@ -1450,19 +1471,31 @@ def file_scope(path, under, owner):
 def included(state, under, depth=0):
     """Yield the state of the walk in each file that the scope of `state` includes textually with `include!`,
     outside every inline `mod` block nested in the scope, and in each file such a file includes in turn, four
-    deep at most. An included file's items resolve as the items of the scope that includes it. A scope that
-    `unbuilt_scope` holds includes nothing."""
-    file, code, masked, scope, directory, base, _ = state
+    deep at most. An included file's items are items of the scope that includes it, and the file owns its
+    directory, as rustc reads it: an item without a `path` value has its file there, a block its directory
+    there, and a `path` value is relative to it, whatever the directory of the scope that includes. A scope
+    that `unbuilt_scope` holds includes nothing, and neither does a call with `#[cfg(any())]` or
+    `#[cfg(false)]` among the attributes above it, which rustc takes out of every build as it takes an item. A
+    file that cannot be read adds nothing, and the items beside the call stay those of their scope: rustc
+    refuses a build that compiles an `include!` of a file that is absent, no UTF-8 or cut inside a block
+    comment, so a tree that builds holds such a call behind a condition. A file over the byte bound or outside
+    `under` is passed over the same way, and a name that only it declares is then the name of no module."""
+    file, code, masked, scope = state[:4]
     if unbuilt_scope(masked, scope):
         return
     modules = inline_modules(masked)
     for start, end in include_sites(masked):
         if not scope[0] <= start < scope[1] or any(scope[0] <= opened < start < closed for opened, closed in modules):
             continue
+        if any(ATTRIBUTES_BELOW.fullmatch(masked, gate.end(), start) for gate in UNBUILT.finditer(masked, 0, start)):
+            continue
         named = re.compile(r'"([^"]+)"\s*\)\s*;').match(code, end)
         if named and depth < 4:
-            other, _, other_code, other_masked, strings = crate_source(file.parent / named[1], under)
-            inner = (other, other_code, other_masked, (0, len(other_masked)), directory, base, strings)
+            try:
+                other, _, other_code, other_masked, strings = crate_source(file.parent / named[1], under)
+            except Unreadable:
+                continue
+            inner = (other, other_code, other_masked, (0, len(other_masked)), other.parent, other.parent, strings)
             yield inner
             yield from included(inner, under, depth + 1)
 
@@ -1541,8 +1574,10 @@ def module_walks(root, names, under, owner=True):
     Each name is a `mod` item the scope before declares directly, itself or through a file it includes with
     `include!`: an inline block, or a file at a place that `module_steps` gives, looked up as rustc looks it up.
     The file of a plain `path` value is read whether or not it exists. The file of a value inside `cfg_attr` is
-    read where it exists, and the default place where one of its two files exists and not the other. Every
-    file read lies under `under`."""
+    read where it exists, and the default place where one of its two files exists and not the other. Each place
+    is walked under its own ownership: a file that a value inside `cfg_attr` names and that is the item's
+    default place as well is walked once as an owner of its directory and once as none. Every file read lies
+    under `under`."""
     def walk(state, names, inline):
         if not names:
             yield state[0], state[3], tuple(inline)
@@ -1552,14 +1587,13 @@ def module_walks(root, names, under, owner=True):
                 for inner, _ in places:
                     yield from walk(inner, names[1:], [*inline, names[0]])
                 continue
-            values = [path for path, _, named in places if named]
-            default = [path for path, _, named in places if not named]
+            values = [(path, owns) for path, owns, named in places if named]
+            default = [(path, owns) for path, owns, named in places if not named]
             if default:
-                values = [path for path in values if os.path.lexists(path)]
-                default = [path for path in default if os.path.lexists(path)]
-            for path in (*values, *(default if len(default) == 1 else ())):
-                yield from walk(file_scope(path, under, next(owns for place, owns, _ in places if place == path)),
-                                names[1:], [])
+                values = [place for place in values if os.path.lexists(place[0])]
+                default = [place for place in default if os.path.lexists(place[0])]
+            for path, owns in (*values, *(default if len(default) == 1 else ())):
+                yield from walk(file_scope(path, under, owns), names[1:], [])
 
     yield from walk(file_scope(root, under, owner), list(names), [])
 
@@ -1659,13 +1693,24 @@ def rule_texts():
                      if any(arrays[name][0] <= at < arrays[name][1] for name in listed))
 
 
+# Over masked code, which holds no word of a comment or a literal: the header of a fn whose first parameter is a
+# history's name, with the fn's name as group 1 and the parenthesis that opens its parameter list behind that
+# name, and the return type of a constructor behind the parenthesis that closes the list.
+CONSTRUCTOR = re.compile(r"\bfn ((?:r#)?\w+)\(\s*name: &'static str")
+RETURNS_HISTORY = re.compile(r"\s*->\s*History\b")
+
+
 @cache
 def history_names():
     """Return the quoted history names, so a history resolves by its name without a build: the string literal each
     constructor call passes first inside a `[History; N]` array that `every` or `scenarios` of `histories.rs`
     chains, read from the file its module path declares. A constructor is a fn of `histories.rs` or of a chained
-    file whose first parameter is `name: &'static str` and that returns a `History`. Text inside comments is
-    skipped, and a chained source that cannot be read is a crash."""
+    file whose first parameter is `name: &'static str` and that returns a `History`. Its parameter list runs to
+    the parenthesis that closes it, so the parentheses of a tuple parameter or of a fn pointer's type stand
+    inside it, and `History` is what follows that parenthesis and the arrow. Text inside comments and literals
+    is skipped, so the words of a header in a string are none, and a chained source that cannot be read is a
+    crash. A name is read with its `r#` where it is a raw identifier, in the header and in a call, and a name
+    with and without it is one name, as rustc takes it."""
     root = WORLD_TESTS / "histories.rs"
     masked = crate_source(root, WORLD_TESTS)[3]
     chained = {}
@@ -1676,11 +1721,15 @@ def history_names():
             raise Crash(f"histories.rs chains {path}{name}, whose module it does not declare")
         chained.setdefault(found[0], set()).add(name)
     sources = {file: crate_source(file, WORLD_TESTS) for file in [root.resolve(), *chained]}
-    constructors = {name for source in sources.values() for name in re.findall(
-        r"\bfn (\w+)\(\s*name: &'static str[^)]*\)\s*->\s*History\b", source[2])}
+    constructors = set()
+    for _, _, _, masked, _ in sources.values():
+        for header in CONSTRUCTOR.finditer(masked):
+            closed = closing(masked, header.end(1), PARENTHESIS)
+            if closed and RETURNS_HISTORY.match(masked, closed):
+                constructors.add(word_of(header[1]))
     if not constructors:
         return frozenset()
-    call = re.compile(rf"\b(?:{'|'.join(sorted(constructors))})\(\s*(?=\")")
+    call = re.compile(rf"\b(?:r#)?(?:{'|'.join(sorted(constructors))})\(\s*(?=\")")
     names = set()
     for file, arrays in chained.items():
         _, _, _, masked, strings = sources[file]
