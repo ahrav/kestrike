@@ -373,6 +373,317 @@ fn a_linked_file_that_holds_no_constant_of_the_name_asked_refuses_the_lookup() {
     assert_eq!(found, (scanned(bare.0), Ok(Some(7))));
 }
 
+/// The manifest of `p` and `p/src/layout.rs`, which holds the first declaration of `B`.
+const CRATE: [Edit; 2] = [LINKED[0], LINKED[2]];
+
+/// `library` is a `p/src/lib.rs` that declares `layout` and `linked` and gives `MIDDLE` the value
+/// `path`, whose last name is `B`.
+macro_rules! library {
+    ($path:literal) => {
+        (
+            "p/src/lib.rs",
+            concat!(
+                "mod layout;\nmod linked;\npub const MIDDLE: usize = ",
+                $path,
+                ";\n"
+            )
+            .as_bytes(),
+            Some(concat!(
+                "production\tmodule\tmod layout\nproduction\tmodule\tmod linked\n",
+                "production\titem\tpub const MIDDLE\nproduction\tvalue\tpub const MIDDLE = ",
+                $path,
+                "\n"
+            )),
+        )
+    };
+}
+
+fn entered(link: &str) -> String {
+    format!(
+        "Rust source <root>/{link}: the entry is a symbolic link to a directory, and the scan of a \
+         crate descends directories alone"
+    )
+}
+
+type Asked = Result<Option<u128>, String>;
+
+/// `asked` returns the value of `MIDDLE` in `p/src/lib.rs`, or the sentence of the lookup's
+/// refusal.
+fn asked(planted: &Planted) -> Asked {
+    stated(planted, middle(planted, LINKED_ASKED))
+}
+
+fn stated(planted: &Planted, found: Result<Option<u128>, Refusal>) -> Asked {
+    found.map_err(|refusal| {
+        assert_eq!(refusal.kind(), Kind::Refused, "{refusal:?}");
+        word(&planted.shown(refusal.sentence())).to_owned()
+    })
+}
+
+fn under(directory: &str, below: &[Edit]) -> Vec<(String, &'static [u8], Option<&'static str>)> {
+    let placed = |(name, bytes, reply): &Edit| (format!("{directory}/{name}"), *bytes, *reply);
+    below.iter().map(placed).collect()
+}
+
+/// `descended` plants `files` and asks for `MIDDLE` three times: with a link at `link` to a
+/// directory that holds `below`, first untracked and then tracked, and with a directory that
+/// holds `below` in the link's place. The link's target is `q/held` in the checkout, or a
+/// directory outside the checkout for `outside`. It returns the answer both asks of the link
+/// give, and the answer for the directory.
+fn descended(files: &[Edit], link: &str, below: &[Edit], outside: bool) -> (Asked, Asked) {
+    let planted = checkout(files, &[]);
+    let target = if outside {
+        let target = planted.cargo.with_file_name("held");
+        for (name, bytes, _) in below {
+            written(&target.join(name), bytes);
+        }
+        target
+    } else {
+        edited(&planted, &under("q/held", below));
+        planted.root.join("q/held")
+    };
+    fs::create_dir_all(&target).expect("the link's target is made");
+    let at = planted.root.join(link);
+    fs::create_dir_all(at.parent().expect("a link has a directory"))
+        .expect("the link's directory is made");
+    symlink(&target, at).expect("the link is made");
+    let untracked = asked(&planted);
+    git(&planted.root, &["add", "--", link]);
+    assert_eq!(asked(&planted), untracked, "{link}");
+    let control = checkout(files, &[]);
+    fs::create_dir_all(control.root.join(link)).expect("the directory is made");
+    edited(&control, &under(link, below));
+    (untracked, asked(&control))
+}
+
+fn nine(name: &'static str) -> Edit {
+    (name, EXTRA.1, EXTRA.2)
+}
+
+/// In each arm a build of `p` compiles a file below `p/src/linked` that holds a second `B`, so
+/// it computes `MIDDLE` as 9: `lib.rs` declares `linked`, whose file is `mod.rs` below the link
+/// or `p/src/linked.rs` beside it, and the second `B` stands in that module or in a child of it.
+/// The last arm's link leads out of the checkout. The scan refuses the link. With a directory in
+/// the link's place both declarations count and `MIDDLE` has no value.
+#[test]
+fn a_linked_directory_that_holds_a_module_its_crate_compiles_refuses_the_lookup() {
+    let beside: Edit = (
+        "p/src/linked.rs",
+        b"pub mod extra;\n",
+        Some("production\tmodule\tpub mod extra\n"),
+    );
+    let parent: Edit = (
+        "mod.rs",
+        b"pub mod inner;\n",
+        Some("production\tmodule\tpub mod inner\n"),
+    );
+    let arms: [(Vec<Edit>, Vec<Edit>, bool); 4] = [
+        (
+            vec![library!("crate::linked::B")],
+            vec![nine("mod.rs")],
+            false,
+        ),
+        (
+            vec![library!("crate::linked::extra::B"), beside],
+            vec![nine("extra.rs")],
+            false,
+        ),
+        (
+            vec![library!("crate::linked::inner::B")],
+            vec![parent, nine("inner.rs")],
+            false,
+        ),
+        (
+            vec![library!("crate::linked::B")],
+            vec![nine("mod.rs")],
+            true,
+        ),
+    ];
+    for (added, below, outside) in arms {
+        let found = descended(&with(&CRATE, &added), "p/src/linked", &below, outside);
+        let refused = Err(entered("p/src/linked"));
+        assert_eq!(found, (refused, Ok(None)), "{}", added[0].0);
+    }
+}
+
+/// In each arm a build of `p` takes `B` from `layout.rs` alone, where its value is 7. The linked
+/// directory holds a module that `lib.rs` declares and that holds `OTHER` alone, a second `B`
+/// outside the module tree (`stray.rs`), or `mod.rs` with a second `B` below `p/src/odd.rs` or
+/// below `p/tests/common`. The scan refuses the link. With a directory in the link's place
+/// `MIDDLE` is 7.
+#[test]
+fn a_linked_directory_whose_sources_add_no_declaration_refuses_the_lookup() {
+    let other: Edit = (
+        "mod.rs",
+        b"pub const OTHER: usize = 1;\n",
+        Some("production\titem\tpub const OTHER\nproduction\tvalue\tpub const OTHER = 1\n"),
+    );
+    let arms: [(Edit, &str, Edit); 4] = [
+        (library!("crate::layout::B"), "p/src/linked", other),
+        (ALONE, "p/src/linked", nine("stray.rs")),
+        (ALONE, "p/src/odd.rs", nine("mod.rs")),
+        (ALONE, "p/tests/common", nine("mod.rs")),
+    ];
+    for (library, link, below) in arms {
+        let found = descended(&with(&CRATE, &[library]), link, &[below], false);
+        assert_eq!(found, (Err(entered(link)), Ok(Some(7))), "{link}");
+    }
+}
+
+/// `notes.txt` contains a declaration of `B`, but its `.txt` extension keeps it outside the build
+/// of `p`. The scan stops at the link before listing the target directory. With a directory in
+/// the link's place `MIDDLE` is 7.
+#[test]
+fn a_linked_directory_that_holds_no_rust_source_refuses_the_lookup() {
+    let notes: [Edit; 2] = [
+        ("notes.txt", EXTRA.1, None),
+        ("deep/notes.txt", b"x\n", None),
+    ];
+    for below in [&[][..], &notes[..]] {
+        let found = descended(&with(&CRATE, &[ALONE]), "p/src/linked", below, false);
+        let refused = Err(entered("p/src/linked"));
+        assert_eq!(found, (refused, Ok(Some(7))), "{}", below.len());
+    }
+}
+
+/// Following `p/src/again` would revisit an ancestor directory. The scan stops at `p/src/again`
+/// for both tracked and untracked links. The link-free checkout resolves `MIDDLE` to 7.
+#[test]
+fn a_linked_directory_that_leads_back_above_itself_refuses_the_lookup() {
+    let files = with(&CRATE, &[ALONE]);
+    let bare = checkout(&files, &[]);
+    assert_eq!(asked(&bare), Ok(Some(7)));
+    let root = bare.root.clone();
+    let targets = [
+        root.join("p/src"),
+        root.join("p"),
+        root,
+        PathBuf::from("."),
+        PathBuf::from(".."),
+        PathBuf::from("../.."),
+    ];
+    for target in targets {
+        let planted = checkout(&files, &[]);
+        let target = match target.strip_prefix(&bare.root) {
+            Ok(below) => planted.root.join(below),
+            Err(_) => target,
+        };
+        symlink(&target, planted.root.join("p/src/again")).expect("the link is made");
+        let refused = Err(entered("p/src/again"));
+        assert_eq!(asked(&planted), refused, "{target:?}");
+        git(&planted.root, &["add", "--", "p/src/again"]);
+        assert_eq!(asked(&planted), refused, "{target:?}");
+    }
+}
+
+#[test]
+fn a_link_to_nothing_is_passed_over_beside_the_same_link_to_a_directory() {
+    let planted = checkout(&with(&CRATE, &[ALONE]), &[("p/src/gone", "nowhere")]);
+    assert_eq!(asked(&planted), Ok(Some(7)));
+    git(&planted.root, &["add", "--", "p/src/gone"]);
+    assert_eq!(asked(&planted), Ok(Some(7)));
+    fs::create_dir(planted.root.join("nowhere")).expect("the directory is made");
+    assert_eq!(asked(&planted), Err(entered("p/src/gone")));
+}
+
+/// If mode 000 on `vault` makes the metadata lookup for `p/src/linked` return `PermissionDenied`,
+/// the scan skips the link and resolves `MIDDLE` to 7 whether Git tracks the link or not. With
+/// `vault` at mode 700 the scan refuses the link. If the process can search the mode-000
+/// directory, the test skips the assertions on the mode-000 results.
+#[test]
+fn a_link_whose_status_is_denied_is_passed_over_beside_the_same_link_once_its_status_is_read() {
+    let planted = checkout(&with(&CRATE, &[ALONE]), &[("p/src/linked", "vault/held")]);
+    let vault = planted.root.join("vault");
+    fs::create_dir_all(vault.join("held")).expect("the link's target is made");
+    let mode = |mode| {
+        fs::set_permissions(&vault, fs::Permissions::from_mode(mode)).expect("the mode is set");
+    };
+    mode(0o000);
+    let status = fs::metadata(planted.root.join("p/src/linked"));
+    let denied = status.is_err_and(|error| error.kind() == io::ErrorKind::PermissionDenied);
+    let untracked = middle(&planted, LINKED_ASKED);
+    git(&planted.root, &["add", "--", "p/src/linked"]);
+    let tracked = middle(&planted, LINKED_ASKED);
+    mode(0o700);
+    if denied {
+        assert_eq!((untracked, tracked), (Ok(Some(7)), Ok(Some(7))));
+    } else {
+        eprintln!(
+            "a_link_whose_status_is_denied_is_passed_over_beside_the_same_link_once_its_status_is_read: \
+             this process searches a mode-000 directory; the denied status is not checked"
+        );
+    }
+    assert_eq!(asked(&planted), Err(entered("p/src/linked")));
+}
+
+/// The walk marks directory links as `Entry::Linked` and returns them sorted among the crate's
+/// files for a listing in either order, and the scan refuses the first failing entry by name.
+/// Invalid UTF-8 in `zeta.rs` sorts after `k_link`, so the scan reports `k_link`. Invalid UTF-8
+/// in `ahead.rs` takes precedence over `k_link`, as does the file link `extra.rs`.
+#[test]
+fn the_scan_refuses_a_linked_directory_at_its_turn_among_the_crate_s_entries() {
+    let planted = checkout(&with(&CRATE, &[ALONE]), &[]);
+    let source = planted.root.join("p/src");
+    fs::create_dir_all(planted.root.join("q/held")).expect("the links' target is made");
+    for name in ["z_link", "m_link", "k_link"] {
+        symlink(planted.root.join("q/held"), source.join(name)).expect("the link is made");
+    }
+    let expected: Vec<(String, Entry)> = [
+        ("src/k_link", Entry::Linked),
+        ("src/layout.rs", Entry::Source),
+        ("src/lib.rs", Entry::Source),
+        ("src/m_link", Entry::Linked),
+        ("src/z_link", Entry::Linked),
+    ]
+    .map(|(name, entry)| (name.to_owned(), entry))
+    .to_vec();
+    for list in [sorted, reversed] {
+        let found = walked(
+            &planted.root.join("p"),
+            list,
+            fs::DirEntry::file_type,
+            fs::metadata,
+        );
+        let found: Vec<(String, Entry)> = found
+            .expect("the walk reads the crate")
+            .into_iter()
+            .map(|(names, _, entry)| (Text::join("/", &names).to_string(), entry))
+            .collect();
+        assert_eq!(found, expected);
+    }
+    assert_eq!(asked(&planted), Err(entered("p/src/k_link")));
+    fs::write(source.join("zeta.rs"), b"// \xff\n").expect("the file is written");
+    assert_eq!(asked(&planted), Err(entered("p/src/k_link")));
+    fs::write(source.join("ahead.rs"), b"// \xff\n").expect("the file is written");
+    let undecoded = "Rust source <root>/p/src/ahead.rs: the bytes are not UTF-8 from byte 3";
+    assert_eq!(asked(&planted), Err(undecoded.to_owned()));
+    fs::remove_file(source.join("ahead.rs")).expect("the file is removed");
+    symlink(source.join("layout.rs"), source.join("extra.rs")).expect("the link is made");
+    assert_eq!(asked(&planted), Err(scanned(EXTRA.0)));
+}
+
+/// `Constants` caches successful crate scans, so reusing the same instance tests whether a
+/// refusal persists. The module below the link holds the one declaration of `B`, so a table kept
+/// from the refused scan would give no value once a directory stands in the link's place.
+#[test]
+fn a_refused_scan_of_a_linked_directory_is_not_kept_and_the_crate_read_after_it_gives_its_value() {
+    let bare: Edit = ("p/src/layout.rs", b"// x\n", Some(""));
+    let files = with(&CRATE, &[bare, library!("crate::linked::B")]);
+    let planted = checkout(&files, &[]);
+    edited(&planted, &under("q/held", &[nine("mod.rs")]));
+    let link = planted.root.join("p/src/linked");
+    symlink(planted.root.join("q/held"), &link).expect("the link is made");
+    let (mut sources, mut constants) = (planted.sources(), Constants::new());
+    let (path, name) = (planted.path(LINKED_ASKED), Text::from("MIDDLE"));
+    let first = constant(&mut sources, &mut constants, &path, &name);
+    assert_eq!(stated(&planted, first), Err(entered("p/src/linked")));
+    assert!(constants.crates.is_empty(), "{:?}", constants.crates);
+    fs::remove_file(&link).expect("the link is removed");
+    written(&link.join("mod.rs"), EXTRA.1);
+    let second = constant(&mut sources, &mut constants, &path, &name);
+    assert_eq!(second, Ok(Some(9)));
+}
+
 /// The anchor's check judges the link `p/src/extra.rs` at its target and reads the files above
 /// that target. The value of `B` in these trees is an integer literal, so the lookup resolves
 /// `B` directly in the target file. A lookup across `p` meets the same link in the crate's scan,

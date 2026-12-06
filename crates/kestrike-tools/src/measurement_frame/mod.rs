@@ -137,9 +137,9 @@
 //! found no placement, though a build can compile that file.
 //! The sizing worksheet's check requires the resolved file name of a `const` item's source to end
 //! in `.rs`. The worksheet's scan of a crate refuses an entry whose name ends in `.rs` and that is
-//! a symbolic link to a regular file, tracked or untracked. The scan stays out of a directory that
-//! is a link, so the worksheet's check leaves a source below one uncounted and reports nothing
-//! for it.
+//! a symbolic link to a regular file, tracked or untracked, and an entry that is a symbolic link
+//! to a directory, whatever stands below that directory. The scan skips a link whose target is
+//! missing or whose status lookup is denied.
 //!
 //! Resolving a Rust source builds `crates/source-anchors` for the host (`cargo build --quiet
 //! --release --message-format=json-render-diagnostics --package source-anchors --target
