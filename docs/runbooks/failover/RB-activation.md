@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 14 |
+| Revision | 15 |
 | Status | DRAFT |
 | Outcome | Every condition of activation that no code enforces is confirmed and recorded before the change that opens the production gate, or that gives an ungated pairing write a caller outside the zone loop's actuation (step 8), ships; or the gate stays closed and no such caller ships. |
 | Applies to / excludes | The change that gives `HostGate`, `StandbyGate` and `OperatorRelease` a production constructor, ships an owner process and its supervisor, and lets the reconciler service actuate; and a change that gives an ungated pairing write a caller outside the zone loop's actuation, an operator's retire command among them. The ungated pairing writes are the four that take no gate and take a volume and a shard from their caller as separate inputs: `Reconciler::retire`, `Reconciler::retire_spare`, `Reconciler::add_spare` and `Reconciler::create_shard` (step 8). Excludes the readiness gates of `verification/readiness/failover.json`, which `bash scripts/tool.sh readiness judge` judges through `judge` of `crates/kestrike-tools/src/readiness/receipt.rs`. |
@@ -315,7 +315,7 @@ and approvals.
 ### Step 9: Serving duties hold a capture policy, a roll cap and the request intake
 
 - **Effect:** READ-ONLY
-- **Precondition:** the change ships an owner process.
+- **Precondition:** the change ships an owner process, or opens a production gate of a sealed kind.
 - **Target proof:** each place of the change that builds an owner process's serving duties (`Duties::new`,
   `host/duties.rs`), with the builder calls behind it, and each place of the change that calls the cold fallback.
 - **Action:** confirm that every such place builds the duties through `Duties::capturing`, `Duties::rolling` and
@@ -361,8 +361,9 @@ and approvals.
     failed sample, and a sample below that highest one, starts no count and shows no expiry, and nothing is rebased;
     while samples keep failing no count starts or advances and no finite time to a held exit holds. The bound
     assumes faithful monotonic readings: a single false forward reading raises the highest sample, so every lower
-    reading after it starts no count and shows no expiry until the clock passes that reading, and that reading
-    itself counts every older stamp from its own value. The terminals the tick picked apply first, so a terminal
+    reading after it starts no count and shows no expiry until the clock reaches that reading, and a check in a
+    drained tick that takes that reading compares every older stamp with it, while a check in any other tick
+    compares none. The terminals the tick picked apply first, so a terminal
     delivered in that tick wins. No finite time to a held exit holds without drained ticks and progress of the
     clock: not while every tick skips its pick, its pick returns a completion, a stale one among them, or its driver
     does not state the queue empty. A driver that states nothing reads no expiry, the measurement cell's capped
