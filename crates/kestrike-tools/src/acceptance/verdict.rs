@@ -64,14 +64,7 @@ fn holds(container: &Value, id: &Text, what: &str) -> Result<bool, Refusal> {
 }
 
 fn member_object<'a>(holder: &'a Object, key: &str, what: &str) -> Result<&'a Object, Refusal> {
-    match member(holder, key, what)? {
-        Value::Object(found) => Ok(found),
-        other => Err(fault(
-            &format!("{key} of the {what}"),
-            "is no object",
-            other,
-        )),
-    }
+    object(member(holder, key, what)?, &format!("{key} of the {what}"))
 }
 
 fn member_items<'a>(
@@ -202,14 +195,10 @@ pub fn lane_verdict(
     }
     let identity = Value::Object(identity);
     let at = match lane.get("blocked") {
-        None => None,
-        Some(Value::Object(blocked)) => blocked.get_text(record_id),
-        Some(blocked) => {
-            if holds(blocked, record_id, "lane's blocked")? {
-                return Err(fault("lane's blocked", "is no object", blocked));
-            }
-            None
+        Some(blocked) if holds(blocked, record_id, "lane's blocked")? => {
+            object(blocked, "lane's blocked")?.get_text(record_id)
         }
+        _ => None,
     };
     if let Some(at) = at {
         let values = withheld(object(at, "record's blocked")?)?;

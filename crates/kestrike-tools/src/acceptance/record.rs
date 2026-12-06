@@ -229,7 +229,7 @@ fn set_of<'v>(value: &'v Value, what: &str) -> Result<Cow<'v, [Value]>, Refusal>
     Ok(items)
 }
 
-fn members<'v>(value: &'v Value, what: &str) -> Result<Cow<'v, [Value]>, Refusal> {
+pub(super) fn members<'v>(value: &'v Value, what: &str) -> Result<Cow<'v, [Value]>, Refusal> {
     iterated(value).ok_or_else(|| {
         Refusal::fault(text!(
             "the acceptance check iterates ",
@@ -246,7 +246,7 @@ fn holds(members: &[Value], value: &Value) -> bool {
 /// `needle in haystack`: a key of an object, a member of an array by [`same`], or a substring of a
 /// text. An array or object needle in an object haystack, a non-text needle in a text haystack, and
 /// a haystack of another kind each return a fault; `what` names the haystack.
-fn search(needle: &Value, haystack: &Value, what: &str) -> Result<bool, Refusal> {
+pub(super) fn search(needle: &Value, haystack: &Value, what: &str) -> Result<bool, Refusal> {
     match (haystack, needle) {
         (Value::Object(_), Value::Array(_) | Value::Object(_)) => Err(Refusal::fault(text!(
             "the acceptance check looks up an array or an object among the keys of ",
@@ -282,7 +282,7 @@ pub(super) fn word(word: &str) -> Value {
     Value::String(Text::from(word))
 }
 
-fn listed<'a>(words: impl IntoIterator<Item = &'a str>) -> String {
+pub(super) fn listed<'a>(words: impl IntoIterator<Item = &'a str>) -> String {
     repr(&Value::Array(words.into_iter().map(word).collect()))
 }
 
