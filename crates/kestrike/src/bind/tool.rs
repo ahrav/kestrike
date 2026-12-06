@@ -671,14 +671,64 @@ fn refused(sent: &io::Result<()>) -> bool {
     matches!(sent, Err(error) if error.raw_os_error() != Some(libc::ESRCH))
 }
 
+/// One argument slot of a raw system call: the machine word Linux reads
+/// from each argument register on the workspace's targets.
+pub(super) type Word = libc::c_long;
+
+// An address passes as a `Word` by an `as` cast, which keeps every bit
+// where the two types have one width.
+const _: () = assert!(size_of::<usize>() == size_of::<Word>());
+
+/// `raw` passes `number` and the six `c_long` words in order to the
+/// variadic `syscall` wrapper, and returns the call's value, or -1 with the
+/// thread's last error set.
+///
+/// A Linux system call handler reads only the parameters it declares. An
+/// entry observer such as a seccomp filter sees all six words, so each
+/// binder call fills the slots its handler leaves unread with zero.
+///
+/// # Safety
+///
+/// The caller must supply each argument in the form `number` requires: a
+/// descriptor the caller holds open across the call, a value, 0 for a null
+/// pointer that `number` reads as absent, or an address. Each address the
+/// kernel reads or writes through, whether a word or an integer stored in
+/// memory the call reads, is a pointer's `expose_provenance`, cast to
+/// `Word` for a word. For each address, the caller must permit every read
+/// and write the call performs through the original pointer. That memory,
+/// and each range the kernel reaches through an address stored in it, stays
+/// valid for every access the call starts, including accesses after `raw`
+/// returns. Each byte the call writes, a partial write on an error
+/// included, leaves each live Rust value valid for its type. `number` names
+/// a call that either ends the process or returns at most once, to its
+/// caller on the calling thread. A handler, callback or later kernel action
+/// that the call registers must be safe at each time it runs. The call's
+/// effect must leave each descriptor, mapping and thread that Rust code
+/// owns as that code expects.
+pub(super) unsafe fn raw(number: libc::c_long, words: [Word; 6]) -> libc::c_long {
+    let [first, second, third, fourth, fifth, sixth] = words;
+    // SAFETY: the signature fixes one `c_long` for each of the six argument
+    // slots the wrapper reads after `number`. The caller's contract covers
+    // what the call reads and writes through the words.
+    unsafe { libc::syscall(number, first, second, third, fourth, fifth, sixth) }
+}
+
 /// A descriptor of the process that holds `child`'s PID at the call, which
 /// `poll` reports readable once that process has exited. `pidfd_open` needs
 /// Linux 5.3 or later.
-fn pidfd(child: &Child) -> io::Result<OwnedFd> {
+///
+/// # Errors
+///
+/// `pidfd` returns `pidfd_open` errors unchanged, including `ESRCH` when no
+/// process holds the PID. If the PID does not fit in `pid_t` or the
+/// descriptor does not fit in `RawFd`, `pidfd` returns an error with no OS
+/// error code.
+pub(super) fn pidfd(child: &Child) -> io::Result<OwnedFd> {
     let pid = libc::pid_t::try_from(child.id()).map_err(io::Error::other)?;
-    // SAFETY: `pidfd_open` takes a PID and flags by value and touches no
-    // memory.
-    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+    // SAFETY: `pidfd_open` takes both arguments by value: the PID and zero
+    // flags. On success, `pidfd_open` returns a new descriptor that this
+    // function owns.
+    let fd = unsafe { raw(libc::SYS_pidfd_open, [Word::from(pid), 0, 0, 0, 0, 0]) };
     let refused = (fd < 0).then(io::Error::last_os_error);
     #[cfg(test)]
     record(Act::Open {
@@ -693,22 +743,33 @@ fn pidfd(child: &Child) -> io::Result<OwnedFd> {
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
+/// `signal` sends `SIGKILL` to the process that `descriptor` names. Success
+/// means the kernel accepted the signal. [`wait`] observes the process's
+/// exit and reaps it. The send by PID is [`kill_by_pid`].
 /// `pidfd_send_signal` needs Linux 5.1 or later, below the 5.3 that
 /// `pidfd_open` needs.
-fn signal(descriptor: &OwnedFd) -> io::Result<()> {
+///
+/// # Errors
+///
+/// The error `pidfd_send_signal` reports.
+pub(super) fn signal(descriptor: &OwnedFd) -> io::Result<()> {
     #[cfg(test)]
     record(Act::Signal(By::Descriptor));
-    // SAFETY: `pidfd_send_signal` takes the descriptor, the signal and the
-    // flags by value and a null `siginfo_t` pointer, which it reads as
-    // absent. `descriptor` is a PID file descriptor the caller owns across
-    // the call.
+    // SAFETY: `pidfd_send_signal` takes each argument by value: the
+    // descriptor, the signal, a null `info` pointer, which it reads as
+    // absent, and zero flags. The borrow keeps `descriptor` open across the
+    // call, and the signal goes to the process `descriptor` names.
     let sent = unsafe {
-        libc::syscall(
+        raw(
             libc::SYS_pidfd_send_signal,
-            descriptor.as_raw_fd(),
-            libc::SIGKILL,
-            std::ptr::null::<libc::siginfo_t>(),
-            0,
+            [
+                Word::from(descriptor.as_raw_fd()),
+                Word::from(libc::SIGKILL),
+                0,
+                0,
+                0,
+                0,
+            ],
         )
     };
     if sent < 0 {

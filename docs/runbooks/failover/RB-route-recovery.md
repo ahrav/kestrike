@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 22 |
+| Revision | 25 |
 | Status | DRAFT |
 | Outcome | The operator knows what the recovery alarm means and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `replacement-held` and `volume-unnamed` name their procedures directly. An owner entry that reads `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch` or `slot-unreadable` fires no row of this guide; [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported) routes it. An owner entry that reads `other-device` or `blank-device` fires no row either; [its section below](#an-owner-entry-that-reads-entriesmetadata-other-device-or-blank-device) routes it. An owner entry with `entries.metadata` `unloadable` that RB-blocker's step 3 sends to the row `load-refused` enters at that row. |
@@ -137,10 +137,16 @@ RB-blocker describes), so the entry reads the same label cold and warm, and neit
 `load-refused` arises for it. The one exception is the root of a longer
 unit on a sealed area that the paragraph above names: a cold attach reads it whole and refuses, a warm attach on a
 shard of shared reach reads it as invalid, and a warm attach on a shard of single reach whose two nominal slots read
-invalid reads it whole and refuses as the cold attach does. Its bring-up parks with a retirement request while its serving machine stands:
-`entries.serving` reads a state other than `withdrawn` or `closed`, and the shard's row reads `RetirementRequested`. A
-bring-up whose authority withdrew with no flip request, or closed, holds with no request, and the tenure that next
-attaches the volume raises it. Open RB-blocker at step 1 for the shard the same way: its step M1 tells the two
+invalid reads it whole and refuses as the cold attach does. On a shard of single reach (`Instance` or `Attached`) a bring-up whose authority stands ends as a fault
+with no retirement request, since the record names no spare. Which entry of that bring-up reaches the host report is the supervisor's, which
+ships on no tree, as RB-blocker's section states for every bring-up that parked, held or faulted: where its end is
+published the entry reads `entries.ended` `fault` beside the label with `entries.flip` false, and a report with no
+such entry shows nothing either way. Open RB-blocker at step 1 the same way. On a shard of
+shared reach a bring-up whose serving machine stands parks with a retirement request:
+`entries.serving` reads a state other than `withdrawn` or `closed`, and the shard's row reads `RetirementRequested`. On
+either reach a bring-up whose authority withdrew with no flip request, or closed, holds with no request. On a shard
+of shared reach the tenure that next attaches the volume raises it; on a shard of single reach that tenure ends as
+the fault above while its authority stands, and raises none. Open RB-blocker at step 1 for the shard the same way: its step M1 tells the two
 apart, and its step M3 serves a request that stands through [RB-retirement](RB-retirement.md). A root of this
 build's sealed encoding (`0x8005`) on a device whose attach now admits it as atomic reads `foreign-format` too,
 and an attach that admits the device as sealed reads it again: step M1 holds such an entry, and one whose root
@@ -152,7 +158,8 @@ two format IDs; on a sealed area the label also reads for a root of this version
 or at a longer layout's slot B position, whose crc matched. On a shard of shared reach a warm attach's root gate
 does not refuse on it and goes on to its load. On a shard of single reach a warm attach refuses on it at the two
 nominal slots under no label or a pending label, and under a committed label where neither nominal slot holds a
-valid root; two valid roots of two format IDs under a committed label read `other-device`. Where its two nominal
+valid root; two valid roots of two format IDs under a committed label read `other-device`. Under a committed label
+the warm attach goes on to its load where a valid nominal root carries the label's format ID. Where its two nominal
 slots read invalid on a sealed area, the warm attach reads slot A's longer root where slot A's header records
 one. A whole root there sends one probe to slot B at that layout's offset, and the gate decides the pair again;
 with no longer root held, or one that decodes invalid, the attach reads the longer layouts' slot B positions as
