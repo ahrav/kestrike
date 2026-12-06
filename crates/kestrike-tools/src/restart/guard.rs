@@ -421,6 +421,9 @@ fn a_profile_name_has_one_to_three_parts_of_digits_alone() {
         "default_1_x_2.profraw",
         "default__0_2.profraw",
         "default_x_0_2.profraw",
+        "default_x.profraw",
+        "default_1_x.profraw",
+        "default_x_0.profraw",
         "default_٣_0_2.profraw",
     ];
     for name in &refused {
