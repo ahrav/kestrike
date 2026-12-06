@@ -2633,10 +2633,7 @@ fn a_wait_through_a_descriptor_leaves_the_exit_status() {
         let (read, _) =
             recorded(&root, Path::new(&stat), 4096).expect("premise: `/proc` shows the child");
         let read = String::from_utf8_lossy(&read);
-        if read
-            .rsplit_once(") ")
-            .is_some_and(|(_, state)| state.starts_with('Z'))
-        {
+        if ended(&read) {
             break;
         }
         assert!(
