@@ -676,15 +676,16 @@ and approvals.
   process the record lists, by its digest, the daemon starts before the cache's process, each of the three reads
   passes on each host for each distinct set of reader inputs, the owner reader's own fresh trusted reading behind
   its construction is observed on each host for each owner process, no wider than the contract's maximum
-  uncertainty and behind a monotonic sample, the record lists every owner process of each listed host, the scale
-  each owner process passes to its reader equals its own contract's scale, and every owner process that writes or
-  can recover a shard's saved state configures one clock contract, the one the shard's retained checkpoints and
-  suffixes were written under and its retained expiry pairs were first formed under, whose scale its host's time
-  source follows and the time source of each host that wrote the retained state followed while a carried pair was
-  formed, and each contract's rate-error bound is shown by the source its provenance names and each daemon's
-  declared error bound and drift rate by a source of their own, or the record holds the maintainers' decision to
-  accept late service under a stated clock-fault budget; a pass of the three reads is a necessary condition of a
-  trusted reading and no more.
+  uncertainty and behind a monotonic sample, the record lists every owner process of each listed host, the
+  deployment's evidence binds each owner reader's paths to the daemon's segment and the hypervisor's device, the
+  scale each owner process passes to its reader equals its own contract's scale, and every owner process that
+  writes or can recover a shard's saved state configures one clock contract, the one the shard's retained
+  checkpoints and suffixes were written under and its retained expiry pairs were first formed under, whose scale
+  its host's time source follows and the time source of each host that wrote the retained state followed while a
+  carried pair was formed, and each contract's rate-error bound is shown by the source its provenance names and
+  each daemon's declared error bound and drift rate by a source of their own, or the record holds the
+  maintainers' decision to accept late service under a stated clock-fault budget; a pass of the three reads is a
+  necessary condition of a trusted reading and no more.
 - **Timeout:** read 3 waits for the probe reader's trusted verdict up to a bound the change names, counted from
   the probe's start across every attempt: `TBD - BLOCKS EXECUTION`; a wait that reaches the bound with no such
   verdict fails the read. On an AArch64 host the probe takes one reading and waits for none: at this revision no
@@ -698,16 +699,17 @@ and approvals.
   its launch record binds; the daemon starts after the cache's process; the owner reader's own fresh trusted
   reading behind its construction cannot be observed; that reading is wider than the contract's maximum
   uncertainty, no monotonic sample stands ahead of it, or its bounds cannot be observed; a listed host runs an
-  owner process that the record does not list; the scale an owner process passes to its reader differs from its
-  own contract's scale; two owner processes that write or can recover one shard configure different clock
-  contracts, the contract a retained checkpoint or suffix was written under cannot be shown or differs from the
-  recovering owner process's, the contract a retained expiry pair was first formed under cannot be shown or
-  differs from the recovering owner process's, the time source of a host that wrote the retained state did not
-  follow that contract's scale while a carried pair was formed or cannot be shown, or a host's time source does
-  not follow the scale of a contract its owner processes configure or cannot be read; no source shows a
-  contract's rate-error bound, or the error bound and the drift rate a host's daemon declares, and the record
-  holds no decision of the maintainers to accept late service under a stated clock-fault budget; or a read fails
-  or reads blocked: the gate stays closed.
+  owner process that the record does not list; the deployment's evidence that binds an owner reader's paths to
+  the daemon's segment and the hypervisor's device is missing or does not bind them; the scale an owner process
+  passes to its reader differs from its own contract's scale; two owner processes that write or can recover one
+  shard configure different clock contracts, the contract a retained checkpoint or suffix was written under
+  cannot be shown or differs from the recovering owner process's, the contract a retained expiry pair was first
+  formed under cannot be shown or differs from the recovering owner process's, the time source of a host that
+  wrote the retained state did not follow that contract's scale while a carried pair was formed or cannot be
+  shown, or a host's time source does not follow the scale of a contract its owner processes configure or cannot
+  be read; no source shows a contract's rate-error bound, or the error bound and the drift rate a host's daemon
+  declares, and the record holds no decision of the maintainers to accept late service under a stated clock-fault
+  budget; or a read fails or reads blocked: the gate stays closed.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** for each host its architecture; the daemon's package, version and build, or the words that no
