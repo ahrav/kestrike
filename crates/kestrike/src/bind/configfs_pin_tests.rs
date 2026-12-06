@@ -189,6 +189,74 @@ fn an_alias_that_reaches_another_directory_than_the_held_one_refuses() {
     );
 }
 
+fn live_pins(fixture: &Fixture) -> i32 {
+    if let Err(refused) = own_user_namespace(libc::CLONE_NEWNS) {
+        return refused;
+    }
+    let (config, decoy) = (fixture.root.join("config"), fixture.root.join("decoy"));
+    let none = Path::new("none");
+    if !mounted(none, &config, c"tmpfs", 0) || !mounted(&config, &decoy, c"", libc::MS_BIND) {
+        return NO_MOUNT;
+    }
+    let held = fs::File::open(&config).unwrap();
+    let info = fs::read_to_string(format!("/proc/self/fdinfo/{}", held.as_raw_fd())).unwrap();
+    let id = (info.lines())
+        .find_map(|line| line.strip_prefix("mnt_id:\t"))
+        .expect("premise: procfs reports the descriptor's mount ID");
+    drop(held);
+    let table = format!(
+        "20 20 0:20 / / rw - xfs /dev/nvme0n1p1 rw\n21 21 0:21 / /sys rw - sysfs sysfs rw\n\
+         22 22 0:22 / /sys/kernel/config rw - tmpfs tmpfs rw\n\
+         {id} {id} 0:23 / /config rw - configfs configfs rw\n"
+    );
+    fs::write(fixture.host.proc.join("thread-self/mountinfo"), table).unwrap();
+    let live = Host {
+        file_nodes: false,
+        ..fixture.host.clone()
+    };
+    if live.check_unused("nvme1n1").map(drop) == REFUSED {
+        return PIN_REFUSED;
+    }
+    // SAFETY: `gettid` takes no argument.
+    let descriptors = format!("/proc/self/task/{}/fd", unsafe { libc::gettid() });
+    let descriptors = Path::new(&descriptors);
+    if !mounted(none, descriptors, c"tmpfs", 0) {
+        return NO_MOUNT;
+    }
+    for descriptor in 0..DESCRIPTORS {
+        symlink(&decoy, descriptors.join(descriptor.to_string())).unwrap();
+    }
+    match live.check_unused("nvme1n1").map(drop) == REFUSED {
+        true => 0,
+        false => ANSWERED,
+    }
+}
+
+#[test]
+fn a_pin_whose_alias_reaches_the_held_directory_on_another_mount_refuses_by_statx() {
+    exact_child::run(
+        "bind::configfs_pin_tests::a_pin_whose_alias_reaches_the_held_directory_on_another_mount_refuses_by_statx",
+        CHILD_DEADLINE,
+        || {
+            let fixture = Fixture::new(4096);
+            fs::create_dir_all(fixture.root.join("config")).unwrap();
+            fs::create_dir_all(fixture.root.join("decoy")).unwrap();
+            match in_a_copy(|| live_pins(&fixture)) {
+                0 => {}
+                PIN_REFUSED => panic!(
+                    "premise: the pin of a mount's root whose ID its configfs record carries, \
+                     read by statx, passes while each alias reaches the held descriptor"
+                ),
+                ANSWERED => panic!(
+                    "each alias reaches a bind of the held mount, of equal device and inode \
+                     and another mount ID, and the pin passed"
+                ),
+                code => panic!("the copy exited {code}"),
+            }
+        },
+    );
+}
+
 const TABLE: &str =
     "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\nconfigfs /config configfs rw 0 0\n";
 
