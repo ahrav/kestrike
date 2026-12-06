@@ -727,8 +727,10 @@ impl<'t> Members<'t> {
             .checked_sub(1)
             .is_some_and(|dollar| self.dollar(dollar))
             && self.bracket(body) == Some(Bracket::Parenthesis);
-        let operator =
-            |at: usize| matches!(self.sign(at), Some("*" | "+" | "?")) && !self.touches(at, "=");
+        let operator = |at: usize| match self.sign(at) {
+            Some("*" | "+") => !self.touches(at, "="),
+            sign => sign == Some("?"),
+        };
         let found = (body + 1..=body + 4).find(|&at| operator(at))?;
         let signs = (body + 1..found).all(|at| self.sign(at).is_some());
         (repetition && (signs || found == body + 2)).then_some(found)
@@ -751,17 +753,14 @@ impl<'t> Members<'t> {
     }
 
     /// Whether a macro fragment stands in the qualifier of the path whose `::` is at `colons`: among
-    /// the names, `::`, fragments and repetitions that run up to that `::`, or in the angle list that
-    /// closes directly ahead of it.
+    /// the segments that `::` joins up to that `::`, each a name, a fragment's name, a repetition or
+    /// an angle list that closes there.
     fn built(&self, colons: usize) -> bool {
         let mut at = colons;
-        while let Some(before) = at.checked_sub(1) {
-            if self.dollar(before) {
-                return true;
-            }
-            if self.sign(before) == Some(">") {
+        while let Some(last) = at.checked_sub(1) {
+            if self.sign(last) == Some(">") {
                 let mut depth = 0_usize;
-                let open = (0..=before).rev().find(|&here| {
+                let open = (0..=last).rev().find(|&here| {
                     match self.sign(here) {
                         Some(">") => depth += 1,
                         Some("<") => depth = depth.saturating_sub(1),
@@ -769,18 +768,18 @@ impl<'t> Members<'t> {
                     }
                     depth == 0
                 });
-                return (open.unwrap_or(0)..before).any(|here| self.dollar(here));
+                return (open.unwrap_or(0)..last).any(|here| self.dollar(here));
             }
-            let body = self.bracket(before) == Some(Bracket::Parenthesis)
-                && before.checked_sub(1).and_then(|dollar| self.sign(dollar)) == Some("$");
-            let part = self.ident(before).is_some()
-                || matches!(self.sign(before), Some("::" | "$"))
-                || self.expands(before)
-                || body;
-            if !part {
+            if self.expands(last) {
+                return true;
+            }
+            let joined = last
+                .checked_sub(1)
+                .filter(|&path| self.ident(last).is_some() && self.sign(path) == Some("::"));
+            let Some(path) = joined else {
                 return false;
-            }
-            at = before;
+            };
+            at = path;
         }
         false
     }
@@ -1264,7 +1263,8 @@ impl<'t> Table<'t> {
 
     /// Whether the group at `holder` is a macro invocation's input: it follows `!` and an identifier
     /// other than `_`, where a keyword of [`KEYWORDS`] counts as one behind `$`, or it follows `!` and
-    /// the operator of a macro repetition, which may stand for the macro's name.
+    /// the operator of a macro repetition, which may stand for the macro's name. The operator stands
+    /// directly behind the repetition's body or behind its one-entry separator.
     fn input(&self, holder: usize) -> bool {
         let bang = self
             .before(holder)
@@ -1272,9 +1272,12 @@ impl<'t> Table<'t> {
         bang.and_then(|bang| self.before(bang)).is_some_and(|head| {
             let plain = KEYWORDS.iter().any(|word| self.keyword(head, word))
                 && self.before(head).and_then(|at| self.sign(at)) != Some("$");
-            let body = self.before(head);
+            let ahead = self.before(head);
+            let separated = ahead
+                .filter(|&separator| !matches!(self.sign(separator), Some("*" | "+" | "?")))
+                .and_then(|separator| self.before(separator));
             let repetition = matches!(self.sign(head), Some("*" | "+" | "?"))
-                && [body, body.and_then(|separator| self.before(separator))]
+                && [ahead, separated]
                     .iter()
                     .any(|body| body.is_some_and(|body| self.repeated(body)));
             (self.ident(head).is_some_and(|name| name != "_") && !plain) || repetition

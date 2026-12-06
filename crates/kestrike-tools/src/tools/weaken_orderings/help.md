@@ -237,7 +237,9 @@ a path to the constant `NAME` with a fragment or a repetition anywhere
 in its qualifier (`$any::NAME`, `$($q)?::NAME`, `<$t>::NAME`) leaves
 `NAME` unread, and `S::$any`, or such a path to a fragment, leaves
 every constant of the file unread. Write the
-mention out. A matcher's tokens, the group ahead of an arm's `=>` in a
+mention out. A qualifier whose fragment stands ahead of a generic list
+(`$q::<u8>::NAME`) and a `::` inside a repetition's body
+(`$($s::)?NAME`) are not read as mentions. A matcher's tokens, the group ahead of an arm's `=>` in a
 `macro_rules!` definition, are matched and not emitted, so a path a
 fragment builds there is no mention and a literal there no candidate.
 

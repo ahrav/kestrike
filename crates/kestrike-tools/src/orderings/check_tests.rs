@@ -602,6 +602,34 @@ fn a_rooted_fence_row_deletes_the_whole_path() {
     );
 }
 
+/// An ordering in a repetition's body of a fence call's group belongs to the fence, so the call is
+/// one site and the checker accepts a row that deletes the call. An ordering in a nested call's group
+/// is a second site, so the checker refuses the row whose `find` matches the enclosing fence call.
+#[test]
+fn a_fence_row_over_a_repeated_argument_holds_one_site() {
+    let planted = |call: &str| -> Plants<'static> {
+        let fields = [("find", string(call)), ("replace", string(""))];
+        let extra = format!("fn extra() {{\n    {call}\n}}\n\n{ANCHOR}");
+        vec![
+            (FILL, text(source(FILL, ANCHOR, &extra))),
+            (
+                CATALOG,
+                text(catalog_with(|catalog| {
+                    rows(catalog).push(planted_row(&fields))
+                })),
+            ),
+        ]
+    };
+    accepted(planted(
+        "std::sync::atomic::fence($(Ordering::SeqCst $tail)?);",
+    ));
+    refused(
+        planted("std::sync::atomic::fence(order(Ordering::SeqCst));"),
+        "find",
+        "planted: its find holds 2 sites",
+    );
+}
+
 #[test]
 fn an_ordering_inside_a_comment_or_a_test_item_is_no_site() {
     let peek = format!(
