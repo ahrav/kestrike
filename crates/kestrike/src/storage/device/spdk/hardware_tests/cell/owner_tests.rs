@@ -8341,7 +8341,7 @@ fn an_owner_file_whose_device_directory_stands_absent_opens_cold_as_unauthorized
     stop(&mut rig, tenure).unwrap();
 }
 
-/// `open` and `zero` report `state-directory` when either directory resolves at or inside the other through a linked ancestor or the state path holds a dangling link. Both preserve the session count, the driver stops and the medium, and leave the rig detached. A sibling state directory opens cold.
+/// `open` and `zero` report `state-directory` when either directory resolves at or inside the other through a linked ancestor or the state path holds a dangling link. Both preserve the session count, the driver stops and the medium, and leave the rig detached. A sibling state directory opens cold. Under the bound admission, a final device-directory link that loops refuses the open and the zeroing with `device-directory` and the reason `view FilesystemLoop`.
 #[test]
 fn an_open_and_a_zeroing_refuse_a_state_directory_that_overlaps_the_device_directory_through_a_link()
  {
@@ -8395,6 +8395,34 @@ fn an_open_and_a_zeroing_refuse_a_state_directory_that_overlaps_the_device_direc
     let (record, tenure) = opened(&mut rig, &other, &storages);
     assert_eq!((record.open, record.fallback), (Opened::Cold, false));
     stop(&mut rig, tenure).unwrap();
+
+    let looping = scratch.path().join("looping");
+    std::os::unix::fs::symlink(&looping, &looping).unwrap();
+    rig.device_path = looping.clone();
+    rig.admission = Some(Box::new(|dir: &std::path::Path| {
+        let mirrored = |path: &std::path::Path| {
+            let caller = match path.strip_prefix("/proc/1") {
+                Ok(rest) if rest == std::path::Path::new("ns/mnt") => {
+                    std::path::PathBuf::from("/proc/thread-self/ns/mnt")
+                }
+                Ok(rest) => match rest.strip_prefix("root") {
+                    Ok(rooted) => std::path::Path::new("/").join(rooted),
+                    Err(_) => path.to_owned(),
+                },
+                Err(_) => path.to_owned(),
+            };
+            super::device::viewed(&caller)
+        };
+        super::device::admitted_device_dir(dir, own_uid(), &mirrored).map(drop)
+    }));
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, &other, &shape(), &storages, &mut || Ok(()));
+    assert!(tenure.is_none());
+    let read = (record.reason_code.as_str(), record.reason.as_deref());
+    assert_eq!(read, ("device-directory", Some("view FilesystemLoop")));
+    let cut = zero(&mut rig, &other, &shape()).unwrap_err();
+    assert_eq!(cut.what, "device-directory view FilesystemLoop");
+    assert!(std::fs::symlink_metadata(&looping).unwrap().is_symlink());
 }
 
 fn staged_mode(path: &std::path::Path) -> Option<u32> {
