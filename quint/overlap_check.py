@@ -15,7 +15,7 @@ The `lock` case of a configuration checks that N commits only while F holds no l
 case searches one step past `BOUND` under `WATCH` `every`, which takes every step an unmutated case takes, so no
 history of such a case is longer than the longest of `every`; a mutant keeps every action's cap, so the same caps
 bound its histories. Each `bound` case declares its search's depth, the steps of the longest history of `every`
-(`LONGEST`) and the initial state, which fails a search that stops counting steps or drops a step `every` takes.
+(`LONGEST`) and the initial state, so a search whose longest history has another length fails its case.
 Each target and control case sets `WATCH` to the one target or control
 it searches; each `end` case, the mutant ones included, sets it to `END_WATCH`, `H1`, whose oracle records F's genuine
 naming sends that `endBounded` reads; each `lock` case to `none`. A reach of a target case must hold more states than
