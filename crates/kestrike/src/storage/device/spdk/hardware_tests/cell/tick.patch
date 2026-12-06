@@ -1,0 +1,16 @@
+diff --git a/crates/kestrike/src/storage/volume/warm.rs b/crates/kestrike/src/storage/volume/warm.rs
+index 97ea7360..62027912 100644
+--- a/crates/kestrike/src/storage/volume/warm.rs
++++ b/crates/kestrike/src/storage/volume/warm.rs
+@@ -323,3 +323,10 @@ pub(super) const INSTALL_RUN: usize = 1 << 20;
+ #[cfg(test)]
+-pub(super) const INSTALL_RUN: usize = 16;
++pub(super) const INSTALL_RUN: usize = match option_env!("KESTRIKE_MEASURE_INSTALL_RUN") {
++    // The cell recipe's measure executable is built with `shipped`; a constant `match` compares bytes, not a `str`.
++    None => 16,
++    Some(value) => match value.as_bytes() {
++        b"shipped" => 1 << 20,
++        _ => panic!("KESTRIKE_MEASURE_INSTALL_RUN takes one value, shipped"),
++    },
++};
+ 
