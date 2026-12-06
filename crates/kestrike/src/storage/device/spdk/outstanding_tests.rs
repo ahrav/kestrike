@@ -530,6 +530,11 @@ fn stop_history(address: &str, reset: bool, registers: &[(u32, u32)]) {
     if reset {
         assert_eq!(table.poll(&mut out).delivered, 0);
     }
+    assert_eq!(
+        word.is_lost(),
+        reset,
+        "ahead of the first quiesce the handle reads the loss exactly when the poll failed the controller"
+    );
     for call in 0..=registers.len() {
         let progress = table.quiesce(&mut out);
         assert!(

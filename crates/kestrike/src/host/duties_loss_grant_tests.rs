@@ -374,7 +374,8 @@ fn lane_inline(fault: Fault, completion: Completion) -> Granted {
                         (super::Set::Here(possible), Some(slot)) => Some(possible.contains(slot)),
                         _ => None,
                     };
-                    let store_side = (issued, requests() - before, commit, record, held);
+                    let read = (duties.read.as_ref()).map(|read| read.value().checkpoint);
+                    let store_side = (issued, requests() - before, commit, record, held, read);
                     granted = match (
                         capture.refusal,
                         capture.abandoned - abandoned,
@@ -385,6 +386,7 @@ fn lane_inline(fault: Fault, completion: Completion) -> Granted {
                             if issued > 0
                                 && commit == 1
                                 && record == Some(queued.carried)
+                                && read == Some(Some(queued.carried))
                                 && held == queued.earlier.map(|_| false) =>
                         {
                             Ok(true)
@@ -392,7 +394,14 @@ fn lane_inline(fault: Fault, completion: Completion) -> Granted {
                         (Some(WriteRefused::Lost), 1, kept, None)
                             if kept == earlier
                                 && store_side
-                                    == (0, 0, 0, prior, queued.earlier.map(|_| true)) =>
+                                    == (
+                                        0,
+                                        0,
+                                        0,
+                                        prior,
+                                        queued.earlier.map(|_| true),
+                                        Some(prior),
+                                    ) =>
                         {
                             Ok(false)
                         }
@@ -403,8 +412,8 @@ fn lane_inline(fault: Fault, completion: Completion) -> Granted {
                              turn, no commit, the record as it was ({prior:?}), the unsettled writes as they were \
                              ({earlier:?}), the set still holding the earlier write's slot and no withdrawal: \
                              (refusal, abandoned, unsettled, exit) = {found:?}, (requests at the release, \
-                             requests through the turn, commits, record, set holds the earlier slot) = \
-                             {store_side:?}",
+                             requests through the turn, commits, record, set holds the earlier slot, the checkpoint the duties' \
+                             read names) = {store_side:?}",
                             queued.carried
                         )),
                     };

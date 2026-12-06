@@ -466,15 +466,17 @@ fn frames_of<'b, 'a>(scene: &Scene<'_, '_>, specs: &[Spec]) -> Result<Vec<Out<'b
     Ok(frames)
 }
 
-struct Scripted {
+struct Scripted<'r> {
     crc: crate::storage::Crc32c,
+    rings: &'r [KeyRing; 2],
+    endpoint: u32,
     script: std::collections::VecDeque<Step>,
     offered: Vec<Vec<Seen>>,
     sequences: Vec<Vec<u64>>,
     taken: Vec<Seen>,
 }
 
-impl Scripted {
+impl Scripted<'_> {
     fn seen(&self, datagram: &crate::net::datagram::Outgoing<'_, '_>) -> (Seen, u64) {
         let mut bytes = datagram.header.to_vec();
         for piece in &datagram.payload {
@@ -483,6 +485,11 @@ impl Scripted {
         let frame =
             parse(self.crc, &bytes, false).expect("the transport is offered a well-formed frame");
         let header = frame.header();
+        self.rings[usize::from(datagram.peer.0)]
+            .authenticate(&frame, PeerId(0), self.endpoint, Direction::OwnerToClient)
+            .expect(
+                "the frame's peer authenticates the tag of every frame the transport is offered",
+            );
         let seen = Seen {
             peer: datagram.peer.0,
             kind: header.kind,
@@ -494,7 +501,7 @@ impl Scripted {
     }
 }
 
-impl<'a> crate::net::datagram::Datagrams<'a> for Scripted {
+impl<'a> crate::net::datagram::Datagrams<'a> for Scripted<'_> {
     fn receive<'p>(
         &mut self,
         _: &'p crate::net::packet::PacketPool<'a>,
@@ -560,6 +567,8 @@ fn scripted(
     let failed = scene.owner.report.failed;
     let mut transport = Scripted {
         crc: scene.owner.crc,
+        rings: &scene.rings,
+        endpoint: scene.owner.config.endpoint,
         script: script.iter().copied().collect(),
         offered: Vec::new(),
         sequences: Vec::new(),
@@ -710,6 +719,35 @@ fn a_send_round_reads_the_loss_at_each_transport_attempt_and_sends_only_its_refu
             failed: 1,
         },
     );
+    let unknown = Spec {
+        status: Some(Status::UnknownOutcome),
+        ..on(PutError)
+    };
+    let put_retried = [on(Complete), on(PutAck), unknown, on(Data), on(PutError)];
+    let put_control = run_scripted(&put_retried, &[Step::Fail], Latch::Unlatched);
+    let put_readings = put_control.as_ref().map_or(0, |control| control.readings);
+    judge(
+        "control a retry of PUT kinds",
+        &put_retried,
+        put_control,
+        Expected {
+            consumed: 5,
+            offered: &[&all, &all[1..]],
+            taken: &all[1..],
+            failed: 1,
+        },
+    );
+    judge(
+        "witness a retry latched at its own reading withholds a PUT ACK and keeps a PUT ERROR of a PUT-only status",
+        &put_retried,
+        run_scripted(&put_retried, &[Step::Fail], Latch::AtReading(put_readings)),
+        Expected {
+            consumed: 5,
+            offered: &[&all, &[3, 5]],
+            taken: &[3, 5],
+            failed: 1,
+        },
+    );
     let failed = [Error, Complete, Error, PutError].map(on);
     judge(
         "witness failed first datagram behind a latched loss",
@@ -835,6 +873,38 @@ fn a_send_round_reads_the_loss_at_each_transport_attempt_and_sends_only_its_refu
             failed: 0,
         },
     );
+    let mut second = [on(Data); SEND_ROUND + 3];
+    second[SEND_ROUND + 1] = on(Error);
+    second[SEND_ROUND + 2] = on(PutError);
+    let both_rounds = every(&second);
+    let second_control = run_scripted(&second, &[], Latch::Unlatched);
+    let second_readings = second_control
+        .as_ref()
+        .map_or(0, |control| control.readings);
+    judge(
+        "control two rounds of a batch",
+        &second,
+        second_control,
+        Expected {
+            consumed: second.len(),
+            offered: &[&both_rounds[..SEND_ROUND], &both_rounds[SEND_ROUND..]],
+            taken: &both_rounds,
+            failed: 0,
+        },
+    );
+    let mut kept = both_rounds[..SEND_ROUND].to_vec();
+    kept.extend(&both_rounds[SEND_ROUND + 1..]);
+    judge(
+        "witness a loss latched at the first reading of a batch's second round",
+        &second,
+        run_scripted(&second, &[], Latch::AtReading(second_readings / 2 + 1)),
+        Expected {
+            consumed: second.len(),
+            offered: &[&both_rounds[..SEND_ROUND], &both_rounds[SEND_ROUND + 1..]],
+            taken: &kept,
+            failed: 0,
+        },
+    );
     let mut deep = [on(Data); SEND_ROUND + 6];
     deep[10] = on(Error);
     deep[SEND_ROUND + 5] = on(PutError);
@@ -937,10 +1007,6 @@ fn a_send_round_reads_the_loss_at_each_transport_attempt_and_sends_only_its_refu
             failed: 0,
         },
     );
-    let unknown = Spec {
-        status: Some(Status::UnknownOutcome),
-        ..on(PutError)
-    };
     let replies = [
         on(PutAuthority),
         unknown,
@@ -1315,6 +1381,8 @@ fn sent_within(within: usize, script: &[Step]) -> Result<Windowed, String> {
             let failed = scene.owner.report.failed;
             let mut transport = Scripted {
                 crc: scene.owner.crc,
+                rings: &scene.rings,
+                endpoint: scene.owner.config.endpoint,
                 script: script.iter().copied().collect(),
                 offered: Vec::new(),
                 sequences: Vec::new(),
