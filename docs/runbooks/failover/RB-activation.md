@@ -540,7 +540,11 @@ and approvals.
   slew included. Recovery converts a pair's remaining life through the recovering owner process's configured
   bound, and equal contracts do not show that the bound holds on a host. This step makes the premise no pass
   condition: whether a deployment serves late under a stated clock-fault budget or withholds on an unproven bound
-  is an open decision of the maintainers (#84).
+  is an open decision of the maintainers (#84). A second premise stands beside it, which the repository does not
+  check either and which makes no pass condition: a trusted reading's bounds lie to either side of the reader's
+  realtime sample by the error bound the daemon's segment declares at the snapshot's `as_of` instant, grown to
+  the reader's monotonic sample by the drift rate the segment declares, and the reader takes both values as the
+  daemon wrote them.
 
   The order of starts: the daemon starts before the cache's process constructs its reader (`SegmentV2::open`). A
   segment (by default `DEFAULT_SEGMENT`) or a marker device (by default `DEFAULT_MARKER`) that the reader cannot
