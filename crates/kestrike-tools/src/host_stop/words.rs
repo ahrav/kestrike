@@ -4,8 +4,8 @@
 use super::number::Number;
 use crate::text::Text;
 
-/// `sentence!(a, b, ...)` is the [`Text`] of its pieces in order; a [`Number`] stands as its decimal
-/// text.
+/// `sentence!(a, b, ...)` is the [`Text`] of its pieces in order; a [`Number`] stands as its
+/// `Display` writes it.
 pub(crate) use crate::text::text as sentence;
 
 /// Python's `repr` of the sorted list of `items`.
