@@ -1781,9 +1781,11 @@ fn ended_of(mut child: Child) {
 
 /// `taken` holds while another open file holds the lock of `path`. A probe that took the lock
 /// unlocks it before it closes, so a copy of the probe's descriptor in a child that another test
-/// thread forked holds no lock.
+/// thread forked holds no lock. The probe opens `path` for writing, the access a file system that
+/// serves `flock` through record locks requires for an exclusive lock.
 fn taken(path: &std::path::Path) -> bool {
-    let probe = std::fs::File::open(path).expect("the lock file opens");
+    let probe = std::fs::OpenOptions::new().write(true).open(path);
+    let probe = probe.expect("the lock file opens");
     match probe.try_lock() {
         Ok(()) => {
             probe.unlock().expect("the probe unlocks");
@@ -1811,9 +1813,10 @@ fn tip() -> crate::text::Text {
 }
 
 /// `ended_state` reads the state of `child`, a leader whose SIGKILL was sent, until the kernel
-/// has ended it, for [`LIMIT`] at most, so a clock that sleeps through no pause still sees the end.
-fn ended_state(child: &Child) -> std::io::Result<Option<bool>> {
-    let start = Instant::now();
+/// has ended it or [`LIMIT`] has passed since `start`, so a clock that sleeps through no pause
+/// can observe the leader's exit. All polls in a row share `start`; `ended_state` returns
+/// `Ok(None)` if `state` yields `None` and `start.elapsed() >= LIMIT`.
+fn ended_state(child: &Child, start: Instant) -> std::io::Result<Option<bool>> {
     loop {
         match state(child)? {
             None if start.elapsed() < LIMIT => thread::sleep(Duration::from_millis(1)),
@@ -1888,6 +1891,7 @@ fn a_leader_that_no_reading_reports_as_ended_leaves_the_row_unstopped_at_the_dea
             held.spawn(command, false).expect("the sleeper starts")
         };
         let (leader, holder) = (spawn(&held), spawn(&held));
+        let start = Instant::now();
         let pauses = RefCell::new(Vec::new());
         let kills = Cell::new(0);
         let kill = |target: Target<'_>| {
@@ -1900,7 +1904,7 @@ fn a_leader_that_no_reading_reports_as_ended_leaves_the_row_unstopped_at_the_dea
         };
         let probe = |child: &Child| {
             if ends && kills.get() == 2 {
-                ended_state(child)
+                ended_state(child, start)
             } else {
                 state(child)
             }
@@ -2022,6 +2026,7 @@ fn a_kill_or_a_wait_behind_it_that_fails_leaves_the_worktree_in_place() {
     let tree = scratch.0.join("tree");
     let run = |recorded: bool, group_kill_fails: bool, failing_from: Option<u32>| {
         let mut leader = leader("exec sleep 600");
+        let start = Instant::now();
         let readings = Cell::new(0);
         let sent = Cell::new(false);
         let probe = |child: &Child| {
@@ -2030,7 +2035,7 @@ fn a_kill_or_a_wait_behind_it_that_fails_leaves_the_worktree_in_place() {
                 Some(first) if readings.get() >= first => {
                     Err(std::io::Error::from_raw_os_error(libc::EINVAL))
                 }
-                _ if sent.get() => ended_state(child),
+                _ if sent.get() => ended_state(child, start),
                 _ => state(child),
             }
         };
