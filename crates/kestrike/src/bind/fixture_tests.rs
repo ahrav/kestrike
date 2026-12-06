@@ -157,19 +157,49 @@ type Held = (
     io::PipeWriter,
 );
 
+/// `Ok(false)` means `poll` reported a timeout and the subsequent deadline check found that `bound` had elapsed.
+/// `readable_within` retries `EINTR` with the remaining time. The forked child's pre-exec hook requires
+/// `readable_within` to use allocation-free, async-signal-safe operations.
+fn readable_within(fd: std::os::fd::RawFd, bound: Duration) -> io::Result<bool> {
+    let until = Instant::now() + bound;
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        let left =
+            libc::c_int::try_from(left.as_micros().div_ceil(1000)).unwrap_or(libc::c_int::MAX);
+        let mut ready = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: `ready` is one initialized record that this frame owns for the call.
+        match unsafe { libc::poll(&mut ready, 1, left) } {
+            0 if Instant::now() >= until => return Ok(false),
+            0 => {}
+            1 => return Ok(true),
+            _ => {
+                let error = io::Error::last_os_error();
+                if error.raw_os_error() != Some(libc::EINTR) {
+                    return Err(error);
+                }
+            }
+        }
+    }
+}
+
 /// `watch` bounds the pre-exec hook's wait for the gate.
 fn held_within(spawn: HeldSpawn, watch: Duration) -> Held {
     let (mut reached, standing) = io::pipe().unwrap();
     let (gate, release) = io::pipe().unwrap();
     let (standing_fd, gate_fd) = (standing.as_raw_fd(), gate.as_raw_fd());
     let release_fd = release.as_raw_fd();
-    let watch = libc::c_int::try_from(watch.as_millis()).expect("the watch fits poll's bound");
     let spawner = thread::spawn(move || {
         let mut command = Command::new("cat");
         // SAFETY: the hook runs in the forked child ahead of its exec and calls
         // only `close`, `getpid`, `write`, `poll`, `read` and `dup2`, which are
         // async-signal-safe, on values of its own stack and on descriptors the
         // child inherited; its errors carry raw numbers and allocate nothing.
+        // The hook requires async-signal-safe operations throughout
+        // `readable_within`, including deadline arithmetic and error handling.
         // The command stays on the spawning thread, which calls the selected
         // helper once. This thread holds `standing` and `gate` until that call
         // returns, and the calling thread holds `release` until the hook has
@@ -186,15 +216,8 @@ fn held_within(spawn: HeldSpawn, watch: Duration) -> Held {
                 {
                     return Err(io::Error::last_os_error());
                 }
-                let mut ready = libc::pollfd {
-                    fd: gate_fd,
-                    events: libc::POLLIN,
-                    revents: 0,
-                };
-                match libc::poll(&mut ready, 1, watch) {
-                    1 => {}
-                    0 => return Err(io::Error::from_raw_os_error(libc::ETIMEDOUT)),
-                    _ => return Err(io::Error::last_os_error()),
+                if !readable_within(gate_fd, watch)? {
+                    return Err(io::Error::from_raw_os_error(libc::ETIMEDOUT));
                 }
                 let mut byte = [0_u8];
                 match libc::read(gate_fd, byte.as_mut_ptr().cast(), 1) {
