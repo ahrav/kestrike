@@ -2006,6 +2006,12 @@ fn each_block_counts_the_measure_build_s_codegen_units_and_refuses_ambient_flags
             Some(refusal(1, 0)),
         ),
         (
+            "one unit then a grouped sixteen",
+            format!("{test} -C codegen-units=1 -gCcodegen-units=16`\n{executable}"),
+            false,
+            Some(refusal(1, 0)),
+        ),
+        (
             "one unit then an underscore sixteen",
             format!("{test} -C codegen-units=1 --codegen codegen_units=16`\n{executable}"),
             false,
