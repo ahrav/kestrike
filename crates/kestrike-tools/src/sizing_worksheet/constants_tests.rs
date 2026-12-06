@@ -1959,14 +1959,16 @@ fn a_link_whose_target_s_status_is_refused_ends_its_directory_s_descent_beside_a
             "mid/zz_own.rs",
             "next/after.rs",
         ]);
-        let trace = files(&[&above[..], &kinds, &first, &ahead, &entered].concat());
+        let marking = ["status mid/tail"];
+        let trace = files(&[&above[..], &kinds, &first, &ahead, &marking, &entered].concat());
         assert_eq!(
             run(false, "mid/side", Some(code)),
             (Ok(found), trace),
             "{code}"
         );
         let found = files(&["lib.rs", "mid/alias.rs", "mid/zz_own.rs", "next/after.rs"]);
-        let trace = files(&[&above[..], &kinds, &first].concat());
+        let marking = ["status mid/side", "status mid/tail"];
+        let trace = files(&[&above[..], &kinds, &first, &marking].concat());
         assert_eq!(
             run(false, "mid/alias.rs", Some(code)),
             (Ok(found), trace),
@@ -1988,6 +1990,7 @@ fn a_link_whose_target_s_status_is_refused_ends_its_directory_s_descent_beside_a
             "kind mid/alias.rs",
             "status mid/tail",
             "status mid/side",
+            "status mid/alias.rs",
             "list mid/two",
             "kind mid/two/b.rs",
         ];
@@ -2193,7 +2196,7 @@ fn a_link_into_a_directory_that_cannot_be_searched_ends_its_directory_s_descent_
 /// order. A status of `side` that fails with `ENOENT`, `ENOTDIR`, `EBADF` or `ELOOP` leaves
 /// `side` unmarked, and one that fails with `EACCES` or `EPERM` also ends the descent of the
 /// containing directory when the walk reaches `side`. In the reversed order `side` comes first,
-/// so `odd.rs` stays unasked and `real` unentered.
+/// so the walk skips descent into `real`.
 #[test]
 fn a_link_is_marked_where_its_status_is_a_directory_beside_each_other_status_of_a_link() {
     let scratch = Scratch::new("constants-walk");
@@ -2236,7 +2239,7 @@ fn a_link_is_marked_where_its_status_is_a_directory_beside_each_other_status_of_
         let found = run(sorted, Some(code));
         assert_eq!(found, Ok((all(&["odd.rs"]), files.clone())), "{code}");
         let found = run(reversed, Some(code));
-        assert_eq!(found, Ok((all(&[]), all(&["lib.rs"]))), "{code}");
+        assert_eq!(found, Ok((all(&["odd.rs"]), all(&["lib.rs"]))), "{code}");
     }
 }
 

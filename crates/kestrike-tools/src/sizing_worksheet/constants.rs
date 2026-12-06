@@ -385,10 +385,9 @@ pub fn declared(
 /// gives the refusal the read of that file gives, or a fault if that read then succeeds.
 /// `crate_constants` refuses an entry that [`walked`] returns as [`Entry::Linked`] with `Rust
 /// source <file>: the entry is a symbolic link to a directory, and the scan of a crate descends
-/// directories alone`, at the link's turn in the order of the names. [`walked`] marks a linked
-/// directory only ahead of the first kind or status query of its directory that fails with
-/// `EACCES` or `EPERM`, in the order the system lists that directory, so the scan passes over a
-/// linked directory listed behind such a failure.
+/// directories alone`, at the link's turn in the order of the names. [`walked`] calls `status`
+/// for each symlink kind result it holds, ahead of and behind the end of a directory's descent.
+/// An entry listed behind a kind query that failed with `EACCES` or `EPERM` has no kind result.
 fn crate_constants(
     sources: &mut Sources,
     constants: &mut Constants,
@@ -541,8 +540,10 @@ enum Entry {
 /// directories, asks `status` for an entry whose kind is a symlink, returns that entry as
 /// [`Entry::Linked`] where the status is a directory and stays out of it,
 /// and tests each `.rs` name for a regular file. An error of `kind`, or of `status` for a symlink,
-/// that is `EACCES` or `EPERM` ends the descent of that directory: after it, the second pass
-/// skips the remaining kind results, errors included, and continues testing `.rs` names. If
+/// that is `EACCES` or `EPERM` ends the descent of that directory. After it, the second pass
+/// skips each remaining kind result that is a directory or an error. For a remaining kind result
+/// that is a symlink it calls `status` and returns the entry as [`Entry::Linked`] if that call
+/// succeeds with a directory. It continues testing `.rs` names. If
 /// listing a directory fails with `EACCES` or `EPERM`, the walk skips that directory. The walk takes
 /// next the directory it found last, depth first, and returns the first fault it meets in that order.
 ///
@@ -605,6 +606,11 @@ fn walked(
                     }
                     Err(error) => return Err(fault(error, &path)),
                 }
+            } else if let Some(Ok(kind)) = kind
+                && kind.is_symlink()
+                && status(path.clone()).is_ok_and(|status| status.is_dir())
+            {
+                found.push((inner.clone(), path.clone(), Entry::Linked));
             }
             if name.as_encoded_bytes().ends_with(b".rs") && regular(&path)? {
                 found.push((inner, path, Entry::Source));

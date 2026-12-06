@@ -140,8 +140,10 @@
 //! a symbolic link to a regular file, tracked or untracked, and an entry that is a symbolic link
 //! to a directory, whatever stands below that directory. The scan passes over a link whose target
 //! is missing. A denied status lookup of a link ends the descent of the link's directory: the scan
-//! passes over the directories and the linked directories that the system lists behind that link
-//! there, and a denied link whose name ends in `.rs` is a fault.
+//! skips descent into later sibling directories and still refuses a link to a directory listed
+//! there. The scan still tests each `.rs` name for a regular file and propagates an error of that
+//! test as a fault. A denied kind query ends the kind queries in that directory: the scan stops
+//! queuing later sibling directories and marking later links there.
 //!
 //! Resolving a Rust source builds `crates/source-anchors` for the host (`cargo build --quiet
 //! --release --message-format=json-render-diagnostics --package source-anchors --target

@@ -618,6 +618,39 @@ fn a_link_whose_status_is_denied_is_passed_over_beside_the_same_link_once_its_st
     assert_eq!(asked(&planted), Err(entered("p/src/linked")));
 }
 
+/// When the metadata lookup for `p/src/linked` returns `PermissionDenied`, the scan still refuses
+/// `p/src/again`, a readable link to a directory, whichever of the two links was made first.
+#[test]
+fn a_readable_linked_directory_beside_a_link_whose_status_is_denied_refuses_the_lookup() {
+    for first in ["linked", "again"] {
+        let planted = checkout(&with(&CRATE, &[ALONE]), &[]);
+        let vault = planted.root.join("vault");
+        fs::create_dir_all(vault.join("held")).expect("the denied target is made");
+        fs::create_dir_all(planted.root.join("q/held")).expect("the readable target is made");
+        let mut links = [
+            ("linked", vault.join("held")),
+            ("again", planted.root.join("q/held")),
+        ];
+        if first == "again" {
+            links.reverse();
+        }
+        for (name, target) in links {
+            symlink(target, planted.root.join("p/src").join(name)).expect("the link is made");
+        }
+        let mode = |mode| {
+            fs::set_permissions(&vault, fs::Permissions::from_mode(mode)).expect("the mode is set");
+        };
+        mode(0o000);
+        let found = middle(&planted, LINKED_ASKED);
+        mode(0o700);
+        assert_eq!(
+            refused_source(&planted, found),
+            entered("p/src/again"),
+            "{first}"
+        );
+    }
+}
+
 /// The walk marks directory links as `Entry::Linked` and returns them sorted among the crate's
 /// files for a listing in either order, and the scan refuses the first failing entry by name.
 /// Invalid UTF-8 in `zeta.rs` sorts after `k_link`, so the scan reports `k_link`. Invalid UTF-8
