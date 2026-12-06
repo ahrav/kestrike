@@ -531,7 +531,7 @@ fn refusal(text: &str, top: &Path) -> String {
 fn the_reader_reads_the_recorded_document_at_the_checkout_s_top() {
     let rows = recorded_support::read(NAME, DOCUMENT, &top())
         .unwrap_or_else(|refusal| panic!("{refusal}"));
-    assert_eq!(rows.len(), 682);
+    assert_eq!(rows.len(), 683);
 }
 
 #[test]
@@ -658,7 +658,7 @@ fn the_reader_reads_a_scratch_top_that_holds_the_script_s_recorded_bytes() {
     let (scratch, _) = scratch_top("tla-check-copy", b"");
     let rows = recorded_support::read(NAME, DOCUMENT, &scratch.0)
         .unwrap_or_else(|refusal| panic!("{refusal}"));
-    assert_eq!(rows.len(), 682);
+    assert_eq!(rows.len(), 683);
 }
 
 fn scratch_top(label: &str, suffix: &[u8]) -> (Scratch, Vec<u8>) {
@@ -686,7 +686,7 @@ fn checked_gives_each_recorded_case_or_sentence() {
             .checked()
             .map(|case| Value::Object(fields(&case)))
     });
-    assert_eq!(count, 14);
+    assert_eq!(count, 15);
 }
 
 #[test]
