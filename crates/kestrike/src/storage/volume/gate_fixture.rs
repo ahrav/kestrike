@@ -773,11 +773,16 @@ unsafe impl Disk for Reserving {
         let limit = sink.remaining();
         self.pick_into(sink);
         let pushed = limit - sink.remaining();
-        PICK_EVENTS.with_borrow_mut(|events| events.push(PickEvent::Pick { limit, raw: pushed }));
+        crate::instrument::unmeasured(|| {
+            PICK_EVENTS
+                .with_borrow_mut(|events| events.push(PickEvent::Pick { limit, raw: pushed }));
+        });
     }
 
     fn drained(&self) -> bool {
-        PICK_EVENTS.with_borrow_mut(|events| events.push(PickEvent::Drained(self.drained)));
+        crate::instrument::unmeasured(|| {
+            PICK_EVENTS.with_borrow_mut(|events| events.push(PickEvent::Drained(self.drained)));
+        });
         self.drained
     }
 
