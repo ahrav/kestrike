@@ -6,6 +6,7 @@ use std::cmp::Ordering;
 use std::ffi::OsStr;
 
 use super::aws::words;
+use super::constants::MULTI_ATTACH_ONE;
 use super::deadline::{Deadlines, now};
 use super::failure::Failure;
 use super::mappings::mapped_volume;
@@ -347,7 +348,7 @@ impl<'a> Holding<'a> {
                     None
                 }
             }
-            Value::String(mode) if *mode == "multi-attach-one" => {
+            Value::String(mode) if *mode == MULTI_ATTACH_ONE => {
                 if !matches!(multi, Some(Value::Bool(true))) {
                     Some(text!(
                         vid,

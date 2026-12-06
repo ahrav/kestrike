@@ -15,7 +15,7 @@ use std::fmt;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use super::constants::ATTACHMENT_MODES;
+use super::constants::MULTI_ATTACH_ONE;
 use super::deadline::Deadlines;
 use super::error::{Error, Rejected};
 use super::failure::{Failure, SystemError};
@@ -223,7 +223,7 @@ impl<'a, C> Episode<'a, C> {
             kernel_nvme_io_timeout: kernel_timeout(Path::new(NVME_IO_TIMEOUT))?,
         };
         let multi_attach =
-            matches!(&opening.attachment, Value::String(mode) if *mode == ATTACHMENT_MODES[1]);
+            matches!(&opening.attachment, Value::String(mode) if *mode == MULTI_ATTACH_ONE);
         let section = Section::new(opening);
         let named = field(field(profile, "lane")?, "profile")?;
         let unnamed = observer(invocation.observer, invocation.episode, Text::new());
