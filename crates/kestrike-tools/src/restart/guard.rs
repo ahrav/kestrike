@@ -24,12 +24,13 @@ fn case_id(module: &str, name: &str) -> String {
     format!("{path}::{name}")
 }
 
-/// A process whose environment names no profile file writes
-/// `default_<signature>_<pool>_<pid>.profraw` into its working directory when its build is
-/// instrumented for coverage: the runtime's default pattern is `default_%m_%p.profraw`, where
-/// `%m` expands to the binary's signature and the pool's index and `%p` to the process id.
-/// `profile` returns `true` for a name of that form whose three parts are each one or more ASCII
-/// digits.
+/// `profile` returns `true` for a name the profile runtime writes under the prefix `default_`:
+/// one, two or three parts joined by `_`, each one or more ASCII digits, and the suffix
+/// `.profraw`. A build instrumented for coverage whose environment names no profile file writes
+/// `default_<signature>_<pool>_<pid>.profraw` into its working directory, by the pattern
+/// `default_%m_%p.profraw`, where `%m` expands to the binary's signature and the pool's index. A
+/// build made with `-C profile-generate` and no path writes `default_<signature>_<pool>.profraw`,
+/// and a runner's pattern `default_%p.profraw` gives `default_<pid>.profraw`.
 fn profile(name: &OsStr) -> bool {
     let parts = name.as_bytes().strip_prefix(b"default_");
     let Some(parts) = parts.and_then(|rest| rest.strip_suffix(b".profraw")) else {
@@ -37,7 +38,7 @@ fn profile(name: &OsStr) -> bool {
     };
     let numbers: Vec<&[u8]> = parts.split(|&byte| byte == b'_').collect();
     let number = |part: &&[u8]| !part.is_empty() && part.iter().all(u8::is_ascii_digit);
-    numbers.len() == 3 && numbers.iter().all(number)
+    (1..=3).contains(&numbers.len()) && numbers.iter().all(number)
 }
 
 /// `beside_profiles` lists the names in `directory` in ascending order and leaves out each regular
@@ -78,6 +79,25 @@ fn root(directory: &Path) -> ([u64; 3], Option<OsString>) {
     let first = fs::read_dir(directory).expect("a directory lists").next();
     let first = first.map(|entry| entry.expect("a directory lists").file_name());
     (identity(&own), first)
+}
+
+/// `pinned` opens `directory` and each entry that `listed` names, without following a link and
+/// without reading the entry, and holds that each opened entry has the identity its row records.
+/// While the returned descriptors stand open, the file system gives the inode number of none of
+/// these entries to another file.
+fn pinned(directory: &Path, listed: &[(PathBuf, [u64; 3], Holds)]) -> Vec<fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let flags = libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    let open = |row: &(PathBuf, [u64; 3], Holds)| {
+        let path = directory.join(&row.0);
+        let mut options = fs::OpenOptions::new();
+        let held = options.read(true).custom_flags(flags).open(&path);
+        let held = held.unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        let status = held.metadata().expect("an open entry has a status");
+        assert_eq!(identity(&status), row.1, "{}", path.display());
+        held
+    };
+    listed.iter().map(open).collect()
 }
 
 /// `tree` lists `directory` under an empty path and each entry below it by its path from there,
@@ -226,7 +246,8 @@ pub(crate) fn passes_under(module: &str, name: &str, options: &[&str]) {
 ///    token, exits with code 101, and prints `first_read`, the diagnostic from the role's first
 ///    read of the path, and the directory of the missing path stands empty as it stood.
 /// 3. An empty start directory and the usable input: the case passes and leaves the input and the
-///    start directory as they stood.
+///    start directory as they stood. The guard holds each listed entry open across runs 3 and 4
+///    ([`pinned`]), so an entry made during the run has another inode number.
 /// 4. A start token and the usable input: the case claims the token, passes, leaves the start
 ///    directory empty and changes the input. Runs 3 and 4 use separate directories that `usable`
 ///    fills, so run 4 shows that run 3 would see a role that ran.
@@ -242,6 +263,7 @@ pub(crate) fn role_needs_its_token(
 }
 
 const LEFT: &str = "the run changed the directory of its missing input";
+const CHANGED: &str = "the role changed its input without the token of its start";
 
 /// `role_checked` is [`role_needs_its_token`] with `behind` called behind each of the first two
 /// runs, ahead of the look at the missing path's directory, with the run's number and that path.
@@ -273,13 +295,16 @@ fn role_checked(
     let rooms = Rooms::new();
     usable(&rooms.input.0);
     let stood = tree(&rooms.input.0);
+    let held = pinned(&rooms.input.0, &stood);
     let ran = rooms.ran(&id, false, start, inputs, &rooms.input.0);
     ran.passed();
-    assert_eq!(tree(&rooms.input.0), stood, "{}", ran.shown);
+    assert_eq!(tree(&rooms.input.0), stood, "{CHANGED}\n{}", ran.shown);
+    drop(held);
 
     let rooms = Rooms::new();
     usable(&rooms.input.0);
     let stood = tree(&rooms.input.0);
+    let _held = pinned(&rooms.input.0, &stood);
     let ran = rooms.claimed(&id, start, inputs, &rooms.input.0);
     ran.passed();
     assert_ne!(
@@ -309,7 +334,8 @@ fn a_run_s_working_directory_may_gain_a_profile_file_and_no_other_entry() {
     );
     for (name, tolerated) in [
         ("default_11400714819323198485_0_4242.profraw", true),
-        ("default_11400714819323198485_4242.profraw", false),
+        ("default_11400714819323198485_0.profraw", true),
+        ("default_4242.profraw", true),
         ("default_marker_0_4242.profraw", false),
         ("default.profraw", false),
         ("default_1_0_2.profdata", false),
@@ -358,14 +384,14 @@ fn a_profile_name_is_passed_over_for_a_regular_file_alone() {
 
 /// Each row is a regular file whose name differs from a profile file's in one part.
 #[test]
-fn a_profile_name_has_three_parts_of_digits_alone() {
+fn a_profile_name_has_one_to_three_parts_of_digits_alone() {
     let scratch = Scratch::new("profile-names");
     let mut refused = vec![
         "default_1_0_+2.profraw",
         "default_1_0_.profraw",
         "default_1_0_2_3.profraw",
         "default_1_0_x.profraw",
-        "default_1_2.profraw",
+        "default_.profraw",
         "default_1__2.profraw",
         "default_1_x_2.profraw",
         "default__0_2.profraw",
@@ -375,7 +401,13 @@ fn a_profile_name_has_three_parts_of_digits_alone() {
     for name in &refused {
         fs::write(scratch.0.join(name), "").expect("the file is written");
     }
-    fs::write(scratch.0.join("default_7_0_8.profraw"), "").expect("the file is written");
+    for passed in [
+        "default_7_0_8.profraw",
+        "default_7_0.profraw",
+        "default_8.profraw",
+    ] {
+        fs::write(scratch.0.join(passed), "").expect("the file is written");
+    }
     let raw = OsStr::from_bytes(b"default_1_0_\xff.profraw");
     fs::write(scratch.0.join(raw), "").expect("the file is written");
     let lossy = raw.to_string_lossy();
@@ -420,10 +452,22 @@ fn the_input_s_listing_changes_with_a_file_s_bytes_its_mode_and_a_link_s_target(
     let trailed = tree(&scratch.0);
     assert_ne!(trailed, retargeted, "a trailing separator");
     target(&trailed, "below/file/");
+    let held = pinned(&scratch.0, &trailed);
     fs::copy(&file, scratch.0.join("copy")).expect("the file is copied");
     fs::rename(scratch.0.join("copy"), &file).expect("the copy takes the file's name");
     let replaced = tree(&scratch.0);
     assert_ne!(replaced, trailed, "another file of equal bytes and mode");
+    let listed = trailed
+        .iter()
+        .position(|row| row.0 == Path::new("below/file"));
+    let at = listed.expect("the file is listed");
+    let pin = held[at].metadata().expect("a held entry has a status");
+    let stands = (pin.nlink(), pin.ino());
+    assert_eq!(
+        stands,
+        (0, trailed[at].1[2]),
+        "the replaced file stays held"
+    );
     let modes = [0o700, 0o750].map(|mode| {
         fs::set_permissions(&scratch.0, fs::Permissions::from_mode(mode)).expect("the mode is set");
         tree(&scratch.0)
@@ -453,14 +497,67 @@ fn unguarded_role() {
     let Some(directory) = std::env::var_os(MARKED) else {
         return;
     };
-    let by = beside(Path::new(&directory));
+    if authorized(&directory, UNGUARDED) {
+        marks(&directory);
+    }
+}
+
+/// `authorized` returns `true` in a process that claims the token [`beside`] `directory`, whose
+/// directory it then removes, or the token of the start that `start` names.
+fn authorized(directory: &OsStr, start: &str) -> bool {
+    let by = beside(Path::new(directory));
     let planted = claimed(by.clone().into_os_string()).is_some();
     if planted {
         fs::remove_dir(&by).expect("the token's directory is removed");
     }
-    if planted || started_again(UNGUARDED).is_some() {
-        marks(&directory);
+    planted || started_again(start).is_some()
+}
+
+const REPLACING: &str = "KESTRIKE_TOOLS_RESTART_REPLACING";
+
+/// The role removes the file `file` of its input and writes it again with equal bytes and the
+/// mode 0600, in a process that [`authorized`] admits.
+#[test]
+fn replacing_role() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(directory) = std::env::var_os(MARKED) else {
+        return;
+    };
+    if authorized(&directory, REPLACING) {
+        let file = Path::new(&directory).join("file");
+        let bytes = fs::read(&file).expect("the role reads its file");
+        fs::remove_file(&file).expect("the file is removed");
+        fs::write(&file, bytes).expect("the file is written again");
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).expect("the mode is set");
     }
+}
+
+/// The guard's third run fails a role that replaces a file of its input by an equal copy.
+#[test]
+fn the_guard_fails_a_role_that_replaces_a_file_by_an_equal_copy_without_its_token() {
+    use std::os::unix::fs::PermissionsExt;
+    let usable = |input: &Path| {
+        let file = input.join("file");
+        fs::write(&file, "ab").expect("the file is written");
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).expect("the mode is set");
+        unguarded_input(input);
+    };
+    let failed = std::panic::catch_unwind(|| {
+        let first_read = "the role reads its file";
+        role_needs_its_token(
+            module_path!(),
+            "replacing_role",
+            REPLACING,
+            &[MARKED],
+            &usable,
+            first_read,
+        );
+    });
+    let payload = failed.expect_err("the guard fails the replacing role");
+    let message = payload
+        .downcast_ref::<String>()
+        .expect("a formatted message");
+    assert!(message.contains(CHANGED), "{message}");
 }
 
 /// `unguarded_input` makes the directory [`beside`] `input` with mode 0700 and a token in it.
