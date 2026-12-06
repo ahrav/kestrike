@@ -2076,6 +2076,25 @@ fn each_block_counts_the_measure_build_s_codegen_units_and_refuses_ambient_flags
         if let Some(told) = told {
             assert!(output.contains(&told), "{row}: {output}");
         }
+        let printed = |script: &str| {
+            let mut bash = std::process::Command::new("bash");
+            bash.args(["-c", script])
+                .env("LINES", os(&lines))
+                .env_remove("BASH_ENV");
+            let output = output_quiet(&mut bash).expect("bash starts");
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        };
+        if passes {
+            let path = "target/release/deps/kestrike-0a\n";
+            assert_eq!(
+                printed(&script),
+                path,
+                "{row}: the path alone on standard output"
+            );
+            let twice = script.replacen("print; e++", "print; print; e++", 1);
+            assert_ne!(twice, script, "{row}");
+            assert_ne!(printed(&twice), path, "{row}: a second line printed");
+        }
     }
     for (block, own) in [(first, true), (later, false)] {
         let ends = block
