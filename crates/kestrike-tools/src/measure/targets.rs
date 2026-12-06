@@ -1,5 +1,6 @@
 //! [`Targets::read`] reads a kind's targets file, `{"kind": K, "targets": [ROW, ...]}`, in which
 //! the member `id` names each row.
+//! The reader uses `id` alone and accepts a row's other members.
 
 use std::collections::HashSet;
 use std::fmt;
