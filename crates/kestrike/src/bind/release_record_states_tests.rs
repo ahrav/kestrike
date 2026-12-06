@@ -42,8 +42,13 @@ enum Outcome {
     Panicked,
 }
 
-#[derive(Debug)]
 struct Seen(String);
+
+impl std::fmt::Debug for Seen {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
 
 impl PartialEq for Seen {
     fn eq(&self, _: &Self) -> bool {
