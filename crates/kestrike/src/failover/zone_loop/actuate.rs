@@ -292,6 +292,116 @@ pub(crate) type Requests = BTreeMap<(VolumeId, u32), Requested>;
 /// volume and its entry sequence number.
 pub(crate) type Sightings = BTreeMap<(VolumeId, u32), (Shard, u64)>;
 
+/// The sightings of [`ZoneLoop::stuck`]: the entry's shard, the time of the survey that started the sighting and
+/// whether the last survey that read the shard left it unjudged, which is where it found the entry waiting for its
+/// first attach request under a listing of its volume that cannot tell. Keyed as [`Sightings`].
+pub(crate) type Sighted = BTreeMap<(VolumeId, u32), (Shard, u64, bool)>;
+
+/// Why the attach step sends no attach request for a host's entry, read from the volume record alone. The attach
+/// step refuses by it ([`Unrequestable::verdict`]), and [`ZoneLoop::stuck`] reads an entry with any of them as
+/// one that does not wait for its first attach request, so the two cannot differ on a record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Unrequestable {
+    /// The record accepts no census reservation (`reconcile::reservable`).
+    Unreservable,
+    /// The record holds no live entry of the host.
+    Unattached,
+    /// The host's live entry binds another instance than the directory lists for the host.
+    Rebound,
+    /// The host's live entry holds an enrolled pair: the attach landed, and the step advances with no request.
+    Enrolled,
+    /// The host's live entry binds no instance.
+    Unbound,
+    /// The record fails `reconcile::bindings_hold`: another live entry binds no instance, or two attach or ended
+    /// entries bind one instance.
+    Bindings,
+}
+
+impl Unrequestable {
+    /// The attach step's verdict for the refusal.
+    pub(super) fn verdict(self) -> Verdict {
+        match self {
+            Self::Unreservable | Self::Unattached => Verdict::Wait(Reason::Moved),
+            Self::Rebound | Self::Unbound | Self::Bindings => Verdict::Alarm(Reason::Binding),
+            Self::Enrolled => Verdict::Advance,
+        }
+    }
+}
+
+/// The attach step's preconditions for a request, as far as the volume record `held` decides them: the record
+/// accepts census reservations, `host` holds a live, unenrolled entry bound to `instance`, the instance the
+/// directory lists for the host, and BIND-AT-ATTACH holds of the whole record. Returns the entry's sequence
+/// number, or the first refusal in the order of [`Unrequestable`].
+pub(super) fn requestable(
+    held: &VolumeRecord,
+    host: Host,
+    instance: InstanceId,
+) -> Result<u32, Unrequestable> {
+    if !reservable(held) {
+        return Err(Unrequestable::Unreservable);
+    }
+    let seq = held.live(host).ok_or(Unrequestable::Unattached)?;
+    let bound = held.event(seq).and_then(|event| event.instance);
+    if bound.is_some_and(|bound| bound != instance) {
+        return Err(Unrequestable::Rebound);
+    }
+    if held.enrolled(host).is_some() {
+        return Err(Unrequestable::Enrolled);
+    }
+    if bound.is_none() {
+        return Err(Unrequestable::Unbound);
+    }
+    if !bindings_hold(held) {
+        return Err(Unrequestable::Bindings);
+    }
+    Ok(seq)
+}
+
+/// What a survey's volume listing says of one entry's instance. A row shows the instance where any listing row of
+/// the volume holds it, which is what starts the entry's clocks. The listing read whole, [`ZoneView::listing`], is
+/// what the plan acts on: it answers only where the volume has a row, its rows agree and every identifier parses.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Listed {
+    /// A row shows the instance and the listing read whole answers.
+    Shown,
+    /// A row shows the instance and the listing read whole cannot tell.
+    ShownUnread,
+    /// The listing read whole answers and omits the instance.
+    Omitted,
+    /// No row shows the instance, and the listing read whole cannot tell or the entry names no instance to ask
+    /// about.
+    Unknown,
+}
+
+impl Listed {
+    /// Whether a row of the volume shows the instance.
+    fn shown(self) -> bool {
+        matches!(self, Self::Shown | Self::ShownUnread)
+    }
+}
+
+/// What one survey found of a live, unenrolled entry of `shard`: whether it starts the entry's sighting (`starts`),
+/// finds the entry waiting for its first attach request (`waits`: the attach open, the shard's census slot on the
+/// entry's host at the record's target, and a record that passes [`requestable`] for the instance the directory
+/// lists for that host, the one the plan requests), what the volume's listing says of the entry's instance
+/// (`listed`), and whether it finds the entry's host displacing a live named standby (`displacing`). The
+/// listing's answer is one field so the value stays eight bytes wide: the survey's map holds eleven to a leaf.
+struct Found {
+    shard: Shard,
+    starts: bool,
+    waits: bool,
+    listed: Listed,
+    displacing: bool,
+}
+
+impl Found {
+    /// Whether the survey leaves the entry's sighting unjudged: the entry waits for its first attach request and
+    /// the listing read whole cannot tell whether its instance is attached, whatever a single row shows.
+    fn unjudged(&self) -> bool {
+        self.waits && matches!(self.listed, Listed::ShownUnread | Listed::Unknown)
+    }
+}
+
 /// WRITE-YIELD: the planned write steps that were charged a write in an earlier call and did not advance, each with
 /// the tick number of the last such call.
 pub(crate) type Tried = Vec<(Step, u64)>;
@@ -633,8 +743,22 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
 
     /// The live, unenrolled entries the plan treats as stuck at `now_us`. An entry with a request time is stuck once its
     /// last attach request is `attach_stuck_us` old. An entry with no request time is stuck `attach_stuck_us` after
-    /// its first sighting: a survey that lists its instance, finds the shard's census slot on another host, or finds
-    /// that `Attach::of` returns `Closed` for the entry, so the plan withholds its attach. While a census slot host
+    /// its first sighting: a survey in which a listing row of its volume shows its instance, the shard's census slot
+    /// is on another host or absent, or `Attach::of` returns `Closed` for the entry, so the plan withholds its attach.
+    /// From then on the sighting ages through every survey that reads the shard, in every state but one. A survey
+    /// that finds the entry waiting for its first attach request ends the sighting where the volume's listing, read
+    /// whole as the plan reads it ([`ZoneView::listing`]), omits the instance. The entry waits where its attach is
+    /// open, the census slot is on its host at the record's target and the volume record passes [`requestable`],
+    /// the attach step's own preconditions, for the instance the directory lists for that host: the plan makes
+    /// that request on the first tick that no hold withholds the step, and the request time is the entry's clock.
+    /// A slot its host takes after a sighting aged therefore holds its in-flight
+    /// unit (`Zone::holds_slot` in `plan`). Where the entry waits so and the listing read whole cannot tell, whether
+    /// or not one of its rows shows the instance, the survey keeps the sighting and leaves the entry out of the set
+    /// it returns: the next listing that reads ends the sighting or shows the instance, and until then the slot
+    /// keeps its unit. An entry that can take no request keeps its sighting judged: a slot at an earlier target,
+    /// which an owner bump leaves, where the plan starts the shard anew through `Zone::choose`, and a record the
+    /// attach step refuses by [`Unrequestable`], which no survey can tell from the step otherwise. While a
+    /// census slot host
     /// displaces a live named standby (SLOT-HOST in `plan`), its entry with no request time is stuck `attach_stuck_us`
     /// after the first survey in the run that observes the displacement; a survey that reads the shard and finds the
     /// entry outside that state ends the run. An entry is also stuck once a
@@ -647,9 +771,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if let Ok(view) = &observation.zone {
             let mut read = BTreeMap::new();
             let mut waiting = BTreeMap::new();
-            let mut shown_now = BTreeSet::new();
-            let mut omitted = BTreeSet::new();
-            let mut displacing = BTreeSet::new();
             let rows = view.volumes.as_ref().ok();
             let census = view.census.as_ref().ok();
             let live = |named: Host| {
@@ -678,43 +799,75 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     });
                     let withheld = Attach::of(volume, host, self.bounds.bounds()) == Attach::Closed;
                     let starts = shown || withheld || slot.is_none_or(|slot| slot.host != host);
-                    waiting.insert((volume.volume, seq), (held.shard, starts));
-                    if displaced(records, slot, live) == Some(host) {
-                        displacing.insert((volume.volume, seq));
-                    }
-                    let listed = view.listing(volume.volume);
-                    let omits = instance.is_some_and(|instance| {
-                        listed.is_some_and(|ids| ids.iter().all(|id| id != instance.as_str()))
+                    // The plan requests the attach of the instance the directory lists for the host
+                    // (`Zone::listed`) on a slot at the record's target (`Zone::enroll`), and the attach step
+                    // sends it only for a record that passes `requestable`.
+                    let own = slot.is_some_and(|slot| {
+                        slot.host == host && slot.target == Target::of(&records.record)
                     });
-                    if shown {
-                        shown_now.insert((volume.volume, seq));
-                    } else if omits {
-                        omitted.insert((volume.volume, seq));
-                    }
+                    let requested = || {
+                        let listed = view.directory.host(host);
+                        listed
+                            .is_some_and(|entry| requestable(volume, host, entry.instance).is_ok())
+                    };
+                    let waits = !withheld && own && requested();
+                    let displacing = displaced(records, slot, live) == Some(host);
+                    let whole = view.listing(volume.volume);
+                    let omits = instance.is_some_and(|instance| {
+                        whole.is_some_and(|ids| ids.iter().all(|id| id != instance.as_str()))
+                    });
+                    let listed = match (shown, whole.is_some()) {
+                        (true, true) => Listed::Shown,
+                        (true, false) => Listed::ShownUnread,
+                        (false, _) if omits => Listed::Omitted,
+                        (false, _) => Listed::Unknown,
+                    };
+                    let found = Found {
+                        shard: held.shard,
+                        starts,
+                        waits,
+                        listed,
+                        displacing,
+                    };
+                    waiting.insert((volume.volume, seq), found);
                 }
             }
-            let kept = |entry: &(VolumeId, u32), shard: &Shard| match read.get(shard) {
-                Some(true) => waiting.get(entry).is_some_and(|(held, _)| held == shard),
-                Some(false) => true,
-                None => false,
-            };
-            self.sighted.retain(|entry, (shard, _)| kept(entry, shard));
-            (self.displacing).retain(|entry, (shard, _)| match read.get(shard) {
-                Some(true) => displacing.contains(entry),
+            // A clock outlasts a survey that failed to read its shard and ends once the shard left the view. A survey
+            // that read the shard keeps the clock of an entry it found there in the clock's own state. For a
+            // sighting that state is every state but one: the entry waits for its first attach request and the
+            // listing read whole omits its instance. That ends the sighting, since the request time is the
+            // entry's clock from there. Where the entry waits and the listing read whole cannot tell, the
+            // sighting keeps its age and is left unjudged for this survey.
+            (self.sighted).retain(|entry, (shard, _, unjudged)| match read.get(shard) {
+                Some(true) => (waiting.get(entry)).is_some_and(|found| {
+                    *unjudged = found.unjudged();
+                    found.shard == *shard && !(found.waits && found.listed == Listed::Omitted)
+                }),
                 Some(false) => true,
                 None => false,
             });
-            (self.attached)
-                .retain(|entry, (shard, _)| kept(entry, shard) && !omitted.contains(entry));
-            for (entry, (shard, starts)) in waiting {
-                if starts {
-                    self.sighted.entry(entry).or_insert((shard, now_us));
+            (self.displacing).retain(|entry, (shard, _)| match read.get(shard) {
+                Some(true) => waiting.get(entry).is_some_and(|found| found.displacing),
+                Some(false) => true,
+                None => false,
+            });
+            (self.attached).retain(|entry, (shard, _)| match read.get(shard) {
+                Some(true) => (waiting.get(entry))
+                    .is_some_and(|found| found.shard == *shard && found.listed != Listed::Omitted),
+                Some(false) => true,
+                None => false,
+            });
+            for (entry, found) in waiting {
+                let since = (found.shard, now_us);
+                if found.starts {
+                    let sighting = (found.shard, now_us, found.unjudged());
+                    self.sighted.entry(entry).or_insert(sighting);
                 }
-                if shown_now.contains(&entry) {
-                    self.attached.entry(entry).or_insert((shard, now_us));
+                if found.listed.shown() {
+                    self.attached.entry(entry).or_insert(since);
                 }
-                if displacing.contains(&entry) {
-                    self.displacing.entry(entry).or_insert((shard, now_us));
+                if found.displacing {
+                    self.displacing.entry(entry).or_insert(since);
                 }
             }
         }
@@ -724,8 +877,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let requested = (self.requests.iter())
             .filter(|(_, requested)| old(requested.last_us))
             .map(|(&entry, _)| entry);
-        let sighted = (self.sighted.iter().chain(&self.displacing))
-            .filter(|(entry, (_, at))| !self.requests.contains_key(entry) && old(*at))
+        let judged = (self.sighted.iter())
+            .filter(|(_, (_, _, unjudged))| !unjudged)
+            .map(|(entry, (_, at, _))| (entry, at));
+        let displacing = (self.displacing.iter()).map(|(entry, (_, at))| (entry, at));
+        let sighted = (judged.chain(displacing))
+            .filter(|(entry, at)| !self.requests.contains_key(entry) && old(**at))
             .map(|(&entry, _)| entry);
         let attached = (self.attached.iter())
             .filter(|(_, (_, at))| now_us.saturating_sub(*at) >= enroll_us)
@@ -1051,23 +1208,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Ok(read) => read,
             Err(error) => return (self.failed(error.into()), None),
         };
-        let held = read.value();
-        if !reservable(held) {
-            return (Verdict::Wait(Reason::Moved), None);
-        }
-        let Some(seq) = held.live(host) else {
-            return (Verdict::Wait(Reason::Moved), None);
+        let seq = match requestable(read.value(), host, instance) {
+            Ok(seq) => seq,
+            Err(refused) => return (refused.verdict(), None),
         };
-        let bound = held.event(seq).and_then(|event| event.instance);
-        if bound.is_some_and(|bound| bound != instance) {
-            return (Verdict::Alarm(Reason::Binding), None);
-        }
-        if held.enrolled(host).is_some() {
-            return (Verdict::Advance, None);
-        }
-        if bound.is_none() || !bindings_hold(held) {
-            return (Verdict::Alarm(Reason::Binding), None);
-        }
         let listed = effects.attachments(&volume);
         if let Ok(ids) = &listed {
             self.saw(fresh, volume, ids);
