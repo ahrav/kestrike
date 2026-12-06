@@ -70,7 +70,9 @@ passes through an entry of it is refused with exit 2 by each command that reads 
 A clean stop publishes cell-owner-scope, one line that holds the run, the cycle, KESTRIKE_CELL_BYTES and the
 SHA-256 of the owner line, ahead of the owner file cell-owner. The owner line holds 128 bits drawn at that stop:
 a later clean stop draws its own 128 bits, so its owner line differs from an earlier one's unless the two draws
-are equal. A failed draw cuts the stop with `owner-nonce` ahead of the warm-envelope charge and of every write.
+are equal. A failed draw cuts the stop with `owner-nonce` ahead of the warm-envelope charge and of the
+checkpoint's writes: the owner file, its scope line and the authorization stay as they stood. The stop still
+shuts the volume.
 A shape has a warm guard where the bitmaps a warm
 load keeps take at most 2^26 bytes, as the measure's usage text sizes them; for such a shape the clean stop first
 charges the warm attach of its checkpoint against the budget of one attach, 2^28 bytes, and, where that charge
@@ -107,8 +109,8 @@ directory at the staging name /var/lib/.kestrike-cell.staging.<pid> of its own p
 the file /var/lib/.kestrike-cell.staging.lock, which it creates with mode 0600 and leaves in place, and removes
 only that staging name, where it is an empty directory of the cell's user; a file or a non-empty directory there,
 or a lock file that is no private regular file of the cell's user, cuts the stop (owner-authorization). A creator
-tries the lock 100 times, 10 ms apart; where the lock stays held, the clean stop is cut with
-`owner-authorization WouldBlock`. A
+tries the lock up to 100 times and pauses 10 ms between a try that finds it held and the next; where the
+hundredth try still finds it held, the clean stop is cut with `owner-authorization WouldBlock`. A
 staging directory a process left when it ended stays until the
 operator removes it with `rmdir /var/lib/.kestrike-cell.staging.<pid>`, or until a later process given the same ID
 removes it at a first creation of its own, while it stands empty.

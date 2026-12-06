@@ -8218,13 +8218,13 @@ fn both_usage_texts_state_the_device_directory_and_the_authorization_s_limits() 
         "or whose /var/lib or an ancestor of it is owned by a user other than root or writable by its group or others",
         "The operator's precondition: the same device directory and /var/lib stay in place and visible during each tenure and between successive tenures of the device, across reboots too, with no change of an ancestor and no host mount that redirects or hides either. The cell does not detect a breach of that precondition, and the claim holds only while it is kept",
         "Every build that runs a tenure on the device must hold the authorization: a tenure that a build without it runs in another state directory revokes nothing, and the first directory then opens warm behind it",
-        "A creator tries the lock 100 times, 10 ms apart; where the lock stays held, the clean stop is cut with `owner-authorization WouldBlock`",
+        "A creator tries the lock up to 100 times and pauses 10 ms between a try that finds it held and the next; where the hundredth try still finds it held, the clean stop is cut with `owner-authorization WouldBlock`",
         "A device directory that is a symbolic link or holds a directory is refused the same way (device-directory)",
         "A staging directory a process left when it ended stays until the operator removes it with `rmdir /var/lib/.kestrike-cell.staging.<pid>`, or until a later process given the same ID removes it at a first creation of its own, while it stands empty",
         "a file or a non-empty directory there, or a lock file that is no private regular file of the cell's user, cuts the stop (owner-authorization)",
         "while it holds the lock of the file /var/lib/.kestrike-cell.staging.lock, which it creates with mode 0600 and leaves in place",
         "The owner line holds 128 bits drawn at that stop: a later clean stop draws its own 128 bits, so its owner line differs from an earlier one's unless the two draws are equal",
-        "A failed draw cuts the stop with `owner-nonce` ahead of the warm-envelope charge and of every write",
+        "A failed draw cuts the stop with `owner-nonce` ahead of the warm-envelope charge and of the checkpoint's writes: the owner file, its scope line and the authorization stay as they stood. The stop still shuts the volume",
     ];
     for usage in [super::exercise::USAGE, super::inputs::USAGE] {
         let usage = folded(usage);
