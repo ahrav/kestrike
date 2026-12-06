@@ -1,12 +1,14 @@
-"""Declare the overlap family's cases: four targets in three configurations and the controls each one owes.
+"""Declare the overlap family's cases: H1 in three configurations, H2 to H4 in `D` and `U`, and each one's witnesses.
 
 Each target case checks one target's negation as an invariant: a completed check reads "not reached" and a
 violation "reached". The completed checks of `noH1` in every configuration and of `noH2` in `D` and `U` are the
 property of the obligation record `overlap-former-owner-window-bounds-admission-model`, which names every case of
 the family as a test or a control; the reaches of H3 and H4 in `D` and `U` are its named witnesses. The cases pin a
-model at the revision the guide read; a passing lane says nothing of the code behind it; the mapping is read again
-when the named source changes. Each control
-case must reach its witness. Each case of the mutants `anyRecord`, `answerTime` and `lateEnd` weakens one rule of
+model at the revision the guide read (`quint/README.md`, "Former-owner overlap model", which names the revision and
+the source files); a passing lane says nothing of the code behind it; a maintainer reads the mapping again when a
+source the guide names changes. Each reach case must reach its witness. The record lists the reach cases among its
+tests and keeps its controls for the cases that must violate an invariant; `CONTROLS` below names the witnesses
+that every configuration owes. Each case of the mutants `anyRecord`, `answerTime` and `lateEnd` weakens one rule of
 the renewal and must reach the target it names, or break `endBounded` where its `end` case says so. `lateEnd` ends
 a renewed window one tick late, so its reach of
 H1 in `L` and of H2 in `D` is a hit at the deadline tick that the target's oracle names. The two H3 mutants plant a
@@ -23,12 +25,12 @@ history of such a case is longer than the longest of `every`; a mutant keeps eve
 bound its histories. Every step raises `turn`, so a search's depth is the steps of its longest history and the
 initial state: each `bound` case declares that depth for `every` (`LONGEST` and one), and a search whose longest
 history has another length fails its case.
-Each target and control case sets `WATCH` to the one target or control
+Each target and reach case sets `WATCH` to the one target or witness
 it searches; each `end` case, the mutant ones included, sets it to `END_WATCH`, `H1`, whose oracle records F's genuine
 naming sends that `endBounded` reads; each `lock` case to `none`. A reach of a target case must hold more states than
 its shortest trace less one, and every violation at most `BOUND + 1`. A target that no `rec` call in the model's code
-records, a use of `rec` the roster scan cannot read, an unclosed string or comment, a control set other than the
-model's witnesses, or a shortest trace for other than the reached targets raises ValueError at import.
+records, a use of `rec` the roster scan cannot read, an unclosed string or comment, a declared witness set other
+than the model's witnesses, or a shortest trace for other than the reached targets raises ValueError at import.
 """
 
 import re

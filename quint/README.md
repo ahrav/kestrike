@@ -8148,13 +8148,16 @@ other schedule.
 ## Former-owner overlap model
 
 [overlap.qnt](overlap.qnt) models a former single-reach owner and the next
-execution on its host; its family in [check.py](check.py) is `overlap`. It
-checks, for the machine of a former owner, the admission deadline implied by
-the decision of 2026-12-01 on the single-reach window in `docs/DECISIONS.md`,
-which the obligation record `single-reach-window-renews-on-the-record-read`
-holds for the code, and claims nothing stronger.
+execution on its host; its family in [check.py](check.py) is `overlap`. Its
+searches check an admission deadline for the model's machine of a former
+owner, and claim nothing stronger. The contract restated is the decision of
+2026-12-01 on the single-reach window in `docs/DECISIONS.md` and
+`#686 c-record-window-bounds-admission` in the obligation record
+`single-reach-window-renews-on-the-record-read`. The Rust tests of that record
+check the implementation, and the overlap family's record does not check
+correspondence.
 The obligation record `overlap-former-owner-window-bounds-admission-model`
-states its property and names its cases. It models the code as
+states the model's property and names its cases. The model describes the code as
 it stands at revision `9b0ef14ed2`, with no intended guard written in: one
 shard record; F, the former owner at `E = n` on a single-reach device (`nvme`
 or `hdd`), with a record-basis serving machine; and N, the next execution on
@@ -8275,19 +8278,20 @@ read sent at tick 0, its next read due at tick 1.
 
 [overlap_check.py](overlap_check.py) declares 61 cases, and the family's
 obligation record names each of them: the nine cases of the renewal's mutants
-and `overlap-U-lock` as controls, and every other case as a test. Among its
+and `overlap-U-lock` as controls, and every other case as a test, the reach
+cases among them. Among its
 tests, `overlap-D-H3`, `overlap-D-H4`, `overlap-U-H3` and `overlap-U-H4` are
 expected reaches that delimit the claim and no passing safety result, and the
 four `lapsed` and `unrenewed` cases test the H3 oracle of those witnesses:
 they say nothing of the unmutated model's H3 or H4 and do not check the H4
 oracle. Each target and
-control case sets `WATCH` to the one target or control it searches; each
+reach case sets `WATCH` to the one target or witness it searches; each
 `end` case, the mutant ones included, sets it to `H1`, whose oracle records
 the genuine naming sends `endBounded` reads; each `lock` case to `none`. A
 target case checks the target's
 negation as an invariant (`noH1` to `noH4`): a completed check reads "not
 reached", a violation "reached", whose trace must hold more states than the
-shortest trace less one, and at most `BOUND + 1`. A control
+shortest trace less one, and at most `BOUND + 1`. A reach
 case must reach its witness: in every configuration a hit at or past `DELTA`
 (`witnessHitInWindow`), an open window closed by a failed read, the store's
 answer after N's commit to a read sent before it, its answer to a read after
@@ -8306,7 +8310,9 @@ case checks that a serving F's window that ends past the clock ends at or
 below its last genuine naming
 send plus `DELTA` (`endBounded`): an end rises only by a naming reply, to its
 send plus `DELTA`. A naming reply needs a send before N's commit (the `pre`
-guard of `answer`), and the two facts hold H1 and H2 unreached.
+guard of `answer`), and the two facts hold H1 and H2 unreached. The controls
+of `endBounded` run in `L` and `D`; the `end` case of `U` checks the same
+definition and rests on those two.
 
 Three mutants weaken the renewal: `anyRecord` renews from a reply naming any
 record, `answerTime` from the tick at which F adopts the reply, which for a
@@ -8325,7 +8331,7 @@ with any window. A fifth, `unrenewed`, starts F with that window and its reads
 left and refuses F's naming replies, while N's reads stand: H3 stays unreached in `D` (197,787
 states) and `U` (175,153), and those two cases also fail an oracle that reads
 F's remaining reads in place of its window, which the `lapsed` cases pass. A
-reached control is no defect.
+reach that a reach case or a mutant case expects is no defect.
 
 Each `bound` case searches with `BOUND` 33 for a state past 32 steps under
 `WATCH` `every`, which allows the one hit and the one refusal a case takes at
@@ -8402,6 +8408,7 @@ model, and the Rust tests of `single-reach-window-renews-on-the-record-read`
 check the implementation. The reaches of H3 and H4 in `D` and `U` delimit the
 claim and lie outside it. The family claims no wait, no liveness
 property and no conformance of the model to the code. The cases pin a model
-at the revision the guide read; a passing lane says nothing of the code behind
-it; the mapping is read again when the named source changes.
+at the revision this section read, `9b0ef14ed2`; a passing lane says nothing
+of the code behind it; a maintainer reads the mapping again when a source this
+section names changes.
 

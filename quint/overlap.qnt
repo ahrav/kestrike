@@ -1,13 +1,15 @@
 /// The overlap of a former single-reach owner F and the next execution N on its host, as the code stands: one
 /// shard record, F at `E = n` on a record-basis serving machine, N's same-host restart that connects to the device
 /// ahead of its bump, and one tick counter that both share. Each step is one act of F, of N, of the store or of the
-/// clock. The model searches four targets H1 to H4 in three configurations of the device lock. `noH1` in each
-/// configuration and `noH2` in `D` and `U` are its property: the admission deadline that the window rule of the
-/// record `single-reach-window-renews-on-the-record-read` implies for F's machine. H3 and H4 are reached in `D` and
-/// `U` and stand as named witnesses. The cases pin a model at the revision the guide read; a passing lane says
-/// nothing of the code behind it; the mapping is read again when the named source changes. Each ghost field below
-/// is the oracle's record of a send, a commit, an acknowledgment or a reached state; a guard reads one only to skip
-/// a step that would change nothing but the step count.
+/// clock. The model defines four targets H1 to H4 and three configurations of the device lock; its cases search H1
+/// in every configuration and H2 to H4 in `D` and `U`. `noH1` in each configuration and `noH2` in `D` and `U` are
+/// its property, checked for the model alone. The contract restated is the window rule of the record
+/// `single-reach-window-renews-on-the-record-read`, whose Rust tests check the implementation. H3 and H4 are reached
+/// in `D` and `U` and stand as named witnesses. The cases pin a model at the revision the guide read
+/// (`quint/README.md`, "Former-owner overlap model", which names the revision and the source files); a passing lane
+/// says nothing of the code behind it; a maintainer reads the mapping again when a source the guide names changes.
+/// Each ghost field below is the oracle's record of a send, a commit, an acknowledgment or a reached state; a guard
+/// reads one only to skip a step that would change nothing but the step count.
 ///
 /// - `L`: F's lock is free only after a successful detach of its driver or the end of its process, and F admits no
 ///   hit once its driver is detached.
@@ -229,8 +231,7 @@ module overlap {
       nRead(ok) },
   }
 
-  /// The four targets, each searched alone. `noH1` holds in every configuration and `noH2` in `D` and `U`; H3 and
-  /// H4 are reached in `D` and `U`.
+  /// The four targets, each searched alone: H1 in every configuration, H2 to H4 in `D` and `U`.
   /// H1: F admits a hit at or after its last genuine naming send plus `DELTA`.
   val noH1 = not(s.g.h1)
   /// H2: F admits a hit at or after N's commit plus `DELTA`.
