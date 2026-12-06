@@ -188,7 +188,10 @@ pub(super) enum Ended {
 }
 
 /// `run_checks` adds a detached worktree of `tip`, runs each of `checks` in it in order, and returns the
-/// failed checks' commands. Each check starts in `environ` with the worktree as its working directory and
+/// failed checks' entries. A check whose command ended other than with status 0 gives its command,
+/// followed by `: ` and the sentence of [`advice`] where the check has one; a row refused before its
+/// `cargo` starts gives its command, `: ` and the refusal's reason.
+/// Each check starts in `environ` with the worktree as its working directory and
 /// the tool's three streams, leading a process group of its own, and fails on any status but 0.
 /// Where `base` is `Some`, `--base` and that commit follow the words of `Check::Admit`.
 ///
@@ -641,7 +644,10 @@ fn checks_in(
             }
         };
         if !passed.map_err(|unwaited| ended(program, unwaited))? {
-            failures.push(command);
+            failures.push(match advice(*check) {
+                Some(advice) => format!("{command}: {advice}"),
+                None => command,
+            });
         }
     }
     Ok(failures)
@@ -693,12 +699,26 @@ fn unrunnable(check: Check, linux: bool) -> Option<&'static str> {
         Check::Suite => {
             Some("the suite tool's cases run on Linux alone, so this host runs none of them")
         }
+        Check::TlaCheck => Some(
+            "the hook runs the TLC runner library's cases on Linux alone, so this host runs none of them",
+        ),
         Check::Replay => {
             Some("the chaos receipt replay runs on Linux alone, so this host does not run it")
         }
         Check::Links => Some("the links check runs on Linux alone, so this host does not run it"),
         Check::LinksSelfTest => Some(
             "the links check's cases run on Linux alone, so this host runs none of them; the workspace job runs them with every case of the crate once its workflow is enabled, and no CI job runs them until then",
+        ),
+        _ => None,
+    }
+}
+
+/// `advice` is what a failed run of `check` asks of the writer. Where the check's command exits other
+/// than 0, the sentence follows the command in the push's list of failures.
+fn advice(check: Check) -> Option<&'static str> {
+    match check {
+        Check::TlaCheck => Some(
+            "a change of tla/check.py records each *_recorded.json under crates/kestrike-tools/src/tla_check/ again, with the recorder that document's head holds under command (python3 -I -B, from the top of a clean checkout); where a row's answer changes, the Rust module owes the same change in this pull request",
         ),
         _ => None,
     }
