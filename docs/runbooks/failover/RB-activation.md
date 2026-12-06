@@ -702,8 +702,7 @@ and approvals.
 - **Precondition:** steps 1 to 12 hold with evidence.
 - **Target proof:** the change's commit.
 - **Action:** `{escalation_owner}` decides whether the change ships; `{approver}` makes step 11's recheck of the
-  recorded bindings from current launch evidence and step 12's reread of each listed host's clock inputs, and
-  signs the record only where both hold.
+  recorded bindings from current launch evidence and step 12's reread, and signs the record only where both hold.
 - **Expected invariant:** the record names both persons and the commit.
 - **Timeout:** none.
 - **Deviation:** none.

@@ -617,7 +617,7 @@
   {"case": "a_committed_activation_compares_each_release_entry_with_the_format_set_its_artifact_declares",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"step": "13", "field": "Action"}],
-   "equals": "`{escalation_owner}` decides whether the change ships; `{approver}` makes step 11's recheck of the recorded bindings from current launch evidence and step 12's reread of each listed host's clock inputs, and signs the record only where both hold."},
+   "equals": "`{escalation_owner}` decides whether the change ships; `{approver}` makes step 11's recheck of the recorded bindings from current launch evidence and step 12's reread, and signs the record only where both hold."},
   {"case": "a_committed_activation_compares_each_release_entry_with_the_format_set_its_artifact_declares",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"step": "13", "field": "Evidence"}],
