@@ -2519,7 +2519,7 @@ struct Overdue {
 }
 
 const T0: u64 = 7_000_000_000;
-const BOUND: u64 = 30_000_000_000;
+const BOUND: u64 = crate::storage::gate_fixture::BOOTSTRAP_COMMAND_BOUND_NS;
 
 fn overdue_probe<R>(
     bdf: &str,

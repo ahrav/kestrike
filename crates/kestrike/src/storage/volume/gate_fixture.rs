@@ -225,6 +225,8 @@ pub(crate) fn ticks<D: Disk>(
     }
 }
 
+pub(crate) const BOOTSTRAP_COMMAND_BOUND_NS: u64 = super::metadata::BOOTSTRAP_COMMAND_BOUND_NS;
+
 pub(crate) fn pick_drained<P: super::super::os::Platform, D: Disk>(
     volume: &super::Volume<'_, '_, P, D>,
 ) -> bool {
