@@ -9,7 +9,7 @@
 | Applies to / excludes | A change that gives one of `HostGate`, `StandbyGate` and `OperatorRelease` a production constructor, ships an owner process or its supervisor, or lets the reconciler service actuate, alone or with the others; a change that ships or enables an owner process or its supervisor under a gate an earlier change opened; a change that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened; and a change that gives an ungated pairing write a caller outside the zone loop's actuation, an operator's retire command among them. Behind step 13's signature it applies also to a change of an input that step 12's retake rule names, on a host that runs an owner process; such a change enters at step 12 where no clause ahead of this sentence admits it, and a change that one of them admits runs from step 1. The ungated pairing writes are the four that take no gate and take a volume and a shard from their caller as separate inputs: `Reconciler::retire`, `Reconciler::retire_spare`, `Reconciler::add_spare` and `Reconciler::create_shard` (step 8). Excludes the readiness gates of `verification/readiness/failover.json`, which `bash scripts/tool.sh readiness judge` judges through `judge` of `crates/kestrike-tools/src/readiness/receipt.rs`. |
 | Entry conditions | A change that opens one of the gates, that ships or enables an owner process or its supervisor under a gate an earlier change opened, that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened, or that gives an ungated pairing write a caller outside the zone loop's actuation, is proposed. Behind step 13's signature, a change of an input that step 12's retake rule names, on a host that runs an owner process, is proposed. |
 | Global abort | Any step below whose Precondition holds for the change fails or reads `TBD - BLOCKS EXECUTION`: a gate that is closed stays closed, no change ships or enables an owner process or its supervisor under a gate an earlier change opened, no change wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under such a gate, and no caller of an ungated pairing write outside the zone loop's actuation ships; and behind step 13's signature, no owner process starts, restarts or takes over a shard warm on a host that a change of an input that step 12's retake rule names bears on. |
-| Required access | The proposed change, the fleet's deployment configuration, `{config}` and `{directory_file}` of each zone, and `{report_viewer}`. The release descriptor, the executable of each digest and the command that prints a release's listed sets and a build's declared set, which step 11 reads, and their access: `TBD - BLOCKS EXECUTION`. Each listed host's launch record, which step 11 reads and `{approver}` reads again at step 13's signature, and its access: `TBD - BLOCKS EXECUTION`. The reads of step 12 on each host that runs an owner process (its architecture, its clock daemon's package and running executable, the daemon's arguments and configuration files, the reading of that executable's writer in machine order, the read that binds each owner executable's digest to its source revision and the proof that the revision holds the commit of the reader's repair, the deployment's evidence that binds each owner reader's paths to the daemon's segment and the hypervisor's device, the sources of the contracts' rate-error bounds and of the daemons' declared values, and the preflight's three reads), and the reread of each host's architecture, its daemon's running executable digest, its daemon's arguments and configuration files, its order of starts, its time source with its leap-second policy, each owner process's configured clock contract, the deployment revision, the change's commit, the owner processes each host runs with each one's executable digest from its launch record, the revision that executable is built from and the commit of the reader's repair that it holds, the paths, the settings, the user and the access each owner's reader takes, the deployment's evidence that binds those paths to the daemon's segment and the hypervisor's device, the deployment's records of the retained state's contracts and of its writing hosts' time sources and leap-second policies, daemon executables with the values they declared and owner executables, and the source of each contract's rate-error bound and of each daemon's declared error bound and drift rate, or the maintainers' recorded decision on them, that `{approver}` makes at step 13's signature, and their access: `TBD - BLOCKS EXECUTION`. Each owner reader's own reading behind its construction with its bounds, each host's time source with its leap-second policy, the deployment's records of the contract in effect when each retained checkpoint or suffix was written and its record, across the lineage of the retained state, of the contract and of each writing host's time source and leap-second policy, daemon executable with the values it declared and owner executables, and the maintainers' recorded decision on the rate-error bound and on the daemons' declared values where no source shows them, which step 12 reads, and their access: `TBD - BLOCKS EXECUTION`. |
+| Required access | The proposed change, the fleet's deployment configuration, `{config}` and `{directory_file}` of each zone, and `{report_viewer}`. The release descriptor, the executable of each digest and the command that prints a release's listed sets and a build's declared set, which step 11 reads, and their access: `TBD - BLOCKS EXECUTION`. Each listed host's launch record, which step 11 reads and `{approver}` reads again at step 13's signature, and its access: `TBD - BLOCKS EXECUTION`. The reads of step 12 on each host that runs an owner process, a host of a zone's directory whose launch record shows one among them (its architecture, its clock daemon's package and running executable, the daemon's arguments and configuration files, the reading of that executable's writer in machine order, the read that binds each owner executable's digest to its source revision and the proof that the revision holds the commit of the reader's repair, the deployment's evidence that binds each owner reader's paths to the daemon's segment and the hypervisor's device, the sources of the contracts' rate-error bounds and of the daemons' declared values, and the preflight's three reads), and the reread of each host's architecture, its daemon's running executable digest, its daemon's arguments and configuration files, its order of starts, its time source with its leap-second policy, each owner process's configured clock contract, the deployment revision, the change's commit, the owner processes each host runs with each one's executable digest from its launch record, the revision that executable is built from and the commit of the reader's repair that it holds, the paths, the settings, the user and the access each owner's reader takes, the deployment's evidence that binds those paths to the daemon's segment and the hypervisor's device, the deployment's records of the retained state's contracts and of its writing hosts' time sources and leap-second policies, daemon executables with the values they declared and owner executables, and the source of each contract's rate-error bound and of each daemon's declared error bound and drift rate, or the maintainers' recorded decision on them, that `{approver}` makes at step 13's signature, and their access: `TBD - BLOCKS EXECUTION`. Each owner reader's own reading behind its construction with its bounds, each host's time source with its leap-second policy, the deployment's records of the contract in effect when each retained checkpoint or suffix was written and its record, across the lineage of the retained state, of the contract and of each writing host's time source and leap-second policy, daemon executable with the values it declared and owner executables, and the maintainers' recorded decision on the rate-error bound and on the daemons' declared values where no source shows them, which step 12 reads, and their access: `TBD - BLOCKS EXECUTION`. |
 | Decision authority | `{escalation_owner}` approves; `{approver}` checks each step's evidence. |
 | Highest effect and overlays | IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED (step 13, the decision to open the gate) |
 | Execution ownership | `{runbook_owner}` executes; `{approver}` checks. |
@@ -514,23 +514,24 @@ and approvals.
   process or a supervisor that an earlier change shipped, or the change, made behind step 13's signature,
   changes an input this step's retake rule names on a host that runs an owner process.
 - **Target proof:** each host that runs an owner process, as the deployment's configuration at the revision the
-  change ships lists them: its architecture; the bounded-clock daemon it runs, with the daemon's package, version
-  and build, or the words that no package is deployed; for an executable built from source, its source revision,
-  lock, profile and toolchain; the SHA-256 digest of the daemon's running executable; the daemon's arguments and
-  configuration files, named whole, since this tree does not show which of the daemon's settings sets the error
-  bound and the drift rate it declares; the order in which the host starts the daemon and each owner process; for
-  each owner process the host runs, one for each volume it serves, the segment and marker paths, the scale, the
-  read attempts and the suspend-bracket limit that it passes to `SegmentV2::open`, whose default paths are
-  `DEFAULT_SEGMENT` and `DEFAULT_MARKER`, and the user and the access it runs under, with its executable's digest
-  as the host's launch record binds it (step 11), the source revision that executable is built from and, on
-  x86-64, the commit of the reader's repair that the revision holds; the host's time source with its leap-second
-  policy; the clock contract the change configures (`ClockContract`) for each owner process that writes a shard's
-  checkpoint or suffix and for each owner process that can recover it by a restart or a takeover; the
-  deployment's records of the contract in effect when each retained checkpoint or suffix was written; and the
-  deployment's record, across the lineage of each shard's retained state, of the contract and of the time source
-  and leap-second policy, the daemon executable with the error bound and the drift rate it declared, and the
-  owner executables of each host that wrote it. The read that binds an executable's digest to its source
-  revision: `TBD - BLOCKS EXECUTION`.
+  change ships lists them, and each host that a zone's `{directory_file}` lists short of `retired` and whose
+  launch record (step 11) shows an owner process, whether or not that configuration lists it: its architecture;
+  the bounded-clock daemon it runs, with the daemon's package, version and build, or the words that no package is
+  deployed; for an executable built from source, its source revision, lock, profile and toolchain; the SHA-256
+  digest of the daemon's running executable; the daemon's arguments and configuration files, named whole, since
+  this tree does not show which of the daemon's settings sets the error bound and the drift rate it declares; the
+  order in which the host starts the daemon and each owner process; for each owner process the host runs, one for
+  each volume it serves, the segment and marker paths, the scale, the read attempts and the suspend-bracket limit
+  that it passes to `SegmentV2::open`, whose default paths are `DEFAULT_SEGMENT` and `DEFAULT_MARKER`, and the
+  user and the access it runs under, with its executable's digest as the host's launch record binds it (step 11),
+  the source revision that executable is built from and, on x86-64, the commit of the reader's repair that the
+  revision holds; the host's time source with its leap-second policy; the clock contract the change configures
+  (`ClockContract`) for each owner process that writes a shard's checkpoint or suffix and for each owner process
+  that can recover it by a restart or a takeover; the deployment's records of the contract in effect when each
+  retained checkpoint or suffix was written; and the deployment's record, across the lineage of each shard's
+  retained state, of the contract and of the time source and leap-second policy, the daemon executable with the
+  error bound and the drift rate it declared, and the owner executables of each host that wrote it. The read that
+  binds an executable's digest to its source revision: `TBD - BLOCKS EXECUTION`.
 - **Action:** confirm on each host the order of starts, the three reads of the preflight, the owner reader's own
   reading, the one contract and its architecture's bullet below. A warm restart loads saved state only under a
   trusted reading of the bounded-clock daemon's segment. The warm stage takes one reading and, where no earlier
@@ -646,29 +647,33 @@ and approvals.
   revision or the change's code; or the hosts and the owner processes the deployment's configuration lists. The
   signed record stands for the inputs it holds: a change of an input this rule names, made behind the signature,
   wherever it is made, puts each host it bears on outside the record, and a host the deployment's configuration
-  lists that the record does not list was never inside it. Behind the signature, a new deployment revision is
-  such a change where it changes another input this rule names, and it is none where it changes no such input. No
-  owner process is started or restarted warm on such a host, by an operator or by its supervisor, and no standby
-  there takes over a shard on a nomination, until this step is taken again and step 13 is signed again. No code
-  enforces that. At the signature of step 13, `{approver}` reads again, against this step's record, the
-  deployment revision and the change's commit; the hosts the deployment's configuration lists and the owner
-  processes each runs, each by its served volume and its executable's digest from current launch evidence, with
-  the revision that executable is built from and the commit of the reader's repair that it holds; each listed
-  host's architecture, its daemon's running executable digest, its daemon's arguments and configuration files,
-  its order of starts and its time source with its leap-second policy; each owner process's configured clock
-  contract and the paths, the settings, the user and the access its reader takes; the deployment's evidence that
-  binds those paths to the daemon's segment and the hypervisor's device; the deployment's records of the retained
-  state's contracts and of its writing hosts' time sources and leap-second policies, daemon executables with the
-  values they declared and owner executables; and the source of each contract's rate-error bound and of each
-  daemon's declared error bound and drift rate, or the maintainers' recorded decision on them: a difference, or
-  an owner process on a listed host that the record does not list, takes this step again, and a value this step
-  owes that cannot be read blocks the signature. The three reads, each owner reader's own observation and the
-  reading of the daemon's writer in machine order are not made again at the signature: they stand for the inputs
-  the record names, and a change of one of those inputs takes them again with the step. Step 11's recheck at the
-  same signature confirms from current launch evidence that each process runs the build its record binds and that
-  no process of the kind step 11 counts, beyond the record's, runs on a listed host; it reads no source revision
-  and no commit of the reader's repair, which this reread reads for each owner process's executable. The record
-  covers the daemon executable whose digest it names alone.
+  lists that the record does not list was never inside it. A host of a zone's directory, short of `retired`,
+  whose launch record shows an owner process and that the configuration does not list is a host of this step all
+  the same: the step covers it as it covers a listed host, or the gate stays closed until its launch record shows
+  that no owner process runs there. Behind the signature, a new deployment revision is such a change where it
+  changes another input this rule names, and it is none where it changes no such input. No owner process is
+  started or restarted warm on such a host, by an operator or by its supervisor, and no standby there takes over
+  a shard on a nomination, until this step is taken again and step 13 is signed again. No code enforces that. At
+  the signature of step 13, `{approver}` reads again, against this step's record, the deployment revision and the
+  change's commit; the hosts the deployment's configuration lists, with each host of a zone's directory, short of
+  `retired`, whose current launch evidence shows an owner process, and the owner processes each runs, each by its
+  served volume and its executable's digest from current launch evidence, with the revision that executable is
+  built from and the commit of the reader's repair that it holds; each listed host's architecture, its daemon's
+  running executable digest, its daemon's arguments and configuration files, its order of starts and its time
+  source with its leap-second policy; each owner process's configured clock contract and the paths, the settings,
+  the user and the access its reader takes; the deployment's evidence that binds those paths to the daemon's
+  segment and the hypervisor's device; the deployment's records of the retained state's contracts and of its
+  writing hosts' time sources and leap-second policies, daemon executables with the values they declared and
+  owner executables; and the source of each contract's rate-error bound and of each daemon's declared error bound
+  and drift rate, or the maintainers' recorded decision on them: a difference, or an owner process on a listed
+  host that the record does not list, takes this step again, and a value this step owes that cannot be read
+  blocks the signature. The three reads, each owner reader's own observation and the reading of the daemon's
+  writer in machine order are not made again at the signature: they stand for the inputs the record names, and a
+  change of one of those inputs takes them again with the step. Step 11's recheck at the same signature confirms
+  from current launch evidence that each process runs the build its record binds and that no process of the kind
+  step 11 counts, beyond the record's, runs on a listed host; it reads no source revision and no commit of the
+  reader's repair, which this reread reads for each owner process's executable. The record covers the daemon
+  executable whose digest it names alone.
 
   The three reads are necessary and not sufficient: the cache's own reader also checks the marker's length and
   magic, that the reading is not in the future, its floor behind its own construction and a suspend, the
@@ -720,20 +725,21 @@ and approvals.
   constructs its reader, each of the three reads passes on each host for each distinct set of reader inputs and
   contract, the owner reader's own fresh trusted reading behind its construction is observed on each host for
   each owner process, no wider than the contract's maximum uncertainty and behind a monotonic sample, the record
-  lists every owner process of each listed host, the deployment's evidence binds each owner reader's paths to the
-  daemon's segment and the hypervisor's device, the scale each owner process passes to its reader equals its own
-  contract's scale, and every owner process that writes or can recover a shard's saved state configures one clock
-  contract, the one the shard's retained checkpoints and suffixes were written under and its retained expiry
-  pairs were first formed under, whose scale its host's time source and leap-second policy follow, which did not
-  change across the lineage of the shard's retained state for as long as a carried pair can survive, and whose
-  scale the time source and the leap-second policy of each host that wrote that state followed across the same
-  lineage, each such host having been an x86-64 host whose daemon executable and owner executables met the x86-64
-  bullet's two conditions across it, and, for each contract's rate-error bound and for the error bound and the
-  drift rate each host's daemon declares, a source shows that the bound covers each host that wrote the retained
-  state, across that state's lineage, and each recovering host, the rate-error bound's source being the one its
-  provenance names, or the record holds the maintainers' decision to accept late service under a stated
-  clock-fault budget for that bound, which stands in for the missing source of that bound alone and waives no
-  other check of this step; a pass of the three reads is a necessary condition of a trusted reading and no more.
+  lists every owner process of each listed host and of each host of a zone's directory, short of `retired`, that
+  runs one, the deployment's evidence binds each owner reader's paths to the daemon's segment and the
+  hypervisor's device, the scale each owner process passes to its reader equals its own contract's scale, and
+  every owner process that writes or can recover a shard's saved state configures one clock contract, the one the
+  shard's retained checkpoints and suffixes were written under and its retained expiry pairs were first formed
+  under, whose scale its host's time source and leap-second policy follow, which did not change across the
+  lineage of the shard's retained state for as long as a carried pair can survive, and whose scale the time
+  source and the leap-second policy of each host that wrote that state followed across the same lineage, each
+  such host having been an x86-64 host whose daemon executable and owner executables met the x86-64 bullet's two
+  conditions across it, and, for each contract's rate-error bound and for the error bound and the drift rate each
+  host's daemon declares, a source shows that the bound covers each host that wrote the retained state, across
+  that state's lineage, and each recovering host, the rate-error bound's source being the one its provenance
+  names, or the record holds the maintainers' decision to accept late service under a stated clock-fault budget
+  for that bound, which stands in for the missing source of that bound alone and waives no other check of this
+  step; a pass of the three reads is a necessary condition of a trusted reading and no more.
 - **Timeout:** read 3 waits for a trusted verdict of the probe reader whose reading is no wider than the
   contract's maximum uncertainty, up to a bound the change names, counted from the probe's start across every
   attempt: `TBD - BLOCKS EXECUTION`; a trusted reading that is wider does not end the wait, and a wait that
@@ -752,22 +758,23 @@ and approvals.
   from the one its launch record binds; the daemon starts after the cache's process constructs its reader; the
   owner reader's own fresh trusted reading behind its construction cannot be observed; that reading is wider than
   the contract's maximum uncertainty, no monotonic sample stands ahead of it, or its bounds cannot be observed; a
-  listed host runs an owner process that the record does not list; the deployment's evidence that binds an owner
-  reader's paths to the daemon's segment and the hypervisor's device is missing or does not bind them; the scale
-  an owner process passes to its reader differs from its own contract's scale or cannot be read; two owner
-  processes that write or can recover one shard configure different clock contracts, the contract a retained
-  checkpoint or suffix was written under cannot be shown or differs from the recovering owner process's, the
-  contract a retained expiry pair was first formed under cannot be shown or differs from the recovering owner
-  process's, the contract changed across the lineage of the retained state while a carried pair could survive, or
-  its continuity across that lineage cannot be shown, the time source or the leap-second policy of a host that
-  wrote that state did not follow the contract's scale across that lineage, or that cannot be shown, the daemon
-  executable or an owner executable of a host that wrote that state did not meet the x86-64 bullet's two
-  conditions across that lineage, or that cannot be shown, or a host's time source or its leap-second policy does
-  not follow the scale of a contract its owner processes configure or cannot be read; no source shows that a
-  contract's rate-error bound, or the error bound and the drift rate a host's daemon declares, covers each host
-  that wrote the retained state, across that state's lineage, and each recovering host, and the record holds no
-  decision of the maintainers to accept late service under a stated clock-fault budget for that bound; or a read
-  this step owes fails or reads blocked: the gate stays closed.
+  listed host runs an owner process that the record does not list; a host of a zone's directory, short of
+  `retired`, runs an owner process and this step's record does not cover it, or its launch record cannot be read;
+  the deployment's evidence that binds an owner reader's paths to the daemon's segment and the hypervisor's
+  device is missing or does not bind them; the scale an owner process passes to its reader differs from its own
+  contract's scale or cannot be read; two owner processes that write or can recover one shard configure different
+  clock contracts, the contract a retained checkpoint or suffix was written under cannot be shown or differs from
+  the recovering owner process's, the contract a retained expiry pair was first formed under cannot be shown or
+  differs from the recovering owner process's, the contract changed across the lineage of the retained state
+  while a carried pair could survive, or its continuity across that lineage cannot be shown, the time source or
+  the leap-second policy of a host that wrote that state did not follow the contract's scale across that lineage,
+  or that cannot be shown, the daemon executable or an owner executable of a host that wrote that state did not
+  meet the x86-64 bullet's two conditions across that lineage, or that cannot be shown, or a host's time source
+  or its leap-second policy does not follow the scale of a contract its owner processes configure or cannot be
+  read; no source shows that a contract's rate-error bound, or the error bound and the drift rate a host's daemon
+  declares, covers each host that wrote the retained state, across that state's lineage, and each recovering
+  host, and the record holds no decision of the maintainers to accept late service under a stated clock-fault
+  budget for that bound; or a read this step owes fails or reads blocked: the gate stays closed.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the deployment revision and the change's commit that this step read; for each host its
