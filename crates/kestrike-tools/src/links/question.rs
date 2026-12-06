@@ -18,6 +18,11 @@
 /// JSON request a line and writes one JSON answer a line that repeats the request's `n`. Each error
 /// text in an answer follows the rendering that [`Failed`](super::Failed) defines.
 ///
+/// The question makes one pass over each `definitions` or `findall` result and adds each name to a
+/// set as the iterator yields it. If iteration, hashing or set comparison raises an exception, the
+/// question reports its class. The question passes an exact `dict` directly to `set`, which reuses
+/// the dictionary's stored hashes on CPython.
+///
 /// At the end of its input the question exits 0; an interrupt ends it with exit status 130, and a
 /// closed answer descriptor or a request line without its line feed with exit status 1, each without
 /// a traceback.
@@ -67,12 +72,11 @@ def typed(value):
 def hashed(found):
     if type(found) is dict:
         return [*found], set(found)
-    names = []
-    def each():
-        for name in found:
-            names.append(name)
-            yield name
-    return names, set(each())
+    names, held = [], set()
+    for name in found:
+        names.append(name)
+        held.add(name)
+    return names, held
 def module_of(relative, name):
     spec = importlib.util.spec_from_file_location(name, root / relative)
     if spec is None or spec.loader is None:
