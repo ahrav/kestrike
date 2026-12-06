@@ -119,7 +119,7 @@ pub(crate) fn read_named(path: &Value, what: &str) -> Result<Vec<u8>, Refusal> {
 ///
 /// `bound_samples` returns the first error in the module's check order. Failed admission checks
 /// return [`super::Kind::Refused`].
-/// `bound_samples` returns [`Refusal::fault`] for the following input errors:
+/// `bound_samples` returns [`Refusal::fault`] for input errors such as
 /// `qualification.workloads` that is no object, the protocol's `requests` or the qualification's
 /// `offered_rate` that is no integer, a printed count of more digits than
 /// [`crate::json::MAX_INTEGER_DIGITS`], and missing or mistyped values that `checked_samples` reads
