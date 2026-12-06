@@ -1711,10 +1711,7 @@ impl Host {
             .open(root)
             .map_err(|_| refused())?;
         (dirs.iter())
-            .filter_map(|(at, line)| {
-                let id = line.map(|line| table[line].id);
-                self.pinned(&root, at, id).transpose()
-            })
+            .map(|(at, line)| self.pinned(&root, at, line.map(|line| table[line].id)))
             .collect()
     }
 
@@ -1723,27 +1720,21 @@ impl Host {
         root: &File,
         at: &Path,
         id: Option<u64>,
-    ) -> Result<Option<Pinned>, IdentityError> {
-        let refused = IdentityError::Unverifiable("configfs");
+    ) -> Result<Pinned, IdentityError> {
+        let refused = || IdentityError::Unverifiable("configfs");
         // When `id` is `None`, holding the parent lets the readers find the
         // conventional directory if it appears during the check.
         let (dir, name) = match id {
             Some(_) => (at, None),
             None => (at.parent().unwrap_or(at), at.file_name()),
         };
-        let held = match beneath(root, dir) {
-            Ok(held) => held,
-            Err(error) if error.kind() == io::ErrorKind::NotFound && id.is_none() => {
-                return Ok(None);
-            }
-            Err(_) => return Err(refused),
-        };
+        let held = beneath(root, dir).map_err(|_| refused())?;
         if id.is_some_and(|id| self.mount_root_id(&held) != Some(id)) {
-            return Err(refused);
+            return Err(refused());
         }
         let mut path = PathBuf::from(format!("/proc/thread-self/fd/{}", held.as_raw_fd()));
         path.extend(name);
-        Ok(Some(Pinned { _held: held, path }))
+        Ok(Pinned { _held: held, path })
     }
 
     fn mount_root_id(&self, held: &File) -> Option<u64> {

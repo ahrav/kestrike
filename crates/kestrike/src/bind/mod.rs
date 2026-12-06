@@ -139,6 +139,8 @@ mod changed_pci_identity_tests;
 mod changes;
 mod checkpoint;
 #[cfg(test)]
+mod configfs_pin_tests;
+#[cfg(test)]
 mod cut_tests;
 #[cfg(test)]
 mod derived_flags_tests;
