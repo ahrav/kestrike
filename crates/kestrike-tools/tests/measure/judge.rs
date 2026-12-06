@@ -700,7 +700,8 @@ const FIO_RUN_USAGE: &str = "measure-judge fio-run collects an output that a tar
     file in fio through a file system of another type. On kernels before 5.8 a mount removed \
     during one read can hide the next row; two equal reads narrow that and do not close it. \
     fio-run trusts the mount list of the mount namespace it runs in, and a process with the \
-    right to mount there can put another list over the name. A relative name is walked from the \
+    right to mount there can put another list over the name; the status name read below stands \
+    under the same trust. A relative name is walked from the \
     working directory: fio-run refuses it where that directory stands on a mount of type proc in \
     the list, and where the path the directory reports names another directory, as it does \
     behind a mount put over that path. Beside the mount list, fio-run reads the SigIgn line of \
@@ -708,7 +709,10 @@ const FIO_RUN_USAGE: &str = "measure-judge fio-run collects an output that a tar
     through exec, and refuses the run ahead of the creates where SIGCHLD is in that mask, since \
     the kernel then reaps fio and fio's exit could not be read; it refuses the run as well where \
     that name opens as no regular file on the device of /proc, where its text ends in no line \
-    feed, and where the line is absent, repeated or does not parse. A failed start, a status \
+    feed, and where the line is absent, repeated or does not parse. It refuses the run too \
+    where the text's one Tgid line does not hold fio-run's own process id, as where another \
+    process's status stands at that name or the procfs at /proc gives fio-run another id than \
+    its own. A failed start, a status \
     other than 0, an end by a signal or a step refused ahead of the link publishes no receipt \
     and exits 1, and fio-run writes nothing to standard output. A refusal behind the creates \
     leaves the job file and the output and removes the .part name where it still names the file \
@@ -3349,7 +3353,9 @@ fn the_proc_guard_refuses_a_path_on_any_procfs_mount_of_the_mount_list() {
 
 #[test]
 fn the_host_s_own_mount_list_reads_twice_and_holds_the_procfs_at_proc() {
-    use kestrike_tools::tools::measure_judge::{procfs_devices, read_twice, through_proc};
+    use kestrike_tools::tools::measure_judge::{
+        mounted_procfs, procfs_devices, read_twice, through_proc,
+    };
     use std::os::unix::fs::MetadataExt;
     let scratch = Scratch::new();
     let file = scratch.file("ordinary.img", b"");
@@ -3364,6 +3370,39 @@ fn the_host_s_own_mount_list_reads_twice_and_holds_the_procfs_at_proc() {
         Ok(true)
     );
     assert_eq!(through_proc(Path::new(&file), &hosted), Ok(false));
+    let here = fs::metadata(&scratch.0).expect("the scratch reads").dev();
+    let alone = mount_line(21, proc, "/proc", "proc");
+    let grown = format!("{alone}{}", mount_line(22, here, "/host/proc", "proc"));
+    fn opened_in_turn(lists: [(&str, u64); 2]) -> Result<(Vec<u64>, u64), String> {
+        let mut turn = lists.into_iter();
+        mounted_procfs(move || {
+            let (list, from) = turn.next().expect("the list is opened twice");
+            Ok((list.as_bytes(), from))
+        })
+    }
+    let (alone, grown) = (alone.as_str(), grown.as_str());
+    assert_eq!(
+        opened_in_turn([(alone, proc), (alone, proc)]),
+        Ok((vec![proc], proc)),
+        "two opens that give one list"
+    );
+    assert_eq!(
+        opened_in_turn([(alone, proc), (grown, proc)]),
+        Err("/proc/self/mountinfo: the mount list changed between two reads".to_owned()),
+        "a second open whose list differs"
+    );
+    assert_eq!(
+        opened_in_turn([(alone, proc), (alone, here)]),
+        Err("/proc/self/mountinfo is read from a file off the procfs at /proc".to_owned()),
+        "a second open on another device"
+    );
+    let unopened = mounted_procfs(|| -> std::io::Result<(&[u8], u64)> {
+        Err(std::io::Error::other("a failed open"))
+    });
+    assert_eq!(
+        unopened,
+        Err("/proc/self/mountinfo: a failed open".to_owned())
+    );
 }
 
 const FOREIGN: &[u8] = b"a file that another writer put at the staging name\n";
@@ -4035,7 +4074,9 @@ fn a_collector_that_ignores_sigchld_is_refused_ahead_of_every_create() {
                     the kernel then reaps fio and fio's exit could not be read; it refuses the run \
                     as well where that name opens as no regular file on the device of /proc, where \
                     its text ends in no line feed, and where the line is absent, repeated or does \
-                    not parse.";
+                    not parse. It refuses the run too where the text's one Tgid line does not hold \
+                    fio-run's own process id, as where another process's status stands at that \
+                    name or the procfs at /proc gives fio-run another id than its own.";
     assert_eq!(flat.matches(sentence).count(), 1, "{sentence}: {text}");
 }
 
@@ -4044,8 +4085,12 @@ fn the_sigchld_check_admits_one_clear_mask_line_of_a_status_text_read_whole_from
     use kestrike_tools::tools::measure_judge::sigchld_delivered;
     use std::os::unix::fs::MetadataExt;
     let proc = fs::metadata("/proc").expect("/proc reads").dev();
-    let text = |mask: &str| format!("Name:\tx\nSigIgn:\t{mask}\nSigCgt:\t0000000000010000\n");
-    let checked = |text: &[u8]| sigchld_delivered(text, proc, proc);
+    let id = std::process::id();
+    let owned = |owner: &str, mask: &str| {
+        format!("Name:\tx\nTgid:\t{owner}\nSigIgn:\t{mask}\nSigCgt:\t0000000000010000\n")
+    };
+    let text = |mask: &str| owned(&id.to_string(), mask);
+    let checked = |text: &[u8]| sigchld_delivered(text, proc, proc, id);
     let unread = |reason: &str| Err(format!("{reason}, so fio's exit could not be read"));
     for clear in ["0000000000000000", "fffffffffffeffff", "0"] {
         assert_eq!(checked(text(clear).as_bytes()), Ok(()), "{clear}");
@@ -4059,7 +4104,7 @@ fn the_sigchld_check_admits_one_clear_mask_line_of_a_status_text_read_whole_from
     let rows: [(&str, String); 7] = [
         (
             "no line",
-            "Name:\tx\nSigCgt:\t0000000000000000\n".to_owned(),
+            format!("Name:\tx\nTgid:\t{id}\nSigCgt:\t0000000000000000\n"),
         ),
         ("two lines", two),
         ("a mask that is no hexadecimal", text("000000000000000g")),
@@ -4070,6 +4115,29 @@ fn the_sigchld_check_admits_one_clear_mask_line_of_a_status_text_read_whole_from
     ];
     for (row, status) in rows {
         assert_eq!(checked(status.as_bytes()), no_mask, "{row}");
+    }
+    let clear = "0000000000000000";
+    assert_eq!(
+        checked(owned(&(id + 1).to_string(), clear).as_bytes()),
+        unread("/proc/self/status is the status of another process"),
+        "the status of another process id"
+    );
+    let no_owner = unread("/proc/self/status holds no one Tgid line of a decimal number");
+    let owners: [(&str, String); 5] = [
+        (
+            "no Tgid line",
+            "Name:\tx\nSigIgn:\t0000000000000000\n".to_owned(),
+        ),
+        ("two Tgid lines", format!("Tgid:\t{id}\n{}", text(clear))),
+        (
+            "a Tgid that is no decimal number",
+            owned(&format!("{id}x"), clear),
+        ),
+        ("a Tgid with a sign", owned(&format!("+{id}"), clear)),
+        ("an empty Tgid", owned("", clear)),
+    ];
+    for (row, status) in owners {
+        assert_eq!(checked(status.as_bytes()), no_owner, "{row}");
     }
     let cut = unread("/proc/self/status ends with no newline");
     assert_eq!(
@@ -4091,18 +4159,25 @@ fn the_sigchld_check_admits_one_clear_mask_line_of_a_status_text_read_whole_from
         "one byte more"
     );
     assert_eq!(
-        sigchld_delivered(Unreadable, proc, proc),
+        sigchld_delivered(Unreadable, proc, proc, id),
         unread("/proc/self/status is unread: a failed read")
     );
     assert_eq!(
-        sigchld_delivered(text("0000000000000000").as_bytes(), proc + 1, proc),
+        sigchld_delivered(text("0000000000000000").as_bytes(), proc + 1, proc, id),
         unread("/proc/self/status is read from a file off the procfs at /proc"),
         "a status file on another device than /proc"
     );
     let own = fs::File::open("/proc/self/status").expect("the status opens");
     let from = own.metadata().expect("the status file reads");
     assert!(from.is_file(), "the host's status is a regular file");
-    assert_eq!(sigchld_delivered(own, from.dev(), proc), Ok(()));
+    assert_eq!(sigchld_delivered(own, from.dev(), proc, id), Ok(()));
+    let first = fs::File::open("/proc/1/status").expect("the status of process 1 opens");
+    let from = first.metadata().expect("the status file reads");
+    assert_eq!(
+        sigchld_delivered(first, from.dev(), proc, id),
+        unread("/proc/self/status is the status of another process"),
+        "the status file of process 1, a regular file on the device of /proc"
+    );
 }
 
 #[test]
@@ -4143,6 +4218,14 @@ fn the_status_name_is_opened_with_no_wait_and_read_as_a_regular_file_alone() {
         "a regular file on another device than /proc"
     );
     assert_eq!(exit_readable(Path::new("/proc/self/status"), proc), Ok(()));
+    assert_eq!(
+        exit_readable(Path::new("/proc/1/status"), proc),
+        unread(
+            Path::new("/proc/self/status"),
+            "is the status of another process"
+        ),
+        "the status file of process 1 at the status name"
+    );
 }
 
 #[test]

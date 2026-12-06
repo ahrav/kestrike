@@ -194,7 +194,8 @@ paths, and --device, --fio, --job and --output are UTF-8. The mount list is read
 the creates: a procfs mounted behind those reads is not seen, nor a name that names another file in
 fio through a file system of another type. On kernels before 5.8 a mount removed during one read
 can hide the next row; two equal reads narrow that and do not close it. fio-run trusts the mount list of the mount namespace it
-runs in, and a process with the right to mount there can put another list over the name. A
+runs in, and a process with the right to mount there can put another list over the name; the
+status name read below stands under the same trust. A
 relative name is walked from the working directory: fio-run refuses it where that directory
 stands on a mount of type proc in the list, and where the path the directory reports names
 another directory, as it does behind a mount put over that path. Beside
@@ -203,7 +204,9 @@ process ignores, which a parent passes on through exec, and refuses the run ahea
 where SIGCHLD is in that mask, since the kernel
 then reaps fio and fio's exit could not be read; it refuses the run as well where that name opens
 as no regular file on the device of /proc, where its text ends in no line feed, and where the
-line is absent, repeated or does not parse. A failed
+line is absent, repeated or does not parse. It refuses the run too where the text's one Tgid
+line does not hold fio-run's own process id, as where another process's status stands at that
+name or the procfs at /proc gives fio-run another id than its own. A failed
 start, a status other than 0, an end by a signal or a step refused ahead of the link publishes no
 receipt and exits 1, and fio-run writes nothing to
 standard output. A refusal behind the creates leaves the job file and the output and removes the
@@ -794,7 +797,7 @@ fn collected(run: &FioRun) -> Result<Option<String>, String> {
         Workload::read(&bytes).map_err(|refusal| named(&run.workload, refusal.to_string()))?;
     let text =
         fio::job_file(&workload).map_err(|refusal| named(&run.workload, refusal.to_string()))?;
-    let (procfs, proc) = mounted_procfs().map_err(|reason| {
+    let (procfs, proc) = mounted_procfs(list_opened).map_err(|reason| {
         format!("the procfs mounts are unknown, so no path is checked against them: {reason}")
     })?;
     exit_readable(Path::new(STATUS), proc)?;
@@ -942,7 +945,7 @@ pub fn exit_readable(status: &Path, proc: u64) -> Result<(), String> {
             "{name} is no regular file, so fio's exit could not be read"
         ));
     }
-    sigchld_delivered(opened, from.dev(), proc)
+    sigchld_delivered(opened, from.dev(), proc, std::process::id())
 }
 
 /// The caller supplies the text of `/proc/self/status` as `status` and the device number of its
@@ -950,7 +953,7 @@ pub fn exit_readable(status: &Path, proc: u64) -> Result<(), String> {
 /// whose hexadecimal `u64` mask has the `SIGCHLD_MASK` bit clear. It returns `Err` if `from`
 /// differs from `proc`, the device number of /proc, on a read error, past `FILE_MAX_BYTES`, and on
 /// a last line with no newline.
-pub fn sigchld_delivered(status: impl Read, from: u64, proc: u64) -> Result<(), String> {
+pub fn sigchld_delivered(status: impl Read, from: u64, proc: u64, id: u32) -> Result<(), String> {
     let unread = |reason: String| format!("{reason}, so fio's exit could not be read");
     if from != proc {
         return Err(unread(format!(
@@ -970,17 +973,34 @@ pub fn sigchld_delivered(status: impl Read, from: u64, proc: u64) -> Result<(), 
     let Some(text) = bytes.strip_suffix(b"\n") else {
         return Err(unread(format!("{STATUS} ends with no newline")));
     };
-    let mut lines = text
-        .split(|byte| *byte == b'\n')
-        .filter_map(|line| line.strip_prefix(b"SigIgn:"));
-    let mask = match (lines.next(), lines.next()) {
-        (Some(line), None) => std::str::from_utf8(line)
-            .ok()
-            .map(|line| line.trim_start_matches('\t'))
-            .filter(|hex| !hex.is_empty() && hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
-            .and_then(|hex| u64::from_str_radix(hex, 16).ok()),
-        _ => None,
+    let field = |name: &'static [u8]| {
+        let mut lines = text
+            .split(|byte| *byte == b'\n')
+            .filter_map(move |line| line.strip_prefix(name));
+        match (lines.next(), lines.next()) {
+            (Some(line), None) => std::str::from_utf8(line)
+                .ok()
+                .map(|line| line.trim_start_matches('\t')),
+            _ => None,
+        }
     };
+    let owner = field(b"Tgid:")
+        .filter(|digits| !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()))
+        .and_then(|digits| digits.parse::<u32>().ok());
+    match owner {
+        Some(owner) if owner == id => {}
+        Some(_) => {
+            return Err(unread(format!("{STATUS} is the status of another process")));
+        }
+        None => {
+            return Err(unread(format!(
+                "{STATUS} holds no one Tgid line of a decimal number"
+            )));
+        }
+    }
+    let mask = field(b"SigIgn:")
+        .filter(|hex| !hex.is_empty() && hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .and_then(|hex| u64::from_str_radix(hex, 16).ok());
     match mask {
         Some(mask) if mask & SIGCHLD_MASK == 0 => Ok(()),
         Some(_) => Err(unread(
@@ -992,16 +1012,21 @@ pub fn sigchld_delivered(status: impl Read, from: u64, proc: u64) -> Result<(), 
     }
 }
 
-fn mounted_procfs() -> Result<(Vec<u64>, u64), String> {
+fn list_opened() -> io::Result<(File, u64)> {
+    let list = OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NONBLOCK | O_NOCTTY)
+        .open(MOUNTS)?;
+    let from = list.metadata()?.dev();
+    Ok((list, from))
+}
+
+/// `opened` returns a reader of the process's mount list and the device number of the list's
+/// file. Each `opened` call must open the mount list independently.
+pub fn mounted_procfs<R: Read>(
+    mut opened: impl FnMut() -> io::Result<(R, u64)>,
+) -> Result<(Vec<u64>, u64), String> {
     let proc = fs::metadata("/proc").map_err(|error| format!("\"/proc\": {error}"))?;
-    let opened = || -> io::Result<(File, u64)> {
-        let list = OpenOptions::new()
-            .read(true)
-            .custom_flags(O_NONBLOCK | O_NOCTTY)
-            .open(MOUNTS)?;
-        let from = list.metadata()?.dev();
-        Ok((list, from))
-    };
     let unopened = |error: io::Error| format!("{MOUNTS}: {error}");
     let ((first, from), (second, again)) =
         (opened().map_err(unopened)?, opened().map_err(unopened)?);
