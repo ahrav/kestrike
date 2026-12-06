@@ -446,6 +446,36 @@ fn a_muted_pipes_lines_end_at_its_byte_budget() {
 }
 
 #[test]
+fn a_muted_pipe_that_closes_names_its_cut_only_behind_a_discarded_line() {
+    let (read, mut write) = io::pipe().expect("premise: the case makes a pipe");
+    let mut pipe = super::Lines::of(Some(read));
+    writeln!(write, "first").unwrap();
+    assert_eq!(
+        pipe.lines.recv_timeout(Duration::from_secs(20)).as_deref(),
+        Ok("first"),
+        "premise: the reader forwards a line"
+    );
+    pipe.mute(KEPT_BYTES);
+    writeln!(write, "late").unwrap();
+    drop(write);
+    assert_eq!(
+        pipe.drain(),
+        [CUT],
+        "a muted pipe that closes behind a discarded line names no cut, or keeps the line"
+    );
+
+    let (read, write) = io::pipe().expect("premise: the case makes a pipe");
+    let mut pipe = super::Lines::of(Some(read));
+    pipe.mute(KEPT_BYTES);
+    drop(write);
+    assert_eq!(
+        pipe.drain(),
+        Vec::<String>::new(),
+        "a muted pipe that closes with nothing discarded names a cut"
+    );
+}
+
+#[test]
 fn a_muted_reader_reads_its_pipe_and_forwards_nothing_until_its_drop() {
     let id = "child::tests::a_muted_reader_reads_its_pipe_and_forwards_nothing_until_its_drop";
     run(id, DEADLINE, || {

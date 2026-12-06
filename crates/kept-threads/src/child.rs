@@ -1154,6 +1154,8 @@ struct Lines {
     /// While `muted` is set, the reader keeps reading the pipe and discards
     /// each line.
     muted: Arc<AtomicBool>,
+    /// The reader sets `discarded` when it discards a line.
+    discarded: Arc<AtomicBool>,
     /// `budget` is the number of line bytes that later drains may collect.
     budget: usize,
 }
@@ -1169,6 +1171,7 @@ impl Lines {
             lines,
             reader: None,
             muted: Arc::default(),
+            discarded: Arc::default(),
             budget: usize::MAX,
         }
     }
@@ -1183,10 +1186,12 @@ impl Lines {
         };
         let (send, lines) = mpsc::channel();
         let muted = Arc::new(AtomicBool::new(false));
-        let discards = Arc::clone(&muted);
+        let discarded = Arc::new(AtomicBool::new(false));
+        let (discards, dropped) = (Arc::clone(&muted), Arc::clone(&discarded));
         let reader = thread::spawn(move || {
             for line in BufReader::new(pipe).split(b'\n').map_while(Result::ok) {
                 if discards.load(Ordering::Relaxed) {
+                    dropped.store(true, Ordering::Relaxed);
                     continue;
                 }
                 if send
@@ -1201,6 +1206,7 @@ impl Lines {
             lines,
             reader: Some(reader),
             muted,
+            discarded,
             budget: usize::MAX,
         }
     }
@@ -1264,7 +1270,7 @@ impl Lines {
                     if let Some(reader) = self.reader.take() {
                         forget_payload(reader.join());
                     }
-                    return (drained, false);
+                    return (drained, self.discarded.load(Ordering::Relaxed));
                 }
             }
         }
