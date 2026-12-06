@@ -1225,6 +1225,8 @@ fn a_foreign_format_owner_entry_requests_the_retirement_and_plans_no_step() {
         (foreign, Some(State::Withdrawn), false),
         (foreign, Some(State::Closed), false),
         (Metadata::Unsupported, Some(State::Recovering), false),
+        (Metadata::OtherDevice, Some(State::Recovering), false),
+        (Metadata::BlankDevice, Some(State::Recovering), false),
     ] {
         let mut scene = Scene::standby_needs(1);
         scene.shards[0].entries = vec![owner_entry(1, |entry| {

@@ -9,8 +9,9 @@
 //!
 //! [`bumped`] and [`taken_over`] keep `g` and raise `E` by one, the bump keeping the owner and the standby and the
 //! takeover naming the standby owner and clearing the standby; [`bound`] is a single-reach bump that also records
-//! the binding; [`designated`] names a standby and keeps every other
-//! field. So every tenure writer either keeps `(g, E)` and changes only the standby, or raises `(g, E)` in
+//! the binding; [`designated`] names a standby and keeps every other field; [`label_pending`] and
+//! [`label_committed`] keep `(g, owner, E)` and change only the label. So every tenure writer either keeps `(g, E)`
+//! and changes only the standby or the label, or raises `(g, E)` in
 //! lexicographic order, and one write never returns a shard record's `(g, owner, E)` to an earlier value: the step
 //! of `NoEpochReuse`. Each function refuses before the store client makes any request.
 //!
@@ -22,10 +23,12 @@
 //! names another volume refuses (`RetiredVolumeNeverReturns`, the flip half).
 
 use super::records::{
-    ATTEMPTS_MAX, Ancestry, Host, ShardRecord, TenureBinding, VolumeRecord, VolumeState,
+    ATTEMPTS_MAX, Ancestry, Host, Label, LabelState, Reach, ShardRecord, TenureBinding,
+    VolumeRecord, VolumeState,
 };
 use super::retire::Target;
 use crate::net::ownership::{Shard, ShardGeneration};
+use crate::storage::FormatId;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FlipRefusal {
@@ -184,6 +187,79 @@ fn consumed(
         owner,
         attempts: read.attempts + 1,
         standby,
+        ..*read
+    })
+}
+
+/// For tenure `target` of shard `shard`, the pending write sets `label` to `id` in state [`LabelState::Pending`] and
+/// preserves every other field of `read`.
+///
+/// # Errors
+///
+/// [`TenureRefusal::Target`] when `read` is another shard's record, holds another `(g, owner, E)` than `target`, holds
+/// `E = 0`, is of [`Reach::Shared`] or holds a committed label.
+pub fn label_pending(
+    read: &ShardRecord,
+    (shard, target): (Shard, Target),
+    id: FormatId,
+) -> Result<ShardRecord, TenureRefusal> {
+    let admitted = match read.label {
+        None => true,
+        Some(Label { state, .. }) => match state {
+            LabelState::Pending => true,
+            LabelState::Committed => false,
+        },
+    };
+    if read.shard != shard
+        || Target::of(read) != target
+        || read.attempts == 0
+        || read.reach == Reach::Shared
+        || !admitted
+    {
+        return Err(TenureRefusal::Target);
+    }
+    Ok(ShardRecord {
+        label: Some(Label {
+            state: LabelState::Pending,
+            id,
+        }),
+        ..*read
+    })
+}
+
+/// For tenure `target` of shard `shard`, the commit sets `label` to `id` in state [`LabelState::Committed`] and
+/// preserves every other field of `read`.
+///
+/// # Errors
+///
+/// [`TenureRefusal::Target`] when `read` is another shard's record, holds another `(g, owner, E)` than `target`, holds
+/// `E = 0`, or has reach [`Reach::Shared`]. The commit requires a [`LabelState::Pending`] label with ID `id`; failure
+/// to meet that requirement also returns [`TenureRefusal::Target`].
+pub fn label_committed(
+    read: &ShardRecord,
+    (shard, target): (Shard, Target),
+    id: FormatId,
+) -> Result<ShardRecord, TenureRefusal> {
+    let admitted = match read.label {
+        None => false,
+        Some(Label { state, id: held }) => match state {
+            LabelState::Pending => held == id,
+            LabelState::Committed => false,
+        },
+    };
+    if read.shard != shard
+        || Target::of(read) != target
+        || read.attempts == 0
+        || read.reach == Reach::Shared
+        || !admitted
+    {
+        return Err(TenureRefusal::Target);
+    }
+    Ok(ShardRecord {
+        label: Some(Label {
+            state: LabelState::Committed,
+            id,
+        }),
         ..*read
     })
 }
@@ -391,6 +467,143 @@ mod tests {
                     standby: Some(another),
                     ..designating
                 })
+            );
+        }
+    }
+
+    #[test]
+    fn each_label_write_refuses_on_one_guard_alone_and_changes_only_the_label() {
+        let (own, other) = (FormatId([1; 16]), FormatId([2; 16]));
+        let label = |state: LabelState, id: FormatId| Some(Label { state, id });
+        let single = ShardRecord {
+            attempts: 1,
+            reach: Reach::Instance,
+            spare: None,
+            standby: None,
+            checkpoint: Some(crate::failover::records::NamedCheckpoint {
+                slot: 1,
+                session: 2,
+                capture: 3,
+                units: 4,
+            }),
+            binding: Some(TenureBinding {
+                instance: crate::failover::attachments::InstanceId::new("i-0123456789abcdef0")
+                    .unwrap(),
+                execution: crate::failover::records::Execution::new(*b"incarnat"),
+            }),
+            ..record()
+        };
+        let with = |label: Option<Label>| ShardRecord { label, ..single };
+        let pending = with(label(LabelState::Pending, own));
+        let at_zero = |record: ShardRecord| ShardRecord {
+            attempts: 0,
+            ..record
+        };
+        let shared = |record: ShardRecord| ShardRecord {
+            reach: Reach::Shared,
+            ..record
+        };
+        let another = Shard::new(8).unwrap();
+        let own_of = |record: &ShardRecord| (record.shard, Target::of(record));
+        for read in [with(None), pending, with(label(LabelState::Pending, other))] {
+            assert_eq!(
+                label_pending(&read, own_of(&read), own),
+                Ok(with(label(LabelState::Pending, own))),
+                "{read:?}: the pending write changes only the label"
+            );
+        }
+        assert_eq!(
+            label_committed(&pending, own_of(&pending), own),
+            Ok(with(label(LabelState::Committed, own))),
+            "the commit changes only the label"
+        );
+        let refused: [(&str, Result<ShardRecord, TenureRefusal>); 10] = [
+            (
+                "pending at E = 0",
+                label_pending(&at_zero(single), own_of(&at_zero(single)), own),
+            ),
+            (
+                "pending on a shared record",
+                label_pending(&shared(single), own_of(&shared(single)), own),
+            ),
+            (
+                "pending on another shard",
+                label_pending(&single, (another, Target::of(&single)), own),
+            ),
+            (
+                "pending over a committed label",
+                label_pending(
+                    &with(label(LabelState::Committed, own)),
+                    own_of(&single),
+                    own,
+                ),
+            ),
+            (
+                "commit at E = 0",
+                label_committed(&at_zero(pending), own_of(&at_zero(pending)), own),
+            ),
+            (
+                "commit on a shared record with a matching pending label",
+                label_committed(&shared(pending), own_of(&shared(pending)), own),
+            ),
+            (
+                "commit on another shard",
+                label_committed(&pending, (another, Target::of(&pending)), own),
+            ),
+            (
+                "commit over no label",
+                label_committed(&single, own_of(&single), own),
+            ),
+            (
+                "commit over another pending ID",
+                label_committed(&pending, own_of(&pending), other),
+            ),
+            (
+                "commit of the same ID over its committed label",
+                label_committed(
+                    &with(label(LabelState::Committed, own)),
+                    own_of(&single),
+                    own,
+                ),
+            ),
+        ];
+        for (case, result) in refused {
+            assert_eq!(result, Err(TenureRefusal::Target), "{case}");
+        }
+        let tenure = Target::of(&pending);
+        let elsewhere = [
+            (
+                "a later attempt",
+                Target {
+                    attempts: tenure.attempts + 1,
+                    ..tenure
+                },
+            ),
+            (
+                "another owner",
+                Target {
+                    owner: Host::new(tenure.owner.get() + 1).unwrap(),
+                    ..tenure
+                },
+            ),
+            (
+                "a later generation",
+                Target {
+                    generation: ShardGeneration::new(tenure.generation.get() + 1).unwrap(),
+                    ..tenure
+                },
+            ),
+        ];
+        for (case, target) in elsewhere {
+            assert_eq!(
+                label_pending(&single, (single.shard, target), own),
+                Err(TenureRefusal::Target),
+                "pending for a tenure of {case}"
+            );
+            assert_eq!(
+                label_committed(&pending, (pending.shard, target), own),
+                Err(TenureRefusal::Target),
+                "commit for a tenure of {case}"
             );
         }
     }
