@@ -2,6 +2,7 @@
 
 use super::capture::Pass;
 use super::capture_tests::{CaptureDuties, capture_duties_under, policy_every};
+use crate::failover::records::NamedCheckpoint;
 use crate::host::lane::{Done, Job};
 use crate::host::serve::loop_tests::{Stage, read_held, staged_over};
 use crate::host::serve::tests::warm_volume_certified;
@@ -164,16 +165,25 @@ fn staging(call: Staging, loss: Loss) -> Result<(bool, usize), String> {
     })
 }
 
-fn publish_snapshot(duties: &mut CaptureDuties<'_>) -> Option<(String, String)> {
+fn publish_snapshot(duties: &mut CaptureDuties<'_>, fault: Fault) -> Option<(String, String)> {
     duties
         .lane
         .inline_mut()
         .deferred()
         .find_map(|job| match job {
-            Job::Publish(publish) => Some((
-                format!("{:?}", publish.possible),
-                format!("{:?}", publish.staged),
-            )),
+            Job::Publish(publish) => {
+                let carried = publish.loss.as_ref().map(|word| word.is_lost());
+                if carried != Some(false) {
+                    return None;
+                }
+                if fault == Fault::Wordless {
+                    publish.loss = None;
+                }
+                Some((
+                    format!("{:?}", publish.possible),
+                    format!("{:?}", publish.staged),
+                ))
+            }
             _ => None,
         })
 }
@@ -181,15 +191,29 @@ fn publish_snapshot(duties: &mut CaptureDuties<'_>) -> Option<(String, String)> 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Fault {
     Running,
+    Wordless,
     Gone,
     ResetStop,
 }
 
-fn lane(fault: Fault, adopts: bool) -> Granted {
-    crate::storage::warm_sim::inline(|| lane_inline(fault, adopts))
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Completion {
+    Polled,
+    Adopted,
+    AdoptedOverUnsettled,
 }
 
-fn lane_inline(fault: Fault, adopts: bool) -> Granted {
+const COMPLETIONS: [Completion; 3] = [
+    Completion::Polled,
+    Completion::Adopted,
+    Completion::AdoptedOverUnsettled,
+];
+
+fn lane(fault: Fault, completion: Completion) -> Granted {
+    crate::storage::warm_sim::inline(|| lane_inline(fault, completion))
+}
+
+fn lane_inline(fault: Fault, completion: Completion) -> Granted {
     staged_over(warm_volume_certified(0), |mut stage: Stage<'_>| {
         let mut duties = capture_duties_under(&stage, policy_every(1_000_000));
         duties.lane.inline_mut().defer();
@@ -222,8 +246,11 @@ fn lane_inline(fault: Fault, adopts: bool) -> Granted {
                     return Some(Exit::Stopped);
                 }
                 let abandoned = capture.abandoned;
-                let Some(queued) = publish_snapshot(&mut duties) else {
-                    granted = Err("premise: the Publish waits deferred on the lane".into());
+                let Some(queued) = publish_snapshot(&mut duties, fault) else {
+                    granted = Err(
+                        "premise: the Publish waits deferred on the lane with a handle that reads no loss"
+                            .into(),
+                    );
                     return Some(Exit::Stopped);
                 };
                 if fault == Fault::ResetStop && control.pending() == 0 {
@@ -233,7 +260,7 @@ fn lane_inline(fault: Fault, adopts: bool) -> Granted {
                 let before = requests();
                 let committed = commits();
                 match fault {
-                    Fault::Running => {}
+                    Fault::Running | Fault::Wordless => {}
                     Fault::Gone => control.set_gone(),
                     Fault::ResetStop => {
                         control.set_quiesce(QuiesceMode::Reset);
@@ -254,27 +281,48 @@ fn lane_inline(fault: Fault, adopts: bool) -> Granted {
                         }
                     }
                 }
+                let mut earlier = None;
+                if completion == Completion::AdoptedOverUnsettled {
+                    let Some(named) = (duties.read.as_ref()).and_then(|read| read.value().checkpoint)
+                    else {
+                        granted = Err("premise: the duties' read names a checkpoint".into());
+                        return Some(Exit::Stopped);
+                    };
+                    let submitted = NamedCheckpoint {
+                        slot: named.slot + 1,
+                        capture: named.capture + 1,
+                        ..named
+                    };
+                    earlier = Some((Some(named), vec![submitted]));
+                    duties.unsettled = Some(super::Unsettled {
+                        prior: Some(named),
+                        submitted: vec![submitted],
+                    });
+                }
                 duties.lane.inline_mut().release_deferred();
-                if adopts {
+                if completion != Completion::Polled {
                     let adopted = duties.turn(owner, now);
                     let capture = duties.capture.as_ref()?;
+                    let unsettled = (duties.unsettled.as_ref())
+                        .map(|unsettled| (unsettled.prior, unsettled.submitted.clone()));
                     granted = match (
                         capture.refusal,
                         capture.abandoned - abandoned,
-                        duties.unsettled.is_none(),
+                        unsettled,
                         adopted,
                     ) {
-                        (None, 0, true, None) if requests() > before && commits() == committed + 1 => {
+                        (None, 0, None, None) if requests() > before && commits() == committed + 1 => {
                             Ok(true)
                         }
-                        (Some(WriteRefused::Lost), 1, true, None)
-                            if requests() == before && commits() == committed =>
+                        (Some(WriteRefused::Lost), 1, kept, None)
+                            if kept == earlier && requests() == before && commits() == committed =>
                         {
                             Ok(false)
                         }
                         found => Err(format!(
-                            "the owner's turn adopts the Publish as committed, or as refused Lost with no request, \
-                             no unsettled write and no withdrawal: (refusal, abandoned, settled, exit) = {found:?}"
+                            "the owner's turn adopts the Publish as committed with every earlier write settled, or \
+                             as refused Lost with no request, the unsettled writes as they were ({earlier:?}) and \
+                             no withdrawal: (refusal, abandoned, unsettled, exit) = {found:?}"
                         )),
                     };
                     return Some(Exit::Stopped);
@@ -304,7 +352,7 @@ fn lane_inline(fault: Fault, adopts: bool) -> Granted {
         );
         let ended = match fault {
             Fault::Gone => Exit::Rerun(Rerun::ControllerEvent),
-            Fault::Running | Fault::ResetStop => Exit::Stopped,
+            Fault::Running | Fault::Wordless | Fault::ResetStop => Exit::Stopped,
         };
         let granted =
             granted.map_err(|row| format!("{row} (the tenure ended {:?})", served.exit))?;
@@ -353,19 +401,22 @@ fn staging_and_a_queued_publish_refuse_behind_a_latched_device_loss_and_proceed_
             }
         }
     }
-    for adopts in [false, true] {
-        match lane(Fault::Gone, adopts) {
+    for completion in COMPLETIONS {
+        match lane(Fault::Gone, completion) {
             Ok(false) => {}
             found => departures.push(format!(
-                "witness lane, adopted {adopts}: the Publish refuses Lost: {found:?}"
+                "witness lane, {completion:?}: the Publish refuses Lost: {found:?}"
             )),
         }
     }
-    for adopts in [false, true] {
-        match lane(Fault::Running, adopts) {
+    for (fault, completion) in [Fault::Running, Fault::Wordless]
+        .into_iter()
+        .flat_map(|fault| COMPLETIONS.map(|completion| (fault, completion)))
+    {
+        match lane(fault, completion) {
             Ok(true) => {}
             found => departures.push(format!(
-                "control lane, adopted {adopts}: the Publish commits: {found:?}"
+                "control lane, {fault:?}, {completion:?}: the Publish commits: {found:?}"
             )),
         }
     }
@@ -374,5 +425,5 @@ fn staging_and_a_queued_publish_refuse_behind_a_latched_device_loss_and_proceed_
 
 #[test]
 fn a_publish_queued_before_a_proven_reset_stop_of_the_simulated_device_refuses_lost() {
-    assert_eq!(lane(Fault::ResetStop, false), Ok(false));
+    assert_eq!(lane(Fault::ResetStop, Completion::Polled), Ok(false));
 }

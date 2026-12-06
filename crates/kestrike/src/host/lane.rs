@@ -838,8 +838,8 @@ impl<S: Store, L: WatermarkLog, P: Platform> Inline<'_, S, L, P> {
         true
     }
 
-    pub(crate) fn deferred(&self) -> impl Iterator<Item = &Job> {
-        self.deferred.iter().flatten()
+    pub(crate) fn deferred(&mut self) -> impl Iterator<Item = &mut Job> {
+        self.deferred.iter_mut().flatten()
     }
 }
 

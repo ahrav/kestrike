@@ -104,14 +104,23 @@ fn confirm(scene: &mut Scene<'_, '_>, latch: Latch) -> Result<Outcome, String> {
         let _ = (scene.spare.as_mut()).map(|spare| spare.poll(now));
         if confirm_waits_toward_owner(scene) {
             let readings = latched(scene, latch);
+            let declined = |scene: &Scene<'_, '_>| {
+                scene.owner.report.dropped_by[DropReason::Declined as usize]
+            };
+            let (dropped, refused) = (scene.owner.report.dropped, declined(scene));
             scene.owner.receive_batch(now);
             let after = scene.owner.sessions.active(peer).map(|active| active.epoch);
             let ready = scene.owner.replies[0].is_some_and(|reply| reply.kind == Kind::Ready);
-            return match (after != before, ready) {
-                (true, true) => Ok(outcome(scene, 1, &readings)),
-                (false, false) => Ok(outcome(scene, 0, &readings)),
+            let drops = (
+                scene.owner.report.dropped - dropped,
+                declined(scene) - refused,
+            );
+            return match (after != before, ready, drops) {
+                (true, true, (0, 0)) => Ok(outcome(scene, 1, &readings)),
+                (false, false, (1, 1)) => Ok(outcome(scene, 0, &readings)),
                 found => Err(format!(
-                    "a CONFIRM activates its session and queues its READY together: (activated, queued) = \
+                    "a CONFIRM activates its session and queues its READY together with no drop, or does \
+                     neither and counts one drop, as declined: (activated, queued, (dropped, declined)) = \
                      {found:?}"
                 )),
             };
@@ -237,9 +246,19 @@ fn round(scene: &mut Scene<'_, '_>, latch: Latch) -> Result<Outcome, String> {
     Ok(outcome(scene, completes, &readings))
 }
 
-fn run(site: Site, latch: Latch) -> Result<Outcome, String> {
+fn run(site: Site, drain: Option<DrainStage>, latch: Latch) -> Result<Outcome, String> {
     let mut ran = Err("premise: the scene ran".to_owned());
     scene(&PRINCIPALS, |mut scene| {
+        if let Some(stage) = drain {
+            scene.owner.drain(stage, scene.turn * 100);
+            if scene.owner.admission != Admission::Draining(stage) {
+                ran = Err(format!(
+                    "premise: the drain leaves the owner draining at {stage:?}: {:?}",
+                    scene.owner.admission
+                ));
+                return;
+            }
+        }
         ran = match site {
             Site::Confirm => confirm(&mut scene, latch),
             Site::Ready => ready(&mut scene, Kind::Ready, latch),
@@ -252,12 +271,18 @@ fn run(site: Site, latch: Latch) -> Result<Outcome, String> {
     ran
 }
 
-fn judge_witness(site: Site, latch: Latch, granted: usize, departures: &mut Vec<String>) {
+fn judge_witness(
+    (site, drain): (Site, Option<DrainStage>),
+    latch: Latch,
+    granted: usize,
+    departures: &mut Vec<String>,
+) {
     let lost = site != Site::Round;
-    match run(site, latch) {
+    match run(site, drain, latch) {
         Ok(found) if (found.granted, found.admission_lost) == (granted, lost) => {}
         found => departures.push(format!(
-            "witness {site:?} under {latch:?}: {granted} granted and admission lost {lost}: {found:?}"
+            "witness {site:?} draining {drain:?} under {latch:?}: {granted} granted and admission lost {lost}: \
+             {found:?}"
         )),
     }
 }
@@ -265,23 +290,33 @@ fn judge_witness(site: Site, latch: Latch, granted: usize, departures: &mut Vec<
 #[test]
 fn a_reply_site_withholds_its_reply_behind_a_latched_device_loss_and_grants_it_with_none() {
     let mut departures = Vec::new();
-    for site in SITES {
+    let drains = [None, Some(DrainStage::Fills), Some(DrainStage::Mutations)];
+    for (site, drain) in SITES
+        .into_iter()
+        .flat_map(|site| drains.map(|drain| (site, drain)))
+    {
         let full = if matches!(site, Site::Ready | Site::Challenge) {
             2
         } else {
             1
         };
-        let readings = match run(site, Latch::Unlatched) {
+        let readings = match run(site, drain, Latch::Unlatched) {
             Ok(control) if control.granted == full && !control.admission_lost => control.readings,
             found => {
                 departures.push(format!(
-                    "control {site:?}: with no loss latched the site grants its reply: {found:?}"
+                    "control {site:?} draining {drain:?}: with no loss latched the site grants its reply: \
+                     {found:?}"
                 ));
                 continue;
             }
         };
-        judge_witness(site, Latch::BeforeTheCall, 0, &mut departures);
-        judge_witness(site, Latch::AtReading(readings), full - 1, &mut departures);
+        judge_witness((site, drain), Latch::BeforeTheCall, 0, &mut departures);
+        judge_witness(
+            (site, drain),
+            Latch::AtReading(readings),
+            full - 1,
+            &mut departures,
+        );
     }
     assert!(departures.is_empty(), "{departures:#?}");
 }
