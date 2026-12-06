@@ -4,6 +4,7 @@
 //! `/bin/sh` stand-ins first on the child's `PATH`, and each such run sets the environment and scratch
 //! working directory on its own `Command`.
 
+mod controls;
 mod references;
 mod workflow;
 
@@ -24,8 +25,8 @@ use references::{
     LOCAL_ONLY_MARK, OUTSIDE_MARK, WORD, guidance_length, heading_anchors, unresolved,
 };
 use workflow::{
-    ACTION, BASE_SHA_EXPR, HEAD_SHA, HEAD_SHA_EXPR, NUMBER, REPO, RUNNER_TEMP, Workflow, read,
-    root, spaced,
+    ACTION, BASE_SHA_EXPR, HEAD_SHA, HEAD_SHA_EXPR, NUMBER, Quote, REPO, RUNNER_TEMP, Workflow,
+    read, root, spaced,
 };
 
 /// Kilo's review service loads at most this many characters of `REVIEW.md`.
@@ -234,11 +235,28 @@ fn linked_dir(path: &Path) -> Option<bool> {
 
 #[test]
 fn review_uses_the_isolated_runner_for_same_repository_prs() {
-    let workflow = Workflow::read();
+    isolated_runner(&Workflow::read());
+}
+
+fn isolated_runner(workflow: &Workflow) {
     assert!(workflow.text.contains("    runs-on: ubuntu-24.04\n"));
-    assert!(workflow.text.contains("    timeout-minutes: 30"));
+    let limits = workflow.job().iter();
+    let limits = limits.filter(|line| workflow::rstrip(line) == "    timeout-minutes: 30");
+    assert_eq!(
+        (
+            limits.count(),
+            workflow.text.matches("timeout-minutes").count()
+        ),
+        (1, 1),
+        "one line of the job is `    timeout-minutes: 30`, and the workflow names no other timeout"
+    );
     assert_eq!(spaced(&workflow.block_after("if: >-")), CONDITION);
     assert!(!workflow.text.contains("allowed_non_write_users:"));
+    let keys = workflow.input_keys();
+    assert!(
+        !keys.iter().any(|key| key == "allowed_non_write_users"),
+        "the action's inputs hold the key `allowed_non_write_users`: {keys:?}"
+    );
     let admitted = "          allowed_bots: kestrike-swarm";
     let named: Vec<&str> = workflow
         .lines
@@ -306,13 +324,41 @@ fn the_model_token_is_reachable_only_from_the_default_branchs_copy_of_the_workfl
 
 #[test]
 fn model_and_action_remain_pinned() {
-    let workflow = Workflow::read();
-    assert!(workflow.text.contains("--model claude-opus-5-5"));
-    assert!(workflow.text.contains("--effort xhigh"));
-    assert!(
-        workflow.text.contains(
-            "uses: anthropics/claude-code-action@2dca132ff0e0c4094ce6048b422c6915a071210b"
-        )
+    pinned(&Workflow::read());
+}
+
+fn pinned(workflow: &Workflow) {
+    let arguments = workflow.arguments();
+    assert_eq!(
+        arguments.value("--model"),
+        (Quote::Bare, "claude-opus-5-5"),
+        "the whole value of --model"
+    );
+    assert_eq!(
+        arguments.value("--effort"),
+        (Quote::Bare, "xhigh"),
+        "the whole value of --effort"
+    );
+    let action = workflow.step(ACTION);
+    assert_eq!(
+        action.split('\n').next(),
+        Some(
+            "      - uses: anthropics/claude-code-action@2dca132ff0e0c4094ce6048b422c6915a071210b"
+        ),
+        "the first line of the action's step, whole"
+    );
+    // A further input, as `settings` or `additional_permissions`, widens what the arguments fence.
+    assert_eq!(
+        workflow.input_keys(),
+        [
+            "claude_code_oauth_token",
+            "github_token",
+            "allowed_bots",
+            "classify_inline_comments",
+            "prompt",
+            "claude_args"
+        ],
+        "the keys of the action's inputs"
     );
 }
 
@@ -321,17 +367,25 @@ fn model_and_action_remain_pinned() {
 /// token.
 #[test]
 fn model_has_no_shell() {
-    let workflow = Workflow::read();
+    no_shell(&Workflow::read());
+}
+
+fn no_shell(workflow: &Workflow) {
     assert_eq!(
-        workflow.rules,
+        workflow.rules(),
         [
             "Read",
             "Grep",
             "Glob",
             "mcp__github_inline_comment__create_inline_comment"
-        ]
+        ],
+        "the rules of --allowedTools"
     );
-    assert!(workflow.denied.iter().any(|rule| rule == "Bash"));
+    let denied = workflow.denied();
+    assert!(
+        denied.iter().any(|rule| rule == "Bash"),
+        "--disallowedTools names `Bash`: {denied:?}"
+    );
     let shell = compiled(r"`(gh|git|cargo|rustup|rustfmt) ");
     // The workflow steps write the diff and comments to files for the model to read.
     assert!(!shell.is_match(&workflow.prompt), "{}", workflow.prompt);
@@ -341,39 +395,77 @@ fn model_has_no_shell() {
 /// so reads stop at the checkout plus the directory of inputs the workflow writes.
 #[test]
 fn file_reads_are_fenced_to_the_checkout_and_the_review_directory() {
-    let workflow = Workflow::read();
-    assert!(workflow.denied.iter().any(|rule| rule == "Read(./.git/**)"));
-    assert!(workflow.denied.iter().any(|rule| rule == "Read(//proc/**)"));
-    assert!(
-        workflow.text.contains(
-            r#"--settings '{"permissions":{"blockReadsOutsideWorkingDirectories":true}}'"#
-        )
+    fenced_reads(&Workflow::read());
+}
+
+fn fenced_reads(workflow: &Workflow) {
+    let denied = workflow.denied();
+    assert!(denied.iter().any(|rule| rule == "Read(./.git/**)"));
+    assert!(denied.iter().any(|rule| rule == "Read(//proc/**)"));
+    let arguments = workflow.arguments();
+    assert_eq!(
+        arguments.value("--settings"),
+        (
+            Quote::Single,
+            r#"{"permissions":{"blockReadsOutsideWorkingDirectories":true}}"#
+        ),
+        "the whole value of --settings"
     );
-    assert!(
-        workflow
-            .text
-            .contains("--add-dir ${{ runner.temp }}/review")
+    assert_eq!(
+        arguments.value("--add-dir"),
+        (Quote::Bare, "${{ runner.temp }}/review"),
+        "the whole value of --add-dir"
     );
 }
 
-/// `after_run` returns the text between the first `run:` and the next `run:` or the end of `step`.
+/// `after_run` returns the body of `step`: the lines under the one line `run: |` among the step's keys,
+/// which stand two spaces deeper than the step's first line, up to the first nonblank line indented no
+/// deeper than the keys.
 ///
 /// # Panics
 ///
-/// `step` lacks `run:`.
-fn after_run(step: &str) -> &str {
-    step.split("run:").nth(1).expect("the step holds `run:`")
+/// The step's keys hold no line `run: |` or several.
+fn after_run(step: &str) -> String {
+    let lines = workflow::lines(step);
+    let keys = workflow::indent(&lines[0]) + 2;
+    let header = format!("{}run: |", " ".repeat(keys));
+    let found: Vec<usize> = (0..lines.len())
+        .filter(|&at| workflow::rstrip(&lines[at]) == header)
+        .collect();
+    assert_eq!(
+        found.len(),
+        1,
+        "{} lines of the step are {header:?}",
+        found.len()
+    );
+    let body = lines[found[0] + 1..]
+        .iter()
+        .take_while(|line| strip_str(line).is_empty() || workflow::indent(line) > keys);
+    body.cloned().collect::<Vec<String>>().join("\n")
+}
+
+/// The step's `env:` passes event values to the shell as data, keeping them separate from the shell
+/// text.
+fn no_expression(step: &str) {
+    let body = after_run(step);
+    assert!(
+        !body.contains("${{"),
+        "the body of the step holds an expression: {body}"
+    );
 }
 
 /// `gh pr diff` follows the live pull request and the API diff stops at 300 files, so a step of the
 /// workflow diffs the merge base against the event's head with git and fails on a failed command.
 #[test]
 fn diff_is_generated_by_the_workflow_from_the_event_commits() {
-    let workflow = Workflow::read();
+    generated_diff(&Workflow::read());
+}
+
+fn generated_diff(workflow: &Workflow) {
     let step = workflow.step_named("Diff of the reviewed commits");
     assert!(step.contains(&format!("BASE_SHA: {BASE_SHA_EXPR}")));
     assert!(step.contains(&format!("HEAD_SHA: {HEAD_SHA_EXPR}")));
-    assert!(!after_run(&step).contains("${{"));
+    no_expression(&step);
     assert!(step.contains(r#"compare/$BASE_SHA...$HEAD_SHA" --jq .merge_base_commit.sha"#));
     // `.git/info/attributes` outranks the checked-out `.gitattributes`, so `* !diff` keeps a `-diff`
     // attribute of the pull request from hiding source lines, while git still shows a binary as a marker.
@@ -635,7 +727,10 @@ fn a_stand_in_directory_that_holds_a_colon_stands_on_no_path() {
 /// run.
 #[test]
 fn existing_comments_are_listed_by_the_workflow_with_pagination() {
-    let workflow = Workflow::read();
+    listed_comments(&Workflow::read());
+}
+
+fn listed_comments(workflow: &Workflow) {
     let step = workflow.step_named("Existing review comments");
     let comments = format!("repos/{REPO}/pulls/{NUMBER}/comments");
     assert!(step.contains(
@@ -645,7 +740,7 @@ fn existing_comments_are_listed_by_the_workflow_with_pagination() {
         r#"gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" | jq "$trusted""#
     ));
     assert!(step.contains("PR_NUMBER: ${{ github.event.pull_request.number }}"));
-    assert!(!after_run(&step).contains("${{"));
+    no_expression(&step);
     assert!(step.contains(
         r#"trusted='[.[][] | select(.user.type == "Bot" or (.author_association | IN("OWNER", "MEMBER", "COLLABORATOR")))]'"#
     ));
@@ -683,7 +778,10 @@ fn manifests(root: &Path) -> Vec<PathBuf> {
 /// the action, in an environment isolated from workflow secrets.
 #[test]
 fn rust_format_check_runs_rustfmt_alone_with_the_pinned_toolchain() {
-    let workflow = Workflow::read();
+    rustfmt_alone(&Workflow::read());
+}
+
+fn rustfmt_alone(workflow: &Workflow) {
     let step = workflow.step_named("Rust format check");
     assert!(step.contains(r#"rustup run "$STABLE" rustfmt --check --edition 2024"#));
     // `git diff --name-only` quotes a path outside ASCII; `-z` with `xargs -0` passes it as it is.
@@ -699,6 +797,12 @@ fn rust_format_check_runs_rustfmt_alone_with_the_pinned_toolchain() {
     let pin = pin.captures(&lanes);
     let pin = pin.expect("rust lanes workflow lacks a STABLE pin");
     let env = workflow.job_env();
+    // The action's step hands variables of the job's environment on to the model's process.
+    assert_eq!(
+        env.keys().collect::<Vec<_>>(),
+        ["STABLE"],
+        "the job's environment holds `STABLE` alone"
+    );
     assert_eq!(env.get("STABLE"), Some(&format!("\"{}\"", &pin[1])));
     let install = r#"rustup toolchain install "\$STABLE" --profile minimal --component rustfmt"#;
     assert!(compiled(install).is_match(&workflow.text));
@@ -750,20 +854,24 @@ fn prompt_points_at_the_pr_copies_of_restored_configuration() {
 /// refuses a body that carries the job token.
 #[test]
 fn summary_is_structured_output_posted_by_the_workflow() {
-    let workflow = Workflow::read();
-    let schema = compiled(r"--json-schema '(\{.*\})'").captures(&workflow.text);
-    let schema = schema.expect("claude_args lacks --json-schema");
-    assert!(
-        schema[1]
-            .replace(' ', "")
-            .contains(r#""required":["summary"]"#)
+    posted_summary(&Workflow::read());
+}
+
+fn posted_summary(workflow: &Workflow) {
+    assert_eq!(
+        workflow.arguments().value("--json-schema"),
+        (
+            Quote::Single,
+            r#"{"type":"object","properties":{"summary":{"type":"string"}},"required":["summary"]}"#
+        ),
+        "the whole value of --json-schema"
     );
     assert!(workflow.prompt.contains("`summary` field"));
     assert!(workflow.step(ACTION).contains("id: review"));
     let post = workflow.step_named("Post review summary");
     assert!(post.contains("STRUCTURED_OUTPUT: ${{ steps.review.outputs.structured_output }}"));
     assert!(post.contains("PR_NUMBER: ${{ github.event.pull_request.number }}"));
-    assert!(!after_run(&post).contains("${{"));
+    no_expression(&post);
     let refused = r#"if grep -qF -- "\$GH_TOKEN" "\$RUNNER_TEMP/review-summary\.md"; then"#;
     assert!(compiled(refused).is_match(&post), "{post}");
     assert!(post.contains("exit 1"));
@@ -771,16 +879,25 @@ fn summary_is_structured_output_posted_by_the_workflow() {
     assert!(compiled(comment).is_match(&post), "{post}");
 }
 
-/// The action parses `claude_args` as shell words, so a double quote inside a rule closes the list's
-/// quoted argument. Each list ends at its first double quote, so this assertion holds on every workflow
-/// text.
+/// The action parses `claude_args` as shell words. Inside a double-quoted word its parser gives a
+/// meaning to three code points: `"` closes the word, `\` takes the next code point as written, and `$`
+/// starts a variable's name; GitHub writes an expression that starts with `$` into the word first. A
+/// list that holds none of the three is one word that the action reads as written.
 #[test]
 fn allowlist_contains_no_nested_quotes() {
-    let workflow = Workflow::read();
-    let joined = [workflow.rules.as_slice(), workflow.denied.as_slice()]
-        .concat()
-        .join(",");
-    assert!(!joined.contains('"'), "{joined}");
+    no_nested_quotes(&Workflow::read());
+}
+
+fn no_nested_quotes(workflow: &Workflow) {
+    let arguments = workflow.arguments();
+    for flag in ["--allowedTools", "--disallowedTools"] {
+        let (quote, list) = arguments.value(flag);
+        assert!(
+            quote == Quote::Double && !list.contains(['"', '\\', '$']),
+            "the list of {flag} stands in double quotes and holds no double quote, backslash or \
+             dollar sign: {list}"
+        );
+    }
 }
 
 /// A newer pending run cancels an older pending run in its group even when its own job is skipped, so an
@@ -816,7 +933,10 @@ fn draft_close_and_retarget_cancel_a_running_review() {
 
 #[test]
 fn model_reachable_token_cannot_write_repository_contents() {
-    let workflow = Workflow::read();
+    token_writes(&Workflow::read());
+}
+
+fn token_writes(workflow: &Workflow) {
     let action = workflow.step(ACTION);
     let token = compiled(r"github_token: \$\{\{ secrets\.GITHUB_TOKEN \}\}");
     assert!(token.is_match(&action), "{action}");
@@ -827,7 +947,11 @@ fn model_reachable_token_cannot_write_repository_contents() {
         .filter(|(_, level)| *level == "write")
         .map(|(scope, _)| scope.as_str())
         .collect();
-    assert_eq!(writes, HashSet::from(["pull-requests"]));
+    assert_eq!(
+        writes,
+        HashSet::from(["pull-requests"]),
+        "the scopes the job's token may write"
+    );
     assert_eq!(grants.get("contents").map(String::as_str), Some("read"));
 }
 
@@ -1430,9 +1554,25 @@ fn the_word_class_holds_the_letters_of_unicode_13_alone() {
     );
 }
 
-/// U+1ACE, a mark of Unicode 14.0, and U+1734 can have Cased or Case_Ignorable values that differ from
-/// those in Unicode 13.0, so `heading_anchors` panics and names the file and the heading when a title
-/// holds a capital sigma and either code point. U+A7CB, a capital of Unicode 16.0, lowercases to U+0264,
+/// The three assigned code points of `CASED_APART` are those of Unicode 13.0 beside which the
+/// toolchain's `to_lowercase` chooses another form of sigma than Unicode 13.0's tables do, found by
+/// lowercasing a capital sigma beside each code point with both sets of tables.
+#[test]
+fn the_casing_exceptions_stand_for_the_toolchains_unicode_version() {
+    assert_eq!(
+        char::UNICODE_VERSION,
+        (17, 0, 0),
+        "the toolchain's tables are of another Unicode version than the one `CASED_APART` was derived \
+         for: derive again the code points of Unicode 13.0 whose Cased or Case_Ignorable value these \
+         tables read apart, and write them into `CASED_APART` with a row for each in \
+         `heading_anchors_refuse_a_title_that_unicode_13_lowercases_apart`"
+    );
+}
+
+/// U+1ACE, a mark of Unicode 14.0, and U+1734, U+0295 and U+1171E can have Cased or Case_Ignorable
+/// values that differ from those in Unicode 13.0, so `heading_anchors` panics and names the file and the
+/// heading when a title holds a capital sigma and one of the four. U+A7CB, a capital of Unicode 16.0,
+/// lowercases to U+0264,
 /// a letter of Unicode 13.0, so `heading_anchors` refuses a title that holds U+A7CB. It drops U+1E290, a
 /// letter of Unicode 14.0 that lowercases to itself. For the Greek title of `plain.md`, the anchor takes
 /// the forms of sigma that Python 3.9.25's `str.lower` gives: `ΟΔΟΣ`, `ΣΟΦΟΣ` and `ΑΣ\u{301}` end
@@ -1449,6 +1589,16 @@ fn heading_anchors_refuse_a_title_that_unicode_13_lowercases_apart() {
         (
             "sign.md",
             "\u{391}\u{3a3}\u{1734}\u{392}",
+            "holds a capital sigma",
+        ),
+        (
+            "letter.md",
+            "\u{391}\u{3a3}\u{295}\u{392}",
+            "holds a capital sigma",
+        ),
+        (
+            "medial.md",
+            "\u{391}\u{3a3}\u{1171e}\u{392}",
             "holds a capital sigma",
         ),
         (

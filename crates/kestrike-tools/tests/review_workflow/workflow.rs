@@ -1,6 +1,12 @@
 //! The cases read `.github/workflows/claude-code-review.yml` and render it for one pull request. `read`
 //! decodes a file as UTF-8 and normalizes `\r\n` and `\r` to `\n`; `lines` recognizes the same line
 //! breaks as `str.splitlines()`. A lookup panics if the workflow lacks the requested line or flag.
+//!
+//! [`Workflow`] permits only spaces and line feeds as white space, so its lines and their indentation
+//! are the ones a YAML parser reads. The readers find the job, its keys, its steps and the review
+//! action's inputs by whole lines at the indentation the committed workflow gives them. A block
+//! scalar's lines stand deeper than the key that opens it, so a line at a mapping's own indentation
+//! is a key of that mapping, a sequence entry or a comment.
 
 use std::collections::HashMap;
 use std::fs;
@@ -20,6 +26,19 @@ pub const BASE_SHA_EXPR: &str = "${{ github.event.pull_request.base.sha }}";
 pub const STABLE: &str = "1.99.0";
 pub const RUNNER_TEMP: &str = "/home/runner/work/_temp";
 pub const ACTION: &str = "anthropics/claude-code-action@";
+
+/// The flags of the review action's arguments, in the order of the block that passes them.
+pub const FLAGS: [&str; 7] = [
+    "--model",
+    "--effort",
+    "--allowedTools",
+    "--json-schema",
+    "--disallowedTools",
+    "--add-dir",
+    "--settings",
+];
+
+const PLAIN: &str = "[A-Za-z0-9._-]+";
 
 /// `root` is the repository's top directory with every link on its path followed.
 pub fn root() -> PathBuf {
@@ -92,34 +111,125 @@ pub fn split_rules(value: &str) -> Vec<String> {
     rules
 }
 
+/// `Bare` keeps the entire value after the flag and space. `Single` and `Double` strip the matching
+/// outer quotes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Quote {
+    Bare,
+    Single,
+    Double,
+}
+
+struct Argument {
+    flag: String,
+    quote: Quote,
+    value: String,
+}
+
+static ARGUMENT: LazyLock<Regex> =
+    LazyLock::new(|| compiled(r"\A(--[A-Za-z][A-Za-z-]*) ([^ ].*)\z"));
+
+impl Argument {
+    /// `of` expects an unindented line containing a flag, one space, and a value. A quoted value
+    /// preserves its contents, including interior quotes.
+    ///
+    /// # Panics
+    ///
+    /// `of` panics if the line fails to match `ARGUMENT` or if a quoted value lacks a separate
+    /// matching closing quote at the line's end.
+    fn of(line: &str) -> Self {
+        let read = ARGUMENT.captures(line);
+        let read = read.unwrap_or_else(|| {
+            panic!("the line {line:?} of the arguments is no flag, one space and a value")
+        });
+        let written = &read[2];
+        let quote = match written.as_bytes()[0] {
+            b'"' => Quote::Double,
+            b'\'' => Quote::Single,
+            _ => Quote::Bare,
+        };
+        let value = if quote == Quote::Bare {
+            written
+        } else {
+            assert!(
+                written.len() > 1 && written.as_bytes()[0] == written.as_bytes()[written.len() - 1],
+                "the quoted value of the line {line:?} of the arguments ends ahead of the line's end"
+            );
+            &written[1..written.len() - 1]
+        };
+        Self {
+            flag: read[1].to_owned(),
+            quote,
+            value: value.to_owned(),
+        }
+    }
+}
+
+/// The lines of the review action's arguments: each flag of [`FLAGS`] once, in that order.
+pub struct Arguments(Vec<Argument>);
+
+impl Arguments {
+    /// `value` returns how the block writes the value of `flag`, and the value with its quotes cut.
+    ///
+    /// # Panics
+    ///
+    /// `flag` is none of [`FLAGS`].
+    pub fn value(&self, flag: &str) -> (Quote, &str) {
+        let found = self.0.iter().find(|argument| argument.flag == flag);
+        let found = found.unwrap_or_else(|| panic!("the arguments pass no {flag}"));
+        (found.quote, &found.value)
+    }
+
+    /// # Panics
+    ///
+    /// The list stands bare or in single quotes. A bare list ends at its first space for the action,
+    /// and the rest of the line is further arguments.
+    pub fn rules(&self, flag: &str) -> Vec<String> {
+        let (quote, list) = self.value(flag);
+        assert_eq!(
+            quote,
+            Quote::Double,
+            "the list of {flag} stands in double quotes: {list}"
+        );
+        split_rules(&render(list))
+    }
+}
+
 /// Each case reads the workflow once. `text` and `lines` hold the file with its line ends normalized and
-/// its expressions unrendered; `prompt`, `rules` and `denied` hold the prompt block and the two tool
-/// lists with [`render`]'s expressions written in.
+/// its expressions unrendered; `prompt` holds the prompt block with [`render`]'s expressions written in.
 pub struct Workflow {
     pub text: String,
     pub lines: Vec<String>,
     pub prompt: String,
-    pub rules: Vec<String>,
-    pub denied: Vec<String>,
 }
 
 impl Workflow {
     /// # Panics
     ///
-    /// The workflow cannot be read, holds no line `prompt: |`, or passes no `--allowedTools` or
-    /// `--disallowedTools` value.
+    /// The workflow cannot be read, or [`Self::of`] panics on its text.
     pub fn read() -> Self {
-        let text = read(&root().join(".github/workflows/claude-code-review.yml"));
+        Self::of(read(
+            &root().join(".github/workflows/claude-code-review.yml"),
+        ))
+    }
+
+    /// # Panics
+    ///
+    /// `text` holds white space other than a space or a line feed, or no line `prompt: |`.
+    pub fn of(text: String) -> Self {
+        let odd = text
+            .chars()
+            .find(|&c| is_space(u32::from(c)) && c != ' ' && c != '\n');
+        assert!(
+            odd.is_none(),
+            "the workflow holds {odd:?}, white space other than a space and a line feed"
+        );
         let lines = lines(&text);
         let prompt = render(&block_after(&lines, "prompt: |"));
-        let rules = split_rules(&render(&flag_value(&text, "--allowedTools", &ALLOWED)));
-        let denied = split_rules(&render(&flag_value(&text, "--disallowedTools", &DENIED)));
         Self {
             text,
             lines,
             prompt,
-            rules,
-            denied,
         }
     }
 
@@ -128,23 +238,90 @@ impl Workflow {
         block_after(&self.lines, header)
     }
 
+    /// `job` returns the lines of the job `review`: those under the one line `  review:` of the
+    /// mapping under the one line `jobs:`, up to the end of the job's mapping.
+    ///
+    /// # Panics
+    ///
+    /// `job` panics if `jobs:` occurs other than once in the workflow or `  review:` occurs other than
+    /// once in the `jobs:` mapping.
+    pub fn job(&self) -> &[String] {
+        let jobs = only(&self.lines, "jobs:") + 1;
+        let jobs = &self.lines[jobs..mapping_end(&self.lines, jobs, 0)];
+        let job = only(jobs, "  review:") + 1;
+        &jobs[job..mapping_end(jobs, job, 2)]
+    }
+
+    /// `steps` returns the lines of each step of the job, in order. A step runs from a line that
+    /// starts with `      - ` under the job's one line `    steps:` up to the next such line or the
+    /// end of that sequence, the comment lines between two steps included.
+    ///
+    /// # Panics
+    ///
+    /// A line of the sequence that is neither blank nor a comment starts no step and is indented by
+    /// fewer than eight spaces.
+    fn steps(&self) -> Vec<&[String]> {
+        let job = self.job();
+        let first = only(job, "    steps:") + 1;
+        let steps = &job[first..mapping_end(job, first, 4)];
+        let starts = |line: &String| line.starts_with("      - ");
+        let stray = steps
+            .iter()
+            .find(|line| !starts(line) && !passed_over(line) && indent(line) < 8);
+        assert!(
+            stray.is_none(),
+            "the line {stray:?} under `    steps:` starts no step and stands outside a step's keys"
+        );
+        let mut starting: Vec<usize> = (0..steps.len()).filter(|&at| starts(&steps[at])).collect();
+        starting.push(steps.len());
+        starting
+            .windows(2)
+            .map(|step| &steps[step[0]..step[1]])
+            .collect()
+    }
+
+    /// # Panics
+    ///
+    /// The count of steps whose first line starts with `      - uses: <uses_prefix>` differs from one.
     pub fn step(&self, uses_prefix: &str) -> String {
-        let needle = format!("uses: {uses_prefix}");
-        let start = self.lines.iter().position(|line| line.contains(&needle));
-        self.step_from(start.unwrap_or_else(|| panic!("no line holds {needle:?}")))
+        let first = format!("      - uses: {uses_prefix}");
+        self.one_step(&first, |line| line.starts_with(&first))
     }
 
+    /// # Panics
+    ///
+    /// `step_named` panics unless exactly one step's first line equals `      - name: <name>` after
+    /// `rstrip`.
     pub fn step_named(&self, name: &str) -> String {
-        let header = format!("- name: {name}");
-        let start = self.lines.iter().position(|line| strip_str(line) == header);
-        self.step_from(start.unwrap_or_else(|| panic!("no line is {header:?}")))
+        let first = format!("      - name: {name}");
+        self.one_step(&first, |line| rstrip(line) == first)
     }
 
-    fn step_from(&self, start: usize) -> String {
-        let end = (start + 1..self.lines.len())
-            .find(|&at| lstrip(&self.lines[at]).starts_with("- "))
-            .unwrap_or(self.lines.len());
-        self.lines[start..end].join("\n")
+    fn one_step(&self, first: &str, is: impl Fn(&str) -> bool) -> String {
+        let steps = self.steps();
+        let found: Vec<&&[String]> = steps.iter().filter(|step| is(&step[0])).collect();
+        assert_eq!(
+            found.len(),
+            1,
+            "{} steps of the job start with {first:?}",
+            found.len()
+        );
+        found[0].join("\n")
+    }
+
+    /// `action_with` returns the lines of the `with:` mapping of the review action's step: those behind
+    /// the step's line `        with:` up to the end of that mapping.
+    ///
+    /// # Panics
+    ///
+    /// The workflow names the action other than once, or the action's step holds no line `        with:`.
+    fn action_with(&self) -> Vec<String> {
+        let action = format!("uses: {ACTION}");
+        assert_eq!(self.text.matches(&action).count(), 1, "{action}");
+        let step = lines(&self.step(ACTION));
+        let start = step.iter().position(|line| line == "        with:");
+        let start = start.expect("the action's step holds `        with:`") + 1;
+        step[start..mapping_end(&step, start, 8)].to_vec()
     }
 
     /// `action_inputs` returns the key lines in the `with:` mapping for the review action: the lines
@@ -152,82 +329,171 @@ impl Workflow {
     ///
     /// # Panics
     ///
-    /// The workflow names the action other than once, or the action's step holds no line `        with:`.
+    /// `action_inputs` panics unless the workflow contains exactly one `uses: <ACTION>` substring,
+    /// exactly one job step starts with `      - uses: <ACTION>`, and that step contains the exact
+    /// line `        with:`.
     pub fn action_inputs(&self) -> Vec<String> {
-        let action = format!("uses: {ACTION}");
-        assert_eq!(self.text.matches(&action).count(), 1, "{action}");
-        let step = lines(&self.step(ACTION));
-        let start = step.iter().position(|line| line == "        with:");
-        let start = start.expect("the action's step holds `        with:`");
-        let end = (start + 1..step.len())
-            .find(|&at| !strip_str(&step[at]).is_empty() && indent(&step[at]) <= 8)
-            .unwrap_or(step.len());
         let key = compiled(&format!(r"\A {{10}}[^#{SPACE}]"));
-        step[start + 1..end]
-            .iter()
+        let inputs = self.action_with();
+        inputs
+            .into_iter()
             .filter(|line| key.is_match(line))
-            .cloned()
             .collect()
     }
 
-    pub fn job_env(&self) -> HashMap<String, String> {
-        self.job_mapping("env:")
-    }
-
-    pub fn job_permissions(&self) -> HashMap<String, String> {
-        self.job_mapping("permissions:")
-    }
-
-    /// `job_mapping` reads the mapping at the first line `    <header>` behind `  review:`, trailing white
-    /// space ignored: each line indented deeper than that header, cut at its first `:`, up to the first
-    /// line that is not. Each key and level is the stripped text on its side of that `:`, quotes and
-    /// comments included. A key read twice keeps its last value.
+    /// `input_keys` returns the key of each line of [`Self::action_inputs`] in lower case, with a pair
+    /// of quotes around it cut. GitHub matches an input's name without regard to case.
     ///
     /// # Panics
     ///
-    /// A line with its trailing white space stripped is `<header>` itself, a mapping at the workflow's top
-    /// level; or the workflow holds no line `  review:` or no header line behind it.
-    fn job_mapping(&self, header: &str) -> HashMap<String, String> {
+    /// `input_keys` panics unless the ten-space indent precedes a key of ASCII letters, digits, `-` or
+    /// `_`, bare or in one pair of quotes, followed by a colon.
+    pub fn input_keys(&self) -> Vec<String> {
+        let inputs = self.action_inputs();
+        inputs
+            .iter()
+            .map(|line| {
+                let key = INPUT_KEY.captures(line).unwrap_or_else(|| {
+                    panic!("the line {line:?} of the action's inputs starts with no plain key")
+                });
+                let key = key.get(1).or(key.get(2)).or(key.get(3));
+                let key = key.expect("one of the three forms matched");
+                key.as_str().to_ascii_lowercase()
+            })
+            .collect()
+    }
+
+    /// `arguments` reads the block under the line `          claude_args: |` of the review action's
+    /// `with:` mapping: each nonblank line up to the first one indented by ten spaces or fewer, with
+    /// its indentation cut. The action reads the block as one text of shell words, and a word outside
+    /// the block's seven lines can add to a list or replace a value.
+    ///
+    /// # Panics
+    ///
+    /// The workflow holds the text `claude_args` other than once, the mapping holds no such line or
+    /// several, [`Argument::of`] panics on a line, or the flags read differ from [`FLAGS`].
+    pub fn arguments(&self) -> Arguments {
+        let named = self.text.matches("claude_args").count();
+        assert_eq!(
+            named, 1,
+            "the workflow holds the text `claude_args` {named} times"
+        );
+        let inputs = self.action_with();
+        let header = only(&inputs, "          claude_args: |");
+        let arguments: Vec<Argument> = inputs[header + 1..]
+            .iter()
+            .take_while(|line| lstrip(line).is_empty() || indent(line) > 10)
+            .map(|line| lstrip(line))
+            .filter(|line| !line.is_empty())
+            .map(Argument::of)
+            .collect();
+        let flags: Vec<&str> = arguments
+            .iter()
+            .map(|argument| argument.flag.as_str())
+            .collect();
+        assert_eq!(
+            flags, FLAGS,
+            "the arguments pass each flag the cases hold once, in the order of the committed block"
+        );
+        Arguments(arguments)
+    }
+
+    pub fn rules(&self) -> Vec<String> {
+        self.arguments().rules("--allowedTools")
+    }
+
+    pub fn denied(&self) -> Vec<String> {
+        self.arguments().rules("--disallowedTools")
+    }
+
+    /// `job_env` keeps a value in double quotes with its quotes. A double-quoted word of ASCII letters,
+    /// digits, `.`, `_` and `-` holds no escape, so the text between the quotes is the value YAML reads.
+    pub fn job_env(&self) -> HashMap<String, String> {
+        self.job_mapping("env:", &format!(r#"{PLAIN}|"{PLAIN}""#))
+    }
+
+    /// # Panics
+    ///
+    /// `job_permissions` panics if the `permissions:` mapping violates [`Self::job_mapping`]'s
+    /// requirements for `PLAIN` values or a level differs from `read`, `write`, and `none`.
+    pub fn job_permissions(&self) -> HashMap<String, String> {
+        let grants = self.job_mapping("permissions:", PLAIN);
+        for (scope, level) in &grants {
+            assert!(
+                ["read", "write", "none"].contains(&level.as_str()),
+                "the line `{scope}: {level}` under `    permissions:` grants a level other than `read`, \
+                 `write` and `none`"
+            );
+        }
+        grants
+    }
+
+    /// `job_mapping` reads the mapping under the job's one line `    <header>`, trailing spaces
+    /// ignored: the lines up to the mapping's end, less the blank and comment lines at their end. Each
+    /// line is the indentation of the first one, a key of ASCII letters, digits, `-` and `_`, a colon,
+    /// one space and a text that `value` matches whole.
+    ///
+    /// # Panics
+    ///
+    /// A line with its trailing white space stripped is `<header>` itself, a mapping at the workflow's
+    /// top level; the job holds the header line other than once; the mapping holds no line; a line has
+    /// another form, as a quote outside `value`, a comment, a flow mapping or a missing value have; or
+    /// a key stands twice.
+    fn job_mapping(&self, header: &str, value: &str) -> HashMap<String, String> {
         let stripped: Vec<&str> = self.lines.iter().map(|line| rstrip(line)).collect();
         assert!(!stripped.contains(&header), "workflow-level {header}");
-        let job = self.lines.iter().position(|line| line == "  review:");
-        let job = job.expect("the workflow holds the line `  review:`");
+        let job = self.job();
         let nested = format!("    {header}");
-        let start = (job + 1..self.lines.len())
-            .find(|&at| rstrip(&self.lines[at]) == nested)
-            .unwrap_or_else(|| panic!("no line of the job is {nested:?}"));
-        let depth = indent(&self.lines[start]);
+        let start = only(job, &nested) + 1;
+        let end = (start..mapping_end(job, start, 4)).rfind(|&at| !passed_over(&job[at]));
+        let end = end.unwrap_or_else(|| panic!("no entry stands under {nested:?}")) + 1;
+        let entry = compiled(&format!(r"\A( +)([A-Za-z0-9_-]+): ({value})\z"));
+        let depth = indent(&job[start]);
         let mut grants = HashMap::new();
-        for line in &self.lines[start + 1..] {
-            if indent(line) <= depth {
-                break;
-            }
-            let (scope, level) = strip_str(line)
-                .split_once(':')
-                .unwrap_or((strip_str(line), ""));
-            grants.insert(strip_str(scope).to_owned(), strip_str(level).to_owned());
+        for line in &job[start..end] {
+            let read = entry.captures(line).filter(|read| read[1].len() == depth);
+            let read = read.unwrap_or_else(|| {
+                panic!(
+                    "the line {line:?} under {nested:?} is no key, colon, space and plain value at the \
+                     mapping's indentation"
+                )
+            });
+            let earlier = grants.insert(read[2].to_owned(), read[3].to_owned());
+            assert!(
+                earlier.is_none(),
+                "the line {line:?} under {nested:?} names its key a second time"
+            );
         }
         grants
     }
 }
 
-static ALLOWED: LazyLock<Regex> = LazyLock::new(|| flag("--allowedTools"));
-static DENIED: LazyLock<Regex> = LazyLock::new(|| flag("--disallowedTools"));
+static INPUT_KEY: LazyLock<Regex> = LazyLock::new(|| {
+    compiled(r#"\A {10}(?:"([A-Za-z0-9_-]+)"|'([A-Za-z0-9_-]+)'|([A-Za-z0-9_-]+)) *:(?: |\z)"#)
+});
 
-fn flag(flag: &str) -> Regex {
-    compiled(&format!(r#"{} "([^"]*)""#, regex::escape(flag)))
+fn only(lines: &[String], wanted: &str) -> usize {
+    let found: Vec<usize> = (0..lines.len())
+        .filter(|&at| rstrip(&lines[at]) == wanted)
+        .collect();
+    assert_eq!(found.len(), 1, "{} lines are {wanted:?}", found.len());
+    found[0]
 }
 
-/// `flag_value` returns the quoted value of the first match of `pattern` anywhere in `text`, a comment
-/// line included.
-///
-/// # Panics
-///
-/// `text` holds no `<flag> "<value>"`.
-fn flag_value(text: &str, flag: &str, pattern: &Regex) -> String {
-    let found = pattern.captures(text);
-    let found = found.unwrap_or_else(|| panic!("workflow does not pass {flag}"));
-    found[1].to_owned()
+/// Outside block scalars, YAML parsers skip blank lines and lines whose first non-whitespace character
+/// is `#`.
+fn passed_over(line: &str) -> bool {
+    let text = lstrip(line);
+    text.is_empty() || text.starts_with('#')
+}
+
+/// `mapping_end` returns the index of the line that ends a mapping whose key is indented by `depth`
+/// spaces: the first line at or behind `start` that [`passed_over`] rejects and that is indented by
+/// `depth` spaces or fewer, or the count of `lines`.
+fn mapping_end(lines: &[String], start: usize, depth: usize) -> usize {
+    (start..lines.len())
+        .find(|&at| !passed_over(&lines[at]) && indent(&lines[at]) <= depth)
+        .unwrap_or(lines.len())
 }
 
 /// `block_after` returns the block under the first line whose stripped text is `header`: each line behind
