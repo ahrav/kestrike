@@ -95,12 +95,6 @@ pub(crate) fn ruled_by(base: &Base, owner: u32) -> Result<(), String> {
             "a path of UTF-8 text with no white space".to_owned(),
         ));
     }
-    if super::owner::overlaps(&base.state, Path::new(super::device::DEVICE_DIR)) {
-        return Err(stated(format!(
-            "a directory apart from {}",
-            super::device::DEVICE_DIR
-        )));
-    }
     state_rule(&base.state, owner).map_err(stated)?;
     if !placed(&base.state) {
         return Err(stated("a directory outside /run".to_owned()));

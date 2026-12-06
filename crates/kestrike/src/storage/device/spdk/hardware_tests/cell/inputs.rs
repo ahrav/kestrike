@@ -119,9 +119,9 @@ An open loads an owner file only where that line names it; any other owner file 
 the shape's layout opens cold as the fallback with the reason Unauthorized, and an unreadable line, or a device
 directory that is no directory of mode 0700 of the cell's user, refuses the open (owner-file). A state directory
 at, inside or holding the device directory is refused (state-directory), by its spelling or by its resolved
-path, at the run's first open or zeroing ahead of any device write. Every tenure must see the host's device
-directory: an open, a clean stop or a zeroing whose mount namespace, root, /var/lib or /var/lib/kestrike-cell is
-not the one process 1 of the host sees, or cannot be compared with it, or whose
+path, and the run refuses such a KESTRIKE_CELL_STATE as it reads its inputs, ahead of any act. Every tenure
+must see the host's device directory: an open, a clean stop or a zeroing whose mount namespace, root, /var/lib or
+/var/lib/kestrike-cell is not the one process 1 of the host sees, or cannot be compared with it, or whose
 /var/lib or an ancestor of it is owned by a user other than root or writable by its group or others, is refused
 (device-directory) ahead of any use of the device directory. A cold open, a tenure's first fill
 or invalidation, a clean stop and a zeroing revoke the line durably ahead of their first write. The state
@@ -216,10 +216,19 @@ impl Reader<'_> {
             cycle: self.number("CYCLE")?,
             device: self.device()?,
             bytes: self.bytes()?,
-            state: self.path("STATE")?,
+            state: self.state()?,
             limit_s: self.limit_s()?,
             wc_manifest: self.path("WC_MANIFEST")?,
         })
+    }
+
+    fn state(&self) -> Result<PathBuf, String> {
+        let state = self.path("STATE")?;
+        let device = std::path::Path::new(super::device::DEVICE_DIR);
+        match super::owner::overlaps(&state, device) {
+            true => Err(Self::name("STATE")),
+            false => Ok(state),
+        }
     }
 
     pub(crate) fn name(short: &str) -> String {

@@ -58,23 +58,24 @@ pub(crate) fn admitted_device_dir<'d>(
         (
             Path::new("/proc/thread-self/ns/mnt"),
             Path::new("/proc/1/ns/mnt").to_owned(),
+            false,
         ),
         (
             Path::new("/proc/thread-self/root"),
             Path::new(HOST_ROOT).to_owned(),
+            false,
         ),
-        (parent, host.clone()),
-        (dir, host.join(name)),
+        (parent, host.clone(), false),
+        (dir, host.join(name), true),
     ];
     let standing = |path: &Path, absent: bool| match viewed(path) {
         Ok(view) => Ok(Some(view)),
         Err(error) if absent && error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error.kind()),
     };
-    for (at, (caller, host)) in pairs.iter().enumerate() {
-        let absent = at == 3;
-        let seen = standing(caller, absent).map_err(|kind| refused(format!("view {kind:?}")))?;
-        let hosted = standing(host, absent);
+    for (caller, host, absent) in &pairs {
+        let seen = standing(caller, *absent).map_err(|kind| refused(format!("view {kind:?}")))?;
+        let hosted = standing(host, *absent);
         let hosted = hosted.map_err(|kind| refused(format!("host view {kind:?}")))?;
         if seen != hosted {
             return Err(refused("mount view".to_owned()));

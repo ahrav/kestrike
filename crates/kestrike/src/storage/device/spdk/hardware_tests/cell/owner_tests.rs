@@ -8233,7 +8233,7 @@ fn a_failed_revocation_refuses_the_open_the_operation_and_the_stop() {
     assert_eq!(state::read(dir, state::OWNER).unwrap(), line);
 }
 
-fn own_uid() -> u32 {
+pub(super) fn own_uid() -> u32 {
     use std::os::unix::fs::MetadataExt;
     std::fs::metadata("/proc/self").unwrap().uid()
 }
@@ -8249,7 +8249,7 @@ fn bound_admission() -> super::sim::Admission {
 #[test]
 fn an_open_a_zeroing_and_a_clean_stop_refuse_a_device_directory_whose_parent_others_can_write() {
     use std::os::unix::fs::PermissionsExt;
-    let scratch = Scratch::new();
+    let scratch = super::commands_tests::private_scratch();
     let dir = scratch.path().join("state");
     private(&dir);
     let parent = scratch.path().join("parent");
@@ -8425,7 +8425,7 @@ fn an_open_and_a_zeroing_refuse_a_state_directory_that_overlaps_the_device_direc
     assert!(std::fs::symlink_metadata(&looping).unwrap().is_symlink());
 }
 
-fn staged_mode(path: &std::path::Path) -> Option<u32> {
+pub(super) fn staged_mode(path: &std::path::Path) -> Option<u32> {
     use std::os::unix::fs::MetadataExt;
     std::fs::symlink_metadata(path)
         .ok()
