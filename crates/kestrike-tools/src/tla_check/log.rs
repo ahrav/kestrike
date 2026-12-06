@@ -273,7 +273,8 @@ const INITIAL: &str = "State 1: <Initial predicate>";
 /// The longest line, in code points, that a counterexample's block may hold with a double quote in it.
 const QUOTED_LINE_LIMIT: usize = 65536;
 
-/// Inside a counterexample's block every line that holds `state`, in any case, is a header candidate.
+/// Inside a counterexample block, every line containing a case-insensitive match for `state` is a
+/// header candidate.
 static STATE_WORD: LazyLock<Regex> = LazyLock::new(|| classes::compiled("(?i)state"));
 
 static STEP_LOCATION: LazyLock<Regex> =
@@ -442,7 +443,9 @@ pub fn steps(log: &str) -> Vec<String> {
     numbered(&lines, start, end).unwrap_or_default()
 }
 
-/// False where `actions` is empty or `log` holds no step.
+/// False where `actions` is empty or `log` holds no step. A counterexample's block gives no step where
+/// one of its header candidates is neither the initial state's line nor the next numbered step, or
+/// where one of its lines holds a double quote and runs past 65,536 code points.
 pub fn takes_step<S: AsRef<str>>(log: &str, actions: &[S]) -> bool {
     steps(log)
         .iter()
@@ -450,10 +453,10 @@ pub fn takes_step<S: AsRef<str>>(log: &str, actions: &[S]) -> bool {
 }
 
 /// `ends_with` is false where a line of the counterexample's block that holds a double quote exceeds
-/// 65,536 code points. Otherwise it is true when the block's lines that hold `state` are the initial
-/// state and then steps numbered 2, 3 and so on, and its last step names an action in `actions`.
-/// Behind the block, a whole line of a coverage report's header or span form is report data; any other
-/// line there with a header candidate makes the answer false.
+/// 65,536 code points. Otherwise it is true when the block's header candidates are the initial state's
+/// line and then steps numbered 2, 3 and so on, and its last step names an action in `actions`.
+/// After the block, a line where `state_header` finds a match and which matches neither the coverage
+/// report's header pattern nor its span pattern whole makes the answer false.
 pub fn ends_with<S: AsRef<str>>(log: &str, actions: &[S]) -> bool {
     let (lines, start, end) = counterexample(log);
     if lines[end..].iter().any(|line| {
