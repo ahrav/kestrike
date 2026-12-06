@@ -585,6 +585,7 @@ fn a_latched_wait_whose_only_membership_ends_in_flight_fails_latched() {
         let expired = Arc::new(AtomicBool::new(true));
         let (noting, noted) = mpsc::channel();
         let (probing, probed) = mpsc::channel();
+        let (receipting, receipt) = mpsc::channel();
         let ender = thread::spawn(move || {
             let at_note = noted.recv_timeout(LET_IN).is_ok();
             let held = matches!(LIVE.0.try_lock(), Err(std::sync::TryLockError::WouldBlock));
@@ -598,8 +599,9 @@ fn a_latched_wait_whose_only_membership_ends_in_flight_fails_latched() {
             move || {
                 let note = || {
                     if notes.fetch_add(1, Ordering::Relaxed) == 0 {
-                        let _ = noting.send(());
-                        let _ = probed.recv_timeout(LET_IN);
+                        let sent = noting.send(()).is_ok();
+                        let acknowledged = probed.recv_timeout(LET_IN).is_ok();
+                        let _ = receipting.send((sent, acknowledged));
                     }
                 };
                 drop(quiet_noting(QUIET, &expired, note));
@@ -610,6 +612,11 @@ fn a_latched_wait_whose_only_membership_ends_in_flight_fails_latched() {
             .expect("the latched call gave no verdict within its limit")
             .text;
         assert!(at_note, "the latched call made no note");
+        assert_eq!(
+            receipt.try_recv(),
+            Ok((true, true)),
+            "inside the note: whether its send reached the ender, and whether the ender's probe was acknowledged"
+        );
         assert!(held, "the ender found the lock free at the note");
         assert_eq!(notes.load(Ordering::Relaxed), 1, "the latched call's notes");
         let words = "an earlier wait of this process expired: this call did not wait";
