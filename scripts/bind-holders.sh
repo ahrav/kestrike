@@ -8,8 +8,8 @@
 # the namespace's number. Run it as root, in the host's PID namespace, with the host's own /proc and /sys, right
 # before `kestrike-bind --volume`: step 2 of docs/runbooks/failover/RB-bind-volume.md is this read, and that
 # runbook states what a line means and what a bind beside a holder costs. It refuses another user than root, a
-# /proc whose `self/ns/pid` or `self/ns/user` names another namespace than the initial one, and a caller
-# without CAP_SYS_PTRACE.
+# /proc whose `self/ns/pid` or `self/ns/user` names another namespace than the initial one, a caller
+# without CAP_SYS_PTRACE, and a caller with neither CAP_SYS_ADMIN nor CAP_CHECKPOINT_RESTORE.
 #
 # It prints two headings, the names it looks for and the device numbers it looks for. Behind them it prints one
 # line for each descriptor and each memory mapping that is open on one of those devices, by device number, with
@@ -21,8 +21,9 @@
 # Exit 0: no line behind the two headings, so the read found no process that holds the namespace open and every
 # scan could read. Exit 1: at least one line behind the headings, a holder's or an error's; do not bind. Exit 2:
 # nothing was read, and one line on standard error says why: the script does not run as root in the host's PID
-# and user namespaces with CAP_SYS_PTRACE, the argument names no controller with exactly one namespace on this
-# host, or a node the read looks for has no device number that could be read.
+# and user namespaces with CAP_SYS_PTRACE and one of CAP_SYS_ADMIN and CAP_CHECKPOINT_RESTORE, the argument names
+# no controller with exactly one namespace on this host, or a node the read looks for has no device number that
+# could be read.
 #
 # The read stands for its own moment. It does not see a process that opens the namespace after it, a task the
 # host is still starting, a ring that no task holds as a descriptor, a file a ring holds registered through a
@@ -62,6 +63,11 @@ fi
 caps=$(sed -n 's/^CapEff:[[:space:]]*//p' /proc/self/status)
 case $caps in '' | *[!0-9a-f]*) caps=0 ;; esac
 [ $(( (0x$caps >> 19) & 1 )) -eq 1 ] || refuse "must hold CAP_SYS_PTRACE"
+# A mapping's entry under `map_files` is a link, and the kernel lets a caller follow it only with CAP_SYS_ADMIN,
+# bit 21, or CAP_CHECKPOINT_RESTORE, bit 40. Without one, the `stat -L` of the scan below prints an error for each
+# mapped file of each process, and the read could not end 0.
+[ $(( (0x$caps >> 21) & 1 )) -eq 1 ] || [ $(( (0x$caps >> 40) & 1 )) -eq 1 ] ||
+  refuse "must hold CAP_SYS_ADMIN or CAP_CHECKPOINT_RESTORE"
 [ -d "/sys/class/nvme/$ctrl" ] || refuse "/sys/class/nvme/$ctrl is no controller of this host"
 listed=$(ls "/sys/class/nvme/$ctrl" | grep -x "${ctrl}n[0-9]*")
 [ "$(printf '%s\n' "$listed" | grep -c .)" -eq 1 ] ||
