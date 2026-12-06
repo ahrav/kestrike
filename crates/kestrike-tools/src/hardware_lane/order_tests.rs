@@ -194,6 +194,10 @@ fn every_row_agrees_with_the_script_or_with_its_stated_difference() {
     for row in rows().iter().map(object) {
         let id = row.get("id").map(text).expect("a row names itself");
         let result = judged(row);
+        let raised = matches!(row.get("raised"), Some(Value::String(class)) if !class.is_empty());
+        assert_eq!(row.get("raised").is_some(), raised, "{id}");
+        assert_eq!(row.get("returned").is_some(), !raised, "{id}");
+        assert_eq!(recorded_reasons(row).is_some(), !raised, "{id}");
         let stated = row.get("stated").map(|stated| text(stated).to_string());
         match (stated.as_deref(), recorded_reasons(row), &result) {
             (None, Some(recorded), Ok(reasons)) => {
@@ -245,7 +249,7 @@ fn every_row_agrees_with_the_script_or_with_its_stated_difference() {
             _ => panic!("{id}: {result:?} against {row:?}"),
         }
     }
-    assert!(counts.iter().all(|&count| count > 0), "{counts:?}");
+    assert_eq!(counts, [260, 63, 24, 32, 2]);
     assert_eq!(counts.iter().sum::<usize>(), rows().len());
 }
 
@@ -343,6 +347,11 @@ fn an_earlier_event_above_the_held_ordinal_contradicts_the_frontier() {
         "1713: an earlier event above the held ordinal",
         O,
         CONTRADICTS,
+    );
+    let id = "frontier: an earlier kept event without role beside an after that names no ordinal";
+    assert_eq!(
+        judged_row(id, O),
+        Err("observed event 0 holds no `role`".to_owned())
     );
 }
 
@@ -646,6 +655,21 @@ fn the_formatter_writes_each_field_and_names_the_first_that_ends_the_chain() {
             "a numbered field",
         ),
         (
+            "format: a digit prefix that passes the index bound at its last multiplication",
+            "a:go {92233720368547758070x}",
+            "a numbered field",
+        ),
+        (
+            "format: an unclosed conversion ahead of a nested specification",
+            "a:go {X!s:{W}",
+            "a lone brace",
+        ),
+        (
+            "format: an unclosed specification behind a conversion",
+            "a:go {X!r:>3",
+            "a lone brace",
+        ),
+        (
             "format: a digit prefix past the index bound, unrecorded",
             "a:go {9223372036854775808x}",
             "a numbered field",
@@ -752,6 +776,43 @@ fn a_field_with_a_conversion_a_specification_an_index_or_an_attribute_is_a_fault
             "{X.y!r}",
             "an attribute",
         ),
+        (
+            "format: an attribute ahead of an index",
+            "{X.a[0]}",
+            "an attribute",
+        ),
+        (
+            "format: an index ahead of an attribute",
+            "{X[0].a}",
+            "an index",
+        ),
+        ("format: an index of two code points", "{X[ab]}", "an index"),
+        (
+            "format: an index into a text of two code points",
+            "<{X[0]}>",
+            "an index",
+        ),
+        ("format: a closing brace in an index", "{X[}]}", "an index"),
+        (
+            "format: a closing brace in the conversion's place",
+            "{X!}}",
+            "a conversion",
+        ),
+        (
+            "format: a colon in the conversion's place",
+            "{X!:}",
+            "a conversion",
+        ),
+        (
+            "format: a brace in the conversion's place",
+            "{X!{}}",
+            "a conversion",
+        ),
+        (
+            "format: a conversion in a nested field",
+            "{X:{W!r}}",
+            "a format specification",
+        ),
     ];
     for (id, field, part) in named {
         let fault = format!("the conjunction entry a:go {field} formats a field with {part}");
@@ -774,6 +835,10 @@ fn a_field_with_a_conversion_a_specification_an_index_or_an_attribute_is_a_fault
 #[test]
 fn each_part_of_an_acknowledgement_gives_its_reason() {
     let passing = [
+        "ack: the profile's name another, with every event under it",
+        "ack: an absent case beside an absent id",
+        "ack: two readiness ordinals, the earlier alone acknowledged",
+        "ack: one readiness ordinal acknowledged by two cases",
         "ack: acknowledges 1 at readiness 1",
         "ack: ack ordinal 1, in order",
         "ack: dep start ordinal 1, in order",
@@ -813,7 +878,7 @@ fn each_part_of_an_acknowledgement_gives_its_reason() {
         .filter(|id| !several.iter().any(|(at, _)| at == id))
         .filter(|id| !passed_over.iter().any(|at| id.starts_with(at)))
         .collect::<Vec<_>>();
-    assert_eq!(unmatched.len(), 62);
+    assert_eq!(unmatched.len(), 64);
     for id in &unmatched {
         assert_eq!(reasons(id, A), [ACKNOWLEDGES], "{id}");
     }
