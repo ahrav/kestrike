@@ -214,5 +214,10 @@
    "crates/kestrike/src/storage/mod.rs",
    "crates/kestrike/src/storage/volume/ready.rs"
   ]
+ },
+ "by_hand": {
+  "crates/kestrike/src/failover/serving/record_window_kani.rs": [
+   "crates/kestrike/src/storage/volume/fence.rs"
+  ]
  }
 }
