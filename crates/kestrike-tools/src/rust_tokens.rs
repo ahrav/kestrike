@@ -3,13 +3,15 @@
 //!
 //! Entries stand in source order, each group before its contents. Each holds its byte range and line in
 //! the text as given, a leading U+FEFF counted, the index of the group that holds it and its place there.
+//! A byte range comes from the line and column of the token's span through `Lines`, which `read` builds
+//! from the text `proc-macro2` parses.
 //! `read` clears the calling thread's source map of `proc-macro2` on every return.
 
 use std::borrow::Cow;
 use std::fmt;
 use std::ops::Range;
 
-use proc_macro2::{Delimiter, TokenStream, TokenTree};
+use proc_macro2::{Delimiter, LineColumn, TokenStream, TokenTree};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Tokens {
@@ -207,16 +209,17 @@ pub fn read(text: &str) -> Result<Tokens, Refusal> {
     if code.starts_with("---") {
         return Err(refusal(text, text.len() - code.len(), Reason::Frontmatter));
     }
-    let stream: TokenStream =
-        view(&text[start..])
-            .parse()
-            .map_err(|error: proc_macro2::LexError| {
-                // The error's span counts from the start of the parsed slice, which is `start`.
-                refusal(text, start + error.span().byte_range().start, Reason::Lex)
-            })?;
+    let parsed = view(&text[start..]);
+    let lines = Lines::new(&parsed);
+    let stream: TokenStream = parsed.parse().map_err(|error: proc_macro2::LexError| {
+        // The error's span counts from the start of the parsed slice, which is `start`.
+        let at = start + lines.byte(error.span().start());
+        refusal(text, at, Reason::Lex)
+    })?;
     let mut walk = Walk {
         text,
         base: start,
+        lines,
         entries: Vec::new(),
         line: 1,
         counted: 0,
@@ -278,6 +281,7 @@ struct Frame {
 struct Walk<'a> {
     text: &'a str,
     base: usize,
+    lines: Lines,
     entries: Vec<Entry>,
     line: usize,
     counted: usize,
@@ -489,8 +493,59 @@ impl Walk<'_> {
     }
 
     fn range(&self, span: proc_macro2::Span) -> Range<usize> {
-        let range = span.byte_range();
+        let range = self.lines.range(span);
         self.base + range.start..self.base + range.end
+    }
+}
+
+/// `Lines` gives the byte offset in one text of a line and column that `proc-macro2` reports for a
+/// span of that text.
+///
+/// Each line feed starts a new line at the following position, and columns count characters from
+/// zero, so line `l` and column `c` denote character offset `starts[l - 1] + c`, which can equal the
+/// text's character count. `wide` holds, in ascending order, the character offset of each character
+/// longer than one byte and the cumulative excess UTF-8 bytes through that character. The byte offset
+/// of a character offset is that offset plus the excess of the last `wide` entry with a smaller
+/// character offset, or zero extra bytes if none qualifies.
+struct Lines {
+    starts: Vec<usize>,
+    wide: Vec<(usize, usize)>,
+}
+
+impl Lines {
+    fn new(text: &str) -> Self {
+        let mut lines = Lines {
+            starts: Vec::new(),
+            wide: Vec::new(),
+        };
+        let plain = text.is_ascii();
+        let (mut from, mut excess) = (0, 0);
+        for line in text.split('\n') {
+            lines.starts.push(from - excess);
+            if !plain && !line.is_ascii() {
+                for (at, c) in line.char_indices().filter(|(_, c)| c.len_utf8() > 1) {
+                    let offset = from + at - excess;
+                    excess += c.len_utf8() - 1;
+                    lines.wide.push((offset, excess));
+                }
+            }
+            from += line.len() + 1;
+        }
+        lines
+    }
+
+    fn range(&self, span: proc_macro2::Span) -> Range<usize> {
+        self.byte(span.start())..self.byte(span.end())
+    }
+
+    /// `at` must name a place in the text `self` was built for.
+    fn byte(&self, at: LineColumn) -> usize {
+        let offset = self.starts[at.line - 1] + at.column;
+        if self.wide.first().is_none_or(|&(first, _)| offset <= first) {
+            return offset;
+        }
+        let smaller = self.wide.partition_point(|&(wide, _)| wide < offset);
+        offset + self.wide[smaller - 1].1
     }
 }
 

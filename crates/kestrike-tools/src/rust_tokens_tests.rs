@@ -7,7 +7,7 @@ use std::process::Command;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use proc_macro2::TokenStream;
+use proc_macro2::{TokenStream, TokenTree};
 use ra_ap_rustc_lexer::{self as lexer, FrontmatterAllowed, TokenKind};
 
 use crate::paths::tests::Scratch;
@@ -709,6 +709,22 @@ const ROWS: &[(&str, Expect)] = &[
     ("'r#\"x\"#", Refused(1, Lex)),
     ("'br#\"x\"#", Refused(1, Lex)),
     ("'b\"", Refused(1, Lex)),
+    ("let \u{e9} = \"\u{df}\"; x", Same),
+    ("/* \u{65e5}\u{672c} */ x '\u{e9}' y", Same),
+    ("\"\u{1f600}\" x \"\u{e9}\" y", Same),
+    ("a\tb\t\"\u{e9}\"\tc", Same),
+    ("a\r\nb \"\u{e9}\"\r\nc \"\u{fc}\" d", Same),
+    ("/** \u{e9}\n \u{fc} */ x\ny", Same),
+    ("/* \u{e9}\n \u{fc} */ x /* \u{df} */ y\n", Same),
+    ("r#\"\u{e9}\n\u{fc}\"# x\n'\u{df}' y", Same),
+    ("\"\u{e9}\\\n  \u{fc}\" x", Same),
+    ("\u{feff}\u{e9} = \"\u{fc}\";\n\u{df}", Same),
+    ("#!/bin/sh \u{e9}\nx \"\u{e9}\" y", Same),
+    ("\u{feff}#!/bin/sh \u{e9}\n\"\u{e9}\" y\n", Same),
+    ("\u{e9}\n\"\u{fc}\" (", Refused(2, Lex)),
+    ("\"\u{e9}\" )", Refused(1, Lex)),
+    ("\u{e9}\n\"\u{fc}\" \u{a0}x", Refused(2, Gap)),
+    ("(\u{e9}\n", Refused(1, Lex)),
 ];
 
 #[test]
@@ -777,9 +793,20 @@ fn number(kind: LiteralKind) -> Kind {
 
 const IDENT: Kind = Kind::Ident { raw: false };
 
+const KINDS: &str = "r#a b 'c 'r#d \"s\"x r##\"t\"##y b\"u\" br#\"v\"# c\"w\" cr\"x\" 'y' b'z' 1u8 2.0e1 + ::\n/// doc\n";
+const NESTED: &str = "a(b[c{d}e])f";
+const EMPTY_GROUPS: &str = "a()b(/*ERROR*/)[]";
+const DIRECT: [&str; 4] = [NESTED, EMPTY_GROUPS, "((x)(y{}))z", ""];
+const MARKED: &str = "\u{feff}#!/bin/sh\r\na\r\n\r\nb";
+const QUOTED: &str = "&'a'&'a";
+const CLEARED: [&str; 4] = ["abc", "(abc", "a ## b", "---\n---\n"];
+const SHAPED: [&str; 3] = ["((x a))", "a b", "()()"];
+const JOINED: [&str; 2] = ["x::y", "x<<=>y"];
+const MARKER: &str = "f(/*ERROR*/)x";
+
 #[test]
 fn each_kind_has_its_range_and_content() {
-    let text = "r#a b 'c 'r#d \"s\"x r##\"t\"##y b\"u\" br#\"v\"# c\"w\" cr\"x\" 'y' b'z' 1u8 2.0e1 + ::\n/// doc\n";
+    let text = KINDS;
     let expected: Vec<Row> = vec![
         (Kind::Ident { raw: true }, 0..3, 1, None, 0),
         (IDENT, 4..5, 1, None, 1),
@@ -820,7 +847,7 @@ fn groups_hold_their_entries_three_deep() {
         (IDENT, 8..9, 1, Some(3), 2),
         (IDENT, 11..12, 1, None, 2),
     ];
-    assert_eq!(rows("a(b[c{d}e])f"), expected);
+    assert_eq!(rows(NESTED), expected);
 }
 
 #[test]
@@ -835,7 +862,7 @@ fn direct_entries_gives_each_groups_own_entries_three_deep() {
                 .collect::<Vec<_>>()
         })
     };
-    for text in ["a(b[c{d}e])f", "a()b(/*ERROR*/)[]", "((x)(y{}))z", ""] {
+    for text in DIRECT {
         let tokens = read(text).unwrap_or_else(|refusal| panic!("{text:?}: {refusal:?}"));
         let groups = tokens
             .entries()
@@ -850,14 +877,14 @@ fn direct_entries_gives_each_groups_own_entries_three_deep() {
             assert_eq!(direct(&tokens, group), Some(scanned), "{text:?} {group:?}");
         }
     }
-    let tokens = read("a(b[c{d}e])f").expect("a(b[c{d}e])f is read");
+    let tokens = read(NESTED).expect(NESTED);
     assert_eq!(direct(&tokens, None), Some(vec![0, 1, 8]));
     assert_eq!(direct(&tokens, Some(1)), Some(vec![2, 3]));
     assert_eq!(direct(&tokens, Some(3)), Some(vec![4, 5, 7]));
     assert_eq!(direct(&tokens, Some(5)), Some(vec![6]));
     assert_eq!(direct(&tokens, Some(0)), None);
     assert_eq!(direct(&tokens, Some(9)), None);
-    let tokens = read("a()b(/*ERROR*/)[]").expect("a()b(/*ERROR*/)[] is read");
+    let tokens = read(EMPTY_GROUPS).expect(EMPTY_GROUPS);
     assert_eq!(direct(&tokens, None), Some(vec![0, 1, 2, 3, 4]));
     for empty in [1, 3, 4] {
         assert_eq!(direct(&tokens, Some(empty)), Some(vec![]), "{empty}");
@@ -870,42 +897,43 @@ fn direct_entries_gives_each_groups_own_entries_three_deep() {
 #[test]
 fn lines_count_line_feeds_behind_a_mark_a_dropped_line_and_carriage_returns() {
     let expected: Vec<Row> = vec![(IDENT, 14..15, 2, None, 0), (IDENT, 19..20, 4, None, 1)];
-    assert_eq!(rows("\u{feff}#!/bin/sh\r\na\r\n\r\nb"), expected);
+    assert_eq!(rows(MARKED), expected);
 }
+
+const SIGNS: [(&str, &[(usize, usize)]); 28] = [
+    ("x==>y", &[(1, 2), (2, 3), (3, 4)]),
+    ("x<=>y", &[(1, 2), (2, 3), (3, 4)]),
+    ("x>=>y", &[(1, 2), (2, 3), (3, 4)]),
+    ("x..=y", &[(1, 2), (2, 3), (3, 4)]),
+    ("x...y", &[(1, 2), (2, 3), (3, 4)]),
+    ("x:::y", &[(1, 3), (3, 4)]),
+    ("x=>>y", &[(1, 3), (3, 4)]),
+    ("x<->y", &[(1, 2), (2, 3), (3, 4)]),
+    ("x->y", &[(1, 3)]),
+    ("x..y", &[(1, 3)]),
+    ("x: :y", &[(1, 2), (3, 4)]),
+    ("x-->y", &[(1, 2), (2, 4)]),
+    ("x<-y", &[(1, 2), (2, 3)]),
+    ("x!=>y", &[(1, 2), (2, 3), (3, 4)]),
+    ("x..::y", &[(1, 3), (3, 5)]),
+    ("x+=>y", &[(1, 2), (2, 3), (3, 4)]),
+    ("x-=>y", &[(1, 2), (2, 3), (3, 4)]),
+    ("x*=>y", &[(1, 2), (2, 3), (3, 4)]),
+    ("x/=>y", &[(1, 2), (2, 3), (3, 4)]),
+    ("x%=>y", &[(1, 2), (2, 3), (3, 4)]),
+    ("x^=>y", &[(1, 2), (2, 3), (3, 4)]),
+    ("x&=>y", &[(1, 2), (2, 3), (3, 4)]),
+    ("x|=>y", &[(1, 2), (2, 3), (3, 4)]),
+    ("x&&=>y", &[(1, 2), (2, 3), (3, 5)]),
+    ("x||=>y", &[(1, 2), (2, 3), (3, 5)]),
+    ("x<<->y", &[(1, 2), (2, 3), (3, 5)]),
+    ("x<<=>y", &[(1, 2), (2, 3), (3, 4), (4, 5)]),
+    ("x>>=>y", &[(1, 2), (2, 3), (3, 4), (4, 5)]),
+];
 
 #[test]
 fn a_run_of_signs_glues_four_operators_and_splits_the_rest() {
-    let cases: [(&str, &[(usize, usize)]); 28] = [
-        ("x==>y", &[(1, 2), (2, 3), (3, 4)]),
-        ("x<=>y", &[(1, 2), (2, 3), (3, 4)]),
-        ("x>=>y", &[(1, 2), (2, 3), (3, 4)]),
-        ("x..=y", &[(1, 2), (2, 3), (3, 4)]),
-        ("x...y", &[(1, 2), (2, 3), (3, 4)]),
-        ("x:::y", &[(1, 3), (3, 4)]),
-        ("x=>>y", &[(1, 3), (3, 4)]),
-        ("x<->y", &[(1, 2), (2, 3), (3, 4)]),
-        ("x->y", &[(1, 3)]),
-        ("x..y", &[(1, 3)]),
-        ("x: :y", &[(1, 2), (3, 4)]),
-        ("x-->y", &[(1, 2), (2, 4)]),
-        ("x<-y", &[(1, 2), (2, 3)]),
-        ("x!=>y", &[(1, 2), (2, 3), (3, 4)]),
-        ("x..::y", &[(1, 3), (3, 5)]),
-        ("x+=>y", &[(1, 2), (2, 3), (3, 4)]),
-        ("x-=>y", &[(1, 2), (2, 3), (3, 4)]),
-        ("x*=>y", &[(1, 2), (2, 3), (3, 4)]),
-        ("x/=>y", &[(1, 2), (2, 3), (3, 4)]),
-        ("x%=>y", &[(1, 2), (2, 3), (3, 4)]),
-        ("x^=>y", &[(1, 2), (2, 3), (3, 4)]),
-        ("x&=>y", &[(1, 2), (2, 3), (3, 4)]),
-        ("x|=>y", &[(1, 2), (2, 3), (3, 4)]),
-        ("x&&=>y", &[(1, 2), (2, 3), (3, 5)]),
-        ("x||=>y", &[(1, 2), (2, 3), (3, 5)]),
-        ("x<<->y", &[(1, 2), (2, 3), (3, 5)]),
-        ("x<<=>y", &[(1, 2), (2, 3), (3, 4), (4, 5)]),
-        ("x>>=>y", &[(1, 2), (2, 3), (3, 4), (4, 5)]),
-    ];
-    for (text, signs) in cases {
+    for (text, signs) in SIGNS {
         let found: Vec<(usize, usize)> = rows(text)
             .into_iter()
             .filter(|(kind, ..)| *kind == Kind::Punct)
@@ -923,7 +951,7 @@ fn a_sign_before_a_char_literal_stays_one_sign() {
         (Kind::Punct, 4..5, 1, None, 2),
         (Kind::Lifetime, 5..7, 1, None, 3),
     ];
-    assert_eq!(rows("&'a'&'a"), expected);
+    assert_eq!(rows(QUOTED), expected);
 }
 
 #[test]
@@ -933,6 +961,7 @@ fn a_refusal_inside_a_run_of_signs_ends_the_table_there() {
         let mut walk = super::Walk {
             text,
             base: 0,
+            lines: super::Lines::new(text),
             entries: Vec::new(),
             line: 1,
             counted: 0,
@@ -943,12 +972,14 @@ fn a_refusal_inside_a_run_of_signs_ends_the_table_there() {
         proc_macro2::extra::invalidate_current_thread_spans();
         (walk.entries.len(), walk.refused)
     };
+    let [plain, guarded] = sign_runs();
+    assert_eq!(walked(&plain), (67, None));
+    assert_eq!(walked(&guarded), (2, Some((2, GuardedPrefix))));
+}
+
+fn sign_runs() -> [String; 2] {
     let signs = "-".repeat(64);
-    assert_eq!(walked(&format!("x #!{signs}")), (67, None));
-    assert_eq!(
-        walked(&format!("x ##{signs}")),
-        (2, Some((2, GuardedPrefix)))
-    );
+    [format!("x #!{signs}"), format!("x ##{signs}")]
 }
 
 fn following(reason: Option<Reason>) -> Option<Reason> {
@@ -1023,21 +1054,21 @@ fn read_clears_the_threads_source_map_on_each_return() {
     });
     assert_eq!(parsed, "bytes(5..6)");
     assert_eq!(
-        first_span_after(|| assert!(read("abc").is_ok())),
+        first_span_after(|| assert!(read(CLEARED[0]).is_ok())),
         "bytes(1..2)"
     );
     assert_eq!(
-        first_span_after(|| assert!(read("(abc").is_err())),
+        first_span_after(|| assert!(read(CLEARED[1]).is_err())),
         "bytes(1..2)"
     );
     assert_eq!(
-        first_span_after(|| assert!(read("a ## b").is_err())),
+        first_span_after(|| assert!(read(CLEARED[2]).is_err())),
         "bytes(1..2)"
     );
     assert_eq!(
         first_span_after(|| {
             let _held: TokenStream = "abc".parse().expect("abc lexes");
-            let refusal = read("---\n---\n").expect_err("a frontmatter is refused");
+            let refusal = read(CLEARED[3]).expect_err("a frontmatter is refused");
             assert_eq!(refusal.reason(), Frontmatter);
         }),
         "bytes(1..2)"
@@ -1046,7 +1077,7 @@ fn read_clears_the_threads_source_map_on_each_return() {
 
 #[test]
 fn the_shape_check_fails_an_entry_that_names_another_group() {
-    let text = "((x a))";
+    let text = SHAPED[0];
     let group = |open, close, group| Entry {
         kind: Kind::Group {
             bracket: Bracket::Parenthesis,
@@ -1108,7 +1139,7 @@ fn the_shape_check_fails_an_entry_of_no_byte() {
             entry(group(2, 1), 2..2, Some(0), 0),
         ],
     };
-    for (text, table) in [("a b", sign), ("()()", reversed)] {
+    for (text, table) in [(SHAPED[1], sign), (SHAPED[2], reversed)] {
         assert_eq!(leaves(&table), lexed(text).expect(text), "{text:?}");
         let fault = shape(text, &table).expect_err("an entry holds no byte");
         assert!(fault.ends_with("holds no byte"), "{text:?}: {fault}");
@@ -1142,7 +1173,7 @@ fn the_join_check_fails_a_split_or_misplaced_join() {
             entry(IDENT, 5..6, 4),
         ],
     };
-    for (text, table) in [("x::y", split), ("x<<=>y", misplaced)] {
+    for (text, table) in [(JOINED[0], split), (JOINED[1], misplaced)] {
         let expected = lexed(text).expect(text);
         assert_eq!(shape(text, &table), Ok(()), "{text:?}");
         assert_eq!(leaves(&table), expected, "{text:?}");
@@ -1204,7 +1235,7 @@ fn the_error_marker_is_an_empty_parenthesis_group() {
         ),
         (IDENT, 12..13, 1, None, 2),
     ];
-    assert_eq!(rows("f(/*ERROR*/)x"), expected);
+    assert_eq!(rows(MARKER), expected);
 }
 
 const FRAGMENTS: [&str; 66] = [
@@ -1409,4 +1440,111 @@ fn without_continuations(content: &str) -> String {
         {}
     }
     kept
+}
+
+/// The count of spans `read` asks a byte range for in `text`: each token tree at any depth, or the
+/// span of the lex error. A mismatch returns `Err`: a token tree's range from the line table must
+/// equal the span's byte range. For a lex error, the line table and the span's lookup must agree on
+/// the start offset.
+fn both_ways(text: &str) -> Result<usize, String> {
+    let start = super::shebang_end(text);
+    let parsed = super::view(&text[start..]);
+    let lines = super::Lines::new(&parsed);
+    proc_macro2::extra::invalidate_current_thread_spans();
+    let mut spans = 0;
+    let mut differs = |table: Range<usize>, lookup: Range<usize>| {
+        spans += 1;
+        (table != lookup).then(|| {
+            format!("span {spans}: the table gives {table:?} and the span's lookup {lookup:?}")
+        })
+    };
+    let difference = match parsed.parse::<TokenStream>() {
+        Ok(stream) => {
+            let mut difference = None;
+            let mut open = vec![stream.into_iter()];
+            while difference.is_none()
+                && let Some(trees) = open.last_mut()
+            {
+                let Some(tree) = trees.next() else {
+                    open.pop();
+                    continue;
+                };
+                difference = differs(lines.range(tree.span()), tree.span().byte_range());
+                if let TokenTree::Group(group) = tree {
+                    open.push(group.stream().into_iter());
+                }
+            }
+            difference
+        }
+        Err(error) => {
+            let (table, lookup) = (
+                lines.byte(error.span().start()),
+                error.span().byte_range().start,
+            );
+            differs(table..table, lookup..lookup)
+        }
+    };
+    proc_macro2::extra::invalidate_current_thread_spans();
+    difference.map_or(Ok(spans), Err)
+}
+
+fn case_texts() -> Vec<String> {
+    let pairs = reasons().into_iter().filter_map(pair);
+    [KINDS, MARKED, QUOTED, MARKER]
+        .into_iter()
+        .chain(DIRECT)
+        .chain(CLEARED)
+        .chain(SHAPED)
+        .chain(JOINED)
+        .chain(ROWS.iter().map(|&(text, _)| text))
+        .chain(SIGNS.iter().map(|&(text, _)| text))
+        .chain(pairs.flat_map(|(refused, accepted)| [refused, accepted]))
+        .map(str::to_owned)
+        .chain(sign_runs())
+        .collect()
+}
+
+const KERNEL_PACKAGE: &str = "verification/genmc/packages/kernels/";
+const KERNEL_CRATE: &str = "crates/kestrike/src/";
+
+#[test]
+fn the_line_table_gives_every_span_the_range_of_the_span_s_own_lookup() {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let names = tracked_rust_files(&top).unwrap_or_else(|error| panic!("{error}"));
+    let (mut package, mut kernel, mut spans) = (0, 0, 0);
+    for name in &names {
+        let text = tracked_text(&top, name).unwrap_or_else(|error| panic!("{error}"));
+        spans += both_ways(&text).unwrap_or_else(|difference| panic!("{name}: {difference}"));
+        package += usize::from(name.starts_with(KERNEL_PACKAGE));
+        kernel += usize::from(name.starts_with(KERNEL_CRATE));
+    }
+    assert!(package > 0, "no source under {KERNEL_PACKAGE}");
+    assert!(kernel > 0, "no source under {KERNEL_CRATE}");
+    let texts = case_texts();
+    for text in &texts {
+        spans += both_ways(text).unwrap_or_else(|difference| panic!("{text:?}: {difference}"));
+    }
+    let mut text = String::new();
+    for first in FRAGMENTS {
+        for second in FRAGMENTS {
+            for third in FRAGMENTS {
+                text.clear();
+                text.extend([first, second, third]);
+                spans +=
+                    both_ways(&text).unwrap_or_else(|difference| panic!("{text:?}: {difference}"));
+            }
+        }
+    }
+    let unsourced = proc_macro2::Span::call_site();
+    assert_eq!(
+        super::Lines::new("\u{e9} x").range(unsourced),
+        unsourced.byte_range()
+    );
+    println!(
+        "{} sources, {package} under {KERNEL_PACKAGE} and {kernel} under {KERNEL_CRATE}, {} texts of \
+         the cases, {} texts of three fragments and {spans} spans",
+        names.len(),
+        texts.len(),
+        FRAGMENTS.len().pow(3)
+    );
 }
