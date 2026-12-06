@@ -12,7 +12,7 @@ use super::bounded::bounded;
 use super::claimed_line;
 use super::own::Own;
 use super::ran::Ran;
-use super::token::{expect_child, started_again};
+use super::token::{claimed, expect_child, started_again};
 use crate::paths::tests::{Scratch, names_in};
 
 const LIMIT: Duration = Duration::from_secs(120);
@@ -26,8 +26,10 @@ fn case_id(module: &str, name: &str) -> String {
 
 /// A process whose environment names no profile file writes
 /// `default_<signature>_<pool>_<pid>.profraw` into its working directory when its build is
-/// instrumented for coverage. `profile` returns `true` for a name of that form whose three parts
-/// are each one or more ASCII digits.
+/// instrumented for coverage: the runtime's default pattern is `default_%m_%p.profraw`, where
+/// `%m` expands to the binary's signature and the pool's index and `%p` to the process id.
+/// `profile` returns `true` for a name of that form whose three parts are each one or more ASCII
+/// digits.
 fn profile(name: &OsStr) -> bool {
     let parts = name.as_bytes().strip_prefix(b"default_");
     let Some(parts) = parts.and_then(|rest| rest.strip_suffix(b".profraw")) else {
@@ -64,13 +66,23 @@ enum Holds {
     Other,
 }
 
+/// The mode, device and inode numbers of a status.
+fn identity(status: &fs::Metadata) -> [u64; 3] {
+    [status.mode().into(), status.dev(), status.ino()]
+}
+
+/// `root` reads the identity of `directory` itself, without following a link at its name, and
+/// the names of its entries. It opens no entry.
+fn root(directory: &Path) -> ([u64; 3], Vec<String>) {
+    let own = fs::symlink_metadata(directory).expect("the directory has a status");
+    (identity(&own), names_in(directory))
+}
+
 /// `tree` lists `directory` under an empty path and each entry below it by its path from there,
 /// with its mode, device and inode numbers and what it holds, in ascending order. It reads each
 /// name as the directory gives it.
 fn tree(directory: &Path) -> Vec<(PathBuf, [u64; 3], Holds)> {
-    let identity = |status: &fs::Metadata| [status.mode().into(), status.dev(), status.ino()];
-    let own = fs::symlink_metadata(directory).expect("the directory has a status");
-    let mut listed = vec![(PathBuf::new(), identity(&own), Holds::Directory)];
+    let mut listed = vec![(PathBuf::new(), root(directory).0, Holds::Directory)];
     let mut pending = vec![directory.to_owned()];
     while let Some(at) = pending.pop() {
         for entry in fs::read_dir(&at).expect("a directory lists") {
@@ -207,10 +219,10 @@ pub(crate) fn passes_under(module: &str, name: &str, options: &[&str]) {
 /// `usable` fills the input directory with what the role reads.
 ///
 /// 1. An empty start directory and a missing input path: the case passes and leaves the start
-///    directory empty.
+///    directory empty, and the directory of the missing path stands empty as it stood.
 /// 2. A start token and a missing path in the second run's input directory: the case claims the
 ///    token, exits with code 101, and prints `first_read`, the diagnostic from the role's first
-///    read of the path.
+///    read of the path, and the directory of the missing path stands empty as it stood.
 /// 3. An empty start directory and the usable input: the case passes and leaves the input and the
 ///    start directory as they stood.
 /// 4. A start token and the usable input: the case claims the token, passes, leaves the start
@@ -224,17 +236,35 @@ pub(crate) fn role_needs_its_token(
     usable: &dyn Fn(&Path),
     first_read: &str,
 ) {
+    role_checked(module, name, start, inputs, usable, first_read, &|_, _| {});
+}
+
+const LEFT: &str = "the run changed the directory of its missing input";
+
+/// `role_checked` is [`role_needs_its_token`] with `behind` called behind each of the first two
+/// runs, ahead of the look at the missing path's directory, with the run's number and that path.
+fn role_checked(
+    module: &str,
+    name: &str,
+    start: &str,
+    inputs: &[&str],
+    usable: &dyn Fn(&Path),
+    first_read: &str,
+    behind: &dyn Fn(usize, &Path),
+) {
     let id = case_id(module, name);
     let rooms = Rooms::new();
-    let absent = rooms.input.0.join("missing");
+    let (absent, stood) = (rooms.input.0.join("missing"), root(&rooms.input.0));
     let ran = rooms.ran(&id, false, start, inputs, &absent);
     ran.passed();
-    assert_eq!(tree(&rooms.input.0).len(), 1, "{}", ran.shown);
+    behind(1, &absent);
+    assert_eq!(root(&rooms.input.0), stood, "{LEFT}\n{}", ran.shown);
 
     let rooms = Rooms::new();
-    let absent = rooms.input.0.join("missing");
+    let (absent, stood) = (rooms.input.0.join("missing"), root(&rooms.input.0));
     let ran = rooms.claimed(&id, start, inputs, &absent);
-    assert_eq!(tree(&rooms.input.0).len(), 1, "{}", ran.shown);
+    behind(2, &absent);
+    assert_eq!(root(&rooms.input.0), stood, "{LEFT}\n{}", ran.shown);
     assert_eq!(ran.output.status.code(), Some(101), "{}", ran.shown);
     assert!(ran.shown.contains(first_read), "{}", ran.shown);
 
@@ -280,7 +310,7 @@ fn a_run_s_working_directory_may_gain_a_profile_file_and_no_other_entry() {
         ("default_11400714819323198485_4242.profraw", false),
         ("default_marker_0_4242.profraw", false),
         ("default.profraw", false),
-        ("default_1_2.profdata", false),
+        ("default_1_0_2.profdata", false),
         ("left", false),
     ] {
         let rooms = Rooms::new();
@@ -362,6 +392,14 @@ fn the_input_s_listing_changes_with_a_file_s_bytes_its_mode_and_a_link_s_target(
     std::os::unix::fs::symlink("below", &link).expect("the link is made");
     let stood = tree(&scratch.0);
     assert_eq!(stood.len(), 4, "the link's target is not walked: {stood:?}");
+    let own = fs::symlink_metadata(&scratch.0).expect("the directory has a status");
+    let own = [own.mode().into(), own.dev(), own.ino()];
+    assert_eq!(stood[0], (PathBuf::new(), own, Holds::Directory));
+    let target = |listed: &[(PathBuf, [u64; 3], Holds)], to: &str| {
+        let link = listed.iter().find(|row| row.0 == Path::new("link"));
+        assert_eq!(link.map(|row| &row.2), Some(&Holds::Link(to.into())));
+    };
+    target(&stood, "below");
     assert_eq!(tree(&scratch.0), stood);
     fs::write(&file, "cd").expect("the file is rewritten");
     let rewritten = tree(&scratch.0);
@@ -374,10 +412,12 @@ fn the_input_s_listing_changes_with_a_file_s_bytes_its_mode_and_a_link_s_target(
     std::os::unix::fs::symlink("below/file", &link).expect("the link is made");
     let retargeted = tree(&scratch.0);
     assert_ne!(retargeted, changed, "another target of the link");
+    target(&retargeted, "below/file");
     fs::remove_file(&link).expect("the link is removed");
     std::os::unix::fs::symlink("below/file/", &link).expect("the link is made");
     let trailed = tree(&scratch.0);
     assert_ne!(trailed, retargeted, "a trailing separator");
+    target(&trailed, "below/file/");
     fs::copy(&file, scratch.0.join("copy")).expect("the file is copied");
     fs::rename(scratch.0.join("copy"), &file).expect("the copy takes the file's name");
     let replaced = tree(&scratch.0);
@@ -397,21 +437,34 @@ fn marks(directory: &std::ffi::OsStr) {
     fs::write(Path::new(directory).join("ran"), "").expect("the role writes its mark");
 }
 
+/// The directory beside `directory` that holds the unguarded role's second token.
+fn beside(directory: &Path) -> PathBuf {
+    directory.with_extension("token")
+}
+
 /// The role writes its mark without the token of its start, in a process that claims a token
-/// from the directory [`MARKED`] names. The `ran` mark lets `role_needs_its_token` detect the
-/// unguarded write on its third run, whose input directory [`unguarded_input`] fills.
+/// from the directory [`beside`] the one [`MARKED`] names, and removes that directory. The `ran`
+/// mark is then the one change that `role_needs_its_token` meets in its third run's input,
+/// beside which [`unguarded_input`] plants the token.
 #[test]
 fn unguarded_role() {
     let Some(directory) = std::env::var_os(MARKED) else {
         return;
     };
-    if started_again(UNGUARDED).is_some() || started_again(MARKED).is_some() {
+    let by = beside(Path::new(&directory));
+    if started_again(UNGUARDED).is_some() || claimed(by.clone().into_os_string()).is_some() {
+        let _ = fs::remove_dir(&by);
         marks(&directory);
     }
 }
 
+/// `unguarded_input` makes the directory [`beside`] `input` with mode 0700 and a token in it.
 fn unguarded_input(input: &Path) {
-    expect_child(input);
+    use std::os::unix::fs::DirBuilderExt;
+    let by = beside(input);
+    let made = fs::DirBuilder::new().mode(0o700).create(&by);
+    made.expect("the token's directory is made");
+    expect_child(&by);
 }
 
 /// The test executable runs [`unguarded_role`] alone with [`MARKED`] naming `directory`, and
@@ -432,8 +485,42 @@ fn the_unguarded_role_writes_its_mark_in_a_process_that_claimed_a_token_alone() 
     let unclaimed = Scratch::new("unmarked");
     assert_eq!(marked(&unclaimed.0), Vec::<String>::new());
     let claimed = Scratch::new("marked");
-    expect_child(&claimed.0);
+    unguarded_input(&claimed.0);
     assert_eq!(marked(&claimed.0), ["ran"]);
+    assert!(fs::symlink_metadata(beside(&claimed.0)).is_err());
+}
+
+/// Each row plants the missing path behind one of the guard's first two runs of a guarded role,
+/// and the guard fails that run for the entry.
+#[test]
+fn the_guard_fails_a_run_that_leaves_an_entry_beside_its_missing_input() {
+    for run in [1, 2] {
+        let plant = |at: usize, absent: &Path| {
+            if at == run {
+                fs::create_dir(absent).expect("the missing path is made");
+            }
+        };
+        let failed = std::panic::catch_unwind(|| {
+            let first_read = "the role writes its mark";
+            role_checked(
+                module_path!(),
+                "guarded_role",
+                GUARDED,
+                &[MARKED],
+                &|_| {},
+                first_read,
+                &plant,
+            );
+        });
+        let payload = failed.expect_err("the guard fails the run");
+        let message = payload
+            .downcast_ref::<String>()
+            .expect("a formatted message");
+        assert!(
+            message.contains(LEFT) && message.contains("\"missing\""),
+            "{run}: {message}"
+        );
+    }
 }
 
 #[test]
