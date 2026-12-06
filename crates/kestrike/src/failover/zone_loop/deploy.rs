@@ -368,8 +368,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// The gate's view of the tick in one pass of the zone view: the hosts the directory has not retired, each shard
     /// with the survey's state and a blocker, and the zone inputs. A shard the survey read `Replacing` whose records
     /// meet `plan::hold_due` carries the correlated hold this tick's plan latches (HOLD-DUE). With `every`, any other
-    /// shard whose records show the owner's hold carries that hold (OWNER-HOLD), and the rest carry the survey's
-    /// blocker; without it every other shard carries the survey's blocker.
+    /// shard whose records show the owner's hold carries that hold (OWNER-HOLD) unless the survey names the correlated
+    /// hold, and the rest carry the survey's blocker; without it every other shard carries the survey's blocker.
     fn view_of<'a>(
         &self,
         survey: &'a Survey,
