@@ -195,9 +195,9 @@ records what the host holds now and prescribes no act: this guide holds no mutat
   its segment and its marker device, on the paths that owner process passes to `SegmentV2::open` (by default
   `DEFAULT_SEGMENT` and `DEFAULT_MARKER`), with the settings and the user it takes; and the clock contract its
   configuration holds.
-- **Action:** read what the host holds now, as it stands and with no process stopped or started, and record
-  each as an observation: the host's architecture, and the three reads of the preflight of RB-activation step
-  12: whether the segment is readable; whether the marker device is readable and its marker equals the one the
+- **Action:** read what the host holds now, as it stands and with no process stopped or started, and record each
+  as an observation: the host's architecture, and the three reads of the preflight of RB-activation step 12:
+  whether the segment is readable; whether the marker device is readable and its marker equals the one the
   segment's snapshot records; and whether a fresh trusted reading inside the clock contract stands behind a
   writer's update. No production command makes any of the three reads. The third is an operator's probe that
   opens the segment and the marker device behind its own start, waits for a snapshot whose `as_of` lies at or
@@ -210,10 +210,11 @@ records what the host holds now and prescribes no act: this guide holds no mutat
   Timeout's bound, is recorded as it stands and holds up no escalation. Where the entry carries
   `entries.retention`, record its `slot_withheld` before the clock's candidates: above 0, the slot decode
   selected the refusal ahead of the clock's verdict, which shows nothing of the clock; a zero rules out an entry
-  the slot decode withheld and leaves the other candidates standing, and an absent account leaves every
-  candidate standing. This step does not say which reading caused
-  the refusal: the held report keeps the refusal's kind alone, and the refused process has ended. It names the
-  candidate causes that the observations leave, as candidates, and says so in the record:
+  the slot decode withheld and leaves the other candidates standing, and an absent account leaves every candidate
+  standing. This step does not say which reading caused the refusal: the held report keeps the refusal's kind
+  alone, and the refused process has ended. Beside the kind the entry carries the load's retention account where
+  the load reached its deciding result, and nothing of the reading the clock gave. It names the candidate causes
+  that the observations leave, as candidates, and says so in the record:
   - a missing input: an input the reader cannot open at its construction stays absent for the reader's life, and
     a path created behind the process's start but ahead of the reader's construction is read; a segment short at
     a read reads as missing at that read, where one of its attempts was short, none of its attempts refused and
