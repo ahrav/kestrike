@@ -89,17 +89,18 @@ line that names the option more than once, in any spelling rustc takes (`-C code
 `--codegen codegen-units` or `codegen_units`), counts as none at one unit. The check reads the options the
 printed line shows; an option from an argument file or a compiler wrapper stands outside that line. A
 build that Cargo reports fresh prints no such line, and the block ends there. `units` also ends the block
-where the output holds no `Executable` line or more than one, and where that line's path holds a quote or
-white space, which Cargo prints with its shell quoting: a build directory whose path holds a space or a quote
+where the output holds no `Executable` line or more than one, and where that line's path holds a quote, a
+backtick or white space, or the line does not end at the backtick that closes the path; Cargo prints a path
+that holds a space or a quote with its shell quoting: a build directory whose path holds a space or a quote
 is refused, and the refusal names the line. Each refusal of `units` ends with the counts it read: the compiler
 lines of the library test target, those at one codegen unit and the executable lines. On a pass it prints the
 executable's path alone on its standard output.
 
 The count is recorded beside the executable's digest in a file of its own. Each block writes one line,
 the measure copy's SHA-256 and `codegen-units=1`, the count `units` verified, into `$kind/measure-<T>-<H>.units`
-beside the measure copy, staged under a fresh name and renamed behind the pair file. It then takes the SHA-256
-of the copy under its final name again, ends with an error where the file holds another line than that digest
-and the count 1, and prints the file's line. Whoever starts a measured run copies that line into the run's
+beside the measure copy, staged under a fresh name and renamed behind both copies and ahead of the pair file.
+It then takes the SHA-256 of the copy under its final name again, ends with an error where the file's bytes
+are not that one line of that digest and the count 1, and prints the file's line. Whoever starts a measured run copies that line into the run's
 notes beside the executable's digest; the measure command's own record holds the digest and no count. A digest
 alone is no proof of the count.
 
@@ -175,8 +176,8 @@ built() {
 units() {
   awk '{ print > "/dev/stderr" }
     /^ *Running `/ && / --crate-name kestrike / && / --test / { n++; s = $0; if (gsub(/(-[A-Za-z]*C *|--codegen[ =])codegen[-_]units=/, "", s) == 1 && / -C codegen-units=1[ `]/) one++ }
-    /^ *Executable `[^`]*`$/ { e++; path = $0; sub(/^[^`]*`/, "", path); sub(/`$/, "", path)
-      if (path ~ /[[:space:]\047"]/) { print "units: line " NR " names a path with a quote or white space: " $0 > "/dev/stderr"; bad++ } }
+    /^ *Executable `/ { e++; path = $0; sub(/^ *Executable `/, "", path)
+      if (sub(/`$/, "", path) != 1 || path ~ /[[:space:]\047"`]/) { print "units: line " NR " names a path with a quote, a backtick or white space, or no closing backtick: " $0 > "/dev/stderr"; bad++ } }
     END { ok = n == 1 && one == 1 && e == 1 && !bad
       if (ok) print path
       else printf "units: read %d compiler lines of the library test target, %d at one codegen unit, and %d executable lines\n", n, one, e > "/dev/stderr"
@@ -374,13 +375,13 @@ test ! -e "$copy" || { earlier="$(mktemp "$kind/measure.XXXXXX")"; ln -f "$copy"
 mv -f -T "$staged" "$copy"
 mv -f -T "$paired" "$kept"
 rm -f -- ${earlier:+"$earlier"}; earlier=
-mv -f -T "$summed" "$pair"
 mv -f -T "$counted" "$copy.units"
+mv -f -T "$summed" "$pair"
 trap - EXIT
 trap - HUP INT QUIT TERM USR1 USR2 ALRM VTALRM PROF XCPU XFSZ PIPE
-counts="$(sha256sum < "$copy")" && test "$(cat -- "$copy.units")" = "${counts%% *}  codegen-units=1" \
+counts="$(sha256sum < "$copy")" && cmp -s -- "$copy.units" - <<<"${counts%% *}  codegen-units=1" \
   || { printf '%s does not hold the digest of %s and the count 1\n' "$copy.units" "$copy" >&2; false; }
-cat -- "$copy.units"
+printf '%s  codegen-units=1\n' "${counts%% *}"
 printf '%s  %s\n' "${digest%% *}" "$copy" "${second%% *}" "$kept"
 printf '%s\n' "$sums"
 )
@@ -430,8 +431,8 @@ built() {
 units() {
   awk '{ print > "/dev/stderr" }
     /^ *Running `/ && / --crate-name kestrike / && / --test / { n++; s = $0; if (gsub(/(-[A-Za-z]*C *|--codegen[ =])codegen[-_]units=/, "", s) == 1 && / -C codegen-units=1[ `]/) one++ }
-    /^ *Executable `[^`]*`$/ { e++; path = $0; sub(/^[^`]*`/, "", path); sub(/`$/, "", path)
-      if (path ~ /[[:space:]\047"]/) { print "units: line " NR " names a path with a quote or white space: " $0 > "/dev/stderr"; bad++ } }
+    /^ *Executable `/ { e++; path = $0; sub(/^ *Executable `/, "", path)
+      if (sub(/`$/, "", path) != 1 || path ~ /[[:space:]\047"`]/) { print "units: line " NR " names a path with a quote, a backtick or white space, or no closing backtick: " $0 > "/dev/stderr"; bad++ } }
     END { ok = n == 1 && one == 1 && e == 1 && !bad
       if (ok) print path
       else printf "units: read %d compiler lines of the library test target, %d at one codegen unit, and %d executable lines\n", n, one, e > "/dev/stderr"
@@ -573,13 +574,13 @@ test ! -e "$copy" || { earlier="$(mktemp "$kind/measure.XXXXXX")"; ln -f "$copy"
 mv -f -T "$staged" "$copy"
 mv -f -T "$paired" "$kept"
 rm -f -- ${earlier:+"$earlier"}; earlier=
-mv -f -T "$summed" "$pair"
 mv -f -T "$counted" "$copy.units"
+mv -f -T "$summed" "$pair"
 trap - EXIT
 trap - HUP INT QUIT TERM USR1 USR2 ALRM VTALRM PROF XCPU XFSZ PIPE
-counts="$(sha256sum < "$copy")" && test "$(cat -- "$copy.units")" = "${counts%% *}  codegen-units=1" \
+counts="$(sha256sum < "$copy")" && cmp -s -- "$copy.units" - <<<"${counts%% *}  codegen-units=1" \
   || { printf '%s does not hold the digest of %s and the count 1\n' "$copy.units" "$copy" >&2; false; }
-cat -- "$copy.units"
+printf '%s  codegen-units=1\n' "${counts%% *}"
 printf '%s  %s\n' "${digest%% *}" "$copy" "${second%% *}" "$kept"
 printf '%s\n' "$sums"
 )
@@ -810,7 +811,7 @@ nothing of a run's staged files, which a later run or a caller may remove.
   so a later build ends ahead of both renames where either is missing. It ends where a final name stands as
   a link or as anything but a regular file. Where an earlier measure copy stands, the
   block keeps it under a fresh name in `$kind` while it renames. From the line ahead of that keep to the
-  count file's rename the block ignores `HUP`, `INT`, `QUIT`, `TERM`, `USR1`, `USR2`, `ALRM`, `VTALRM`, `PROF`,
+  pair file's rename the block ignores `HUP`, `INT`, `QUIT`, `TERM`, `USR1`, `USR2`, `ALRM`, `VTALRM`, `PROF`,
   `XCPU`, `XFSZ` and `PIPE`, and the commands it starts there inherit that, so an interrupt sent to the
   block's process group ends neither the block nor a rename's child there; an `INT` that reaches the shell
   alone does not end bash while a child runs. Behind that rename and the
@@ -820,12 +821,13 @@ nothing of a run's staged files, which a later run or a caller may remove.
   back under its final name, or removes the new copy where none stood, so the two final names hold the
   copies of one build or the entries that stood. Where putting it back
   fails too, the earlier measure copy stays in `$kind` under its fresh name. Behind both renames the block
-  writes the pair's two digests into `$kind/pair-<T>-<H>.sha256`, in the form of `sha256sum` with the two
-  final names relative to `$kind`, staged under a fresh name and renamed behind both, and then renames the
-  count file `$kind/measure-<T>-<H>.units`, staged under a fresh name, last. Where the two final names
+  renames the count file `$kind/measure-<T>-<H>.units`, staged under a fresh name, and then writes the pair's
+  two digests into `$kind/pair-<T>-<H>.sha256`, in the form of `sha256sum` with the two final names relative
+  to `$kind`, staged under a fresh name and renamed last, so a count file that a failed rename leaves behind
+  stands beside the earlier pair file, whose check the new copy fails. Where the two final names
   and the pair file stand at a block's tail, the block runs `sha256sum -c` on it, prints what it finds and goes
   on, since its renames replace the pair.
-- A signal outside that list that ends the shell between the first rename and the count file's rename can
+- A signal outside that list that ends the shell between the first rename and the pair file's rename can
   leave the final names with copies of two builds, without the earlier measure copy, or beside the pair
   file of an earlier pair. What each signal does was observed in one run a signal, on one aarch64 Linux
   host under bash 5.2.15, with the signal sent to the shell alone while a rename's child waited. There,

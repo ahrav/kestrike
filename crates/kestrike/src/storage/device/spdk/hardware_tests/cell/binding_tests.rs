@@ -989,8 +989,9 @@ const EXCEPTED: &str = "    CARGO_PROFILE_DEV_OPT_LEVEL | CARGO_PROFILE_DEV_DEBU
 const PATTERNS: &str = r#"    CARGO_PROFILE_* | CARGO_TARGET_*_RUSTFLAGS) printf 'the environment sets %s\n' "$name" >&2; false ;;"#;
 const SCANNED: &str = r#"done <<<"$exported""#;
 const COUNTED: &str = r#"printf '%s  codegen-units=1\n' "${digest%% *}" >| "$counted""#;
+const PRINTED: &str = r#"printf '%s  codegen-units=1\n' "${counts%% *}""#;
 const COUNTS: &str = concat!(
-    r#"counts="$(sha256sum < "$copy")" && test "$(cat -- "$copy.units")" = "${counts%% *}  codegen-units=1" \"#,
+    r#"counts="$(sha256sum < "$copy")" && cmp -s -- "$copy.units" - <<<"${counts%% *}  codegen-units=1" \"#,
     "\n",
     r#"  || { printf '%s does not hold the digest of %s and the count 1\n' "$copy.units" "$copy" >&2; false; }"#,
 );
@@ -1273,13 +1274,13 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         r#"mv -f -T "$staged" "$copy""#,
         r#"mv -f -T "$paired" "$kept""#,
         r#"rm -f -- ${earlier:+"$earlier"}; earlier="#,
-        r#"mv -f -T "$summed" "$pair""#,
         r#"mv -f -T "$counted" "$copy.units""#,
+        r#"mv -f -T "$summed" "$pair""#,
         "trap - EXIT",
         UNIGNORED,
         counts.0,
         counts.1,
-        r#"cat -- "$copy.units""#,
+        PRINTED,
         r#"printf '%s  %s\n' "${digest%% *}" "$copy" "${second%% *}" "$kept""#,
         r#"printf '%s\n' "$sums""#,
         ")",
@@ -1490,8 +1491,8 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
             key,
         ),
         (
-            "; earlier=\nmv -f -T \"$summed\"",
-            "\nmv -f -T \"$summed\"",
+            "; earlier=\nmv -f -T \"$counted\"",
+            "\nmv -f -T \"$counted\"",
             key,
         ),
         ("mv -f -T \"$summed\" \"$pair\"\n", "", key),
@@ -1526,7 +1527,7 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         (COUNTED, "", key),
         (format!("{COUNTS}\n").as_str(), "", key),
         ("mv -f -T \"$counted\" \"$copy.units\"\n", "", key),
-        ("\ncat -- \"$copy.units\"\n", "\n", key),
+        (format!("\n{PRINTED}\n").as_str(), "\n", key),
     ] {
         for (block, first) in [(first, true), (later, false)] {
             let changed = block.replacen(old, planted, 1);
@@ -2017,6 +2018,8 @@ fn each_block_counts_the_measure_build_s_codegen_units_and_refuses_ambient_flags
     let quoted = "  Executable `'/work/a@b/target/release/deps/kestrike-0a'`\n";
     let spaced = "  Executable `/work/a b/target/release/deps/kestrike-0a`\n";
     let shell_quoted = "  Executable `'/work/a b/target/release/deps/kestrike-0a'`\n";
+    let ticked = "  Executable `/work/a`b/target/release/deps/kestrike-0a`\n";
+    let unclosed = "  Executable `/work/target/release/deps/kestrike-0a\n";
     let library = "     Running `rustc --crate-name kestrike --edition=2024 crates/kestrike/src/lib.rs -C codegen-units=16`\n";
     let one = format!("{test} -C opt-level=3 -C codegen-units=1 -C debuginfo=2`\n");
     let sixteen = format!("{test} -C opt-level=3 -C codegen-units=16 -C debuginfo=2`\n");
@@ -2027,7 +2030,9 @@ fn each_block_counts_the_measure_build_s_codegen_units_and_refuses_ambient_flags
     };
     let named = |line: &str| {
         let line = line.trim_end();
-        format!("units: line 2 names a path with a quote or white space: {line}")
+        format!(
+            "units: line 2 names a path with a quote, a backtick or white space, or no closing backtick: {line}"
+        )
     };
     for (row, lines, passes, told) in [
         (
@@ -2135,6 +2140,24 @@ fn each_block_counts_the_measure_build_s_codegen_units_and_refuses_ambient_flags
             false,
             Some(named(shell_quoted)),
         ),
+        (
+            "a path with a backtick",
+            format!("{one}{ticked}"),
+            false,
+            Some(named(ticked)),
+        ),
+        (
+            "a path with a backtick beside a plain one",
+            format!("{one}{ticked}{executable}"),
+            false,
+            Some(refusal(1, 1, 2)),
+        ),
+        (
+            "a path with no closing backtick",
+            format!("{one}{unclosed}"),
+            false,
+            Some(named(unclosed)),
+        ),
     ] {
         let (code, output) = ran(dir, &script, &[("LINES", os(&lines))]);
         assert_eq!(code == Some(0), passes, "{row}: {output}");
@@ -2174,7 +2197,11 @@ fn each_block_counts_the_measure_build_s_codegen_units_and_refuses_ambient_flags
         let lines = format!("{one}{spaced}");
         ran(dir, script, &[("LINES", os(&lines))]).0 != Some(0)
     };
-    let unchecked = script.replacen(r#"if (path ~ /[[:space:]\047"]/)"#, "if (0)", 1);
+    let unchecked = script.replacen(
+        r#"if (sub(/`$/, "", path) != 1 || path ~ /[[:space:]\047"`]/)"#,
+        "if (0)",
+        1,
+    );
     assert_ne!(unchecked, script);
     assert!(refuses(&script) && !refuses(&unchecked), "the path's check");
     let opening = |block: &str| {
@@ -2761,14 +2788,17 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
 
     let corrupted =
         r#"chmod() { command chmod "$@"; case "$2" in *units.*) echo other > "$2" ;; esac; }"#;
-    for tail in tails {
-        let (code, output) = published("thirteenth", corrupted, tail);
-        assert_eq!(code, Some(1), "{output}");
-        assert!(
-            output.contains("measure-T-H.units does not hold the digest of "),
-            "{output}"
-        );
-        assert!(!counted("thirteenth"), "{output}");
+    let trailed = r#"chmod() { command chmod "$@"; case "$2" in *units.*) echo >> "$2" ;; esac; }"#;
+    for (tail, setup) in [
+        (tails[0], corrupted),
+        (tails[1], corrupted),
+        (tails[1], trailed),
+    ] {
+        let (code, output) = published("thirteenth", setup, tail);
+        assert_eq!(code, Some(1), "{setup}: {output}");
+        let refused = "measure-T-H.units does not hold the digest of ";
+        assert!(output.contains(refused), "{setup}: {output}");
+        assert!(!counted("thirteenth"), "{setup}: {output}");
     }
 
     fresh();
