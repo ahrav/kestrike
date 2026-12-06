@@ -40,6 +40,7 @@ pub fn scratch_root() -> &'static Path {
 
 /// `prepared` holds once a call of [`scratch_root`] in this process has passed the root to [`narrow`]
 /// and `NARROWED` has cached the result, including `Err`.
+#[cfg(target_os = "linux")]
 pub fn prepared() -> bool {
     NARROWED.get().is_some()
 }
@@ -64,7 +65,9 @@ fn narrowed(owner: u32, mode: u32, user: u32) -> Option<u32> {
 /// `root` with `O_NOFOLLOW` and its parent via `..` relative to that descriptor, since a second
 /// lookup of `root` by name would follow a link placed there after the first. It sets on each
 /// descriptor the mode [`narrowed`] gives for the process's effective user id, the id the kernel
-/// compares with the owner at a mode change.
+/// compares with the owner at a mode change. Where another process renames `root` into another
+/// directory between the two opens, `..` is that directory: `narrow` applies [`narrowed`] to it, and
+/// the directory that `root`'s name stood in keeps its mode.
 ///
 /// If opening `root` returns `ELOOP`, `ENOTDIR` or `EACCES`, `narrow` returns `Ok(())` before
 /// changing any mode. If opening `..` returns one of them, `narrow` still applies [`narrowed`] to
@@ -320,16 +323,12 @@ fn changed(change: impl FnOnce(&Path, &Path), at: &str) -> [u32; 4] {
     [&holder, &other, &inner, &own.0.join(at)].map(|path| mode(path))
 }
 
-/// After the root opens, the second row renames it to `holder/kept` and puts a link to
-/// `other/inner` at its name. `narrow` opens `..` on the root's descriptor, so it narrows `holder`
-/// as in the first row, whose callback leaves the root in place. A lookup of `..` through the
-/// root's name would narrow `other`.
+/// After the root opens, the callback renames it to `holder/kept` and puts a link to `other/inner`
+/// at its name. `narrow` opens `..` on the root's descriptor, so it narrows `holder`. A lookup of
+/// `..` through the root's name would narrow `other`, as the moved case below shows `changed` can
+/// observe.
 #[test]
 fn narrow_opens_the_holder_on_the_root_s_descriptor_where_a_link_takes_the_root_s_name() {
-    assert_eq!(
-        changed(|_, _| {}, "holder/root"),
-        [0o755, 0o775, 0o775, 0o755]
-    );
     let linked = |root: &Path, other: &Path| {
         fs::rename(root, root.with_file_name("kept")).expect("the root is renamed");
         symlink(other.join("inner"), root).expect("the link is made");
@@ -352,6 +351,9 @@ const MADE: &str = "KESTRIKE_TOOLS_SCRATCH_ROOT_MADE";
 
 const UMASKS: &str =
     "narrow_makes_a_missing_root_and_its_parents_with_mode_0755_under_a_umask_of_002_and_of_022";
+
+/// The umask case prints this prefix and a row's mask in octal once that row's assertions passed.
+const ROW: &str = "the umask row passed: ";
 
 /// Each row runs the case in a child process because changing the umask affects every thread in a
 /// process. The child claims the token of the row's directory, which [`MADE`] names, and calls
@@ -397,17 +399,27 @@ fn narrow_makes_a_missing_root_and_its_parents_with_mode_0755_under_a_umask_of_0
             [probe, 0o755, 0o755, 0o755],
             "umask {mask:o}"
         );
+        println!("{ROW}{mask:o}");
     }
 }
 
 /// The directory [`MADE`] names holds no token here, so the started process runs the rows of the
 /// umask case itself and its children take directories of their own. `passed` requires one passed
 /// test and an empty directory; a process that took the child's part there would make `probe` and
-/// `first` in it.
+/// `first` in it. Each row's line shows that the started process ran that row to its end.
 #[cfg(target_os = "linux")]
 #[test]
 fn the_made_variable_over_a_directory_without_a_token_still_runs_the_umask_rows() {
-    crate::restart::without_token(&crate::case_id(module_path!(), UMASKS), &[MADE]).passed();
+    let ran = crate::restart::without_token(&crate::case_id(module_path!(), UMASKS), &[MADE]);
+    let stdout = ran.passed();
+    for mask in ["2", "22"] {
+        let row = format!("{ROW}{mask}");
+        assert!(
+            stdout.lines().any(|line| line.ends_with(&row)),
+            "{}",
+            ran.shown
+        );
+    }
 }
 
 #[test]
@@ -510,32 +522,63 @@ fn readers(
 }
 
 /// Each skipped entry holds the text of the two reported files, so a scan that lost a skip
-/// reports that entry; the link leads to a reported file.
+/// reports that entry; the links lead to a reported file and to its directory. The texts are the
+/// fixture's own: a changed [`NAMED`] changes no file of the tree. The tree's dot-prefixed name
+/// keeps a scan that starts above the case's directory out of it. Each row with a changed type
+/// read has one entry at which the scan can fail, so its error is the same in any listing order.
 #[test]
 fn the_scan_reports_regular_rs_files_alone_and_names_the_entry_whose_type_read_fails() {
     let own = Own::new();
-    let tree = own.directory("tests", 0o700);
+    let tree = own.directory(".tree", 0o700);
     for directory in ["sub", "sub/measure", ".dot", "measure"] {
-        own.directory(&format!("tests/{directory}"), 0o700);
+        own.directory(&format!(".tree/{directory}"), 0o700);
     }
+    let source = "let root = std::env::var(\"CARGO_TARGET_TMPDIR\");";
     let skipped = [".dotted.rs", ".dot/in.rs", "measure/in.rs", "named.txt"];
     for file in ["sub/named.rs", "sub/measure/in.rs"].iter().chain(&skipped) {
-        fs::write(tree.join(file), NAMED).expect("the file is written");
+        fs::write(tree.join(file), source).expect("the file is written");
     }
-    fs::write(tree.join("plain.rs"), NAMED.trim_matches('"')).expect("the file is written");
+    let unnamed = "CARGO_TARGET_TMPDIR \"XCARGO_TARGET_TMPDIR\" \"CARGO_TARGET_TMPDIR_X\"";
+    fs::write(tree.join("plain.rs"), unnamed).expect("the file is written");
     symlink(tree.join("sub/named.rs"), tree.join("link.rs")).expect("the link is made");
-    let reported = ["sub/measure/in.rs", "sub/named.rs"].map(PathBuf::from);
-    assert_eq!(
-        readers(&tree, fs::DirEntry::file_type),
-        Ok(reported.to_vec())
-    );
-    let unread = || io::Error::from_raw_os_error(libc::EIO);
-    let failing = |entry: &fs::DirEntry| match entry.file_name().to_str() {
-        Some("sub") => Err(unread()),
-        _ => entry.file_type(),
+    symlink(tree.join("sub"), tree.join("linked")).expect("the link is made");
+    let reported = Ok(["sub/measure/in.rs", "sub/named.rs"]
+        .map(PathBuf::from)
+        .to_vec());
+    assert_eq!(readers(&tree, fs::DirEntry::file_type), reported);
+    let typed = |name: &'static str, kind: fn() -> io::Result<fs::FileType>| {
+        move |entry: &fs::DirEntry| match entry.file_name().to_str() {
+            Some(entry) if entry == name => kind(),
+            _ => entry.file_type(),
+        }
     };
-    let named = format!("{}: {}", tree.join("sub").display(), unread());
-    assert_eq!(readers(&tree, failing), Err(named));
+    let failed = |name: &str, code: i32| {
+        let error = io::Error::from_raw_os_error(code);
+        Err(format!("{}: {error}", tree.join(name).display()))
+    };
+    fs::write(tree.join("device.rs"), source).expect("the file is written");
+    let device = || fs::metadata("/dev/null").map(|status| status.file_type());
+    assert_eq!(
+        readers(&tree, typed("device.rs", device)),
+        reported,
+        "an entry whose type is neither a directory nor a regular file is skipped"
+    );
+    fs::remove_file(tree.join("device.rs")).expect("the file is removed");
+    let unread = || Err(io::Error::from_raw_os_error(libc::EIO));
+    assert_eq!(
+        readers(&tree, typed("sub", unread)),
+        failed("sub", libc::EIO)
+    );
+    let directory = || fs::metadata("/").map(|status| status.file_type());
+    assert_eq!(
+        readers(&tree, typed("plain.rs", directory)),
+        failed("plain.rs", libc::ENOTDIR),
+        "a failed listing names the directory it listed"
+    );
+    fs::write(tree.join("sub/bytes.rs"), [0xff]).expect("the file is written");
+    let text = readers(&tree, fs::DirEntry::file_type).expect_err("the bytes are no UTF-8 text");
+    let file = format!("{}: ", tree.join("sub/bytes.rs").display());
+    assert!(text.starts_with(&file), "{text}");
 }
 
 /// The stand-in writes `ran` beside itself, so the same script works across case directories.
