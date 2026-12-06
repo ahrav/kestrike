@@ -63,8 +63,6 @@ use std::collections::{BTreeSet, VecDeque};
 use std::fmt::Write as _;
 use std::rc::Rc;
 use std::slice;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use sha2::{Digest, Sha256};
 
@@ -611,7 +609,7 @@ struct Core {
     halted: bool,
     gone: bool,
     /// [`Core::turn_gone`] publishes the device's `gone` transition through the word returned by [`Disk::loss_word`].
-    loss: Arc<AtomicBool>,
+    loss: super::disk::LossLatch,
     latch: bool,
     latch_pick: bool,
     quiesce: QuiesceMode,
@@ -896,7 +894,7 @@ pub(crate) fn sim_over(config: SimConfig, store: Media) -> (SimDisk, SimControl)
         unwind: None,
         halted: false,
         gone: false,
-        loss: Arc::new(AtomicBool::new(false)),
+        loss: super::disk::LossLatch::default(),
         latch: false,
         latch_pick: false,
         // EBS's block size, so reads end at a record's last sector rather than its last unit.
@@ -1010,7 +1008,7 @@ impl Drop for Restore {
 impl Core {
     fn turn_gone(&mut self) {
         self.gone = true;
-        self.loss.store(true, Ordering::Release);
+        self.loss.latch();
     }
     /// Captures `event`, or flags the capture's overflow once it holds its bound.
     fn capture(&mut self, event: Captured) {
@@ -1959,7 +1957,7 @@ unsafe impl Disk for SimDisk {
     }
 
     fn loss_word(&self) -> Option<super::disk::LossWord> {
-        Some(super::disk::LossWord::observing(&self.0.borrow().loss))
+        Some(self.0.borrow().loss.word())
     }
 
     fn admit_medium(&mut self, gate: &crate::storage::Fenced) {

@@ -163,11 +163,21 @@ pub enum QuiesceStatus {
 #[derive(Debug, Clone)]
 pub struct LossWord(Arc<AtomicBool>);
 
-impl LossWord {
-    pub fn observing(word: &Arc<AtomicBool>) -> Self {
-        Self(Arc::clone(word))
+/// [`latch`](Self::latch) stores `true` with release, and the flag then stays `true` for the latch's life.
+#[derive(Debug, Default)]
+pub struct LossLatch(Arc<AtomicBool>);
+
+impl LossLatch {
+    pub fn latch(&self) {
+        self.0.store(true, Ordering::Release);
     }
 
+    pub fn word(&self) -> LossWord {
+        LossWord(Arc::clone(&self.0))
+    }
+}
+
+impl LossWord {
     pub fn is_lost(&self) -> bool {
         self.0.load(Ordering::Acquire)
     }

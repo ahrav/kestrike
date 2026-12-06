@@ -1149,9 +1149,9 @@ pub use device::{
     ArenaBacking, ArenaFailure, Buffer, BufferArena, BufferConfig, BufferConfigError,
     BufferPoolReport, Classification, CommandToken, Completion, CompletionSink, ControllerEvent,
     DeviceGeometry, DeviceGeometryError, DeviceRange, DeviceRangeError, DeviceStatus, Disk,
-    DmaRange, HoldError, IO_UNIT, LossWord, NicHold, PacketLayout, PoolExhausted, PoolKind,
-    PoolSpec, QuiesceStatus, RefusalReason, RegistrationHold, ReleaseBlocked, Released, RxPosted,
-    SECTOR, SingleReach, SourceRange, SpanError, SubmitRefusal, ValidDeviceGeometry,
+    DmaRange, HoldError, IO_UNIT, LossLatch, LossWord, NicHold, PacketLayout, PoolExhausted,
+    PoolKind, PoolSpec, QuiesceStatus, RefusalReason, RegistrationHold, ReleaseBlocked, Released,
+    RxPosted, SECTOR, SingleReach, SourceRange, SpanError, SubmitRefusal, ValidDeviceGeometry,
     ValidatedBufferConfig,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
