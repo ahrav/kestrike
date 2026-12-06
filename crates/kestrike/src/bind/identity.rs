@@ -2941,9 +2941,8 @@ impl<'a> Mount<'a> {
 /// `Mounts` holds the records of one `mountinfo` table in input order, with
 /// each mount ID's index. [`Mounts::of`] checks the table once for the cover
 /// and reachability readers: each record parses, each mount ID is listed
-/// once, the parent links are acyclic, and each mount point that decodes
-/// lies at or below the decoded mount point of its nearest listed ancestor
-/// whose mount point decodes.
+/// once, the parent links are acyclic, and each mount point decodes and
+/// lies at or below the mount point of its listed parent.
 pub(super) struct Mounts<'a> {
     table: Vec<Mount<'a>>,
     /// Each mount ID with its index in `table`, in ID order.
@@ -3010,25 +3009,9 @@ impl<'a> Mounts<'a> {
         }
         let (mut root_holders, mut omitted_parents) = (Vec::new(), Vec::new());
         let mut on_root = Vec::new();
-        let mut decoded_above: Vec<Option<Option<usize>>> = vec![None; count];
         for index in 0..count {
             let mount = mounts.table[index];
-            let (mut chain, mut at) = (Vec::new(), mounts.parent(index));
-            let above = loop {
-                match at {
-                    Some(row) if unescaped(mounts.table[row].at).is_none() => {
-                        if let Some(known) = decoded_above[row] {
-                            break known;
-                        }
-                        chain.push(row);
-                        at = mounts.parent(row);
-                    }
-                    found => break found,
-                }
-            };
-            chain
-                .into_iter()
-                .for_each(|row| decoded_above[row] = Some(above));
+            let above = mounts.parent(index);
             if let (Some(child), Some(above)) = (
                 unescaped(mount.at),
                 above.and_then(|row| unescaped(mounts.table[row].at)),
