@@ -97,9 +97,19 @@ pub(crate) fn pools_on<P: super::os::Platform>(
 
 pub(crate) fn pools_with<P: super::os::Platform>(
     platform: P,
+    read: (u32, u32),
+    receive: (u32, u32),
+    maintenance_len: u32,
+    reservation: u32,
+) -> BufferArena<P> {
+    pools_maintained(platform, read, receive, (1, maintenance_len), reservation)
+}
+
+pub(crate) fn pools_maintained<P: super::os::Platform>(
+    platform: P,
     (read, read_len): (u32, u32),
     (receive, receive_len): (u32, u32),
-    maintenance_len: u32,
+    (maintenance, maintenance_len): (u32, u32),
     reservation: u32,
 ) -> BufferArena<P> {
     let mut pools = vec![
@@ -115,7 +125,7 @@ pub(crate) fn pools_with<P: super::os::Platform>(
         },
         PoolSpec {
             kind: PoolKind::Maintenance,
-            count: 1,
+            count: maintenance,
             buffer_len: maintenance_len,
         },
     ];

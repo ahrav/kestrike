@@ -884,7 +884,7 @@ fn a_whole_slot_b_of_a_longer_layout_refuses_a_sealed_cold_attach_whatever_damag
     }
 }
 
-fn torn_wide_beside_valid(unit: u32) -> Media {
+pub(super) fn torn_wide_beside_valid(unit: u32) -> Media {
     let store = media(MEDIA);
     let records = |block: &mut [u8]| block[12..16].copy_from_slice(&unit.to_le_bytes());
     constructed(&store, Slot::A, records, false);

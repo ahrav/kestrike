@@ -225,6 +225,12 @@ pub(crate) fn ticks<D: Disk>(
     }
 }
 
+pub(crate) fn pick_drained<P: super::super::os::Platform, D: Disk>(
+    volume: &super::Volume<'_, '_, P, D>,
+) -> bool {
+    volume.pick_drained
+}
+
 pub(crate) fn medium(control: &super::super::device::sim::SimControl) -> usize {
     use super::super::device::sim::{Captured, Origin};
     control
@@ -367,6 +373,26 @@ pub(crate) struct Reserving {
     pending: VecDeque<(CommandToken, ReservationCommand, DmaRange)>,
     /// Set once the inner device proved its stop; every later reservation submit refuses `DeviceGone`.
     stopped: bool,
+    drained: bool,
+}
+
+thread_local! {
+    /// All [`Reserving`] instances on this thread share `SPENT_PICKS`. While the counter is positive, each `pick_completions` call consumes one count and returns with `drained` set to `false` and the sink unchanged.
+    pub(crate) static SPENT_PICKS: Cell<usize> = const { Cell::new(0) };
+    /// When `PICK_CAP` is `Some(cap)`, [`Reserving`] instances on this thread limit the sink passed to `inner.pick_completions` to `cap.min(sink.remaining())` completions.
+    pub(crate) static PICK_CAP: Cell<Option<usize>> = const { Cell::new(None) };
+    pub(crate) static PICK_EVENTS: RefCell<Vec<PickEvent>> = const { RefCell::new(Vec::new()) };
+}
+
+/// For each recorded [`Reserving`] pick, `limit` counts free sink slots at entry and `raw` counts completions pushed. `Drained` records the boolean `drained` returned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PickEvent {
+    Pick { limit: usize, raw: usize },
+    Drained(bool),
+}
+
+pub(crate) fn pick_events() -> Vec<PickEvent> {
+    PICK_EVENTS.with_borrow_mut(std::mem::take)
 }
 
 /// `inner` with an empty registrant table, and the handle on it.
@@ -430,6 +456,7 @@ pub(crate) fn reserving_as(
         limits: limits(),
         pending: VecDeque::new(),
         stopped: false,
+        drained: false,
     }
 }
 
@@ -571,6 +598,70 @@ impl Registry {
     }
 }
 
+impl Reserving {
+    fn pick_into(&mut self, sink: &mut CompletionSink<'_>) {
+        self.drained = false;
+        let spent = SPENT_PICKS.with(|picks| picks.replace(picks.get().saturating_sub(1)));
+        if spent > 0 {
+            return;
+        }
+        let latch = self.registry.borrow_mut().gone_at_pick.take();
+        if let Some((control, fails)) = latch {
+            control.set_gone();
+            if fails {
+                self.registry.borrow_mut().held = self.pending.len();
+                return;
+            }
+        }
+        match PICK_CAP.with(Cell::get) {
+            Some(cap) => {
+                let room = cap.min(sink.remaining());
+                let mut capped = Vec::with_capacity(room);
+                self.inner
+                    .pick_completions(&mut CompletionSink::new(&mut capped, room));
+                for completion in capped {
+                    sink.push(completion)
+                        .expect("the capped pick stayed inside the sink's room");
+                }
+            }
+            None => self.inner.pick_completions(sink),
+        }
+        let mut registry = self.registry.borrow_mut();
+        crate::instrument::unmeasured(|| {
+            while registry.budget != Some(0) && sink.remaining() > 0 {
+                let Some((token, command, memory)) = self.pending.pop_front() else {
+                    break;
+                };
+                if matches!(command, ReservationCommand::Report { .. })
+                    && let Some((control, pair)) = registry.reach_at_report.take()
+                {
+                    control
+                        .state_single_reach(pair, crate::failover::single_reach::tests::instance());
+                }
+                let status = match registry.fail_after {
+                    Some((0, status)) => {
+                        registry.fail_after = None;
+                        status
+                    }
+                    Some((executed, status)) => {
+                        registry.fail_after = Some((executed - 1, status));
+                        registry.execute(command, memory, self.own, self.cntlid)
+                    }
+                    None => registry.execute(command, memory, self.own, self.cntlid),
+                };
+                sink.push(Completion { token, status })
+                    .expect("the sink had room for this completion");
+                if let Some(budget) = registry.budget.as_mut() {
+                    *budget -= 1;
+                }
+            }
+        });
+        let held = registry.budget == Some(0);
+        drop(registry);
+        self.drained = self.inner.drained() && (self.pending.is_empty() || held);
+    }
+}
+
 // SAFETY: data commands pass unchanged to the simulated device, which keeps the contract. A reservation command writes its memory only while it is pending, before its completion posts; each accepted token gets exactly one completion unless a `Stopped` quiesce comes first, which drops the pending reservation commands, so no reservation memory is touched after `Stopped`, and every later reservation submit refuses `DeviceGone`. `single_reach` returns the simulated device's statement unchanged (I11), and `admit_medium` records the call and forwards none to that device, so medium commands stay refused while a scripted statement stands.
 unsafe impl Disk for Reserving {
     fn geometry(&self) -> DeviceGeometry {
@@ -685,45 +776,20 @@ unsafe impl Disk for Reserving {
     }
 
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
-        let latch = self.registry.borrow_mut().gone_at_pick.take();
-        if let Some((control, fails)) = latch {
-            control.set_gone();
-            if fails {
-                self.registry.borrow_mut().held = self.pending.len();
-                return;
-            }
-        }
-        self.inner.pick_completions(sink);
-        let mut registry = self.registry.borrow_mut();
+        let limit = sink.remaining();
+        self.pick_into(sink);
+        let pushed = limit - sink.remaining();
         crate::instrument::unmeasured(|| {
-            while registry.budget != Some(0) && sink.remaining() > 0 {
-                let Some((token, command, memory)) = self.pending.pop_front() else {
-                    break;
-                };
-                if matches!(command, ReservationCommand::Report { .. })
-                    && let Some((control, pair)) = registry.reach_at_report.take()
-                {
-                    control
-                        .state_single_reach(pair, crate::failover::single_reach::tests::instance());
-                }
-                let status = match registry.fail_after {
-                    Some((0, status)) => {
-                        registry.fail_after = None;
-                        status
-                    }
-                    Some((executed, status)) => {
-                        registry.fail_after = Some((executed - 1, status));
-                        registry.execute(command, memory, self.own, self.cntlid)
-                    }
-                    None => registry.execute(command, memory, self.own, self.cntlid),
-                };
-                sink.push(Completion { token, status })
-                    .expect("the sink had room for this completion");
-                if let Some(budget) = registry.budget.as_mut() {
-                    *budget -= 1;
-                }
-            }
+            PICK_EVENTS
+                .with_borrow_mut(|events| events.push(PickEvent::Pick { limit, raw: pushed }));
         });
+    }
+
+    fn drained(&self) -> bool {
+        crate::instrument::unmeasured(|| {
+            PICK_EVENTS.with_borrow_mut(|events| events.push(PickEvent::Drained(self.drained)));
+        });
+        self.drained
     }
 
     fn quiesce(&mut self) -> QuiesceStatus {

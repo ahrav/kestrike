@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 13 |
+| Revision | 15 |
 | Status | DRAFT |
 | Outcome | Every condition of activation that no code enforces is confirmed and recorded before the change that opens the production gate, or that gives an ungated pairing write a caller outside the zone loop's actuation (step 8), ships; or the gate stays closed and no such caller ships. |
 | Applies to / excludes | The change that gives `HostGate`, `StandbyGate` and `OperatorRelease` a production constructor, ships an owner process and its supervisor, and lets the reconciler service actuate; and a change that gives an ungated pairing write a caller outside the zone loop's actuation, an operator's retire command among them. The ungated pairing writes are the four that take no gate and take a volume and a shard from their caller as separate inputs: `Reconciler::retire`, `Reconciler::retire_spare`, `Reconciler::add_spare` and `Reconciler::create_shard` (step 8). Excludes the readiness gates of `verification/readiness/failover.json`, which `bash scripts/tool.sh readiness judge` judges through `judge` of `crates/kestrike-tools/src/readiness/receipt.rs`. |
@@ -315,7 +315,7 @@ and approvals.
 ### Step 9: Serving duties hold a capture policy, a roll cap and the request intake
 
 - **Effect:** READ-ONLY
-- **Precondition:** the change ships an owner process.
+- **Precondition:** the change ships an owner process, or opens a production gate of a sealed kind.
 - **Target proof:** each place of the change that builds an owner process's serving duties (`Duties::new`,
   `host/duties.rs`), with the builder calls behind it, and each place of the change that calls the cold fallback.
 - **Action:** confirm that every such place builds the duties through `Duties::capturing`, `Duties::rolling` and
@@ -349,23 +349,68 @@ and approvals.
   - A store client keeps the checkpoint presence it last observed across its own restart. On this tree the
     watermark holds that presence in the process alone (`Presence`, `storage/store/watermark.rs`), and a client
     that opens takes its first observation of each shard record as given: `TBD - BLOCKS EXECUTION`.
-  - On a kind whose metadata area is admitted as sealed blocks, each root read of the bootstrap ends by a
-    deadline. On this tree the bootstrap's root reads carry none (`storage/volume/metadata.rs`), so a read of the
-    root gate that never completes holds the warm open of a healthy device, and a cold root read behind a
-    refused load that never completes holds that refusal's end: `TBD - BLOCKS EXECUTION`.
+  - A bootstrap metadata command whose completion never arrives ends the open held. On this tree the open ends held
+    at a check of the metadata step in a drained tick, a tick whose pick ran with room, returned no completion and
+    whose driver stated its queue empty (`Disk::drained`), on a valid sample of the platform's monotonic clock
+    strictly more than `BOOTSTRAP_COMMAND_BOUND_US` (30,000,000 microseconds of awake time, so a suspend of the host
+    adds nothing; `storage/volume/metadata.rs`) past the stamp of a command still outstanding: the sample of its
+    accepted submit where that sample is at or above the highest sample the bootstrap has observed or, where that
+    sample failed or fell below it, once, the first valid sample of a later check at or above that highest sample.
+    For a command stamped at a later check, the count starts at that check: it omits the awake time between the
+    acceptance and the stamp, can run short of the command's awake age and never over it, and is no admission age. A
+    failed sample, and a sample below that highest one, starts no count and shows no expiry, and nothing is rebased;
+    while samples keep failing no count starts or advances and no finite time to a held exit holds. The bound
+    assumes faithful monotonic readings: a single false forward reading raises the highest sample, so every lower
+    reading after it starts no count and shows no expiry until the clock reaches that reading, and a check in a
+    drained tick that takes that reading compares every older stamp with it, while a check in any other tick
+    compares none. The terminals the tick picked apply first, so a terminal
+    delivered in that tick wins. No finite time to a held exit holds without drained ticks and progress of the
+    clock: not while every tick skips its pick, its pick returns a completion, a stale one among them, or its driver
+    does not state the queue empty. A driver that states nothing reads no expiry, the measurement cell's capped
+    driver among them until its own ticket forwards the word. With a standing authority, a stamp and valid advancing
+    samples, the open ends held at the first drained tick strictly past the bound with the command still
+    outstanding. The device command itself stays in the command table's custody. The bound of 30,000,000
+    microseconds is assumed and unmeasured; the condition below the list adopts it against a measured figure.
   - The caller hands the fallback the checkpoint its load refused as a value of its own. On this tree
     `fall_back_owner` takes the refused checkpoint from the read the drop conditions on, so the comparison of
     the two holds by construction: `TBD - BLOCKS EXECUTION`.
+
+  Every change that opens a production gate of a sealed kind, whether or not a place of it calls the cold fallback,
+  meets one more condition: a measured figure of the bootstrap deadline stands for each kind it gates, on that
+  kind's real devices under load and the recovery share's throttle, from the accepted submit to the terminal the
+  owner observes, poll delay included: a healthy warm recovery, a refused load's scan with long slots and its
+  confirming read, and a cold bootstrap with its RESET writes and retries; the bound is adopted against that figure
+  with its margin: `TBD - BLOCKS EXECUTION`. No single case of this tree is both a sealed warm attempt and a native
+  SPDK poll: the warm fixtures write their medium through the simulated device, the SPDK driver's native fake keeps
+  its medium as a sector map, and the reservation report, the sealed verdict and the opened data gate over that fake
+  are set by helpers private to three test files. Three cases stand together: over the native fake the SPDK driver
+  reads `drained` false behind a poll that returns its whole effective budget and stages nothing, and true behind
+  the next poll below that budget
+  (`storage::device::spdk::disk_tests::a_poll_that_spends_its_effective_budget_reads_false`); a sealed warm attempt
+  over the reserving test double, whose spent pick models that statement and runs no native poll, keeps an overdue
+  read loading behind it and opens warm with the gate's two root reads
+  (`storage::volume::bootstrap_deadline_tests::an_overdue_read_whose_success_waits_behind_a_pick_that_proved_nothing_opens_warm`);
+  and on a cold bootstrap over the fake the SPDK driver's own report reaches the tick through the command table, and
+  the overdue probe read stays outstanding and applies at the next pick
+  (`storage::device::spdk::reach_tests::an_overdue_bootstrap_read_behind_a_native_poll_that_spends_its_budget_stays_outstanding_and_applies_next`).
+  They compose because the deadline check reads every outstanding bootstrap command alike, warm or cold
+  (`Volume::deadline` in `storage/volume/metadata.rs`). The one case, a sealed warm open over the native fake
+  through the real tick, is issue #1671; until it and the real-device measurement stand, no gate rests on the bound
+  over the SPDK driver.
 - **Expected invariant:** every tenure of a deployed owner serves under duties built through all three builders,
-  and a composition that drops meets the four conditions.
+  a composition that drops meets the four conditions, and a change that opens a production gate of a sealed kind
+  carries the bootstrap deadline's measured figure for each kind it gates.
 - **Timeout:** none.
 - **Deviation:** a place builds serving duties without one of the three builders, or lets a tenure serve after
   `Duties::capturing` refused its policy: the gate stays closed. A place calls the cold fallback with one of the
-  four conditions unmet: the gate stays closed.
+  four conditions unmet: the gate stays closed. A change opens a production gate of a sealed kind with no measured
+  figure of the bootstrap deadline for a kind it gates: the gate stays closed.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** each place that builds serving duties, with its three builder calls and what it does with
-  `Uncaptured`; each place that calls the cold fallback, with the evidence of each of the four conditions.
+  `Uncaptured`; each place that calls the cold fallback, with the evidence of each of the four conditions; for a
+  change that opens a production gate of a sealed kind, the measured figure for each kind it gates and the margin
+  the bound is adopted with.
 
 ### Step 10: A change of the report schema has a stated rollout
 

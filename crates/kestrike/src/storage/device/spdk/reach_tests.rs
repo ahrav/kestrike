@@ -2374,3 +2374,437 @@ fn a_fresh_admission_refuses_an_invalid_configuration_ahead_of_a_shared_reach() 
         "an invalid configuration under a shared reach: the configuration check comes first"
     );
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Picked {
+    limit: usize,
+    tokens: Vec<u64>,
+    staged: usize,
+    certified: usize,
+    accepted: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Recorded {
+    Pick(Picked),
+    Word(bool),
+}
+
+thread_local! {
+    /// `RECORDED` preserves the call order of picks and `drained` results within each thread.
+    static RECORDED: std::cell::RefCell<Vec<Recorded>> = const { std::cell::RefCell::new(Vec::new()) };
+    static READS: std::cell::RefCell<Vec<u64>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+struct Recording<'l>(SpdkDisk<'l, Scripted>);
+
+// SAFETY: `Recording` forwards the caller's arguments unchanged to `self.0.submit_read`, `self.0.submit_write` and `self.0.submit_reservation`, preserving their submission preconditions.
+unsafe impl Disk for Recording<'_> {
+    fn geometry(&self) -> crate::storage::DeviceGeometry {
+        self.0.geometry()
+    }
+
+    unsafe fn submit_read(
+        &mut self,
+        token: CommandToken,
+        device: DeviceRange,
+        memory: DmaRange,
+    ) -> Result<(), crate::storage::SubmitRefusal> {
+        // SAFETY: the caller satisfies `submit_read`'s preconditions for the unchanged `token`, `device` and `memory`.
+        let accepted = unsafe { self.0.submit_read(token, device, memory) };
+        if accepted.is_ok() {
+            READS.with_borrow_mut(|reads| reads.push(token.raw()));
+        }
+        accepted
+    }
+
+    unsafe fn submit_write(
+        &mut self,
+        token: CommandToken,
+        device: DeviceRange,
+        memory: DmaRange,
+    ) -> Result<(), crate::storage::SubmitRefusal> {
+        // SAFETY: the caller satisfies `submit_write`'s preconditions for the unchanged `token`, `device` and `memory`.
+        unsafe { self.0.submit_write(token, device, memory) }
+    }
+
+    fn reservation_limits(&self) -> Option<ReservationLimits> {
+        self.0.reservation_limits()
+    }
+
+    fn single_reach(&self) -> Option<crate::storage::device::SingleReach<'_>> {
+        self.0.single_reach()
+    }
+
+    fn check_reservation_report(
+        &self,
+        bytes: &[u8],
+    ) -> Result<(), crate::storage::device::reservation::ReportError> {
+        self.0.check_reservation_report(bytes)
+    }
+
+    unsafe fn submit_reservation(
+        &mut self,
+        token: CommandToken,
+        command: crate::storage::ReservationCommand,
+        memory: DmaRange,
+    ) -> Result<(), crate::storage::SubmitRefusal> {
+        // SAFETY: the caller satisfies `submit_reservation`'s preconditions for the unchanged `token`, `command` and `memory`.
+        unsafe { self.0.submit_reservation(token, command, memory) }
+    }
+
+    fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
+        let limit = sink.remaining();
+        let mut picked = Vec::with_capacity(limit);
+        self.0
+            .pick_completions(&mut CompletionSink::new(&mut picked, limit));
+        for completion in &picked {
+            sink.push(*completion)
+                .expect("the recording pick stayed inside the sink's room");
+        }
+        let witness = self.0.witness();
+        crate::instrument::unmeasured(|| {
+            RECORDED.with_borrow_mut(|all| {
+                all.push(Recorded::Pick(Picked {
+                    limit,
+                    tokens: picked
+                        .iter()
+                        .map(|completion| completion.token.raw())
+                        .collect(),
+                    staged: witness.staged,
+                    certified: witness.certified,
+                    accepted: witness.accepted,
+                }));
+            });
+        });
+    }
+
+    fn drained(&self) -> bool {
+        let word = self.0.drained();
+        crate::instrument::unmeasured(|| {
+            RECORDED.with_borrow_mut(|all| all.push(Recorded::Word(word)));
+        });
+        word
+    }
+
+    fn admit_medium(&mut self, gate: &Fenced) {
+        self.0.admit_medium(gate);
+    }
+
+    fn quiesce(&mut self) -> crate::storage::QuiesceStatus {
+        self.0.quiesce()
+    }
+
+    fn service(&mut self) {
+        self.0.service();
+    }
+
+    fn lost(&self) -> bool {
+        self.0.lost()
+    }
+
+    fn attach_facts(&self) -> Option<&crate::storage::AttachFacts> {
+        self.0.attach_facts()
+    }
+}
+
+type Cold<'s, 'a, 'l> =
+    crate::storage::Volume<'s, 'a, crate::storage::test_platform::TestPlatform, Recording<'l>>;
+
+#[derive(Debug, Clone, Copy)]
+struct Overdue {
+    token: u64,
+    cap: u32,
+    metadata_done: u64,
+}
+
+const T0: u64 = 7_000_000_000;
+const BOUND: u64 = 30_000_000_000;
+
+fn overdue_probe<R>(
+    bdf: &str,
+    body: impl FnOnce(
+        &crate::storage::Storage<crate::storage::test_platform::TestPlatform>,
+        &mut Cold<'_, '_, '_>,
+        Overdue,
+    ) -> R,
+) -> R {
+    use crate::storage::portable::scripted::ScriptedClock;
+    use crate::storage::{MetadataOutcome, ServingAuthority, Volume};
+    let setup = recorded_attach(1, Live::Recorded, bdf);
+    let _assumed = assume_supplies(DeviceKind::Nvme);
+    let _gated = crate::storage::volume::gated();
+    let (env, arena) = (Environment::detached(), gate_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let mut disk = attach(&setup, &setup.lock, &mut registration).unwrap();
+    disk.enable_reservations(&registration).unwrap();
+    let geometry = disk.geometry();
+    disk.set_facts(crate::storage::volume_fixture::facts_for(
+        geometry.capacity,
+        geometry.max_transfer,
+    ));
+    let entries = SCRIPT.with_borrow(|script| {
+        script
+            .allocated
+            .expect("premise: the attach allocated the qpair")
+            .0
+    });
+    let cap = (entries / 4).clamp(1, 128);
+    ready_reads(512);
+    let storage = crate::storage::owner_fixture::hardware_storage_on(512 << 10, 3 * 16384, 64);
+    let authority = ServingAuthority::fixture_pair_under(
+        crate::storage::gate_fixture::limits(),
+        crate::storage::next_session(),
+        admitted().pair(),
+    );
+    let mut volume = Volume::attach(
+        &storage,
+        &arena,
+        Recording(disk),
+        ScriptedClock::trusted(),
+        authority,
+        8,
+        crate::storage::volume_fixture::TICK,
+        &mut crate::storage::EngineBudget::new(usize::MAX),
+    )
+    .map_err(|(error, _)| error)
+    .expect("attach");
+    let mut out = Vec::with_capacity(16);
+    for _ in 0..32 {
+        let _ = volume.poll_storage(0, &mut out);
+        out.clear();
+    }
+    crate::host::renewal::read_naming(&mut volume);
+    storage.platform.ticks(&[Some(T0)]);
+    SCRIPT.with_borrow_mut(|script| script.poll.extend(std::iter::repeat_n((0, false), 64)));
+    READS.with_borrow_mut(Vec::clear);
+    for _ in 0..32 {
+        if READS.with_borrow(|reads| !reads.is_empty()) {
+            break;
+        }
+        let _ = volume.poll_storage(0, &mut out);
+        out.clear();
+    }
+    let token = READS
+        .with_borrow(|reads| reads.first().copied())
+        .expect("premise: a probe read is accepted");
+    let _ = volume.poll_storage(0, &mut out);
+    out.clear();
+    SCRIPT.with_borrow_mut(|script| script.poll.clear());
+    assert_eq!(
+        (volume.metadata_outcome(), volume.readiness().initializing()),
+        (MetadataOutcome::Bootstrapping, true),
+        "premise: the bootstrap waits on its probe read"
+    );
+    assert_eq!(
+        SCRIPT.with_borrow(|script| script.queued.len()),
+        1,
+        "premise: the native layer owes the probe read's callback alone"
+    );
+    let metadata_done = volume.report().metadata_done;
+    storage.platform.ticks(&[Some(T0 + BOUND + 1)]);
+    drop(out);
+    let seen = body(
+        &storage,
+        &mut volume,
+        Overdue {
+            token,
+            cap,
+            metadata_done,
+        },
+    );
+    SCRIPT.with_borrow_mut(|script| script.registers.clear());
+    let mut attempts = 0;
+    let (_, Recording(disk)) = loop {
+        match volume.release_driver() {
+            Ok(released) => break released,
+            Err(back) if attempts < 8 => {
+                attempts += 1;
+                volume = back.0;
+            }
+            Err(back) => panic!("the closed volume proves no stop: {:?}", back.1),
+        }
+    };
+    finish(disk, registration);
+    seen
+}
+
+#[derive(Debug)]
+struct Ticked {
+    native: (u32, i32),
+    pick: Picked,
+    word: bool,
+    delivered: usize,
+    stale: usize,
+    flag: bool,
+}
+
+fn ticked(volume: &mut Cold<'_, '_, '_>) -> Ticked {
+    let polls =
+        || SCRIPT.with_borrow(|script| (script.poll_limits.len(), script.poll_returns.len()));
+    let (limits, returns) = polls();
+    let stale = volume.report().stale;
+    RECORDED.with_borrow_mut(Vec::clear);
+    let mut out = Vec::with_capacity(16);
+    let _ = volume.poll_storage(0, &mut out);
+    drop(out);
+    assert_eq!(
+        polls(),
+        (limits + 1, returns + 1),
+        "the tick adds exactly one native limit and one native return to the trace"
+    );
+    let native =
+        SCRIPT.with_borrow(|script| (script.poll_limits[limits], script.poll_returns[returns]));
+    let recorded = RECORDED.with_borrow_mut(std::mem::take);
+    let [Recorded::Pick(pick), Recorded::Word(word)] = &recorded[..] else {
+        panic!("the tick makes one pick and reads the driver's word once behind it: {recorded:?}");
+    };
+    let stale = usize::try_from(volume.report().stale - stale).unwrap();
+    let delivered = (pick.tokens.len())
+        .checked_sub(stale)
+        .expect("a stale completion is one the pick pushed");
+    let flag = crate::storage::gate_fixture::pick_drained(volume);
+    assert_eq!(
+        flag,
+        pick.limit > 0 && delivered + stale == 0 && *word,
+        "the tick's flag is the conjunction over the report it consumed: {pick:?}, {delivered} delivered, {stale} stale, word {word}"
+    );
+    Ticked {
+        native,
+        pick: pick.clone(),
+        word: *word,
+        delivered,
+        stale,
+        flag,
+    }
+}
+
+#[test]
+fn an_overdue_bootstrap_read_behind_a_native_poll_that_spends_its_budget_stays_outstanding_and_applies_next()
+ {
+    use crate::storage::MetadataOutcome;
+    overdue_probe("0000:5d:16.0", |storage, volume, probe| {
+        SCRIPT.with_borrow_mut(|script| script.spend.push_back(probe.cap));
+        let spent = ticked(volume);
+        let (native, returned) = spent.native;
+        assert!(
+            native > 0,
+            "premise: the native poll ran with a positive limit"
+        );
+        assert_eq!(
+            returned,
+            i32::try_from(native.min(probe.cap)).unwrap(),
+            "premise: the native poll returned its effective budget min({native}, {})",
+            probe.cap
+        );
+        assert_eq!(
+            (
+                spent.pick.limit > 0,
+                spent.delivered,
+                spent.stale,
+                spent.word
+            ),
+            (true, 0, 0, false),
+            "the tick's poll report: a positive limit, nothing delivered, nothing stale, the word false: {spent:?}"
+        );
+        assert!(
+            !spent.flag,
+            "the tick behind the spent poll reads its flag false: {spent:?}"
+        );
+        assert_eq!(
+            (spent.pick.staged, spent.pick.certified, spent.pick.accepted),
+            (0, 0, 1),
+            "no terminal is staged and the probe read is outstanding"
+        );
+        assert_eq!(
+            (
+                volume.metadata_outcome(),
+                volume.readiness().initializing(),
+                storage.is_closed()
+            ),
+            (MetadataOutcome::Bootstrapping, true, false),
+            "the overdue read behind the spent poll does not end the open held"
+        );
+        let applied = ticked(volume);
+        assert_eq!(
+            (applied.pick.tokens.clone(), applied.flag),
+            (vec![probe.token], false),
+            "the next pick delivers the probe read's own token: {applied:?}"
+        );
+        assert_eq!(
+            volume.report().metadata_done,
+            probe.metadata_done + 1,
+            "the owner applies the probe read's terminal"
+        );
+        let mut out = Vec::with_capacity(16);
+        for _ in 0..8 {
+            let _ = volume.poll_storage(0, &mut out);
+            out.clear();
+        }
+        assert!(
+            volume.metadata_outcome() != MetadataOutcome::Bootstrapping
+                || volume.report().metadata_submitted > 1,
+            "the bootstrap goes on past the probe: {:?}",
+            volume.metadata_outcome()
+        );
+        assert!(!storage.is_closed(), "the open is not held");
+    });
+}
+
+#[test]
+fn an_overdue_bootstrap_read_the_native_layer_never_completes_ends_the_open_held_at_a_poll_below_its_budget()
+ {
+    use crate::storage::{MetadataOutcome, Readiness};
+    overdue_probe("0000:5d:16.1", |storage, volume, probe| {
+        SCRIPT.with_borrow_mut(|script| script.finished.push_back(0));
+        let proved = ticked(volume);
+        let (native, returned) = proved.native;
+        assert!(
+            native > 0 && returned == 0 && native.min(probe.cap) > 0,
+            "premise: the native poll ran with a positive limit {native} and returned nothing, below its effective budget min({native}, {})",
+            probe.cap
+        );
+        assert_eq!(
+            SCRIPT.with_borrow(|script| script.queued.len()),
+            1,
+            "premise: the native layer still owes the probe read's callback"
+        );
+        assert_eq!(
+            (
+                proved.pick.limit > 0,
+                proved.delivered,
+                proved.stale,
+                proved.word
+            ),
+            (true, 0, 0, true),
+            "the tick's poll report: a positive limit, nothing delivered, nothing stale, the word true: {proved:?}"
+        );
+        assert!(
+            proved.flag,
+            "the tick behind the proved empty poll reads its flag true: {proved:?}"
+        );
+        assert_eq!(
+            (
+                proved.pick.staged,
+                proved.pick.certified,
+                proved.pick.accepted
+            ),
+            (0, 0, 1),
+            "the probe read stays outstanding with the driver"
+        );
+        assert_eq!(
+            (
+                volume.metadata_outcome(),
+                volume.readiness(),
+                storage.is_closed()
+            ),
+            (MetadataOutcome::Bootstrapping, Readiness::Withheld, true),
+            "the probe read is stamped and overdue at this clock reading: the first proved empty poll ends the open held"
+        );
+        assert_eq!(
+            volume.report().metadata_done,
+            probe.metadata_done,
+            "no terminal was applied"
+        );
+    });
+}
