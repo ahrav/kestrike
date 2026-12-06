@@ -508,6 +508,30 @@ fn a_fault_names_the_member_and_its_holder() {
             "lane_verdict/blocked-numbers-then-text",
             "the record's blocked holds 1 and w without an order",
         ),
+        (
+            "comparison_read/receipt-array",
+            "the receipt of the comparison entry is no object: ['columns']",
+        ),
+        (
+            "comparison_read/hardware-array",
+            "the hardware of the receipt's columns is no object: ['label']",
+        ),
+        (
+            "comparison_read/ranking-array",
+            "the ranking of the comparison receipt is no object: ['withheld']",
+        ),
+        (
+            "lane_verdict/blocked-text-holding",
+            "the lane's blocked is no object: xr1",
+        ),
+        (
+            "lane_verdict/blocked-bool",
+            "the lane's blocked cannot hold an id: False",
+        ),
+        (
+            "lane_verdict/blocked-is-null",
+            "the lane's blocked cannot hold an id: None",
+        ),
     ] {
         let refusal = read(row_named(row)).expect_err(row);
         assert_eq!(refusal.kind(), Kind::Fault, "{row}");
