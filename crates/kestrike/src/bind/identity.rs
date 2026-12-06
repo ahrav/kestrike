@@ -1768,8 +1768,8 @@ impl Host {
     /// its selected `(at, id)` pairs with those `pinned` holds. Equal pairs
     /// show each held mount ID at an uncovered configfs record at the same
     /// directory. `configfs_chosen` rejects directories containing nested
-    /// mounts. A held descriptor keeps its mount's ID from reuse, so the ID
-    /// names the held mount in both tables.
+    /// mounts. From its open on, a held descriptor keeps its mount's ID from
+    /// reuse, so the ID names the held mount in the table read here.
     ///
     /// # Errors
     ///
