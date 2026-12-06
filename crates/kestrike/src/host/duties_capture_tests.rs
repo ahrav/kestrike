@@ -853,18 +853,18 @@ const SAMPLE: Option<u64> = Some(1);
 
 /// The returned `SuffixRecord` represents the REMOVE that expiry writes for object 9's entry in W's named checkpoint.
 fn expiring_nine() -> (Filled, Option<NamedCheckpoint>, SuffixRecord) {
-    let (filled, entry) = staged_over(warm_volume_certified(0), |mut stage| {
+    let (filled, entry, named) = staged_over(warm_volume_certified(0), |mut stage| {
         let fill = (9, &content(9, 9)[..], false);
         let filled = fill_then_publish_until(&mut stage, fill, LIVE_NS, (policy(), Lands::Cut));
+        assert_eq!(filled.fill, Some(Ok(())));
+        assert!(filled.published_after >= 2, "W's cut holds object 9");
         let named = shard_record(&stage.store)
             .checkpoint
             .expect("W's record names a checkpoint");
         let entries = checkpoint_entries(stage.storage, &stage.media, (shard(), named));
         let entry = entries.into_iter().find(|entry| entry.key == object_key(9));
-        (filled, entry.expect("W's checkpoint holds object 9"))
+        (filled, entry.expect("W's checkpoint holds object 9"), named)
     });
-    assert_eq!(filled.fill, Some(Ok(())));
-    assert!(filled.published_after >= 2, "W's cut holds object 9");
     assert_eq!(
         filled.pair,
         Some((T + 9_999_000_000, 9_999)),
@@ -887,8 +887,7 @@ fn expiring_nine() -> (Filled, Option<NamedCheckpoint>, SuffixRecord) {
         ),
         "object 9's entry in W's checkpoint"
     );
-    let named = shard_record(&filled.volume.0).checkpoint;
-    (filled, named, expiry_of(&entry))
+    (filled, Some(named), expiry_of(&entry))
 }
 
 /// The installed, omitted and superseded counts of `stage`'s warm load.
@@ -1236,6 +1235,17 @@ fn an_expired_omitted_entry_a_later_load_keeps_reads_expired_and_its_retirement_
         "the first expiry step removed object 9: {:?}",
         retired.first
     );
+    for holders in [&retired.before, &retired.after] {
+        assert!(
+            holders.free(run) && holders.of_run(run).is_empty(),
+            "the run still reads held after {} turns: {holders:?}",
+            retired.turns
+        );
+        assert!(
+            holders.conserved() && holders.extent_count() == 4,
+            "{holders:?}"
+        );
+    }
     let (_, lsn, durable) = retired.removal;
     assert!(
         durable.is_some_and(|durable| durable > lsn),
@@ -1250,17 +1260,6 @@ fn an_expired_omitted_entry_a_later_load_keeps_reads_expired_and_its_retirement_
         retired.second, None,
         "the second expiry step removed nothing"
     );
-    for holders in [&retired.before, &retired.after] {
-        assert!(
-            holders.free(run) && holders.of_run(run).is_empty(),
-            "the run still reads held after {} turns: {holders:?}",
-            retired.turns
-        );
-        assert!(
-            holders.conserved() && holders.extent_count() == 4,
-            "{holders:?}"
-        );
-    }
     let (held, residents, holders) = &retired.last;
     assert_eq!(
         (*held, *residents),
