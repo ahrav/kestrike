@@ -1643,7 +1643,8 @@ fn a_writable_variable_passes_the_attribute_check() {
     // cleared. Each startup file of the three `nocasematch` rows exports `KESTRIKE_MATCH` where a `[[`
     // comparison of `a` with `A` answers in it as the row names the option, and the row expects that value
     // in the build's environment: such a row passes only where bash read its file and the option stood so
-    // at the file's end. The function of the last row answers every `[` command with success.
+    // at the file's end. The function of the last row answers every `[` command with success, and its file
+    // exports the value where `[ a = b ]` succeeds.
     let rows = [
         (
             "a lower case name inherited",
@@ -1668,8 +1669,8 @@ fn a_writable_variable_passes_the_attribute_check() {
         ),
         (
             "a function named [ that answers 0",
-            "[() { return 0; }\n",
-            None,
+            "[() { return 0; }\n[ a = b ] && export KESTRIKE_MATCH=function\n",
+            Some("function"),
         ),
     ];
     for (build, (row, startup, marker)) in (9..).zip(rows) {
