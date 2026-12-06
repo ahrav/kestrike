@@ -167,7 +167,7 @@ fn served_after_restart_on(
     keys: &[u8],
 ) -> Vec<(u8, Fetched, Vec<u8>)> {
     staged_over_on(volume, registry, make, |mut stage| {
-        gets_over(&mut stage, keys)
+        gets_over(&mut stage, keys, || ()).0
     })
 }
 
@@ -999,17 +999,19 @@ fn a_fill_over_an_expired_omitted_entry_s_units_supersedes_it_at_a_load_that_alo
             "object 9's slot before the GETs"
         );
         assert_eq!(Holders::of(storage).of_run(run), [ten as u32]);
-        let served = gets_over(&mut stage, &[1, 2, 3, 4, 9, 10]);
-        assert!(
-            !slot_resident(storage, nine),
-            "object 9's slot after the GETs"
-        );
-        assert!(
-            slot_resident(storage, ten),
-            "object 10's slot after the GETs"
-        );
-        assert_eq!(residents(storage), 5, "the residents after the GETs");
-        let holders = Holders::of(storage);
+        let (served, (nine_held, ten_held, count, holders)) =
+            gets_over(&mut stage, &[1, 2, 3, 4, 9, 10], || {
+                let held = |slot| slot_resident(storage, slot);
+                (
+                    held(nine),
+                    held(ten),
+                    residents(storage),
+                    Holders::of(storage),
+                )
+            });
+        assert!(!nine_held, "object 9's slot after the GETs");
+        assert!(ten_held, "object 10's slot after the GETs");
+        assert_eq!(count, 5, "the residents after the GETs");
         assert_eq!(holders.of_run(run), [ten as u32], "{holders:?}");
         assert!(
             holders.conserved() && holders.extent_count() == 5,
@@ -1021,18 +1023,24 @@ fn a_fill_over_an_expired_omitted_entry_s_units_supersedes_it_at_a_load_that_alo
 }
 
 /// The outcome and the bytes of a GET of each of `keys` over `stage`, one GET at a time.
-fn gets_over(stage: &mut Stage<'_>, keys: &[u8]) -> Vec<(u8, Fetched, Vec<u8>)> {
+fn gets_over<T>(
+    stage: &mut Stage<'_>,
+    keys: &[u8],
+    mut at_end: impl FnMut() -> T,
+) -> (Vec<(u8, Fetched, Vec<u8>)>, T) {
     let mut gets = GetRun::new(keys);
+    let mut ended = None;
     let served = stage.serve(
         |rounds, _, stop| {
-            if gets.turn(rounds) {
+            if ended.is_none() && gets.turn(rounds) {
+                ended = Some(at_end());
                 stop.store(true, Ordering::Release);
             }
         },
         |_: &mut TestOwner<'_>, _| {},
     );
     assert_eq!(served.exit, Exit::Stopped);
-    gets.done
+    (gets.done, ended.expect("every GET ended"))
 }
 
 /// What tenure B of [`an_expired_omitted_entry_a_later_load_keeps_reads_expired_and_its_retirement_frees_its_run_once`]
