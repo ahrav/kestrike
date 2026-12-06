@@ -1820,6 +1820,14 @@ fn owes_a_retained_set(report: &super::Report, shard: u32, bump: &ShardRecord) -
     (bump.checkpoint).is_some_and(|named| entries(named).is_none_or(|entries| entries > 0))
 }
 
+/// The row of shard `shard`: the row at the shard's number among the report's shard rows, which a listed report
+/// (`oracles::listed`) holds one a shard from shard 1 on. None for a shard number the report holds no row at: one
+/// above the rows of a report cut to fewer shards, and shard 0. The witnesses of [`outcome`] are built ahead of the
+/// dependency-fault judgment, so one that reads a shard's row reads it here and stays unreached without it.
+pub(crate) fn row_of(report: &super::Report, shard: u32) -> Option<&super::ShardReport> {
+    report.shards.get((shard as usize).checked_sub(1)?)
+}
+
 /// The committed versions of shard `shard`'s record, from the history row that names the shard and not from the
 /// row's place among the rows; none for a shard the report holds no history row of, which each reader then judges
 /// as a record that holds no version.
@@ -2387,6 +2395,12 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
         let ended = (report.duties.exits.iter())
             .any(|(at, tenure, ..)| *at == shard && *tenure == faulted.tenure);
         let unknown = matches!(scenario, Scenario::StoreUnknown(_));
+        // An unknown-reply cell faults a write of the duty shard, so its report holds that shard's row. A report
+        // cut below the row fails here, ahead of the witness that credits the fault.
+        if unknown && report.shards.get(DUTY_CELL).is_none() {
+            let at = format!("missing duty shard {shard}");
+            return Err(Verdict::Fail(super::oracles::SHARD_ROWS, at));
+        }
         if unknown && (ended || faulted.recoveries != 1) {
             let at = format!(
                 "shard {shard} exits {:?} recoveries {}",
@@ -2583,17 +2597,16 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
     // stalled shard at one move inside its stall.
     let stalled_taken = (volumes.stall_versions.iter()).any(|stall| in_stall(stall) == 1);
     let warm = |shard: u32| {
-        let recoveries = &report.shards[shard as usize - 1].recoveries;
         let swept = |r: &Recovered| {
             r.after_crash && r.sweep.is_some_and(|(of, served)| of > 0 && of == served)
         };
-        recoveries.iter().any(swept)
+        row_of(report, shard).is_some_and(|row| row.recoveries.iter().any(swept))
     };
     // The successor's restart after the stall: the shard's last recovery is by a host other than its first owner
     // and its sweep received every object.
     let succeeded = |shard: u32| {
         let versions = versions_of(report, shard);
-        let last = report.shards[shard as usize - 1].recoveries.last();
+        let last = row_of(report, shard).and_then(|row| row.recoveries.last());
         (versions.first().zip(last)).is_some_and(|(first, last)| {
             last.host != first.owner
                 && last
@@ -2693,7 +2706,9 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             // (`Rise::active_at`). H4 returns at the first step `QUORUM_DOWN_ROUNDS` rounds or more after the crash,
             // ahead of that round's turn. A session that read active in H4's last outage turn therefore counts
             // `QUORUM_DOWN_ROUNDS`, and one that read active once H4 returned counts more.
-            let mut recoveries = report.shards[QUORUM_CELL].recoveries.iter();
+            // A report that holds no row at s2's place holds no recovery of s2, and the takeover is unreached.
+            let mut recoveries =
+                (report.shards.get(QUORUM_CELL).into_iter()).flat_map(|row| row.recoveries.iter());
             let first = recoveries.find(|recovery| Some(recovery.host) == standby);
             let after = first.is_some_and(|recovery| {
                 recovery.after_crash && down.is_some() && recovery.rounds > QUORUM_DOWN_ROUNDS
@@ -2733,8 +2748,12 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
         }
         Scenario::AttachClosed => {
             let shard = ATTACH_CELL as u32 + 1;
-            let volume = report.shards[ATTACH_CELL].placement.volume;
-            let versions = super::oracles::versions_of(&report.evidence.volume_histories, volume);
+            // A report that holds no row at the cell's place names no volume of the shard: the witness reads no
+            // version and stays unreached.
+            let volume = (report.shards.get(ATTACH_CELL)).map(|row| row.placement.volume);
+            let versions = volume.map_or(&[][..], |volume| {
+                super::oracles::versions_of(&report.evidence.volume_histories, volume)
+            });
             let records = versions_of(report, shard);
             let third =
                 (records.first()).and_then(|first| super::oracles::third_attach(versions, first));
@@ -2780,13 +2799,17 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             // tenure the cold start counts (`Fleet::risen`). The activation log alone names a bring-up that started,
             // before its load.
             let shard = FAULTED as u32 + 1;
-            let standby = report.shards[FAULTED].standby;
+            // A report that holds no row at s3's place names no standby and no activation of it, and the spare's
+            // service is unreached.
+            let faulted = report.shards.get(FAULTED);
             let served = (volumes.served_retirements.iter())
                 .any(|&(of, requests, retired)| of == shard && requests >= 1 && retired);
             let cold = volumes.cold.contains(&shard);
-            let activated = &report.shards[FAULTED].activated;
-            let recovered = (report.shards[FAULTED].recoveries.first())
-                .is_some_and(|r| r.host == standby && activated.contains(&(r.tenure, r.host)));
+            let recovered = faulted.is_some_and(|row| {
+                (row.recoveries.first()).is_some_and(|r| {
+                    r.host == row.standby && row.activated.contains(&(r.tenure, r.host))
+                })
+            });
             vec![
                 (served, RETIREMENT),
                 (served && cold && recovered, SPARE_SERVED),
@@ -2954,26 +2977,29 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             let mut witnesses = vec![(taken.len() >= 3, TAKEOVERS), (fault, DUTY_FAULT)];
             // The withdrawn tenure's owner shut down at its teardown, and the same host's next incarnation recovered
             // the shard at the next attempt and swept it whole. The host is the one of the withdrawn tenure's own
-            // recovery, so a report with no recovery of that tenure reads the witness missing.
-            let reran = faulted.is_some_and(|f| {
-                let next = super::Tenure {
-                    a: f.tenure.a + 2,
-                    ..f.tenure
-                };
-                let recoveries = &report.shards[DUTY_CELL].recoveries;
-                let withdrawn = recoveries
-                    .iter()
-                    .find(|recovery| recovery.tenure == f.tenure);
-                let host = withdrawn.map(|recovery| recovery.host);
-                report.duties.torn.contains(&(shard, f.tenure, true))
-                    && recoveries.iter().any(|recovery| {
-                        recovery.tenure == next
-                            && Some(recovery.host) == host
-                            && recovery
-                                .sweep
-                                .is_some_and(|(of, served)| of > 0 && of == served)
-                    })
-            });
+            // recovery, so a report with no recovery of that tenure reads the witness missing, as does one that
+            // holds no row at the cell's place.
+            let reran = faulted
+                .zip(report.shards.get(DUTY_CELL))
+                .is_some_and(|(f, row)| {
+                    let next = super::Tenure {
+                        a: f.tenure.a + 2,
+                        ..f.tenure
+                    };
+                    let recoveries = &row.recoveries;
+                    let withdrawn = recoveries
+                        .iter()
+                        .find(|recovery| recovery.tenure == f.tenure);
+                    let host = withdrawn.map(|recovery| recovery.host);
+                    report.duties.torn.contains(&(shard, f.tenure, true))
+                        && recoveries.iter().any(|recovery| {
+                            recovery.tenure == next
+                                && Some(recovery.host) == host
+                                && recovery
+                                    .sweep
+                                    .is_some_and(|(of, served)| of > 0 && of == served)
+                        })
+                });
             match scenario {
                 Scenario::PageRegressed => {
                     witnesses.push((regressed, REGRESSION_WITHDRAWN));
@@ -3127,7 +3153,9 @@ fn handed_off(report: &super::Report) -> Vec<(bool, &'static str)> {
         return vec![(false, HANDED_OFF)];
     };
     let shard = handed.shard;
-    let last = report.shards[shard as usize - 1].recoveries.last();
+    // A report that holds no row of the handed shard holds no recovery of it, and the witnesses that read one are
+    // unreached.
+    let last = row_of(report, shard).and_then(|row| row.recoveries.last());
     // The recovery is a later tenure than the one the transfer's record names, the outgoing generation at the
     // attempt the transfer committed: the target serves from a bump of its own, and a designated host from its
     // takeover's. A row that names no committed attempt names no such tenure.

@@ -4921,3 +4921,86 @@ fn a_cell_s_report_with_its_judged_shard_s_row_cut_is_judged_ahead_of_its_witnes
         assert_eq!(Some(hosts::expected(&short)), failed, "{id:?}");
     }
 }
+
+/// A successive cell's report of two shards and two shard rows holds its shape's rows (`oracles::listed`), so the
+/// host rules build its witnesses ahead of the cell's judgment, and it holds no row at the taken shard's place.
+/// The witnesses return. The returning cell's two return witnesses and the third-host cell's witness, which read
+/// the owner and the standby that row seeds, are unreached, and so is each deposed cell's witness, which reads
+/// s2's boot tenure from that row; a stopped-successor cell's witness reads the incarnations alone. The cell's
+/// judgment then fails the report by the seeded rule: at the shape check under the `small` layout, which places
+/// six shards, and at the first row under the counts of the `tiny` layout, which seeds that row on other hosts.
+/// The host rules return that failure, and in the returning cell the failure of a restart without a bump, which
+/// stands ahead of the witnesses.
+#[test]
+fn a_successive_report_of_two_shards_and_two_rows_is_failed_behind_witnesses_that_return() {
+    for cell in Cell::ALL {
+        let mut small = passing(&Config::successive(1, cell));
+        small.config.shape.shards = 2;
+        small.shards.truncate(2);
+        let mut tiny = small.clone();
+        let shape = &mut tiny.config.shape;
+        (shape.zones, shape.partitions, shape.hosts) = (1, 3, 4);
+        (shape.placing, shape.cap) = (Placing::Tiny, 2);
+        assert_eq!(shape.check(), Ok(()), "{cell:?}");
+        let missing: &[&str] = match cell {
+            Cell::Isolated => &[hosts::DEPOSED_OFFERED],
+            Cell::StaleView => &[hosts::DEPOSED_FENCED],
+            Cell::Returning => &[hosts::RETURN_BEFORE_COMMIT, hosts::RETURN_AFTER_COMMIT],
+            Cell::Interrupted { .. } => &[],
+            Cell::ThirdHost => &[hosts::THIRD_HOST],
+        };
+        let cuts = [
+            (small, "shape: Placing(Small)".to_string()),
+            (tiny, format!("row 0: owner {H0} standby {H3}")),
+        ];
+        for (cut, at) in cuts {
+            assert!(oracles::listed(&cut), "{cell:?} {at}");
+            let witnesses = oracles::successive_witnesses(&cut, cell);
+            let unreached: Vec<&str> = (witnesses.iter())
+                .filter(|(reached, _)| !reached)
+                .map(|(_, witness)| *witness)
+                .collect();
+            assert_eq!(unreached, missing, "{cell:?} {at}");
+            let seeded = Verdict::Fail(oracles::SUCCESSIVE_SEEDED, at.clone());
+            assert_eq!(oracles::degraded(&cut), Some(seeded.clone()), "{cell:?}");
+            let unbumped = Verdict::Fail(hosts::NO_BUMP, format!("shard {SHARD} host {H0}"));
+            let failed = match cell {
+                Cell::Returning => unbumped,
+                _ => seeded,
+            };
+            assert_eq!(hosts::expected(&cut), failed, "{cell:?} {at}");
+        }
+    }
+}
+
+/// The successive judgment reads the taken shard's row behind its minted rule, which finds no boot tenure of a
+/// shard the report places no row for (`oracles::seeded_boot`), and behind its seeded rule, which holds each row to
+/// the placement of its index. Each cell's report cut to two shards under the `tiny` layout, with its two rows the
+/// placements and the hosts that layout seeds and with the histories of the other shards removed, passes the seeded
+/// rule and fails the minted rule at the taken shard, and its witnesses return.
+#[test]
+fn a_successive_report_that_places_no_taken_shard_fails_the_minted_rule_ahead_of_that_shard_s_row()
+{
+    for cell in Cell::ALL {
+        let mut tiny = passing(&Config::successive(1, cell));
+        let shape = &mut tiny.config.shape;
+        (shape.zones, shape.partitions, shape.hosts, shape.shards) = (1, 3, 4, 2);
+        (shape.placing, shape.cap) = (Placing::Tiny, 2);
+        let shape = tiny.config.shape;
+        assert_eq!(shape.check(), Ok(()), "{cell:?}");
+        tiny.shards.truncate(2);
+        for (at, row) in tiny.shards.iter_mut().enumerate() {
+            let placed = shape.seeded(at).expect("a placement of the layout");
+            row.placement = placed;
+            row.owner = shape.host_of(placed.owner).expect("the owner's host");
+            row.standby = shape.host_of(placed.standby).expect("the standby's host");
+        }
+        tiny.evidence
+            .histories
+            .retain(|(shard, _)| shard.get() <= 2);
+        let unminted = format!("shard {SHARD}: no seeded record of the placement's owner");
+        let minted = Verdict::Fail(oracles::SUCCESSIVE_MINTED, unminted);
+        assert_eq!(oracles::successive_verdict(&tiny), Some(minted), "{cell:?}");
+        assert!(!oracles::successive_witnesses(&tiny, cell).is_empty());
+    }
+}
