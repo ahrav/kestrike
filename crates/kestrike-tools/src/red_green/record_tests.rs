@@ -3,6 +3,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use super::{Leg, Record, record};
+use crate::json::Value;
 use crate::red_green::evidence::{Evidence, Readings};
 use crate::red_green::options::{DEFAULT_WATCHDOG, Options};
 use crate::red_green::reasons::NO_EVIDENCE;
@@ -32,6 +33,7 @@ const PROVEN: &str = r#"{
         "stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
         "stdout": "860ebd846fe743c125dc562151f7e0ec10392d082826092fd05bd8724a358a3b"
       },
+      "codegen_units": null,
       "exit": 1,
       "expect_streams": [
         "stdout"
@@ -46,6 +48,7 @@ const PROVEN: &str = r#"{
         "stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
         "stdout": "dc51b8c96c2d745df3bd5590d990230a482fd247123599548e0632fdbf97fc22"
       },
+      "codegen_units": null,
       "exit": 0,
       "seconds": 0.001,
       "sha256": "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356",
@@ -91,6 +94,7 @@ const WITHOUT_THE_TEXT: &str = r#"{
         "stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
         "stdout": "73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac"
       },
+      "codegen_units": null,
       "exit": 1,
       "expect_streams": [],
       "seconds": 3.0,
@@ -134,6 +138,7 @@ const REFUSED_AT_THE_BASE: &str = r#"{
     "base": {
       "artifact": null,
       "attempt_sha256": {},
+      "codegen_units": null,
       "evidence_error": "an error",
       "exit": 1,
       "seconds": 2.062,
@@ -177,6 +182,7 @@ const SIGNAL_DEATH: &str = r#"{
     "base": {
       "artifact": null,
       "attempt_sha256": {},
+      "codegen_units": null,
       "exit": -9,
       "seconds": 1.5,
       "sha256": null,
@@ -254,6 +260,7 @@ const PARTIAL: &str = r#"{
       "attempt_sha256": {
         "stdout": "95aebb28195b8d737effe0df18d71d39c8d8ba6569286fd3930fbc9f9767181e"
       },
+      "codegen_units": null,
       "exit": 1,
       "seconds": 4.0,
       "sha256": "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356",
@@ -440,6 +447,69 @@ fn record_writes_each_state_of_the_receipt() {
             command: if release { &released_command } else { &command },
         });
         assert_eq!(written.as_deref(), Ok(expected), "{name}");
+    }
+}
+
+/// A leg's `codegen_units` is the text its `artifact.json` records for
+/// `CARGO_PROFILE_RELEASE_CODEGEN_UNITS` in its `environment`, and null for every other document: no
+/// such member, a member that is no text, an `environment` or a document that is no object, and bytes
+/// that are no JSON or no UTF-8.
+#[test]
+fn a_leg_holds_the_codegen_units_its_artifact_records() {
+    let named =
+        br#"{"environment": {"CARGO_PROFILE_RELEASE_CODEGEN_UNITS": "16", "RUSTFLAGS": ""}}"#;
+    let rows: [(&[u8], Option<&str>); 10] = [
+        (named, Some("16")),
+        (
+            b"\xef\xbb\xbf{\"environment\": {\"CARGO_PROFILE_RELEASE_CODEGEN_UNITS\": \"16\", \"RUSTFLAGS\": \"\"}}",
+            None,
+        ),
+        (
+            br#"{"environment": {"CARGO_PROFILE_RELEASE_CODEGEN_UNITS": ""}}"#,
+            Some(""),
+        ),
+        (br#"{"environment": {"RUSTFLAGS": ""}}"#, None),
+        (
+            br#"{"environment": {"CARGO_PROFILE_RELEASE_CODEGEN_UNITS": 16}}"#,
+            None,
+        ),
+        (
+            br#"{"environment": ["CARGO_PROFILE_RELEASE_CODEGEN_UNITS"]}"#,
+            None,
+        ),
+        (br#"{"release": true}"#, None),
+        (br#"["environment"]"#, None),
+        (b"{\"environment\": {", None),
+        (
+            b"{\"environment\": {\"CARGO_PROFILE_RELEASE_CODEGEN_UNITS\": \"\xff\"}}",
+            None,
+        ),
+    ];
+    for (data, units) in rows {
+        let read = Evidence::Read(Readings {
+            artifact: PathBuf::from("/r/artifact.json"),
+            data: data.to_vec(),
+            outputs: [None, None],
+        });
+        let entry = super::leg("head", &leg(0, "", 0.0, read));
+        let Value::Object(entry) = entry else {
+            panic!("a leg's entry is an object");
+        };
+        assert_eq!(
+            entry.get("codegen_units"),
+            Some(&units.map_or(Value::Null, |units| Value::String(Text::from(units)))),
+            "{}",
+            String::from_utf8_lossy(data)
+        );
+    }
+    for evidence in [
+        Evidence::Absent,
+        Evidence::Unreadable(Text::from("an error")),
+    ] {
+        let Value::Object(entry) = super::leg("head", &leg(0, "", 0.0, evidence)) else {
+            panic!("a leg's entry is an object");
+        };
+        assert_eq!(entry.get("codegen_units"), Some(&Value::Null));
     }
 }
 
