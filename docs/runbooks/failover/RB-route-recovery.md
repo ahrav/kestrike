@@ -66,7 +66,8 @@ and its step C1 before the escalation.
   the escalation.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the procedure opened.
+- **Evidence:** the procedure opened; where the row reads "Observation" and no procedure opens, the reading and
+  the route taken, to step C1 or to the escalation.
 
 ## Reading `owner-attach-ended` beside `need-fresh`
 
