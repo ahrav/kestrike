@@ -862,7 +862,8 @@ class LaneCancellation(unittest.TestCase):
         seconds, the shell text `run` in place of the model check and a judgment that takes `judgment` seconds;
         returns the step and the limits the lane gave its timers, in order. The timer stub records a limit as it
         starts, and the lane stops the timer as soon as the run exits, so `run` lasts until the record holds a
-        limit."""
+        limit. Ahead of the limit the stub records the second its clock reads, in a file whose time when the case
+        made it is the case's reading ahead of the lane's start, `tlc_began`."""
         declared = json.loads((ROOT / "verification/tlc/expected.json").read_text())
         entry = self.dir / "home/.cache/kestrike-tlc" / f"{declared['java']['sha256'][:16]}-{declared['jar']['sha256'][:16]}"
         entry.mkdir(parents=True)
@@ -874,47 +875,89 @@ class LaneCancellation(unittest.TestCase):
                        f'  "scripts/judge-tlc.py judge") exec {sleep} {judgment} ;;\n'
                        f'  tla/check.py\\ *) {run} ;;\n'
                        f'esac\nexec {shutil.which("python3")} "$@"\n',
-            "sleep": f'#!/usr/bin/env bash\nprintf "%s\\n" "$1" >> "$STUB_LIMITS"\nexec {sleep} "$@"\n',
+            "sleep": f'#!/usr/bin/env bash\n{shutil.which("date")} +%s >> "$STUB_TIMER"\n'
+                     f'printf "%s\\n" "$1" >> "$STUB_LIMITS"\nexec {sleep} "$@"\n',
         }
         for name, text in stubs.items():
             (self.dir / "bin" / name).write_text(text)
             (self.dir / "bin" / name).chmod(0o755)
-        env = dict(self.env, HOME=str(self.dir / "home"), STUB_LIMITS=str(self.dir / "limits"))
+        env = dict(self.env, HOME=str(self.dir / "home"), STUB_LIMITS=str(self.dir / "limits"),
+                   STUB_TIMER=str(self.dir / "timer"))
+        # A file's time is the kernel's reading of the clock at the write, and no reading of the clock behind the
+        # write is earlier, the first one of the lane's shell among them.
+        (self.dir / "timer").write_text("")
+        self.tlc_began = (self.dir / "timer").stat().st_mtime_ns // 10**9
         step = subprocess.run(["bash", "scripts/rust-lane.sh", "tlc", "pr"], cwd=ROOT, env=env, capture_output=True,
                               text=True, timeout=60, check=False)
         self.assertEqual(step.returncode, 0, step.stderr)
         return step, (self.dir / "limits").read_text().split()
 
+    def tlc_seconds(self, step):
+        """The whole seconds the TLC lane's four lines state, in the lane's order: the tool check's, the identity's,
+        the run's and the lane's since its start. Each is a difference of the shell's `SECONDS`, so on a host of any
+        speed the seconds the lane had spent when it set the run's limit are at least the first two together and at
+        most the last less the run's."""
+        lines = [line for line in step.stdout.splitlines() if " took " in line]
+        self.assertEqual([line.split(" ", 1)[0] for line in lines], ["tlctools", "identity", "tlc", "tlc-lane"],
+                         step.stdout)
+        return [int(matched(r"\A\S+ took (\d+) s(?: |\Z)", line, message=step.stdout).group(1)) for line in lines]
+
+    def tlc_spent(self, step):
+        """The most whole seconds the TLC lane of `tlc_lane` can have spent when it set its run's limit, the less of
+        two bounds that each hold on a host of any speed. The lane's lines give one: its seconds since its start
+        less the run's, which hold what the host took behind the run, the judgment among it. The run's boundary
+        gives the other: the seconds from the case's reading ahead of the lane's start to the reading the timer
+        stub takes as it starts, which hold the start of the lane's shell and of the timer and nothing behind the
+        run. A limit that lacks more than the lane had spent passes only where the host took that much in both
+        places."""
+        _, _, run, lane = self.tlc_seconds(step)
+        return min(lane - run, int((self.dir / "timer").read_text().split()[0]) - self.tlc_began)
+
     def test_the_tlc_run_deadline_is_what_the_tool_check_and_identity_left(self):
         """The tool check and the identity spend the lane's time before the run, so the run's limit is the lane's
         allowance less that time: an identity that takes two seconds leaves the run at least two seconds less,
-        and a slow tool install shortens the run instead of taking the time the stop and the judgment need."""
+        and a slow tool install shortens the run instead of taking the time the stop and the judgment need. The
+        limit lacks no more than the lane had spent when it set it, and `tlc_spent` bounds those seconds twice: by
+        the lane's own lines, at most its seconds since its start less the run's, and at the run's boundary, at
+        most the seconds from the lane's start to the timer's. Neither bound is a count of seconds the host is
+        given, so a host that is slow over the lane's work ahead of the run fails no sound lane."""
         sleep = shutil.which("sleep")
-        # The run waits, for up to five seconds, until the timer stub has recorded its limit.
-        _, limits = self.tlc_lane(2, f'for _ in {{1..500}}; do [ ! -s "$STUB_LIMITS" ] || break; {sleep} 0.01; done; exit 0')
+        # The run waits until the timer stub has recorded its limit, for up to 500 tries of ten milliseconds.
+        step, limits = self.tlc_lane(2, f'for _ in {{1..500}}; do [ ! -s "$STUB_LIMITS" ] || break; {sleep} 0.01; done; exit 0')
         self.assertEqual(len(limits), 1, limits)
         amount, unit = matched(r"^(\d+)([sm])$", limits[0]).groups()
         seconds = int(amount) * {"s": 1, "m": 60}[unit]
         allowance = self.tlc_allowance()
         self.assertLessEqual(seconds, allowance - 2, "the identity's two seconds left the run's limit")
-        self.assertGreaterEqual(seconds, allowance - 10, limits)
+        self.assertGreaterEqual(seconds, allowance - self.tlc_spent(step), (limits, step.stdout))
 
     def test_the_tlc_run_states_the_seconds_it_took_beside_the_limit_it_ran_under(self):
         """The TLC run is no `step`: its exit status is the judge's to read and its output stays in tlc.txt, so
         nothing of it reached the lane's output, and a job's log held no seconds to judge the run's limit by. Behind
         the run the lane writes the line a step writes, under the name `tlc`. Its seconds are the run's own: a run
-        of three seconds behind an identity of four states three or more and fewer than seven, which the lane's
-        seconds since its start are not. Its limit is the one the lane gave the run's timer, what the identity left
-        of the lane's minutes, and the line stands behind the identity's."""
+        of three seconds behind an identity of four states three or more, and its figure and the identity's
+        together are no more than the lane's seconds since its start, the figure of the line `tlc-lane`. Seconds
+        counted from the lane's start in the run's place hold the identity's four as well, and with the identity's
+        figure they pass the lane's unless the lines behind the run took those four seconds. So the figure is also
+        read at the run's boundary, between two records of the lane: it writes `tlc.argv` ahead of its reading for
+        the run's start and `tlc.exit` behind the run's line, and its shell starts no process between a record and
+        the reading beside it. The figure is no more than the whole seconds between the two files' times and the
+        one second that a file's time and a whole figure round by, and seconds counted from the lane's start are
+        the identity's four more, whatever the host took behind the run. Neither comparison gives the host a count
+        of seconds, so a host that is slow over the run's start and end fails no sound lane.
+        Its limit is the one the lane gave the run's timer, what the identity left of the lane's minutes, and the
+        line stands behind the identity's."""
         step, limits = self.tlc_lane(4, f"exec {shutil.which('sleep')} 3")
         self.assertEqual(len(limits), 1, limits)
         lines = [line for line in step.stdout.splitlines() if " took " in line]
-        self.assertEqual([line.split(" ", 1)[0] for line in lines], ["tlctools", "identity", "tlc", "tlc-lane"],
-                         step.stdout)
+        _, identity, _, lane = self.tlc_seconds(step)
         seconds, limit = matched(r"\Atlc took (\d+) s of its (\S+) deadline\Z", lines[2], message=step.stdout).groups()
         self.assertEqual(limit, limits[0], "the line names the limit the run's timer was given")
         self.assertGreaterEqual(int(seconds), 3, "the figure holds the run's three seconds")
-        self.assertLess(int(seconds), 7, "the figure leaves out the identity's four seconds ahead of the run")
+        self.assertGreaterEqual(identity, 4, "the identity's figure holds its four seconds")
+        self.assertLessEqual(int(seconds) + identity, lane, "the figure leaves out the identity's four seconds ahead of the run")
+        ahead, behind = ((self.dir / "evidence" / name).stat().st_mtime_ns // 10**9 for name in ("tlc.argv", "tlc.exit"))
+        self.assertLessEqual(int(seconds), behind - ahead + 1, "the figure holds the seconds between the lane's two records")
 
     def test_the_tlc_lane_states_its_seconds_from_its_start_to_the_end_of_its_judgment_beside_its_allowance(self):
         """The lane's declared measure is of the lane's seconds from its start to the end of its judgment, which the
@@ -939,16 +982,17 @@ class LaneCancellation(unittest.TestCase):
         ordinary night, and one a tenth above it stops the next night that is a tenth slower, so the allowance holds
         twice the measure, the factor a build step's deadline holds of its build. The allowance is read where it
         acts: behind an identity of two seconds the run's timer is given twice the measure less those seconds and
-        the few the lane's own work took. The comment above the measure names the class the measure is of, and that
-        class is the one the workflow's job runs on, so a job moved to another class leaves a comment that names the
-        wrong one."""
+        what the lane's other work ahead of the run took, no more than `tlc_spent` bounds it by: the lane's seconds
+        since its start less the run's, and the seconds from the lane's start to the timer's. The comment above
+        the measure names the class the measure is of, and that class is the one the workflow's job runs on, so a
+        job moved to another class leaves a comment that names the wrong one."""
         measure, said = measured_run("TLC")
         sleep = shutil.which("sleep")
-        _, limits = self.tlc_lane(2, f'for _ in {{1..500}}; do [ ! -s "$STUB_LIMITS" ] || break; {sleep} 0.01; done; exit 0')
+        step, limits = self.tlc_lane(2, f'for _ in {{1..500}}; do [ ! -s "$STUB_LIMITS" ] || break; {sleep} 0.01; done; exit 0')
         self.assertEqual(len(limits), 1, limits)
         given = int(matched(r"\A(\d+)s\Z", limits[0])[1])
         self.assertLessEqual(given, 2 * measure - 2, "the allowance holds no more than twice the measure")
-        self.assertGreaterEqual(given, 2 * measure - 10, "the allowance holds twice the measure")
+        self.assertGreaterEqual(given, 2 * measure - self.tlc_spent(step), "the allowance holds twice the measure")
         self.assert_names_the_class_of("tlc", said)
 
     def test_every_lane_keeps_its_prerequisite_and_run_deadlines(self):
@@ -2851,7 +2895,11 @@ class LaneCancellation(unittest.TestCase):
     def test_the_fis_campaign_budget_is_what_the_build_left_of_the_step(self):
         """The workflow step's `timeout` covers the build and the campaign together: the lane hands the controller
         the step's seconds less the build's elapsed time and two minutes for the summary, so a cold build
-        shrinks the campaign's budget instead of letting the step's timeout interrupt a live fault."""
+        shrinks the campaign's budget instead of letting the step's timeout interrupt a live fault. The budget
+        lacks no more than the lane's seconds over the build, and two readings the case observes bound those: its
+        own ahead of the lane's start, the time of a file it makes, and the one the campaign's stand-in takes as
+        it starts. The lane counts the build between the two, so the bound is no count of seconds the host is
+        given, and a host that is slow over the build or over the lane's lines around it fails no sound lane."""
         step_seconds = int(matched(r"^FIS_STEP_SECONDS=(\d+)$", (ROOT / "scripts/rust-lane.sh").read_text(), re.M)[1])
         job = workflow_jobs(HARDWARE_WORKFLOW.read_text())["fis"]
         kill_after, minutes = map(int, matched(r"--kill-after=(\d+)s (\d+)m\s+bash scripts/rust-lane\.sh fis", job).groups())
@@ -2864,18 +2912,24 @@ class LaneCancellation(unittest.TestCase):
         self.assertGreaterEqual(int(matched(r"timeout-minutes: (\d+)", job)[1]),
                                 toolchains + toolchains_kill / 60 + minutes + kill_after / 60 + MARGIN_MINUTES)
         root = self.fis_root('#!/usr/bin/env bash\n[ "$1 $2" != "fis-controller --help" ] || { sleep 2; exit 0; }\n'
-                             'printf "%s\\n" "$*" >> "$STUB_AT_CAMPAIGN"\n')
+                             'printf "%s\\n" "$*" >> "$STUB_AT_CAMPAIGN"\n'
+                             f'[ "${{2:-}}" != campaign ] || {shutil.which("date")} +%s > "$STUB_AT_CAMPAIGN.second"\n')
         run = self.dir / "run"
         run.write_text("    Finished `test` profile\n")
         (self.dir / "bin" / "cargo").write_text("#!/usr/bin/env bash\nsleep 2\n" + STUB_CARGO.split("\n", 1)[1])
         env = dict(self.env, HOME=str(self.dir / "home"), KESTRIKE_FIS_OPERATOR=str(self.dir / "operator.json"),
                    STUB_AT_CAMPAIGN=str(self.dir / "at-campaign"), STUB_RUN=str(run))
+        # A file's time is the kernel's reading of the clock at the write, and no reading of the clock behind the
+        # write is earlier, the first one of the lane's shell among them.
+        (self.dir / "at-campaign").write_text("")
+        began = (self.dir / "at-campaign").stat().st_mtime_ns // 10**9
         step = subprocess.run(["bash", "scripts/rust-lane.sh", "fis"], cwd=root, env=env, capture_output=True, text=True)
         self.assertEqual(step.returncode, 0, step.stderr)
         campaign = (self.dir / "at-campaign").read_text()
         budget = int(matched(r"--budget-seconds (\d+)", campaign)[1])
         self.assertLessEqual(budget, step_seconds - 120 - 4, "both builds' two seconds each left the budget")
-        self.assertGreaterEqual(budget, step_seconds - 120 - 12, campaign)
+        spent = int((self.dir / "at-campaign.second").read_text()) - began
+        self.assertGreaterEqual(budget, step_seconds - 120 - spent, campaign)
         self.assertIn(f"--kill-grace-seconds {grace}", campaign, "the campaign received the step's grace")
 
     def test_the_workspace_summary_names_the_executed_witnesses(self):
@@ -4887,7 +4941,9 @@ class LaneCancellation(unittest.TestCase):
         listing prints nothing until it is stopped. The lines have two minutes beyond the compile, so a listing
         that compiles past its deadline ends as the lane ends it. The build steps start the stand-in through the
         peak runner, as the lane's do, and `compiler_bound` reads their records on two Cargo jobs. Return the
-        lane's end, the evidence directory, the stand-in's command lines in order and the seconds the lines took."""
+        lane's end, the evidence directory, the stand-in's command lines in order and the seconds the lines took.
+        The lines also state their own seconds: at their end, however they end, their shell writes its `SECONDS`
+        to the file `seconds` beside the evidence directory."""
         script = (ROOT / "scripts/rust-lane.sh").read_text()
         lines, _ = self.listing_limits()
         listed = matched(r"(?s)\nlistings\(\) \{\n(.*?\n)  python3 scripts/select-tests\.py listing ", script).group(1)
@@ -4899,6 +4955,7 @@ class LaneCancellation(unittest.TestCase):
         self.assertEqual(replaced, cut.count("deadline "), "every deadline of the cut lines is a count of minutes")
         bound = matched(r"(?m)^COMPILER_PEAK_MIB=\d+$", script).group(0)
         program = (f'set -Eeuo pipefail\nmkdir -p "$EVIDENCE"\nSTABLE_CARGO=(cargo "+$STABLE")\n{bound}\nCHILD= TIMER= STARTING=\n'
+                   f"trap 'echo \"$SECONDS\" > \"$EVIDENCE/../seconds\"' EXIT\n"
                    f"{functions}trap on_signal TERM INT\n{scaled}" 'printf "%s" "$record" > "$EVIDENCE/given.txt"\n')
         state = self.dir / "stand-in"
         state.mkdir()
@@ -4995,7 +5052,10 @@ class LaneCancellation(unittest.TestCase):
         """The listing's deadline stays the bound of a listing: shorter than the build's, and what stops a listing
         that prints nothing. Behind a build that compiles at once, a listing that hangs fails the lane at the
         listing's deadline, which its last line names, well inside the build's; the exit record is the deadline's
-        124, the reason names the listing, and no process of the listing remains."""
+        124, the reason names the listing, and no process of the listing remains. The lines take the listing's
+        deadline or longer and less than the build's: the room between the two is the build's minutes less the
+        listing's at LISTING_MINUTE seconds each, and a host loses it where the four build steps that compile
+        nothing and the stop of the listing take that long."""
         lines, minutes = self.listing_limits()
         stable = self.env["STABLE"]
         build_minutes = int(matched(r"(?m)^  step build deadline (\d+)m ", lines).group(1))
@@ -5019,37 +5079,46 @@ class LaneCancellation(unittest.TestCase):
         """A step's deadline holds a multiple of the step's measured run on the runner class that runs the lane, and a
         step's own output stays in its evidence file, so the lane's output, which a job's log keeps, is where that
         measure has to stand. Behind its command, `step` writes its name and the whole seconds the command took: a
-        command of five seconds states five or more and each command that ends at once states fewer, so the figure is
-        the step's own and not the lane's. Where the command is `deadline`, the line names the limit it ran under,
-        behind `--drain` too, and a step of no deadline that follows one names none. A step that fails states its
-        seconds ahead of the tail of its file, and a step its deadline stopped states them beside that deadline."""
+        command of five seconds states five or more, and the figures of all five steps together are no more than
+        the seconds the lines state of themselves at their end, so the figure is the step's own and not the lane's.
+        Seconds counted from the lines' start are more: each step behind the first would hold the first one's five
+        again. The case compares the shell's own figures and reads no clock, so a host on which a step that ends
+        at once takes five seconds or more fails no sound lane. Where the command is `deadline`, the line names
+        the limit it ran under, behind `--drain` too, and a step of no deadline that follows one names none. A step
+        that fails states its seconds ahead of the tail of its file, and a step its deadline stopped states them
+        beside that deadline."""
         script = (ROOT / "scripts/rust-lane.sh").read_text()
         functions = "".join(f"{name}() {{" + script.split(f"\n{name}() {{", 1)[1].split("\n}\n", 1)[0] + "\n}\n"
                             for name in ("stop_group", "drain_group", "on_signal", "deadline", "fail", "step"))
         program = (f'set -Eeuo pipefail\nmkdir -p "$EVIDENCE"\nCHILD= TIMER= STARTING=\n{functions}trap on_signal TERM INT\n'
+                   "trap 'echo \"lines took $SECONDS s\"' EXIT\n"
                    "step slept sleep 5\nstep bounded deadline 20s true\nstep plain true\n"
                    "step drained deadline --drain 30s true\nstep stopped deadline 1s sleep 60\n")
         ran = subprocess.run(["bash", "-c", program], cwd=ROOT, env=self.env, capture_output=True, text=True, timeout=120,
                              check=False)
         self.assertEqual((ran.returncode, ran.stderr), (1, ""), ran.stdout)
         lines = ran.stdout.splitlines()
-        self.assertEqual(len(lines), 7, ran.stdout)
+        self.assertEqual(len(lines), 8, ran.stdout)
         forms = (r"slept took (\d+) s", r"bounded took (\d+) s of its 20s deadline", r"plain took (\d+) s",
                  r"drained took (\d+) s of its 30s deadline", r"stopped took (\d+) s of its 1s deadline")
         seconds = [int(matched(rf"\A{form}\Z", line, message=ran.stdout).group(1)) for form, line in zip(forms, lines)]
         self.assertGreaterEqual(seconds[0], 5, "the step's figure holds its command's five seconds")
-        self.assertEqual([took for took in seconds[1:4] if took >= 5], [], "a step that ends at once states its own seconds")
+        whole = int(matched(r"\Alines took (\d+) s\Z", lines[7], message=ran.stdout).group(1))
+        self.assertLessEqual(sum(seconds), whole, "a step states its own seconds")
         self.assertGreaterEqual(seconds[4], 1, "the stopped step's figure holds its deadline")
-        self.assertEqual(lines[5:], ["deadline: sleep passed 1s; stopping it",
-                                     "::error::stopped failed; see stopped.txt in the evidence"])
+        self.assertEqual(lines[5:7], ["deadline: sleep passed 1s; stopping it",
+                                      "::error::stopped failed; see stopped.txt in the evidence"])
         self.assertEqual((self.dir / "evidence/exit.txt").read_text(), "124\n")
 
     def test_the_workspace_lane_s_output_states_what_each_build_step_and_each_listing_took(self):
         """The workspace lane's build steps and listings run through `step`, so a job's log holds, for the runner that
         ran it, the seconds of each beside the deadline the lane's line sets: the figures a deadline of the lane is a
         multiple of. With a compile of five seconds the lane's output names the four build steps and the two
-        listings in the lane's order, the first build step's figure holds the compile, and no later step's does: a
-        listing's seconds are a listing's."""
+        listings in the lane's order, the first build step's figure holds the compile, and the figures of all six
+        together are no more than the seconds the lines state of themselves at their end: a listing's seconds are
+        a listing's. Seconds counted from the lines' start are more: each step behind the first build would hold
+        the compile's five again. The case compares the shell's own figures and reads no clock, so a host on which
+        a step that compiles nothing takes five seconds or more fails no sound lane."""
         lines, minutes = self.listing_limits()
         limits = {name: int(limit) * self.LISTING_MINUTE for name, limit in re.findall(r"(?m)^  step (\S+) deadline (\d+)m ", lines)}
         limits["list"] = limits["ignored"] = minutes * self.LISTING_MINUTE
@@ -5061,7 +5130,8 @@ class LaneCancellation(unittest.TestCase):
                          [(name, limits[name]) for name in ("build-worker", "build-net", "build-failover", "build", "list", "ignored")],
                          ran.stdout)
         self.assertGreaterEqual(int(took[0][1]), 5, "the first build step's figure holds the compile")
-        self.assertEqual([name for name, seconds, _ in took[1:] if int(seconds) >= 5], [], "no later step compiled")
+        whole = int((self.dir / "seconds").read_text())
+        self.assertLessEqual(sum(int(seconds) for _, seconds, _ in took), whole, "no later step states the compile again")
 
     def test_each_unit_test_of_the_kestrike_builds_in_exactly_one_target(self):
         """Kestrike's unit tests build as several test targets from one module tree: a test function goes to
@@ -5595,7 +5665,12 @@ class LaneCancellation(unittest.TestCase):
         behind, in a session of its own, with that pipe open, so the copier does not end with the suite: the lane
         waits 30 seconds from the suite's end, kills the copier, says so on standard error and goes on. `run.txt`
         holds the line the suite printed, the exit record is the suite's own 0, and of the lane's processes the one
-        left behind alone remains."""
+        left behind alone remains. The wait is read between two events of the lane: the record of the suite's exit,
+        which the lane writes ahead of the wait, and the line on its standard error, a file here, which it writes
+        behind it. The two are at least the lane's 30 seconds apart, less the second a file's time may round off,
+        and under 50: the lane's shell starts no process between them, so the 20 seconds are lost on a host that
+        holds that shell off its processors for as long, and the seconds the host takes over the lines ahead of
+        the suite's end are no part of them."""
         began = time.monotonic()
         ran, evidence = self.suite_lane([("a process left behind with the suite's output open", self.LEFT_BEHIND)],
                                         bound=128)
@@ -5605,7 +5680,9 @@ class LaneCancellation(unittest.TestCase):
                          ["judge: a process holds the suite's output open 30 seconds after the suite ended; run.txt "
                           "holds what the suite printed until now"])
         self.assertGreaterEqual(spent, 30)
-        self.assertLess(spent, 50, "the lane waited longer than its 30 seconds for the copier's end")
+        waited = (self.dir / "lane.err").stat().st_mtime - (evidence / "exit.txt").stat().st_mtime
+        self.assertGreater(waited, 29, "the lane said so ahead of its 30 seconds")
+        self.assertLess(waited, 50, "the lane waited longer than its 30 seconds for the copier's end")
         printed = "a process left behind with the suite's output open: wrote\n"
         self.assertEqual((self.dir.resolve() / "read.txt").read_text(), printed)
         self.assertEqual((evidence / "run.txt").read_text(), printed)
@@ -5811,9 +5888,12 @@ class LaneCancellation(unittest.TestCase):
         """`peak-rss.py holds` gives the process that tries the hold PROBE_SECONDS, then kills it and exits 1 with
         that reason, and the lane, which gives the whole probe its own `deadline`, runs the suite unheld as where
         the kernel refuses: the reason is the lane's standard error, the summary names no hold, and a test process
-        writes the record. The trying process is an interpreter started with `-c` and the file's
-        name, and a `sitecustomize` module on `PYTHONPATH` keeps such an interpreter, and no other the lane starts,
-        from ever running its command."""
+        writes the record. The lane's standard error tells which of the two bounds ended the probe: it holds the
+        probe's own line and no line of the lane's `deadline`, which names the command it stops. The probe's bound
+        runs from the trying process's start and the lane's from the probe's, so the lane's answers first on a host
+        that takes the seconds between the two bounds to start the probe's interpreter and build its domain. The
+        trying process is an interpreter started with `-c` and the file's name, and a `sitecustomize` module on
+        `PYTHONPATH` keeps such an interpreter, and no other the lane starts, from ever running its command."""
         refusal = landlock_refusal()
         if refusal:
             self.skipTest(f"this host's kernel offers no Landlock domain that holds a directory: {refusal}")
@@ -5831,7 +5911,6 @@ class LaneCancellation(unittest.TestCase):
         self.assertEqual((ran.returncode, self.behind_the_unheld_step(ran)), (0, ""), ran.stderr)
         self.assertEqual(ran.stderr, f"peak-rss.py: a process started with {evidence} held did not end in {bound} seconds\n")
         self.assertGreaterEqual(spent, bound)
-        self.assertLess(spent, bound + 15, "the probe's own bound ended it, ahead of the lane's deadline")
         self.assertEqual(sorted(entry.name for entry in evidence.iterdir()),
                          sorted({"exit.txt", "peak-rss.txt", "run.txt", "unheld.txt", *self.LISTINGS,
                                  *(earlier.split("/")[0] for earlier in self.EARLIER)}))
@@ -6830,10 +6909,18 @@ class LaneCancellation(unittest.TestCase):
         its own file, so nothing of a batch reached the lane's output, and a job's log held no seconds to judge the
         total by. Behind each batch the lane writes the line a step writes, under the batch's stem, and behind the
         last one the line `kani-run`, the seconds since the record began beside the total. A batch's seconds are
-        its own: with the first batch taking two seconds, that batch states two or more and every later one fewer,
-        which seconds counted from the run's start are not. A batch's limit is what the total left it, so no limit
-        is above the total or above the limit before it, and the limits fall by the first batch's two seconds. The
-        run's line holds those two seconds and names the total as the lane was given it."""
+        its own: with the first batch taking two seconds, that batch states two or more, and the figures of all
+        batches together are no more than the run's. Seconds counted from the run's start are more: each batch
+        behind the first would hold the first one's two again. The run's figure holds the seconds behind the last
+        batch's line as well, so each batch's figure is also read against the batch's own interval in the run
+        record: `record remaining` takes the interval's start ahead of the lane's reading of its `SECONDS` and
+        `record batch` its end behind the batch's line, so the figure is under the interval and the one second
+        whole figures round by, and a figure counted from the run's start is not, whatever the host took behind
+        the last batch. The case compares the lane's figures with the lane's record and reads no clock, so a host
+        on which a later batch takes two seconds or more fails no sound lane. A batch's limit is
+        what the total left it, so no limit is above the total or above the limit before it, and the limits fall
+        by the first batch's two seconds. The run's line holds those two seconds and names the total as the lane
+        was given it."""
         judge = load("judge_kani", ROOT / "scripts/judge-kani.py")
         planned = judge.batches(judge.declaration(), "scheduled")
         total = 2 * measured_run("KANI")[0]
@@ -6845,7 +6932,13 @@ class LaneCancellation(unittest.TestCase):
                          step.stdout)
         seconds = [int(spent) for _, spent, _ in took]
         self.assertGreaterEqual(seconds[0], 2, "the first batch's figure holds its two seconds")
-        self.assertEqual([spent for spent in seconds[1:-1] if spent >= 2], [], "a later batch states its own seconds")
+        self.assertLessEqual(sum(seconds[:-1]), seconds[-1], "a batch states its own seconds")
+        # The record holds a start and an end in seconds since `begin`, each rounded to a millisecond.
+        recorded = json.loads((self.dir / "evidence" / judge.RUN_RECORD).read_text())["runs"]
+        self.assertEqual([entry["index"] for entry in recorded], list(range(1, len(planned) + 1)))
+        self.assertEqual([(entry["index"], spent, entry["start"], entry["end"]) for spent, entry in zip(seconds, recorded)
+                          if spent >= entry["end"] - entry["start"] + 1.001], [],
+                         "a batch states the seconds of its own interval in the run record")
         self.assertGreaterEqual(seconds[-1], 2, "the run's figure holds the first batch's two seconds")
         limits = [int(matched(r"\A(\d+)s\Z", limit, message=step.stdout).group(1)) for _, _, limit in took[:-1]]
         self.assertLessEqual(limits[0], total)
@@ -6952,7 +7045,10 @@ class LaneCancellation(unittest.TestCase):
     def test_a_stop_while_a_finished_batch_drains_leaves_no_process(self):
         """A batch's leader may exit and leave a process of its group that ignores TERM, which the lane drains for up
         to 30 seconds. A stop of the lane in that time, by the runner's SIGINT or by TERM, leaves exit 143 and no
-        process of the batch before the runner's next signal."""
+        process of the batch before the runner's next signal. That signal is the case's subject: the runner sends
+        it SIGINT_GRACE seconds behind the first, so the case keeps those seconds as its deadline. The stop's own
+        lines took 0.1 s on an idle 16-core host and 0.2 s beside 400 busy loops, and a host loses the room where
+        the lane's shell takes the 7.5 seconds to kill the group and write its exit record."""
         judge = load("judge_kani", ROOT / "scripts/judge-kani.py")
         planned = judge.batches(judge.declaration(), "scheduled")
         stub = self.dir / "kani-bin"
@@ -7006,26 +7102,43 @@ class LaneCancellation(unittest.TestCase):
                         lane.wait()
                     self.kill_tracked()
 
+    def stopped_lane(self, window, reason):
+        """Run the shell text `window`, lines of the lane that stop themselves, with a `sleep` first on the path that
+        is the host's for every argument but the one `stop_group` gives its grace, cut from scripts/rust-lane.sh.
+        For that one the stand-in does not end while the case waits: it sleeps ten times HANG. A stop that waits
+        for the grace then has not ended in HANG seconds, which fails the case with `reason`, and a stop that
+        does not wait ends once the host has run it, however long that takes: the case judges by the shell's end
+        whether a grace was sat out, and by no seconds of the stop. Return the shell's end."""
+        grace = matched(r"(?m)^  sleep (\d+) &\n  grace=\$!$", (ROOT / "scripts/rust-lane.sh").read_text()).group(1)
+        stand_in = self.dir / "grace"
+        stand_in.mkdir()
+        sleep = shlex.quote(shutil.which("sleep"))
+        (stand_in / "sleep").write_text(
+            f'#!/usr/bin/env bash\n[ "$1" != {grace} ] || exec {sleep} {10 * HANG}\nexec {sleep} "$@"\n')
+        (stand_in / "sleep").chmod(0o755)
+        try:
+            return subprocess.run(["bash", "-c", window], env=dict(self.env, PATH=f"{stand_in}:{self.env['PATH']}"),
+                                  capture_output=True, text=True, timeout=HANG, check=False)
+        except subprocess.TimeoutExpired:
+            self.fail(reason)
+
     def test_a_stop_between_a_leader_s_reap_and_its_drain_kills_the_group_at_once(self):
         """`deadline` reaps a batch's leader with `wait -n` and then drains its group; a stop right after the reap finds
         no process at the leader's ID and kills what remains of the group at once, as a stop during the drain does,
-        without waiting out a grace for an exit already reaped."""
+        without waiting out a grace for an exit already reaped. The grace is a timer that does not end while the
+        case waits, so the lane's end at 143 is the verdict on a host of any speed."""
         script = (ROOT / "scripts/rust-lane.sh").read_text()
         bodies = "".join(f"{name}() {{{script.split(f'{chr(10)}{name}() {{', 1)[1].split(chr(10) + '}' + chr(10), 1)[0]}\n}}\n"
                          for name in ("stop_group", "on_signal"))
-        # The script's `wait` stands for deadline's `wait -n`, and its TERM arrives right after that reap. The script
-        # records the time it sends the TERM, so the stop is timed from the signal, whatever the shell took to start.
+        # The script's `wait` stands for deadline's `wait -n`, and its TERM arrives right after that reap.
         window = (f"EVIDENCE={shlex.quote(str(self.dir))}\nCHILD= TIMER= STARTING=\n{bodies}trap on_signal TERM INT\n"
                   "setsid bash -c \"trap '' TERM; sleep 60 &\" &\nCHILD=$!\nwait \"$CHILD\" || true\n"
-                  "date +%s.%N > \"$EVIDENCE/sent\"\nkill -TERM $$\nsleep 60\n")
-        ran = subprocess.run(["bash", "-c", window], env=self.env, capture_output=True, text=True, timeout=90, check=False)
-        ended = time.time()
+                  "kill -TERM $$\nsleep 60\n")
+        ran = self.stopped_lane(window, "the stop waited for a leader already reaped")
         self.assertEqual(ran.returncode, 143, ran.stderr)
-        sent = float((self.dir / "sent").read_text())
         self.await_untracked()
         self.assertEqual((self.dir / "exit.txt").read_text(), "143\n")
         self.assertEqual(tracked(self.marker), [], "the group's member survived the stop")
-        self.assertLess(ended - sent, SIGINT_GRACE, "the stop waited for a leader already reaped")
 
     def test_a_stop_whose_term_ends_the_leader_ahead_of_the_wait_for_it_sits_out_no_grace(self):
         """`stop_group` sends the leader's group TERM, starts a 30-second grace and waits with `wait -n` for the
@@ -7037,23 +7150,21 @@ class LaneCancellation(unittest.TestCase):
         brings the shell to that state at the first command of `stop_group` behind the grace's start: it waits until
         the shell has reaped the leader and then has the shell read one more command string, as the trap's own
         string is read ahead of the next command. The lane ends at 143 with the interrupted exit record and no
-        process left, inside the runner's seconds and so far inside the grace, and its standard error holds no line
-        of a wait that named no job. It may hold bash's line for the grace the handler killed, which the shell
-        prints where it reads a command string ahead of the handler's wait for the grace."""
+        process left, and its standard error holds no line of a wait that named no job. The grace the handler
+        starts is a timer that does not end while the case waits, so a handler that waited for it would not end:
+        the lane's end is the verdict on a host of any speed. The standard error may hold bash's line for the
+        grace the handler killed, which the shell prints where it reads a command string ahead of the handler's
+        wait for the grace."""
         script = (ROOT / "scripts/rust-lane.sh").read_text()
         bodies = "".join(f"{name}() {{{script.split(f'{chr(10)}{name}() {{', 1)[1].split(chr(10) + '}' + chr(10), 1)[0]}\n}}\n"
                          for name in ("stop_group", "on_signal"))
         left = ('[ "${FUNCNAME[0]-}" != stop_group ] || [ -z "${grace-}" ] || '
                 '{ while kill -0 "$leader" 2>/dev/null; do :; done; eval :; }')
-        # The script records the time it sends the TERM, so the stop is timed from the signal.
         window = (f"EVIDENCE={shlex.quote(str(self.dir))}\nCHILD= TIMER= STARTING=\n{bodies}trap on_signal TERM INT\n"
                   f"setsid sleep 600 &\nCHILD=$!\nset -o functrace\ntrap {shlex.quote(left)} DEBUG\n"
-                  "date +%s.%N > \"$EVIDENCE/sent\"\nkill -TERM $$\nsleep 60\n")
-        ran = subprocess.run(["bash", "-c", window], env=self.env, capture_output=True, text=True, timeout=90, check=False)
-        ended = time.time()
+                  "kill -TERM $$\nsleep 60\n")
+        ran = self.stopped_lane(window, "the stop sat out the grace for a leader that had left")
         self.assertEqual(ran.returncode, 143, ran.stderr)
-        sent = float((self.dir / "sent").read_text())
-        self.assertLess(ended - sent, SIGINT_GRACE, "the stop sat out the grace for a leader that had left")
         self.assertNotIn("no such job", ran.stderr, "the handler waited for a process ID that named no job")
         self.await_untracked()
         self.assertEqual((self.dir / "exit.txt").read_text(), "143\n")
