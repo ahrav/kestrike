@@ -44,8 +44,9 @@ const WRAPPER: &str = "/usr/bin/env";
 const LIMIT: Duration = Duration::from_secs(60);
 /// Bash may set these variables in the environment it passes to the binary.
 const SHELL_SET: [&str; 4] = ["PWD", "OLDPWD", "SHLVL", "_"];
-/// Variables the launcher clears or sets for the build, with at least one of each class it clears.
-const CLEARED: [&str; 13] = [
+/// Variables the launcher clears or sets for the build, with at least one of each class it clears and
+/// one whose name differs by case alone from `CARGO_BUILD_JOBS`, which it keeps.
+const CLEARED: [&str; 14] = [
     "RUSTFLAGS",
     "CARGO_ENCODED_RUSTFLAGS",
     "RUSTDOCFLAGS",
@@ -57,6 +58,7 @@ const CLEARED: [&str; 13] = [
     "CARGO_PROFILE_DEV_OPT_LEVEL",
     "CARGO_BUILD_TARGET",
     "CARGO_BUILD_RUSTC",
+    "CARGO_BUILD_jobs",
     "CARGO_TARGET_DIR",
     "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS",
 ];
@@ -1542,7 +1544,8 @@ fn each_refused_state_exits_127_and_starts_no_binary() {
 /// other names, where each name is exported and empty, set and not exported, exported with no value or
 /// declared with no value, where `CARGO_BUILD_JOBS`, which the launcher neither clears nor sets, is
 /// readonly or an array, where a working variable of the check inherits the integer attribute, and in
-/// posix mode. The loop that clears the caller's prefix-class variables takes its names the same way.
+/// posix mode. The loop that clears the caller's prefix-class variables takes its names the same way and
+/// keeps the one name `CARGO_BUILD_JOBS`, whose letters it reads exactly with `nocasematch` set or unset.
 #[test]
 fn a_writable_variable_passes_the_attribute_check() {
     let tree = Tree::new(workflow_text("\n").as_bytes());
@@ -1636,13 +1639,22 @@ fn a_writable_variable_passes_the_attribute_check() {
 
     // The clearing loop holds no name in a working variable either: with a caller's variable `name` that
     // is lower case under `localvar_inherit`, or readonly, each of the caller's prefix-class variables is
-    // cleared.
+    // cleared. Each startup file of the last two rows ends the shell with exit 9 unless a `[[` comparison
+    // reads letters as the row names it, so the row runs under that setting.
     let rows = [
         (
             "a lower case name inherited",
             "shopt -s localvar_inherit 2>/dev/null\ndeclare -l name\n",
         ),
         ("a readonly name", "readonly name\n"),
+        (
+            "CARGO_BUILD_jobs with nocasematch unset",
+            "shopt -u nocasematch\n[[ a != A ]] || exit 9\n",
+        ),
+        (
+            "CARGO_BUILD_jobs with nocasematch set",
+            "shopt -s nocasematch\n[[ a == A ]] || exit 9\n",
+        ),
     ];
     for (build, (row, startup)) in (9..).zip(rows) {
         fs::write(tree.at("startup.sh"), startup).expect("the startup file is written");
@@ -1652,6 +1664,7 @@ fn a_writable_variable_passes_the_attribute_check() {
             ("CARGO_BUILD_TARGET", "caller's value"),
             ("CARGO_TARGET_DIR", "caller's value"),
             ("CARGO_BUILD_JOBS", "3"),
+            ("CARGO_BUILD_jobs", "4"),
         ];
         let output = tree.start(
             &tree.launcher(),
@@ -1677,8 +1690,8 @@ fn a_writable_variable_passes_the_attribute_check() {
         &caller,
         &["x"],
     );
-    ran("posix mode", &output, 11);
-    assert_eq!(tree.take_log(), tree.resolved(PIN, ("unset", "unset"), 11));
+    ran("posix mode", &output, 13);
+    assert_eq!(tree.take_log(), tree.resolved(PIN, ("unset", "unset"), 13));
     built_with(&tree, &caller, &rustc, WRAPPER);
 }
 

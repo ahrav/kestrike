@@ -189,10 +189,11 @@ prepare() {
   fi
 
   # The loop takes each name from the positional parameters by its number, as the attribute check does,
-  # so the name it unsets is the name bash listed.
+  # so the name it unsets is the name bash listed, and compares the one name it leaves alone with `[`,
+  # as that check does: `[` reads letters exactly where `nocasematch` is set.
   set -- "${!CARGO_PROFILE_@}" "${!CARGO_BUILD_@}" "${!CARGO_TARGET_@}"
   for ((at = 1; at <= $#; at++)); do
-    [[ ${!at} == CARGO_BUILD_JOBS ]] || unset "${!at}"
+    [ "${!at}" = CARGO_BUILD_JOBS ] || unset "${!at}"
   done
   unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS RUSTDOCFLAGS CARGO_ENCODED_RUSTDOCFLAGS RUSTDOC
   # The full name `<pin>-<host>`, which the list showed, names the toolchain directory that Cargo reads
