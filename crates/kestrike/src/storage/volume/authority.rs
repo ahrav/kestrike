@@ -146,6 +146,7 @@ pub struct ServingAuthority {
     pub(super) pending_fence: Option<super::fence::Fenced>,
     /// The warm source a restart's or takeover's record names, which the attach moves into its metadata owner.
     pub(super) warm: Option<Box<super::warm::WarmSource>>,
+    pub(super) label: crate::storage::recovery::Labeled,
     /// The activation's recorded pairs, which each [`Volume::owner_poll`] volume-record read replaces.
     pub(super) recorded: Option<Box<[Pair]>>,
     /// The count of trailing pairs of `recorded` that a Report listed under an ended attach's key; the pairs before
@@ -417,6 +418,7 @@ impl ServingAuthority {
             held: false,
             pending_fence: None,
             warm: None,
+            label: crate::storage::recovery::Labeled::Shared,
             recorded: None,
             ended_admitted: 0,
             ended_pairs: Box::new([]),
@@ -431,7 +433,7 @@ impl ServingAuthority {
         }
     }
 
-    /// The authority of a restart that reached the fencing boundary, or a takeover that reached its admission capability, with its coverage fencing: its machine starts before the boundary without a token, and the attach gate passes on the restart's FB value with no gate command, issuing the token for the pair Report #2 confirmed. The warm source the record named moves in, so the attach reads the named slot in place of the probes. The source checks restored entries against a copy of the returned fencing's coverage, so the caller keeps that fencing's coverage unchanged until the warm load's `LoadComplete` and hands it to the owner with no `hold`, `cover_begin` or `cover_page` before then; an INVALIDATE the owner receives while the readiness reads `Detached` or `Loading` refuses `Contended`, which keeps the two equal.
+    /// The authority of a restart that reached the fencing boundary, or a takeover that reached its admission capability, with its coverage fencing: its machine starts before the boundary without a token, and on a driver that states reservation limits the attach gate passes on the restart's FB value with no gate command, issuing the token for the pair Report #2 confirmed. The warm source the record named moves in, so the attach reads the named slot in place of the probes. The source checks restored entries against a copy of the returned fencing's coverage, so the caller keeps that fencing's coverage unchanged until the warm load's `LoadComplete` and hands it to the owner with no `hold`, `cover_begin` or `cover_page` before then; an INVALIDATE the owner receives while the readiness reads `Detached` or `Loading` refuses `Contended`, which keeps the two equal.
     pub fn restarted(
         bounds: Bounds,
         clock: Box<dyn ServingClock>,
@@ -461,6 +463,14 @@ impl ServingAuthority {
             ..Self::crossed(bounds, clock, session, fenced, (recorded, ended))
         };
         (authority, fencing)
+    }
+
+    pub(crate) fn labeled(self, label: crate::storage::recovery::Labeled) -> Self {
+        Self { label, ..self }
+    }
+
+    pub(crate) fn label(&self) -> crate::storage::recovery::Labeled {
+        self.label
     }
 
     /// Takes the warm source a restart or takeover named, so the attach starts cold.
