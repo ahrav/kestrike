@@ -1081,6 +1081,7 @@ fn the_owner_file_line_of_a_fixed_value_is_one_literal() {
         r#""nonce":"0000456789abcdeffedcba987654321g""#,
         r#""nonce":92162508543709200"#,
         r#""nonce":"""#,
+        r#""nonce":"00000000000000000000000000000000""#,
     ] {
         assert_eq!(
             OwnerFile::parse(&line.replace(nonce, other)),
@@ -7786,6 +7787,54 @@ fn an_owner_file_behind_a_zeroing_opens_cold_where_a_later_clean_stop_repeats_it
     stop(&mut rig, tenure).unwrap();
 }
 
+/// A failed nonce draw cuts the clean stop with `owner-nonce` before the warm-envelope charge and every write, preserving the prior state for the next warm open.
+#[test]
+fn a_clean_stop_whose_draw_fails_is_cut_with_the_owner_file_its_scope_line_and_the_authorization_as_they_stood()
+ {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let file = stopped_clean(&mut rig, dir);
+    let (device, name) = (rig.device_path.clone(), owner::entry(rig.serial()));
+    let read = |rig: &Sim<'_>| {
+        let (owner, scope, media) = kept(rig, dir);
+        ((owner, scope, state::read(&device, &name).unwrap()), media)
+    };
+    let storages = Storages::default();
+    let (warm, tenure) = opened(&mut rig, dir, &storages);
+    assert_eq!((warm.open, warm.fallback), (Opened::Warm, false));
+    let standing = read(&rig);
+    let (owner, scope, authorization) = &standing.0;
+    assert_eq!(owner, &Some(file.line()));
+    assert!(scope.is_some() && authorization.is_some());
+
+    let (mut admissions, mut draws) = (0, 0);
+    let mut admit = || {
+        admissions += 1;
+        Ok(())
+    };
+    let failing = |_: &mut [u8; 16]| {
+        draws += 1;
+        Err(crate::entropy::EntropyError::Unavailable { code: 5 })
+    };
+    let cut = owner::clean_stop_by(&mut rig, tenure, &mut admit, failing).unwrap_err();
+    assert_eq!(cut, Cut::new("owner-nonce Unavailable { code: 5 }"));
+    assert_eq!((admissions, draws), (1, 1), "no unit's admission");
+    let after = read(&rig);
+    assert_eq!(
+        after.0, standing.0,
+        "the owner file, the scope line, the authorization"
+    );
+    assert!(after.1 == standing.1, "the medium stands");
+    assert!(!rig.attached());
+
+    let storages = Storages::default();
+    let (warm, tenure) = opened(&mut rig, dir, &storages);
+    assert_eq!((warm.open, warm.fallback), (Opened::Warm, false));
+    stop(&mut rig, tenure).unwrap();
+}
+
 /// A clean stop binds the device serial to the SHA-256 of the owner line. A read-only warm tenure ending in `stop` preserves that binding for the next warm open.
 #[test]
 fn a_warm_tenure_that_only_reads_keeps_the_authorization_of_the_next_warm_open() {
@@ -8169,7 +8218,8 @@ fn both_usage_texts_state_the_device_directory_and_the_authorization_s_limits() 
         "The device directory and /var/lib stay in place for the tenure",
         "a staging directory a process left when it ended stays until the operator removes it with `rmdir /var/lib/.kestrike-cell.staging.<pid>`, or until a later process given the same ID removes it while it stands empty",
         "a file or a non-empty directory there cuts the stop (owner-authorization)",
-        "The owner line holds 128 bits drawn at that stop, so a later clean stop of the same session and checkpoint counters publishes another owner line",
+        "The owner line holds 128 bits drawn at that stop: a later clean stop draws its own 128 bits, so its owner line differs from an earlier one's unless the two draws are equal",
+        "A failed draw cuts the stop with `owner-nonce` ahead of the warm-envelope charge and of every write",
     ];
     for usage in [super::exercise::USAGE, super::inputs::USAGE] {
         let usage = folded(usage);

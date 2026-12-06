@@ -795,7 +795,7 @@ impl OwnerFile {
         };
         let activated = crate::storage::recovery::Session::is_activated(file.session);
         let agreed = file.session == file.captured.named.session;
-        (activated && agreed && file.line() == text).then_some(file)
+        (activated && agreed && file.nonce != 0 && file.line() == text).then_some(file)
     }
 }
 
@@ -1218,13 +1218,23 @@ pub(crate) fn clean_stop<'a, R: CellRig<'a>>(
     tenure: Tenure<'_, 'a, R::Disk>,
     admit: &mut dyn FnMut() -> Result<(), Cut>,
 ) -> Result<OwnerFile, Cut> {
+    clean_stop_by(rig, tenure, admit, crate::entropy::os_entropy)
+}
+
+pub(super) fn clean_stop_by<'a, R: CellRig<'a>>(
+    rig: &mut R,
+    tenure: Tenure<'_, 'a, R::Disk>,
+    admit: &mut dyn FnMut() -> Result<(), Cut>,
+    draw: impl FnOnce(&mut [u8; 16]) -> Result<(), crate::entropy::EntropyError>,
+) -> Result<OwnerFile, Cut> {
     let Tenure {
         mut volume,
         marks,
         layout,
         shape,
     } = tenure;
-    let written = checkpoint(rig, (marks.dir(), layout, &shape), &mut volume, admit);
+    let dir = (marks.dir(), layout, &shape);
+    let written = checkpoint(rig, dir, &mut volume, admit, draw);
     let shut = shut(rig, volume);
     match written {
         Ok(file) => shut.map(|()| file),
@@ -1280,6 +1290,7 @@ fn checkpoint<'a, R: CellRig<'a>>(
     (dir, layout, shape): (&Path, Layout, &Shape),
     volume: &mut RigVolume<'_, 'a, R::Disk>,
     admit: &mut dyn FnMut() -> Result<(), Cut>,
+    draw: impl FnOnce(&mut [u8; 16]) -> Result<(), crate::entropy::EntropyError>,
 ) -> Result<OwnerFile, Cut> {
     let failed = |error: std::io::Error| Cut::new(format!("owner-file {:?}", error.kind()));
     // A refusal keeps the owner file.
@@ -1309,7 +1320,7 @@ fn checkpoint<'a, R: CellRig<'a>>(
         &EngineBudget::unlimited(),
     )
     .map_err(|error| Cut::new(format!("checkpoint {error:?}")))?;
-    let nonce = crate::entropy::nonce_from(crate::entropy::os_entropy)
+    let nonce = crate::entropy::nonce_from(draw)
         .map_err(|error| Cut::new(format!("owner-nonce {error:?}")))?;
     let file = OwnerFile {
         serial: rig.serial().to_owned(),
