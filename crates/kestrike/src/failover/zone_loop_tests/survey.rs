@@ -1206,12 +1206,6 @@ fn a_flip_request_at_the_current_tenure_plans_no_step() {
     assert!(plan.steps.is_empty());
 }
 
-/// An owner entry whose attach refused a volume another build formatted (`foreign-format`) requests the active
-/// volume's retirement while it carries a serving state other than `Withdrawn` or `Closed`: the shard reads
-/// `RetirementRequested` and the plan has no step, as for a flip request. The same label on an entry whose machine
-/// withdrew with no flip request, or closed, requests nothing, as its bring-up held (STORED-FORMAT-RETIRES in
-/// `host::serve`), and so does the label on an entry with no serving state, which no serving machine stands behind.
-/// An entry of `unsupported`, a root whose version field was damaged, requests nothing.
 #[test]
 fn a_foreign_format_owner_entry_requests_the_retirement_and_plans_no_step() {
     use crate::failover::report::Metadata;
@@ -1246,6 +1240,52 @@ fn a_foreign_format_owner_entry_requests_the_retirement_and_plans_no_step() {
         );
         if retires {
             assert!(plan.steps.is_empty());
+        }
+    }
+}
+
+#[test]
+fn a_foreign_format_owner_entry_of_a_single_reach_shard_requests_no_retirement() {
+    use crate::failover::records::Reach;
+    use crate::failover::report::Metadata;
+    use crate::failover::serving::State;
+    let retirement = (
+        ShardState::RetirementRequested,
+        Some(Blocker::RetirementRequested),
+    );
+    for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
+        for serving in [
+            State::PreBoundary,
+            State::Recovering,
+            State::Serving,
+            State::Withdrawn,
+            State::Closed,
+        ] {
+            let stands = !matches!(serving, State::Withdrawn | State::Closed);
+            for flip in [false, true] {
+                let mut scene = Scene::standby_needs(1);
+                scene.shards[0].record.reach = reach;
+                scene.shards[0].entries = vec![owner_entry(1, |entry| {
+                    entry.metadata = Some(Metadata::ForeignFormat);
+                    entry.serving = Some(serving);
+                    entry.flip = flip;
+                })];
+                let plan = scene.plan();
+                let state = state_of(&plan, 1);
+                let requested = (reach == Reach::Shared && stands) || flip;
+                let signals = (
+                    state.0 == ShardState::RetirementRequested,
+                    state.1 == Some(Blocker::RetirementRequested),
+                );
+                assert_eq!(
+                    signals,
+                    (requested, requested),
+                    "{reach:?} {serving:?} flip {flip}: the state and the blocker both read the request or neither does: {state:?}"
+                );
+                if state == retirement {
+                    assert!(plan.steps.is_empty(), "{reach:?} {serving:?} flip {flip}");
+                }
+            }
         }
     }
 }
