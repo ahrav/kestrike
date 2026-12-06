@@ -718,3 +718,101 @@ fn the_blank_between_two_words_is_each_code_point_the_interpreter_reads_as_one()
         .collect();
     assert_eq!(&Value::Array(found), member(&RECORDED, "blanks"));
 }
+
+/// The page reads a closed anchor and a line end as written and the escape and the character reference
+/// beside them decoded. An anchor whose `id` holds a percent escape or a backslash, or whose tag holds
+/// a tab, shows nothing, and a lone carriage return ends a line, so the words of a risky class join
+/// over both where a backslash or a character reference stands in the name behind them. Each text
+/// stands behind the mild header of the row `the mild header over plain text` and reads risky, and the
+/// entry of that runbook then needs a live rung, as the carried row of the quoted paragraph records.
+/// The last text holds its anchor in capitals and reads marked.
+#[test]
+fn the_words_of_a_risky_class_join_over_an_anchor_and_a_line_end_as_written() {
+    let rows = documents_support::rows(&RECORDED);
+    let mild = rows
+        .iter()
+        .find(|row| row.used == "stated_effect" && row.name == "the mild header over plain text")
+        .expect("the mild header is recorded")
+        .input;
+    assert_eq!(stated_effect(mild).expect("it reads"), Some(Effect::Mild));
+    let quoted = format!("{mild}\n> Step 1: Effect is HIGH\n> BLAST RADIUS.\n");
+    let carried = listed_in("carried")
+        .iter()
+        .map(object)
+        .find(|record| {
+            texted(member(record, "use")) == "live_rungs"
+                && object(member(object(member(record, "arrangement")), "texts"))
+                    .iter()
+                    .any(|(_, text)| texted(text) == quoted)
+        })
+        .expect("the quoted paragraph is carried");
+    let arrangement = object(member(carried, "arrangement"));
+    let entries = array(member(arrangement, "entries"));
+    let alarms = object(member(arrangement, "alarms"));
+    let (path, _) = object(member(arrangement, "texts"))
+        .iter()
+        .next()
+        .expect("the arrangement holds one text");
+    let mut bodies: Vec<String> = [
+        "Step 1: Effect is HIGH\n<a id=\"step%221\"></a>BLAST\\-RADIUS.\n",
+        "Step 1: Effect is HIGH\n<a\tid=\"step-1\"></a>BLAST\\-RADIUS.\n",
+        "Step 1: Effect is HIGH\n<a id=\"\\\\\"></a>BLAST\\-RADIUS.\n",
+        "Step 1: Effect is HIGH\n<a id=\"step%221\"></a>&#66;LAST RADIUS.\n",
+    ]
+    .iter()
+    .map(|text| format!("{mild}\n{text}"))
+    .collect();
+    for ending in ["\r", "\r\n"] {
+        bodies.push(
+            format!("{mild}\n> Step 1: Effect is HIGH\n> BLAST\\-RADIUS.\n").replace('\n', ending),
+        );
+    }
+    for body in bodies {
+        assert_eq!(
+            stated_effect(&body).expect("it reads"),
+            Some(Effect::Risky),
+            "{body:?}"
+        );
+        let texts = BTreeMap::from([(path.clone(), body.clone())]);
+        let found = live_rungs(entries, &texts, Some(alarms)).map(needs);
+        assert_eq!(
+            &found.expect("the rungs read"),
+            member(carried, "result"),
+            "{body:?}"
+        );
+    }
+    // The third reading settles a closed anchor as its pattern writes it, in lower case, where the
+    // words' own pattern reads an anchor in any case. An anchor in capitals whose `id` holds a percent
+    // escape therefore stays standing in that reading, its escape decodes to a character that closes
+    // no anchor, and the words do not join: the text reads as a mild header over markup.
+    let capitals =
+        format!("{mild}\nStep 1: Effect is HIGH\n<A ID=\"step%221\"></A>BLAST\\-RADIUS.\n");
+    assert_eq!(
+        stated_effect(&capitals).expect("it reads"),
+        Some(Effect::Marked)
+    );
+}
+
+/// Behind the mild header of the row `the mild header over plain text`, a line whose two readings of
+/// a code span differ in plain form reads marked: an anchor behind a span that leads its line, which
+/// leads the line only with the span taken out, and two brackets that a span parts, which form a
+/// link only with the span taken out. The script reads the second line mild; here it reads marked,
+/// as it did with the span's two sides joined.
+#[test]
+fn a_line_whose_two_readings_differ_reads_marked_under_a_mild_header() {
+    let rows = documents_support::rows(&RECORDED);
+    let mild = rows
+        .iter()
+        .find(|row| row.used == "stated_effect" && row.name == "the mild header over plain text")
+        .expect("the mild header is recorded")
+        .input;
+    for text in [
+        "`IRRE`<a id=\"x\"></a>VERSIBLE\n",
+        "Read [the note]`<dir>`[again] now.\n",
+    ] {
+        let found = stated_effect(&format!("{mild}\n{text}")).expect("it reads");
+        assert_eq!(found, Some(Effect::Marked), "{text:?}");
+    }
+    let found = stated_effect(&format!("{mild}\nRead [the note] and `<dir>` now.\n"));
+    assert_eq!(found.expect("it reads"), Some(Effect::Mild));
+}

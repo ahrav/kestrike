@@ -1088,9 +1088,8 @@ pub(crate) const PLANE_REPAIR: &str =
 pub(crate) const UNSCRIPTED: &str = "a dependency-fault run holds a store window or a control-plane outage that its script does not fire; or in the drawn cycles its logged rounds or its installed episodes are not its root's draw, or it holds no window for a store window or a control-plane outage its drawn rounds define";
 pub(crate) const UNPLANNED: &str = "a reconciler tick's steps are not the outcome rows of its reconciler and round in plan order, a tick that did not actuate holds a step or a row, an outcome row stands outside a tick, or the reconcilers' log counts other reservations or census releases than its outcome rows that advanced";
 pub(crate) const TICKED_TWICE: &str = "a reconciler logs two ticks in one round";
-pub(crate) const STRAY_TICK: &str =
-    "a logged tick names an actor that is no reconciler's of the report's shape";
-pub(crate) const SHARD_ROWS: &str = "a report's shard rows are not one for each shard of its shape in shard order, or the settled rows of a run whose reconcilers run are not one for each shard row";
+pub(crate) const STRAY_TICK: &str = "a logged tick names an actor that is no reconciler's of the report's shape, or another zone than that reconciler's";
+pub(crate) const SHARD_ROWS: &str = "a report's shard rows are not one for each shard of its shape in shard order, or the settled rows of a run whose reconcilers run are not one for each shard row, or an unknown-reply run that faulted the duty shard holds no row of it";
 pub(crate) const UNFIRED: &str = "a dependency-fault window fired in another round than the driver logged its episode's trigger holding";
 
 /// The most requests one count row of a report holds. A run sends far fewer, and the judgments' sums of rows at or
@@ -1984,15 +1983,22 @@ pub(super) fn unplanned(report: &super::Report) -> Option<Verdict> {
 }
 
 /// The failure, by [`STRAY_TICK`], of a run whose log holds a tick under an actor that is no reconciler's of the
-/// report's shape ([`loop_zone`]): a host's actor, or an actor past the shape's last reconciler. The fleet logs a
-/// tick under the actor of the reconciler that surveyed (`Fleet::ticked`), so such a row stands in an altered report
-/// alone. No bound grants it a request and no witness credits it as a tick of a zone's loop, so without this rule
-/// it passed every judgment.
+/// report's shape ([`loop_zone`]), a host's actor or an actor past the shape's last reconciler, or a tick under a
+/// reconciler's actor that names another zone than that reconciler's. The fleet logs a tick under the actor and the
+/// zone of the reconciler that surveyed (`Fleet::ticked`), so such a row stands in an altered report alone. No bound
+/// grants a tick under an actor of no reconciler a request and no witness credits it as a tick of a zone's loop, so
+/// without this rule it passed every judgment. A control-plane outage's contract reads the steps of the ticks that
+/// name its zone (`plane_verdict`), and a store window alone holds a tick to its reconciler's zone ([`scoped`]), so
+/// without this rule a step that an outage forbids its zone's loop passed every judgment in a tick of that loop
+/// that names another zone.
 fn stray_tick(report: &super::Report) -> Option<Verdict> {
     let shape = &report.config.shape;
     let mut ticks = report.degraded.ticks.iter();
-    let stray = ticks.find(|tick| loop_zone(shape, tick.actor).is_none())?;
-    let at = format!("round {} actor {}", stray.round, stray.actor);
+    let stray = ticks.find(|tick| loop_zone(shape, tick.actor) != Some(tick.zone))?;
+    let at = format!(
+        "round {} actor {} zone {}",
+        stray.round, stray.actor, stray.zone
+    );
     Some(fail(STRAY_TICK, at))
 }
 
@@ -2468,9 +2474,9 @@ fn window_verdict(
 /// scenario's host window (`enroll_verdict`); ticks of one round and actor whose steps, in log order, are not that
 /// round's and actor's outcome rows, an outcome row outside a tick, or a count of reservations or census releases
 /// other than the rows that advanced, by [`UNPLANNED`] ([`unplanned`]); behind those judgments, a tick under an
-/// actor that is no reconciler's of the shape, by [`STRAY_TICK`] ([`stray_tick`]), then a second tick of one round
-/// and reconciler, by [`TICKED_TWICE`] ([`twice_ticked`]); and a shard that did not end served with an enrolled
-/// standby
+/// actor that is no reconciler's of the shape, or that names another zone than its reconciler's, by [`STRAY_TICK`]
+/// ([`stray_tick`]), then a second tick of one round and reconciler, by [`TICKED_TWICE`] ([`twice_ticked`]); and a
+/// shard that did not end served with an enrolled standby
 /// and carries no `VolumeImpaired` or `CorrelatedHold` blocker, by [`UNRECOVERED`], or carries one of the two while
 /// the report's volume log, or its script and receipts (`Report::end_faults`), hold its fault not in force
 /// ([`in_force`]), by [`UNEXCUSED`], the first such shard in the report's order ([`unserved`]). The request bound is
@@ -5734,6 +5740,9 @@ pub(crate) fn successive_verdict(report: &super::Report) -> Option<Verdict> {
 /// ends under another owner, and the record of each of them ends naming H0 in no role.
 /// A read the returning cell's witnesses count, the losing takeover's of the shard's record and each wait's of the
 /// volume record and of its shard's record, is one no outage stopped: its row counts more reads than stopped requests.
+/// The returning cell's two return witnesses and the third-host cell's witness read the owner and the standby that
+/// s2's row seeds, and are unreached in a report that holds no row at s2's place. [`successive_verdict`] fails
+/// such a report, by its minted rule where no rule ahead of it does.
 pub(crate) fn successive_witnesses(
     report: &super::Report,
     cell: super::successive::Cell,
@@ -5748,7 +5757,12 @@ pub(crate) fn successive_witnesses(
     let incarnations = &report.degraded.restarts.incarnations;
     let shard = super::hosts::TAKEN as u32 + 1;
     let tenure = |of: &super::restarting::Incarnation| matches!(of.ending, Ending::Tenure { .. });
-    let old = report.shards[super::hosts::TAKEN].owner.get();
+    // The hosts s2's row seeds as its owner and its standby. A report that holds no row at s2's place seeds
+    // neither, and no host equals one of them: the returning cell's two return witnesses and the third-host cell's
+    // witness each require a host that does, and stay unreached.
+    let seeded = report.shards.get(super::hosts::TAKEN);
+    let old = seeded.map(|row| row.owner.get());
+    let standby = seeded.map(|row| row.standby.get());
     // Whether incarnation `of`'s reply to its read of its shard's record is the version `bump` wrote, the write of
     // the incarnation that returned `target` by one bump: the reply's store version is the one the store acknowledged
     // that write at (`Incarnation::wrote_version`), that version is the first of the history at `target`, and the
@@ -5893,7 +5907,6 @@ pub(crate) fn successive_witnesses(
             let actor = super::restarting::owner_actor(super::hosts::TAKER);
             // The store outage healed and its first recovery window closed, so the run judged both of its spans.
             let closed = (healed(&report.degraded), FAULT_HEALED);
-            let standby = report.shards[super::hosts::TAKEN].standby.get();
             let window = (report.degraded.windows.iter()).find(|window| {
                 window.reach.holds(actor) && window.action == super::faults::Action::Outage
             });
@@ -5916,7 +5929,7 @@ pub(crate) fn successive_witnesses(
                 let requested = (of.sent.iter()).any(|(_, sent)| sent.reads > 0 || sent.writes > 0);
                 let sent = requested && stopped;
                 let silent = of.commands.is_empty() && of.ending == unswapped;
-                let taker = of.takeover && of.actor == actor && of.host == standby;
+                let taker = of.takeover && of.actor == actor && Some(of.host) == standby;
                 taker && inside && sent && silent
             };
             // The log holds the incarnations in the order their recoveries returned: the refused takeover stands
@@ -5934,7 +5947,7 @@ pub(crate) fn successive_witnesses(
                 // and that returned no tenure, which the loser rule judges. An entry before the restart is a
                 // takeover that returned before the bump, so it read no version the bump wrote.
                 let lost = incarnations[at + 1..].iter().any(|of| {
-                    let taker = of.takeover && of.host == standby;
+                    let taker = of.takeover && Some(of.host) == standby;
                     // A read the outage stopped returned no record: the row of s2's record counts more reads than
                     // stopped requests.
                     let read = (of.sent.iter()).any(|(key, sent)| {
@@ -5946,7 +5959,7 @@ pub(crate) fn successive_witnesses(
                     let after = of.round >= restart.round;
                     of.shard == restart.shard && taker && after && !tenure(of) && seen
                 });
-                let own = restart.shard == shard && restart.host == old && !restart.takeover;
+                let own = restart.shard == shard && Some(restart.host) == old && !restart.takeover;
                 own && bumped.is_some() && refused && lost
             });
             // Every restart of H0 that returned no tenure waits as an unnamed host with no command, and H0 so
@@ -5954,7 +5967,7 @@ pub(crate) fn successive_witnesses(
             // whose record history ends with another owner. Each wait read the volume record and its shard's
             // record, the role read that found H0 unnamed.
             let waited: Vec<_> = (incarnations.iter())
-                .filter(|of| of.host == old && !of.takeover && !tenure(of))
+                .filter(|of| Some(of.host) == old && !of.takeover && !tenure(of))
                 .collect();
             let restarted: BTreeSet<u32> = waited.iter().map(|of| of.shard).collect();
             // The last version of shard `shard`'s record.
@@ -5964,15 +5977,15 @@ pub(crate) fn successive_witnesses(
                 versions.and_then(|(_, versions)| versions.last())
             };
             let taken: BTreeSet<u32> = (report.shards.iter())
-                .filter(|cell| cell.owner.get() == old)
+                .filter(|cell| Some(cell.owner.get()) == old)
                 .map(|cell| cell.placement.shard.get())
-                .filter(|shard| end_of(*shard).is_some_and(|last| last.owner.get() != old))
+                .filter(|shard| end_of(*shard).is_some_and(|last| Some(last.owner.get()) != old))
                 .collect();
             // The record of each of those shards ends naming H0 in no role, as each wait's reply does: its last
             // version names H0 neither owner nor standby.
             let named = taken.iter().any(|shard| {
                 let standby = end_of(*shard).and_then(|last| last.standby);
-                standby.map(|host| host.get()) == Some(old)
+                standby.is_some_and(|host| Some(host.get()) == old)
             });
             // Each wait's own read of its shard's record returned the version, at the store version the store
             // acknowledged its write at, that a takeover of its shard on another host wrote by one bump through the
@@ -5994,7 +6007,7 @@ pub(crate) fn successive_witnesses(
                             && taker.round <= of.round;
                         taker.shard == of.shard
                             && taker.takeover
-                            && taker.host != old
+                            && Some(taker.host) != old
                             && bound
                             && admitted
                             && read
@@ -6011,7 +6024,7 @@ pub(crate) fn successive_witnesses(
                     // The record the wait's read returned names H0 in no role.
                     let unnamed = of.replied.is_some_and(|found| {
                         let standby = found.standby.map(|host| host.get());
-                        found.owner.get() != old && standby != Some(old)
+                        Some(found.owner.get()) != old && standby != old
                     });
                     let waits = of.ending == Ending::Unnamed && of.commands.is_empty();
                     committed && role && unnamed && waits
@@ -6056,11 +6069,12 @@ pub(crate) fn successive_witnesses(
                     bumped_once(of, stopped_commands(true)).map(|(tenure, _)| (tenure, of.host))
                 })
                 .collect();
-            let standby = report.shards[super::hosts::TAKEN].standby.get();
             let distinct: BTreeSet<u64> = activated.iter().map(|(_, host)| *host).collect();
             let succession = activated.first().copied() == seeded_boot(report)
                 && activated.get(1..) == Some(&taken[..])
-                && taken.first().is_some_and(|(_, host)| *host == standby);
+                && taken
+                    .first()
+                    .is_some_and(|(_, host)| Some(*host) == standby);
             // The script's second episode, the crash of the first successor's host, fired no earlier than the round
             // of the first takeover that served and no later than the round of the second.
             let mut serving = (incarnations.iter()).filter(|of| {
