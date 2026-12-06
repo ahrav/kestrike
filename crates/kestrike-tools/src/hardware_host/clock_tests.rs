@@ -1,8 +1,10 @@
-use std::process::Command;
+use std::io::{self, Write};
+use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::{Clocks, System};
+use crate::hardware_host::probe::{chosen, role};
 
 /// The monotonic reading advances at least as far as a sleep between two readings, and no further than
 /// the time `Instant` counts around them.
@@ -31,18 +33,39 @@ fn the_wall_reading_is_seconds_since_the_epoch() {
     assert!(before.as_secs_f64() - 1e-6 <= wall && wall <= after.as_secs_f64() + 1e-6);
 }
 
-/// A reading of `time.monotonic_ns()` in a child Python, which shares the test's time namespace, lies
-/// between two readings taken around the child, so the child and the test read one clock.
+/// The role reads `CLOCK_MONOTONIC` through `clock_gettime` and writes the reading to standard
+/// error in whole nanoseconds.
+#[test]
+fn monotonic_role() {
+    if chosen("hardware_host::clock::tests::monotonic_role").is_none() {
+        return;
+    }
+    let mut now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `now` is a valid, writable `timespec` that outlives the call, and `clock_gettime`
+    // writes only that struct.
+    let read = unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) };
+    assert_eq!(read, 0, "clock_gettime: {}", io::Error::last_os_error());
+    let reading = i128::from(now.tv_sec) * 1_000_000_000 + i128::from(now.tv_nsec);
+    let written = io::stderr().write_all(reading.to_string().as_bytes());
+    written.expect("the reading is written");
+}
+
+/// The child reads `CLOCK_MONOTONIC` through `clock_gettime` in the test's time namespace. The
+/// test brackets the child's reading with `System.monotonic_ns()` readings to check that both
+/// processes read the same clock. The test passes `/` to satisfy the role's admission
+/// requirement.
 #[test]
 fn the_monotonic_reading_is_the_clock_other_processes_read() {
+    let role_case = "hardware_host::clock::tests::monotonic_role";
+    let (mut command, _start) = role(role_case, Path::new("/"));
     let before = System.monotonic_ns().expect("the clock reads");
-    let output = Command::new("/usr/bin/python3")
-        .args(["-c", "import time; print(time.monotonic_ns())"])
-        .output()
-        .expect("python3 starts");
+    let output = command.output().expect("the role starts");
     let after = System.monotonic_ns().expect("the clock reads");
     assert!(output.status.success());
-    let child: u64 = String::from_utf8(output.stdout)
+    let child: u64 = String::from_utf8(output.stderr)
         .expect("UTF-8")
         .trim()
         .parse()
