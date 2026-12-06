@@ -245,17 +245,18 @@ records what the host holds now and prescribes no act: this guide holds no mutat
     malformed pair, a deadline that reaches the whole-second clamp, or a backward step between the writer's clock
     and this host's, where the reading's latest bound lies below the earliest bound the pair was written from. A
     pair with no portable deadline and an entry the coverage excludes are left out of the load and refuse
-    nothing. A pair whose deadline lies at or below the reading's earliest bound, less one second on a stepped
-    scale, reads finally expired: the load leaves its entry out, and it refuses nothing. Every other pair whose
-    deadline reads expired is kept as an expired member at the whole second of the load's monotonic sample, and
-    where that second reaches the `u32::MAX` clamp recovery withholds the pair as an overflow, which refuses the
-    load; that second lies about 136 years into the host's monotonic clock. The three reads can pass on such a
-    host, and the cause can lie on the host that formed the pair: the host that wrote the checkpoint; an earlier
-    host of the retained state's lineage, since a warm install carries a pair into the next checkpoint unchanged;
-    or a host that wrote a retained suffix, since a suffix insert carries a pair of its own and the warm load
-    converts it too. So the escalation names the checkpoint's writer, that lineage and each writer of the
-    retained suffixes as the deployment's records give them, or carries the words that they hold none or cannot
-    be read.
+    nothing. Of the pairs the conversion reads expired, one whose deadline lies at or below the reading's
+    earliest bound, less one second on a stepped scale, reads finally expired: the load leaves its entry out, and
+    it refuses nothing; a malformed pair is refused ahead of that verdict, whatever its deadline. Every other
+    pair the conversion reads expired is kept as an expired member at the whole second of the load's monotonic
+    sample, and where that second reaches the `u32::MAX` clamp recovery withholds the pair as an overflow, which
+    refuses the load; that second lies about 136 years into the host's monotonic clock. The three reads can pass
+    on such a host, and the cause can lie on the host that formed the pair: the host that wrote the checkpoint;
+    an earlier host of the retained state's lineage, since a warm install carries a pair into the next checkpoint
+    unchanged; or a host that wrote a retained suffix, since a suffix insert carries a pair of its own and the
+    warm load converts it too. So the escalation names the checkpoint's writer, that lineage and each writer of
+    the retained suffixes as the deployment's records give them, or carries the words that they hold none or
+    cannot be read.
 
   These reads show the host as it stands now and nothing of the reading the refused process took, so a read
   that passes rules out no clock cause: the clock's causes stay candidates beside the label's other causes, and
