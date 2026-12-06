@@ -811,16 +811,18 @@ impl Host {
     /// # Errors
     ///
     /// `leader_network` returns `Unverifiable("route")` if the namespace
-    /// identities differ, a mount [covers](Self::shown) either file, or
-    /// `fs::metadata` fails for either file.
-    fn leader_network(&self) -> Result<(), EniError> {
+    /// identities differ, a mount [covers](Self::shown) either `ns`
+    /// directory, or `fs::metadata` fails for either file.
+    pub(super) fn leader_network(&self) -> Result<(), EniError> {
         use std::os::unix::fs::MetadataExt;
         let namespaces = || -> io::Result<bool> {
             let text = self.mount_table()?;
             let mounts = Mounts::of(&text, self)?;
             let named = |task: &str| {
-                let link = self.proc.join(task).join("ns/net");
-                let meta = self.shown(&mounts, &link).and_then(fs::metadata)?;
+                // A namespace file links outside `proc`, so `shown` checks
+                // its directory.
+                let directory = self.proc.join(task).join("ns");
+                let meta = fs::metadata(self.shown(&mounts, &directory)?.join("net"))?;
                 Ok::<_, io::Error>((meta.dev(), meta.ino()))
             };
             Ok(named("thread-self")? == named("self")?)

@@ -2,9 +2,20 @@
 //! `proc/thread-self/net`.
 
 use std::fs;
+use std::thread;
+use std::time::Duration;
 
 use super::eni::EniError;
 use super::fixture::{ENI, FakeKernel, FakeMetadata, Fixture, NET_DEV_HEADER};
+use super::host::Host;
+use crate::exact_child;
+
+const CHILD_DEADLINE: Duration = Duration::from_secs(60);
+const NO_USER_NAMESPACE: i32 = 3;
+const NO_ID_MAP: i32 = 4;
+const NO_NETWORK_NAMESPACE: i32 = 5;
+const SHARED_REFUSED: i32 = 6;
+const SPLIT_ADMITTED: i32 = 7;
 
 /// Separate copies let tests change a table in one proc view while
 /// preserving its contents in the other.
@@ -181,5 +192,71 @@ fn a_thread_in_another_network_namespace_than_its_leader_refuses() {
         resolved(&fixture),
         Err(EniError::Unverifiable("route")),
         "the thread's namespace file is absent"
+    );
+}
+
+fn live_namespaces() -> i32 {
+    if Host::system().leader_network() != Ok(()) {
+        return SHARED_REFUSED;
+    }
+    // SAFETY: both calls read this process's credentials.
+    let (user, group) = unsafe { (libc::geteuid(), libc::getegid()) };
+    // SAFETY: `unshare` takes its flags by value, and the forked copy has
+    // one thread.
+    if unsafe { libc::unshare(libc::CLONE_NEWUSER) } != 0 {
+        return NO_USER_NAMESPACE;
+    }
+    let mapped = fs::write("/proc/self/setgroups", "deny").is_ok()
+        && fs::write("/proc/self/uid_map", format!("0 {user} 1")).is_ok()
+        && fs::write("/proc/self/gid_map", format!("0 {group} 1")).is_ok();
+    if !mapped {
+        return NO_ID_MAP;
+    }
+    let on_thread = || {
+        // SAFETY: `unshare` takes its flags by value.
+        if unsafe { libc::unshare(libc::CLONE_NEWNET) } != 0 {
+            return NO_NETWORK_NAMESPACE;
+        }
+        match Host::system().leader_network() {
+            Err(EniError::Unverifiable("route")) => 0,
+            _ => SPLIT_ADMITTED,
+        }
+    };
+    thread::scope(|scope| scope.spawn(on_thread).join()).unwrap_or(101)
+}
+
+#[test]
+fn the_running_host_s_namespace_files_tell_a_thread_in_its_own_network_namespace() {
+    exact_child::run(
+        "bind::eni_thread_view_tests::the_running_host_s_namespace_files_tell_a_thread_in_its_own_network_namespace",
+        CHILD_DEADLINE,
+        || {
+            let copy = unsafe { libc::fork() };
+            assert!(copy >= 0, "fork failed");
+            if copy == 0 {
+                let code = std::panic::catch_unwind(live_namespaces);
+                // SAFETY: `_exit` ends the copy before the harness's exit
+                // handlers run.
+                unsafe { libc::_exit(code.unwrap_or(101)) };
+            }
+            let mut status = 0;
+            // SAFETY: `status` is a valid, writable `c_int`, and `copy` is
+            // this process's child.
+            assert_eq!(unsafe { libc::waitpid(copy, &mut status, 0) }, copy);
+            assert!(libc::WIFEXITED(status), "the copy ended by a signal");
+            match libc::WEXITSTATUS(status) {
+                0 => {}
+                NO_USER_NAMESPACE => panic!("unshare(CLONE_NEWUSER) refused on this host"),
+                NO_ID_MAP => panic!("the writes of setgroups, uid_map and gid_map were refused"),
+                NO_NETWORK_NAMESPACE => panic!("unshare(CLONE_NEWNET) refused on the thread"),
+                SHARED_REFUSED => panic!(
+                    "a thread in its leader's network namespace is refused on the running host"
+                ),
+                SPLIT_ADMITTED => panic!(
+                    "a thread in a network namespace of its own is admitted on the running host"
+                ),
+                code => panic!("the copy exited {code}"),
+            }
+        },
     );
 }
