@@ -751,7 +751,7 @@
    "in": ["`must run in the host's user namespace`, `must hold CAP_SYS_PTRACE` or `must hold CAP_SYS_ADMIN or CAP_CHECKPOINT_RESTORE`, take the required access",
           "For a line on the mount table (`cannot read the mount table`, `the mount table must name /proc once, as procfs`, `/proc must be mounted without hidepid`, `the mount table must name /sys once, as sysfs`, or `no mount may stand at or inside a process's directory or the block, class or devices tree of /sys`), the shell does not show the host's own `/proc` and `/sys`",
           "A line that ends `Permission denied` or `Operation not permitted` is a refusal of the kernel that the script's tests do not name",
-          "A holder that was stopped counts as gone once its `/proc/PID` is gone or its `status` there reads a zombie",
+          "A holder that was stopped counts as gone once its `/proc/PID` is gone, or its `status` there reads a zombie (`State:` with `Z`) and `Threads:` 1: until then it can still hold the namespace open, a zombie leader whose other threads run included.",
           "Do not bind on an exit 2."]},
   {"case": "a_committed_bind_runbook_states_the_precondition_its_read_and_what_a_miss_costs",
    "document": "docs/runbooks/failover/RB-bind-volume.md",
