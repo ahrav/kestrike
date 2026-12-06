@@ -3355,8 +3355,7 @@ fn answer_reads(path: &std::path::Path, first: &'static [u8]) -> std::thread::Jo
     })
 }
 
-/// Names the scratch base of the release case's child in that child's environment. Only that child's command sets
-/// it.
+/// `RELEASE_BASE` names the scratch base of a child started by [`one_test_child_polled`].
 const RELEASE_BASE: &str = "KESTRIKE_RELEASE_CASE_BASE";
 
 /// [`REAP`] bounds how long [`one_test_child`] waits for the child's exit status after calling `kill`, even if
@@ -3425,7 +3424,7 @@ fn one_test_child_polled(
                     "stalled: killed at its deadline of {deadline:?} and reaped"
                 )),
                 unreaped => panic!(
-                    "{id}: child {} is not reaped {reap:?} after its kill ({killed:?}): {unreaped:?}; the cleanup could not be completed and {} stays",
+                    "{id}: child {} is not reaped: after its kill ({killed:?}) the wait bounded by {reap:?} returned {unreaped:?}; the cleanup could not be completed and {} stays",
                     child.id(),
                     base.display()
                 ),
@@ -3494,7 +3493,14 @@ fn child_or_parent(
     }
     assert_exited_children_wait();
     let base = crate::scratch::own_dir(&std::env::temp_dir(), prefix, 0o700);
-    let verdict = parent(&base);
+    let verdict = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| parent(&base)))
+        .unwrap_or_else(|payload| {
+            eprintln!(
+                "{id}: the parent side panicked and {} stays",
+                base.display()
+            );
+            std::panic::resume_unwind(payload)
+        });
     let removed = fs::remove_dir_all(&base);
     if let Err(failure) = verdict {
         panic!(
@@ -3503,6 +3509,30 @@ fn child_or_parent(
         )
     }
     removed.unwrap_or_else(|error| panic!("{id}: remove {}: {error}", base.display()));
+}
+
+#[test]
+fn child_or_parent_keeps_the_base_of_a_parent_side_that_panics() {
+    let id = "bind::binder_tests::child_or_parent_keeps_the_base_of_a_parent_side_that_panics";
+    let own = format!("{id}: the parent side's own panic");
+    let mut seen = None;
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        child_or_parent(
+            id,
+            "supervision-case",
+            |_| panic!("{id}: the child side ran in the parent"),
+            |base| {
+                seen = Some(base.to_path_buf());
+                panic!("{own}")
+            },
+        );
+    }));
+    let base = seen.expect("the parent side ran");
+    let kept = base.is_dir();
+    let removed = fs::remove_dir_all(&base);
+    assert_eq!(panic_text(caught), own);
+    assert!(kept, "child_or_parent removed {}", base.display());
+    removed.unwrap_or_else(|error| panic!("remove {}: {error}", base.display()));
 }
 
 #[test]
@@ -3557,16 +3587,39 @@ const LEFT_CHILD_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 const LEFT_CHILD_POLL: std::time::Duration = std::time::Duration::from_millis(10);
 
-fn supervision_case(id: &str, child: impl FnOnce(), parent: impl FnOnce(&Path)) {
+fn supervision_case(id: &str, child: impl FnOnce(&Path), parent: impl FnOnce(&Path)) {
     let parent = |base: &Path| {
         parent(base);
         Ok(())
     };
-    child_or_parent(id, "supervision-case", |_| child(), parent);
+    child_or_parent(id, "supervision-case", child, parent);
 }
 
-fn sleep_past_the_deadline() {
+fn sleep_past_the_deadline(_: &Path) {
     std::thread::sleep(std::time::Duration::from_secs(60));
+}
+
+/// The failed-wait case's child returns once its parent has made `released` under `base`, so a kill the supervision
+/// sent on its failed wait would reach a running child.
+fn return_once_released(base: &Path) {
+    let until = std::time::Instant::now() + LEFT_CHILD_WAIT;
+    while !base.join("released").exists() {
+        assert!(
+            std::time::Instant::now() < until,
+            "the parent made no release within {LEFT_CHILD_WAIT:?}"
+        );
+        std::thread::sleep(LEFT_CHILD_POLL);
+    }
+}
+
+fn outcome_text<T: std::fmt::Debug>(caught: &std::thread::Result<T>) -> String {
+    match caught {
+        Ok(returned) => format!("returned {returned:?}"),
+        Err(payload) => payload.downcast_ref::<String>().map_or_else(
+            || "panicked with no text".to_owned(),
+            |text| format!("panicked: {text}"),
+        ),
+    }
 }
 
 fn panic_text<T: std::fmt::Debug>(caught: std::thread::Result<T>) -> String {
@@ -3579,6 +3632,7 @@ fn panic_text<T: std::fmt::Debug>(caught: std::thread::Result<T>) -> String {
     }
 }
 
+/// `pid` names an unreaped child of this process that no other code waits for.
 fn reap_left(pid: u32) -> std::process::ExitStatus {
     use std::os::unix::process::ExitStatusExt;
     let pid = libc::pid_t::try_from(pid).expect("a process ID fits pid_t");
@@ -3645,42 +3699,45 @@ fn the_release_case_supervision_returns_a_stall_behind_a_kill_and_a_reap() {
 #[test]
 fn the_release_case_supervision_panics_with_the_child_and_the_base_on_a_failed_first_wait() {
     let id = "bind::binder_tests::the_release_case_supervision_panics_with_the_child_and_the_base_on_a_failed_first_wait";
-    supervision_case(
-        id,
-        || (),
-        |base| {
-            let mut ids = Vec::new();
-            let poll = |child: &mut std::process::Child| {
-                ids.push(child.id());
-                Err(io::Error::other("a scripted failed wait"))
-            };
-            let deadline = std::time::Duration::from_secs(60);
-            let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                one_test_child_polled(id, base, deadline, poll, REAP)
-            }));
-            let pid = *ids.first().expect("the supervision polled its child");
-            let status = reap_left(pid);
-            let text = panic_text(caught);
-            assert_eq!(ids.len(), 1, "the supervision's polls: {text}");
-            for part in [
-                id.to_owned(),
-                format!("child {pid} "),
-                "a scripted failed wait".to_owned(),
-                base.display().to_string(),
-            ] {
-                assert!(text.contains(&part), "{text:?} names {part:?}");
-            }
-            assert!(base.is_dir(), "the supervision removed {}", base.display());
-            assert!(status.success(), "child {pid} ended with {status}");
-            let stdout = fs::read_to_string(base.join("stdout")).unwrap();
-            assert!(
-                stdout
-                    .lines()
-                    .any(|line| line.ends_with(&format!("entered {id}"))),
-                "child {pid} did not enter the case: {stdout}"
-            );
-        },
-    );
+    supervision_case(id, return_once_released, |base| {
+        let mut ids = Vec::new();
+        let poll = |child: &mut std::process::Child| {
+            ids.push(child.id());
+            Err(io::Error::other("a scripted failed wait"))
+        };
+        let deadline = std::time::Duration::from_secs(60);
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            one_test_child_polled(id, base, deadline, poll, REAP)
+        }));
+        let Some(&pid) = ids.first() else {
+            panic!(
+                "the supervision polled no child; it {}",
+                outcome_text(&caught)
+            )
+        };
+        let released = fs::File::create_new(base.join("released"));
+        let status = reap_left(pid);
+        released.unwrap_or_else(|error| panic!("release child {pid}: {error}"));
+        let text = panic_text(caught);
+        assert_eq!(ids.len(), 1, "the supervision's polls: {text}");
+        for part in [
+            id.to_owned(),
+            format!("child {pid} "),
+            "a scripted failed wait".to_owned(),
+            base.display().to_string(),
+        ] {
+            assert!(text.contains(&part), "{text:?} names {part:?}");
+        }
+        assert!(base.is_dir(), "the supervision removed {}", base.display());
+        assert!(status.success(), "child {pid} ended with {status}");
+        let stdout = fs::read_to_string(base.join("stdout")).unwrap();
+        assert!(
+            stdout
+                .lines()
+                .any(|line| line.ends_with(&format!("entered {id}"))),
+            "child {pid} did not enter the case: {stdout}"
+        );
+    });
 }
 
 #[test]
@@ -3689,32 +3746,43 @@ fn the_release_case_supervision_panics_with_the_child_and_the_base_on_a_child_un
     use std::os::unix::process::ExitStatusExt;
     let id = "bind::binder_tests::the_release_case_supervision_panics_with_the_child_and_the_base_on_a_child_unreaped_at_its_bound";
     supervision_case(id, sleep_past_the_deadline, |base| {
+        let zero = std::time::Duration::ZERO;
         let arms = [
-            ("running", false, ": Ok(None);"),
-            ("failing", true, "a scripted failed wait"),
+            ("running", zero, false, "returned Ok(None);"),
+            (
+                "running-past-a-deadline",
+                UNREAPED_CASE_REAP,
+                false,
+                "returned Ok(None);",
+            ),
+            ("failing", zero, true, "a scripted failed wait"),
         ];
-        for (arm, fails_from_second, unreaped) in arms {
+        for (arm, deadline, fails_from_second, unreaped) in arms {
             let base = crate::scratch::own_dir(base, arm, 0o700);
-            let mut ids = Vec::new();
-            let mut first = None;
-            let mut last = None;
+            let mut polls = Vec::new();
             let poll = |child: &mut std::process::Child| {
-                ids.push(child.id());
                 let now = std::time::Instant::now();
-                first.get_or_insert(now);
-                last = Some(now);
-                if fails_from_second && ids.len() > 1 {
+                polls.push((child.id(), now));
+                let since = now.duration_since(polls[0].1);
+                assert!(
+                    since < REAP,
+                    "{arm}: the supervision still polled {since:?} after its first poll"
+                );
+                if fails_from_second && polls.len() > 1 {
                     Err(io::Error::other("a scripted failed wait"))
                 } else {
                     Ok(None)
                 }
             };
-            let zero = std::time::Duration::ZERO;
             let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                one_test_child_polled(id, &base, zero, poll, UNREAPED_CASE_REAP)
+                one_test_child_polled(id, &base, deadline, poll, UNREAPED_CASE_REAP)
             }));
-            let took = first.map(|first| first.elapsed());
-            let pid = *ids.first().expect("the supervision polled its child");
+            let (Some(&(pid, first)), Some(&(_, last))) = (polls.first(), polls.last()) else {
+                panic!(
+                    "{arm}: the supervision polled no child; it {}",
+                    outcome_text(&caught)
+                )
+            };
             let status = reap_left(pid);
             let text = panic_text(caught);
             for part in [
@@ -3727,14 +3795,11 @@ fn the_release_case_supervision_panics_with_the_child_and_the_base_on_a_child_un
             ] {
                 assert!(text.contains(&part), "{arm}: {text:?} names {part:?}");
             }
-            let polled_for = first
-                .zip(last)
-                .map(|(first, last)| last.duration_since(first));
-            let reaps = took.is_some_and(|took| took >= UNREAPED_CASE_REAP)
-                && polled_for.is_some_and(|polled| polled < REAP / 2);
+            let polled_for = last.duration_since(first);
+            let least = deadline + UNREAPED_CASE_REAP / 2;
             assert!(
-                fails_from_second || reaps,
-                "{arm}: the supervision gave up {took:?} after its first poll and polled for {polled_for:?}; required at least {UNREAPED_CASE_REAP:?} and under {:?}",
+                fails_from_second || (least..REAP / 2).contains(&polled_for),
+                "{arm}: the supervision polled for {polled_for:?} after a deadline of {deadline:?}; required at least {least:?} and under {:?}",
                 REAP / 2
             );
             assert!(
