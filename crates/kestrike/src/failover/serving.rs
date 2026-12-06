@@ -137,6 +137,8 @@ pub enum Cause {
     LaterTenure,
     /// A store result below the local watermark.
     Regression,
+    /// The holder names a volume other than the one the bump committed.
+    HolderVolume,
 }
 
 impl Cause {
@@ -165,6 +167,7 @@ impl Cause {
             | Self::Exhausted => true,
             Self::Planned => false,
             Self::Flipped | Self::NewerFence { .. } | Self::LaterTenure | Self::Regression => false,
+            Self::HolderVolume => false,
         }
     }
 
@@ -187,7 +190,8 @@ impl Cause {
             | Self::ActivationRecord
             | Self::Exhausted
             | Self::Planned
-            | Self::Regression => false,
+            | Self::Regression
+            | Self::HolderVolume => false,
         }
     }
 
