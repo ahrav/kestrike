@@ -49,6 +49,31 @@ fn a_conventional_configfs_directory_whose_parent_is_absent_refuses() {
     );
 }
 
+#[test]
+fn a_conventional_configfs_directory_whose_parent_is_a_file_or_a_link_refuses() {
+    let file = Fixture::new(4096);
+    fs::remove_dir_all(file.host.sys.join("kernel")).unwrap();
+    file.file("sys/kernel", "");
+    assert_eq!(
+        file.host.check_unused("nvme1n1").map(drop),
+        REFUSED,
+        "sys/kernel a regular file: the open beneath the root fails with ENOTDIR"
+    );
+    let link = Fixture::new(4096);
+    let kernel = link.host.sys.join("kernel");
+    fs::rename(&kernel, link.host.sys.join("kernel-kept")).unwrap();
+    symlink("kernel-kept", &kernel).unwrap();
+    assert!(
+        kernel.join("uevent_seqnum").exists(),
+        "premise: every entry of sys/kernel reads through the link"
+    );
+    assert_eq!(
+        link.host.check_unused("nvme1n1").map(drop),
+        REFUSED,
+        "sys/kernel a link: the open beneath the root follows no link"
+    );
+}
+
 /// The fixture gives `/config` and `/decoy` the same mount ID, so the ID
 /// alone cannot distinguish them.
 fn aliased(alias: &str) -> Fixture {
