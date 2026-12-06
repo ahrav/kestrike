@@ -646,7 +646,10 @@ impl<K: Kernel> Binder<K> {
     /// `OtherOwner` when one of `request.others` records a requested device,
     /// and `Mappings` when one of `request.others` is not a readable
     /// directory or holds an unreadable, malformed or other-version file,
-    /// all before any neighbor change. A refusal before the record is
+    /// or when, around a read that finds no record in a directory of
+    /// `request.others`, a lookup of the record's name finds an entry or
+    /// fails, or that directory then has another device or inode, all
+    /// before any neighbor change. A refusal before the record is
     /// written writes no driver attribute;
     /// one in or after the next-hop resolution can leave the ENI's neighbor
     /// entries refreshed. Driver writes
@@ -878,10 +881,35 @@ impl<K: Kernel> Binder<K> {
             if own.as_ref().map(identity) == Some(identity(&directory)) {
                 continue;
             }
-            let mappings = match Mappings::read(&mappings_path(state_dir)) {
+            let path = mappings_path(state_dir);
+            let ahead = fs::symlink_metadata(&path);
+            #[cfg(test)]
+            super::replay_control::act_ahead_of("consultRead");
+            let mappings = match Mappings::read(&path) {
                 Ok(mappings) => mappings,
                 Err(MappingsError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
-                    continue;
+                    let changed = BindError::Mappings(MappingsError::Format("record changed"));
+                    match ahead {
+                        Err(absent) if absent.kind() == io::ErrorKind::NotFound => {}
+                        Err(lookup) => return Err(BindError::Mappings(MappingsError::Io(lookup))),
+                        Ok(_) => return Err(changed),
+                    }
+                    #[cfg(test)]
+                    super::replay_control::act_ahead_of("confirmAbsent");
+                    match fs::symlink_metadata(&path) {
+                        Err(absent) if absent.kind() == io::ErrorKind::NotFound => {
+                            let still = fs::metadata(state_dir)
+                                .map_err(|e| BindError::Mappings(MappingsError::Io(e)))?;
+                            if identity(&still) != identity(&directory) {
+                                return Err(BindError::Mappings(MappingsError::Format(
+                                    "state directory",
+                                )));
+                            }
+                            continue;
+                        }
+                        Err(lookup) => return Err(BindError::Mappings(MappingsError::Io(lookup))),
+                        Ok(_) => return Err(changed),
+                    }
                 }
                 Err(error) => return Err(BindError::Mappings(error)),
             };
