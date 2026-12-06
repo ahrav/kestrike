@@ -86,9 +86,9 @@ build's compiler output and the executable's path, which `-v` prints between bac
 `Executable`: it ends the block unless the output holds exactly one compiler line of the library
 test target of `kestrike` (`--crate-name kestrike` with `--test`) and that line reads `-C codegen-units=1`. A
 line that names the option more than once, in any spelling rustc takes (`-C codegen-units`, `-Ccodegen-units`,
-`--codegen codegen-units` or `codegen_units`), counts as none at one unit. The check reads the options the
-printed line shows; an option from an argument file or a compiler wrapper stands outside that line. A
-build that Cargo reports fresh prints no such line, and the block ends there. `units` also ends the block
+`--C=codegen-units`, `--codegen codegen-units` or `codegen_units`), counts as none at one unit. The check reads
+the options the printed line shows; an option from an argument file or a compiler wrapper stands outside that
+line. A build that Cargo reports fresh prints no such line, and the block ends there. `units` also ends the block
 where the output holds no `Executable` line or more than one, and where that line's path holds a quote, a
 backtick or white space, or the line does not end at the backtick that closes the path; Cargo prints a path
 that holds a space or a quote with its shell quoting: a build directory whose path holds a space or a quote
@@ -100,9 +100,11 @@ The count is recorded beside the executable's digest in a file of its own. Each 
 the measure copy's SHA-256 and `codegen-units=1`, the count `units` verified, into `$kind/measure-<T>-<H>.units`
 beside the measure copy, staged under a fresh name and renamed behind both copies and ahead of the pair file.
 It then takes the SHA-256 of the copy under its final name again, ends with an error where the file's bytes
-are not that one line of that digest and the count 1, and prints the file's line. Whoever starts a measured run copies that line into the run's
-notes beside the executable's digest; the measure command's own record holds the digest and no count. A digest
-alone is no proof of the count.
+are not that one line of that digest and the count 1, and prints the file's line. The block of the section
+"Reading a pair" compares the count file, under the reader's lock, with the line of the digest it verified for
+the measure copy it took and the count 1, and prints that line. Whoever starts a measured run copies the line
+that block printed into the run's notes beside the executable's digest; the measure command's own record holds
+the digest and no count. A digest alone is no proof of the count.
 
 Each block also ends, ahead of its first build and beside its check of the measure variable, where its
 environment holds `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_BUILD_RUSTFLAGS`, a variable whose name starts
@@ -175,7 +177,7 @@ built() {
 }
 units() {
   awk '{ print > "/dev/stderr" }
-    /^ *Running `/ && / --crate-name kestrike / && / --test / { n++; s = $0; if (gsub(/(-[A-Za-z]*C *|--codegen[ =])codegen[-_]units=/, "", s) == 1 && / -C codegen-units=1[ `]/) one++ }
+    /^ *Running `/ && / --crate-name kestrike / && / --test / { n++; s = $0; if (gsub(/(-[A-Za-z]*C[ =]*|--codegen[ =])codegen[-_]units=/, "", s) == 1 && / -C codegen-units=1[ `]/) one++ }
     /^ *Executable `/ { e++; path = $0; sub(/^ *Executable `/, "", path)
       if (sub(/`$/, "", path) != 1 || path ~ /[[:space:]\047"`]/) { print "units: line " NR " names a path with a quote, a backtick or white space, or no closing backtick: " $0 > "/dev/stderr"; bad++ } }
     END { ok = n == 1 && one == 1 && e == 1 && !bad
@@ -430,7 +432,7 @@ built() {
 }
 units() {
   awk '{ print > "/dev/stderr" }
-    /^ *Running `/ && / --crate-name kestrike / && / --test / { n++; s = $0; if (gsub(/(-[A-Za-z]*C *|--codegen[ =])codegen[-_]units=/, "", s) == 1 && / -C codegen-units=1[ `]/) one++ }
+    /^ *Running `/ && / --crate-name kestrike / && / --test / { n++; s = $0; if (gsub(/(-[A-Za-z]*C[ =]*|--codegen[ =])codegen[-_]units=/, "", s) == 1 && / -C codegen-units=1[ `]/) one++ }
     /^ *Executable `/ { e++; path = $0; sub(/^ *Executable `/, "", path)
       if (sub(/`$/, "", path) != 1 || path ~ /[[:space:]\047"`]/) { print "units: line " NR " names a path with a quote, a backtick or white space, or no closing backtick: " $0 > "/dev/stderr"; bad++ } }
     END { ok = n == 1 && one == 1 && e == 1 && !bad
@@ -608,6 +610,10 @@ test "$(sed -e 's/^[0-9a-f]\{64\}  //' <<<"$rows")" = "$measure"$'\n'"$binder"
 cp "$kind/$measure" "$kind/$binder" "$into/" && chmod 0755 "$into/$measure" "$into/$binder" \
   && (cd -- "$into" && sha256sum --strict -c <<<"$rows") || {
   rm -f -- "$into/$measure" "$into/$binder"; false; }
+cmp -s -- "$kind/$measure.units" - <<<"${rows%% *}  codegen-units=1" || {
+  printf '%s does not hold the digest of %s and the count 1\n' "$kind/$measure.units" "$into/$measure" >&2
+  rm -f -- "$into/$measure" "$into/$binder"; false; }
+printf '%s  codegen-units=1\n' "${rows%% *}"
 )
 ```
 
@@ -619,16 +625,22 @@ the pair file once. It ends where the lock file or the pair file is missing, and
 anything but two rows, the measure copy's final name and then the binder's, each behind a SHA-256 value
 and two spaces; empty lines behind the second row are not read and end nothing. It copies both files into
 `$into` and takes the SHA-256 of each copy there: it ends, with both copies removed, where a copy fails or
-either digest is not the value the pair file names. It takes `into` as given: a relative value names a
-directory under the block's working directory, and the block puts `./` ahead of it, so that its checks, its
-copy, its `cd` for the digests and its cleanup name that one directory and `cd` searches no `CDPATH`. Behind
-the copy it sets both copies' mode to 0755, so they start under a caller's umask that strips execute bits;
-where that fails it removes both and ends. Behind a pass the reader uses the two files in `$into`.
+either digest is not the value the pair file names. Behind that check and under the same lock it compares the
+count file `$kind/measure-<T>-<H>.units` with one line, the digest the check verified for the measure copy and
+`codegen-units=1`: it ends, with a message and both copies removed, where the count file is missing or its
+bytes are not that line. A pair that stands with no count file ends there, and so does one beside a count
+file that a failed rename left from another build. On a pass it prints that line, last. It takes `into` as
+given: a relative value names a directory under the block's working directory, and the block puts `./` ahead
+of it, so that its checks, its copy, its `cd` for the digests and its cleanup name that one directory and `cd`
+searches no `CDPATH`. Behind the copy it sets both copies' mode to 0755, so they start under a caller's umask
+that strips execute bits; where that fails it removes both and ends. Behind a pass the reader uses the two
+files in `$into`, and a measured run takes the printed line for its notes.
 
 A pass says that the two files in `$into` hold the bytes whose SHA-256 values the writer recorded in the
-pair file, for as long as those files stand unchanged. It does not say which build a copy came from. It
-gives no durability: nothing here is synced, so behind a loss of power the check is run again. It says
-nothing of a run's staged files, which a later run or a caller may remove.
+pair file, for as long as those files stand unchanged, and that the count file held, while the reader held
+the lock, the line of the measure copy's digest and the count 1. It does not say which build a copy came
+from. It gives no durability: nothing here is synced, so behind a loss of power the check is run again. It
+says nothing of a run's staged files, which a later run or a caller may remove.
 
 ## What each step holds
 
@@ -826,9 +838,10 @@ nothing of a run's staged files, which a later run or a caller may remove.
   `sha256sum` with the two final names relative to `$kind`. Where either of those two renames fails, the
   block ends with an error and the earlier pair file stands, whose check the new copy fails unless its bytes
   equal the earlier copy's; the count file then stands as the earlier run or this one left it, and the block
-  prints the count only after both renames succeed. Where the two final names
-  and the pair file stand at a block's tail, the block runs `sha256sum -c` on it, prints what it finds and goes
-  on, since its renames replace the pair.
+  prints the count only after both renames succeed. The block of "Reading a pair" ends at a count file that
+  is not the line of its measure copy's digest, so a count file left from another build's bytes passes no
+  reader. Where the two final names and the pair file stand at a block's tail, the block runs `sha256sum -c`
+  on it, prints what it finds and goes on, since its renames replace the pair.
 - A signal outside that list that ends the shell between the first rename and the pair file's rename can
   leave the final names with copies of two builds, without the earlier measure copy, or beside the pair
   file of an earlier pair. What each signal does was observed in one run a signal, on one aarch64 Linux

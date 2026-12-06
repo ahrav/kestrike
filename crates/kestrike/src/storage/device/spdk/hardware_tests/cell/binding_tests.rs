@@ -1903,6 +1903,10 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         "cp \"$kind/$measure\" \"$kind/$binder\" \"$into/\" && chmod 0755 \"$into/$measure\" \"$into/$binder\" \\",
         r#"  && (cd -- "$into" && sha256sum --strict -c <<<"$rows") || {"#,
         r#"  rm -f -- "$into/$measure" "$into/$binder"; false; }"#,
+        r#"cmp -s -- "$kind/$measure.units" - <<<"${rows%% *}  codegen-units=1" || {"#,
+        r#"  printf '%s does not hold the digest of %s and the count 1\n' "$kind/$measure.units" "$into/$measure" >&2"#,
+        r#"  rm -f -- "$into/$measure" "$into/$binder"; false; }"#,
+        r#"printf '%s  codegen-units=1\n' "${rows%% *}""#,
         ")",
     ];
     assert_eq!(read, wanted);
@@ -2080,6 +2084,18 @@ fn each_block_counts_the_measure_build_s_codegen_units_and_refuses_ambient_flags
         (
             "one unit then an underscore sixteen",
             format!("{test} -C codegen-units=1 --codegen codegen_units=16`\n{executable}"),
+            false,
+            Some(refusal(1, 0, 1)),
+        ),
+        (
+            "one unit then a sixteen behind the long form of the short option",
+            format!("{test} -C codegen-units=1 --C=codegen-units=16`\n{executable}"),
+            false,
+            Some(refusal(1, 0, 1)),
+        ),
+        (
+            "one unit then an underscore sixteen behind that form",
+            format!("{test} -C codegen-units=1 --C=codegen_units=16`\n{executable}"),
             false,
             Some(refusal(1, 0, 1)),
         ),
@@ -2537,14 +2553,12 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
             7,
         )
     };
-    let counted = |build: &str| {
-        use sha2::Digest;
-        let digest = sha2::Sha256::digest(format!("{build}-measure\n"));
-        let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
-        let line = format!("{hex}  codegen-units=1");
-        let file = std::fs::read_to_string(kind.join("measure-T-H.units")).unwrap();
-        file == format!("{line}\n")
+    let count_line = |build: &str| {
+        let digest = sha256_of(format!("{build}-measure\n").as_bytes());
+        format!("{digest}  codegen-units=1\n")
     };
+    let count_file = kind.join("measure-T-H.units");
+    let counted = |build: &str| std::fs::read_to_string(&count_file).unwrap() == count_line(build);
     let into = dir.join("into");
     let read = || {
         let _ = std::fs::remove_dir_all(&into);
@@ -2640,6 +2654,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     }
     let (code, taken_files, output) = read();
     assert_eq!((code, taken_files), (Some(0), taken("tenth")), "{output}");
+    assert!(output.ends_with(&count_line("tenth")), "{output}");
     let (code, output) = published("eleventh", killed, segment);
     let halved = (
         Some("eleventh-measure".to_owned()),
@@ -2660,6 +2675,28 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     );
     let (code, taken_files, output) = read();
     assert_eq!((code, taken_files), (Some(0), taken("twelfth")), "{output}");
+
+    let own = count_line("twelfth");
+    let unread = "measure-T-H.units does not hold the digest of ";
+    for (row, text) in [
+        ("no count file", None),
+        ("another copy's digest", Some(count_line("tenth"))),
+        ("another count", Some(own.replacen("=1\n", "=16\n", 1))),
+        ("a trailing blank line", Some(format!("{own}\n"))),
+        ("no line end", Some(own.trim_end().to_owned())),
+    ] {
+        match &text {
+            Some(text) => std::fs::write(&count_file, text).unwrap(),
+            None => std::fs::remove_file(&count_file).unwrap(),
+        }
+        let (code, taken_files, output) = read();
+        let found = (code, taken_files, output.contains(unread));
+        assert_eq!(found, (Some(1), Vec::new(), true), "{row}: {output}");
+    }
+    std::fs::write(&count_file, &own).unwrap();
+    let (code, taken_files, output) = read();
+    assert_eq!((code, taken_files), (Some(0), taken("twelfth")), "{output}");
+    assert!(output.ends_with(&own), "{output}");
 
     let rows = std::fs::read_to_string(kind.join("pair-T-H.sha256")).unwrap();
     let other = rows.replace("-T-H", "-X-H");
@@ -2746,14 +2783,14 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     std::fs::create_dir_all(execs.join("kind")).unwrap();
     std::fs::create_dir(execs.join("into")).unwrap();
     let mut receipt = String::new();
-    for (name, text) in [
-        ("measure-T-H", "#!/bin/sh\nexit 0\n"),
-        ("bind-T-H", "#!/bin/sh\ntrue\n"),
-    ] {
+    let starts = "#!/bin/sh\nexit 0\n";
+    for (name, text) in [("measure-T-H", starts), ("bind-T-H", "#!/bin/sh\ntrue\n")] {
         executable(&execs.join("kind").join(name), text);
         receipt += &format!("{}  {name}\n", sha256_of(text.as_bytes()));
     }
     std::fs::write(execs.join("kind/pair-T-H.sha256"), receipt).unwrap();
+    let count = format!("{}  codegen-units=1\n", sha256_of(starts.as_bytes()));
+    std::fs::write(execs.join("kind/measure-T-H.units"), count).unwrap();
     std::fs::write(execs.join("kind/.publish.lock"), "").unwrap();
     let stood = execs.join("kind");
     let given = [
@@ -2796,9 +2833,11 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     ] {
         let (code, output) = published("thirteenth", setup, tail);
         assert_eq!(code, Some(1), "{setup}: {output}");
-        let refused = "measure-T-H.units does not hold the digest of ";
-        assert!(output.contains(refused), "{setup}: {output}");
+        assert!(output.contains(unread), "{setup}: {output}");
         assert!(!counted("thirteenth"), "{setup}: {output}");
+        let (code, taken_files, output) = read();
+        let found = (code, taken_files, output.contains(unread));
+        assert_eq!(found, (Some(1), Vec::new(), true), "{setup}: {output}");
     }
 
     fresh();
