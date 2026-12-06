@@ -515,6 +515,30 @@ fn a_base_named_above_u007f_is_read_under_its_utf_8_bytes() {
 }
 
 #[test]
+fn a_parent_step_behind_a_link_is_left_to_the_kernel() {
+    let put = named(&[value("put")]);
+    let made = Case {
+        base: "link/../Choice.cfg".to_owned(),
+        ..put
+    };
+    let scratch = Scratch::new("tla-configuration-parent");
+    DirBuilder::new()
+        .mode(0o700)
+        .recursive(true)
+        .create(scratch.0.join("real/deep"))
+        .expect("the made directories are created");
+    std::os::unix::fs::symlink("real/deep", scratch.0.join("link")).expect("the link is made");
+    let through = format!("{MADE_BASE}CONSTANT Through = 1\n");
+    let beside = format!("{MADE_BASE}CONSTANT Beside = 1\n");
+    write_base(&scratch.0.join("real"), "Choice.cfg", &through);
+    write_base(&scratch.0, "Choice.cfg", &beside);
+    assert_eq!(
+        configuration(&made, &scratch.0).expect("the configuration generates"),
+        through
+    );
+}
+
+#[test]
 fn an_empty_source_and_an_empty_base_read_the_working_directory() {
     assert_eq!(joined(Path::new(""), ""), Path::new("."));
     let put = named(&[value("put")]);
