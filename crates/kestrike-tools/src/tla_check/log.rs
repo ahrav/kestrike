@@ -255,14 +255,18 @@ pub fn state_counts(log: &str) -> Option<[String; 2]> {
     None
 }
 
-/// Transition headers start at `State 2`, since `State 1` is the initial state.
+/// Transition headers start at `State 2`, since `State 1` is the initial state. `number` holds the
+/// state's digits as written.
 static STEP: LazyLock<Regex> = LazyLock::new(|| {
     let (digit, word) = (&*python::DIGIT, &*python::WORD);
     classes::compiled(&format!(
-        r"\AState (?:[2-9]|[1-9]{digit}+): <({word}+)(?:\((?P<arguments>.*)\))? {}>\z",
+        r"\AState (?P<number>[2-9]|[1-9]{digit}+): <(?P<action>{word}+)(?:\((?P<arguments>.*)\))? {}>\z",
         location(digit, word)
     ))
 });
+
+/// TLC opens a trace with this line.
+const INITIAL: &str = "State 1: <Initial predicate>";
 
 static STEP_LOCATION: LazyLock<Regex> =
     LazyLock::new(|| classes::compiled(&format!("{}>", location(&python::DIGIT, &python::WORD))));
@@ -271,12 +275,13 @@ static BACK_TO_STATE: LazyLock<Regex> =
     LazyLock::new(|| classes::compiled(&format!(r"\A(?i:back){SPACE}+(?i:to){SPACE}+(?i:state)")));
 
 /// `STATE` recognizes a case-insensitive `state` before optional white space and a digit or `:`, before
-/// optional white space and the end of the input, or before white space and a code point outside `\w`,
-/// `\s`, `|` and `=`. Capture group 1 ends behind `state`.
+/// optional white space and the end of the input, before white space and a code point outside `\w`,
+/// `\s`, `|` and `=`, before white space, a word, optional white space and `:`, or directly before a
+/// code point outside `\w`, `\s` and `(`. Capture group 1 ends behind `state`.
 static STATE: LazyLock<Regex> = LazyLock::new(|| {
     let (digit, word) = (&*python::DIGIT, &*python::WORD);
     classes::compiled(&format!(
-        r"\A((?i:state))(?:{SPACE}*(?:{digit}|:)|{SPACE}*\z|{SPACE}+[^{word}{SPACE}|=])"
+        r"\A((?i:state))(?:{SPACE}*(?:{digit}|:)|{SPACE}*\z|{SPACE}+[^{word}{SPACE}|=]|{SPACE}+{word}+{SPACE}*:|[^{word}{SPACE}(])"
     ))
 });
 
@@ -320,8 +325,9 @@ const BREAKS: &str = r"\n\r\x0B\x0C\x1C\x1D\x1E\x{85}\x{2028}\x{2029}";
 static LOG_STRING: LazyLock<Regex> =
     LazyLock::new(|| classes::compiled(&format!(r#""(?:\\[^{BREAKS}]|[^"\\{BREAKS}])*("?)"#)));
 
-/// `line` with each closed string literal replaced by `_`, so a double quote stays only where a string
-/// stays open.
+/// `line` with each closed string literal replaced by `|`, so a double quote stays only where a string
+/// stays open. `|` stands outside the word class, so a quoted action or module name fails the name
+/// slots of [`STEP`].
 fn masked(line: &str) -> Cow<'_, str> {
     if !line.contains('"') {
         return Cow::Borrowed(line);
@@ -330,7 +336,7 @@ fn masked(line: &str) -> Cow<'_, str> {
         if found[1].is_empty() {
             found[0].to_owned()
         } else {
-            "_".to_owned()
+            "|".to_owned()
         }
     })
 }
@@ -350,11 +356,13 @@ fn nested(arguments: &str) -> bool {
     depth == 0
 }
 
-/// The action of the state line `line`, whose masked text is `text`: the line holds no open string, one
-/// header candidate and one source location, and `STEP` matches `text` with arguments that nest.
-fn step(line: &str, text: &str) -> Option<String> {
+/// The state number, as its digits, and the action of the state line `line`, whose masked text is
+/// `text`: `text` holds no open string, `line` as written holds one header candidate and one source
+/// location, and `STEP` matches `text` with arguments that nest. A header or a location inside a string
+/// of `line` counts, so a step with such an argument reads as no step.
+fn step(line: &str, text: &str) -> Option<(String, String)> {
     if text.contains('"')
-        || state_header_count(text) != 1
+        || state_header_count(line) != 1
         || STEP_LOCATION.find_iter(line).count() != 1
     {
         return None;
@@ -365,10 +373,10 @@ fn step(line: &str, text: &str) -> Option<String> {
             .name("arguments")
             .map_or("", |arguments| arguments.as_str()),
     )
-    .then(|| found[1].to_owned())
+    .then(|| (found["number"].to_owned(), found["action"].to_owned()))
 }
 
-/// TLC's final state-count summary, which closes a safety counterexample's block.
+/// TLC's final state-count summary. TLC prints its coverage report between a trace and this summary.
 static SUMMARY: LazyLock<Regex> = LazyLock::new(|| {
     let digit = &*python::DIGIT;
     classes::compiled(&format!(
@@ -376,32 +384,57 @@ static SUMMARY: LazyLock<Regex> = LazyLock::new(|| {
     ))
 });
 
-/// The lines of the counterexample's block of `log` and the lines behind it, each cut at a line feed with
-/// one carriage return taken off its end. The block opens behind the log's last line of
-/// [`TRACE_HEADINGS`] and ends ahead of the first [`SUMMARY`] line behind it; a log without a heading has
-/// an empty block.
-fn counterexample(log: &str) -> (Vec<&str>, Vec<&str>) {
+/// The lines of `log`, each cut at a line feed with one carriage return taken off its end, and the
+/// bounds `start` and `end` of the counterexample's block among them. The block opens behind the log's
+/// one line of [`TRACE_HEADINGS`] and ends ahead of the first line behind it that opens a coverage
+/// report ([`REPORT_OPENS`]) or is a [`SUMMARY`] line. A log with no heading or with more than one has
+/// an empty block at its start.
+fn counterexample(log: &str) -> (Vec<&str>, usize, usize) {
     let lines: Vec<&str> = log
         .split('\n')
         .map(|line| line.strip_suffix('\r').unwrap_or(line))
         .collect();
-    let Some(heading) = lines.iter().rposition(|line| TRACE_HEADINGS.contains(line)) else {
-        return (Vec::new(), lines);
+    let mut headings = (0..lines.len()).filter(|&at| TRACE_HEADINGS.contains(&lines[at]));
+    let (Some(heading), None) = (headings.next(), headings.next()) else {
+        return (lines, 0, 0);
     };
-    let body = &lines[heading + 1..];
-    let end = body
-        .iter()
-        .position(|line| SUMMARY.is_match(line))
-        .unwrap_or(body.len());
-    (body[..end].to_vec(), body[end..].to_vec())
+    let start = heading + 1;
+    let end = (start..lines.len())
+        .find(|&at| lines[at].starts_with(REPORT_OPENS) || SUMMARY.is_match(lines[at]))
+        .unwrap_or(lines.len());
+    (lines, start, end)
 }
 
-/// The action of each step [`step`] reads in the counterexample's block of `log`, in order.
+/// The steps of the block `lines[start..end]`, each the index of its line and its action, in order, or
+/// `None` where the block's first header candidate is not the line [`INITIAL`] or the steps [`step`]
+/// reads behind it do not carry the numbers 2, 3 and so on with no gap.
+fn numbered(lines: &[&str], start: usize, end: usize) -> Option<Vec<(usize, String)>> {
+    let block = &lines[start..end];
+    let first = block
+        .iter()
+        .find(|line| state_header(line, 0).is_some())
+        .copied();
+    if first != Some(INITIAL) {
+        return None;
+    }
+    let mut found = Vec::new();
+    for (at, line) in block.iter().enumerate() {
+        if let Some((number, action)) = step(line, &masked(line)) {
+            if number != (found.len() + 2).to_string() {
+                return None;
+            }
+            found.push((start + at, action));
+        }
+    }
+    Some(found)
+}
+
 pub fn steps(log: &str) -> Vec<String> {
-    counterexample(log)
-        .0
+    let (lines, start, end) = counterexample(log);
+    numbered(&lines, start, end)
+        .unwrap_or_default()
         .into_iter()
-        .filter_map(|line| step(line, &masked(line)))
+        .map(|(_, action)| action)
         .collect()
 }
 
@@ -412,23 +445,25 @@ pub fn takes_step<S: AsRef<str>>(log: &str, actions: &[S]) -> bool {
         .any(|step| actions.iter().any(|action| action.as_ref() == step))
 }
 
-/// `ends_with` returns true when [`step`] maps the block's last header candidate to an action in
-/// `actions`. A header candidate after the block makes the answer false.
+/// `ends_with` returns true when the block's last header candidate, matched on the line as written, is
+/// the last step [`numbered`] reads and that step names an action in `actions`. A header candidate
+/// after the block makes the answer false.
 pub fn ends_with<S: AsRef<str>>(log: &str, actions: &[S]) -> bool {
-    let (trace, behind) = counterexample(log);
-    if behind
+    let (lines, start, end) = counterexample(log);
+    if lines[end..]
         .iter()
-        .any(|line| state_header(&masked(line), 0).is_some())
+        .any(|line| state_header(line, 0).is_some())
     {
         return false;
     }
-    trace
-        .iter()
+    let last = (start..end)
         .rev()
-        .map(|line| (*line, masked(line)))
-        .find(|(_, text)| state_header(text, 0).is_some())
-        .and_then(|(line, text)| step(line, &text))
-        .is_some_and(|step| actions.iter().any(|action| action.as_ref() == step))
+        .find(|&at| state_header(lines[at], 0).is_some());
+    numbered(&lines, start, end)
+        .and_then(|mut found| found.pop())
+        .is_some_and(|(at, step)| {
+            Some(at) == last && actions.iter().any(|action| action.as_ref() == step)
+        })
 }
 
 #[cfg(test)]
