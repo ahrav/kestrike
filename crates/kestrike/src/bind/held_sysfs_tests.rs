@@ -1,15 +1,29 @@
 //! A missed controller lookup answers `NotFound` only for the listing of the
 //! sysfs base it holds open.
 
+use std::ffi::CString;
 use std::fs;
 use std::io::Write;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
+use std::time::Duration;
 
 use super::fixture::{Fixture, VOLUME, make_fifo, release};
+use super::host::Host;
 use super::identity::IdentityError;
 use super::kind::DeviceRequest;
+use crate::exact_child;
+
+const CHILD_DEADLINE: Duration = Duration::from_secs(60);
+const NO_USER_NAMESPACE: i32 = 3;
+const NO_ID_MAP: i32 = 4;
+const NO_CHROOT: i32 = 5;
+const CERTIFIED: i32 = 10;
+const REFUSED: i32 = 11;
+const ANSWERED: i32 = 12;
 
 const TABLE: &str = "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n";
 const ABSENT: &str = "vol-0fedcba9876543210";
@@ -136,5 +150,75 @@ fn a_linked_base_redirected_during_the_lookup_certifies_no_miss() {
         0,
         "of {CALLS} lookups of a listed serial, with the link flipping to a tree with an \
          empty listing, those that answered NotFound"
+    );
+}
+
+fn missed_under(root: &Path) -> i32 {
+    // SAFETY: both calls read this process's credentials.
+    let (user, group) = unsafe { (libc::geteuid(), libc::getegid()) };
+    // SAFETY: `unshare` takes its flags by value, and the forked copy has
+    // one thread.
+    if unsafe { libc::unshare(libc::CLONE_NEWUSER) } != 0 {
+        return NO_USER_NAMESPACE;
+    }
+    let mapped = fs::write("/proc/self/setgroups", "deny").is_ok()
+        && fs::write("/proc/self/uid_map", format!("0 {user} 1")).is_ok()
+        && fs::write("/proc/self/gid_map", format!("0 {group} 1")).is_ok();
+    if !mapped {
+        return NO_ID_MAP;
+    }
+    let Ok(path) = CString::new(root.as_os_str().as_bytes()) else {
+        return NO_CHROOT;
+    };
+    // SAFETY: `path` is a NUL-terminated string that outlives the call.
+    if unsafe { libc::chroot(path.as_ptr()) } != 0 || std::env::set_current_dir("/").is_err() {
+        return NO_CHROOT;
+    }
+    match Host::system().resolve(&DeviceRequest::ebs(ABSENT)) {
+        Err(IdentityError::NotFound) => CERTIFIED,
+        Err(IdentityError::Unverifiable("controllers")) => REFUSED,
+        _ => ANSWERED,
+    }
+}
+
+#[test]
+fn a_planted_host_at_the_root_directory_runs_the_mount_ties() {
+    exact_child::run(
+        "bind::held_sysfs_tests::a_planted_host_at_the_root_directory_runs_the_mount_ties",
+        CHILD_DEADLINE,
+        || {
+            let fixture = Fixture::new(4096);
+            fixture.mounts(TABLE);
+            let planted = Host {
+                file_nodes: false,
+                ..fixture.host.clone()
+            };
+            assert_eq!(
+                planted.resolve(&DeviceRequest::ebs(ABSENT)).map(drop),
+                Err(IdentityError::NotFound),
+                "premise: the same tree as a host planted in a directory, whose ties are skipped"
+            );
+            let copy = unsafe { libc::fork() };
+            assert!(copy >= 0, "fork failed");
+            if copy == 0 {
+                let code = std::panic::catch_unwind(|| missed_under(&fixture.root));
+                // SAFETY: `_exit` ends the copy before the harness's exit
+                // handlers run.
+                unsafe { libc::_exit(code.unwrap_or(101)) };
+            }
+            let mut status = 0;
+            // SAFETY: `status` is a valid, writable `c_int`, and `copy` is
+            // this process's child.
+            assert_eq!(unsafe { libc::waitpid(copy, &mut status, 0) }, copy);
+            assert!(libc::WIFEXITED(status), "the copy ended by a signal");
+            match libc::WEXITSTATUS(status) {
+                REFUSED => {}
+                NO_USER_NAMESPACE => panic!("unshare(CLONE_NEWUSER) refused on this host"),
+                NO_ID_MAP => panic!("the writes of setgroups, uid_map and gid_map were refused"),
+                NO_CHROOT => panic!("chroot refused in the user namespace"),
+                CERTIFIED => panic!("a planted sys at the root directory certified a miss"),
+                code => panic!("the copy exited {code}"),
+            }
+        },
     );
 }
