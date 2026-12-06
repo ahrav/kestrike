@@ -1,7 +1,7 @@
 //! The run's loom rows: the verdict of each test outcome, a decided row's agreement, the rebuild each row
 //! needs, and the report's members.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
@@ -184,6 +184,39 @@ fn a_named_failure_at_another_assertion_is_no_verdict() {
     );
 }
 
+/// The four variables the lane sets on each `cargo` call of a run in the fixture's `work` directory.
+fn lane_variables(fixture: &Fixture) -> BTreeMap<String, String> {
+    let target = fixture.resolved("work/target-loom").display().to_string();
+    [
+        ("CARGO_BUILD_BUILD_DIR", target.as_str()),
+        ("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "16"),
+        ("CARGO_TARGET_DIR", target.as_str()),
+        ("RUSTFLAGS", "--cfg loom"),
+    ]
+    .map(|(name, value)| (name.to_owned(), value.to_owned()))
+    .into()
+}
+
+/// Returns the environment recorded for each `cargo` call in the fixture's last run. Requires exactly
+/// four `cargo` calls whose arguments contain `--release` and a log matching `run_tests()` for each
+/// phase, so the calls include the loom builds at the baseline and under the plant.
+fn recorded_variables(fixture: &Fixture) -> Vec<BTreeMap<String, String>> {
+    let calls = fixture.stub_calls();
+    let builds = calls
+        .iter()
+        .filter(|call| strings_of(get(call, "args")).contains(&"--release".to_owned()))
+        .count();
+    assert_eq!(builds, 4, "{calls:?}");
+    let mut tests = run_tests().to_vec();
+    tests.sort();
+    for phase in ["clean", "planted"] {
+        let mut ran = fixture.logged(phase);
+        ran.sort();
+        assert_eq!(ran, tests, "{phase}");
+    }
+    calls.iter().map(|call| pairs(get(call, "env"))).collect()
+}
+
 #[test]
 fn the_loom_build_runs_without_the_operators_build_overrides() {
     let fixture = Fixture::new("overrides");
@@ -191,6 +224,7 @@ fn the_loom_build_runs_without_the_operators_build_overrides() {
     let elsewhere = fixture.base.join("elsewhere").display().to_string();
     let mut ambient = env(&[
         ("RUSTC_WRAPPER", "sccache"),
+        ("RUSTC_WORKSPACE_WRAPPER", "sccache"),
         ("RUSTC", "/elsewhere/rustc"),
         ("CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS", "false"),
         (
@@ -203,7 +237,6 @@ fn the_loom_build_runs_without_the_operators_build_overrides() {
         ("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "1"),
     ]);
     ambient.push(("CARGO_BUILD_JOBS", None));
-    ambient.push(("RUSTC_BOOTSTRAP", None));
     let ran = fixture.run_with(
         &[RUN_FENCE],
         Opts {
@@ -216,20 +249,11 @@ fn the_loom_build_runs_without_the_operators_build_overrides() {
         get(get(ran.report(), "pins"), "CARGO_BUILD_JOBS"),
         &Value::Null
     );
-    let target = fixture.resolved("work/target-loom").display().to_string();
-    let calls = fixture.stub_calls();
-    assert!(!calls.is_empty());
+    let wanted = lane_variables(&fixture);
     // The one profile variable a loom build runs under is the lane's unit count, whatever count the
     // operator's environment names.
-    for call in calls {
-        let wanted = [
-            ("CARGO_BUILD_BUILD_DIR", target.as_str()),
-            ("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "16"),
-            ("CARGO_TARGET_DIR", target.as_str()),
-            ("RUSTFLAGS", "--cfg loom"),
-        ]
-        .map(|(name, value)| (name.to_owned(), value.to_owned()));
-        assert_eq!(pairs(get(&call, "env")), wanted.into(), "{call:?}");
+    for held in recorded_variables(&fixture) {
+        assert_eq!(held, wanted);
     }
     assert_eq!(
         string(get(get(ran.report(), "pins"), "release codegen units")),
@@ -241,32 +265,21 @@ fn the_loom_build_runs_without_the_operators_build_overrides() {
 fn an_operators_rustc_bootstrap_reaches_the_loom_build() {
     let fixture = Fixture::new("bootstrap");
     fixture.commit();
-    let mut ambient = env(&[("RUSTC_BOOTSTRAP", "kestrike")]);
-    ambient.push(("CARGO_BUILD_JOBS", None));
     let ran = fixture.run_with(
         &[RUN_FENCE],
         Opts {
-            env: ambient,
+            env: env(&[("RUSTC_BOOTSTRAP", "kestrike")]),
             ..Opts::default()
         },
     );
     assert_eq!(ran.code(), Some(0), "{}", ran.stderr);
-    let target = fixture.resolved("work/target-loom").display().to_string();
-    let calls = fixture.stub_calls();
-    assert!(!calls.is_empty());
+    let mut wanted = lane_variables(&fixture);
+    wanted.insert("RUSTC_BOOTSTRAP".to_owned(), "kestrike".to_owned());
     // The loom environment drops `RUSTC`, `RUSTC_WRAPPER` and `RUSTC_WORKSPACE_WRAPPER` by exact name, so
     // `RUSTC_BOOTSTRAP=kestrike` stands in each build call, where it lets the `kestrike` crate use
     // unstable features on the pinned stable compiler.
-    for call in calls {
-        let wanted = [
-            ("CARGO_BUILD_BUILD_DIR", target.as_str()),
-            ("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "16"),
-            ("CARGO_TARGET_DIR", target.as_str()),
-            ("RUSTC_BOOTSTRAP", "kestrike"),
-            ("RUSTFLAGS", "--cfg loom"),
-        ]
-        .map(|(name, value)| (name.to_owned(), value.to_owned()));
-        assert_eq!(pairs(get(&call, "env")), wanted.into(), "{call:?}");
+    for held in recorded_variables(&fixture) {
+        assert_eq!(held, wanted);
     }
 }
 
