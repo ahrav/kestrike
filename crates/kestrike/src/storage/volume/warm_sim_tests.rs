@@ -674,6 +674,77 @@ pub(crate) fn block_records_at(
         .collect()
 }
 
+/// The records of the delta blocks `lsns` of `session` that `media` holds at this layout's prefix units, through one
+/// assembler carried across the blocks, so a record that spans two blocks decodes once whole.
+pub(crate) fn range_records(
+    media: &[u8],
+    session: u64,
+    lsns: std::ops::Range<u64>,
+) -> Vec<super::super::super::recovery::delta::Record> {
+    use super::super::super::recovery::delta::{Assembler, Block, decode};
+    let mut assembler = Assembler::default();
+    let (mut records, mut closed) = (Vec::new(), true);
+    for lsn in lsns {
+        let unit = block_unit(lsn) as usize;
+        let bytes = &media[unit * IO_UNIT..(unit + 1) * IO_UNIT];
+        let expected = Block {
+            shard: shard(),
+            session,
+            lsn,
+        };
+        let parts = decode(Crc32c::detect(), expected, session, bytes, Vec::new())
+            .expect("a written block decodes");
+        closed = (parts.last()).is_some_and(|(head, _)| head.index + 1 == head.count);
+        assembler
+            .admit(&parts)
+            .expect("the block continues the range");
+        records.extend(parts.into_iter().filter_map(|part| {
+            super::super::super::recovery::delta_tests::fed(&mut assembler, part)
+                .expect("a part assembles")
+        }));
+    }
+    assert!(closed, "the range ends inside a record");
+    records
+}
+
+/// A range of two blocks whose records cross the block boundary decodes to the records packed into it, each once.
+#[test]
+fn a_record_that_spans_two_blocks_decodes_once_from_their_range() {
+    use super::super::super::recovery::delta::{Block, Cause, Record, identity_of};
+    let session = predecessor_session().get();
+    let records: Vec<Record> = (0..100u64)
+        .map(|n| {
+            let entry = CaptureEntry {
+                key: key(n as u8),
+                allocation: n << 32,
+                session,
+                version: 1,
+                deadline_ns: 0,
+                lifetime_ms: 0,
+                tail: 0,
+                extents: Vec::new(),
+            };
+            Record::Remove {
+                identity: identity_of(&entry),
+                cause: Cause::Expire,
+            }
+        })
+        .collect();
+    let first = Block {
+        shard: shard(),
+        session,
+        lsn: 0,
+    };
+    let blocks = super::super::super::recovery::delta_tests::packed_as(first, &records);
+    assert_eq!(blocks.len(), 2, "the records fill two blocks");
+    let mut media = vec![0; layout().units as usize * IO_UNIT];
+    for (lsn, block) in blocks.iter().enumerate() {
+        let at = block_unit(lsn as u64) as usize * IO_UNIT;
+        media[at..at + IO_UNIT].copy_from_slice(&block[..]);
+    }
+    assert_eq!(range_records(&media, session, 0..2), records);
+}
+
 /// The storage key of object `n`.
 pub(crate) fn object_key(n: u8) -> [u8; 32] {
     key(n)

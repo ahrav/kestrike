@@ -47,7 +47,7 @@ use crate::storage::warm_sim::{
     REFUSE_ABSENT, REPLAY_PLANT, RETAIN_ABSENT, ReplayPlant, sequence_storage, storage,
     wide_storage,
 };
-use crate::storage::warm_sim::{SuffixRecord, block_records_at, checkpoint_entries, expiry_of};
+use crate::storage::warm_sim::{SuffixRecord, checkpoint_entries, expiry_of, range_records};
 use crate::storage::warm_sim::{
     block_unit, live_only_insert, mark_drained, region, shard_store_with, suffix_block,
     tenure_replacing,
@@ -967,12 +967,11 @@ fn a_fill_over_an_expired_omitted_entry_s_units_supersedes_it_at_a_load_that_alo
     );
     let last = *record.ancestry.as_slice().last().expect("A's suffix");
     assert_eq!(last.certified, last.start + 1, "{last:?}");
-    let certified: Vec<_> = (last.start..last.certified)
-        .flat_map(|lsn| {
-            let media = a.volume.1.borrow();
-            block_records_at(&media, block_unit(lsn) as usize, last.session, lsn)
-        })
-        .collect();
+    let certified = range_records(
+        &a.volume.1.borrow(),
+        last.session,
+        last.start..last.certified,
+    );
     let [SuffixRecord::Insert(entry)] = &certified[..] else {
         panic!("A's certified blocks hold {certified:?}");
     };
@@ -1140,9 +1139,7 @@ fn retired_after_gets(
     assert_eq!(served.exit, Exit::Stopped);
     let (session, lsn) = opened_at.expect("the suffix log read at the first step");
     let removal_records = match durable_at_return {
-        Some(durable) if durable > lsn => {
-            block_records_at(&media.borrow(), block_unit(lsn) as usize, session, lsn)
-        }
+        Some(durable) if durable > lsn => range_records(&media.borrow(), session, lsn..lsn + 1),
         _ => Vec::new(),
     };
     let retired = Retired {
