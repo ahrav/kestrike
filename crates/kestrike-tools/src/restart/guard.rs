@@ -64,10 +64,13 @@ enum Holds {
     Other,
 }
 
-/// `tree` lists each entry below `directory` by its path from there, with its mode and what it
-/// holds, in ascending order. It reads each name as the directory gives it.
-fn tree(directory: &Path) -> Vec<(PathBuf, u32, Holds)> {
-    let mut listed = Vec::new();
+/// `tree` lists `directory` under an empty path and each entry below it by its path from there,
+/// with its mode, device and inode numbers and what it holds, in ascending order. It reads each
+/// name as the directory gives it.
+fn tree(directory: &Path) -> Vec<(PathBuf, [u64; 3], Holds)> {
+    let identity = |status: &fs::Metadata| [status.mode().into(), status.dev(), status.ino()];
+    let own = fs::symlink_metadata(directory).expect("the directory has a status");
+    let mut listed = vec![(PathBuf::new(), identity(&own), Holds::Directory)];
     let mut pending = vec![directory.to_owned()];
     while let Some(at) = pending.pop() {
         for entry in fs::read_dir(&at).expect("a directory lists") {
@@ -87,7 +90,7 @@ fn tree(directory: &Path) -> Vec<(PathBuf, u32, Holds)> {
                 .strip_prefix(directory)
                 .expect("an entry lies below the directory")
                 .to_owned();
-            listed.push((below, status.mode(), holds));
+            listed.push((below, identity(&status), holds));
         }
     }
     listed.sort_unstable();
@@ -224,11 +227,14 @@ pub(crate) fn role_needs_its_token(
     let id = case_id(module, name);
     let rooms = Rooms::new();
     let absent = rooms.input.0.join("missing");
-    rooms.ran(&id, false, start, inputs, &absent).passed();
+    let ran = rooms.ran(&id, false, start, inputs, &absent);
+    ran.passed();
+    assert_eq!(tree(&rooms.input.0).len(), 1, "{}", ran.shown);
 
     let rooms = Rooms::new();
     let absent = rooms.input.0.join("missing");
     let ran = rooms.claimed(&id, start, inputs, &absent);
+    assert_eq!(tree(&rooms.input.0).len(), 1, "{}", ran.shown);
     assert_eq!(ran.output.status.code(), Some(101), "{}", ran.shown);
     assert!(ran.shown.contains(first_read), "{}", ran.shown);
 
@@ -355,7 +361,7 @@ fn the_input_s_listing_changes_with_a_file_s_bytes_its_mode_and_a_link_s_target(
     fs::write(&file, "ab").expect("the file is written");
     std::os::unix::fs::symlink("below", &link).expect("the link is made");
     let stood = tree(&scratch.0);
-    assert_eq!(stood.len(), 3, "the link's target is not walked: {stood:?}");
+    assert_eq!(stood.len(), 4, "the link's target is not walked: {stood:?}");
     assert_eq!(tree(&scratch.0), stood);
     fs::write(&file, "cd").expect("the file is rewritten");
     let rewritten = tree(&scratch.0);
@@ -370,7 +376,17 @@ fn the_input_s_listing_changes_with_a_file_s_bytes_its_mode_and_a_link_s_target(
     assert_ne!(retargeted, changed, "another target of the link");
     fs::remove_file(&link).expect("the link is removed");
     std::os::unix::fs::symlink("below/file/", &link).expect("the link is made");
-    assert_ne!(tree(&scratch.0), retargeted, "a trailing separator");
+    let trailed = tree(&scratch.0);
+    assert_ne!(trailed, retargeted, "a trailing separator");
+    fs::copy(&file, scratch.0.join("copy")).expect("the file is copied");
+    fs::rename(scratch.0.join("copy"), &file).expect("the copy takes the file's name");
+    let replaced = tree(&scratch.0);
+    assert_ne!(replaced, trailed, "another file of equal bytes and mode");
+    let modes = [0o700, 0o750].map(|mode| {
+        fs::set_permissions(&scratch.0, fs::Permissions::from_mode(mode)).expect("the mode is set");
+        tree(&scratch.0)
+    });
+    assert_ne!(modes[0], modes[1], "another mode of the directory itself");
 }
 
 const UNGUARDED: &str = "KESTRIKE_TOOLS_RESTART_UNGUARDED";
