@@ -5450,7 +5450,7 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
         let reply = crate::failover::serving::Operation::Reply {
             lineage: token.map_or(0, |t| t.lineage),
         };
-        // The first call's admission and loss read run before the staging loop, which assigns each staged frame its send sequence. If admission fails, the round counts the frames it pulls as consumed and ends the batch before staging.
+        // The initial admission and loss checks govern staging. If admission fails, the round counts pulled frames as consumed and ends the batch before staging.
         if volume.admit_authority(reply, *token).is_err() {
             return (frames.take(N.min(headers.len())).count(), true);
         }
@@ -5555,35 +5555,30 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
         }
         // A call fails only when it took nothing; the owner charges the failure to the leading datagram and sends the rest in a further call, and a closed transport fails them all.
         let mut accepted = 0;
-        if sendable > 0 {
-            loop {
-                match transport.send(&outgoing[accepted..sendable]) {
-                    Ok(taken) => {
-                        report.sent += taken as u64;
-                        accepted += taken;
-                        break;
-                    }
-                    Err(DatagramError::Closed) => {
-                        report.failed += (sendable - accepted) as u64;
-                        accepted = sendable;
-                    }
-                    Err(DatagramError::Failed { .. }) => {
-                        report.failed += 1;
-                        accepted += 1;
-                    }
-                }
+        while accepted < sendable {
+            // The serving window can expire during staging, so the round rechecks admission and loss immediately before each `transport.send`.
+            if volume.admit_authority(reply, *token).is_err() {
+                return (pulled, true);
+            }
+            if lost_at_grant(volume) {
+                sendable = keep_refusals(&mut outgoing, &mut position, (accepted, sendable));
                 if accepted == sendable {
                     break;
                 }
-                // A further call takes its own admission and loss read.
-                if volume.admit_authority(reply, *token).is_err() {
-                    return (pulled, true);
+            }
+            match transport.send(&outgoing[accepted..sendable]) {
+                Ok(taken) => {
+                    report.sent += taken as u64;
+                    accepted += taken;
+                    break;
                 }
-                if lost_at_grant(volume) {
-                    sendable = keep_refusals(&mut outgoing, &mut position, (accepted, sendable));
-                    if accepted == sendable {
-                        break;
-                    }
+                Err(DatagramError::Closed) => {
+                    report.failed += (sendable - accepted) as u64;
+                    accepted = sendable;
+                }
+                Err(DatagramError::Failed { .. }) => {
+                    report.failed += 1;
+                    accepted += 1;
                 }
             }
         }

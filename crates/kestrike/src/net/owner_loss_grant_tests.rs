@@ -1177,11 +1177,24 @@ fn a_frame_withheld_behind_a_loss_takes_no_send_sequence() {
             active: false,
         },
     );
-    if readings != 1 {
+    if readings != 2 {
         departures.push(format!(
-            "control: the round's one transport call takes one serving-clock reading: {readings}"
+            "control: the round takes one serving-clock reading ahead of its staging and one ahead of its \
+             transport call: {readings}"
         ));
     }
+    judge(
+        &mut departures,
+        "limit: a loss latched at the transport call's own reading, behind the staging, withholds a COMPLETE that \
+         took the last sequence, and the ERROR behind it found none",
+        run_from(&pair, &[], Latch::AtReading(2), Some(LAST)),
+        Spent {
+            consumed: 2,
+            offered: &[],
+            taken: &[],
+            active: false,
+        },
+    );
     for latch in [Latch::BeforeTheCall, Latch::AtReading(1)] {
         judge(
             &mut departures,
@@ -1270,5 +1283,110 @@ fn a_frame_withheld_behind_a_loss_takes_no_send_sequence() {
              left: (sequences sent, next sequence, readings) = {found:?}"
         )),
     }
+    assert!(departures.is_empty(), "{departures:#?}");
+}
+
+struct Expiring {
+    readings: Rc<Cell<usize>>,
+    within: usize,
+}
+
+impl crate::storage::ServingClock for Expiring {
+    fn now_us(&self) -> Option<u64> {
+        let reading = self.readings.get() + 1;
+        self.readings.set(reading);
+        Some(if reading <= self.within { 20 } else { u64::MAX })
+    }
+}
+
+type Windowed = (usize, Vec<usize>, usize, u64, usize);
+
+fn sent_within(within: usize, script: &[Step]) -> Result<Windowed, String> {
+    let mut ran = Err("premise: the scene ran".to_owned());
+    scene(&PRINCIPALS, |mut scene| {
+        ran = (|| {
+            let token = token(&scene);
+            let frames = frames_of(&scene, &[Kind::Data, Kind::Complete].map(on))?;
+            let readings = Rc::new(Cell::new(0));
+            scene.owner.set_serving_clock(Box::new(Expiring {
+                readings: Rc::clone(&readings),
+                within,
+            }));
+            let failed = scene.owner.report.failed;
+            let mut transport = Scripted {
+                crc: scene.owner.crc,
+                script: script.iter().copied().collect(),
+                offered: Vec::new(),
+                sequences: Vec::new(),
+                taken: Vec::new(),
+            };
+            let mut headers = [[0u8; crate::net::datagram::HEADER_LEN]; SEND_ROUND];
+            let owner = &mut scene.owner;
+            let mut sender = Sender {
+                volume: &owner.volume,
+                token: Some(token),
+                crc: owner.crc,
+                ring: &owner.ring,
+                sessions: &mut owner.sessions,
+                endpoint: owner.config.endpoint,
+                transport: &mut transport,
+                headers: &mut headers,
+                exhausted: &mut owner.exhausted,
+                report: &mut owner.report,
+            };
+            let consumed = sender.send(&mut frames.into_iter());
+            Ok((
+                consumed,
+                transport.offered.iter().map(Vec::len).collect(),
+                transport.taken.len(),
+                scene.owner.report.failed - failed,
+                readings.get(),
+            ))
+        })();
+    });
+    ran
+}
+
+#[test]
+fn a_send_round_reads_the_serving_window_immediately_ahead_of_each_transport_call() {
+    let rows: [(usize, &[Step], Windowed, &str); 4] = [
+        (
+            usize::MAX,
+            &[],
+            (2, vec![2], 2, 0, 2),
+            "control: inside the window the transport is offered both frames, behind one reading ahead of the staging and one ahead of the call",
+        ),
+        (
+            1,
+            &[],
+            (2, Vec::new(), 0, 0, 2),
+            "witness: a window that ends behind the round's first reading, while the round stages its frames, is \
+             read ahead of the transport call: the transport is offered nothing and the frames count as a denied \
+             round's",
+        ),
+        (
+            0,
+            &[],
+            (2, Vec::new(), 0, 0, 1),
+            "witness: a window that ended before the round takes one reading, and the transport is offered nothing",
+        ),
+        (
+            2,
+            &[Step::Fail],
+            (2, vec![2], 0, 1, 3),
+            "witness: a window that ends behind a failed datagram denies the retry: the first batch alone was \
+             offered, the transport took nothing, one failure is charged and the round returns its pulled frames",
+        ),
+    ];
+    let departures: Vec<String> = (rows.into_iter())
+        .filter_map(|(within, script, expected, row)| {
+            let found = sent_within(within, script);
+            (found.as_ref() != Ok(&expected)).then(|| {
+                format!(
+                    "{row}: (consumed, offered a call, taken, failed, readings) = {expected:?}: {found:?}"
+                )
+            })
+        })
+        .collect();
     assert!(departures.is_empty(), "{departures:#?}");
 }
