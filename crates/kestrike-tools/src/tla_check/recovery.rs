@@ -1,7 +1,7 @@
 //! Each case of the recovery model checks `RecoveryMC` against a configuration generated from
 //! `Recovery.cfg`.
 
-use super::case::{Case, Settings, mutation, pairs, violation};
+use super::case::{Case, Settings, mutation, owned, pairs, violation};
 
 #[rustfmt::skip]
 pub(super) const RECOVERY_ACTIONS: &[&str] = &["Fill", "Exhaust", "Land", "Publish", "RequestExclude", "Exclude", "Ack",
@@ -103,5 +103,11 @@ pub(super) fn cases() -> Vec<Case> {
         all.push(Case { invariant: Some(invariant.to_owned()), mutation: mutation(old, new),
                         expected: violation(invariant), ..recovery(name, settings, Some(&[])) });
     }
+    all.push(Case { invariant: Some("ExcludedStayOut".to_owned()),
+                    mutation: mutation(concat!("    /\\ vol' = [vol EXCEPT !.index[r.l] = IF @ = r.g THEN 0 ELSE @]\n",
+                             "    /\\ UNCHANGED <<per, old, obs, fresh, issued, done>>"),
+                             "    /\\ UNCHANGED <<vol, per, old, obs, fresh, issued, done>>"),
+                    expected: violation("ExcludedStayOut"), ends: owned(&["Exclude"]),
+                    ..recovery("exclude-keeps-binding", &none, Some(&[])) });
     all
 }

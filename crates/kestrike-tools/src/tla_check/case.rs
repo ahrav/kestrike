@@ -33,7 +33,8 @@ pub type Settings = Vec<(String, String)>;
 /// `TypeOK`. `extra` is text appended to the configuration, and `symmetry` retains the template's
 /// `SYMMETRY` statement.
 ///
-/// Equality compares `settings` as the ordered list.
+/// Equality compares `settings` in order. This module's rules require a case that passed
+/// [`Case::checked`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Case {
     pub name: String,
@@ -75,6 +76,49 @@ impl Case {
             liveness: false,
             tier: "pr".to_owned(),
         }
+    }
+
+    /// `checked` returns `self` when each name in `ends` and `coverage` consists of one or more word
+    /// characters of Python 3.9, and `ends` is empty for a liveness case and for a temporal outcome.
+    ///
+    /// # Errors
+    ///
+    /// `checked` returns [`Error::Refused`] for the first field (`ends`, then `coverage`) containing an
+    /// invalid action name, with the field written as a tuple's `repr`; then for a nonempty `ends` on a
+    /// liveness case or a temporal outcome, whose counterexample is a lasso with no last step.
+    pub fn checked(self) -> Result<Self, Error> {
+        for (field, names) in [("ends", &self.ends), ("coverage", &self.coverage)] {
+            if !names.iter().all(|name| ACTION.is_match(name)) {
+                return Err(Error::Refused(Text::from(format!(
+                    "{}: {field} {} is not a tuple of action names",
+                    self.name,
+                    tuple_repr(names)
+                ))));
+            }
+        }
+        if !self.ends.is_empty()
+            && (self.liveness || self.expected.starts_with("Error: Temporal property"))
+        {
+            return Err(Error::Refused(Text::from(format!(
+                "{}: ends names a last step, and a temporal counterexample is a lasso",
+                self.name
+            ))));
+        }
+        Ok(self)
+    }
+}
+
+static ACTION: LazyLock<Regex> =
+    LazyLock::new(|| classes::compiled(&format!(r"\A{}+\z", *python::WORD)));
+
+fn tuple_repr(items: &[String]) -> String {
+    let written: Vec<String> = items
+        .iter()
+        .map(|item| Text::from(item.as_str()).repr())
+        .collect();
+    match written.as_slice() {
+        [one] => format!("({one},)"),
+        _ => format!("({})", written.join(", ")),
     }
 }
 
