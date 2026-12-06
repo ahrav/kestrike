@@ -624,6 +624,22 @@ unsafe fn raw(number: libc::c_long, words: [Word; 6]) -> libc::c_long {
     unsafe { libc::syscall(number, first, second, third, fourth, fifth, sixth) }
 }
 
+/// A seccomp filter's `SECCOMP_RET_ERRNO` answer can return 0 for a call
+/// that returns a descriptor number, and descriptor 0 can be one the
+/// process already holds, so `returned` rejects 0.
+fn returned(call: &str, result: libc::c_long) -> io::Result<RawFd> {
+    if result < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if result == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("`{call}` returned 0, which the supervisor refuses to own"),
+        ));
+    }
+    RawFd::try_from(result).map_err(io::Error::other)
+}
+
 /// Opens a process descriptor for the process that holds process ID
 /// `child` at the call and takes ownership of the descriptor after three
 /// checks succeed: [`names_process`] reads it as a process descriptor of
@@ -636,6 +652,7 @@ unsafe fn raw(number: libc::c_long, words: [Word; 6]) -> libc::c_long {
 ///
 /// - The `pidfd_open` error, including `ESRCH` when no process holds
 ///   process ID `child`.
+/// - `returned` rejects descriptor 0 from `pidfd_open`.
 /// - If a check fails, `open_descriptor` returns that check's error
 ///   and leaves any descriptor opened by `pidfd_open` open and unowned in
 ///   the caller.
@@ -644,10 +661,7 @@ fn open_descriptor(child: u32, root: &File, numbered: u64) -> io::Result<OwnedFd
     // SAFETY: `pidfd_open` takes a process ID and flags by value and touches
     // no memory.
     let fd = unsafe { raw(libc::SYS_pidfd_open, [Word::from(pid), 0, 0, 0, 0, 0]) };
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let fd = RawFd::try_from(fd).map_err(io::Error::other)?;
+    let fd = returned("pidfd_open", fd)?;
     names_process(root, fd, pid, numbered)?;
     waits(fd).map_err(|error| {
         io::Error::new(
@@ -901,14 +915,8 @@ fn proc_root() -> io::Result<File> {
             ],
         )
     };
-    if fd < 0 {
-        let error = io::Error::last_os_error();
-        return Err(io::Error::new(
-            error.kind(),
-            format!("open `/proc`: {error}"),
-        ));
-    }
-    let fd = RawFd::try_from(fd).map_err(io::Error::other)?;
+    let fd = returned("openat", fd)
+        .map_err(|error| io::Error::new(error.kind(), format!("open `/proc`: {error}")))?;
     if kind(fd)?.0 != libc::S_IFDIR {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -952,10 +960,7 @@ fn opened(root: &File, name: &Path) -> io::Result<RawFd> {
             ],
         )
     };
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    RawFd::try_from(fd).map_err(io::Error::other)
+    returned("openat2", fd)
 }
 
 /// `in_proc` returns `InvalidData` unless `fstatfs` reports
