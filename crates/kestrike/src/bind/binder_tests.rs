@@ -3495,12 +3495,12 @@ fn child_or_parent(
     let base = crate::scratch::own_dir(&std::env::temp_dir(), prefix, 0o700);
     let verdict = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| parent(&base)))
         .unwrap_or_else(|payload| {
-            use std::io::Write;
             let kept = base.display();
-            let _ = writeln!(
-                io::stderr(),
-                "{id}: the parent side panicked and {kept} stays"
-            );
+            // `eprintln!` uses libtest's capture and can panic on a write error. The inner `catch_unwind`
+            // preserves the parent's panic payload if reporting fails.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                eprintln!("{id}: the parent side panicked and {kept} stays");
+            }));
             std::panic::resume_unwind(payload)
         });
     let removed = fs::remove_dir_all(&base);
@@ -3694,9 +3694,15 @@ fn sleep_past_the_deadline(_: &Path) {
 /// sent on its failed wait would reach a running child.
 fn return_once_released(base: &Path) {
     let until = std::time::Instant::now() + LEFT_CHILD_WAIT;
-    while !base.join("released").exists() {
+    loop {
+        // The clock reading precedes the look for `released`, so a release made ahead of the deadline is found
+        // before a late reading can fail the child.
+        let late = std::time::Instant::now() >= until;
+        if base.join("released").exists() {
+            return;
+        }
         assert!(
-            std::time::Instant::now() < until,
+            !late,
             "the parent made no release within {LEFT_CHILD_WAIT:?}"
         );
         std::thread::sleep(LEFT_CHILD_POLL);
@@ -3886,7 +3892,8 @@ fn the_release_case_supervision_panics_with_the_child_and_the_base_on_a_child_un
                 if polls.len() == 1 {
                     // The first poll outlasts the deadline, so the kill follows this poll's return, and
                     // `before_the_kill` precedes the start of the reap interval.
-                    std::thread::sleep(deadline);
+                    // The extra `UNREAPED_CASE_REAP * 2` puts the kill behind a reap cutoff counted from the deadline.
+                    std::thread::sleep(deadline + UNREAPED_CASE_REAP * 2);
                     before_the_kill = Some(std::time::Instant::now());
                 }
                 if fails_from_second && polls.len() > 1 {
@@ -3918,9 +3925,14 @@ fn the_release_case_supervision_panics_with_the_child_and_the_base_on_a_child_un
                 assert!(text.contains(&part), "{arm}: {text:?} names {part:?}");
             }
             let reaped_for = returned.duration_since(before_the_kill);
+            let polled_for = polls
+                .last()
+                .map(|&(_, at)| at.duration_since(before_the_kill));
             assert!(
-                fails_from_second || (UNREAPED_CASE_REAP..REAP / 2).contains(&reaped_for),
-                "{arm}: the supervision returned {reaped_for:?} after the poll ahead of its kill; required at least {UNREAPED_CASE_REAP:?} and under {:?}",
+                fails_from_second
+                    || (reaped_for >= UNREAPED_CASE_REAP
+                        && polled_for.is_some_and(|polled| polled < REAP / 2)),
+                "{arm}: the supervision returned {reaped_for:?} after the poll ahead of its kill and made its last poll {polled_for:?} after it; required at least {UNREAPED_CASE_REAP:?} to the return and under {:?} to the last poll",
                 REAP / 2
             );
             assert!(

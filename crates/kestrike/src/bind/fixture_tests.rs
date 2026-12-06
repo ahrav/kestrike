@@ -71,8 +71,8 @@ const LET_IN: Duration = Duration::from_secs(10);
 /// that holds the spawn guard across it holds the guard for as long as the
 /// child stands at the hook, and one that ends the guard there lets the
 /// membership in while the child runs.
-fn membership_around_a_child_held_before_its_exec(spawn: HeldSpawn) -> (bool, bool) {
-    let (spawner, pid, mut release) = held_before_its_exec(spawn);
+fn membership_around_a_child_held_before_its_exec(case: &str, spawn: HeldSpawn) -> (bool, bool) {
+    let (spawner, pid, mut release) = held_before_its_exec(case, spawn);
     let (entering, entered) = mpsc::channel();
     let member = thread::spawn(move || {
         let live = Live::enter();
@@ -85,7 +85,7 @@ fn membership_around_a_child_held_before_its_exec(spawn: HeldSpawn) -> (bool, bo
     let late = early || entered.recv_timeout(LET_IN).is_ok();
     // The child's `cat` reads the gate to its end, which is here.
     drop(release);
-    let spawned = spawn_ended(spawner, pid);
+    let spawned = spawn_ended(spawner, Some(pid));
     let member = joined_within(member, LET_IN);
     written.expect("the gate takes its byte");
     spawned
@@ -115,14 +115,20 @@ fn joined_within<T>(
 
 /// `spawn_ended` joins the spawning thread of a held child within [`LET_IN`] and returns its spawn's result. If the
 /// first join times out, `spawn_ended` attempts to send `SIGKILL` to `pid` and waits another [`GATE_WATCH`] for the
-/// spawning thread; `Err` reports the signal and that join.
+/// spawning thread; `Err` reports the signal and join outcomes. If the join times out with `pid == None`, `Err`
+/// reports that the thread still runs.
 fn spawn_ended(
     spawner: thread::JoinHandle<io::Result<()>>,
-    pid: libc::pid_t,
+    pid: Option<libc::pid_t>,
 ) -> Result<io::Result<()>, String> {
     let spawner = match joined_within(spawner, LET_IN) {
         Ok(spawned) => return spawned.map_err(|_| "the spawning thread panicked".to_owned()),
         Err(spawner) => spawner,
+    };
+    let Some(pid) = pid else {
+        return Err(format!(
+            "the spawn had not returned after {LET_IN:?}; no process ID was reported, so no signal was sent and the spawning thread still runs"
+        ));
     };
     let killed = kill_unreaped_child(pid);
     let joined = joined_within(spawner, GATE_WATCH).map_err(|_| "the thread still runs");
@@ -147,8 +153,8 @@ enum HeldSpawn {
 ///
 /// The hook fails the spawn with `ENODATA` where the gate reaches its end unwritten, which happens once every copy
 /// of its write end is closed, and with `ETIMEDOUT` where [`GATE_WATCH`] passes first.
-fn held_before_its_exec(spawn: HeldSpawn) -> Held {
-    held_within(spawn, GATE_WATCH)
+fn held_before_its_exec(case: &str, spawn: HeldSpawn) -> Held {
+    held_within(case, spawn, GATE_WATCH)
 }
 
 type Held = (
@@ -157,19 +163,49 @@ type Held = (
     io::PipeWriter,
 );
 
+/// `Ok(false)` means `poll` reported a timeout and the subsequent deadline check found that `bound` had elapsed.
+/// `readable_within` retries `EINTR` with the remaining time. The forked child's pre-exec hook requires
+/// `readable_within` to use allocation-free, async-signal-safe operations.
+fn readable_within(fd: std::os::fd::RawFd, bound: Duration) -> io::Result<bool> {
+    let until = Instant::now() + bound;
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        let left =
+            libc::c_int::try_from(left.as_micros().div_ceil(1000)).unwrap_or(libc::c_int::MAX);
+        let mut ready = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: `ready` is one initialized record that this frame owns for the call.
+        match unsafe { libc::poll(&mut ready, 1, left) } {
+            0 if Instant::now() >= until => return Ok(false),
+            0 => {}
+            1 => return Ok(true),
+            _ => {
+                let error = io::Error::last_os_error();
+                if error.raw_os_error() != Some(libc::EINTR) {
+                    return Err(error);
+                }
+            }
+        }
+    }
+}
+
 /// `watch` bounds the pre-exec hook's wait for the gate.
-fn held_within(spawn: HeldSpawn, watch: Duration) -> Held {
+fn held_within(case: &str, spawn: HeldSpawn, watch: Duration) -> Held {
     let (mut reached, standing) = io::pipe().unwrap();
     let (gate, release) = io::pipe().unwrap();
     let (standing_fd, gate_fd) = (standing.as_raw_fd(), gate.as_raw_fd());
     let release_fd = release.as_raw_fd();
-    let watch = libc::c_int::try_from(watch.as_millis()).expect("the watch fits poll's bound");
     let spawner = thread::spawn(move || {
         let mut command = Command::new("cat");
         // SAFETY: the hook runs in the forked child ahead of its exec and calls
         // only `close`, `getpid`, `write`, `poll`, `read` and `dup2`, which are
         // async-signal-safe, on values of its own stack and on descriptors the
         // child inherited; its errors carry raw numbers and allocate nothing.
+        // The hook requires async-signal-safe operations throughout
+        // `readable_within`, including deadline arithmetic and error handling.
         // The command stays on the spawning thread, which calls the selected
         // helper once. This thread holds `standing` and `gate` until that call
         // returns, and the calling thread holds `release` until the hook has
@@ -186,15 +222,8 @@ fn held_within(spawn: HeldSpawn, watch: Duration) -> Held {
                 {
                     return Err(io::Error::last_os_error());
                 }
-                let mut ready = libc::pollfd {
-                    fd: gate_fd,
-                    events: libc::POLLIN,
-                    revents: 0,
-                };
-                match libc::poll(&mut ready, 1, watch) {
-                    1 => {}
-                    0 => return Err(io::Error::from_raw_os_error(libc::ETIMEDOUT)),
-                    _ => return Err(io::Error::last_os_error()),
+                if !readable_within(gate_fd, watch)? {
+                    return Err(io::Error::from_raw_os_error(libc::ETIMEDOUT));
                 }
                 let mut byte = [0_u8];
                 match libc::read(gate_fd, byte.as_mut_ptr().cast(), 1) {
@@ -216,21 +245,33 @@ fn held_within(spawn: HeldSpawn, watch: Duration) -> Held {
         spawned
     });
     let mut pid = [0_u8; size_of::<libc::pid_t>()];
-    if let Err(error) = reached.read_exact(&mut pid) {
-        let spawned = spawner.join();
-        panic!("the child reported no process ID ({error}); the spawn returned {spawned:?}")
+    let reported = readable_within(reached.as_raw_fd(), LET_IN).and_then(|ready| {
+        if ready {
+            reached.read_exact(&mut pid)
+        } else {
+            Err(io::Error::from_raw_os_error(libc::ETIMEDOUT))
+        }
+    });
+    if let Err(error) = reported {
+        let spawned = spawn_ended(spawner, None);
+        panic!(
+            "{case}: the child reported no process ID within {LET_IN:?} ({error}); the spawning thread: {spawned:?}"
+        )
     }
     let pid = libc::pid_t::from_ne_bytes(pid);
     assert!(pid > 0, "the child reported process ID {pid}");
     (spawner, pid, release)
 }
 
-/// Sends `SIGKILL` to child `pid` through a process descriptor, and only while that descriptor's process is an
-/// unreaped child of this process; returns whether the signal was sent.
+/// After `waitid` reports a child of this process with no exit event, `kill_unreaped_child` attempts `SIGKILL`
+/// through the same process descriptor and returns whether the signal was sent. The descriptor is opened from the
+/// number `pid`, so the check establishes parentage alone: a reused number that names another running child of this
+/// process passes it. `kill_unreaped_child` returns `false` when `waitid` reports an exit event.
 fn kill_unreaped_child(pid: libc::pid_t) -> bool {
     // SAFETY: A null `siginfo_t` pointer selects `kill` semantics for `pidfd_send_signal`. `waitid` receives a
     // writable, zero-initialized `siginfo_t` in this frame. All-zero bytes are valid for `siginfo_t`. `close`
-    // receives the descriptor returned by `pidfd_open`.
+    // receives the descriptor returned by `pidfd_open`. `si_pid()` reads the initialized `si_pid` field. After a
+    // successful `waitid`, a zero `si_pid` means `waitid` observed no exit event.
     unsafe {
         let fd = match libc::c_int::try_from(libc::syscall(libc::SYS_pidfd_open, pid, 0)) {
             Ok(fd) if fd >= 0 => fd,
@@ -239,9 +280,10 @@ fn kill_unreaped_child(pid: libc::pid_t) -> bool {
         let mut info: libc::siginfo_t = std::mem::zeroed();
         let flags = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
         let ours = libc::waitid(libc::P_PIDFD, fd.unsigned_abs(), &mut info, flags) == 0;
+        let running = ours && info.si_pid() == 0;
         let null = std::ptr::null::<libc::siginfo_t>();
         let sent =
-            ours && libc::syscall(libc::SYS_pidfd_send_signal, fd, libc::SIGKILL, null, 0) == 0;
+            running && libc::syscall(libc::SYS_pidfd_send_signal, fd, libc::SIGKILL, null, 0) == 0;
         libc::close(fd);
         sent
     }
@@ -253,9 +295,9 @@ fn kill_unreaped_child(pid: libc::pid_t) -> bool {
 fn a_child_held_before_its_exec_ends_where_its_gate_is_dropped_unwritten() {
     let id = "bind::fixture_tests::a_child_held_before_its_exec_ends_where_its_gate_is_dropped_unwritten";
     crate::exact_child::run(id, Duration::from_secs(60), || {
-        let (spawner, pid, release) = held_before_its_exec(HeldSpawn::Status);
+        let (spawner, pid, release) = held_before_its_exec(id, HeldSpawn::Status);
         drop(release);
-        let spawned = spawn_ended(spawner, pid)
+        let spawned = spawn_ended(spawner, Some(pid))
             .unwrap_or_else(|left| panic!("the gate's writer is dropped, and {left}"));
         let refused = spawned.as_ref().err().and_then(io::Error::raw_os_error);
         assert_eq!(
@@ -272,8 +314,8 @@ fn a_child_held_before_its_exec_ends_where_its_gate_is_dropped_unwritten() {
 fn a_child_held_before_its_exec_fails_its_spawn_where_its_gate_stays_unwritten_past_the_watch() {
     let id = "bind::fixture_tests::a_child_held_before_its_exec_fails_its_spawn_where_its_gate_stays_unwritten_past_the_watch";
     crate::exact_child::run(id, Duration::from_secs(60), || {
-        let (spawner, pid, release) = held_within(HeldSpawn::Status, BRIEF);
-        let spawned = spawn_ended(spawner, pid);
+        let (spawner, pid, release) = held_within(id, HeldSpawn::Status, BRIEF);
+        let spawned = spawn_ended(spawner, Some(pid));
         drop(release);
         let spawned =
             spawned.unwrap_or_else(|left| panic!("the gate stays open and unwritten, and {left}"));
@@ -293,23 +335,30 @@ fn a_child_held_before_its_exec_fails_its_spawn_where_its_gate_stays_unwritten_p
 /// guard ends there and not at the child's end.
 #[test]
 fn no_membership_begins_until_a_child_of_status_quiet_has_executed() {
-    let (early, late) = membership_around_a_child_held_before_its_exec(HeldSpawn::Status);
-    assert!(
-        !early,
-        "a membership began while the child had yet to execute"
-    );
-    assert!(late, "no membership began while the child ran");
+    let id = "bind::fixture_tests::no_membership_begins_until_a_child_of_status_quiet_has_executed";
+    no_membership_begins_until_executed(id, HeldSpawn::Status);
 }
 
 /// The same for [`output_quiet`].
 #[test]
 fn no_membership_begins_until_a_child_of_output_quiet_has_executed() {
-    let (early, late) = membership_around_a_child_held_before_its_exec(HeldSpawn::Output);
-    assert!(
-        !early,
-        "a membership began while the child had yet to execute"
-    );
-    assert!(late, "no membership began while the child ran");
+    let id = "bind::fixture_tests::no_membership_begins_until_a_child_of_output_quiet_has_executed";
+    no_membership_begins_until_executed(id, HeldSpawn::Output);
+}
+
+/// `MEMBERSHIP_CASE` bounds the child run by `exact_child::run`.
+const MEMBERSHIP_CASE: Duration = Duration::from_secs(120);
+
+/// The case runs in a one-case child, so the only spawn guard its membership meets is the helper's own.
+fn no_membership_begins_until_executed(id: &str, spawn: HeldSpawn) {
+    crate::exact_child::run(id, MEMBERSHIP_CASE, || {
+        let (early, late) = membership_around_a_child_held_before_its_exec(id, spawn);
+        assert!(
+            !early,
+            "a membership began while the child had yet to execute"
+        );
+        assert!(late, "no membership began while the child ran");
+    });
 }
 
 /// Expiry tests use `BRIEF` as the wait bound.
