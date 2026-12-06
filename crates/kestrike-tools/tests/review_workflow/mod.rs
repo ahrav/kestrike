@@ -1,0 +1,1944 @@
+//! The cases check `.github/workflows/claude-code-review.yml`, the lane workflow's toolchain pin,
+//! `REVIEW.md` and the agent guides. The workflow cases read the checkout's files; the reference check's
+//! cases build scratch trees under [`scratch_root`]. The cases that run script text with `bash` put
+//! `/bin/sh` stand-ins first on the child's `PATH`, and each such run sets the environment and scratch
+//! working directory on its own `Command`.
+
+mod controls;
+mod references;
+mod workflow;
+
+#[cfg(target_os = "linux")]
+mod children;
+
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use kestrike_tools::classes::compiled;
+use kestrike_tools::text::{Text, strip_str};
+
+use crate::pre_push_checks::push::fresh;
+use crate::scratch_support::scratch_root;
+use kestrike_tools::ownership;
+use references::{
+    LOCAL_ONLY_MARK, OUTSIDE_MARK, WORD, guidance_length, heading_anchors, unresolved,
+};
+use workflow::{
+    ACTION, BASE_SHA_EXPR, HEAD_SHA, HEAD_SHA_EXPR, NUMBER, Quote, REPO, RUNNER_TEMP, Workflow,
+    read, root, spaced,
+};
+
+/// Kilo's review service loads at most this many characters of `REVIEW.md`.
+const KILO_GUIDANCE_LIMIT: usize = 10_000;
+
+const POLICY_POSTING_BANS: [&str; 2] = [
+    "Stay read-only.",
+    "Return review findings without posting comments or mutating issues.",
+];
+
+const CONDITION: &str = "github.event.action != 'closed' && \
+     (github.event.action != 'edited' || github.event.changes.base != null) && \
+     github.event.pull_request.draft == false && \
+     github.event.pull_request.head.repo.full_name == github.repository && \
+     github.event.pull_request.base.ref == github.event.repository.default_branch";
+
+/// A directory of mode 0700 under a fresh name in [`scratch_root`]; drop removes it.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> Self {
+        Self(fresh(scratch_root(), "review-workflow-"))
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let removed = fs::remove_dir_all(&self.0);
+        if !std::thread::panicking() {
+            removed.expect("the case's scratch directory is removed");
+        }
+    }
+}
+
+/// `write` panics if `path` already exists.
+fn write(path: &Path, text: &str) {
+    use std::io::Write;
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path);
+    let mut file = file.unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    file.write_all(text.as_bytes())
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+}
+
+fn directory(path: &Path) {
+    fs::create_dir_all(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+}
+
+/// `base64` encodes `bytes` in the standard alphabet of RFC 4648 with `=` padding.
+fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut encoded = String::new();
+    for group in bytes.chunks(3) {
+        let word = group.iter().enumerate().fold(0_u32, |word, (at, &byte)| {
+            word | u32::from(byte) << (16 - 8 * at)
+        });
+        for at in 0..4 {
+            if at <= group.len() {
+                let index = (word >> (18 - 6 * at)) & 0x3f;
+                encoded.push(char::from(ALPHABET[index as usize]));
+            } else {
+                encoded.push('=');
+            }
+        }
+    }
+    encoded
+}
+
+#[test]
+fn base64_encodes_the_vectors_of_the_standard() {
+    assert_eq!(
+        [base64(b"f"), base64(b"fo"), base64(b"foobar")],
+        ["Zg==", "Zm8=", "Zm9vYmFy"]
+    );
+}
+
+/// `guidance` returns `REVIEW.md` first, `AGENTS.md` second, then every entry named `*.md` at any depth
+/// under `docs/agents/` of the working tree, sorted by path. The walk starts where the status read of
+/// `docs/agents/` finds a directory, which may stand behind a link, and descends into the
+/// [`directories`] of each listing.
+///
+/// # Panics
+///
+/// `guidance` panics where the status read of `docs/agents/` fails with an error other than `ENOENT`,
+/// `ENOTDIR`, `EBADF` or `ELOOP`, or where [`listed`] or [`linked_dir`] panics.
+fn guidance(root: &Path) -> Vec<PathBuf> {
+    let start = root.join("docs/agents");
+    let status = ownership::status(&start).unwrap_or_else(|error| panic!("{error}"));
+    let mut pending = Vec::new();
+    if status.is_some_and(|status| status.is_dir()) {
+        pending.push(start);
+    }
+    let mut found = Vec::new();
+    while let Some(at) = pending.pop() {
+        let Some(entries) = listed(&at) else {
+            continue;
+        };
+        for (path, _) in &entries {
+            if path.as_os_str().as_encoded_bytes().ends_with(b".md") {
+                found.push(path.clone());
+            }
+        }
+        pending.extend(directories(&entries, false, linked_dir));
+    }
+    found.sort();
+    [root.join("REVIEW.md"), root.join("AGENTS.md")]
+        .into_iter()
+        .chain(found)
+        .collect()
+}
+
+/// The type of a listed entry as its own type read found it, links unfollowed. `Absent` stands for a
+/// read that failed by [`absent`], and `Refused` for one that failed by [`refused`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Directory,
+    Link,
+    Other,
+    Absent,
+    Refused,
+}
+
+fn absent(error: &std::io::Error) -> bool {
+    matches!(
+        error.raw_os_error(),
+        Some(libc::ENOENT | libc::ENOTDIR | libc::EBADF | libc::ELOOP)
+    )
+}
+
+fn refused(error: &std::io::Error) -> bool {
+    matches!(error.raw_os_error(), Some(libc::EACCES | libc::EPERM))
+}
+
+/// `listed` returns each entry of `directory` with its [`Kind`], and `None` where `fs::read_dir` fails
+/// by [`absent`] or [`refused`].
+///
+/// # Panics
+///
+/// `listed` panics on any error reading an entry, when `fs::read_dir` fails with another error, or when
+/// an entry's type read fails by neither.
+fn listed(directory: &Path) -> Option<Vec<(PathBuf, Kind)>> {
+    let listing = match fs::read_dir(directory) {
+        Ok(listing) => listing,
+        Err(error) if absent(&error) || refused(&error) => return None,
+        Err(error) => panic!("{}: {error}", directory.display()),
+    };
+    let mut entries = Vec::new();
+    for entry in listing {
+        let entry = entry.unwrap_or_else(|error| panic!("{}: {error}", directory.display()));
+        let kind = match entry.file_type() {
+            Ok(kind) if kind.is_dir() => Kind::Directory,
+            Ok(kind) if kind.is_symlink() => Kind::Link,
+            Ok(_) => Kind::Other,
+            Err(error) if absent(&error) => Kind::Absent,
+            Err(error) if refused(&error) => Kind::Refused,
+            Err(error) => panic!("{}: {error}", entry.path().display()),
+        };
+        entries.push((entry.path(), kind));
+    }
+    Some(entries)
+}
+
+/// `directories` returns, in listing order, the entries to descend into, up to the first entry whose
+/// type read was refused or whose link `linked` reads as refused (`None`). A directory counts, and a
+/// link counts when `follow` is true and `linked` returns `Some(true)`.
+fn directories(
+    entries: &[(PathBuf, Kind)],
+    follow: bool,
+    linked: impl Fn(&Path) -> Option<bool>,
+) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for (path, kind) in entries {
+        match kind {
+            Kind::Directory => found.push(path.clone()),
+            Kind::Link => match linked(path) {
+                None => break,
+                Some(true) if follow => found.push(path.clone()),
+                Some(_) => {}
+            },
+            Kind::Refused => break,
+            Kind::Other | Kind::Absent => {}
+        }
+    }
+    found
+}
+
+/// `linked_dir` reads the status behind the link `path`: `Some(true)` for a directory, `Some(false)` for
+/// anything else or an absent target, and `None` where the read fails by [`refused`].
+///
+/// # Panics
+///
+/// `linked_dir` panics if the read fails with another error.
+fn linked_dir(path: &Path) -> Option<bool> {
+    match ownership::status(path) {
+        Ok(found) => Some(found.is_some_and(|found| found.is_dir())),
+        Err(error) if refused(error.error()) => None,
+        Err(error) => panic!("{error}"),
+    }
+}
+
+#[test]
+fn review_uses_the_isolated_runner_for_same_repository_prs() {
+    isolated_runner(&Workflow::read());
+}
+
+fn isolated_runner(workflow: &Workflow) {
+    assert!(workflow.text.contains("    runs-on: ubuntu-24.04\n"));
+    let limits = workflow.job().iter();
+    let limits = limits.filter(|line| workflow::rstrip(line) == "    timeout-minutes: 30");
+    assert_eq!(
+        (
+            limits.count(),
+            workflow.text.matches("timeout-minutes").count()
+        ),
+        (1, 1),
+        "one line of the job is `    timeout-minutes: 30`, and the workflow names no other timeout"
+    );
+    assert_eq!(workflow.condition(), CONDITION, "the job's condition");
+    assert!(!workflow.text.contains("allowed_non_write_users:"));
+    let keys = workflow.input_keys();
+    assert!(
+        !keys.iter().any(|key| key == "allowed_non_write_users"),
+        "the action's inputs hold the key `allowed_non_write_users`: {keys:?}"
+    );
+    let admitted = "          allowed_bots: kestrike-swarm";
+    let named: Vec<&str> = workflow
+        .lines
+        .iter()
+        .filter(|line| line.to_lowercase().contains("allowed_bots"))
+        .map(String::as_str)
+        .collect();
+    let inputs = workflow.action_inputs();
+    let counted = inputs.iter().filter(|line| *line == admitted).count();
+    assert_eq!(
+        (named, counted),
+        (vec![admitted], 1),
+        "the pinned action's inputs name one GitHub App whose events start the review"
+    );
+}
+
+#[test]
+fn review_runs_on_a_hosted_runner_without_a_shared_job_lock() {
+    let workflow = Workflow::read();
+    let (_, job) = workflow
+        .text
+        .split_once("\njobs:\n")
+        .expect("the workflow holds `jobs:`");
+    assert!(!compiled(r"(?m)^    concurrency:").is_match(job), "{job}");
+    assert!(job.contains("runs-on: ubuntu-24.04\n"));
+    assert!(!job.contains("self-hosted"));
+}
+
+/// The trigger runs the base branch's copy of the workflow, the job runs for pull requests into the
+/// default branch, and the token is a secret of an environment that admits the default branch.
+#[test]
+fn the_model_token_is_reachable_only_from_the_default_branchs_copy_of_the_workflow() {
+    token_reach(&Workflow::read());
+}
+
+fn token_reach(workflow: &Workflow) {
+    let text = &workflow.text;
+    let header = text
+        .split_once("\njobs:\n")
+        .map_or(text.as_str(), |(header, _)| header);
+    assert!(header.contains("\non:\n  pull_request_target:\n"));
+    assert!(
+        !compiled(r"(?m)^  pull_request:").is_match(header),
+        "{header}"
+    );
+    assert!(text.contains("    environment: claude-review\n"));
+    assert!(
+        workflow.condition().contains(
+            "github.event.pull_request.base.ref == github.event.repository.default_branch"
+        ),
+        "the job's condition admits pull requests into the default branch alone"
+    );
+    let inputs = workflow.action_inputs();
+    let token = "          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}";
+    assert!(inputs.iter().any(|line| line == token), "{inputs:?}");
+    assert_eq!(text.matches("secrets.CLAUDE_CODE_OAUTH_TOKEN").count(), 1);
+    let named = compiled(&format!(r"secrets\.({WORD}+)"));
+    let secrets: HashSet<&str> = named
+        .captures_iter(text)
+        .map(|found| found.get(1).expect("the group matched").as_str())
+        .collect();
+    assert_eq!(
+        secrets,
+        HashSet::from(["GITHUB_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"])
+    );
+    // `secrets['NAME']` and `toJSON(secrets)` reach a secret without the dotted form, and GitHub reads
+    // the context's name without regard to case.
+    assert_eq!(
+        text.to_lowercase().matches("secrets").count(),
+        named.find_iter(text).count(),
+        "the workflow names `secrets` in the form `secrets.<NAME>` alone"
+    );
+    // GitHub writes an expression of the prompt into the text the model reads, so each line that
+    // names a secret is an entry of a step's `env` or an input of the action.
+    let job_token = "          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}";
+    let naming: Vec<&str> = workflow
+        .lines
+        .iter()
+        .map(String::as_str)
+        .filter(|line| line.to_lowercase().contains("secrets"))
+        .collect();
+    assert_eq!(
+        naming,
+        [
+            job_token,
+            job_token,
+            token,
+            "          github_token: ${{ secrets.GITHUB_TOKEN }}",
+            job_token
+        ],
+        "the lines that name a secret are the committed five, each whole"
+    );
+    // `github.token` and `toJSON(github)` hold the job's token under another name. The prompt is the
+    // block under the first line `prompt: |`, which the frame holds among the action's inputs.
+    assert_eq!(
+        text.matches("prompt: |").count(),
+        1,
+        "the text `prompt: |` stands once in the workflow"
+    );
+    assert!(
+        !workflow.prompt.contains("${{"),
+        "the prompt holds an expression beside the ones the cases render: {}",
+        workflow.prompt
+    );
+}
+
+#[test]
+fn model_and_action_remain_pinned() {
+    pinned(&Workflow::read());
+}
+
+fn pinned(workflow: &Workflow) {
+    let arguments = workflow.arguments();
+    assert_eq!(
+        arguments.value("--model"),
+        (Quote::Bare, "claude-opus-5-5"),
+        "the whole value of --model"
+    );
+    assert_eq!(
+        arguments.value("--effort"),
+        (Quote::Bare, "xhigh"),
+        "the whole value of --effort"
+    );
+    let action = workflow.step(ACTION);
+    assert_eq!(
+        action.split('\n').next(),
+        Some(
+            "      - uses: anthropics/claude-code-action@2dca132ff0e0c4094ce6048b422c6915a071210b"
+        ),
+        "the first line of the action's step, whole"
+    );
+    // Inputs such as `settings` or `additional_permissions` can expand the permissions set by
+    // `claude_args`. Changing `allowed_bots` can also grant access to additional bots.
+    assert_eq!(
+        workflow.action_inputs(),
+        [
+            "          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}",
+            "          github_token: ${{ secrets.GITHUB_TOKEN }}",
+            "          allowed_bots: kestrike-swarm",
+            "          classify_inline_comments: \"false\"",
+            "          prompt: |",
+            "          claude_args: |"
+        ],
+        "the key lines of the action's inputs, each whole"
+    );
+}
+
+/// The action takes a list word that starts with `--` as a flag of its own and cuts a list at every
+/// comma, inside parentheses or outside, so the cases compare the list's whole text.
+const DENIED: (Quote, &str) = (Quote::Double, "Bash,Read(./.git/**),Read(//proc/**)");
+
+/// Claude Code permits its built-in read-only Bash commands by default, and the action leaves its token
+/// in `.git/config` and the job environment, so the workflow denies `Bash` to block shell access to the
+/// token.
+#[test]
+fn model_has_no_shell() {
+    no_shell(&Workflow::read());
+}
+
+fn no_shell(workflow: &Workflow) {
+    let arguments = workflow.arguments();
+    assert_eq!(
+        arguments.value("--allowedTools"),
+        (
+            Quote::Double,
+            "Read,Grep,Glob,mcp__github_inline_comment__create_inline_comment"
+        ),
+        "the whole value of --allowedTools"
+    );
+    assert_eq!(
+        workflow.rules(),
+        [
+            "Read",
+            "Grep",
+            "Glob",
+            "mcp__github_inline_comment__create_inline_comment"
+        ],
+        "the rules of --allowedTools"
+    );
+    assert_eq!(
+        arguments.value("--disallowedTools"),
+        DENIED,
+        "the whole value of --disallowedTools"
+    );
+    let denied = workflow.denied();
+    assert!(
+        denied.iter().any(|rule| rule == "Bash"),
+        "--disallowedTools names `Bash`: {denied:?}"
+    );
+    let shell = compiled(r"`(gh|git|cargo|rustup|rustfmt) ");
+    // The workflow steps write the diff and comments to files for the model to read.
+    assert!(!shell.is_match(&workflow.prompt), "{}", workflow.prompt);
+}
+
+/// `.git/config` holds the action's token, and `/etc`, `$HOME` and runner files hold other credentials,
+/// so reads stop at the checkout plus the directory of inputs the workflow writes.
+#[test]
+fn file_reads_are_fenced_to_the_checkout_and_the_review_directory() {
+    fenced_reads(&Workflow::read());
+}
+
+fn fenced_reads(workflow: &Workflow) {
+    let arguments = workflow.arguments();
+    assert_eq!(
+        arguments.value("--disallowedTools"),
+        DENIED,
+        "the whole value of --disallowedTools"
+    );
+    let denied = workflow.denied();
+    assert!(denied.iter().any(|rule| rule == "Read(./.git/**)"));
+    assert!(denied.iter().any(|rule| rule == "Read(//proc/**)"));
+    assert_eq!(
+        arguments.value("--settings"),
+        (
+            Quote::Single,
+            r#"{"permissions":{"blockReadsOutsideWorkingDirectories":true}}"#
+        ),
+        "the whole value of --settings"
+    );
+    assert_eq!(
+        arguments.value("--add-dir"),
+        (Quote::Bare, "${{ runner.temp }}/review"),
+        "the whole value of --add-dir"
+    );
+}
+
+/// `after_run` returns the body of `step`: the lines under the one line `run: |` among the step's keys,
+/// which stand two spaces deeper than the step's first line, up to the first nonblank line indented no
+/// deeper than the keys.
+///
+/// # Panics
+///
+/// The step's keys hold no line `run: |` or several.
+fn after_run(step: &str) -> String {
+    let lines = workflow::lines(step);
+    let keys = workflow::indent(&lines[0]) + 2;
+    let header = workflow::only(&lines, &format!("{}run: |", " ".repeat(keys)));
+    let body = lines[header + 1..]
+        .iter()
+        .take_while(|line| strip_str(line).is_empty() || workflow::indent(line) > keys);
+    body.cloned().collect::<Vec<String>>().join("\n")
+}
+
+/// The step's `env:` passes event values to the shell as data, keeping them separate from the shell
+/// text. `commands` panics if any `run: |` body line contains `${{`, even a comment line. `commands`
+/// keeps blank lines and every other body line except those it treats as shell comments. A body line
+/// whose first character after its indentation is `#` is a shell comment, and the full `step` can also
+/// match command text in a YAML comment among its keys.
+fn commands(step: &str) -> String {
+    let body = after_run(step);
+    assert!(
+        !body.contains("${{"),
+        "the body of the step holds an expression: {body}"
+    );
+    let run: Vec<&str> = body
+        .split('\n')
+        .filter(|line| !workflow::lstrip(line).starts_with('#'))
+        .collect();
+    run.join("\n")
+}
+
+const DIFF_BODY: &str = "9a88339ccbf8206ac11d2001702d94e94c86b5d0945a02783edacbf1bcee6ec5";
+const COMMENTS_BODY: &str = "00a5c8062076c2e242a448e72e1d7ab3a74ed9e994981d9d030b74b9ac6ba7bf";
+const FORMAT_BODY: &str = "b0f1801f1c207f8e62ae67a0c14059ead3bcc788b4f41435f1a8ff573faacd12";
+const SUMMARY_BODY: &str = "6d560c7e3926cc1ace138545a64f7d3857683e5290eaa18d9a35009011603df4";
+
+/// The command cases search a body for the texts they name, and a guard around a command or a further
+/// line keeps those texts. `held_bodies` compares the SHA-256 of each listed step's whole body, shell
+/// comments included, with the step's constant.
+#[test]
+fn each_run_body_has_the_digest_the_case_holds() {
+    held_bodies(&Workflow::read());
+}
+
+fn held_bodies(workflow: &Workflow) {
+    let steps = [
+        ("Diff of the reviewed commits", DIFF_BODY),
+        ("Existing review comments", COMMENTS_BODY),
+        ("Rust format check", FORMAT_BODY),
+        ("Post review summary", SUMMARY_BODY),
+    ];
+    for (name, digest) in steps {
+        let body = after_run(&workflow.step_named(name));
+        assert_eq!(
+            kestrike_tools::measure::sha256::hex(body.as_bytes()),
+            digest,
+            "the body of the step `{name}` changed; set its digest again in the same pull request as \
+             the workflow's edit"
+        );
+    }
+}
+
+const PROMPT: &str = "f040e78607038d219f1feb8911d63863761aa5cb7494e09da9f902198d3dc501";
+
+/// The prompt cases search the prompt for the texts they name, and a further sentence keeps those
+/// texts. `held_prompt` compares the SHA-256 of the lines under the action's `prompt: |`, as the
+/// workflow writes them, with its constant.
+#[test]
+fn the_prompt_has_the_digest_the_case_holds() {
+    held_prompt(&Workflow::read());
+}
+
+fn held_prompt(workflow: &Workflow) {
+    let start = workflow::only(&workflow.lines, "          prompt: |") + 1;
+    let written: Vec<&str> = workflow.lines[start..]
+        .iter()
+        .map(String::as_str)
+        .take_while(|line| strip_str(line).is_empty() || workflow::indent(line) > 10)
+        .collect();
+    assert_eq!(
+        kestrike_tools::measure::sha256::hex(written.join("\n").as_bytes()),
+        PROMPT,
+        "the prompt changed; set its digest again in the same pull request as the workflow's edit"
+    );
+}
+
+/// `gh pr diff` follows the live pull request and the API diff stops at 300 files, so a step of the
+/// workflow diffs the merge base against the event's head with git and fails on a failed command.
+#[test]
+fn diff_is_generated_by_the_workflow_from_the_event_commits() {
+    generated_diff(&Workflow::read());
+}
+
+fn generated_diff(workflow: &Workflow) {
+    let step = workflow.step_named("Diff of the reviewed commits");
+    assert!(step.contains(&format!("BASE_SHA: {BASE_SHA_EXPR}")));
+    assert!(step.contains(&format!("HEAD_SHA: {HEAD_SHA_EXPR}")));
+    let body = commands(&step);
+    assert!(body.contains(r#"compare/$BASE_SHA...$HEAD_SHA" --jq .merge_base_commit.sha"#));
+    // `.git/info/attributes` outranks the checked-out `.gitattributes`, so `* !diff` keeps a `-diff`
+    // attribute of the pull request from hiding source lines, while git still shows a binary as a marker.
+    // An empty diff is a valid input, so the step's exit status alone judges it.
+    let attributes = r#"printf '\* !diff\\n' > "\$\(git rev-parse --git-path info\)/attributes""#;
+    assert!(compiled(attributes).is_match(&body), "{body}");
+    let diff = r#"git diff "\$merge_base" "\$HEAD_SHA" > "\$RUNNER_TEMP/review/pr\.diff""#;
+    assert!(
+        compiled(diff).is_match(&body),
+        "the body diffs the merge base against the head: {body}"
+    );
+    assert!(body.contains("set -euo pipefail"));
+    assert!(!step.contains("--text"));
+    assert!(!step.contains("test -s"));
+    assert!(
+        workflow
+            .prompt
+            .contains(&format!("{RUNNER_TEMP}/review/pr.diff"))
+    );
+}
+
+#[cfg(target_os = "linux")]
+fn diff_body(workflow: &Workflow) -> String {
+    let body = after_run(&workflow.step_named("Diff of the reviewed commits"));
+    let cut: Vec<&str> = body
+        .split('\n')
+        .map(|line| {
+            let cut = line.strip_prefix("          ");
+            cut.unwrap_or_else(|| {
+                assert!(
+                    line.is_empty(),
+                    "the body's line {line:?} starts with ten spaces"
+                );
+                line
+            })
+        })
+        .collect();
+    cut.join("\n")
+}
+
+#[cfg(target_os = "linux")]
+fn bytes(text: &str) -> Vec<u8> {
+    text.as_bytes().to_vec()
+}
+
+/// # Panics
+///
+/// `holds` panics where `needle` is empty.
+#[cfg(target_os = "linux")]
+fn holds(haystack: &[u8], needle: &str) -> bool {
+    haystack
+        .windows(needle.len())
+        .any(|window| window == needle.as_bytes())
+}
+
+#[cfg(target_os = "linux")]
+fn joined(call: &children::Call) -> Vec<u8> {
+    call.argv.join(&b' ')
+}
+
+/// The control run starts a fixed script whose `git` calls and output carry the token and its header
+/// value and whose second call holds a `GIT_CONFIG_*` variable; its record and captured output show that
+/// each of the case's assertions of an absence can fail.
+#[cfg(target_os = "linux")]
+#[test]
+fn fetch_auth_is_environment_only_and_scoped_to_fetch() {
+    use children::{Call, fetch};
+    let token = "workflow-regression-token";
+    let auth = &base64(format!("x-access-token:{token}").as_bytes());
+    let body = diff_body(&Workflow::read());
+    let (result, transcript) = fetch(&body, token);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    let calls = transcript.complete();
+    let config = std::collections::BTreeMap::from([
+        (bytes("GIT_CONFIG_COUNT"), bytes("1")),
+        (
+            bytes("GIT_CONFIG_KEY_0"),
+            bytes("http.https://github.com/.extraheader"),
+        ),
+        (
+            bytes("GIT_CONFIG_VALUE_0"),
+            bytes(&format!("AUTHORIZATION: basic {auth}")),
+        ),
+    ]);
+    let fetched = ["fetch", "--depth=1", "origin", workflow::BASE_SHA].map(bytes);
+    assert_eq!(
+        calls[0],
+        Call {
+            argv: fetched.to_vec(),
+            config
+        }
+    );
+    assert!(calls.len() > 1, "{calls:?}");
+    for call in &calls {
+        assert!(!holds(&joined(call), token), "{call:?}");
+        assert!(!holds(&joined(call), auth), "{call:?}");
+    }
+    for call in &calls[1..] {
+        assert!(call.config.is_empty(), "{call:?}");
+    }
+    let streams = format!("{}{}", result.stdout, result.stderr);
+    assert!(!streams.contains(token), "{streams}");
+    assert!(!streams.contains(auth), "{streams}");
+
+    let shown = format!(
+        "git log '{token}' '{auth}'\nGIT_CONFIG_COUNT=1 git status\nprintf '%s\\n' '{token}' '{auth}'\n"
+    );
+    let (control, transcript) = fetch(&shown, token);
+    assert_eq!(control.code, Some(0), "{control:?}");
+    let shown = transcript.complete();
+    let argv = joined(&shown[0]);
+    assert!(holds(&argv, token) && holds(&argv, auth), "{shown:?}");
+    assert!(!shown[1].config.is_empty(), "{shown:?}");
+    assert!(
+        control.stdout.contains(token) && control.stdout.contains(auth),
+        "{control:?}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_git_stand_in_records_each_value_whole() {
+    use children::{Call, fetch};
+    let body = "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=$'k\\r' GIT_CONFIG_VALUE_0=$'v\\nw=' git one $'x\\r' $'a\\nb' '' $'\\xff'\n\
+        LC_ALL=C.UTF-8 env 'GIT_CONFIG_x-y=1' $'GIT_CONFIG_Z=\\xff' git two\n\
+        bash -C -o errexit -o pipefail -o posix \"${PATH%%:*}/git\" rev-parse --git-path info\n\
+        git || true\n";
+    let (run, transcript) = fetch(body, "token");
+    assert_eq!(run.code, Some(0), "{run:?}");
+    assert!(run.stdout.ends_with("/info\n"), "{run:?}");
+    let argv = |words: &[&[u8]]| words.iter().map(|word| word.to_vec()).collect();
+    let config = |entries: &[(&[u8], &[u8])]| {
+        entries
+            .iter()
+            .map(|(name, value)| (name.to_vec(), value.to_vec()))
+            .collect()
+    };
+    assert_eq!(
+        transcript.complete(),
+        [
+            Call {
+                argv: argv(&[b"one", b"x\r", b"a\nb", b"", b"\xff"]),
+                config: config(&[
+                    (b"GIT_CONFIG_COUNT", b"1"),
+                    (b"GIT_CONFIG_KEY_0", b"k\r"),
+                    (b"GIT_CONFIG_VALUE_0", b"v\nw="),
+                ]),
+            },
+            Call {
+                argv: argv(&[b"two"]),
+                config: config(&[(b"GIT_CONFIG_Z", b"\xff"), (b"GIT_CONFIG_x-y", b"1")]),
+            },
+            Call {
+                argv: argv(&[b"rev-parse", b"--git-path", b"info"]),
+                config: config(&[]),
+            },
+            Call {
+                argv: argv(&[]),
+                config: config(&[]),
+            },
+        ]
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_git_stand_in_keeps_concurrent_records_whole() {
+    let body = "big=$(head -c 70000 /dev/zero | tr '\\0' a)\n\
+        git first \"$big\" & git second \"$big\" & wait\n";
+    let (run, transcript) = children::fetch(body, "token");
+    assert_eq!(run.code, Some(0), "{run:?}");
+    let mut argv: Vec<Vec<Vec<u8>>> = transcript
+        .complete()
+        .into_iter()
+        .map(|call| call.argv)
+        .collect();
+    argv.sort();
+    let big = vec![b'a'; 70_000];
+    assert_eq!(
+        argv,
+        [
+            vec![bytes("first"), big.clone()],
+            vec![bytes("second"), big]
+        ]
+    );
+}
+
+/// When the second call's `PATH` lacks `grep` or `od`, the stand-in exits 1 before recording the call,
+/// so the record holds the first call while the starts count two; the transcript refuses the run whether
+/// the step fails or `|| true` hides the failure.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_git_stand_in_refuses_a_call_whose_environment_it_cannot_read() {
+    let rows = [
+        ("grep", "", 1),
+        ("grep", " || true", 0),
+        ("od", "", 1),
+        ("od", " || true", 0),
+    ];
+    let failed: Vec<_> = rows
+        .into_iter()
+        .filter(|&(withheld, tail, code)| {
+            let body = format!(
+                "mkdir tools\n\
+                 for tool in od tr grep rm cat flock; do [ \"$tool\" = {withheld} ] || ln -s \"$(command -v \"$tool\")\" \"tools/$tool\"; done\n\
+                 git first\n\
+                 PATH=\"${{PATH%%:*}}:$PWD/tools\" git second{tail}\n"
+            );
+            let (run, transcript) = children::fetch(&body, "token");
+            let record = transcript.record.as_deref().unwrap_or_default();
+            let argv: Vec<Vec<Vec<u8>>> = children::calls(record)
+                .into_iter()
+                .map(|call| call.argv)
+                .collect();
+            let refused = std::panic::catch_unwind(|| transcript.complete()).is_err();
+            (run.code, argv, transcript.started, refused)
+                != (Some(code), vec![vec![bytes("first")]], 2, true)
+        })
+        .collect();
+    assert!(failed.is_empty(), "the rows {failed:?} failed");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_record_reader_refuses_a_malformed_record() {
+    let refused: [&[u8]; 8] = [
+        b"\n",
+        b"call\nargs \nconfig 00\nend\n",
+        b"call\nargs 61\nconfig \nend\n",
+        b"call\nargs \nconfig \n",
+        b"call\nconfig \nargs \nend\n",
+        b"call\nargs 6\nconfig \nend\n",
+        b"call\nargs \nconfig 613d00613d00\nend\n",
+        b"call\nargs \nconfig \nend",
+    ];
+    let read: Vec<&[u8]> = refused
+        .into_iter()
+        .filter(|record| std::panic::catch_unwind(|| children::calls(record)).is_ok())
+        .collect();
+    assert!(read.is_empty(), "{read:?}");
+    let empty = children::calls(b"");
+    let valid = children::calls(b"call\nargs \nconfig \nend\ncall\nargs 00\nconfig 613d00\nend\n");
+    let shapes: Vec<(usize, usize)> = valid
+        .iter()
+        .map(|call| (call.argv.len(), call.config.len()))
+        .collect();
+    assert_eq!((empty.len(), shapes), (0, vec![(0, 0), (1, 1)]));
+    assert_eq!(valid[1].config.get(b"a".as_slice()), Some(&Vec::new()));
+}
+
+/// `:` separates the entries of `PATH`, so a directory name that holds `:` would split into two entries.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_stand_in_directory_that_holds_a_colon_stands_on_no_path() {
+    let refused = std::panic::catch_unwind(|| children::on_path(Path::new("/scratch/a:b/bin")));
+    assert!(refused.is_err());
+    let path = children::on_path(Path::new("/scratch/ab/bin"));
+    let first = std::env::split_paths(&path).next();
+    assert_eq!(first.as_deref(), Some(Path::new("/scratch/ab/bin")));
+}
+
+/// GitHub returns 30 comments a page, so a finding past the first page would be posted again on a later
+/// run.
+#[test]
+fn existing_comments_are_listed_by_the_workflow_with_pagination() {
+    listed_comments(&Workflow::read());
+}
+
+fn listed_comments(workflow: &Workflow) {
+    let step = workflow.step_named("Existing review comments");
+    let comments = format!("repos/{REPO}/pulls/{NUMBER}/comments");
+    let body = commands(&step);
+    assert!(
+        body.contains(
+            r#"gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/comments" | jq "$trusted""#
+        ),
+        "the body lists the inline comments with pagination: {body}"
+    );
+    assert!(body.contains(
+        r#"gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" | jq "$trusted""#
+    ));
+    assert!(step.contains("PR_NUMBER: ${{ github.event.pull_request.number }}"));
+    assert!(body.contains(
+        r#"trusted='[.[][] | select(.user.type == "Bot" or (.author_association | IN("OWNER", "MEMBER", "COLLABORATOR")))]'"#
+    ));
+    let prompt = &workflow.prompt;
+    assert!(prompt.contains(&format!("{RUNNER_TEMP}/review/review-comments.json")));
+    assert!(prompt.contains(&format!("{RUNNER_TEMP}/review/issue-comments.json")));
+    assert!(!prompt.contains(&comments));
+}
+
+/// `manifests` returns the paths `crates/*/Cargo.toml` in sorted order: each of the [`directories`] of
+/// `crates/`, links to directories among them, with a `Cargo.toml` that `ownership::status` finds.
+///
+/// # Panics
+///
+/// `manifests` panics where [`listed`] or [`linked_dir`] panics, or where a read of a `Cargo.toml` fails
+/// with another error.
+fn manifests(root: &Path) -> Vec<PathBuf> {
+    let entries = listed(&root.join("crates")).unwrap_or_default();
+    let mut found = Vec::new();
+    for directory in directories(&entries, true, linked_dir) {
+        let manifest = directory.join("Cargo.toml");
+        match ownership::status(&manifest) {
+            Ok(Some(_)) => found.push(manifest),
+            Ok(None) => {}
+            Err(error) if refused(error.error()) => {}
+            Err(error) => panic!("{error}"),
+        }
+    }
+    found.sort();
+    found
+}
+
+/// `cargo fmt` runs `cargo metadata`, which executes the rustc a `.cargo/config.toml` of the pull request
+/// names, so the step calls rustfmt itself on the changed files with the toolchain the lanes pin, before
+/// the action, in an environment isolated from workflow secrets.
+#[test]
+fn rust_format_check_runs_rustfmt_alone_with_the_pinned_toolchain() {
+    rustfmt_alone(&Workflow::read());
+}
+
+fn rustfmt_alone(workflow: &Workflow) {
+    let step = workflow.step_named("Rust format check");
+    let body = commands(&step);
+    assert!(
+        body.contains(r#"rustup run "$STABLE" rustfmt --check --edition 2024"#),
+        "the body runs rustfmt with the pinned toolchain: {body}"
+    );
+    // `git diff --name-only` quotes a path outside ASCII; `-z` with `xargs -0` passes it as it is.
+    assert!(body.contains("git diff -z --name-only"));
+    assert!(body.contains("xargs -0"));
+    assert!(!step.contains("cargo"));
+    assert!(!step.contains("secrets."));
+    let lanes = read(&root().join(".github/workflows/agent-checks.yml"));
+    let pin = compiled(&format!(
+        r#"(?m)^{}*STABLE: "([^"]+)""#,
+        kestrike_tools::classes::SPACE
+    ));
+    let pin = pin.captures(&lanes);
+    let pin = pin.expect("rust lanes workflow lacks a STABLE pin");
+    let env = workflow.job_env();
+    // The action's step hands variables of the job's environment on to the model's process.
+    assert_eq!(
+        env.keys().collect::<Vec<_>>(),
+        ["STABLE"],
+        "the job's environment holds `STABLE` alone"
+    );
+    assert_eq!(env.get("STABLE"), Some(&format!("\"{}\"", &pin[1])));
+    // The job's entry, the install step and the format step each name `STABLE` once. A step's own
+    // `env` entry and an assignment in a body would name it again, and a line appended to the file
+    // `GITHUB_ENV` or `GITHUB_PATH` names sets a variable or a path for each later step.
+    let named = |name| workflow.text.matches(name).count();
+    assert_eq!(
+        (named("STABLE"), named("GITHUB_ENV"), named("GITHUB_PATH")),
+        (3, 0, 0),
+        "the workflow names `STABLE` three times and neither `GITHUB_ENV` nor `GITHUB_PATH`"
+    );
+    let install = r#"rustup toolchain install "\$STABLE" --profile minimal --component rustfmt"#;
+    assert!(compiled(install).is_match(&workflow.text));
+    let manifests = manifests(&root());
+    assert!(!manifests.is_empty());
+    let older: Vec<&Path> = manifests
+        .iter()
+        .filter(|manifest| {
+            let read = std::panic::catch_unwind(|| read(manifest));
+            !read.is_ok_and(|text| text.contains(r#"edition = "2024""#))
+        })
+        .map(PathBuf::as_path)
+        .collect();
+    let later = std::panic::catch_unwind(|| {
+        let prompt = &workflow.prompt;
+        assert!(prompt.contains(&format!("{RUNNER_TEMP}/review/rustfmt.txt")));
+        let order = workflow
+            .lines
+            .iter()
+            .position(|line| line == "      - name: Rust format check");
+        let order = order.expect("the line `      - name: Rust format check` stands");
+        let uses = format!("uses: {ACTION}");
+        let action = workflow.lines.iter().position(|line| line.contains(&uses));
+        let action = action.expect("a line uses the action");
+        assert!(order < action, "{order} < {action}");
+    });
+    assert!(older.is_empty() && later.is_ok(), "{older:?}");
+}
+
+#[test]
+fn inline_findings_name_the_head_commit_and_deleted_lines() {
+    let workflow = Workflow::read();
+    let action = workflow.step(ACTION);
+    let classify = compiled(r#"classify_inline_comments: "false""#);
+    assert!(classify.is_match(&action), "{action}");
+    assert!(workflow.prompt.contains(&format!("commit_id {HEAD_SHA}")));
+    assert!(workflow.prompt.contains("side LEFT"));
+}
+
+/// The action restores configuration paths including `.claude/**`, `.mcp.json` and `CLAUDE.md` from the
+/// base branch and keeps the pull request's copies under `.claude-pr/`.
+#[test]
+fn prompt_points_at_the_pr_copies_of_restored_configuration() {
+    let workflow = Workflow::read();
+    assert!(workflow.prompt.contains(".claude-pr/"));
+}
+
+/// The model returns the summary as structured output, and the step `Post review summary` posts it and
+/// refuses a body that carries the job token.
+#[test]
+fn summary_is_structured_output_posted_by_the_workflow() {
+    posted_summary(&Workflow::read());
+}
+
+fn posted_summary(workflow: &Workflow) {
+    assert_eq!(
+        workflow.arguments().value("--json-schema"),
+        (
+            Quote::Single,
+            r#"{"type":"object","properties":{"summary":{"type":"string"}},"required":["summary"]}"#
+        ),
+        "the whole value of --json-schema"
+    );
+    assert!(workflow.prompt.contains("`summary` field"));
+    assert!(workflow.step(ACTION).contains("id: review"));
+    let post = workflow.step_named("Post review summary");
+    assert!(post.contains("STRUCTURED_OUTPUT: ${{ steps.review.outputs.structured_output }}"));
+    assert!(post.contains("PR_NUMBER: ${{ github.event.pull_request.number }}"));
+    let body = commands(&post);
+    let refused = r#"if grep -qF -- "\$GH_TOKEN" "\$RUNNER_TEMP/review-summary\.md"; then"#;
+    assert!(compiled(refused).is_match(&body), "{body}");
+    assert!(body.contains("exit 1"));
+    let comment = r#"gh pr comment "\$PR_NUMBER" --repo "\$GITHUB_REPOSITORY" --body-file "#;
+    assert!(
+        compiled(comment).is_match(&body),
+        "the body posts the summary from a file: {body}"
+    );
+}
+
+/// The action parses `claude_args` as shell words. Inside a double-quoted word its parser gives a
+/// meaning to three code points: `"` closes the word, `\` takes the next code point as written, and `$`
+/// starts a variable's name; GitHub writes an expression that starts with `$` into the word first. A
+/// list that holds none of the three is one word whose text is the text between the quotes.
+#[test]
+fn allowlist_contains_no_nested_quotes() {
+    no_nested_quotes(&Workflow::read());
+}
+
+fn no_nested_quotes(workflow: &Workflow) {
+    let arguments = workflow.arguments();
+    for flag in ["--allowedTools", "--disallowedTools"] {
+        let (quote, list) = arguments.value(flag);
+        assert!(
+            quote == Quote::Double && !list.starts_with('-') && !list.contains(['"', '\\', '$']),
+            "the list of {flag} stands in double quotes, starts with no `-` and holds no double quote, \
+             backslash or dollar sign: {list}"
+        );
+    }
+}
+
+/// A newer pending run cancels an older pending run in its group even when its own job is skipped, so an
+/// edit that leaves the base unchanged runs in the group with the suffix `-noop`.
+#[test]
+fn draft_close_and_retarget_cancel_a_running_review() {
+    let workflow = Workflow::read();
+    let start = workflow
+        .lines
+        .iter()
+        .position(|line| strip_str(line) == "pull_request_target:");
+    let start = start.expect("a line is `pull_request_target:`");
+    let types = strip_str(&workflow.lines[start + 1]);
+    assert!(types.starts_with("types:"), "{types}");
+    for event in ["converted_to_draft", "closed", "edited"] {
+        assert!(types.contains(event), "{event} in {types}");
+    }
+    let condition = workflow.condition();
+    assert!(
+        condition.contains(
+            "github.event.action != 'closed' && \
+             (github.event.action != 'edited' || github.event.changes.base != null) && \
+             github.event.pull_request.draft == false"
+        ),
+        "{condition}"
+    );
+    assert!(workflow.text.contains(
+        "group: claude-code-review-${{ github.event.pull_request.number }}\
+         ${{ github.event.action == 'edited' && github.event.changes.base == null && '-noop' || '' }}"
+    ));
+    assert!(workflow.text.contains("cancel-in-progress: true"));
+}
+
+#[test]
+fn model_reachable_token_cannot_write_repository_contents() {
+    token_writes(&Workflow::read());
+}
+
+fn token_writes(workflow: &Workflow) {
+    let inputs = workflow.action_inputs();
+    let token = "          github_token: ${{ secrets.GITHUB_TOKEN }}";
+    assert!(
+        inputs.iter().any(|line| line == token),
+        "the action's token is the job's own: {inputs:?}"
+    );
+    let grants = workflow.job_permissions();
+    assert!(!grants.contains_key("id-token"), "{grants:?}");
+    let writes: HashSet<&str> = grants
+        .iter()
+        .filter(|(_, level)| *level == "write")
+        .map(|(scope, _)| scope.as_str())
+        .collect();
+    assert_eq!(
+        writes,
+        HashSet::from(["pull-requests"]),
+        "the scopes the job's token may write"
+    );
+    assert_eq!(grants.get("contents").map(String::as_str), Some("read"));
+    let mut all: Vec<(&str, &str)> = grants
+        .iter()
+        .map(|(scope, level)| (scope.as_str(), level.as_str()))
+        .collect();
+    all.sort_unstable();
+    assert_eq!(
+        all,
+        [
+            ("contents", "read"),
+            ("issues", "read"),
+            ("pull-requests", "write")
+        ],
+        "the job's grants, whole"
+    );
+}
+
+#[test]
+fn prompt_overrides_review_policy_posting_bans() {
+    let workflow = Workflow::read();
+    let policy = spaced(&read(&root().join("REVIEW.md")));
+    let unheld: Vec<&str> = POLICY_POSTING_BANS
+        .into_iter()
+        .filter(|sentence| {
+            !policy.contains(sentence) || !workflow.prompt.contains(&format!("\"{sentence}\""))
+        })
+        .collect();
+    assert!(unheld.is_empty(), "{unheld:?}");
+}
+
+#[test]
+fn checkout_matches_reviewed_head_commit() {
+    let workflow = Workflow::read();
+    let checkout = workflow.step("actions/checkout@");
+    assert!(checkout.contains(&format!("ref: {HEAD_SHA_EXPR}")));
+    assert!(checkout.contains("persist-credentials: false"));
+    assert!(workflow.prompt.contains(&format!("head commit {HEAD_SHA}")));
+}
+
+#[test]
+fn review_policy_fits_the_kilo_guidance_limit() {
+    let length = guidance_length(&read(&root().join("REVIEW.md")));
+    assert!(
+        length <= KILO_GUIDANCE_LIMIT,
+        "REVIEW.md has {length} characters; Kilo truncates past {KILO_GUIDANCE_LIMIT}"
+    );
+}
+
+#[test]
+fn length_counts_utf16_units() {
+    assert_eq!(guidance_length("ab"), 2);
+    assert_eq!(guidance_length("\u{1F600}"), 2);
+}
+
+#[test]
+fn guidance_references_resolve() {
+    let root = root();
+    let broken: Vec<(PathBuf, Result<Vec<Text>, String>)> = guidance(&root)
+        .into_iter()
+        .map(|doc| {
+            let missing = std::panic::catch_unwind(|| unresolved(&doc, &root));
+            let missing = missing.map_err(|_| "the check panicked".to_owned());
+            let shown = doc
+                .strip_prefix(&root)
+                .expect("a guide stands under the root");
+            (shown.to_path_buf(), missing)
+        })
+        .filter(|(_, missing)| !missing.as_ref().is_ok_and(Vec::is_empty))
+        .collect();
+    assert!(broken.is_empty(), "{broken:?}");
+}
+
+#[test]
+fn reference_check_reports_each_broken_or_local_reference() {
+    let scratch = Scratch::new();
+    let root = scratch.path();
+    directory(&root.join("scripts"));
+    write(&root.join("scripts/real.py"), "");
+    directory(&root.join("docs/policies"));
+    write(&root.join("docs/policies/rules.md"), "# Rules\n");
+    write(
+        &root.join("other.md"),
+        "# Other\n\n## Kept `section`\n\n## Kept `section`\n\n\
+         ```text\n# Fenced\n```\n\n## Caf\u{e9} [linked](x.md) ##\n",
+    );
+    let doc = root.join("guide.md");
+    write(
+        &doc,
+        "# Guide\n\n\
+         [a](missing.md) [b](#absent) [c](other.md#gone) [d](other.md#fenced)\n\
+         [e](other.md#kept-section) [f](other.md#kept-section-1) [g](#guide)\n\
+         [h](other.md#caf\u{e9}-linked) [i](<other.md>) [j](https://example.com/x)\n\
+         [k](titled.md \"Title\") [l](docs/policies/rules.md)\n\n\
+         [ref]: referenced.md\n\n\
+         Read `scripts/real.py`, `scripts/gone.py`, `scripts/real.py:3`,\n\
+         `docs/policies/rules.md` and `docs/policies/`.\n\n\
+         ```text\n[z](fenced-link.md) `scripts/fenced.py`\n```\n",
+    );
+    let rules = format!("{LOCAL_ONLY_MARK}docs/policies/rules.md");
+    assert_eq!(
+        unresolved(&doc, root),
+        [
+            "missing.md",
+            "#absent",
+            "other.md#gone",
+            "other.md#fenced",
+            "titled.md",
+            &rules,
+            "referenced.md",
+            "scripts/gone.py",
+            &rules,
+        ]
+    );
+}
+
+#[test]
+fn reference_check_reports_a_missing_chaos_path_and_a_missing_bare_root() {
+    let scratch = Scratch::new();
+    let root = scratch.path();
+    directory(&root.join("scripts"));
+    let doc = root.join("guide.md");
+    write(
+        &doc,
+        "# Guide\n\nRead `chaos/gone.md` under `chaos/`, beside `scripts/`.\n",
+    );
+    assert_eq!(unresolved(&doc, root), ["chaos/gone.md", "chaos/"]);
+}
+
+/// `claim_block` returns the text after the first `sh` fence under `## The readiness claim` of
+/// `docs/agents/chaos.md`, up to and with the first line `)`.
+#[cfg(target_os = "linux")]
+fn claim_block() -> String {
+    let guide = read(&root().join("docs/agents/chaos.md"));
+    let at = guide
+        .find("## The readiness claim")
+        .expect("the guide holds the section");
+    let section = &guide[at..];
+    let fence = section
+        .find("```sh\n")
+        .expect("the section holds an `sh` fence");
+    let block = &section[fence + "```sh\n".len()..];
+    let end = block.find("\n)\n").expect("the block holds a line `)`");
+    block[..end + "\n)\n".len()].to_owned()
+}
+
+#[cfg(target_os = "linux")]
+fn names(directory: &Path) -> Vec<String> {
+    let listed = fs::read_dir(directory);
+    let listed = listed.unwrap_or_else(|error| panic!("{}: {error}", directory.display()));
+    let mut names: Vec<String> = listed
+        .map(|entry| {
+            let entry = entry.expect("an entry reads");
+            let name = entry.file_name().into_string();
+            name.expect("an entry's name reads as UTF-8")
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+/// The four rows render the guide's block on a plain claim, a link, a directory and a failing
+/// validator; a failed row's assertion names the row. [`a_failed_render_leaves_its_file`] and
+/// [`a_move_into_a_directory_fills_the_claim`] show that the rows' listings can fail.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_guide_renders_the_claim_in_place_of_the_claim_entry() {
+    use children::{Claim, render, tree};
+    let block = claim_block();
+    assert!(block.starts_with("(\n"), "{block}");
+    let row = |case: &str, claim: Claim, fail: bool| {
+        let scratch = tree(claim);
+        let root = scratch.path();
+        let entry = root.join("chaos/READINESS.md");
+        let before = fs::symlink_metadata(&entry).expect("the claim's status reads");
+        assert_eq!(
+            before.file_type().is_symlink(),
+            claim == Claim::Link,
+            "{case}"
+        );
+        let done = render(&scratch, &block, fail);
+        let refused = claim == Claim::Directory || fail;
+        assert_eq!(
+            done.code,
+            Some(i32::from(refused)),
+            "{case}: {}",
+            done.stderr
+        );
+        assert_eq!(
+            (read(&root.join("target.md")), read(&root.join("staged.md"))),
+            ("target\n".to_owned(), "staged\n".to_owned()),
+            "{case}"
+        );
+        assert_eq!(names(&root.join("chaos")), CHAOS, "{case}");
+        if claim == Claim::Directory {
+            assert_eq!(names(&entry), Vec::<String>::new(), "{case}");
+        } else {
+            let status = fs::symlink_metadata(&entry).expect("the claim's status reads");
+            assert!(!status.file_type().is_symlink(), "{case}");
+            let expected = if fail { "old\n" } else { "rendered\n" };
+            assert_eq!(read(&entry), expected, "{case}");
+            if !fail {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(status.permissions().mode() & 0o777, 0o644, "{case}");
+            }
+        }
+    };
+    let rows = [
+        ("plain", Claim::Plain, false),
+        ("link", Claim::Link, false),
+        ("directory", Claim::Directory, false),
+        ("failing", Claim::Plain, true),
+    ];
+    let failed: Vec<&str> = rows
+        .into_iter()
+        .filter(|&(case, claim, fail)| {
+            let run = std::panic::AssertUnwindSafe(|| row(case, claim, fail));
+            std::panic::catch_unwind(run).is_err()
+        })
+        .map(|(case, _, _)| case)
+        .collect();
+    assert!(failed.is_empty(), "the rows {failed:?} failed");
+    a_failed_render_leaves_its_file();
+    a_move_into_a_directory_fills_the_claim();
+}
+
+/// The entries of `chaos/` in a scratch tree of [`children::tree`].
+#[cfg(target_os = "linux")]
+const CHAOS: [&str; 3] = ["READINESS.md", "READINESS.md.new", "tools"];
+
+/// When validation fails, the fixed script leaves one temporary file in `chaos/` that holds
+/// `rendered`, and the claim keeps `old`.
+#[cfg(target_os = "linux")]
+fn a_failed_render_leaves_its_file() {
+    let scratch = children::tree(children::Claim::Plain);
+    let chaos = scratch.path().join("chaos");
+    let script = "new=$(mktemp chaos/.READINESS.XXXXXX) || exit 1\n\
+        python3 -I chaos/tools/validate_contract.py > \"$new\" && mv -T -- \"$new\" chaos/READINESS.md\n";
+    let done = children::render(&scratch, script, true);
+    let left = names(&chaos);
+    let kept: Vec<&String> = left
+        .iter()
+        .filter(|name| !CHAOS.contains(&name.as_str()))
+        .collect();
+    let held = kept.first().map(|name| read(&chaos.join(name)));
+    assert_eq!(
+        (kept.len(), held.as_deref()),
+        (1, Some("rendered\n")),
+        "{left:?} {done:?}"
+    );
+    assert_eq!(read(&chaos.join("READINESS.md")), "old\n");
+}
+
+/// When `chaos/READINESS.md` is a directory, `mv -- "$new" chaos/READINESS.md` exits 0 and moves the
+/// temporary file into that directory.
+#[cfg(target_os = "linux")]
+fn a_move_into_a_directory_fills_the_claim() {
+    let scratch = children::tree(children::Claim::Directory);
+    let script = "new=$(mktemp chaos/.READINESS.XXXXXX) || exit 1\n\
+        python3 -I chaos/tools/validate_contract.py > \"$new\" && mv -- \"$new\" chaos/READINESS.md\n";
+    let done = children::render(&scratch, script, false);
+    let inside = names(&scratch.path().join("chaos/READINESS.md"));
+    assert!(
+        done.code == Some(0) && inside.len() == 1,
+        "{done:?} {inside:?}"
+    );
+}
+
+/// Each row runs one shell script in a fresh tree from [`children::tree`] and checks its exit code and
+/// standard output. A stand-in of mode 0644 stops [`children::render`] before its child starts.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_python3_stand_in_runs_the_validator_alone() {
+    use children::{Claim, render, tree};
+    let rows: [(&str, bool, i32, &str); 12] = [
+        (
+            "python3 -I chaos/tools/validate_contract.py",
+            false,
+            0,
+            "rendered\n",
+        ),
+        (
+            "python3 -X utf8 -W error -I -- ./chaos/tools/validate_contract.py",
+            false,
+            0,
+            "rendered\n",
+        ),
+        ("python3 -V chaos/tools/validate_contract.py", false, 2, ""),
+        (
+            "python3 -c pass chaos/tools/validate_contract.py",
+            false,
+            2,
+            "",
+        ),
+        ("python3 -I chaos/tools/validate_contract.py", true, 2, ""),
+        ("python3 -I target.md", false, 1, ""),
+        ("python3 -I chaos/tools", false, 1, ""),
+        ("python3 -I missing.py", false, 2, ""),
+        ("python3 -I", false, 0, ""),
+        (
+            "VALIDATOR=staged.md; python3 -I \"$VALIDATOR\"",
+            false,
+            1,
+            "",
+        ),
+        ("unset VALIDATOR; python3 -I \"$VALIDATOR\"", false, 2, ""),
+        (
+            "cd chaos && python3 -I tools/validate_contract.py",
+            false,
+            0,
+            "rendered\n",
+        ),
+    ];
+    let failed: Vec<(&str, bool, Option<i32>, String)> = rows
+        .into_iter()
+        .filter_map(|(script, removed, code, stdout)| {
+            let scratch = tree(Claim::Plain);
+            if removed {
+                let validator = scratch.path().join("chaos/tools/validate_contract.py");
+                fs::remove_file(&validator).expect("the validator's file is removed");
+            }
+            let done = render(&scratch, script, false);
+            let held = (done.code, done.stdout.as_str()) == (Some(code), stdout);
+            (!held).then_some((script, removed, done.code, done.stdout))
+        })
+        .collect();
+    assert!(failed.is_empty(), "{failed:?}");
+    let scratch = tree(Claim::Plain);
+    use std::os::unix::fs::PermissionsExt;
+    let stand_in = scratch.path().join("bin/python3");
+    fs::set_permissions(&stand_in, fs::Permissions::from_mode(0o644))
+        .expect("the stand-in's mode is set");
+    let started = std::panic::catch_unwind(|| render(&scratch, "exit 0", false));
+    assert!(started.is_err(), "{started:?}");
+}
+
+#[test]
+fn reference_check_reports_a_file_where_a_reference_names_a_directory() {
+    let scratch = Scratch::new();
+    let root = scratch.path();
+    write(&root.join("chaos"), "");
+    directory(&root.join("scripts"));
+    write(&root.join("scripts/real.py"), "");
+    let doc = root.join("guide.md");
+    write(
+        &doc,
+        "# Guide\n\n`chaos/` `scripts/` `scripts/real.py/` [a](chaos/) [b](scripts/) [c](chaos)\n",
+    );
+    assert_eq!(
+        unresolved(&doc, root),
+        ["chaos/", "chaos/", "scripts/real.py/"]
+    );
+}
+
+/// A shorter run or a run with an info string lies inside the block. Taking either as the close would
+/// make the real closing fence open a new block, which would hide the references behind it.
+#[test]
+fn reference_check_closes_a_fence_only_on_a_matching_fence() {
+    let scratch = Scratch::new();
+    let doc = scratch.path().join("guide.md");
+    write(
+        &doc,
+        "# Guide\n\n\
+         ````markdown\n```\n[a](inside-long.md)\n````\n\n\
+         [b](after-long.md)\n\n\
+         ```markdown\n```text\n[c](inside-info.md)\n```\n\n\
+         [d](after-info.md)\n",
+    );
+    assert_eq!(
+        unresolved(&doc, scratch.path()),
+        ["after-long.md", "after-info.md"]
+    );
+}
+
+#[test]
+fn reference_check_reports_targets_outside_the_repository() {
+    let scratch = Scratch::new();
+    let root = scratch.path().join("repo");
+    directory(&root.join("scripts"));
+    write(&root.join("scripts/real.py"), "");
+    write(&scratch.path().join("host.md"), "# Host\n");
+    directory(&root.join("docs"));
+    let doc = root.join("docs/guide.md");
+    write(
+        &doc,
+        "# Guide\n\n[up](../../host.md) [abs](/scripts/real.py) [gone](/scripts/gone.py)\n",
+    );
+    let up = format!("{OUTSIDE_MARK}../../host.md");
+    assert_eq!(unresolved(&doc, &root), [up.as_str(), "/scripts/gone.py"]);
+}
+
+#[test]
+fn reference_check_resolves_a_root_reached_through_a_symlink() {
+    let scratch = Scratch::new();
+    let real = scratch.path().join("real");
+    directory(&real.join("scripts"));
+    write(&real.join("scripts/real.py"), "");
+    let link = scratch.path().join("link");
+    std::os::unix::fs::symlink(&real, &link).expect("the link is made");
+    write(
+        &real.join("guide.md"),
+        "# Guide\n\n[a](scripts/real.py) `scripts/real.py`\n",
+    );
+    assert_eq!(
+        unresolved(&link.join("guide.md"), &link),
+        Vec::<Text>::new()
+    );
+}
+
+/// The reference check treats footnote text as prose and checks the links within it.
+#[test]
+fn reference_check_reads_footnotes_as_footnotes() {
+    let scratch = Scratch::new();
+    let doc = scratch.path().join("guide.md");
+    write(
+        &doc,
+        "# Guide\n\nText[^1] and more[^note].\n\n\
+         [^1]: Some note\n\
+         [^note]: See [x](gone.md).\n\
+         [ref]: referenced.md\n",
+    );
+    assert_eq!(
+        unresolved(&doc, scratch.path()),
+        ["gone.md", "referenced.md"]
+    );
+}
+
+/// A clean clone supplies the repository's files alone, so the reference check requires each target to
+/// lie inside the root.
+#[test]
+fn reference_check_rejects_a_target_outside_the_root() {
+    let scratch = Scratch::new();
+    let root = scratch.path().join("repo");
+    directory(&root.join("docs"));
+    write(&scratch.path().join("outside.md"), "# Outside\n");
+    let doc = root.join("docs/guide.md");
+    write(
+        &doc,
+        "# Guide\n\n[a](../../outside.md) [b](../../outside.md#outside)\n",
+    );
+    assert_eq!(
+        unresolved(&doc, &root),
+        [
+            Text::from(format!("{OUTSIDE_MARK}../../outside.md")),
+            Text::from(format!("{OUTSIDE_MARK}../../outside.md#outside")),
+        ]
+    );
+}
+
+#[test]
+fn reference_check_reads_an_angle_bracket_destination_with_spaces() {
+    let scratch = Scratch::new();
+    let root = scratch.path();
+    write(&root.join("present guide.md"), "# There\n");
+    let doc = root.join("guide.md");
+    write(
+        &doc,
+        "# Guide\n\n[a](<missing guide.md>) [b](<present guide.md#there>)\n\
+         [c](<present guide.md#gone> \"Title\")\n\n\
+         [r]: <present guide.md#there>\n[s]: <missing guide.md>\n",
+    );
+    assert_eq!(
+        unresolved(&doc, root),
+        [
+            "missing guide.md",
+            "present guide.md#gone",
+            "missing guide.md"
+        ]
+    );
+}
+
+/// GitHub suffixes a repeated slug until the result is unused anywhere, so a literal `Foo-1` behind two
+/// `Foo` headings becomes `foo-1-1`, and a third `Foo` continues its own counter to `foo-2`.
+#[test]
+fn heading_anchors_disambiguate_against_every_earlier_anchor() {
+    let scratch = Scratch::new();
+    let doc = scratch.path().join("guide.md");
+    write(
+        &doc,
+        "# Foo\n\n# Foo\n\n# Foo-1\n\n# Bar-1\n\n# Bar\n\n# Bar\n\n# Foo\n",
+    );
+    let expected = ["foo", "foo-1", "foo-1-1", "bar-1", "bar", "bar-2", "foo-2"];
+    assert_eq!(
+        heading_anchors(&doc),
+        expected.map(String::from).into_iter().collect()
+    );
+}
+
+/// A destination may hold one level of balanced parentheses, so the slug keeps the link text alone; an
+/// unbalanced `(` leaves the brackets as literal text.
+#[test]
+fn heading_anchors_drop_a_link_destination_with_balanced_parentheses() {
+    let scratch = Scratch::new();
+    let doc = scratch.path().join("guide.md");
+    write(
+        &doc,
+        "## [Restore](manual_(ops))\n## [Release](manual_(staging).md) now\n## [Open](x(y) end\n",
+    );
+    let expected = ["restore", "release-now", "openxy-end"];
+    assert_eq!(
+        heading_anchors(&doc),
+        expected.map(String::from).into_iter().collect()
+    );
+}
+
+/// U+0661 and U+11950 are decimal digits of Unicode 13.0, U+16AC0 one of Unicode 14.0: the check strips
+/// a line or column of the first two and reports each path whose suffix holds U+16AC0 in full.
+#[test]
+fn reference_check_cuts_a_position_of_unicode_13_digits_alone() {
+    let scratch = Scratch::new();
+    let root = scratch.path();
+    directory(&root.join("docs"));
+    write(&root.join("docs/a.md"), "# A\n");
+    let doc = root.join("guide.md");
+    write(
+        &doc,
+        "`docs/a.md:\u{661}` `docs/a.md:\u{11950}` `docs/a.md:\u{16ac0}` `docs/a.md:12:\u{16ac0}`\n\
+         `docs/a.md:12:\u{11950}` `docs/a.md:12:3`\n",
+    );
+    assert_eq!(
+        unresolved(&doc, root),
+        ["docs/a.md:\u{16ac0}", "docs/a.md:12:\u{16ac0}"]
+    );
+}
+
+/// The walk looks each component up before it takes the `..` behind it: a NUL makes the lookup panic,
+/// and a missing component lets the walk go on through the `..`.
+#[test]
+fn reference_check_refuses_a_nul_in_a_component_it_looks_up() {
+    let scratch = Scratch::new();
+    let root = scratch.path();
+    write(&root.join("real.md"), "# Real\n");
+    let passing = root.join("passing.md");
+    write(&passing, "[a](missing/../real.md)\n");
+    assert_eq!(unresolved(&passing, root), Vec::<Text>::new());
+    let refused = root.join("refused.md");
+    write(&refused, "[a](x\0/../real.md)\n");
+    let walked = std::panic::catch_unwind(|| unresolved(&refused, root));
+    assert!(walked.is_err(), "{walked:?}");
+}
+
+#[test]
+fn reference_check_reads_a_target_whose_name_is_no_utf8() {
+    use std::os::unix::ffi::OsStrExt;
+    let scratch = Scratch::new();
+    let root = scratch.path();
+    let named = root.join(std::ffi::OsStr::from_bytes(b"\xffname.md"));
+    write(&named, "# Head\n");
+    std::os::unix::fs::symlink(&named, root.join("ascii.md")).expect("the link is made");
+    let doc = root.join("guide.md");
+    write(
+        &doc,
+        "[a](ascii.md) [b](ascii.md#head) [c](ascii.md#gone)\n",
+    );
+    assert_eq!(unresolved(&doc, root), ["ascii.md#gone"]);
+}
+
+/// The walk collects `*.md` entries at any depth below `docs/agents/`.
+#[test]
+fn the_guide_walk_descends_into_directories_and_not_into_links() {
+    let scratch = Scratch::new();
+    let root = scratch.path();
+    let agents = root.join("docs/agents");
+    directory(&agents.join("sub"));
+    directory(&root.join("outer"));
+    for name in [
+        "docs/agents/a.md",
+        "docs/agents/sub/b.md",
+        "docs/agents/sub/note.txt",
+    ] {
+        write(&root.join(name), "");
+    }
+    write(&root.join("outer/c.md"), "");
+    std::os::unix::fs::symlink(root.join("outer"), agents.join("linked"))
+        .expect("the link is made");
+    let expected = [
+        "REVIEW.md",
+        "AGENTS.md",
+        "docs/agents/a.md",
+        "docs/agents/sub/b.md",
+    ];
+    assert_eq!(guidance(root), expected.map(|name| root.join(name)));
+}
+
+/// A link whose target holds a component of 256 bytes fails its status read with `ENAMETOOLONG`, which
+/// makes both `guidance` and `manifests` panic.
+#[test]
+fn the_guide_walk_and_the_manifest_scan_refuse_a_status_they_cannot_read() {
+    let scratch = Scratch::new();
+    let root = scratch.path();
+    let long = "x".repeat(256);
+    for at in ["docs/agents", "crates"] {
+        directory(&root.join(at));
+        std::os::unix::fs::symlink(&long, root.join(at).join("long")).expect("the link is made");
+    }
+    assert!(std::panic::catch_unwind(|| guidance(root)).is_err());
+    assert!(std::panic::catch_unwind(|| manifests(root)).is_err());
+}
+
+/// U+18B00 is a letter of Unicode 13.0 and U+1E290 one of Unicode 14.0.
+#[test]
+fn the_word_class_holds_the_letters_of_unicode_13_alone() {
+    let word = compiled(&format!(r"\A{WORD}\z"));
+    assert_eq!(
+        (word.is_match("\u{18b00}"), word.is_match("\u{1e290}")),
+        (true, false)
+    );
+    let scratch = Scratch::new();
+    let doc = scratch.path().join("guide.md");
+    write(&doc, "## A\u{18b00}\n## B\u{1e290}\n");
+    let expected = ["a\u{18b00}", "b"];
+    assert_eq!(
+        heading_anchors(&doc),
+        expected.map(String::from).into_iter().collect()
+    );
+}
+
+/// The three assigned code points of `CASED_APART` come from two probes of each scalar value `c`,
+/// lowercased whole with Python 3.9.25, whose tables are Unicode 13.0.0, and with the toolchain:
+/// `AΣcA`, where the sigma is final only if `c` is uncased and ends the scan, and `cΣ`, where it is
+/// final only if `c` is cased and ends the scan. `CASED_APART` includes a code point when the sigma of
+/// either probe takes another form and Unicode 13.0 assigns the code point. The probes find a
+/// difference that changes a lowercase result; a code point that both tables skip shows none.
+#[test]
+fn the_casing_exceptions_stand_for_the_toolchains_unicode_version() {
+    assert_eq!(
+        char::UNICODE_VERSION,
+        (17, 0, 0),
+        "the toolchain's tables are of another Unicode version than the one `CASED_APART` was derived \
+         for: lowercase `AΣcA` and `cΣ` for each scalar value `c` with Python 3.9.25 (Unicode 13.0.0) \
+         and with this toolchain, write each code point of Unicode 13.0 beside which a sigma takes \
+         another form into `CASED_APART`, and give each a row in \
+         `heading_anchors_refuse_a_title_that_unicode_13_lowercases_apart`"
+    );
+}
+
+/// U+1ACE, a mark of Unicode 14.0, and U+1734, U+0295 and U+1171E can have Cased or Case_Ignorable
+/// values that differ from those in Unicode 13.0, so `heading_anchors` panics and names the file and the
+/// heading when a title holds a capital sigma and one of the four. U+A7CB, a capital of Unicode 16.0,
+/// lowercases to U+0264,
+/// a letter of Unicode 13.0, so `heading_anchors` refuses a title that holds U+A7CB. It drops U+1E290, a
+/// letter of Unicode 14.0 that lowercases to itself. For the Greek title of `plain.md`, the anchor takes
+/// the forms of sigma that Python 3.9.25's `str.lower` gives: `ΟΔΟΣ`, `ΣΟΦΟΣ` and `ΑΣ\u{301}` end
+/// in U+03C2, and `ΑΣ\u{301}Β` and the first sigma of `ΣΟΦΟΣ` take U+03C3.
+#[test]
+fn heading_anchors_refuse_a_title_that_unicode_13_lowercases_apart() {
+    let scratch = Scratch::new();
+    for (name, title, refusal) in [
+        (
+            "mark.md",
+            "\u{391}\u{3a3}\u{1ace}\u{392}",
+            "holds a capital sigma",
+        ),
+        (
+            "sign.md",
+            "\u{391}\u{3a3}\u{1734}\u{392}",
+            "holds a capital sigma",
+        ),
+        (
+            "letter.md",
+            "\u{391}\u{3a3}\u{295}\u{392}",
+            "holds a capital sigma",
+        ),
+        (
+            "medial.md",
+            "\u{391}\u{3a3}\u{1171e}\u{392}",
+            "holds a capital sigma",
+        ),
+        (
+            "capital.md",
+            "A\u{a7cb}B",
+            "holds \"\u{a7cb}\", a code point",
+        ),
+    ] {
+        let doc = scratch.path().join(name);
+        write(&doc, &format!("# Head\n\n## {title}\n"));
+        let refused = std::panic::catch_unwind(|| heading_anchors(&doc))
+            .expect_err("a title whose lowercase Unicode 13.0 reads apart is refused");
+        let message = refused
+            .downcast_ref::<String>()
+            .expect("the refusal's payload is a formatted message");
+        let named = format!("{}: the heading {title:?} {refusal}", doc.display());
+        assert!(message.starts_with(&named), "{message}");
+    }
+    let doc = scratch.path().join("later.md");
+    write(&doc, "## A\u{1e290}B\n");
+    assert_eq!(heading_anchors(&doc), HashSet::from(["ab".to_owned()]));
+    let doc = scratch.path().join("plain.md");
+    write(
+        &doc,
+        "## \u{39f}\u{394}\u{39f}\u{3a3} \u{3a3}\u{39f}\u{3a6}\u{39f}\u{3a3} \
+         \u{391}\u{3a3}\u{301}\u{392} \u{391}\u{3a3}\u{301}\n",
+    );
+    let expected = [
+        "\u{3bf}\u{3b4}\u{3bf}\u{3c2}-\u{3c3}\u{3bf}\u{3c6}\u{3bf}\u{3c2}-\u{3b1}\u{3c3}\u{3b2}-\u{3b1}\u{3c2}",
+    ];
+    assert_eq!(
+        heading_anchors(&doc),
+        expected.map(String::from).into_iter().collect()
+    );
+}
+
+#[test]
+fn reference_check_keeps_a_byte_outside_utf8_apart_from_its_escape() {
+    use std::os::unix::ffi::OsStrExt;
+    let scratch = Scratch::new();
+    let root = scratch.path();
+    directory(&root.join("docs/policies"));
+    let byte = root.join(std::ffi::OsStr::from_bytes(b"docs/policies/\xffx.md"));
+    let escape = root.join("docs/policies/\\udcffx.md");
+    for (target, link) in [(&byte, "one.md"), (&escape, "two.md")] {
+        write(target, "# X\n");
+        std::os::unix::fs::symlink(target, root.join(link)).expect("the link is made");
+    }
+    let doc = root.join("guide.md");
+    write(&doc, "[a](one.md) [b](two.md)\n");
+    let mut first = Text::from(LOCAL_ONLY_MARK);
+    first.push_text(&Text::from_os(std::ffi::OsStr::from_bytes(
+        b"docs/policies/\xffx.md",
+    )));
+    let second = Text::from(format!("{LOCAL_ONLY_MARK}docs/policies/\\udcffx.md"));
+    assert_ne!(first, second);
+    assert_eq!(unresolved(&doc, root), [first, second]);
+}
+
+/// `directories` stops at a refused type read and at a refused link, and takes a link to a directory
+/// where `follow` holds.
+#[test]
+fn the_descent_stops_at_the_first_refused_entry() {
+    let rows = |kinds: &[(&str, Kind)]| -> Vec<(PathBuf, Kind)> {
+        kinds
+            .iter()
+            .map(|&(name, kind)| (PathBuf::from(name), kind))
+            .collect()
+    };
+    let linked = |path: &Path| match path.to_str() {
+        Some("to-dir") => Some(true),
+        Some("to-file") => Some(false),
+        _ => None,
+    };
+    let names = |found: Vec<PathBuf>| -> Vec<String> {
+        found
+            .into_iter()
+            .map(|path| path.display().to_string())
+            .collect()
+    };
+    let listing = rows(&[
+        ("a", Kind::Directory),
+        ("to-dir", Kind::Link),
+        ("to-file", Kind::Link),
+        ("file", Kind::Other),
+        ("gone", Kind::Absent),
+        ("b", Kind::Directory),
+        ("closed", Kind::Refused),
+        ("c", Kind::Directory),
+    ]);
+    assert_eq!(names(directories(&listing, false, linked)), ["a", "b"]);
+    assert_eq!(
+        names(directories(&listing, true, linked)),
+        ["a", "to-dir", "b"]
+    );
+    let link = rows(&[
+        ("a", Kind::Directory),
+        ("denied", Kind::Link),
+        ("b", Kind::Directory),
+    ]);
+    assert_eq!(names(directories(&link, true, linked)), ["a"]);
+}
+
+#[cfg(unix)]
+fn set_mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode))
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+}
+
+/// If mode 0600 on `docs/` causes the status read of `docs/agents/` to return `EACCES`, `guidance`
+/// panics. If listing a mode-0000 subdirectory returns `EACCES`, `guidance` skips that subtree and
+/// returns the sibling guide.
+#[test]
+fn the_guide_walk_refuses_a_start_it_cannot_read() {
+    let scratch = Scratch::new();
+    let root = scratch.path();
+    let (docs, closed) = (root.join("docs"), root.join("docs/agents/closed"));
+    directory(&closed);
+    write(&root.join("docs/agents/a.md"), "");
+    write(&closed.join("b.md"), "");
+    set_mode(&closed, 0o000);
+    let listing = fs::read_dir(&closed)
+        .map(|_| ())
+        .map_err(|error| error.raw_os_error());
+    let walked = std::panic::catch_unwind(|| guidance(root));
+    set_mode(&closed, 0o700);
+    set_mode(&docs, 0o600);
+    let status = fs::metadata(root.join("docs/agents"));
+    let status = status.map(|_| ()).map_err(|error| error.raw_os_error());
+    let started = std::panic::catch_unwind(|| guidance(root));
+    set_mode(&docs, 0o700);
+    if listing == Err(Some(libc::EACCES)) {
+        let expected = ["REVIEW.md", "AGENTS.md", "docs/agents/a.md"].map(|name| root.join(name));
+        assert_eq!(walked.ok(), Some(expected.to_vec()));
+    }
+    if status == Err(Some(libc::EACCES)) {
+        assert!(started.is_err(), "{started:?}");
+    }
+}
+
+/// A directory of mode 0000 makes its manifest's status read fail with `EACCES` where this process may
+/// not search it, and the scan goes on to the later entries.
+#[test]
+fn the_manifest_scan_takes_directories_and_links_to_them() {
+    let scratch = Scratch::new();
+    let root = scratch.path();
+    let crates = root.join("crates");
+    for at in ["one", "empty", "closed"] {
+        directory(&crates.join(at));
+    }
+    directory(&root.join("outer"));
+    for file in [
+        "crates/one/Cargo.toml",
+        "crates/closed/Cargo.toml",
+        "outer/Cargo.toml",
+        "crates/file",
+    ] {
+        write(&root.join(file), "");
+    }
+    for (target, link) in [
+        ("outer", "linked"),
+        ("crates/file", "to-file"),
+        ("gone", "dangling"),
+    ] {
+        std::os::unix::fs::symlink(root.join(target), crates.join(link)).expect("the link is made");
+    }
+    set_mode(&crates.join("closed"), 0o000);
+    let status = fs::metadata(crates.join("closed/Cargo.toml"));
+    let refused = status.is_err_and(|error| error.raw_os_error() == Some(libc::EACCES));
+    let found = std::panic::catch_unwind(|| manifests(root));
+    set_mode(&crates.join("closed"), 0o700);
+    let mut expected: Vec<PathBuf> = ["linked", "one"]
+        .into_iter()
+        .chain((!refused).then_some("closed"))
+        .map(|name| crates.join(name).join("Cargo.toml"))
+        .collect();
+    expected.sort();
+    assert_eq!(found.ok(), Some(expected));
+}

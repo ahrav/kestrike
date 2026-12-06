@@ -403,7 +403,9 @@ pub fn executable_on(program: &str, path: &std::ffi::OsStr) -> PathBuf {
     std::path::absolute(&found).expect("the program's path is made absolute")
 }
 
-fn runnable(path: &Path) -> bool {
+/// `runnable` holds for a path that this process may execute, judged by its effective user and
+/// groups.
+pub fn runnable(path: &Path) -> bool {
     use std::os::unix::ffi::OsStrExt;
     let Ok(name) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
         return false;

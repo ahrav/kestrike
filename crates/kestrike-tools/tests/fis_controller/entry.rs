@@ -1045,7 +1045,7 @@ fn removable() -> String {
     )
 }
 
-fn plant(fixture: &Fixture, markers: &[(&str, &str)]) -> std::path::PathBuf {
+pub(super) fn plant(fixture: &Fixture, markers: &[(&str, &str)]) -> std::path::PathBuf {
     let custody = fixture.at("custody");
     fs::create_dir(&custody).expect("the custody directory is made");
     for (name, text) in markers {
@@ -1259,6 +1259,11 @@ fn a_line_standard_error_refuses_changes_the_exit_where_its_write_is_checked() {
         (120, String::new()),
         "a refused command line whose text standard error refuses"
     );
+    assert_eq!(
+        into_err(&refused, &environ, &mut Broken { on_write: false }),
+        (120, String::new()),
+        "a refused command line whose text standard error takes and whose flush fails"
+    );
 
     let mut nested = table_args(&fixture, &Inputs::base());
     let path = fixture.at("nested.json");
@@ -1412,7 +1417,7 @@ fn a_run_that_writes_no_line_on_standard_error_keeps_its_exit_where_the_stream_r
 
 /// The full device, opened for writing without following a link or blocking, and checked on the
 /// opened descriptor to be the character device 1:7.
-fn full_device() -> fs::File {
+pub(super) fn full_device() -> fs::File {
     use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
     let full = fs::OpenOptions::new()
         .write(true)
@@ -1617,6 +1622,43 @@ fn an_aws_command_that_does_not_split_fails_ahead_of_the_start_of_a_call_past_it
         "the command's check comes ahead of the start: {entered:?}"
     );
     assert_eq!(fixture.calls(), Vec::<String>::new());
+}
+
+/// A scratch directory whose name holds the byte 0xff is filled as the tool's texts write the path:
+/// the byte as the escape `\udcff`, bare and inside the quoted form. The path's display text holds
+/// U+FFFD in the byte's place, which no filled text does. Control: the directory above it is filled
+/// with its own text where that is UTF-8.
+#[test]
+fn a_scratch_name_outside_utf_8_is_filled_with_the_byte_s_escape() {
+    use std::os::unix::ffi::OsStrExt;
+    let made = kestrike_tools::temp_dir::make_temp_dir(
+        "kestrike-tools-fis-filled-bytes-",
+        crate::scratch_support::scratch_root(),
+    );
+    let outer = crate::fis_support::Scratch(made.expect("the scratch directory is made"));
+    let inner = outer.path().join(std::ffi::OsStr::from_bytes(b"n\xff"));
+    fs::create_dir(&inner).expect("the directory is made");
+    let scratch = crate::fis_support::Scratch(inner);
+    assert!(
+        scratch.path().display().to_string().ends_with("/n\u{fffd}"),
+        "the display text loses the byte"
+    );
+    let bare = scratch.filled("<d>/m");
+    assert!(bare.ends_with("/n\\udcff/m"), "{bare}");
+    let quoted = scratch.filled("'<d>/m'");
+    let last = quoted
+        .chars()
+        .last()
+        .expect("a quoted path is no empty text");
+    assert!(last == '\'' || last == '"', "{quoted}");
+    assert!(
+        quoted[..quoted.len() - 1].ends_with("/n\\udcff/m"),
+        "{quoted}"
+    );
+    assert!(!format!("{bare}{quoted}").contains('\u{fffd}'));
+    if let Some(plain) = outer.path().to_str() {
+        assert_eq!(outer.filled("<d>/m"), format!("{plain}/m"));
+    }
 }
 
 #[test]
