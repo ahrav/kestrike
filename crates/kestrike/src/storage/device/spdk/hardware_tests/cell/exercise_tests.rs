@@ -1362,6 +1362,14 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         super::exercise::SCAN_ENTRIES
     );
     assert!(words.contains(&scan), "{scan}");
+    let reserve = format!(
+        "and the release; start, fill and check also exit 2, writing nothing, where the entries and the command's reserve ({} for start, {} for fill, {} for check) pass {}",
+        super::exercise::START_RESERVE,
+        super::exercise::FILL_RESERVE,
+        super::exercise::CHECK_RESERVE,
+        super::exercise::SCAN_ENTRIES
+    );
+    assert!(words.contains(&reserve), "{reserve}");
     let unspelled = "failed(\"the test executable's path is unreadable or not UTF-8\")";
     assert_eq!(include_str!("commands.rs").matches(unspelled).count(), 1);
     for name in [

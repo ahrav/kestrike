@@ -4507,6 +4507,126 @@ fn a_state_directory_past_the_scan_budget_refuses_each_scan_and_one_at_it_reads_
 }
 
 #[test]
+fn start_fill_and_check_keep_their_reserve_of_the_scan_budget_and_write_nothing_past_it() {
+    use super::exercise::{CHECK_RESERVE, FILL_RESERVE, SCAN_ENTRIES, START_RESERVE};
+    let reserves = [START_RESERVE, FILL_RESERVE, CHECK_RESERVE];
+    assert_eq!(reserves, [64, 8, 8], "each command's reserve");
+    let filled_to = |dir: &Path, entries: usize| {
+        let held = std::fs::read_dir(dir).unwrap().count();
+        for entry in held..entries {
+            std::fs::File::create_new(dir.join(format!("foreign-{entry}"))).unwrap();
+        }
+        assert_eq!(std::fs::read_dir(dir).unwrap().count(), entries);
+    };
+    let listed = |dir: &Path| {
+        let mut names: Vec<_> = (std::fs::read_dir(dir).unwrap())
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    };
+    let refusal = |command: &str, reserve: usize| {
+        format!(
+            "the state directory: QuotaExceeded; {command} reserves {reserve} of the scan's {SCAN_ENTRIES} entries"
+        )
+    };
+    let dir = |cell: &Cell| cell.dir().to_owned();
+    let dialled = std::cell::Cell::new(0);
+    let unanswered = |_: &Exercise, _: &Pattern, _: &Opening| -> Result<&mut Mem, String> {
+        dialled.set(dialled.get() + 1);
+        Err("no owner answers".to_owned())
+    };
+    let refused = |_: &Exercise, _: &Pattern, _: &Opening| -> Result<&mut Mem, String> {
+        panic!("a command connected past its reserve")
+    };
+    let probed = |_: &Path| -> Result<bool, String> { panic!("check probed the socket") };
+    let seen = seen("b1", true);
+    for (command, reserve) in [("fill", FILL_RESERVE), ("check", CHECK_RESERVE)] {
+        let cell = Cell::beside(Opened::Warm);
+        cell.pattern_published();
+        let fill = |dial: bool| match dial {
+            true => filled(&cell.exercise, unanswered),
+            false => filled(&cell.exercise, refused),
+        };
+        let check = |dial: bool| {
+            let (mut out, mut clock) = (Vec::new(), || Some(3_000_000));
+            let exit = match dial {
+                true => checked(
+                    &cell.exercise,
+                    &seen,
+                    (probed, unanswered),
+                    &mut clock,
+                    &mut out,
+                ),
+                false => checked(
+                    &cell.exercise,
+                    &seen,
+                    (probed, refused),
+                    &mut clock,
+                    &mut out,
+                ),
+            };
+            assert!(out.is_empty(), "{command}");
+            exit
+        };
+        let command_of = |dial: bool| {
+            if command == "fill" {
+                fill(dial)
+            } else {
+                check(dial)
+            }
+        };
+        filled_to(&dir(&cell), SCAN_ENTRIES - reserve);
+        assert_eq!(
+            command_of(true),
+            1,
+            "{command} at the budget less its reserve"
+        );
+        assert_eq!(
+            dialled.replace(0),
+            1,
+            "{command} at the budget less its reserve reaches its connect"
+        );
+        let at = std::fs::read_dir(dir(&cell)).unwrap().count();
+        filled_to(&dir(&cell), at.max(SCAN_ENTRIES - reserve + 1));
+        let before = listed(&dir(&cell));
+        assert_eq!(command_of(false), 2, "{command} one entry past its reserve");
+        assert_eq!(listed(&dir(&cell)), before, "{command} writes nothing");
+        let reason = super::exercise::reserved(&dir(&cell), command, reserve);
+        assert_eq!(reason, Err(refusal(command, reserve)), "{command}");
+    }
+
+    let _quiet = super::binding::spawn_quiet();
+    let host = super::binding::Host::system();
+    let (scratch, admitted) = launchable();
+    let in_host = host.in_initial_pid_namespace().ok() == Some(true);
+    let premise = super::binding::private_state_dir(scratch.path(), euid()).is_ok();
+    if !(in_host && premise) {
+        eprintln!(
+            "skipped: start's rows need the host's PID namespace and a private scratch directory"
+        );
+        return;
+    }
+    let state = scratch.path().join("state");
+    filled_to(&state, SCAN_ENTRIES - START_RESERVE);
+    assert_eq!(
+        started_as(&admitted, &host, Counted(0)),
+        (7, 1, 1),
+        "start at the budget less its reserve"
+    );
+    filled_to(&state, SCAN_ENTRIES - START_RESERVE + 1);
+    let before = listed(&state);
+    assert_eq!(
+        started_as(&admitted, &host, Counted(0)),
+        (2, 0, 0),
+        "start one entry past its reserve"
+    );
+    assert_eq!(listed(&state), before, "start writes nothing");
+    let reason = super::exercise::reserved(&state, "start", START_RESERVE);
+    assert_eq!(reason, Err(refusal("start", START_RESERVE)));
+}
+
+#[test]
 fn the_scan_budget_keeps_an_error_s_kind_and_asks_for_no_entry_past_the_budget() {
     use super::exercise::budgeted;
     use std::io::{Error, ErrorKind};
