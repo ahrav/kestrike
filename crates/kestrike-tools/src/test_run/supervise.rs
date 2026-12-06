@@ -32,8 +32,15 @@ pub enum Supervised {
 /// handler for SIGCHLD with `SA_NOCLDWAIT` clear. The leader's PID then identifies its group throughout
 /// shutdown. The caller's process must be permitted to signal the child and every member of its group.
 /// Where the kernel refuses the group's signal or the leader's own SIGKILL, as for a leader under
-/// another user ID, the stop returns the first error as a fault. If cleanup cannot send SIGKILL
-/// directly to the leader, it calls `try_wait` once, which can reap an exited leader. A group member
+/// another user ID, the stop returns the first error as a fault. The leader's own SIGKILL goes
+/// through a process descriptor that [`process::stop_group`] opens on the leader's PID at its
+/// entry. Where that open fails with an error other than `EMFILE`, `ENFILE` or `ENOMEM`, the stop
+/// returns before signaling the group and its fault leaves the group running; where the open fails
+/// with one of the three, the stop requests SIGKILL for the group by the leader's PID, or
+/// withholds it where the kernel answers that the PID names no child of this process, and its
+/// fault says which. If cleanup's SIGKILL to the leader returns `ESRCH`, cleanup ends with no
+/// wait; after another error, [`process::stop_group`] calls `try_wait` once to reap the leader if
+/// it has exited. A group member
 /// the caller lacks permission to signal can outlive the call.
 ///
 /// A spawn that fails, or an environment name that holds `=` after its first byte, gives
@@ -131,22 +138,17 @@ fn concluded(
 /// environment name holds `=` after its first byte, with both files truncated and no child started.
 ///
 /// `start_leader` calls [`process::exec_last`] behind its session hook, directly ahead of the spawn.
-/// On every C library but musl that call registers the crate's last hook, and the child then
+/// That call registers the crate's last hook, and the child then
 /// searches a program named without a `/` along the `PATH` of `environ`, or along the C library's
 /// default path where `environ` holds none, and reads a relative entry against `cwd`. A file the
 /// kernel refuses with `ENOEXEC`, as it refuses an executable text file with no `#!` line, ends the
 /// search and fails the spawn with `Exec format error`. A program with a `#!` line that the search
 /// finds gets as its script operand the candidate the search tried: a relative path for a relative
-/// entry, the name alone for an empty entry and, for an entry that ends in a `/`, that entry, a
-/// second `/` and the name, as `/a//name` for the entry `/a/`. The second `/` counts toward the
-/// kernel's bound on a path's length, `PATH_MAX`: a candidate that fits the bound only without
-/// that `/` ends the search at that candidate and fails the spawn with
-/// `ENAMETOOLONG`. On every C library but musl, [`process::exec_last`] also refuses, before the
-/// spawn, a NUL byte in a variable's name or value and a searched program of more than `NAME_MAX`
-/// bytes. Under musl, whose `execvp` starts no shell, the call registers no hook: the standard
-/// library starts the program with musl's search, a file the kernel refuses with `ENOEXEC` fails
-/// the spawn there as well, and a NUL byte and an over-long name are errors of the standard
-/// library's own start. On each C library such an error comes back as `Ok(Err(error))`.
+/// entry, `./` and the name for an empty entry and, for an entry that ends in a `/`, that entry
+/// and the name with no second `/`, as `/a/name` for the entry `/a/`.
+/// [`process::exec_last`] also refuses, before the
+/// spawn, a NUL byte in a variable's name or value, a searched program of more than `NAME_MAX`
+/// bytes and a `PATH` entry of `PATH_MAX` bytes or more ahead of the last. Such an error comes back as `Ok(Err(error))`.
 ///
 /// The child's PID names its process group while the caller holds the child unreaped. A caller that
 /// signals that group must be permitted to signal the child and every member of its group, and must

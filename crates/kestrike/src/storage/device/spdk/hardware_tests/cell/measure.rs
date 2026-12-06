@@ -27,6 +27,7 @@ use super::tools::{
 };
 use crate::native::Environment;
 use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::warm_cycle;
 
 const BLOCK: usize = 4096;
 pub(crate) const NODE_POLL: Duration = Duration::from_millis(50);
@@ -35,6 +36,7 @@ const ATTRIBUTE_BYTES: usize = 4096;
 const UNSTOPPED: &str = "cell-unstopped";
 const BOOT_BYTES: usize = 256;
 const LOAD_BYTES: usize = 256;
+pub(crate) const SHIPPED_INSTALL_RUN: usize = 1 << 20;
 
 pub(crate) fn clock_us() -> Option<u64> {
     crate::storage::os::clock_ticks(libc::CLOCK_MONOTONIC).map(|ticks| ticks / 1_000)
@@ -925,6 +927,7 @@ pub(crate) struct Tenures<'t> {
     pub(crate) state: &'t Path,
     pub(crate) binding: &'t Recorded,
     pub(crate) shape: &'t Shape,
+    pub(crate) scope: (&'t str, u64),
     pub(crate) limit_us: u64,
     pub(crate) boot: &'t str,
     pub(crate) binder: &'t dyn Steps,
@@ -986,6 +989,8 @@ fn driven<T>(
         env: &env,
         arena: &arena,
         serial: of.binding.serial().to_owned(),
+        run: of.scope.0.to_owned(),
+        cycle: of.scope.1,
         bytes: of.shape.bytes,
         depth: of.shape.values().table_depth,
         unstopped: false,
@@ -1415,6 +1420,7 @@ fn owned(state: &Path, entry: &Path) -> bool {
         TAPE,
         UNSTOPPED,
         state::OWNER,
+        state::SCOPE,
         "mappings",
         "bind.lock",
         binding::HANDOFF,
@@ -1560,6 +1566,7 @@ pub(crate) fn command(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Ki
         limit_reached: false,
         teardown: None,
         unstopped: false,
+        install_run: warm_cycle::install_run(),
         io: None,
         shape,
         cpus,
@@ -1606,6 +1613,7 @@ pub(crate) fn command(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Ki
                     state: &inputs.state,
                     binding: &binding,
                     shape: &plan.shape,
+                    scope: (&inputs.run, inputs.cycle),
                     limit_us: plan.limit_us,
                     boot: &device.boot,
                     binder: &*binder,
@@ -1669,4 +1677,17 @@ pub(crate) fn command(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Ki
 #[ignore = "needs a cell: root, a disposable EBS volume that is bound or bindable, a state directory of this cell alone and the KESTRIKE_CELL_* variables of the usage text"]
 fn measure() {
     std::process::exit(command(&|name| std::env::var_os(name), &ebs));
+}
+
+#[test]
+#[ignore = "started by the cell's recipe by exact name: passes only when built with KESTRIKE_MEASURE_INSTALL_RUN=shipped"]
+pub(crate) fn built_at_the_shipped_tick() {
+    let found = warm_cycle::install_run();
+    assert!(found == SHIPPED_INSTALL_RUN, "install_run found {found}");
+    let (lane, installed, pending, publishing) = warm_cycle::install_tick();
+    let whole = lane > 16 && installed == lane && pending == 0 && publishing;
+    assert!(
+        whole,
+        "one install tick of a lane of {lane} entries: {installed} installed and {pending} pending"
+    );
 }

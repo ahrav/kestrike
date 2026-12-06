@@ -613,7 +613,7 @@
     "exit": "entries.exit is a status label then a 16-byte operation: code 0 with zero operation bytes reads null, a status with a zero operation refuses, and code 0 with a nonzero operation refuses",
     "checkpoint": "entries.checkpoint_age_us is null whenever entries.checkpoint is, and a body carrying an age without a checkpoint refuses",
     "held_restart": "an entry of phase held whose recovery reads kind restart, outcome refused, check bump, next hold and store unknown and that carries a tenure is a held restart's diagnostic entry: role owner, a tenure at an activated epoch, exit label held, and every other field but its recovery part null or unavailable; a body carrying that phase, that recovery part and a tenure in any other shape refuses, and one with a null tenure joins no tenure and decodes",
-    "withdrawal": "entries.withdrawal unverified appears only beside entries.serving withdrawn or closed and a clear flip bit: the lapsed deferral that sets it requests no flip, and a later retirement trigger that sets the flip bit replaces the label in the same step, while a trigger after a successor observation or the close sets no flip bit and leaves the label; a body carrying unverified beside a set flip bit, or beside any other serving state, null included, refuses"
+    "withdrawal": "entries.withdrawal unverified and holder-volume each appear only beside entries.serving withdrawn or closed and a clear flip bit, and holder-volume, a record-basis holder of another volume, requests no flip; for unverified: the lapsed deferral that sets it requests no flip, and a later retirement trigger that sets the flip bit replaces the label in the same step, while a trigger after a successor observation or the close sets no flip bit and leaves the label; a body carrying unverified beside a set flip bit, or beside any other serving state, null included, refuses"
   },
   "nullable": [
     "build.digest",
@@ -705,7 +705,8 @@
       "newer-fence",
       "later-tenure",
       "regression",
-      "unverified"
+      "unverified",
+      "holder-volume"
     ],
     "refusal": [
       "admission",
@@ -794,7 +795,9 @@
       "metadata-failed",
       "collided",
       "unloadable",
-      "foreign-format"
+      "foreign-format",
+      "other-device",
+      "blank-device"
     ],
     "load_refusal": [
       "limits",

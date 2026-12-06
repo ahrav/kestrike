@@ -13,7 +13,7 @@
 //! A second kernel publishes a Candidate of `second` and then binds it, which stores the session word alone. Every
 //! read returns `None`, `first` Bound, or `second` whole as a Candidate or Bound.
 //!
-//! Run with `RUSTFLAGS="--cfg loom" cargo test -p kestrike --lib --release route_model`.
+//! Run with `RUSTFLAGS="--cfg loom" CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo test -p kestrike --lib --release route_model`.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize as StdUsize, Ordering as StdOrdering};

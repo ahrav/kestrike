@@ -472,6 +472,7 @@ impl Cell {
             super::slot_host::restore_protected(&mut stripped);
         }
         let survey = &stripped;
+        super::deploy::one_gate_answer(&self.zone, survey, self.now_us);
         let mut calls = Calls {
             world: &mut self.fixture.world,
             faults: &self.faults,
