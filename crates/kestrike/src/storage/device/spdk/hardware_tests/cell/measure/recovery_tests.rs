@@ -78,6 +78,7 @@ fn a_retargeted_ancestor_alias_leaves_the_recovery_in_the_directory_the_lock_hol
         state: &given,
         binding: &held,
         shape: &shape,
+        scope: (super::super::sim::RUN, super::super::sim::CYCLE),
         limit_us: u64::MAX,
         boot,
     };

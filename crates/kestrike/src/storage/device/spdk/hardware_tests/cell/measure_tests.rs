@@ -830,7 +830,7 @@ fn a_kernel_read_that_names_an_error_leaves_the_exit_and_the_lines() {
 }
 
 #[test]
-fn a_run_whose_restart_is_refused_for_its_envelope_ends_with_exit_1_and_names_the_refusal() {
+fn a_run_whose_clean_stop_refuses_its_warm_attach_s_charge_ends_with_exit_1_and_names_the_cut() {
     let plan = super::phases_tests::planned(200_000);
     let tape = Tape::parse(super::phases_tests::WARM_TAPE).unwrap();
     let run = |budget: usize| {
@@ -855,7 +855,8 @@ fn a_run_whose_restart_is_refused_for_its_envelope_ends_with_exit_1_and_names_th
     }
     let refused = run(short);
     let cut = refused.cut.as_ref().map(|cut| cut.what.as_str());
-    assert_eq!(cut, Some("open refused Envelope"));
+    assert_eq!(cut, Some("warm-envelope Envelope"));
+    assert_eq!(refused.opens.len(), 1, "the restart never opens");
     let first = run(0);
     let first_cut = first.cut.as_ref().map(|cut| cut.what.as_str());
     assert_eq!(
@@ -864,7 +865,7 @@ fn a_run_whose_restart_is_refused_for_its_envelope_ends_with_exit_1_and_names_th
     );
     let arena = plan.shape.arena(TestPlatform::heap(4096));
     let depth = plan.shape.values().table_depth;
-    let io = io_shape(&plan.shape.storage(true).unwrap(), &arena, depth, 2);
+    let io = io_shape(&plan.shape.storage(false).unwrap(), &arena, depth, 2);
     let attempted = Provenance {
         io: Some(io.clone()),
         ..provenance()
@@ -891,20 +892,15 @@ fn a_run_whose_restart_is_refused_for_its_envelope_ends_with_exit_1_and_names_th
         (&record["exit"], &record["measures"]),
         (&1.into(), &0.into())
     );
-    assert_eq!(record["cut"], "open refused Envelope");
+    assert_eq!(record["cut"], "warm-envelope Envelope");
     assert_eq!(record["io"], io, "the record keeps io beside a cut");
     let opens = record["opens"].as_array().unwrap();
-    assert_eq!(opens.len(), 2);
+    assert_eq!(opens.len(), 1);
     assert_eq!(
         (&opens[0]["open"], &opens[0]["reason_code"]),
         (&"cold".into(), &"Open".into())
     );
-    assert_eq!(
-        (&opens[1]["open"], &opens[1]["reason_code"]),
-        (&"refused".into(), &"Envelope".into())
-    );
-    assert_eq!(opens[1]["owner_file"], true);
-    assert!(opens[1]["fallback"].is_null() && record["judge"].is_null());
+    assert!(record["judge"].is_null());
     let synced = state::read(scratch.path(), "cell-record").unwrap();
     assert_eq!(synced, Some(format!("{record}\n")));
 }
