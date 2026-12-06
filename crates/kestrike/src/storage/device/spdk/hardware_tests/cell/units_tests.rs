@@ -789,6 +789,20 @@ fn the_start_wait_reads_nothing_behind_a_sleep_that_reaches_its_limit() {
     let late = "the open record did not stand inside the limit".to_owned();
     assert_eq!((waited, units.listings), (Err(late), 1));
     assert_eq!(readings.next(), Some(u64::MAX), "two readings");
+    let mut units = Fake {
+        live: vec![unit_name(&base, 1)],
+        ..Fake::default()
+    };
+    let mut readings = [9, u64::MAX].into_iter();
+    let mut entered = || readings.next();
+    let waited = awaited((dir, &base, 1), &mut units, (&mut entered, 9));
+    let late = "the open record did not stand inside the limit".to_owned();
+    assert_eq!(
+        (waited, units.listings),
+        (Err(late), 1),
+        "a wait that enters at its limit"
+    );
+    assert_eq!(readings.next(), Some(u64::MAX), "one reading");
 }
 
 #[test]
