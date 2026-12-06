@@ -5872,7 +5872,7 @@ fn stop_exits_1_beside_a_custody_mark_of_its_boot_and_0_behind_its_removal() {
 #[test]
 fn every_command_starts_behind_the_measure_commands_two_signal_dispositions() {
     let source = include_str!("commands.rs");
-    let run = &source[source.find("\nfn run(").unwrap()..];
+    let run = &source[source.find("\npub(crate) fn run(").unwrap()..];
     let run = &run[..run.find("\n}\n").unwrap()];
     let set = run
         .find("match limits_as_errors().and_then(|()| children_awaited()) {")

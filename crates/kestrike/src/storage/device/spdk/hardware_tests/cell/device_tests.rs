@@ -1632,3 +1632,36 @@ fn each_rig_closes_the_volume_in_the_arm_that_latches_a_read_step_failure_ahead_
         assert_eq!(source.matches("volume.close()").count(), 1, "{poll}");
     }
 }
+
+/// The measure bench and the fixture owner build their rigs under one reservation pair, the crate's fixture pair: host id `[1; 16]` and key `(1 << 32) | 1`. `Spdk::start` passes the rig's `pair` to the attach.
+#[test]
+fn the_measure_rig_and_the_fixture_owner_s_rig_attach_under_the_fixture_pair() {
+    let own = crate::storage::gate_fixture::own();
+    assert_eq!(own.exhid.bytes(), [1; 16]);
+    assert_eq!(own.key.encode(), (1 << 32) | 1);
+    let field = "pair: crate::storage::gate_fixture::own(),\n";
+    let rigs = [
+        (include_str!("device.rs"), "        "),
+        (include_str!("commands.rs"), "    "),
+    ];
+    for (source, indent) in rigs {
+        let opened = format!("\n{indent}let mut rig = Spdk {{\n");
+        assert_eq!(source.matches("= Spdk {").count(), 1, "{indent:?}");
+        let literal = &source[source.find(&opened).unwrap()..];
+        let literal = &literal[..literal.find(&format!("\n{indent}}};\n")).unwrap()];
+        assert_eq!(literal.matches("pair:").count(), 1, "{literal}");
+        assert!(
+            literal.contains(&format!("\n{indent}    {field}")),
+            "{literal}"
+        );
+    }
+    let device = include_str!("device.rs");
+    let start = &device[device.find("\n    fn start(&mut self)").unwrap()..];
+    let start = &start[..start.find("\n    }\n").unwrap()];
+    assert_eq!(
+        start.matches("\n            self.pair,\n").count(),
+        1,
+        "{start}"
+    );
+    assert!(!start.contains("gate_fixture"), "{start}");
+}
