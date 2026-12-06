@@ -1,4 +1,4 @@
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io;
 use std::os::unix::process::CommandExt;
@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use super::{REJECTED, Stop};
 use crate::environ::{self, Environ};
-use crate::process::{self, Environment, GroupStop, GroupStopped, Interrupt, POLL};
+use crate::process::{self, Environment, GroupStop, GroupStopped, Interrupt, Leader, POLL};
 use crate::text::text;
 
 /// Each group-stop grace period starts when `stop_group` sends the corresponding signal and uses the
@@ -87,6 +87,20 @@ pub(crate) fn supervised(
     let ended = || interrupt.recorded().is_some();
     let waited = process::leader_left_by(child.id(), None, POLL, &ended);
     let stop = GroupStop::new(GRACE, None, None, POLL).with_second_grace();
+    let stopped = process::stop_group(&mut child, &stop);
+    concluded(interrupt, program, waited, stopped)
+}
+
+/// `concluded` returns the first applicable outcome of a supervised run: a group-stop fault from
+/// `stopped`, the stop's result; then a failed read of the leader's state in `waited`, the result
+/// of the wait for the leader's exit; then a signal recorded in `interrupt`; then the exit code of
+/// the status that `stopped` carries. `program` is the command's name in both faults.
+fn concluded(
+    interrupt: &Interrupt,
+    program: &OsStr,
+    waited: io::Result<Leader>,
+    stopped: io::Result<GroupStopped>,
+) -> Result<Supervised, Stop> {
     let failed = |error: &dyn std::fmt::Display| {
         Stop::Fault(text!(
             "supervise: the group of ",
@@ -95,7 +109,7 @@ pub(crate) fn supervised(
             error.to_string()
         ))
     };
-    let status = match process::stop_group(&mut child, &stop) {
+    let status = match stopped {
         Ok(GroupStopped::Reaped(status)) => status,
         Ok(GroupStopped::ReapedElsewhere) => {
             return Err(failed(&"another waiter reaped its leader"));

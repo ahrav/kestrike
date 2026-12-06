@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use kestrike_tools::fis_controller::Judged;
 use kestrike_tools::json::{self, Object, Text, Value};
 
@@ -53,7 +55,9 @@ fn text(row: &Object, key: &str) -> Option<String> {
 
 fn ended(name: &str, row: &Object) -> Option<(Ended, Scene, u64)> {
     let watch = watch(name);
-    let mut scene = Scene::new("finished", watch.profile);
+    // The scene's directory holds both quotes and a backslash, which a JSON string escapes, so the
+    // receipt's path differs from the path's plain text.
+    let mut scene = Scene::new("finished '\"\\", watch.profile);
     scene.poll = POLL;
     scene.profile_set("duration_seconds", watch.duration);
     let plan = Plan {
@@ -118,7 +122,11 @@ fn hosted(event: &mut Object) {
     }
 }
 
-fn dumped(ended: &Ended, scene: &Scene) -> String {
+/// The receipt of `ended` as indented JSON under the envelope of version 1. The section stands
+/// without `start_token`, `template_token`, `template_id` and `quarantine`, which differ from run to
+/// run, with `timeouts.kernel_nvme_io_timeout` set to null and, where `first_timeout` records a
+/// host, that host set to `host`; the comparison says nothing of the values these replace.
+fn dumped(ended: &Ended) -> String {
     let mut section = ended.section.clone();
     for key in ["start_token", "template_token", "template_id", "quarantine"] {
         section.remove(key);
@@ -135,11 +143,32 @@ fn dumped(ended: &Ended, scene: &Scene) -> String {
     let mut receipt = Object::new();
     receipt.insert("envelope", Value::Object(envelope));
     receipt.insert("fis", Value::Object(section));
-    let dumped = json::indented(&Value::Object(receipt)).expect("the receipt dumps") + "\n";
-    scene
-        .scratch
-        .norm(&dumped)
-        .replace(&tree().display().to_string(), "<top>")
+    json::indented(&Value::Object(receipt)).expect("the receipt dumps") + "\n"
+}
+
+/// The recorded receipt `text` with each `<d>` filled with the scratch directory's path and each
+/// `<top>` with the checkout's top, both as a JSON string writes a path. One pass fills both, so a
+/// placeholder inside a filled path stays as it is.
+fn placed(text: &str, scene: &Scene) -> String {
+    let body = |path: &Path| {
+        let written = json::line(&Value::String(Text::from_os(path.as_os_str())));
+        written
+            .strip_prefix('"')
+            .and_then(|rest| rest.strip_suffix('"'))
+            .expect("a JSON string stands between two quotes")
+            .to_owned()
+    };
+    let (directory, top) = (body(scene.scratch.path()), body(&tree()));
+    regex::Regex::new("<d>|<top>")
+        .expect("the pattern compiles")
+        .replace_all(text, |found: &regex::Captures<'_>| {
+            if &found[0] == "<d>" {
+                directory.clone()
+            } else {
+                top.clone()
+            }
+        })
+        .into_owned()
 }
 
 #[test]
@@ -163,11 +192,8 @@ fn the_case_s_end_records_the_script_s_section_and_digests_for_fixed_readings() 
             "{name}: the run left the harness's reading"
         );
         assert_eq!(ended.result, Ok(()), "{name}");
-        assert_eq!(
-            Some(dumped(&ended, &scene)),
-            text(&row, "receipt"),
-            "{name}"
-        );
+        let recorded = text(&row, "receipt").expect("a line holds its receipt");
+        assert_eq!(dumped(&ended), placed(&recorded, &scene), "{name}");
         let signals: Vec<Value> = ended
             .signals
             .iter()

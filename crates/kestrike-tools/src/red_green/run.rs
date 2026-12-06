@@ -179,13 +179,18 @@ impl Done {
     }
 }
 
-fn git_command<S: AsRef<OsStr>>(env: &Environ, args: &[S], cwd: Option<&Path>) -> Command {
+fn git_command<S: AsRef<OsStr>>(
+    env: &Environ,
+    args: &[S],
+    cwd: Option<&Path>,
+) -> io::Result<Command> {
     let mut command = git::command(env, "git");
     command.args(args);
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
     }
-    command
+    git::ready(&mut command)?;
+    Ok(command)
 }
 
 fn done(output: Output) -> Done {
@@ -208,7 +213,10 @@ pub(super) fn git_step<S: AsRef<OsStr>>(
     cwd: Option<&Path>,
     interrupt: &Interrupt,
 ) -> Result<io::Result<Done>, Interrupted> {
-    let output = process::capture(&mut git_command(env, args, cwd), interrupt)?;
+    let output = match git_command(env, args, cwd) {
+        Ok(mut command) => process::capture(&mut command, interrupt)?,
+        Err(error) => Err(error),
+    };
     settled(output, interrupt)
 }
 
@@ -229,13 +237,14 @@ pub(super) fn settled(
 ///
 /// # Errors
 ///
-/// `git_whole` propagates errors from [`collected`].
+/// `git_whole` propagates errors from the command's preparation by [`git::ready`] and from
+/// [`collected`].
 pub(super) fn git_whole<S: AsRef<OsStr>>(
     env: &Environ,
     args: &[S],
     cwd: Option<&Path>,
 ) -> io::Result<Done> {
-    collected(&mut git_command(env, args, cwd)).map(done)
+    collected(&mut git_command(env, args, cwd)?).map(done)
 }
 
 /// `collected` inherits standard input, reads both output pipes in the calling thread until each ends

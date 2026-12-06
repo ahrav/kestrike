@@ -101,11 +101,14 @@ impl Done<String> {
     }
 }
 
-/// `command` builds `git FIXED -C dir ARGS` with exactly the first variable of each name of `env`.
+/// `command` builds `git FIXED -C dir ARGS` with exactly the first variable of each name of `env` and
+/// passes it to [`crate::git::ready`]. A caller sets streams alone on the returned command: an
+/// argument, a variable or a hook added behind `ready` stays out of the child's image.
 ///
 /// # Errors
 ///
-/// A variable's name holds `=` after its first byte, which no environment entry can carry.
+/// A variable's name holds `=` after its first byte, which no environment entry can carry, or
+/// [`crate::git::ready`] returns an error.
 fn command(env: &Environ, dir: &Path, args: &[&OsStr]) -> Result<Command, CallError> {
     crate::environ::check(env).map_err(CallError::Start)?;
     let mut command = crate::git::command(env, "git");
@@ -116,6 +119,7 @@ fn command(env: &Environ, dir: &Path, args: &[&OsStr]) -> Result<Command, CallEr
         .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    crate::git::ready(&mut command).map_err(CallError::Start)?;
     Ok(command)
 }
 

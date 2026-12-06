@@ -14,8 +14,10 @@ fn a_captured_child_receives_the_last_value_of_a_repeated_name_and_is_found_alon
         pair("TWICE", OsStr::new("last")),
     ];
     let mut found = super::process::program_in(OsStr::new("tool"), &env);
-    assert_eq!(found.get_program(), tool.as_os_str());
-    let output = found.output().expect("the program starts");
+    assert_eq!(found.get_program(), "tool");
+    let output = crate::git::ready(&mut found)
+        .and_then(|found| found.output())
+        .expect("the program starts");
     assert!(output.status.success(), "{output:?}");
     let mut lines: Vec<String> = String::from_utf8_lossy(&output.stdout)
         .lines()
