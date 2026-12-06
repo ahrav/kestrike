@@ -1693,6 +1693,7 @@
             "failover::zone_loop::tests::survey::a_draining_slot_host_whose_unbound_entry_holds_no_pair_takes_no_attach_request",
             "failover::zone_loop::tests::survey::a_failed_lineage_device_step_beside_a_predecessor_device_hold_plans_no_standby",
             "failover::zone_loop::tests::survey::a_failed_slot_host_beside_a_live_named_standby_reserves_that_standby_alone",
+            "failover::zone_loop::tests::survey::a_foreign_format_owner_entry_of_a_single_reach_shard_requests_no_retirement",
             "failover::zone_loop::tests::survey::a_foreign_format_owner_entry_requests_the_retirement_and_plans_no_step",
             "failover::zone_loop::tests::survey::a_full_volume_ends_a_live_third_host_without_headroom_for_a_candidate_with_room",
             "failover::zone_loop::tests::survey::a_full_volume_ends_a_third_attach_only_when_its_end_admits_the_candidate",
