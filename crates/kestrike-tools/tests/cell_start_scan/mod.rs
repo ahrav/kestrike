@@ -8,7 +8,7 @@ mod scan;
 use std::ffi::CString;
 use std::fs::{self, DirBuilder};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, symlink};
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
 use std::path::Path;
 
 use scan::Start;
@@ -108,6 +108,19 @@ fn pipe(case: &Path) -> std::io::Result<String> {
     Ok(format!("{}: the entry is no regular file", path.display()))
 }
 
+fn deep(case: &Path) -> std::io::Result<String> {
+    DirBuilder::new().mode(0o700).create(case.join("inner"))?;
+    symlink("../a.rs", case.join("inner/link.rs"))?;
+    let path = case.join("inner/link.rs").display().to_string();
+    Ok(format!("{path}: the entry is no regular file"))
+}
+
+fn shut(case: &Path) -> std::io::Result<String> {
+    DirBuilder::new().mode(0o300).create(case.join("shut"))?;
+    let path = case.join("shut").display().to_string();
+    Ok(format!("{path}: Permission denied"))
+}
+
 fn nested(case: &Path) -> std::io::Result<String> {
     DirBuilder::new().mode(0o700).create(case.join("inner"))?;
     fs::write(case.join("inner/broken.rs"), "fn a() {\n    let = 1;\n}\n")?;
@@ -117,19 +130,28 @@ fn nested(case: &Path) -> std::io::Result<String> {
 pub fn refused_entries() -> Vec<String> {
     let root = crate::scratch_support::scratch_root();
     let top = crate::pre_push_checks::push::fresh(root, "cell-start-scan-");
-    let plants: [(&str, Plant); 4] = [
+    let plants: [(&str, Plant); 6] = [
         ("bytes", bytes),
         ("link", link),
         ("pipe", pipe),
         ("nested", nested),
+        ("deep", deep),
+        ("shut", shut),
     ];
     let mut failed = Vec::new();
-    for (named, plant) in plants {
+    // SAFETY: `geteuid` takes no argument and always succeeds.
+    // `shut` runs only for nonzero effective UIDs because UID 0 can bypass directory read permissions.
+    let listed_anyway = unsafe { libc::geteuid() } == 0;
+    for (named, plant) in plants
+        .into_iter()
+        .filter(|(named, _)| *named != "shut" || !listed_anyway)
+    {
         let case = top.join(named);
         let made = DirBuilder::new().mode(0o700).create(&case);
         let written = made.and_then(|()| fs::write(case.join("a.rs"), "fn a() {}\n"));
         let expected = written.and_then(|()| plant(&case));
         let read = scanned(&case).err();
+        fs::set_permissions(case.join("shut"), fs::Permissions::from_mode(0o700)).ok();
         let refused = |error: &String| {
             expected
                 .as_ref()

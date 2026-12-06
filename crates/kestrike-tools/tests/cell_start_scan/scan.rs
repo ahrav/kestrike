@@ -36,13 +36,17 @@ pub fn starts(text: &str) -> Result<Vec<Start>, String> {
         let at = error.span().start();
         format!("{}:{}: {error}", at.line, at.column + 1)
     };
-    let file = syn::parse_file(text).map_err(refused)?;
+    let tokens: TokenStream = text
+        .parse()
+        .map_err(|error: LexError| refused(error.into()))?;
     let mut scan = Scan::default();
-    scan.level(
-        text.parse()
-            .map_err(|error: LexError| refused(error.into()))?,
-    );
-    scan.visit_file(&file);
+    scan.level(tokens.clone());
+    scan.visit_file(&syn::parse2(tokens).map_err(refused)?);
+    for (level, place, ident) in std::mem::take(&mut scan.places).into_values() {
+        if let Some(token) = shape(&scan.levels[level], place, true) {
+            scan.record(&ident, token, false);
+        }
+    }
     Ok(scan.found.into_values().flatten().collect())
 }
 
@@ -99,7 +103,7 @@ fn shape(words: &[String], at: usize, strict: bool) -> Option<String> {
         named.to_owned()
     } else if method && word(-1) == "." && word(1) == "()" {
         format!(".{named}()")
-    } else if method && colons(-2) && word(-3) != "thread" && !colons(1) {
+    } else if method && colons(-2) && word(-3) != "thread" && (!colons(1) || word(3) == "<") {
         named.to_owned()
     } else if library && (listed(LIBC, word(3)) || strict && matches!(word(3), "{" | "*")) {
         format!("libc::{}", word(3))
@@ -173,7 +177,7 @@ impl<'ast> Visit<'ast> for Names {
 struct Scan {
     found: BTreeMap<At, Option<Start>>,
     levels: Vec<Vec<String>>,
-    places: BTreeMap<At, (usize, usize)>,
+    places: BTreeMap<At, (usize, usize, Ident)>,
     bodies: Vec<(String, Guards, bool)>,
     value: bool,
     strict: bool,
@@ -187,7 +191,9 @@ impl Scan {
         self.levels.push(trees.iter().map(word).collect());
         for (place, tree) in trees.into_iter().enumerate() {
             match tree {
-                TokenTree::Ident(ident) => drop(self.places.insert(at(&ident), (level, place))),
+                TokenTree::Ident(ident) => {
+                    drop(self.places.insert(at(&ident), (level, place, ident)))
+                }
                 TokenTree::Group(group) => self.level(group.stream()),
                 TokenTree::Punct(_) | TokenTree::Literal(_) => {}
             }
@@ -196,8 +202,8 @@ impl Scan {
 
     fn record(&mut self, ident: &Ident, token: String, creditable: bool) {
         let body = self.bodies.last();
-        let open = body.filter(|body| !body.2);
-        let live = open.and_then(|body| body.1.iter().rev().find(|guard| guard.1));
+        let open = body.filter(|(_, _, hushed)| !hushed);
+        let live = open.and_then(|(_, guards, _)| guards.iter().rev().find(|(_, alive)| *alive));
         let guard = live.filter(|_| creditable && !listed(FORKS, &token));
         let guard = guard.map(|guard| guard.0.clone());
         let function = body.map_or_else(String::new, |body| body.0.clone());
@@ -256,23 +262,21 @@ impl<'ast> Visit<'ast> for Scan {
         for stmt in &block.stmts {
             let mut names = Names::default();
             names.visit_stmt(stmt);
-            let hushed = self.bodies.last_mut().map(|body| {
-                let outer = body.2;
-                for (guard, alive) in &mut body.1 {
+            let outer = self.bodies.last_mut().map(|(_, guards, hushed)| {
+                let outer = *hushed;
+                for (guard, alive) in guards {
                     let named = *alive && names.0.iter().any(|ident| name(ident) == *guard);
-                    (*alive, body.2) = (*alive && !named, body.2 || named);
+                    (*alive, *hushed) = (*alive && !named, *hushed || named);
                 }
                 outer
             });
             self.visit_stmt(stmt);
-            if let (Some(outer), Some(body)) = (hushed, self.bodies.last_mut()) {
+            if let (Some(outer), Some(body)) = (outer, self.bodies.last_mut()) {
                 body.2 = outer;
             }
-            let bound = match stmt {
-                Stmt::Local(local) => guard(local),
-                _ => None,
-            };
-            if let (Some(bound), Some(body)) = (bound, self.bodies.last_mut()) {
+            if let Stmt::Local(local) = stmt
+                && let (Some(bound), Some(body)) = (guard(local), self.bodies.last_mut())
+            {
                 body.1.push((bound, true));
             }
         }
@@ -289,7 +293,7 @@ impl<'ast> Visit<'ast> for Scan {
         for (place, segment) in path.path.segments.iter().enumerate() {
             let named = name(&segment.ident);
             let last = place == ends;
-            if last && named == HELPER || named == "syscall" && unlisted(call.args.first()) {
+            if last && (named == HELPER || named == "syscall" && unlisted(call.args.first())) {
                 self.found.insert(at(&segment.ident), None);
             }
         }
@@ -312,7 +316,7 @@ impl<'ast> Visit<'ast> for Scan {
     }
 
     fn visit_ident(&mut self, ident: &'ast Ident) {
-        let Some(&(level, place)) = self.places.get(&at(ident)) else {
+        let Some((level, place, _)) = self.places.remove(&at(ident)) else {
             return;
         };
         let words = &self.levels[level];
@@ -341,10 +345,5 @@ impl<'ast> Visit<'ast> for Scan {
             self.record(&last.ident, "include!".to_owned(), false);
         }
         visit::visit_macro(self, mac);
-        let mut found = Vec::new();
-        idents(mac.tokens.clone(), &mut found);
-        let outer = std::mem::replace(&mut self.strict, true);
-        found.iter().for_each(|ident| self.visit_ident(ident));
-        self.strict = outer;
     }
 }

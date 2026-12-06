@@ -1,5 +1,5 @@
 use super::refused_entries;
-use super::rows::{KINDS, REFUSED};
+use super::rows::{FUNCTIONS, KINDS, REFUSED};
 use super::scan::starts;
 
 #[test]
@@ -556,11 +556,18 @@ fn the_start_scan_reports_each_planted_start_outside_a_live_guard_with_its_line(
     for (row, (text, expected)) in KINDS.into_iter().enumerate() {
         let read = starts(text).map(|read| {
             let read = read.into_iter();
-            read.map(|start| (start.line, start.token, start.guard))
+            read.map(|start| {
+                format!(
+                    "{}|{}{}",
+                    start.line,
+                    start.token,
+                    start
+                        .guard
+                        .map_or(String::new(), |guard| format!("|{guard}"))
+                )
+            })
         });
-        let expected = expected
-            .iter()
-            .map(|(line, token, guard)| (*line, token.to_string(), guard.map(str::to_owned)));
+        let expected = expected.split(", ").map(str::to_owned);
         differ(
             &mut failed,
             format!("kind row {}", row + 1),
@@ -568,6 +575,17 @@ fn the_start_scan_reports_each_planted_start_outside_a_live_guard_with_its_line(
             expected.collect(),
         );
     }
+    let (text, expected) = FUNCTIONS;
+    let read = starts(text).map(|read| read.into_iter().map(|start| (start.line, start.function)));
+    let expected = expected
+        .iter()
+        .map(|(line, function)| (*line, function.to_string()));
+    differ(
+        &mut failed,
+        "functions".to_owned(),
+        read,
+        expected.collect(),
+    );
     for (row, (text, expected)) in REFUSED.into_iter().enumerate() {
         let read = starts(text);
         if !read
