@@ -3775,10 +3775,12 @@ fn the_release_case_supervision_returns_a_stall_behind_a_kill_and_a_reap() {
         let called = std::time::Instant::now();
         let holder = std::thread::spawn(move || {
             std::thread::sleep(STALL * 2);
+            let released = std::time::Instant::now();
             drop(live);
+            released
         });
         let ended = one_test_child_polled(id, base, STALL, poll, REAP);
-        holder.join().unwrap();
+        let released = holder.join().unwrap();
         let failure = ended.expect_err("a stalled child passed");
         let stalled = format!("stalled: killed at its deadline of {STALL:?} and reaped");
         assert!(failure.starts_with(&stalled), "{failure}");
@@ -3796,11 +3798,14 @@ fn the_release_case_supervision_returns_a_stall_behind_a_kill_and_a_reap() {
             "premise: the spawn waits for the case's membership; the first poll came {held:?} after the call"
         );
         let ended_at = polled.iter().find(|(_, read)| matches!(read, Ok(Some(_))));
-        let before_its_end = ended_at.map(|(at, _)| at.duration_since(first));
+        // `released` precedes the child spawn, which precedes the start of the `STALL` interval, so the
+        // kill follows `released` by at least `STALL`. `REAP / 2` from the first poll guards against a hang.
+        let ran = ended_at.map(|(at, _)| (at.duration_since(released), at.duration_since(first)));
         assert!(
-            before_its_end.is_some_and(|ran| (STALL / 2..REAP / 2).contains(&ran)),
-            "the child ended {before_its_end:?} after the first poll; required at least {:?} and under {:?}: {reads:?}",
-            STALL / 2,
+            ran.is_some_and(
+                |(from_release, from_first)| from_release >= STALL && from_first < REAP / 2
+            ),
+            "the child ended {ran:?} after the membership's release and after the first poll; required at least {STALL:?} after the release and under {:?} after the first poll: {reads:?}",
             REAP / 2
         );
     });
