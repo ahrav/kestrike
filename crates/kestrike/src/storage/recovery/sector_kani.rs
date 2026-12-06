@@ -1,11 +1,27 @@
-//! Kani proof of the sealed sector's stamp predicate (SECTOR-IDENTITY in
-//! `sector`). For a slice `b` of at most 4,608 bytes, `stamped(b, id)` holds
+//! Kani proofs of the sealed unit in `sector`: the stamp predicate
+//! (SECTOR-IDENTITY) and the layout that `spread`, `gather` and `room` share.
+//!
+//! For a slice `b` of at most 4,608 bytes, `stamped(b, id)` holds
 //! exactly when `b` is 4,096 bytes long and each of its sectors 1 to 7 begins
 //! with `id`'s session word and then its sequence word, both little-endian.
 //!
 //! Take two units stamped with distinct identities, a mask that picks each of
 //! the eight sectors from one of them, and the identity of sector 0's donor.
 //! `stamped` accepts exactly the two pure landings among the 256 masks.
+//!
+//! A unit carries 3,984 logical bytes of header and payload around the seven
+//! 16-byte tag ranges at `512 * s` for `s` in 1 to 7. `spread` puts logical
+//! byte `q` at `q` where `q` is below 512 and at
+//! `q + 16 * ((q - 512) / 496 + 1)` from there on, and every such destination
+//! lies outside the tag ranges. With any bytes in the tag ranges, `gather`
+//! restores bytes 0 to 3,983 and zeroes bytes 3,984 to 4,095. `room(h)` is
+//! `3984 - h` for every header length `h` below 512.
+//!
+//! Bounds of the layout proof: one unit of 4,096 symbolic bytes, read at a
+//! symbolic logical index after `spread` and at a symbolic unit index after
+//! `gather`. Between the two calls the harness writes 16 symbolic bytes over
+//! each tag range, the bytes `stamp` owns. The unwinding bound of 8 stands
+//! above the seven iterations of each loop over sectors 1 to 7.
 
 #[cfg(kani)]
 mod verification {
