@@ -124,6 +124,26 @@ Pull requests and pushes to `main` run, in dependency order:
    of the suite's hold among them, sum to 159.5 of the 165 minutes the
    workflow gives the lane's step.
 
+   The `build` step runs with `--message-format=json-render-diagnostics`,
+   so `build.txt` also holds Cargo's artifact messages, one line of JSON
+   for each unit the step compiled or found built, and the option adds
+   no unit to the build. The lane reads from them the one library of the
+   kernel crate whose profile is no test, takes the dependency file
+   rustc wrote beside that library's `.rlib`, and gives its path to the
+   suite's run alone as `WEAKEN_BUILD_RECORD`; the summary names the
+   path. The case of the tools crate that runs `weaken-orderings check`
+   on the checkout passes that file as `--record`, so the check refuses
+   a source exclusion that the lane's own build contradicts. The path
+   comes from the build's message: the lanes share a target directory
+   among checkouts, and the dependency file of the library's test build
+   stands in the same directory. A `build` step whose messages name no
+   such library, or more than one, fails the lane ahead of the listings.
+   A record the check refuses fails the case and with it the lane, and a
+   stale record gives the check's result with no record, as
+   `bash scripts/tool.sh weaken-orderings --help` states. The workspace
+   receipt binds the files it bound without the record, and `build.txt`
+   is none of them.
+
    Each step of a lane writes one line to the lane's output behind its
    command: its name, the whole seconds the command took and the
    deadline it ran under, as `build took 897 s of its 31m deadline`. A

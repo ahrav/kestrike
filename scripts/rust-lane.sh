@@ -495,7 +495,7 @@ compiler_bound() {
 }
 
 workspace() {
-  local built
+  local built record
   # Debug assertions and overflow checks keep their dev-profile defaults.
   export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
   pins
@@ -523,12 +523,37 @@ workspace() {
   # deadline holds twice its build, and the deadlines of `check` and `clippy` hold above four times theirs. The
   # lane's deadlines, the 60 s of the unheld case's step and the 30 s of the probe of the suite's hold among
   # them, sum to 159.5 of the 165 minutes the workflow gives the lane's step.
+  # The `build` step also prints Cargo's artifact messages, which name each unit's files whether the step compiled
+  # the unit or found it built. The message of the kernel crate's library built outside `cfg(test)` names its
+  # `.rlib`, and the dependency file rustc wrote for that unit stands beside it under the unit's name. The suite's
+  # run gets that file's path as `WEAKEN_BUILD_RECORD`, and the case of the tools crate that runs
+  # `weaken-orderings check` on the checkout passes it as `--record`. The target directory holds the dependency
+  # files of other units and of other checkouts' builds, so the path comes from this build's message. Where the
+  # `build` step fails, the 40 lines `step` prints may hold message lines, and build.txt holds the compiler's errors.
   built=(python3 scripts/peak-rss.py run "${STABLE_CARGO[@]}" test --locked --workspace --no-run)
   rm -f "$EVIDENCE/build-worker-peak.txt" "$EVIDENCE/build-net-peak.txt" "$EVIDENCE/build-peak.txt"
   step build-worker deadline 8m env PEAK_RSS_RECORD="$EVIDENCE/build-worker-peak.txt" "${built[@]}" --test sim_worker
   step build-net deadline 15m env PEAK_RSS_RECORD="$EVIDENCE/build-net-peak.txt" "${built[@]}" --test net_unit
-  step build deadline 31m env PEAK_RSS_RECORD="$EVIDENCE/build-peak.txt" "${built[@]}"
+  step build deadline 31m env PEAK_RSS_RECORD="$EVIDENCE/build-peak.txt" "${built[@]}" --message-format=json-render-diagnostics
   compiler_bound build-worker build-net build
+  record=$(python3 -c 'import json, sys
+from pathlib import Path
+found = []
+for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
+    try:
+        message = json.loads(line) if line.startswith("{") else {}
+    except ValueError:
+        continue
+    target = message.get("target") or {}
+    if message.get("reason") == "compiler-artifact" and target.get("name") == "kestrike" \
+            and "lib" in target.get("kind", []) and not message["profile"]["test"]:
+        found += [name for name in message["filenames"] if name.endswith(".rlib")]
+if len(found) != 1:
+    sys.exit(f"the build reported {len(found)} kestrike library artifacts")
+path = Path(found[0])
+print(path.with_name(path.name[len("lib"):-len(".rlib")] + ".d"))' "$EVIDENCE/build.txt" 2>&1) \
+    || fail "the build step names no build record for the suite: $record; see build.txt in the evidence"
+  summary "- the suite's run of \`weaken-orderings check\` on the checkout takes the build record $record"
   LIST=(deadline 2m "${STABLE_CARGO[@]}" test --locked --workspace)
   listings --cfg ordinary
   unheld_case
@@ -538,7 +563,7 @@ workspace() {
   # whitespace and then resolves a program path that holds a slash against its working directory, so the
   # checkout's own path is no part of the value and may hold whitespace.
   runner_variable
-  RUN=(env "$RUNNER=scripts/peak-rss.py run" PEAK_RSS_RECORD="$EVIDENCE/peak-rss.txt" "${HELD[@]}"
+  RUN=(env "$RUNNER=scripts/peak-rss.py run" PEAK_RSS_RECORD="$EVIDENCE/peak-rss.txt" WEAKEN_BUILD_RECORD="$record" "${HELD[@]}"
     "${STABLE_CARGO[@]}" test --locked --workspace --no-fail-fast)
   rm -f "$EVIDENCE/peak-rss.txt"
   judge 60m --cfg ordinary

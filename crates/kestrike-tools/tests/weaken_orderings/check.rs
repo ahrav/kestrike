@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::ffi::OsString;
 use std::fs;
 use std::io::Read;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -84,9 +85,54 @@ pub(super) fn listing(root: &Path) -> BTreeSet<(PathBuf, String)> {
     found
 }
 
-/// The variable a lane sets to the record of its own build of the kernel crate's library, which the
-/// case on the checkout then passes to `check --record`.
+/// `WEAKEN_BUILD_RECORD` names the kernel library's build record, which the case on the checkout
+/// passes to `check --record`. The `workspace` lane of `scripts/rust-lane.sh` sets it for the
+/// suite to the dependency file beside the library named by the lane's `build` step. The case
+/// resolves a relative value against its working directory, and an empty value names that
+/// directory. When `check` refuses a record, `check` exits with code 2, failing the case and the
+/// lane. A stale record adds its line to the report and preserves the result of the check without
+/// a record.
 const RECORD: &str = "WEAKEN_BUILD_RECORD";
+
+/// `named` resolves a value of [`RECORD`] against the working directory, so an empty value names
+/// that directory.
+fn named(value: Option<OsString>) -> Option<PathBuf> {
+    let from = std::env::current_dir().expect("the working directory resolves");
+    value.map(|value| from.join(value))
+}
+
+/// An empty value of [`RECORD`] names the working directory, and `check` refuses that record with
+/// exit 2 and a report whose `error` says the path is no regular file.
+#[test]
+fn an_empty_value_of_the_record_s_variable_names_a_record_the_check_refuses() {
+    let record = named(Some(OsString::new())).expect("a value names a record");
+    let top = top();
+    let mut command = Command::new(super::BINARY);
+    let words = ["weaken-orderings", "check", "--record"];
+    command.arg(&top).args(words).arg(&record);
+    let run = command.current_dir(&top).output();
+    let run = run.expect("the binary starts");
+    assert_eq!(agreed(&run, &top, Some(&record), "an empty value"), 2);
+    let error = format!("build record: {} is no regular file", record.display());
+    assert!(String::from_utf8_lossy(&run.stdout).contains(&error));
+}
+
+/// `unrecorded` returns the `record` string from `run`'s report and asserts that the remaining
+/// report matches the library's check of `root` without a record. A record that `check` accepts
+/// with exit 0, fresh or stale, adds `record` and preserves every other member.
+fn unrecorded(run: &Output, root: &Path) -> String {
+    let printed = std::str::from_utf8(&run.stdout).expect("UTF-8");
+    let Value::Object(mut report) = json::parse(printed).expect("one JSON report") else {
+        panic!("the report is an object");
+    };
+    let Some(Value::String(line)) = report.remove("record") else {
+        panic!("the report names its record: {printed}");
+    };
+    let read = |path: &str| read_decoded(root, path);
+    let (plain, _) = check(&read, root, root, EXTERNAL, &package_sources);
+    assert_eq!(Value::Object(report), plain, "{line}");
+    line.to_string()
+}
 
 fn agreed(run: &Output, root: &Path, record: Option<&Path>, label: &str) -> u8 {
     let read = |path: &str| read_decoded(root, path);
@@ -116,7 +162,8 @@ fn agreed(run: &Output, root: &Path, record: Option<&Path>, label: &str) -> u8 {
 /// a rule of the working tree's reader with the data it reads, and `HEAD` holds the older data: the
 /// case then holds the code and the report to the library's check, as it holds code 1. `git status`
 /// over [`READ`] and the tools crate's sources tells the two apart. Where [`RECORD`] names a file,
-/// the run on the checkout passes it as `--record`. In the control the case makes one empty file in
+/// the run on the checkout passes it as `--record`, and [`unrecorded`] compares its report with
+/// the library's check without a record. In the control the case makes one empty file in
 /// the tree, and the two
 /// listings differ at that file and at the tree's directory alone.
 #[test]
@@ -126,8 +173,7 @@ fn the_command_prints_the_report_and_writes_nothing() {
     let start = scratch.0.join("start");
     fs::create_dir(&start).expect("made");
     let empty = listing(&scratch.0);
-    let record = std::env::var_os(RECORD).map(std::path::absolute);
-    let record = record.map(|record| record.expect("the working directory resolves"));
+    let record = named(std::env::var_os(RECORD));
     let mut command = Command::new(super::BINARY);
     command.arg(&top).args(["weaken-orderings", "check"]);
     match &record {
@@ -144,6 +190,9 @@ fn the_command_prints_the_report_and_writes_nothing() {
         0,
         "{run:?}"
     );
+    if record.is_some() {
+        println!("the report's record: {}", unrecorded(&run, &top));
+    }
     assert_eq!(listing(&scratch.0), empty);
 
     let tree = exported(&top, &scratch.0);
