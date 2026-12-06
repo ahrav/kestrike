@@ -46,6 +46,19 @@ AWS = textwrap.dedent('''\
     with (state / "attempts.log").open("a") as log:
         log.write(args[1] + "=" + os.environ.get("AWS_MAX_ATTEMPTS", "-") + "\\n")
     service, verb = args[0], args[1]
+    # `clock_skips` ends a window that is meant to pass at a request: the nth request of the episode that begins
+    # with `request` adds `seconds` to the clock of a controller that runs under `CLOCKED`. The window then ends with
+    # the event its episode needs and not after its length on the host's clock, while every call inside a window
+    # keeps the window's whole room.
+    if plan.get("clock_skips"):
+        with (state / "episode-requests.log").open("a") as log:
+            log.write(" ".join(args) + "\\n")
+        asked = (state / "episode-requests.log").read_text().splitlines()
+        for skip in plan["clock_skips"]:
+            alike = [line for line in asked if line.startswith(skip["request"])]
+            if asked[-1].startswith(skip["request"]) and len(alike) == skip["nth"]:
+                with (state / "clock-skips").open("a") as log:
+                    log.write(str(skip["seconds"]) + "\\n")
     # FIS caps a client token at 64 characters and refuses a longer one as a validation error.
     if "--client-token" in args and len(args[args.index("--client-token") + 1]) > 64:
         sys.exit(254)
@@ -133,6 +146,10 @@ AWS = textwrap.dedent('''\
         taken = int(starts.read_text()) + 1 if starts.exists() else 1
         starts.write_text(str(taken))
         if not (state / "started").exists():
+            # A log kept from an earlier run of the same episode holds that run's observations: its length at the
+            # first start marks where this run's begin.
+            lengths = {path.name: path.stat().st_size for path in (state / "observer").glob("*.jsonl")}
+            (state / "observer-at-start").write_text(json.dumps(lengths))
             (state / "started").write_text(str(time.time()))
         if taken <= plan.get("start_lost", 0):
             sys.exit(255)
@@ -151,7 +168,17 @@ AWS = textwrap.dedent('''\
             sys.exit(0)
         if taken <= plan.get("lost_first_gets", 0):
             sys.exit(255)
-        if plan.get("lost") == "watch" or plan.get("lost") == "final" and time.time() - started > 0.5:
+        # The sample that first finds the case's timeout in the log is answered as the samples before it were and
+        # marks that it went out. The controller reads the log after each answer, so it has seen the timeout under
+        # a running fault before the fake reports what follows from it: `lost: final` loses every later sample. Only
+        # what the log gained since the first start counts, so a timeout an earlier run left ends no fault.
+        begun = json.loads((state / "observer-at-start").read_text())
+        logged = any(b'"name": "timeout"' in path.read_bytes()[begun.get(path.name, 0):]
+                     for path in (state / "observer").glob("*.jsonl"))
+        after_timeout = (state / "answered-after-timeout").exists()
+        if logged and not after_timeout:
+            (state / "answered-after-timeout").write_text(str(time.monotonic_ns()))
+        if plan.get("lost") == "watch" or plan.get("lost") == "final" and after_timeout:
             sys.exit(255)
         if plan.get("lost") == "after_stop" and (state / "stopped").exists():
             gets = state / "gets-after-stop"
@@ -164,28 +191,39 @@ AWS = textwrap.dedent('''\
             sys.exit(255)
         ran = time.time() - started
         duration = plan.get("run_seconds")
-        if plan.get("terminal_on_timeout") and any('"name": "timeout"' in path.read_text()
-                                                   for path in (state / "observer").glob("*.jsonl")):
+        if plan.get("terminal_on_timeout") and logged:
             # The experiment ends the moment the case's timeout is in the log, so the terminal poll follows it.
             duration = 0
         if duration is None:
             template = json.loads((state / "template.json").read_text())
             duration = int(template["actions"]["fault"]["parameters"]["duration"][2:-1])
+            # A fake case that is to observe a timeout keeps its fault until a sample has gone out with that
+            # timeout in the log, and the template's duration ends the experiment from then on; so a host that
+            # runs the fakes slowly cannot end the fault before the case's timeout. `run_seconds` ends the
+            # experiment by the clock alone.
+            if not after_timeout and "timeout" in json.loads((state / "lane.json").read_text()).get("observe", []):
+                duration = float("inf")
         alarm = plan.get("alarm_at_seconds")
         if alarm is not None and ran > alarm and not (state / "stopped").exists():
             (state / "alarmed").write_text("")
             duration = alarm
         stopping = plan.get("stopping_seconds", 0)
         ended = (state / "stopped").exists() and time.time() - float((state / "stopped").read_text() or 0) >= stopping
+        # `lags_until_stop` holds the action's and the terminal state's lag open until the controller has asked for
+        # a stop and ends both there, so the fake reports an ended action running for as long as the controller
+        # takes to ask; without it the lags are the plan's seconds.
+        terminal_lag, action_lag = plan.get("terminal_lag_seconds", 0), plan.get("action_lag_seconds", 0)
+        if plan.get("lags_until_stop"):
+            terminal_lag = action_lag = 0 if (state / "stop-calls").exists() else float("inf")
         status = ("stopped" if ended
-                  else "stopped" if (state / "alarmed").exists() and ran > alarm + plan.get("terminal_lag_seconds", 0)
+                  else "stopped" if (state / "alarmed").exists() and ran > alarm + terminal_lag
                   else plan.get("final", "completed")
-                  if ran > duration + plan.get("terminal_lag_seconds", 0)
+                  if ran > duration + terminal_lag
                   or ((state / "done").exists() and not plan.get("stop_refused") and not plan.get("stop_lost"))
                   else "initiating" if ran < plan.get("initiating_seconds", 0) else "running")
         partial = plan.get("partial") or (plan.get("partial_on_terminal") and status in ("completed", "stopped"))
         action = ("failed" if partial else "pending" if status == "initiating"
-                  else "running" if status == "running" and ran <= duration + plan.get("action_lag_seconds", 0)
+                  else "running" if status == "running" and ran <= duration + action_lag
                   else "completed")
         # The experiment carries the template's snapshot, as FIS reports it; `mutated` names fields another
         # principal's update changed before the start.
@@ -452,6 +490,14 @@ LANE = textwrap.dedent('''\
             if abandoned():
                 settle()
             time.sleep(0.02)
+    # `stays_until_stopped` keeps the case running after its observations until the fake AWS has been asked for a
+    # stop, 20 s at most: the controller's fresh observation and its stop request then precede the case's end, which
+    # ends the fake experiment.
+    begun = time.monotonic()
+    while plan.get("stays_until_stopped") and not (state / "stop-calls").exists() and time.monotonic() - begun < 20:
+        if abandoned():
+            settle()
+        time.sleep(0.02)
     receipt = state / "lane-receipt.json"
     summary = ("test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 9 filtered out; finished in 1.00s"
                if plan.get("failed") else
@@ -495,7 +541,44 @@ LANE = textwrap.dedent('''\
     sys.exit(plan.get("exit", 0))
 ''')
 
+# The controller under a clock the fake AWS can move: `scripts/fis-controller.py` is loaded from its file, its `time`
+# reads the host's clock plus the seconds the fake AWS wrote into `clock-skips`, and `main` runs on the arguments
+# that follow the script's path. The host's clock still runs under it, so sleeps, call allowances and the fakes'
+# own clocks are as in a plain run; only a planned skip ends a window early.
+CLOCKED = textwrap.dedent('''\
+    #!/usr/bin/env python3
+    import importlib.util, os, sys, time
+    from pathlib import Path
+    skips = Path(os.environ["FAKE_STATE"]) / "clock-skips"
+
+    class Clock:
+        def __getattr__(self, name):
+            return getattr(time, name)
+
+        @staticmethod
+        def skipped():
+            return sum(float(line) for line in skips.read_text().split()) if skips.exists() else 0.0
+
+        def monotonic(self):
+            return time.monotonic() + self.skipped()
+
+        def monotonic_ns(self):
+            return time.monotonic_ns() + int(self.skipped() * 10**9)
+
+    spec = importlib.util.spec_from_file_location("fis_controller", sys.argv[1])
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    module.time = Clock()
+    sys.exit(module.main(sys.argv[2:]))
+''')
+
 DISPOSABLE = [{"Key": "disposable", "Value": "true"}]
+# The effect timeout of an episode whose subject is a window that passes while fake calls must still answer inside a
+# window of that length: ten seconds hold five fake calls of up to 2 s each. An episode that waits out no window and
+# needs more room takes a 60 s effect timeout instead, a bound of a hang alone. The 2 s of `setUp` stay the default,
+# also for an episode that waits out no window. The window that is meant to pass ends at a request the episode's
+# plan names (`clock_skips`), so such an episode gives its calls ten seconds and does not wait ten seconds out.
+WINDOW_OF_CALLS = 10
 
 
 def script_module(name):
@@ -520,11 +603,56 @@ def approved_envelope(lane, machine):
             "devices": {BDF: "0x1d0f:0x8061"}}
 
 
+def skip_at(request, nth=1, seconds=WINDOW_OF_CALLS):
+    """A clock skip of the fake AWS's plan: the `nth` request of an episode that begins with `request` moves the
+    controller's clock `seconds` on, past a window of that length."""
+    return {"request": request, "nth": nth, "seconds": seconds}
+
+
 def volume(**changes):
     described = {"VolumeId": VOLUME, "VolumeType": "gp3", "Tags": DISPOSABLE,
                  "Attachments": [{"InstanceId": "i-1", "State": "attached"}]}
     described.update(changes)
     return described
+
+
+class HeldClock:
+    """The `time` of a controller module a case loaded for itself: the clock stands still between sleeps and each
+    sleep moves it by its length, so a window passes by the controller's own polling. A case that times a stretch
+    on this clock is decided by the windows the controller spent, whatever the host's clock did meanwhile. A sleep
+    of no length moves the clock one `TICK`, so a loop that polls at its deadline still passes it."""
+
+    TICK = 0.001
+
+    def __init__(self, module, now=100.0):
+        self.now, self.slept = now, []
+        self.real, module.time = module.time, self
+
+    def __getattr__(self, name):
+        return getattr(self.real, name)
+
+    def monotonic(self):
+        return self.now
+
+    def monotonic_ns(self):
+        return int(self.now * 10**9)
+
+    def sleep(self, seconds):
+        self.slept.append(seconds)
+        self.now += max(seconds, self.TICK)
+
+
+def recorded_waits(case):
+    """The timeout of each wait on the process `case` from here on, in the order the waits begin: the windows a
+    caller spends on the case, and `None` for a wait with no limit."""
+    waits, wait = [], case.wait
+
+    def recorded(timeout=None):
+        waits.append(timeout)
+        return wait(timeout=timeout)
+
+    case.wait = recorded
+    return waits
 
 
 class Controller(unittest.TestCase):
@@ -533,7 +661,7 @@ class Controller(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory(prefix="fis-controller-")
         self.addCleanup(self.temp.cleanup)
         self.state = Path(self.temp.name)
-        for name, text in (("aws", AWS), ("lane", LANE)):
+        for name, text in (("aws", AWS), ("lane", LANE), ("clocked", CLOCKED)):
             (self.state / name).write_text(text)
             (self.state / name).chmod(0o755)
         (self.state / "mappings").write_text(f"format=3\nnvme.volume={VOLUME}\nnvme.bdf={BDF}\n")
@@ -553,8 +681,15 @@ class Controller(unittest.TestCase):
     def plan(self, aws=None, lane=None):
         if aws is not None:
             (self.state / "aws.json").write_text(json.dumps(aws))
+            self.clocked = bool(aws.get("clock_skips"))
         if lane is not None:
             (self.state / "lane.json").write_text(json.dumps(lane))
+
+    def controller(self):
+        """The command that runs the controller: the script itself, or the script under `CLOCKED` where the fake
+        AWS's plan names a clock skip."""
+        clocked = [str(self.state / "clocked")] if self.clocked else []
+        return [sys.executable, *clocked, str(SCRIPT)]
 
     def manifest(self, **changes):
         manifest = json.loads((ROOT / "scripts/fis-profiles.json").read_text())
@@ -578,10 +713,11 @@ class Controller(unittest.TestCase):
                        "lane-holds-reservation", "start-tags.log", "gets", "armed-at-create", "armed-text",
                        "armed-text-at-create", "page-tokens.log", "page-times.log", "lane-ran", "waiting-describe",
                        "describe-phases.log", "describe-replies.log", "attempts.log", "launches.log",
-                       "stopped-ids.log", "describe-holds.log", "setup-ended"):
+                       "stopped-ids.log", "describe-holds.log", "setup-ended", "answered-after-timeout",
+                       "clock-skips", "episode-requests.log", "observer-at-start"):
             (self.state / marker).unlink(missing_ok=True)
         (self.state / "operator.json").write_text(json.dumps(self.operator))
-        argv = [sys.executable, str(SCRIPT), command, "--operator", str(self.state / "operator.json"),
+        argv = [*self.controller(), command, "--operator", str(self.state / "operator.json"),
                 "--artifacts", str(self.state / "artifacts"), "--observer", str(self.state / "observer"),
                 "--episode", episode, "--aws", str(self.state / "aws"), "--lane", str(self.state / "lane"),
                 "--poll", "0.05", "--manifest", str(manifest or self.manifest(duration_seconds=1)),
@@ -776,8 +912,9 @@ class Controller(unittest.TestCase):
 
     def test_an_early_stop_the_case_proves_halts_the_experiment_and_holds(self):
         """The ten-second duration leaves the stop, proven about a second after the mark, well inside the bound
-        on a loaded runner; the controller's early stop still ends the fake experiment."""
-        self.plan(lane={"observe": ["timeout", "stop"], "seconds": 1.0})
+        on a loaded runner; the controller's early stop still ends the fake experiment. The fake case stays until
+        that stop is asked for, so the controller's fresh observation of the fault precedes the case's end."""
+        self.plan(lane={"observe": ["timeout", "stop"], "seconds": 1.0, "stays_until_stopped": True})
         code, out, section = self.run_episode(profile="fis-family-stop", manifest=self.manifest(duration_seconds=10))
         self.assertEqual(code, 0, out)
         self.assertEqual((section["verdict"], section["status"], section["abort"]), ("HELD", "HALTED", "stopped"))
@@ -820,14 +957,15 @@ class Controller(unittest.TestCase):
 
     def test_a_stop_proven_after_an_alarm_lifted_the_fault_early_earns_no_credit(self):
         """An operator alarm lifts the fault one second in, inside the declared ten-second duration, while the API
-        keeps reporting the action running for two more seconds. The stop the case proves at 1.4 s passes the
-        bound and the fresh check, so the controller credits it and asks for a stop, which FIS refuses because
-        the experiment already ended; the stopped terminal state then withdraws the credit and leaves the
-        fault's end confirmed."""
+        keeps reporting the action running until the controller asks for a stop. The stop the case proves two
+        seconds after its timeout, past the alarm, passes the bound and the fresh check, so the controller credits
+        it and asks for a stop, which FIS refuses because the experiment already ended; the stopped terminal state
+        then withdraws the credit and leaves the fault's end confirmed. The fake case stays until that request, so
+        the order of the alarm, the proven stop, the fresh check and the request holds however long each takes."""
         self.operator["stop_alarms"] = ["arn:aws:cloudwatch:us-east-1:111122223333:alarm:stalled"]
-        self.plan(aws={"volumes": [volume()], "alarm_at_seconds": 1.0, "terminal_lag_seconds": 2.0,
-                       "action_lag_seconds": 2.0},
-                  lane={"observe": ["timeout", "stop"], "after_started_seconds": {"stop": 1.4}, "seconds": 2.0})
+        self.plan(aws={"volumes": [volume()], "alarm_at_seconds": 1.0, "lags_until_stop": True},
+                  lane={"observe": ["timeout", "stop"], "after_started_seconds": {"stop": 1.4}, "seconds": 2.0,
+                        "stays_until_stopped": True})
         code, out, section = self.run_episode(profile="fis-family-stop", manifest=self.manifest(duration_seconds=10))
         self.assertEqual((code, section["verdict"], section["status"]), (1, "INCONCLUSIVE", "HALTED"), out)
         self.assertIn("stop condition", section["first_failure"])
@@ -903,12 +1041,17 @@ class Controller(unittest.TestCase):
     def test_a_volume_status_that_lags_the_experiment_is_polled_to_ok_before_the_fault_end_mark(self):
         """The case reads at normal latency once the fault-end mark appears, so the mark follows the volume's
         restoration: every status sample is taken before the mark, and an impaired volume gets no mark."""
+        # The fourth sample reads ok, so no window of the first episode is meant to pass: its effect timeout bounds
+        # a hang alone.
+        self.operator["effect_timeout_seconds"] = 60
         self.plan(aws={"volumes": [volume()], "impaired_samples": 3})
         code, out, section = self.run_episode()
         self.assertEqual((code, section["verdict"]), (0, "HELD"), out)
         self.assertGreaterEqual(self.calls().count("ec2 describe-volume-status"), 4)
         self.assertEqual(int((self.state / "lane-saw-ended-after-status-samples").read_text()), 4,
                          "the case saw the mark after the fourth sample read ok")
+        # The restoration window of the second episode is meant to pass with the volume impaired: 2 s again.
+        self.operator["effect_timeout_seconds"] = 2
         self.plan(aws={"volumes": [volume()], "volume_status": "impaired"})
         code, out, section = self.run_episode()
         self.assertEqual((code, section["verdict"]), (1, "INCONCLUSIVE"), out)
@@ -932,7 +1075,10 @@ class Controller(unittest.TestCase):
         # Each run ends COMPLETED and INCONCLUSIVE with a credited lane receipt, since no restored bytes followed the
         # fault's end. The planted mutation rewrites the episode receipt to HELD with a release proof and, in the
         # second case, moves the fault window's end below the early restored event. The readiness judge reads the
-        # fault window from the events the lane receipt records, so neither rewrite verifies.
+        # fault window from the events the lane receipt records, so neither rewrite verifies. The fake experiment
+        # ends when the fake case is done, so each observation precedes the fault-end mark by the order of the
+        # events, and no window is meant to pass: the effect timeout bounds a hang alone.
+        self.operator["effect_timeout_seconds"] = 60
         cases = {
             "no restored bytes": ({"observe": ["timeout"]}, lambda window: window),
             "restored before the fault ended": ({"observe": ["timeout", "restored"], "after_end": []},
@@ -940,7 +1086,7 @@ class Controller(unittest.TestCase):
         }
         for name, (lane, moved) in cases.items():
             with self.subTest(name):
-                self.plan(lane=lane)
+                self.plan(aws={"volumes": [volume()], "run_seconds": 100}, lane=lane)
                 code, out, section = self.run_episode()
                 self.assertEqual((code, section["status"], section["verdict"], section["release_proof"]),
                                  (1, "COMPLETED", "INCONCLUSIVE", False), out)
@@ -1214,6 +1360,8 @@ class Controller(unittest.TestCase):
     def test_a_lost_start_response_is_retried_with_one_client_token(self):
         """The first `start-experiment` is accepted by FIS but its response is lost; the retry carries the same
         client token, so FIS returns the experiment it already started rather than a second one."""
+        # The retry is answered, so no window of the episode is meant to pass: the effect timeout bounds a hang alone.
+        self.operator["effect_timeout_seconds"] = 60
         self.plan(aws={"volumes": [volume()], "start_lost": 1})
         code, out, section = self.run_episode()
         self.assertEqual((code, section["verdict"]), (0, "HELD"), out)
@@ -1601,16 +1749,20 @@ class Controller(unittest.TestCase):
         self.assertEqual(self.calls(), [], "nothing was described or injected")
 
     def test_a_stop_whose_terminal_state_the_stop_observed_needs_no_second_look(self):
-        """The stop confirms the experiment ended; telemetry that fails right after does not lose the episode."""
-        self.plan(aws={"volumes": [volume()], "lost": "after_stop"}, lane={"observe": ["timeout", "stop"], "seconds": 1.0})
+        """The stop confirms the experiment ended; telemetry that fails right after does not lose the episode. The
+        fake case stays until that stop is asked for, so the controller's fresh observation of the fault precedes the
+        case's end."""
+        self.plan(aws={"volumes": [volume()], "lost": "after_stop"},
+                  lane={"observe": ["timeout", "stop"], "seconds": 1.0, "stays_until_stopped": True})
         code, out, section = self.run_episode(profile="fis-family-stop", manifest=self.manifest(duration_seconds=10))
         self.assertEqual((code, section["verdict"], section["status"], section["abort"]), (0, "HELD", "HALTED", "stopped"), out)
 
     def test_a_proven_stop_polls_the_restoration_once(self):
         """`stop()` confirms the restoration after the terminal state; `restoration()` on the same experiment takes
-        that result rather than a second window, and an impaired volume stays unconfirmed."""
+        that result rather than a second window, and an impaired volume stays unconfirmed. The fake case stays until
+        the stop is asked for, so the controller's fresh observation of the fault precedes the case's end."""
         self.plan(aws={"volumes": [volume()], "volume_status": "impaired"},
-                  lane={"observe": ["timeout", "stop"], "seconds": 1.0})
+                  lane={"observe": ["timeout", "stop"], "seconds": 1.0, "stays_until_stopped": True})
         code, out, section = self.run_episode(profile="fis-family-stop", manifest=self.manifest(duration_seconds=10))
         self.assertEqual((code, section["abort"]), (1, "stopped"), out)
         self.assertTrue(section.get("fault_end_unconfirmed"), json.dumps(section, indent=1))
@@ -1632,7 +1784,8 @@ class Controller(unittest.TestCase):
 
     def test_a_polling_sleep_is_cut_at_the_deadline_it_polls_toward(self):
         """A polling interval wider than a window never carries a loop past that window's deadline or the run
-        deadline: each sleep is cut at the earliest of them."""
+        deadline: each sleep is cut at the earliest of them. The case reads the length each sleep asks for on a held
+        clock, so no span of the host's clock decides it."""
         spec = importlib.util.spec_from_file_location("fis_controller", SCRIPT)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
@@ -1642,21 +1795,28 @@ class Controller(unittest.TestCase):
                                   observer=str(self.state / "observer"), artifacts=str(self.state / "artifacts"),
                                   lane="true", manifest="")
         run = module.Episode(args, self.loaded, "fis-read-latency", self.operator)
-        begun = time.monotonic()
-        run.nap(time.monotonic() + 0.2)
-        self.assertLess(time.monotonic() - begun, 1.0, "the sleep ends at the window's deadline")
-        run.run_deadline = time.monotonic() + 0.2
-        begun = time.monotonic()
-        run.nap()
-        self.assertLess(time.monotonic() - begun, 1.0, "the sleep ends at the run deadline")
-        run.run_deadline = None
-        begun = time.monotonic()
-        run.nap(time.monotonic() - 5)
-        self.assertLess(time.monotonic() - begun, 0.5, "a deadline already passed means no sleep")
+        clock = HeldClock(module)
+
+        def napped(*ahead, run_ahead=None):
+            """The length of the one sleep of a nap whose deadlines lie `ahead` seconds off and whose run deadline,
+            if any, `run_ahead` seconds off."""
+            run.run_deadline = None if run_ahead is None else clock.now + run_ahead
+            run.nap(*(clock.now + seconds for seconds in ahead))
+            return clock.slept.pop()
+
+        self.assertEqual(napped(0.25), 0.25, "the sleep ends at the window's deadline")
+        self.assertEqual(napped(0.5, 0.25, 1000), 0.25, "the earliest of several deadlines cuts the sleep")
+        self.assertEqual(napped(run_ahead=0.125), 0.125, "the sleep ends at the run deadline")
+        self.assertEqual(napped(0.25, run_ahead=0.125), 0.125, "a run deadline ahead of the window's cuts the sleep")
+        self.assertEqual(napped(-5), 0.0, "a deadline already passed means no sleep")
+        self.assertEqual(napped(1000), 100.0, "a deadline past the interval leaves the interval whole")
+        self.assertEqual(clock.slept, [], "each nap slept once")
 
     def test_an_aws_call_never_outlives_the_run_deadline(self):
         """Once the run's phases start, every AWS call is clamped to the time the run has left, so no phase can
-        overrun the bound the campaign admitted and the case was given."""
+        overrun the bound the campaign admitted and the case was given. The case reads the limit each call was given.
+        The fake answers after 5 s, so the call the run deadline cut half a second in returns nothing; the call before
+        it returns the answer, under a 120 s allowance that bounds a hang alone."""
         spec = importlib.util.spec_from_file_location("fis_controller", SCRIPT)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
@@ -1664,25 +1824,35 @@ class Controller(unittest.TestCase):
         self.manifest(duration_seconds=1)
         manifest = self.loaded
         args = argparse.Namespace(hardware_manifest=str(self.hardware_manifest),
-                                  aws=str(self.state / "aws"), aws_seconds=10.0, poll=0.05, episode="unit",
+                                  aws=str(self.state / "aws"), aws_seconds=120.0, poll=0.05, episode="unit",
                                   observer=str(self.state / "observer"), artifacts=str(self.state / "artifacts"),
                                   lane="true", manifest="")
         run = module.Episode(args, manifest, "fis-read-latency", self.operator)
         os.environ["FAKE_STATE"] = str(self.state)
         self.addCleanup(os.environ.pop, "FAKE_STATE", None)
-        begun = time.monotonic()
-        self.assertIsNotNone(run.aws("ec2", "describe-volume-status", "--volume-ids", VOLUME),
-                             "before the run starts, a call may take its time")
-        self.assertGreater(time.monotonic() - begun, 4.5)
-        run.run_deadline = time.monotonic() + 0.5
-        begun = time.monotonic()
-        self.assertIsNone(run.aws("ec2", "describe-volume-status", "--volume-ids", VOLUME),
-                          "a call past the run deadline is cut off")
-        self.assertLess(time.monotonic() - begun, 2.0)
+        call, limits = subprocess.run, []
+
+        def limited(*argv, timeout, **options):
+            limits.append(timeout)
+            return call(*argv, timeout=timeout, **options)
+
+        with unittest.mock.patch.object(module.subprocess, "run", limited):
+            begun = time.monotonic()
+            self.assertIsNotNone(run.aws("ec2", "describe-volume-status", "--volume-ids", VOLUME),
+                                 "before the run starts, a call may take its time")
+            self.assertGreater(time.monotonic() - begun, 4.5)
+            self.assertEqual(limits, [120.0], "with no run deadline the call has its whole allowance")
+            run.run_deadline = time.monotonic() + 0.5
+            self.assertIsNone(run.aws("ec2", "describe-volume-status", "--volume-ids", VOLUME),
+                              "a call past the run deadline is cut off")
+        self.assertLessEqual(max(limits[1:], default=0.0), 0.5, "the call was given no more than the run had left")
 
     def test_a_start_retry_checks_the_targets_again(self):
         """The first start is accepted but its response lost; the volume loses its disposable tag before the
         retry, so the retry is refused, the accepted start stays unconfirmed and the receipt names its token."""
+        # Every fake call of the episode is answered, so no window of it is meant to pass: the effect timeout bounds
+        # a hang alone.
+        self.operator["effect_timeout_seconds"] = 60
         self.plan(aws={"volumes": [volume()], "start_lost": 1, "volumes_later": [volume(Tags=[])], "volumes_later_from": 4})
         code, out, section = self.run_episode()
         self.assertEqual((code, section["verdict"]), (2, "INVALID"), out)
@@ -1694,6 +1864,9 @@ class Controller(unittest.TestCase):
     def test_a_discovered_experiment_that_already_ended_is_recorded_from_its_listed_state(self):
         """The accepted start's response is lost, the retry is refused, and by cleanup the listing reports the
         experiment completed: the receipt names it with the state it reached, and nothing is stopped."""
+        # Every fake call of the episode is answered, so no window of it is meant to pass: the effect timeout bounds
+        # a hang alone.
+        self.operator["effect_timeout_seconds"] = 60
         self.plan(aws={"volumes": [volume()], "start_lost": 1, "volumes_later": [volume(Tags=[])], "volumes_later_from": 4,
                        "listed_status": "completed"})
         code, out, section = self.run_episode()
@@ -1900,8 +2073,13 @@ class Controller(unittest.TestCase):
         reason is recorded, the marker stays, the pages read are counted, and every request starts within the scan's
         window."""
         chain = {"": {"experiments": ["own"], "next": "p2"}}
-        chain.update({f"p{n}": {"experiments": [], "next": f"p{n + 1}", "sleep": 0.6} for n in range(2, 10)})
-        chain["p10"] = {"experiments": []}
+        # The chain's pages sleep 12 s together, past the 11 s window it is read under however fast the host runs.
+        # The 11 s run from the deletion's start, and five fake calls share them: the deletion, the first page, the
+        # two behind it, which sleep 0.2 s each, and the request for the fourth. The third page is read and the
+        # fourth asked for while each of the five takes 2 s or less. The scan's window ends at the request for the
+        # fourth page, so the case does not wait the 11 s out.
+        chain.update({f"p{n}": {"experiments": [], "next": f"p{n + 1}", "sleep": 0.2} for n in range(2, 62)})
+        chain["p62"] = {"experiments": []}
         cases = {
             "late error": ({"": {"experiments": ["own"], "next": "p2"}, "p2": {"fail": True}}, "not listed", 1),
             "malformed": ({"": {"experiments": ["own"], "next": "p2"}, "p2": {"malformed": True}}, "unreadable", 1),
@@ -1918,8 +2096,12 @@ class Controller(unittest.TestCase):
         for name, (pages, reason, read) in cases.items():
             with self.subTest(name):
                 episode = f"e-{name.replace(' ', '-')}"
-                self.plan(aws={"volumes": [volume()], "experiment_pages": pages})
-                code, out, section = self.run_episode(episode=episode, aws_seconds=1)
+                effect, allowance = (8, 3) if name == "deadline" else (2, 1)
+                self.operator["effect_timeout_seconds"] = effect
+                last = "fis list-experiments --experiment-template-id EXT1 --next-token p4"
+                skips = [skip_at(last, seconds=effect + allowance)] if name == "deadline" else []
+                self.plan(aws={"volumes": [volume()], "experiment_pages": pages, "clock_skips": skips})
+                code, out, section = self.run_episode(episode=episode, aws_seconds=allowance)
                 self.assertEqual((code, section["verdict"]), (1, "INCONCLUSIVE"), out)
                 self.assertIn(reason, section["template_experiments_unconfirmed"], out)
                 self.assertTrue(section["fault_end_unconfirmed"], out)
@@ -1928,13 +2110,13 @@ class Controller(unittest.TestCase):
                 self.assertEqual(tokens[:2], ["-", "p2"], out)
                 times = [float(line) for line in (self.state / "page-times.log").read_text().split()]
                 # The scan's window is the effect timeout plus one AWS-call allowance from the deletion.
-                window = self.operator["effect_timeout_seconds"] + 1
+                window = effect + allowance
                 self.assertLess(times[-1] - times[0], window, "no request starts past the scan's deadline")
                 if read is not None:
                     self.assertEqual(section["experiment_pages"], read, out)
                 else:
                     self.assertGreaterEqual(section["experiment_pages"], 3, "the scan advanced page by page")
-                    self.assertNotIn("p10", tokens, "the deadline cut the chain")
+                    self.assertEqual(tokens[-1], "p4", "no request follows the one the scan's window ended at")
 
     def test_the_quarantine_marker_is_armed_before_the_start_and_lifted_by_a_confirmed_end(self):
         """The durable marker exists when the template's creation request leaves, naming the creation's tag, so a
@@ -2157,9 +2339,12 @@ class Controller(unittest.TestCase):
         run.run()
         self.addCleanup(lambda: (run.case.kill(), run.case.wait()))
         self.assertIsNotNone(run.section["case_exit"], "finish abandoned and ended the case")
-        begun = time.monotonic()
+        # Cleanup's waits for a stop's end and for the restoration each open a window; the deletion polls toward a
+        # deadline of its own and opens none.
+        windows, window = [], run.window
+        run.window = lambda seconds: windows.append(seconds) or window(seconds)
         run.cleanup()
-        self.assertLess(time.monotonic() - begun, 1.5, "cleanup spent the deletion window only, no stop-wait window")
+        self.assertEqual(windows, [], "cleanup spent the deletion window only, no stop-wait window")
         self.assertEqual([call for call in calls if call.startswith("fis get-experiment")], [],
                          "no wait for the stop's end once the run deadline passed")
         self.assertTrue(run.section["fault_end_unconfirmed"])
@@ -2167,7 +2352,8 @@ class Controller(unittest.TestCase):
 
     def test_a_case_that_outlives_its_seconds_under_a_live_experiment_is_abandoned_and_cleanup_stops_the_fault(self):
         """`finish()` abandons a case past its seconds and leaves a live experiment to cleanup, whose stop a cut run
-        bounds to one request; the abandon wait and the lane's close are the only windows finish spends."""
+        bounds to one request; the abandon wait and the lane's close are the only windows finish spends. The case
+        ignores SIGTERM from before its first wait and would end by itself after 60 s, a bound of a hang alone."""
         spec = importlib.util.spec_from_file_location("fis_controller", SCRIPT)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
@@ -2181,18 +2367,25 @@ class Controller(unittest.TestCase):
         run.aws = lambda *argv, **_: calls.append(" ".join(argv[:2])) or None
         run.close_seconds = 0.5
         run.experiment_id, run.run_deadline = "EXP1", time.monotonic() - 1
-        run.case = subprocess.Popen(["bash", "-c", "trap '' TERM; sleep 60"])
-        self.addCleanup(lambda: (run.case.kill(), run.case.wait()))
-        begun = time.monotonic()
+        run.case = subprocess.Popen(["bash", "-c", "trap '' TERM; echo deaf; sleep 60"], stdout=subprocess.PIPE,
+                                    text=True)
+        self.addCleanup(lambda: (run.case.kill(), run.case.wait(), run.case.stdout.close()))
+        self.assertEqual(run.case.stdout.readline(), "deaf\n", "the case ignores SIGTERM before its seconds begin")
+        waits = recorded_waits(run.case)
         run.finish()
-        self.assertLess(time.monotonic() - begun, 4.0, "one second for the case, the abandon wait, half to close")
+        self.assertEqual(waits, [1, 1, 0.5, None],
+                         "one second for the case, the abandon wait, half to close, then the kill's reaping")
+        # The last wait has no limit and the case would end by itself, so the waits read the same without the kill:
+        # the signal the case died by tells them apart.
+        self.assertEqual(run.case.returncode, -signal.SIGKILL, "the case died by the kill")
         self.assertEqual(calls, [], "finish sent no AWS call; the live experiment is cleanup's")
         run.cleanup()
         self.assertEqual([call for call in calls if call.startswith("fis ")], ["fis stop-experiment", "fis delete-experiment-template"] if run.template_id else ["fis stop-experiment"])
 
     def test_a_phase_window_ends_with_the_run_deadline(self):
         """A phase's window is cut at the run deadline, so a phase that starts with little run time left ends with
-        the run rather than at a later local deadline of its own."""
+        the run rather than at a later local deadline of its own. The poll is timed on a held clock, which its own
+        sleeps move."""
         spec = importlib.util.spec_from_file_location("fis_controller", SCRIPT)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
@@ -2202,14 +2395,15 @@ class Controller(unittest.TestCase):
                                   observer=str(self.state / "observer"), artifacts=str(self.state / "artifacts"),
                                   lane="true", manifest="")
         run = module.Episode(args, self.loaded, "fis-read-latency", self.operator)
+        clock = HeldClock(module)
         run.aws = lambda *argv, **_: None
-        run.run_deadline = time.monotonic() + 0.3
-        begun = time.monotonic()
+        run.run_deadline = clock.now + 0.3
+        begun = clock.now
         self.assertFalse(run.poll_restored())
-        self.assertLess(time.monotonic() - begun, 1.0, "the restoration poll ended with the run, within the 2 s window")
+        self.assertLess(clock.now - begun, 1.0, "the restoration poll ended with the run, within the 2 s window")
         self.assertTrue(run.section["fault_end_unconfirmed"])
         run.run_deadline = None
-        self.assertGreater(run.window(5.0) - time.monotonic(), 4.0, "with no run deadline the window is its own")
+        self.assertEqual(run.window(5.0), clock.now + 5.0, "with no run deadline the window is its own")
 
     def test_a_cleanup_that_fails_partway_still_leaves_the_quarantine_marker_and_the_receipt(self):
         """A cleanup error leaves whatever it did not confirm unconfirmed: the episode records the failure, writes
@@ -2376,6 +2570,9 @@ class Controller(unittest.TestCase):
         self.assertTrue(record.get("durable"), record)
 
     def test_a_lost_template_creation_response_is_retried_with_one_client_token(self):
+        # Every fake call of the episode is answered, so no window of it is meant to pass: the effect timeout bounds
+        # a hang alone.
+        self.operator["effect_timeout_seconds"] = 60
         self.plan(aws={"volumes": [volume()], "create_lost": 1})
         code, out, section = self.run_episode()
         self.assertEqual((code, section["verdict"]), (0, "HELD"), out)
@@ -2394,7 +2591,12 @@ class Controller(unittest.TestCase):
     def test_a_template_lost_at_creation_is_recovered_by_its_own_request_tag_beside_a_stale_one(self):
         """An earlier run of the same episode left a template; this run's creation loses every response. The
         recovery picks the template tagged with this run's request, and deletes that one."""
-        self.plan(aws={"volumes": [volume()], "create_lost": 1000, "stale_template": True})
+        # The creation's window is meant to pass, and cleanup's one window must hold the discovery listing and the
+        # deletion, two fake calls, so the window is WINDOW_OF_CALLS seconds long. The creation's window ends at
+        # the second lost creation request.
+        self.operator["effect_timeout_seconds"] = WINDOW_OF_CALLS
+        self.plan(aws={"volumes": [volume()], "create_lost": 1000, "stale_template": True,
+                       "clock_skips": [skip_at("fis create-experiment-template", nth=2)]})
         code, out, section = self.run_episode()
         self.assertEqual((code, section["verdict"]), (1, "INCONCLUSIVE"), out)
         deleted = (self.state / "deleted-ids.log").read_text().split()
@@ -2437,7 +2639,12 @@ class Controller(unittest.TestCase):
     def test_a_template_that_lists_late_after_a_lost_creation_is_still_found_and_deleted(self):
         """Every creation response is lost and the first answered listing shows nothing under the request tag;
         cleanup keeps polling until the template lists, then deletes it."""
-        self.plan(aws={"volumes": [volume()], "create_lost": 1000, "template_visible_after_listings": 3})
+        # The creation's window is meant to pass, and cleanup's one window must hold four listings and the deletion,
+        # so the window is WINDOW_OF_CALLS seconds long. The creation's window ends at the second lost creation
+        # request.
+        self.operator["effect_timeout_seconds"] = WINDOW_OF_CALLS
+        self.plan(aws={"volumes": [volume()], "create_lost": 1000, "template_visible_after_listings": 3,
+                       "clock_skips": [skip_at("fis create-experiment-template", nth=2)]})
         code, out, section = self.run_episode()
         self.assertEqual((code, section["verdict"]), (1, "INCONCLUSIVE"), out)
         self.assertEqual((self.state / "deleted-ids.log").read_text().split(), ["EXT1"], out)
@@ -2478,14 +2685,15 @@ class Controller(unittest.TestCase):
         self.assertFalse((self.state / "artifacts").exists(), "nothing was written under the artifacts")
 
     def test_cleanup_cuts_every_call_at_the_window_s_deadline(self):
-        """A discovery listing that would hang past the shared deadline is cut at it, so cleanup ends within the
-        window and records what the cut listing left unconfirmed."""
+        """A discovery listing that would hang past the shared deadline is cut at it, so cleanup records what the cut
+        listing left unconfirmed. Each listing answers 1.2 s after it starts and the first is lost, so the second
+        cannot answer inside the 2 s window however slowly the host runs."""
         spec = importlib.util.spec_from_file_location("fis_controller", SCRIPT)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         self.manifest(duration_seconds=1)
-        # The first discovery listing is lost and the second answers at 2.4 s, past the 2 s deadline; the deletion
-        # and its confirmation then have only what is left of the 1.5 s overrun.
+        # The first discovery listing is lost and the second would answer at 2.4 s, past the 2 s deadline; a listing
+        # not cut there names the template, which the deletion then takes.
         self.plan(aws={"volumes": [volume()], "list_templates_lost": 1,
                        "hang": {"list-experiment-templates": 1.2, "delete-experiment-template": 1.4}})
         (self.state / "template.json").write_text(json.dumps({"tags": {"episode": "unit", "request": "tok"}}))
@@ -2497,16 +2705,20 @@ class Controller(unittest.TestCase):
         os.environ["FAKE_STATE"] = str(self.state)
         self.addCleanup(os.environ.pop, "FAKE_STATE", None)
         run.lost_creation = "tok"
-        begun = time.monotonic()
+        deadlines, aws = [], run.aws
+        run.aws = lambda *argv, deadline=None: deadlines.append(deadline) or aws(*argv, deadline=deadline)
         run.cleanup()
-        self.assertLess(time.monotonic() - begun, self.operator["effect_timeout_seconds"] + 0.5,
-                        "the window and the polling slack: every call is cut at the window's deadline")
+        # A listing sent with no deadline is cut by its own allowance on a host that answers it late, and then
+        # discovers nothing either: only the deadline each call was given tells it from a listing the window cut.
+        self.assertNotIn(None, deadlines, "every call of the window was given a deadline")
+        self.assertEqual(len(set(deadlines)), 1, "every call of the window is cut at the window's one deadline")
         self.assertEqual(run.section["template_unconfirmed"], "tok", "the listing the window cut confirmed nothing")
         self.assertIsNone(run.run_deadline)
 
     def test_cleanup_s_template_discovery_and_deletion_share_one_effect_window(self):
         """A discovery that answers late leaves the deletion only what the window has left, so cleanup holds the
-        two windows the bound counts whatever the path."""
+        two windows the bound counts whatever the path. Cleanup is timed on a held clock, which its own sleeps
+        move."""
         spec = importlib.util.spec_from_file_location("fis_controller", SCRIPT)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
@@ -2516,19 +2728,20 @@ class Controller(unittest.TestCase):
                                   observer=str(self.state / "observer"), artifacts=str(self.state / "artifacts"),
                                   lane="true", manifest="")
         run = module.Episode(args, self.loaded, "fis-read-latency", self.operator)
-        begun = time.monotonic()
+        clock = HeldClock(module)
+        begun = clock.now
         calls = []
 
         def aws(*argv, **_):
             calls.append(argv[1])
-            if argv[1] == "list-experiment-templates" and time.monotonic() - begun > 1.5:
+            if argv[1] == "list-experiment-templates" and clock.now - begun > 1.5:
                 return {"experimentTemplates": [{"id": "EXT1", "tags": {"request": "tok"}}]}
             return None
 
         run.aws = aws
         run.lost_creation = "tok"
         run.cleanup()
-        self.assertLess(time.monotonic() - begun, self.operator["effect_timeout_seconds"] + 1.0)
+        self.assertLess(clock.now - begun, self.operator["effect_timeout_seconds"] + 1.0)
         self.assertIn("delete-experiment-template", calls, "the discovered template was handed to the deletion")
         self.assertEqual(run.section["template_retained"], "EXT1")
 
@@ -2578,7 +2791,8 @@ class Controller(unittest.TestCase):
     def test_a_lost_start_s_discovery_in_cleanup_ends_with_the_run_deadline(self):
         """The run deadline stands through cleanup's discovery of a start whose outcome is unknown, so its listing, the
         stop's wait and the restoration poll spend the run windows the start left rather than windows of their own,
-        and the phase bound's two cleanup windows remain the abandon wait and the deletion."""
+        and the phase bound's two cleanup windows remain the abandon wait and the deletion. Cleanup is timed on a
+        held clock, which its own sleeps move."""
         spec = importlib.util.spec_from_file_location("fis_controller", SCRIPT)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
@@ -2588,12 +2802,13 @@ class Controller(unittest.TestCase):
                                   observer=str(self.state / "observer"), artifacts=str(self.state / "artifacts"),
                                   lane="true", manifest="")
         run = module.Episode(args, self.loaded, "fis-read-latency", {**self.operator, "effect_timeout_seconds": 3})
-        begun = time.monotonic()
+        clock = HeldClock(module)
+        begun = clock.now
         deleted_at = []
 
         def aws(*argv, **_):
             if argv[1] == "delete-experiment-template":
-                deleted_at.append(time.monotonic() - begun)
+                deleted_at.append(clock.now - begun)
                 return {"experimentTemplate": {"id": "EXT1"}}
             return None
 
@@ -2679,7 +2894,8 @@ class Controller(unittest.TestCase):
         declared instance. The fake AWS holds the readiness wait's describe open until the case posts its readiness,
         and the case posts it only after that describe began, so the wait's describe, the one after readiness and the
         one after the template's creation are each observed once. The receipt names the mode, the controller's calls
-        only describe the volume and drive FIS, and the one case ran in the owner role."""
+        only describe the volume and drive FIS, and the one case ran in the owner role. The family-stop case stays
+        until the controller's stop is asked for, so the fresh observation of the fault precedes the case's end."""
         latency = {"observe": ["timeout", "restored"]}
         # Literal expectations keep the profile checks independent of the code that builds the template and selects
         # the lane.
@@ -2689,7 +2905,8 @@ class Controller(unittest.TestCase):
                  "fis-write-latency-multi-attach": (latency, 1, "aws:ebs:volume-io-latency", "fis-write", {
                      "readIOPercentage": "0.1", "readIOLatencyMilliseconds": "1", "writeIOPercentage": "100",
                      "writeIOLatencyMilliseconds": "2000", "duration": "PT1S"}),
-                 "fis-family-stop-multi-attach": ({"observe": ["timeout", "stop"], "seconds": 1.0}, 10,
+                 "fis-family-stop-multi-attach": ({"observe": ["timeout", "stop"], "seconds": 1.0,
+                                                   "stays_until_stopped": True}, 10,
                                                   "aws:ebs:pause-volume-io", "fis-stop", {"duration": "PT10S"})}
         for profile, (lane, duration, action, lane_profile, parameters) in cases.items():
             with self.subTest(profile):
@@ -2922,16 +3139,19 @@ class Controller(unittest.TestCase):
         second = self.multi_attach(Attachments=[{"InstanceId": "i-1", "State": "attached"},
                                                 {"InstanceId": "i-2", "State": "attached"}])
         # A creation or a start is sent again after a lost reply and after a reply that names no usable ID; the
-        # check after the template follows a creation sent once or twice.
+        # check after the template follows a creation sent once or twice. Each episode ends on a refusal with every
+        # other fake call answered: no window is meant to pass, so the effect timeout bounds a hang alone.
+        self.operator["effect_timeout_seconds"] = 60
         for phase, waiting_from, resent in (("waiting", 1, {}), ("waiting", 2, {}), ("ready", 1, {}), ("created", 1, {}),
                                             ("created", 1, {"create_lost": 1}), ("created", 1, {"create_bad_id": 1}),
                                             ("started", 1, {"start_lost": 1}), ("started", 1, {"start_bad_id": 1})):
             with self.subTest(phase, waiting_from=waiting_from, resent=resent):
                 (self.state / "calls.log").unlink(missing_ok=True)
                 # With `waiting_from` set to 2, the first waiting-phase describe reports an eligible volume; the
-                # second reports the added attachment.
+                # second reports the added attachment. The fake experiment runs 600 s, past the stop's 60 s window,
+                # and no episode waits for its end.
                 self.plan(aws={"volumes": [self.multi_attach()], "volumes_in": {phase: [second]}, "hold_waiting": True,
-                               **resent, "run_seconds": 60,
+                               **resent, "run_seconds": 600,
                                "waiting_from": waiting_from},
                           lane={"observe": ["timeout", "restored"], "ready_after_describe": True})
                 code, out, section = self.run_episode(profile="fis-read-latency-multi-attach")
@@ -2966,6 +3186,8 @@ class Controller(unittest.TestCase):
         """The passing sibling of the rechecks before a retried start: the first start's response is lost, the retry's
         check describes the same eligible volume once, and the start goes out again under its one token, so the
         episode holds. A refusal in those tests comes from the planted change of the target."""
+        # The retry is answered, so no window of the episode is meant to pass: the effect timeout bounds a hang alone.
+        self.operator["effect_timeout_seconds"] = 60
         self.plan(aws={"volumes": [self.multi_attach()], "volumes_in": {}, "hold_waiting": True, "start_lost": 1},
                   lane={"observe": ["timeout", "restored"], "ready_after_describe": True})
         code, out, section = self.run_episode(profile="fis-read-latency-multi-attach")
@@ -2996,6 +3218,9 @@ class Controller(unittest.TestCase):
                 "'attaching', not attached"),
             "multi-attach disabled": (volume(VolumeType="io2", MultiAttachEnabled=False), "Multi-Attach disabled"),
         }
+        # Each episode ends on a refusal and the stop of a start FIS may have taken, with every fake call answered:
+        # no window is meant to pass, so the effect timeout bounds a hang alone.
+        self.operator["effect_timeout_seconds"] = 60
         for phase in ("waiting", "ready", "created", "started"):
             for name, (changed, reason) in changes.items():
                 with self.subTest(phase, change=name):
@@ -3025,6 +3250,9 @@ class Controller(unittest.TestCase):
         listing's start is stopped by its ID and named, and its end is confirmed."""
         second = self.multi_attach(Attachments=[{"InstanceId": "i-1", "State": "attached"},
                                                 {"InstanceId": "i-2", "State": "attached"}])
+        # Every fake call of the episode is answered, so no window of it is meant to pass: the effect timeout bounds
+        # a hang alone.
+        self.operator["effect_timeout_seconds"] = 60
         self.plan(aws={"volumes": [self.multi_attach()], "volumes_in": {"started": [second]}, "start_lost": 1,
                        "run_seconds": 60, "list_empty_first": 2})
         code, out, section = self.run_episode(profile="fis-read-latency-multi-attach")
@@ -3075,7 +3303,13 @@ class Controller(unittest.TestCase):
                                                 {"InstanceId": "i-2", "State": "attached"}])
         base = {"volumes": [self.multi_attach()], "volumes_in": {"started": [second]}, "start_lost": 1,
                 "run_seconds": 60}
-        self.plan(aws={**base, "listed_twins": True})
+        # The stop's window is meant to pass in the first episode, with the other principal's experiment live, and
+        # the restoration's in the second, with the volume impaired. The controller's own start must be seen ended
+        # inside the stop's window, behind four fake calls, so the window is WINDOW_OF_CALLS seconds long. The
+        # stop's window ends at the first sample of the other principal's experiment, which follows the sample of
+        # the controller's own start, and the restoration's at the second status that reads impaired.
+        self.operator["effect_timeout_seconds"] = WINDOW_OF_CALLS
+        self.plan(aws={**base, "listed_twins": True, "clock_skips": [skip_at("fis get-experiment --id EXP0")]})
         code, out, section = self.run_episode(profile="fis-read-latency-multi-attach")
         self.assertEqual((code, section["verdict"]), (2, "INVALID"), out)
         self.assertEqual(section["experiment_ids"], ["EXP0", "EXP1"], "the other experiment is listed first")
@@ -3084,7 +3318,8 @@ class Controller(unittest.TestCase):
         self.assertIn("EXP0", stopped)
         self.assertEqual((section["experiment_id"], section["unconfirmed_experiments"]), ("EXP1", ["EXP0"]))
         self.assertTrue(section["fault_end_unconfirmed"], out)
-        self.plan(aws={**base, "volume_status": "impaired"})
+        self.plan(aws={**base, "volume_status": "impaired",
+                       "clock_skips": [skip_at("ec2 describe-volume-status", nth=2)]})
         code, out, section = self.run_episode(profile="fis-read-latency-multi-attach")
         self.assertEqual((code, section["verdict"]), (2, "INVALID"), out)
         self.assertEqual(self.logged("stopped-ids.log"), ["EXP1"])
@@ -3252,9 +3487,11 @@ class Controller(unittest.TestCase):
     def test_a_start_makes_one_cli_attempt_whatever_the_parent_allows(self):
         """Every start request runs the CLI with AWS_MAX_ATTEMPTS=1, a lost start's retry included, so each resend
         goes back through the controller's target check; every other call keeps the parent's retry setting. The
-        family-stop profile's proven stop and a lost deletion reply reach the stop and both listings."""
+        family-stop profile's proven stop and a lost deletion reply reach the stop and both listings. The fake case
+        stays until that stop is asked for, so the controller's fresh observation of the fault precedes the case's
+        end."""
         self.plan(aws={"volumes": [volume()], "start_lost": 1, "delete_lost": True},
-                  lane={"observe": ["timeout", "stop"], "seconds": 1.0})
+                  lane={"observe": ["timeout", "stop"], "seconds": 1.0, "stays_until_stopped": True})
         code, out, section = self.run_episode(profile="fis-family-stop", manifest=self.manifest(duration_seconds=10),
                                               environ={"AWS_MAX_ATTEMPTS": "5"})
         self.assertEqual((code, section["verdict"]), (0, "HELD"), out)
@@ -3272,9 +3509,14 @@ class Controller(unittest.TestCase):
         still stops the experiment by its ID, settles the case and deletes the template by its ID. A status reply
         the restoration poll cannot read at all ends the fault's reconciliation as the controller's loss, and cleanup
         still settles the case and deletes the template."""
+        # The sample after the malformed one is answered, so no window of the first episode is meant to pass: its
+        # effect timeout bounds a hang alone.
+        self.operator["effect_timeout_seconds"] = 60
         self.plan(aws={"volumes": [volume()], "raw_first_gets": 1, "get_raw": "[1]"})
         code, out, section = self.run_episode()
         self.assertEqual((code, section["verdict"]), (0, "HELD"), out)
+        # The episodes below each wait out a window of the contract, so they run under the 2 s one again.
+        self.operator["effect_timeout_seconds"] = 2
         with self.subTest("a status row keyed by a list"):
             unhashable = {"VolumeStatuses": [{"VolumeId": [VOLUME], "VolumeStatus": {"Status": "ok"}}]}
             self.plan(aws={"volumes": [volume()], "status_raw": json.dumps(unhashable)})
@@ -3637,6 +3879,9 @@ class Controller(unittest.TestCase):
     def test_a_create_or_start_reply_without_a_usable_id_counts_as_lost(self):
         """A creation or start acknowledgement whose ID is not a nonempty string counts as a lost response: the
         request is sent again with its one client token, and the episode runs on the ID FIS then names."""
+        # Each repeat is answered, so no window of either episode is meant to pass: the effect timeout bounds a hang
+        # alone.
+        self.operator["effect_timeout_seconds"] = 60
         self.plan(aws={"volumes": [volume()], "create_bad_id": 1})
         code, out, section = self.run_episode()
         self.assertEqual((code, section["verdict"]), (0, "HELD"), out)
@@ -3687,8 +3932,15 @@ class Controller(unittest.TestCase):
         base = {"volumes": [self.multi_attach()], "volumes_in": {"started": [second]}, "start_lost": 1,
                 "run_seconds": 60}
         first = {"experiments": ["own"], "own_status": "running", "next": "p2"}
+        # The stop's window is meant to pass in the first episode, with the other principal's experiment live, and
+        # the discovery's in the second, with its second page failing. The controller's own start must be seen
+        # ended inside the stop's window, behind three or four fake calls, so the window is WINDOW_OF_CALLS seconds
+        # long. The stop's window ends at the first sample of the other principal's experiment, which follows the
+        # sample of the controller's own start, and the discovery's at the second request for the failing page.
+        self.operator["effect_timeout_seconds"] = WINDOW_OF_CALLS
         self.plan(aws={**base, "discovery_pages": {"": first, "p2": {"experiments": ["foreign"]}},
-                       "experiment_pages": {"": {"experiments": ["own", "foreign"], "own_status": "stopped"}}})
+                       "experiment_pages": {"": {"experiments": ["own", "foreign"], "own_status": "stopped"}},
+                       "clock_skips": [skip_at("fis get-experiment --id EXP0")]})
         code, out, section = self.run_episode(profile="fis-read-latency-multi-attach")
         self.assertEqual((code, section["verdict"]), (2, "INVALID"), out)
         calls = self.calls()
@@ -3702,7 +3954,8 @@ class Controller(unittest.TestCase):
         self.assertEqual(section["unconfirmed_experiments"], ["EXP0"])
         self.assertTrue(section["fault_end_unconfirmed"], out)
         self.assertTrue((self.state / "custody" / "fis-e1.json").exists(), "the custody marker stays")
-        self.plan(aws={**base, "discovery_pages": {"": first, "p2": {"fail": True}}})
+        self.plan(aws={**base, "discovery_pages": {"": first, "p2": {"fail": True}}, "clock_skips": [
+            skip_at("fis list-experiments --experiment-template-id EXT1 --next-token p2", nth=2)]})
         code, out, section = self.run_episode(profile="fis-read-latency-multi-attach")
         self.assertEqual((code, section["verdict"]), (2, "INVALID"), out)
         self.assertIn("p2", self.logged("page-tokens.log"), "the second page was asked for")
@@ -3724,6 +3977,9 @@ class Controller(unittest.TestCase):
         window; the second stop is accepted and the end confirmed."""
         second = self.multi_attach(Attachments=[{"InstanceId": "i-1", "State": "attached"},
                                                 {"InstanceId": "i-2", "State": "attached"}])
+        # The second stop is accepted and the end seen, so no window of this episode is meant to pass: its effect
+        # timeout bounds a hang alone.
+        self.operator["effect_timeout_seconds"] = 60
         self.plan(aws={"volumes": [self.multi_attach()], "volumes_in": {"started": [second]}, "start_lost": 1,
                        "stop_refusals": 1, "run_seconds": 60})
         code, out, section = self.run_episode(profile="fis-read-latency-multi-attach")
@@ -3732,8 +3988,12 @@ class Controller(unittest.TestCase):
         self.assertEqual(section["abort"], "stopped")
         self.assertNotIn("fault_end_unconfirmed", section, out)
         # A stop FIS refuses through the whole window leaves the start live: the receipt says so and the marker stays.
+        # The stop's window is meant to pass, and the second stop request must start inside it behind three fake
+        # calls, so the window is WINDOW_OF_CALLS seconds long. It ends at that second request.
+        self.operator["effect_timeout_seconds"] = WINDOW_OF_CALLS
         self.plan(aws={"volumes": [self.multi_attach()], "volumes_in": {"started": [second]}, "start_lost": 1,
-                       "stop_refused": True, "run_seconds": 60})
+                       "stop_refused": True, "run_seconds": 60,
+                       "clock_skips": [skip_at("fis stop-experiment --id EXP1", nth=2)]})
         code, out, section = self.run_episode(profile="fis-read-latency-multi-attach")
         self.assertEqual((code, section["verdict"]), (2, "INVALID"), out)
         self.assertGreater(len(self.logged("stopped-ids.log")), 1)
@@ -4033,7 +4293,8 @@ class Controller(unittest.TestCase):
 
     def test_a_case_that_outlives_its_seconds_gets_the_lane_s_close_allowance_and_is_then_killed(self):
         """The first wait is the case's declared seconds; after the abandonment the lane has only its close
-        allowance, so the whole finish is bounded by both and the kill records custody unknown."""
+        allowance, so the whole finish is bounded by both and the kill records custody unknown. The case ignores
+        SIGTERM from before its first wait and would end by itself after 60 s, a bound of a hang alone."""
         spec = importlib.util.spec_from_file_location("fis_controller", SCRIPT)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
@@ -4045,18 +4306,26 @@ class Controller(unittest.TestCase):
                                   lane="true", manifest="")
         run = module.Episode(args, self.loaded, "fis-read-latency", operator)
         run.close_seconds = 0.5
-        run.case = subprocess.Popen(["bash", "-c", "trap '' TERM; sleep 60"], stdout=subprocess.PIPE,
+        run.case = subprocess.Popen(["bash", "-c", "trap '' TERM; echo deaf; sleep 60"], stdout=subprocess.PIPE,
                                     stderr=subprocess.PIPE, text=True)
-        begun = time.monotonic()
+        self.assertEqual(run.case.stdout.readline(), "deaf\n", "the case ignores SIGTERM before its seconds begin")
+        waits = recorded_waits(run.case)
         run.finish()
-        self.assertLess(time.monotonic() - begun, 6.0, "three seconds for the case, one to abandon, half to close")
+        self.assertEqual(waits, [3, 1, 0.5, None],
+                         "three seconds for the case, one to abandon, half to close, then the kill's reaping")
         self.assertIn("custody_unknown", run.section)
-        self.assertIsNotNone(run.case.returncode)
+        # The last wait has no limit and the case would end by itself, so the waits read the same without the kill:
+        # the signal the case died by tells them apart.
+        self.assertEqual(run.case.returncode, -signal.SIGKILL, "the case died by the kill")
         self.assertTrue(run.abandoned.exists(), "the abandon mark stays for a group that may still run")
         self.assertFalse(run.started.exists())
-        # A supervisor that dies by a signal during the abandon wait leaves its group in the same doubt.
+        # A supervisor that dies by a signal during the abandon wait leaves its group in the same doubt. It kills
+        # itself once the abandon mark stands, and the wait it dies in is 60 s long, a bound of a hang alone.
         run.section.pop("custody_unknown")
-        run.case = subprocess.Popen(["bash", "-c", "sleep 0.3; kill -KILL $$"])
+        run.abandoned.unlink()
+        run.operator = {**operator, "effect_timeout_seconds": 60}
+        run.case = subprocess.Popen(["bash", "-c", 'until [ -e "$0" ]; do sleep 0.02; done; kill -KILL $$',
+                                     str(run.abandoned)])
         run.finish(abandon=True)
         self.assertIn("died by signal 9", run.section["custody_unknown"])
         self.assertTrue(run.abandoned.exists(), "the mark stays for the dead supervisor's group")
@@ -4245,6 +4514,14 @@ class Controller(unittest.TestCase):
         code, out, section = self.run_episode(keep_observer=True)
         self.assertEqual((code, section["verdict"]), (0, "HELD"), "a third run's own readiness is seen past the stale ones: " + out)
         self.assertEqual(self.calls().count("fis start-experiment"), 2)
+        # The kept log holds the first run's timeout too. The fake keeps the third run's fault until a sample has gone
+        # out behind that run's own timeout, so the sample it marks follows the last timeout of the log.
+        events = [json.loads(line) for path in (self.state / "observer").glob("*.jsonl")
+                  for line in path.read_text().splitlines()]
+        timeouts = [event["monotonic_ns"] for event in events if event.get("name") == "timeout"]
+        self.assertEqual(len(timeouts), 2, "the first run's timeout and the third's")
+        self.assertGreater(int((self.state / "answered-after-timeout").read_text()), timeouts[-1],
+                           "the fake held the third run's fault until that run's own timeout was in the log")
 
     def test_a_transient_telemetry_error_retries_and_a_refused_stop_is_recorded(self):
         self.plan(aws={"volumes": [volume()], "flaky": True})
@@ -4399,10 +4676,15 @@ class Controller(unittest.TestCase):
     def test_a_signal_during_the_stop_s_wait_lets_cleanup_see_the_end_and_lift_the_quarantine(self):
         """The stop was accepted and the signal arrives during the wait for the end; cleanup waits again, with no
         second request, sees the experiment end and the volume restored, and the quarantine is lifted."""
-        self.plan(aws={"volumes": [volume()], "run_seconds": 100, "stopping_seconds": 1.0},
+        # The watch's window is meant to pass with no timeout observed, and cleanup's wait must then see the end,
+        # which comes a second after the stop, behind fake calls, so the window is WINDOW_OF_CALLS seconds long. The
+        # watch's window ends at the third sample of the running experiment.
+        self.operator["effect_timeout_seconds"] = WINDOW_OF_CALLS
+        self.plan(aws={"volumes": [volume()], "run_seconds": 100, "stopping_seconds": 1.0,
+                       "clock_skips": [skip_at("fis get-experiment --id EXP1", nth=3)]},
                   lane={"observe": ["restored"]})
         (self.state / "operator.json").write_text(json.dumps(self.operator))
-        argv = [sys.executable, str(SCRIPT), "episode", "--custody", str(self.state / "custody"), "--profile",
+        argv = [*self.controller(), "episode", "--custody", str(self.state / "custody"), "--profile",
                 "fis-read-latency", "--operator", str(self.state / "operator.json"), "--artifacts",
                 str(self.state / "artifacts"), "--observer", str(self.state / "observer"), "--episode", "s5",
                 "--aws", str(self.state / "aws"), "--lane", str(self.state / "lane"),
@@ -4411,11 +4693,16 @@ class Controller(unittest.TestCase):
         env = dict(os.environ, FAKE_STATE=str(self.state), KESTRIKE_MAPPINGS=str(self.state / "mappings"),
                    LANE_SCRIPT=str(ROOT / "scripts/hardware-lane.py"))
         controller = subprocess.Popen(argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        # The signal follows the first sample the fake logs behind the stop request: the stop's reply was read and
+        # the wait for the end, a second off, has begun, however long the host took over the request.
+        def waiting():
+            calls = self.calls()
+            return "fis stop-experiment" in calls and "fis get-experiment" in calls[calls.index("fis stop-experiment"):]
+
         begun = time.monotonic()
-        while "fis stop-experiment" not in self.calls():
+        while not waiting():
             self.assertLess(time.monotonic() - begun, 60)
             time.sleep(0.05)
-        time.sleep(0.2)
         controller.send_signal(signal.SIGTERM)
         out, err = controller.communicate(timeout=120)
         self.assertEqual(controller.returncode, 5, out + err)

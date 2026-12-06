@@ -3104,6 +3104,36 @@ every figure of spend.
   entry landed with the earlier count while the tree it landed on already
   held more names, and a landed entry file is corrected by a new entry that
   names it.
+- 2026-12-06 14:35. The cases of `scripts/test-fis-controller.py` judge by an event, or by the
+  order of two events, that the case itself observes, and a span of the host's
+  clock decides a case only where its subject is a deadline. An in-process
+  case times the controller on a clock the test holds, which moves by the
+  controller's own sleeps, or reads the limit, the deadline or the wait the
+  controller gave. The fake AWS keeps a fake experiment's fault until one
+  sample has gone out with the case's timeout in the log, where the fake case
+  is to observe one, and `lost: final` loses the samples after that one. The
+  fake case of a family stop proven under a running fault stays until the
+  stop is asked for, where the case's end would end the fake experiment. The
+  2 s effect timeout of `setUp` stays the default, also for an episode that
+  waits out no window. An episode that needs more room names the window it
+  needs: a 60 s effect timeout, a bound of a hang alone, where it waits out
+  no window, and ten seconds, with the reason, where its subject is a window
+  that passes while fake calls must answer inside a window of that length.
+  The episodes given that room so far read red under the load the reason
+  names. The limit of this decision: an episode that keeps the 2 s default
+  and needs fake calls to answer inside that window can still read red by the
+  window on a loaded host, while the controller does what the case states.
+  `test_an_experiment_that_differs_from_the_controller_s_template_is_invalid_and_stopped`
+  read red so in one loaded run of the file, where the stop, a lost read and
+  the sample that sees the end must answer inside the 2 s. Issue #3072 takes
+  those episodes, with fakes that answer in the test's own process. Reason:
+  on a host that ran 200 busy loops on 8 cores, twelve cases read red by the
+  fake's own wall clock or by a 2 s window that had to hold several fake
+  calls, while the controller did what each case states; a red line of that
+  kind says nothing about the controller, and a bound that stops a hang alone
+  costs no time where no window passes. A wider window for every episode that
+  waits one out would be paid in the file's seconds, and the `fis-controller`
+  job that runs the file on the schedule ends at its 15 minutes.
 - 2026-12-06 14:52. A case of `scripts/test-rust-lane.py` rests its verdict on an event it
   observes or on figures the lane itself states. A bound of seconds stays in
   two places: where it stops a hang, and where the case's subject is a
@@ -3163,4 +3193,23 @@ every figure of spend.
   deadlines and the runner's signal are what their cases are about, so they
   are judged by a clock, and the copier's is read where the lane's shell
   starts no process between the two events.
+- 2026-12-06 18:00. An episode of `scripts/test-fis-controller.py` whose subject is a window
+  that passes ends that window at a request its plan names, and does not wait
+  the window's length out. The plan's `clock_skips` names the request and its
+  count; at that request the fake AWS adds the window's length to the clock of
+  the controller, which such an episode runs under the launcher `CLOCKED`:
+  the launcher loads `scripts/fis-controller.py` from its file and gives its
+  `time` the host's clock plus the seconds the fake wrote. The host's clock
+  still runs under it, so the fakes' own clocks, the sleeps and the call
+  allowances are as in a plain run, and every call inside a window keeps the
+  window's whole room. Seven cases use it: the six with the ten-second
+  window of `WINDOW_OF_CALLS`, and the paged listing with its 11 s scan. The
+  paged listing's case then asserts that no request follows the one its
+  scan's window ended at. An episode with no `clock_skips` runs the script
+  itself, as before. Reason: the operator contract has one `effect_timeout_seconds`
+  for every window of an episode, so a window wide enough for the fake calls
+  that must answer inside one also made the window that is meant to pass ten
+  seconds long, and the file took 58 s longer alone than before those windows
+  were widened. With a skip a window that passes costs no wait, and the
+  calls keep their room.
 <!-- fold: lines 1 to 920 stand as written (SHA-256 70b77ce7e2858621e3f3c57ce6d4dd5637bc4dc298829e9984594be0899f7c13). scripts/fold-decisions.py writes every line after them from the files under docs/decisions/: add an entry as a file there and leave this file as it is. -->
