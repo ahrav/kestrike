@@ -12,9 +12,11 @@
 //! After every
 //! way the child fails, the module asks nothing more and the child is reaped. The module signals the
 //! child by its id, which is sound only while the handle holds the child unreaped and is its one
-//! waiter: no other code of the process waits for any child, and SIGCHLD is neither ignored nor set
-//! with `SA_NOCLDWAIT`, which [`start`] checks. The module installs no signal handler and sets no limit
-//! on a call; where a signal ends the calling process, the child reads the end of its input and its
+//! waiter: each wait of the process that can take this child is the handle's, and `SIGCHLD` uses
+//! its default action or a handler with `SA_NOCLDWAIT` clear, as [`start`] checks. The module
+//! leaves the process's signal handlers as it finds them, and a call waits for its answer as long
+//! as the child takes. Where a signal ends the calling process and that process held the last copy
+//! of the request pipe's write end, the child reads the end of its input and its
 //! loop ends. The interpreter then exits unless a loaded file keeps it running with a non-daemon
 //! thread or an exit callback. The caller must ignore SIGPIPE (Rust's startup default) so a write to
 //! a child that closed its input returns an error.
@@ -45,11 +47,12 @@ const PYTHON: &str = "python3";
 pub const ENDING: Duration = Duration::from_secs(5);
 
 /// The bytes a read of the answers takes at most.
-const CHUNK: usize = 1 << 16;
+pub(super) const CHUNK: usize = 1 << 16;
 
 /// After the child exits, the module waits up to `SETTLE` for the answers' pipe to reach its end,
-/// since the reader sees the end only after every process closes its write end.
-const SETTLE: Duration = Duration::from_millis(100);
+/// since the reader sees the end only after every process closes its write end. A pipe already at
+/// its end when the exit is read ends the wait at once.
+pub(super) const SETTLE: Duration = Duration::from_secs(1);
 
 fn settled() -> Instant {
     let now = Instant::now();
@@ -89,10 +92,11 @@ pub enum Started {
     /// Both files loaded; the handle asks the child.
     Loaded(Links),
     /// The load of `file`, `tla/check.py` or `scripts/judge-verus.py`, raised an `Exception` or a
-    /// `SystemExit` whose `str(error)` is `error`. The child has exited 0 and is reaped.
+    /// `SystemExit`; `error` is that error's text, rendered as [`Failed`] states. The child has
+    /// exited 0 and is reaped.
     Refused { file: &'static str, error: Text },
-    /// The load of `file` raised an error whose `str()` raised in turn; `class` and `text` are that
-    /// second error's. The child has exited 0 and is reaped.
+    /// The load of `file` raised an error whose rendering raised in turn; `class` and `text` are that
+    /// second error's, the text rendered as [`Failed`] states. The child has exited 0 and is reaped.
     Unrendered {
         file: &'static str,
         class: Text,
@@ -146,8 +150,9 @@ enum Until {
 /// and reads the load's answer. `root` is the caller's resolved root. A pipe given as `errors` is the
 /// caller's to drain: the child blocks on a full one.
 ///
-/// From `start` until the handle is closed or dropped, the handle is the process's one waiter for
-/// children. `SIGCHLD` uses its default action or a handler, with `SA_NOCLDWAIT` clear. The process
+/// From `start` until the handle is closed or dropped, each wait of the process that can take this
+/// child is the handle's. `SIGCHLD` uses its default action or a
+/// handler, with `SA_NOCLDWAIT` clear. The process
 /// ignores SIGPIPE. `start` trusts the interpreter's site initialization, which runs before the
 /// question's text, to leave standard input unread and standard output unwritten.
 ///
@@ -155,8 +160,9 @@ enum Until {
 ///
 /// SIGCHLD is ignored or carries `SA_NOCLDWAIT`, under which the kernel reaps the child and its id
 /// could name another process; the child cannot be started, or fails before the load's answer is
-/// whole and well formed; after a failed load, the child exits other than 0, and the sentence names
-/// the file and its error too.
+/// whole and well formed; after the answer of a failed load, the close of the handle fails as
+/// [`Links::close`] states, another process that holds the answers' pipe open among its cases, and
+/// the sentence names the load's file and its error ahead of the close's sentence.
 pub fn start(
     root: &Path,
     env: &[(OsString, OsString)],
@@ -233,8 +239,8 @@ pub fn start(
     }
 }
 
-/// `refused` reads the object of a failed load: the file and `str(error)`, or the file with the class
-/// and the text of the error its rendering raised.
+/// `refused` reads the object of a failed load: the file and the error's text, or the file with the
+/// class and the text of the error its rendering raised. [`Failed`] states how a text is rendered.
 fn refused(failed: Object) -> Option<Started> {
     let file = |value: Value| {
         let file = string(value)?;
@@ -261,6 +267,9 @@ impl Links {
     /// `IDENTIFIER` in the same step; later [`Links::identifiers`] requests use that pattern where the
     /// step gave a value, and no pattern after a step that failed.
     ///
+    /// The question reads the entry, the body and the names of a result that holds `Next`. Python
+    /// raises `TypeError` when hashing an unhashable name, before the question checks its type.
+    ///
     /// # Errors
     ///
     /// The child fails, as [`Failure`] states.
@@ -285,6 +294,9 @@ impl Links {
     /// last [`Links::definitions`] finds in it; the first call that fails ends the request. With no
     /// pattern, the question's `None`, `findall` raises `AttributeError`. An answer that holds another
     /// count of lists than `texts` is refused.
+    ///
+    /// Python raises `TypeError` when hashing an unhashable `findall` item, before the question
+    /// checks its type.
     ///
     /// # Errors
     ///
@@ -312,6 +324,12 @@ impl Links {
     /// `cases` iterates the runner's `cases()` once and gives one row for each case, in order: the case's
     /// `coverage` where its `target` equals `name` and `exit_status` of its `expected` equals 0, both by
     /// Python's `==`, and `None` for every other case.
+    ///
+    /// The question answers the kind `type` for a `definitions` result that is no `Mapping`, a `Next`
+    /// entry that is no `tuple` or `list`, a body or a name that is no `str` and a `findall` result
+    /// that is no `list` of `str`, and raises a `TypeError` of its own for a coverage name that is no
+    /// `str`. Python raises `TypeError` when hashing an unhashable coverage name, before the
+    /// question checks its type.
     ///
     /// # Errors
     ///
@@ -382,8 +400,11 @@ impl Links {
     /// # Errors
     ///
     /// The call returns the earlier child error if the child already failed. The call also fails if
-    /// the child writes past its last answer; if it exits, at any status, while its answers' pipe
-    /// stays open ([`Broke::Held`]); if it exits other than 0; or if its exit cannot be read.
+    /// the child writes past its last answer; if the answers' pipe cannot be polled, read or counted;
+    /// if the child exits, at any status, while another process holds its answers' pipe open; if it
+    /// exits other than 0; or if its exit cannot be read. The pipe counts as held where, once the
+    /// bytes queued at the read of the exit are read, it holds bytes or reads readable with no
+    /// hangup, which fails at once, or has not reached its end 1 s after that read of the exit.
     pub fn close(mut self) -> Result<(), Failure> {
         if let Some(spent) = self.spent.take() {
             return Err(spent);
@@ -499,8 +520,9 @@ impl Links {
     /// is written whole; for [`Until::End`] it reads to the end of the answers, where any byte is
     /// refused.
     ///
-    /// After `pump` observes the child's exit, it stops writing and drains the available bytes without
-    /// waiting, because another process may keep the write end open.
+    /// After `pump` observes the child's exit, it stops writing and reads only the bytes counted at
+    /// that observation. Once they are read and the call goes on, `pump` polls for the pipe's end
+    /// until [`SETTLE`] after the exit observation, because another process may keep the write end open.
     ///
     /// After a write fails, `pump` stops writing and continues reading during the [`ENDING`] grace
     /// period measured from the failure.
@@ -587,10 +609,10 @@ impl Links {
                 );
                 return Err(Broke::Other(reason));
             }
+            let events = fds[0].revents;
             let left = exited.map(|(_, left, _)| left);
-            if readable(fds[0].revents, left) {
-                let take = left.map_or(CHUNK, |left| left.min(CHUNK));
-                match live.answers.read(&mut chunk[..take]) {
+            if readable(events, left) {
+                match live.answers.read(&mut chunk[..share(left)]) {
                     Ok(0) => {
                         let from = broken.as_ref().map_or_else(Instant::now, |(_, at)| *at);
                         return Err(Broke::Closed {
@@ -611,12 +633,17 @@ impl Links {
                         return Err(Broke::Other(reason));
                     }
                 }
-            } else if fds[0].revents != 0 && fds[0].revents & libc::POLLIN == 0 {
-                let from = broken.as_ref().map_or_else(Instant::now, |(_, at)| *at);
-                return Err(Broke::Closed {
-                    from,
-                    write: write(),
-                });
+            } else if let Some((status, 0, _)) = exited
+                && events != 0
+            {
+                if over(events, || queued(&live.answers))? {
+                    let from = broken.as_ref().map_or_else(Instant::now, |(_, at)| *at);
+                    return Err(Broke::Closed {
+                        from,
+                        write: write(),
+                    });
+                }
+                return Err(Broke::Held(status));
             } else if fds[1].revents != 0 {
                 let input = live.input.as_mut().expect("a polled request pipe is open");
                 match input.write(request) {
@@ -631,7 +658,7 @@ impl Links {
                     }
                 }
             } else if let Some((status, _, settled)) = exited
-                && (fds[0].revents != 0 || Instant::now() >= settled)
+                && Instant::now() >= settled
             {
                 return Err(Broke::Held(status));
             }
@@ -734,9 +761,27 @@ impl Drop for Links {
 }
 
 /// The caller reads the answers' pipe on any poll event, a hangup alone included, while `left` is
-/// `None` or positive. Only a zero-byte read signals EOF.
+/// `None` or positive; a read of no byte is then the answers' end. Once `left` is 0, [`over`] reads
+/// the event.
 pub(super) fn readable(events: libc::c_short, left: Option<usize>) -> bool {
     events != 0 && left != Some(0)
+}
+
+/// `share` limits each read from the answers pipe to [`CHUNK`] bytes when `left` is `None`, or to
+/// the smaller of [`CHUNK`] and `left`, the bytes still counted from the child's exit.
+pub(super) fn share(left: Option<usize>) -> usize {
+    left.map_or(CHUNK, |left| left.min(CHUNK))
+}
+
+/// `over` reports whether `events`, a poll event on the answers' pipe once the bytes counted at the
+/// child's exit are read, signals the answers' end: `events` contains `POLLHUP` and `queued`, the
+/// count of bytes in the pipe, gives zero. `over` calls `queued` only for an event that contains
+/// `POLLHUP`. Bytes in the pipe reached it after the count.
+pub(super) fn over<E>(
+    events: libc::c_short,
+    queued: impl FnOnce() -> Result<usize, E>,
+) -> Result<bool, E> {
+    Ok(events & libc::POLLHUP != 0 && queued()? == 0)
 }
 
 /// `past` reports whether bytes follow the answer line in the read buffer after `end` or remain
@@ -774,19 +819,22 @@ fn queued(answers: &File) -> Result<usize, Broke> {
     let mut count: libc::c_int = 0;
     // SAFETY: `FIONREAD` writes one `c_int` through the pointer, which names a local that outlives the
     // call, and `answers` keeps the descriptor open throughout the call.
-    let read = unsafe { libc::ioctl(answers.as_raw_fd(), libc::FIONREAD, &raw mut count) };
-    let counted = if read == -1 {
-        Err(io::Error::last_os_error())
-    } else {
-        usize::try_from(count).map_err(io::Error::other)
-    };
-    counted.map_err(|error| {
+    if unsafe { libc::ioctl(answers.as_raw_fd(), libc::FIONREAD, &raw mut count) } == -1 {
+        let error = io::Error::last_os_error();
         let reason = text!(
             "the answers of `python3` cannot be counted: ",
             error.to_string()
         );
-        Broke::Other(reason)
-    })
+        return Err(Broke::Other(reason));
+    }
+    Ok(counted(count))
+}
+
+/// `counted` is the count of bytes that `FIONREAD` wrote into a C `int`. The kernel sums a pipe's
+/// bytes as an unsigned count of the same width, so `counted` reads the bits as unsigned before it
+/// widens them: a count of 2^31 bytes or more, whose sign bit is set, keeps its value.
+pub(super) fn counted(count: libc::c_int) -> usize {
+    usize::try_from(count.cast_unsigned()).expect("a `usize` of Linux holds a count of 32 bits")
 }
 
 /// When `write` is `Some`, `unwaited` places the write error before the child wait error.

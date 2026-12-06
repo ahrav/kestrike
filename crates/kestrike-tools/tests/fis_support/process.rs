@@ -375,6 +375,15 @@ fn made(path: &Path) {
     fs::create_dir(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
 }
 
+/// The mappings file of a fixture: one NVMe device of the base contract's volume, in the format
+/// the checkout's lane judges.
+pub(crate) fn mappings_text() -> String {
+    format!(
+        "format={}\nnvme.volume={VOLUME}\nnvme.bdf={BDF}\nnvme.kind=ebs\nnvme.pci=1d0f:8061\n",
+        mappings_format()
+    )
+}
+
 impl Fixture {
     pub(crate) fn new(label: &str) -> Self {
         let scratch = Scratch::new(label);
@@ -387,14 +396,7 @@ impl Fixture {
         let lane = plant(&state.join("lane"), "lane", &starts);
         let controller = plant(&state.join("controller"), "controller", &starts);
         plant(&bin.join("python3"), "python3", &starts);
-        scratch.file(
-            "mappings",
-            format!(
-                "format={}\nnvme.volume={VOLUME}\nnvme.bdf={BDF}\nnvme.kind=ebs\nnvme.pci=1d0f:8061\n",
-                mappings_format()
-            )
-            .as_bytes(),
-        );
+        scratch.file("mappings", mappings_text().as_bytes());
         let mut hardware =
             value(&fs::read_to_string(hardware_manifest()).expect("the manifest reads"));
         if let Value::Object(top) = &mut hardware

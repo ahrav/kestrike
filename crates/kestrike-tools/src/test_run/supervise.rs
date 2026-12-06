@@ -1,4 +1,4 @@
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io;
 use std::os::unix::process::CommandExt;
@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use super::{REJECTED, Stop};
 use crate::environ::{self, Environ};
-use crate::process::{self, Environment, GroupStop, GroupStopped, Interrupt, POLL};
+use crate::process::{self, Environment, GroupStop, GroupStopped, Interrupt, Leader, POLL};
 use crate::text::text;
 
 /// Each group-stop grace period starts when `stop_group` sends the corresponding signal and uses the
@@ -32,8 +32,15 @@ pub enum Supervised {
 /// handler for SIGCHLD with `SA_NOCLDWAIT` clear. The leader's PID then identifies its group throughout
 /// shutdown. The caller's process must be permitted to signal the child and every member of its group.
 /// Where the kernel refuses the group's signal or the leader's own SIGKILL, as for a leader under
-/// another user ID, the stop returns the first error as a fault. If cleanup cannot send SIGKILL
-/// directly to the leader, it calls `try_wait` once, which can reap an exited leader. A group member
+/// another user ID, the stop returns the first error as a fault. The leader's own SIGKILL goes
+/// through a process descriptor that [`process::stop_group`] opens on the leader's PID at its
+/// entry. Where that open fails with an error other than `EMFILE`, `ENFILE` or `ENOMEM`, the stop
+/// returns before signaling the group and its fault leaves the group running; where the open fails
+/// with one of the three, the stop requests SIGKILL for the group by the leader's PID, or
+/// withholds it where the kernel answers that the PID names no child of this process, and its
+/// fault says which. If cleanup's SIGKILL to the leader returns `ESRCH`, cleanup ends with no
+/// wait; after another error, [`process::stop_group`] calls `try_wait` once to reap the leader if
+/// it has exited. A group member
 /// the caller lacks permission to signal can outlive the call.
 ///
 /// A spawn that fails, or an environment name that holds `=` after its first byte, gives
@@ -80,6 +87,20 @@ pub(crate) fn supervised(
     let ended = || interrupt.recorded().is_some();
     let waited = process::leader_left_by(child.id(), None, POLL, &ended);
     let stop = GroupStop::new(GRACE, None, None, POLL).with_second_grace();
+    let stopped = process::stop_group(&mut child, &stop);
+    concluded(interrupt, program, waited, stopped)
+}
+
+/// `concluded` returns the first applicable outcome of a supervised run: a group-stop fault from
+/// `stopped`, the stop's result; then a failed read of the leader's state in `waited`, the result
+/// of the wait for the leader's exit; then a signal recorded in `interrupt`; then the exit code of
+/// the status that `stopped` carries. `program` is the command's name in both faults.
+fn concluded(
+    interrupt: &Interrupt,
+    program: &OsStr,
+    waited: io::Result<Leader>,
+    stopped: io::Result<GroupStopped>,
+) -> Result<Supervised, Stop> {
     let failed = |error: &dyn std::fmt::Display| {
         Stop::Fault(text!(
             "supervise: the group of ",
@@ -88,7 +109,7 @@ pub(crate) fn supervised(
             error.to_string()
         ))
     };
-    let status = match process::stop_group(&mut child, &stop) {
+    let status = match stopped {
         Ok(GroupStopped::Reaped(status)) => status,
         Ok(GroupStopped::ReapedElsewhere) => {
             return Err(failed(&"another waiter reaped its leader"));
