@@ -1117,7 +1117,7 @@
   {"case": "the_committed_recovery_guide_records_the_clock_observations_of_a_warm_load_refused_unrestorable",
    "document": "docs/runbooks/failover/RB-route-recovery.md",
    "region": [{"step": "C1", "field": "Deviation"}],
-   "equals": "record the readings and escalate to `{escalation_owner}` with the entry, the architecture, each observation and, where a pair the clock withholds stays a candidate, the host that wrote the checkpoint, the lineage of the retained state and each writer of the retained suffixes."},
+   "equals": "record the readings and escalate to `{escalation_owner}` with the entry, the architecture, each observation and, where a pair the clock withholds stays a candidate, the host that wrote the checkpoint, the lineage of the retained state and each writer of the retained suffixes. No read of this tree maps a retained checkpoint or suffix to the host that wrote it, since each names a session and no host: the escalation carries what the deployment's records hold of those writers, or the words that they hold none."},
   {"case": "the_committed_recovery_guide_records_the_clock_observations_of_a_warm_load_refused_unrestorable",
    "document": "docs/runbooks/failover/RB-route-recovery.md",
    "region": [{"step": "C1", "field": "Evidence"}],

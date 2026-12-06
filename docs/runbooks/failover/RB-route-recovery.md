@@ -260,7 +260,9 @@ records what the host holds now and prescribes no act: this guide holds no mutat
   trusted there, so read 3 is recorded as failed at that reading, with the cause it gives.
 - **Deviation:** record the readings and escalate to `{escalation_owner}` with the entry, the architecture, each
   observation and, where a pair the clock withholds stays a candidate, the host that wrote the checkpoint, the
-  lineage of the retained state and each writer of the retained suffixes.
+  lineage of the retained state and each writer of the retained suffixes. No read of this tree maps a retained
+  checkpoint or suffix to the host that wrote it, since each names a session and no host: the escalation carries
+  what the deployment's records hold of those writers, or the words that they hold none.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the entry, its `slot_withheld` count where it carries `entries.retention`, the host's
