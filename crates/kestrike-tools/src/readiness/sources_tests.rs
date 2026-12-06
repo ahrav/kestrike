@@ -1442,7 +1442,7 @@ fn each_recorded_fault_passes_on_beside_its_control() {
         Text::from("crates/kestrike/src/storage/store/dynamo.rs"),
         Text::from("scripts/hit-gate.py"),
     ];
-    let direct = super::source_citations(
+    let direct = crate::readiness::source_citations(
         readme,
         &anchored,
         "docs/runbooks/failover",
@@ -1580,7 +1580,7 @@ fn the_listing_s_refusal_passes_on_as_its_owner_words_it() {
         &mut built(&root, &tools),
     )
     .expect_err("an untracked tree has no listing");
-    let direct = super::source_citations(
+    let direct = crate::readiness::source_citations(
         readme,
         &[Text::from("scripts/hit-gate.py")],
         "docs/runbooks/failover",
@@ -2309,6 +2309,75 @@ fn a_listed_source_that_one_reading_alone_cites_is_refused() {
             "{path}"
         );
     }
+}
+
+/// README checks use the same error precedence as runbook checks: the first reading's refusal
+/// stands ahead of the second's. The replacement citation starts with a code span followed by an
+/// anchor, so the README has two readings. In the first text the plain reading detects the source
+/// filename on the fenced line but refuses the line because its label contains a code span. The
+/// reading with fences takes the line as written, which holds no path of two components, so the
+/// listed source has no citation in its section. The two controls each have one refusing reading.
+/// With the file's whole path on that line the plain reading alone refuses. With the path spelled
+/// with emphasis marks and no label the reading with fences alone refuses.
+#[test]
+fn a_readme_that_both_readings_refuse_is_refused_with_the_first_reading_s_sentence() {
+    let rows = rows();
+    let row = named(
+        &rows,
+        "a list that anchors each cited source under its section",
+    );
+    let planted = planted(row);
+    let readme = readme_of(row.args.get("readme")).expect("the row's README is a text");
+    let cited = "The check is `scripts/hit-gate.py`.";
+    assert_eq!(readme.matches(cited).count(), 1);
+    let at = readme[..readme.find(cited).expect("the README holds the line")]
+        .matches('\n')
+        .count();
+    let fenced = |line: &str| {
+        let block = format!("`x`<a id=\"t\"></a>\n\n~~~\n{line}\n~~~");
+        readme.replace(cited, &block)
+    };
+    let sentence = |readme: &str| {
+        check_sections(
+            member(row.args, "sections"),
+            Some(readme),
+            &mut Seen::default(),
+            &mut built(&planted.root, &planted.tools),
+        )
+        .expect_err("a reading refuses")
+        .sentence()
+        .to_string()
+    };
+    let first = format!(
+        "malformed runbook index: {README} names a source file on a line this check does not read \
+         in full (line {}): a line that names a `.rs` or `.py` file keeps to plain text",
+        at + 4
+    );
+    let second = format!(
+        "malformed runbook index: the sections list anchors scripts/hit-gate.py for section \
+         'runbooks' of {README}, which cites no such source"
+    );
+    let both = fenced("Step [2]`x`: run hit-gate.py.");
+    let gate = Text::from("scripts/hit-gate.py");
+    let folder = README.rsplit_once('/').expect("the README has a folder").0;
+    let anchored = [
+        Text::from("crates/kestrike/src/storage/store/dynamo.rs"),
+        gate.clone(),
+    ];
+    let mut sources = built(&planted.root, &planted.tools);
+    let (plain, with_fences) =
+        crate::readiness::source_readings(&both, &anchored, folder, &mut sources)
+            .expect("the README is read");
+    let with_fences = with_fences.expect("the README has a second reading");
+    assert_eq!(plain.unread, [at + 4]);
+    assert_eq!(with_fences.unread, [0usize; 0]);
+    assert!(with_fences.found.values().all(|(path, _)| *path != gate));
+    assert_eq!(sentence(&both), first);
+    assert_eq!(
+        sentence(&fenced("Step [2]`x`: run scripts/hit-gate.py.")),
+        first
+    );
+    assert_eq!(sentence(&fenced("Run scripts/hit-*gate*.py.")), second);
 }
 
 /// A README whose anchor stands behind a leading code span forms sections only with the span taken

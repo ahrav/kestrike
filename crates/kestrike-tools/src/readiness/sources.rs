@@ -18,7 +18,7 @@ use super::reads::Walk;
 use super::record::{self, refused_index};
 use super::{
     INPUT_LIMIT, README, Reached, SECTION_KEYS, SOURCE_KEYS, Source, filled, lines, need_index,
-    open_beneath, section_spans, sectioned, source_citations,
+    open_beneath, section_spans, sectioned, source_readings,
 };
 use crate::classes;
 use crate::hit_gate::{Form, Refusal, read_open};
@@ -470,6 +470,8 @@ fn listed(sections: &Value) -> Option<Listed<'_>> {
 /// the read's refusal and each refusal and fault of [`source_citations`] unchanged, and propagates
 /// each fault of [`anchored_source`]. A cited path with no listed anchor is a [`Refusal::fault`],
 /// which the refusal of an unanchored citing line precedes.
+///
+/// [`source_citations`]: super::source_citations
 pub fn check_sections(
     sections: &Value,
     readme: Option<&str>,
@@ -552,15 +554,15 @@ fn sections_with(
     }
     let anchored_paths: Vec<Text> = digests.keys().cloned().collect();
     let folder = README.rsplit_once('/').map_or("", |(folder, _)| folder);
-    let citations = source_citations(readme, &anchored_paths, folder, sources)?;
-    // The README's rule holds under each reading of its citations; the sections bound are those of
-    // the first reading.
-    let second = super::citations::second_reading(readme, &anchored_paths, folder, sources)?;
+    // The README's rule holds under each reading of its citations. The first reading is bound
+    // ahead of the second, so its refusal stands where both refuse, and the sections bound are
+    // those of the first reading.
+    let (first, second) = source_readings(readme, &anchored_paths, folder, sources)?;
     let bound = |citations| bound_sections(citations, &listed, &digests, &span_of, &whole);
+    let mut read = bound(first)?;
     if let Some(second) = second {
         bound(second)?;
     }
-    let mut read = bound(citations)?;
     if !formed {
         // The sections returned are those of the README as one span, which `bound_sources` reads.
         for (_, _, declared) in read.values_mut() {
