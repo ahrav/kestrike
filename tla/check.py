@@ -285,26 +285,35 @@ SUMMARY = re.compile(r"\d+ states generated, \d+ distinct states found, \d+ stat
 
 
 def counterexample(tlc_log):
-    """The lines of the counterexample block of `tlc_log`, cut at `\\n` with a carriage return before each line's
-    end taken off, and the lines behind it. The block opens
+    """The lines of `tlc_log`, cut at `\\n` with a carriage return before each line's end taken off, and the
+    bounds `start` and `end` of the counterexample's block among them: `lines[start:end]` is the block and
+    `lines[end:]` stands behind it. The list is the split's own, each carriage return taken off in place, so the
+    log's lines are held once. The block opens
     behind the log's one line of `TRACE_HEADINGS` and ends before the first line behind that heading that opens a
     coverage report (`REPORT_OPENS`) or is the `SUMMARY`, so a header inside the report stands behind the block;
     the checker prints a trace, a liveness trace included, ahead of its report and its final summary. A log
     without a heading
-    or with more than one has an empty block, so a second heading and the steps behind it replace no trace."""
-    lines = [line.removesuffix("\r") for line in tlc_log.split("\n")]
-    headings = [at for at, line in enumerate(lines) if line in TRACE_HEADINGS]
-    if len(headings) != 1:
-        return [], lines
-    body = lines[headings[0] + 1:]
-    end = next((at for at, line in enumerate(body) if line.startswith(REPORT_OPENS) or SUMMARY.fullmatch(line)), len(body))
-    return body[:end], body[end:]
+    or with more than one has an empty block at its start, so a second heading and the steps behind it replace
+    no trace."""
+    lines = tlc_log.split("\n")
+    headings, start = 0, 0
+    for at, line in enumerate(lines):
+        if line.endswith("\r"):
+            lines[at] = line = line[:-1]
+        if line in TRACE_HEADINGS:
+            headings, start = headings + 1, at + 1
+    if headings != 1:
+        return lines, 0, 0
+    end = next((at for at in range(start, len(lines)) if lines[at].startswith(REPORT_OPENS) or SUMMARY.fullmatch(lines[at])),
+               len(lines))
+    return lines, start, end
 
 
 def steps(tlc_log):
     """The actions the counterexample's steps take, in order, one per state line of its block that `step` reads;
     the initial state names no action."""
-    return [action for line in counterexample(tlc_log)[0] if (action := step(line, masked(line)))]
+    lines, start, end = counterexample(tlc_log)
+    return [action for at in range(start, end) if (action := step(lines[at], masked(lines[at])))]
 
 
 def takes_step(tlc_log, actions):
@@ -327,11 +336,11 @@ def ends_with(tlc_log, actions):
     without a candidate fails. A bare string for `actions` raises TypeError."""
     if isinstance(actions, str):
         raise TypeError(f"ends_with takes a tuple of action names, not the string {actions!r}")
-    trace, behind = counterexample(tlc_log)
-    if any(STATE_HEADER.search(line) for line in behind):
+    lines, start, end = counterexample(tlc_log)
+    if any(STATE_HEADER.search(lines[at]) for at in range(end, len(lines))):
         return False
-    candidates = [line for line in trace if STATE_HEADER.search(line)]
-    return bool(candidates) and step(candidates[-1], masked(candidates[-1])) in actions
+    last = next((lines[at] for at in range(end - 1, start - 1, -1) if STATE_HEADER.search(lines[at])), None)
+    return last is not None and step(last, masked(last)) in actions
 
 
 # Each keyword starts a configuration statement and ends the preceding one.
