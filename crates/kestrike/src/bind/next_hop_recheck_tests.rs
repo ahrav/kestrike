@@ -6,9 +6,10 @@
 //!
 //! Over the fixture host and its fake kernel: an ENI-only bind through `Binder::bind` whose gateway entry is
 //! `STALE`, so a resolution of the next hops flushes that entry and solicits the gateway. The bind's ownership
-//! check reads another owner's state directory, whose mappings path is a FIFO. While that read waits, a second
-//! thread tries the ENI's device lock, changes the host, and only then feeds the FIFO a valid record of another
-//! device, so the change lands after the ENI's first check and before the next hops. In the first test the
+//! check reads another owner's state directory, which holds a valid record of another device as a regular file.
+//! An act registered at the bind's step `consultRecords` runs once on the bind's thread, ahead of that check: it
+//! tries the ENI's device lock and changes the host, so the change lands after the ENI's first check and before
+//! next-hop resolution. In the first test the
 //! change removes the ENI's `driver` link; in the second it renames the ENI's network device. Each bind must
 //! return `BindError::Changed` with no neighbor flush, no solicitation, no driver write and no mappings file.
 //! The third test is the control: the same steps with no change resolve the next hops, under the ENI's device
@@ -25,18 +26,17 @@
 
 use std::cell::Cell;
 use std::fs;
-use std::io::{ErrorKind, Write};
+use std::io::ErrorKind;
 use std::net::Ipv4Addr;
 use std::rc::Rc;
 
 use super::binder::{BindError, BindRequest, EniRequest, mappings_path};
 use super::binder_tests::{ALLOWLISTED, PEERS, new_binder, observed, stale_gateway, untouched};
-use super::fixture::{
-    BDF, ENI, ENI_BDF, ENI_NETDEV, FakeMetadata, Fixture, VOLUME, make_fifo, release,
-};
+use super::fixture::{BDF, ENI, ENI_BDF, ENI_NETDEV, FakeMetadata, Fixture, VOLUME};
 use super::host::Host;
 use super::kind::DeviceRequest;
 use super::lock::DeviceLock;
+use super::replay_control;
 
 /// The address the other owner's record names in the place of the ENI's.
 const OTHER_BDF: &str = "0000:00:09.0";
@@ -44,7 +44,7 @@ const OTHER_BDF: &str = "0000:00:09.0";
 const GATEWAY: Ipv4Addr = Ipv4Addr::new(10, 0, 1, 1);
 const GATEWAY_MAC: &str = "0a:00:00:00:01:01";
 
-/// What the second thread does to the host while the ownership check waits.
+/// The `consultRecords` act changes the host once under the ENI's device lock.
 #[derive(Clone, Copy, Debug)]
 enum Change {
     Nothing,
@@ -146,18 +146,22 @@ struct Premises {
     record_names_another_device: bool,
     /// The ENI's driver and the function its network device names, before the bind.
     before: (Option<String>, Option<String>),
-    /// The second thread's try of the ENI's device lock while the ownership check waited on the FIFO.
+    /// The other owner's record stands as a regular file before the bind.
+    planted: bool,
+    /// The act tries to acquire the ENI's device lock before the ownership check.
     lock_during_ownership_check: Result<(), ErrorKind>,
-    /// The host took the change, and the FIFO then took the record.
-    changed_then_fed: (bool, bool),
+    changed: bool,
+    act_runs: usize,
 }
 
 fn premises_formed() -> Premises {
     Premises {
         record_names_another_device: true,
         before: (Some("ena".to_owned()), Some(ENI_BDF.to_owned())),
+        planted: true,
         lock_during_ownership_check: Err(ErrorKind::WouldBlock),
-        changed_then_fed: (true, true),
+        changed: true,
+        act_runs: 1,
     }
 }
 
@@ -180,8 +184,8 @@ struct Judged {
     driver: Option<String>,
 }
 
-/// One ENI-only bind whose ownership check waits on another owner's record while a second thread tries
-/// the ENI's device lock, makes `change` and feeds the record `fed`.
+/// The helper runs one ENI-only bind. At `consultRecords`, the act tries to acquire the ENI's device lock and
+/// applies `change` before the ownership check reads the record `fed`.
 fn bind_while(change: Change, fed: Fed) -> (Premises, Judged) {
     let record = fed.record();
     let record_names_another_device = record
@@ -213,20 +217,20 @@ fn bind_while(change: Change, fed: Fed) -> (Premises, Judged) {
 
     let other = fixture.root.join("owner-2");
     let _made = fs::create_dir_all(&other);
-    let fifo = mappings_path(&other);
-    make_fifo(&fifo);
-    let (host, pipe, locks) = (fixture.host.clone(), fifo.clone(), fixture.device_locks());
-    let writer = std::thread::spawn(move || {
-        // This open returns once the ownership check has opened the FIFO to read it.
-        let sink = fs::OpenOptions::new().write(true).open(&pipe);
+    let planted = fs::write(mappings_path(&other), &record).is_ok();
+    let acted = Rc::new(Cell::new((0_usize, Err(ErrorKind::Other), false)));
+    let (seen, host, locks) = (
+        Rc::clone(&acted),
+        fixture.host.clone(),
+        fixture.device_locks(),
+    );
+    let ahead = replay_control::ahead_of("consultRecords", move || {
         let lock = DeviceLock::acquire(&locks, ENI_BDF)
             .map(drop)
             .map_err(|error| error.kind());
         let changed = change.make(&host);
-        let fed = sink
-            .and_then(|mut sink| sink.write_all(record.as_bytes()))
-            .is_ok();
-        (lock, changed, fed)
+        let (runs, _, _) = seen.get();
+        seen.set((runs + 1, lock, changed));
     });
     let manifest = Fixture::manifest_of(&fixture.host);
     let metadata = FakeMetadata::new();
@@ -241,13 +245,8 @@ fn bind_while(change: Change, fed: Fed) -> (Premises, Judged) {
         wc: &manifest,
         others: std::slice::from_ref(&other),
     });
-    // A bind that never opened the FIFO releases the writer here.
-    let reader = release(&fifo);
-    let (lock_during_ownership_check, changed, fed) =
-        writer
-            .join()
-            .unwrap_or((Err(ErrorKind::Other), false, false));
-    drop(reader);
+    drop(ahead);
+    let (act_runs, lock_during_ownership_check, changed) = acted.get();
 
     let ended = match result {
         Ok(_) => Ended::Bound,
@@ -272,8 +271,10 @@ fn bind_while(change: Change, fed: Fed) -> (Premises, Judged) {
     let premises = Premises {
         record_names_another_device,
         before,
+        planted,
         lock_during_ownership_check,
-        changed_then_fed: (changed, fed),
+        changed,
+        act_runs,
     };
     drop(binder);
     drop(fixture);
@@ -293,8 +294,8 @@ fn refused_before_the_next_hops(driver: Option<&str>) -> Judged {
     }
 }
 
-/// The ENI's `driver` link goes away while the ownership check, under the ENI's device lock, waits on
-/// another owner's record. The ENI is no longer on `ena`, so the bind refuses with `Changed` before it
+/// The `consultRecords` act removes the ENI's `driver` link under the ENI's device lock before the ownership
+/// check reads another owner's record. The ENI is no longer on `ena`, so the bind refuses with `Changed` before it
 /// resolves a next hop: no flush of the stale gateway entry, no solicitation, no driver write, no record.
 /// The same holds whether the other owner recorded an ENI or a controller.
 #[test]
@@ -314,8 +315,8 @@ fn an_eni_that_left_ena_before_the_next_hops_refuses_with_no_neighbor_change() {
     }
 }
 
-/// The ENI's network device is renamed while the ownership check, under the ENI's device lock, waits on
-/// another owner's record. The recorded network device no longer names the ENI's function, so the bind
+/// The `consultRecords` act renames the ENI's network device under the ENI's device lock before the
+/// ownership check reads another owner's record. The recorded network device no longer names the ENI's function, so the bind
 /// refuses with `Changed` before it resolves a next hop. The same holds whether the other owner recorded
 /// an ENI or a controller.
 #[test]
@@ -343,7 +344,7 @@ fn an_unchanged_eni_resolves_its_next_hops_under_its_lock_and_binds() {
     assert_eq!(
         premises,
         premises_formed(),
-        "premise: the ownership check waits under the ENI's device lock and reads a record of another device"
+        "premise: the act runs once under the ENI's device lock and the check reads a record of another device"
     );
     assert_eq!(
         judged,

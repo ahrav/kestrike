@@ -1271,6 +1271,9 @@ fn two_owner_directories_bind_and_release_independently() {
 /// A controller or ENI another owner's state directory records refuses
 /// before this bind writes anything, and so does a given directory that is
 /// missing, is not a directory, or holds an unreadable record.
+/// The binder returns `Mappings` when another owner's record path is a
+/// symbolic link, whether it names a record of the requested controller or
+/// nothing.
 #[test]
 fn a_device_another_owner_records_refuses() {
     let fixture = Fixture::new(4096);
@@ -1305,6 +1308,12 @@ fn a_device_another_owner_records_refuses() {
             file.write_all(line.as_bytes()).unwrap();
         }
     }
+    let linked = fixture.root.join("owner-7");
+    fs::create_dir_all(&linked).unwrap();
+    symlink(mappings_path(&other), mappings_path(&linked)).unwrap();
+    let dangling = fixture.root.join("owner-8");
+    fs::create_dir_all(&dangling).unwrap();
+    symlink(fixture.root.join("no-record"), mappings_path(&dangling)).unwrap();
     let manifest = Fixture::manifest_of(&fixture.host);
     let writes = binder.kernel.writes.borrow().len();
     stale_gateway(&fixture);
@@ -1322,6 +1331,8 @@ fn a_device_another_owner_records_refuses() {
         (Some(VOLUME), None, vec![fixture.root.join("owner-4")], None),
         (Some(VOLUME), None, vec![garbled], None),
         (Some(VOLUME), None, vec![mappings_path(&other)], None),
+        (Some(VOLUME), None, vec![linked], None),
+        (Some(VOLUME), None, vec![dangling], None),
     ];
     for (volume, eni, others, recorded) in cases {
         let refused = binder.bind(&BindRequest {

@@ -72,6 +72,35 @@ struct Control {
 
 thread_local! {
     static CONTROL: RefCell<Option<Control>> = const { RefCell::new(None) };
+    static ACTS: RefCell<Vec<(String, Box<dyn FnOnce()>)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The registration of an act for one step of this thread. Dropping any
+/// `Ahead` cancels all pending acts on this thread.
+pub(super) struct Ahead(());
+
+impl Drop for Ahead {
+    fn drop(&mut self) {
+        ACTS.with_borrow_mut(Vec::clear);
+    }
+}
+
+/// Registers `act` for one execution on this thread before a step named
+/// `phase`.
+pub(super) fn ahead_of(phase: &str, act: impl FnOnce() + 'static) -> Ahead {
+    ACTS.with_borrow_mut(|acts| acts.push((phase.to_owned(), Box::new(act))));
+    Ahead(())
+}
+
+fn act_ahead_of(phase: &str) {
+    let act = ACTS.with_borrow_mut(|acts| {
+        let index = acts.iter().position(|(named, _)| named == phase)?;
+        Some(acts.remove(index).1)
+    });
+    // The act runs after the borrow of `ACTS` ends, so it can register another act.
+    if let Some(act) = act {
+        act();
+    }
 }
 
 impl Control {
@@ -147,6 +176,7 @@ pub(super) fn mode() -> String {
 /// Stops before the step `phase` on `device` and arranges its refusal when
 /// the supervisor does not accept it.
 pub(super) fn before(phase: &str, device: &str) {
+    act_ahead_of(phase);
     with(|control| {
         control.phase = phase.to_owned();
         control.device = device.to_owned();

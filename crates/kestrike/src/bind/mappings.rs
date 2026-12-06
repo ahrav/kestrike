@@ -452,17 +452,7 @@ impl Mappings {
     /// without `=` or with an unknown key, or `device` when no device is
     /// recorded.
     pub fn read(path: &Path) -> Result<Self, MappingsError> {
-        let mut text = String::with_capacity(4096);
-        File::open(path)
-            .and_then(|file| {
-                file.take(MAPPINGS_BYTES.saturating_add(1))
-                    .read_to_string(&mut text)
-            })
-            .map_err(MappingsError::Io)?;
-        if text.len() as u64 > MAPPINGS_BYTES {
-            return Err(MappingsError::Io(io::ErrorKind::InvalidData.into()));
-        }
-        Self::parse(&text)
+        Self::read_regular(path)
     }
 
     pub(crate) fn read_regular(path: &Path) -> Result<Self, MappingsError> {
