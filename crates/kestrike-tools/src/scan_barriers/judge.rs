@@ -97,6 +97,16 @@ enum Verdict {
     Refused,
 }
 
+impl Verdict {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Pass => "pass",
+            Self::Fail => "fail",
+            Self::Refused => "refused",
+        }
+    }
+}
+
 fn member<'a>(
     record: &'a Object,
     whose: impl Fn() -> Text,
@@ -148,7 +158,10 @@ fn judged_site(site: &Site, extent: &Value) -> Result<(Verdict, Object), Malform
                 entry.insert(key, value.clone());
             }
         }
-        entry.insert("verdict", Value::String(Text::from("refused")));
+        entry.insert(
+            "verdict",
+            Value::String(Text::from(Verdict::Refused.name())),
+        );
         entry.insert("reason", reason.clone());
         return Ok((Verdict::Refused, entry));
     }
@@ -220,20 +233,22 @@ fn judged_site(site: &Site, extent: &Value) -> Result<(Verdict, Object), Malform
     let Some(values) = values.into_iter().collect::<Option<Vec<u32>>>() else {
         return Err(count());
     };
+    let mut credited = false;
     let barriers: Vec<Value> = values
         .iter()
         .enumerate()
         .filter_map(|(index, &word)| {
             let name = decode(word)?;
+            let enough = sufficient(site.order(), word);
+            credited |= enough;
             let mut barrier = Object::new();
             barrier.insert("offset", Value::Integer(Integer::from(4 * index)));
             barrier.insert("word", Value::String(Text::from(format!("{word:#010x}"))));
             barrier.insert("name", Value::String(Text::from(name)));
-            barrier.insert("sufficient", Value::Bool(sufficient(site.order(), word)));
+            barrier.insert("sufficient", Value::Bool(enough));
             Some(Value::Object(barrier))
         })
         .collect();
-    let credited = values.iter().any(|&word| sufficient(site.order(), word));
     let count = barriers.len();
     entry.insert("address", address.clone());
     entry.insert("size", size.clone());
@@ -252,8 +267,7 @@ fn judged_site(site: &Site, extent: &Value) -> Result<(Verdict, Object), Malform
         );
         (Verdict::Fail, Value::String(reason))
     };
-    let name = if credited { "pass" } else { "fail" };
-    entry.insert("verdict", Value::String(Text::from(name)));
+    entry.insert("verdict", Value::String(Text::from(verdict.name())));
     entry.insert("reason", reason);
     Ok((verdict, entry))
 }

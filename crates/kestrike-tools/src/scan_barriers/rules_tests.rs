@@ -501,8 +501,11 @@ fn each_recorded_record_gets_the_recorded_judgment() {
             }
             (Err(Malformed::Sentence(sentence)), (key, value)) if *key == "malformed" => {
                 assert_eq!(sentence, string(value), "{row_name}");
-                let end = Malformed::Sentence(sentence).end();
-                assert!(matches!(end, End::Refused(_)), "{row_name}");
+                let end = Malformed::Sentence(sentence.clone()).end();
+                assert!(
+                    matches!(&end, End::Refused(refusal) if *refusal.sentence() == sentence),
+                    "{row_name}"
+                );
             }
             (Err(malformed @ Malformed::Raised(..)), (key, value)) if *key == "raised" => {
                 assert_eq!(malformed.class().name(), string(value), "{row_name}");
@@ -514,9 +517,16 @@ fn each_recorded_record_gets_the_recorded_judgment() {
                         assert_eq!(malformed.to_string(), recorded, "{row_name}");
                     }
                 }
+                let statement = Text::from(malformed.to_string());
                 match malformed.end() {
-                    End::Refused(_) => assert_eq!(string(value), "ValueError", "{row_name}"),
-                    End::Fault(fault) => assert_eq!(fault.class().name(), string(value)),
+                    End::Refused(refusal) => {
+                        assert_eq!(string(value), "ValueError", "{row_name}");
+                        assert_eq!(*refusal.sentence(), statement, "{row_name}");
+                    }
+                    End::Fault(fault) => {
+                        assert_eq!(fault.class().name(), string(value), "{row_name}");
+                        assert_eq!(*fault.statement(), statement, "{row_name}");
+                    }
                 }
             }
             (outcome, recorded) => panic!("{row_name}: {outcome:?} for the recorded {recorded:?}"),
