@@ -1616,6 +1616,11 @@ class JudgeKani(unittest.TestCase):
         self.assertEqual(max(weights.get(harness, 1) for harness in profile("pr")), budgets["scheduled"])
         heavy = {harness for harness in profile("pr") if weights.get(harness, 1) == budgets["scheduled"]}
         self.assertGreaterEqual(sum(1 for batch in judge_kani.batches(EXPECTED, "pr") if heavy & set(batch)), 2)
+        self.assertLessEqual(max(len(heavy & set(batch)) for batch in judge_kani.batches(EXPECTED, "pr")), 2,
+                             "the measured pr runs hold two proofs of that weight in a batch at most")
+        ownership = next(harness for harness in heavy if "::ownership_fields_round_trip_" in harness)
+        self.assertEqual(heavy & set(judge_kani.batches(EXPECTED, "pr")[-1]), {ownership},
+                         "the ownership round-trip proof stands in the last pr batch, alone of that weight")
         self.assertEqual(judge_kani.batch_files(1), [{"argv": "kani.argv", "txt": "kani.txt", "exit": "kani.exit"}])
         self.assertEqual(judge_kani.batch_files(2)[1], {"argv": "kani-2.argv", "txt": "kani-2.txt", "exit": "kani-2.exit"})
         printed = self.run_script("batches", "--profile", "scheduled")

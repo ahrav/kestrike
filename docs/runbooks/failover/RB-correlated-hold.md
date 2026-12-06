@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 21 |
+| Revision | 22 |
 | Status | DRAFT |
 | Outcome | After diagnosis of the zone, either the held replacement is released once and goes on to start the shard cold on a new volume, or the hold stays and no later create, spare naming or flip advances it. A receipt held at `Created` records its volume, which is no orphan. A receipt held at `Issued` records the attempt's token and no volume: a volume its create made carries that token in the tag `kestrike:create-token`, and a repeat under the token returns that volume while EC2 retains the token, for a time EC2 does not state; once EC2 drops the token the repeat makes a second volume, and the first is an orphan ([RB-orphan-cleanup](RB-orphan-cleanup.md)). For a volume lost alone, the operator watches the replacement the loop provisions and acts on nothing; a replacement that has not completed within `{replacement_wait}` is escalated. For a shard of single reach the loss is retained and no replacement comes: its row reads `Protected`, or `Initial` at `E = 0`, the escalation is recorded, and the page stays with the table of the device guide's step G1. For an exhausted generation, the operator confirms the record's generation and escalates; nothing is provisioned. |
 | Applies to / excludes | A replacement receipt held by CORRELATED-HOLD: a volume lost beside another impaired or lost volume of the zone. Its last two sections cover a loss observed alone, which provisions without an operator, and an exhausted generation. |
@@ -84,7 +84,10 @@ pending receipt step 2 admits, does not wait for it.
 - **Deviation:** a volume of the set reads no value: its health is unknown. The loop counts it neither impaired nor
   lost, and reads the loss judgements of the tick's other shards incomplete; do not count it, and read a later tick
   before any further step. Where `loss_ticks` (2) further reads in a row still show the volume with no value,
-  take it to [a volume lost alone](#a-volume-lost-alone), whose escalation applies. `unnamed_volumes` reads null: the tick's count is incomplete; read a later tick before
+  take it to [a volume lost alone](#a-volume-lost-alone), whose escalation applies. Where that section's step A1
+  does not admit the row and its escalation does not cover the case, as for a record of `Shared` reach whose row
+  reads no loss state, escalate to `{escalation_owner}` with the row, the record and the listing.
+  `unnamed_volumes` reads null: the tick's count is incomplete; read a later tick before
   any further step, and where `loss_ticks` (2) further reads in a row still read null, escalate to
   `{escalation_owner}` with `complete` as each read showed it. Only the held volume reads impaired or lost, or no volume of the set does, and
   `unnamed_volumes` reads 0: a latched hold stays after its volumes recover, so go on to the receipt (step 2) and

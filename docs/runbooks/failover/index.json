@@ -1678,6 +1678,11 @@
      "path": "crates/kestrike/src/failover/zone_loop/plan.rs",
      "symbol": "fn assess",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/loss.rs",
+     "symbol": "pub fn single_reach",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -1959,6 +1964,11 @@
     {
      "path": "crates/kestrike/src/failover/zone_loop/evidence.rs",
      "symbol": "pub fn volume_health",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/loss.rs",
+     "symbol": "pub fn decide",
      "sha256": null
     }
    ],

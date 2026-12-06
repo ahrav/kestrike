@@ -322,13 +322,14 @@ when the step's test selection or the nightly pin changes.
   Every figure here is from an aarch64 host, a whole Graviton4 socket unless
   another is named, on 2026-11-23 and 2026-11-24, on 2026-11-26 for the
   45-harness `pr` runs, on 2026-12-03 for the 47-harness ones on the
-  16-vCPU host and on 2026-12-05 for the 51-harness ones and the one
-  47-harness run on their host; none is
+  16-vCPU host, on 2026-12-04 for the 48-harness ones, on 2026-12-05 for
+  the 51-harness ones and the one 47-harness run on their host and on
+  2026-12-06 for the 52-harness one; none is
   from the x86-64 runner, which took 0.82
   of that host's seconds over the 193 harnesses of its nightly run of
   2026-11-20. The heavy runner's limits are a four-CPU quota on eight
   processors, the 11 GiB memory-high threshold and the 12 GiB maximum. The
-  `pr` profile holds 51 harnesses. With no memory bound the lane's run of
+  `pr` profile holds 52 harnesses. With no memory bound the lane's run of
   42 of them, build included, took 527 seconds and its verification 779
   CPU-seconds. In that run the
   longest harness was the ownership round-trip proof,
@@ -342,7 +343,7 @@ when the step's test selection or the nightly pin changes.
   peaked at 10.1 to 10.7 GiB, and at four workers they reached the threshold
   in three of four runs with two arenas and were killed for memory in both
   runs with the allocator's default arenas. The `scheduled` profile holds
-  232 harnesses, the deploy gate's `room` harness among them, which verifies
+  233 harnesses, the deploy gate's `room` harness among them, which verifies
   in 14 seconds on an aarch64 host. At three workers under the four-CPU quota
   with a 40 GiB memory maximum the command over 222 of them, build included,
   took 184 minutes, its
@@ -388,7 +389,7 @@ when the step's test selection or the nightly pin changes.
   `scheduled` run above the line whose peak is a batch of several harnesses
   needs a heavier weight or a smaller budget first. Where the peak is a
   harness that already runs alone, that proof's CBMC result must shrink
-  first. `pr` is cut the same way by its own budget of 43, which puts the
+  first. `pr` is cut the same way by its own budget of 39, which puts the
   ownership round-trip proof in its last batch, away from the other
   `pr` harnesses that weigh 14. As one batch, its 42 harnesses of
   2026-11-24 peaked at 10.37, 9.16 and
@@ -424,8 +425,8 @@ when the step's test selection or the nightly pin changes.
   release is built for, so `cargo-kani` and `kani-driver` of Kani 0.68.0
   were built there from source; the compiler and CBMC were the release's.
   With the four harnesses of the sealed sector's stamp predicate, each at
-  weight 1, the profile holds 51 harnesses. All four sort into the last
-  batch, and the cut is four batches of 17, 4, 14 and 16 with the three
+  weight 1, the profile held 51 harnesses. All four sorted into the
+  last batch, and the cut was four batches of 17, 4, 14 and 16 with the three
   other batches unchanged. Measured alone under the lane's CBMC argument,
   their CBMC processes peaked at 0.24, 0.40, 0.89 and 1.06 GiB resident and
   wrote 276, 268, 796 and 816 MB of JSON. Under the runner's limits, on a
@@ -437,6 +438,49 @@ when the step's test selection or the nightly pin changes.
   scope, peaked at 8.86 GiB in 967 seconds. The Kani release's binaries ran
   there inside an Ubuntu 24.04 root, since the host's C library is older
   than the one they are built for.
+  The single-reach generation proof alone, at weight 1 and a budget of 42,
+  made a 46-harness cut of 16, 4, 14 and 12. Under the runner's limits,
+  alone on a 32-vCPU Graviton4 share, four runs of that cut peaked at 8.85,
+  7.14, 7.14 and 7.83 GiB in 1,028, 882, 895 and 898 seconds with no
+  memory-high event; the first built the crate inside its memory scope.
+  With the single-reach generation proof beside the two harnesses of the
+  shard a volume record names, at weight 1, the profile held 48 harnesses,
+  and the three new ones sorted into the first batch. No budget kept four
+  batches there: from 42 to 50 one batch held three proofs of weight 14,
+  which `scripts/test-judge-kani.py` refuses, and at 40 and 41 the fourth
+  of five batches held the ownership round-trip proof beside the
+  inverted-role control. The budget of 39 cut five batches
+  of 17, 4, 2, 13 and 12, with two proofs of weight 14 in a batch at most
+  and the ownership proof alone of that weight in the last, for one more
+  `cargo kani` process. A cut that puts three in one batch needs three
+  measured `pr` runs and a change of that test first. The test's rule of two
+  such proofs in a batch at most came with the single-reach generation
+  proof, and its rule for the ownership proof's batch with the 48-harness
+  cut. Under the runner's limits (one scope with a four-CPU quota, the 11
+  GiB memory-high threshold, the 12 GiB maximum and no swap, at two workers
+  under the workflow's `CARGO_BUILD_JOBS` of 4), alone on a 32-processor
+  aarch64 host, three runs of the 48-harness cut verified the five batches
+  and peaked at 9.87, 8.90 and 8.82 GiB in 975.1, 966.1 and 959.1 seconds
+  with no memory-high event, each inside the 30-minute deadline at 896.9,
+  888.7 and 884.3 seconds on the lane's clock. Each of the three built the
+  crate inside its memory scope, where the series of the 43-, 45-, 46- and
+  47-harness cuts each built it in their first run alone. The runner is
+  x86-64 with eight processors. This repository states no swap setting of
+  the runner; these runs had no swap.
+  With the stamp predicate's four harnesses and the single-reach
+  generation proof together, the profile holds 52 harnesses. The budget of
+  39 cuts five batches of 17, 4, 2, 13 and 16: the 48-harness cut with the
+  four stamp harnesses in its last batch, where the ownership round-trip
+  proof stays alone of its weight. At each budget from 42 to 56 one batch
+  holds three proofs of weight 14, and at 40 and 41 the fourth of five
+  batches holds the ownership proof beside the inverted-role control.
+  Under the same limits, on a 32-processor aarch64 host whose other
+  processors ran Cargo builds and tests of the workspace, one run of the
+  52-harness cut verified the five batches and peaked at 9.24 GiB in
+  1,108.4 seconds with no memory-high event, inside the 30-minute deadline
+  at 1,028.8 seconds on the lane's clock; it built the crate inside its
+  memory scope. It ran on a tree with uncommitted changes, so the judge
+  credited no record of it.
   No time of a single harness inside those runs is
   recorded here. Measured alone, the CBMC process of the pending-count proof
   took 256 seconds, and those of its role-only control, its inverted-role
