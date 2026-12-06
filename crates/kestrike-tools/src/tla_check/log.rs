@@ -1,3 +1,8 @@
+//! The module reads the TLC and SANY logs of one run. `outcomes` and `parsed` recognize the ten line
+//! breaks of [`text::is_line_break`]; `listed` and the step readers split at line feeds and strip one
+//! trailing carriage return when present; `uncovered` and `state_counts` match across lines. The
+//! patterns' word and digit classes are [`python::WORD`] and [`python::DIGIT`], those of Python 3.9.
+
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::LazyLock;
@@ -20,7 +25,9 @@ const TRACE_HEADINGS: [&str; 2] = [
     "Error: The following behavior constitutes a counter-example:",
 ];
 
-/// A carriage return ends a line of its own, so `\r\n` leaves an empty line between its two code points.
+/// `outcomes` returns the lines of `log` that start with `Model checking completed.` or `Error: `, in
+/// log order, skipping exact matches of [`TRACE_HEADINGS`]. A carriage return ends a line of its own,
+/// so `\r\n` leaves an empty line between its two code points.
 pub fn outcomes(log: &str) -> Vec<String> {
     log.split(|c: char| text::is_line_break(u32::from(c)))
         .filter(|line| {
@@ -31,7 +38,8 @@ pub fn outcomes(log: &str) -> Vec<String> {
         .collect()
 }
 
-/// `case` must have passed [`Case::checked`].
+/// `parsed` is true where `log` contains neither `*** Errors:` nor `Fatal errors` and one of its lines
+/// equals `Semantic processing of module <case.module>`. `case` must have passed [`Case::checked`].
 pub fn parsed(case: &Case, log: &str) -> bool {
     let processed = format!("Semantic processing of module {}", case.module);
     !log.contains("*** Errors:")
@@ -236,12 +244,7 @@ fn is_decimal(c: char) -> bool {
 pub fn state_counts(log: &str) -> Option<[String; 2]> {
     let mut end = log.len();
     while let Some(at) = log[..end].rfind(GENERATED) {
-        let start = log[..at]
-            .char_indices()
-            .rev()
-            .take_while(|&(_, c)| is_decimal(c))
-            .last()
-            .map_or(at, |(start, _)| start);
+        let start = log[..at].trim_end_matches(is_decimal).len();
         if start < at
             && let Some(distinct) = DISTINCT.captures(&log[at + GENERATED.len()..])
         {
@@ -256,16 +259,13 @@ pub fn state_counts(log: &str) -> Option<[String; 2]> {
 static STEP: LazyLock<Regex> = LazyLock::new(|| {
     let (digit, word) = (&*python::DIGIT, &*python::WORD);
     classes::compiled(&format!(
-        r"\AState (?:[2-9]|[1-9]{digit}+): <({word}+)(?:\((?P<arguments>.*)\))? line {digit}+, col {digit}+ to line {digit}+, col {digit}+ of module {word}+>\z"
+        r"\AState (?:[2-9]|[1-9]{digit}+): <({word}+)(?:\((?P<arguments>.*)\))? {}>\z",
+        location(digit, word)
     ))
 });
 
-static STEP_LOCATION: LazyLock<Regex> = LazyLock::new(|| {
-    let (digit, word) = (&*python::DIGIT, &*python::WORD);
-    classes::compiled(&format!(
-        r"line {digit}+, col {digit}+ to line {digit}+, col {digit}+ of module {word}+>"
-    ))
-});
+static STEP_LOCATION: LazyLock<Regex> =
+    LazyLock::new(|| classes::compiled(&format!("{}>", location(&python::DIGIT, &python::WORD))));
 
 static BACK_TO_STATE: LazyLock<Regex> =
     LazyLock::new(|| classes::compiled(&format!(r"\A(?i:back){SPACE}+(?i:to){SPACE}+(?i:state)")));
@@ -280,9 +280,11 @@ static STATE: LazyLock<Regex> = LazyLock::new(|| {
     ))
 });
 
-/// `header` returns the end offset of the first header candidate starting at or after `from`. It tries
-/// `back to state` before `state` at each candidate start, matching the script's alternation order.
-fn header(text: &str, from: usize) -> Option<usize> {
+/// `state_header` returns the end of the first header candidate of `text` that starts at or behind
+/// `from`: behind `back to state` where that phrase opens the candidate, else behind `state`. Under case
+/// folding the phrase opens only at `b` or `B`, and `state` only at `s`, `S` or U+017F, so those code
+/// points are the starts it tries.
+fn state_header(text: &str, from: usize) -> Option<usize> {
     text[from..]
         .char_indices()
         .filter(|&(_, c)| matches!(c, 'b' | 'B' | 's' | 'S' | '\u{17f}'))
@@ -301,10 +303,10 @@ fn header(text: &str, from: usize) -> Option<usize> {
         })
 }
 
-fn headers(text: &str) -> usize {
+fn state_header_count(text: &str) -> usize {
     let mut count = 0;
     let mut from = 0;
-    while let Some(end) = header(text, from) {
+    while let Some(end) = state_header(text, from) {
         count += 1;
         from = end;
     }
@@ -351,7 +353,10 @@ fn nested(arguments: &str) -> bool {
 /// The action of the state line `line`, whose masked text is `text`: the line holds no open string, one
 /// header candidate and one source location, and `STEP` matches `text` with arguments that nest.
 fn step(line: &str, text: &str) -> Option<String> {
-    if text.contains('"') || headers(text) != 1 || STEP_LOCATION.find_iter(line).count() != 1 {
+    if text.contains('"')
+        || state_header_count(text) != 1
+        || STEP_LOCATION.find_iter(line).count() != 1
+    {
         return None;
     }
     let found = STEP.captures(text)?;
@@ -411,14 +416,17 @@ pub fn takes_step<S: AsRef<str>>(log: &str, actions: &[S]) -> bool {
 /// `actions`. A header candidate after the block makes the answer false.
 pub fn ends_with<S: AsRef<str>>(log: &str, actions: &[S]) -> bool {
     let (trace, behind) = counterexample(log);
-    if behind.iter().any(|line| header(&masked(line), 0).is_some()) {
+    if behind
+        .iter()
+        .any(|line| state_header(&masked(line), 0).is_some())
+    {
         return false;
     }
     trace
         .iter()
         .rev()
         .map(|line| (*line, masked(line)))
-        .find(|(_, text)| header(text, 0).is_some())
+        .find(|(_, text)| state_header(text, 0).is_some())
         .and_then(|(line, text)| step(line, &text))
         .is_some_and(|step| actions.iter().any(|action| action.as_ref() == step))
 }

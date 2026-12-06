@@ -25,13 +25,9 @@ fn rows_of(function: &str) -> Vec<Row> {
 /// [`crate::python::decimal`] reports `LIMIT` for every over-limit row because each holds 4,301 digits.
 const LIMIT: &str = "a string of 4301 digits passes the limit of 4300 for integer conversion";
 
-/// Each pair starts with the escape Python's `repr` writes for a code point that Unicode 13.0 leaves
-/// unassigned, where [`crate::text::Text::repr`] writes the code point itself.
-const UNASSIGNED: [(&str, char); 3] = [
-    ("\\u0378", '\u{378}'),
-    ("\\U0001e4d0", '\u{1e4d0}'),
-    ("\\U0001e4f1", '\u{1e4f1}'),
-];
+/// The code points that Unicode 13.0 leaves unassigned in the recorded sentences: Python's `repr` writes
+/// each as an escape, and [`crate::text::Text::repr`] writes the code point itself.
+const UNASSIGNED: [char; 3] = ['\u{378}', '\u{1e4d0}', '\u{1e4f1}'];
 
 fn holds(value: &Value, code: char) -> bool {
     match value {
@@ -51,13 +47,62 @@ fn as_written(row: &Row) -> Result<Value, Raised> {
             None => LIMIT.to_owned(),
             Some(sentence) => UNASSIGNED
                 .iter()
-                .filter(|&&(_, code)| row.arguments.iter().any(|argument| holds(argument, code)))
-                .fold(sentence, |sentence, &(escape, code)| {
-                    sentence.replace(escape, &code.to_string())
-                }),
+                .filter(|&&code| row.arguments.iter().any(|argument| holds(argument, code)))
+                .fold(sentence, |sentence, &code| unescaped(&sentence, code)),
         }),
         ..raised
     })
+}
+
+/// The spelling Python's `repr` gives each code point of [`UNASSIGNED`].
+fn escape_of(code: char) -> String {
+    let point = u32::from(code);
+    if point < 0x10000 {
+        format!("\\u{point:04x}")
+    } else {
+        format!("\\U{point:08x}")
+    }
+}
+
+/// An escape behind an odd count of backslashes follows a backslash that `repr` doubled, so
+/// `unescaped` keeps it verbatim and writes `code` in place of every other escape of `code`.
+fn unescaped(sentence: &str, code: char) -> String {
+    let escape = escape_of(code);
+    let mut written = String::new();
+    let mut rest = sentence;
+    while let Some(at) = rest.find(&escape) {
+        let before = &rest[..at];
+        let slashes = before.len() - before.trim_end_matches('\\').len();
+        written.push_str(before);
+        if slashes.is_multiple_of(2) {
+            written.push(code);
+        } else {
+            written.push_str(&escape);
+        }
+        rest = &rest[at + escape.len()..];
+    }
+    written.push_str(rest);
+    written
+}
+
+#[test]
+fn as_written_turns_each_escape_of_a_code_point_and_keeps_an_escaped_backslash() {
+    let raised = |sentence: String| Raised {
+        class: "ValueError".to_owned(),
+        sentence: Some(sentence),
+    };
+    let row = Row {
+        function: "listed".to_owned(),
+        arguments: vec![value("A\u{378}\\u0378 \u{1e4f1}\\U0001e4f1")],
+        result: Err(raised(r"'A\u0378\\u0378 \U0001e4f1\\U0001e4f1'".to_owned())),
+    };
+    assert_eq!(
+        as_written(&row),
+        Err(raised(format!(
+            "'A\u{378}{} \u{1e4f1}{}'",
+            r"\\u0378", r"\\U0001e4f1"
+        )))
+    );
 }
 
 fn log_of(arguments: &[Value], at: usize) -> &str {
@@ -139,7 +184,7 @@ fn every_row_names_one_of_the_recorded_readers() {
         "uncovered",
     ];
     assert_eq!(functions, expected.into_iter().collect());
-    assert_eq!(ROWS.len(), 588);
+    assert_eq!(ROWS.len(), 702);
 }
 
 const TERMINAL: usize = 169;
@@ -174,7 +219,7 @@ fn an_action_is_covered_by_its_last_coverage_line_with_a_generated_state() {
         let case = case_of(object_of(&arguments[0]));
         uncovered(&case, log_of(arguments, 1)).map(|missing| values(&missing))
     });
-    assert_eq!(count, 33);
+    assert_eq!(count, 39);
 }
 
 #[test]
@@ -182,7 +227,7 @@ fn a_step_is_a_whole_state_line_that_names_an_action() {
     let count = replay(&ROWS, "steps", as_written, |arguments| {
         Ok(values(&steps(log_of(arguments, 0))))
     });
-    assert_eq!(count, 65);
+    assert_eq!(count, 111);
 }
 
 #[test]
@@ -190,7 +235,7 @@ fn the_state_counts_are_those_of_the_last_complete_report() {
     let count = replay(&ROWS, "state_counts", as_written, |arguments| {
         Ok(state_counts(log_of(arguments, 0)).map_or(Value::Null, |counts| values(&counts)))
     });
-    assert_eq!(count, 18);
+    assert_eq!(count, 20);
 }
 
 #[test]
@@ -199,7 +244,7 @@ fn listed_gives_each_recorded_section_or_sentence() {
         listed(log_of(arguments, 0))
             .map(|sections| Value::Array(sections.iter().map(section).collect()))
     });
-    assert_eq!(count, 115);
+    assert_eq!(count, 123);
     let refusals: BTreeSet<&str> = ROWS
         .iter()
         .filter(|row| row.function == "listed")
@@ -217,12 +262,12 @@ fn parsed_gives_each_recorded_answer() {
             log_of(arguments, 2),
         )))
     });
-    assert_eq!(count, 22);
+    assert_eq!(count, 24);
 }
 
 #[test]
 fn takes_step_and_ends_with_give_each_recorded_answer() {
-    assert_eq!(replay_actions(&ROWS, "takes_step", takes_step), 12);
+    assert_eq!(replay_actions(&ROWS, "takes_step", takes_step), 20);
     let (bare, listed): (Vec<Row>, Vec<Row>) = rows_of("ends_with")
         .into_iter()
         .partition(|row| matches!(row.arguments[1], Value::String(_)));
@@ -233,30 +278,27 @@ fn takes_step_and_ends_with_give_each_recorded_answer() {
             .as_ref()
             .is_err_and(|raised| raised.class == "TypeError")
     }));
-    assert_eq!(replay_actions(&listed, "ends_with", ends_with), 121);
+    assert_eq!(replay_actions(&listed, "ends_with", ends_with), 163);
 }
 
 #[test]
 fn locations_order_by_module_then_by_each_number_s_value() {
-    let at = |module: &str, first: u64, last: u64| Location {
+    let at = |module: &str, first: (u64, u64), last: (u64, u64)| Location {
         module: module.to_owned(),
-        first: (Integer::from(first), Integer::from(1u64)),
-        last: (Integer::from(last), Integer::from(9u64)),
+        first: (Integer::from(first.0), Integer::from(first.1)),
+        last: (Integer::from(last.0), Integer::from(last.1)),
     };
-    let mut found = vec![
-        at("M", 10, 12),
-        at("Identity", 20, 20),
-        at("M", 9, 30),
-        at("M", 9, 12),
+    let ordered = [
+        at("Identity", (20, 1), (20, 9)),
+        at("M", (9, 1), (12, 9)),
+        at("M", (9, 1), (30, 9)),
+        at("M", (9, 9), (12, 10)),
+        at("M", (9, 10), (12, 9)),
+        at("M", (10, 1), (12, 9)),
+        at("M", (10, 1), (12, 10)),
     ];
+    let mut found = ordered.to_vec();
+    found.reverse();
     found.sort();
-    assert_eq!(
-        found,
-        [
-            at("Identity", 20, 20),
-            at("M", 9, 12),
-            at("M", 9, 30),
-            at("M", 10, 12)
-        ]
-    );
+    assert_eq!(found, ordered);
 }
