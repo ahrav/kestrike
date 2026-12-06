@@ -137,6 +137,17 @@ pub(crate) fn command_within(command: Command, limit: Duration) -> Result<Ended,
     run(command, &program, None, limit, Instant::now)
 }
 
+/// The runner calls `startable` to check SIGCHLD before it starts `program`.
+///
+/// # Errors
+///
+/// Under a disposition `refuse_ignored_sigchld` refuses, `startable` returns a fault naming
+/// `program` with that function's sentence, because the runner cannot read the child's exit status.
+pub(super) fn startable(program: &OsStr) -> Result<(), Refusal> {
+    refuse_ignored_sigchld()
+        .map_err(|reason| Refusal::fault(text!("`", program, "` is not started: ", reason)))
+}
+
 fn run(
     mut command: Command,
     program: &OsStr,
@@ -152,14 +163,7 @@ fn run(
         })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    if let Err(reason) = refuse_ignored_sigchld() {
-        return Err(Refusal::fault(text!(
-            "`",
-            program,
-            "` is not started: ",
-            reason
-        )));
-    }
+    startable(program)?;
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => return Ok(Ended::Unstarted(error)),
