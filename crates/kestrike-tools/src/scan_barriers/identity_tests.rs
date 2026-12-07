@@ -143,6 +143,20 @@ fn selection_needs_exactly_one_library_test_executable() {
     });
 }
 
+#[test]
+fn select_returns_the_absolute_executable_name() {
+    let scratch = Scratch::new("barrier-select");
+    let path = scratch.0.join("kestrike-0");
+    fs::write(&path, []).unwrap();
+    assert!(path.is_absolute());
+    let name = Text::from_os(path.as_os_str());
+    let quoted = json::text(&Value::String(name.clone()));
+    let line = format!(
+        r#"{{"reason":"compiler-artifact","executable":{quoted},"profile":{{"test":true}},"target":{{"name":"kestrike","kind":["lib"]}}}}"#
+    );
+    assert_eq!(select(&[&line]).unwrap(), name);
+}
+
 fn os(value: &Value) -> std::ffi::OsString {
     let Value::String(text) = value else {
         panic!("not a text: {value:?}")
