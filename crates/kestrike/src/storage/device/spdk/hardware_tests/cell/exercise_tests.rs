@@ -1325,12 +1325,14 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "for first_hit_ms, the first counted hit carries a reading no earlier than check's reading ahead of its request and no later than check's reading at its receipt",
         "for refill_s, check read its clock at the last counted hit and every key whose last ledger line is a fill answers a counted hit",
         "that deadline bounds the admission of a step, and a step admitted ahead of it may complete behind it",
-        "the last start's end record is unreadable; behind a warm or cold open with a pattern record, the last start's owner has ended",
-        "behind a refused open, a clean end record stands, the socket's probe fails or an owner listens and the connect fails",
+        "the last start's end record's contents are unreadable or malformed; behind a warm or cold open with a pattern record, the last start's owner has ended",
+        "behind a refused open, an end record that claims a clean stop stands, the socket's probe fails or an owner listens and the connect fails",
         "no owner answers within the limit, the channel ends or a wait reaches the limit",
         "acknowledges a read or answers a refill with anything but an acknowledgment",
         "a ledger append fails",
-        "fill and check read the pattern record and the last start's end record ahead of the ledger, so each exit behind those reads leaves the ledger as it stood: fill's exit 1 behind a refused open or an ended owner, and check's exit 1 behind an unreadable end record, an ended owner or a clean end record beside a refused open",
+        "fill and check read the pattern record and the last start's end record ahead of the ledger, so each exit behind those reads leaves the ledger as it stood: fill's exit 1 behind a refused open, an ended owner or an end record whose contents are unreadable or malformed, and check's exit 1 behind an end record whose contents are unreadable or malformed, an owner that ended behind a warm or cold open, or an end record that claims a clean stop beside a refused open",
+        "Beside a refused open, a failed end record leaves check going on to the ledger and the probe.",
+        "An end record's name whose entry is no regular file exits 2 ahead of those reads.",
         "A ledger that the reader would refuse is not reached there",
         "A status-0 end record counts toward stop's exit 0 only beside a warm or cold open record of the last start",
         "Where stop ended no unit now and the last start's end record claims no clean stop, stop makes a final scan. In its final scan, stop reads the listed open records up to the first it refuses, including one its read finds gone.",
@@ -1338,10 +1340,10 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "a check of a cut or of a replace finds a pattern line under its open's session",
         "below 160 on a bound volume",
         "or standard output refuses RESULT or CLOCK",
-        "A record that stop reads and refuses ends stop with 1 behind the unit's end and the release: stop reads the names of the start, open, end, tenure, took and ready records, each tenure record, the open record of each ready record, and the last start's start, open and end records",
+        "A record that stop reads and refuses ends stop with 1 behind the unit's end and the release, a refused release included: stop reads the names of the start, open, end, tenure, took and ready records, each tenure record, the open record of each ready record, and the last start's start, open and end records",
         "start refuses a state directory that does not exist with exit 2 and creates none",
         "2 for a unit of the cycle still active or a start or stop of the state directory still running",
-        "start exits 1 too where the units' listing, the start record, the bind, the custody check, the launch or the wait for the open record fails, and where an identity record that start wrote stays behind a failed sync of the state directory; a failed sync behind a standing identity record is a refused state directory, exit 2",
+        "start exits 1 too where the units' listing, the start record, the bind, the custody check, the launch or the wait for the open record fails, where an identity record that start wrote stays behind a failed sync of the state directory, and where the entry at the identity's name is unread behind start's link; a failed sync behind a standing identity record is a refused state directory, exit 2, and so is an identity's name that holds another entry than the one start linked, behind that link or behind a failed sync",
         "its path spelled as its components, with no parent step, no final link",
         "/var/run as spelled and as resolved",
         "An input file (the workload, the manifest, the peer's two files) whose path lies in the state directory or passes through an entry of it is refused with exit 2 by each command that reads it",
@@ -1354,6 +1356,29 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
     ] {
         assert!(unwrapped.contains(sentence), "{sentence}");
     }
+    let words = USAGE.split_whitespace().collect::<Vec<_>>().join(" ");
+    let unnamed = "107 bytes at most; for start, on a file system that gives an unnamed file (O_TMPFILE), with /proc mounted: start links the identity record from such a file and takes its lifecycle lock through /proc/self/fd; a scan of its records";
+    assert!(words.contains(unnamed), "{unnamed}");
+    let scan = format!(
+        "a scan of its records counts each of its entries but its two lock files, cell-lifecycle.lock and bind.lock, and refuses past {}: start, fill and check then exit 2, and stop exits 1 behind the unit's end and the release, a refused release included",
+        super::exercise::SCAN_ENTRIES
+    );
+    assert!(words.contains(&scan), "{scan}");
+    let reserve = format!(
+        "and the release, a refused release included; start, fill and check also exit 2, leaving no record, where the entries and the command's reserve ({} for start, {} for fill, {} for check) pass {}, and start's refusal may leave its lifecycle lock file; the owner refuses",
+        super::exercise::START_RESERVE,
+        super::exercise::FILL_RESERVE,
+        super::exercise::CHECK_RESERVE,
+        super::exercise::SCAN_ENTRIES
+    );
+    assert!(words.contains(&reserve), "{reserve}");
+    let unbounded = format!(
+        "may leave its lifecycle lock file; the owner refuses its entry with the code history where the entries and its reserve of {} (the tenure, took, open, ready and end records, the custody mark, the owner socket, the owner file, its scope record and the release's handoff directory, with a staging name for the tenure record and one for the publishes behind it) pass {budget}, and refuses behind its attach where the entries and the {} of that reserve it has yet to write pass {budget}; its check at its handback that its start is still the last reads the start records with no such bound, so that an owner that stopped cleanly past the bound still clears its custody mark and hands the device back",
+        super::exercise::OWNER_RESERVE,
+        super::exercise::OWNER_REMAINDER,
+        budget = super::exercise::SCAN_ENTRIES
+    );
+    assert!(words.contains(&unbounded), "{unbounded}");
     let unspelled = "failed(\"the test executable's path is unreadable or not UTF-8\")";
     assert_eq!(include_str!("commands.rs").matches(unspelled).count(), 1);
     for name in [
@@ -3942,4 +3967,95 @@ fn a_read_that_ends_in_the_drain_keeps_no_bytes_for_its_discarded_reply() {
         read < idle + length,
         "{read} bytes with a read of {length} bytes in the drain, {idle} with none"
     );
+}
+
+#[test]
+fn an_owner_s_tenure_on_a_stand_in_writes_the_names_its_reserve_lists() {
+    use super::binding::OwnerLock;
+    use super::commands::{announced, end_published, entered, held_last, taken, yielded};
+    use super::exercise::{OWNER_REMAINDER, OWNER_RESERVE};
+    use std::collections::BTreeSet;
+    const BOOT: &str = super::binding::BOOT;
+    let _quiet = super::binding::spawn_quiet();
+    let (scratch, arena) = (Scratch::new(), arena());
+    let mut rig = rig(&arena);
+    let (dir, shape, base) = (scratch.path(), shape(), base(scratch.path()));
+    let start = start_record(&base, 1, BOOT, (1, None, None), true);
+    state::publish(dir, &record_name("start", 1), start.as_bytes()).unwrap();
+    let names = || -> BTreeSet<String> {
+        let entries = std::fs::read_dir(dir).unwrap();
+        let names = entries.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+        names.collect()
+    };
+    let lock = OwnerLock::acquire(dir).unwrap();
+    let before = names();
+    let seen = std::cell::RefCell::new(BTreeSet::new());
+    let note = || seen.borrow_mut().extend(names());
+    let lock = entered(&base, 1, lock).unwrap();
+    note();
+    let (lock, ()) = held_last(&base, 1, (lock, ()), |()| Ok(())).unwrap();
+    taken(dir, 1, BOOT, true).unwrap();
+    note();
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, dir, &shape, &storages, &mut || Ok(()));
+    assert!(announced(&base, 1, &record, "a digest"));
+    note();
+    let mut client = one_fill(dir, key_of(Fate::Once));
+    let requested = || {
+        note();
+        client()
+    };
+    let served = super::exercise::serve(
+        &mut rig,
+        dir,
+        (&shape, SEED),
+        (&base.run, base.cycle),
+        tenure.unwrap(),
+        requested,
+        (|| Some(0), || true, 60),
+    );
+    assert!(served.is_ok(), "{:?}", served.err().map(|cut| cut.what));
+    note();
+    let release = |lock: OwnerLock| -> Result<(), String> {
+        drop(lock);
+        Ok(())
+    };
+    let hold = |_: &Path| panic!("a proven stop holds no process");
+    let custody = (1, Some(BOOT.to_owned()), true);
+    let stopped = super::measure::Stopped::Clean;
+    assert!(yielded(dir, custody, stopped, lock, release, hold));
+    assert_eq!(end_published(&base, 1, Ended::Clean), 0);
+    note();
+    let wrote: Vec<String> = seen.borrow().difference(&before).cloned().collect();
+    let listed = [
+        "cell-end.1",
+        "cell-open.1",
+        "cell-owner",
+        "cell-owner-scope",
+        "cell-ready.1",
+        "cell-tenure.1",
+        "cell-took.1",
+        "cell-unstopped",
+        "owner.sock",
+    ];
+    assert_eq!(
+        wrote, listed,
+        "the names of a tenure whose release is a stand-in"
+    );
+    let left: Vec<String> = names().difference(&before).cloned().collect();
+    let kept = [
+        "cell-end.1",
+        "cell-open.1",
+        "cell-owner",
+        "cell-owner-scope",
+        "cell-ready.1",
+        "cell-tenure.1",
+    ];
+    assert_eq!(left, kept, "the entries a clean tenure leaves");
+    let handed = "let dir = lock.0.state_dir().join(HANDOFF);";
+    let release = include_str!("binding.rs").matches(handed).count();
+    assert_eq!(release, 1, "the release's handoff directory");
+    let behind = wrote.len() - 1 + release + 1;
+    assert_eq!(behind, OWNER_REMAINDER, "behind the attach");
+    assert_eq!(behind + 2, OWNER_RESERVE, "with the tenure record");
 }

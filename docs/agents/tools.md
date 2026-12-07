@@ -268,7 +268,8 @@ The cases of `crates/kestrike-tools/tests/rust_lane/` and of the entries `rust_l
 inline programs, so a case that reaches one fails on a host without the interpreter; the cases start no
 interpreter themselves beyond the inventory helper the next sentence names, and the port of the lane
 script deletes this use.
-The lane script's Rust cases in `crates/kestrike-tools/tests/rust_lane_summary.rs` that take the declared
+The lane script's Rust cases in `crates/kestrike-tools/tests/rust_lane_summary.rs` and
+`crates/kestrike-tools/tests/rust_lane_tsan.rs` that take the declared
 inventory read it through the `-I -B` helper of the `suite_with_selection` cases, and the port of
 `scripts/select-tests.py` deletes this use too.
 The cases of the red-green tool (`children.rs`, `defects.rs`, `directories.rs`, `git_steps.rs`,
@@ -334,7 +335,9 @@ build directory reruns it at the next build, and each generated list asserts at 
 build with `the package moved after its build script ran; remove the build directory`.
 
 The change that makes a tool startable deletes its script and the script's self-test with `git rm`, and
-edits each caller's command text. The same change removes each row of
+edits each caller's command text. Each change that turns a caller's command text from a script to its
+tool is a switch, in the words of the entry of 2026-12-07 on the row files in `docs/DECISIONS.md`. The
+same change removes each row of
 [Rules held twice](#rules-held-twice) that names a file it deletes. A change that deletes a Python file
 deletes the file's row file, `<path>.lines` under `crates/kestrike-tools/tests/python_lines/rows/` for
 the Python file at `<path>`, and touches no other row file. By the row files the case
@@ -470,6 +473,8 @@ the tree, and a port's own script is listed until the change that deletes it.
 | `crates/kestrike-tools/src/tools/weaken_orderings/runner.rs` | `scripts/rust-lane.sh` | The paths the GenMC lane builds from a case's name: the directory `run-<case>` beside the kernel package, which the lane removes and makes, and the evidence files `genmc-<case>.*` and `check-<case>.txt`. `Runner::genmc` in the Rust module holds each name to `is_case_name` of `crates/kestrike-tools/src/genmc/names.rs` before it starts the lane; the lane script takes the name as given. `Runner::genmc` also holds the comparison of roots that the row of `crates/kestrike-tools/src/genmc/evidence.rs` lists. |
 | `crates/kestrike-tools/tests/fis_support/` | `scripts/hardware-lane.py` | The lane stand-in's receipt: the members of the receipt that `run` writes, `ENVELOPE` as `envelope`, the five words of `case_arguments` under that name, the host's `OBSERVED` fields of the platform row's envelope, `git_revision` and `mappings_facts`, and the `after` of an observed event, which the stand-in composes from the log's events as `append` does under `frontier`. |
 | `crates/kestrike-tools/tests/genmc_declaration/` | `scripts/test-judge-genmc.py` | Six cases of the GenMC self-test, each under its name without `test_` and with the same assertions on the same inputs, except two arms of the carriage return case that the Python case alone holds: the count of 2 over a text with a lone carriage return, whose lexer rule `each_case_yields_its_spans` of `crates/kestrike-tools/src/rust_text_tests.rs` holds, and the refusal through the loaded `judge`: `each_case_agrees_with_the_litmus_tests_it_names`, `every_binding_entry_holds_and_each_of_its_mutants_drifts`, `the_cutoff_control_is_the_production_entry_with_the_cutoff_read_first`, `an_unbound_strength_a_wrong_kind_or_a_production_file_outside_the_transcribed_list_drifts`, `a_declared_file_with_a_lone_carriage_return_is_refused_beside_its_line_feed_and_crlf_controls` and `every_declared_check_is_one_live_invocation_of_its_kernel`. The table of binding mutants, `MUTANTS` in the Python file and `mutants.json` of the case directory, whose head names the commit, the blobs and the program that wrote it from the Python table; the text each kind of drift puts into its line, `SYMPTOM` in both; and `mutated` in both. No case compares the two; an edit of a mutant is made in both, committed, and the document is written again by its program from that commit: with `P` the document's `recorder.program`, run `python3 -I -B -X pycache_prefix="$(mktemp -d)" -c "$P" <commit> "$P" > crates/kestrike-tools/tests/genmc_declaration/mutants.json` from the checkout's top. |
+| `crates/kestrike-tools/tests/rust_lane_text.rs` | `scripts/test-rust-lane.py` | The readers of the lane script's measure and TLC allowance, under the same names in both: `measured_run`, the digits of the line `<LANE>_MEASURED_SECONDS=<digits>` with a run of comment lines directly above it, by the pattern `(?m)((?:^#.*\n)+)<LANE>_MEASURED_SECONDS=(\d+)$` (the Python function also returns the comment lines, the Rust one the seconds alone); and `tlc_allowance`, the factor of the line `  allowance=$((<digits> * TLC_MEASURED_SECONDS))` that stands directly above the lines that set the TLC run's limit and pass it to `deadline`, times the TLC measure. No case compares the two copies. |
+| `crates/kestrike-tools/tests/rust_lane_workflows/` | `scripts/test-rust-lane.py` | The workflows' lists and two readers of their text, under the same names in both: `LANES`, the 27 lanes that a workflow step starts, in one order; `AARCH64`, the three jobs of a native AArch64 host with their runner selectors; `HOSTED`, the four jobs of a GitHub-hosted runner; `DEDICATED`, the three jobs of a dedicated host with their runner selectors; `CHECKER_LANES`, `rc11`; `RUNNERS`, the lane `quint` and its job `quint-shard`; `MARGIN_MINUTES`, 10; `workflow_jobs`, which cuts the text behind the first `\njobs:\n` into jobs at each line of two spaces, a name and a colon, each body keeping its indentation and running to the next such line; and `lane_commands`, which maps a lane of `LANES` to the value of the last `run:` line that names it first, a `>-` value read as its deeper lines stripped, blank lines dropped and joined by one space. No case compares the two copies of any of them, `MARGIN_MINUTES` among them. |
 | `crates/kestrike/src/bind/identity.rs` | `crates/kestrike-tools/src/fis_controller/mappings.rs` | The kinds and PCI pairs whose serial is the volume id: the rows of `IDENTITIES` whose serial rule is `VolumeId`, `ebs` and `hdd` on the EBS controller `1d0f:8061`, are the pairs of `VOLUME_ID_BINDINGS` in the reader's module, where the constant stays private. The two agree on the shared table `crates/kestrike/src/bind/volume_id_bindings.json`, which a test of each crate reads: `the_volume_id_rows_are_the_recorded_kinds_and_pci_pairs` in `crates/kestrike/src/bind/kind_tests.rs` compares the rows, as the mappings file spells them, with the table, and `the_admitted_bindings_are_the_binder_s_recorded_volume_id_pairs` in `crates/kestrike-tools/src/fis_controller/mappings_tests.rs` compares the constant with it. |
 
 The checked runs of the ten `*_fixtures.rs` rows under `crates/kestrike-tools/src/tools/` are each compared with the
@@ -777,6 +782,14 @@ variable, judges it; under the interpreter's default limit both give exit 2 at 4
   bytes than the decomposed record names and can refuse a bench target there that no entry admits;
   the tool reads each record's own blob and judges it. Neither side was run: the ground is a read of
   Git 2.50.1's `git.c`, `builtin/rev-parse.c` and `compat/precompose_utf8.c`.
+- On macOS the C library's `regexec` returns an error for a byte sequence that is no character of the
+  locale, and Git reads that error as no match. Under a UTF-8 locale the script's `git grep` then
+  selects no attribute line that holds such bytes behind its keyword: for a tree whose one attribute
+  line is `#[bench] // caf` and the byte 0xE9, in a file a `path` entry covers, the script finds the
+  entry unused, refuses it as `stale-admission` and exits 1, where the tool selects under `LC_ALL=C`,
+  credits the entry and exits 0. Nothing was run on macOS: the ground is a read of the matcher's
+  sources and of Git 2.50.1's `grep.c`. On Linux both exit 0 on that tree, run at commit
+  `76728ebf22bc`.
 - The words behind `is not TOML: `, `is not JSON: ` and `<path>: ` are the tool's: the TOML parser's
   message or the scan's own `a carriage return stands outside a line break`, the JSON reader's reason
   and byte offset or the scan's own `nesting deeper than 992 levels`, and Rust's UTF-8 error. A failed blob read names
