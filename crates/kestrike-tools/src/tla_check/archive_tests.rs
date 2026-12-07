@@ -30,6 +30,11 @@ fn hex(text: &str) -> Vec<u8> {
         text.len().is_multiple_of(2),
         "{text} has an odd count of digits"
     );
+    assert!(
+        text.bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
+        "{text} holds a character outside the lowercase hexadecimal digits"
+    );
     (0..text.len())
         .step_by(2)
         .map(|at| u8::from_str_radix(&text[at..at + 2], 16).expect("a hexadecimal byte"))
@@ -90,7 +95,7 @@ fn every_member_row_gives_its_recorded_bytes_or_class() {
         match &row.result {
             Ok(returned) => assert_eq!(found, Ok(hex(text_of(returned))), "{label}"),
             Err(Raised { class, sentence }) => {
-                let sentence = sentence.clone().unwrap_or_default();
+                let sentence = sentence.clone().expect("a raised row's sentence");
                 match (class.as_str(), &found) {
                     ("BadZipFile", _) => assert_eq!(found, Err(Archive::Bad(sentence)), "{label}"),
                     ("KeyError", _) => {

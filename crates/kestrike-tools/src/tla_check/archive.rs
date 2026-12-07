@@ -113,7 +113,7 @@ fn repr(bytes: &[u8]) -> String {
 /// locator, the directory's bound and its start; every central entry, whichever entry holds the
 /// name, ahead of `Missing`; the member's stated sizes; the local header's offset, its 30 bytes, its
 /// signature, flag bits 5 and 6, the names' bytes outside ASCII, the names' comparison, the overlap
-/// check and flag bit 0; the method; inflation for `DEFLATED`; the truncated-data check; the CRC-32.
+/// check and flag bit 0; the method; inflation for method 8; the truncated-data check; the CRC-32.
 /// The shift is the directory's start in the slice less the start the end record states.
 pub fn member(archive: &[u8], name: &str) -> Result<Vec<u8>, Archive> {
     let location = end_record(archive).ok_or_else(|| bad("File is not a zip file"))?;
@@ -599,7 +599,8 @@ enum Alphabet {
     Data,
 }
 
-/// A canonical Huffman code: `counts[n]` codes of `n` bits, and `symbols` in the order of their codes.
+/// A canonical Huffman code: `counts[n]` codes of `n` bits for `n` from 1 to 15, `counts[0]` the
+/// number of symbols with length zero, and `symbols` in canonical code order.
 struct Code {
     counts: [u16; 16],
     symbols: Vec<u16>,
