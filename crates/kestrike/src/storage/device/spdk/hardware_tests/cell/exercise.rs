@@ -99,7 +99,8 @@ start exits 0 for a warm or cold open, 1 for a refused open or a unit that ended
 a unit of the cycle still active or a start or stop of the state directory still running. start exits 1
 too where the units' listing, the start record, the bind, the custody check, the launch or the wait for the
 open record fails, and where an identity record that start wrote stays behind a failed sync of the state
-directory; a failed sync behind a standing identity record is a refused state directory, exit 2.
+directory; a failed sync behind a standing identity record is a refused state directory, exit 2, and so is
+an identity's name that holds another entry than the one start linked, behind that link or behind a failed sync.
 start exits 1 where the test executable's path is unreadable or not UTF-8.
 Behind a failed launch or wait, start releases the device only
 where its unit never started or is shown ended; else it releases nothing, names the unit and exits 1, and
