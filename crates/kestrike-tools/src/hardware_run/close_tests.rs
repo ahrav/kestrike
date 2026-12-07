@@ -485,21 +485,13 @@ fn controller_answers_and_concurrent_requests() {
         );
         assert!(!token.taken());
     }
-    for (window, reason) in [
-        (0.0, "no answer within 0.0 s"),
-        (
-            3e6,
-            "unavailable: the controller window exceeds the poll limit",
-        ),
-    ] {
-        let other = Token::new(KEY);
-        assert_eq!(
-            invoke(controller(&other, "ack"), window, "contain"),
-            (None, reason.into())
-        );
-        if other.place().join("controller").exists() {
-            assert_controller_reaped(&other);
-        }
+    let other = Token::new(KEY);
+    assert_eq!(
+        invoke(controller(&other, "ack"), 0.0, "contain"),
+        (None, "no answer within 0.0 s".into())
+    );
+    if other.place().join("controller").exists() {
+        assert_controller_reaped(&other);
     }
     let edge = f64::from(i32::MAX) / 1000.0;
     assert_eq!(
@@ -554,24 +546,19 @@ fn drained_pipes_leave_one_status_sample_at_expiry() {
             .spawn()
             .unwrap();
         until(|| held(child.id()).unwrap() == Held::Ended(0));
-        let running = Cell::new(false);
-        let slept = Cell::new(false);
-        let remaining = || {
-            if !running.get() {
-                5.0
-            } else if slept.replace(true) {
-                0.0
-            } else {
-                0.001
-            }
-        };
-        let observed = collect(&mut child, remaining, |pid| {
-            if !running.replace(true) {
-                return Ok(Held::Running);
-            }
-            assert!(slept.get());
-            if ended { held(pid) } else { Ok(Held::Running) }
-        })
+        let awake = Cell::new(false);
+        let observed = collect(
+            &mut child,
+            || if awake.get() { 0.0 } else { 1.0 },
+            |pid| {
+                if awake.get() && ended {
+                    held(pid)
+                } else {
+                    Ok(Held::Running)
+                }
+            },
+            |_| assert!(!awake.replace(true)),
+        )
         .unwrap();
         assert!(
             crate::process::exited_within(&mut child, LIMIT, None)
@@ -597,6 +584,17 @@ fn cleanup_errors_withhold_the_answer_and_preserve_wait_ownership() {
         .unwrap();
     let pid = child.id();
     let guard = Cleanup::new(pid);
+    let children = || fs::read_to_string("/proc/thread-self/children").unwrap();
+    let reserved = children();
+    assert_eq!(reserved.trim(), pid.to_string());
+    let token = Token::new(KEY);
+    refused(
+        controller(&token, "ack"),
+        3e6,
+        "contain",
+        "the controller window exceeds the poll limit",
+    );
+    assert_eq!(children(), reserved);
     let eio = || io::Error::from_raw_os_error(libc::EIO);
     let why = cleanup(
         &mut child,

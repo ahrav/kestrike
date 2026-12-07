@@ -20,7 +20,8 @@ const REAP: Duration = Duration::from_secs(10);
 /// `ask` splits `controller` and runs the command in a new session with `verb` and the JSON
 /// request as trailing arguments. The caller supplies a request within the JSON nesting limit
 /// and reserves the child's wait status until cleanup, including against any-child waits on other
-/// threads. SIGCHLD must keep the child waitable throughout the call.
+/// threads. SIGCHLD must keep the child waitable throughout the call. A controller that splits
+/// to zero words returns `unavailable` before spawn.
 ///
 /// The finite, nonnegative window starts after `spawn` returns successfully. A helper can keep a
 /// pipe open past the leader's exit. A reply carries the signed status and replacement-decoded
@@ -78,7 +79,12 @@ pub fn ask(controller: Text, seconds: f64, verb: Text, request: Object) -> (Opti
         Err(error) => return unavailable(error.to_string()),
     };
     let start = Instant::now();
-    let answer = collect(&mut child, || seconds - start.elapsed().as_secs_f64(), held);
+    let answer = collect(
+        &mut child,
+        || seconds - start.elapsed().as_secs_f64(),
+        held,
+        std::thread::sleep,
+    );
     let observed = held(child.id());
     let cleaned = cleanup(&mut child, observed, kill_controller, |child, limit| {
         process::exited_within(child, limit, None).map(|status| status.is_some())
@@ -151,6 +157,7 @@ pub(super) fn collect(
     child: &mut Child,
     left: impl Fn() -> f64,
     mut status: impl FnMut(u32) -> io::Result<Held>,
+    pause: impl Fn(Duration),
 ) -> io::Result<Option<(i32, Vec<u8>)>> {
     let stdout = OwnedFd::from(child.stdout.take().expect("controller stdout was piped"));
     let stderr = OwnedFd::from(child.stderr.take().expect("controller stderr was piped"));
@@ -170,12 +177,16 @@ pub(super) fn collect(
         if remaining <= 0.0 {
             return Ok(None);
         }
+        if drained {
+            pause(Duration::from_secs_f64(remaining.min(0.001)));
+            continue;
+        }
         let mut fds = pipes.each_ref().map(|pipe| libc::pollfd {
             fd: pipe.as_ref().map_or(-1, AsRawFd::as_raw_fd),
             events: libc::POLLIN,
             revents: 0,
         });
-        let millis = if drained { 1 } else { poll_millis(remaining)? };
+        let millis = poll_millis(remaining)?;
         // SAFETY: both poll entries are initialized and writable until the call returns.
         if unsafe { libc::poll(fds.as_mut_ptr(), 2, millis) } < 0 {
             let error = io::Error::last_os_error();
