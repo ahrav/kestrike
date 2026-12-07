@@ -440,8 +440,12 @@ fn judged(
 /// `read` judges the commits on the first-parent line from `base`, excluded, to `head`,
 /// included, each against its first parent, with every Git child started in `environ`, under
 /// the paths that the exceptions file names in the tree of `base`. It counts the lines of a
-/// commit only where the commit adds or changes a path ending in `.py`, and reads a row file
-/// only for a change of a named path that fails without it. Each child gets an empty
+/// commit only where the commit adds or changes a path ending in `.py`, and reads the row file
+/// of a named Python path only where that path's change fails without it. `read` also judges a
+/// changed row file with [`raised`] when the base exceptions omit its Python path, and every
+/// remaining non-row path whose bytes the commit sets with [`faults`]. For each such path,
+/// `read` reads the whole blob at each revision where the entry is a regular file. Each child
+/// gets an empty
 /// `GIT_GRAFT_FILE` and an empty `GIT_SHALLOW_FILE`, each a path that names no file, so Git
 /// reads each commit's stored parents in a repository with grafts and in a shallow one, and
 /// `--` behind the revisions of each listing keeps a file named as a commit's id out of them.
@@ -451,8 +455,9 @@ fn judged(
 ///
 /// `read` returns a [`Refusal`] for a `base` or `head` that names no single commit, for a `base`
 /// off the first-parent line of `head`, for an exceptions file of another form than
-/// [`named`] reads, for a Git child that does not start or exits with a failure, and for a
-/// reply of another form than its reader takes.
+/// [`named`] reads, for a changed regular file whose blob Git does not give, for a Git child
+/// that does not start or exits with a failure, and for a reply of another form than its reader
+/// takes.
 pub fn read(environ: &Environ, base: &OsStr, head: &OsStr) -> Result<Range, Refusal> {
     let mut stored = environ.clone();
     for name in ["GIT_GRAFT_FILE", "GIT_SHALLOW_FILE"] {

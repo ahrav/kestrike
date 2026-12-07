@@ -173,6 +173,8 @@ failures even when standard error is closed or full.
 
 ## Adding a tool
 
+Add each new script, helper or check as a Rust tool of `crates/kestrike-tools` run through `scripts/tool.sh` or as a test of its crate; [What gets committed](../../AGENTS.md#what-gets-committed) gives the rule for Python and for new shell files, and [the Python rise check](#the-python-rise-check) says what the tool refuses and which changes need an exception that already stands at the base.
+
 A port adds files. The package's `build.rs` lists `crates/kestrike-tools/src/tools/` and
 `crates/kestrike-tools/tests/` whenever Cargo runs it and declares a module for each tool and case entry,
 and each unit test file is declared by its owner, so no tool, case or
@@ -837,9 +839,11 @@ holds no blob at that path names no path. A file there of another form is refuse
 that are no UTF-8 or no JSON, an object that repeats a key, a document that is no array, an entry that
 is no object, that lacks a member, holds another one, or holds one that is no text or a blank text, a
 `path` with an empty, `.` or `..` component, a `path` that an earlier entry names, and a `leaves` of
-another form. The tool compares no date with the day of its run. The case
-`python_rise::exceptions::the_checkout_s_exceptions_file_is_one_the_tool_reads` holds the checkout's
-file to that form and each `path` to a file of the checkout. A commit that adds or changes an entry
+another form or of a day the calendar lacks. The tool compares no date with the day of its run, and an
+entry may name a path that no commit holds yet. The case
+`python_rise::exceptions::the_checkout_s_exceptions_file_is_one_the_tool_reads_and_names_entries_of_the_decisions`
+holds the checkout's file to that form and each `decision` to the opening words of an entry of
+`docs/DECISIONS.md`. A commit that adds or changes an entry
 passes the tool, and [the review policy](../../REVIEW.md#tests-and-evidence) has the reviewer report it.
 
 ### Python files and their row files

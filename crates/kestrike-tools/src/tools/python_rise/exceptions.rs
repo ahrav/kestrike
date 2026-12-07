@@ -13,12 +13,31 @@ pub const EXCEPTIONS: &str = "verification/python-exceptions.json";
 /// file's deletion, and the date by which the file leaves, as `YYYY-MM-DD`.
 pub const MEMBERS: [&str; 5] = ["path", "reason", "decision", "issue", "leaves"];
 
+/// `date` tells whether `text` is a day of the Gregorian calendar as `YYYY-MM-DD`.
 fn date(text: &str) -> bool {
-    let dashed = |(at, byte): (usize, u8)| match at {
+    let digits = |from: usize| text.get(from..from + 2)?.parse::<u32>().ok();
+    let plain = text.bytes().enumerate().all(|(at, byte)| match at {
         4 | 7 => byte == b'-',
         _ => byte.is_ascii_digit(),
+    });
+    let (true, 10, Some(century), Some(year), Some(month), Some(day)) = (
+        plain,
+        text.len(),
+        digits(0),
+        digits(2),
+        digits(5),
+        digits(8),
+    ) else {
+        return false;
     };
-    text.len() == 10 && text.bytes().enumerate().all(dashed)
+    let leap = year % 4 == 0 && (year != 0 || century % 4 == 0);
+    let days = match month {
+        2 => 28 + u32::from(leap),
+        4 | 6 | 9 | 11 => 30,
+        1..=12 => 31,
+        _ => 0,
+    };
+    (1..=days).contains(&day)
 }
 
 /// `named` returns the paths that the entries of the file's bytes `held` name.
@@ -29,7 +48,7 @@ fn date(text: &str) -> bool {
 /// or JSON with a repeated key, for a document that is no array, and for an entry that is no
 /// object, holds another member than [`MEMBERS`], lacks one, holds one that is no text or a
 /// blank text, names a path with an empty, `.` or `..` component, names the path of an earlier
-/// entry, or holds a date of another form.
+/// entry, or holds a date of another form or a day the calendar lacks.
 pub fn named(held: &[u8]) -> Result<BTreeSet<Vec<u8>>, String> {
     let text = std::str::from_utf8(held).map_err(|error| format!("is no UTF-8: {error}"))?;
     let read = json::parse_unique(text).map_err(|error| format!("is no JSON: {error}"))?;

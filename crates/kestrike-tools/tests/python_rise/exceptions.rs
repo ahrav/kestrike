@@ -238,6 +238,19 @@ fn an_exceptions_file_names_the_path_of_each_entry() {
             b"scripts/a.py".to_vec()
         ]
     );
+    for day in [
+        "2028-02-29",
+        "2000-02-29",
+        "2027-12-31",
+        "2027-04-30",
+        "0001-01-01",
+    ] {
+        let mut dated = WHOLE;
+        let value = format!("\"{day}\"");
+        dated[4].1 = &value;
+        let read = named(format!("[{}]", entry(&dated)).as_bytes());
+        assert_eq!(read.map(|paths| paths.len()), Ok(1), "{day}");
+    }
     assert_eq!(
         named(excepting(&["scripts/a.py", "tools/b.sh"]).as_bytes()).map(|paths| paths.len()),
         Ok(2),
@@ -323,7 +336,43 @@ fn an_exceptions_file_of_another_form_is_refused() {
             "entry 0 holds a date of another form than YYYY-MM-DD",
         ),
         (
+            with("leaves", "\"2028-02-30\""),
+            "entry 0 holds a date of another form than YYYY-MM-DD",
+        ),
+        (
             with("leaves", "\"2027-01-31 \""),
+            "entry 0 holds a date of another form than YYYY-MM-DD",
+        ),
+        (
+            with("leaves", "\"2027-02-29\""),
+            "entry 0 holds a date of another form than YYYY-MM-DD",
+        ),
+        (
+            with("leaves", "\"2027-13-01\""),
+            "entry 0 holds a date of another form than YYYY-MM-DD",
+        ),
+        (
+            with("leaves", "\"2027-00-10\""),
+            "entry 0 holds a date of another form than YYYY-MM-DD",
+        ),
+        (
+            with("leaves", "\"2027-04-31\""),
+            "entry 0 holds a date of another form than YYYY-MM-DD",
+        ),
+        (
+            with("leaves", "\"2027-01-00\""),
+            "entry 0 holds a date of another form than YYYY-MM-DD",
+        ),
+        (
+            with("leaves", "\"2100-02-29\""),
+            "entry 0 holds a date of another form than YYYY-MM-DD",
+        ),
+        (
+            with("leaves", "\"2027/01/31\""),
+            "entry 0 holds a date of another form than YYYY-MM-DD",
+        ),
+        (
+            with("leaves", "\"20270131--\""),
             "entry 0 holds a date of another form than YYYY-MM-DD",
         ),
         (twice, "entry 1 names the path of an earlier entry"),
@@ -338,16 +387,32 @@ fn an_exceptions_file_of_another_form_is_refused() {
 }
 
 #[test]
-fn the_checkout_s_exceptions_file_is_one_the_tool_reads() {
+fn the_checkout_s_exceptions_file_is_one_the_tool_reads_and_names_entries_of_the_decisions() {
+    use kestrike_tools::json::{Value, parse};
     let top = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let held = std::fs::read(top.join(EXCEPTIONS)).expect("the exceptions file is read");
-    let paths = named(&held).expect("the exceptions file has the form the tool reads");
-    for path in paths {
-        let path = std::path::Path::new(std::str::from_utf8(&path).expect("a path is UTF-8"));
+    assert_eq!(
+        named(&held).map(|_| ()),
+        Ok(()),
+        "the exceptions file has the form the tool reads"
+    );
+    let decisions =
+        std::fs::read_to_string(top.join("docs/DECISIONS.md")).expect("the decisions are read");
+    let text = String::from_utf8(held).expect("the tool read the file as UTF-8");
+    let Ok(Value::Array(entries)) = parse(&text) else {
+        panic!("the tool read the file as an array");
+    };
+    for entry in entries {
+        let Value::Object(members) = entry else {
+            panic!("the tool read each entry as an object");
+        };
+        let Some(Value::String(decision)) = members.get("decision") else {
+            panic!("the tool read each decision as a text");
+        };
+        let heading = format!("\n- **{decision}");
         assert!(
-            top.join(path).is_file(),
-            "{}: an entry names a file of the checkout",
-            path.display()
+            decisions.contains(&heading),
+            "{heading:?} opens no entry of docs/DECISIONS.md"
         );
     }
 }

@@ -1,1 +1,30 @@
-[]
+[
+  {
+    "path": "scripts/judge-quint.py",
+    "reason": "The Quint judge lists the compiled sources itself in the place of its load of the Kani judge, so that the Kani judge can be deleted first; it leaves with the Quint judge's port.",
+    "decision": "2026-12-07. No change adds a Python file or raises the line count of one",
+    "issue": "#356",
+    "leaves": "2026-12-12"
+  },
+  {
+    "path": "scripts/test-rust-lane.py",
+    "reason": "The lane script's self-test gains the stand-in lines of each switch of a lane's command until it leaves with the lane script's port.",
+    "decision": "2026-12-07. No change adds a Python file or raises the line count of one",
+    "issue": "#356",
+    "leaves": "2026-12-12"
+  },
+  {
+    "path": "scripts/test-verify-receipts.py",
+    "reason": "The verifier's self-test gains the stand-in lines of each switch of the verifier until both leave with the verifier's port.",
+    "decision": "2026-12-07. No change adds a Python file or raises the line count of one",
+    "issue": "#356",
+    "leaves": "2026-12-13"
+  },
+  {
+    "path": "scripts/verify-receipts.py",
+    "reason": "A caller's command turned from a script to its tool adds lines to this verifier, which stays Python until its own port.",
+    "decision": "2026-12-07. No change adds a Python file or raises the line count of one",
+    "issue": "#356",
+    "leaves": "2026-12-13"
+  }
+]
