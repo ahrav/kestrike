@@ -836,6 +836,55 @@ fn a_path_the_kernel_no_longer_follows_into_the_top_makes_the_record_stale() {
     assert_eq!(answer(&top, &top, "d/../../input.rs"), "stale");
 }
 
+/// `fs::canonicalize` steps back over a `..` by the path's text, so it resolves a path whose
+/// `..` stands behind a directory of mode 000, where the kernel refuses the path's status.
+/// `d/../../input.rs`, with `d` such a directory, resolves to an old file above the top: the
+/// record is stale, and fresh once `d` has mode 755. `e` is a link to `sub/deep`, and
+/// `e/../../../side/closed/../../top/jump/f` passes `closed`, a directory of mode 000 beside
+/// the top, then `jump`, a link of the top to a directory outside it: the record is stale with
+/// `jump` as old as the record and with `jump` newer. With `closed` at mode 755 the record is
+/// stale while `jump` is newer and fresh once `jump` is as old as the record. The test checks
+/// mode 000 results only if `fs::metadata` fails for both paths.
+#[test]
+fn a_path_whose_status_the_kernel_refuses_is_placed_by_its_listed_spelling() {
+    let (_scratch, top) = checkout("built-refused", &["a.rs"]);
+    let base = top.parent().expect("the top stands in a directory");
+    written(&base.join("input.rs"), b"", built(0));
+    written(&base.join("outside/f"), b"", built(0));
+    fs::create_dir_all(top.join("sub/deep")).expect("made");
+    let (d, closed) = (top.join("d"), base.join("side/closed"));
+    fs::create_dir(&d).expect("made");
+    fs::create_dir_all(&closed).expect("made");
+    linked("sub/deep", &top.join("e"));
+    linked("../outside", &top.join("jump"));
+    let (above, through) = (
+        "d/../../input.rs",
+        "e/../../../side/closed/../../top/jump/f",
+    );
+    let moded = |mode: u32| {
+        for directory in [&d, &closed] {
+            fs::set_permissions(directory, fs::Permissions::from_mode(mode)).expect("moded");
+        }
+    };
+    moded(0o000);
+    let refused = [above, through].map(|listed| fs::metadata(top.join(listed)).is_err());
+    let resolved = [above, through].map(|listed| fs::canonicalize(top.join(listed)).ok());
+    let old = [above, through].map(|listed| answer(&top, &top, listed));
+    retimed(&top.join("jump"), built(1));
+    let newer = answer(&top, &top, through);
+    moded(0o755);
+    if refused == [true, true] {
+        let beside = fs::canonicalize(base).expect("the base's place");
+        assert_eq!(resolved[0], Some(beside.join("input.rs")));
+        assert_eq!(resolved[1], Some(beside.join("outside/f")));
+        assert_eq!((old, newer), (["stale", "stale"], "stale"));
+    }
+    assert_eq!(answer(&top, &top, above), "fresh");
+    assert_eq!(answer(&top, &top, through), "stale");
+    retimed(&top.join("jump"), built(0));
+    assert_eq!(answer(&top, &top, through), "fresh");
+}
+
 /// The record is stale where a link that an inspected path passes has a later modification
 /// time of its own than the record: the path's last component, a directory of the path, a link
 /// inside another link's target, a link behind another link's absolute target and a link of a

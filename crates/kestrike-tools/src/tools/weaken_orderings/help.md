@@ -703,7 +703,9 @@ every other path whose text, each `..` taken by name from the top, stays
 inside the checkout. A path whose text leaves the checkout is inspected
 where its place, each link followed, stands under the place the top
 leads to; a place is what the C library's `realpath` gives. Where the
-path has no place, it is inspected where the longest leading part of
+path has no place, or a place outside the top's and no status, as a
+path with `..` behind a directory that cannot be searched has, it is
+inspected where the longest leading part of
 the listed path that has a place, the directory of the entry at
 which `check`'s reading of the path's links stopped, or the spelling
 that reading ends with where it reaches the path's end, stands under the

@@ -28,7 +28,8 @@
 //! inspected when its text starts with the crate's source directory or stays under the checkout,
 //! when `Walk::held` or `Walk::overlong` is set, or when [`placed`] returns `true` for it:
 //! `fs::canonicalize` places
-//! the path as listed under the canonical checkout root, or, if canonicalization fails, a
+//! the path as listed under the canonical checkout root, or `fs::metadata` gives the path a status
+//! and `fs::canonicalize` gives it no place, or, where `fs::metadata` fails for the path, a
 //! canonical prefix from the listed path or the walk lies under the root, or its lexically
 //! normalized extension by the remaining names does.
 //! An
@@ -106,8 +107,13 @@ impl Record {
     /// inspected where the lexical normal form of `root.join(path)` lies inside `root`, where
     /// `Walk::held` or `Walk::overlong` is set, or where [`placed`] returns `true`:
     /// `fs::canonicalize` of the path as
-    /// listed first determines whether the canonical path starts with `top`. If canonicalization
-    /// fails, [`placed`] returns `true` for a path that `fs::metadata` gives a status, and else
+    /// listed decides where its place starts with `top`, and where `fs::metadata` also gives
+    /// the path a status. `fs::canonicalize` takes a `..` by the path's text, so it gives a
+    /// place to a path whose `..` stands behind a directory that cannot be searched; where the
+    /// kernel refuses the path's status, that place decides only under `top`. [`placed`]
+    /// returns `true` for a path that `fs::metadata` gives a status and `fs::canonicalize` no
+    /// place. If metadata fails, [`placed`] returns `true` immediately for a canonical path
+    /// under `top`; otherwise it
     /// checks prefixes of the listed path, then prefixes of the walk's stop.
     /// Each check accepts a canonical prefix under `top` or a joined remainder that [`topped`]
     /// places under `top`. `Walk::overlong` is set where [`walked`] stopped because its own
@@ -392,22 +398,29 @@ fn walked(start: &Path, listed: &Path, top: &Path, written: SystemTime) -> Walk 
 }
 
 /// `placed` returns whether `fs::canonicalize` places `asked`, the listed path as spelled from
-/// the top, under `top`. If `fs::canonicalize` gives `asked` no place, `placed` takes the longest
+/// the top, under `top`. When `fs::canonicalize` resolves `asked` outside `top`, `placed`
+/// returns `false` immediately if `fs::metadata(asked)` succeeds. If metadata lookup fails, the
+/// prefix checks determine the result: `fs::canonicalize` steps back over a `..` by the path's
+/// text, so it resolves a path whose `..` stands behind a directory that cannot be searched,
+/// where the kernel refuses the path's status. `placed` checks prefixes when
+/// `fs::metadata(asked)` fails and `fs::canonicalize(asked)` either fails or resolves outside
+/// `top`. If only canonicalization fails, `placed` returns `true` immediately. For the prefix
+/// checks, `placed` takes the longest
 /// prefix of `asked` that it places, and the longest prefix of `Walk::spelled` that it places,
 /// starting at the directory of the entry where the walk stopped or at the whole path. It
 /// returns `true` if either place lies under `top`, or if the lexical normal form of either
 /// place joined with the names behind its prefix does. The joined names require lexical
 /// handling because kernel resolution stops at the first unresolved component. `placed` skips
-/// prefixes longer than `PATH_MAX` bytes. It also returns `true` if `fs::canonicalize` gives
-/// `asked` no place while `fs::metadata` gives it a status. A walk that stopped where its own
+/// prefixes longer than `PATH_MAX` bytes. A walk that stopped where its own
 /// spelling passes the path length limit names no entry the path leads to, so [`Record::read`]
 /// inspects a path whose `Walk::overlong` is set whatever `placed` returns for it.
 fn placed(top: &Path, asked: &Path, walk: &Walk) -> bool {
-    if let Ok(place) = fs::canonicalize(asked) {
-        return place.starts_with(top);
-    }
-    if fs::metadata(asked).is_ok() {
-        return true;
+    let status = fs::metadata(asked).is_ok();
+    match fs::canonicalize(asked) {
+        Ok(place) if place.starts_with(top) => return true,
+        Ok(_) if status => return false,
+        Err(_) if status => return true,
+        _ => {}
     }
     let under = |path: &Path, from: Option<&Path>, rest: &Path| {
         let prefixes = from.into_iter().flat_map(Path::ancestors);
