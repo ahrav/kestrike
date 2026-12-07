@@ -188,7 +188,19 @@ fn score_directories(top: &Path) -> Result<(), Stop> {
     Ok(())
 }
 
-fn checked(options: Options, env: Environ, here: io::Result<PathBuf>) -> Result<Inputs, Stop> {
+/// `checkout` returns the environment of every Git call, which holds the first variable of each name
+/// of `env` and `GIT_NO_REPLACE_OBJECTS=1`, with the invoking directory `here`, the top of its
+/// checkout with its links resolved, and the head commit's object name.
+///
+/// # Errors
+///
+/// `checkout` checks for these errors in order: a set Git repository or index variable, an invoking
+/// directory that cannot be read, an ignored SIGCHLD, an invoking directory outside a Git checkout, a
+/// top that cannot be resolved, and a checkout with no `HEAD` commit.
+pub(super) fn checkout(
+    env: Environ,
+    here: io::Result<PathBuf>,
+) -> Result<(Environ, PathBuf, PathBuf, String), Stop> {
     let mut env = first_of_each(env);
     set(&mut env, "GIT_NO_REPLACE_OBJECTS", OsString::from("1"));
     let overrides: Vec<&str> = REPOSITORY_VARIABLES
@@ -218,6 +230,11 @@ fn checked(options: Options, env: Environ, here: io::Result<PathBuf>) -> Result<
         &["--verify", "HEAD^{commit}"],
         "the checkout names no HEAD commit",
     )?;
+    Ok((env, here, top, head))
+}
+
+fn checked(options: Options, env: Environ, here: io::Result<PathBuf>) -> Result<Inputs, Stop> {
+    let (env, here, top, head) = checkout(env, here)?;
     let plants = load_plants(&env, &top, &head, options.plants())?;
     score_directories(&top)?;
     let lock = lock(&top)?;

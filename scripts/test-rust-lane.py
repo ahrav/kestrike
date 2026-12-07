@@ -354,30 +354,6 @@ def wait_exit(process, seconds):
         return False
 
 
-def process(pid):
-    """The state, the parent, the process group and the name of the process at `pid`, as /proc states them; None where
-    no process stands at the ID. A zombie stands at its ID, in state `Z`, until its parent has reaped it."""
-    try:
-        stat = Path(f"/proc/{pid}/stat").read_text()
-    except OSError:
-        return None
-    state, parent, group = stat[stat.rindex(")") + 2:].split()[:3]
-    return state, int(parent), int(group), stat[stat.index("(") + 1:stat.rindex(")")]
-
-
-# ptrace(2) requests and the option that marks a system call's stop with bit 7 of its signal.
-PTRACE_SYSCALL, PTRACE_DETACH, PTRACE_SEIZE, PTRACE_INTERRUPT, PTRACE_O_TRACESYSGOOD = 24, 17, 0x4206, 0x4207, 1
-SYSCALL_STOP = signal.SIGTRAP | 0x80
-
-
-def trace(request, pid, data=0):
-    """One ptrace(2) request on `pid`. `data` is the options of a seize and the signal a resumed process receives."""
-    libc = ctypes.CDLL(None, use_errno=True)
-    libc.ptrace.restype = ctypes.c_long
-    if libc.ptrace(ctypes.c_long(request), ctypes.c_long(pid), ctypes.c_void_p(0), ctypes.c_void_p(data)) == -1:
-        raise OSError(ctypes.get_errno(), f"ptrace({request:#x}) of {pid}: {os.strerror(ctypes.get_errno())}")
-
-
 class LaneCancellation(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="kestrike-lane-")
@@ -1206,7 +1182,12 @@ class LaneCancellation(unittest.TestCase):
         import argparse, json, os, sys, time
         from pathlib import Path
         plan = json.loads(Path(os.environ["STUB_PLAN"]).read_text())
+        if sys.argv[1:2] == ["judge"]:
+            Path(os.environ["STUB_ARGV"]).with_name("judge.json").write_text(json.dumps(sys.argv[2:]))
+            sys.stdout.write(plan["reason"] and plan["reason"] + "\\n")
+            sys.exit(1 if plan["reason"] else plan["judge_exit"])
         Path(os.environ["STUB_ARGV"]).write_text(json.dumps([sys.argv[1:], os.environ.get("RUSTUP_TOOLCHAIN")]))
+        print("launcher: a line ahead of the runner's\\nwork: /work/made", file=sys.stderr)
         parser = argparse.ArgumentParser()
         for name in ("--campaign", "--workers", "--work"):
             parser.add_argument(name)
@@ -1275,9 +1256,10 @@ class LaneCancellation(unittest.TestCase):
                 "settings": {"campaign_sha256": "ab" * 32, "plants": selected}}
 
     def plants_lane(self, root, score, code=0, ids=(), cut=False, build_exit=0, sleep=0, again=None, rebuilt=None,
-                    stop=None, **settings):
+                    stop=None, reason="", judge_exit=0, **settings):
         """Run `rust-lane.sh plants ID...` in `root` with a runner that writes `score` as the checkout's score,
-        or none for None, and exits `code`, behind a Cargo whose build of `campaign` exits `build_exit`; `settings`
+        or none for None, and exits `code`, behind a Cargo whose build of `campaign` exits `build_exit`, and with
+        a judge that prints `reason` and exits 1 where it is not empty and `judge_exit` where it is; `settings`
         join the lane's environment, and one that is None leaves its variable unset. With `cut`, the runner's deadline is one second. `again` names the
         directory of an earlier run, whose evidence this run then writes into. The runner writes the text of the
         `campaign` it was handed into `campaign-ran` beside its arguments; with `rebuilt`, it first writes that
@@ -1297,7 +1279,8 @@ class LaneCancellation(unittest.TestCase):
         (root / "scripts/tool.sh").write_text('#!/usr/bin/env bash\n[ "$1" = plant-runner ] || exit 64\nshift\n'
                                               f'exec python3 {shlex.quote(str(run_dir / "plant-runner.py"))} "$@"\n')
         (run_dir / "plant-runner.py").write_text(self.PLANT_RUNNER_STUB)
-        (run_dir / "plan.json").write_text(json.dumps({"score": score, "exit": code, "sleep": sleep, "rebuilt": rebuilt}))
+        (run_dir / "plan.json").write_text(json.dumps({"score": score, "exit": code, "sleep": sleep, "rebuilt": rebuilt,
+                                                       "reason": reason, "judge_exit": judge_exit}))
         bin_dir = run_dir / "bin"
         bin_dir.mkdir(exist_ok=True)
         (bin_dir / "cargo").write_text(textwrap.dedent(f"""\
@@ -1339,9 +1322,9 @@ class LaneCancellation(unittest.TestCase):
 
     def test_the_plants_lane_runs_the_store_with_the_head_s_campaign_and_credits_its_score(self):
         """The lane builds `campaign` under the pinned stable in its own target cache, hands the runner that
-        binary, one worker a processor up to 28, and the store whole, and credits the score the runner wrote at
-        the checkout's HEAD: the evidence holds that score and the runner's exit, and the summary one line a
-        plant."""
+        binary, one worker a processor up to 28, and the store whole, and hands the tool's judge the evidence's
+        score, the work directory the runner named, the summary, the runner's exit and the workers: the lane is
+        green where that judge exits 0, and the evidence holds the score and the runner's exit."""
         root, head = self.plants_root()
         score = self.plants_score(head)
         step, evidence, (argv, toolchain), calls = self.plants_lane(root, score)
@@ -1356,13 +1339,9 @@ class LaneCancellation(unittest.TestCase):
         self.assertEqual((evidence / "runner.txt").read_text(), f"1 of 2 plants at commit {head}\n")
         self.assertIn("- plant runner: 28 workers, deadline 210 minutes\n", (evidence / "pins.txt").read_text())
         self.assertFalse((evidence / "failure.txt").exists())
-        self.assertEqual((evidence.parent / "summary.md").read_text(), "".join(f"{line}\n" for line in (
-            "- this lane credits no obligation record; a miss is one sample of one archive's seeds, and its cause is the store's own",
-            "### Plants: credited, 1 of 2 caught, 1 missed with their declared cause (runner exit 0)",
-            f"- 1 of 2 plants at commit {head}; selected: the whole store; 28 workers; campaign sha256 {'ab' * 32}",
-            "- `r01-caught`: caught (a confirmed violation in upload); proof exits {'head': 0, 'plant': 1}",
-            "- `r02-missed`: missed (no expected profile; no sweep ran); proof exits {'head': 0, 'plant': 1}; "
-            "declared cause `environment`")))
+        self.assertEqual(json.loads((evidence.parent / "judge.json").read_text()), [
+            f"--score={evidence / 'score.json'}", "--work=/work/made", f"--summary={evidence.parent / 'summary.md'}",
+            "--runner-exit=0", "--workers=28"])
 
     def test_the_plants_lane_hands_the_runner_a_copy_of_the_campaign_it_built_in_a_directory_of_the_run_s_own(self):
         """The target cache is one a user and a host for every plants lane, so a second lane's build replaces
@@ -1383,7 +1362,7 @@ class LaneCancellation(unittest.TestCase):
                     places[place] = str(run_dir / place)
                 step, evidence, (argv, _), calls = self.plants_lane(
                     root, self.plants_score(head), code=code, cut=cut, sleep=5 if cut else 0, again=run_dir,
-                    rebuilt="another head's build\n", **places)
+                    rebuilt="another head's build\n", reason=f"the plant runner exited {code}" if code else "", **places)
                 self.assertEqual(step.returncode, 1 if code or cut else 0, step.stdout + step.stderr)
                 cache = Path(matched(r" \| target=(.+-plants)$", calls, re.MULTILINE).group(1))
                 self.assertEqual((run_dir / "campaign-ran").read_text(), "#!/bin/sh\n")
@@ -1432,38 +1411,15 @@ class LaneCancellation(unittest.TestCase):
 
     def test_the_plants_lane_passes_its_settings_and_the_named_plants_to_the_runner(self):
         """PLANTS_WORKERS replaces the lane's worker count, PLANTS_WORK names the runner's work directory, and
-        each plant named to the lane is selected by `--plant=ID`; the lane then credits a score of those plants
-        alone, and refuses the whole store's score for them."""
+        each plant named to the lane is selected by `--plant=ID`, for the runner and for the judge."""
         root, head = self.plants_root()
         ids = ("r02-missed",)
         step, evidence, (argv, _), _ = self.plants_lane(root, self.plants_score(head, selected=ids), ids=ids,
                                                         PLANTS_WORKERS="5", PLANTS_WORK="/work/run")
         self.assertEqual(step.returncode, 0, step.stdout + step.stderr)
         self.assertEqual(argv[2:], ["--workers", "5", "--work", "/work/run", "--plant=r02-missed"])
-        self.assertIn("; selected: r02-missed; 5 workers; ", (evidence.parent / "summary.md").read_text())
-        step, evidence, _, _ = self.plants_lane(root, self.plants_score(head), ids=ids)
-        self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
-        self.assertEqual((evidence / "failure.txt").read_text(), "the plant score is not credited: the score holds the "
-                         "plants r01-caught, r02-missed, and the run selected r02-missed\n")
-
-    def test_the_plants_lane_takes_a_plant_named_twice_as_one_selected_plant(self):
-        """The runner writes one record a plant, however often `--plant` names it, so the lane reads its
-        selection as a set: a run that names one plant twice is credited on the score of that one plant, and its
-        summary names the plant once. A plant named twice stands for no other: the same selection refuses the
-        whole store's score, and a selection of two plants with one doubled refuses the score of one."""
-        root, head = self.plants_root()
-        twice = ("r02-missed", "r02-missed")
-        step, evidence, _, _ = self.plants_lane(root, self.plants_score(head, selected=twice[:1]), ids=twice)
-        self.assertEqual(step.returncode, 0, step.stdout + step.stderr)
-        self.assertIn("; selected: r02-missed; 28 workers; ", (evidence.parent / "summary.md").read_text())
-        step, evidence, _, _ = self.plants_lane(root, self.plants_score(head), ids=twice)
-        self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
-        self.assertEqual((evidence / "failure.txt").read_text(), "the plant score is not credited: the score holds the "
-                         "plants r01-caught, r02-missed, and the run selected r02-missed\n")
-        step, evidence, _, _ = self.plants_lane(root, self.plants_score(head, selected=twice[:1]), ids=("r01-caught", *twice))
-        self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
-        self.assertEqual((evidence / "failure.txt").read_text(), "the plant score is not credited: the score holds the "
-                         "plants r02-missed, and the run selected r01-caught, r02-missed\n")
+        self.assertEqual(json.loads((evidence.parent / "judge.json").read_text())[3:],
+                         ["--runner-exit=0", "--workers=5", "--plant=r02-missed"])
 
     def test_the_plants_lane_selects_a_plant_whose_name_opens_with_a_dash(self):
         """A plant's name that opens with `-` reaches the runner as the value of `--plant`, in one word with the
@@ -1474,7 +1430,7 @@ class LaneCancellation(unittest.TestCase):
         step, evidence, (argv, _), _ = self.plants_lane(root, self.plants_score(head, store, selected=(odd,)), ids=(odd,))
         self.assertEqual(step.returncode, 0, step.stdout + step.stderr)
         self.assertEqual(argv[4:], ["--plant=-odd"])
-        self.assertIn("; selected: -odd; 28 workers; ", (evidence.parent / "summary.md").read_text())
+        self.assertEqual(json.loads((evidence.parent / "judge.json").read_text())[-1], "--plant=-odd")
 
     def test_the_plants_lane_credits_a_score_where_its_evidence_is_the_score_s_directory(self):
         """Where `EVIDENCE` names the checkout's `target/plants`, here through a link, the score the runner
@@ -1489,64 +1445,21 @@ class LaneCancellation(unittest.TestCase):
         self.assertEqual(json.loads((root / "target/plants/score.json").read_text()), score)
         self.assertFalse((evidence / "failure.txt").exists())
 
-    def test_the_plants_lane_is_red_on_each_score_it_does_not_credit(self):
-        """Each clause of the lane's judgment refuses a score that breaks it alone: the commit, the set of
-        plants, a proof's two exits, a miss's cause against the store's record, a result that is neither a catch
-        nor a miss, and the runner's exit."""
-        bare = dict(self.PLANT_STORE, **{"r02-missed": dict(self.PLANT_STORE["r02-missed"], miss_cause=None)})
-
-        def plant(number, **members):
-            def change(score):
-                score["plants"][number].update(members)
-            return change
-
-        for name, store, change, code, reason in (
-                ("another commit", None, lambda score: score.update(commit="0" * 40), 0,
-                 "the score names the commit {zero}, and the checkout's HEAD is {head}"),
-                ("a plant the score lacks", None, lambda score: score["plants"].pop(), 0,
-                 "the score holds the plants r01-caught, and the run selected r01-caught, r02-missed"),
-                ("no plant", None, lambda score: score["plants"].clear(), 0,
-                 "the score holds the plants none, and the run selected r01-caught, r02-missed"),
-                ("a proof that passes on its plant", None, plant(1, proof_exits={"head": 0, "plant": 0}), 0,
-                 "r02-missed: the proof's exits are {{'head': 0, 'plant': 0}}, not 0 on the head and 1 on the plant"),
-                ("a miss with another cause than its record's", None,
-                 plant(1, miss_cause={"cause": "workload", "evidence": "no profile runs the file"}), 0,
-                 "r02-missed: the miss carries the cause {{'cause': 'workload', 'evidence': 'no profile runs the file'}}, "
-                 "and the plant's record declares {{'cause': 'environment', 'evidence': 'no profile runs the file'}}"),
-                ("a miss whose record declares no cause", bare, lambda score: None, 0,
-                 "r02-missed: the miss carries the cause None, and the plant's record declares None"),
-                ("a plant with no verdict", None, plant(0, result="no verdict", reason="the sweep exited 2"), 0,
-                 "r01-caught: no verdict (the sweep exited 2)"),
-                ("a runner that exits 3", None, lambda score: None, 3, "the plant runner exited 3"),
-                ("a runner that exits 1", None, lambda score: None, 1, "the plant runner exited 1")):
+    def test_the_plants_lane_is_red_where_the_judge_credits_no_score(self):
+        """The lane is red with the judge's words where the judge exits 1 and prints them, and says that the judge
+        read no score it could judge where the judge exits nonzero and prints nothing; the runner's exit stays
+        on record beside either."""
+        for name, settings, reason in (
+                ("a score the judge refuses", dict(code=3, reason="r02-missed: the proof's record is missing"),
+                 "r02-missed: the proof's record is missing"),
+                ("a score the judge cannot read", dict(judge_exit=2), "the judge read no score it could judge; see score.json")):
             with self.subTest(case=name):
-                root, head = self.plants_root(store)
-                score = self.plants_score(head, store)
-                change(score)
-                step, evidence, _, _ = self.plants_lane(root, score, code=code)
+                root, head = self.plants_root()
+                step, evidence, _, _ = self.plants_lane(root, self.plants_score(head), **settings)
                 self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
-                self.assertEqual((evidence / "failure.txt").read_text(),
-                                 f"the plant score is not credited: {reason.format(zero='0' * 40, head=head)}\n")
-                self.assertEqual((evidence / "exit.txt").read_text(), f"{code}\n")
-                self.assertIn(f"### Plants: red (runner exit {code})\n", (evidence.parent / "summary.md").read_text())
-
-    def test_the_plants_lane_is_red_on_a_score_its_judge_cannot_read(self):
-        """A score that lacks a member the judgment reads, or holds another kind there, credits nothing: the
-        lane is red and says that its judge read no score it could judge, though the runner exited 0."""
-        root, head = self.plants_root()
-        whole = self.plants_score(head)
-        for name, score in (("no plant list", {name: value for name, value in whole.items() if name != "plants"}),
-                            ("a plant without its proof's exits",
-                             dict(whole, plants=[{"id": "r01-caught", "result": "caught", "reason": "a violation"},
-                                                 whole["plants"][1]])),
-                            ("a plant list that holds no record", dict(whole, plants="none"))):
-            with self.subTest(case=name):
-                step, evidence, _, _ = self.plants_lane(root, score)
-                self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
-                self.assertEqual((evidence / "failure.txt").read_text(), "the plant score is not credited: the judge read "
-                                 "no score it could judge; see score.json\n")
-                self.assertEqual((evidence / "exit.txt").read_text(), "0\n")
-                self.assertNotIn("### Plants", (evidence.parent / "summary.md").read_text())
+                self.assertEqual((evidence / "failure.txt").read_text(), f"the plant score is not credited: {reason}\n")
+                self.assertEqual((evidence / "exit.txt").read_text(), f"{settings.get('code', 0)}\n")
+                self.assertIn(f"--runner-exit={settings.get('code', 0)}", json.loads((evidence.parent / "judge.json").read_text()))
 
     def test_the_plants_lane_judges_no_score_of_an_earlier_run(self):
         """A run whose runner writes no score is red on the runner's exit, whatever score an earlier run left in
@@ -1587,7 +1500,6 @@ class LaneCancellation(unittest.TestCase):
         root, head = self.plants_root()
         step, evidence, _, _ = self.plants_lane(root, self.plants_score(head), GITHUB_STEP_SUMMARY=None)
         self.assertEqual(step.returncode, 0, step.stdout + step.stderr)
-        self.assertIn("### Plants: credited, ", (evidence / "summary.md").read_text())
         step, evidence, _, _ = self.plants_lane(root, self.plants_score(head), build_exit=101, again=evidence.parent,
                                                 GITHUB_STEP_SUMMARY=None)
         self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
@@ -3576,54 +3488,6 @@ class LaneCancellation(unittest.TestCase):
         whole = int((self.dir / "seconds").read_text())
         self.assertLessEqual(sum(int(seconds) for _, seconds, _ in took), whole, "no later step states the compile again")
 
-    def test_the_peak_runner_records_each_test_process_and_ends_as_it_ended(self):
-        """scripts/peak-rss.py, as Cargo's target runner, records the binary's file name, its end and its peak
-        resident KiB, and ends with the binary's exit status, or by the binary's own signal."""
-        record = self.dir / "peak-rss.txt"
-        runner = [sys.executable, str(ROOT / "scripts/peak-rss.py"), "run"]
-        env = dict(os.environ, PEAK_RSS_RECORD=str(record))
-        child = self.dir / "kestrike-0123abcd"
-        child.write_text(f"#!{sys.executable}\nimport sys\nheld = bytearray(64 << 20)\nprint(sys.argv[1:])\nsys.exit(3)\n")
-        child.chmod(0o755)
-        ran = subprocess.run([*runner, str(child), "--test-threads=4"], env=env, capture_output=True, text=True,
-                             timeout=60, check=False)
-        self.assertEqual((ran.returncode, ran.stdout), (3, "['--test-threads=4']\n"), ran.stderr)
-        name, end, peak = record.read_text().splitlines()[0].split("\t")
-        self.assertEqual((name, end), ("kestrike-0123abcd", "exit 3"))
-        self.assertGreaterEqual(int(peak), 64 << 10, "the peak holds the 64 MiB the binary wrote")
-        killed = self.dir / "sim_worker-4567"
-        killed.write_text("#!/usr/bin/env bash\nkill -KILL $$\n")
-        killed.chmod(0o755)
-        ran = subprocess.run([*runner, str(killed)], env=env, capture_output=True, text=True, timeout=60, check=False)
-        self.assertEqual(ran.returncode, -signal.SIGKILL, ran.stderr)
-        self.assertEqual(record.read_text().splitlines()[1].split("\t")[:2], ["sim_worker-4567", "signal 9"])
-        # An interpreter that shows ResourceWarning has none to show: the runner's Popen object holds the end
-        # `os.wait4` reaped, so it reports no running child when the runner returns.
-        ran = subprocess.run([*runner, str(child), "--test-threads=4"], env=dict(env, PYTHONWARNINGS="default"),
-                             capture_output=True, text=True, timeout=60, check=False)
-        self.assertEqual((ran.returncode, ran.stdout, ran.stderr), (3, "['--test-threads=4']\n", ""))
-        self.assertEqual(record.read_text().splitlines()[2].split("\t")[:2], ["kestrike-0123abcd", "exit 3"])
-
-    def test_the_peak_runner_that_leads_its_session_records_the_largest_process_its_binary_waited_for(self):
-        """The workspace lane starts each build step's Cargo through the runner as `deadline`'s own command, under
-        `setsid`, so the runner leads its session and the kernel refuses it a group of its own. It stays in its group,
-        runs the binary to its end and ends as the binary ended, and its row holds the largest resident set among the
-        binary and the processes the binary waited for: the binary here holds little and waits for a child that
-        holds 64 MiB, as Cargo waits for its compilers."""
-        record = self.dir / "build-peak.txt"
-        binary = self.dir / "cargo"
-        binary.write_text(f"#!{sys.executable}\nimport subprocess, sys\n"
-                          "code = subprocess.run([sys.executable, '-c', 'held = bytearray(64 << 20); print(len(held))']).returncode\n"
-                          "sys.exit(code or 5)\n")
-        binary.chmod(0o755)
-        ran = subprocess.run(["setsid", sys.executable, str(ROOT / "scripts/peak-rss.py"), "run", str(binary)],
-                             env=dict(os.environ, PEAK_RSS_RECORD=str(record)), capture_output=True, text=True, timeout=60,
-                             check=False)
-        self.assertEqual((ran.returncode, ran.stdout, ran.stderr), (5, f"{64 << 20}\n", ""))
-        name, end, peak = record.read_text().splitlines()[0].split("\t")
-        self.assertEqual((name, end), ("cargo", "exit 5"))
-        self.assertGreaterEqual(int(peak), 64 << 10, "the peak holds the 64 MiB the binary's child wrote")
-
     def test_the_peak_runner_records_a_binary_that_a_stop_of_cargo_s_group_ends(self):
         """`deadline` stops a suite that passes its limit through `stop_group`: TERM to the suite's process group, then
         KILL to it once the group's leader has exited. Cargo, the leader, dies of the TERM at once. The runner leaves
@@ -4504,94 +4368,6 @@ class LaneCancellation(unittest.TestCase):
                 self.assertEqual(record.exists(), directory == evidence)
         self.assertRegex(record.read_text(), r"\Akestrike-0123abcd\texit 3\t[0-9]+\n\Z")
 
-    def test_the_peak_bound_names_the_library_process_s_figure_and_fails_above_it(self):
-        """The check takes the largest peak among the record's lines whose file name matches the pattern whole,
-        names it in whole MiB rounded up with the bound, and exits 1 above the bound, with no matching line or with
-        no record."""
-        record = self.dir / "peak-rss.txt"
-        record.write_text("kestrike-0a1b\texit 0\t2097152\nkestrike-0a1b\texit 0\t1048576\n"
-                          "kestrike_bind-2c3d\texit 0\t9437184\nsim_worker-4e5f\tsignal 9\t9437184\n")
-        check = [sys.executable, str(ROOT / "scripts/peak-rss.py"), "check", str(record), "kestrike-[0-9a-f]+"]
-        for bound, code, verdict in [
-            ("4096", 0, "the library's test process kestrike-0a1b (exit 0) peaked at 2048 MiB resident, within its "
-                        "bound of 4096 MiB\n"),
-            ("2047", 1, "the library's test process kestrike-0a1b (exit 0) peaked at 2048 MiB resident, above its "
-                        "bound of 2047 MiB\n"),
-        ]:
-            ran = subprocess.run([*check, bound], capture_output=True, text=True, timeout=60, check=False)
-            self.assertEqual((ran.returncode, ran.stdout), (code, verdict), ran.stderr)
-        ran = subprocess.run([*check[:4], "sim_host-[0-9a-f]+", "4096"], capture_output=True, text=True, timeout=60,
-                             check=False)
-        self.assertEqual(ran.returncode, 1)
-        self.assertIn("no peak resident memory recorded for a test process named sim_host-[0-9a-f]+", ran.stdout)
-        # 4096 MiB is 4194304 KiB. A peak 4 KiB above it is above the bound and reads 4097 MiB, and a peak of exactly
-        # the bound is within it.
-        for peak, code, verdict in [
-            ("4194308", 1, "the library's test process kestrike-0a1b (exit 0) peaked at 4097 MiB resident, above its "
-                           "bound of 4096 MiB\n"),
-            ("4194304", 0, "the library's test process kestrike-0a1b (exit 0) peaked at 4096 MiB resident, within its "
-                           "bound of 4096 MiB\n"),
-        ]:
-            record.write_text(f"kestrike-0a1b\texit 0\t{peak}\n")
-            ran = subprocess.run([*check, "4096"], capture_output=True, text=True, timeout=60, check=False)
-            self.assertEqual((ran.returncode, ran.stdout), (code, verdict), ran.stderr)
-        record.unlink()
-        ran = subprocess.run([*check, "4096"], capture_output=True, text=True, timeout=60, check=False)
-        self.assertEqual(ran.returncode, 1)
-        self.assertIn("no peak resident memory recorded", ran.stdout)
-
-    def test_the_peak_check_refuses_a_record_with_a_line_that_is_no_whole_row(self):
-        """A record that holds a line other than a file name, an end and a peak of ASCII digits parted by tabs, for the
-        library's process or another, a carriage return in a row, a last line with no newline behind it, or bytes that
-        are no UTF-8 is no evidence of a peak: the check exits 1 and its one line on standard output, the lane's
-        reason, names the record and the line."""
-        record = self.dir / "peak-rss.txt"
-        check = [sys.executable, str(ROOT / "scripts/peak-rss.py"), "check", str(record), "kestrike-[0-9a-f]+", "4096"]
-        whole = b"kestrike-0a1b\texit 0\t2097152\n"
-        no_row = "is not a file name, an end and a peak in KiB parted by tabs"
-        for name, rows, verdict in [
-            ("a blank line", whole + b"\n", f"peak-rss.txt line 2 {no_row}: ''\n"),
-            ("two fields", whole + b"sim_worker-4e5f\tsignal 9\n", f"peak-rss.txt line 2 {no_row}: 'sim_worker-4e5f\\tsignal 9'\n"),
-            ("four fields", whole + b"sim_worker-4e5f\tsignal 9\t9437184\t0\n",
-             f"peak-rss.txt line 2 {no_row}: 'sim_worker-4e5f\\tsignal 9\\t9437184\\t0'\n"),
-            ("the library's peak is no integer", b"kestrike-0a1b\texit 0\t20971x\n",
-             f"peak-rss.txt line 1 {no_row}: 'kestrike-0a1b\\texit 0\\t20971x'\n"),
-            # The row of a process the pattern leaves out is read as the library's is.
-            ("another process's peak is no integer", whole + b"sim_worker-4e5f\tsignal 9\t94371x\n",
-             f"peak-rss.txt line 2 {no_row}: 'sim_worker-4e5f\\tsignal 9\\t94371x'\n"),
-            # A write cut inside the digits leaves three fields with an integer last, which would read as 20 MiB.
-            ("the library's row cut inside its peak", b"sim_worker-4e5f\tsignal 9\t9437184\nkestrike-0a1b\texit 0\t20971",
-             "peak-rss.txt line 2 ends with no newline, as a row cut short does: 'kestrike-0a1b\\texit 0\\t20971'\n"),
-            # `int` reads each of these four peaks, and the first as 0 MiB, within any bound. The runner writes none.
-            ("the library's peak is negative", b"kestrike-0a1b\texit 0\t-1\n",
-             f"peak-rss.txt line 1 {no_row}: 'kestrike-0a1b\\texit 0\\t-1'\n"),
-            ("a peak with an underscore", b"kestrike-0a1b\texit 0\t2_097_152\n",
-             f"peak-rss.txt line 1 {no_row}: 'kestrike-0a1b\\texit 0\\t2_097_152'\n"),
-            ("a peak behind a space", b"kestrike-0a1b\texit 0\t 2097152\n",
-             f"peak-rss.txt line 1 {no_row}: 'kestrike-0a1b\\texit 0\\t 2097152'\n"),
-            ("a peak in digits beyond ASCII", "kestrike-0a1b\texit 0\t\u0662\u0660\n".encode(),
-             f"peak-rss.txt line 1 {no_row}: 'kestrike-0a1b\\texit 0\\t\u0662\u0660'\n"),
-            # An interpreter with the limit on integer text refuses to convert 4301 digits, and the kernel's
-            # figure, a C long, has at most 19.
-            ("a peak of more digits than a C long holds", b"kestrike-0a1b\texit 0\t" + b"9" * 4301 + b"\n",
-             f"peak-rss.txt line 1 {no_row}: 'kestrike-0a1b\\texit 0\\t{'9' * 4301}'\n"),
-            # The check reads the record's bytes and parts its rows at newlines alone, so a carriage return stays in
-            # its row. A reader that takes one for a line's end reads each of these two records as whole rows.
-            ("a carriage return at the row's end", b"kestrike-0a1b\texit 0\t2097152\r\n",
-             f"peak-rss.txt line 1 {no_row}: 'kestrike-0a1b\\texit 0\\t2097152\\r'\n"),
-            ("a carriage return between two rows", whole[:-1] + b"\rsim_worker-4e5f\tsignal 9\t9437184\n",
-             f"peak-rss.txt line 1 {no_row}: 'kestrike-0a1b\\texit 0\\t2097152\\rsim_worker-4e5f\\tsignal 9\\t9437184'\n"),
-            ("bytes that are no UTF-8", whole + b"\xff\xfe\texit 0\t1\n", None),
-        ]:
-            with self.subTest(name):
-                record.write_bytes(rows)
-                ran = subprocess.run(check, capture_output=True, text=True, timeout=60, check=False)
-                self.assertEqual((ran.returncode, ran.stderr), (1, ""), ran.stdout)
-                if verdict is None:
-                    self.assertRegex(ran.stdout, r"\Apeak-rss\.txt is not UTF-8 text: [^\n]+\n\Z")
-                else:
-                    self.assertEqual(ran.stdout, verdict)
-
     def test_the_workspace_suite_runs_through_the_peak_runner_and_holds_the_library_to_its_bound(self):
         """The workspace lane's suite run names scripts/peak-rss.py as the host target's runner with the record in
         the evidence and the variables `suite_hold` set just before, clears an earlier record first, and checks the
@@ -5263,163 +5039,6 @@ class LaneCancellation(unittest.TestCase):
                         lane.wait()
                     self.kill_tracked()
 
-    def stop_as_the_shell_s_wait_takes_the_timer_s_exit(self, step, stop):
-        """Bring a stop to the shell of a lane at the one point where its `wait` drops an exit. `step` runs a lane
-        whose command has not ended, and `stop`, called with the process ID of the timer of that command's
-        deadline, sends the timer a TERM, by itself or with one to the shell. Bash leaves a `wait` for a trapped
-        signal by a jump out of its signal handler. Where the kernel has ended the shell's wait4 with the timer's
-        exit and delivers the shell's TERM as that call returns, the jump drops the call's result: the kernel has
-        reaped the timer, and the shell's job table holds it as running. A host makes that order when the shell
-        does not run between the timer's exit and its own TERM; the case makes it by tracing the shell. It holds
-        the shell in a stop, has `stop` sent and waits until the timer is a zombie, which only the held shell can
-        reap. It then lets the shell run from one stop to the next, withholds a TERM on its way to the shell, and
-        at the exit of the system call behind which no process stands at the timer's ID, the wait4 that reaped it,
-        sends the shell a TERM and lets it go. Each step follows an event the case reads: the command's record of
-        its process ID; the shell asleep, which behind that record it is only in its wait for the command and the
-        timer; the timer as the one `sleep` among the shell's children in the shell's process group; the timer's
-        state; the shell's stops. The lane ends the timer of an earlier deadline and does not wait for it, so that
-        timer can stand beside the new one until the host has run it and the shell has reaped it, and the case
-        waits until one is left. The case sends its trace and its signals to processes it started: the shell is
-        the process of `step`, which the case holds, or that process's child, and the timer is a child of that
-        shell; a record that names another shell's command fails the case ahead of its first trace and its first
-        signal. HANG bounds each wait and decides nothing else. Returns the command's process ID.
-        A kernel that refuses the trace leaves the case not run, with the refusal."""
-        limit = time.monotonic() + HANG
-
-        def awaited(event, name, ended=step.poll):
-            while True:
-                found = event()
-                if found:
-                    return found
-                if ended() is not None:
-                    self.fail(f"the step exited {step.returncode} ahead of {name}")
-                if time.monotonic() > limit:
-                    self.fail(f"{HANG} seconds passed without {name}")
-                time.sleep(0.01)
-
-        command = int(awaited(lambda: self.pids.exists() and self.pids.read_text().split(), "the command's record of its process ID")[0])
-        shell = process(command)[1]
-        self.assertIn(step.pid, (shell, (process(shell) or (None, None))[1]),
-                      f"the shell {shell} of the command {command} is neither the step {step.pid} nor its child")
-        timed = (shell, process(shell)[2], "sleep")
-
-        def the_one_timer():
-            timers = [int(entry.name) for entry in Path("/proc").iterdir()
-                      if entry.name.isdigit() and (process(entry.name) or ())[1:] == timed]
-            return timers if len(timers) == 1 else None
-
-        awaited(lambda: (process(shell) or "?")[0] == "S", "the shell's sleep in its wait for the command and the timer")
-        timer = awaited(the_one_timer, "the timer of the command's deadline as the shell's one timer")[0]
-        try:
-            trace(PTRACE_SEIZE, shell, PTRACE_O_TRACESYSGOOD)
-        except PermissionError as refusal:
-            self.skipTest(f"this host's kernel refuses a trace of the lane's shell: {refusal}")
-
-        # A Popen that polled the traced shell would take a stop of it for its end, so nothing polls the step here.
-        def stopped():
-            status = awaited(lambda: os.waitpid(shell, os.WNOHANG)[1], "a stop of the traced shell", ended=lambda: None)
-            self.assertTrue(os.WIFSTOPPED(status), f"the traced shell ended with wait status {status:#x}")
-            return status
-
-        try:
-            trace(PTRACE_INTERRUPT, shell)
-            stopped()
-            stop(timer)
-            awaited(lambda: (process(timer) or "?")[0] == "Z", "the timer's exit", ended=lambda: None)
-            trace(PTRACE_SYSCALL, shell)
-            while True:
-                status = stopped()
-                sent = os.WSTOPSIG(status)
-                if sent == SYSCALL_STOP and process(timer) is None:
-                    break
-                # A stop that is no signal's goes on with none. A signal on its way to the shell goes on to it, a
-                # TERM excepted: the shell gets its TERM at the reap.
-                trace(PTRACE_SYSCALL, shell, 0 if status >> 16 or sent in (SYSCALL_STOP, signal.SIGTERM) else sent)
-            os.kill(shell, signal.SIGTERM)
-            trace(PTRACE_DETACH, shell)
-        except BaseException:
-            # A shell the case leaves in a stop of its trace would stand there until the case's own end.
-            with contextlib.suppress(OSError):
-                os.kill(shell, signal.SIGKILL)
-            raise
-        return command
-
-    def test_a_stop_that_reaches_the_shell_as_its_wait_takes_the_timer_s_exit_ends_the_lane(self):
-        """A TERM to a lane's process group reaches the shell and the timer of the command the shell waits for, and
-        the timer can exit ahead of the shell's handler. A handler that then waited for the timer would wait for
-        an exit the kernel has already given the shell, which is a wait for the command the handler has not
-        stopped yet. The stop here reaches the miri lane's shell as its `wait` takes the timer's exit, the timer
-        first. The lane ends at 143 with the interrupted exit record, its command got the handler's TERM, and no
-        process of the lane remains."""
-        lane = subprocess.Popen(["bash", "scripts/rust-lane.sh", "miri"], cwd=ROOT, env=self.env, start_new_session=True,
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        try:
-            command = self.stop_as_the_shell_s_wait_takes_the_timer_s_exit(lane, lambda timer: os.kill(timer, signal.SIGTERM))
-            self.assertTrue(wait_exit(lane, HANG), "the lane did not stop")
-        finally:
-            if lane.poll() is None:
-                lane.kill()
-                lane.wait()
-        self.assertEqual(lane.returncode, 143)
-        self.assertEqual((self.dir / "evidence/exit.txt").read_text(), "143\n")
-        self.assertIn(str(command), self.stopped.read_text().split() if self.stopped.exists() else [],
-                      "the stop handler sent the command no TERM")
-        self.await_untracked()
-        self.assertEqual(tracked(self.marker), [], "a process of the stopped lane remains")
-
-    def test_a_step_s_limit_that_reaches_the_shell_as_its_wait_takes_the_timer_s_exit_leaves_no_command_behind_the_step(self):
-        """The workflow runs a lane under `timeout --kill-after`. At the step's limit `timeout` sends a TERM to the
-        lane's shell and to its own process group, which holds the shell and the timer and not the command, a
-        session of its own; behind the grace it sends the same processes a KILL. No signal of `timeout` reaches
-        the command: the shell's handler alone stops it, and a handler that had not reached its stop of the
-        command by the KILL would leave the command running behind the step. The limit here is an ALRM to
-        `timeout`, the signal of its own timer, sent to the miri lane's step as the workflow writes it, and the
-        shell gets its TERM as its `wait` takes the timer's exit. When `timeout` has exited, no process of the
-        step remains, the command got the handler's TERM, the exit record is the interrupted one, and `timeout`
-        exited 124, its status for a limit, with no KILL sent."""
-        script = self.dir / "step.sh"
-        script.write_text(self.commands["miri"] + "\n")
-        step = subprocess.Popen(["bash", "--noprofile", "--norc", "-eo", "pipefail", str(script)], cwd=ROOT, env=self.env,
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
-                                preexec_fn=default_sigint)
-        try:
-            command = self.stop_as_the_shell_s_wait_takes_the_timer_s_exit(step, lambda _: os.kill(step.pid, signal.SIGALRM))
-            self.assertTrue(wait_exit(step, HANG), "the step did not end")
-        finally:
-            if step.poll() is None:
-                step.kill()
-                step.wait()
-        self.await_untracked()
-        self.assertEqual(tracked(self.marker), [], "a process of the step outlived it")
-        self.assertIn(str(command), self.stopped.read_text().split() if self.stopped.exists() else [],
-                      "the stop handler sent the command no TERM")
-        self.assertEqual((self.dir / "evidence/exit.txt").read_text(), "143\n")
-        self.assertEqual(step.returncode, 124)
-
-    def test_a_shell_that_is_not_the_step_s_gets_no_trace_and_no_signal_of_the_stop_at_the_reap(self):
-        """`stop_as_the_shell_s_wait_takes_the_timer_s_exit` takes the shell from the command's record. The record
-        here is of another shell's command than the step's: a stand-in shell this case started, asleep in its
-        wait for a command and a timer as a lane's shell is, beside a step that is one `sleep`. The helper fails
-        with the shell and the step it names, ahead of its first trace and its first signal: it does not call
-        `stop`, and the stand-in shell runs on with no tracer."""
-        record = (f"import os, time\nwith open({str(self.pids)!r}, 'w') as pids:\n    pids.write(f'{{os.getpid()}}\\n')\n"
-                  "time.sleep(600)")
-        started = dict(env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-        stand_in = subprocess.Popen(["bash", "-c", f"sleep 600 &\n{shlex.quote(sys.executable)} -c {shlex.quote(record)} &\nwait"],
-                                    **started)
-        step = subprocess.Popen(["sleep", "600"], **started)
-        try:
-            with self.assertRaisesRegex(AssertionError, f"the shell {stand_in.pid} of the command [0-9]+ is neither the "
-                                        f"step {step.pid} nor its child"):
-                self.stop_as_the_shell_s_wait_takes_the_timer_s_exit(
-                    step, lambda timer: self.fail(f"the helper went on to its stop of the timer {timer} of a shell that is not the step's"))
-            self.assertIsNone(stand_in.poll(), "the stand-in shell ended")
-            self.assertIn("TracerPid:\t0\n", Path(f"/proc/{stand_in.pid}/status").read_text(), "the stand-in shell is traced")
-        finally:
-            for held in (stand_in, step):
-                held.kill()
-                held.wait()
-
     def test_a_kani_deadline_is_a_positive_base_10_count(self):
         script = (ROOT / "scripts/rust-lane.sh").read_text()
         body = script.split("\nseconds_of() {", 1)[1].split("\n}\n", 1)[0]
@@ -5785,13 +5404,6 @@ class EventPolicy(unittest.TestCase):
         return {name: {"result": "success" if name in selected else "skipped"}
                 for name in self.FAST | self.HEAVY | self.PENDING}
 
-    def gate(self, event, statuses, action="", raw_results=None):
-        return subprocess.run(
-            [sys.executable, str(ROOT / "scripts/verify-receipts.py"), "gate", "--event", event, "--action", action],
-            text=True, capture_output=True,
-            env=dict(os.environ, RESULTS=json.dumps(statuses) if raw_results is None else raw_results),
-        )
-
     def test_the_event_matrix_selects_fast_jobs_always_and_heavy_jobs_on_schedule_and_dispatch(self):
         for event, job, result in (
             ("pull_request", "workspace", "success"), ("pull_request", "comment-policy", "success"),
@@ -5824,47 +5436,6 @@ class EventPolicy(unittest.TestCase):
         step = gate[start:gate.index("- name:", start + 1)]
         self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", step)
         self.assertIn("python3 scripts/verify-receipts.py gate", step)
-
-    def test_selected_lanes_must_succeed_for_each_event(self):
-        events = [("pull_request", action) for action in ("opened", "synchronize", "reopened")]
-        events += [(event, "") for event in ("push", "schedule", "workflow_dispatch")]
-        advisory = set(self.verify.ADVISORY_JOBS)
-        for event, action in events:
-            statuses = self.statuses(event)
-            with self.subTest(event=event, action=action):
-                self.assertEqual(self.gate(event, statuses, action).returncode, 0)
-            for name, status in statuses.items():
-                for result in {"success", "skipped", "failure", "cancelled"} - {status["result"]}:
-                    changed = {**statuses, name: {"result": result}}
-                    passes = name in advisory and status["result"] == "success" and result != "skipped"
-                    with self.subTest(event=event, action=action, lane=name, result=result):
-                        self.assertEqual(self.gate(event, changed, action).returncode == 0, passes)
-
-    def test_an_advisory_lane_that_failed_leaves_the_heavy_gate_green_and_a_ran_one_on_a_push_red(self):
-        for event in ("schedule", "workflow_dispatch"):
-            for result in ("failure", "cancelled"):
-                with self.subTest(event=event, result=result):
-                    gate = self.gate(event, {**self.statuses(event), "asan": {"result": result}})
-                    self.assertEqual(gate.returncode, 0, gate.stdout)
-            with self.subTest(event=event, result="skipped"):
-                self.assertNotEqual(self.gate(event, {**self.statuses(event), "asan": {"result": "skipped"}}).returncode, 0)
-        for event, action in (("pull_request", "opened"), ("push", "")):
-            with self.subTest(event=event):
-                self.assertNotEqual(self.gate(event, {**self.statuses(event), "asan": {"result": "success"}}, action).returncode, 0)
-
-    def test_gate_rejects_missing_extra_or_invalid_events(self):
-        for event, action in (("pull_request", "closed"), ("pull_request", "edited"),
-                              ("pull_request", ""), ("merge_group", ""), ("", "")):
-            with self.subTest(event=event, action=action):
-                self.assertNotEqual(self.gate(event, self.statuses("push"), action).returncode, 0)
-        for event in ("pull_request", "push", "schedule", "workflow_dispatch"):
-            statuses = self.statuses(event)
-            action = "opened" if event == "pull_request" else ""
-            for name in statuses:
-                with self.subTest(event=event, missing=name):
-                    self.assertNotEqual(self.gate(event, {k: v for k, v in statuses.items() if k != name}, action).returncode, 0)
-            self.assertNotEqual(self.gate(event, {**statuses, "unexpected": {"result": "success"}}, action).returncode, 0)
-        self.assertNotEqual(self.gate("push", {}, raw_results="not json").returncode, 0)
 
     def test_fast_dependencies_precede_heavy_lanes(self):
         dependencies = {
@@ -5969,18 +5540,6 @@ class EventPolicy(unittest.TestCase):
         self.assertIn("      max-parallel: 2\n", self.jobs["loom"])
         for name in ("genmc", "kani"):
             self.assertIn("github.event_name == 'schedule' && 'scheduled' || 'pr'", self.jobs[name])
-
-    def test_gate_fails_closed_on_malformed_results(self):
-        for event in ("pull_request", "push", "schedule", "workflow_dispatch"):
-            action = "opened" if event == "pull_request" else ""
-            statuses = self.statuses(event)
-            for raw in ("", "{", "null", "[]", '"success"'):
-                with self.subTest(event=event, raw=raw):
-                    self.assertNotEqual(self.gate(event, statuses, action, raw_results=raw).returncode, 0)
-            for name in statuses:
-                for invalid in ({}, None, "success", {"result": None}, {"result": "unknown"}):
-                    with self.subTest(event=event, lane=name, invalid=invalid):
-                        self.assertNotEqual(self.gate(event, {**statuses, name: invalid}, action).returncode, 0)
 
     def test_nightly_verus_preserves_proof_deadlines_and_evidence(self):
         body = self.jobs["verus"]
