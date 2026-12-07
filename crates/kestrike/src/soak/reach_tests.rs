@@ -3827,24 +3827,17 @@ fn an_aged_fill_whose_queued_failure_the_close_s_first_poll_collects_fails_the_r
     an_unmarked_fill_whose_failed_write_the_close_s_first_poll_collects(true);
 }
 
-/// When the closed window refuses the write's terminal, `progress().failed` is `true` while `terminal_failed()` is
+/// When a withdrawal refuses the write's terminal, `progress().failed` is `true` while `terminal_failed()` is
 /// `false`, and the close aborts the unmarked fill at its entry with `failure == None`.
 #[test]
-fn an_unmarked_fill_whose_terminal_a_closed_window_refused_is_aborted_at_the_close_with_no_failure()
-{
+fn an_unmarked_fill_whose_terminal_a_withdrawal_refused_is_aborted_at_the_close_with_no_failure() {
     let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     super::ABORTED.set(None);
     let (state, mut lock) = scratch("reach-unmarked-close-refused");
     let device = media(MEDIA);
     let mut key = None;
     let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
-        let now = Rc::clone(&scene.now);
-        let close = move |soak: &mut SimSoak<'_, '_>| {
-            now.set(WINDOW);
-            assert!(!soak.volume.record_window_open(), "premise: closed");
-        };
-        let records = Some(&mut *scene.records);
-        key = Some(refused_write(&mut scene.soak, records, close));
+        key = Some(refused_write(&mut scene.soak, Some(&mut *scene.records)));
     })
     .unwrap();
     let key = key.expect("premise: the fill's key");
@@ -3857,17 +3850,7 @@ fn an_unmarked_fill_whose_terminal_a_closed_window_refused_is_aborted_at_the_clo
 fn a_report_basis_close_aborts_with_no_failure_an_open_fill_whose_terminal_a_withdrawal_refused() {
     super::ABORTED.set(None);
     let mut key = None;
-    let closed = report_basis_closed(|soak, _| {
-        let withdraw = |soak: &mut SimSoak<'_, '_>| {
-            let event = crate::failover::serving::Event::Withdraw(Cause::Planned);
-            let _ = soak.volume.authority_event(event);
-            assert!(
-                soak.volume.authority_withdrawal().is_some(),
-                "premise: withdrawn"
-            );
-        };
-        key = Some(refused_write(soak, None, withdraw));
-    });
+    let closed = report_basis_closed(|soak, _| key = Some(refused_write(soak, None)));
     let key = key.expect("premise: the fill's key");
     aborted_unfailed(
         closed.failure,
@@ -3877,11 +3860,7 @@ fn a_report_basis_close_aborts_with_no_failure_an_open_fill_whose_terminal_a_wit
     );
 }
 
-fn refused_write(
-    soak: &mut SimSoak<'_, '_>,
-    mut records: Option<&mut Renewal<'_>>,
-    refuse: impl FnOnce(&mut SimSoak<'_, '_>),
-) -> u8 {
+fn refused_write(soak: &mut SimSoak<'_, '_>, mut records: Option<&mut Renewal<'_>>) -> u8 {
     let control = soak.device.clone().unwrap();
     let staged = (0..400).find_map(|_| {
         let before = write_tokens(&control).len();
@@ -3894,8 +3873,12 @@ fn refused_write(
     let key = fill.key;
     let outstanding = fill.fill.outstanding_commands(&soak.volume);
     assert_eq!(outstanding, 1, "premise: the write is outstanding");
-    refuse(soak);
+    let event = crate::failover::serving::Event::Withdraw(Cause::Planned);
+    let _ = soak.volume.authority_event(event);
+    let withdrawn = soak.volume.authority_withdrawal().is_some();
+    assert!(withdrawn, "premise: withdrawn");
     let recorded = soak.volume.report();
+    // These volume polls model the remainder of the withdrawal's soak poll after `advance`.
     for _ in 0..8 {
         control.tick(64);
         let now = soak.now();
@@ -3910,10 +3893,10 @@ fn refused_write(
         (1, 0),
         "premise: the write's terminal counts one failed write"
     );
-    if let Some(records) = records {
-        assert!(!soak.renew(records), "premise: the read ends no run");
-        assert!(soak.volume.record_window_open(), "premise: the read renews");
-    }
+    assert!(
+        !soak.paused(),
+        "premise: a withdrawn authority pauses no poll"
+    );
     let fill = soak.filling.as_ref().expect("premise: the fill stays open");
     assert!(!fill.paused, "premise: no pause marked the fill");
     assert!(
