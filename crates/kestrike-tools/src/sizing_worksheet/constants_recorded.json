@@ -1897,6 +1897,10 @@
         "crate/src/lib.rs",
         "A"
        ],
+       "library": {
+        "refused": "Rust source <root>/crate/src/linked: the entry is a symbolic link to a directory, and the scan of a crate descends directories alone"
+       },
+       "differs": "a directory entry of the crate's scan that is a symbolic link: the script stays out of it and says nothing",
        "script": 2
       }
      ]
