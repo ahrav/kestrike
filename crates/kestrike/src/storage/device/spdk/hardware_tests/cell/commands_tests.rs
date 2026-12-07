@@ -7277,10 +7277,36 @@ fn start_makes_its_binder_ahead_of_any_write_and_hands_its_admitted_record_to_th
         2,
         "{submitted}"
     );
-    for forwarded in [&started, &launched, &submitted] {
-        for read in ["snapshot(", "sha256_of(", "kinded("] {
+    for forwarded in [&made, &started, &launched, &submitted] {
+        for read in [
+            "snapshot(",
+            "sha256_of(",
+            "kinded(",
+            ".loaded(",
+            "admitted_workload(",
+        ] {
             assert!(!forwarded.contains(read), "{read}: {forwarded}");
         }
+    }
+    for forwarded in [&started, &launched, &submitted] {
+        assert!(!forwarded.contains("worded("), "{forwarded}");
+    }
+    assert_eq!(made.matches("worded(").count(), 1, "{made}");
+    assert_eq!(made.matches("workload_sha256").count(), 4, "{made}");
+    made_at("Ok((exercise,manifest,binder,workload_sha256))");
+    made_at("let(exercise,manifest,binder,workload_sha256)=matchread{");
+    let bound = [
+        (
+            &launched,
+            "(exercise,manifest,workload_sha256):(&Exercise,&Manifest,&str),",
+        ),
+        (
+            &submitted,
+            "(base,ordinal,executable,workload_sha256):(&Base,u64,&str,&str),",
+        ),
+    ];
+    for (span, binding) in bound {
+        assert_eq!(span.matches(binding).count(), 1, "{binding}: {span}");
     }
     let worded = body("\nfn worded(");
     for read in [
@@ -7868,8 +7894,8 @@ fn owner_confirmed_on(
     (exit, units.shown.len(), units.stopped)
 }
 
-const DIGEST_LAUNCH: &str = "KESTRIKE_CELL_CASE_DIGEST_LAUNCH";
-const ENDED: &str = "ENDED";
+pub(crate) const DIGEST_LAUNCH: &str = "KESTRIKE_CELL_CASE_DIGEST_LAUNCH";
+pub(crate) const ENDED: &str = "ENDED";
 const ERR_BYTES: u64 = 1 << 20;
 
 fn confirmed_in_child(case: &str, loaded: &str) -> Option<(String, String, String)> {
@@ -7911,28 +7937,27 @@ fn confirmed_in_child_behind(
     let created = created.read(true).write(true).create_new(true);
     let err = created.open(scratch.path().join("err")).unwrap();
     let mut kept = err.try_clone().unwrap();
-    let (ended, out) = child_read(
+    let (status, out) = child_read(
         case,
         |child| {
             child.env(DIGEST_LAUNCH, "1").stderr(err);
         },
         true,
     );
-    assert!(ended.success(), "{case}: {ended}");
     behind(scratch.path());
-    let [ended] = lines_of(&out, ENDED)[..] else {
-        panic!("{case}: one {ENDED} line: {out}")
-    };
-    let ended = ended.to_owned();
     let size = kept.metadata().unwrap().len();
     assert!(size <= ERR_BYTES, "{case}: {size} bytes of error stream");
     let mut err = String::new();
     kept.rewind().unwrap();
     kept.read_to_string(&mut err).unwrap();
-    Some((ended, out, err))
+    assert!(status.success(), "{case}: {status}\n{err}");
+    let [ended] = lines_of(&out, ENDED)[..] else {
+        panic!("{case}: one {ENDED} line: {out}\n{err}")
+    };
+    Some((ended.to_owned(), out, err))
 }
 
-fn lines_of<'o>(out: &'o str, tag: &str) -> Vec<&'o str> {
+pub(crate) fn lines_of<'o>(out: &'o str, tag: &str) -> Vec<&'o str> {
     let prefix = format!("{tag} ");
     let lines = out.lines().filter_map(|line| line.strip_prefix(&prefix));
     lines.collect()

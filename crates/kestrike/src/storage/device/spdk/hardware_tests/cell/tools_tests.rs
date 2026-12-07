@@ -208,6 +208,7 @@ fn launched_alone(id: &str, said: &Path, clock: Clock<'_>) -> Result<(ExitStatus
     let mut launched = Command::new(std::env::current_exe().unwrap());
     launched
         .args(["--exact", id, "--test-threads=1"])
+        .env_remove(super::commands_tests::DIGEST_LAUNCH)
         .stderr(File::create_new(said).unwrap());
     // SAFETY: the closure runs in the forked child ahead of its exec and makes async-signal-safe calls alone: `signal`, the three calls of `masked`, and a read of `errno` where one fails. It allocates nothing and takes no lock. No safe call of `Command` sets a disposition for the started program.
     unsafe { launched.pre_exec(launcher_s_signals) };
@@ -270,6 +271,8 @@ fn a_case_that_runs_a_child_passes_under_a_launcher_s_own_signal_state() {
             ran.unwrap_or_else(|ran| panic!("{id}: {}\n{said}", String::from(ran)));
         let passed = status.success() && printed.contains("test result: ok. 1 passed; 0 failed");
         assert!(passed, "{id}: {status:?}\n{printed}\n{said}");
+        let as_child = super::commands_tests::lines_of(&printed, super::commands_tests::ENDED);
+        assert!(as_child.is_empty(), "{id}: run as its own child\n{printed}");
     }
 }
 
