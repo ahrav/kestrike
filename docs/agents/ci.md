@@ -2517,9 +2517,12 @@ scratch check of this section and the cases' own guards still refuse a
 scratch directory below it, and the cases that make one there fail. A target
 directory with further new directories above it needs those cleared once by
 hand. The lanes have one: `scripts/rust-lane.sh` puts each target directory
-in `$HOME/.cache/kestrike-target`, which Cargo makes with the first build, so
-on a host whose lanes run under a umask of 002, run
-`chmod go-w "$HOME/.cache/kestrike-target"` once after that build.
+in `$HOME/.cache/kestrike-target`, which Cargo makes with the first build,
+and on a host where `$HOME/.cache` did not exist before that build Cargo
+makes that directory too, with the same mode. So on a host whose lanes run
+under a umask of 002, run
+`chmod go-w "$HOME/.cache" "$HOME/.cache/kestrike-target"` once after that
+build.
 
 Apart from the cases of `crates/kestrike-tools/src/plants/child_tests.rs` and
 `crates/kestrike-tools/src/plants/run_tests.rs` that watch for a child's

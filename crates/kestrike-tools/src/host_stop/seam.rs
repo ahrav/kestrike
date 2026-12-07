@@ -6,7 +6,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::launch::{Call, Ended, launch};
-use super::record::{Interrupted, Record, SLICE, left};
+use super::record::{Interrupted, Record, SLICE, left_at};
 
 /// The call, the two clocks and the sleep a command takes as one value.
 pub trait Seam {
@@ -79,7 +79,7 @@ pub fn sleep(record: &mut Record<'_>, length: Duration) -> Result<(), Interrupte
     let end = Instant::now().checked_add(length);
     loop {
         record.read()?;
-        let left = left(end);
+        let left = left_at(end, Instant::now());
         if left.is_zero() {
             return Ok(());
         }

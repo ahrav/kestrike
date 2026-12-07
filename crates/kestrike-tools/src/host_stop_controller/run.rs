@@ -160,11 +160,7 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         if !self.written.is_empty() {
             return Err(Halt::order("a run starts with marks written"));
         }
-        self.cx.record.arm();
-        let read = self.before_injection(package, evidence);
-        let read = self.raised(read);
-        self.cx.record.disarm();
-        let (root, run, roles) = read?;
+        let (root, run, roles) = self.armed(|c| c.before_injection(package, evidence))?;
         let injection = beside(&root, "injection");
         self.cx.record.hold();
         if let Err(error) = self.cx.files.mkdir(&injection) {
@@ -385,11 +381,7 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
     /// `run` starts before making `injection/` ends with the roles' write, and `stopped.json` is
     /// written unarmed.
     fn inject(&mut self, root: &Path, run: &Run, roles: &Value) -> Result<u8, Halt> {
-        self.cx.record.arm();
-        let observed = self.observed(root, run, roles);
-        let observed = self.raised(observed);
-        self.cx.record.disarm();
-        let stopped = observed?;
+        let stopped = self.armed(|c| c.observed(root, run, roles))?;
         self.mark("stopped", &stopped)?;
         let end = exact(member(member_object(run.package(), "run"), "end"))
             .expect("the package check admitted the run window's end");

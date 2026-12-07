@@ -53,10 +53,10 @@ fn read_document_with(path: &Path, form: Form, load: Load<'_>) -> Result<(Value,
 /// `ObligationIds` is the set of a catalog's record ids. Two ids are one member where
 /// [`python::same`] holds: `1`, `1.0` and `true` are one member, and so are two NaN.
 /// Set equality ignores catalog order and compares by membership, so a caller compares two sets
-/// through [`ObligationIds::contains`] in both directions. Building the set compares each id with every
-/// member kept before it, and [`ObligationIds::contains`] compares the value with each member until one
-/// matches, so the work for a catalog of `n` distinct ids grows as `n` squared; the caller names a
-/// catalog it trusts.
+/// through [`ObligationIds::contains`] in both directions. Building the set compares each id with the
+/// members kept before it until one matches, and [`ObligationIds::contains`] compares the value with
+/// each member until one matches, so the work for a catalog of `n` distinct ids grows as `n` squared; the
+/// caller names a catalog it trusts.
 #[derive(Clone, Debug)]
 pub struct ObligationIds(Vec<Value>);
 

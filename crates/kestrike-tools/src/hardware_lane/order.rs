@@ -523,12 +523,12 @@ fn chains(profile: &Object, events: &Events<'_>, inputs: &Inputs<'_>) -> Result<
     for chain in iterated_at(conjunction, "the profile's `conjunction`")?.iter() {
         let mut position = Integer::from(0_u64);
         for entry in iterated_at(chain, "a chain of the profile's `conjunction`")?.iter() {
-            let Value::String(entry) = entry else {
-                return Err(shaped(
+            let entry = shape::string(entry).map_err(|fault| {
+                shaped(
                     &text!("an entry of a chain of the profile's `conjunction`"),
-                    &Fault::Text(kind(entry)),
-                ));
-            };
+                    &fault,
+                )
+            })?;
             let (role, wanted) = cut(entry, ':');
             let (name, detail) = cut(&wanted, ' ');
             let recorded = inputs
