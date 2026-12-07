@@ -15,8 +15,10 @@
 use std::cell::Cell;
 use std::fs;
 use std::path::Path;
+use std::process::{Command, Stdio};
 use std::sync::LazyLock;
 use std::thread;
+use std::time::Duration;
 
 use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::process::Interrupt;
@@ -29,7 +31,9 @@ use super::fixture::{self, FALLBACK, State};
 use super::recorded::{array, object, string};
 use super::standins::raw;
 use super::support::{Carried, ends, names_in, watched_by};
-use crate::restart::executable;
+use crate::pre_push_checks::push::fresh;
+use crate::restart::{bounded, executable};
+use crate::scratch_support::scratch_root;
 
 static DOCUMENT: LazyLock<Object> = LazyLock::new(|| {
     let text = include_str!("../../src/test_run/command_recorded.json");
@@ -537,4 +541,147 @@ fn each_row_stands_in_one_case() {
     let mut recorded: Vec<String> = rows().map(|row| string(row.get("name"))).collect();
     recorded.sort_unstable();
     assert_eq!(named, recorded);
+}
+
+const LIMIT: Duration = Duration::from_secs(300);
+
+const TOOL: &str = env!("CARGO_BIN_EXE_kestrike-tools");
+
+/// When the tool receives SIGHUP during a hung attempt, the row specifies these outcomes:
+/// exit 5, `interruption: interrupted by signal 1`, the record saved and the attempt's group stopped.
+/// The case waits for the attempt's leader and its grandchild before it sends SIGHUP to the tool.
+#[test]
+fn a_hangup_sent_to_the_tool_stops_the_attempt_and_ends_with_code_5() {
+    let row = row_named("a hangup stops the attempt and keeps its record");
+    let run = object(array(row.get("runs")).first());
+    let (state, digest) = state_of(row);
+    let expected = Expected::of(&state, run, &digest);
+    expected.answers();
+    let mut command = Command::new(TOOL);
+    command
+        .arg(&state.path)
+        .arg("reproduce-test")
+        .args(words(run.get("argv")).iter().map(|word| state.marked(word)))
+        .env_clear()
+        .envs(state.environ(run.get("environment")))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let child = command.spawn().expect("the tool starts");
+    let unrecorded = Interrupt::new();
+    let (leader, grandchild, _) = watched_by(&state.path, &unrecorded, libc::SIGHUP, &ATTEMPTS);
+    let pid = libc::pid_t::try_from(child.id()).expect("a process ID fits pid_t");
+    // SAFETY: `kill` takes two integers and touches no memory; `child` is this case's own child,
+    // unreaped until `wait_with_output` below, so `pid` names it.
+    assert_eq!(
+        unsafe { libc::kill(pid, libc::SIGHUP) },
+        0,
+        "SIGHUP is sent"
+    );
+    let output = child.wait_with_output().expect("the tool ends");
+    assert_eq!(output.status.code(), Some(i32::from(expected.exit())));
+    let shown = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    assert_eq!(shown(&output.stdout), expected.member("stdout"));
+    assert_eq!(shown(&output.stderr), expected.member("stderr"));
+    assert!(leader.ended(), "the attempt has ended");
+    assert!(ends(&grandchild), "the attempt's grandchild is gone");
+}
+
+fn lock_rows() -> impl Iterator<Item = &'static Object> {
+    array(DOCUMENT.get("locks"))
+        .iter()
+        .map(|row| object(Some(row)))
+}
+
+/// The tool uses the test runner's Cargo. Where the package's `Cargo.lock` is absent or names
+/// another version, `cargo metadata --locked` rejects the tree and the tool exits 2, whereas the
+/// script lets Cargo write the lock and then builds and runs the test. A third tree with a lock that
+/// satisfies its manifest is the control, which the tool runs to exit 0.
+#[test]
+fn a_tree_whose_lock_is_absent_or_stale_ends_as_rejected_input() {
+    let cargo = std::env::var_os("CARGO").expect("Cargo names itself to the cases");
+    let mut seen = 0;
+    for row in lock_rows() {
+        let name = string(row.get("name"));
+        let twin = object(row.get("library"));
+        let recorded_run = object(row.get("run"));
+        assert_eq!(
+            recorded_run.get("exit"),
+            Some(&Value::Integer(0u64.into())),
+            "{name}: the script"
+        );
+        let tree = fresh(scratch_root(), "reproduce-lock-");
+        let (exit, stdout, stderr) = locked_start(row, &tree, &cargo);
+        let marked = |key: &str| string(twin.get(key)).replace("<tree>", path_text(&tree));
+        assert_eq!(exit, Some(2), "{name}: {stdout}{stderr}");
+        assert_eq!(stdout, marked("stdout"), "{name}");
+        assert_eq!(stderr, marked("stderr"), "{name}");
+        let dir = tree.join("artifacts").join(string(twin.get("dir")));
+        assert_eq!(names_in(&dir), words(twin.get("files")), "{name}");
+        let refusal = fs::read_to_string(dir.join("metadata.stderr")).expect("metadata.stderr");
+        assert!(refusal.contains("--locked"), "{name}: {refusal}");
+        fs::remove_dir_all(&tree).expect("the tree is removed");
+        seen += 1;
+    }
+    assert_eq!(seen, 2, "one row for each state of the lock");
+    let tree = fresh(scratch_root(), "reproduce-lock-");
+    let row = lock_rows().next().expect("a lock row");
+    let lock = "version = 4\n\n[[package]]\nname = \"lockless\"\nversion = \"0.1.0\"\n";
+    fs::write(tree.join("Cargo.lock"), lock).expect("the lock is written");
+    let (exit, stdout, _) = locked_start(row, &tree, &cargo);
+    assert_eq!(
+        (exit, stdout.as_str()),
+        (Some(0), "not reproduced in 1 attempts\n")
+    );
+    fs::remove_dir_all(&tree).expect("the tree is removed");
+}
+
+fn path_text(path: &Path) -> &str {
+    path.to_str().expect("the scratch path is UTF-8")
+}
+
+/// `locked_start` writes the row's package into `tree`, with the row's lock where it names one, and
+/// starts the built tool in `tree` with `scratch_root()` as the ceiling of Git's search for a
+/// repository.
+fn locked_start(
+    row: &Object,
+    tree: &Path,
+    cargo: &std::ffi::OsStr,
+) -> (Option<i32>, String, String) {
+    fs::create_dir(tree.join("src")).expect("the source directory is made");
+    fs::write(tree.join("Cargo.toml"), string(row.get("manifest"))).expect("the manifest");
+    fs::write(tree.join("src/lib.rs"), string(row.get("source"))).expect("the source");
+    if let Some(Value::String(lock)) = row.get("lock") {
+        fs::write(tree.join("Cargo.lock"), lock.to_string()).expect("the lock is written");
+    }
+    let mut command = Command::new(TOOL);
+    command
+        .arg(tree)
+        .arg("reproduce-test")
+        .args([
+            "--package",
+            "lockless",
+            "--target",
+            "lib",
+            "--test",
+            "passes",
+        ])
+        .args(["--attempts", "1", "--run-id", "lock", "--lane", "nightly"])
+        .arg("--artifacts")
+        .arg(tree.join("artifacts"))
+        .arg("--cargo")
+        .arg(cargo)
+        .current_dir(tree)
+        .env("CARGO_TARGET_DIR", tree.join("target"))
+        .env("GIT_CEILING_DIRECTORIES", scratch_root())
+        .env_remove("GITHUB_RUN_ID")
+        .env_remove("GITHUB_RUN_ATTEMPT")
+        .stdin(Stdio::null());
+    let output = bounded(command, LIMIT);
+    let shown = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    (
+        output.status.code(),
+        shown(&output.stdout),
+        shown(&output.stderr),
+    )
 }
