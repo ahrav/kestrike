@@ -1336,8 +1336,7 @@ fn the_owner_s_input_check_on_low_cpus() {
     );
     std::fs::remove_file(state.join("cell-ready.1")).unwrap();
     let lock = OwnerLock::acquire(&state).unwrap();
-    entered(&base, 1, &lock).unwrap();
-    drop(lock);
+    drop(entered(&base, 1, lock).unwrap());
     assert_eq!(owner(&vars), (2, 0), "an ordinal whose owner has run");
 }
 
@@ -2048,7 +2047,7 @@ fn an_owner_past_the_scan_budget_clears_its_mark_and_hands_back_unless_a_later_s
     assert!(custody_held(dir, BOOT), "a later start keeps the mark");
     assert!(dir.join(record_name("took", 1)).exists());
     let lock = OwnerLock::acquire(dir).unwrap();
-    let unentered = entered(&base(dir), 2, &lock).unwrap_err();
+    let unentered = entered(&base(dir), 2, lock).unwrap_err();
     assert_eq!(unentered.code, "history", "the owner's entry");
     assert!(!dir.join(record_name("tenure", 2)).exists());
 }
@@ -2912,8 +2911,11 @@ fn the_owner_of_the_last_start_enters_once() {
     let (dir, base) = (scratch.path(), base(scratch.path()));
     started(dir, 1);
     started(dir, 2);
-    let lock = OwnerLock::acquire(dir).unwrap();
-    let code = |ordinal| entered(&base, ordinal, &lock).map_err(|refused| refused.code);
+    let code = |ordinal| {
+        let lock = OwnerLock::acquire(dir).unwrap();
+        let entry = entered(&base, ordinal, lock);
+        entry.map(drop).map_err(|refused| refused.code)
+    };
     assert_eq!(code(1), Err("superseded".to_owned()));
     assert!(!dir.join("cell-tenure.1").exists());
     assert_eq!(code(2), Ok(()));
@@ -3980,6 +3982,283 @@ pub(crate) fn child_of(
         .0
 }
 
+const STALL_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
+
+fn stalled<L>(
+    case: &str,
+    (name, root): (&str, &Path),
+    take: impl Fn() -> std::io::Result<L>,
+) -> (String, std::process::ExitStatus) {
+    use std::io::{Read, Write};
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+    struct Ended(std::process::Child);
+    impl Drop for Ended {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    assert_eq!(super::tools::children_awaited(), Ok(()));
+    let (mut pipe, out) = std::io::pipe().unwrap();
+    let again = format!("/proc/self/fd/{}", out.as_raw_fd());
+    let mut filling = std::fs::OpenOptions::new();
+    let mut filling = (filling.write(true).custom_flags(libc::O_NONBLOCK))
+        .open(again)
+        .unwrap();
+    let fill = |filling: &mut std::fs::File| {
+        let mut wrote = 0;
+        for block in [&[0u8; 4096][..], &[0u8]] {
+            loop {
+                match filling.write(block) {
+                    Ok(some) => wrote += some,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
+                    Err(error) => panic!("{case}: the pipe's filling: {:?}", error.kind()),
+                }
+            }
+        }
+        wrote
+    };
+    let filler = fill(&mut filling);
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command.args(["--exact", case, "--nocapture", "--test-threads=1"]);
+    command.env(name, root).stdin(Stdio::null()).stderr(out);
+    let quiet = super::binding::spawn_quiet();
+    let spawned = command.stdout(Stdio::null()).spawn();
+    drop(quiet);
+    drop(command);
+    let mut child = Ended(spawned.unwrap());
+    let running = |child: &mut Ended, what: &str| {
+        let ended = child.0.try_wait().unwrap();
+        assert_eq!(ended, None, "{case}: the child ended {what}");
+    };
+    let began = Instant::now();
+    while !root.join("held").exists() {
+        running(&mut child, "ahead of its lock");
+        let waited = began.elapsed() < Duration::from_secs(CHILD_LIMIT_S);
+        assert!(waited, "{case}: the child took no lock");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let began = Instant::now();
+    let lock = loop {
+        match take() {
+            Ok(lock) => break lock,
+            Err(error) => assert!(
+                began.elapsed() < STALL_LIMIT,
+                "{case}: the lock stays held while the diagnostic's write is blocked: {:?}",
+                error.kind()
+            ),
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    running(
+        &mut child,
+        "with its lock free and its diagnostic unwritten",
+    );
+    let returned = root.join("ended").exists();
+    assert!(!returned, "{case}: the refusal returned past a full pipe");
+    assert_eq!(fill(&mut filling), 0, "{case}: the pipe stayed full");
+    drop((lock, filling));
+    let (sent, text) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut read = Vec::new();
+        let _ = sent.send(pipe.read_to_end(&mut read).map(|_| read));
+    });
+    let text = text.recv_timeout(Duration::from_secs(CHILD_LIMIT_S));
+    let text = text.expect("the child's stream ends").unwrap();
+    let mut clock = super::measure::clock_us;
+    let limit = clock().unwrap() + CHILD_LIMIT_S * 1_000_000;
+    let ended = super::units::reaped(&mut child.0, case, (&mut clock, limit), &mut || Ok(()));
+    let ended = ended.unwrap_or_else(|ran| panic!("{}", String::from(ran)));
+    let (filled, text) = text.split_at(filler);
+    assert!(filled.iter().all(|byte| *byte == 0), "{case}: the filler");
+    (String::from_utf8(text.to_vec()).unwrap(), ended)
+}
+
+fn counted(dir: &Path) -> usize {
+    let lock = |name: std::ffi::OsString| name == super::exercise::OWNER_LOCK || name == LIFECYCLE;
+    let entries = std::fs::read_dir(dir).unwrap();
+    (entries.filter(|entry| !lock(entry.as_ref().unwrap().file_name()))).count()
+}
+
+fn filled_to(dir: &Path, entries: usize) {
+    for entry in counted(dir)..entries {
+        std::fs::File::create_new(dir.join(format!("foreign-{entry}"))).unwrap();
+    }
+    assert_eq!(counted(dir), entries);
+}
+
+fn written(dir: &Path) -> Vec<String> {
+    let names = std::fs::read_dir(dir).unwrap();
+    let names = names.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+    let mut names: Vec<String> = names.filter(|name| !name.starts_with("foreign-")).collect();
+    names.sort();
+    names
+}
+
+fn launch_vars(root: &Path) -> HashMap<String, String> {
+    let mut vars = vars(&root.join("state"));
+    for (short, name) in [("WORKLOAD", "workload.json"), ("WC_MANIFEST", "wc")] {
+        let path = root.join("inputs").join(name).to_str().unwrap().to_owned();
+        vars.insert(format!("KESTRIKE_CELL_{short}"), path);
+    }
+    vars
+}
+
+struct Marking(std::path::PathBuf);
+
+impl Units for Marking {
+    fn active(&mut self, _: &str, _: u64) -> Result<Vec<Live>, String> {
+        super::owner_tests::put(&self.0, b"").unwrap();
+        Ok(Vec::new())
+    }
+
+    fn stop(&mut self, _: &str, _: u64) -> Result<Stopped, String> {
+        panic!("a refused start stopped a unit")
+    }
+}
+
+impl super::units::Runner for Marking {
+    fn run(&mut self, _: &[String]) -> Result<(), Unlaunched> {
+        panic!("a refused start launched a unit")
+    }
+
+    fn deadline(&self) -> Result<u64, String> {
+        panic!("a refused start asked for its unit's deadline")
+    }
+
+    fn shows(&mut self, _: &str, _: &Path, _: u64) -> Result<bool, String> {
+        panic!("a refused start asked for its unit")
+    }
+}
+
+#[test]
+fn a_start_refused_for_its_reserve_frees_the_lifecycle_lock_ahead_of_a_stalled_diagnostic() {
+    use super::binding::{Binder, Host, INSTANCE, Manifest};
+    use super::exercise::{SCAN_ENTRIES, START_RESERVE, USAGE};
+    const ROOT: &str = "KESTRIKE_CELL_CASE_STALLED_START";
+    if let Some(root) = std::env::var_os(ROOT) {
+        let root = Path::new(&root);
+        let vars = launch_vars(root);
+        let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
+        let exercise = Exercise::read(&var).unwrap();
+        let manifest = Manifest::read(&exercise.base.wc_manifest, euid()).unwrap();
+        let host = Host::rooted(&root.join("host"), INSTANCE, BOOT);
+        let binder = Binder::new(host.clone(), exercise.base.state.clone());
+        let mut units = Marking(root.join("held"));
+        let clocks = ((Some(1), None, None), true);
+        let inputs = (&exercise, &manifest);
+        let caller = (euid(), &host);
+        let exit = super::commands::launched(&var, &binder, inputs, &mut units, clocks, caller);
+        super::owner_tests::put(&root.join("ended"), exit.to_string().as_bytes()).unwrap();
+        return;
+    }
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::cell::commands_tests::",
+        "a_start_refused_for_its_reserve_frees_the_lifecycle_lock_ahead_of_a_stalled_diagnostic",
+    );
+    let (scratch, _) = launchable();
+    let (root, state) = (scratch.path(), scratch.path().join("state"));
+    filled_to(&state, SCAN_ENTRIES - START_RESERVE + 1);
+    let (text, ended) = stalled(case, (ROOT, root), || lifecycle(&state));
+    let reason = format!(
+        "the state directory: QuotaExceeded; start reserves {START_RESERVE} of the scan's {SCAN_ENTRIES} entries"
+    );
+    assert_eq!(text, format!("cell: {reason}\n{USAGE}\n"));
+    let exit = std::fs::read_to_string(root.join("ended"));
+    assert_eq!(exit.as_deref().ok(), Some("2"), "the child's end: {ended}");
+    assert!(ended.success(), "{ended}");
+    assert_eq!(written(&state), [LIFECYCLE], "no admission and no record");
+    assert_eq!(counted(&state), SCAN_ENTRIES - START_RESERVE + 1);
+}
+
+#[test]
+fn an_owner_refused_at_its_entry_frees_the_owner_lock_ahead_of_a_stalled_diagnostic() {
+    use super::exercise::{OWNER_LOCK, OWNER_RESERVE, SCAN_ENTRIES};
+    const ROOT: &str = "KESTRIKE_CELL_CASE_STALLED_ENTRY";
+    if let Some(root) = std::env::var_os(ROOT) {
+        let (root, dir) = (Path::new(&root), Path::new(&root).join("state"));
+        let lock = OwnerLock::acquire(&dir).unwrap();
+        super::owner_tests::put(&root.join("held"), b"").unwrap();
+        let entry = entered(&base(&dir), 1, lock);
+        let code = entry.map(drop).map_err(|refused| refused.code);
+        super::owner_tests::put(&root.join("ended"), format!("{code:?}").as_bytes()).unwrap();
+        return;
+    }
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::cell::commands_tests::",
+        "an_owner_refused_at_its_entry_frees_the_owner_lock_ahead_of_a_stalled_diagnostic",
+    );
+    let scratch = Scratch::new();
+    let (root, state) = (scratch.path(), scratch.path().join("state"));
+    std::fs::create_dir(&state).unwrap();
+    started(&state, 1);
+    filled_to(&state, SCAN_ENTRIES - OWNER_RESERVE + 1);
+    let (text, ended) = stalled(case, (ROOT, root), || OwnerLock::acquire(&state));
+    let reason = format!(
+        "the state directory: QuotaExceeded; the owner reserves {OWNER_RESERVE} of the scan's {SCAN_ENTRIES} entries"
+    );
+    assert_eq!(text, format!("cell: {reason}\n"));
+    let code = std::fs::read_to_string(root.join("ended"));
+    let refused = "Err(\"history\")";
+    assert_eq!(
+        code.as_deref().ok(),
+        Some(refused),
+        "the child's end: {ended}"
+    );
+    assert!(ended.success(), "{ended}");
+    let names = [OWNER_LOCK, "cell-start.1"];
+    assert_eq!(written(&state), names, "no tenure record");
+}
+
+#[test]
+fn an_owner_refused_behind_its_attach_frees_the_owner_lock_ahead_of_a_stalled_diagnostic() {
+    use super::exercise::{OWNER_REMAINDER, SCAN_ENTRIES};
+    const ROOT: &str = "KESTRIKE_CELL_CASE_STALLED_ATTACH";
+    if let Some(root) = std::env::var_os(ROOT) {
+        let (root, dir) = (Path::new(&root), Path::new(&root).join("state"));
+        let base = base(&dir);
+        let lock = OwnerLock::acquire(&dir).unwrap();
+        let lock = entered(&base, 1, lock).unwrap();
+        filled_to(&dir, SCAN_ENTRIES - OWNER_REMAINDER + 1);
+        super::owner_tests::put(&root.join("held"), b"").unwrap();
+        let torn = std::cell::Cell::new(0);
+        let teardown = |()| -> Result<(), String> {
+            torn.set(torn.get() + 1);
+            Ok(())
+        };
+        let kept = held_last(&base, 1, (lock, ()), teardown).is_some();
+        let ended = format!("{kept} {}", torn.get());
+        super::owner_tests::put(&root.join("ended"), ended.as_bytes()).unwrap();
+        return;
+    }
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::cell::commands_tests::",
+        "an_owner_refused_behind_its_attach_frees_the_owner_lock_ahead_of_a_stalled_diagnostic",
+    );
+    let scratch = Scratch::new();
+    let (root, state) = (scratch.path(), scratch.path().join("state"));
+    std::fs::create_dir(&state).unwrap();
+    started(&state, 1);
+    let (text, ended) = stalled(case, (ROOT, root), || OwnerLock::acquire(&state));
+    let reason = format!(
+        "the state directory: QuotaExceeded; the owner reserves {OWNER_REMAINDER} of the scan's {SCAN_ENTRIES} entries"
+    );
+    assert_eq!(text, format!("cell: {reason}\n"));
+    let kept = std::fs::read_to_string(root.join("ended"));
+    assert_eq!(
+        kept.as_deref().ok(),
+        Some("false 1"),
+        "the child's end: {ended}"
+    );
+    assert!(ended.success(), "{ended}");
+    let published = super::exercise::opening(&state, 1, &base(&state)).unwrap();
+    let published = published.map(|(opening, _)| (opening.open, opening.reason_code));
+    assert_eq!(published, Some((Opened::Refused, "history".to_owned())));
+}
+
 /// `--nocapture` lets stderr writes reach `/dev/full`; a panic on a failed write gives the child exit code 101.
 #[test]
 fn a_refused_input_exits_2_where_the_error_stream_is_a_full_device() {
@@ -4839,33 +5118,22 @@ fn start_fill_and_check_keep_their_reserve_of_the_scan_budget_and_write_nothing_
 fn an_owner_enters_within_its_reserve_and_is_refused_behind_its_attach_past_the_scan_budget() {
     use super::exercise::{OWNER_LOCK, OWNER_REMAINDER, OWNER_RESERVE, SCAN_ENTRIES};
     let _quiet = super::binding::spawn_quiet();
-    let counted = |dir: &Path| {
-        let lock = |name: std::ffi::OsString| name == OWNER_LOCK || name == LIFECYCLE;
-        let entries = std::fs::read_dir(dir).unwrap();
-        (entries.filter(|entry| !lock(entry.as_ref().unwrap().file_name()))).count()
-    };
-    let filled_to = |dir: &Path, entries: usize| {
-        for entry in counted(dir)..entries {
-            std::fs::File::create_new(dir.join(format!("foreign-{entry}"))).unwrap();
-        }
-        assert_eq!(counted(dir), entries);
-    };
     let scratch = Scratch::new();
     let (dir, base) = (scratch.path(), base(scratch.path()));
     started(dir, 1);
     let lock = OwnerLock::acquire(dir).unwrap();
     let tenure = dir.join(record_name("tenure", 1));
     filled_to(dir, SCAN_ENTRIES - OWNER_RESERVE + 1);
-    let refused = entered(&base, 1, &lock).unwrap_err();
+    let refused = entered(&base, 1, lock).unwrap_err();
     assert_eq!(refused.code, "history", "one entry past the reserve");
     assert!(!tenure.exists(), "a refused owner writes no tenure record");
     assert_eq!(counted(dir), SCAN_ENTRIES - OWNER_RESERVE + 1);
     assert!(dir.join(OWNER_LOCK).is_file(), "the owner lock's file");
     std::fs::remove_file(dir.join(format!("foreign-{}", SCAN_ENTRIES - OWNER_RESERVE))).unwrap();
-    assert!(entered(&base, 1, &lock).is_ok(), "at the reserve");
+    let lock = OwnerLock::acquire(dir).expect("the refusal freed the lock");
+    assert!(entered(&base, 1, lock).is_ok(), "at the reserve");
     assert!(tenure.is_file(), "the tenure record");
 
-    drop(lock);
     assert_eq!(OWNER_REMAINDER, OWNER_RESERVE - 2, "less the tenure record");
     for (entries, kept, what) in [
         (
@@ -4886,7 +5154,7 @@ fn an_owner_enters_within_its_reserve_and_is_refused_behind_its_attach_past_the_
         let base = super::exercise_tests::base(dir);
         started(dir, 1);
         let lock = OwnerLock::acquire(dir).unwrap();
-        entered(&base, 1, &lock).unwrap();
+        let lock = entered(&base, 1, lock).unwrap();
         filled_to(dir, entries);
         let teardowns = std::cell::Cell::new(0);
         let teardown = |()| -> Result<(), String> {
@@ -4928,6 +5196,7 @@ fn a_start_whose_directory_grows_behind_its_preflight_is_refused_under_the_lifec
             panic!("start stopped a unit")
         }
     }
+    let _quiet = super::binding::spawn_quiet();
     for (late, exit) in [(0, Ok(())), (1, Err(2))] {
         let scratch = Scratch::new();
         let (dir, base) = (scratch.path(), base(scratch.path()));
@@ -4936,10 +5205,17 @@ fn a_start_whose_directory_grows_behind_its_preflight_is_refused_under_the_lifec
         }
         let preflight = super::exercise::reserved(dir, "start", START_RESERVE);
         assert_eq!(preflight, Ok(()), "the preflight admits the directory");
-        let _cycle = lifecycle(dir).unwrap();
+        let cycle = lifecycle(dir).unwrap();
         let mut units = Growing(dir.to_owned(), late);
         let row = format!("entries behind the preflight: {late}");
-        assert_eq!(idle_with_room(&mut units, &base), exit, "{row}");
+        let roomy = idle_with_room(cycle, &mut units, &base);
+        assert_eq!(
+            roomy.as_ref().map(|_| ()).map_err(|exit| *exit),
+            exit,
+            "{row}"
+        );
+        let free = lifecycle(dir).is_ok();
+        assert_eq!(free, exit.is_err(), "{row}: a refusal frees the lock");
         let records = ["cell-start.1", super::record::IDENTITY];
         let written = records.iter().filter(|name| dir.join(name).exists());
         assert_eq!(written.count(), 0, "{row}: no record is written");
@@ -4953,8 +5229,8 @@ fn start_fill_and_check_each_ask_for_their_own_reserve_under_their_own_name() {
         r#"reserved(&exercise.base.state, "start", START_RESERVE)?;"#,
         r#"reserved(&exercise.base.state, "fill", FILL_RESERVE)?;"#,
         r#"reserved(&base.state, "check", CHECK_RESERVE)?;"#,
-        r#"reserved(dir, "the owner", OWNER_RESERVE).map_err("#,
-        r#"reserved(&base.state, "start", START_RESERVE).map_err("#,
+        r#"if let Err(reason) = reserved(dir, "the owner", OWNER_RESERVE) {"#,
+        r#"match reserved(&base.state, "start", START_RESERVE) {"#,
         r#"reserved(&base.state, "the owner", OWNER_REMAINDER);"#,
     ] {
         assert_eq!(source.matches(call).count(), 1, "{call}");
@@ -5955,18 +6231,18 @@ fn the_owner_s_tenure_records_the_digest_its_input_check_hashed() {
 #[test]
 fn start_locks_the_state_directory_it_opened() {
     let source = include_str!("commands.rs");
-    let launched = &source[source.find("\nfn launched(").unwrap()..];
+    let launched = &source[source.find("\npub(crate) fn launched(").unwrap()..];
     let launched = &launched[..launched.find("\n}\n").unwrap()];
     let held = launched
-        .find("let held = match state_held(dir, 0) {")
+        .find("let held = match state_held(dir, owner) {")
         .unwrap();
     let locked = launched
-        .find("let _cycle = match lifecycle(&within(&held)) {")
+        .find("let cycle = match lifecycle(&within(&held)) {")
         .unwrap();
     let roomy = launched
-        .find("if let Err(exit) = idle_with_room(units, base) {")
+        .find("let _cycle = match idle_with_room(cycle, units, base) {")
         .unwrap();
-    let admitted = launched.find("admitted_start(base, 0,").unwrap();
+    let admitted = launched.find("admitted_start(base, owner,").unwrap();
     assert!(
         held < locked && locked < roomy && roomy < admitted,
         "{launched}"
@@ -6883,14 +7159,14 @@ fn start_makes_its_binder_ahead_of_any_write_and_hands_its_admitted_record_to_th
         places.windows(2).all(|pair| pair[0] < pair[1]),
         "{places:?}"
     );
-    let launched = body("\nfn launched(");
+    let launched = body("\npub(crate) fn launched(");
     let at = |text: &str| {
         assert_eq!(launched.matches(text).count(), 1, "{text}");
         launched.find(text).unwrap()
     };
     let order = [
         "letSome(executable)=spelled(std::env::current_exe())else{",
-        "letheld=matchstate_held(dir,0){",
+        "letheld=matchstate_held(dir,owner){",
         "lethanded=|serial:&str,whole:Option<&Recorded>|{window(&mutclock_us,base.limit_s).is_some_and(|limit|released(binder,serial,whole,(&mutclock_us,limit)))};",
         "letwrote=held_to(device.step,device.bound.as_ref(),bound.as_ref().ok()).cloned();",
         "letrelease=|made:Option<&Recorded>|{lethand=|whole:Option<&Recorded>|handed(handed_serial(&device.serial,made),whole);held_or_kept(made.or(wrote.as_ref()),hand)};",
@@ -7688,10 +7964,10 @@ fn start_spells_its_executable_as_the_path_s_utf_8_or_refuses_it() {
     assert_eq!(spelled(Ok(replaced.into())).as_deref(), Some(replaced));
     assert_eq!(spelled(Err(std::io::ErrorKind::NotFound.into())), None);
     let source = include_str!("commands.rs");
-    let launched = &source[source.find("\nfn launched(").unwrap()..];
+    let launched = &source[source.find("\npub(crate) fn launched(").unwrap()..];
     let launched = &launched[..launched.find("\n}\n").unwrap()];
     let at = |text: &str| launched.find(text).unwrap();
-    assert!(at("spelled(std::env::current_exe())") < at("state_held(dir, 0)"));
+    assert!(at("spelled(std::env::current_exe())") < at("state_held(dir, owner)"));
 }
 
 /// `Told` calls `hook`, when present, after its binder's `Reads::held` returns, while the caller still holds the
