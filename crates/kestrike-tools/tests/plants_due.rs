@@ -99,7 +99,7 @@ impl Checkout {
         }
         write(&scratch.join("gitconfig"), "");
         fs::create_dir(scratch.join("tmp")).expect("the child's temporary directory is made");
-        let path = std::env::var_os("PATH").expect("the starter names a PATH");
+        let path = std::env::var_os("PATH").unwrap_or_else(|| OsString::from("/usr/bin:/bin"));
         for (name, value) in [
             ("PATH", path),
             ("TMPDIR", scratch.join("tmp").into_os_string()),

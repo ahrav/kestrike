@@ -68,7 +68,9 @@ fn a_read_takes_a_regular_file_within_the_bound_and_refuses_a_link_and_a_directo
     let pipe = queue.clone();
     std::thread::spawn(move || sent.send(read(&pipe).map_err(|error| error.to_string())));
     let unwritten = taken.recv_timeout(HANG).unwrap_or_else(|_| {
-        let _released = fs::OpenOptions::new().write(true).open(&queue);
+        // An open of a named pipe for reading and writing returns at once on Linux, with or
+        // without a reader, and releases a reading thread that still waits.
+        let _released = fs::OpenOptions::new().read(true).write(true).open(&queue);
         panic!("the read of a named pipe that no process has open for writing waits");
     });
     assert_eq!(unwritten, Err(String::from("it is no regular file")));
