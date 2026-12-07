@@ -13,8 +13,8 @@ const USAGE: &str =
 /// patterns return 2; other check failures return 1. Bound externally supplied NAME text
 /// before `check`: compilation allocates for the supplied expression.
 ///
-/// The runner must be the child's sole waiter from spawn through the terminal wait, including
-/// during a failed exec. Ignored SIGCHLD and automatic reaping cause a refusal before spawn.
+/// Keep SIGCHLD waitable from preflight through reap, including a failed exec. The runner
+/// must be the child's sole waiter; ignoring SIGCHLD or enabling automatic reaping loses its status.
 /// A session leader keeps its group; other runners leave the inherited group after spawn.
 /// An exit returns BINARY's code; a start or wait refusal returns 1. After a signal death,
 /// even if the append failed, the runner signals itself and returns 128 plus the signal number

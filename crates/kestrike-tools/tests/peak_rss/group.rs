@@ -189,7 +189,7 @@ fn group_role() {
         cleanup_probe(&dir, same_group);
     }
     for ignored in [false, true] {
-        runner_signal(ignored, deadline);
+        runner_signal(ignored);
     }
 }
 
@@ -200,8 +200,9 @@ fn until(deadline: Instant, mut ready: impl FnMut() -> bool) {
     }
 }
 
-fn runner_signal(ignored: bool, deadline: Instant) {
+fn runner_signal(ignored: bool) {
     use std::io::Write;
+    let deadline = Instant::now() + LIMIT / 3;
     let dir = files();
     let mut cmd = launcher(&dir.0, "/usr/bin/env");
     let term = if ignored {

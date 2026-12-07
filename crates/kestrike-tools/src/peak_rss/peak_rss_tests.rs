@@ -1,6 +1,6 @@
 //! Fixture metadata binds the expected answers to a specific recorder and interpreter.
 
-use super::verdict;
+use super::{pattern::compile, verdict};
 use crate::json::{self as crate_json, Value};
 use std::ffi::OsStr;
 #[path = "../../tests/peak_rss/fixture.rs"]
@@ -21,6 +21,19 @@ fn every_record_has_its_observed_code_and_line() {
         assert_eq!(code, r.code, "{}: {}", r.group, r.line);
         fixture::assert_line(&r.data, line.to_str().unwrap(), &r.line);
     }
+}
+
+#[test]
+fn the_checkout_script_matches_the_recorded_blob() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/peak-rss.py");
+    let blob = crate::red_green::tree::blob_id::<sha1::Sha1>(&std::fs::read(path).unwrap());
+    let Value::Object(doc) = crate_json::parse_unique(fixture::DOCUMENT).unwrap() else {
+        panic!()
+    };
+    let Some(Value::Object(meta)) = doc.get("recorded") else {
+        panic!()
+    };
+    assert_eq!(meta.get("blob"), Some(&Value::String(blob.into())));
 }
 
 #[test]
@@ -99,6 +112,9 @@ fn the_append_submits_the_complete_row_once_even_on_a_short_write() {
     impl Write for Sink {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
             self.0.push(bytes.to_vec());
+            if self.0.len() == 1 {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
             let accepted = bytes.len().min(self.1);
             self.2.extend_from_slice(&bytes[..accepted]);
             Ok(accepted)
@@ -107,20 +123,18 @@ fn the_append_submits_the_complete_row_once_even_on_a_short_write() {
             Ok(())
         }
     }
-    for limit in [3, usize::MAX] {
+    use io::ErrorKind::{Other, WriteZero};
+    for (limit, close, expected) in [
+        (3, Ok(()), Err(WriteZero)),
+        (32, Ok(()), Ok(())),
+        (32, Err(Other.into()), Err(Other)),
+    ] {
         let mut sink = Sink(Vec::new(), limit, Vec::new());
-        let result = super::run::append(&mut sink, b"bin", (-15, 123));
+        let result = super::run::append(&mut sink, |_| close, b"bin", (-15, 123));
         let full = b"bin\tsignal 15\t123\n";
-        assert_eq!(sink.0, [full]);
+        assert_eq!(sink.0, [full, full]);
         assert_eq!(sink.2, full[..limit.min(full.len())]);
-        assert_eq!(
-            result.map_err(|e| e.kind()),
-            if limit == 3 {
-                Err(io::ErrorKind::WriteZero)
-            } else {
-                Ok(())
-            }
-        );
+        assert_eq!(result.map_err(|e| e.kind()), expected);
     }
 }
 
@@ -160,38 +174,20 @@ fn a_long_sequence_of_classes_matches_as_one_whole_name() {
 #[test]
 fn only_literal_atoms_and_greedy_repetitions_of_them_are_admitted() {
     for accepted in ["cargo", "kestrike-[0-9a-f]+", "é?字*", "[a-]", "[a-z]?"] {
-        assert!(
-            super::pattern::compile(accepted.as_ref()).is_ok(),
-            "{accepted}"
-        );
+        assert!(compile(accepted.as_ref()).is_ok(), "{accepted}");
     }
-    for refused in [
-        "",
-        "a|b",
-        "[",
-        ".",
-        "(a)",
-        "^a",
-        "a{2}",
-        "a+?",
-        "a**",
-        "[-a]",
-        "[]a]",
-        "[^a]",
-        "[a&&b]",
-        "[[:alpha:]]",
+    let syntax = ["", "a|b", "[", ".", "(a)", "^a", "a{2}", "a+?", "a**"];
+    let classes = ["[-a]", "[]a]", "[^a]", "[a&&b]", "[[:alpha:]]", "[a[b]]"];
+    let escapes = [
         r"\x61",
         r"[\w]",
         r"[a-\x7A]",
         r"[\x61]",
         r"[\x61-z]",
         r"[a\x62]",
-        r"[a[b]]",
         r"[a\w]",
-    ] {
-        assert!(
-            super::pattern::compile(refused.as_ref()).is_err(),
-            "{refused}"
-        );
+    ];
+    for refused in syntax.into_iter().chain(classes).chain(escapes) {
+        assert!(compile(refused.as_ref()).is_err(), "{refused}");
     }
 }

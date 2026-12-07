@@ -123,18 +123,25 @@ fn an_unwaitable_child_has_no_row() {
 }
 
 #[test]
-fn a_non_utf8_basename_reaches_the_row_as_bytes() {
+fn a_non_utf8_basename_is_refused_after_the_binary_runs() {
     let dir = files();
+    let mut control = launcher(&dir.0, "/bin/sh");
+    control.args([
+        "-c",
+        "exec 9</bin/echo; exec ./runner run /proc/self/fd/9 measured",
+    ]);
+    outcome(&run(control), 0, b"measured\n");
+    let before = record(&dir.0);
+    assert_eq!((&*before[0].0, &*before[0].1), ("9", "exit 0"));
     let name = OsStr::from_bytes(b"a\xff\r");
-    symlink("/bin/true", dir.0.join(name)).unwrap();
+    symlink("/bin/echo", dir.0.join(name)).unwrap();
     let mut cmd = command(&dir.0, &["run"]);
-    cmd.arg(name);
-    outcome(&run(cmd), 0, b"");
-    assert!(
-        fs::read(dir.0.join("peak-rss.txt"))
-            .unwrap()
-            .starts_with(b"a\xff\r\texit 0\t")
-    );
+    cmd.arg(name).arg("measured");
+    let out = run(cmd);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(out.stdout, b"measured\n");
+    assert_eq!(out.stderr, b"peak-rss: binary basename is not UTF-8\n");
+    assert_eq!(record(&dir.0), before);
 }
 
 #[test]

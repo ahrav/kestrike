@@ -22,7 +22,8 @@ fn start(binary: &OsStr, args: &[OsString]) -> io::Result<Child> {
         .args(args)
         .env_remove("PEAK_RSS_RECORD")
         .env_remove("PEAK_RSS_HOLD");
-    // SAFETY: syscall receives six native words. CLOEXEC keeps the error pipe open until exec.
+    // SAFETY: libc::syscall receives the number and six c_long arguments. CLOSE_RANGE_CLOEXEC
+    // keeps the error pipe open until exec. signal takes constant operands and is async-signal-safe.
     unsafe {
         command.pre_exec(|| {
             if libc::syscall(
@@ -35,6 +36,9 @@ fn start(binary: &OsStr, args: &[OsString]) -> io::Result<Child> {
                 0 as libc::c_long,
             ) != 0
             {
+                return Err(io::Error::last_os_error());
+            }
+            if libc::signal(libc::SIGPIPE, libc::SIG_DFL) == libc::SIG_ERR {
                 return Err(io::Error::last_os_error());
             }
             process::file_size_signal_default()
@@ -98,8 +102,9 @@ pub(super) fn open_record(record: &OsStr) -> io::Result<std::fs::File> {
 
 /// A positive short write leaves the row prefix in the record without its final line feed.
 /// The caller reports the append error and propagates the child's end.
-pub(super) fn append(
-    file: &mut impl Write,
+pub(super) fn append<W: Write>(
+    mut file: W,
+    close: impl FnOnce(W) -> io::Result<()>,
     name: &[u8],
     (end, peak): (i32, libc::c_long),
 ) -> io::Result<()> {
@@ -107,13 +112,19 @@ pub(super) fn append(
     let suffix = format!("\t{label} {}\t{peak}\n", end.abs());
     let row = [name, suffix.as_bytes()].concat();
     // Retrying a short write could put another process's row between the prefix and its suffix.
-    if file.write(&row)? != row.len() {
-        return Err(io::Error::new(
-            io::ErrorKind::WriteZero,
-            "short record write",
-        ));
-    }
-    Ok(())
+    let written = loop {
+        match file.write(&row) {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Ok(n) if n != row.len() => {
+                break Err(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "short record write",
+                ));
+            }
+            result => break result.map(|_| ()),
+        }
+    };
+    written.and(close(file))
 }
 
 fn finish(end: i32) -> io::Result<u8> {
@@ -159,8 +170,11 @@ pub(super) fn run(binary: &OsStr, args: &[OsString]) -> Result<u8, String> {
     let pid = libc::pid_t::try_from(child.id()).expect("a child PID fits pid_t");
     drop(child);
     let ended = collected(leave_group(), || waited(pid))?;
+    if str::from_utf8(name).is_err() {
+        return Err("binary basename is not UTF-8".into());
+    }
     if let Err(e) = open_record(record.as_deref().unwrap_or_default())
-        .and_then(|mut file| append(&mut file, name, ended))
+        .and_then(|file| append(file, crate::fixtures::close, name, ended))
     {
         let label = record
             .as_deref()

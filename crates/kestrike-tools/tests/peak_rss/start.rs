@@ -32,17 +32,15 @@ fn binary_receives_every_environment_entry_except_the_two_runner_variables() {
 #[test]
 fn exec_closes_high_descriptors_and_restores_dispositions_but_keeps_the_mask() {
     let dir = files();
-    for measured in [false, true] {
+    let [direct, measured] = [false, true].map(|measured| {
         let observe = |words: &[&str]| {
             let mut cmd = launcher(&dir.0, "/bin/sh");
             cmd.env("KEEP_DISPOSITION","1").args(["-c","exec 9</dev/null; exec /usr/bin/env --ignore-signal=PIPE,XFSZ --block-signal=USR1 \"$@\"","sh"]);
             if measured {
                 cmd.args(["./runner", "run"]);
             }
-            let out = run({
-                cmd.args(words);
-                cmd
-            });
+            cmd.args(words);
+            let out = run(cmd);
             assert!(out.status.success(), "{out:?}");
             String::from_utf8(out.stdout).unwrap()
         };
@@ -55,20 +53,15 @@ fn exec_closes_high_descriptors_and_restores_dispositions_but_keeps_the_mask() {
         }
         let status = observe(&["/bin/cat", "/proc/self/status"]);
         let mask = |key: &str| {
-            u64::from_str_radix(
-                status
-                    .lines()
-                    .find_map(|s| s.strip_prefix(key))
-                    .unwrap()
-                    .trim(),
-                16,
-            )
-            .unwrap()
+            let (_, value) = status.split_once(key).unwrap();
+            u64::from_str_radix(value.split_ascii_whitespace().next().unwrap(), 16).unwrap()
         };
         let bits = (1u64 << (libc::SIGPIPE - 1)) | (1u64 << (libc::SIGXFSZ - 1));
         assert_eq!(mask("SigIgn:") & bits, if measured { 0 } else { bits });
-        assert_eq!(mask("SigBlk:"), 1u64 << (libc::SIGUSR1 - 1));
-    }
+        mask("SigBlk:")
+    });
+    assert_ne!(direct & (1 << (libc::SIGUSR1 - 1)), 0);
+    assert_eq!(measured, direct);
 }
 
 #[test]
