@@ -3963,9 +3963,9 @@ pull request that cites a mutation report, follow
   to `/usr/local/lib/pkgconfig`; for the workspace lane,
   `CARGO_PROFILE_DEV_OPT_LEVEL=1`,
   `CARGO_PROFILE_DEV_DEBUG=line-tables-only` and
-  `CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG=line-tables-only`, which gives
-  build scripts and procedural macros the unit hashes of the lane's build
-  and changes no code of a test binary, and for its protocol contract
+  `CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG=line-tables-only`, which the lane
+  exports and which changes no code of a test binary, and for its protocol
+  contract
   case also `CARGO_ENCODED_RUSTFLAGS` unset and
   `RUSTFLAGS="--cfg protocol_contract"`, with `CARGO_TARGET_DIR` set to the
   workspace target directory with `-contract` appended, as
@@ -3976,7 +3976,8 @@ pull request that cites a mutation report, follow
   `artifact.json`; for the ASan lane, the `NIGHTLY` pin,
   `SPDK_PKG_CONFIG_PATH=/opt/spdk-v25.05.1-asan/lib/pkgconfig`,
   `CARGO_BUILD_TARGET=x86_64-unknown-linux-gnu`,
-  `CARGO_UNSTABLE_BUILD_STD=std`, the workspace profile variables,
+  `CARGO_UNSTABLE_BUILD_STD=std`, `CARGO_PROFILE_DEV_OPT_LEVEL=1`,
+  `CARGO_PROFILE_DEV_DEBUG=line-tables-only`,
   `RUSTFLAGS="-Zsanitizer=address -Cforce-frame-pointers=yes"`, and
   `ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1`, as
   `scripts/rust-lane.sh asan` sets them.
