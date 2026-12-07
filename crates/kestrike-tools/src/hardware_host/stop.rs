@@ -1,5 +1,6 @@
 //! [`Custody::hold`] sends SIGSTOP to the group of a [`Leader`] and walks the process table it is
-//! given until no member runs or the limit has passed. Each signal goes to the group of a child that its caller holds unreaped as the leader of a group of its
+//! given until no member runs or the limit has passed. Each signal goes to the group of a child
+//! that its caller holds unreaped as the leader of a group of its
 //! own. The walks match the entries of that table against the IDs that `getpgid` and `killpg` give
 //! and take. [`group_running`] and the census of [`Custody::mark_custody`] read an absent or
 //! unreadable record as a process gone; [`group_alive`] reads an absent record as a process gone and
@@ -78,7 +79,7 @@ impl<'a> Leader<'a> {
 pub enum StopError {
     /// `Leader::new` refuses the child with this sentence.
     Refused(String),
-    /// The signal number and the error the kernel returned for its group delivery.
+    /// The kernel refused the group signal with an error other than `ESRCH`.
     Signal(i32, io::Error),
     /// The process table path is empty, listing the table failed, or a record holds invalid UTF-8 or a
     /// malformed integer field.
@@ -98,7 +99,13 @@ impl fmt::Display for StopError {
         match self {
             Self::Refused(sentence) => write!(f, "{sentence}"),
             Self::Signal(signal, error) => {
-                write!(f, "signal {signal} to the process group failed: {error}")
+                match *signal {
+                    libc::SIGSTOP => f.write_str("SIGSTOP"),
+                    libc::SIGTERM => f.write_str("SIGTERM"),
+                    libc::SIGKILL => f.write_str("SIGKILL"),
+                    n => write!(f, "signal {n}"),
+                }?;
+                write!(f, " to the case's process group failed: {error}")
             }
             Self::Processes(error) => write!(f, "{error}"),
             Self::Clock(error) => write!(f, "the monotonic clock cannot be read: {error}"),
@@ -560,7 +567,8 @@ impl Custody {
     }
 }
 
-/// A missing group has already ended. The leader's sole waiter reserves its PID through the send.
+/// The caller is the leader's sole waiter. It keeps the group ID reserved through delivery of
+/// SIGSTOP, SIGTERM or SIGKILL. A missing group has already ended.
 pub(crate) fn send(leader: &Leader<'_>, signal: i32) -> Result<(), StopError> {
     // SAFETY: `killpg` reads its two integer arguments alone. `leader.pgid` is the pid of the child
     // `leader` borrows, which `Leader::new` admitted as its group's leader. The caller, as the child's

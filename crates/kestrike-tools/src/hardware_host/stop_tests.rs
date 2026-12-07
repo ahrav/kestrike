@@ -1433,20 +1433,24 @@ fn a_member_that_joins_the_table_behind_the_first_pass_proves_the_group_alive() 
 #[test]
 fn a_refused_stop_passes_over_a_missing_group_and_names_every_other_error() {
     assert!(refused(libc::SIGSTOP, io::Error::from_raw_os_error(libc::ESRCH)).is_ok());
-    let failed =
-        refused(libc::SIGTERM, io::Error::from_raw_os_error(libc::EPERM)).expect_err("refused");
-    assert!(
-        matches!(&failed, StopError::Signal(libc::SIGTERM, error) if error.raw_os_error() == Some(libc::EPERM)),
-        "{failed:?}"
-    );
-    assert_eq!(
-        failed.to_string(),
-        format!(
-            "signal {} to the process group failed: {}",
-            libc::SIGTERM,
-            io::Error::from_raw_os_error(libc::EPERM)
-        )
-    );
+    for (signal, name) in [
+        (libc::SIGSTOP, "SIGSTOP"),
+        (libc::SIGTERM, "SIGTERM"),
+        (libc::SIGKILL, "SIGKILL"),
+        (123, "signal 123"),
+    ] {
+        let failed = refused(signal, io::Error::from_raw_os_error(libc::EPERM)).unwrap_err();
+        assert!(
+            matches!(&failed, StopError::Signal(n, e) if *n == signal && e.raw_os_error() == Some(libc::EPERM))
+        );
+        assert_eq!(
+            failed.to_string(),
+            format!(
+                "{name} to the case's process group failed: {}",
+                io::Error::from_raw_os_error(libc::EPERM)
+            )
+        );
+    }
 }
 
 /// `Restored` sets the SIGCHLD action back to `SIG_DFL` on drop, on return and on unwinding alike.
