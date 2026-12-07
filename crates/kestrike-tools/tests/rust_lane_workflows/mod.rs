@@ -10,18 +10,25 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use kestrike_tools::classes::{SPACE, WORD, captures_bounded, compiled};
 use kestrike_tools::json::{self, Value};
-use regex::Captures;
+use regex::{Captures, Regex};
 
 use selector::Selector;
 use workflow::{
     ADDED_STEPS, HARDWARE_WORKFLOW, HOSTED, LANES, MARGIN_MINUTES, NAME, RUST_LANES, WORKFLOW,
-    lane_commands, pinned_runner, read, runner, rust_jobs, workflow_jobs,
+    lane_calls, lane_commands, pinned_runner, read, run_values, runner, rust_jobs, workflow_jobs,
 };
 
 const EVENTS: [&str; 4] = ["pull_request", "push", "schedule", "workflow_dispatch"];
 
+/// A workflow step may start these `scripts/rust-lane.sh` commands besides the lanes and [`ADDED_STEPS`].
+const AUXILIARY: [&str; 3] = ["herdtools", "summary", "toolchains"];
+
 fn matched<'h>(pattern: &str, text: &'h str) -> Captures<'h> {
-    compiled(pattern)
+    captured(&compiled(pattern), text)
+}
+
+fn captured<'h>(pattern: &Regex, text: &'h str) -> Captures<'h> {
+    pattern
         .captures(text)
         .unwrap_or_else(|| panic!("{pattern} matched nothing in {text}"))
 }
@@ -30,10 +37,14 @@ fn search(pattern: &str, text: &str) -> bool {
     compiled(pattern).is_match(text)
 }
 
-fn find_all(pattern: &str, text: &str) -> Vec<String> {
-    compiled(pattern)
+fn find_all<'h>(pattern: &str, text: &'h str) -> Vec<&'h str> {
+    groups(&compiled(pattern), text)
+}
+
+fn groups<'h>(pattern: &Regex, text: &'h str) -> Vec<&'h str> {
+    pattern
         .captures_iter(text)
-        .map(|found| found[1].to_owned())
+        .map(|found| found.get(1).expect("the pattern has a group").as_str())
         .collect()
 }
 
@@ -70,13 +81,10 @@ fn first<T>(items: &[T], count: usize) -> &[T] {
     &items[..items.len().min(count)]
 }
 
-fn lane_calls(body: &str) -> Vec<String> {
-    find_all(&format!(r"scripts/rust-lane\.sh ({NAME}+)"), body)
-}
-
 #[test]
 fn every_lane_step_execs_its_deadline() {
-    let commands = lane_commands(&(read(WORKFLOW) + &read(HARDWARE_WORKFLOW)));
+    let text = read(WORKFLOW) + &read(HARDWARE_WORKFLOW);
+    let commands = lane_commands(&text);
     assert_eq!(sorted(commands.names()), sorted(LANES));
     for (lane, command) in commands.iter() {
         let step = compiled(&format!(
@@ -87,6 +95,18 @@ fn every_lane_step_execs_its_deadline() {
             captures_bounded(&step, command, 0).is_some(),
             "lane {lane}: {command}"
         );
+    }
+    let added: Vec<&str> = ADDED_STEPS
+        .iter()
+        .flat_map(|(_, steps)| steps.iter().map(|(step, _)| *step))
+        .collect();
+    for value in run_values(&text) {
+        if let Some(word) = lane_calls(&value).next() {
+            assert!(
+                LANES.contains(&word) || added.contains(&word) || AUXILIARY.contains(&word),
+                "a step starts scripts/rust-lane.sh {word}, which names no lane: {value}"
+            );
+        }
     }
 }
 
@@ -199,7 +219,7 @@ fn every_rust_job_installs_toolchains_before_its_lane() {
     assert_eq!(sorted(jobs.names()), sorted(RUST_LANES.iter().copied()));
     for (lane, body) in jobs.iter() {
         assert_eq!(
-            first(&lane_calls(body), 2),
+            lane_calls(body).take(2).collect::<Vec<_>>(),
             ["toolchains", lane],
             "lane {lane}"
         );
@@ -225,7 +245,11 @@ fn the_quint_join_judges_the_evidence_of_every_shard_that_ran() {
          needs: quint-shard\n",
         join,
     );
-    assert_eq!(lane_calls(join), ["summary"], "the join runs no case");
+    assert_eq!(
+        lane_calls(join).collect::<Vec<_>>(),
+        ["summary"],
+        "the join runs no case"
+    );
     assert_eq!(find_all(r"timeout-minutes: (\d+)", join).len(), 1, "{join}");
     let refused = "      - name: Raw shards of a refused judgment\n        if: failure() && steps.prepare.outputs.path != ''\n";
     assert_in(refused, join);
@@ -255,15 +279,16 @@ fn only_the_tlc_run_step_receives_the_repository_token() {
     );
 }
 
+/// Each lane's job has two `--kill-after` budgets plus one per `scripts/rust-lane.sh` call of a step of its
+/// [`ADDED_STEPS`], and one `timeout-minutes` at least [`MARGIN_MINUTES`] above their sum.
 #[test]
 fn every_lane_keeps_its_prerequisite_and_run_deadlines() {
     let jobs = both_workflow_jobs();
+    let budget = compiled(r"--kill-after=\d+s (\d+)m");
+    let timeout = compiled(r"timeout-minutes: (\d+)");
     for lane in LANES {
         let body = jobs.get(runner(lane));
-        let budgets: Vec<i128> = find_all(r"--kill-after=\d+s (\d+)m", body)
-            .iter()
-            .map(|minutes| number(minutes))
-            .collect();
+        let budgets: Vec<i128> = groups(&budget, body).into_iter().map(number).collect();
         let added: usize = ADDED_STEPS
             .iter()
             .filter(|(job, _)| *job == lane)
@@ -274,9 +299,9 @@ fn every_lane_keeps_its_prerequisite_and_run_deadlines() {
             })
             .sum();
         assert_eq!(budgets.len(), 2 + added, "lane {lane}: {body}");
-        let timeouts = find_all(r"timeout-minutes: (\d+)", body);
+        let timeouts = groups(&timeout, body);
         assert_eq!(timeouts.len(), 1, "lane {lane}: {body}");
-        let margin = number(&timeouts[0]) - budgets.iter().sum::<i128>();
+        let margin = number(timeouts[0]) - budgets.iter().sum::<i128>();
         assert!(
             margin >= MARGIN_MINUTES,
             "lane {lane}: {margin} minutes of margin"
@@ -339,8 +364,9 @@ fn both_workflow_jobs() -> workflow::Keyed {
 #[test]
 fn jobs_use_the_runner_pool_without_a_shared_job_lock() {
     let text = read(WORKFLOW);
+    let concurrency = compiled("(?m)^    concurrency:");
     for (name, body) in workflow_jobs(&text).iter() {
-        assert!(!search("(?m)^    concurrency:", body), "job {name}");
+        assert!(!concurrency.is_match(body), "job {name}");
     }
     let workflow = before(&text, "\njobs:\n");
     assert_not_in("kestrike-singlehost", workflow);
@@ -359,7 +385,7 @@ fn jobs_use_the_runner_pool_without_a_shared_job_lock() {
     let hardware = read(HARDWARE_WORKFLOW);
     assert_not_in("concurrency:", before(&hardware, "\njobs:\n"));
     let hardware_jobs = workflow_jobs(&hardware);
-    assert!(!search("(?m)^    concurrency:", hardware_jobs.get("gate")));
+    assert!(!concurrency.is_match(hardware_jobs.get("gate")));
     assert_in(
         "    if: needs.gate.outputs.admitted == 'true'\n",
         hardware_jobs.get("hardware"),
@@ -382,6 +408,7 @@ fn runner_labels_route_short_build_and_heavy_jobs_for_each_event() {
         "search",
         "fuzz-smoke",
     ];
+    let runs_on = compiled(r"(?m)^    runs-on: \[self-hosted, linux, x64, (.+)\]$");
     for (name, body) in both_workflow_jobs().iter() {
         if let Some(selector) = pinned_runner(name) {
             assert_in(&format!("    runs-on: {selector}\n"), body);
@@ -391,10 +418,7 @@ fn runner_labels_route_short_build_and_heavy_jobs_for_each_event() {
             assert_in("    runs-on: ubuntu-24.04\n", body);
             continue;
         }
-        let found = matched(
-            r"(?m)^    runs-on: \[self-hosted, linux, x64, (.+)\]$",
-            body,
-        );
+        let found = captured(&runs_on, body);
         let selector =
             Selector::read(&found[1]).unwrap_or_else(|reason| panic!("job {name}: {reason}"));
         for event in EVENTS {
@@ -415,18 +439,47 @@ fn runner_labels_route_short_build_and_heavy_jobs_for_each_event() {
 fn the_runner_label_reader_refuses_a_selector_of_another_shape() {
     let accepted =
         "(github.event_name == 'pull_request') && 'kestrike-vm-build' || 'kestrike-ci-heavy'";
-    let selector =
-        Selector::read(&format!("\"${{{{ {accepted} }}}}\"")).expect("the grammar's shape");
-    assert_eq!(
-        EVENTS.map(|event| selector.label(event)),
-        [
-            "kestrike-vm-build",
-            "kestrike-ci-heavy",
-            "kestrike-ci-heavy",
-            "kestrike-ci-heavy"
-        ]
-    );
     let wrapped = |expression: &str| format!("\"${{{{ {expression} }}}}\"");
+    let pull_request = [
+        "kestrike-vm-build",
+        "kestrike-ci-heavy",
+        "kestrike-ci-heavy",
+        "kestrike-ci-heavy",
+    ];
+    for (expression, labels) in [
+        (accepted.to_owned(), pull_request),
+        (
+            "(github.event_name=='pull_request')&&'kestrike-vm-build'||'kestrike-ci-heavy'".to_owned(),
+            pull_request,
+        ),
+        (
+            "(github.event_name\t==\u{c}'pull_request')\t&&\u{c}'kestrike-vm-build' || 'kestrike-ci-heavy'\t\u{c}"
+                .to_owned(),
+            pull_request,
+        ),
+        (format!("\u{c}{accepted}"), pull_request),
+        (format!(" \u{c}{accepted}"), pull_request),
+        (
+            accepted.replacen(
+                "'pull_request')",
+                "'pull_request' || github.event_name == 'push')",
+                1,
+            ),
+            [
+                "kestrike-vm-build",
+                "kestrike-vm-build",
+                "kestrike-ci-heavy",
+                "kestrike-ci-heavy",
+            ],
+        ),
+    ] {
+        let selector = Selector::read(&wrapped(&expression)).expect(&expression);
+        assert_eq!(
+            EVENTS.map(|event| selector.label(event)),
+            labels,
+            "{expression:?}"
+        );
+    }
     for (refused, reason) in [
         (
             wrapped(&accepted.replacen(
@@ -481,6 +534,38 @@ fn the_runner_label_reader_refuses_a_selector_of_another_shape() {
             wrapped(&format!(" {accepted}")),
             "the expression opens with white space",
         ),
+        (
+            wrapped(&format!("\u{c} {accepted}")),
+            "the expression opens with white space",
+        ),
+        (
+            wrapped(&accepted.replacen("==", "=", 1)),
+            "no token that opens with '='",
+        ),
+        (
+            wrapped(&accepted.replacen("&&", "&", 1)),
+            "no token that opens with '&'",
+        ),
+        (
+            wrapped(&accepted.replacen("||", "|", 1)),
+            "no token that opens with '|'",
+        ),
+        (
+            wrapped(&accepted.replacen("'pull_request'", "''", 1)),
+            "no quoted word opens",
+        ),
+        (
+            wrapped("(github.event_name == 'pull_request'"),
+            "a comparison followed by neither || nor )",
+        ),
+        (
+            wrapped(&accepted.replacen(
+                "'pull_request')",
+                "'pull_request'||github.event_name == 'push')",
+                1,
+            )),
+            "an operator joins the name behind it",
+        ),
         (format!("\"${{{{ {accepted} }}}}"), "does not end with"),
     ] {
         let refusal = Selector::read(&refused).expect_err(&refused);
@@ -488,6 +573,8 @@ fn the_runner_label_reader_refuses_a_selector_of_another_shape() {
     }
 }
 
+/// The job's `timeout-minutes` covers the toolchain step's `timeout` and `--kill-after` grace, leaving at
+/// least ten minutes for the lane tests.
 #[test]
 fn the_lane_script_job_s_timeout_holds_the_toolchain_step_and_ten_minutes_for_the_lane_tests() {
     let jobs = both_workflow_jobs();
@@ -527,6 +614,8 @@ fn early_format_uses_only_pinned_stable_and_remains_bounded() {
     assert_in("persist-credentials: false", job);
 }
 
+/// The test compares the entire `on:` block, so an added event, activity type or branch filter fails the
+/// case.
 #[test]
 fn build_workflow_starts_on_a_main_push_a_pull_request_the_daily_schedule_and_a_dispatch() {
     let text = read(WORKFLOW);
@@ -537,6 +626,7 @@ fn build_workflow_starts_on_a_main_push_a_pull_request_the_daily_schedule_and_a_
     );
 }
 
+/// The test compares the entire `on:` block, so a second event or a branch filter fails the case.
 #[test]
 fn closed_signal_matches_pr_group_without_running_a_job_or_gate() {
     let text = read(".github/workflows/agent-checks-cancel-closed.yml");
@@ -620,20 +710,22 @@ const SYNTHETIC: &str = concat!(
     "          A: b\n",
 );
 
+const STR_RULES: &str = concat!(
+    "x\n",
+    "jobs:\n",
+    "  a:\n",
+    "    one\u{c}  b:\n",
+    "  c: d\n",
+    "\t run: >-\n",
+    "\t   bash scripts/rust-lane.sh miri\u{1f}\n",
+    "\t done\n",
+    "jobs:\n",
+    "  e:\n",
+    "    tail\n",
+);
+
 #[test]
 fn the_readers_follow_the_python_rules_on_a_synthetic_workflow() {
-    let entries = |keyed: workflow::Keyed| -> Vec<(String, String)> {
-        keyed
-            .iter()
-            .map(|(name, value)| (name.to_owned(), value.to_owned()))
-            .collect()
-    };
-    let pairs = |items: &[(&str, &str)]| -> Vec<(String, String)> {
-        items
-            .iter()
-            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
-            .collect()
-    };
     let shard = concat!(
         "    steps:\n",
         "      - name: first\n",
@@ -660,23 +752,59 @@ fn the_readers_follow_the_python_rules_on_a_synthetic_workflow() {
         "        run: |\n",
         "          bash scripts/rust-lane.sh loom",
     );
-    assert_eq!(entries(workflow_jobs("name: x\n  push:\n")), pairs(&[]));
+    assert!(workflow_jobs("name: x\n  push:\n").iter().next().is_none());
     assert_eq!(
-        entries(workflow_jobs(SYNTHETIC)),
-        pairs(&[("quint-shard", shard), ("miri", miri), ("rc11", rc11)])
+        workflow_jobs(SYNTHETIC).iter().collect::<Vec<_>>(),
+        [("quint-shard", shard), ("miri", miri), ("rc11", rc11)]
     );
     assert_eq!(
-        entries(lane_commands(SYNTHETIC)),
-        pairs(&[
+        lane_commands(SYNTHETIC).iter().collect::<Vec<_>>(),
+        [
             (
                 "workspace",
                 "exec timeout --kill-after=60s 5m bash scripts/rust-lane.sh workspace",
             ),
             ("miri", "bash scripts/rust-lane.sh miri"),
-        ])
+        ]
     );
     assert_eq!(
-        entries(rust_jobs(SYNTHETIC)),
-        pairs(&[("miri", miri), ("quint", shard)])
+        run_values(SYNTHETIC),
+        [
+            "bash scripts/rust-lane.sh workspace first",
+            "bash scripts/rust-lane.sh miri",
+            "bash scripts/rust-lane.sh summary miri",
+            "bash scripts/rust-lane.sh toolchains && bash scripts/rust-lane.sh loom",
+            "|",
+            "exec timeout --kill-after=60s 5m bash scripts/rust-lane.sh workspace",
+        ]
+    );
+    assert_eq!(
+        rust_jobs(SYNTHETIC).iter().collect::<Vec<_>>(),
+        [("miri", miri), ("quint", shard)]
+    );
+    assert_eq!(
+        workflow_jobs(STR_RULES).iter().collect::<Vec<_>>(),
+        [
+            ("a", "    one"),
+            (
+                "b",
+                "  c: d\n\t run: >-\n\t   bash scripts/rust-lane.sh miri\u{1f}\n\t done\njobs:",
+            ),
+            ("e", "    tail"),
+        ]
+    );
+    assert_eq!(
+        lane_commands(STR_RULES).iter().collect::<Vec<_>>(),
+        [("miri", "bash scripts/rust-lane.sh miri")]
+    );
+    let mut left = workflow::Keyed::default();
+    left.insert("a".to_owned(), "1".to_owned());
+    left.insert("s".to_owned(), "2".to_owned());
+    let mut right = workflow::Keyed::default();
+    right.insert("s".to_owned(), "3".to_owned());
+    right.insert("n".to_owned(), "4".to_owned());
+    assert_eq!(
+        left.union(right).iter().collect::<Vec<_>>(),
+        [("a", "1"), ("s", "3"), ("n", "4")]
     );
 }

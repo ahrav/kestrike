@@ -12,7 +12,7 @@ use crate::pre_push_checks::push::top;
 pub const WORKFLOW: &str = ".github/workflows/agent-checks.yml";
 pub const HARDWARE_WORKFLOW: &str = ".github/workflows/hardware.yml";
 
-/// The lanes that `scripts/rust-lane.sh` runs, each started by one step of a workflow.
+/// The lanes that a workflow step starts as `scripts/rust-lane.sh <lane>`, one step each.
 pub const LANES: [&str; 27] = [
     "preflight",
     "workspace",
@@ -75,7 +75,7 @@ pub const DEDICATED: [(&str, &str); 3] = [
     ),
 ];
 
-/// Jobs for these lanes install a provisioned checker.
+/// Jobs for these lanes verify the checker the runner provides.
 pub const CHECKER_LANES: [&str; 1] = ["rc11"];
 
 pub static RUST_LANES: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
@@ -112,6 +112,8 @@ pub const ADDED_STEPS: [(&str, &[AddedStep]); 1] = [(
 
 pub const NAME: &str = r"[\p{L}\p{N}_-]";
 
+/// `runner` returns the job that runs `lane`'s cases: the job of `lane`'s [`RUNNERS`] pair, or `lane` where
+/// no pair names it.
 pub fn runner(lane: &str) -> &str {
     RUNNERS
         .iter()
@@ -119,6 +121,7 @@ pub fn runner(lane: &str) -> &str {
         .map_or(lane, |(_, job)| job)
 }
 
+/// `pinned_runner` gives the `runs-on` selector that [`DEDICATED`] or [`AARCH64`] pins for `job`.
 pub fn pinned_runner(job: &str) -> Option<&'static str> {
     DEDICATED
         .iter()
@@ -185,6 +188,8 @@ impl Keyed {
             .map(|(name, value)| (name.as_str(), value.as_str()))
     }
 
+    /// `union` keeps `self`'s names in order, takes `other`'s value for a shared name in its place, and
+    /// appends `other`'s new names in `other`'s order.
     pub fn union(mut self, other: Self) -> Self {
         for (name, value) in other.0 {
             self.insert(name, value);
@@ -198,43 +203,32 @@ impl Keyed {
 /// runs to the next header. A second header of a name empties that job's body.
 pub fn workflow_jobs(text: &str) -> Keyed {
     static HEADER: LazyLock<Regex> = LazyLock::new(|| compiled(&format!("^  ({NAME}+):$")));
-    let mut jobs: Vec<(String, Vec<String>)> = Vec::new();
-    let mut open = None;
+    let mut jobs = Keyed::default();
+    let mut open: Option<(String, Vec<String>)> = None;
     let rest = text.split_once("\njobs:\n").map_or("", |(_, rest)| rest);
     for line in lines(rest) {
         if let Some(found) = HEADER.captures(&line) {
-            let name = &found[1];
-            open = Some(match jobs.iter().position(|(stands, _)| stands == name) {
-                Some(at) => {
-                    jobs[at].1.clear();
-                    at
-                }
-                None => {
-                    jobs.push((name.to_owned(), Vec::new()));
-                    jobs.len() - 1
-                }
-            });
-        } else if let Some(at) = open {
-            jobs[at].1.push(line);
+            if let Some((name, body)) = open.take() {
+                jobs.insert(name, body.join("\n"));
+            }
+            open = Some((found[1].to_owned(), Vec::new()));
+        } else if let Some((_, body)) = &mut open {
+            body.push(line);
         }
     }
-    let mut keyed = Keyed::default();
-    for (name, body) in jobs {
-        keyed.insert(name, body.join("\n"));
+    if let Some((name, body)) = open {
+        jobs.insert(name, body.join("\n"));
     }
-    keyed
+    jobs
 }
 
-/// `lane_commands` maps lanes of [`LANES`] to their `run:` values. For a line `run: >-`, the value is the
-/// lines below it up to the first non-blank line indented no deeper than `run:`, each stripped, with blank
-/// lines dropped, joined by one space. The first `scripts/rust-lane.sh <name>` of a value names its lane,
-/// and a later step of a lane replaces an earlier one.
-pub fn lane_commands(text: &str) -> Keyed {
+/// `run_values` returns, in line order, the rest of each line that is optional whitespace, `run: ` and a
+/// value. For a value `>-`, the value is the lines below it up to the first non-blank line indented no
+/// deeper than `run:`, each stripped, with blank lines dropped, joined by one space.
+pub fn run_values(text: &str) -> Vec<String> {
     static RUN: LazyLock<Regex> = LazyLock::new(|| compiled(&format!("^({SPACE}*)run: (.*)$")));
-    static LANE: LazyLock<Regex> =
-        LazyLock::new(|| compiled(&format!(r"scripts/rust-lane\.sh ({NAME}+)")));
     let lines = lines(text);
-    let mut commands = Keyed::default();
+    let mut values = Vec::new();
     for (index, line) in lines.iter().enumerate() {
         let Some(found) = RUN.captures(line) else {
             continue;
@@ -253,10 +247,29 @@ pub fn lane_commands(text: &str) -> Keyed {
             body.retain(|part| !part.is_empty());
             value = body.join(" ");
         }
-        if let Some(lane) = LANE.captures(&value)
-            && LANES.contains(&&lane[1])
-        {
-            commands.insert(lane[1].to_owned(), value);
+        values.push(value);
+    }
+    values
+}
+
+pub fn lane_calls(text: &str) -> impl Iterator<Item = &str> {
+    static LANE: LazyLock<Regex> =
+        LazyLock::new(|| compiled(&format!(r"scripts/rust-lane\.sh ({NAME}+)")));
+    LANE.captures_iter(text)
+        .map(|found| found.get(1).expect("the pattern has one group").as_str())
+}
+
+/// `lane_commands` maps lanes of [`LANES`] to their [`run_values`]. The first `scripts/rust-lane.sh <name>`
+/// of a value names its lane, and a later step of a lane replaces an earlier one.
+pub fn lane_commands(text: &str) -> Keyed {
+    let mut commands = Keyed::default();
+    for value in run_values(text) {
+        let lane = lane_calls(&value)
+            .next()
+            .filter(|lane| LANES.contains(lane))
+            .map(str::to_owned);
+        if let Some(lane) = lane {
+            commands.insert(lane, value);
         }
     }
     commands
@@ -266,6 +279,8 @@ fn indentation(line: &str) -> usize {
     line.chars().take_while(|&c| is_space(u32::from(c))).count()
 }
 
+/// `rust_jobs` maps each lane of [`RUST_LANES`], in that order, to the body of the job [`runner`] names for
+/// it, and omits a lane whose job `text` lacks.
 pub fn rust_jobs(text: &str) -> Keyed {
     let jobs = workflow_jobs(text);
     let mut found = Keyed::default();

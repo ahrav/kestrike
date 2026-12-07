@@ -1,7 +1,9 @@
 //! This module parses runner selectors of the form
 //! `"${{ (github.event_name == '<word>' || ...) && '<word>' || '<word>' }}"`, where a word is one or more
 //! of Python's word characters or `-`. Spaces, tabs and form feeds may stand between two tokens and behind
-//! the last token. If a selector starts with `"${{ `, [`Selector::read`] requires it to match this grammar.
+//! the last token, and ahead of the first token where a form feed ends them. A `||` ahead of
+//! `github.event_name` has white space between them. If a selector starts with `"${{ `,
+//! [`Selector::read`] requires it to match this grammar.
 
 use kestrike_tools::classes::is_word;
 
@@ -75,21 +77,16 @@ fn choice(tokens: &[Token]) -> Result<Selector, &'static str> {
         .ok_or("no opening parenthesis")?;
     let mut events = Vec::new();
     loop {
-        let [
-            Token::Event,
-            Token::Equal,
-            Token::Word(event),
-            next,
-            tail @ ..,
-        ] = rest
-        else {
+        let [Token::Event, Token::Equal, Token::Word(event), tail @ ..] = rest else {
             return Err("a comparison other than github.event_name == '<word>'");
         };
         events.push(event.clone());
-        rest = tail;
-        match next {
-            Token::Or => {}
-            Token::Close => break,
+        match tail.split_first() {
+            Some((Token::Or, behind)) => rest = behind,
+            Some((Token::Close, behind)) => {
+                rest = behind;
+                break;
+            }
             _ => return Err("a comparison followed by neither || nor )"),
         }
     }
@@ -110,11 +107,12 @@ fn choice(tokens: &[Token]) -> Result<Selector, &'static str> {
 }
 
 fn tokens(expression: &str) -> Result<Vec<Token>, String> {
-    if expression.starts_with(SEPARATORS) {
+    let mut rest = expression.trim_start_matches(SEPARATORS);
+    let leading = &expression[..expression.len() - rest.len()];
+    if !leading.is_empty() && !leading.ends_with('\u{c}') {
         return Err("the expression opens with white space".to_owned());
     }
     let mut tokens = Vec::new();
-    let mut rest = expression;
     while let Some(first) = rest.chars().next() {
         let (token, length) = match first {
             '(' => (Token::Open, 1),
@@ -146,6 +144,9 @@ fn tokens(expression: &str) -> Result<Vec<Token>, String> {
                 ));
             }
         };
+        if matches!(token, Token::And | Token::Or) && rest[length..].starts_with(is_word) {
+            return Err(format!("an operator joins the name behind it in {rest}"));
+        }
         tokens.push(token);
         rest = rest[length..].trim_start_matches(SEPARATORS);
     }
