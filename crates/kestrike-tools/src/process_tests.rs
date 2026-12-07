@@ -3644,7 +3644,8 @@ fn limited(mut command: Command) -> Held {
 /// The test starts [`READS`] with [`limited`], and the leader's limits file shows a soft and a
 /// hard process limit of zero. With the writer open and the pipe empty the kernel reads the
 /// leader as running, and it exits with `read`'s status 1 once the writer closes. A second leader
-/// exits with status 0 after reading a line while the writer stays open.
+/// exits with status 0 after reading a line while the writer stays open. Both leaders write
+/// nothing to their standard error, where a shell reports a start that failed.
 ///
 /// The control starts `timeout 5 true` under the same limit, a program that forks once. Where
 /// the limit binds the runner's user, the fork fails and the control exits with nonzero status.
@@ -3652,8 +3653,20 @@ fn limited(mut command: Command) -> Held {
 /// superuser, the case prints that the limit did not bind.
 #[test]
 fn a_lingering_leader_runs_under_a_process_limit_of_zero_until_its_pipe_s_writer_closes() {
-    use std::io::Write;
-    let mut child = limited(piped_command(READS));
+    use std::io::{Read, Write};
+    let (null, piped) = (std::process::Stdio::null, std::process::Stdio::piped);
+    let start = || {
+        let mut command = piped_command(READS);
+        command.stderr(piped());
+        limited(command)
+    };
+    let said = |mut child: Held| {
+        let mut said = String::new();
+        let stream = child.stderr.as_mut().expect("the leader's standard error");
+        stream.read_to_string(&mut said).expect("the stream reads");
+        said
+    };
+    let mut child = start();
     let writer = child.stdin.take().expect("the leader's pipe");
     let limits = std::fs::read_to_string(format!("/proc/{}/limits", child.id()));
     let limits = limits.expect("the leader's limits read");
@@ -3666,15 +3679,15 @@ fn a_lingering_leader_runs_under_a_process_limit_of_zero_until_its_pipe_s_writer
     assert_eq!(state, super::Held::Running, "the writer is open");
     drop(writer);
     assert_eq!(held_ended(child.id()), super::Held::Ended(1), "at EOF");
-    drop(child);
+    assert_eq!(said(child), "", "at EOF");
 
-    let mut child = limited(piped_command(READS));
+    let mut child = start();
     let mut writer = child.stdin.take().expect("the leader's pipe");
     writer.write_all(b"x\n").expect("the line is written");
     assert_eq!(held_ended(child.id()), super::Held::Ended(0), "at a line");
-    drop((child, writer));
+    assert_eq!(said(child), "", "at a line");
+    drop(writer);
 
-    let null = std::process::Stdio::null;
     let mut forks = Command::new("timeout");
     forks.args(["5", "true"]).stdout(null()).stderr(null());
     let control = limited(forks);
