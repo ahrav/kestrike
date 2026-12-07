@@ -919,12 +919,6 @@ def passing(depth):
 JOIN = check.join_checks.PROJECTIONS
 
 
-def projection_case_names(name, projection):
-    base = f"join-{name}"
-    return [f"{base}-safety"] + [f"{base}-reach-{w}" for w in projection["witnesses"]] + \
-        [f"{base}-mutant-{m}" for m in projection["mutants"]]
-
-
 class Projections(unittest.TestCase):
     def test_a_join_check_short_of_its_bound_is_refused(self):
         case = CASES["join-capture-suffix-safety"]
@@ -1034,29 +1028,6 @@ class Projections(unittest.TestCase):
             with self.subTest(name), self.assertRaisesRegex(RuntimeError, "states 1 to N in order"):
                 check.judge(case, labelled(labels), 1)
 
-    def test_every_declared_projection_runs_its_scheduler_after_its_prefix(self):
-        for name, projection in JOIN.items():
-            prefix, bound = projection.get("prefix", []), int(projection["settings"]["BOUND"])
-            step = "component" if prefix else projection["step"]
-            for case_name in projection_case_names(name, projection):
-                case = CASES[case_name]
-                with self.subTest(case=case_name):
-                    argv = check.command(case, "quint", Path("/evidence"), 1)
-                    self.assertEqual(argv[argv.index("--step") + 1], step)
-                    text = check.inputs(case, ROOT / "quint")["case.qnt"]
-                    self.assertTrue(text.startswith("module joinCase {\n"), text[:80])
-                    self.assertIn(f"  pure val BOUND = {bound}\n", text)
-                    if prefix:
-                        for at, action in enumerate(prefix):
-                            self.assertIn(f"    all {{ turn == {at}, {action} }},\n", case.extra)
-                        self.assertIn(f"    all {{ turn >= {len(prefix)}, {projection['step']} }},\n", case.extra)
-                    else:
-                        self.assertNotIn("action component", case.extra)
-                    if case_name.endswith("-safety"):
-                        self.assertEqual((case.depth, case.after), (bound + 1, None))
-                    else:
-                        self.assertEqual((case.depth, case.after), (None, len(prefix) + 1))
-
     def test_a_command_that_drops_a_cases_recipe_is_refused(self):
         case = CASES["capture-mutant-LoadGuardNeverFires"]
         self.assertEqual(check.command(case, "quint", Path("/evidence"), 1)[-2:], ["--step", "recipe"])
@@ -1102,27 +1073,6 @@ class Projections(unittest.TestCase):
             for mutant, (_, _, mutations) in projection["mutants"].items():
                 with self.subTest(projection=name, mutant=mutant):
                     self.assertNotIn(list(mutations), registered)
-
-    def test_every_reduction_and_mutation_target_occurs_once_in_its_file(self):
-        joins = (ROOT / "quint/joins.qnt").read_text()
-        for name, projection in JOIN.items():
-            module = check.join_checks.module_text(joins, projection["module"])
-            for source, old, _ in projection["reductions"]:
-                with self.subTest(projection=name, reduction=old):
-                    self.assertEqual((ROOT / "quint" / source).read_text().count(old), 1)
-            for mutant, (_, _, mutations) in projection["mutants"].items():
-                for old, _ in mutations:
-                    with self.subTest(projection=name, mutant=mutant, target=old):
-                        self.assertEqual(module.count(old), 1)
-
-    def test_the_floor_rule_is_the_prefix_models_shrink_condition(self):
-        prefix = (ROOT / "quint/prefix.qnt").read_text()
-        joins = (ROOT / "quint/joins.qnt").read_text()
-        self.assertIn("val newest = p.at + 1 >= known\n", prefix)
-        self.assertIn("val shrink = newest and submitted.forall(q => q == p.id or succeeded.contains(q) or q < p.id)\n",
-                      prefix)
-        self.assertIn("    p.at + 1 >= P::known and P::submitted.forall(q => q == p.id or P::succeeded.contains(q) "
-                      "or q < p.id)\n", joins)
 
 
 # The stand-in for `quint run` resolves a relative `--out-itf` path against its working directory.

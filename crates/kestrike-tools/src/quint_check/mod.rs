@@ -8,6 +8,8 @@ mod case;
 mod coverage;
 mod dispatch;
 pub mod forms;
+mod join;
+mod prefix;
 mod projection;
 mod settings;
 

@@ -1,0 +1,313 @@
+//! This module defines the composed projections of `joins.qnt`.
+
+use std::ffi::{OsStr, OsString};
+use std::path::Path;
+
+use super::coverage::{read, setting, steps, verify};
+use super::dispatch::{Family, Module};
+use super::{
+    Case, Command, InputTexts, Mutant, Projection, Refusal, Settings, forms, projection_cases,
+};
+use crate::classes;
+
+#[cfg(test)]
+#[path = "join_tests.rs"]
+mod tests;
+
+const CONSTANTS: &[(&str, &str)] = &[("BOUND", "12")];
+
+type Changes = &'static [(&'static str, &'static str)];
+
+struct Row {
+    name: &'static str,
+    module: &'static str,
+    sources: [&'static str; 2],
+    reductions: &'static [(&'static str, &'static str, &'static str)],
+    prefix: &'static [&'static str],
+    step: &'static str,
+    bound: &'static str,
+    witnesses: &'static [&'static str],
+    mutants: &'static [(&'static str, &'static str, &'static str, Changes)],
+}
+
+const PROJECTIONS: &[Row] = &[
+    Row {
+        name: "capture-suffix",
+        module: "captureSuffix",
+        sources: ["capture.qnt", "suffix.qnt"],
+        reductions: &[("capture.qnt", "pure val CAP = 2", "pure val CAP = 1")],
+        prefix: &[
+            "bind(0, 1)",
+            "publish(0)",
+            "seal",
+            "blockDone",
+            "bind(1, 2)",
+            "publish(1)",
+            "seal",
+            "blockDone",
+        ],
+        step: "step",
+        bound: "24",
+        witnesses: &[
+            "witnessSavedExcluded",
+            "witnessSavedKept",
+            "witnessReuseAfterDurable",
+            "witnessLostMidPass",
+            "witnessAbandonedRecovered",
+            "witnessRefusedInPass",
+        ],
+        mutants: &[
+            (
+                "release-ignores-hold",
+                "AllocatorHonorsHold",
+                "witnessReuseAfterDurable",
+                &[(
+                    "first, C::st.retiring.filter(e => e.slot == s).forall(e => not(S::held.contains(e.unit))),",
+                    "first,",
+                )],
+            ),
+            (
+                "pass-published-at-completion",
+                "CutIsCapture",
+                "witnessSavedExcluded",
+                &[
+                    (
+                        "C::start, S::startPass, idOf' = idOf",
+                        "C::start, keepS, idOf' = idOf",
+                    ),
+                    ("C::complete, S::publishPass,", "C::complete, S::publish,"),
+                ],
+            ),
+        ],
+    },
+    Row {
+        name: "coverage-preserve",
+        module: "coveragePreserve",
+        sources: ["coverage.qnt", "preserve.qnt"],
+        reductions: &[],
+        prefix: &["fill(0)", "fill(1)", "capture", "publish", "settle"],
+        step: "step",
+        bound: "19",
+        witnesses: &[
+            "witnessAckedExcludedRetained",
+            "witnessSuccessorRefusesAcked",
+            "witnessFailedCasRetained",
+            "witnessLostReplyRetained",
+        ],
+        mutants: &[
+            (
+                "recover-before-page-fence",
+                "ExclusionCovered",
+                "witnessAckedExcludedRetained",
+                &[(
+                    "action recover = all { C::fenced.get(P::st.ten) == C::PAGES, joint(",
+                    "action recover = all { joint(",
+                )],
+            ),
+            (
+                "exclusion-at-submission",
+                "ExclusionCovered",
+                "witnessFailedCasRetained",
+                &[
+                    (
+                        "joint(\"invalidate\"), C::invalidate(P::st.srv, k + 1, 1), keepP,",
+                        "joint(\"invalidate\"), C::invalidate(P::st.srv, k + 1, 1), P::drop(k, \"invalidate\"),",
+                    ),
+                    (
+                        concat!(
+                            "all { host(r.t), acked, P::st.live.get(r.k - 1) != 0, joint(\"ack\"), C::replyId(i), ",
+                            "P::drop(r.k - 1, \"invalidate\") },"
+                        ),
+                        "all { host(r.t), acked, joint(\"ack\"), C::replyId(i), keepP },",
+                    ),
+                ],
+            ),
+        ],
+    },
+    Row {
+        name: "prefix-saturation",
+        module: "prefixSaturation",
+        sources: ["prefix.qnt", "saturation.qnt"],
+        reductions: &[],
+        prefix: &[],
+        step: "step",
+        bound: "11",
+        witnesses: &[
+            "witnessReuseAfterSettle",
+            "witnessConfirmSettles",
+            "witnessPendingKeepsFloor",
+            "witnessUnknownNamedRecovered",
+        ],
+        mutants: &[
+            (
+                "floor-on-unknown-outcome",
+                "ReachableHistoryIntact",
+                "witnessUnknownNamedRecovered",
+                &[(
+                    "P::unresolved(p), keepS, keepGhost } }",
+                    "P::unresolved(p), S::publish(cutOf.get(p.capture)), keepGhost } }",
+                )],
+            ),
+            (
+                "floor-at-capture",
+                "ReachableHistoryIntact",
+                "witnessReuseAfterSettle",
+                &[(
+                    "P::capture(1), keepS, took' = took,",
+                    "P::capture(1), S::publish(S::log.head), took' = took,",
+                )],
+            ),
+        ],
+    },
+];
+
+fn projection(row: &Row) -> Projection {
+    Projection {
+        settings: Settings::default().with_bound(row.bound.into()),
+        prefix: steps(row.prefix),
+        step: row.step.into(),
+        witnesses: steps(row.witnesses),
+        mutants: row
+            .mutants
+            .iter()
+            .map(|&(name, property, witness, mutations)| Mutant {
+                name: name.into(),
+                property: property.into(),
+                witness: witness.into(),
+                mutations: mutations
+                    .iter()
+                    .map(|&(old, new)| (old.into(), new.into()))
+                    .collect(),
+            })
+            .collect(),
+    }
+}
+
+fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
+    let mut cases = Vec::new();
+    for row in PROJECTIONS {
+        cases.extend(projection_cases("join", row.name, &projection(row))?);
+    }
+    Ok(cases)
+}
+
+fn sources(rows: &[Row]) -> Vec<&'static str> {
+    let mut names: Vec<_> = rows.iter().flat_map(|row| row.sources).collect();
+    names.sort_unstable();
+    names.dedup();
+    names
+}
+
+fn row_of<'a>(case: &Case, rows: &'a [Row]) -> Result<&'a Row, Refusal> {
+    let name = &case.fields().name;
+    rows.iter()
+        .find(|row| name.starts_with(&format!("join-{}-", row.name)))
+        .ok_or_else(|| Refusal(format!("{name}: names no projection")))
+}
+
+fn module_text(joins: &str, module: &str) -> Result<String, Refusal> {
+    let pattern = classes::compiled(&format!(
+        r"(?ms)^module {} \{{\n.*?^\}}\n",
+        regex::escape(module)
+    ));
+    pattern
+        .find(joins)
+        .map(|found| found.as_str().to_owned())
+        .ok_or_else(|| Refusal(format!("joins.qnt declares no module {module}")))
+}
+
+fn texts(
+    case: &Case,
+    rows: &[Row],
+    read: impl Fn(&str) -> Result<String, Refusal>,
+) -> Result<InputTexts, Refusal> {
+    let f = case.fields();
+    let joins = read("joins.qnt")?;
+    if f.command == Command::Typecheck {
+        let mut texts = vec![("joins.qnt".into(), joins)];
+        for name in sources(rows) {
+            texts.push((name.into(), read(name)?));
+        }
+        return Ok(texts);
+    }
+    let row = row_of(case, rows)?;
+    let mut texts = Vec::new();
+    for name in row.sources {
+        texts.push((name.to_owned(), read(name)?));
+    }
+    for &(file, old, new) in row.reductions {
+        let Some((_, text)) = texts.iter_mut().find(|(name, _)| name == file) else {
+            return Err(Refusal(format!(
+                "{}: a reduction names {file}, which is no source of its projection",
+                f.name
+            )));
+        };
+        if text.matches(old).count() != 1 {
+            return Err(Refusal(format!(
+                "{}: reduction target in {file} is not unique",
+                f.name
+            )));
+        }
+        *text = text.replace(old, new);
+    }
+    let text = forms::mutate(case, module_text(&joins, row.module)?)?;
+    let bound = setting(case, "BOUND", CONSTANTS[0].1);
+    let text = text
+        .replacen(
+            &format!("module {} {{\n", row.module),
+            "module joinCase {\n",
+            1,
+        )
+        .replacen(
+            "  const BOUND: int\n",
+            &format!("  pure val BOUND = {bound}\n"),
+            1,
+        );
+    let end = text.rfind('}').ok_or_else(|| {
+        Refusal(format!(
+            "{}: the mutated module holds no closing brace",
+            f.name
+        ))
+    })?;
+    texts.push((
+        "case.qnt".into(),
+        format!("{}{}}}\n", &text[..end], f.extra),
+    ));
+    Ok(texts)
+}
+
+fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
+    texts(case, PROJECTIONS, |name| read(source, name))
+}
+
+fn argv(
+    case: &Case,
+    quint: &OsStr,
+    directory: &Path,
+    port: Option<u16>,
+    _model: Option<&str>,
+) -> Result<Vec<OsString>, Refusal> {
+    let f = case.fields();
+    if f.command == Command::Typecheck {
+        return Ok(forms::typecheck_argv(quint, "joins.qnt"));
+    }
+    let argv = verify(case, quint, directory, port, "joinCase", f.step.as_deref())?;
+    if f.step.is_none() {
+        return Err(Refusal(format!(
+            "{}: the join command names no step",
+            f.name
+        )));
+    }
+    Ok(argv)
+}
+
+pub(super) const FAMILY: Family = Family {
+    constants: CONSTANTS,
+    module: &Module {
+        witness_model: None,
+        cases,
+    },
+    inputs,
+    argv,
+    binds_traces: false,
+};
