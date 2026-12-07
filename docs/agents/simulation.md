@@ -485,7 +485,12 @@ holds or one the change removed: a plant's files lie four parts deep, so
 such a path is the store's own or one directly under it. So does a
 file removed from a directory of the store that the checkout still holds
 without its `plant.json`, or a change in a directory whose `plant.json` the
-command cannot read: the runner rejects such a store. A change
+command cannot read: the runner rejects such a store. A record that does
+not parse, one nested past the interpreter's depth among them, is left out
+of the store the command reads: a change of that record makes the whole
+store due, and a change that leaves it as it is does not name its plant.
+The runner refuses a store that holds such a record, whichever plants the
+run names, with exit 2 and `plant.json is unreadable`. A change
 under a plant's directory, to a file its record names in `files`, or to the
 file that holds its proof makes that plant due. A record names its proof by
 test ID and no file, so the command takes the proof's file from the ID: the
@@ -506,11 +511,15 @@ read, so its plant is due for every change under the crate. It reads the
 table's `path` where it is a
 basic string alone on its line behind a bare or quoted key. Where it finds
 no such table for a record's `target` in the merge base or in the checkout,
-cannot read the table's `path`, finds a `path` or a record's `target` that
-is no string, or finds no file at the root, every change
+cannot read the table's `path`, finds a `path` that is no string or a
+record's `target` that is neither a string nor null, or finds no file at
+the root, every change
 under `crates/kestrike/`
 makes that plant due; a record with a `target` whose proof the walk reaches
-in neither tree is due for every such change too. A target whose root is a
+in neither tree is due for every such change too. A record whose `target`
+is null reads as a record without one; the runner refuses a record whose
+`target` is present and no string, null among them. A target whose one
+root is a
 link, in the merge base or in the checkout, is undecided in the same way,
 since the rule compares the root's own spelling with the changed paths and
 a link's file changes under another: every change under `crates/kestrike/`
@@ -543,7 +552,10 @@ changed: a root whose path passes through a directory that is a tracked
 link, where a change of the file under the directory's own name is not seen;
 and a string that runs over lines, in a table above the target's, that holds
 the lines of a test table with the target's name, which the command takes
-for the target's table.
+for the target's table. Where a table names no `path` and both default
+roots stand, one of them a link, the command leaves the link out and the
+other root decides; Cargo refuses that manifest, since it cannot choose
+between the two files.
 
 Before you add a plant, show that its `proof` exits 0 on the head and 1 on the
 plant, with a Cargo target directory of each tree's own:
