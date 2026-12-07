@@ -85,9 +85,11 @@ Pull requests and pushes to `main` run, in dependency order:
    those of the seven test modules that define their own `unit_test!`, the
    Quint replays and the two modules of the `isa-aarch64` lane's tests,
    which those lanes run in the library's target by name.
-   `crates/kestrike/src/lib.rs` states how, and the
-   lane-script tests refuse a group of tests that no root, or more than one,
-   keeps. A test keeps its name in the listings, the inventory and the
+   `crates/kestrike/src/lib.rs` states how, and the case
+   `rust_lane_text::each_unit_test_of_the_kestrike_builds_in_exactly_one_target`
+   of `crates/kestrike-tools/tests/rust_lane_text.rs` refuses a group of
+   tests that no root, or more than one, keeps. A test keeps its name in
+   the listings, the inventory and the
    catalog. Its frames do not: in a backtrace a test of `net_unit`, and the
    crate's own code below it, reads `net_unit::net::` where it read
    `kestrike::net::`, and a test of `failover_unit` reads
@@ -396,10 +398,15 @@ when the step's test selection or the nightly pin changes.
   model check's seconds alone, without the tool check, the identity and
   the judgment that the TLC measure holds. A run that takes longer than the
   declared measure moves the measure, and the `timeout` of the lane's
-  workflow step and the job's `timeout-minutes` move with it. The lane
-  script's self-test holds each of the two steps to its lane's deadlines
-  and five minutes and no more, so a measure or a step that moves alone, up
-  or down, fails it. The case
+  workflow step and the job's `timeout-minutes` move with it. The cases
+  `rust_lane_text::the_kani_step_budget_holds_a_cold_provision_the_listing_and_the_scheduled_run`
+  and `rust_lane_text::the_tlc_run_deadline_ends_five_minutes_before_its_workflow_step`
+  of `crates/kestrike-tools/tests/rust_lane_text.rs` hold each of the two
+  steps to its lane's deadlines and five minutes and no more. The TLC case
+  compares seconds, so a TLC measure or step that moves alone, up or down,
+  fails it. The Kani case counts the scheduled total in whole minutes,
+  rounded up, so a Kani step that moves alone fails it, and a Kani measure
+  fails it where the measure moves that rounded total. The case
   `rust_lane_workflows::every_lane_keeps_its_prerequisite_and_run_deadlines`
   of `crates/kestrike-tools/tests/rust_lane_workflows/` holds a job's
   `timeout-minutes` to ten minutes or more above the job's steps, so a job's
