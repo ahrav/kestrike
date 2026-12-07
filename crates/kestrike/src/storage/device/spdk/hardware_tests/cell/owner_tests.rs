@@ -8795,6 +8795,26 @@ fn a_state_directory_that_shares_an_identity_or_a_staging_name_with_the_device_d
             "row {row}"
         );
     }
+    let deep = at("c/x/device");
+    let twice = || reading(vec![(at("a"), (9, 9)), (at("c"), (9, 9))], None);
+    let absent = [
+        ("a/x", Overlapping),
+        ("a/x/device", Overlapping),
+        ("a/x/device/state", Overlapping),
+        ("a/x/.device.staging.7/state", Overlapping),
+        ("a/y", Apart),
+        ("a/x/devices", Apart),
+        ("a/.x.staging.7", Apart),
+    ];
+    for (below, overlap) in absent {
+        assert_eq!(
+            owner::overlap_by(&at(below), &deep, &twice()),
+            overlap,
+            "{below}"
+        );
+    }
+    let apart = reading(vec![(at("a"), (5, 6)), (at("c"), (9, 9))], None);
+    assert_eq!(owner::overlap_by(&at("a/x"), &deep, &apart), Apart);
 
     for name in ["y/real", "z/real"] {
         std::fs::create_dir_all(at(name)).unwrap();

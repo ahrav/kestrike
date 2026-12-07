@@ -628,7 +628,7 @@ pub(super) fn dir_identity(path: &Path) -> std::io::Result<(u64, u64)> {
     std::fs::metadata(path).map(|meta| (meta.dev(), meta.ino()))
 }
 
-/// `overlap_by` returns `Overlapping` for equal or nested spelled paths before validating `device`. Otherwise, a missing device parent or file name yields `DeviceUnread(InvalidInput)`. The resolved-path check uses the resolved device parent joined to the original name and treats its staging-prefix siblings and their descendants as overlapping state paths. Identity checks on spelled and resolved paths detect aliases of either directory along the other's path, including device-name and staging-prefix entries under an alias of the device parent. `NotFound` leaves a level's identity unknown; other identity-read errors and path-resolution errors retain their kind in the corresponding unread variant. `state::staging_prefix` errors yield `DeviceUnread`.
+/// `overlap_by` returns `Overlapping` for equal or nested spelled paths before validating `device`. Otherwise, a missing device parent or file name yields `DeviceUnread(InvalidInput)`. The resolved-path check uses the resolved device parent joined to the original name and treats its staging-prefix siblings and their descendants as overlapping state paths. Identity checks on spelled and resolved paths detect aliases of either directory along the other's path. They also compare names below the device path's deepest standing ancestor: a state path with a level of that ancestor's identity overlaps when its components below that level follow the device path's components below the ancestor, or follow them to a staging-prefix entry in place of the device's name. `NotFound` leaves a level's identity unknown; other identity-read errors and path-resolution errors retain their kind in the corresponding unread variant. `state::staging_prefix` errors yield `DeviceUnread`.
 pub(crate) fn overlap_by(dir: &Path, device: &Path, identity: Identity<'_>) -> Overlap {
     use std::io::ErrorKind;
     let nested = |dir: &Path, device: &Path| dir.starts_with(device) || device.starts_with(dir);
@@ -686,13 +686,31 @@ pub(crate) fn overlap_by(dir: &Path, device: &Path, identity: Identity<'_>) -> O
         Ok(dirs) => dirs,
         Err(error) => return Overlap::StateUnread(error.kind()),
     };
-    let parent_of = |levels: &[Read]| levels.get(1).copied().flatten();
-    let held = parent_of(&devices.spelled).or(parent_of(&devices.resolved));
+    fn hung<'p>(path: &'p Path, levels: &[Read]) -> Option<(Read, Vec<&'p std::ffi::OsStr>)> {
+        let depth = 1 + levels[1..].iter().position(Option::is_some)?;
+        let below = path.ancestors().take(depth).map(Path::file_name);
+        let mut missing = below.collect::<Option<Vec<_>>>()?;
+        missing.reverse();
+        Some((levels[depth], missing))
+    }
+    let anchors = [
+        hung(device, &devices.spelled),
+        hung(&device_resolved, &devices.resolved),
+    ];
     let aliased = |path: &Path, levels: &[Read]| {
-        let named = |next: &std::ffi::OsStr| next == name || staged(next);
-        let mut below = path.ancestors().zip(&levels[1..]);
-        below.any(|(next, level)| {
-            level.is_some() && *level == held && next.file_name().is_some_and(named)
+        let under = |depth: usize, at: usize| {
+            let level = path.ancestors().nth(depth - 1 - at);
+            level.and_then(Path::file_name)
+        };
+        anchors.iter().flatten().any(|(held, missing)| {
+            (1..levels.len()).any(|depth| {
+                let along =
+                    |count: usize| (0..count).all(|at| under(depth, at) == Some(missing[at]));
+                let last = missing.len() - 1;
+                levels[depth] == *held
+                    && (along(depth.min(missing.len()))
+                        || (depth > last && along(last) && under(depth, last).is_some_and(staged)))
+            })
         })
     };
     if aliased(dir, &dirs.spelled) || aliased(&dir_resolved, &dirs.resolved) {
