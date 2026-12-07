@@ -1,5 +1,5 @@
-//! Spans count code points in the comment-blanked module. The body retains each quoted
-//! delimiter as literal text.
+//! Reads top-level TLA+ definitions and their name references. Span offsets count code points
+//! in the comment-blanked module. Delimiter scans mask string contents; returned bodies keep them.
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::LazyLock;
@@ -12,14 +12,14 @@ use crate::python::{WORD, is_word};
 use crate::text::{self, Text};
 
 static STRING: LazyLock<Regex> = LazyLock::new(|| compiled(r#""(?:\\[\s\S]|[^"\\])*""#));
-static HEADER: LazyLock<Regex> = LazyLock::new(|| {
+static MODULE_HEADER: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(
         r"\A-{{4,}}[ \t]*MODULE[ \t]+{}+[ \t]*-{{4,}}",
         *WORD
     ))
 });
-static END: LazyLock<Regex> = LazyLock::new(|| compiled(r"={4,}"));
-static OPEN: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"(?m)^{NONSPACE}")));
+static MODULE_END: LazyLock<Regex> = LazyLock::new(|| compiled(r"={4,}"));
+static LINE_OPEN: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"(?m)^{NONSPACE}")));
 static MODULE_LINE: LazyLock<Regex> =
     LazyLock::new(|| compiled(r"\A(?:-{4,}|EXTENDS|CONSTANTS?|VARIABLES?|ASSUME|RECURSIVE)"));
 static DEFINITION: LazyLock<Regex> = LazyLock::new(|| {
@@ -67,11 +67,11 @@ impl Definitions {
 /// Closed strings keep their quotes, line feeds and code-point length. An unmatched quote
 /// remains part of the surrounding text.
 pub fn unquoted(text: &str) -> String {
-    masked(text, false)
+    masked(text, |_| 1)
 }
 
 /// Byte-width padding keeps match offsets valid for slicing the original string.
-fn masked(text: &str, byte_width: bool) -> String {
+fn masked(text: &str, width: impl Fn(char) -> usize) -> String {
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
     for literal in STRING.find_iter(text) {
@@ -82,8 +82,7 @@ fn masked(text: &str, byte_width: bool) -> String {
             if c == '\n' {
                 out.push(c);
             } else {
-                let width = if byte_width { c.len_utf8() } else { 1 };
-                out.extend(std::iter::repeat_n(' ', width));
+                out.extend(std::iter::repeat_n(' ', width(c)));
             }
         }
         at = end;
@@ -101,25 +100,30 @@ fn repr(s: &str) -> String {
 }
 
 /// Reads the column-zero spans between the module header and the first unquoted end marker.
-/// Each definition has a unique name and all local definitions close within their span.
+///
+/// # Errors
+/// [`Error::Refused`] reports text before the first span, an invalid module header, a missing
+/// module end or text after the end, in that order. Within each span it reports an unknown
+/// head or a duplicate name before checking local syntax: `IN` requires an open `LET`, a second
+/// `==` requires a local definition, and each `LET` must close by the end of the span.
 pub fn definitions(module: &str) -> Result<Definitions, Error> {
     let text = uncommented(module);
-    let plain = masked(&text, true);
-    let lead = OPEN.find(&text).map_or(text.len(), |m| m.start());
+    let plain = masked(&text, char::len_utf8);
+    let lead = LINE_OPEN.find(&text).map_or(text.len(), |m| m.start());
     if let Some(word) = text::words(&text[..lead]).next() {
         return Err(refused(format!(
             "module text {} precedes its first line at column 0",
             repr(word)
         )));
     }
-    let header = HEADER.find(&text[lead..]).ok_or_else(|| {
+    let header = MODULE_HEADER.find(&text[lead..]).ok_or_else(|| {
         let line = text[lead..].split('\n').next().unwrap_or("");
         refused(format!(
             "module line {} precedes the module header",
             repr(line)
         ))
     })?;
-    let close = END
+    let close = MODULE_END
         .find_at(&plain, lead + header.end())
         .ok_or_else(|| refused("the module has no end"))?;
     if let Some(word) = text::words(&text[close.end()..]).next() {
@@ -129,16 +133,16 @@ pub fn definitions(module: &str) -> Result<Definitions, Error> {
         )));
     }
     let mut found = Definitions::default();
-    let mut start = lead;
-    let mut offset = text[..lead].chars().count();
-    let ends = OPEN
+    let mut byte_start = lead;
+    let mut point_start = text[..lead].chars().count();
+    let ends = LINE_OPEN
         .find_iter(&text[..close.start()])
         .skip(1)
         .map(|m| m.start());
-    for end in ends.chain(std::iter::once(close.start())) {
-        let raw = &text[start..end];
-        let span = &plain[start..end];
-        let next_offset = offset + raw.chars().count();
+    for byte_end in ends.chain(std::iter::once(close.start())) {
+        let raw = &text[byte_start..byte_end];
+        let span = &plain[byte_start..byte_end];
+        let point_end = point_start + raw.chars().count();
         let line = || {
             repr(
                 raw.split(|c: char| text::is_line_break(c.into()))
@@ -162,8 +166,8 @@ pub fn definitions(module: &str) -> Result<Definitions, Error> {
             let head = m.get(0).expect("a capture includes its match").end();
             found.ordered.push(Definition {
                 name: name.to_owned(),
-                start: offset,
-                end: next_offset,
+                start: point_start,
+                end: point_end,
                 body: raw[head..].to_owned(),
             });
             head
@@ -179,24 +183,27 @@ pub fn definitions(module: &str) -> Result<Definitions, Error> {
                 line()
             )));
         }
-        offset = next_offset;
-        start = end;
+        point_start = point_end;
+        byte_start = byte_end;
     }
     Ok(found)
 }
 
-fn local_definitions(span: &str, start: usize) -> Result<(), &'static str> {
+fn local_definitions(span: &str, header_bytes: usize) -> Result<(), &'static str> {
     let mut depth = 0_usize;
-    for m in LOCAL.find_iter(&span[start..]) {
+    for m in LOCAL.find_iter(&span[header_bytes..]) {
         if m.as_str() == "==" {
             if depth == 0 {
                 return Err("holds a definition outside a LET");
             }
-        } else if !span[..start + m.start()]
+        } else if !span[..header_bytes + m.start()]
             .chars()
             .next_back()
             .is_some_and(is_word)
-            && !span[start + m.end()..].chars().next().is_some_and(is_word)
+            && !span[header_bytes + m.end()..]
+                .chars()
+                .next()
+                .is_some_and(is_word)
         {
             if m.as_str() == "LET" {
                 depth += 1;
@@ -236,7 +243,9 @@ pub fn names(text: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-/// Reference lookup treats a local binding and a top-level name with the same spelling alike.
+/// Follows references in the supplied name-to-body map, including any bindings the caller replaced.
+/// A defined root belongs to its own result; a missing root gives an empty set. A matching name
+/// in a string or local binding counts as a reference to the map entry of that spelling.
 pub fn reached<'a>(found: &HashMap<&'a str, &'a str>, root: &str) -> BTreeSet<&'a str> {
     let mut seen = BTreeSet::new();
     let mut pending: Vec<_> = found.get_key_value(root).into_iter().collect();
@@ -248,7 +257,12 @@ pub fn reached<'a>(found: &HashMap<&'a str, &'a str>, root: &str) -> BTreeSet<&'
     seen
 }
 
-/// `Some([])` distinguishes an empty conjunction from an absent `Safety` definition.
+/// Returns the bare names in `Safety`, in order. An empty body gives `Some([])`; an absent
+/// definition gives `None`.
+///
+/// # Errors
+/// A refusal from [`definitions`] passes through. [`Error::Refused`] also reports a conjunct
+/// that is not a bare name, including an empty part after the optional leading `/\`.
 pub fn safety(module: &str) -> Result<Option<Vec<String>>, Error> {
     let found = definitions(module)?;
     let Some(def) = found.get("Safety") else {

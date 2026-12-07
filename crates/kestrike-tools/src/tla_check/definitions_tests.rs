@@ -1,4 +1,4 @@
-//! Recorded calls cover module-order spans, including the body bytes at each span.
+//! Replays definitions in module order. A body digest covers its UTF-8 bytes; its span counts code points.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -17,6 +17,7 @@ const DOCUMENT: &str = include_str!("definitions_recorded.json");
 const NAME: &str = "definitions_recorded.json";
 static ROWS: LazyLock<Vec<Row>> = LazyLock::new(|| rows(NAME, DOCUMENT));
 static MODULES: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
+    LazyLock::force(&ROWS);
     let document = json::parse_unique(DOCUMENT).unwrap();
     let head = object_of(member(object_of(&document), "recorded"));
     object_of(member(head, "inputs"))
@@ -61,6 +62,11 @@ fn call(function: &str, args: &[Value]) -> Result<Value, Error> {
                     .ordered()
                     .iter()
                     .map(|def| {
+                        assert!(
+                            std::ptr::eq(found.get(&def.name).unwrap(), def),
+                            "{}",
+                            def.name
+                        );
                         let digest = crate::python::hexdigest(def.body.as_bytes());
                         let mut fields = vec![
                             value(&def.name),
@@ -86,18 +92,19 @@ fn check_rows(rows: &[Row], function: &str) -> usize {
 
 #[test]
 fn each_function_matches_its_rows() {
-    let count: usize = [
-        "unquoted",
-        "definitions",
-        "identifiers",
-        "names",
-        "reached",
-        "safety",
-    ]
-    .into_iter()
-    .map(|f| check_rows(&ROWS, f))
-    .sum();
-    assert_eq!(count, ROWS.len());
+    let mut total = 0;
+    for (function, count) in [
+        ("unquoted", 5),
+        ("definitions", 156),
+        ("identifiers", 9),
+        ("names", 9),
+        ("reached", 11),
+        ("safety", 22),
+    ] {
+        assert_eq!(check_rows(&ROWS, function), count, "{function}");
+        total += count;
+    }
+    assert_eq!(total, ROWS.len());
     for f in ["definitions", "safety"] {
         let recorded: Vec<_> = ROWS
             .iter()
@@ -160,6 +167,8 @@ fn the_safety_reader_takes_both_layouts_and_bare_names_only() {
 fn caller_bindings_override_module_bodies_for_reachability() {
     let parsed =
         definitions("---- MODULE M ----\nRoot == Alias\nAlias == Old\nOld == 1\n====").unwrap();
+    assert!(parsed.get("Alias").is_some());
+    assert!(parsed.get("alias").is_none());
     let mut bodies = parsed.bodies();
     bodies.insert("Alias", "New");
     bodies.insert("New", "1");
