@@ -13,7 +13,9 @@
 //! names and bytes, with the clock members of each attempt's entry read as `<clock>`.
 
 use std::cell::Cell;
+use std::ffi::OsString;
 use std::fs;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::LazyLock;
@@ -116,7 +118,7 @@ impl<'a> Expected<'a> {
     fn of(state: &'a State, run: &'a Object, digest: &'a str) -> Self {
         let library = run.get("library").map(|library| object(Some(library)));
         let source = library
-            .and_then(|library| library.get("run"))
+            .and_then(|library| library.get("run").or_else(|| library.get("outcome")))
             .map_or(run, |twin| object(Some(twin)));
         Self {
             state,
@@ -212,7 +214,7 @@ struct Ended {
 }
 
 /// `started` calls [`reproduce`] with `args` in the state's environment and `interrupt`.
-fn started(state: &State, run: &Object, args: &[String], interrupt: &Interrupt) -> Ended {
+fn started(state: &State, run: &Object, args: &[OsString], interrupt: &Interrupt) -> Ended {
     let environ = state.environ(run.get("environment"));
     let quieted = Cell::new(0);
     let quiet = || {
@@ -230,15 +232,38 @@ fn started(state: &State, run: &Object, args: &[String], interrupt: &Interrupt) 
         fallback: &fallback,
         host: &host,
     };
-    let args: Vec<std::ffi::OsString> = args.iter().map(Into::into).collect();
     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
-    let exit = reproduce(&args, &process, &mut stdout, &mut stderr);
+    let exit = reproduce(args, &process, &mut stdout, &mut stderr);
     Ended {
         exit,
         stdout: String::from_utf8(stdout).expect("standard output is UTF-8"),
         stderr: String::from_utf8(stderr).expect("standard error is UTF-8"),
         quieted: quieted.get(),
     }
+}
+
+/// `argv` reads each recorded word's surrogate escape of a byte as that byte and each `<state>` as
+/// the state's path.
+fn argv(state: &State, run: &Object) -> Vec<OsString> {
+    let path = state.path.as_os_str().as_bytes();
+    array(run.get("argv"))
+        .iter()
+        .map(|word| {
+            let Value::String(word) = word else {
+                panic!("a word is a text, not {word:?}");
+            };
+            let bytes = word.to_os().expect("a recorded word encodes").into_vec();
+            let mut out = Vec::with_capacity(bytes.len());
+            let mut rest = bytes.as_slice();
+            while let Some(at) = rest.windows(7).position(|window| window == b"<state>") {
+                out.extend_from_slice(&rest[..at]);
+                out.extend_from_slice(path);
+                rest = &rest[at + 7..];
+            }
+            out.extend_from_slice(rest);
+            OsString::from_vec(out)
+        })
+        .collect()
 }
 
 fn listed(artifacts: &Path) -> Vec<String> {
@@ -287,10 +312,7 @@ fn replayed(row: &Object) {
             let _ = fs::remove_file(state.path.join(left));
         }
         expected.answers();
-        let args: Vec<String> = words(run.get("argv"))
-            .iter()
-            .map(|word| state.marked(word))
-            .collect();
+        let args = argv(&state, run);
         let before = listed(&artifacts);
         let interrupt = Interrupt::new();
         let ended = match signal_of(run) {
@@ -427,9 +449,10 @@ fn the_checks_ahead_of_open_reject_with_no_directory() {
     replayed_all(&CHECKS);
 }
 
-const FAULTS: [&str; 2] = [
+const FAULTS: [&str; 3] = [
     "a Cargo that cannot start",
     "an artifacts entry that is a file",
+    "a lane that holds a byte that is no UTF-8",
 ];
 
 #[test]
