@@ -74,8 +74,9 @@ fn usage(help: &str) -> &str {
 /// `run` parses `args`, the arguments behind the program's name, and runs the command with the
 /// process's environment, standard output and standard error. The declaration is
 /// `verification/genmc/expected.json` under `top`, and `config` reads the directory that `--evidence`
-/// names as spelled; [`parse`] refuses a `config` or an `identity` whose `--evidence` is `--`, the value
-/// `--evidence=--` gives, and an `identity` whose `--toolchain` is `--`. On Linux, `identity` reads,
+/// names as spelled; [`parse`] refuses a `config`, an `identity` or a `judge` whose `--evidence` is
+/// `--`, the value `--evidence=--` gives, an `identity` whose `--toolchain` is `--` and a `judge` whose
+/// `--profile` or `--toolchain` is `--`. On Linux, `identity` reads,
 /// starts and writes by the pure POSIX form of `--toolchain` and `--evidence`. `run` returns the
 /// command's exit.
 ///
@@ -125,20 +126,20 @@ pub(crate) fn command(
         b"identity" => {
             identity(top, given("--toolchain"), given("--evidence"), environ).map(Done::Printed)
         }
-        _ => judge(
+        b"judge" => judge(
             top,
-            [
-                given("--profile"),
-                given("--toolchain"),
-                given("--evidence"),
-            ],
+            given("--profile"),
+            given("--toolchain"),
+            given("--evidence"),
             values.get("--revision"),
             environ,
         ),
+        _ => Err(super::refusal::tool_failure(choice(word))),
     };
     match done {
         Ok(Done::Quiet) => 0,
         Ok(Done::Printed(text)) => printed(out, err, &text),
+        #[cfg(target_os = "linux")]
         Ok(Done::Judged { line, reason, code }) => match (printed(out, err, &line), reason) {
             (0, Some(reason)) => refused(err, code, &reason),
             (0, None) => code,
@@ -154,6 +155,7 @@ pub(crate) fn command(
 enum Done {
     Quiet,
     Printed(Vec<u8>),
+    #[cfg(target_os = "linux")]
     Judged {
         line: Vec<u8>,
         reason: Option<String>,
@@ -161,15 +163,15 @@ enum Done {
     },
 }
 
-/// `judge` runs the judgment of `--profile`, `--toolchain` and `--evidence`, in that order in `given`.
 #[cfg(target_os = "linux")]
 fn judge(
     top: &Path,
-    given: [&OsStr; 3],
+    profile: &OsStr,
+    toolchain: &OsStr,
+    evidence: &OsStr,
     revision: Option<&OsStr>,
     environ: &Environ,
 ) -> Result<Done, Error> {
-    let [profile, toolchain, evidence] = given;
     let lane = super::judgment::Lane {
         top,
         profile,
@@ -188,7 +190,14 @@ fn judge(
 /// `judge` on a host other than Linux refuses the command, whose children and writes rest on Linux's
 /// process and file interfaces.
 #[cfg(not(target_os = "linux"))]
-fn judge(_: &Path, _: [&OsStr; 3], _: Option<&OsStr>, _: &Environ) -> Result<Done, Error> {
+fn judge(
+    _: &Path,
+    _: &OsStr,
+    _: &OsStr,
+    _: &OsStr,
+    _: Option<&OsStr>,
+    _: &Environ,
+) -> Result<Done, Error> {
     Err(super::refusal::tool_failure(
         "the command judge is served on Linux alone".to_owned(),
     ))
@@ -227,7 +236,7 @@ fn parse(reader: &Reader, args: &[OsString]) -> Parsed {
     if word == "judge" && (absent("--profile") || absent("--toolchain")) {
         return reader.refuse("judge needs --profile and --toolchain".to_owned());
     }
-    if word != "options" && word != "cases" && absent("--evidence") {
+    if matches!(word.as_bytes(), b"config" | b"identity" | b"judge") && absent("--evidence") {
         return reader.refuse(format!("{} needs --evidence", Text::from_os(word)));
     }
     if word == "identity" && absent("--toolchain") {

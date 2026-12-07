@@ -481,6 +481,8 @@ fn replayed(case: &str) {
             Replayed::Held => {}
             Replayed::Failed(why) => failed.push(why),
             Replayed::Unreplayed(name) => {
+                let root = crate::ownership::real_uid() == 0;
+                assert!(root, "the row {name} binds no planted mode outside root");
                 println!(
                     "the row {name} is not replayed: its planted modes do not bind this process"
                 );
@@ -599,12 +601,12 @@ fn the_entry_holds_every_composed_row() {
 
 /// `CENSUS` gives the count of rows of each stated difference; `-` counts the rows with none.
 const CENSUS: [(&str, usize); 7] = [
-    ("-", 124),
+    ("-", 126),
     ("o", 5),
     ("p", 4),
-    ("t", 1),
+    ("t", 3),
     ("u", 8),
-    ("v", 4),
+    ("v", 5),
     ("w", 10),
 ];
 
@@ -707,7 +709,7 @@ fn a_recipe_that_changes_between_its_check_and_its_digest_is_not_caught() {
             environ: &environ,
         };
         let found = Evidence::new(lane.evidence).expect("the evidence lists");
-        let (_, ended) = derive(&lane, &found);
+        let ended = derive(&lane, &found).expect("the judgment ends");
         assert_eq!(ended.code, 0, "{:?}", ended.reason);
         let recipe = top.join("verification/genmc/provision.sh");
         let checked = fs::read(&recipe).expect("the recipe reads");
@@ -715,7 +717,7 @@ fn a_recipe_that_changes_between_its_check_and_its_digest_is_not_caught() {
             fs::write(&recipe, b"#!/usr/bin/env bash\necho another\n")
                 .expect("the recipe is rewritten");
         }
-        let receipt =
+        let (receipt, _) =
             composed(&lane, &found, &Value::Null, &ended).expect("the receipt is composed");
         let inputs = members(at(&receipt, "inputs"));
         let digest = utf8(at(inputs, "verification/genmc/provision.sh"));
@@ -753,7 +755,8 @@ fn revision_names_the_commit_head_names_and_null_outside_a_repository() {
     let scratch = Scratch::new("genmc-revision");
     let root = fs::canonicalize(&scratch.0).expect("the scratch directory resolves");
     let (repository, outside) = (root.join("repository"), root.join("outside"));
-    for directory in [&repository, &outside] {
+    let unborn = root.join("unborn");
+    for directory in [&repository, &outside, &unborn] {
         DirBuilder::new()
             .mode(0o700)
             .create(directory)
@@ -769,6 +772,7 @@ fn revision_names_the_commit_head_names_and_null_outside_a_repository() {
     .map(|(name, value)| (OsString::from(name), value))
     .collect();
     git(&repository, &["init", "-q"], &environ);
+    git(&unborn, &["init", "-q"], &environ);
     let commit = [
         "-c",
         "user.name=judge",
@@ -789,6 +793,10 @@ fn revision_names_the_commit_head_names_and_null_outside_a_repository() {
     assert_eq!(revision, Value::String(head.trim().into()));
     assert_eq!(
         super::revision(&outside, &environ).expect("git runs"),
+        Value::Null
+    );
+    assert_eq!(
+        super::revision(&unborn, &environ).expect("git runs"),
         Value::Null
     );
 }
@@ -1032,4 +1040,128 @@ fn complete_matching_runs_credit_every_case_of_the_checkouts_own_top() {
         .filter(|name| inputs.get(name).is_none())
         .collect();
     assert!(absent.is_empty(), "{absent:?}");
+    let moved = |name: &str| {
+        let path = evidence.join(name);
+        let text = fs::read_to_string(&path).expect("the run reads");
+        let at = format!("qualification.rs:{line}");
+        fs::write(
+            &path,
+            text.replace(&at, &format!("qualification.rs:{}", line + 1)),
+        )
+        .expect("the run is rewritten");
+    };
+    moved("genmc-wrap_falsifier.txt");
+    moved("genmc-wrap_falsifier.dot");
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    let exit = command(&top, &args, &environ, &mut stdout, &mut stderr);
+    assert_eq!(exit, 1, "{}", String::from_utf8_lossy(&stderr));
+    let (report, receipt) = (read("report.json"), read("receipt.json"));
+    assert_eq!(utf8(at(members(&report), "verdict")), "outcome mismatch");
+    assert_eq!(at(members(&receipt), "executed"), &Value::Array(Vec::new()));
+}
+
+/// Rewriting `genmc-sb_sc.txt` and `pins.txt` behind the judgment keeps the judged digests and
+/// provenance in the receipt.
+#[test]
+fn the_receipt_hashes_the_evidence_bytes_the_judgment_read() {
+    let row = row("credited");
+    for rewritten in [false, true] {
+        let (_scratch, top, places) = placed(row).expect("the credited row binds this process");
+        let environ = environ_of(row, &places);
+        let (toolchain, evidence) = (top.join("toolchain"), top.join("evidence"));
+        let lane = Lane {
+            top: &top,
+            profile: "pr".as_ref(),
+            toolchain: toolchain.as_os_str(),
+            evidence: evidence.as_os_str(),
+            environ: &environ,
+        };
+        let found = Evidence::new(lane.evidence).expect("the evidence lists");
+        let ended = derive(&lane, &found).expect("the judgment ends");
+        assert_eq!(ended.code, 0, "{:?}", ended.reason);
+        let (output, pins) = (evidence.join("genmc-sb_sc.txt"), evidence.join("pins.txt"));
+        let judged = [&output, &pins].map(|path| fs::read(path).expect("the evidence reads"));
+        if rewritten {
+            for path in [&output, &pins] {
+                fs::write(path, b"- rewritten\n").expect("the evidence is rewritten");
+            }
+        }
+        let (receipt, _) =
+            composed(&lane, &found, &Value::Null, &ended).expect("the receipt is composed");
+        let inputs = members(at(&receipt, "inputs"));
+        for (name, bytes) in ["genmc-sb_sc.txt", "pins.txt"].into_iter().zip(&judged) {
+            assert_eq!(utf8(at(inputs, name)), hexdigest(bytes), "{name}");
+        }
+        let provenance = json::line(at(members(at(&receipt, "tool")), "provenance"));
+        assert_ne!(provenance, r#"["- rewritten"]"#);
+    }
+}
+
+/// `Failing` accepts up to `room` bytes across its writes and refuses each write behind them.
+struct Failing {
+    room: usize,
+}
+
+impl std::io::Write for Failing {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let taken = self.room.min(bytes.len());
+        self.room -= taken;
+        if taken == 0 {
+            return Err(std::io::Error::other("the stream is closed"));
+        }
+        Ok(taken)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A stream failure ends the command with 120 and leaves `report.json` and `receipt.json` written,
+/// whether the stream refused the report's line, took part of it, or refused the reason.
+#[test]
+fn a_failed_write_of_the_report_or_its_reason_ends_with_120() {
+    for (name, room, refusing_err) in [
+        ("credited", 0, false),
+        ("credited", 3, false),
+        ("positive-exits-42", usize::MAX, true),
+    ] {
+        let row = row(name);
+        let (_scratch, top, places) = placed(row).expect("the row binds this process");
+        let environ = environ_of(row, &places);
+        let args: Vec<OsString> = items(at(row, "args"))
+            .iter()
+            .map(|arg| OsString::from_vec(argument(arg, &places)))
+            .collect();
+        let (mut out, mut err) = (Failing { room }, Vec::new());
+        let exit = if refusing_err {
+            command(
+                &top,
+                &args,
+                &environ,
+                &mut Vec::new(),
+                &mut Failing { room: 0 },
+            )
+        } else {
+            command(&top, &args, &environ, &mut out, &mut err)
+        };
+        assert_eq!(exit, 120, "{name} {room}");
+        for file in ["report.json", "receipt.json"] {
+            assert!(top.join("evidence").join(file).is_file(), "{name} {file}");
+        }
+    }
+}
+
+#[test]
+fn each_python_case_of_the_document_has_its_rust_case() {
+    let mut cases: Vec<&str> = rows().map(|row| utf8(at(row, "case"))).collect();
+    cases.sort_unstable();
+    cases.dedup();
+    let source: String = include_str!("judgment_tests.rs")
+        .split_whitespace()
+        .collect();
+    for case in cases {
+        let call = format!("replayed(\"{case}\"");
+        assert_eq!(source.matches(&call).count(), 1, "{case}");
+    }
 }

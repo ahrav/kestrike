@@ -56,7 +56,7 @@ const CI: [&str; 3] = ["GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_JOB"];
 
 const NO_UTF8: &str = "the evidence holds an entry whose name is no UTF-8";
 
-pub fn verdict(code: u8) -> &'static str {
+pub(super) fn verdict(code: u8) -> &'static str {
     match code {
         0 => "credited",
         1 => "outcome mismatch",
@@ -70,10 +70,14 @@ enum Found {
     Absent,
     File(io::Result<Vec<u8>>),
     Directory,
-    /// A FIFO, a socket or a device, whose bytes a rule reads by name.
-    Special,
+    /// A FIFO, a socket or a device, which the first rule that needs its bytes reads by name.
+    Special(Option<io::Result<Vec<u8>>>),
     /// A lookup that failed for a reason other than an absent path.
     Unknown(io::Error),
+}
+
+fn lossy(bytes: &[u8]) -> String {
+    newlines(String::from_utf8_lossy(bytes).into_owned())
 }
 
 fn again(error: &io::Error) -> io::Error {
@@ -88,7 +92,7 @@ fn looked(path: &Path) -> Found {
         Err(error) => Found::Unknown(error.into_error()),
         Ok(None) => Found::Absent,
         Ok(Some(found)) if found.is_dir() => Found::Directory,
-        Ok(Some(found)) if !found.is_file() => Found::Special,
+        Ok(Some(found)) if !found.is_file() => Found::Special(None),
         Ok(Some(_)) => Found::File(regular(path)),
     }
 }
@@ -110,7 +114,7 @@ struct Evidence {
     directory: Vec<u8>,
     /// The `genmc-*` entries in byte order.
     listed: Vec<String>,
-    /// The names of links that resolve to the evidence directory itself or outside it.
+    /// The names of links that resolve outside the evidence directory.
     outside: Vec<String>,
     refusal: Option<String>,
     found: RefCell<BTreeMap<String, Found>>,
@@ -149,7 +153,7 @@ impl Evidence {
                 } else {
                     None
                 };
-                if target.is_some_and(|target| target == base || !target.starts_with(&base)) {
+                if target.is_some_and(|target| !target.starts_with(&base)) {
                     outside.push(name.to_owned());
                 }
             }
@@ -178,7 +182,11 @@ impl Evidence {
             .map_or(Ok(()), |reason| Err(tool_failure(reason)))
     }
 
-    fn read<R>(&self, name: &str, then: impl FnOnce(&Found) -> R) -> R {
+    fn is_outside(&self, name: &str) -> bool {
+        self.outside.iter().any(|link| link == name)
+    }
+
+    fn read<R>(&self, name: &str, then: impl FnOnce(&mut Found) -> R) -> R {
         let mut found = self.found.borrow_mut();
         let entry = found
             .entry(name.to_owned())
@@ -204,41 +212,42 @@ impl Evidence {
         })
     }
 
-    fn bytes(&self, name: &str) -> Result<Vec<u8>, Error> {
+    fn with_bytes<R>(&self, name: &str, then: impl FnOnce(&[u8]) -> R) -> Result<R, Error> {
+        let path = self.path(name);
         self.read(name, |found| match found {
-            Found::File(Ok(bytes)) => Ok(bytes.clone()),
+            Found::File(Ok(bytes)) => Ok(then(bytes)),
             Found::File(Err(error)) | Found::Unknown(error) => Err(Error::Os(again(error))),
             Found::Absent => Err(Error::Os(io::Error::from_raw_os_error(libc::ENOENT))),
             Found::Directory => Err(Error::Os(io::Error::from_raw_os_error(libc::EISDIR))),
-            Found::Special => fs::read(self.path(name)).map_err(Error::Os),
+            Found::Special(read) => match read.get_or_insert_with(|| fs::read(&path)) {
+                Ok(bytes) => Ok(then(bytes)),
+                Err(error) => Err(Error::Os(again(error))),
+            },
         })
     }
 
     /// `strict` decodes `name` as UTF-8 and converts `\r\n` and a lone `\r` to `\n`.
     fn strict(&self, name: &str) -> Result<String, Error> {
-        String::from_utf8(self.bytes(name)?)
-            .map(newlines)
-            .map_err(|_| Error::Value("stream did not contain valid UTF-8".to_owned()))
+        self.with_bytes(name, |bytes| {
+            std::str::from_utf8(bytes).map(|text| newlines(text.to_owned()))
+        })?
+        .map_err(|_| Error::Value("stream did not contain valid UTF-8".to_owned()))
     }
 
     fn replaced(&self, name: &str) -> Result<String, Error> {
-        Ok(newlines(
-            String::from_utf8_lossy(&self.bytes(name)?).into_owned(),
-        ))
+        self.with_bytes(name, lossy)
     }
 
     fn digest(&self, name: &str) -> Result<String, Error> {
-        self.bytes(name).map(|bytes| hexdigest(&bytes))
+        self.with_bytes(name, hexdigest)
     }
 
     fn graph(&self, name: &str) -> Graph<'static> {
         Graph::Read(self.read(name, |found| match found {
             Found::File(Ok(bytes)) if bytes.is_empty() => Ok(None),
-            Found::File(Ok(bytes)) => {
-                Ok(Some(newlines(String::from_utf8_lossy(bytes).into_owned())))
-            }
+            Found::File(Ok(bytes)) => Ok(Some(lossy(bytes))),
             Found::File(Err(error)) | Found::Unknown(error) => Err(Error::Os(again(error))),
-            Found::Absent | Found::Directory | Found::Special => Ok(None),
+            Found::Absent | Found::Directory | Found::Special(_) => Ok(None),
         }))
     }
 
@@ -260,12 +269,12 @@ impl Evidence {
 
 /// `Lane` holds the checkout's top, the command's arguments as spelled and the environment its
 /// children start with.
-pub struct Lane<'a> {
-    pub top: &'a Path,
-    pub profile: &'a OsStr,
-    pub toolchain: &'a OsStr,
-    pub evidence: &'a OsStr,
-    pub environ: &'a Environ,
+pub(super) struct Lane<'a> {
+    pub(super) top: &'a Path,
+    pub(super) profile: &'a OsStr,
+    pub(super) toolchain: &'a OsStr,
+    pub(super) evidence: &'a OsStr,
+    pub(super) environ: &'a Environ,
 }
 
 fn refused<T>(reason: String) -> Result<T, Error> {
@@ -412,64 +421,86 @@ fn identified(lane: &Lane<'_>, expected: &Value, record: &Value) -> Result<(), E
     }
 }
 
-/// How a judgment ended: its code, the completion and the reason the receipt records, and the result
-/// of each case, which a judgment that ends short of its last case leaves empty.
+/// The receipt records `completion` and `reason`; `results` holds the result of each case, which a
+/// judgment that ends short of its last case leaves empty.
 struct Ended {
     code: u8,
+    verdict: &'static str,
     completion: &'static str,
     reason: Option<String>,
     results: Object,
 }
 
-/// `derive` judges the evidence and returns the report and how the judgment ended. A refusal gives its
-/// own code, reason and completion. `Error::Os(error)` gives code 2 and the reason
-/// `the judgment cannot read an input: {error}`, and every other error gives code 2 and the reason
-/// `malformed evidence: {error}`.
-fn derive(lane: &Lane<'_>, evidence: &Evidence) -> (Value, Ended) {
-    let failed = |reason: String| (2, verdict(2), "tool failure", Some(reason));
-    let (code, said, completion, reason, results) = match judgment(lane, evidence) {
-        Ok(results) => (0, verdict(0), "completed", None, results),
-        Err(error) => {
-            let (code, said, completion, reason) = match error {
-                Error::Refusal(refusal) => {
-                    let code = refusal.code().exit();
-                    let said = if refusal.is_drift() {
+impl Ended {
+    fn credited(results: Object) -> Self {
+        Self {
+            code: 0,
+            verdict: verdict(0),
+            completion: "completed",
+            reason: None,
+            results,
+        }
+    }
+
+    /// A refusal gives its own code, reason and completion, and `correspondence drift` as the verdict of
+    /// a drift. `Error::Os(error)` gives code 2 and the reason `the judgment cannot read an input:
+    /// {error}`, and every other error gives code 2 and the reason `malformed evidence: {error}`.
+    fn refused(error: Error) -> Self {
+        let failed = |reason: String| Self {
+            code: 2,
+            verdict: verdict(2),
+            completion: "tool failure",
+            reason: Some(reason),
+            results: Object::new(),
+        };
+        match error {
+            Error::Refusal(refusal) => {
+                let code = refusal.code().exit();
+                Self {
+                    code,
+                    verdict: if refusal.is_drift() {
                         DRIFT
                     } else {
                         verdict(code)
-                    };
-                    (
-                        code,
-                        said,
-                        refusal.completion(),
-                        Some(refusal.reason().to_owned()),
-                    )
+                    },
+                    completion: refusal.completion(),
+                    reason: Some(refusal.reason().to_owned()),
+                    results: Object::new(),
                 }
-                Error::Os(error) => failed(format!("the judgment cannot read an input: {error}")),
-                error => failed(format!("malformed evidence: {error}")),
-            };
-            (code, said, completion, reason, Object::new())
+            }
+            Error::Os(error) => failed(format!("the judgment cannot read an input: {error}")),
+            error => failed(format!("malformed evidence: {error}")),
         }
-    };
-    let mut report = Object::new();
-    report.insert("code", Value::Integer(Integer::from(u64::from(code))));
-    report.insert("verdict", Value::String(said.into()));
-    report.insert("credited", Value::Bool(code == 0));
-    report.insert(
-        "reason",
-        reason
+    }
+
+    fn reason(&self) -> Value {
+        self.reason
             .as_deref()
-            .map_or(Value::Null, |reason| Value::String(reason.into())),
-    );
-    report.insert("profile", Value::String(Text::from_os(lane.profile)));
-    report.insert("cases", Value::Object(results.clone()));
-    let ended = Ended {
-        code,
-        completion,
-        reason,
-        results,
-    };
-    (Value::Object(report), ended)
+            .map_or(Value::Null, |reason| Value::String(reason.into()))
+    }
+
+    fn report(&self, profile: &OsStr) -> Value {
+        let mut report = Object::new();
+        report.insert("code", Value::Integer(Integer::from(u64::from(self.code))));
+        report.insert("verdict", Value::String(self.verdict.into()));
+        report.insert("credited", Value::Bool(self.code == 0));
+        report.insert("reason", self.reason());
+        report.insert("profile", Value::String(Text::from_os(profile)));
+        report.insert("cases", Value::Object(self.results.clone()));
+        Value::Object(report)
+    }
+}
+
+/// `derive` ends with the judgment's [`Ended`], or with the error of a link loop, which the script's
+/// interpreter raises as a `RuntimeError` that propagates through the judgment and out of the command.
+fn derive(lane: &Lane<'_>, evidence: &Evidence) -> Result<Ended, Error> {
+    match judgment(lane, evidence) {
+        Ok(results) => Ok(Ended::credited(results)),
+        Err(Error::Runtime(words)) if words.starts_with("symlink loop from ") => {
+            Err(Error::Runtime(words))
+        }
+        Err(error) => Ok(Ended::refused(error)),
+    }
 }
 
 fn digest_of(path: &Path) -> Result<String, Error> {
@@ -514,7 +545,7 @@ fn inputs(top: &Path, evidence: &Evidence) -> Result<Object, Error> {
         .iter()
         .copied()
         .chain(evidence.listed.iter().map(String::as_str));
-    for name in names.filter(|name| !evidence.outside.iter().any(|link| link == name)) {
+    for name in names.filter(|name| !evidence.is_outside(name)) {
         if evidence.is_file(name)? {
             digests.insert(name, Value::String(evidence.digest(name)?.into()));
         }
@@ -563,35 +594,17 @@ fn inputs(top: &Path, evidence: &Evidence) -> Result<Object, Error> {
     Ok(digests)
 }
 
-/// `added` is the sum of two runs of ASCII decimal digits.
-fn added(left: &str, right: &str) -> String {
-    let (mut left, mut right) = (left.bytes().rev(), right.bytes().rev());
-    let (mut digits, mut carry) = (Vec::new(), 0);
-    loop {
-        let (one, other) = (left.next(), right.next());
-        if one.is_none() && other.is_none() && carry == 0 {
-            break;
-        }
-        let sum =
-            one.map_or(0, |digit| digit - b'0') + other.map_or(0, |digit| digit - b'0') + carry;
-        digits.push(b'0' + sum % 10);
-        carry = sum / 10;
-    }
-    digits.reverse();
-    String::from_utf8(digits).expect("decimal digits are ASCII")
-}
-
 /// `executions` sums `max(count, 1)` over the cases' `executions` counts.
 fn executions(results: &Object) -> Result<Integer, Error> {
-    let mut total = "0".to_owned();
+    let one = Integer::from(1_u64);
+    let mut counts = Vec::new();
     for (_, result) in results.iter() {
         let Value::Integer(count) = member(result, "executions")? else {
             return Err(Error::Type("a case's executions are no integer".to_owned()));
         };
-        let count = count.max(&Integer::from(1_u64)).to_string();
-        total = added(&total, &count);
+        counts.push(count.max(&one).clone());
     }
-    Integer::from_digits(false, &total)
+    Integer::sum(&counts)
         .ok_or_else(|| Error::Value("the sum of the executions passes the digit limit".to_owned()))
 }
 
@@ -600,10 +613,10 @@ fn receipt(
     evidence: &Evidence,
     revision: &Value,
     ended: &Ended,
-) -> Result<Object, Error> {
+) -> Result<(Object, Option<Error>), Error> {
     let profile = Text::from_os(lane.profile);
     let text = |words: &str| Value::String(words.into());
-    let reason = ended.reason.as_deref().map_or(Value::Null, text);
+    let reason = ended.reason();
     let credited = ended.code == 0;
     let mut receipt = Object::new();
     receipt.insert("job", text("genmc"));
@@ -614,9 +627,8 @@ fn receipt(
     );
     receipt.insert("revision", revision.clone());
     receipt.insert("inputs", Value::Object(inputs(lane.top, evidence)?));
-    let linked = evidence.outside.iter().any(|name| name == "pins.txt");
-    let provenance = if !linked && evidence.exists("pins.txt")? {
-        let pins = String::from_utf8_lossy(&evidence.bytes("pins.txt")?).into_owned();
+    let provenance = if !evidence.is_outside("pins.txt") && evidence.exists("pins.txt")? {
+        let pins = evidence.with_bytes("pins.txt", lossy)?;
         let lines = Text::from(pins.as_str()).strip().splitlines();
         lines.into_iter().map(Value::String).collect()
     } else {
@@ -641,24 +653,21 @@ fn receipt(
     selection.insert("credited", Value::Bool(credited));
     selection.insert("reason", reason);
     receipt.insert("selection", Value::Object(selection));
-    let (executions, mut executed) = if credited {
-        (
-            executions(&ended.results)?,
-            ended
-                .results
-                .iter()
-                .map(|(name, _)| Value::String(name.clone()))
-                .collect(),
-        )
-    } else {
-        (Integer::from(0_u64), Vec::new())
+    let (mut executions, mut executed) = (Ok(Integer::from(0_u64)), Vec::new());
+    if credited {
+        executions = self::executions(&ended.results);
+        executed = ended.results.iter().map(|(name, _)| name.clone()).collect();
+    }
+    executed.sort_unstable();
+    let (executions, unwritable) = match executions {
+        Ok(count) => (Value::Integer(count), None),
+        Err(error) => (Value::Null, Some(error)),
     };
-    executed.sort_unstable_by(|left, right| match (left, right) {
-        (Value::String(left), Value::String(right)) => left.cmp(right),
-        _ => std::cmp::Ordering::Equal,
-    });
-    receipt.insert("executions", Value::Integer(executions));
-    receipt.insert("executed", Value::Array(executed));
+    receipt.insert("executions", executions);
+    receipt.insert(
+        "executed",
+        Value::Array(executed.into_iter().map(Value::String).collect()),
+    );
     receipt.insert("failed", Value::Array(Vec::new()));
     receipt.insert(
         "replay",
@@ -674,7 +683,7 @@ fn receipt(
         ci.insert(name, value);
     }
     receipt.insert("ci", Value::Object(ci));
-    Ok(receipt)
+    Ok((receipt, unwritable))
 }
 
 /// `revision` is the object id that `git -C <top> rev-parse --verify --quiet HEAD^{commit}` prints
@@ -687,10 +696,14 @@ fn receipt(
 /// [`Error::Value`] for an output that is no UTF-8.
 fn revision(top: &Path, environ: &Environ) -> Result<Value, Error> {
     crate::process::refuse_ignored_sigchld().map_err(tool_failure)?;
-    let args = ["-C".as_ref(), top.as_os_str()]
-        .into_iter()
-        .chain(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"].map(OsStr::new));
-    let args: Vec<&OsStr> = args.collect();
+    let args = [
+        OsStr::new("-C"),
+        top.as_os_str(),
+        OsStr::new("rev-parse"),
+        OsStr::new("--verify"),
+        OsStr::new("--quiet"),
+        OsStr::new("HEAD^{commit}"),
+    ];
     let output = crate::git::output(environ, &args).map_err(|error| match error {
         GitError::Start(error) => Error::Os(error),
         error => tool_failure(error.to_string()),
@@ -711,11 +724,12 @@ fn revision(top: &Path, environ: &Environ) -> Result<Value, Error> {
     })
 }
 
-/// `line` ends in the line feed that `judge` prints.
-pub struct Report {
-    pub line: Vec<u8>,
-    pub reason: Option<String>,
-    pub code: u8,
+/// The end of the command `judge`: `line` is the report with sorted keys and the line feed `judge`
+/// prints, `reason` the report's reason and `code` its exit.
+pub(super) struct Report {
+    pub(super) line: Vec<u8>,
+    pub(super) reason: Option<String>,
+    pub(super) code: u8,
 }
 
 /// `judge` evaluates the evidence in `lane.evidence` and writes `report.json` and then `receipt.json`
@@ -726,19 +740,24 @@ pub struct Report {
 /// # Errors
 ///
 /// `judge` propagates the errors of [`revision`] and of the receipt's construction, and returns a tool
-/// failure for a refused write. An error ahead of the first write leaves the evidence as it stood, and a
-/// refusal of the second write leaves the new report beside the earlier receipt.
-pub fn judge(lane: &Lane<'_>, revision: Option<&OsStr>) -> Result<Report, Error> {
+/// failure for a refused write. An error ahead of the first write leaves the evidence as it stood. If
+/// the second write fails or the count of executions exceeds the digit limit, `judge` leaves the new
+/// report in place beside the earlier receipt.
+pub(super) fn judge(lane: &Lane<'_>, revision: Option<&OsStr>) -> Result<Report, Error> {
     let revision = match revision.filter(|given| !given.is_empty() && *given != "--") {
         Some(given) => Value::String(Text::from_os(given)),
         None => self::revision(lane.top, lane.environ)?,
     };
     let evidence = Evidence::new(lane.evidence)?;
-    let (report, ended) = derive(lane, &evidence);
-    let mut receipt = receipt(lane, &evidence, &revision, &ended)?;
+    let ended = derive(lane, &evidence)?;
+    let report = ended.report(lane.profile);
+    let (mut receipt, unwritable) = receipt(lane, &evidence, &revision, &ended)?;
     let mut text = json::indented_by_nonfinite(&report, 2);
     text.push('\n');
     write(&evidence.path("report.json"), &text)?;
+    if let Some(error) = unwritable {
+        return Err(error);
+    }
     let Some(Value::Object(inputs)) = receipt.get_mut("inputs") else {
         unreachable!("the receipt holds its inputs");
     };
