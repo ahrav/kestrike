@@ -1,28 +1,80 @@
-//! The cases hold the text of `scripts/rust-lane.sh` to `.github/workflows/agent-checks.yml`, to the native
-//! install script and its documented build, to the reach measurement's script, to the kernel crate's sources,
-//! manifest and test inventory, and to the guide `docs/agents/ci.md`. Each case reads the checkout's files in
-//! the test's own process and fails with the name of a missing shell function, constant, job or match.
+//! The cases read files of the checkout in the test's own process. They hold `scripts/rust-lane.sh` to the
+//! workflow `.github/workflows/agent-checks.yml`, to `verification/asan/measurement.json`, to
+//! `scripts/test-inventory.json`, to `crates/kestrike/src/native/chain_tests/real.rs` and to the guide
+//! `docs/agents/ci.md`; `crates/spdk-sys/native/install.sh` to the workflow and to the build documented in
+//! `crates/spdk-sys/src/lib.rs`; the one `cargo build` of `verification/reach/measure.sh` to a fixed command;
+//! and the roots and module tree under `crates/kestrike/src` to `crates/kestrike/Cargo.toml` and the
+//! inventory.
 //!
-//! Patterns write white space as [`SPACE`], a word character as [`WORD`] and a non-space character as
-//! [`NONSPACE`], the classes of a Python `str` pattern, because the kernel crate's sources hold text outside
-//! ASCII. Outside multi-line mode, a pattern's end of text is `\n?\z`, which allows one final line feed.
+//! The patterns read text by the character classes of Python 3.9's `str` patterns, whose tables are those
+//! of Unicode 13.0: [`DIGIT`], [`WORD`] and [`NAME`] hold the code points of that version, and [`SPACE`]
+//! and [`NONSPACE`] are white space and its complement. A pattern for an end of text that may stand ahead
+//! of one final line feed ends in `\n?\z`, and a pattern for a whole text is anchored by `\A` and `\z`.
+//! [`bounded`] checks a word edge at each end of a match that is a character of [`WORD`].
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
-use kestrike_tools::classes::{NONSPACE, SPACE, WORD, bounded_iter, compiled};
-use kestrike_tools::json::{self, Integer, Value};
+use kestrike_tools::classes::{self, Class, NONSPACE, SPACE};
+use kestrike_tools::genmc;
+use kestrike_tools::json::{self, Value};
 use kestrike_tools::python;
-use kestrike_tools::text::{is_space, strip_str, words};
+use kestrike_tools::text::{is_space, newlines, strip_str, words};
 use regex::{Captures, Regex};
 
 use crate::pre_push_checks::push::top;
-use crate::rust_lane_workflows::workflow::{
-    ADDED_STEPS, NAME, WORKFLOW, lines, read, workflow_jobs,
-};
+use crate::rust_lane_workflows::workflow::{ADDED_STEPS, WORKFLOW, lines, read, workflow_jobs};
+
+const DIGIT: &str = r"[\d&&\p{Age=V13_0}]";
+const WORD: &str = r"[[\p{L}\p{N}_]&&\p{Age=V13_0}]";
+const NAME: &str = r"[[\p{L}\p{N}_-]&&\p{Age=V13_0}]";
+
+static WORD_CLASS: LazyLock<Class> = LazyLock::new(|| Class::new(WORD));
 
 const LANE_SCRIPT: &str = "scripts/rust-lane.sh";
+
+/// `compiled` compiles `pattern` with [`DIGIT`] in place of each `\d`. The patterns of this file hold no
+/// escaped backslash ahead of a `d`.
+fn compiled(pattern: &str) -> Regex {
+    classes::compiled(&pattern.replace(r"\d", DIGIT))
+}
+
+fn is_word(c: char) -> bool {
+    WORD_CLASS.contains(c)
+}
+
+/// `bounded` returns the matches of `regex` in `text` from left to right whose first and last characters,
+/// where each is a character of [`WORD`], stand beside no such character outside the match. A refused
+/// candidate resumes the search one code point after its start.
+fn bounded<'h>(regex: &Regex, text: &'h str) -> Vec<Captures<'h>> {
+    let word = |c: Option<char>| c.is_some_and(is_word);
+    let mut found = Vec::new();
+    let mut at = 0;
+    while let Some(candidate) = regex.captures_at(text, at) {
+        let whole = candidate.get(0).expect("the whole match");
+        let (start, end) = (whole.start(), whole.end());
+        let inner = &text[start..end];
+        let edges = !(word(inner.chars().next()) && word(text[..start].chars().next_back()))
+            && !(word(inner.chars().next_back()) && word(text[end..].chars().next()));
+        if edges {
+            at = if end == start {
+                end + text[end..].chars().next().map_or(1, char::len_utf8)
+            } else {
+                end
+            };
+            found.push(candidate);
+        } else {
+            at = start + text[start..].chars().next().map_or(1, char::len_utf8);
+        }
+        if at > text.len() {
+            break;
+        }
+    }
+    found
+}
 
 fn matched<'h>(pattern: &str, text: &'h str) -> Captures<'h> {
     compiled(pattern)
@@ -35,14 +87,11 @@ fn find_all<'h>(pattern: &str, text: &'h str) -> Vec<&'h str> {
 }
 
 fn int(digits: &str) -> i128 {
-    python::ascii_digits(digits)
+    let value = python::decimal(digits).unwrap_or_else(|error| panic!("{error}"));
+    value
+        .to_string()
         .parse()
-        .unwrap_or_else(|error| panic!("{digits} reads as an i128: {error}"))
-}
-
-fn minus(left: i128, right: i128) -> i128 {
-    left.checked_sub(right)
-        .expect("the difference fits in i128")
+        .unwrap_or_else(|error| panic!("{value} reads as an i128: {error}"))
 }
 
 fn times(left: i128, right: i128) -> i128 {
@@ -78,6 +127,15 @@ fn budgets(body: &str) -> Vec<i128> {
         .into_iter()
         .map(int)
         .collect()
+}
+
+fn second(budgets: &[i128], job: &str) -> i128 {
+    *budgets.get(1).unwrap_or_else(|| {
+        panic!(
+            "the job {job} holds {} matches of --kill-after=<seconds>s <minutes>m, short of two",
+            budgets.len()
+        )
+    })
 }
 
 fn measured_run(script: &str, lane: &str) -> i128 {
@@ -119,13 +177,6 @@ fn without_closing_comments(text: &str) -> String {
     }
 }
 
-fn position(steps: &[String], step: &str) -> usize {
-    steps
-        .iter()
-        .position(|text| text == step)
-        .expect("the step stands among the steps")
-}
-
 fn indices(steps: &[String], keep: impl Fn(&str) -> bool) -> Vec<usize> {
     (0..steps.len()).filter(|at| keep(&steps[*at])).collect()
 }
@@ -148,17 +199,17 @@ fn each_added_step_keeps_its_own_evidence_and_budget() {
             .skip(1)
             .map(without_closing_comments)
             .collect();
-        let mut directories: BTreeMap<&str, &str> = BTreeMap::new();
+        let mut directories: BTreeSet<&str> = BTreeSet::new();
         for (step, constants) in added {
             let call = format!("bash scripts/rust-lane.sh {step}");
-            let found: Vec<&String> = steps.iter().filter(|text| text.ends_with(&call)).collect();
-            assert_eq!(found.len(), 1, "job {job}, step {step}: {steps:?}");
-            let found = found[0].as_str();
+            let at = indices(&steps, |text| text.ends_with(&call));
+            assert_eq!(at.len(), 1, "job {job}, step {step}: {steps:?}");
+            let found = steps[at[0]].as_str();
             let own = format!("bash scripts/rust-lane.sh {job}");
             let lane = indices(&steps, |text| text.ends_with(&own));
             assert_eq!(lane.len(), 1, "job {job}, step {step}: {steps:?}");
             assert!(
-                position(&steps, found) > lane[0],
+                at[0] > lane[0],
                 "job {job}, step {step}: the added step runs after the job's lane"
             );
             let upload = indices(&steps, |text| text.starts_with("name: Evidence\n"));
@@ -169,7 +220,7 @@ fn each_added_step_keeps_its_own_evidence_and_budget() {
                 steps[upload[0]]
             );
             assert!(
-                position(&steps, found) < upload[0],
+                at[0] < upload[0],
                 "job {job}, step {step}: the job's evidence upload holds the added step's evidence"
             );
             assert!(
@@ -224,10 +275,9 @@ fn each_added_step_keeps_its_own_evidence_and_budget() {
             );
             assert_eq!(evidence.len(), 1, "job {job}, step {step}: {found}");
             assert!(
-                !directories.contains_key(evidence[0]),
+                directories.insert(evidence[0]),
                 "job {job}, step {step}: each added step writes its own evidence subdirectory"
             );
-            directories.insert(evidence[0], step);
             let budget = int(&matched(r"--kill-after=\d+s (\d+)m", found)[1]);
             let minutes: BTreeMap<&str, i128> = constants
                 .iter()
@@ -240,7 +290,7 @@ fn each_added_step_keeps_its_own_evidence_and_budget() {
                 .collect();
             let spent: Vec<i128> = used.iter().map(|name| minutes[name]).collect();
             assert!(
-                minus(budget, total(&spent)) >= 5,
+                budget - total(&spent) >= 5,
                 "job {job}, step {step}: {budget} minutes for {used:?}"
             );
         }
@@ -266,7 +316,7 @@ fn the_kani_step_budget_holds_a_cold_provision_the_listing_and_the_scheduled_run
     assert_eq!(nested.len(), 3, "{nested:?}");
     let budgets = budgets(&job("kani"));
     assert_eq!(
-        minus(budgets[1], total(&nested)),
+        second(&budgets, "kani") - total(&nested),
         5,
         "{budgets:?} {nested:?}"
     );
@@ -278,15 +328,6 @@ fn member<'v>(value: &'v Value, key: &str) -> &'v Value {
             .get(key)
             .unwrap_or_else(|| panic!("the object holds no member {key}")),
         other => panic!("{other:?} is no object, so it holds no member {key}"),
-    }
-}
-
-fn length(value: &Value) -> usize {
-    match value {
-        Value::Array(items) => items.len(),
-        Value::Object(members) => members.len(),
-        Value::String(text) => text.code_points().count(),
-        other => panic!("{other:?} has no length"),
     }
 }
 
@@ -307,10 +348,9 @@ fn the_miri_step_budget_holds_the_setup_the_listings_the_corpus_and_the_controls
     let listing = int(&matched(r"LIST=\(deadline (\d+)m ", lane)[1]);
     let judged = int(&matched(r"judge (\d+)m --cfg miri", lane)[1]);
     let control = int(&matched(r"deadline (\d+)m ", function(&script, "miri_controls"))[1]);
-    let controls = length(member(
-        member(&document("scripts/test-inventory.json"), "miri"),
-        "controls",
-    ));
+    let inventory = document("scripts/test-inventory.json");
+    let listed = member(member(&inventory, "miri"), "controls");
+    let controls = python::len(listed).unwrap_or_else(|| panic!("{listed:?} has no length"));
     let mut nested = setup.clone();
     nested.extend([listing, listing, judged]);
     nested.extend(std::iter::repeat_n(control, controls));
@@ -318,11 +358,14 @@ fn the_miri_step_budget_holds_the_setup_the_listings_the_corpus_and_the_controls
     assert!(controls >= 1, "{nested:?}");
     let budgets = budgets(&job("miri"));
     assert!(
-        minus(budgets[1], total(&nested)) >= 5,
+        second(&budgets, "miri") - total(&nested) >= 5,
         "{budgets:?} {nested:?}"
     );
 }
 
+/// The install script's SPDK and DPDK commits are the workflow's pins, its `CONFIGURE` options are the
+/// documented configure options other than the install prefix, and its make variables stand in the
+/// documented make line.
 #[test]
 fn the_controlled_build_pins_the_workflow_commits_and_the_documented_options() {
     let script = read("crates/spdk-sys/native/install.sh");
@@ -363,6 +406,9 @@ fn the_controlled_build_pins_the_workflow_commits_and_the_documented_options() {
     );
 }
 
+/// `check --locked` is the workspace lane's first Cargo step that resolves the dependencies, so a manifest
+/// that asks for more than the tracked `Cargo.lock` holds ends the lane there, and the reach build resolves
+/// under `--locked` too.
 #[test]
 fn the_workspace_lane_s_first_cargo_step_and_the_reach_build_refuse_a_lock_file_the_manifests_have_outgrown()
  {
@@ -377,7 +423,8 @@ fn the_workspace_lane_s_first_cargo_step_and_the_reach_build_refuse_a_lock_file_
         "{cargo:?}"
     );
     let measure = read("verification/reach/measure.sh");
-    let builds: Vec<&str> = bounded_iter(&compiled(r"cargo build [^|\n]*"), &measure)
+    let builds: Vec<&str> = bounded(&compiled(r"cargo build [^|\n]*"), &measure)
+        .into_iter()
         .map(|found| found.get(0).expect("the whole match").as_str())
         .collect();
     assert_eq!(
@@ -410,12 +457,15 @@ fn the_workspace_lane_builds_overrides_at_the_ordinary_debug_level_and_lints_on_
     );
 }
 
-struct Found {
+struct Judged {
     line: String,
-    whole: String,
-    flag: Option<String>,
+    starts: Vec<(String, Option<String>)>,
 }
 
+/// `start` matches `"${STABLE_CARGO[@]}"`, or `cargo` with an optional `"+$NIGHTLY"` or `+%s`, then an
+/// optional `miri` and one of the subcommands `test`, `check`, `clippy`, `build` and `tree`. Group 1 is
+/// optional and captures the space after the subcommand and the token behind that space. [`bounded`]
+/// checks the outer edges of the whole match.
 fn start() -> Regex {
     compiled(&format!(
         r#"(?:"\$\{{STABLE_CARGO\[@\]\}}"|cargo(?: "\+\$NIGHTLY"| \+%s)?)(?: miri)? (?:test|check|clippy|build|tree)( {NONSPACE}+)?"#
@@ -424,31 +474,40 @@ fn start() -> Regex {
 
 const MESSAGE: &str = "sys.exit(f\"cargo check reported ";
 
-fn judged(start: &Regex, text: &str) -> Vec<Found> {
+fn judged(start: &Regex, text: &str) -> Vec<Judged> {
     lines(text)
-        .iter()
+        .into_iter()
         .filter(|line| {
             !line
                 .trim_start_matches(|c: char| is_space(u32::from(c)))
                 .starts_with('#')
                 && !line.contains(MESSAGE)
         })
-        .flat_map(|line| {
-            bounded_iter(start, line).map(|found| Found {
-                line: line.clone(),
-                whole: found[0].to_owned(),
-                flag: found.get(1).map(|flag| flag.as_str().to_owned()),
-            })
+        .map(|line| {
+            let starts = bounded(start, &line)
+                .iter()
+                .map(|found| {
+                    (
+                        found[0].to_owned(),
+                        found.get(1).map(|flag| flag.as_str().to_owned()),
+                    )
+                })
+                .collect();
+            Judged { line, starts }
         })
         .collect()
 }
 
 fn unflagged(start: &Regex, text: &str) -> Vec<String> {
-    judged(start, text)
-        .into_iter()
-        .filter(|found| found.flag.as_deref() != Some(" --locked"))
-        .map(|found| found.line)
-        .collect()
+    let mut lines = Vec::new();
+    for judged in judged(start, text) {
+        for (_, flag) in &judged.starts {
+            if flag.as_deref() != Some(" --locked") {
+                lines.push(judged.line.clone());
+            }
+        }
+    }
+    lines
 }
 
 #[test]
@@ -457,12 +516,15 @@ fn each_resolving_cargo_command_of_the_lane_script_passes_locked_behind_its_subc
     let script = read(LANE_SCRIPT);
     assert_eq!(unflagged(&start, &script), Vec::<String>::new());
     let mut spellings: BTreeMap<&str, usize> = BTreeMap::new();
-    for found in judged(&start, &script) {
-        let spelling = if found.whole.contains("STABLE_CARGO") {
+    for (whole, _) in judged(&start, &script)
+        .iter()
+        .flat_map(|judged| &judged.starts)
+    {
+        let spelling = if whole.contains("STABLE_CARGO") {
             "STABLE_CARGO"
-        } else if found.whole.contains("NIGHTLY") {
+        } else if whole.contains("NIGHTLY") {
             "NIGHTLY"
-        } else if found.whole.contains("+%s") {
+        } else if whole.contains("+%s") {
             "+%s"
         } else {
             "cargo"
@@ -527,40 +589,54 @@ fn each_resolving_cargo_command_of_the_lane_script_passes_locked_behind_its_subc
     }
 }
 
-fn sources(directory: &Path, found: &mut Vec<PathBuf>) {
-    let entries = fs::read_dir(directory)
-        .unwrap_or_else(|error| panic!("{} lists: {error}", directory.display()));
-    for entry in entries {
-        let entry = entry.unwrap_or_else(|error| panic!("{} lists: {error}", directory.display()));
-        let kind = entry
-            .file_type()
-            .unwrap_or_else(|error| panic!("{} has a type: {error}", entry.path().display()));
-        if entry.file_name().as_encoded_bytes().ends_with(b".rs") {
-            found.push(entry.path());
-        }
-        if kind.is_dir() {
-            sources(&entry.path(), found);
-        }
-    }
+fn sources(directory: &Path) -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = genmc::walk(directory)
+        .unwrap_or_else(|error| panic!("{} lists: {error}", directory.display()))
+        .into_iter()
+        .filter(|path| {
+            path.file_name()
+                .is_some_and(|name| name.as_encoded_bytes().ends_with(b".rs"))
+        })
+        .collect();
+    found.sort();
+    found
 }
 
-fn file_name(path: &Path) -> String {
+fn read_source(path: &Path) -> String {
+    newlines(
+        fs::read_to_string(path)
+            .unwrap_or_else(|error| panic!("{} reads as UTF-8: {error}", path.display())),
+    )
+}
+
+fn file_name(path: &Path) -> OsString {
     path.file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or_else(|| panic!("{} has a UTF-8 file name", path.display()))
+        .unwrap_or_else(|| panic!("{} has a file name", path.display()))
         .to_owned()
 }
 
+/// The deepest nesting of `all`, `any` and `not` that [`holds`] judges; a deeper predicate fails the case
+/// before the recursion can exhaust the test thread's stack.
+const NESTING: usize = 490;
+
+static FORM: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?s)\A(all|any|not)\((.*)\)\z"));
+
 fn holds(predicate: &str, clippy: bool) -> bool {
+    nested_holds(predicate, clippy, 0)
+}
+
+fn nested_holds(predicate: &str, clippy: bool, level: usize) -> bool {
+    assert!(
+        level <= NESTING,
+        "the cfg predicate nests more than {NESTING} levels of all, any and not"
+    );
     let predicate = strip_str(predicate);
     if predicate == "test" || predicate == "clippy" {
         return predicate == "test" || clippy;
     }
-    let form = compiled(r"(?s)\A(all|any|not)\((.*)\)\z")
-        .captures(predicate)
-        .unwrap_or_else(|| {
-            panic!("the cfg predicate {predicate:?} is test, clippy, all, any or not")
-        });
+    let form = FORM.captures(predicate).unwrap_or_else(|| {
+        panic!("the cfg predicate {predicate:?} is test, clippy, all, any or not")
+    });
     let (operator, inner) = (
         form.get(1).expect("group 1 matched").as_str(),
         form.get(2).expect("group 2 matched").as_str(),
@@ -578,7 +654,7 @@ fn holds(predicate: &str, clippy: bool) -> bool {
     let values: Vec<bool> = parts
         .into_iter()
         .filter(|part| !strip_str(part).is_empty())
-        .map(|part| holds(part, clippy))
+        .map(|part| nested_holds(part, clippy, level + 1))
         .collect();
     match operator {
         "not" => !*values
@@ -589,8 +665,64 @@ fn holds(predicate: &str, clippy: bool) -> bool {
     }
 }
 
-fn is_text(value: &Value, expected: &str) -> bool {
-    matches!(value, Value::String(text) if *text == expected)
+#[test]
+fn the_patterns_read_digits_and_word_characters_of_unicode_13() {
+    let budget = compiled(r"--kill-after=\d+s (\d+)m");
+    assert!(!budget.is_match("--kill-after=6\u{1ccf0}s 5m"));
+    let found = budget
+        .captures("--kill-after=6\u{660}s 5\u{663}m")
+        .expect("Arabic-Indic digits are digits of Unicode 13.0");
+    assert_eq!(int(&found[1]), 53);
+    let start = start();
+    assert_eq!(
+        unflagged(&start, "\u{1c89}cargo check x"),
+        ["\u{1c89}cargo check x"]
+    );
+    assert_eq!(
+        unflagged(&start, "\u{e9}cargo check x"),
+        Vec::<String>::new()
+    );
+    assert_eq!(find_all(&format!("{NAME}+"), "a\u{1c89}b"), ["a", "b"]);
+}
+
+#[test]
+fn the_cfg_predicate_reader_judges_its_forms_and_refuses_the_rest() {
+    let rows = [
+        ("test", true, true),
+        ("clippy", false, true),
+        ("not(clippy)", true, false),
+        ("all(test, clippy)", false, true),
+        ("any(test, clippy)", true, true),
+        ("any(not(test), clippy)", false, true),
+        (" all( test , any(clippy, not(test)) ) ", false, true),
+        ("all()", true, true),
+        ("any()", false, false),
+        ("not(clippy, test)", true, false),
+    ];
+    for (predicate, without, with) in rows {
+        assert_eq!(
+            holds(predicate, false),
+            without,
+            "{predicate:?} without Clippy"
+        );
+        assert_eq!(holds(predicate, true), with, "{predicate:?} under Clippy");
+    }
+    for refused in [
+        "feature = \"x\"",
+        "not()",
+        "any(test, unix)",
+        "all(test",
+        "test,",
+    ] {
+        assert!(
+            std::panic::catch_unwind(|| holds(refused, false)).is_err(),
+            "{refused:?}"
+        );
+    }
+    let nested = |levels: usize| format!("{}test{}", "all(".repeat(levels), ")".repeat(levels));
+    assert!(holds(&nested(NESTING), false));
+    let deeper = nested(NESTING + 1);
+    assert!(std::panic::catch_unwind(|| holds(&deeper, false)).is_err());
 }
 
 /// Every `unit_test!` of the kernel crate's module tree hands its tests to one root macro, and for each group
@@ -598,24 +730,26 @@ fn is_text(value: &Value, expected: &str) -> bool {
 #[test]
 fn each_unit_test_of_the_kestrike_builds_in_exactly_one_target() {
     let source = top().join("crates/kestrike/src");
-    let mut paths = Vec::new();
-    sources(&source, &mut paths);
-    paths.sort();
-    let texts: Vec<(PathBuf, String)> = paths
-        .into_iter()
-        .map(|path| {
-            let text = read(path.to_str().expect("a source's path reads as UTF-8"));
-            (path, text)
-        })
-        .collect();
+    let paths = sources(&source);
     let relative = |path: &Path| {
         path.strip_prefix(&source)
             .expect("a source lies under the crate's src")
-            .to_str()
-            .expect("a source's path reads as UTF-8")
             .to_owned()
     };
-    let mut roots: BTreeMap<String, &str> = BTreeMap::new();
+    assert!(
+        paths
+            .iter()
+            .any(|path| relative(path).components().count() > 1),
+        "the walk reaches the sources below the top of crates/kestrike/src"
+    );
+    let texts: Vec<(PathBuf, String)> = paths
+        .into_iter()
+        .map(|path| {
+            let text = read_source(&path);
+            (path, text)
+        })
+        .collect();
+    let mut roots: BTreeMap<OsString, &str> = BTreeMap::new();
     for (path, text) in &texts {
         if text.contains("\nextern crate unit_test_attribute;\n") {
             roots.insert(file_name(path), text);
@@ -629,10 +763,14 @@ fn each_unit_test_of_the_kestrike_builds_in_exactly_one_target() {
     .filter(|found| found.get(2).is_none())
     .map(|found| found.get(1).expect("group 1 matched").as_str())
     .collect();
-    let mut expected: Vec<&str> = [&["lib.rs"][..], &harnessed].concat();
+    let mut expected: Vec<OsString> = ["lib.rs"]
+        .into_iter()
+        .chain(harnessed.iter().copied())
+        .map(OsString::from)
+        .collect();
     expected.sort_unstable();
     assert_eq!(
-        roots.keys().map(String::as_str).collect::<Vec<_>>(),
+        roots.keys().cloned().collect::<Vec<_>>(),
         expected,
         "the library's root and each harnessed test target of its sources bring in the attribute"
     );
@@ -640,12 +778,9 @@ fn each_unit_test_of_the_kestrike_builds_in_exactly_one_target() {
     let hand = compiled(&format!(
         r"\A *\(\$\(\$test:tt\)\*\) => \{{ \$crate::({WORD}+)! \{{ \$\(\$test\)\* \}} \}};\z"
     ));
-    let mut groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut groups: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
     for (path, text) in &texts {
-        if !text.contains("macro_rules! unit_test {\n") {
-            continue;
-        }
-        for body in find_all_with(&definition, text) {
+        for body in guarded(&definition, "macro_rules! unit_test {\n", text) {
             let handed = hand.captures(body).unwrap_or_else(|| {
                 panic!(
                     "{}: a `unit_test!` hands its tests whole to one root macro: {body:?}",
@@ -659,7 +794,10 @@ fn each_unit_test_of_the_kestrike_builds_in_exactly_one_target() {
         }
     }
     assert!(
-        groups.values().flatten().any(|path| path == "mod.rs"),
+        groups
+            .values()
+            .flatten()
+            .any(|path| path == Path::new("mod.rs")),
         "the tree's own `unit_test!` stands in mod.rs"
     );
     let keep = " #[::core::prelude::v1::test] $($test)* ";
@@ -667,14 +805,13 @@ fn each_unit_test_of_the_kestrike_builds_in_exactly_one_target() {
         r"#\[{SPACE}*(?:::)?(?:core|std)::prelude::{WORD}+::test{SPACE}*\]"
     ));
     assert!(
-        attribute.is_match(keep),
+        !guarded(&attribute, "::prelude::", keep).is_empty(),
         "the attribute pattern finds the roots' own keeping form"
     );
-    let around: BTreeMap<String, Vec<&str>> = texts
+    let around: BTreeMap<PathBuf, Vec<&str>> = texts
         .iter()
         .filter(|(path, _)| !roots.contains_key(&file_name(path)))
-        .filter(|(_, text)| text.contains("::prelude::"))
-        .map(|(path, text)| (relative(path), find_all_with(&attribute, text)))
+        .map(|(path, text)| (relative(path), guarded(&attribute, "::prelude::", text)))
         .filter(|(_, found)| !found.is_empty())
         .collect();
     assert_eq!(
@@ -687,30 +824,40 @@ fn each_unit_test_of_the_kestrike_builds_in_exactly_one_target() {
         member(member(&inventory, "ordinary"), "kestrike"),
         "unit_tests",
     );
-    let targets: Vec<&str> = ["kestrike"]
-        .into_iter()
-        .chain(
-            harnessed
-                .iter()
-                .map(|name| name.strip_suffix(".rs").unwrap_or(name)),
-        )
-        .collect();
+    let targets = Value::Array(
+        ["kestrike"]
+            .into_iter()
+            .chain(
+                harnessed
+                    .iter()
+                    .map(|name| name.strip_suffix(".rs").unwrap_or(name)),
+            )
+            .map(|name| Value::String(name.into()))
+            .collect(),
+    );
     assert!(
-        matches!(unit_tests, Value::Array(items) if items.len() == targets.len()
-            && items.iter().zip(&targets).all(|(item, name)| is_text(item, name))),
+        python::equal(unit_tests, &targets),
         "the inventory names the library's target and each harnessed target of its sources as unit_tests: \
          {unit_tests:?} against {targets:?}"
     );
-    for clippy in [false, true] {
-        for (group, paths) in &groups {
+    let patterns: BTreeMap<&str, (Regex, Regex)> = groups
+        .keys()
+        .map(|group| {
             let root_macro = compiled(&format!(
                 r"(?m)^(?:#\[cfg\((.*)\)\]\n)?macro_rules! {group} \{{\n    \(\$\(\$test:tt\)\*\) => \{{(.*)\}};\n\}}$"
             ));
             let path_use = compiled(&format!(
                 r"(?m)^(?:#\[cfg\(test\)\]\n)?pub\(crate\) use {group};$"
             ));
+            (group.as_str(), (root_macro, path_use))
+        })
+        .collect();
+    for clippy in [false, true] {
+        for (group, paths) in &groups {
+            let (root_macro, path_use) = &patterns[group.as_str()];
             let mut kept = Vec::new();
-            for (name, text) in &roots {
+            for (root, text) in &roots {
+                let name = Path::new(root).display();
                 let found: Vec<(&str, &str)> = root_macro
                     .captures_iter(text)
                     .map(|found| {
@@ -735,7 +882,7 @@ fn each_unit_test_of_the_kestrike_builds_in_exactly_one_target() {
                     "{name} keeps the tests of {group}! as standard tests or drops them"
                 );
                 if bodies[0] == keep {
-                    kept.push(name.as_str());
+                    kept.push(root.clone());
                 }
                 assert!(
                     path_use.is_match(text),
@@ -787,16 +934,12 @@ fn the_asan_builds_take_the_job_count_their_measurement_was_taken_at() {
     let Value::Object(members) = &measured else {
         panic!("verification/asan/measurement.json holds an object: {measured:?}");
     };
-    let count = int(jobs[0]);
-    let equal = match members.get("build_jobs") {
-        Some(Value::Integer(value)) => {
-            u64::try_from(count).is_ok_and(|count| *value == Integer::from(count))
-        }
-        Some(Value::Float(value)) => *value == count as f64,
-        _ => false,
-    };
+    let count = python::decimal(jobs[0]).unwrap_or_else(|error| panic!("{error}"));
     assert!(
-        equal,
+        python::equal(
+            members.get("build_jobs").unwrap_or(&Value::Null),
+            &Value::Integer(count.clone())
+        ),
         "build_jobs of the measurement is {:?}, the lane's {count}",
         members.get("build_jobs")
     );
@@ -833,4 +976,12 @@ fn the_asan_options_read_alike_in_the_lane_the_hardware_cases_and_the_guide() {
         guide.contains(&sentence),
         "{sentence} not found in docs/agents/ci.md"
     );
+}
+
+fn guarded<'h>(regex: &Regex, literal: &str, text: &'h str) -> Vec<&'h str> {
+    if text.contains(literal) {
+        find_all_with(regex, text)
+    } else {
+        Vec::new()
+    }
 }

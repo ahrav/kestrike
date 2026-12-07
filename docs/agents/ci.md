@@ -402,8 +402,11 @@ when the step's test selection or the nightly pin changes.
   `rust_lane_text::the_kani_step_budget_holds_a_cold_provision_the_listing_and_the_scheduled_run`
   and `rust_lane_text::the_tlc_run_deadline_ends_five_minutes_before_its_workflow_step`
   of `crates/kestrike-tools/tests/rust_lane_text.rs` hold each of the two
-  steps to its lane's deadlines and five minutes and no more, so a measure
-  or a step that moves alone, up or down, fails one of them. The case
+  steps to its lane's deadlines and five minutes and no more. The TLC case
+  compares seconds, so a TLC measure or step that moves alone, up or down,
+  fails it. The Kani case counts the scheduled total in whole minutes,
+  rounded up, so a Kani step that moves alone fails it, and a Kani measure
+  fails it where the measure moves that rounded total. The case
   `rust_lane_workflows::every_lane_keeps_its_prerequisite_and_run_deadlines`
   of `crates/kestrike-tools/tests/rust_lane_workflows/` holds a job's
   `timeout-minutes` to ten minutes or more above the job's steps, so a job's
