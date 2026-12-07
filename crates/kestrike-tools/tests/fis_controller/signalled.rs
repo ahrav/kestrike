@@ -6,7 +6,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use kestrike_tools::json::{self, Value};
 
-use crate::fis_support::process::{Fixture, LIMIT, Ran, Run};
+use crate::fis_support::process::{Fixture, LIMIT, Ran, Run, report};
 use crate::fis_support::role_aws::{get, object, string};
 
 use super::case_support::{
@@ -94,23 +94,12 @@ fn signalled(
     }
 }
 
+/// Whether the child `pid` has a report to give; `WNOWAIT` leaves the child waitable for
+/// `Child::wait`.
 fn ended(pid: u32) -> Result<bool, String> {
-    // SAFETY: all-zero bytes are a valid `siginfo_t`, which `waitid` writes into alone; with
-    // `WNOHANG` it leaves the process id 0 there while the child runs, and `WNOWAIT` leaves
-    // the child waitable for `Child::wait`.
-    unsafe {
-        let mut info: libc::siginfo_t = std::mem::zeroed();
-        let found = libc::waitid(
-            libc::P_PID,
-            pid,
-            &mut info,
-            libc::WEXITED | libc::WNOWAIT | libc::WNOHANG,
-        );
-        if found != 0 {
-            return Err(format!("waitid: {}", std::io::Error::last_os_error()));
-        }
-        Ok(info.si_pid() != 0)
-    }
+    report(pid, libc::WEXITED | libc::WNOWAIT)
+        .map(|seen| seen.is_some())
+        .map_err(|error| format!("waitid: {error}"))
 }
 
 fn requested(fixture: &Fixture, call: &str) -> usize {

@@ -1442,7 +1442,7 @@ fn each_recorded_fault_passes_on_beside_its_control() {
         Text::from("crates/kestrike/src/storage/store/dynamo.rs"),
         Text::from("scripts/hit-gate.py"),
     ];
-    let direct = super::source_citations(
+    let direct = crate::readiness::source_citations(
         readme,
         &anchored,
         "docs/runbooks/failover",
@@ -1580,7 +1580,7 @@ fn the_listing_s_refusal_passes_on_as_its_owner_words_it() {
         &mut built(&root, &tools),
     )
     .expect_err("an untracked tree has no listing");
-    let direct = super::source_citations(
+    let direct = crate::readiness::source_citations(
         readme,
         &[Text::from("scripts/hit-gate.py")],
         "docs/runbooks/failover",
@@ -2309,6 +2309,111 @@ fn a_listed_source_that_one_reading_alone_cites_is_refused() {
             "{path}"
         );
     }
+}
+
+/// `check_sections` scans both readings before binding the plain reading and then the reading with
+/// fences. The replacement citation starts with a code span followed by an anchor, so each README
+/// here has two readings.
+///
+/// In the first text both bindings refuse. A code span stands between the fenced line's closing
+/// bracket and its colon, so removing the span produces `]:` and the plain reading leaves the line
+/// unread. The reading with fences takes the line as written, which holds no path of two
+/// components, so the listed source has no citation in its section. In the second text, binding
+/// the plain reading reports the missing citation, since it takes the leading anchor's `id` out,
+/// and the reading with fences cites a path that names two production sources. `check_sections`
+/// refuses each text with the plain reading's sentence.
+///
+/// The file's whole path behind the label gives the unread line's sentence, and the path spelled
+/// with emphasis marks gives the missing citation's. In the last text both readings pass and cite
+/// the file on different lines, and `check_sections` returns the plain reading's lines.
+#[test]
+fn a_readme_that_both_readings_refuse_is_refused_with_the_first_reading_s_sentence() {
+    let rows = rows();
+    let row = named(
+        &rows,
+        "a list that anchors each cited source under its section",
+    );
+    let planted = planted(row);
+    let readme = readme_of(row.args.get("readme")).expect("the row's README is a text");
+    let cited = "The check is `scripts/hit-gate.py`.";
+    assert_eq!(readme.matches(cited).count(), 1);
+    let at = readme[..readme.find(cited).expect("the README holds the line")]
+        .matches('\n')
+        .count();
+    let fenced = |line: &str| {
+        let block = format!("`x`<a id=\"t\"></a>\n\n~~~\n{line}\n~~~");
+        readme.replace(cited, &block)
+    };
+    let refusal = |readme: &str| {
+        let refusal = check_sections(
+            member(row.args, "sections"),
+            Some(readme),
+            &mut Seen::default(),
+            &mut built(&planted.root, &planted.tools),
+        )
+        .expect_err("a reading refuses");
+        assert_eq!(refusal.kind(), Kind::Refused, "{readme:?}");
+        refusal.sentence().to_string()
+    };
+    let unread = format!(
+        "malformed runbook index: {README} names a source file on a line this check does not read \
+         in full (line {}): a line that names a `.rs` or `.py` file keeps to plain text",
+        at + 4
+    );
+    let uncited = format!(
+        "malformed runbook index: the sections list anchors scripts/hit-gate.py for section \
+         'runbooks' of {README}, which cites no such source"
+    );
+    let both = fenced("Step [2]`x`: run hit-gate.py.");
+    let gate = Text::from("scripts/hit-gate.py");
+    let folder = README.rsplit_once('/').expect("the README has a folder").0;
+    let anchored = [
+        Text::from("crates/kestrike/src/storage/store/dynamo.rs"),
+        gate.clone(),
+    ];
+    let mut sources = built(&planted.root, &planted.tools);
+    let mut readings = |readme: &str| {
+        let (plain, with_fences) =
+            crate::readiness::source_readings(readme, &anchored, folder, &mut sources)
+                .expect("the README is read");
+        (plain, with_fences.expect("the README has a second reading"))
+    };
+    let lines_of = |read: &crate::readiness::Citations| -> BTreeSet<usize> {
+        let cites = read.found.values().filter(|(path, _)| *path == gate);
+        cites.flat_map(|(_, held)| held.iter().copied()).collect()
+    };
+    let (plain, with_fences) = readings(&both);
+    assert_eq!(plain.unread, [at + 4]);
+    assert_eq!(with_fences.unread, [0usize; 0]);
+    assert_eq!(lines_of(&with_fences), BTreeSet::new());
+    assert_eq!(refusal(&both), unread);
+    let inverse = fenced("<a id=\"src/config.rs\"></a>");
+    let (plain, with_fences) = readings(&inverse);
+    let passed = crate::readiness::Citations {
+        found: plain.found.clone(),
+        ..Default::default()
+    };
+    assert_eq!(plain, passed);
+    assert_eq!(lines_of(&plain), BTreeSet::new());
+    assert_eq!(with_fences.shared, ["src/config.rs"]);
+    assert_eq!(refusal(&inverse), uncited);
+    assert_eq!(
+        refusal(&fenced("Step [2]`x`: run scripts/hit-gate.py.")),
+        unread
+    );
+    assert_eq!(refusal(&fenced("Run scripts/hit-*gate*.py.")), uncited);
+    let passing = fenced("scripts/hit-gate.py\nscripts/hit-*gate*.py");
+    let (plain, with_fences) = readings(&passing);
+    assert_eq!(lines_of(&plain), BTreeSet::from([at + 3, at + 4]));
+    assert_eq!(lines_of(&with_fences), BTreeSet::from([at + 3]));
+    let held = check_sections(
+        member(row.args, "sections"),
+        Some(&passing),
+        &mut Seen::default(),
+        &mut built(&planted.root, &planted.tools),
+    )
+    .expect("both readings pass");
+    assert_eq!(held[&gate].1, [at + 3, at + 4]);
 }
 
 /// A README whose anchor stands behind a leading code span forms sections only with the span taken

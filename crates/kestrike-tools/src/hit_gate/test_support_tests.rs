@@ -8,7 +8,8 @@ use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
 use super::{
-    CAMPAIGN, CANDIDATE, DIGEST, MAIN, SEED, document, file, filled, placed_again, sparse,
+    CAMPAIGN, CANDIDATE, DIGEST, MAIN, SEED, document, file, filled, placed_again, plain,
+    plain_scratch, sparse,
 };
 use crate::json::{self, Value};
 use crate::measurement_frame::frame_support::written;
@@ -72,6 +73,28 @@ fn the_support_holds_the_self_tests_values() {
         u64::from_str_radix(&hashed[..16], 16).expect("hex digits")
     );
     assert_eq!(CAMPAIGN, format!("hit-gate-{SEED:016x}"));
+}
+
+/// The rows cover U+FFFD because a path's display writes that character for bytes that are no UTF-8.
+#[test]
+fn a_path_is_plain_without_a_quote_a_backslash_or_a_byte_outside_printable_ascii() {
+    let path = "/tmp/kestrike tools-x-1-0~";
+    assert!(plain(path));
+    for other in ['\'', '"', '\\', '\n', '\u{7f}', '\u{e9}', '\u{fffd}'] {
+        assert!(!plain(&format!("{path}{other}")), "{other:?}");
+        assert!(
+            !plain(&format!("/tmp/a{other}b/leaf")),
+            "{other:?} in a parent"
+        );
+    }
+}
+
+/// The label puts a single quote into the directory's name, so `plain` is false for the path wherever
+/// `TMPDIR` points.
+#[test]
+#[should_panic(expected = "is printable ASCII with no single quote, double quote or backslash")]
+fn plain_scratch_panics_for_a_path_that_is_not_plain() {
+    let _ = plain_scratch("it's");
 }
 
 const SPARSE_CHILD: &str = "KESTRIKE_TOOLS_HIT_GATE_SPARSE_CHILD";
