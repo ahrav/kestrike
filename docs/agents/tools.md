@@ -268,7 +268,8 @@ The cases of `crates/kestrike-tools/tests/rust_lane/` and of the entries `rust_l
 inline programs, so a case that reaches one fails on a host without the interpreter; the cases start no
 interpreter themselves beyond the inventory helper the next sentence names, and the port of the lane
 script deletes this use.
-The lane script's Rust cases in `crates/kestrike-tools/tests/rust_lane_summary.rs` that take the declared
+The lane script's Rust cases in `crates/kestrike-tools/tests/rust_lane_summary.rs` and
+`crates/kestrike-tools/tests/rust_lane_tsan.rs` that take the declared
 inventory read it through the `-I -B` helper of the `suite_with_selection` cases, and the port of
 `scripts/select-tests.py` deletes this use too.
 The cases of the red-green tool (`children.rs`, `defects.rs`, `directories.rs`, `git_steps.rs`,
@@ -334,7 +335,9 @@ build directory reruns it at the next build, and each generated list asserts at 
 build with `the package moved after its build script ran; remove the build directory`.
 
 The change that makes a tool startable deletes its script and the script's self-test with `git rm`, and
-edits each caller's command text. The same change removes each row of
+edits each caller's command text. Each change that turns a caller's command text from a script to its
+tool is a switch, in the words of the entry of 2026-12-07 on the row files in `docs/DECISIONS.md`. The
+same change removes each row of
 [Rules held twice](#rules-held-twice) that names a file it deletes. A change that deletes a Python file
 deletes the file's row file, `<path>.lines` under `crates/kestrike-tools/tests/python_lines/rows/` for
 the Python file at `<path>`, and touches no other row file. By the row files the case
