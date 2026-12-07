@@ -228,7 +228,7 @@ scratch directory, which the child finds because that directory is its whole PAT
 host's PATH, or because the case names the stand-in to the tool by its whole path; the links cases use the
 tracked `bash` stand-in `crates/kestrike-tools/tests/links/python3`, and one case of
 `crates/kestrike-tools/src/measurement_frame/declarations_tests.rs` links `/usr/bin/cat` as a stand-in
-that is no script. The run needs `git`, which a case starts from the host's `PATH` on a scratch tree the
+that is no script. The guest binder cases use the tracked `crates/kestrike-tools/tests/guest_binder/qemu` stand-in described in [Rules held twice](#rules-held-twice). The run needs `git`, which a case starts from the host's `PATH` on a scratch tree the
 case makes; some cases also ask `git` about the checkout itself and write no tracked file there, as
 `crates/kestrike-tools/src/hook_tests.rs`, `crates/kestrike-tools/src/rust_tokens_tests.rs` and
 `crates/kestrike-tools/tests/mutants_diff/functions.rs` list its tracked files.
