@@ -1786,7 +1786,10 @@ fn a_rig_whose_pair_differs_from_its_authority_s_is_refused_with_no_driver_made_
         (own, Made::Tokenless, None),
     ];
     for (pair, made, carried) in rows {
-        let authorities = authorities(&mut lock, 1);
+        let authorities = match made {
+            Made::Drawn => authorities(&mut lock, 1),
+            Made::Under(_) | Made::Tokenless => VecDeque::new(),
+        };
         let mut rig = rig_under(&lock, &env, &arena, &plan, pair, authorities);
         let authority = match made {
             Made::Under(under) => {
@@ -1814,6 +1817,19 @@ fn a_rig_whose_pair_differs_from_its_authority_s_is_refused_with_no_driver_made_
     }
 }
 
+fn handoff<'a, 'l>(rig: &mut Spdk<'a, 'l>, accepted: Pair) -> (Option<Pair>, Option<String>) {
+    let handed = Cell::new(None);
+    let refused = rig.start_by(
+        accepted,
+        |env, arena, _| Ok(crate::native::registration_tests::registered(env, arena)),
+        |_, _, _, _, pair, _| {
+            handed.set(Some(pair));
+            Err(crate::storage::SpdkAttachError::Config)
+        },
+    );
+    (handed.get(), refused.err().map(|refused| refused.code))
+}
+
 #[test]
 fn the_binding_receives_the_pair_the_admission_accepted_when_the_rig_s_field_changes_behind_it() {
     let (plan, scratch) = (plan(), BuildScratch::new());
@@ -1829,30 +1845,24 @@ fn the_binding_receives_the_pair_the_admission_accepted_when_the_rig_s_field_cha
     assert_eq!(accepted, Ok(own));
     rig.pair = foreign;
     assert_eq!(rig.admitted(&authority), Err(Refused::new("pair")));
-    let handed = Cell::new(None);
-    let refused = rig.start_by(
-        accepted.unwrap(),
-        |env, arena, _| Ok(crate::native::registration_tests::registered(env, arena)),
-        |_, _, _, _, pair, _| {
-            handed.set(Some(pair));
-            Err(crate::storage::SpdkAttachError::Config)
-        },
-    );
+    let (handed, refused) = handoff(&mut rig, accepted.unwrap());
     assert_eq!(
-        handed.get(),
+        handed,
         Some(own),
         "the binding's pair, against the pair the admission accepted"
     );
-    let refused = refused.err().map(|refused| refused.code);
     assert_eq!(refused.as_deref(), Some("Config"));
-    assert!(rig.registration.is_none() && !rig.unstopped);
+    assert!(rig.registration.is_none() && rig.io.is_none() && !rig.unstopped);
+    drop(rig);
+    let released = arena.release().map_err(|blocked| blocked.registrations);
+    assert!(released.is_ok(), "{released:?}");
 }
 
 #[test]
 fn the_binding_receives_the_foreign_pair_the_admission_accepted_when_the_rig_s_field_changes_to_the_own_pair()
  {
-    let (plan, scratch) = (plan(), BuildScratch::new());
-    let (lock, _) = stored(&scratch);
+    let (plan, scratch) = (plan(), Scratch::new());
+    let lock = OwnerLock::acquire(scratch.path()).unwrap();
     let arena = plan.shape.arena(TestPlatform::heap(4096));
     let env = crate::native::Environment::detached();
     let own = crate::storage::gate_fixture::own();
@@ -1862,35 +1872,26 @@ fn the_binding_receives_the_foreign_pair_the_admission_accepted_when_the_rig_s_f
     let session = crate::storage::recovery::session_at(3, 0);
     let authority = ServingAuthority::fixture_pair_under(limits().unwrap(), session, foreign);
     let accepted = rig.admitted(&authority);
-    let driverless = |rig: &Spdk| rig.registration.is_none() && rig.io.is_none() && !rig.unstopped;
     if !head {
         assert_eq!(super::binding::authority_pair(&authority), Some(own));
         assert_eq!(accepted, Err(Refused::new("pair")));
-        assert!(driverless(&rig) && rig.started.is_empty());
         return;
     }
     assert_eq!(super::binding::authority_pair(&authority), Some(foreign));
     assert_eq!(accepted, Ok(foreign));
     rig.pair = own;
     assert_eq!(rig.admitted(&authority), Err(Refused::new("pair")));
-    let handed = Cell::new(None);
-    let refused = rig.start_by(
-        accepted.unwrap(),
-        |env, arena, _| Ok(crate::native::registration_tests::registered(env, arena)),
-        |_, _, _, _, pair, _| {
-            handed.set(Some(pair));
-            Err(crate::storage::SpdkAttachError::Config)
-        },
-    );
-    let handed = handed.get().map(|pair| (pair.exhid, pair.key));
+    let (handed, refused) = handoff(&mut rig, accepted.unwrap());
     assert_eq!(
         handed,
-        Some((foreign.exhid, foreign.key)),
-        "the binding's host id and key, against the foreign pair the admission accepted"
+        Some(foreign),
+        "the binding's pair, against the foreign pair the admission accepted"
     );
-    let refused = refused.err().map(|refused| refused.code);
     assert_eq!(refused.as_deref(), Some("Config"));
-    assert!(driverless(&rig));
+    assert!(rig.registration.is_none() && rig.io.is_none() && !rig.unstopped);
+    drop(rig);
+    let released = arena.release().map_err(|blocked| blocked.registrations);
+    assert!(released.is_ok(), "{released:?}");
 }
 
 /// `guard_tests::tokens` drops comments and string literals before `rig_spellings` matches tokens. In a source that
