@@ -271,7 +271,8 @@ def rust_jobs(text):
 
 
 def tracked(marker):
-    """Live processes whose environment carries RUNNER_TRACKING_ID=marker."""
+    """Live processes whose environment carries RUNNER_TRACKING_ID=marker. A process that leaves between two of the
+    reads of it is not listed."""
     needle = f"RUNNER_TRACKING_ID={marker}\0".encode()
     found = []
     for entry in Path("/proc").iterdir():
@@ -281,11 +282,12 @@ def tracked(marker):
             if needle not in (entry / "environ").read_bytes():
                 continue
             stat = (entry / "stat").read_text()
+            listed = (entry / "cmdline").read_bytes()
         except OSError:
             continue
         if stat[stat.rindex(")") + 2] == "Z":
             continue
-        found.append((int(entry.name), (entry / "cmdline").read_bytes().replace(b"\0", b" ").decode().strip()))
+        found.append((int(entry.name), listed.replace(b"\0", b" ").decode().strip()))
     return found
 
 
@@ -378,6 +380,30 @@ def wait_exit(process, seconds):
         return True
     except subprocess.TimeoutExpired:
         return False
+
+
+def process(pid):
+    """The state, the parent, the process group and the name of the process at `pid`, as /proc states them; None where
+    no process stands at the ID. A zombie stands at its ID, in state `Z`, until its parent has reaped it."""
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except OSError:
+        return None
+    state, parent, group = stat[stat.rindex(")") + 2:].split()[:3]
+    return state, int(parent), int(group), stat[stat.index("(") + 1:stat.rindex(")")]
+
+
+# ptrace(2) requests and the option that marks a system call's stop with bit 7 of its signal.
+PTRACE_SYSCALL, PTRACE_DETACH, PTRACE_SEIZE, PTRACE_INTERRUPT, PTRACE_O_TRACESYSGOOD = 24, 17, 0x4206, 0x4207, 1
+SYSCALL_STOP = signal.SIGTRAP | 0x80
+
+
+def trace(request, pid, data=0):
+    """One ptrace(2) request on `pid`. `data` is the options of a seize and the signal a resumed process receives."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.ptrace.restype = ctypes.c_long
+    if libc.ptrace(ctypes.c_long(request), ctypes.c_long(pid), ctypes.c_void_p(0), ctypes.c_void_p(data)) == -1:
+        raise OSError(ctypes.get_errno(), f"ptrace({request:#x}) of {pid}: {os.strerror(ctypes.get_errno())}")
 
 
 # A worker the fuzz lane drives: `--seeds` writes the plan's seeds, the planted control audits and aborts, a seed
@@ -610,6 +636,29 @@ class LaneCancellation(unittest.TestCase):
                 summary = (self.dir / "summary.md").read_text()
                 self.assertIn(present, summary)
                 self.assertNotIn(absent, summary)
+
+    def test_a_process_that_leaves_between_two_reads_of_it_is_not_listed(self):
+        """`tracked` reads three files of a process under /proc, and a process can leave between two of the reads, as
+        the `sleep` of a stub command's loop does ten times a second: the read of its `cmdline` then fails. Such a
+        process is not live, and the list goes on without it. The process here is a `sleep` that carries the marker
+        and is listed once it has started; its `cmdline` then reads as the file of a process that has left."""
+        marked = subprocess.Popen(["sleep", str(10 * HANG)], env=self.env)
+        self.addCleanup(marked.wait)
+        self.addCleanup(marked.kill)
+        limit = time.monotonic() + HANG
+        while [pid for pid, _ in tracked(self.marker)] != [marked.pid]:
+            self.assertLess(time.monotonic(), limit, "the marked process was never listed")
+            time.sleep(0.01)
+        read = Path.read_bytes
+
+        def left(path):
+            if path == Path(f"/proc/{marked.pid}/cmdline"):
+                raise FileNotFoundError(str(path))
+            return read(path)
+
+        self.addCleanup(setattr, Path, "read_bytes", read)
+        Path.read_bytes = left
+        self.assertEqual(tracked(self.marker), [])
 
     def kill_tracked(self):
         for pid, _ in tracked(self.marker):
@@ -7234,6 +7283,163 @@ class LaneCancellation(unittest.TestCase):
                 finally:
                     # Whatever the subtest found, the next one starts with no process of this one.
                     self.kill_tracked()
+
+    def stop_as_the_shell_s_wait_takes_the_timer_s_exit(self, step, stop):
+        """Bring a stop to the shell of a lane at the one point where its `wait` drops an exit. `step` runs a lane
+        whose command has not ended, and `stop`, called with the process ID of the timer of that command's
+        deadline, sends the timer a TERM, by itself or with one to the shell. Bash leaves a `wait` for a trapped
+        signal by a jump out of its signal handler. Where the kernel has ended the shell's wait4 with the timer's
+        exit and delivers the shell's TERM as that call returns, the jump drops the call's result: the kernel has
+        reaped the timer, and the shell's job table holds it as running. A host makes that order when the shell
+        does not run between the timer's exit and its own TERM; the case makes it by tracing the shell. It holds
+        the shell in a stop, has `stop` sent and waits until the timer is a zombie, which only the held shell can
+        reap. It then lets the shell run from one stop to the next, withholds a TERM on its way to the shell, and
+        at the exit of the system call behind which no process stands at the timer's ID, the wait4 that reaped it,
+        sends the shell a TERM and lets it go. Each step follows an event the case reads: the command's record of
+        its process ID; the shell asleep, which behind that record it is only in its wait for the command and the
+        timer; the timer as the one `sleep` among the shell's children in the shell's process group; the timer's
+        state; the shell's stops. The lane ends the timer of an earlier deadline and does not wait for it, so that
+        timer can stand beside the new one until the host has run it and the shell has reaped it, and the case
+        waits until one is left. The case sends its trace and its signals to processes it started: the shell is
+        the process of `step`, which the case holds, or that process's child, and the timer is a child of that
+        shell; a record that names another shell's command fails the case ahead of its first trace and its first
+        signal. HANG bounds each wait and decides nothing else. Returns the command's process ID.
+        A kernel that refuses the trace leaves the case not run, with the refusal."""
+        limit = time.monotonic() + HANG
+
+        def awaited(event, name, ended=step.poll):
+            while True:
+                found = event()
+                if found:
+                    return found
+                if ended() is not None:
+                    self.fail(f"the step exited {step.returncode} ahead of {name}")
+                if time.monotonic() > limit:
+                    self.fail(f"{HANG} seconds passed without {name}")
+                time.sleep(0.01)
+
+        command = int(awaited(lambda: self.pids.exists() and self.pids.read_text().split(), "the command's record of its process ID")[0])
+        shell = process(command)[1]
+        self.assertIn(step.pid, (shell, (process(shell) or (None, None))[1]),
+                      f"the shell {shell} of the command {command} is neither the step {step.pid} nor its child")
+        timed = (shell, process(shell)[2], "sleep")
+
+        def the_one_timer():
+            timers = [int(entry.name) for entry in Path("/proc").iterdir()
+                      if entry.name.isdigit() and (process(entry.name) or ())[1:] == timed]
+            return timers if len(timers) == 1 else None
+
+        awaited(lambda: (process(shell) or "?")[0] == "S", "the shell's sleep in its wait for the command and the timer")
+        timer = awaited(the_one_timer, "the timer of the command's deadline as the shell's one timer")[0]
+        try:
+            trace(PTRACE_SEIZE, shell, PTRACE_O_TRACESYSGOOD)
+        except PermissionError as refusal:
+            self.skipTest(f"this host's kernel refuses a trace of the lane's shell: {refusal}")
+
+        # A Popen that polled the traced shell would take a stop of it for its end, so nothing polls the step here.
+        def stopped():
+            status = awaited(lambda: os.waitpid(shell, os.WNOHANG)[1], "a stop of the traced shell", ended=lambda: None)
+            self.assertTrue(os.WIFSTOPPED(status), f"the traced shell ended with wait status {status:#x}")
+            return status
+
+        try:
+            trace(PTRACE_INTERRUPT, shell)
+            stopped()
+            stop(timer)
+            awaited(lambda: (process(timer) or "?")[0] == "Z", "the timer's exit", ended=lambda: None)
+            trace(PTRACE_SYSCALL, shell)
+            while True:
+                status = stopped()
+                sent = os.WSTOPSIG(status)
+                if sent == SYSCALL_STOP and process(timer) is None:
+                    break
+                # A stop that is no signal's goes on with none. A signal on its way to the shell goes on to it, a
+                # TERM excepted: the shell gets its TERM at the reap.
+                trace(PTRACE_SYSCALL, shell, 0 if status >> 16 or sent in (SYSCALL_STOP, signal.SIGTERM) else sent)
+            os.kill(shell, signal.SIGTERM)
+            trace(PTRACE_DETACH, shell)
+        except BaseException:
+            # A shell the case leaves in a stop of its trace would stand there until the case's own end.
+            with contextlib.suppress(OSError):
+                os.kill(shell, signal.SIGKILL)
+            raise
+        return command
+
+    def test_a_stop_that_reaches_the_shell_as_its_wait_takes_the_timer_s_exit_ends_the_lane(self):
+        """A TERM to a lane's process group reaches the shell and the timer of the command the shell waits for, and
+        the timer can exit ahead of the shell's handler. A handler that then waited for the timer would wait for
+        an exit the kernel has already given the shell, which is a wait for the command the handler has not
+        stopped yet. The stop here reaches the miri lane's shell as its `wait` takes the timer's exit, the timer
+        first. The lane ends at 143 with the interrupted exit record, its command got the handler's TERM, and no
+        process of the lane remains."""
+        lane = subprocess.Popen(["bash", "scripts/rust-lane.sh", "miri"], cwd=ROOT, env=self.env, start_new_session=True,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            command = self.stop_as_the_shell_s_wait_takes_the_timer_s_exit(lane, lambda timer: os.kill(timer, signal.SIGTERM))
+            self.assertTrue(wait_exit(lane, HANG), "the lane did not stop")
+        finally:
+            if lane.poll() is None:
+                lane.kill()
+                lane.wait()
+        self.assertEqual(lane.returncode, 143)
+        self.assertEqual((self.dir / "evidence/exit.txt").read_text(), "143\n")
+        self.assertIn(str(command), self.stopped.read_text().split() if self.stopped.exists() else [],
+                      "the stop handler sent the command no TERM")
+        self.await_untracked()
+        self.assertEqual(tracked(self.marker), [], "a process of the stopped lane remains")
+
+    def test_a_step_s_limit_that_reaches_the_shell_as_its_wait_takes_the_timer_s_exit_leaves_no_command_behind_the_step(self):
+        """The workflow runs a lane under `timeout --kill-after`. At the step's limit `timeout` sends a TERM to the
+        lane's shell and to its own process group, which holds the shell and the timer and not the command, a
+        session of its own; behind the grace it sends the same processes a KILL. No signal of `timeout` reaches
+        the command: the shell's handler alone stops it, and a handler that had not reached its stop of the
+        command by the KILL would leave the command running behind the step. The limit here is an ALRM to
+        `timeout`, the signal of its own timer, sent to the miri lane's step as the workflow writes it, and the
+        shell gets its TERM as its `wait` takes the timer's exit. When `timeout` has exited, no process of the
+        step remains, the command got the handler's TERM, the exit record is the interrupted one, and `timeout`
+        exited 124, its status for a limit, with no KILL sent."""
+        script = self.dir / "step.sh"
+        script.write_text(self.commands["miri"] + "\n")
+        step = subprocess.Popen(["bash", "--noprofile", "--norc", "-eo", "pipefail", str(script)], cwd=ROOT, env=self.env,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+                                preexec_fn=default_sigint)
+        try:
+            command = self.stop_as_the_shell_s_wait_takes_the_timer_s_exit(step, lambda _: os.kill(step.pid, signal.SIGALRM))
+            self.assertTrue(wait_exit(step, HANG), "the step did not end")
+        finally:
+            if step.poll() is None:
+                step.kill()
+                step.wait()
+        self.await_untracked()
+        self.assertEqual(tracked(self.marker), [], "a process of the step outlived it")
+        self.assertIn(str(command), self.stopped.read_text().split() if self.stopped.exists() else [],
+                      "the stop handler sent the command no TERM")
+        self.assertEqual((self.dir / "evidence/exit.txt").read_text(), "143\n")
+        self.assertEqual(step.returncode, 124)
+
+    def test_a_shell_that_is_not_the_step_s_gets_no_trace_and_no_signal_of_the_stop_at_the_reap(self):
+        """`stop_as_the_shell_s_wait_takes_the_timer_s_exit` takes the shell from the command's record. The record
+        here is of another shell's command than the step's: a stand-in shell this case started, asleep in its
+        wait for a command and a timer as a lane's shell is, beside a step that is one `sleep`. The helper fails
+        with the shell and the step it names, ahead of its first trace and its first signal: it does not call
+        `stop`, and the stand-in shell runs on with no tracer."""
+        record = (f"import os, time\nwith open({str(self.pids)!r}, 'w') as pids:\n    pids.write(f'{{os.getpid()}}\\n')\n"
+                  "time.sleep(600)")
+        started = dict(env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        stand_in = subprocess.Popen(["bash", "-c", f"sleep 600 &\n{shlex.quote(sys.executable)} -c {shlex.quote(record)} &\nwait"],
+                                    **started)
+        step = subprocess.Popen(["sleep", "600"], **started)
+        try:
+            with self.assertRaisesRegex(AssertionError, f"the shell {stand_in.pid} of the command [0-9]+ is neither the "
+                                        f"step {step.pid} nor its child"):
+                self.stop_as_the_shell_s_wait_takes_the_timer_s_exit(
+                    step, lambda timer: self.fail(f"the helper went on to its stop of the timer {timer} of a shell that is not the step's"))
+            self.assertIsNone(stand_in.poll(), "the stand-in shell ended")
+            self.assertIn("TracerPid:\t0\n", Path(f"/proc/{stand_in.pid}/status").read_text(), "the stand-in shell is traced")
+        finally:
+            for held in (stand_in, step):
+                held.kill()
+                held.wait()
 
     def deadline_kills(self, command, stop_in_limit=False):
         """Run the lane's `deadline --drain` on `command` with every `kill` it, its cleanups and the stop handler send

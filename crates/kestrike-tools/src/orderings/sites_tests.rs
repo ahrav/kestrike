@@ -561,8 +561,9 @@ fn a_fence_call_holds_its_opening_bracket_and_its_direct_ordering() {
     assert_eq!(found, [(9, 52, Kind::Fence { open: 33 })]);
 }
 
-/// A strength constant with no `S::NAME` mention takes its op from the pin `read` is given for the file
-/// and the constant's name, and is unread without one.
+/// A strength constant with no `S::NAME` mention reads the op of a pin `read` is given for the file
+/// that names the constant, where every pin of the file that names the constant or may name it has
+/// that op, and is `unread` otherwise.
 #[test]
 fn a_strength_constant_takes_its_op_from_the_pin_it_is_given() {
     let text =
@@ -578,11 +579,118 @@ fn a_strength_constant_takes_its_op_from_the_pin_it_is_given() {
     assert_eq!(ops(CREDIT, &[]), ["unread"]);
     assert_eq!(ops(FILL, &[(FILL, "RELOAD", Op::Store)]), ["store"]);
     assert_eq!(ops(FILL, &[(FILL, "OTHER", Op::Store)]), ["unread"]);
-    let accented =
-        "impl Strength for Sequential {\n    const CAF\u{c9}: Ordering = Ordering::SeqCst;\n}\n";
-    let pinned = read(FILL, accented, &[(FILL, "CAF\u{c9}", Op::Store)]);
-    let pinned: Vec<&str> = pinned.sites().iter().map(Site::op_name).collect();
-    assert_eq!(pinned, ["store"]);
+}
+
+fn pinned_ops(declared: &str, pins: &[super::Pin]) -> Vec<&'static str> {
+    let text = format!(
+        "impl Strength for Sequential {{\n    const {declared}: Ordering = Ordering::SeqCst;\n}}\n"
+    );
+    read(FILL, &text, pins)
+        .sites()
+        .iter()
+        .map(Site::op_name)
+        .collect()
+}
+
+/// A pin matches a constant if their names match exactly, or become identical ASCII strings when
+/// U+212A, whose NFC form is `K`, reads as `K` in the declaration and in the pin. If either name
+/// contains another character outside ASCII, the reader requires an exact match.
+#[test]
+fn a_pin_names_a_constant_under_the_fold_of_both_names() {
+    for (declared, pinned, op) in [
+        ("KEY", "KEY", "store"),
+        ("KEY", "\u{212a}EY", "store"),
+        ("\u{212a}EY", "KEY", "store"),
+        ("\u{212a}EY", "\u{212a}EY", "store"),
+        ("\u{212a}EYK", "KEY\u{212a}", "store"),
+        ("KEY", "XEY", "unread"),
+        ("CAF\u{c9}", "CAF\u{c9}", "store"),
+        ("CAF\u{c9}", "CAFE\u{301}", "unread"),
+        ("CAF\u{c9}", "CAFE", "unread"),
+        ("CAF\u{c9}K", "CAF\u{c9}K", "store"),
+        ("CAF\u{c9}K", "CAF\u{c9}\u{212a}", "unread"),
+        ("CAF\u{c9}\u{212a}", "CAF\u{c9}K", "unread"),
+        ("CAF\u{c9}\u{212a}", "CAF\u{c9}\u{212a}", "store"),
+    ] {
+        assert_eq!(
+            pinned_ops(declared, &[(FILL, pinned, Op::Store)]),
+            [op],
+            "{} pinned as {}",
+            declared.escape_default(),
+            pinned.escape_default()
+        );
+    }
+}
+
+/// If two pins name the same constant in the same file and their ops differ, the reader reports
+/// `unread` in either pin order.
+#[test]
+fn pins_that_name_one_constant_give_their_op_where_they_agree() {
+    let ops = |pins: &[super::Pin]| pinned_ops("KEY", pins);
+    let (plain, kelvin) = ((FILL, "KEY", Op::Load), (FILL, "\u{212a}EY", Op::Store));
+    assert_eq!(ops(&[plain, kelvin]), ["unread"]);
+    assert_eq!(ops(&[kelvin, plain]), ["unread"]);
+    assert_eq!(ops(&[plain, (FILL, "\u{212a}EY", Op::Load)]), ["load"]);
+    assert_eq!(ops(&[plain, (CREDIT, "\u{212a}EY", Op::Store)]), ["load"]);
+    assert_eq!(ops(&[plain, (FILL, "XEY", Op::Store)]), ["load"]);
+    let agreeing = (FILL, "\u{212a}EY", Op::Load);
+    assert_eq!(ops(&[plain, agreeing, kelvin]), ["unread"]);
+    assert_eq!(ops(&[plain, kelvin, agreeing]), ["unread"]);
+}
+
+/// When the pin and declaration names differ and each contains a character other than U+212A
+/// outside ASCII, the compiler may read them as one name. Beside a pin spelled as the declaration,
+/// such a pin of the same file leaves the constant `unread` where the two ops differ, in either
+/// pin order, and the constant reads the spelled pin's op where they agree.
+#[test]
+fn a_pin_that_may_name_a_constant_agrees_with_the_pin_that_names_it() {
+    let ops = |pins: &[super::Pin]| pinned_ops("CAF\u{c9}K", pins);
+    let spelled = (FILL, "CAF\u{c9}K", Op::Load);
+    let kelvin = (FILL, "CAF\u{c9}\u{212a}", Op::Store);
+    assert_eq!(ops(&[spelled, kelvin]), ["unread"]);
+    assert_eq!(ops(&[kelvin, spelled]), ["unread"]);
+    assert_eq!(ops(&[spelled]), ["load"]);
+    assert_eq!(ops(&[kelvin]), ["unread"]);
+    let agreeing = (FILL, "CAF\u{c9}\u{212a}", Op::Load);
+    assert_eq!(ops(&[spelled, agreeing]), ["load"]);
+    assert_eq!(
+        ops(&[spelled, (CREDIT, "CAF\u{c9}\u{212a}", Op::Store)]),
+        ["load"]
+    );
+    let decomposed = (FILL, "CAFE\u{301}K", Op::Store);
+    assert_eq!(ops(&[spelled, agreeing, decomposed]), ["unread"]);
+    assert_eq!(ops(&[spelled, decomposed]), ["unread"]);
+    let pins = [
+        (FILL, "CAF\u{c9}", Op::Load),
+        (FILL, "NA\u{cf}VE", Op::Store),
+    ];
+    assert_eq!(pinned_ops("CAF\u{c9}", &pins), ["unread"]);
+    assert_eq!(pinned_ops("CAF\u{c9}", &pins[..1]), ["load"]);
+}
+
+/// The compiler reads `KEY` and `r#KEY` as one identifier. A lone `r#KEY` pin leaves the constant
+/// `unread`. Beside a pin that names the constant it leaves the constant `unread` where the two
+/// ops differ, in either pin order and for a declaration written either way, and the constant
+/// reads the other pin's op where they agree.
+#[test]
+fn a_pin_written_with_the_raw_prefix_agrees_with_the_pin_that_names_the_constant() {
+    let (plain, raw) = ((FILL, "KEY", Op::Load), (FILL, "r#KEY", Op::Store));
+    for (declared, pins, op) in [
+        ("r#KEY", &[plain, raw][..], "unread"),
+        ("r#KEY", &[raw, plain], "unread"),
+        ("r#KEY", &[raw, (FILL, "\u{212a}EY", Op::Load)], "unread"),
+        ("r#KEY", &[raw], "unread"),
+        ("r#KEY", &[plain], "load"),
+        ("KEY", &[raw], "unread"),
+        ("KEY", &[plain, raw], "unread"),
+        ("KEY", &[plain, (FILL, "r#KEY", Op::Load)], "load"),
+    ] {
+        assert_eq!(
+            pinned_ops(declared, pins),
+            [op],
+            "{declared} under {pins:?}"
+        );
+    }
 }
 
 #[test]
@@ -639,7 +747,7 @@ fn a_name_longer_than_any_compiled_pattern_reads_as_a_shorter_one_does() {
 const NBSP: &str = "\u{a0}";
 
 #[test]
-fn a_window_spans_its_count_of_code_points() {
+fn each_sampled_gap_is_refused_as_no_break_spaces_and_read_as_a_comment() {
     let method = |spaces: usize| {
         format!(
             "pub(crate) fn peek(state: &AtomicU64) -> u64 {{\n    state.load{}(Ordering::Acquire)\n}}\n",
@@ -666,23 +774,23 @@ fn a_window_spans_its_count_of_code_points() {
     assert_eq!(
         refused(&method(195)),
         Some(2),
-        "the method's `.` 200 code points back"
+        "195 no-break spaces between a method's name and its group"
     );
     assert_eq!(
         refused(&method(196)),
         Some(2),
-        "the method's `.` 201 code points back"
+        "196 no-break spaces between a method's name and its group"
     );
     let definition = |spaces: usize| format!("fn{}fence() {{}}\n", NBSP.repeat(spaces));
     assert_eq!(
         refused(&definition(198)),
         Some(1),
-        "`fn` 200 code points back"
+        "198 no-break spaces between `fn` and a fence name"
     );
     assert_eq!(
         refused(&definition(199)),
         Some(1),
-        "`fn` 201 code points back"
+        "199 no-break spaces between `fn` and a fence name"
     );
     let call = |spaces: usize| {
         format!(
@@ -690,11 +798,15 @@ fn a_window_spans_its_count_of_code_points() {
             NBSP.repeat(spaces)
         )
     };
-    assert_eq!(refused(&call(199)), Some(2), "`(` within 200 code points");
+    assert_eq!(
+        refused(&call(199)),
+        Some(2),
+        "199 no-break spaces between a fence name and its group"
+    );
     assert_eq!(
         refused(&call(200)),
         Some(2),
-        "`(` 201 code points after the name"
+        "200 no-break spaces between a fence name and its group"
     );
     let commented = |count: usize| "\u{e9}".repeat(count);
     let method = |count: usize| {
@@ -706,7 +818,7 @@ fn a_window_spans_its_count_of_code_points() {
     assert_eq!(
         ops(&method(191)),
         ["load"],
-        "a comment's code points count once each"
+        "a comment of 195 code points between a method's name and its group"
     );
     assert_eq!(ops(&method(192)), ["load"]);
     let definition = |count: usize| format!("fn/*{}*/fence() {{}}\n", commented(count));
@@ -1641,6 +1753,22 @@ const FENCE_ROWS: &[AngleRow] = &[
     ("x as Wrap<u8>::fence();", &[(2, "Wrap<u8>::fence();", "fence")], &[]),
     ("stringify!(< (1 < 2); marker > ::std::sync::atomic::fence(Ordering::SeqCst));", &[(2, "::std::sync::atomic::fence(Ordering::SeqCst)", "fence")], &[]),
     ("stringify!(< (1 < 2) marker > ::std::sync::atomic::fence(Ordering::SeqCst));", &[(2, "< (1 < 2) marker > ::std::sync::atomic::fence(Ordering::SeqCst)", "fence")], &[]),
+    ("macro_rules = if unsafe { ready() } {} < d && e > ::std::sync::atomic::fence(Ordering::SeqCst);", &[(2, "Ordering::SeqCst", "unread")], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("macro_rules = match { () } { _ => true } < false || () > ::std::sync::atomic::fence(Ordering::SeqCst);", &[(2, "Ordering::SeqCst", "unread")], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("#[cfg(test)] let _ = match { 0 } { _ => 0 } < 1 && () > ::std::sync::atomic::fence(Ordering::SeqCst);", &[(2, "Ordering::SeqCst", "unread")], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("if x { y() }\n    #[cfg(test)] let _ = if a { 1 } else { 2 } < d && e > ::std::sync::atomic::fence(Ordering::SeqCst);", &[(3, "Ordering::SeqCst", "unread")], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("if x.match { _ => low } < high && ok > ::std::sync::atomic::fence(Ordering::SeqCst) {}", &[(2, "Ordering::SeqCst", "unread")], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("match x { m! {} if g => S { a } < d && e > ::std::sync::atomic::fence(Ordering::SeqCst), _ => false }", &[(2, "Ordering::SeqCst", "unread")], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("match x { m! {} if S { a } < d && e > ::std::sync::atomic::fence(Ordering::SeqCst) => true, _ => false }", &[(2, "Ordering::SeqCst", "unread")], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("macro_rules != b && { c } < d && e > ::std::sync::atomic::fence(Ordering::SeqCst);", &[(2, "Ordering::SeqCst", "unread")], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("macro_rules!() + { 1 } < 3 && () > ::std::sync::atomic::fence(Ordering::SeqCst);", &[(2, "Ordering::SeqCst", "unread")], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("#[relay({ { low } < high && ok > ::std::sync::atomic::fence(Ordering::SeqCst) })] fn g() {}", &[(2, "Ordering::SeqCst", "unread")], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("#[note { if a { b() } <T as Gate>::fence(); }] fn g() {}", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("match break S { a } < d && e > ::std::sync::atomic::fence(Ordering::SeqCst) { _ => {} }", &[(2, "Ordering::SeqCst", "unread")], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("if #[allow(unused)] { 1 } < 2 && () > ::std::sync::atomic::fence(Ordering::SeqCst) {}", &[(2, "Ordering::SeqCst", "unread")], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("while #[allow(unused)] { 1 } < 2 && () > ::std::sync::atomic::fence(Ordering::SeqCst) {}", &[(2, "Ordering::SeqCst", "unread")], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("match #[allow(unused)] { 1 } < 2 && () > ::std::sync::atomic::fence(Ordering::SeqCst) { _ => {} }", &[(2, "Ordering::SeqCst", "unread")], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("for _ in #[allow(unused)] { 1 } < 2 && () > ::std::sync::atomic::fence(Ordering::SeqCst) {}", &[(2, "Ordering::SeqCst", "unread")], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
 ];
 
 #[test]

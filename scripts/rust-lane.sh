@@ -138,7 +138,15 @@ drain_group() {
 # command and ahead of the line that names it in CHILD or TIMER. While STARTING
 # is set the handler stops nothing: it leaves `stopped` there and returns, and
 # `deadline` runs the stop once both are named. The handler waits for the
-# timer it ends, so the lane exits with no child of its own left to list.
+# timer it ends, so the lane exits with no child of its own left to list. It
+# waits only where its `kill` found the timer. Bash leaves a `wait` for a
+# trapped signal by a jump out of its signal handler, and where the kernel
+# had just ended that `wait` with the timer's exit, the jump drops the exit:
+# one TERM to the shell's process group reaches the timer too, and the timer
+# can exit first. The kernel has then reaped the timer, the shell's job table
+# holds it as running, and a `wait` for it would last until the command ends,
+# which the handler has not stopped yet. A `kill` that finds no process at
+# the timer's ID names a timer the shell has reaped, with no exit to wait for.
 on_signal() {
   local copier
   if [ -n "$STARTING" ]; then
@@ -148,8 +156,7 @@ on_signal() {
   trap '' TERM INT
   printf '143\n' > "$EVIDENCE/exit.txt"
   if [ -n "$TIMER" ]; then
-    kill "$TIMER" 2>/dev/null || true
-    wait "$TIMER" 2>/dev/null || true
+    ! kill "$TIMER" 2>/dev/null || wait "$TIMER" 2>/dev/null || true
   fi
   # `kill -0` fails for a leader this shell has reaped: the members that remain of its group hold its process ID
   # as their group ID, so the ID names no other process. Such a leader has no exit to wait for, and a stop kills
@@ -2569,7 +2576,7 @@ PY
 # one that is no JSON or names no `files` and no `proof`, is no plant's directory to it, so a change there makes
 # the whole store due and the lane's run shows the runner's refusal. A changed file under a plant's directory, one that
 # a plant's record names in `files`, or the file that holds its proof makes that plant due. A record names its
-# proof by test ID, and the runner reruns it in the library of `kestrike`: the proof's file is the one that
+# proof by test ID, and the runner reruns it in its record's `target`, else in the library: the proof's file is the one that
 # `module_walk` of scripts/verify-receipts.py reaches for the ID's module path from a root of that crate, through
 # each `mod` declaration and each `#[path]`, as the compiler looks a module up. A proof whose module path the
 # crate does not declare, or whose files cannot be read, is selected by `files` alone. Where the change touches
