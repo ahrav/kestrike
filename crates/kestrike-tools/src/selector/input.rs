@@ -43,16 +43,19 @@ fn read_within(path: &Path, bound: u64) -> Result<Text, Error> {
     let outcome = bytes_of(path, &file, bound);
     let bytes = closed(path, outcome, close(file))?;
     let decoded = String::from_utf8(bytes).map_err(|error| unreadable(path, error.utf8_error()))?;
-    Ok(Text::from(without_ansi(&text::newlines(decoded))))
+    Ok(Text::from(without_ansi(text::newlines(decoded))))
 }
 
 /// `without_ansi` removes, left to right, each match of the pattern `\x1b\[[0-9;?]*[ -/]*[@-~]`: a
 /// terminal control sequence, the form of Cargo's colors. The pattern's three classes are disjoint, so the
 /// greedy scan of [`ansi_length`] finds the match a backtracking search finds, and every match starts at
 /// an `ESC`.
-fn without_ansi(text: &str) -> String {
+fn without_ansi(text: String) -> String {
+    let Some(first) = text.find('\x1b') else {
+        return text;
+    };
     let mut out = String::with_capacity(text.len());
-    let (mut kept, mut from) = (0, 0);
+    let (mut kept, mut from) = (0, first);
     while let Some(found) = text[from..].find('\x1b') {
         let start = from + found;
         match ansi_length(&text.as_bytes()[start..]) {
@@ -95,6 +98,13 @@ fn bytes_of(path: &Path, file: &File, bound: u64) -> Result<Vec<u8>, Error> {
         return Err(refused(path, &format!("over {bound} bytes")));
     }
     let mut bytes = Vec::new();
+    usize::try_from(size.saturating_add(1))
+        .map_err(|error| unreadable(path, error))
+        .and_then(|capacity| {
+            bytes
+                .try_reserve_exact(capacity)
+                .map_err(|error| unreadable(path, error))
+        })?;
     file.take(size.saturating_add(1))
         .read_to_end(&mut bytes)
         .map_err(|error| unreadable(path, error))?;

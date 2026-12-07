@@ -498,13 +498,16 @@ fn a_file_that_ends_short_of_its_size_reads_as_it_ends() {
     assert_eq!(read(path), Ok(Text::from(held)));
 }
 
-/// The alphabet holds `ESC`, `[`, a member of each of the pattern's three classes and of none, and the
-/// class edges `0`, `9`, `/`, `@` and `~`, so every way a sequence can start, run on, end or break off
-/// stands in some text of five of its characters.
+/// The alphabet holds `ESC`, `[`, the members `0`, `9`, `;` and `?` of the first class, `:`, which lies
+/// between them and outside the classes, the edges ` ` and `/` of the second class, the edges `@` and `~`
+/// of the third, and `\x7f` past them, so each way a sequence can start, run on, end or break off stands in
+/// some text of five of its characters.
 #[test]
 fn without_ansi_removes_what_the_pattern_matches() {
     let pattern = compiled(r"\x1b\[[0-9;?]*[ -/]*[@-~]");
-    let alphabet = ['\x1b', '[', '0', '9', '?', ' ', '/', '@', '~', '\x7f'];
+    let alphabet = [
+        '\x1b', '[', '0', '9', ';', '?', ':', ' ', '/', '@', '~', '\x7f',
+    ];
     let mut texts = vec![String::new()];
     for _ in 0..5 {
         texts = texts
@@ -519,7 +522,7 @@ fn without_ansi_removes_what_the_pattern_matches() {
             .collect();
         for text in &texts {
             assert_eq!(
-                without_ansi(text),
+                without_ansi(text.clone()),
                 pattern.replace_all(text, ""),
                 "{text:?}"
             );
