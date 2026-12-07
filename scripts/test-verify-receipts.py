@@ -3474,8 +3474,8 @@ class CheckerRejudge(unittest.TestCase):
                     launched = ("bash", str(ROOT / "scripts/tool.sh"), script) if script == "judge-genmc" else (sys.executable, str(ROOT / f"scripts/{script}.py"))
                     result = subprocess.run([*launched, "judge", "--evidence", str(evidence), "--revision", "0" * 40, *flags.get(script, ())],
                                             capture_output=True, text=True, check=False)
-                    self.assertNotEqual(result.returncode, 0, result.stderr)
-                    self.assertRegex(result.stderr, "not a regular file|a symbolic link")
+                    self.assertEqual(result.returncode, 2, result.stderr) if script == "judge-genmc" else self.assertNotEqual(result.returncode, 0, result.stderr)
+                    self.assertRegex(result.stderr, f"^judge-genmc: --output '{re.escape(str(evidence / name))}' names an existing entry that is not a regular file\n$" if script == "judge-genmc" else "not a regular file|a symbolic link")
                     self.assertEqual(target.read_text(), "kept\n")
                     self.assertTrue((evidence / name).is_symlink())
 

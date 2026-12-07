@@ -697,9 +697,10 @@ when the step's test selection or the nightly pin changes.
   the declaration, runs both arms, and keeps the record only when `compare`
   accepts every compared harness.
 - The `genmc` lane's judge is the tool `judge-genmc`, which the lane starts
-  as `bash scripts/tool.sh judge-genmc <command>` with the options
-  `--profile`, `--toolchain`, `--evidence` and `--revision`, each with one
-  value. `options` prints the `options` of `verification/genmc/expected.json`
+  as `bash scripts/tool.sh judge-genmc <command>`. The tool takes the
+  options `--profile`, `--toolchain`, `--evidence` and `--revision`, each with
+  one value; the lane passes the first three and no `--revision`. `options`
+  prints the `options` of `verification/genmc/expected.json`
   and `cases --profile PROFILE` the cases of the `pr` profile with those of
   `PROFILE`, each once and sorted, one to a line; both exit 0.
   `identity --toolchain PREFIX --evidence DIR` reads `PREFIX/identity.json`,
@@ -707,8 +708,10 @@ when the step's test selection or the nightly pin changes.
   declaration and the installed files on the lane's host, makes `DIR` with
   its parents, writes `identity.json` and `pins.txt` there, prints
   `{"identity": "DIR/identity.json"}` and exits 0. `config --evidence DIR`
-  reads `DIR/cargo-config.json`, refuses an entry that shapes the build, and
-  exits 0 with nothing printed where it admits the file.
+  reads `DIR/cargo-config.json` and refuses a `build` key, an `env` name or a
+  table that shapes the build; a `target` table that equals the repository's
+  aarch64 table of `-C target-feature=+lse` flags is admitted. It exits 0
+  with both streams empty where it admits the file.
   `judge --profile PROFILE --toolchain PREFIX --evidence DIR [--revision SHA]`
   judges the profile's case runs in `DIR`, writes `report.json` and then
   `receipt.json` there, prints the report as one line, writes
@@ -716,8 +719,12 @@ when the step's test selection or the nightly pin changes.
   and exits with the report's code: 0 credited, 1 outcome mismatch, 2 tool
   failure, 3 incomplete. Without `--revision` the receipt names the
   revision Git gives for `HEAD`. A usage fault exits 2 behind the usage
-  text; a refusal, a failed read or a missing key exits 2 with one line
-  `judge-genmc: <words>`; another error exits 1 with one such line; a
+  text. An error a command returns in the place of its result (for `judge`,
+  one that comes back before a report: a failed revision lookup, a failed
+  listing of `DIR`, a refused write) exits 2 with one line
+  `judge-genmc: <words>` where it is a refusal, an operating-system error or
+  a missing key, and 1 with one such line otherwise; a SIGXFSZ the tool cannot
+  catch exits 2 with one line; a
   failed write of a standard stream exits 120; and the launcher's own
   failures exit 127. `identity` and `judge` are served on Linux alone.
   `scripts/judge-genmc.py` holds no command: `scripts/verify-receipts.py` and
@@ -4090,8 +4097,10 @@ pull request that cites a mutation report, follow
   checkout. It hands on every later component as named: a `..` step behind
   a named component, as in `EVIDENCE=sub/../name` or
   `EVIDENCE=../sub/../name`, stays in the path, and so does each `..` step
-  of an absolute value. The judges and scans write through
-  `scripts/hit-gate.py`'s `write_receipt`, which refuses a path that holds a
+  of an absolute value. The Python judges and scans write through
+  `scripts/hit-gate.py`'s `write_receipt`, and the tools `judge-genmc` and
+  `hit-gate` through its twin `write_receipt` of
+  `crates/kestrike-tools/src/hit_gate/write.rs`; each refuses a path that holds a
   `..` step and a directory that is a link; a lane whose `EVIDENCE` it
   refuses fails at its first output through that writer, after its shell
   redirects have written into the directory. Give `EVIDENCE` no `..` step

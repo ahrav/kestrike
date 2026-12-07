@@ -10,8 +10,8 @@ use super::{Evidence, Lane, derive, receipt as composed};
 use crate::environ::Environ;
 use crate::genmc::command::command;
 use crate::genmc::identity::tests::{
-    Ended, Places, argument, at, bytes, denies, ended, items, members, one_line, place, relative,
-    utf8,
+    Ended, Places, RECORDED_SCRIPT, argument, at, bytes, denies, ended, entry_blob, items, members,
+    one_line, place, relative, utf8,
 };
 use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
@@ -1222,27 +1222,38 @@ fn each_python_case_of_the_document_has_its_rust_case() {
     }
 }
 
-/// The recorded rows stand for the script's blob that the document's head names, and for each other
-/// file the recorder loaded while the tree's file matches the Git blob id the head names; a change to
-/// one of those files requires the recorder to make the rows again.
+/// The document's head names [`RECORDED_SCRIPT`] for `scripts/judge-genmc.py`, and each other file the
+/// recorder loaded must hash in the working tree to the Git blob id the head names for it. While the
+/// working tree holds `scripts/judge-genmc.py`, its entry must hash to [`CUT_SCRIPT`].
 #[test]
 fn the_document_names_the_blob_of_each_file_as_the_tree_holds_it() {
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let scripts = members(at(head(), "scripts"));
     assert_eq!(scripts.iter().count(), 4);
-    let mut compared = 0;
-    for (name, recorded) in scripts.iter() {
-        let name = name.to_str().expect("a file name is UTF-8");
-        if name == "scripts/judge-genmc.py" {
-            continue;
-        }
-        compared += 1;
-        let bytes = fs::read(top.join(name)).expect("the file reads");
+    assert_eq!(utf8(at(scripts, "scripts/judge-genmc.py")), RECORDED_SCRIPT);
+    for name in [
+        "scripts/judge-rc11.py",
+        "scripts/hit-gate.py",
+        "crates/kestrike-tools/src/genmc/identity_recorded.json",
+    ] {
         assert_eq!(
-            crate::red_green::tree::blob_id::<sha1::Sha1>(&bytes),
-            utf8(recorded),
-            "{name} differs from the blob the recorded rows name; record them again"
+            entry_blob(&top, name),
+            utf8(at(scripts, name)),
+            "{name} differs from the blob the rows ran beside {RECORDED_SCRIPT}; read the change against \
+             its row of Rules held twice in docs/agents/tools.md"
         );
     }
-    assert_eq!(compared, 3);
+    match fs::symlink_metadata(top.join("scripts/judge-genmc.py")) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        _ => assert_eq!(
+            entry_blob(&top, "scripts/judge-genmc.py"),
+            CUT_SCRIPT,
+            "scripts/judge-genmc.py changed: read each changed function against the Rust module its row \
+             of Rules held twice in docs/agents/tools.md names, then name the new blob in CUT_SCRIPT"
+        ),
+    }
 }
+
+/// `CUT_SCRIPT` is the working-tree SHA-1 blob ID of `scripts/judge-genmc.py`, which defines the functions
+/// that the receipt verifier and the Kani judge load.
+const CUT_SCRIPT: &str = "3b72527d75b8a1e557b2df80c02e0bb3eceebcc8";

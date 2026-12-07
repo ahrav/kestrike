@@ -9,8 +9,11 @@ pub const NAME: &str = "judge-genmc";
 /// that write past the soft file size limit can end the process by the signal. Otherwise it returns
 /// the exit of [`crate::genmc::command::run`].
 ///
-/// The caller trusts the directories that `--toolchain` and `--evidence` name and the paths the
-/// toolchain record gives, which [`crate::genmc::command::run`] reads, starts and writes by name.
+/// The caller trusts what the module docs of [`crate::genmc::identity`] and
+/// [`crate::genmc::judgment`] name for the command it starts: the directories that `--toolchain` and
+/// `--evidence` name with their ancestors, the paths the toolchain record gives, the checkout at
+/// `top`, the working directory for a relative name, each `PATH` entry searched for `ldd` in
+/// `identity` and `judge`, and for `git` in a `judge` with no `--revision`.
 #[cfg(target_os = "linux")]
 pub fn run(top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
     use std::io;

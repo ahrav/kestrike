@@ -879,4 +879,3 @@ def derive(evidence, revision, profile, *, host=True, toolchain=None):
     report = {"code": code, "verdict": verdict, "credited": code == CREDITED, "reason": reason,
               "profile": profile, "cases": results}
     return report, receipt(evidence, revision, profile, completion, code, reason, results)
-

@@ -12,7 +12,6 @@ import importlib.util
 import json
 import os
 import re
-import subprocess
 import tempfile
 import unittest
 import unittest.mock
@@ -471,11 +470,9 @@ class JudgeGenmc(unittest.TestCase):
     def write_toolchain(self):
         (self.toolchain / "identity.json").write_text(json.dumps(self.identity))
 
-    def run_script(self, *args):
-        return subprocess.run(["bash", str(ROOT / "scripts/tool.sh"), "judge-genmc", *args], capture_output=True, text=True, check=False, env=self.env)
-
     def admit(self):
-        return self.run_script("identity", "--toolchain", str(self.toolchain), "--evidence", str(self.evidence))
+        (self.evidence / "identity.json").write_text(json.dumps(self.identity, indent=2, sort_keys=True) + "\n")
+        (self.evidence / "pins.txt").write_text("\n".join(JUDGE.pin_lines(self.identity)) + "\n")
 
     def manifest(self, name):
         return str(ROOT / Path(EXPECTED["package"]).parent / f"run-{name}" / "Cargo.toml")
@@ -628,7 +625,7 @@ class JudgeGenmc(unittest.TestCase):
                           for name in ("claim-load", "claim-raise", "entry-cutoff-load")])
 
     def test_drift_refuses_as_its_own_class_before_any_case_is_adjudicated(self):
-        self.assertEqual(self.admit().returncode, 0)
+        self.admit()
         self.write_runs()
         path, replacements = MUTANTS["reserve-return-clear"][1][1:]
         changed = mutated(path, replacements)
@@ -644,7 +641,7 @@ class JudgeGenmc(unittest.TestCase):
         self.assertEqual((healthy["code"], healthy["verdict"]), (0, "credited"), healthy)
 
     def test_another_command_environment_or_case_set_is_refused(self):
-        self.assertEqual(self.admit().returncode, 0)
+        self.admit()
         graph = f"--dump-error-graph={self.evidence / 'genmc-sb_sc.dot'}"
         manifest = self.manifest("sb_sc")
         for name, argv in (
@@ -683,8 +680,8 @@ class JudgeGenmc(unittest.TestCase):
 
     def test_pins_that_contradict_the_identity_are_refused_on_and_off_the_host(self):
         """pins.txt is the receipt's provenance, so a credited judgment requires it to be the lines identity.json's
-        record gives, on the lane's host and away from it."""
-        self.assertEqual(self.admit().returncode, 0)
+        record gives; this case judges away from the lane's host, and the tools crate's row pins-contradict holds the host."""
+        self.admit()
         self.write_runs()
         pins = (self.evidence / "pins.txt").read_text()
         (self.evidence / "pins.txt").write_text(pins.replace("genmc sha256 ", "genmc sha256 0", 1))

@@ -116,7 +116,11 @@ impl Scratch {
                 std::process::id()
             ));
             match DirBuilder::new().mode(0o700).create(&path) {
-                Ok(()) => return Self(path),
+                Ok(()) => {
+                    fs::set_permissions(&path, fs::Permissions::from_mode(0o700))
+                        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+                    return Self(path);
+                }
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(error) => panic!("{}: {error}", path.display()),
             }

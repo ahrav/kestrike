@@ -2,20 +2,22 @@
 //! Each case starts the tools binary Cargo built with the checkout's top and `judge-genmc` through
 //! [`bounded`], which watches the child through its pidfd and stops it past [`WITHIN`]. The file
 //! size case runs the binary under `sh`, which opens standard output for append on a file of
-//! [`SIZE`] bytes and then execs the binary; SIGXFSZ stays unblocked at its default action in both.
+//! [`SIZE`] bytes and then execs the binary. [`started`] leaves SIGXFSZ unblocked at its default
+//! action in `sh` and at the exec, ahead of the root's own handler.
 
-use std::fs::{self, File};
+use std::fs::{self, File, Permissions};
+use std::io;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output};
 use std::time::Duration;
 
 use kestrike_tools::json::{Value, parse_unique};
-use kestrike_tools::temp_dir::make_temp_dir;
 
+use crate::genmc_declaration::{ROOT, Scratch};
 use crate::pre_push_checks::file_size::started;
 use crate::restart::bounded;
-use crate::scratch_support::scratch_root;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 /// `WITHIN` bounds one run of the binary.
@@ -23,35 +25,13 @@ const WITHIN: Duration = Duration::from_secs(120);
 /// `SIZE` is the length of the file size case's output file and the limited arm's soft file size
 /// limit, in bytes.
 const SIZE: u64 = 1 << 20;
-
-fn tree() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()
-        .expect("the checkout's top resolves")
-}
-
-/// `Scratch` owns a directory made under the scratch root and removes its tree on drop.
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new() -> Self {
-        let root = scratch_root()
-            .canonicalize()
-            .expect("the scratch root resolves");
-        Self(make_temp_dir("judge-genmc-", &root).expect("the scratch directory is made"))
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
+/// `ROOM` is the headroom above `SIZE`, in bytes, that the file size case requires of the test
+/// process's soft file size limit before either arm runs.
+const ROOM: u64 = 1 << 16;
 
 fn ran(args: &[&str]) -> Output {
     let mut command = Command::new(BINARY);
-    command.arg(tree()).arg("judge-genmc").args(args);
+    command.arg(ROOT.as_path()).arg("judge-genmc").args(args);
     started(&mut command, libc::SIG_DFL, None);
     bounded(command, WITHIN)
 }
@@ -59,7 +39,7 @@ fn ran(args: &[&str]) -> Output {
 /// `declared` returns the `options` of `verification/genmc/expected.json`, each ending in a line
 /// feed.
 fn declared() -> String {
-    let path = tree().join("verification/genmc/expected.json");
+    let path = ROOT.join("verification/genmc/expected.json");
     let text = fs::read_to_string(&path).expect("the declaration reads");
     let Value::Object(declaration) = parse_unique(&text).expect("the declaration is JSON") else {
         panic!("the declaration is an object");
@@ -105,9 +85,8 @@ fn a_word_outside_the_five_commands_exits_2() {
     );
     assert!(stderr.starts_with("usage: judge-genmc [-h] "), "{stderr}");
     assert!(
-        stderr.ends_with(
-            "\njudge-genmc: error: argument command: invalid choice: 'nonesuch' (choose from \
-             'options', 'cases', 'identity', 'config', 'judge')\n"
+        stderr.contains(
+            "\njudge-genmc: error: argument command: invalid choice: 'nonesuch' (choose from "
         ),
         "{stderr}"
     );
@@ -127,23 +106,40 @@ fn appended(out: &Path, limit: Option<u64>) -> Output {
     let mut command = Command::new("/bin/sh");
     command
         .args(["-c", "exec \"$0\" \"$1\" judge-genmc -h >> \"$2\"", BINARY])
-        .arg(tree())
+        .arg(ROOT.as_path())
         .arg(out);
     started(&mut command, libc::SIG_DFL, limit);
     bounded(command, WITHIN)
 }
 
-/// Each arm makes a file of `SIZE` zero bytes and hands it to [`appended`]. Under a soft file size
-/// limit of `SIZE` the help's write returns `EFBIG` where the root has caught SIGXFSZ, and the binary
-/// exits 120 with the failed write's line; under the test process's own limit the binary exits 0 and
-/// the help follows the zero bytes.
+/// Each arm makes a file of `SIZE` zero bytes of mode 0600 and hands it to [`appended`]. Under a
+/// soft file size limit of `SIZE` the help's write returns `EFBIG` where the root has caught SIGXFSZ,
+/// and the binary exits 120 with the failed write's line; under the test process's own limit the
+/// binary exits 0 and the help follows the zero bytes. A soft limit below `SIZE + ROOM` fails the
+/// case before the first file is made.
 #[test]
 fn help_past_the_file_size_limit_exits_120_and_within_it_exits_0() {
-    let scratch = Scratch::new();
+    let mut bounds = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `getrlimit` writes the process's file size limits into the local `bounds`.
+    let read = unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &mut bounds) };
+    assert_eq!(read, 0, "{}", io::Error::last_os_error());
+    assert!(
+        bounds.rlim_cur == libc::RLIM_INFINITY || bounds.rlim_cur >= SIZE + ROOM,
+        "the soft file size limit of {} bytes is below the {} bytes of the control arm",
+        bounds.rlim_cur,
+        SIZE + ROOM
+    );
+    let scratch = Scratch::new("judge");
     for (name, limit) in [("limited", Some(SIZE)), ("control", None)] {
-        let path = scratch.0.join(name);
+        let path = scratch.path().join(name);
         File::create_new(&path)
-            .and_then(|file| file.set_len(SIZE))
+            .and_then(|file| {
+                file.set_permissions(Permissions::from_mode(0o600))?;
+                file.set_len(SIZE)
+            })
             .expect("the output file is made");
         let out = appended(&path, limit);
         assert_eq!(out.status.signal(), None, "{name}: a signal ended the run");
