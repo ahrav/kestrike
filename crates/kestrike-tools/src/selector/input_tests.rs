@@ -520,6 +520,33 @@ fn a_file_at_the_bound_reads_and_one_past_it_is_refused_before_a_byte_is_read() 
     assert_eq!(file.stream_position().expect("the offset reads"), 0);
 }
 
+/// `Records` returns `EINVAL` for requests under 8 bytes and 8 bytes for requests of at least 8 bytes, as
+/// a pseudo-file whose reads come in records of 8 bytes does.
+struct Records;
+
+impl Read for Records {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if buffer.len() < 8 {
+            return Err(io::Error::from_raw_os_error(libc::EINVAL));
+        }
+        buffer[..8].fill(1);
+        Ok(8)
+    }
+}
+
+#[test]
+fn an_empty_file_whose_reads_come_in_records_is_refused_as_grown() {
+    let scratch = Scratch::new("selector-input");
+    let path = scratch.0.join("empty");
+    fs::write(&path, b"").expect("the file is made");
+    let file = File::open(&path).expect("the file opens");
+    let found = bytes_of(&path, &file, READ_BYTES, |_| Box::new(Records)).map(|_| Text::new());
+    assert_eq!(
+        written(&found),
+        refusal_at(&path, "it grew while it was read")
+    );
+}
+
 /// `bytes_of` reads through the descriptor it is given, so the descriptor's offset counts the bytes read.
 #[test]
 fn the_offset_shows_whether_bytes_of_read_the_file() {
