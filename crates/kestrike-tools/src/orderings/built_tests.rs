@@ -506,6 +506,10 @@ fn a_record_older_than_a_source_it_lists_is_stale() {
             read.line().to_string(),
             stale(absolute.to_str().expect("UTF-8"))
         );
+        let through = format!("{SOURCES}/../../../closed/../{b}");
+        let path = record(&top, &[&through]);
+        let read = Record::read(&top, &path).expect("the record reads");
+        assert_eq!(read.line().to_string(), stale(&through));
     } else {
         println!("this process searches a directory of mode 000: the row is skipped");
     }
@@ -688,6 +692,27 @@ fn a_path_whose_text_leaves_the_top_is_read_where_the_kernel_places_it() {
         assert_eq!(answer(&top, &top, "../side/S1/m"), short);
         assert_eq!(answer(&top, &top, "../side/L1/m"), "stale");
     }
+    linked("../../top", &side.join("d/in"));
+    linked("nowhere", &side.join("dangling"));
+    for listed in ["../side/S1/in/missing.rs", "../side/L1/in/missing.rs"] {
+        assert_eq!(answer(&top, &top, listed), "stale", "{listed}");
+    }
+    assert_eq!(answer(&top, &top, "../side/dangling"), "fresh");
+    written(&top.join("input.rs"), b"", built(0));
+    assert_eq!(answer(&top, &top, "d/../../input.rs/"), "stale");
+    fs::create_dir(top.join("e")).expect("made");
+    for at in 1..=5 {
+        let next = match at {
+            5 => "e".to_owned(),
+            _ => format!("L{}", at + 1),
+        };
+        linked(
+            format!("{}{next}", "e/../".repeat(200)),
+            &top.join(format!("L{at}")),
+        );
+    }
+    written(&top.with_file_name("outside.rs"), b"", built(0));
+    assert_eq!(answer(&top, &top, "L1/../../outside.rs"), "fresh");
     let a = format!("{SOURCES}/a.rs");
     let only = record(&top, &[&format!("d/../../{a}")]);
     let read = Record::read(&top, &only).expect("the record reads");
@@ -727,7 +752,7 @@ fn a_path_the_kernel_no_longer_follows_into_the_top_makes_the_record_stale() {
     assert_eq!(answer(&top, &top, "d/../../../gone/input.rs"), "fresh");
     written(&top.join("input.rs"), b"", built(0));
     linked("../../outside/gone", &top.join("far"));
-    assert_eq!(answer(&top, &top, "d/../../../top/far/x.rs"), "fresh");
+    assert_eq!(answer(&top, &top, "d/../../../top/far/x.rs"), "stale");
     fs::create_dir(top.join("under")).expect("made");
     linked(top.join("under/../input.rs"), &top.with_file_name("ext"));
     assert_eq!(answer(&top, &top, "../ext"), "fresh");
@@ -920,6 +945,21 @@ fn the_walk_stops_at_the_prefix_the_kernel_refuses() {
         assert_eq!(stopped, stop.map(|stop| top.join(stop)), "{listed}");
         assert_eq!(stale, stop.is_some(), "{listed}");
         assert_eq!(status, stop.is_none() && listed != "input.rs/", "{listed}");
+    }
+    let side = top.with_file_name("side");
+    fs::create_dir_all(side.join("deleted")).expect("made");
+    let held = fs::File::open(side.join("deleted")).expect("opens");
+    fs::remove_dir(side.join("deleted")).expect("removed");
+    let number = std::os::fd::AsRawFd::as_raw_fd(&held);
+    linked(format!("/proc/self/fd/{number}"), &side.join("hold"));
+    linked("../top", &side.join("bridge"));
+    for later in [1, 0] {
+        written(&top.join("new.rs"), b"", built(later));
+        let listed = "../side/hold/../bridge/new.rs";
+        assert!(
+            fs::metadata(top.join(listed)).is_ok() && fs::canonicalize(top.join(listed)).is_err()
+        );
+        assert_eq!(answer(&top, &top, listed), "stale");
     }
 }
 
