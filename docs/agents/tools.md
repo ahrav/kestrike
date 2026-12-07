@@ -263,9 +263,9 @@ cases fail at their limit of 120 seconds.
 A fourth case of that file, `a_lane_file_that_prints_at_its_load_is_judged_as_one_that_prints_nothing`,
 runs by default: it starts that `python3` for the judge child over a lane file in its scratch tree, and
 once more for its control, the same lane file under lines that write the answer to the lane's stream.
-The case `the_loom_summary_names_the_registry_ignores` of `crates/kestrike-tools/tests/rust_lane_summary.rs`
-reads the declared inventory through the `-I -B` helper of the `suite_with_selection` cases, and the port
-of `scripts/select-tests.py` deletes this use too.
+The lane script's Rust cases in `crates/kestrike-tools/tests/rust_lane_summary.rs` that take the declared
+inventory read it through the `-I -B` helper of the `suite_with_selection` cases, and the port of
+`scripts/select-tests.py` deletes this use too.
 The cases of the red-green tool (`children.rs`, `defects.rs`, `directories.rs`, `git_steps.rs`,
 `lock.rs`, `proven.rs`, `reds.rs`, `rejected.rs`, `signals.rs` and `trees.rs` under
 `crates/kestrike-tools/tests/red_green/`) run the tool through the runner `scripts/reproduce-test.py`
