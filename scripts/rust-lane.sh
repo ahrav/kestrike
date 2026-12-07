@@ -608,7 +608,7 @@ workspace() {
   # `build-library` excludes each member whose absence keeps every unit of the selection a unit of
   # `test --workspace`. `campaign-monitor` and `kestrike-reconciler` stay in it: with either excluded, units
   # the kernel library depends on take other features and another hash. `build-library` so also builds those
-  # two members' library test targets, under 1 GiB each, inside its first minute. A manifest change that makes
+  # two members' library test targets. A manifest change that makes
   # an excluded member the only one to enable a feature of a dependency the kernel library shares moves the
   # step's hashes, and `build` then compiles the library's test target again. Each step's Cargo starts through
   # the peak runner, which records the step's largest process. `compiler_bound` enforces `COMPILER_PEAK_MIB`

@@ -142,7 +142,7 @@ Pull requests and pushes to `main` run, in dependency order:
    `kestrike-reconciler` stay in the selection, since without either the
    units the kernel library depends on take other features and another
    hash; the step builds their library test targets too, under 1 GiB each
-   and inside its first minute. The list holds for the manifests as they
+   and in its first 70 seconds. The list holds for the manifests as they
    stand. A manifest change that makes an excluded member the only one
    to enable a feature of a dependency the kernel library shares gives
    the step's units other hashes, and `build` then compiles the library's
