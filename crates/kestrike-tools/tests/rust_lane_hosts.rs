@@ -805,8 +805,9 @@ fn asan_lane(lane: &Lane, machine: &str, pinned: bool) -> Run {
     lane.run_within(command, LITMUS_LIMIT)
 }
 
-/// Varying the native pins shows that the host refusal comes ahead of every native check. The
-/// `x86_64` control differs from the pinned refusal in the machine alone.
+/// The unpinned arm detects a native check ahead of the host check where the missing pins change
+/// the refusal's evidence. The `x86_64` control differs from the pinned refusal in the machine
+/// alone.
 #[test]
 fn the_asan_step_refuses_a_host_other_than_x86_64_before_any_work() {
     let message = "the ASan lane needs a native x86-64 host, not aarch64";
@@ -854,7 +855,7 @@ fn the_script_copy_refuses_a_text_the_script_does_not_hold() {
     assert!(!root.exists(), "the refusal comes before root is made");
     lane_copy(&root, &[("/proc/cpuinfo", "/proc/cpuinfo")]);
     assert_eq!(
-        read_text(&root.join(SCRIPT)),
-        read_text(&top().join(SCRIPT))
+        read_bytes(&root.join(SCRIPT)),
+        read_bytes(&top().join(SCRIPT))
     );
 }
