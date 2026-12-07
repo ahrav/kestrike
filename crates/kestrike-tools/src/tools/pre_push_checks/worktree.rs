@@ -13,15 +13,29 @@
 //! removal reads the directory as no working tree and fails, and the tool names the worktree it could not
 //! remove.
 //!
-//! A tip that holds the row lock uses [`ROW_TREE`] under [`own`] when [`left`] claims that name by an
-//! exclusive `mkdir`. `run_checks` holds the lock through the cleanup attempt, and a
-//! successful removal frees the name for the next push. The tools crate's build script prints and
-//! writes the worktree's absolute paths, so at the same path rustc's incremental cache answers for
-//! unchanged code. Each push creates a fresh worktree and index. An interrupted push can leave its
-//! worktree at [`ROW_TREE`]: a tool that SIGKILL ended, a host that went down during a push, and a
-//! check or an add that could not be stopped, whose process may still run there. A later push
-//! leaves that tree intact: [`row_tree`] prints [`left_line`] and calls [`make_tree`], which draws a
-//! name. When the row lock is refused, `run_checks` calls `make_tree(Some(&parent))` directly.
+//! A tip that holds the row lock runs at [`ROW_TREE`] under the resolved [`own`] directory when
+//! [`claimed`] takes that path: it locks the directory with `flock`, finds no worktree that Git lists
+//! at the path, and creates the directory with an exclusive `mkdir`. After `git worktree add` succeeds,
+//! [`rooted`] keeps the path only where every entry of the worktree is newer than every entry that
+//! [`unordered`] compares under the build directory. `run_checks` holds the `flock` and the row lock through the cleanup attempt, and a
+//! successful removal frees the path for the next push. Cargo starts rustc in the worktree's top, and
+//! rustc reuses a crate's incremental cache only from the same working directory, so one path lets
+//! that cache answer for unchanged code where incremental compilation is on. Each push creates a fresh
+//! worktree and index. An interrupted push can leave its worktree at [`ROW_TREE`]: a tool that SIGKILL
+//! ended, a host that went down, a check or an add that could not be stopped, whose process may still
+//! run there, and a removal that failed. A later push leaves that tree intact: [`row_tree`] prints
+//! [`drawn_line`] and calls [`make_tree`], which draws a name. A tip whose row lock is refused runs at
+//! a drawn name too.
+//!
+//! Under that comparison every file of the checkout is newer than every compared build entry, so
+//! Cargo builds every unit of the workspace's own crates again on each push, as at a drawn name. A
+//! stable path lets rustc reuse incremental compilation results for unchanged code; Cargo still
+//! invokes rustc. At the same path the build script's output and the paths in the generated sources
+//! are unchanged. Cargo 1.99.0 decides a unit's freshness by file times against the unit's recorded
+//! time. A process that an earlier push started and that
+//! left the process groups the tool records can read and write the next push's tree at [`ROW_TREE`],
+//! as it can the shared build directory. The checks of a push are the pushed tip's own code, run with
+//! the pusher's authority.
 //!
 //! The parent is the run's scratch directory. A
 //! user whom a directory's mode gives write access while it has no sticky bit can rename or remove any
@@ -92,8 +106,9 @@ use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
+use std::time::SystemTime;
 
 use crate::environ::Environ;
 use crate::git::{self, GitError};
@@ -245,7 +260,8 @@ pub(super) fn run_checks(
     };
     if !checks.iter().any(|check| placed(*check, linux)) {
         let tree = make_tree(None).map_err(refused)?;
-        let ran = checks_in(environ, top, &tree, tip, checks, base, None);
+        let ran = started(environ, &tree, tip)
+            .and_then(|()| checks_in(environ, top, &tree, tip, checks, base, None));
         return cleanup(&tree, ran, &|| ());
     }
     let parent = own(top).map_err(refused)?;
@@ -253,22 +269,27 @@ pub(super) fn run_checks(
     let lock = row_lock(&target, tip)?;
     let tree = match &lock {
         Ok(_) => row_tree(environ, &parent, tip),
-        Err(_) => make_tree(Some(&parent)).map_err(refused),
+        Err(_) => make_tree(Some(&parent))
+            .map_err(refused)
+            .map(|tree| (tree, None)),
     };
     let mut unit = Unit {
         target,
+        own: parent,
         lock: lock.as_ref().map_err(String::as_str),
         groups: Vec::new(),
     };
-    let made = tree.map(|tree| {
-        let ran = checks_in(environ, top, &tree, tip, checks, base, Some(&mut unit));
-        (tree, ran)
+    let made = tree.map(|(tree, held)| {
+        let (tree, held, added) = rooted(environ, &unit, tree, held, tip);
+        let ran =
+            added.and_then(|()| checks_in(environ, top, &tree, tip, checks, base, Some(&mut unit)));
+        (tree, held, ran)
     });
     let Unit {
         target, mut groups, ..
     } = unit;
     let ended = |end: &dyn Fn()| {
-        let (tree, ran) = made?;
+        let (tree, _held, ran) = made?;
         cleanup(&tree, ran, end)
     };
     finished(
@@ -436,6 +457,9 @@ pub(super) fn settled(
 
 struct Unit<'a> {
     target: PathBuf,
+    /// The directory of [`own`] as the tool names it. The row judges the route to its worktree by
+    /// this spelling, while a worktree at [`ROW_TREE`] stands at the directory's resolved path.
+    own: PathBuf,
     lock: Result<&'a Held, &'a str>,
     /// Each `cargo` the row started, kept unreaped, with the lock file of the resolved build
     /// directory that `cargo` was given.
@@ -451,60 +475,226 @@ fn refused(error: Unusable) -> Exit {
     }
 }
 
-/// `row_tree` creates a worktree directory for the tip holding the row lock. It uses
-/// `own/ROW_TREE` when [`left`] claims that name. If the name is taken, `row_tree` prints
-/// [`left_line`]'s diagnostic before [`make_tree`] creates a randomly named directory under `own`.
+/// `row_tree` creates a worktree directory for the tip holding the row lock. It returns the path
+/// [`claimed`] takes, with the file whose `flock` guards that path. For a path that `claimed` leaves,
+/// `row_tree` prints [`drawn_line`] before [`make_tree`] creates a randomly named directory under
+/// `own`.
 ///
 /// # Errors
 ///
 /// The exit code: `128 + n` for a recorded signal, 120 where the line cannot be written, and 1
-/// after reporting a [`left`] or [`make_tree`] fault with the prefix `pre-push-checks: `.
-fn row_tree(environ: &Environ, own: &Path, tip: &Text) -> Result<PathBuf, Exit> {
-    let tree = own.join(ROW_TREE);
-    if !left(environ, own, &tree).map_err(refused)? {
-        return Ok(tree);
+/// after reporting a [`claimed`] or [`make_tree`] fault with the prefix `pre-push-checks: `.
+fn row_tree(environ: &Environ, own: &Path, tip: &Text) -> Result<(PathBuf, Option<File>), Exit> {
+    match claimed(environ, own).map_err(refused)? {
+        Ok((tree, held)) => Ok((tree, Some(held))),
+        Err(why) => {
+            let said = say(&drawn_line(&why, tip));
+            cancel::check()?;
+            said?;
+            let tree = make_tree(Some(own)).map_err(refused)?;
+            Ok((tree, None))
+        }
     }
-    let said = say(&left_line(&tree, tip));
-    cancel::check()?;
-    said?;
-    make_tree(Some(own)).map_err(refused)
 }
 
-/// `left` returns `true` if Git lists the resolved `own/ROW_TREE` path or `mkdir` reports that
-/// `tree` already exists. Git records a worktree's resolved path and lists a worktree whose
-/// directory is gone. `left` returns `false` after creating `tree` with mode 0700.
+/// Why a tip that holds the row lock uses a drawn name. In each path-bearing variant, the first
+/// field names [`ROW_TREE`] under the resolved [`own`] directory.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Drawn {
+    /// Another process holds the `flock` of the resolved [`own`] directory.
+    Held(PathBuf),
+    /// `git worktree list` exited nonzero; the field is the command and Git's standard error.
+    Unlisted(String),
+    /// Git lists a worktree at the path, or a directory stands there.
+    Left(PathBuf),
+    /// An entry of another kind than a directory stands at the path.
+    Entry(PathBuf),
+    /// [`unordered`] found the entry of the new worktree in the first field no newer than the entry
+    /// of the build directory in the second, or could not read a time.
+    Unordered(PathBuf, PathBuf),
+}
+
+/// `claimed` takes [`ROW_TREE`] under the resolved `own` for this push, or says why the push
+/// draws a name. It locks the resolved directory with a nonblocking `flock`, runs
+/// `git worktree list --porcelain -z` as [`git_ran`] runs Git, creates the directory with mode 0700
+/// through [`made`]. The returned file
+/// holds the `flock`. Two pushes whose build directories differ hold different row locks, and the
+/// `flock` keeps the second from the path until the first has cleaned up.
 ///
 /// # Errors
 ///
-/// `own` fails to resolve, `git worktree list` fails to start or exits nonzero, `mkdir` fails with
-/// an error other than an existing entry, or a signal is recorded when the listing returns.
-fn left(environ: &Environ, own: &Path, tree: &Path) -> Result<bool, Unusable> {
+/// `own` fails to resolve or to open, the `flock` or `mkdir` fails with an error other than a held
+/// lock or an existing entry, Git fails to start or to be waited for, or a signal is recorded.
+fn claimed(environ: &Environ, own: &Path) -> Result<Result<(PathBuf, File), Drawn>, Unusable> {
     let fault = |at: &Path, error: io::Error| Unusable::Fault(format!("{}: {error}", shown(at)));
     let resolved = fs::canonicalize(own).map_err(|error| fault(own, error))?;
-    let args = ["worktree", "list", "--porcelain", "-z"];
-    let listing = git::output(environ, &args);
-    cancel::check().map_err(Unusable::Cancelled)?;
-    let listing = listing.map_err(|error| Unusable::Fault(error.to_string()))?;
-    if !listing.status.success() {
-        return Err(Unusable::Fault(
-            git::failed(&args, &listing.stderr).to_string(),
-        ));
+    let tree = resolved.join(ROW_TREE);
+    let held = File::open(&resolved).map_err(|error| fault(&resolved, error))?;
+    if !lock::attempt(&held).map_err(|error| fault(&resolved, error))? {
+        return Ok(Err(Drawn::Held(tree)));
     }
-    let named = [b"worktree ", resolved.join(ROW_TREE).as_os_str().as_bytes()].concat();
-    if listing
-        .stdout
+    let args = ["worktree", "list", "--porcelain", "-z"].map(OsStr::new);
+    let (status, listing, errors) = git_ran(environ, &args).map_err(unlisted)?;
+    if !status.success() {
+        let failed = git::failed(&args, &errors).to_string();
+        return Ok(Err(Drawn::Unlisted(failed)));
+    }
+    let mut listed = listing
         .split(|byte| *byte == 0)
-        .any(|field| field == named)
-    {
-        return Ok(true);
+        .filter_map(|field| field.strip_prefix(b"worktree "));
+    if listed.any(|path| occupies(path, &tree)) {
+        return Ok(Err(Drawn::Left(tree)));
     }
-    match DirBuilder::new().mode(0o700).create(tree) {
-        Ok(()) => Ok(false),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(true),
-        Err(error) => Err(fault(tree, error)),
+    if !made(&tree).map_err(|error| fault(&tree, error))? {
+        let directory = fs::symlink_metadata(&tree).is_ok_and(|found| found.is_dir());
+        let why = if directory { Drawn::Left } else { Drawn::Entry };
+        return Ok(Err(why(tree)));
+    }
+    Ok(Ok((tree, held)))
+}
+
+/// `unlisted` maps a `git worktree list` that gave no exit status to cancellation or stream failure
+/// (`Unusable::Cancelled`), or the error text (`Unusable::Fault`) for other failures.
+fn unlisted(ended: Ended) -> Unusable {
+    match ended {
+        Ended::Cancelled(code) | Ended::Stream(code) => Unusable::Cancelled(code),
+        Ended::Unstopped(_, text) | Ended::Unadded(_, text) | Ended::Fault(text) => {
+            Unusable::Fault(text)
+        }
+        Ended::Git(error) => Unusable::Fault(error.to_string()),
     }
 }
 
+/// `occupies` returns `true` if `listed`, a path of Git's worktree listing, names `tree`. Git compares
+/// a new worktree's path with each listed path after resolving both, so `occupies` resolves the listed
+/// path's parent and keeps its last name, which may be gone. It compares ASCII letters without
+/// regard to case, as Git does under `core.ignoreCase`.
+fn occupies(listed: &[u8], tree: &Path) -> bool {
+    let listed = Path::new(OsStr::from_bytes(listed));
+    let resolved = match (listed.parent().map(fs::canonicalize), listed.file_name()) {
+        (Some(Ok(parent)), Some(name)) => parent.join(name),
+        _ => listed.to_path_buf(),
+    };
+    let (resolved, tree) = (resolved.as_os_str().as_bytes(), tree.as_os_str().as_bytes());
+    resolved.eq_ignore_ascii_case(tree)
+}
+
+/// The request is one exclusive `mkdir`: `Ok(false)` means an entry of any kind holds the name.
+fn made(path: &Path) -> io::Result<bool> {
+    match DirBuilder::new().mode(0o700).create(path) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+fn started(environ: &Environ, tree: &Path, tip: &Text) -> Result<(), Ended> {
+    cancel::check().map_err(Ended::Cancelled)?;
+    add(environ, tree, tip)
+}
+
+/// `rooted` adds the worktree of `tip` at `tree` and returns the tree the tip's checks run in, the
+/// file holding the claimed path's `flock`, if any, and the overall result, including cleanup and
+/// fallback errors. After a successful add with `held` set to `Some`, `rooted` calls [`unordered`]
+/// to compare modification times. Cargo calls a unit fresh when each source it lists is at or before
+/// the time it recorded for the unit, which is the modification time of a file under its build
+/// directory. If the oldest worktree entry is at or before the newest compared build entry, or a
+/// time read fails, `rooted` removes that worktree as [`cleared`] removes one, prints
+/// [`drawn_line`], and adds the worktree at a drawn name, where the build script's changed paths make
+/// Cargo run it again. The comparison reads only filesystem modification times.
+fn rooted(
+    environ: &Environ,
+    unit: &Unit<'_>,
+    tree: PathBuf,
+    held: Option<File>,
+    tip: &Text,
+) -> (PathBuf, Option<File>, Result<(), Ended>) {
+    let added = started(environ, &tree, tip);
+    if added.is_err() || held.is_none() {
+        return (tree, held, added);
+    }
+    let Some(why) = unordered(&tree, &unit.target) else {
+        return (tree, held, Ok(()));
+    };
+    let (removed, unremoved) = remove(environ, &tree);
+    let emptied = match fs::remove_dir_all(&tree) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    };
+    if let (false, _, _) | (_, Some(_), _) | (_, _, Err(_)) = (removed, &unremoved, &emptied) {
+        let text = format!("{}: the worktree could not be cleared", shown(&tree));
+        return (tree, held, Err(Ended::Fault(text)));
+    }
+    let said = say(&drawn_line(&why, tip));
+    let drawn = cancel::check()
+        .map_err(Ended::Cancelled)
+        .and_then(|()| said.map_err(Ended::Stream))
+        .and_then(|()| {
+            make_tree(Some(&unit.own)).map_err(|unusable| match unusable {
+                Unusable::Cancelled(code) => Ended::Cancelled(code),
+                other => Ended::Fault(
+                    other
+                        .line()
+                        .map_or_else(|_| String::new(), |(line, _)| line),
+                ),
+            })
+        });
+    match drawn {
+        Ok(drawn) => {
+            let added = started(environ, &drawn, tip);
+            (drawn, None, added)
+        }
+        Err(ended) => (tree, held, Err(ended)),
+    }
+}
+
+/// `unordered` returns [`Drawn::Unordered`] with the oldest entry under `tree` and the newest entry
+/// that is a directory under `build` or a descendant of one, unless the first has a later
+/// modification time than the second. After a successful walk, `unordered` returns `None` if `tree`
+/// has entries but `build` has no qualifying entry. An empty `tree` and a failed read yield
+/// `Drawn::Unordered(tree, build)`. The files directly in `build` are the row's lock, which the tool
+/// creates ahead of the claim, and files of Cargo that record no unit.
+fn unordered(tree: &Path, build: &Path) -> Option<Drawn> {
+    let mut oldest: Option<(SystemTime, PathBuf)> = None;
+    let mut newest: Option<(SystemTime, PathBuf)> = None;
+    let read = timed(tree, |path, _, time| {
+        if oldest.as_ref().is_none_or(|(known, _)| time < *known) {
+            oldest = Some((time, path));
+        }
+    })
+    .and_then(|()| {
+        timed(build, |path, below, time| {
+            if below && newest.as_ref().is_none_or(|(known, _)| time > *known) {
+                newest = Some((time, path));
+            }
+        })
+    });
+    match (read, oldest, newest) {
+        (Ok(()), Some(_), None) => None,
+        (Ok(()), Some((old, _)), Some((new, _))) if old > new => None,
+        (Ok(()), Some((_, old)), Some((_, new))) => Some(Drawn::Unordered(old, new)),
+        _ => Some(Drawn::Unordered(tree.to_path_buf(), build.to_path_buf())),
+    }
+}
+
+/// `timed` calls `seen` for each entry under `root` with its path, whether it is a directory or
+/// stands below a subdirectory of `root`, and its modification time, which it reads without
+/// following a link.
+fn timed(root: &Path, mut seen: impl FnMut(PathBuf, bool, SystemTime)) -> io::Result<()> {
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(directory) = pending.pop() {
+        for entry in fs::read_dir(&directory)? {
+            let entry = entry?;
+            let found = entry.metadata()?;
+            if found.is_dir() {
+                pending.push(entry.path());
+            }
+            let below = found.is_dir() || directory != root;
+            seen(entry.path(), below, found.modified()?);
+        }
+    }
+    Ok(())
+}
 /// `removal` is the command that removes the worktree `tree`, with the path as one word of a POSIX
 /// shell. For a non-UTF-8 path, `removal` tells the user to supply the path as one argument. A
 /// `String` can represent only valid UTF-8.
@@ -516,26 +706,66 @@ fn removal(tree: &Path) -> String {
     }
 }
 
-/// `left_line` names the [`ROW_TREE`] path that an earlier push left or Git still lists, where the
-/// checks of `tip` run at a drawn name, and the command that removes it.
-pub(super) fn left_line(tree: &Path, tip: &Text) -> String {
+/// `drawn_line` tells why the checks of `tip` run at a drawn name. For [`Drawn::Left`] and
+/// [`Drawn::Entry`] it explains how to free the path after all pushes of the checkout end.
+/// `Drawn::Left` also requires every process from an earlier push to exit.
+pub(super) fn drawn_line(why: &Drawn, tip: &Text) -> String {
+    let (found, advice) = match why {
+        Drawn::Held(tree) => (
+            format!("another push holds the worktree path {}", shown(tree)),
+            String::new(),
+        ),
+        Drawn::Unlisted(failed) => (
+            format!("Git did not list its worktrees ({failed})"),
+            String::new(),
+        ),
+        Drawn::Left(tree) => (
+            format!(
+                "the worktree path {} is taken, or Git lists a worktree there",
+                shown(tree)
+            ),
+            format!(
+                "; with no push of this checkout running and no process of an earlier push left, \
+                 {} frees the path, and where Git answers that it cannot, delete that directory \
+                 and, where Git still lists the path, run the command again",
+                removal(tree)
+            ),
+        ),
+        Drawn::Entry(tree) => (
+            format!(
+                "the worktree path {} holds an entry that is no directory",
+                shown(tree)
+            ),
+            "; with no push of this checkout running, remove that entry".to_owned(),
+        ),
+        Drawn::Unordered(oldest, newest) => (
+            format!(
+                "{}, the oldest entry of the new worktree, does not read as newer than {}, the \
+                 newest entry of the build directory",
+                shown(oldest),
+                shown(newest)
+            ),
+            String::new(),
+        ),
+    };
     format!(
-        "pre-push: {}: an earlier push left the worktree {}, or Git still lists it, so this tip's \
-         checks run in a worktree of a drawn name, where a Cargo row compiles the tools crate whole; \
-         once no process of that push runs, remove it with {}, and where Git answers that it cannot, \
-         delete that directory and run the command again",
-        short(tip),
-        shown(tree),
-        removal(tree)
+        "pre-push: {}: {found}, so this tip's checks run in a worktree of a drawn name, where a \
+         Cargo row compiles the tools crate whole{advice}",
+        short(tip)
     )
 }
 
 /// [`cleared`] uses this message for [`Ended::Unstopped`], when a check process may still be using
-/// `tree`.
+/// `tree`. A later push can reuse [`ROW_TREE`] after removal, so the line then asks that no push
+/// of the checkout runs.
 pub(super) fn kept_line(tree: &Path, tip: &Text) -> String {
+    let alone = match tree.file_name() {
+        Some(name) if name == ROW_TREE => " and no push of this checkout runs",
+        _ => "",
+    };
     format!(
         "pre-push: {}: the worktree {} stays, since a process of the check may still run in it; \
-         once none does, remove it with {}",
+         once none does{alone}, remove it with {}",
         short(tip),
         shown(tree),
         removal(tree)
@@ -639,8 +869,6 @@ fn checks_in(
     base: Option<&Text>,
     mut unit: Option<&mut Unit<'_>>,
 ) -> Result<Vec<String>, Ended> {
-    cancel::check().map_err(Ended::Cancelled)?;
-    add(environ, tree, tip)?;
     let mut failures = Vec::new();
     for check in checks {
         cancel::check().map_err(Ended::Cancelled)?;
@@ -706,7 +934,8 @@ fn checks_in(
                         continue;
                     }
                 };
-                let place = Place::read(top, tree, &unit.target).map_err(|error| {
+                let route = unit.own.join(tree.file_name().unwrap_or_default());
+                let place = Place::read(top, &route, &unit.target).map_err(|error| {
                     Ended::Fault(format!("{}: {}", shown(error.path()), error.error()))
                 })?;
                 if let Some(reason) = refusal(&place, tree, &unit.target, host_reading())? {
@@ -1009,10 +1238,8 @@ pub(super) fn ended(program: &str, unwaited: Unwaited) -> Ended {
 /// A reader of one of Git's output streams: the stream's bytes to its end, or the read's error.
 type Reader = thread::JoinHandle<io::Result<Vec<u8>>>;
 
-/// `add` runs `git worktree add --quiet --detach <tree> <tip>`, reading its two output streams to their
-/// ends on threads of their own. The leader stays unreaped until it has ended and both streams have
-/// reached their ends, so a signal recorded while a process of the add's group holds a stream still stops
-/// that group. A successful add whose standard output is not UTF-8 is a refusal.
+/// `add` runs `git worktree add --quiet --detach <tree> <tip>` as [`git_ran`] runs Git. A successful
+/// add whose standard output is not UTF-8 is a refusal.
 fn add(environ: &Environ, tree: &Path, tip: &Text) -> Result<(), Ended> {
     let tip = argument(tip);
     let args = [
@@ -1023,6 +1250,25 @@ fn add(environ: &Environ, tree: &Path, tip: &Text) -> Result<(), Ended> {
         tree.as_os_str(),
         &tip,
     ];
+    let (status, stdout, stderr) = git_ran(environ, &args)?;
+    if status.success() {
+        return String::from_utf8(stdout).map(drop).map_err(|error| {
+            Ended::Git(GitError::NotUtf8(format!("{}: {error}", git::label(&args))))
+        });
+    }
+    Err(Ended::Git(git::failed(&args, &stderr)))
+}
+
+/// `git_ran` runs `git args` in a process group of its own and returns its exit status and its two
+/// output streams, which it reads to their ends on threads of their own. The leader stays unreaped
+/// until it has ended and both streams have reached their ends, so a signal recorded while a process
+/// of Git's group holds a stream still stops that group.
+///
+/// # Errors
+///
+/// [`Ended::Cancelled`] for a recorded signal whose stop ended Git, [`Ended::Unadded`] where that
+/// stop failed, and [`Ended::Fault`] where Git or a reader cannot start or be waited for.
+fn git_ran(environ: &Environ, args: &[&OsStr]) -> Result<(ExitStatus, Vec<u8>, Vec<u8>), Ended> {
     let started = git::git_spawned(environ, |git| {
         git.args(args)
             .stdin(Stdio::null())
@@ -1040,14 +1286,7 @@ fn add(environ: &Environ, tree: &Path, tip: &Text) -> Result<(), Ended> {
     };
     let status = cancel::wait(&mut child, || stdout.is_finished() && stderr.is_finished())
         .map_err(unadded)?;
-    let stdout = drained(stdout)?;
-    let stderr = drained(stderr)?;
-    if status.success() {
-        return String::from_utf8(stdout).map(drop).map_err(|error| {
-            Ended::Git(GitError::NotUtf8(format!("{}: {error}", git::label(&args))))
-        });
-    }
-    Err(Ended::Git(git::failed(&args, &stderr)))
+    Ok((status, drained(stdout)?, drained(stderr)?))
 }
 
 pub(super) fn unadded(unwaited: Unwaited) -> Ended {
@@ -2430,12 +2669,7 @@ fn own(top: &Path) -> Result<PathBuf, Unusable> {
         let beside = target.parent().unwrap_or(top);
         let at = beside.join(OWN);
         fs::create_dir_all(&target).map_err(|error| fault(&target, error))?;
-        match DirBuilder::new().mode(0o700).create(&at) {
-            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {
-                return Err(fault(&at, error));
-            }
-            _ => {}
-        }
+        made(&at).map_err(|error| fault(&at, error))?;
         let found = fs::symlink_metadata(&at).map_err(|error| fault(&at, error))?;
         match taken(
             found.is_symlink(),
@@ -3015,9 +3249,9 @@ fn make_tree(own: Option<&Path>) -> Result<PathBuf, Unusable> {
         let mut name = PREFIX.as_bytes().to_vec();
         name.extend(letters(&mut source).map_err(random)?);
         let path = parent.join(OsStr::from_bytes(&name));
-        match DirBuilder::new().mode(0o700).create(&path) {
-            Ok(()) => return Ok(path),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+        match made(&path) {
+            Ok(true) => return Ok(path),
+            Ok(false) => {}
             Err(error) => return Err(Unusable::Fault(format!("{}: {error}", shown(&path)))),
         }
     }

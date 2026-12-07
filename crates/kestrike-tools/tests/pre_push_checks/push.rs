@@ -29,7 +29,9 @@
 //! `checkout` for the bytes of the lock under `STUB_TOP`, the checkout's top, or `own`) to
 //! `STUB_LOG.build`, the count of its arguments and each argument on a line of its own to
 //! `STUB_LOG.args`, its physical working directory to `STUB_LOG.cwd`, and its process id to
-//! `STUB_LOG.leaders`, and exits with the value of `STUB_CARGO`, or 0. With `STUB_LEAVE_AT` set to a
+//! `STUB_LOG.leaders`, and exits with the value of `STUB_CARGO`, or 0. With `STUB_IN_TREE` set, the
+//! stand-in evaluates that shell text in its working directory, the worktree, once the line of
+//! `STUB_LOG.cwd` is written. With `STUB_LEAVE_AT` set to a
 //! number, only the stand-in that writes the line of that number to `STUB_LOG.leaders` acts on
 //! `STUB_LEAVE`.
 //!
@@ -623,6 +625,7 @@ impl Fixture {
             ".build",
             ".args",
             ".cwd",
+            ".tree",
             ".lock",
             ".relocked",
             ".fds",

@@ -19,6 +19,10 @@ pub(super) fn own(fx: &Fixture) -> PathBuf {
     fx.top.join("target/pre-push.d")
 }
 
+pub(super) fn row_tree_at(top: &Path) -> PathBuf {
+    real(&top.join("target/pre-push.d")).join(ROW_TREE)
+}
+
 pub(super) fn entries(directory: &Path) -> Vec<String> {
     let mut names: Vec<String> = fs::read_dir(directory)
         .expect("the directory lists")
@@ -35,15 +39,9 @@ pub(super) fn entries(directory: &Path) -> Vec<String> {
 }
 
 fn in_own(fx: &Fixture, worktree: &str) {
-    let own = fs::canonicalize(own(fx)).expect("the tool's directory resolves");
     let worktree = Path::new(worktree);
-    assert_eq!(worktree.parent(), Some(own.as_path()));
-    let name = worktree
-        .file_name()
-        .expect("the worktree has a name")
-        .to_string_lossy();
-    assert_eq!(name, ROW_TREE);
-    assert!(!worktree.exists(), "{name} is removed");
+    assert_eq!(worktree, row_tree_at(&fx.top));
+    assert!(!worktree.exists(), "{ROW_TREE} is removed");
 }
 
 fn mode(path: &Path) -> u32 {
@@ -59,7 +57,7 @@ fn put(path: &Path, text: &str) {
     set_mode(path, 0o644);
 }
 
-fn set_mode(path: &Path, mode: u32) {
+pub(super) fn set_mode(path: &Path, mode: u32) {
     fs::set_permissions(path, fs::Permissions::from_mode(mode))
         .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
 }
@@ -572,7 +570,7 @@ fn a_tip_whose_manifest_is_a_link_fails_the_row_before_cargo_starts() {
     assert_eq!(fx.ran(), [HOST_STOP_RUN]);
 }
 
-fn volumes(fx: &Fixture) -> (PathBuf, PathBuf) {
+pub(super) fn volumes(fx: &Fixture) -> (PathBuf, PathBuf) {
     let shared = fx.temp.join("shared");
     let private = fx.temp.join("private");
     for (at, mode) in [(&shared, 0o1777), (&private, 0o700)] {

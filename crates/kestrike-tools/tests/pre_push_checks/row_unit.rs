@@ -11,7 +11,7 @@ use super::push::{
     Fixture, LIMIT, ROW_LOCK, Tool, alive, directory, finished, group_ended, process_id, signal,
     waited,
 };
-use super::row_place::{INPUT, ROW_TREE, entries, own, real, row};
+use super::row_place::{INPUT, ROW_TREE, entries, own, real, row, row_tree_at, volumes};
 use super::row_tree::{drawn, left_line, row_tree, said};
 
 const WAITING: &str = "waiting for the lock";
@@ -253,10 +253,9 @@ fn pair(tops: Tops) -> Pair {
     let errors = [first_errors.whole(), second_errors.whole()];
     assert_eq!(codes, [Some(0), Some(0)], "{errors:?}");
     assert_eq!(fx.worktrees(), 1);
-    let trees = tops.each_ref().map(|top| {
-        let tree = real(&top.join("target/pre-push.d").join(ROW_TREE));
-        tree.display().to_string()
-    });
+    let trees = tops
+        .each_ref()
+        .map(|top| row_tree_at(top).display().to_string());
     assert_eq!(fx.cargo_dirs(), trees);
     let units = fs::read_to_string(fx.logged(".units")).expect("the stand-in logs each unit");
     Pair {
@@ -697,11 +696,11 @@ fn a_killed_push_leaves_the_lock_held_until_its_cargo_ends_and_a_second_push_wai
         locked(&probe),
         "the lock is free once both pushes have ended"
     );
-    let line = left_line(&own(&fx).join(ROW_TREE), &head);
+    let line = left_line(&row_tree(&fx), &head);
     assert_eq!(said(&errors.whole()), [line]);
     let dirs = fx.cargo_dirs();
     assert_eq!(dirs[0], row_tree(&fx).display().to_string());
-    drawn(&dirs[1], &fx);
+    drawn(&dirs[1], &fx.top);
     assert_eq!(entries(&own(&fx)), left);
     assert_eq!(entries(&row_tree(&fx)), standing);
     let tree = own(&fx).join(&left[0]);
@@ -1294,6 +1293,9 @@ fn a_lock_name_that_holds_a_link_or_a_directory_fails_the_row_before_cargo_start
     drop(opened(&fx));
     let path = lock(&fx);
     fs::remove_file(&path).expect("the lock file is removed");
+    fx.wrap_git_around(
+        "if [ \"$1 $2\" = 'worktree add' ]; then printf '%s\\n' \"$5\" >> \"$STUB_LOG.git\"; fi",
+    );
     let elsewhere = fx.temp.join("elsewhere");
     type Step = fn(&Path, &Path);
     let states: [(&str, Step, Step); 3] = [
@@ -1329,6 +1331,10 @@ fn a_lock_name_that_holds_a_link_or_a_directory_fails_the_row_before_cargo_start
             run.stderr
         );
         assert_eq!(fx.ran(), Vec::<String>::new(), "{state}");
+        assert_eq!(said(&run.stderr), Vec::<&str>::new(), "{state}");
+        let added = fx.lines(".git");
+        assert_eq!(added.len(), at + 1, "{state}: {added:?}");
+        drawn(&added[at], &fx.top);
         assert_eq!(elsewhere.exists(), at > 0, "{state}");
         assert_eq!(fx.worktrees(), 1, "{state}");
         clear(&path, &elsewhere);
@@ -1415,4 +1421,83 @@ fn a_lock_file_that_cannot_be_opened_ends_the_push_with_exit_1_and_its_path() {
     assert_eq!(fx.ran(), Vec::<String>::new());
     assert_eq!(fx.worktrees(), 1);
     assert_eq!(entries(&own(&fx)), Vec::<String>::new());
+}
+
+#[test]
+fn a_push_whose_build_directory_differs_from_a_running_push_s_draws_a_name() {
+    let mut fx = Fixture::new();
+    fx.set("STUB_HOLD", "1");
+    let (held, head) = row(&fx);
+    let input = Fixture::input(&[(&head, &held)]);
+    let (first, first_errors) = start(&fx, &fx.top, &input);
+    process_id(&fx.logged(".leader"));
+    let tools = fx.top.join("target/tools");
+    fs::rename(&tools, fx.top.join("target/first")).expect("the build directory is moved");
+    directory(&tools, 0o755);
+    fx.unset("STUB_HOLD");
+    let (second, second_errors) = start(&fx, &fx.top, &input);
+    let second = finished(second);
+    let printed = second_errors.whole();
+    assert_eq!(second.code, Some(0), "{printed}");
+    let line = format!(
+        "pre-push: {}: another push holds the worktree path {}, so this tip's checks run in a \
+         worktree of a drawn name, where a Cargo row compiles the tools crate whole",
+        &head[..12],
+        row_tree(&fx).display()
+    );
+    assert_eq!(said(&printed), [line]);
+    assert!(!printed.contains(WAITING), "{printed}");
+    let dirs = fx.cargo_dirs();
+    assert_eq!(dirs[0], row_tree(&fx).display().to_string());
+    drawn(&dirs[1], &fx.top);
+    assert_eq!(entries(&own(&fx)), [ROW_TREE]);
+    assert_eq!(fx.worktrees(), 2, "the first push's worktree stands");
+    fs::write(fx.logged(".release"), "").expect("the first push's cargo is released");
+    let first = finished(first);
+    assert_eq!(first.code, Some(0), "{}", first_errors.whole());
+    assert_eq!(entries(&own(&fx)), Vec::<String>::new());
+    assert_eq!(fx.worktrees(), 1);
+}
+
+#[test]
+fn a_push_behind_a_target_linked_anew_keeps_its_worktree_through_the_first_push_s_cleanup() {
+    let mut fx = Fixture::new();
+    fx.set("STUB_HOLD", "1");
+    let (held, head) = row(&fx);
+    let input = Fixture::input(&[(&head, &held)]);
+    let (_, private) = volumes(&fx);
+    let (one, two) = (private.join("volume/target"), private.join("volume/second"));
+    directory(&two, 0o755);
+    let target = fx.top.join("target");
+    symlink(&one, &target).expect("the link is made");
+    let (first, first_errors) = start(&fx, &fx.top, &input);
+    process_id(&fx.logged(".leader"));
+    let trees = [row_tree(&fx), real(&two).join("pre-push.d").join(ROW_TREE)];
+    fs::remove_file(&target).expect("the link is removed");
+    symlink(&two, &target).expect("the link is made");
+    fx.set("STUB_HOLD", "fifo");
+    let (second, second_errors) = start(&fx, &fx.top, &input);
+    let hold = at_fifo(&fx);
+    fs::write(fx.logged(".hold"), "").expect("the first push's cargo is released");
+    let first = finished(first);
+    assert_eq!(first.code, Some(0), "{}", first_errors.whole());
+    assert!(
+        !trees[0].exists(),
+        "the first push removes its own worktree"
+    );
+    assert!(
+        trees[1].join(INPUT).is_file(),
+        "the second push's worktree stands"
+    );
+    assert_eq!(fx.worktrees(), 2, "the second push's worktree stays listed");
+    drop(hold);
+    let second = finished(second);
+    let printed = second_errors.whole();
+    assert_eq!(second.code, Some(0), "{printed}");
+    assert_eq!(said(&printed), Vec::<&str>::new());
+    assert_eq!(
+        fx.cargo_dirs(),
+        trees.each_ref().map(|tree| tree.display().to_string())
+    );
+    assert_eq!(fx.worktrees(), 1);
 }

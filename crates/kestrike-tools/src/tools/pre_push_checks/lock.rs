@@ -215,7 +215,7 @@ fn waited(
     }
 }
 
-fn attempt(file: &File) -> io::Result<bool> {
+pub(super) fn attempt(file: &File) -> io::Result<bool> {
     loop {
         match file.try_lock() {
             Ok(()) => return Ok(true),
