@@ -4765,6 +4765,51 @@ fn start_fill_and_check_keep_their_reserve_of_the_scan_budget_and_write_nothing_
     assert_eq!(absent, unlisted, "a state directory that cannot be listed");
 }
 
+#[test]
+fn an_owner_enters_within_its_reserve_and_is_refused_behind_its_attach_past_the_scan_budget() {
+    use super::exercise::{OWNER_RESERVE, SCAN_ENTRIES};
+    let _quiet = super::binding::spawn_quiet();
+    let filled_to = |dir: &Path, entries: usize| {
+        let held = std::fs::read_dir(dir).unwrap().count();
+        for entry in held..entries {
+            std::fs::File::create_new(dir.join(format!("foreign-{entry}"))).unwrap();
+        }
+        assert_eq!(std::fs::read_dir(dir).unwrap().count(), entries);
+    };
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    started(dir, 1);
+    let lock = OwnerLock::acquire(dir).unwrap();
+    let tenure = dir.join(record_name("tenure", 1));
+    filled_to(dir, SCAN_ENTRIES - OWNER_RESERVE + 1);
+    let refused = entered(&base, 1, &lock).unwrap_err();
+    assert_eq!(refused.code, "history", "one entry past the reserve");
+    assert!(!tenure.exists(), "a refused owner writes no tenure record");
+    assert_eq!(
+        std::fs::read_dir(dir).unwrap().count(),
+        SCAN_ENTRIES - OWNER_RESERVE + 1
+    );
+    std::fs::remove_file(dir.join(format!("foreign-{}", SCAN_ENTRIES - OWNER_RESERVE))).unwrap();
+    assert!(entered(&base, 1, &lock).is_ok(), "at the reserve");
+    assert!(tenure.is_file(), "the tenure record");
+
+    filled_to(dir, SCAN_ENTRIES + 1);
+    let teardowns = std::cell::Cell::new(0);
+    let teardown = |()| -> Result<(), String> {
+        let held = OwnerLock::acquire(dir).map(drop);
+        assert!(held.is_err(), "the lock is held at the teardown");
+        teardowns.set(teardowns.get() + 1);
+        Ok(())
+    };
+    assert!(held_last(&base, 1, (lock, ()), teardown).is_none());
+    assert_eq!(teardowns.get(), 1, "one teardown");
+    let published = super::exercise::opening(dir, 1, &base).unwrap();
+    let published = published.map(|(opening, _)| (opening.open, opening.reason_code));
+    assert_eq!(published, Some((Opened::Refused, "history".to_owned())));
+    assert!(OwnerLock::acquire(dir).is_ok(), "the lock is free");
+    assert!(!custody_held(dir, BOOT), "no custody mark");
+}
+
 /// A command's reserve refusal goes to its error stream, which a case in this process cannot read, so this case
 /// reads the three calls from the commands' source: each command passes its own name with its own reserve.
 #[test]
@@ -4774,10 +4819,11 @@ fn start_fill_and_check_each_ask_for_their_own_reserve_under_their_own_name() {
         r#"reserved(&exercise.base.state, "start", START_RESERVE)?;"#,
         r#"reserved(&exercise.base.state, "fill", FILL_RESERVE)?;"#,
         r#"reserved(&base.state, "check", CHECK_RESERVE)?;"#,
+        r#"reserved(dir, "the owner", OWNER_RESERVE).map_err("#,
     ] {
         assert_eq!(source.matches(call).count(), 1, "{call}");
     }
-    assert_eq!(source.matches("reserved(").count(), 3, "calls of reserved");
+    assert_eq!(source.matches("reserved(").count(), 4, "calls of reserved");
 }
 
 #[test]

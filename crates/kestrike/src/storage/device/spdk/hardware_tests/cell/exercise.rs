@@ -45,10 +45,13 @@ Required variables:
                              start, fill and check then exit 2, and stop exits 1 behind the unit's end
                              and the release; start, fill and check also exit 2, writing nothing, where
                              the entries and the command's reserve (64 for start, 8 for fill, 8 for
-                             check) pass 16384; the owner's checks that its start is still the last,
-                             behind its attach and at its handback, read the start records with no
-                             such bound, so that an owner that stopped cleanly past the bound still
-                             clears its custody mark and hands the device back
+                             check) pass 16384; the owner refuses its entry with the code history
+                             where the entries and its reserve of 12 (the tenure, took, open, ready
+                             and end records and the custody mark, and a staging name for each) pass
+                             16384, and refuses behind its attach where the entries pass 16384; its
+                             check at its handback that its start is still the last reads the start
+                             records with no such bound, so that an owner that stopped cleanly past
+                             the bound still clears its custody mark and hands the device back
   KESTRIKE_CELL_LIMIT_S      seconds of CLOCK_MONOTONIC each wait of a command may take, 1 to 604800. start
                              and the owner refuse a limit whose eighth is below twice its rig's patience, one
                              for a checkpoint's last write and one for the close:
@@ -323,6 +326,9 @@ pub(crate) const START_RESERVE: usize = 64;
 pub(crate) const FILL_RESERVE: usize = 8;
 /// `CHECK_RESERVE` budgets 8 state-directory entries for `check`.
 pub(crate) const CHECK_RESERVE: usize = 8;
+/// `OWNER_RESERVE` budgets 12 state-directory entries for an owner's tenure: the tenure, took, open, ready and
+/// end records and the custody mark, and a staging name for each.
+pub(crate) const OWNER_RESERVE: usize = 12;
 
 /// `reserved` returns `Ok(())` when the scan succeeds within `SCAN_ENTRIES.saturating_sub(reserve)` entries.
 ///

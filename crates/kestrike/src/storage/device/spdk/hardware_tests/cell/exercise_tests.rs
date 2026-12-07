@@ -1371,8 +1371,9 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
     );
     assert!(words.contains(&reserve), "{reserve}");
     let unbounded = format!(
-        "check) pass {}; the owner's checks that its start is still the last, behind its attach and at its handback, read the start records with no such bound, so that an owner that stopped cleanly past the bound still clears its custody mark and hands the device back",
-        super::exercise::SCAN_ENTRIES
+        "check) pass {budget}; the owner refuses its entry with the code history where the entries and its reserve of {} (the tenure, took, open, ready and end records and the custody mark, and a staging name for each) pass {budget}, and refuses behind its attach where the entries pass {budget}; its check at its handback that its start is still the last reads the start records with no such bound, so that an owner that stopped cleanly past the bound still clears its custody mark and hands the device back",
+        super::exercise::OWNER_RESERVE,
+        budget = super::exercise::SCAN_ENTRIES
     );
     assert!(words.contains(&unbounded), "{unbounded}");
     let unspelled = "failed(\"the test executable's path is unreadable or not UTF-8\")";
