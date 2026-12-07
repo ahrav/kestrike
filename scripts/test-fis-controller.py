@@ -422,6 +422,7 @@ LANE = textwrap.dedent('''\
     args = sys.argv[1:]
     value = lambda flag: args[args.index(flag) + 1]
     (state / "lane-ran").write_text(os.environ.get("KESTRIKE_FIS_TIMEOUT_US", ""))
+    (state / "lane-argv").write_text(json.dumps(args))
     with (state / "launches.log").open("a") as log:
         log.write(value("--profile") + "/" + value("--role") + "\\n")
     (state / "lane-deadline").write_text(os.environ.get("KESTRIKE_FIS_DEADLINE_SECONDS", ""))
@@ -840,7 +841,8 @@ class Controller(unittest.TestCase):
                        "gets-after-stop", "lane-deadline", "settled", "deleted-ids.log", "exit-case",
                        "template-listings", "lane-saw-ended-after-status-samples", "armed-at-start", "stop-calls",
                        "lane-holds-reservation", "start-tags.log", "gets", "armed-at-create", "armed-text",
-                       "armed-text-at-create", "page-tokens.log", "page-times.log", "lane-ran", "waiting-describe",
+                       "armed-text-at-create", "page-tokens.log", "page-times.log", "lane-ran", "lane-argv",
+                       "waiting-describe",
                        "describe-phases.log", "describe-replies.log", "attempts.log", "launches.log",
                        "stopped-ids.log", "describe-holds.log", "setup-ended", "answered-after-timeout",
                        "clock-skips", "episode-requests.log", "observer-at-start", "aws-pids.log"):
@@ -2566,6 +2568,8 @@ class Controller(unittest.TestCase):
             return int((grace - close - module.CLOSE_OUT_SECONDS - 120) / module.CLEANUP_PATH_WINDOWS - 60)
 
         default = module.KILL_GRACE_SECONDS
+        self.assertEqual(widest(default), 64, "the widest effect timeout the step's kill grace admits for the "
+                                              "checked-in profiles under 60 s AWS calls")
         # A grace other than the default, which admits the suite's 2 s effect timeout and rejects the default's widest.
         narrow = close + module.CLOSE_OUT_SECONDS + module.CLEANUP_PATH_WINDOWS * (2 + 60) + 120
         cases = ((widest(default), None, 0), (widest(default) + 1, None, 2),
@@ -2580,6 +2584,36 @@ class Controller(unittest.TestCase):
                 if code == 2:
                     self.assertIn("kill grace", out)
                     self.assertEqual(self.calls(), [], "nothing was described or injected")
+
+    def test_the_lane_is_started_with_no_containment_controller_and_its_close_is_charged_as_such(self):
+        """`close_seconds` charges the lane's close its stop and controller windows behind the grace. That covers
+        the close of a lane with no containment controller, which is the stop proof and the proof `hold` repeats,
+        twice `STOP_SECONDS`, and not the close of a lane with one, `CLOSE_SECONDS`. So the charge stands on the
+        command the controller starts: it names no `--controller`, and the lane's `run` takes a controller from
+        no other place, the environment's `KESTRIKE_HARDWARE_CONTROLLER` included, which `sweep` alone reads.
+        A change that names the lane a controller fails here and moves the charge."""
+        spec = importlib.util.spec_from_file_location("fis_controller", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        named = {"KESTRIKE_HARDWARE_CONTROLLER": "true"}
+        code, out, _ = self.run_episode(environ=named)
+        self.assertEqual(code, 0, out)
+        argv = json.loads((self.state / "lane-argv").read_text())
+        self.assertEqual((argv[0], "--controller" in argv), ("run", False), argv)
+        with unittest.mock.patch.dict(os.environ, named):
+            self.assertIsNone(module.lane.parser().parse_args(argv).controller,
+                              "the lane's `run` reads a controller from its `--controller` alone")
+        manifest = json.loads((ROOT / "scripts/fis-profiles.json").read_text())
+        hardware = json.loads(Path(module.lane.MANIFEST).read_text())
+        for name, profile in manifest["profiles"].items():
+            with self.subTest(name):
+                role = hardware["profiles"][profile["lane"]["profile"]]["roles"][profile["lane"]["role"]]
+                charged = module.close_seconds(profile, module.lane.MANIFEST) - max(c["grace"] for c in role["cases"])
+                self.assertGreaterEqual(charged, 2 * module.lane.STOP_SECONDS,
+                                        "the charge covers the close of a lane with no controller")
+                self.assertLess(charged, module.lane.CLOSE_SECONDS,
+                                "the charge is not the close of a lane with a controller, a path this lane "
+                                "cannot take")
 
     def test_an_aws_call_limit_that_is_not_finite_is_rejected_before_any_call(self):
         for value in ("nan", "-5", "inf"):

@@ -1752,7 +1752,14 @@ def phase_bound(profile, operator, aws_seconds):
 def close_seconds(profile, hardware_manifest):
     """Seconds the lane's close takes after the controller terminates a case that outlived its declared seconds:
     the role's longest case grace in the hardware manifest the case runs under, then the lane's stop and controller
-    windows."""
+    windows.
+
+    `Episode.run` starts the lane with no `--controller`, so the lane asks no one to contain the case's group, and
+    behind the grace its close is the stop proof and the stop proof `hold` repeats, twice `STOP_SECONDS`. The two
+    windows charged here cover that. They do not cover the close of a lane that runs with a controller, which the
+    lane states as `CLOSE_SECONDS`: a change that names the lane a controller moves this charge to that figure. A
+    lane the controller killed inside its close would leave its case group's custody unknown where the lane would
+    have written it."""
     try:
         manifest = json.loads(Path(hardware_manifest).read_text())
         role = manifest["profiles"][profile["lane"]["profile"]]["roles"][profile["lane"]["role"]]

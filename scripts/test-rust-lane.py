@@ -7856,9 +7856,10 @@ class EventPolicy(unittest.TestCase):
                     for role in profile["roles"].values() for case in role["cases"])
         kill_after, budget = map(int, matched(r"--kill-after=(\d+)s (\d+)m\s+bash scripts/rust-lane\.sh hardware",
                                                 self.jobs["hardware"]).groups())
-        self.assertGreaterEqual(kill_after, grace + hardware.STOP_SECONDS + hardware.CONTROLLER_SECONDS + 20,
-                                "timeout's kill-after outlasts the longest close path: the grace, the stop window, "
-                                "the controller window and stop_group's two waits")
+        self.assertGreaterEqual(kill_after, grace + hardware.CLOSE_SECONDS,
+                                "timeout's kill-after outlasts the longest close path: the grace and the seconds "
+                                "the lane states for a close, which are the stop window, the controller window "
+                                "and stop_group's two waits")
         self.assertLessEqual(budget + kill_after / 60, int(matched(r"timeout-minutes: (\d+)", self.jobs["hardware"])[1]))
         self.assertIn("needs: [preflight, workspace]", self.jobs["loom"])
         self.assertIn("fromJSON(needs.preflight.outputs.loom-modules)", self.jobs["loom"])

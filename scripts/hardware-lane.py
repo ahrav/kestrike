@@ -30,7 +30,13 @@ one that exits 0 within it closed itself. The readiness line is printed by the
 installed close handler, so it proves SIGTERM has a handler. Any
 other case may still hold device custody, and SIGTERM's default action would
 end it and release its memory, so the lane stops its group with SIGSTOP
-first. Then the lane asks the containment controller to contain the stopped
+first. The stop proof behind the signal judges the members that can still
+run: a member whose core the kernel dumps takes no stop and runs none of its
+own code again, so once each of its tasks sleeps for the dump the proof
+leaves it out and the record's `stopped` line names it. While a task of it
+still works, as a thread the kernel has not yet parked for the dump can
+inside a kernel operation, the member counts as running. Then the lane asks
+the containment controller to contain the stopped
 group: on an acknowledgement the lane kills the group and waits for every
 member to end, inside the 20 s that the kill's two waits for the leader
 hold. Without one it leaves
@@ -58,8 +64,10 @@ The lane then stops the group, which the kernel drops for the leader it
 dumps and gives to each other member, waits the case's grace for the
 kernel and records the signal
 as the case's exit, as it does for a leader reaped ahead of them. A dump
-that outlasts the grace leaves the group held with its marker, and the
-receipt's `stop` names the signal. The lane sets no core limit: a crashed
+that outlasts the grace leaves the group with its marker: the receipt's
+`stop` names the signal, and its custody line reads `unknown` and names the
+dump, since the dumped leader gives its memory back when the dump ends. The
+lane sets no core limit: a crashed
 case's core is the host's to keep. A case the lane stopped records no exit;
 once the lane has reaped its leader, the case's `reaped` holds the leader's
 wait status, so a leader that died by a signal of its own under the stop
@@ -205,8 +213,10 @@ with a letter or digit, an episode whose observer log already exists, and a
 role set whose longest run exceeds `--budget-seconds`, and never credits a
 profile. A role's longest run counts, per case, the readiness wait, which is
 every case deadline and each of those cases' observer lock waits of every role
-in its `after` chain, the deadline, the grace, the stop proof and its repeat,
-the controller window and the observer lock waits, plus the role's end event.
+in its `after` chain, the deadline, the grace, the close behind it and the
+observer lock waits, plus the role's end event. The close is charged the stop
+proof, the controller window and the kill's 20 s, 60 s in all, which is what
+its longest path can take.
 A profile that does not run on a supported `--platform` row, because the row is
 unsupported or the profile's disposition there is not `runs`, is charged only
 its roles' end events, since each such role stops before its build; a role the
@@ -268,6 +278,12 @@ CONTROLLER_SECONDS = 30.0
 STOP_SECONDS = 10.0
 # The two waits of `reproducer.stop_group` for a killed leader, which the bounds of a close charge its kill.
 KILL_SECONDS = 20.0
+# The longest a close takes behind a case's grace (`contain_or_hold`) in a lane that runs with a controller: the
+# stop proof, the controller's window, and behind an acknowledgement the kill, which outlasts the stop proof that
+# `hold` repeats where there is none. The bounds on such a lane's close charge it: `role_seconds` and the hardware
+# job's kill-after. A lane with no controller asks no one, so its close is the stop proof and the proof `hold`
+# repeats, twice `STOP_SECONDS`; the FIS controller starts its lane so, and its `close_seconds` charges that lane.
+CLOSE_SECONDS = STOP_SECONDS + CONTROLLER_SECONDS + KILL_SECONDS
 OBSERVER_SECONDS = 5.0
 # Where a held group's marker outlives the job, so the next sweep on this host refuses to start beside it.
 CUSTODY_DIR = "/var/tmp/kestrike-hardware-custody"
@@ -574,10 +590,24 @@ def members_hold_memory(recorded):
 
 
 def group_running(pgid, proc=Path("/proc")):
-    """The members of the group `pgid` with any task `/proc` reports in a state other than stopped or ended.
+    """The members of the group `pgid` that can still run: each with any task `/proc` reports in a state other than
+    stopped or ended, but for a member whose core the kernel dumps and whose tasks all sleep for the dump.
 
     `/proc/<pid>/stat` reports the thread-group leader alone; libtest runs the case body on another thread, so
-    every task under `/proc/<pid>/task` counts.
+    every task under `/proc/<pid>/task` counts. A member the kernel dumps (`dumping`) runs none of its own code
+    again and takes no SIGSTOP, so a stop proof that waited for it to read as stopped could only run to its
+    limit. The kernel reports the dump from the moment the dumping thread takes it, and only then kills the
+    member's other threads and waits for each to park: until the last has parked, one of them can still be inside
+    a kernel operation, a device's among them, and one in an uninterruptible wait stays there until the wait
+    ends. So such a member is left out only once each of its tasks reads stopped, ended, sleeping (`S`) or idle
+    (`I`). On Linux 6.18 the dumping thread reads `D` while it waits for the others to park, `R` while it writes
+    the core and `S` while it waits on the core's reader, and a parked thread reads `I`. A kernel that reads a
+    parked thread as `D` keeps a member of several threads in the proof for the whole dump, and so does a dump
+    whose writer never reads as sleeping at a poll; the proof then fails at its limit and the record names the
+    member as running beside its dump.
+
+    The dump is read ahead of the tasks: a task read as sleeping behind it sleeps for the dump, and one read
+    ahead of it could have slept in the member's own code and gone on to work since.
     """
     running = []
     for entry in proc.iterdir():
@@ -586,17 +616,19 @@ def group_running(pgid, proc=Path("/proc")):
         fields = stat_fields(entry / "stat")
         if fields is None or len(fields) < 3 or int(fields[2]) != pgid:
             continue
+        at_rest = "TtZXSI" if dumping(int(entry.name), proc) is not None else "TtZX"
         try:
             tasks = [stat_fields(task / "stat") for task in (entry / "task").iterdir()]
         except OSError:
             tasks = []
-        if any(task[0] not in "TtZX" for task in [fields, *tasks] if task):
+        if any(task[0] not in at_rest for task in [fields, *tasks] if task):
             running.append(int(entry.name))
     return running
 
 
 def stopped(pgid, limit):
-    """Waits up to `limit` seconds for every live member of the group to stop; returns the members still running.
+    """Waits up to `limit` seconds for every member of the group that can still run to stop; returns the members
+    still running.
 
     `killpg(SIGSTOP)` only queues the signal, so this is the proof the containment protocol's promise of a stopped
     group rests on.
@@ -626,6 +658,25 @@ def dumping(pid, proc=Path("/proc")):
         return None
     fields = stat_fields(proc / str(pid) / "stat")
     return int(fields[49]) & 0x7F if fields is not None and len(fields) >= 50 else 0
+
+
+def group_dumping(pgid, proc=Path("/proc")):
+    """The members of the group `pgid` whose core the kernel still dumps, in order.
+
+    Such a member keeps its memory until the dump ends and gives it back then, stopped group or not, so a group
+    with one is not held and its record names the dump.
+    """
+    return sorted(pid for pid in group_members(pgid, proc) if dumping(pid, proc) is not None)
+
+
+def stop_proved(running, dumped, before):
+    """The `stopped` line of a case's record for a stop proof that left `running` at its limit and left out the
+    members `dumped`, which the kernel dumps; `before` names what the proof stands ahead of."""
+    if running:
+        return f"members {running} still running {STOP_SECONDS} s after SIGSTOP"
+    if dumped:
+        return f"every member but {dumped}, whose core the kernel still dumps, stopped before {before}"
+    return f"every member stopped before {before}"
 
 
 # The platform owner's approved envelope of a platform row. The first group the receipt's host facts must
@@ -995,17 +1046,24 @@ class Lane:
                     exchange["acknowledged"] = True
 
     def hold(self, entry, process):
-        """Stops the group with SIGSTOP and waits for every task to report stopped before reporting custody held;
-        a stopped group keeps its memory and issues no further device work."""
+        """Stops the group with SIGSTOP and waits for every member that can still run to report stopped before
+        reporting custody held; a stopped group keeps its memory and issues no further device work. A member the
+        kernel dumps takes no stop and gives its memory back when the dump ends, so a group with one is reported
+        as unknown custody, and its custody line names the dump."""
         with contextlib.suppress(ProcessLookupError):
             os.killpg(process.pid, signal.SIGSTOP)
         running = stopped(process.pid, STOP_SECONDS)
-        entry.setdefault("stopped", f"members {running} still running {STOP_SECONDS} s after SIGSTOP" if running
-                         else "every member stopped before custody was reported")
+        dumped = group_dumping(process.pid)
+        entry.setdefault("stopped", stop_proved(running, dumped, "custody was reported"))
         process.poll()
         if group_alive(process.pid):
-            entry["custody"] = (f"unknown: members {running} of process group {process.pid} still ran after SIGSTOP; "
-                                f"the group is left for an operator" if running
+            unknown = []
+            if running:
+                unknown.append(f"members {running} of process group {process.pid} still ran after SIGSTOP")
+            if dumped:
+                unknown.append(f"the kernel still dumps the core of members {dumped} of process group {process.pid}, "
+                               f"which keep their memory until the dump ends")
+            entry["custody"] = (f"unknown: {'; '.join(unknown)}; the group is left for an operator" if unknown
                                 else f"held: process group {process.pid} stopped until an operator contains it")
             self.mark_custody(process.pid, entry)
             self.held.append((process.pid, entry["custody"]))
@@ -1113,7 +1171,8 @@ class Lane:
                         # The case died by a signal ahead of the deadline, the lane signal or the kill point, so none
                         # of them closes or kills it: no close reaches a dumping leader, and the lane's SIGKILL would
                         # stand in the wait status for the signal the case died by. The kernel gets the case's grace
-                        # to end the dump. A leader it still holds then keeps its memory, so its group is held. The
+                        # to end the dump. A leader it still holds then keeps its memory until the dump ends, so its
+                        # group is left with its marker and a custody line that names the dump. The
                         # group's other members are stopped ahead of that wait, as each path behind it stops them:
                         # the kernel drops the SIGSTOP for the leader it dumps, so the leader's wait status stands.
                         with contextlib.suppress(ProcessLookupError):
@@ -1267,20 +1326,21 @@ class Lane:
             self.contain_or_hold(case, entry, process)
 
     def contain_or_hold(self, case, entry, process):
-        """Stops the group, asks the controller to contain it once every member reports stopped, and kills it
-        only on an acknowledgement. A member still running past the stop window leaves the group held unasked,
-        and a member still alive behind the kill leaves the group with its marker, as it is: a killed process
-        takes no stop. The kill and the wait for its members share `KILL_SECONDS`."""
+        """Stops the group, asks the controller to contain it once every member that can still run reports stopped,
+        and kills it only on an acknowledgement. A member still running past the stop window leaves the group held
+        unasked, and a member still alive behind the kill leaves the group with its marker, as it is: a killed
+        process takes no stop. A member the kernel dumps does not delay the controller's question once each of
+        its tasks sleeps for the dump: its memory goes when the dump ends, contained or not, and the `stopped`
+        line names it. The kill and the wait for its members share `KILL_SECONDS`."""
         with contextlib.suppress(ProcessLookupError):
             os.killpg(process.pid, signal.SIGSTOP)
         running = stopped(process.pid, STOP_SECONDS)
+        entry["stopped"] = stop_proved(running, group_dumping(process.pid), "the controller was asked")
         if running:
-            entry["stopped"] = f"members {running} still running {STOP_SECONDS} s after SIGSTOP"
             entry["containment"] = {"requested": None, "acknowledged": False,
                                     "answer": "not asked: the group had not stopped"}
             self.hold(entry, process)
             return
-        entry["stopped"] = "every member stopped before the controller was asked"
         entry["containment"] = self.contain(case, process)
         if entry["containment"]["acknowledged"]:
             # SIGKILL ends stopped processes; stop_group's SIGTERM stays pending until they resume.
@@ -1943,10 +2003,10 @@ def command_judge(args):
 
 def role_seconds(profile, role_name):
     """The longest the case phase of `run` may take over a role: per case the readiness wait `wait_after` allows,
-    the deadline, the grace, the stop proof and its repeat in `hold`, the controller window and the observer
-    operations' lock waits, plus the role's end event. The build and the listings are budgeted by the caller."""
+    the deadline, the grace, the close behind it (`CLOSE_SECONDS`) and the observer operations' lock waits, plus
+    the role's end event. The build and the listings are budgeted by the caller."""
     wait = readiness_wait(profile, role_name)
-    return OBSERVER_SECONDS + sum(wait + case["deadline"] + case["grace"] + 2 * STOP_SECONDS + CONTROLLER_SECONDS
+    return OBSERVER_SECONDS + sum(wait + case["deadline"] + case["grace"] + CLOSE_SECONDS
                                   + OBSERVER_OPERATIONS * OBSERVER_SECONDS
                                   for case in profile["roles"][role_name]["cases"])
 

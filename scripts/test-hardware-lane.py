@@ -587,6 +587,15 @@ class StopProof(unittest.TestCase):
         self.assertTrue(entry["custody"].startswith("unknown:"), "a member still running is no stopped group")
         self.assertNotIn("stopped until", entry["custody"])
         self.assertEqual(holder.held, [(process.pid, entry["custody"])], "the operator still owns the group, told what was proved")
+        # A member that ran on beside a member the kernel dumps: the custody line names both.
+        lane.group_dumping = lambda pgid: [pgid + 2]
+        holder.held, entry = [], {"id": CONTRACT}
+        holder.hold(entry, process)
+        self.assertEqual(entry["stopped"], f"members [{process.pid + 1}] still running {lane.STOP_SECONDS} s after SIGSTOP")
+        self.assertEqual(entry["custody"],
+                         f"unknown: members [{process.pid + 1}] of process group {process.pid} still ran after SIGSTOP; "
+                         f"the kernel still dumps the core of members [{process.pid + 2}] of process group "
+                         f"{process.pid}, which keep their memory until the dump ends; the group is left for an operator")
 
     def test_a_kill_of_a_group_that_already_ended_sends_nothing_and_marks_nothing(self):
         """The case ended between the supervisor's last poll and its kill: there is nothing to kill, so the host's
@@ -629,6 +638,80 @@ class StopProof(unittest.TestCase):
             self.assertEqual(lane.group_running(300, proc), [301], "a stopped leader with a running test thread still runs")
             self.assertEqual(lane.group_running(400, proc), [400])
             self.assertEqual(lane.group_running(500, proc), [])
+
+    def test_a_member_the_kernel_dumps_is_no_running_member(self):
+        """A process the kernel dumps runs none of its own code again, and once its threads are parked for the dump
+        its tasks read as sleeping or idle until its core is written. Its status reads `CoreDumping: 1`, and a
+        stop proof leaves it out. A sleeping member whose status reads no dump, or has no such line, can run
+        again and counts."""
+        lane = lane_module()
+        with tempfile.TemporaryDirectory(prefix="proc-") as root:
+            proc = Path(root)
+            (proc / "self").mkdir()
+            for pid, states, dumping in ((300, ["T"], "0"), (301, ["S", "I"], "1"), (302, ["S", "S"], "0"),
+                                         (303, ["S"], None), (400, ["S"], "1")):
+                (proc / str(pid) / "task").mkdir(parents=True)
+                pgid = 300 if pid < 400 else 400
+                fields = f"1 {pgid} {pgid} 0 -1 4194312 " + "0 " * 12 + f"{pid} " + "0 " * 29 + "11"
+                (proc / str(pid) / "stat").write_text(f"{pid} (kestrike) {states[0]} {fields}\n")
+                line = "" if dumping is None else f"CoreDumping:\t{dumping}\n"
+                (proc / str(pid) / "status").write_text(f"Name:\tkestrike\n{line}SigQ:\t1/30446\n")
+                for n, state in enumerate(states):
+                    task = proc / str(pid) / "task" / str(pid + 100 * n)
+                    task.mkdir()
+                    (task / "stat").write_text(f"{pid + 100 * n} (kestrike) {state} {fields}\n")
+            self.assertEqual(sorted(lane.group_running(300, proc)), [302, 303],
+                             "a member the kernel dumps is left out, and a sleeping member it does not dump runs")
+            self.assertEqual(lane.group_dumping(300, proc), [301], "the member of the group the kernel dumps")
+            self.assertEqual((lane.group_running(400, proc), lane.group_dumping(400, proc)), ([], [400]))
+
+    def test_a_member_the_kernel_dumps_runs_while_any_of_its_tasks_works(self):
+        """The kernel sets `CoreDumping: 1` once the dumping thread has taken the dump, and only then kills the
+        process's other threads and waits for each of them to park. Until the last has parked, a thread of that
+        process can still be inside a kernel operation, a device's among them, and one in an uninterruptible
+        wait stays there until the wait ends. So the flag alone leaves no member out: a stop proof keeps a
+        dumping member while any task of it reads a state other than stopped, ended, sleeping (`S`) or idle
+        (`I`). A live dump on Linux 6.18 reads the dumping thread as `D` while it waits for the others to park,
+        as `R` while it writes and as `S` while it waits on the dump's reader, and each parked thread as `I`.
+
+        The flag is read ahead of the tasks. A task read as sleeping behind the flag sleeps for the dump, where
+        one read ahead of it could have slept in the process's own code and gone on to work since."""
+        lane = lane_module()
+        with tempfile.TemporaryDirectory(prefix="proc-") as root:
+            proc = Path(root)
+            (proc / "self").mkdir()
+            members = {301: ["S", "I", "I"], 302: ["D", "I", "R"], 303: ["S", "I", "D"], 304: ["R", "I"],
+                       305: ["I", "S"], 306: ["S", "Z", "T"], 307: ["D"], 308: ["S", "W"]}
+            for pid, states in members.items():
+                (proc / str(pid) / "task").mkdir(parents=True)
+                fields = "1 300 300 0 -1 4194312 " + "0 " * 12 + f"{pid} " + "0 " * 29 + "11"
+                (proc / str(pid) / "stat").write_text(f"{pid} (kestrike) {states[0]} {fields}\n")
+                (proc / str(pid) / "status").write_text("Name:\tkestrike\nCoreDumping:\t1\nSigQ:\t1/30446\n")
+                for n, state in enumerate(states):
+                    task = proc / str(pid) / "task" / str(pid + 100 * n)
+                    task.mkdir()
+                    (task / "stat").write_text(f"{pid + 100 * n} (kestrike) {state} {fields}\n")
+            order, dumping, stat_fields = [], lane.dumping, lane.stat_fields
+
+            def flag(pid, *where):
+                order.append(("flag", pid))
+                return dumping(pid, *where)
+
+            def census(path):
+                if path.parent.parent.name == "task":
+                    order.append(("task", int(path.parents[2].name)))
+                return stat_fields(path)
+
+            lane.dumping, lane.stat_fields = flag, census
+            self.assertEqual(sorted(lane.group_running(300, proc)), [302, 303, 304, 307, 308],
+                             "a dumping member with a task that runs, waits uninterruptibly or reads any other "
+                             "state of work is no stopped member; one whose tasks all sleep, idle, stopped or "
+                             "ended is left out")
+            for pid in members:
+                self.assertLess(order.index(("flag", pid)), order.index(("task", pid)),
+                                f"the dump of member {pid} is read ahead of its tasks")
+            lane.dumping, lane.stat_fields = dumping, stat_fields
+            self.assertEqual(lane.group_dumping(300, proc), sorted(members), "each member's dump is still named")
 
     def test_a_dumping_process_reads_as_the_signal_it_died_by(self):
         """`dumping` judges the whole process by the `CoreDumping` line of its status, since the kernel's flag of a
@@ -1823,8 +1906,8 @@ class Lane(unittest.TestCase):
 
         `HANG` bounds the wait for the fake's record, the grace of a leader the kernel lets go and the wait for a
         stopped helper to read so. A dump that outlasts the grace has a grace of 1 s and a fake that no event ends.
-        The stop proof of its hold never reads the dumping leader as stopped, so the test moves the lane's clock
-        past the proof's window at the proof's first read. No span of time decides a case."""
+        The stop proof of its hold leaves the dumping leader out, so it passes at its first read, and the `stopped`
+        line and the custody line name the dump. No span of time decides a case."""
         evidence = self.state / "evidence.json"
         evidence.write_text("{}")
         self.env["KESTRIKE_ABRUPT_DEATH_EVIDENCE"] = str(evidence)
@@ -1845,7 +1928,7 @@ class Lane(unittest.TestCase):
                 owner["kill"] = 0 if arrival == "its kill point" else 2 * HANG
                 owner["cases"][0].update(deadline=2 * HANG, grace=HANG if lets_go else 1)
                 lane, order, leader, stops, states = lane_module(), [], [], [], []
-                read, stat_fields, group_running = lane.read, lane.stat_fields, lane.group_running
+                read, stat_fields = lane.read, lane.stat_fields
                 lane.time = Clock()
 
                 def dumps(path, name):
@@ -1896,14 +1979,6 @@ class Lane(unittest.TestCase):
                             os.kill(member, signal.SIGSTOP)
                     return None
 
-                def running_beside_a_dumping_leader(pgid):
-                    """The lane's read of the group for a stop proof. A leader the kernel dumps never reads as
-                    stopped, so the test moves the lane's clock past the proof's window."""
-                    found = group_running(pgid)
-                    if dumps(Path("/proc", str(pgid), "stat"), "stat") and pgid in found:
-                        lane.time.moved += lane.STOP_SECONDS
-                    return found
-
                 class Kernel:
                     """The lane's `os`, with `stop_group` as its `killpg`."""
                     killpg = staticmethod(stop_group)
@@ -1939,7 +2014,7 @@ class Lane(unittest.TestCase):
                         return getattr(subprocess, name)
 
                 lane.read, lane.stat_fields = read_of_a_dumping_leader, stat_of_a_dumping_leader
-                lane.group_running, lane.os, lane.subprocess = running_beside_a_dumping_leader, Kernel(), Subprocess()
+                lane.os, lane.subprocess = Kernel(), Subprocess()
                 code, out, err = self.run_in_process(lane, lambda: None, f"dumping-{number}",
                                                      profile="host-pair-two-owners-sigkill", role="owner-a")
                 markers = sorted(path.name for path in custody.glob("*.json"))
@@ -1962,6 +2037,12 @@ class Lane(unittest.TestCase):
                     died = "signal 11" if named else "a core-dumping signal"
                     self.assertEqual(case["stop"], f"{died}; the kernel still dumped the case's core after its grace "
                                                    f"of 1 s")
+                    self.assertEqual(case["stopped"], f"every member but [{leader[0]}], whose core the kernel still "
+                                                      f"dumps, stopped before custody was reported")
+                    self.assertEqual(case["custody"],
+                                     f"unknown: the kernel still dumps the core of members [{leader[0]}] of process "
+                                     f"group {leader[0]}, which keep their memory until the dump ends; the group is "
+                                     f"left for an operator")
                     self.assertIn("was not killed at its declared point; exit None", section["first_failure"],
                                   "the lane sent this group no SIGKILL")
                 self.assertFalse(section["credited"])
@@ -2125,8 +2206,8 @@ class Lane(unittest.TestCase):
 
     def test_a_kill_behind_an_acknowledged_containment_stays_inside_the_seconds_its_bounds_charge(self):
         """Behind the controller's answer the bounds of a close charge the kill of a contained group 20 s, the two
-        waits of `stop_group`: the pin of the hardware job's kill-after in `scripts/test-rust-lane.py` sums the
-        grace, the stop window, the controller window and those two waits. The lane's wait for the killed members
+        waits of `stop_group`: the lane's `CLOSE_SECONDS` sums the stop window, the controller window and those
+        two waits, and each bound on a close charges that sum. The lane's wait for the killed members
         to end draws on those seconds and nothing follows it, so the path is no longer where a killed member
         lives on.
 
@@ -2242,6 +2323,401 @@ class Lane(unittest.TestCase):
                 self.assertLessEqual(held[0], 20 + lane.POLL, "the kill and the wait behind it take the two waits of "
                                                               "stop_group that the bounds of a close charge")
                 self.assertEqual((case["exit"], case["stop"]), (None, "deadline"))
+
+    def test_a_close_takes_no_more_than_the_seconds_its_bounds_charge(self):
+        """Behind a case's grace a close is a stop proof, the controller's window, and then the kill of an
+        acknowledged containment or the stop proof that `hold` repeats. A lane with no controller asks no one, so
+        its close is the stop proof and the proof `hold` repeats. Two bounds charge a case those seconds:
+        `role_seconds`, which a sweep holds against its budget, and `close_seconds` of `scripts/fis-controller.py`,
+        the seconds the FIS controller gives the lane before it kills the lane's supervisor. A supervisor killed
+        inside its close leaves its group's custody unknown where the lane would have written it, so each bound
+        charges at least what its lane's path can take. A sweep's lane runs with a controller, so `role_seconds`
+        is held to every end. The FIS controller starts its lane with none, so `close_seconds` is held to the two
+        ends of such a lane.
+
+        The case hangs past its deadline with a helper in its group, and each part of its close takes its window.
+        In the first end the stop proof passes at its window's last poll, the controller acknowledges at its
+        window's last moment, no member takes the SIGKILL and the leader outlives both waits of `stop_group`. In
+        the second the controller gives no answer within its window, and a member reads as running through the
+        whole proof of `hold`. In the third no member reads as stopped in either proof, and the controller is
+        not asked. The fourth and the fifth run the lane with no controller: in the fourth the stop proof passes
+        at its window's last poll and a member reads as running through the whole proof of `hold`, and in the
+        fifth no member reads as stopped in either proof.
+
+        The test makes the order of events and reads the seconds of the lane's clock; no clock of the host
+        decides. It holds the lane's first read of the case's output until the fake has recorded its helper, and
+        then moves the lane's clock past the deadline. From the close's first SIGSTOP the lane's clock stands
+        still but for the lane's own waits: a sleep, a wait of `stop_group` for a leader that lives and the wait
+        for the controller's answer each move it by their seconds and take none. The seconds of a close are
+        those from that SIGSTOP to the last write of the group's marker. Each of a path's waits may pass its end
+        by one poll, so a path of three waits is held to its parts' sum within three polls, and to each bound
+        with three polls to spare.
+
+        `HANG` bounds the wait for the helper's record, so no span of time decides a case."""
+        controller = self.state / "controller-ack"
+        controller.write_text(f'#!/bin/sh\necho "contained {OUTCOME}"\n')
+        controller.chmod(0o755)
+        # The lane reads the output of a role that declares a readiness line.
+        profile = self.manifest["profiles"]["spdk-volume"]
+        profile["roles"]["owner"].update(ready="owner serving until")
+        declared = profile["roles"]["owner"]["cases"][0]
+        helper, custody = self.state / f"{OUTCOME}.grandchild", self.state / "custody"
+        self.plan({OUTCOME: {"outcome": "hang"}})
+        spec = importlib.util.spec_from_file_location("fis_controller", ROOT / "scripts/fis-controller.py")
+        fis = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fis)
+        for number, end in enumerate(("the controller acknowledges and the killed leader outlives both waits",
+                                      "the controller gives no answer and a member runs through the proof of hold",
+                                      "no member stops",
+                                      "no controller is named and a member runs through the proof of hold",
+                                      "no controller is named and no member stops")):
+            named = number < 3
+            with self.subTest(end):
+                helper.unlink(missing_ok=True)
+                shutil.rmtree(custody, ignore_errors=True)
+                declared.update(deadline=2 * HANG, closes_on_sigterm=False)
+                lane, member, began, marked, reads = lane_module(), [], [], [], []
+                read, mark, stop_group = lane.read, lane.Lane.mark_custody, lane.reproducer.stop_group
+                group_running = lane.group_running
+                window = round(lane.STOP_SECONDS / lane.POLL)
+
+                class Counted(Clock):
+                    """The moved clock. From the close's first SIGSTOP it stands still but for the seconds the
+                    lane's waits move it by, and a sleep takes its seconds and no time."""
+                    frozen = None
+
+                    def monotonic(self):
+                        return (time.monotonic() if self.frozen is None else self.frozen) + self.moved
+
+                    def sleep(self, seconds):
+                        if self.frozen is None:
+                            time.sleep(seconds)
+                        else:
+                            self.moved += seconds
+
+                lane.time = Counted()
+
+                def fields(pid):
+                    return Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()
+
+                def read_behind_the_helper(path):
+                    if Path(path).name == f"{lane.artifact_name(OUTCOME)}.stdout" and not member:
+                        limit = time.monotonic() + HANG
+                        while not helper.exists() and time.monotonic() < limit:
+                            time.sleep(0.01)
+                        member.append(int(helper.read_text()))
+                        lane.time.moved = 2 * HANG
+                    return read(path)
+
+                def signal_group(pgid, signum):
+                    """The kernel's `killpg`, with two differences for the case's group. Its first SIGSTOP begins
+                    the count of the close's seconds. Its SIGKILL reaches no member, as where the kernel has run
+                    none of them again."""
+                    if not member or fields(member[0])[2:4] != [str(pgid), str(pgid)]:
+                        return os.killpg(pgid, signum)
+                    if signum == signal.SIGSTOP:
+                        if not began:
+                            lane.time.frozen = time.monotonic()
+                            began.append(lane.time.moved)
+                        reads.append(0)
+                    if signum == signal.SIGKILL:
+                        # The leader is the child the lane started in this process, and the helper is its child.
+                        self.assertEqual((fields(pgid)[1], fields(member[0])[1]), (str(os.getpid()), str(pgid)))
+                        return None
+                    return os.killpg(pgid, signum)
+
+                def running_through_the_window(pgid, *proc):
+                    """The lane's read of the group for a stop proof. Where the end has the controller asked, the
+                    proof ahead of it passes at its window's last poll: each read before that one names the
+                    leader as running, and that one waits for the stopped group to read so. Every other proof
+                    reads the leader as running throughout."""
+                    if not reads:
+                        return group_running(pgid, *proc)
+                    reads[-1] += 1
+                    if len(reads) > 1 or number in (2, 4) or reads[-1] < window:
+                        return [pgid]
+                    limit = time.monotonic() + HANG
+                    while (found := group_running(pgid, *proc)) and time.monotonic() < limit:
+                        time.sleep(0.01)
+                    return found
+
+                class Unreaped:
+                    """The case's leader as `stop_group` waits for it: a wait takes its whole timeout of the lane's
+                    clock and finds the leader alive."""
+
+                    def __init__(self, process):
+                        self.process = process
+
+                    def __getattr__(self, name):
+                        return getattr(self.process, name)
+
+                    def wait(self, timeout):
+                        lane.time.moved += timeout
+                        raise subprocess.TimeoutExpired(self.process.args, timeout)
+
+                class Asked(subprocess.Popen):
+                    """The lane's `Popen`. The wait for the controller's answer takes the controller's whole
+                    window of the lane's clock: the answer comes at the window's last moment, or, in the second
+                    end, not within it."""
+
+                    def communicate(self, input=None, timeout=None):
+                        if timeout is not None and self.args[0] == str(controller):
+                            lane.time.moved += timeout
+                            if number == 1:
+                                raise subprocess.TimeoutExpired(self.args, timeout)
+                        return super().communicate(input)
+
+                class Subprocess:
+                    """The lane's `subprocess`, with `Asked` as its `Popen`."""
+                    Popen = Asked
+
+                    def __getattr__(self, name):
+                        return getattr(subprocess, name)
+
+                def mark_custody(supervisor, pgid, entry, *custody):
+                    if began:
+                        marked.append(lane.time.moved - began[0])
+                    return mark(supervisor, pgid, entry, *custody)
+
+                class Kernel:
+                    """The lane's `os`, with `signal_group` as its `killpg`."""
+                    killpg = staticmethod(signal_group)
+
+                    def __getattr__(self, name):
+                        return getattr(os, name)
+
+                lane.read, lane.Lane.mark_custody = read_behind_the_helper, mark_custody
+                lane.group_running, lane.subprocess = running_through_the_window, Subprocess()
+                lane.os = lane.reproducer.os = Kernel()
+                lane.reproducer.stop_group = lambda process: stop_group(Unreaped(process))
+                code, out, err = self.run_in_process(lane, lambda: None, f"close-{number}", "spdk-volume", "owner",
+                                                     *(["--controller", str(controller)] if named else []))
+                markers = sorted(path.name for path in custody.glob("*.json"))
+                self.kill_held()
+                section, _ = self.receipt(err)
+                case = section["cases"][0]
+                self.assertEqual((code, len(markers), case["exit"], case["stop"]), (4, 1, None, "deadline"),
+                                 out + err + json.dumps(case))
+                answer = ("exit 0: contained " + OUTCOME, f"no answer within {lane.CONTROLLER_SECONDS} s",
+                          "not asked: the group had not stopped", "no controller",
+                          "not asked: the group had not stopped")[number]
+                self.assertEqual(case["containment"]["answer"], answer, json.dumps(case))
+                self.assertIn("after the SIGKILL of their acknowledged containment" if number == 0
+                              else "still ran after SIGSTOP", case["custody"])
+                parts = (lane.STOP_SECONDS + lane.CONTROLLER_SECONDS + lane.KILL_SECONDS,
+                         lane.STOP_SECONDS + lane.CONTROLLER_SECONDS + lane.STOP_SECONDS,
+                         lane.STOP_SECONDS + lane.STOP_SECONDS, lane.STOP_SECONDS + lane.STOP_SECONDS,
+                         lane.STOP_SECONDS + lane.STOP_SECONDS)[number]
+                taken, spare = marked[-1], 3 * lane.POLL
+                self.assertAlmostEqual(taken, parts, delta=spare,
+                                       msg="the seconds of the close are the sum of its parts' windows")
+                # The bound of the lane that can take this end: a sweep's lane runs with a controller, and the
+                # lane the FIS controller starts runs with none.
+                charged = {
+                    "role_seconds": lane.role_seconds(profile, "owner") - lane.OBSERVER_SECONDS
+                    - lane.readiness_wait(profile, "owner") - declared["deadline"] - declared["grace"]
+                    - lane.OBSERVER_OPERATIONS * lane.OBSERVER_SECONDS,
+                } if named else {
+                    "close_seconds": fis.close_seconds({"lane": {"profile": "spdk-volume", "role": "owner"}},
+                                                       self.write_manifest()) - declared["grace"],
+                }
+                short = {bound: seconds for bound, seconds in charged.items() if taken > seconds + spare}
+                self.assertEqual(short, {}, f"the close took {taken:.2f} s behind the grace, past what these bounds "
+                                            f"charge a case there")
+
+    def test_a_stop_proof_leaves_out_a_member_the_kernel_dumps_and_the_custody_line_names_the_dump(self):
+        """The kernel holds a process that died by a core-dumping signal until its core is written. For that span
+        the process runs none of its own code, the kernel drops a SIGSTOP for it, its tasks read as sleeping and
+        its status reads `CoreDumping: 1`. A stop proof judges the members that can still run, so it leaves that
+        process out: it passes at the read that finds every other member stopped. The record names the dump in
+        its `stopped` line and, where the group is left, in its custody line. A lane that counted the dumping
+        member as running would poll for the proof's whole window, twice where `hold` repeats the proof, ask no
+        controller, and report a member that ran on behind a SIGSTOP.
+
+        The case hangs past its deadline with a helper in its group, and the helper stands in for the dumping
+        member. The test gives the lane the helper's status with `CoreDumping: 1`, and the lane's `os` drops a
+        SIGSTOP to the group for the helper and gives it to each other member, as the kernel does. The helper
+        sleeps, so its tasks read `S` at each read of a proof, which the test records. In the first end no
+        controller is named, and the group is left with its marker. In the second the controller acknowledges,
+        and the lane kills the group. In the third the helper takes no stop and its status is its own, which
+        reads no dump: that member can run again, so the proof runs its whole window and the record says that the
+        member ran on. In the fourth the helper's status reads the dump and the lane reads one task of the helper
+        in an uninterruptible wait (`D`), as a thread the kernel has not yet parked for the dump reads inside a
+        device's operation: the flag alone leaves no member out, so each proof runs its whole window, the
+        controller, though named, is not asked, and the custody line names the member as running and its dump.
+
+        The test makes the order of events and counts the lane's reads of the group in each proof; no clock
+        decides. It holds the lane's first read of the case's output until the fake has recorded its helper, and
+        then moves the lane's clock past the deadline. The stand-in for the SIGSTOP returns once each member it
+        stopped reads as stopped, so a proof that leaves the helper out passes at its first read. From the first
+        SIGSTOP the lane's clock stands still but for the lane's sleeps, each of which moves it by its seconds and
+        takes none, so a proof that waits for the helper makes the reads of its whole window, one a poll, at any
+        load of the host.
+
+        `HANG` bounds the wait for the helper's record and for a stopped member to read so."""
+        controller = self.state / "controller-ack"
+        controller.write_text(f'#!/bin/sh\necho "contained {OUTCOME}"\n')
+        controller.chmod(0o755)
+        # The lane reads the output of a role that declares a readiness line.
+        self.manifest["profiles"]["spdk-volume"]["roles"]["owner"].update(ready="owner serving until")
+        declared = self.manifest["profiles"]["spdk-volume"]["roles"]["owner"]["cases"][0]
+        helper, custody = self.state / f"{OUTCOME}.grandchild", self.state / "custody"
+        self.plan({OUTCOME: {"outcome": "hang"}})
+        ends = (("the kernel dumps the helper and no controller is named", True, False, False),
+                ("the kernel dumps the helper and the controller acknowledges", True, True, False),
+                ("the helper takes no stop and reads no dump", False, False, False),
+                ("the kernel dumps the helper while a task of it still works", True, False, True))
+        for number, (end, dumps, acknowledged, works) in enumerate(ends):
+            with self.subTest(end):
+                helper.unlink(missing_ok=True)
+                shutil.rmtree(custody, ignore_errors=True)
+                declared.update(deadline=2 * HANG, closes_on_sigterm=False)
+                lane, member, proofs = lane_module(), [], []
+                read, group_running, stat_fields = lane.read, lane.group_running, lane.stat_fields
+
+                class Counted(Clock):
+                    """The moved clock. From the first SIGSTOP it stands still but for the seconds the lane's
+                    sleeps move it by, and a sleep takes its seconds and no time."""
+                    frozen = None
+
+                    def monotonic(self):
+                        return (time.monotonic() if self.frozen is None else self.frozen) + self.moved
+
+                    def sleep(self, seconds):
+                        if self.frozen is None:
+                            time.sleep(seconds)
+                        else:
+                            self.moved += seconds
+
+                lane.time = Counted()
+
+                def groups(pid):
+                    """The process group and the session of `pid`, or None for a process that is gone."""
+                    try:
+                        return Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[2:4]
+                    except OSError:
+                        return None
+
+                def read_of_the_helper(path):
+                    if Path(path).name == f"{lane.artifact_name(OUTCOME)}.stdout" and not member:
+                        limit = time.monotonic() + HANG
+                        while not helper.exists() and time.monotonic() < limit:
+                            time.sleep(0.01)
+                        member.append(int(helper.read_text()))
+                        lane.time.moved = 2 * HANG
+                    text = read(path)
+                    if text is None or not dumps or not member or Path(path) != Path("/proc", str(member[0]), "status"):
+                        return text
+                    return "\n".join([line for line in text.splitlines() if not line.startswith("CoreDumping:")]
+                                     + ["CoreDumping:\t1"])
+
+                def fields_of_a_working_task(path):
+                    """The lane's read of a stat file. In the end whose helper still works, each task of the
+                    helper reads as in an uninterruptible wait."""
+                    fields = stat_fields(path)
+                    if fields and works and member and path.parent.parent == Path("/proc", str(member[0]), "task"):
+                        return ["D", *fields[1:]]
+                    return fields
+
+                def stop_group(pgid, signum):
+                    """The kernel's `killpg`, but for a SIGSTOP to the helper's group: the helper takes none, as a
+                    process the kernel dumps takes none, and each other member takes it. Returns once each of
+                    those reads as stopped, since the signal is queued for a member and may not show yet. A
+                    SIGKILL to that group returns once no member is left, for the same reason: the lane's clock
+                    gives the kernel no time behind the first SIGSTOP."""
+                    if not member or groups(member[0]) != [str(pgid), str(pgid)]:
+                        return os.killpg(pgid, signum)
+                    if signum == signal.SIGKILL:
+                        os.killpg(pgid, signum)
+                        limit = time.monotonic() + HANG
+                        while lane.group_members(pgid) and time.monotonic() < limit:
+                            time.sleep(0.01)
+                        return None
+                    if signum != signal.SIGSTOP:
+                        return os.killpg(pgid, signum)
+                    if not proofs:
+                        lane.time.frozen = time.monotonic()
+                    proofs.append([])
+                    others = [pid for pid in lane.group_members(pgid) if pid != member[0]]
+                    for pid in others:
+                        # Each is a member of the group the lane made for the case it started in this process.
+                        self.assertGreater(pid, 1)
+                        self.assertEqual(groups(pid), [str(pgid), str(pgid)])
+                        os.kill(pid, signal.SIGSTOP)
+                    limit = time.monotonic() + HANG
+                    while any(state(pid) != "T" for pid in others) and time.monotonic() < limit:
+                        time.sleep(0.01)
+                    return None
+
+                def running_counted(pgid, *proc):
+                    """The lane's read of the group, recorded for the proof it belongs to with the states of the
+                    helper's tasks at the read."""
+                    if proofs:
+                        with contextlib.suppress(OSError):
+                            proofs[-1].append(sorted(state(f"{member[0]}/task/{task}")
+                                                     for task in os.listdir(f"/proc/{member[0]}/task")))
+                    return group_running(pgid, *proc)
+
+                class Kernel:
+                    """The lane's `os`, with `stop_group` as its `killpg`."""
+                    killpg = staticmethod(stop_group)
+
+                    def __getattr__(self, name):
+                        return getattr(os, name)
+
+                lane.read, lane.group_running, lane.os = read_of_the_helper, running_counted, Kernel()
+                lane.stat_fields = fields_of_a_working_task
+                code, out, err = self.run_in_process(lane, lambda: None, f"dumped-{number}", "spdk-volume", "owner",
+                                                     *(("--controller", str(controller)) if acknowledged or works
+                                                       else ()))
+                group = (groups(member[0]) or [None])[0]
+                markers = {path.name: json.loads(path.read_text())["custody"] for path in custody.glob("*.json")}
+                leader = state(group) if group else None
+                self.kill_held()
+                section, _ = self.receipt(err)
+                case = section["cases"][0]
+                found = ([len(reads) for reads in proofs], case["stopped"], case.get("custody"))
+                asleep = all(states == ["S"] for reads in proofs for states in reads)
+                self.assertEqual((case["exit"], case["stop"]), (None, "deadline"), out + err + json.dumps(case))
+                if works:
+                    window = int(lane.STOP_SECONDS / lane.POLL)
+                    self.assertEqual((found[1:], case["containment"]["answer"]),
+                                     ((f"members [{member[0]}] still running {lane.STOP_SECONDS} s after SIGSTOP",
+                                       f"unknown: members [{member[0]}] of process group {group} still ran after "
+                                       f"SIGSTOP; the kernel still dumps the core of members [{member[0]}] of "
+                                       f"process group {group}, which keep their memory until the dump ends; the "
+                                       f"group is left for an operator"),
+                                      "not asked: the group had not stopped"), out + err + json.dumps(case))
+                    self.assertEqual((len(found[0]), [reads >= window for reads in found[0]]), (2, [True, True]),
+                                     f"a proof over a dumping member with a working task makes its window's "
+                                     f"{window} reads: {found[0]}")
+                elif not dumps:
+                    window = int(lane.STOP_SECONDS / lane.POLL)
+                    self.assertEqual((found[1:], case["containment"]["answer"]),
+                                     ((f"members [{member[0]}] still running {lane.STOP_SECONDS} s after SIGSTOP",
+                                       f"unknown: members [{member[0]}] of process group {group} still ran after "
+                                       f"SIGSTOP; the group is left for an operator"),
+                                      "not asked: the group had not stopped"), out + err + json.dumps(case))
+                    self.assertEqual((len(found[0]), [reads >= window for reads in found[0]]), (2, [True, True]),
+                                     f"a proof over a member that can run again makes its window's {window} reads: "
+                                     f"{found[0]}")
+                elif acknowledged:
+                    self.assertEqual(found, ([1], f"every member but [{member[0]}], whose core the kernel still dumps, "
+                                                  f"stopped before the controller was asked", None),
+                                     out + err + json.dumps(case))
+                    self.assertTrue(case["containment"]["acknowledged"], json.dumps(case))
+                    self.assertEqual((code, markers), (1, {}), "the killed group took its marker with it")
+                else:
+                    left = (f"unknown: the kernel still dumps the core of members [{member[0]}] of process group "
+                            f"{group}, which keep their memory until the dump ends; the group is left for an operator")
+                    self.assertEqual(found, ([1, 1], f"every member but [{member[0]}], whose core the kernel still "
+                                                     f"dumps, stopped before the controller was asked", left),
+                                     out + err + json.dumps(case))
+                    self.assertEqual(case["containment"]["answer"], "no controller")
+                if not acknowledged:
+                    self.assertEqual((code, markers, leader), (4, {f"{group}.json": case["custody"]}, "T"),
+                                     "the group is left with its marker, its other member stopped")
+                self.assertTrue(asleep, f"each task of the helper read as sleeping at each read of a proof: {proofs}")
 
     def test_a_held_group_ends_the_role_before_its_next_case(self):
         """The role's first case is stopped at its deadline and held, so the role runs no further case. The deadline
@@ -4134,12 +4610,19 @@ class Lane(unittest.TestCase):
         code, out, _ = self.lane("sweep", "--budget-seconds", str(without_stop))
         self.assertEqual(code, 2, out)
         self.assertIn(f"past the {without_stop} s budget", out,
-                      "the stop proof and its repeat in hold count: a budget that omits them is refused")
-        without_observer = without_stop + 2 * lane.STOP_SECONDS
+                      "the stop proof and the kill behind the controller's answer count: a budget that omits them is "
+                      "refused")
+        without_observer = without_stop + lane.STOP_SECONDS + lane.KILL_SECONDS
         code, out, _ = self.lane("sweep", "--budget-seconds", str(without_observer))
         self.assertEqual(code, 2, out)
         self.assertIn(f"past the {without_observer} s budget", out,
                       "the observer lock waits count: a budget that omits them is refused")
+        # The whole sum for the client's one case: its readiness wait, which is the owner's deadline and observer
+        # waits, its deadline and grace, the three parts of its close, its observer waits and the role's end event.
+        observer = lane.OBSERVER_OPERATIONS * lane.OBSERVER_SECONDS
+        needed = (1 + observer) + 1 + 1 + lane.STOP_SECONDS + lane.CONTROLLER_SECONDS + lane.KILL_SECONDS \
+            + observer + lane.OBSERVER_SECONDS
+        self.assertIn(f"need up to {needed} s", out, "a case is charged the sum of what its close path can take")
         self.env.update(KESTRIKE_HARDWARE_ROLES="spdk-volume/owner spdk-volume-stop/owner")
         self.manifest["profiles"]["spdk-volume"]["roles"]["owner"]["cases"][0].update(deadline=1, grace=1)
         self.plan({OUTCOME: {"outcome": "stubborn"}})
