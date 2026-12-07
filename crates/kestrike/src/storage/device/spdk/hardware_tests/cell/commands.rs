@@ -50,7 +50,7 @@ const PASSED: [&str; 10] = [
     "KEYS",
 ];
 
-type Var<'v> = &'v dyn Fn(&str) -> Option<std::ffi::OsString>;
+pub(crate) type Var<'v> = &'v dyn Fn(&str) -> Option<std::ffi::OsString>;
 pub(crate) type Publish<'p> = &'p mut dyn FnMut(&Path, &str, &[u8]) -> std::io::Result<()>;
 
 fn usage(why: &str) -> i32 {
@@ -1082,6 +1082,7 @@ fn tenure(
         arena: &arena,
         registration: None,
         authorities,
+        pair: crate::storage::gate_fixture::own(),
         records: None,
         failed: None,
         serial: serial.to_owned(),
@@ -1890,7 +1891,7 @@ pub(crate) fn patterned(exercise: &Exercise, workload: &[u8]) -> Result<(String,
     }
 }
 
-fn fill_command(var: Var<'_>) -> i32 {
+pub(crate) fn fill_command(var: Var<'_>) -> i32 {
     fill_as(var, (0, (own_euid(), &Host::system())), remote)
 }
 
@@ -2064,7 +2065,7 @@ pub(crate) struct Seen {
     pub(crate) host_time: bool,
 }
 
-fn check_command(var: Var<'_>) -> i32 {
+pub(crate) fn check_command(var: Var<'_>) -> i32 {
     let mut out = std::io::stdout().lock();
     let caller = (own_euid(), &Host::system());
     check_as(
@@ -2221,7 +2222,8 @@ pub(crate) fn checked<C: Call>(
     }
 }
 
-fn run(command: fn(Var<'_>) -> i32) -> ! {
+/// If `limits_as_errors` or `children_awaited` fails to set its signal disposition, `run` exits with the usage status. Otherwise, `run` passes `command` a lookup for process environment variables and exits with the status `command` returns.
+pub(crate) fn run(command: fn(Var<'_>) -> i32) -> ! {
     let status = match limits_as_errors().and_then(|()| children_awaited()) {
         Ok(()) => command(&|name| std::env::var_os(name)),
         Err(reason) => usage(&reason),
