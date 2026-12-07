@@ -561,7 +561,8 @@ fn a_newer_link_or_a_newer_file_behind_a_link_leaves_the_record_unused() {
 /// record's, and `check` refuses the leaf with the top given as `alias` from the scratch
 /// directory or as that link's absolute path. With the top given as the
 /// empty string and as `.` from the top itself, `check` refuses the leaf under a record of
-/// relative paths.
+/// relative paths, and reads that record stale once it also lists `out.rs`, a link in the top
+/// with the record's time to a newer file outside the top.
 #[test]
 fn a_relative_or_an_empty_top_reads_the_record_as_the_top_s_own_path_does() {
     let tree = Tree::new("record-tops", "live/leaf.rs", false, TRANSCRIBER);
@@ -583,13 +584,22 @@ fn a_relative_or_an_empty_top_reads_the_record_as_the_top_s_own_path_does() {
         assert_eq!((run.status.code(), printed), (Some(1), expected.clone()));
     }
     let listed: Vec<&str> = all.iter().map(String::as_str).collect();
-    tree.build(&listed);
+    written(&tree.scratch.0.join("outside/out.rs"), "", built(1));
+    linked("../outside/out.rs", &tree.top.join("out.rs"), built(0));
     let given = format!("../{RECORD}");
-    let expected = printed(&report(&[&tree.refuted()], &excluded, None, Some(&given)));
-    for top in ["", "."] {
-        let run = tool(Path::new(top), &["check", "--record", &given], &tree.top);
-        let printed = String::from_utf8(run.stdout).expect("UTF-8");
-        assert_eq!((run.status.code(), printed), (Some(1), expected.clone()));
+    let line = format!(
+        "{given}: stale and not used, since out.rs is newer than the record or cannot be inspected"
+    );
+    let used = printed(&report(&[&tree.refuted()], &excluded, None, Some(&given)));
+    let unused = printed(&report(&[], &excluded, None, Some(&line)));
+    for (also, code, expected) in [(None, 1, used), (Some("out.rs"), 0, unused)] {
+        let listed: Vec<&str> = listed.iter().copied().chain(also).collect();
+        tree.build(&listed);
+        for top in ["", "."] {
+            let run = tool(Path::new(top), &["check", "--record", &given], &tree.top);
+            let printed = String::from_utf8(run.stdout).expect("UTF-8");
+            assert_eq!((run.status.code(), printed), (Some(code), expected.clone()));
+        }
     }
 }
 

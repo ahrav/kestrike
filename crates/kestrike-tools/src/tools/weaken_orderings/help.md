@@ -692,8 +692,9 @@ path has no place, `check` takes the
 longest leading part of the path that has one, and inspects the path
 where that part stands under the top's place or where the names behind
 it, each `..` then taken by name, lead under it. Such a path is also
-inspected where it passes a link with a later modification time than
-FILE's whose directory stands under the top's place. No other path is
+inspected where it passes a link whose own modification time is later
+than FILE's, or cannot be read, and whose directory stands under the
+top's place. No other path is
 inspected, though `check` asks the status of each leading part of every
 listed path, so names and link targets outside the checkout are looked
 up. An inspected path the
@@ -715,8 +716,9 @@ directory of the path and a link inside another link's target each
 count, up to the 40 links the kernel follows for one path. `check`
 learns the links from the kernel: it asks the status of each leading
 part of the path as listed, from the first name to the whole path,
-without following that part's last name, and asks the same of a link's
-target from the link's directory, so the kernel resolves every name,
+without following that part's last name, and reads a link's target in
+the link's place, from the link's directory, so the kernel resolves
+every name,
 each `..` among them. A relative path is asked from the top as its
 caller gave it, and so is an absolute path spelled under that top; every
 other absolute path and an absolute link target are asked from `/`. A
@@ -724,7 +726,9 @@ link in the top's own path is therefore the caller's and is not held
 behind a path listed under the top, and it is held where an absolute
 link target or another absolute path passes it. The record is also
 stale where the kernel refuses a leading part of an inspected path its
-status or a link its target, where the path passes more than 40 links,
+status or a link its target, a directory outside the checkout that can
+no longer be searched included where the names behind it lead back
+under the top, where the path passes more than 40 links,
 and where the C library's `realpath` gives the top no place. A
 stale record is not used: the
 check gives the classification's answer, and the report names the first

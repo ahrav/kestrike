@@ -675,7 +675,11 @@ fn a_path_whose_text_leaves_the_top_is_read_where_the_kernel_places_it() {
 /// beside the top and reads the top's `input.rs`. With `side` removed the record is stale, with
 /// `input.rs` present and with it removed: the kernel places the path's prefix above the top,
 /// and the names behind that prefix lead to the top's `input.rs` by their text.
-/// `d/../../../gone/input.rs` leads outside the top and leaves the record fresh. With `d` made
+/// `d/../../../gone/input.rs` leads outside the top and leaves the record fresh, and so does
+/// `d/../../../top/far/x.rs`, where `far` is a link in the top to a missing directory outside
+/// it. `ext` is a link above the top whose target passes the top's `under` and a `..`: the
+/// record is fresh while `under` is a directory and stale once `under` is a regular file. With
+/// `d` made
 /// anew as a link to `sub`, `d/../../input.rs` resolves above the top: the record is stale
 /// while the link's own time is later than the record's and fresh once the link has the
 /// record's modification time. With `d` a regular file the kernel cannot traverse `d` to
@@ -697,6 +701,14 @@ fn a_path_the_kernel_no_longer_follows_into_the_top_makes_the_record_stale() {
     assert_eq!(answer(&top, &top, through), "stale");
     assert_eq!(answer(&top, &top, "d/../../../gone/input.rs"), "fresh");
     written(&top.join("input.rs"), b"", built(0));
+    linked("../../outside/gone", &top.join("far"));
+    assert_eq!(answer(&top, &top, "d/../../../top/far/x.rs"), "fresh");
+    fs::create_dir(top.join("under")).expect("made");
+    linked(top.join("under/../input.rs"), &top.with_file_name("ext"));
+    assert_eq!(answer(&top, &top, "../ext"), "fresh");
+    fs::remove_dir(top.join("under")).expect("removed");
+    written(&top.join("under"), b"", built(0));
+    assert_eq!(answer(&top, &top, "../ext"), "stale");
     assert_eq!(answer(&top, &top, "d/../../input.rs"), "fresh");
     fs::remove_file(&d).expect("removed");
     symlink("sub", &d).expect("linked");
@@ -835,14 +847,14 @@ fn the_walk_stops_at_the_prefix_the_kernel_refuses() {
     ];
     for listed in whole {
         let walk = walked(&alias, listed, &top, later);
-        let ran = walk.stopped.is_none() && !walk.stale && !walk.held;
-        assert!(ran, "{}: {:?}", listed.display(), walk.stopped);
+        let ran = walk.rest.is_none() && !walk.stale && !walk.held;
+        assert!(ran, "{}: {:?}", listed.display(), walk.spelled);
         assert!(fs::canonicalize(alias.join(listed)).is_ok(), "{listed:?}");
     }
     let chain = walked(&top, Path::new("l39"), &top, later);
-    assert!(chain.stopped.is_none() && fs::metadata(top.join("l39")).is_ok());
+    assert!(chain.rest.is_none() && fs::metadata(top.join("l39")).is_ok());
     let chain = walked(&alias, Path::new("l39"), &top, later);
-    assert!(chain.stopped.is_none() && fs::metadata(alias.join("l39")).is_err());
+    assert!(chain.rest.is_none() && fs::metadata(alias.join("l39")).is_err());
     let earlier = built(0) - Duration::from_secs(60);
     let inner = walked(&top, Path::new("d"), &top, earlier);
     let outer = walked(Path::new("/"), &alias.join("input.rs"), &top, earlier);
@@ -852,23 +864,23 @@ fn the_walk_stops_at_the_prefix_the_kernel_refuses() {
     let closed = fs::metadata(top.join("closed/x.rs")).is_err();
     let long = "n".repeat(256);
     let refused = [
-        ("d/../../gone.rs", Some("d/../../gone.rs")),
+        ("d/../../gone.rs", Some("sub/deep/../../gone.rs")),
         ("gone/input.rs", Some("gone")),
         ("gone/../input.rs", Some("gone")),
         ("input.rs/x", Some("input.rs/x")),
         ("input.rs/..", Some("input.rs/..")),
         ("loop", Some("loop")),
-        ("dangling", Some("dangling")),
+        ("dangling", Some("nowhere")),
         (long.as_str(), Some(long.as_str())),
         ("closed/x.rs", closed.then_some("closed/x.rs")),
         ("closed/..", closed.then_some("closed/..")),
-        ("l40", Some("l40")),
+        ("l40", Some("l0")),
         ("input.rs/", None),
     ];
     let answers = refused.map(|(listed, _)| {
         let walk = walked(&top, Path::new(listed), &top, later);
         (
-            walk.stopped,
+            walk.rest.is_some().then_some(walk.spelled),
             walk.stale,
             fs::metadata(top.join(listed)).is_ok(),
         )
