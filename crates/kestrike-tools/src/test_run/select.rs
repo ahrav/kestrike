@@ -28,8 +28,8 @@ use crate::text::{Text, text};
 pub fn select(run: &mut Run<'_>, executable: &Path) -> Result<bool, Stop> {
     let test = run.request().test.clone();
     let root = package_root(run, "select")?;
-    let id = test
-        .to_os()
+    let program = spelling(run, executable);
+    test.to_os()
         .ok_or_else(|| Stop::Fault(text!("select: the test ID holds a surrogate")))?;
     let wanted = text!(test, ": test");
     let mut counts = [0; 2];
@@ -37,22 +37,14 @@ pub fn select(run: &mut Run<'_>, executable: &Path) -> Result<bool, Stop> {
         .iter_mut()
         .zip([("list", None), ("list-ignored", Some("--ignored"))])
     {
-        let mut argv: Vec<OsString> = [
-            executable.as_os_str(),
-            "--list".as_ref(),
-            "--exact".as_ref(),
-        ]
-        .map(OsString::from)
-        .into();
-        argv.extend(flag.map(OsString::from));
-        argv.push(id.clone());
+        let mut words: Vec<Text> = ["--list", "--exact"].map(Text::from).into();
+        words.insert(0, program.clone());
+        words.extend(flag.map(Text::from));
+        words.push(test.clone());
+        let argv: Vec<OsString> = words.iter().map(encoded).collect();
         let (status, out) = within(run, name, &argv, &root, None)?;
         let status = status.expect("a wait with no limit ends with a status");
         if status != 0 {
-            let mut words: Vec<Text> = argv.iter().map(|word| Text::from_os(word)).collect();
-            if let Some(last) = words.last_mut() {
-                *last = test.clone();
-            }
             return Err(Stop::refused(
                 REJECTED,
                 text!(Text::join(" ", &words), " exited ", status),
@@ -86,6 +78,26 @@ fn counted(output: &Text, wanted: &Text) -> usize {
         .line_ranges()
         .filter(|range| bytes[range.clone()] == *wanted.as_bytes())
         .count()
+}
+
+/// `spelling` is the record's `executable.path` where that text encodes to `executable`, the build's
+/// own spelling of the path, and the decoding of `executable` otherwise.
+pub(super) fn spelling(run: &Run<'_>, executable: &Path) -> Text {
+    let recorded = match run.record().get("executable") {
+        Some(Value::Object(named)) => match named.get("path") {
+            Some(Value::String(path)) => Some(path),
+            _ => None,
+        },
+        _ => None,
+    };
+    recorded
+        .filter(|path| path.to_os().as_deref() == Some(executable.as_os_str()))
+        .cloned()
+        .unwrap_or_else(|| Text::from_os(executable.as_os_str()))
+}
+
+pub(super) fn encoded(word: &Text) -> OsString {
+    word.to_os().expect("a spelled word encodes")
 }
 
 /// `package_root` returns a fault that names `step` where the run has no directory or no package

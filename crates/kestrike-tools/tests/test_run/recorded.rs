@@ -7,7 +7,6 @@
 //! stand-ins replay the output bytes recorded for that row. The test holds the library to the row's
 //! outcomes, bytes, name and files.
 
-use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -24,6 +23,7 @@ use kestrike_tools::text::Text;
 
 use super::fixture::{self, FALLBACK, State};
 use super::standins::raw;
+use super::support::{names_in, spelled, wanted};
 use crate::restart::{Start, bounded, started_again};
 
 const LIMITED: &str = "TEST_RUN_LIMITED_STATE";
@@ -162,34 +162,6 @@ pub(super) fn bounded_step(
     outcome
 }
 
-fn wanted(state: &State, outcome: &Value) -> Result<Option<PathBuf>, Stop> {
-    if matches!(outcome, Value::String(text) if *text == "ok") {
-        return Ok(None);
-    }
-    let outcome = object(Some(outcome));
-    if let Some(path) = outcome.get("returned") {
-        return Ok(Some(PathBuf::from(state.marked(&string(Some(path))))));
-    }
-    if let Some(fault) = outcome.get("fault") {
-        return Err(Stop::Fault(Text::from(state.marked(&string(Some(fault))))));
-    }
-    match (outcome.get("code"), outcome.get("reason")) {
-        (Some(Value::Integer(code)), Some(reason)) => Err(Stop::Refused {
-            code: code.to_string().parse().expect("a code fits i32"),
-            reason: Text::from(state.marked(&string(Some(reason)))),
-        }),
-        _ => panic!("the outcome {outcome:?} needs the library's outcome"),
-    }
-}
-
-/// `spelled` borrows the returned path as `&OsStr`. `PathBuf` equality treats a repeated separator as
-/// one, and `OsStr` equality compares the bytes.
-fn spelled(outcome: &Result<Option<PathBuf>, Stop>) -> Result<Option<&OsStr>, &Stop> {
-    outcome
-        .as_ref()
-        .map(|path| path.as_deref().map(Path::as_os_str))
-}
-
 pub(super) fn artifact(run: &Run<'_>) -> Option<String> {
     let path = run.dir()?.join("artifact.json");
     let bytes = fs::read(&path).ok()?;
@@ -212,21 +184,6 @@ fn replaced(state: &State, library: Option<&Value>, after: &Value) -> Option<Str
         }
     }
     Some(text)
-}
-
-fn names_in(directory: &Path) -> Vec<String> {
-    let mut names: Vec<String> = fs::read_dir(directory)
-        .expect("the run directory lists")
-        .map(|entry| {
-            entry
-                .expect("the run directory lists")
-                .file_name()
-                .into_string()
-                .expect("a name is UTF-8")
-        })
-        .collect();
-    names.sort();
-    names
 }
 
 fn replayed(row: &Object, state: &State) {

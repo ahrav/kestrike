@@ -1,0 +1,540 @@
+//! Each row of `command_recorded.json` holds starts of `scripts/reproduce-test.py`: the arguments, the
+//! variables a start adds, the signal a case sends once the attempt hangs, and the exit, both streams and
+//! the run directory's files, with the bytes each child wrote. The member `recorded` names the
+//! commit, the interpreter's release, the blob of each file the recorder loaded, the recorder's text and
+//! the host's `uname` and `cpu`. A run's `library` member specifies the tool's substitutions for the
+//! script: pairs of texts that replace recorded ones, and a `run` recorded from another start whose
+//! outcome the tool gives for the row's own arguments. A run's `locked` member holds the pair that puts
+//! `--locked` in the record's build command, which the tool's two Cargo starts take.
+//!
+//! Each row runs in a state of its own: the stand-ins of [`super::standins`] play Cargo and `rustc`, and
+//! [`super::attempts`] simulates each test executable. The case calls [`reproduce`] with two writers
+//! and compares the tool's results with the row: exit status, both streams and the run directory's
+//! names and bytes, with the clock members of each attempt's entry read as `<clock>`.
+
+use std::cell::Cell;
+use std::fs;
+use std::path::Path;
+use std::sync::LazyLock;
+use std::thread;
+
+use kestrike_tools::json::{self, Object, Value};
+use kestrike_tools::process::Interrupt;
+use kestrike_tools::test_run::{Process, reproduce};
+use kestrike_tools::text::Text;
+use sha2::{Digest, Sha256};
+
+use super::attempts::{GRANDCHILD, STATE, wrapper};
+use super::fixture::{self, FALLBACK, State};
+use super::recorded::{array, object, string};
+use super::standins::raw;
+use super::support::{Carried, ends, names_in, watched_by};
+use crate::restart::executable;
+
+static DOCUMENT: LazyLock<Object> = LazyLock::new(|| {
+    let text = include_str!("../../src/test_run/command_recorded.json");
+    match json::parse(text).expect("the document is JSON") {
+        Value::Object(document) => document,
+        other => panic!("the document is an object, not {other:?}"),
+    }
+});
+
+/// The [`super::attempts`] role and its grandchild carry the state's path in these variables.
+const ATTEMPTS: Carried = Carried {
+    leader: STATE,
+    grandchild: GRANDCHILD,
+};
+
+/// Recorded builds use these names for test executables.
+const EXECUTABLES: [&str; 4] = ["kestrike", "store_history", "other_suite", "\u{e9}"];
+
+fn recorded() -> &'static Object {
+    object(DOCUMENT.get("recorded"))
+}
+
+fn rows() -> impl Iterator<Item = &'static Object> {
+    array(DOCUMENT.get("rows"))
+        .iter()
+        .map(|row| object(Some(row)))
+}
+
+fn row_named(name: &str) -> &'static Object {
+    rows()
+        .find(|row| string(row.get("name")) == name)
+        .unwrap_or_else(|| panic!("the row {name} is recorded"))
+}
+
+fn words(value: Option<&Value>) -> Vec<String> {
+    array(value).iter().map(|word| string(Some(word))).collect()
+}
+
+fn state_of(row: &Object) -> (State, String) {
+    let state = State::new(row, &[]);
+    fs::create_dir(state.path.join("attempt-starts")).expect("the starts directory is made");
+    let text = wrapper(&state.path);
+    for name in EXECUTABLES {
+        executable(&state.path.join(name), &text);
+    }
+    let digest: String = Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    (state, digest)
+}
+
+/// `Expected` derives the expected output from `library.run` when present and from the supplied run
+/// otherwise; `digest` holds the wrapper's SHA-256.
+struct Expected<'a> {
+    state: &'a State,
+    source: &'a Object,
+    pairs: Vec<(String, String)>,
+    locked: Vec<(String, String)>,
+    digest: &'a str,
+}
+
+fn pairs(state: &State, value: Option<&Value>) -> Vec<(String, String)> {
+    let Some(value) = value else {
+        return Vec::new();
+    };
+    array(Some(value))
+        .iter()
+        .map(|pair| match array(Some(pair)) {
+            [from, to] => (
+                state.marked(&string(Some(from))),
+                state.marked(&string(Some(to))),
+            ),
+            other => panic!("a replacement is a pair, not {other:?}"),
+        })
+        .collect()
+}
+
+impl<'a> Expected<'a> {
+    fn of(state: &'a State, run: &'a Object, digest: &'a str) -> Self {
+        let library = run.get("library").map(|library| object(Some(library)));
+        let source = library
+            .and_then(|library| library.get("run"))
+            .map_or(run, |twin| object(Some(twin)));
+        Self {
+            state,
+            source,
+            pairs: pairs(state, library.and_then(|library| library.get("replace"))),
+            locked: pairs(state, source.get("locked")),
+            digest,
+        }
+    }
+
+    fn text(&self, recorded: &str, locked: bool) -> String {
+        let mut text = self.state.marked(recorded);
+        let applied = self.locked.iter().filter(|_| locked);
+        for (from, to) in self.pairs.iter().chain(applied) {
+            text = text.replace(from, to);
+        }
+        text.replace("<executable-sha256>", self.digest)
+    }
+
+    fn member(&self, key: &str) -> String {
+        self.text(&string(self.source.get(key)), true)
+    }
+
+    fn exit(&self) -> u8 {
+        match self.source.get("exit") {
+            Some(Value::Integer(code)) => code.to_string().parse().expect("an exit is a byte"),
+            other => panic!("an exit is an integer, not {other:?}"),
+        }
+    }
+
+    fn bytes(&self, value: &Value) -> Vec<u8> {
+        match object(Some(value)).get("text") {
+            Some(text) => self.text(&string(Some(text)), true).into_bytes(),
+            None => raw(value, &self.state.path),
+        }
+    }
+
+    /// `answers` writes `replay.json` and `answers.json` from the source's `replay` and `answers`
+    /// objects. The tool passes `--locked` to Cargo for `metadata` and the build, so the stand-ins
+    /// expect the word in both calls.
+    fn answers(&self) {
+        let mut replay = self
+            .source
+            .get("replay")
+            .map_or_else(Object::new, |replay| object(Some(replay)).clone());
+        if let Some(Value::Object(metadata)) = replay.get_mut("metadata") {
+            let argv = ["metadata", "--format-version", "1", "--locked"];
+            metadata.insert("argv", strings(&argv));
+        }
+        if let Some(Value::Object(build)) = replay.get_mut("build") {
+            let mut argv = words(build.get("argv"));
+            let at = argv.iter().position(|word| word == "--no-run");
+            argv.insert(
+                at.expect("the build passes --no-run"),
+                "--locked".to_owned(),
+            );
+            let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+            build.insert("argv", strings(&argv));
+        }
+        let calls = self
+            .source
+            .get("answers")
+            .map_or_else(Object::new, |calls| object(Some(calls)).clone());
+        for (name, value) in [("replay.json", replay), ("answers.json", calls)] {
+            let text = self.text(&json::text(&Value::Object(value)), false);
+            fs::write(self.state.path.join(name), text).expect("the answers are written");
+        }
+    }
+}
+
+fn strings(words: &[&str]) -> Value {
+    Value::Array(
+        words
+            .iter()
+            .map(|word| Value::String(Text::from(*word)))
+            .collect(),
+    )
+}
+
+fn clocked(text: &str) -> String {
+    static CLOCK: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r#""(started|seconds)": [0-9.e+-]+"#).expect("the pattern compiles")
+    });
+    CLOCK.replace_all(text, r#""$1": <clock>"#).into_owned()
+}
+
+/// What one call of [`reproduce`] gave: its exit, both streams, and how often it called `quiet`.
+struct Ended {
+    exit: u8,
+    stdout: String,
+    stderr: String,
+    quieted: usize,
+}
+
+/// `started` calls [`reproduce`] with `args` in the state's environment and `interrupt`.
+fn started(state: &State, run: &Object, args: &[String], interrupt: &Interrupt) -> Ended {
+    let environ = state.environ(run.get("environment"));
+    let quieted = Cell::new(0);
+    let quiet = || {
+        quieted.set(quieted.get() + 1);
+        Ok(())
+    };
+    let uname = string(recorded().get("uname"));
+    let cpu = string(recorded().get("cpu"));
+    let host = || Ok(fixture::host(&uname, &cpu));
+    let fallback = || Text::from(FALLBACK);
+    let process = Process {
+        environ: &environ,
+        interrupt,
+        quiet: &quiet,
+        fallback: &fallback,
+        host: &host,
+    };
+    let args: Vec<std::ffi::OsString> = args.iter().map(Into::into).collect();
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    let exit = reproduce(&args, &process, &mut stdout, &mut stderr);
+    Ended {
+        exit,
+        stdout: String::from_utf8(stdout).expect("standard output is UTF-8"),
+        stderr: String::from_utf8(stderr).expect("standard error is UTF-8"),
+        quieted: quieted.get(),
+    }
+}
+
+fn listed(artifacts: &Path) -> Vec<String> {
+    if artifacts.is_dir() {
+        names_in(artifacts)
+    } else {
+        Vec::new()
+    }
+}
+
+fn signal_of(run: &Object) -> Option<i32> {
+    let named = run.get("signal")?;
+    Some(match string(Some(named)).as_str() {
+        "TERM" => libc::SIGTERM,
+        "HUP" => libc::SIGHUP,
+        other => panic!("no signal {other}"),
+    })
+}
+
+/// `refused_words` returns the argument error message when the last line of the recorded `stderr`
+/// starts with `reproduce-test.py: error: `, and `None` otherwise.
+fn refused_words(run: &Object) -> Option<String> {
+    let stderr = string(run.get("stderr"));
+    let line = stderr.lines().last()?;
+    line.strip_prefix("reproduce-test.py: error: ")
+        .map(str::to_owned)
+}
+
+/// `replayed` starts the tool for each run of `row` in one state, in order, and holds each start to
+/// the run's recorded outcome.
+fn replayed(row: &Object) {
+    let name = string(row.get("name"));
+    let (state, digest) = state_of(row);
+    let artifacts = state.path.join("artifacts");
+    for (index, run) in array(row.get("runs")).iter().enumerate() {
+        let run = object(Some(run));
+        let label = format!("{name}: run {index}");
+        let expected = Expected::of(&state, run, &digest);
+        for left in [
+            "runs.txt",
+            "lists.txt",
+            "leader.pid",
+            "grandchild.pid",
+            "leader.term",
+        ] {
+            let _ = fs::remove_file(state.path.join(left));
+        }
+        expected.answers();
+        let args: Vec<String> = words(run.get("argv"))
+            .iter()
+            .map(|word| state.marked(word))
+            .collect();
+        let before = listed(&artifacts);
+        let interrupt = Interrupt::new();
+        let ended = match signal_of(run) {
+            None => started(&state, run, &args, &interrupt),
+            Some(signal) => thread::scope(|scope| {
+                let watcher =
+                    scope.spawn(|| watched_by(&state.path, &interrupt, signal, &ATTEMPTS));
+                let ended = started(&state, run, &args, &interrupt);
+                let (leader, grandchild, _) = watcher
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+                assert_eq!(interrupt.deliveries(), 1, "{label}: one signal");
+                assert!(leader.ended(), "{label}: the attempt has ended");
+                assert!(ends(&grandchild), "{label}: the grandchild is gone");
+                ended
+            }),
+        };
+        let made: Vec<String> = listed(&artifacts)
+            .into_iter()
+            .filter(|entry| !before.contains(entry))
+            .collect();
+        if let Some(message) = refused_words(run) {
+            assert_eq!(ended.exit, 2, "{label}");
+            assert_eq!(ended.stdout, "", "{label}");
+            assert!(
+                ended.stderr.starts_with("usage: reproduce-test [-h] "),
+                "{label}"
+            );
+            let line = format!("\nreproduce-test: error: {message}\n");
+            assert!(ended.stderr.ends_with(&line), "{label}: {}", ended.stderr);
+            assert_eq!((made, ended.quieted), (Vec::new(), 0), "{label}");
+            continue;
+        }
+        if words(run.get("argv")) == ["-h"] {
+            assert_eq!((ended.exit, ended.stderr.as_str()), (0, ""), "{label}");
+            assert!(
+                ended.stdout.starts_with("usage: reproduce-test [-h] "),
+                "{label}"
+            );
+            assert!(
+                ended
+                    .stdout
+                    .contains(include_str!("../../src/test_run/help.md"))
+            );
+            continue;
+        }
+        let failed = fs::read_to_string(state.path.join("standin.failed")).unwrap_or_default();
+        assert_eq!(
+            ended.exit,
+            expected.exit(),
+            "{label}: {}{failed}",
+            ended.stdout
+        );
+        assert_eq!(ended.stdout, expected.member("stdout"), "{label}");
+        assert_eq!(ended.stderr, expected.member("stderr"), "{label}");
+        assert_eq!(ended.quieted, 1, "{label}: quiet ahead of the ending");
+        let Some(Value::String(dir)) = expected.source.get("dir") else {
+            assert_eq!(made, Vec::<String>::new(), "{label}: no directory");
+            continue;
+        };
+        let dir = state.marked(&dir.to_string());
+        assert_eq!(made, [dir.clone()], "{label}");
+        let files = object(expected.source.get("files"));
+        let names: Vec<String> = files.iter().map(|(file, _)| file.to_string()).collect();
+        assert_eq!(names_in(&artifacts.join(&dir)), names, "{label}");
+        for (file, value) in files.iter() {
+            let file = file.to_string();
+            let bytes = fs::read(artifacts.join(&dir).join(&file)).expect("a file is read");
+            let bytes = if file == "artifact.json" {
+                clocked(&String::from_utf8(bytes).expect("the record is UTF-8")).into_bytes()
+            } else {
+                bytes
+            };
+            assert_eq!(
+                String::from_utf8_lossy(&bytes),
+                String::from_utf8_lossy(&expected.bytes(value)),
+                "{label}: {file}"
+            );
+        }
+    }
+}
+
+/// `replayed_all` replays each named row in a thread of its own and fails with the rows that fail.
+fn replayed_all(names: &[&str]) {
+    let failed: Vec<&str> = thread::scope(|scope| {
+        let started: Vec<_> = names
+            .iter()
+            .map(|name| (*name, scope.spawn(|| replayed(row_named(name)))))
+            .collect();
+        started
+            .into_iter()
+            .filter_map(|(name, done)| done.join().is_err().then_some(name))
+            .collect()
+    });
+    assert!(failed.is_empty(), "the rows that fail: {failed:?}");
+}
+
+const CLEAN: [&str; 3] = [
+    "one build, three clean attempts and the record's members",
+    "the record's key carries the CI run attempt",
+    "a run that names no run ID",
+];
+
+#[test]
+fn a_run_builds_once_and_stops_exactly_at_n_clean_attempts() {
+    replayed_all(&CLEAN);
+}
+
+const SELECTIONS: [&str; 4] = [
+    "no listed line for the ID",
+    "two listed lines for the ID",
+    "two ignored lines for the ID",
+    "the build names an executable that is absent",
+];
+
+#[test]
+fn a_selection_that_names_no_one_test_is_rejected_before_any_attempt() {
+    replayed_all(&SELECTIONS);
+}
+
+const CHECKS: [&str; 8] = [
+    "a doc-test ID",
+    "no attempt",
+    "a watchdog of zero",
+    "a watchdog of nan",
+    "a watchdog of inf",
+    "a negative attempts value",
+    "a watchdog of infinity in capitals",
+    "a negative watchdog",
+];
+
+#[test]
+fn the_checks_ahead_of_open_reject_with_no_directory() {
+    replayed_all(&CHECKS);
+}
+
+const FAULTS: [&str; 2] = [
+    "a Cargo that cannot start",
+    "an artifacts entry that is a file",
+];
+
+#[test]
+fn a_fault_ends_the_run_as_rejected_input_with_its_words() {
+    replayed_all(&FAULTS);
+}
+
+const FIRST_FAILURE: [&str; 1] =
+    ["the first failure stops the run and a later pass keeps its evidence"];
+
+#[test]
+fn the_first_failure_stops_the_run_and_a_later_pass_keeps_its_evidence() {
+    replayed_all(&FIRST_FAILURE);
+}
+
+const CODES: [&str; 5] = [
+    "a build failure",
+    "a cargo metadata that exits 3",
+    "an attempt that dies of a signal",
+    "an attempt past its watchdog",
+    "an attempt past its watchdog that outlives SIGTERM",
+];
+
+#[test]
+fn a_build_failure_a_crash_and_a_watchdog_expiry_have_their_own_codes() {
+    replayed_all(&CODES);
+}
+
+const SIGNALS: [&str; 2] = [
+    "an interruption stops the attempt and keeps its record",
+    "a hangup stops the attempt and keeps its record",
+];
+
+#[test]
+fn a_signal_stops_the_attempt_s_group_and_keeps_its_record() {
+    replayed_all(&SIGNALS);
+}
+
+const REFUSALS: [&str; 9] = [
+    "no argument",
+    "the attempts alone missing",
+    "an option of the quarantine lane",
+    "the help",
+    "an attempts value that int refuses",
+    "a watchdog value that float refuses",
+    "a value given to the release flag",
+    "an option with no value",
+    "a prefix that two options share",
+];
+
+#[test]
+fn an_argument_refusal_writes_the_reader_s_words_and_makes_no_directory() {
+    replayed_all(&REFUSALS);
+}
+
+const FORMS: [&str; 10] = [
+    "a unique prefix of each option",
+    "each value joined to its option",
+    "the last of a repeated option",
+    "an attempts value with a sign and padding",
+    "an attempts value with an underscore",
+    "an attempts value of a digit outside ASCII",
+    "a watchdog in exponent form",
+    "a watchdog with padding and an underscore",
+    "a watchdog of digits outside ASCII",
+    "the test ID given as --test=--",
+];
+
+#[test]
+fn each_argument_form_the_reader_takes_gives_the_script_s_run() {
+    replayed_all(&FORMS);
+}
+
+const RELEASE: [&str; 1] =
+    ["a release run builds at the lane's unit count whatever the environment names"];
+
+#[test]
+fn a_release_start_builds_at_the_lane_s_unit_count() {
+    replayed_all(&RELEASE);
+}
+
+const ESCAPED: [&str; 2] = [
+    "an executable whose path the build spells with two escapes",
+    "a listing of that executable that exits 3",
+];
+
+#[test]
+fn the_record_spells_the_executable_as_the_build_does() {
+    replayed_all(&ESCAPED);
+}
+
+#[test]
+fn each_row_stands_in_one_case() {
+    let groups: [&[&str]; 11] = [
+        &CLEAN as &[&str],
+        &SELECTIONS as &[&str],
+        &CHECKS as &[&str],
+        &FAULTS as &[&str],
+        &FIRST_FAILURE as &[&str],
+        &CODES as &[&str],
+        &SIGNALS as &[&str],
+        &REFUSALS as &[&str],
+        &FORMS as &[&str],
+        &RELEASE as &[&str],
+        &ESCAPED as &[&str],
+    ];
+    let mut named: Vec<&str> = groups.concat();
+    named.sort_unstable();
+    let mut recorded: Vec<String> = rows().map(|row| string(row.get("name"))).collect();
+    recorded.sort_unstable();
+    assert_eq!(named, recorded);
+}
