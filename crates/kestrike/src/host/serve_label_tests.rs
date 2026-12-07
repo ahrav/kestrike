@@ -144,7 +144,7 @@ fn bring_up_stepped(
     })
 }
 
-fn rise_to_end(
+pub(super) fn rise_to_end(
     owner: &mut Serving<'_, '_, '_>,
     control: &SimControl,
     gate: &HostGate,
@@ -245,7 +245,7 @@ fn unchanged(device: &Media, run: impl FnOnce() -> Run) -> Run {
     run
 }
 
-fn enrolled(run: &Run) -> FormatId {
+pub(super) fn enrolled(run: &Run) -> FormatId {
     let id = run.label.map(|label| label.id);
     assert_eq!(run.format, id, "the roots carry the label's ID: {run:?}");
     assert_eq!(run.rising, Rising::Live, "{run:?}");
@@ -265,7 +265,7 @@ fn other_device_refused(held: Option<Label>) {
     assert_eq!(run.label, held, "a refusal writes no label");
 }
 
-fn held_short(run: &Run) -> bool {
+pub(super) fn held_short(run: &Run) -> bool {
     held(run) && run.readiness != Readiness::Live
 }
 
@@ -1186,6 +1186,19 @@ fn live_from(
     control: &SimControl,
     store: &crate::storage::store::sim::Shared,
 ) -> Run {
+    live_then(tenure, control, store, |_| ()).0
+}
+
+fn live_then<T>(
+    tenure: Tenure<
+        '_,
+        crate::storage::test_platform::TestPlatform,
+        crate::storage::device::sim::SimDisk,
+    >,
+    control: &SimControl,
+    store: &crate::storage::store::sim::Shared,
+    held: impl FnOnce(&Run) -> T,
+) -> (Run, T) {
     let world = World::over(store.clone());
     let mut client = crate::storage::store_tests::client(store);
     let mut renewal = Renewal::new(&mut client);
@@ -1204,7 +1217,10 @@ fn live_from(
     );
     let mut owner =
         started.unwrap_or_else(|unbrought| panic!("the start ended {:?}", unbrought.exit));
-    inline(|| rise_to_end(&mut owner, control, &gate, &mut renewal, (&world, 0)))
+    let run = inline(|| rise_to_end(&mut owner, control, &gate, &mut renewal, (&world, 0)));
+    let then = held(&run);
+    drop(owner);
+    (run, then)
 }
 
 #[test]
@@ -2389,3 +2405,6 @@ fn only_an_acknowledged_write_mints_the_witness_and_an_enrollment_is_made_from_a
         );
     }
 }
+
+#[path = "serve_generation_tests.rs"]
+mod generation_tests;
