@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 51 |
+| Revision | 52 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach whose root version step M1 read, other than `0x8005`, is retired to the spare through [RB-retirement](RB-retirement.md) exit B under step M1's rollback check; a `foreign-format` entry whose root version reads `0x8005`, this build's sealed encoding, or cannot be read is held and escalated, and every other refusal is escalated, with the volume retained and unchanged. For a held single-reach open that ends `other-device` or `blank-device`, the operator retains both root slots and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item. Reading the record's label and a root's format ID waits for their commands (`TBD - BLOCKS EXECUTION`), as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a held single-reach open whose owner entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). No alarm row reads the label; at `E > 0` a held owner entry at the record's tenure on a fresh owner report classes its shard blocked, so `shard-blocked` can ticket it through step 1. |
@@ -920,10 +920,29 @@ The code tells a volume of another format from a damaged one by the root pair:
   where the machine denies it, the attach withholds the readiness and stops with no outcome and no answer. A
   confirming read that fails or completes short stores a refusing answer, a failure that also withdraws the
   authority included. Before the answer is stored, a close or a device loss the volume observes stops the attach
-  with no outcome and no answer; a confirming read that never completes leaves the attach without an outcome
-  until one of those ends it, and a withdrawal of the readiness, or of a record-basis tenure's authority, ends
-  the host's bring-up while that read is still in the device. Behind the readiness move a withdrawal leaves the
-  outcome and the answer as they stand, a withdrawal that lands between the move and the store included, and so
+  with no outcome and no answer; a confirming read whose completion never arrives ends the attach held with no
+  outcome and no answer at a step in a drained tick, a tick whose pick ran with room, returned no completion and
+  whose driver stated its queue empty, where a valid sample reads it outstanding strictly more than
+  `BOOTSTRAP_COMMAND_BOUND_US` (30,000,000 microseconds of awake time, assumed and unmeasured) past its stamp, the
+  sample of its accepted submit where that sample is at or above the highest sample the bootstrap has observed or,
+  where that sample failed or fell below it, once, the first valid sample of a later check at or above that highest
+  sample, unless a close or a device loss the volume observes ends it first. For a read stamped at a later check,
+  the count starts at that check: it omits the awake time between the acceptance and the stamp, can run short of the
+  read's awake age and never over it, and is no admission age; a failed sample, and a sample below that highest one,
+  starts no count and shows no expiry, nothing is rebased, and while samples keep failing no count starts or
+  advances and no finite time to the end holds. The bound assumes faithful monotonic readings: a single false
+  forward reading raises the highest sample, so every lower reading after it starts no count and shows no expiry
+  until the clock reaches that reading. No finite time to that end holds without drained ticks and progress of the
+  clock: not while every tick skips its pick, its pick returns a completion, a stale one among them, or its driver
+  does not state the queue empty, and a driver that states nothing, the measurement cell's capped driver among them
+  until its own ticket (#1608) forwards the word, reads no expiry; with a standing authority, a stamp and valid advancing
+  samples the attach ends held at the first drained tick strictly past the bound with the read still outstanding.
+  On the SPDK driver the cases of [RB-activation](RB-activation.md) step 9 run the driver's own statement over
+  scripted native work and a cold bootstrap through the command table and the tick over the native fake; a sealed
+  warm open over the native fake is the case of issue #1671. A withdrawal of the
+  readiness, or of a record-basis tenure's authority, ends the host's bring-up while that read is still in the
+  device. Behind the readiness move a withdrawal leaves the outcome and the answer as they stand, a withdrawal that
+  lands between the move and the store included, and so
   does a close that reads no device loss. A device loss reaches the volume in three ways. The command table
   relays it: an open table becomes
   lost at a submit the driver refuses for the loss, and where the driver reports a loss it latched behind a

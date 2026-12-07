@@ -3,11 +3,11 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 17 |
+| Revision | 18 |
 | Status | DRAFT |
-| Outcome | Every condition of activation that no code enforces is confirmed and recorded before the change that opens the production gate, that ships or enables an owner process or its supervisor under a gate an earlier change opened, that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened, that ships or enables a production build that seals a host report under a gate an earlier change opened, or that gives an ungated pairing write a caller outside the zone loop's actuation (step 8), ships; or the gate stays closed and no such owner process, supervisor, service, transport, report-sealing build or caller ships, or is wired or enabled. Behind step 13's signature, a change of an input that step 12's retake rule names ships once step 12 is taken again and step 13 is signed again, or no owner process starts, restarts or takes over a shard warm on a host it bears on. |
-| Applies to / excludes | A change that gives one of `HostGate`, `StandbyGate` and `OperatorRelease` a production constructor, ships an owner process or its supervisor, or lets the reconciler service actuate, alone or with the others; a change that ships or enables an owner process or its supervisor under a gate an earlier change opened; a change that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened; a change that ships or enables a production build that seals a host report under a gate an earlier change opened; and a change that gives an ungated pairing write a caller outside the zone loop's actuation, an operator's retire command among them. Behind step 13's signature it applies also to a change of an input that step 12's retake rule names, on a host that runs an owner process or on which a supervisor can start one; such a change enters at step 12 where no clause ahead of this sentence admits it, and a change that one of them admits runs from step 1. The ungated pairing writes are the four that take no gate and take a volume and a shard from their caller as separate inputs: `Reconciler::retire`, `Reconciler::retire_spare`, `Reconciler::add_spare` and `Reconciler::create_shard` (step 8). Excludes the readiness gates of `verification/readiness/failover.json`, which `bash scripts/tool.sh readiness judge` judges through `judge` of `crates/kestrike-tools/src/readiness/receipt.rs`. |
-| Entry conditions | A change that opens one of the gates, that ships or enables an owner process or its supervisor under a gate an earlier change opened, that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened, that ships or enables a production build that seals a host report under a gate an earlier change opened, or that gives an ungated pairing write a caller outside the zone loop's actuation, is proposed. Behind step 13's signature, a change of an input that step 12's retake rule names, on a host that runs an owner process or on which a supervisor can start one, is proposed. |
+| Outcome | Every condition of activation that no code enforces is confirmed and recorded before the change that opens the production gate or a production gate of a sealed kind (step 9), that ships or enables an owner process or its supervisor under a gate an earlier change opened, that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened, that ships or enables a production build that seals a host report under a gate an earlier change opened, or that gives an ungated pairing write a caller outside the zone loop's actuation (step 8), ships; or the gate stays closed and no such owner process, supervisor, service, transport, report-sealing build or caller ships, or is wired or enabled. Behind step 13's signature, a change of an input that step 12's retake rule names ships once step 12 is taken again and step 13 is signed again, or no owner process starts, restarts or takes over a shard warm on a host it bears on. |
+| Applies to / excludes | A change that gives one of `HostGate`, `StandbyGate` and `OperatorRelease` a production constructor, ships an owner process or its supervisor, or lets the reconciler service actuate, alone or with the others; a change that ships or enables an owner process or its supervisor under a gate an earlier change opened; a change that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened; a change that ships or enables a production build that seals a host report under a gate an earlier change opened; a change that opens a production gate of a sealed kind (step 9); and a change that gives an ungated pairing write a caller outside the zone loop's actuation, an operator's retire command among them. Behind step 13's signature it applies also to a change of an input that step 12's retake rule names, on a host that runs an owner process or on which a supervisor can start one; such a change enters at step 12 where no clause ahead of this sentence admits it, and a change that one of them admits runs from step 1. The ungated pairing writes are the four that take no gate and take a volume and a shard from their caller as separate inputs: `Reconciler::retire`, `Reconciler::retire_spare`, `Reconciler::add_spare` and `Reconciler::create_shard` (step 8). Excludes the readiness gates of `verification/readiness/failover.json`, which `bash scripts/tool.sh readiness judge` judges through `judge` of `crates/kestrike-tools/src/readiness/receipt.rs`. |
+| Entry conditions | A change that opens one of the gates or a production gate of a sealed kind, that ships or enables an owner process or its supervisor under a gate an earlier change opened, that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened, that ships or enables a production build that seals a host report under a gate an earlier change opened, or that gives an ungated pairing write a caller outside the zone loop's actuation, is proposed. Behind step 13's signature, a change of an input that step 12's retake rule names, on a host that runs an owner process or on which a supervisor can start one, is proposed. |
 | Global abort | Any step below whose Precondition holds for the change fails or reads `TBD - BLOCKS EXECUTION`: a gate that is closed stays closed, no change ships or enables an owner process or its supervisor under a gate an earlier change opened, no change wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under such a gate, no change ships or enables a production build that seals a host report under such a gate, and no caller of an ungated pairing write outside the zone loop's actuation ships; and behind step 13's signature, no owner process starts, restarts or takes over a shard warm on a host that a change of an input that step 12's retake rule names bears on. |
 | Required access | The proposed change, the fleet's deployment configuration, `{config}` and `{directory_file}` of each zone, and `{report_viewer}`. The release descriptor, the executable of each digest and the command that prints a release's listed sets and a build's declared set, which step 11 reads, and their access: `TBD - BLOCKS EXECUTION`. Each listed host's launch record, which step 11 reads and `{approver}` reads again at step 13's signature, and its access: `TBD - BLOCKS EXECUTION`. The reads of step 12 on each host that runs an owner process, a host of a zone's directory whose launch record shows one among them (its architecture, its clock daemon's package and running executable, the daemon's arguments and configuration files, the reading of that executable's writer in machine order, the read that binds each owner executable's digest to its source revision and the proof that the revision holds the commit of the reader's repair, the deployment's evidence that binds each owner reader's paths to the daemon's segment and the hypervisor's device, the sources of the contracts' rate-error bounds, of the daemons' declared values and of the hosts' suspends, and the preflight's three reads), and the reread of each host's architecture, its daemon's running executable digest, its daemon's arguments and configuration files, its order of starts, its time source with its leap-second policy, each owner process's configured clock contract, the deployment revision, the change's commit, the owner processes each host runs with each one's executable digest from its launch record, the builds each one's supervisor would start, the read, independent of both lists, of the hosts that run or can start an owner process, the revision that executable is built from and the commit of the reader's repair that it holds, the paths, the settings, the user and the access each owner's reader takes, the deployment's evidence that binds those paths to the daemon's segment and the hypervisor's device, the deployment's records of the retained state's contracts and of its writing hosts' time sources and leap-second policies, daemon executables with the values they declared and owner executables, and the source of each contract's rate-error bound, of each daemon's declared error bound and drift rate and of each host's suspends, or the maintainers' recorded decision on them, that `{approver}` makes at step 13's signature, and their access: `TBD - BLOCKS EXECUTION`. Each owner reader's own reading behind its construction with its bounds, each host's time source with its leap-second policy, the deployment's records of the contract in effect when each retained checkpoint or suffix was written and its record, across the lineage of the retained state, of the contract and of each writing host's time source and leap-second policy, daemon executable with the values it declared and owner executables, and the maintainers' recorded decision on the rate-error bound, on the daemons' declared values and on the suspend premise where no source shows them, which step 12 reads, and their access: `TBD - BLOCKS EXECUTION`. The read, independent of the deployment's configuration and the zones' directories, of the hosts that run or can start an owner process, which step 12 reads, and its access: `TBD - BLOCKS EXECUTION`. |
 | Decision authority | `{escalation_owner}` approves; `{approver}` checks each step's evidence. |
@@ -325,10 +325,12 @@ and approvals.
 - **Effect:** READ-ONLY
 - **Precondition:** the deployment the change leaves can run an owner process: the change ships one or its
   supervisor, enables one or its supervisor under a gate an earlier change opened, or opens a gate for an owner
-  process or a supervisor that an earlier change shipped.
+  process or a supervisor that an earlier change shipped; or the change opens a production gate of a sealed kind.
 - **Target proof:** each place that builds an owner process's serving duties in the code the deployment the
   change leaves runs, in this change or in the earlier change that shipped it (`Duties::new`,
-  `host/duties.rs`), with the builder calls behind it, and each place of that code that calls the cold fallback.
+  `host/duties.rs`), with the builder calls behind it, each place of that code that calls the cold fallback, and
+  each sealed kind whose production gate the change opens, with the measured figure of the bootstrap deadline for
+  that kind and, for a kind served over the SPDK driver, the case of issue #1671.
 - **Action:** confirm that every such place builds the duties through `Duties::capturing`, `Duties::rolling`,
   `Duties::requesting` and `Duties::linked` (`host/duties_status.rs`), and ends the tenure before it serves when
   `Duties::capturing` refuses the policy (`Uncaptured`, `host/duties_capture.rs`). Every deployed owner publishes
@@ -369,23 +371,71 @@ and approvals.
   - A store client keeps the checkpoint presence it last observed across its own restart. On this tree the
     watermark holds that presence in the process alone (`Presence`, `storage/store/watermark.rs`), and a client
     that opens takes its first observation of each shard record as given: `TBD - BLOCKS EXECUTION`.
-  - On a kind whose metadata area is admitted as sealed blocks, each root read of the bootstrap ends by a
-    deadline. On this tree the bootstrap's root reads carry none (`storage/volume/metadata.rs`), so a read of the
-    root gate that never completes holds the warm open of a healthy device, and a cold root read behind a
-    refused load that never completes holds that refusal's end: `TBD - BLOCKS EXECUTION`.
+  - A bootstrap metadata command whose completion never arrives ends the open held. On this tree the open ends held
+    at a check of the metadata step in a drained tick, a tick whose pick ran with room, returned no completion and
+    whose driver stated its queue empty (`Disk::drained`), on a valid sample of the platform's monotonic clock
+    strictly more than `BOOTSTRAP_COMMAND_BOUND_US` (30,000,000 microseconds of awake time, so a suspend of the host
+    adds nothing; `storage/volume/metadata.rs`) past the stamp of a command still outstanding: the sample of its
+    accepted submit where that sample is at or above the highest sample the bootstrap has observed or, where that
+    sample failed or fell below it, once, the first valid sample of a later check at or above that highest sample.
+    For a command stamped at a later check, the count starts at that check: it omits the awake time between the
+    acceptance and the stamp, can run short of the command's awake age and never over it, and is no admission age. A
+    failed sample, and a sample below that highest one, starts no count and shows no expiry, and nothing is rebased;
+    while samples keep failing no count starts or advances and no finite time to a held exit holds. The bound
+    assumes faithful monotonic readings: a single false forward reading raises the highest sample, so every lower
+    reading after it starts no count and shows no expiry until the clock reaches that reading, and a check in a
+    drained tick that takes that reading compares every older stamp with it, while a check in any other tick
+    compares none. A terminal delivered in that tick is applied ahead of the deadline's check, so the deadline does
+    not act in that tick, while a loss the same pick observed still ends the bootstrap lost. No finite time to a
+    held exit holds without drained ticks and progress of the
+    clock: not while every tick skips its pick, its pick returns a completion, a stale one among them, or its driver
+    does not state the queue empty. A driver that states nothing reads no expiry, the measurement cell's capped
+    driver among them until its own ticket (#1608) forwards the word. With a standing authority, a stamp and valid advancing
+    samples, the open ends held at the first drained tick strictly past the bound with the command still
+    outstanding. The device command itself stays in the command table's custody. The bound of 30,000,000
+    microseconds is assumed and unmeasured; the condition below the list adopts it against a measured figure.
   - The caller hands the fallback the checkpoint its load refused as a value of its own. On this tree
     `fall_back_owner` takes the refused checkpoint from the read the drop conditions on, so the comparison of
     the two holds by construction: `TBD - BLOCKS EXECUTION`.
+
+  Every change that opens a production gate of a sealed kind, whether or not a place of it calls the cold fallback,
+  meets one more condition: a measured figure of the bootstrap deadline stands for each kind it gates, on that
+  kind's real devices under load and the recovery share's throttle, from the accepted submit to the terminal the
+  owner observes, poll delay included: a healthy warm recovery, a refused load's scan with long slots and its
+  confirming read, and a cold bootstrap with its RESET writes and retries; the bound is adopted against that figure
+  with its margin: `TBD - BLOCKS EXECUTION`. No single case of this tree is both a sealed warm attempt and a native
+  SPDK poll: the warm fixtures write their medium through the simulated device, the SPDK driver's native fake keeps
+  its medium as a sector map, and the reservation report, the sealed verdict and the opened data gate over that fake
+  are set by helpers private to three test files. Three cases stand together: over the native fake the SPDK driver
+  reads `drained` false behind a poll that returns its whole effective budget and stages nothing, and true behind
+  the next poll below that budget
+  (`storage::device::spdk::disk_tests::a_poll_that_spends_its_effective_budget_reads_false`); a sealed warm attempt
+  over the reserving test double, whose spent pick models that statement and runs no native poll, keeps an overdue
+  read loading behind it and opens warm with the gate's two root reads
+  (`storage::volume::bootstrap_deadline_tests::an_overdue_read_whose_success_waits_behind_a_pick_that_proved_nothing_opens_warm`);
+  and on a cold bootstrap over the fake the SPDK driver's own report reaches the tick through the command table, and
+  the overdue probe read stays outstanding and applies at the next pick
+  (`storage::device::spdk::reach_tests::an_overdue_bootstrap_read_behind_a_native_poll_that_spends_its_budget_stays_outstanding_and_applies_next`).
+  They compose because the deadline check reads every outstanding bootstrap command alike, warm or cold
+  (`Volume::deadline` in `storage/volume/metadata.rs`). The one case, a sealed warm open over the native fake
+  through the real tick, is issue #1671; until it and the real-device measurement stand, no gate rests on the bound
+  over the SPDK driver.
 - **Expected invariant:** every tenure of a deployed owner serves under duties built through all four builders,
-  and a composition that drops meets the four conditions.
+  a composition that drops meets the four conditions, and a change that opens a production gate of a sealed kind
+  carries the bootstrap deadline's measured figure for each kind it gates and, for a kind served over the SPDK
+  driver, stands on the case of issue #1671.
 - **Timeout:** none.
 - **Deviation:** a place builds serving duties without one of the four builders, or lets a tenure serve after
   `Duties::capturing` refused its policy: the gate stays closed. A place calls the cold fallback with one of the
-  four conditions unmet: the gate stays closed.
+  four conditions unmet: the gate stays closed. A change opens a production gate of a sealed kind with no measured
+  figure of the bootstrap deadline for a kind it gates: the gate stays closed. A change opens a production gate of
+  a sealed kind served over the SPDK driver while the case of issue #1671 does not stand: the gate stays closed.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** each place that builds serving duties, with its four builder calls and what it does with
-  `Uncaptured`; each place that calls the cold fallback, with the evidence of each of the four conditions.
+  `Uncaptured`; each place that calls the cold fallback, with the evidence of each of the four conditions; for a
+  change that opens a production gate of a sealed kind, the measured figure for each kind it gates and the margin
+  the bound is adopted with, and for a kind served over the SPDK driver the case of issue #1671 with its result.
 
 ### Step 10: A change of the report schema has a stated rollout
 

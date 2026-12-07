@@ -175,11 +175,14 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     fn tick(&mut self, now: u64, out: &mut Vec<ReadEvent<'a>>) -> TickReport {
         self.mark_waiting_at_full_share();
         let room = spare(out) >= 2;
+        let mut drained = false;
         if room {
             let picked = self.table.poll(&mut self.scratch);
             self.report.stale += picked.stale as u64;
+            drained = picked.limit > 0 && picked.delivered + picked.stale == 0 && picked.drained;
             self.observe_loss();
         }
+        self.pick_drained.set(drained);
         // Only `close` moves the table toward `Stopped`, so an open volume skips the proof.
         if self.closed && !self.quiesced {
             let table = self.table.report();

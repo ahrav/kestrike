@@ -342,6 +342,11 @@ pub unsafe trait Disk {
     /// Any caller may call it: a missed pick leaves a buffer owned forever and never frees one, so the method is safe.
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>);
 
+    /// Returns `true` if the last [`pick_completions`](Self::pick_completions) emptied the device's completion queue and delivered every completion the driver held.
+    fn drained(&self) -> bool {
+        false
+    }
+
     /// A gate value exists once Register, type-2 Acquire and Report have shown the own pair as the one holder and the
     /// one registrant, or the restart Report #2 an authority carries has shown it as the one holder with every other
     /// registrant a recorded pair. The attach gate's single-reach arm mints its value from the attached driver's live
