@@ -64,12 +64,9 @@ fn rows() -> &'static [Value] {
 }
 
 fn field<'a>(value: &'a Value, key: &str) -> &'a Value {
-    match value {
-        Value::Object(object) => object
-            .get(key)
-            .unwrap_or_else(|| panic!("{key} is absent from {value:?}")),
-        other => panic!("{other:?} is no object"),
-    }
+    object(value)
+        .get(key)
+        .unwrap_or_else(|| panic!("{key} is absent from {value:?}"))
 }
 
 fn name(row: &Value) -> &str {
