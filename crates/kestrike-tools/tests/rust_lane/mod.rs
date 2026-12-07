@@ -274,21 +274,31 @@ impl Lane {
     /// [`Pinned::carrying`] pins and verifies against the marker, as soon as it is pinned. It then
     /// waits for the pinned processes to end, up to [`ENDED`], and scans again. Two empty scans in a
     /// row complete `ended`; a process inside `execve` during both shows an empty environment to
-    /// each and goes unseen. On a nonempty scan in a pass that began at or after [`ENDED`], `ended`
-    /// sends `SIGKILL` to each process it pins and then returns.
+    /// each and goes unseen. A scan that fails in a pass that began before [`ENDED`] ends the row
+    /// of empty scans, and `ended` scans again after [`PASS`]. On a nonempty scan in a pass that
+    /// began at or after [`ENDED`], `ended` sends `SIGKILL` to each process it pins and then
+    /// returns.
     ///
     /// # Errors
     ///
-    /// `ended` returns the error of a failed scan, and an error naming the processes of a nonempty
-    /// scan in a pass that began at or after [`ENDED`]. The error includes the most recent pin
-    /// refusal, if any.
+    /// `ended` returns the error of a scan that failed in a pass that began at or after
+    /// [`ENDED`], and an error naming the processes of a nonempty scan in such a pass. The latter
+    /// includes the most recent pin refusal, if any.
     fn ended(&self) -> io::Result<()> {
         let begun = Instant::now();
         let mut clear = 0;
         let mut refusal = None;
         loop {
             let last = begun.elapsed() >= ENDED;
-            let found = scanned(&self.marker)?;
+            let found = match scanned(&self.marker) {
+                Ok(found) => found,
+                Err(error) if last => return Err(error),
+                Err(_) => {
+                    clear = 0;
+                    std::thread::sleep(PASS);
+                    continue;
+                }
+            };
             if found.is_empty() {
                 clear += 1;
                 if clear == 2 {

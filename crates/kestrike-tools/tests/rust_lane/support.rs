@@ -3,7 +3,8 @@
 //! outside an unwinding case; a lane's command carries the lane's environment, and [`Lane::run`]
 //! and [`Lane::start`] refuse a command of no `Lane` or of another. [`scanned`] passes over a
 //! process that ended before its read and one whose `environ` is closed to the test process, and
-//! returns the error of a read that found no free descriptor.
+//! returns the error of a read that found no free descriptor. A dropped [`Lane`] whose scan
+//! failed scans again and kills the process of its marker.
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -245,23 +246,26 @@ fn scanned_refuses_an_empty_marker_and_lists_no_process_for_an_unused_one() {
     assert_eq!(scanned(lane.marker()).expect("/proc lists"), Vec::new());
 }
 
+fn denied(pid: libc::pid_t) -> bool {
+    fs::read(format!("/proc/{pid}/environ"))
+        .is_err_and(|error| error.kind() == std::io::ErrorKind::PermissionDenied)
+}
+
 /// `barred` is the id of a process whose `environ` this process may not read, where `/proc` lists
 /// one.
 fn barred() -> Option<libc::pid_t> {
-    let denied = |pid: &libc::pid_t| {
-        fs::read(format!("/proc/{pid}/environ"))
-            .is_err_and(|error| error.kind() == std::io::ErrorKind::PermissionDenied)
-    };
     let listed = fs::read_dir("/proc").expect("/proc lists");
     listed
         .filter_map(|entry| numbered(&entry.ok()?.file_name()))
-        .find(denied)
+        .find(|pid| denied(*pid))
 }
 
 /// The shell repeatedly forks short-lived subshells, so a scan can list a PID whose `environ` is
-/// gone by the time the scan reads it. Each of 200 scans beside that shell returns a list. Where
-/// the host runs a process whose `environ` this process may not read, that process has the same
-/// PID in both `barred()` checks. The test checks the endpoints only.
+/// gone by the time the scan reads it. Each of 200 scans beside that shell returns a list that
+/// holds the shell. Where the host runs a process whose `environ` this process may not read, the
+/// test retries `/proc/{pid}/environ` for the PID returned by `barred()` after the scans. A second
+/// `PermissionDenied` confirms the same error for that PID at both endpoints; PID reuse limits the
+/// check to the PID.
 #[test]
 fn scanned_passes_over_a_process_that_ended_before_its_read_and_one_it_may_not_read() {
     waitable().unwrap_or_else(|reason| panic!("the forking shell's exit is read: {reason}"));
@@ -285,67 +289,119 @@ fn scanned_passes_over_a_process_that_ended_before_its_read_and_one_it_may_not_r
     }
     for scan in 0..200 {
         let found = scanned(lane.marker());
-        assert!(found.is_ok(), "scan {scan}: {found:?}");
+        let listed = found.as_ref().is_ok_and(|found| found.contains(&pid));
+        assert!(listed, "scan {scan}: {found:?}");
     }
     match unreadable {
-        Some(pid) => assert_eq!(barred(), Some(pid), "the unreadable process stands"),
+        Some(barred) if denied(barred) => {}
+        Some(barred) => println!("skipped: the unreadable process {barred} left during the scans"),
         None => println!("skipped: this process may read the environ of every process"),
     }
     drop(forking);
 }
 
-/// `FULL` names the environment variable for the descriptor-exhaustion child's directory.
-const FULL: &str = "KESTRIKE_TOOLS_RUST_LANE_SCAN_FULL";
-
-/// The child holds up to `OPENED` descriptors and skips the assertions if one more open succeeds.
-const OPENED: usize = 1 << 20;
-
-/// The case starts the test executable again for this case alone. The started process opens
-/// `/dev/null` repeatedly. On `EMFILE`, it frees one descriptor, which the scan's listing of
-/// `/proc` takes. The scan's first `environ` read then fails with `EMFILE`, and the scan returns
-/// that error with the file's path.
-#[test]
-fn scanned_returns_the_error_of_an_environ_read_that_finds_no_free_descriptor() {
-    if started_again(FULL).is_some() {
-        let mut held = Vec::new();
-        let full = loop {
-            match fs::File::open("/dev/null") {
-                Ok(file) if held.len() < OPENED => held.push(file),
-                Ok(_) => break None,
-                Err(error) => break Some(error),
-            }
-        };
-        held.pop();
-        let scan = scanned("lane-test-no-process-carries-this");
-        drop(held);
-        let Some(full) = full else {
-            println!("skipped: {OPENED} descriptors opened and the table took more");
-            return;
-        };
-        assert_eq!(full.raw_os_error(), Some(libc::EMFILE), "{full}");
-        let error = scan.expect_err("a scan without a free descriptor returns its error");
-        let shown = error.to_string();
-        assert!(
-            shown.starts_with("/proc/") && shown.ends_with(&format!("/environ: {full}")),
-            "{shown}"
-        );
-        return;
-    }
-    let case = crate::case_id(
-        module_path!(),
-        "scanned_returns_the_error_of_an_environ_read_that_finds_no_free_descriptor",
-    );
-    let mut command = Command::new(std::env::current_exe().expect("the test executable is known"));
-    command.args(["--exact", &case, "--test-threads", "1"]);
-    let start = Start::of(&mut command, FULL);
+/// `alone` starts the test executable again for the case `name` of this module alone, through a
+/// shell that attempts to set its soft descriptor limit to 64, then executes the test binary
+/// regardless of the result, so the started process keeps the shell's id and parent. `alone`
+/// requires that the started process claimed the start `variable` names, passed its one case, and
+/// produced stdout free of the substring `skipped`.
+fn alone(variable: &str, name: &str) {
+    let case = crate::case_id(module_path!(), name);
+    let mut command = Command::new("/bin/sh");
+    command
+        .args(["-c", "ulimit -S -n 64 2>/dev/null; exec \"$@\"", "sh"])
+        .arg(std::env::current_exe().expect("the test executable is known"))
+        .args(["--exact", &case, "--nocapture", "--test-threads", "1"]);
+    let start = Start::of(&mut command, variable);
     let output = bounded(command, Duration::from_secs(120));
     let stdout = String::from_utf8_lossy(&output.stdout);
+    let passed = output.status.success() && stdout.contains("test result: ok. 1 passed");
     assert!(
-        output.status.success() && stdout.contains("test result: ok. 1 passed") && start.taken(),
+        passed && start.taken() && !stdout.contains("skipped"),
         "{}: {stdout}{}",
         output.status,
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+/// `filled` opens `/dev/null` until an open fails with `EMFILE`. If any open succeeded, `filled`
+/// closes the last file and returns the rest, leaving one descriptor slot free.
+///
+/// # Panics
+///
+/// `filled` panics where 4,096 opens succeed, which a soft limit of 64 rules out, and where the
+/// failed open gives another error.
+fn filled() -> Vec<fs::File> {
+    let mut held = Vec::new();
+    let full = loop {
+        match fs::File::open("/dev/null") {
+            Ok(file) => held.push(file),
+            Err(error) => break error,
+        }
+        assert!(held.len() < 4096, "the descriptor table took 4,096 opens");
+    };
+    assert_eq!(full.raw_os_error(), Some(libc::EMFILE), "{full}");
+    held.pop();
+    held
+}
+
+/// `FULL` names the environment variable for the directory of the process that scans after
+/// `filled()` leaves one descriptor slot free.
+const FULL: &str = "KESTRIKE_TOOLS_RUST_LANE_SCAN_FULL";
+
+/// A dedicated test process fills its descriptor table through [`filled`]. The scan's listing of
+/// `/proc` takes the one free descriptor, the scan's first `environ` read then fails with
+/// `EMFILE`, and the scan returns that error with the file's path.
+#[test]
+fn scanned_returns_the_error_of_an_environ_read_that_finds_no_free_descriptor() {
+    if started_again(FULL).is_none() {
+        let name = "scanned_returns_the_error_of_an_environ_read_that_finds_no_free_descriptor";
+        return alone(FULL, name);
+    }
+    let held = filled();
+    let scan = scanned("lane-test-no-process-carries-this");
+    drop(held);
+    let error = scan.expect_err("a scan without a free descriptor returns its error");
+    let shown = error.to_string();
+    let full = std::io::Error::from_raw_os_error(libc::EMFILE);
+    assert!(
+        shown.starts_with("/proc/") && shown.ends_with(&format!("/environ: {full}")),
+        "{shown}"
+    );
+}
+
+/// `GUARD` names the environment variable for the directory of the process that drops a `Lane`
+/// after `filled()` leaves one descriptor slot free.
+const GUARD: &str = "KESTRIKE_TOOLS_RUST_LANE_GUARD_FULL";
+
+/// A separate test process isolates descriptor exhaustion from the test runner. It starts a
+/// sleeper with the `Lane`'s marker and uses [`filled`] to leave one descriptor slot free. The
+/// test saves the result of `scanned(lane.marker())` before starting the release thread and
+/// checks for failure after joining it. A second thread sleeps for 300 ms before releasing the
+/// held descriptors; the test starts that thread before calling `drop(lane)`. After `drop(lane)`
+/// returns and the release thread joins, the test polls the sleeper and requires an exit signal
+/// of `SIGKILL`. The test observes the drop's outcome through the sleeper's exit status.
+#[test]
+fn a_dropped_lane_scans_again_after_a_failed_scan_and_kills_the_process_of_its_marker() {
+    if started_again(GUARD).is_none() {
+        let name =
+            "a_dropped_lane_scans_again_after_a_failed_scan_and_kills_the_process_of_its_marker";
+        return alone(GUARD, name);
+    }
+    let lane = Lane::new();
+    let mut marked = sleeper(&lane);
+    let held = filled();
+    let failed = scanned(lane.marker());
+    let freed = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        drop(held);
+    });
+    drop(lane);
+    freed.join().expect("the descriptors are freed");
+    assert!(failed.is_err(), "a scan beside the full table: {failed:?}");
+    let status = marked.0.try_wait().expect("the sleeper is polled");
+    let status = status.expect("the sleeper ended before the drop returned");
+    assert_eq!(status.signal(), Some(libc::SIGKILL), "{status}");
 }
 
 #[test]
