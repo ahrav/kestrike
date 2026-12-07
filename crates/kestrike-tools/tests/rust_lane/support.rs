@@ -376,14 +376,15 @@ fn scanned_returns_the_error_of_an_environ_read_that_finds_no_free_descriptor() 
 /// after `filled()` leaves one descriptor slot free.
 const GUARD: &str = "KESTRIKE_TOOLS_RUST_LANE_GUARD_FULL";
 
-/// A separate test process isolates descriptor exhaustion from the test runner. It starts a
-/// sleeper with the `Lane`'s marker and uses [`filled`] to leave one descriptor slot free. The
-/// test saves the result of `scanned(lane.marker())` before starting the release thread and
-/// checks for failure after joining it. A second thread sleeps for 300 ms, samples the clock and
-/// then releases the held descriptors; the test starts that thread before calling `drop(lane)`.
-/// The test requires at least 100 ms between the clock sample taken before `drop(lane)` and the
-/// release thread's sample. After `drop(lane)` returns and the release thread joins, the test
-/// polls the sleeper and requires an exit signal of `SIGKILL`.
+/// A separate test process isolates descriptor exhaustion from the test runner. Each attempt
+/// starts a sleeper with a `Lane`'s marker and uses [`filled`] to leave one descriptor slot free.
+/// The attempt saves the result of `scanned(lane.marker())` before starting the release thread
+/// and checks for failure after joining it. A second thread sleeps for 300 ms, samples the clock
+/// and then releases the held descriptors; the attempt starts that thread before calling
+/// `drop(lane)`. After `drop(lane)` returns and the release thread joins, the attempt polls the
+/// sleeper and requires an exit signal of `SIGKILL`. The test passes at the first attempt with at
+/// least 100 ms between the clock sample taken before `drop(lane)` and the release thread's
+/// sample, and fails after five attempts with a shorter interval.
 #[test]
 fn a_dropped_lane_scans_again_after_a_failed_scan_and_kills_the_process_of_its_marker() {
     if started_again(GUARD).is_none() {
@@ -391,28 +392,29 @@ fn a_dropped_lane_scans_again_after_a_failed_scan_and_kills_the_process_of_its_m
             "a_dropped_lane_scans_again_after_a_failed_scan_and_kills_the_process_of_its_marker";
         return alone(GUARD, name);
     }
-    let lane = Lane::new();
-    let mut marked = sleeper(&lane);
-    let held = filled();
-    let failed = scanned(lane.marker());
-    let freed = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(300));
-        let freed = Instant::now();
-        drop(held);
-        freed
-    });
-    let begun = Instant::now();
-    drop(lane);
-    let freed = freed.join().expect("the descriptors are freed");
-    assert!(failed.is_err(), "a scan beside the full table: {failed:?}");
-    let full = freed.saturating_duration_since(begun);
-    assert!(
-        full >= Duration::from_millis(100),
-        "the table stood full for {full:?} of the drop, too short to show a failed scan"
-    );
-    let status = marked.0.try_wait().expect("the sleeper is polled");
-    let status = status.expect("the sleeper ended before the drop returned");
-    assert_eq!(status.signal(), Some(libc::SIGKILL), "{status}");
+    for _ in 0..5 {
+        let lane = Lane::new();
+        let mut marked = sleeper(&lane);
+        let held = filled();
+        let failed = scanned(lane.marker());
+        let freed = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            let freed = Instant::now();
+            drop(held);
+            freed
+        });
+        let begun = Instant::now();
+        drop(lane);
+        let freed = freed.join().expect("the descriptors are freed");
+        assert!(failed.is_err(), "a scan beside the full table: {failed:?}");
+        let status = marked.0.try_wait().expect("the sleeper is polled");
+        let status = status.expect("the sleeper ended before the drop returned");
+        assert_eq!(status.signal(), Some(libc::SIGKILL), "{status}");
+        if freed.saturating_duration_since(begun) >= Duration::from_millis(100) {
+            return;
+        }
+    }
+    panic!("in five attempts the descriptors were freed inside 100 ms of the drop's start");
 }
 
 #[test]

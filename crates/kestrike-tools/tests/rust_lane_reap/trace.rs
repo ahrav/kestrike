@@ -409,7 +409,7 @@ fn located(lane: &Lane, step: &mut Step, limit: Instant) -> Result<Located, Stri
     let asleep = || Ok(record(shell)?.filter(|stat| stat.state == b'S'));
     let name = "the shell's sleep in its wait for the command and the timer";
     awaited_of(step, limit, name, asleep)?;
-    let name = "the timer of the command's deadline as the shell's one child in its group";
+    let name = "the timer of the command's deadline as the shell's one timer";
     let selected = || Ok(timer_among(&children(shell, group)?, started.start));
     let timer = awaited_of(step, limit, name, selected)?;
     Ok(Located {
@@ -525,9 +525,9 @@ pub(super) fn stop_as_the_shell_s_wait_takes_the_timer_s_exit(
     loop {
         let code = stopped(shell, limit)?;
         let signal = code & 0xff;
-        let reaped = record(timer.pid)?.is_none();
+        let reaped = signal == SYSCALL_STOP && record(timer.pid)?.is_none();
         within(limit, "the shell's reap of the timer")?;
-        if signal == SYSCALL_STOP && reaped {
+        if reaped {
             break;
         }
         let event = code >> 8 != 0;
