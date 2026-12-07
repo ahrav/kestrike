@@ -100,6 +100,10 @@ pub(crate) fn ruled_by(base: &Base, owner: u32) -> Result<(), String> {
             "a path of UTF-8 text with no white space".to_owned(),
         ));
     }
+    let controlled = |text: &str| text.chars().any(char::is_control);
+    if base.state.to_str().is_some_and(controlled) {
+        return Err(stated("a path with no control character".to_owned()));
+    }
     state_rule(&base.state, owner).map_err(stated)?;
     if !placed(&base.state) {
         return Err(stated("a directory outside /run".to_owned()));

@@ -4561,6 +4561,15 @@ fn ruled_admits_a_private_state_directory_and_refuses_each_broken_rule_with_noth
     let why = refused(spaced.clone());
     assert!(why.contains("no white space"), "{why}");
     std::fs::remove_dir(&spaced).unwrap();
+    for control in ['\u{8}', '\u{7f}'] {
+        let controlled = scratch.path().join(format!("a{control}state"));
+        std::fs::create_dir(&controlled).unwrap();
+        std::fs::set_permissions(&controlled, Permissions::from_mode(0o700)).unwrap();
+        let why = refused(controlled.clone());
+        let named = "KESTRIKE_CELL_STATE: a path with no control character";
+        assert_eq!(why, named, "{control:?}");
+        std::fs::remove_dir(&controlled).unwrap();
+    }
     for spelled in ["state/", "link/", "state/.", "./state"] {
         let why = refused(scratch.path().join(spelled));
         assert!(

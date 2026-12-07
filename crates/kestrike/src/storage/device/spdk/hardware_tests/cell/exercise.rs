@@ -38,8 +38,8 @@ Required variables:
                              and at least 4096 below the device's size
   KESTRIKE_CELL_STATE        the state directory: mode 0700 under root-only ancestors, outside /run and
                              /var/run as spelled and as resolved;
-                             its path spelled as its components, with no parent step, no final link
-                             and no white space;
+                             its path spelled as its components, with no parent step, no final link,
+                             no white space and no control character;
                              its path with /owner.sock fits a Unix socket address, 107 bytes at most;
                              for start, on a file system that gives an unnamed file (O_TMPFILE), with
                              /proc mounted: start links the identity record from such a file and takes
