@@ -96,6 +96,8 @@ TIMER=
 REAPED=
 # Non-empty while `deadline` starts its command and its timer, and `stopped` once a stop arrived meanwhile.
 STARTING=
+# COPY_PID names only the copier that `judge` starts, so the lane clears any inherited value.
+unset COPY_PID
 
 # Stops the process group that `leader` leads: TERM, up to 30 seconds for the leader to exit, then KILL. A process
 # that `setsid "$@" &` has forked leads no group until the `setsid` program has called setsid(), so a TERM to a
