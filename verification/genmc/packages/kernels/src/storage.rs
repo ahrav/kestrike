@@ -3,8 +3,8 @@
 //!
 //! Shims: `config` holds the one constant `grace.rs` takes from the
 //! production `config` module, `ERA_TERMINAL`, with the production value
-//! (`scripts/test-judge-genmc.py` compares the two, and the declaration
-//! lists `config.rs` as transcribed so a receipt binds it); `probe` is a no-op in place of
+//! (the tools crate's case `the_kernel_stand_in_keeps_the_production_terminal_era` compares
+//! the two values, and the declaration lists `config.rs` as transcribed so a receipt binds that file); `probe` is a no-op in place of
 //! the production instrumentation, whose notes record counts in tests and
 //! do nothing in production builds.
 
