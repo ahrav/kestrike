@@ -136,9 +136,14 @@ fn closure(args: &[OsString], limit: u64) -> Result<(), String> {
             _ => line,
         })
         .collect();
-    let defined = |line: &&&str| directive(line).is_some();
-    let reduced = expansions(cpp, kept_lines.iter().filter(defined), &kept, limit)?;
-    let full = expansions(cpp, lines.iter().filter(defined), &kept, limit)?;
+    let defined = |line: &&str| directive(line).is_some();
+    let reduced = expansions(
+        cpp,
+        kept_lines.iter().copied().filter(defined),
+        &kept,
+        limit,
+    )?;
+    let full = expansions(cpp, lines.iter().copied().filter(defined), &kept, limit)?;
     if reduced != full {
         let (reduced, full): (BTreeSet<&str>, BTreeSet<&str>) = (
             reduced.iter().map(String::as_str).collect(),
@@ -159,7 +164,7 @@ fn closure(args: &[OsString], limit: u64) -> Result<(), String> {
 
 fn expansions<'a>(
     cpp: &[OsString],
-    definitions: impl Iterator<Item = &'a &'a str>,
+    definitions: impl Iterator<Item = &'a str>,
     kept: &BTreeSet<&str>,
     limit: u64,
 ) -> Result<Vec<String>, String> {

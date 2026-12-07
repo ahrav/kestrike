@@ -214,26 +214,28 @@ fn fields<'a>(
         *from = end;
         let rust_field = format!("{prefix}{field}");
         if field.starts_with("__bindgen_anon") {
-            let inner = ty
+            let segment = ty
                 .trim_end_matches(',')
                 .split("::")
                 .last()
                 .unwrap_or_default();
-            if let Some(&inner) = index.get(inner)
-                && !bodies[inner].text.contains("_bindgen_opaque_blob")
-            {
-                if path.iter().any(|(on_path, _, _)| *on_path == inner) {
-                    let (name, inner) = (bodies[start].name, bodies[inner].name);
-                    return Err(format!(
-                        "the member {rust_field} of {name} leads back to {inner}"
-                    ));
-                }
-                if path.len() >= DEPTH {
-                    let name = bodies[start].name;
-                    return Err(format!("the anonymous members of {name} nest {DEPTH} deep"));
-                }
-                path.push((inner, format!("{rust_field}."), 0));
+            let Some(&inner) = index.get(segment) else {
+                continue;
+            };
+            if bodies[inner].text.contains("_bindgen_opaque_blob") {
+                continue;
             }
+            let name = bodies[start].name;
+            if path.iter().any(|(on_path, _, _)| *on_path == inner) {
+                let back = bodies[inner].name;
+                return Err(format!(
+                    "the member {rust_field} of {name} leads back to {back}"
+                ));
+            }
+            if path.len() >= DEPTH {
+                return Err(format!("the anonymous members of {name} nest {DEPTH} deep"));
+            }
+            path.push((inner, format!("{rust_field}."), 0));
             continue;
         }
         if field.starts_with('_') || field.contains("bindgen") {
