@@ -115,8 +115,8 @@ type Unread<'a> = (
 /// ends as [`Failure::Git`] with the read the row names, the listing or the `git cat-file blob` command,
 /// and the error Git prints for that command in the row's repository. The last row's Rust file has a
 /// name that starts with a colon, which Git reads as a path. A worktree entry named
-/// `<tip>:<path>` stands beside each read, in a checkout of a commit Git reads whole, and no read takes
-/// it for the tip's file. The control puts
+/// `<tip>:<path>` stands beside each read, in a checkout of the fixture's first commit, which names no
+/// object the row moves away, and no read takes it for the tip's file. The control puts
 /// the object back, and the same line plans the row's checks, with the admission's base where the
 /// script takes one.
 #[test]
@@ -152,7 +152,7 @@ fn a_file_git_cannot_read_at_a_tip_ends_the_plan_with_git_s_error() {
         (
             "inventory",
             INVENTORY,
-            &[],
+            &[(INVENTORY, r#"{"sources": {"crates/v.rs": "e"}}"#)],
             ["crates/v.rs", "a\n", "b\n"],
             "verification/verus",
             true,
@@ -472,17 +472,18 @@ fn a_push_ends_where_git_cannot_read_a_tip_s_tree_and_plans_an_absent_file() {
 }
 
 /// A push that adds Rust files whose path arguments together pass 65,536 bytes passes with no check and
-/// starts two listings of its base, which together name each added path once. The control is the push of
+/// starts two listings of its base, which together name each added path once, in the order of the
+/// paths. The control is the push of
 /// the case above that adds one Rust file and starts one listing.
 #[test]
 fn a_push_lists_the_rust_files_it_adds_in_runs_of_bounded_length() {
     let fx = Fixture::new();
     let long = "d".repeat(200);
-    let count = 110;
-    for at in 0..count {
-        let path = fx
-            .repo
-            .join(format!("crates/{long}/{long}/{long}{at:03}.rs"));
+    let names: Vec<String> = (0..110)
+        .map(|at| format!("crates/{long}/{long}/{long}{at:03}.rs"))
+        .collect();
+    for name in &names {
+        let path = fx.repo.join(name);
         directory(path.parent().expect("a file has a parent"), 0o755);
         fs::write(path, "fn f() {}\n").expect("the file is written");
     }
@@ -494,8 +495,14 @@ fn a_push_lists_the_rust_files_it_adds_in_runs_of_bounded_length() {
     assert!(fx.ran().is_empty(), "{:?}", fx.ran());
     let mut listed = fx.lines(".git");
     listed.retain(|read| read.starts_with("ls-tree -z ") && read.contains(&long));
-    let named = |read: &String| read.matches(":(literal)").count();
-    assert_eq!(listed.iter().map(named).collect::<Vec<_>>(), [104, 6]);
-    let base = format!("ls-tree -z --full-tree {} -- ", fx.base);
-    assert!(listed.iter().all(|read| read.starts_with(&base)));
+    let base = format!("ls-tree -z --full-tree {} --", fx.base);
+    let named: Vec<Vec<&str>> = listed
+        .iter()
+        .map(|read| {
+            let paths = read.strip_prefix(&base).expect("the base is listed");
+            paths.split(" :(literal)").skip(1).collect()
+        })
+        .collect();
+    assert_eq!(named.iter().map(Vec::len).collect::<Vec<_>>(), [104, 6]);
+    assert_eq!(named.concat(), names);
 }
