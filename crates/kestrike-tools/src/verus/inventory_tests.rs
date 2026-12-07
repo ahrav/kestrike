@@ -1,11 +1,13 @@
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, symlink};
-use std::path::{Component, Path};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink};
+use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
-use super::{check_inventory, read_document};
+use super::{check_inventory, read_document, source_digests};
 use crate::environ::Environ;
 use crate::json::{self, Integer, Object, Value};
 use crate::paths::tests::Scratch;
@@ -81,14 +83,14 @@ fn row(name: &str) -> &'static Object {
         .unwrap_or_else(|| panic!("the document records the row {name}"))
 }
 
-/// `relative` checks that `name` holds normal path components alone, so the path joined to a row's
-/// top stays lexically under it.
-fn relative(name: &str) -> &Path {
-    let path = Path::new(name);
+/// `relative` checks that `name` encodes to bytes and holds normal path components alone, so the path
+/// joined to a row's top stays lexically under it.
+fn relative(name: &Text) -> PathBuf {
+    let path = PathBuf::from(name.to_os().expect("a file name encodes to bytes"));
     assert!(
         path.components()
             .all(|part| matches!(part, Component::Normal(_))),
-        "{name} is a relative path of plain names"
+        "{name:?} is a relative path of plain names"
     );
     path
 }
@@ -147,52 +149,60 @@ fn content(spec: &Value, top: &Path, parent: &Path) -> Vec<u8> {
 }
 
 /// `place` writes `spec` at `name` under `root`, requesting mode 0700 for each missing parent. A spec
-/// with a `link` member makes a link to its target with the placeholders filled. A spec with a
-/// `directory` member and no `link` member makes a directory, requesting mode 0700. For every other
-/// spec `place` requests mode 0600 for a new file and writes the spec's [`content`].
-fn place(root: &Path, name: &str, spec: &Value, top: &Path, parent: &Path) {
+/// with a `link` member makes a link to its target with the placeholders filled and returns `None`. A
+/// spec with a `directory` member and no `link` member makes a directory, requesting mode 0700. For
+/// every other spec `place` requests mode 0600 for a new file and writes the spec's [`content`], or
+/// the [`content`] of its `content` member when the spec holds `mode`. For a file or a directory with
+/// a `mode` member, an octal text, `place` applies that mode and returns `Some(path)`; a file or a
+/// directory with no `mode` member returns `None`.
+fn place(root: &Path, name: &Text, spec: &Value, top: &Path, parent: &Path) -> Option<PathBuf> {
     let path = root.join(relative(name));
     DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(path.parent().expect("a placed entry has a parent"))
         .expect("the parents are made");
-    if let Value::Object(form) = spec {
-        if let Some(target) = form.get("link") {
-            symlink(filled(utf8(target), top, parent), &path).expect("the link is made");
-            return;
-        }
-        if form.get("directory").is_some() {
-            DirBuilder::new()
-                .mode(0o700)
-                .create(&path)
-                .expect("the directory is made");
-            return;
-        }
+    let form = match spec {
+        Value::Object(form) => Some(form),
+        _ => None,
+    };
+    if let Some(target) = form.and_then(|form| form.get("link")) {
+        symlink(filled(utf8(target), top, parent), &path).expect("the link is made");
+        return None;
     }
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&path)
-        .expect("the file is made");
-    file.write_all(&content(spec, top, parent))
-        .expect("the file is written");
+    let mode = form.and_then(|form| form.get("mode"));
+    if form.is_some_and(|form| form.get("directory").is_some()) {
+        DirBuilder::new()
+            .mode(0o700)
+            .create(&path)
+            .expect("the directory is made");
+    } else {
+        let bytes = match (form, mode) {
+            (Some(form), Some(_)) => content(at(form, "content"), top, parent),
+            _ => content(spec, top, parent),
+        };
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+            .expect("the file is made");
+        file.write_all(&bytes).expect("the file is written");
+    }
+    let mode = u32::from_str_radix(utf8(mode?), 8).expect("a mode is octal");
+    fs::set_permissions(&path, fs::Permissions::from_mode(mode)).expect("the mode is set");
+    Some(path)
 }
 
 /// `files` returns the head's base files with the row's files in place of those of the same name, a
 /// null removing one, and the row's other files behind them.
-fn files(row: &Object) -> Vec<(&str, &Value)> {
+fn files(row: &Object) -> Vec<(&Text, &Value)> {
     let changed = members(at(row, "files"));
-    let mut out: Vec<(&str, &Value)> = members(at(head(), "base"))
+    let mut out: Vec<(&Text, &Value)> = members(at(head(), "base"))
         .iter()
-        .map(|(name, spec)| {
-            let name = name.to_str().expect("a file name is UTF-8");
-            (name, changed.get(name).unwrap_or(spec))
-        })
+        .map(|(name, spec)| (name, changed.get_text(name).unwrap_or(spec)))
         .collect();
     for (name, spec) in changed.iter() {
-        let name = name.to_str().expect("a file name is UTF-8");
         if !out.iter().any(|(placed, _)| *placed == name) {
             out.push((name, spec));
         }
@@ -201,8 +211,23 @@ fn files(row: &Object) -> Vec<(&str, &Value)> {
     out
 }
 
-/// `placed` makes a scratch directory holding the row's outside files and, as `top`, its tree.
-fn placed(row: &Object) -> Scratch {
+/// `Placed` is a row's scratch directory, which holds the row's outside files and, as `top`, its tree.
+/// `Placed::drop` requests mode 0700 for each entry whose mode the row set, so the scratch directory's
+/// removal can list and remove them.
+struct Placed {
+    moded: Vec<PathBuf>,
+    scratch: Scratch,
+}
+
+impl Drop for Placed {
+    fn drop(&mut self) {
+        for path in &self.moded {
+            let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
+        }
+    }
+}
+
+fn placed(row: &Object) -> Placed {
     let scratch = Scratch::new("verus-inventory");
     let parent = scratch.0.clone();
     let top = parent.join("top");
@@ -210,16 +235,16 @@ fn placed(row: &Object) -> Scratch {
         .mode(0o700)
         .create(&top)
         .expect("the top is made");
+    let mut moded = Vec::new();
     for (name, spec) in files(row) {
-        place(&top, name, spec, &top, &parent);
+        moded.extend(place(&top, name, spec, &top, &parent));
     }
     if let Some(outside) = row.get("outside") {
         for (name, spec) in members(outside).iter() {
-            let name = name.to_str().expect("a file name is UTF-8");
-            place(&parent, name, spec, &top, &parent);
+            moded.extend(place(&parent, name, spec, &top, &parent));
         }
     }
-    scratch
+    Placed { moded, scratch }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -248,8 +273,8 @@ fn ended(ends: &Object) -> Ended {
 /// `entered` runs `reconcile` on the row's tree and returns its exit code and both streams, with
 /// `{top}` and then `{parent}` in place of those paths.
 fn entered(row: &Object) -> Ended {
-    let scratch = placed(row);
-    let top = scratch.0.join("top");
+    let placed = placed(row);
+    let top = placed.scratch.0.join("top");
     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
     let exit = command(
         &top,
@@ -258,7 +283,10 @@ fn entered(row: &Object) -> Ended {
         &mut stdout,
         &mut stderr,
     );
-    let (top, parent) = (top.display().to_string(), scratch.0.display().to_string());
+    let (top, parent) = (
+        top.display().to_string(),
+        placed.scratch.0.display().to_string(),
+    );
     let shown = |bytes: Vec<u8>| {
         String::from_utf8(bytes)
             .expect("the entry writes UTF-8")
@@ -378,6 +406,9 @@ const RULES: &[(&str, &[&str])] = &[
             "reads-digested-source-a-looping-link",
             "reads-absolute-digested-name",
             "utf8-digested-source-no-row-scans",
+            "names-digested-*",
+            "reads-digested-source-unreadable",
+            "reads-declaration-with-*",
         ],
     ),
     (
@@ -446,6 +477,7 @@ const RULES: &[(&str, &[&str])] = &[
             "words-line-separator-inside-not",
             "words-zero-width-space-is-no-space",
             "words-next-line-inside-verifier",
+            "words-line-stripped-of-next-lines",
         ],
     ),
     (
@@ -461,7 +493,7 @@ const RULES: &[(&str, &[&str])] = &[
     ("the_declaration_is_checked_first", &["declaration-*"]),
     (
         "the_credited_names_are_checked_over_the_scanned_texts",
-        &["names-*", "map-*"],
+        &["names-absent-function", "names-missing-module", "map-*"],
     ),
     (
         "the_scanned_sources_are_the_package_s_and_the_declared_ones",
@@ -471,7 +503,13 @@ const RULES: &[(&str, &[&str])] = &[
             "reads-package-*",
             "reads-absolute-declared-name-scanned",
             "reads-walk-*",
+            "names-package-source-byte-outside-utf8",
         ],
+    ),
+    ("the_checks_refuse_in_the_script_s_order", &["order-*"]),
+    (
+        "spans_and_sources_are_keyed_by_the_resolved_path",
+        &["keys-*"],
     ),
     (
         "a_document_nested_past_256_levels_is_refused",
@@ -584,6 +622,16 @@ fn the_credited_names_are_checked_over_the_scanned_texts() {
 #[test]
 fn the_scanned_sources_are_the_package_s_and_the_declared_ones() {
     holds("the_scanned_sources_are_the_package_s_and_the_declared_ones");
+}
+
+#[test]
+fn the_checks_refuse_in_the_script_s_order() {
+    holds("the_checks_refuse_in_the_script_s_order");
+}
+
+#[test]
+fn spans_and_sources_are_keyed_by_the_resolved_path() {
+    holds("spans_and_sources_are_keyed_by_the_resolved_path");
 }
 
 #[test]
@@ -748,19 +796,93 @@ fn each_recorded_script_is_the_checkout_s_script_while_it_stands() {
 /// differs from the reviewed digest.
 #[test]
 fn the_declaration_s_digest_is_of_the_bytes_its_one_read_parsed() {
-    let scratch = placed(row("inventory-base-tree-passes"));
-    let top = scratch.0.join("top");
+    let placed = placed(row("inventory-base-tree-passes"));
+    let top = placed.scratch.0.join("top");
     let path = top.join(DECLARATION);
     let declaration = read_document(&path).expect("the declaration reads");
     let replaced = fs::read_to_string(&path)
         .expect("the declaration reads")
         .replace("\"verified\": 1", "\"verified\": 2");
     fs::remove_file(&path).expect("the declaration is removed");
-    place(&top, DECLARATION, &text(&replaced), &top, &scratch.0);
+    place(
+        &top,
+        &Text::from(DECLARATION),
+        &text(&replaced),
+        &top,
+        &placed.scratch.0,
+    );
     assert!(check_inventory(&top, &declaration).is_ok());
     let again = read_document(&path).expect("the declaration reads");
     assert_eq!(
         check_inventory(&top, &again).map_err(|error| error.to_string()),
         Err("inventory source verification/verus/expected.json changed since its digest was reviewed".to_owned())
+    );
+}
+
+/// A byte outside UTF-8 in a document's path reads as its surrogate escape in `unreadable <path>: `.
+#[test]
+fn an_unreadable_document_names_its_path_as_python_decodes_it() {
+    let scratch = Scratch::new("verus-inventory");
+    let directory = scratch.0.join(OsStr::from_bytes(b"u\x80"));
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&directory)
+        .expect("the directory is made");
+    let path = directory.join("inventory.json");
+    place(
+        &directory,
+        &Text::from("inventory.json"),
+        &text("{\n"),
+        &directory,
+        &scratch.0,
+    );
+    let refused = read_document(&path)
+        .map(|_| ())
+        .map_err(|error| error.to_string());
+    let shown = format!("{}/u\\udc80/inventory.json", scratch.0.display());
+    assert_eq!(
+        refused,
+        Err(format!("unreadable {shown}: expected a key at byte 2"))
+    );
+}
+
+/// `source_digests` returns the `sources` map of the inventory it is handed and refuses an inventory
+/// of another shape with `the inventory needs a sources map of digests and a rows list`.
+#[test]
+fn source_digests_reads_the_digests_of_the_document_it_is_handed() {
+    let placed = placed(row("inventory-base-tree-passes"));
+    let top = placed.scratch.0.join("top");
+    let inventory =
+        read_document(&top.join("verification/verus/inventory.json")).expect("the inventory reads");
+    let names: Vec<String> = source_digests(&inventory)
+        .expect("the inventory has its shape")
+        .iter()
+        .map(|(name, _)| name.to_string())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            DECLARATION,
+            "verification/verus/src/lib.rs",
+            "verification/verus/src/proof.rs",
+            "verification/verus/src/owners.rs",
+            "crates/kestrike/src/arithmetic.rs",
+        ]
+    );
+    let path = top.join("verification/verus/inventory.json");
+    fs::remove_file(&path).expect("the inventory is removed");
+    place(
+        &top,
+        &Text::from("verification/verus/inventory.json"),
+        &text("[]\n"),
+        &top,
+        &placed.scratch.0,
+    );
+    let listed = read_document(&path).expect("the inventory reads");
+    assert_eq!(
+        source_digests(&listed)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        Err("the inventory needs a sources map of digests and a rows list".to_owned())
     );
 }

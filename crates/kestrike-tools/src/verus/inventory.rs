@@ -79,8 +79,12 @@ impl Document {
 /// `unreadable <path>: <words>` for a failed open or read, bytes outside UTF-8 and other JSON the reader
 /// refuses.
 pub fn read_document(path: &Path) -> Result<Document, Error> {
-    let unreadable =
-        |words: String| tool_failure(format!("unreadable {}: {words}", path.display()));
+    let unreadable = |words: String| {
+        tool_failure(format!(
+            "unreadable {}: {words}",
+            Text::from_os(path.as_os_str())
+        ))
+    };
     let read = || -> io::Result<(bool, String)> {
         let mut file = File::open(path)?;
         let regular = file.metadata()?.is_file();
@@ -102,7 +106,8 @@ pub fn read_document(path: &Path) -> Result<Document, Error> {
     })
 }
 
-/// `NESTING` is the Verus judge's bound on the nesting of arrays and objects in a document it reads.
+/// `NESTING` is the Verus judge's bound on the nesting of arrays and objects in a document it reads,
+/// the same value as the bound on the declaration of the judge's `identity` word.
 const NESTING: usize = 256;
 
 /// `nested_within` counts the outermost array or object of `value`, read from `path`, as level 1.
@@ -114,18 +119,19 @@ const NESTING: usize = 256;
 fn nested_within(value: &Value, path: &Path) -> Result<(), Error> {
     let mut open = vec![(value, 1_usize)];
     while let Some((value, level)) = open.pop() {
-        let inner: Vec<&Value> = match value {
-            Value::Array(items) => items.iter().collect(),
-            Value::Object(members) => members.iter().map(|(_, member)| member).collect(),
-            _ => continue,
-        };
-        if level > NESTING {
+        if matches!(value, Value::Array(_) | Value::Object(_)) && level > NESTING {
             return Err(Error::Runtime(format!(
                 "{} nests deeper than {NESTING} levels",
                 Text::from_os(path.as_os_str())
             )));
         }
-        open.extend(inner.into_iter().map(|member| (member, level + 1)));
+        match value {
+            Value::Array(items) => open.extend(items.iter().map(|item| (item, level + 1))),
+            Value::Object(members) => {
+                open.extend(members.iter().map(|(_, member)| (member, level + 1)));
+            }
+            _ => {}
+        }
     }
     Ok(())
 }
@@ -171,9 +177,9 @@ fn opened(error: PathError) -> Error {
 }
 
 /// `scanned_sources` returns every entry under `verification/verus/src` whose name ends in `.rs`, a
-/// directory or a link among them, sorted component by component, and then each name of the
-/// declaration's `sources` joined to `top`, in the order of the sorted names. A name the declaration
-/// lists twice stands twice.
+/// directory or a link among them, sorted component by component with each component compared by the
+/// code points of [`Text::from_os`], and then each name of the declaration's `sources` joined to `top`,
+/// in the order of the sorted names. A name the declaration lists twice stands twice.
 ///
 /// # Errors
 ///
@@ -184,7 +190,11 @@ pub fn scanned_sources(top: &Path, expected: &Value) -> Result<Vec<PathBuf>, Err
         .into_iter()
         .filter(|path| path.as_os_str().as_bytes().ends_with(b".rs"))
         .collect();
-    paths.sort();
+    paths.sort_by_cached_key(|path| {
+        path.components()
+            .map(|part| Text::from_os(part.as_os_str()))
+            .collect::<Vec<Text>>()
+    });
     let mut names = source_names(expected).unwrap_or_default();
     names.sort();
     for name in names {
@@ -193,14 +203,14 @@ pub fn scanned_sources(top: &Path, expected: &Value) -> Result<Vec<PathBuf>, Err
     Ok(paths)
 }
 
-/// `source_digests` returns the `sources` map of the inventory under `top`, which [`shape`] admits.
+/// `source_digests` returns the `sources` map of `inventory`, which [`shape`] admits.
 ///
 /// # Errors
 ///
-/// `source_digests` returns the errors of [`read_document`] and [`shape`].
-pub fn source_digests(top: &Path) -> Result<Object, Error> {
-    let inventory = read_document(&top.join(INVENTORY))?;
-    Ok(shape(inventory.value())?.0.clone())
+/// `source_digests` returns a tool failure where the inventory fails [`shape`], a malformed row
+/// included.
+pub fn source_digests(inventory: &Document) -> Result<&Object, Error> {
+    Ok(shape(inventory.value())?.0)
 }
 
 /// `shape` returns the inventory's `sources` and `rows` where it is an object whose `sources` is an
@@ -210,7 +220,7 @@ pub fn source_digests(top: &Path) -> Result<Object, Error> {
 /// # Errors
 ///
 /// `shape` returns a tool failure for the inventory or for the first row of another shape.
-fn shape(inventory: &Value) -> Result<(&Object, Vec<&Object>), Error> {
+fn shape(inventory: &Value) -> Result<(&Object, Vec<Row<'_>>), Error> {
     let (digests, rows) = match inventory {
         Value::Object(inventory) => (inventory.get("sources"), inventory.get("rows")),
         _ => (None, None),
@@ -224,21 +234,36 @@ fn shape(inventory: &Value) -> Result<(&Object, Vec<&Object>), Error> {
     {
         return Err(unshaped());
     }
-    let rows = rows.iter().map(|row| match row {
-        Value::Object(fields)
-            if ["item", "class", "source"]
-                .iter()
-                .all(|key| matches!(fields.get(key), Some(Value::String(_))))
-                && matches!(fields.get("text"), None | Some(Value::String(_))) =>
-        {
-            Ok(fields)
+    let rows = rows.iter().map(|row| {
+        let text = |key: &str| match row {
+            Value::Object(fields) => match fields.get(key) {
+                Some(Value::String(text)) => Some(Some(text)),
+                None if key == "text" => Some(None),
+                _ => None,
+            },
+            _ => None,
+        };
+        match (text("item"), text("class"), text("source"), text("text")) {
+            (Some(Some(item)), Some(Some(class)), Some(Some(source)), Some(quote)) => Ok(Row {
+                item,
+                class,
+                source,
+                quote,
+            }),
+            _ => Err(tool_failure(format!(
+                "inventory row {} needs string item, class and source fields and a string text",
+                repr(row)
+            ))),
         }
-        _ => Err(tool_failure(format!(
-            "inventory row {} needs string item, class and source fields and a string text",
-            repr(row)
-        ))),
     });
     Ok((digests, rows.collect::<Result<_, _>>()?))
+}
+
+struct Row<'v> {
+    item: &'v Text,
+    class: &'v Text,
+    source: &'v Text,
+    quote: Option<&'v Text>,
 }
 
 fn unshaped() -> Error {
@@ -246,15 +271,21 @@ fn unshaped() -> Error {
 }
 
 /// `Texts` maps each source path read so far to the source's text or its [`NotUtf8`] refusal.
-type Texts = HashMap<PathBuf, Result<String, NotUtf8>>;
+type Texts = HashMap<OsString, Result<String, NotUtf8>>;
 
 pub fn check_inventory(top: &Path, declaration: &Document) -> Result<(), Error> {
     let expected = declaration.value();
     check_declaration(expected)?;
     let inventory = read_document(&top.join(INVENTORY))?;
     let (digests, rows) = shape(inventory.value())?;
-    let declared = source_names(expected).unwrap_or_default();
-    if let Some(name) = declared
+    let tests = match expected {
+        Value::Object(declared) => declared.get("tests"),
+        _ => None,
+    };
+    let (Some(names), Some(Value::Object(tests))) = (source_names(expected), tests) else {
+        unreachable!("check_declaration admits a list of sources and an object of tests alone");
+    };
+    if let Some(name) = names
         .into_iter()
         .filter(|name| digests.get_text(name).is_none())
         .min()
@@ -263,7 +294,7 @@ pub fn check_inventory(top: &Path, declaration: &Document) -> Result<(), Error> 
             "the declaration declares {name}, which the inventory does not digest"
         )));
     }
-    let sources: HashSet<&Text> = rows.iter().map(|row| field(row, "source")).collect();
+    let sources: HashSet<&Text> = rows.iter().map(|row| row.source).collect();
     if let Some(name) = digests
         .iter()
         .map(|(name, _)| name)
@@ -297,20 +328,7 @@ pub fn check_inventory(top: &Path, declaration: &Document) -> Result<(), Error> 
         }
         scanned.insert(resolved, code);
     }
-    let Value::Object(declared) = expected else {
-        unreachable!("check_declaration admits an object alone");
-    };
-    let Some(Value::Object(tests)) = declared.get("tests") else {
-        unreachable!("check_declaration admits an object of tests alone");
-    };
     check_items(top, tests, &scanned)
-}
-
-fn field<'v>(row: &'v Object, key: &str) -> &'v Text {
-    match row.get(key) {
-        Some(Value::String(text)) => text,
-        _ => unreachable!("shape admits rows of string members alone"),
-    }
 }
 
 /// `digested` checks, in the order of the names of `digests`, that each name joins `top` at a regular
@@ -323,10 +341,13 @@ fn field<'v>(row: &'v Object, key: &str) -> &'v Text {
 /// `digested` returns the refusal `inventory source <name> changed since its digest was reviewed` for
 /// the first name that fails, and [`Error::Os`] for a failed lookup, open or read.
 fn digested(top: &Path, digests: &Object, documents: &[&Document]) -> Result<Texts, Error> {
-    let mut read: HashMap<PathBuf, Vec<u8>> = documents
+    let mut read: HashMap<OsString, Vec<u8>> = documents
         .iter()
         .filter(|document| document.regular)
-        .map(|document| (document.path.clone(), document.text.as_bytes().to_vec()))
+        .map(|document| {
+            let bytes = document.text.as_bytes().to_vec();
+            (document.path.clone().into_os_string(), bytes)
+        })
         .collect();
     let mut names: Vec<&(Text, Value)> = digests.iter().collect();
     names.sort_by(|(left, _), (right, _)| left.cmp(right));
@@ -339,16 +360,17 @@ fn digested(top: &Path, digests: &Object, documents: &[&Document]) -> Result<Tex
         let Ok(path) = named(top, name) else {
             return Err(changed());
         };
-        if !read.contains_key(&path) {
+        let key = path.clone().into_os_string();
+        if !read.contains_key(&key) {
             let Opened::File(mut file) = open_regular(&path).map_err(opened)? else {
                 return Err(changed());
             };
             let mut bytes = Vec::new();
             file.read_to_end(&mut bytes)
                 .map_err(|error| opened(PathError::new(&path, error)))?;
-            read.insert(path.clone(), bytes);
+            read.insert(key.clone(), bytes);
         }
-        let held = hexdigest(&read[&path]);
+        let held = hexdigest(&read[&key]);
         if !matches!(digest, Value::String(digest) if *digest == held.as_str()) {
             return Err(changed());
         }
@@ -356,7 +378,7 @@ fn digested(top: &Path, digests: &Object, documents: &[&Document]) -> Result<Tex
     Ok(read
         .into_iter()
         .map(|(path, bytes)| {
-            let text = source_decoded(&path, bytes);
+            let text = source_decoded(Path::new(&path), bytes);
             (path, text)
         })
         .collect())
@@ -373,16 +395,12 @@ fn digested(top: &Path, digests: &Object, documents: &[&Document]) -> Result<Tex
 fn trusted(
     top: &Path,
     digests: &Object,
-    rows: &[&Object],
+    rows: &[Row<'_>],
     texts: &mut Texts,
 ) -> Result<HashMap<OsString, Vec<(usize, usize)>>, Error> {
     let mut spans: HashMap<OsString, Vec<(usize, usize)>> = HashMap::new();
     for row in rows {
-        let (item, class, source) = (
-            field(row, "item"),
-            field(row, "class"),
-            field(row, "source"),
-        );
+        let (item, class, source) = (row.item, row.class, row.source);
         if !CLASSES.iter().any(|known| *class == *known) {
             return Err(tool_failure(format!(
                 "inventory row {item} has class {}",
@@ -399,12 +417,16 @@ fn trusted(
         }
         let path = named(top, source)?;
         let body = text(texts, &path)?;
-        let quote = match row.get("text") {
-            Some(Value::String(quote)) => quote.to_str().filter(|quote| !quote.is_empty()),
-            _ => None,
-        };
-        let count = quote.map_or(0, |quote| body.matches(quote).count());
-        let Some(quote) = quote.filter(|_| count == 1) else {
+        let quote = row
+            .quote
+            .and_then(Text::to_str)
+            .filter(|quote| !quote.is_empty());
+        let mut found = quote
+            .into_iter()
+            .flat_map(|quote| body.match_indices(quote));
+        let first = found.next();
+        let count = usize::from(first.is_some()) + found.count();
+        let Some((at, quote)) = first.filter(|_| count == 1) else {
             return Err(tool_failure(if count == 0 {
                 format!("trusted row {item} quotes text absent from {source}")
             } else {
@@ -413,7 +435,7 @@ fn trusted(
                 )
             }));
         };
-        let start = body[..body.find(quote).unwrap_or_default()].chars().count();
+        let start = body[..at].chars().count();
         let end = start + quote.chars().count();
         spans
             .entry(resolve(&path).map_err(os)?.into_os_string())
@@ -431,15 +453,15 @@ fn trusted(
 /// `text` reports a [`NotUtf8`] refusal through `tool_failure` and returns [`Error::Os`] for a failed
 /// open or read.
 fn text<'t>(texts: &'t mut Texts, path: &Path) -> Result<&'t str, Error> {
-    if !texts.contains_key(path) {
+    if !texts.contains_key(path.as_os_str()) {
         let read = match source_text(path) {
             Ok(text) => Ok(text),
             Err(Unreadable::NotUtf8(refusal)) => Err(refusal),
             Err(Unreadable::Io(error)) => return Err(opened(error)),
         };
-        texts.insert(path.to_path_buf(), read);
+        texts.insert(path.as_os_str().to_owned(), read);
     }
-    match &texts[path] {
+    match &texts[path.as_os_str()] {
         Ok(text) => Ok(text),
         Err(refusal) => Err(tool_failure(refusal.to_string())),
     }
@@ -449,14 +471,15 @@ fn text<'t>(texts: &'t mut Texts, path: &Path) -> Result<&'t str, Error> {
 /// every span of `spans` or that `STRICT` matches at its start, with whether a span holds it. `spans`
 /// holds code-point offsets, which `escape` compares with each escape's range in code points.
 fn escape(code: &str, spans: &[(usize, usize)]) -> Option<(usize, bool)> {
+    if spans.is_empty() {
+        return escapes(code).next().map(|(start, _)| (start, false));
+    }
     let (mut byte, mut point) = (0, 0);
     for (start, end) in escapes(code) {
-        let quoted = !spans.is_empty() && {
-            point += code[byte..start].chars().count();
-            byte = start;
-            let last = point + code[start..end].chars().count();
-            spans.iter().any(|&(from, to)| from <= point && last <= to)
-        };
+        point += code[byte..start].chars().count();
+        byte = start;
+        let last = point + code[start..end].chars().count();
+        let quoted = spans.iter().any(|&(from, to)| from <= point && last <= to);
         if !quoted || STRICT.is_match(&code[start..]) {
             return Some((start, quoted));
         }
