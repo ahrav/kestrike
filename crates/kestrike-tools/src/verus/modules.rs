@@ -50,9 +50,8 @@ static PATH_ATTRIBUTE: LazyLock<Regex> = LazyLock::new(|| {
 /// # Errors
 ///
 /// `module_files` returns [`Error::Runtime`] where [`resolve`] of the root returns an error of kind
-/// [`io::ErrorKind::Other`], which [`resolve`] documents for a final lookup that reports a link loop
-/// and for links nested past [`crate::paths::DEPTH`], and [`Error::Os`] for each other error of that
-/// call. It returns a tool failure where: `sources` has no key for the root; an attribute's masked
+/// [`io::ErrorKind::Other`], and [`Error::Os`] for each other error of that call. It returns a tool
+/// failure where: `sources` has no key for the root; an attribute's masked
 /// text holds a `'`, or an inner attribute's holds the word `path`, `cfg` or `cfg_attr`; a kept
 /// attribute other than a path attribute holds one of those words; a module has two path attributes
 /// or a name the map holds; a path value holds a NUL, or [`resolve`] of a candidate returns an error;
@@ -102,9 +101,8 @@ pub fn module_files(top: &Path, sources: &Sources) -> Result<Vec<(String, PathBu
         position = end;
     }
     let rest = &masked[position..];
-    let spaced = |c: char| is_space(u32::from(c));
-    let first = masked.len() - rest.trim_start_matches(spaced).len();
     if !rest.trim_matches(spaced).is_empty() {
+        let first = masked.len() - rest.trim_start_matches(spaced).len();
         let line = masked[..first].matches('\n').count() + 1;
         return Err(tool_failure(format!(
             "{}:{line} holds an item other than an attribute or a `pub mod` declaration",
@@ -144,13 +142,15 @@ fn module_file(
             "the package root maps module {name} to more than one file"
         )));
     }
-    let unresolved = |words: &dyn std::fmt::Display| {
+    let unresolved = |words: String| {
         tool_failure(format!(
             "module {name} names a path that does not resolve: {words}"
         ))
     };
     let candidates = match paths.first() {
-        Some(path) if path.contains('\0') => return Err(unresolved(&"the path holds a NUL")),
+        Some(path) if path.contains('\0') => {
+            return Err(unresolved("the path holds a NUL".to_owned()));
+        }
         Some(path) => vec![src.join(path)],
         None => vec![
             src.join(format!("{name}.rs")),
@@ -161,7 +161,7 @@ fn module_file(
         .iter()
         .map(|candidate| resolve(candidate))
         .collect::<io::Result<Vec<PathBuf>>>()
-        .map_err(|error| unresolved(&error))?;
+        .map_err(|error| unresolved(error.to_string()))?;
     let present: Vec<&PathBuf> = candidates
         .iter()
         .filter(|candidate| sources.contains_key(*candidate))
@@ -173,7 +173,7 @@ fn module_file(
             shown(second)
         )));
     }
-    Ok(present.first().map_or(&candidates[0], |file| file).clone())
+    Ok(present.first().copied().unwrap_or(&candidates[0]).clone())
 }
 
 /// `check_items` checks each key of `tests`, in the object's order, against the map that
@@ -222,15 +222,18 @@ pub fn check_items(top: &Path, tests: &Object, sources: &Sources) -> Result<(), 
 /// `partition` splits `item` at its first `::`, or returns the whole text and an empty text where
 /// `item` holds no `::`.
 fn partition(item: &Text) -> (Text, Text) {
-    let codes: Vec<u32> = item.code_points().collect();
-    let (module, function) = codes
-        .windows(2)
-        .position(|pair| pair == [0x3a, 0x3a])
-        .map_or((&codes[..], &codes[..0]), |at| {
-            (&codes[..at], &codes[at + 2..])
-        });
-    let text = |codes: &[u32]| Text::from_code_points(codes.iter().copied()).unwrap_or_default();
-    (text(module), text(function))
+    let (mut module, mut rest) = (Text::new(), item.clone());
+    while rest.as_bytes().contains(&b':') {
+        let (head, tail) = rest.partition(b':');
+        module.push_text(&head);
+        if tail.as_bytes().first() == Some(&b':') {
+            return (module, tail.partition(b':').1);
+        }
+        module.push_str(":");
+        rest = tail;
+    }
+    module.push_text(&rest);
+    (module, Text::new())
 }
 
 /// `declares` returns whether `name` is an identifier of Python 3.9 and `code` holds `fn`, one or more
@@ -241,7 +244,6 @@ fn declares(code: &str, name: &str) -> bool {
     if !chars.next().is_some_and(starts_identifier) || !chars.all(continues_identifier) {
         return false;
     }
-    let spaced = |c: char| is_space(u32::from(c));
     let mut at = 0;
     while let Some(offset) = code[at..].find("fn") {
         let start = at + offset;
@@ -271,6 +273,10 @@ fn names_a_condition(shape: &str) -> bool {
 
 fn shown(path: &Path) -> Text {
     Text::from_os(path.as_os_str())
+}
+
+fn spaced(c: char) -> bool {
+    is_space(u32::from(c))
 }
 
 /// `Cursor` turns a byte offset of the masked text into the byte offset of the same code point of the

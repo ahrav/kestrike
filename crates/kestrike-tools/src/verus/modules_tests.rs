@@ -152,15 +152,14 @@ enum Seen {
 
 const UNRESOLVED: &str = " does not resolve: ";
 
-/// Where `differs` is `Some("r")`, `stated` keeps a refusal's text through the first
-/// [`UNRESOLVED`], since the interpreter supplies the rest of the script's words.
-fn stated(seen: Seen, differs: Option<&str>) -> Seen {
+/// Where `cut` holds, `stated` keeps a refusal's text through the first [`UNRESOLVED`], since the
+/// interpreter supplies the rest of the script's words.
+fn stated(seen: Seen, cut: bool) -> Seen {
     match seen {
-        Seen::Refused(words) if differs == Some("r") => {
-            Seen::Refused(words.find(UNRESOLVED).map_or(words.clone(), |at| {
-                words[..at + UNRESOLVED.len()].to_owned()
-            }))
-        }
+        Seen::Refused(words) if cut => Seen::Refused(match words.find(UNRESOLVED) {
+            Some(at) => words[..at + UNRESOLVED.len()].to_owned(),
+            None => words,
+        }),
         other => other,
     }
 }
@@ -209,6 +208,7 @@ fn mismatch(row: &Object) -> Option<String> {
         place(&top.join(relative(name)), spec);
     }
     let (shown_top, shown_parent) = (top.display().to_string(), scratch.0.display().to_string());
+    // The top's path starts with the parent's, so `{top}` replaces first.
     let placed = |text: String| {
         text.replace(&shown_top, "{top}")
             .replace(&shown_parent, "{parent}")
@@ -226,15 +226,15 @@ fn mismatch(row: &Object) -> Option<String> {
         check_items(&top, members(at(row, "tests")), &sources),
         |()| Seen::Passed,
     );
-    let differs = row.get("differs").map(utf8);
+    let cut = row.get("differs").map(utf8) == Some("r");
     let mut found = Vec::new();
     for (function, ours) in [("module_files", mapped), ("check_items", checked)] {
         let ours = match ours {
             Seen::Refused(words) => Seen::Refused(placed(words)),
             other => other,
         };
-        let ours = stated(ours, differs);
-        let script = stated(recorded(at(row, function)), differs);
+        let ours = stated(ours, cut);
+        let script = stated(recorded(at(row, function)), cut);
         if ours != script {
             found.push(format!(
                 "{function}: {ours:?} where the script gives {script:?}"
@@ -315,6 +315,10 @@ const RULES: &[(&str, &[&str])] = &[
             "map-change-03",
             "map-change-11",
             "map-path-behind-a-literal-outside-ascii",
+            "map-mod-joined-to-the-name",
+            "map-pub-joined-to-mod",
+            "map-root-is-a-link",
+            "map-root-link-with-a-stray-item",
         ],
     ),
     (
@@ -345,6 +349,8 @@ const RULES: &[(&str, &[&str])] = &[
             "map-empty-path",
             "map-cfg-attr-word-in-a-module-attribute",
             "map-word-path-in-a-module-attribute",
+            "map-path-attribute-with-a-trailing-word",
+            "map-path-attribute-with-a-leading-word",
         ],
     ),
     (
@@ -368,6 +374,8 @@ const RULES: &[(&str, &[&str])] = &[
             "map-candidate-outside-the-package-and-the-top",
             "names-module-with-neither-file",
             "names-base-package-passes",
+            "map-path-through-a-regular-file",
+            "map-path-with-a-long-component",
         ],
     ),
     (
@@ -417,6 +425,8 @@ const RULES: &[(&str, &[&str])] = &[
             "names-first-failing-item-in-document-order",
             "names-empty-tests",
             "names-letter-outside-ascii-in-the-name",
+            "names-fn-joined-to-the-name",
+            "names-fn-joined-ahead-of-the-function",
         ],
     ),
     (
@@ -428,8 +438,13 @@ const RULES: &[(&str, &[&str])] = &[
             "map-module-name-outside-ascii",
             "map-module-name-with-a-letter-of-unicode-14",
             "map-words-that-only-hold-path-and-cfg",
-            "names-refused-renamed-ahead-of-a-combining-mark",
-            "names-refused-spaced-ahead-of-a-middle-dot",
+            "map-combining-mark-behind-a-condition-word",
+            "map-letter-of-unicode-14-behind-a-condition-word",
+            "map-connector-behind-an-inner-condition-word",
+            "names-combining-mark-ahead-of-fn",
+            "names-superscript-two-ahead-of-fn",
+            "map-combining-mark-in-a-module-name",
+            "map-superscript-two-in-a-module-name",
         ],
     ),
     (
@@ -439,6 +454,13 @@ const RULES: &[(&str, &[&str])] = &[
             "names-no-break-space-after-fn",
             "names-tab-ahead-of-the-bracket",
             "map-white-space-around-the-path-attribute",
+            "map-file-separator-between-pub-and-mod",
+            "names-group-separator-after-fn",
+            "map-record-separator-around-the-path-attribute",
+            "map-unit-separator-behind-the-last-item",
+            "map-separator-ahead-of-an-item",
+            "map-stray-item-behind-a-separator-line",
+            "names-file-separator-ahead-of-the-bracket",
         ],
     ),
 ];
@@ -563,15 +585,9 @@ fn a_stated_difference_cuts_the_interpreter_s_words_alone() {
     let ours = "module a names a path that does not resolve: the path holds a NUL";
     let script = "module a names a path that does not resolve: embedded null byte";
     let other = "module b names a path that does not resolve: embedded null byte";
-    assert_eq!(
-        stated(refused(ours), Some("r")),
-        stated(refused(script), Some("r"))
-    );
-    assert_ne!(
-        stated(refused(ours), Some("r")),
-        stated(refused(other), Some("r"))
-    );
-    assert_ne!(stated(refused(ours), None), stated(refused(script), None));
+    assert_eq!(stated(refused(ours), true), stated(refused(script), true));
+    assert_ne!(stated(refused(ours), true), stated(refused(other), true));
+    assert_ne!(stated(refused(ours), false), stated(refused(script), false));
 }
 
 #[test]
@@ -631,10 +647,13 @@ fn each_recorded_script_is_the_checkout_s_script_while_it_stands() {
     let scripts = members(at(head(), "scripts"));
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     assert!(top.join("scripts").is_dir());
+    let mut present = Vec::new();
     for script in SCRIPTS {
         let blob = script_blob(&top, script).unwrap_or_else(|error| panic!("{script}: {error}"));
-        if let Some(blob) = blob {
+        if let Some(blob) = &blob {
             assert_eq!(blob, utf8(at(scripts, script)), "{script}");
         }
+        present.push(blob.is_some());
     }
+    assert!(!present[0] || present[1], "{SCRIPTS:?}: {present:?}");
 }
