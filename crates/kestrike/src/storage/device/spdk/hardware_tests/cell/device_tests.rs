@@ -1664,6 +1664,10 @@ fn the_measure_rig_and_the_fixture_owner_s_rig_attach_under_the_fixture_pair() {
     assert_eq!(device.matches(header).count(), 1);
     let opened = device.find(header).unwrap() + header.len() - 1;
     let start = body(&device[opened..], "\n", "\n    }\n");
+    let forward = "self.start_by(pair,ArenaRegistration::register,attach)";
+    assert_eq!(start.concat(), forward, "{start:?}");
+    let started = body(device, "\n    pub(super) fn start_by(", "\n    }\n");
+    let admitted = body(device, "\n    pub(super) fn admitted(", "\n    }\n").concat();
     let tried = body(device, "\n    fn try_attach<'s>(", "\n    }\n").concat();
     let driven = body(device, "\n    fn driver(&mut self)", "\n    }\n").concat();
     for (rig, indent) in [(device, "        "), (commands, "    ")] {
@@ -1674,17 +1678,24 @@ fn the_measure_rig_and_the_fixture_owner_s_rig_attach_under_the_fixture_pair() {
         let field = ",pair:crate::storage::gate_fixture::own(),";
         assert_eq!(literal.matches(field).count(), 1, "{literal}");
     }
-    let attach = "letattached=attach(&self.host,self.lock,&mutregistration,requested(self.depth),pair,limits,);";
-    assert_eq!(start.concat().matches(attach).count(), 1, "{start:?}");
-    assert!(!start.contains(&"gate_fixture"), "{start:?}");
-    assert_eq!(start.concat().matches("self.pair").count(), 0, "{start:?}");
-    let compared = "letpair=self.pair;ifsuper::binding::authority_pair(&authority)!=Some(pair){\
-                    returnErr(Refused::new(\"\"));}letdisk=self.start(pair)?;";
-    assert_eq!(tried.matches(compared).count(), 1, "{tried}");
-    assert_eq!(tried.matches("pair").count(), 5, "{tried}");
+    let attach = "letattached=bind(&self.host,self.lock,&mutregistration,requested(self.depth),pair,limits,);";
+    assert_eq!(started.concat().matches(attach).count(), 1, "{started:?}");
+    assert!(!started.contains(&"gate_fixture"), "{started:?}");
+    for body in [&start, &started] {
+        assert_eq!(body.concat().matches("self.pair").count(), 0, "{body:?}");
+    }
+    let compared = "letpair=self.pair;ifsuper::binding::authority_pair(authority)!=Some(pair){\
+                    returnErr(Refused::new(\"\"));}Ok(pair)";
+    assert_eq!(admitted.matches(compared).count(), 1, "{admitted}");
+    assert_eq!(admitted.matches("pair").count(), 5, "{admitted}");
+    let handed = "letpair=self.admitted(&authority)?;letdisk=self.start(pair)?;";
+    assert_eq!(tried.matches(handed).count(), 1, "{tried}");
+    assert_eq!(tried.matches("pair").count(), 2, "{tried}");
     assert!(driven.ends_with("{self.start(self.pair)"), "{driven}");
     let starts = crate::oracle::guard_tests::tokens(device).concat();
     assert_eq!(starts.matches(".start(").count(), 2, "{starts}");
+    assert_eq!(starts.matches(".start_by(").count(), 1, "{starts}");
+    assert_eq!(starts.matches(".admitted(").count(), 1, "{starts}");
     for named in [&over, &tenure, &start] {
         let pairs = named.iter().filter(|token| **token == "pair").count();
         assert_eq!(pairs, 1, "{named:?}");
@@ -1782,6 +1793,58 @@ fn a_rig_whose_pair_differs_from_its_authority_s_is_refused_with_no_driver_made_
             "a driver stands behind {expected}, the only place of a Register or an Acquire"
         );
     }
+}
+
+#[test]
+fn the_binding_receives_the_pair_the_admission_accepted_when_the_rig_s_field_changes_behind_it() {
+    let (plan, scratch) = (plan(), BuildScratch::new());
+    let (mut lock, _) = stored(&scratch);
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let env = crate::native::Environment::detached();
+    let own = crate::storage::gate_fixture::own();
+    let foreign = crate::storage::gate_fixture::foreign();
+    let authorities = authorities(&mut lock, 1);
+    let mut rig = Spdk {
+        lock: &lock,
+        host: Host::system(),
+        env: &env,
+        arena: &arena,
+        registration: None,
+        authorities,
+        pair: own,
+        records: None,
+        failed: None,
+        serial: String::new(),
+        run: super::sim::RUN.to_owned(),
+        cycle: super::sim::CYCLE,
+        bytes: plan.shape.bytes,
+        depth: plan.shape.values().table_depth,
+        unstopped: false,
+        io: None,
+        started: Vec::new(),
+    };
+    let authority = rig.authority().unwrap();
+    let accepted = rig.admitted(&authority);
+    assert_eq!(accepted, Ok(own));
+    rig.pair = foreign;
+    assert_eq!(rig.admitted(&authority), Err(Refused::new("pair")));
+    let handed = Cell::new(None);
+    let refused = rig.start_by(
+        accepted.unwrap(),
+        |env, arena, _| Ok(crate::native::registration_tests::registered(env, arena)),
+        |_, _, _, _, pair, _| {
+            handed.set(Some(pair));
+            Err(crate::storage::SpdkAttachError::Config)
+        },
+    );
+    assert_eq!(
+        handed.get(),
+        Some(own),
+        "the binding's pair, against the pair the admission accepted"
+    );
+    let refused = refused.err().map(|refused| refused.code);
+    assert_eq!(refused.as_deref(), Some("Config"));
+    assert!(rig.registration.is_none() && !rig.unstopped);
 }
 
 /// `guard_tests::tokens` drops comments and string literals before `rig_spellings` matches tokens. In a source that
