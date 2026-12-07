@@ -1618,14 +1618,6 @@ with open(sys.argv[sys.argv.index("--out-itf") + 1], "w") as out:
 
 
 class StandbysSlicerChecks(unittest.TestCase):
-    """The standbys slicer keeps a definition's dependencies, refuses a name defined twice, whatever the kinds, a
-    mutation that changes no item of the case's instance, a mutation that a later mutation needs and a line outside
-    every item's body, a line after an item's closing brace and a closing brace of an item that holds no open brace
-    included, a line that closes a brace its item does not hold open and an item that ends with a brace open, a brace
-    inside a string or a comment counting as none, and a string or a block comment that has no end or that continues
-    onto a nonblank line not indented past two spaces; a case that names its step enters by that step alone; and the
-    tenure typecheck reads the whole model."""
-
     def test_the_tenure_typecheck_reads_the_whole_model(self):
         typecheck = check.inputs(CASES["tenure-typecheck"], ROOT / "quint")
         self.assertEqual(typecheck["tenure.qnt"], (ROOT / "quint/tenure.qnt").read_text())

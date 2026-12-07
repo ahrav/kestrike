@@ -1,6 +1,6 @@
 mod cases;
 mod family;
-mod reduce;
+pub(super) mod reduce;
 pub mod roots;
 mod tables;
 

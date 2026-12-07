@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -7,7 +7,7 @@ use crate::classes;
 use crate::python;
 use crate::quint_check::case::property_repr;
 use crate::quint_check::{Case, Refusal};
-use crate::text::is_space;
+use crate::text::strip_str;
 
 static ITEM: LazyLock<Regex> = LazyLock::new(|| {
     classes::compiled(&format!(
@@ -23,17 +23,17 @@ static QUOTED: LazyLock<Regex> =
 const PRUNABLE: [&str; 4] = ["action", "def", "val", "pure def"];
 
 #[derive(Debug, Eq, PartialEq)]
-pub(super) struct Item<'t> {
-    pub(super) kind: &'t str,
-    pub(super) name: &'t str,
-    pub(super) lines: Vec<&'t str>,
+pub(in crate::quint_check) struct Item<'t> {
+    pub(in crate::quint_check) kind: &'t str,
+    pub(in crate::quint_check) name: &'t str,
+    pub(in crate::quint_check) lines: Vec<&'t str>,
 }
 
 #[derive(Debug, Eq, PartialEq)]
-pub(super) struct Items<'t> {
-    pub(super) head: Vec<&'t str>,
-    pub(super) found: Vec<Item<'t>>,
-    pub(super) tail: Vec<&'t str>,
+pub(in crate::quint_check) struct Items<'t> {
+    pub(in crate::quint_check) head: Vec<&'t str>,
+    pub(in crate::quint_check) found: Vec<Item<'t>>,
+    pub(in crate::quint_check) tail: Vec<&'t str>,
 }
 
 fn refused(case: &str, reason: &str, line: &str) -> Refusal {
@@ -45,10 +45,6 @@ fn refused(case: &str, reason: &str, line: &str) -> Refusal {
 
 fn words(text: &str) -> impl Iterator<Item = &str> {
     WORD.find_iter(text).map(|m| m.as_str())
-}
-
-fn blank(line: &str) -> bool {
-    line.chars().all(|c| is_space(u32::from(c)))
 }
 
 /// `entries` supplies the roots for reachability. Every case roots `init`; a case with an empty recipe
@@ -84,7 +80,9 @@ fn bare(text: &str, lines: &[&str], case: &str) -> Result<String, Refusal> {
                 return Err(refused(case, reason, lines[at]));
             }
             let mut continued = lines.iter().skip(at + 1).take(span.matches('\n').count());
-            if let Some(line) = continued.find(|l| !blank(l) && !l.starts_with("   ")) {
+            if let Some(line) =
+                continued.find(|l| !strip_str(l).is_empty() && !l.starts_with("   "))
+            {
                 let reason = "a string or a block comment that continues onto a line not indented past two spaces";
                 return Err(refused(case, reason, line));
             }
@@ -100,9 +98,9 @@ fn bare(text: &str, lines: &[&str], case: &str) -> Result<String, Refusal> {
     Ok(out)
 }
 
-pub(super) fn items<'t>(text: &'t str, case: &str) -> Result<Items<'t>, Refusal> {
+pub(in crate::quint_check) fn items<'t>(text: &'t str, case: &str) -> Result<Items<'t>, Refusal> {
     let lines: Vec<&str> = text.split('\n').collect();
-    let bare = bare(text, &lines, case)?;
+    let bared = bare(text, &lines, case)?;
     let missing = |what: &str| Refusal(format!("{case}: the model holds no line that {what}"));
     let last = lines
         .iter()
@@ -115,15 +113,17 @@ pub(super) fn items<'t>(text: &'t str, case: &str) -> Result<Items<'t>, Refusal>
     let (mut found, mut block) = (Vec::new(), Vec::new());
     let mut opened: Option<(&str, &str)> = None;
     let (mut closed, mut depth) = (false, 0usize);
-    let paired = lines.iter().zip(bare.split('\n')).take(last).skip(first);
+    let paired = lines.iter().zip(bared.split('\n')).take(last).skip(first);
     for (&line, plain) in paired {
         let level = line.starts_with("  ") && !line.starts_with("   ");
         let doc = level && line.starts_with("  ///");
-        let opening = if level && !doc {
-            ITEM.captures(line)
-        } else {
-            None
-        };
+        let opening = (level && !doc)
+            .then(|| ITEM.captures(line))
+            .flatten()
+            .map(|m| {
+                let (_, [kind, name]) = m.extract();
+                (kind, name)
+            });
         let closing = line.starts_with("  }");
         if level && !doc && opening.is_none() && !closing {
             return Err(refused(
@@ -137,7 +137,11 @@ pub(super) fn items<'t>(text: &'t str, case: &str) -> Result<Items<'t>, Refusal>
         } else {
             line.starts_with("   ")
         };
-        if !blank(line) && !doc && opening.is_none() && !(opened.is_some() && body && !closed) {
+        if !strip_str(line).is_empty()
+            && !doc
+            && opening.is_none()
+            && !(opened.is_some() && body && !closed)
+        {
             return Err(refused(case, "a line outside every item's body", line));
         }
         if (doc || opening.is_some())
@@ -150,12 +154,8 @@ pub(super) fn items<'t>(text: &'t str, case: &str) -> Result<Items<'t>, Refusal>
             found.push(Item { kind, name, lines });
         }
         block.push(line);
-        if let Some(m) = &opening {
-            let group = |at| {
-                m.get(at)
-                    .expect("both groups of ITEM take part in its match")
-            };
-            opened = Some((group(1).as_str(), group(2).as_str()));
+        if opening.is_some() {
+            opened = opening;
             closed = false;
         }
         for brace in plain.chars().filter(|c| matches!(c, '{' | '}')) {
@@ -190,7 +190,7 @@ pub(super) fn items<'t>(text: &'t str, case: &str) -> Result<Items<'t>, Refusal>
     })
 }
 
-pub(super) fn code<'t>(block: &[&'t str]) -> HashSet<&'t str> {
+pub(in crate::quint_check) fn code<'t>(block: &[&'t str]) -> HashSet<&'t str> {
     block
         .iter()
         .filter(|line| !line.starts_with("  ///"))
@@ -200,7 +200,7 @@ pub(super) fn code<'t>(block: &[&'t str]) -> HashSet<&'t str> {
 
 pub(super) fn prune(text: &str, keep: &BTreeSet<String>, case: &str) -> Result<String, Refusal> {
     let Items { head, found, tail } = items(text, case)?;
-    let mut counts = std::collections::BTreeMap::new();
+    let mut counts = BTreeMap::new();
     for item in &found {
         *counts.entry(item.name).or_insert(0usize) += 1;
     }
@@ -244,7 +244,7 @@ pub(super) fn prune(text: &str, keep: &BTreeSet<String>, case: &str) -> Result<S
         .join("\n"))
 }
 
-pub(super) fn mutated<'m>(
+pub(in crate::quint_check) fn mutated<'m>(
     text: &str,
     mutations: impl IntoIterator<Item = &'m (String, String)>,
     case: &str,

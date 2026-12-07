@@ -246,7 +246,7 @@ fn prune_keeps_what_a_case_reaches() {
         .into_iter()
         .filter(|row| !refuses_the_split(row))
         .collect();
-    assert_eq!(rows.len(), 34);
+    assert_eq!(rows.len(), 36);
     for row in &rows {
         prune_row("prune_keeps_what_a_case_reaches", row);
     }
@@ -292,12 +292,12 @@ fn items_refuses_what_it_cannot_split() {
         .into_iter()
         .filter(refuses_the_split)
         .collect();
-    assert_eq!(split.len(), 31);
+    assert_eq!(split.len(), 32);
     for row in &split {
         prune_row("items_refuses_what_it_cannot_split", row);
     }
     let rows = refusals("items");
-    assert_eq!(rows.len(), 6);
+    assert_eq!(rows.len(), 8);
     for row in &rows {
         let model = text(field(row, "model"));
         let found = items(model, "stray");
@@ -414,7 +414,7 @@ fn a_case_enters_by_its_own_names() {
 #[test]
 fn each_mutation_changes_the_instance() {
     let rows: Vec<Value> = refusals("inputs").into_iter().filter(mutates).collect();
-    assert_eq!(rows.len(), 10);
+    assert_eq!(rows.len(), 12);
     for row in &rows {
         inputs_row("each_mutation_changes_the_instance", row);
     }

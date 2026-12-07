@@ -36,8 +36,8 @@ pub(super) fn cases(
     let bound = CONSTANTS
         .entries()
         .iter()
-        .find_map(|(name, text)| (name == "BOUND").then(|| text.parse::<usize>().ok()))
-        .flatten()
+        .find(|(name, _)| name == "BOUND")
+        .and_then(|(_, text)| text.parse::<usize>().ok())
         .ok_or_else(|| Refusal(format!("{FAMILY}-safety: BOUND is not a decimal integer")))?;
     let mut cases = vec![forms::typecheck(FAMILY)?];
     cases.push(Case::try_from(CaseFields {
