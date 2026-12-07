@@ -250,11 +250,13 @@ fn a_listing_of_the_process_table_that_fails_is_an_error_and_a_task_listing_that
     );
     fs::write(proc.join("8"), "").expect("written");
     fs::create_dir_all(proc.join("9")).expect("made");
-    fs::write(proc.join("9/stat"), b"9 (\xff) R 1 7\n").expect("written");
+    fs::write(proc.join("9/stat"), b"9 (x) R 1 7 \xff\n").expect("written");
     assert!(matches!(
         group_running(7, &proc),
         Err(CustodyError::Undecodable(_))
     ));
+    fs::write(proc.join("9/stat"), b"9 (\xff) R 1 7\n").expect("written");
+    assert_eq!(group_running(7, &proc).expect("read"), integers(&[9, 10]));
 }
 
 /// `arabic` spells `value` in the Arabic-Indic digits U+0660 to U+0669.
