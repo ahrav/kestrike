@@ -520,16 +520,11 @@ fn serving(entry: &VolumeEntry) -> bool {
             && !entry.withheld)
 }
 
-/// Whether the plan may end `host`'s attach of the record's active volume: the host is neither the owner nor the
-/// named standby, the record has at least one attempt, and the record is of `Shared` reach. Each of the four is
-/// a condition of the answer: a record of `Instance` or `Attached` reach names no attach the plan may end,
-/// wherever its test stands among them. The owner's test stands first: every volume holds its owner's attach,
-/// which one comparison then leaves out.
 fn reclaimable(record: &ShardRecord, host: Host) -> bool {
-    host != record.owner
-        && record.standby != Some(host)
+    record.reach == Reach::Shared
         && record.attempts > 0
-        && record.reach == Reach::Shared
+        && host != record.owner
+        && record.standby != Some(host)
 }
 
 /// Whether `host` is the record's standby with a live attach of the active volume that holds no enrolled pair.
@@ -671,13 +666,6 @@ struct Zone<'a> {
     overdue: &'a BTreeSet<(VolumeId, u32)>,
     units: &'a [(Shard, Host, Target)],
     withheld: &'a BTreeSet<Shard>,
-    /// END-BINDS: an `End` of each stuck entry `Zone::ends` has left out so far because its end has no instance
-    /// to bind, in the order it met them: by shard in the view's order and by attach in entry order, since
-    /// `plan` calls `Zone::ends` once for each shard it read, in that order. `Zone::ends_stuck` is the one place
-    /// that adds to it, and `plan` takes it for `Plan::refused` behind the last call of `Zone::ends`. `plan`
-    /// takes it and leaves the `Zone` whole, so the `Zone` is dropped by its one drop and not field by field
-    /// inside `plan`.
-    refused: Vec<Step>,
 }
 
 impl<'a> Zone<'a> {
@@ -733,7 +721,6 @@ impl<'a> Zone<'a> {
             overdue: context.overdue,
             units: context.units,
             withheld: context.withheld,
-            refused: Vec::new(),
         }
     }
 
@@ -1391,16 +1378,13 @@ impl<'a> Zone<'a> {
     /// that entry the end step binds the instance the directory lists for the host in the write that ends it
     /// (END-BINDS in `failover::reconcile`, `ZoneLoop::end`).
     ///
-    /// Whether that end has an instance to bind is the plan's to decide, once an entry (`Zone::ends_stuck`), from
+    /// Whether that end has an instance to bind is the plan's to decide, by one rule (`Zone::stuck_binds`), from
     /// the directory and the volume record the end step reads. A stuck entry whose end has none takes no end:
     /// `Zone::refused` names an `End` of its host and the plan holds no step for it, so the entry charges no
     /// write and stops no step of its shard, and the hosts returned leave it out, so `Zone::incumbent` and
     /// `Zone::crowded` read the shard as they do with the entry live. A lost or retiring host's entry that
     /// binds none and is not stuck takes no end here (DRAIN-YIELDS).
-    ///
-    /// `plan` calls this once for each shard it read, in the view's order, which is the order of
-    /// `Plan::refused`.
-    fn ends(&mut self, records: &ShardRecords) -> Vec<Host> {
+    fn ends(&self, records: &ShardRecords) -> Vec<Host> {
         (records.active.live_attaches())
             .filter(|&(_, host)| reclaimable(&records.record, host))
             .filter(|&(_, host)| self.ended(records, host))
@@ -1409,38 +1393,46 @@ impl<'a> Zone<'a> {
     }
 
     /// The rule of `Zone::ends` for one host `reclaimable` admits: whether the plan ends the host's live attach of
-    /// the active volume. A stuck entry is decided by `Zone::ends_stuck`, which this asks only where neither
-    /// the lost nor the retiring rule ends the entry: an entry those rules end binds an instance (`end_ready`),
-    /// so its end is none the plan refuses.
-    fn ended(&mut self, records: &ShardRecords, host: Host) -> bool {
+    /// the active volume.
+    fn ended(&self, records: &ShardRecords, host: Host) -> bool {
         let failed = self.lost(host) || retiring(self.view, host);
         (failed && end_ready(&records.active, host).is_some())
-            || (self.stuck(records, host) && self.ends_stuck(records, host))
+            || self.stuck_binds(records, host) == Some(true)
     }
 
-    /// END-BINDS: decides the end of `host`'s stuck entry, once a plan. Returns whether its end has an instance
-    /// to bind (`Zone::binds`); where it has none, the entry's `End` joins the refused list, so every entry
-    /// `Zone::ends` leaves out for that reason is one `Zone::refused` names, and no other. The function stands
-    /// outside `Zone::ended` and is marked cold: it runs only for a stuck entry, and its instructions stay out of
-    /// the path of every other attach.
-    #[cold]
-    #[inline(never)]
-    fn ends_stuck(&mut self, records: &ShardRecords, host: Host) -> bool {
-        let binds = self.binds(&records.active, host);
-        if !binds {
-            let shard = records.record.shard;
-            self.refused.push(Step::End { shard, host });
+    /// END-BINDS: for `host`'s stuck entry, whether its end has an instance to bind (`Zone::binds`); `None` for an
+    /// entry that is not stuck. `Zone::ended` and `Zone::refused` both read a stuck entry here, so an entry the
+    /// one leaves out for binding none is an entry the other names.
+    fn stuck_binds(&self, records: &ShardRecords, host: Host) -> Option<bool> {
+        (self.stuck(records, host)).then(|| self.binds(&records.active, host))
+    }
+
+    /// END-BINDS: an `End` of each stuck entry whose end has no instance to bind, by shard in the view's order and
+    /// by attach in entry order: the entries `Zone::ends` leaves out for that reason. A context with no stuck
+    /// entry refuses none, and no record is read for it.
+    fn refused(&self) -> Vec<Step> {
+        if self.stuck.is_empty() {
+            return Vec::new();
         }
-        binds
+        let read = |shard: &&'a ShardView| shard.records.as_ref().ok()?.as_ref();
+        (self.ordered.iter().filter_map(read))
+            .flat_map(|records| {
+                let shard = records.record.shard;
+                (records.active.live_attaches())
+                    .filter(|&(_, host)| reclaimable(&records.record, host))
+                    .filter(|&(_, host)| self.stuck_binds(records, host) == Some(false))
+                    .map(move |(_, host)| Step::End { shard, host })
+            })
+            .collect()
     }
 
     /// END-BINDS: whether the end of `host`'s live attach of `volume` leaves an entry that names an instance: the
     /// attach binds one (`end_ready`), or the directory lists a row for `host` whose instance no attach or ended
     /// entry of `volume` binds (`end_binds`), which the end's write binds to it.
     fn binds(&self, volume: &VolumeRecord, host: Host) -> bool {
-        let listed = || self.view.directory.host(host);
+        let row = self.view.directory.host(host);
         end_ready(volume, host).is_some()
-            || listed().is_some_and(|row| end_binds(volume, host, row.instance).is_some())
+            || row.is_some_and(|row| end_binds(volume, host, row.instance).is_some())
     }
 
     /// Whether `host`'s live unenrolled entry of the active volume is in the context's stuck set. The named standby's
@@ -2090,11 +2082,11 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
             return idle(holds, shards.collect(), 0);
         }
     };
-    let mut zone = Zone::new(view, &ordered, census, context);
+    let zone = Zone::new(view, &ordered, census, context);
     let budget = context.bounds.config().enroll_inflight_max as usize;
     // UNITS: the slot of a shard the survey did not read keeps the unit the last survey counted for it, within
     // the limit and while its host does not read lost, and asks for none.
-    let kept_unread = |zone: &Zone<'_>, shard: Shard, inflight: usize| {
+    let kept_unread = |shard: Shard, inflight: usize| {
         let kept = |slot: standbys::Entry| {
             !zone.lost(slot.host) && (context.units).contains(&(shard, slot.host, slot.target))
         };
@@ -2115,13 +2107,13 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
     for shard in &ordered {
         match &shard.records {
             Err(source) => {
-                let unit = kept_unread(&zone, shard.shard, inflight);
+                let unit = kept_unread(shard.shard, inflight);
                 inflight += usize::from(unit == Unit::Held);
                 let plan = unobserved(shard, *source);
                 shards.push(ShardPlan { unit, ..plan });
             }
             Ok(None) if census.slot(shard.shard).is_some() => {
-                let unit = kept_unread(&zone, shard.shard, inflight);
+                let unit = kept_unread(shard.shard, inflight);
                 inflight += usize::from(unit == Unit::Held);
                 let plan = unobserved(shard, Source::Store(StoreError::Absent));
                 shards.push(ShardPlan { unit, ..plan });
@@ -2296,7 +2288,7 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
     steps.extend(zone.release_outside(context.tick));
     Plan {
         steps,
-        refused: std::mem::take(&mut zone.refused),
+        refused: zone.refused(),
         shards,
         holds,
         inflight,
