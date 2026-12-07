@@ -1,0 +1,4580 @@
+{
+ "recorded": {
+  "commit": "d0e039800202ea052a8eb6d062d7429bc222924a",
+  "python": "3.9.25",
+  "command": "python3 -I -B record.py > crates/kestrike-tools/src/judge_quint/run_recorded.json, run in the top level of a checkout at member commit, with record.py the recorder the pull request's body gives",
+  "method": "each row calls the script's function directly; shard_run under an environment replaced by the row's three values, an absent value unset; host_run_name rows run main(['host-run']) with the module's clock giving the row's second and microsecond and os.urandom giving the row's four bytes; minted returns the second the name states counted from 1970-01-01T00:00:00 UTC; the producer path of the self-test's layout case is fixed at /work/producer/quint and the draws of its minting case at 0000002a and 9f2c61ab",
+  "blobs": {
+   "scripts/judge-quint.py": "7997036c0b6744b36bc84054f818203bc8f183a7"
+  }
+ },
+ "rows": [
+  {
+   "function": "shard_run",
+   "case": "each_kind_of_run_is_read_from_its_own_variables",
+   "rule": "kind",
+   "arguments": {
+    "GITHUB_RUN_ID": "42",
+    "GITHUB_RUN_ATTEMPT": "3",
+    "QUINT_HOST_RUN": null
+   },
+   "difference": null,
+   "returned": {
+    "GITHUB_RUN_ID": "42",
+    "GITHUB_RUN_ATTEMPT": "3"
+   },
+   "raised": null
+  },
+  {
+   "function": "shard_run",
+   "case": "each_kind_of_run_is_read_from_its_own_variables",
+   "rule": "kind",
+   "arguments": {
+    "GITHUB_RUN_ID": null,
+    "GITHUB_RUN_ATTEMPT": null,
+    "QUINT_HOST_RUN": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": {
+    "QUINT_HOST_RUN": "host-20261204T112307Z-9f2c61ab"
+   },
+   "raised": null
+  },
+  {
+   "function": "shard_run",
+   "case": "a_host_runs_name_in_a_ci_variable_is_refused",
+   "rule": "none",
+   "arguments": {
+    "GITHUB_RUN_ID": "host-20261204T112307Z-9f2c61ab",
+    "GITHUB_RUN_ATTEMPT": "1",
+    "QUINT_HOST_RUN": null
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shards require a GitHub run and attempt in GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT, or a host run's name in QUINT_HOST_RUN, which `python3 scripts/judge-quint.py host-run` mints"
+   }
+  },
+  {
+   "function": "shard_run",
+   "case": "a_host_runs_name_in_a_ci_variable_is_refused",
+   "rule": "none",
+   "arguments": {
+    "GITHUB_RUN_ID": "42",
+    "GITHUB_RUN_ATTEMPT": "host-20261204T112307Z-9f2c61ab",
+    "QUINT_HOST_RUN": null
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shards require a GitHub run and attempt in GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT, or a host run's name in QUINT_HOST_RUN, which `python3 scripts/judge-quint.py host-run` mints"
+   }
+  },
+  {
+   "function": "shard_run",
+   "case": "a_host_runs_name_in_a_ci_variable_is_refused",
+   "rule": "none",
+   "arguments": {
+    "GITHUB_RUN_ID": "host-20261204T112307Z-9f2c61ab",
+    "GITHUB_RUN_ATTEMPT": "host-20261204T112307Z-9f2c61ab",
+    "QUINT_HOST_RUN": null
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shards require a GitHub run and attempt in GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT, or a host run's name in QUINT_HOST_RUN, which `python3 scripts/judge-quint.py host-run` mints"
+   }
+  },
+  {
+   "function": "shard_run",
+   "case": "a_value_of_another_form_in_the_host_variable_is_refused",
+   "rule": "name",
+   "arguments": {
+    "GITHUB_RUN_ID": null,
+    "GITHUB_RUN_ATTEMPT": null,
+    "QUINT_HOST_RUN": "42"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "QUINT_HOST_RUN holds '42', which is no host run's name"
+   }
+  },
+  {
+   "function": "shard_run",
+   "case": "a_value_of_another_form_in_the_host_variable_is_refused",
+   "rule": "name",
+   "arguments": {
+    "GITHUB_RUN_ID": null,
+    "GITHUB_RUN_ATTEMPT": null,
+    "QUINT_HOST_RUN": "42-3"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "QUINT_HOST_RUN holds '42-3', which is no host run's name"
+   }
+  },
+  {
+   "function": "shard_run",
+   "case": "a_value_of_another_form_in_the_host_variable_is_refused",
+   "rule": "name",
+   "arguments": {
+    "GITHUB_RUN_ID": null,
+    "GITHUB_RUN_ATTEMPT": null,
+    "QUINT_HOST_RUN": ""
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "QUINT_HOST_RUN holds '', which is no host run's name"
+   }
+  },
+  {
+   "function": "shard_run",
+   "case": "a_value_of_another_form_in_the_host_variable_is_refused",
+   "rule": "name",
+   "arguments": {
+    "GITHUB_RUN_ID": null,
+    "GITHUB_RUN_ATTEMPT": null,
+    "QUINT_HOST_RUN": "host-20261204T112307Z-9F2C61AB"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "QUINT_HOST_RUN holds 'host-20261204T112307Z-9F2C61AB', which is no host run's name"
+   }
+  },
+  {
+   "function": "shard_run",
+   "case": "a_value_of_another_form_in_the_host_variable_is_refused",
+   "rule": "name",
+   "arguments": {
+    "GITHUB_RUN_ID": null,
+    "GITHUB_RUN_ATTEMPT": null,
+    "QUINT_HOST_RUN": "host-20261204T112307Z-9g2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "QUINT_HOST_RUN holds 'host-20261204T112307Z-9g2c61ab', which is no host run's name"
+   }
+  },
+  {
+   "function": "shard_run",
+   "case": "a_value_of_another_form_in_the_host_variable_is_refused",
+   "rule": "name",
+   "arguments": {
+    "GITHUB_RUN_ID": null,
+    "GITHUB_RUN_ATTEMPT": null,
+    "QUINT_HOST_RUN": "host-20261304T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "QUINT_HOST_RUN holds 'host-20261304T112307Z-9f2c61ab', which is no host run's name"
+   }
+  },
+  {
+   "function": "shard_run",
+   "case": "a_value_of_another_form_in_the_host_variable_is_refused",
+   "rule": "name",
+   "arguments": {
+    "GITHUB_RUN_ID": null,
+    "GITHUB_RUN_ATTEMPT": null,
+    "QUINT_HOST_RUN": "host-20261131T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "QUINT_HOST_RUN holds 'host-20261131T112307Z-9f2c61ab', which is no host run's name"
+   }
+  },
+  {
+   "function": "shard_run",
+   "case": "a_value_of_another_form_in_the_host_variable_is_refused",
+   "rule": "name",
+   "arguments": {
+    "GITHUB_RUN_ID": null,
+    "GITHUB_RUN_ATTEMPT": null,
+    "QUINT_HOST_RUN": "host-20261204T242307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "QUINT_HOST_RUN holds 'host-20261204T242307Z-9f2c61ab', which is no host run's name"
+   }
+  },
+  {
+   "function": "shard_run",
+   "case": "a_value_of_another_form_in_the_host_variable_is_refused",
+   "rule": "name",
+   "arguments": {
+    "GITHUB_RUN_ID": null,
+    "GITHUB_RUN_ATTEMPT": null,
+    "QUINT_HOST_RUN": "host-20261204T112360Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "QUINT_HOST_RUN holds 'host-20261204T112360Z-9f2c61ab', which is no host run's name"
+   }
+  },
+  {
+   "function": "shard_run",
+   "case": "a_value_of_another_form_in_the_host_variable_is_refused",
+   "rule": "name",
+   "arguments": {
+    "GITHUB_RUN_ID": null,
+    "GITHUB_RUN_ATTEMPT": null,
+    "QUINT_HOST_RUN": "host-20261204T112307Z-9f2c61ab\n"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "QUINT_HOST_RUN holds 'host-20261204T112307Z-9f2c61ab\\n', which is no host run's name"
+   }
+  },
+  {
+   "function": "shard_run",
+   "case": "a_value_of_another_form_in_the_host_variable_is_refused",
+   "rule": "name",
+   "arguments": {
+    "GITHUB_RUN_ID": null,
+    "GITHUB_RUN_ATTEMPT": null,
+    "QUINT_HOST_RUN": "host-20261204T112307Z-9f2c61ab0"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "QUINT_HOST_RUN holds 'host-20261204T112307Z-9f2c61ab0', which is no host run's name"
+   }
+  },
+  {
+   "function": "shard_run",
+   "case": "a_value_of_another_form_in_the_host_variable_is_refused",
+   "rule": "name",
+   "arguments": {
+    "GITHUB_RUN_ID": null,
+    "GITHUB_RUN_ATTEMPT": null,
+    "QUINT_HOST_RUN": "host-20261204T112307Z-9f2c61a"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "QUINT_HOST_RUN holds 'host-20261204T112307Z-9f2c61a', which is no host run's name"
+   }
+  },
+  {
+   "function": "shard_run",
+   "case": "a_value_of_another_form_in_the_host_variable_is_refused",
+   "rule": "name",
+   "arguments": {
+    "GITHUB_RUN_ID": null,
+    "GITHUB_RUN_ATTEMPT": null,
+    "QUINT_HOST_RUN": "xhost-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "QUINT_HOST_RUN holds 'xhost-20261204T112307Z-9f2c61ab', which is no host run's name"
+   }
+  },
+  {
+   "function": "shard_run",
+   "case": "a_value_of_another_form_in_the_host_variable_is_refused",
+   "rule": "name",
+   "arguments": {
+    "GITHUB_RUN_ID": null,
+    "GITHUB_RUN_ATTEMPT": null,
+    "QUINT_HOST_RUN": "host-20261204T112307-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "QUINT_HOST_RUN holds 'host-20261204T112307-9f2c61ab', which is no host run's name"
+   }
+  },
+  {
+   "function": "shard_run",
+   "case": "a_value_of_another_form_in_the_host_variable_is_refused",
+   "rule": "name",
+   "arguments": {
+    "GITHUB_RUN_ID": null,
+    "GITHUB_RUN_ATTEMPT": null,
+    "QUINT_HOST_RUN": "host-202\uff161204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "QUINT_HOST_RUN holds 'host-202\uff161204T112307Z-9f2c61ab', which is no host run's name"
+   }
+  },
+  {
+   "function": "shard_run",
+   "case": "a_value_of_another_form_in_the_host_variable_is_refused",
+   "rule": "name",
+   "arguments": {
+    "GITHUB_RUN_ID": null,
+    "GITHUB_RUN_ATTEMPT": null,
+    "QUINT_HOST_RUN": "ci-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "QUINT_HOST_RUN holds 'ci-20261204T112307Z-9f2c61ab', which is no host run's name"
+   }
+  },
+  {
+   "function": "shard_run",
+   "case": "a_name_whose_window_leaves_the_calendar_is_no_host_runs_name",
+   "rule": "calendar",
+   "arguments": {
+    "GITHUB_RUN_ID": null,
+    "GITHUB_RUN_ATTEMPT": null,
+    "QUINT_HOST_RUN": "host-00010101T000000Z-00000000"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "QUINT_HOST_RUN holds 'host-00010101T000000Z-00000000', which is no host run's name"
+   }
+  },
+  {
+   "function": "shard_run",
+   "case": "a_name_whose_window_leaves_the_calendar_is_no_host_runs_name",
+   "rule": "calendar",
+   "arguments": {
+    "GITHUB_RUN_ID": null,
+    "GITHUB_RUN_ATTEMPT": null,
+    "QUINT_HOST_RUN": "host-00010101T000459Z-00000000"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "QUINT_HOST_RUN holds 'host-00010101T000459Z-00000000', which is no host run's name"
+   }
+  },
+  {
+   "function": "shard_run",
+   "case": "a_name_whose_window_leaves_the_calendar_is_no_host_runs_name",
+   "rule": "calendar",
+   "arguments": {
+    "GITHUB_RUN_ID": null,
+    "GITHUB_RUN_ATTEMPT": null,
+    "QUINT_HOST_RUN": "host-99991231T235959Z-00000000"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "QUINT_HOST_RUN holds 'host-99991231T235959Z-00000000', which is no host run's name"
+   }
+  },
+  {
+   "function": "shard_run",
+   "case": "a_name_whose_window_leaves_the_calendar_is_no_host_runs_name",
+   "rule": "calendar",
+   "arguments": {
+    "GITHUB_RUN_ID": null,
+    "GITHUB_RUN_ATTEMPT": null,
+    "QUINT_HOST_RUN": "host-99991231T175500Z-00000000"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "QUINT_HOST_RUN holds 'host-99991231T175500Z-00000000', which is no host run's name"
+   }
+  },
+  {
+   "function": "shard_run",
+   "case": "a_name_whose_window_leaves_the_calendar_is_no_host_runs_name",
+   "rule": "calendar",
+   "arguments": {
+    "GITHUB_RUN_ID": null,
+    "GITHUB_RUN_ATTEMPT": null,
+    "QUINT_HOST_RUN": "host-00010101T000500Z-00000000"
+   },
+   "difference": null,
+   "returned": {
+    "QUINT_HOST_RUN": "host-00010101T000500Z-00000000"
+   },
+   "raised": null
+  },
+  {
+   "function": "shard_run",
+   "case": "a_name_whose_window_leaves_the_calendar_is_no_host_runs_name",
+   "rule": "calendar",
+   "arguments": {
+    "GITHUB_RUN_ID": null,
+    "GITHUB_RUN_ATTEMPT": null,
+    "QUINT_HOST_RUN": "host-99991231T175459Z-00000000"
+   },
+   "difference": null,
+   "returned": {
+    "QUINT_HOST_RUN": "host-99991231T175459Z-00000000"
+   },
+   "raised": null
+  },
+  {
+   "function": "shard_run",
+   "case": "an_environment_that_names_a_run_of_each_kind_is_refused",
+   "rule": "each",
+   "arguments": {
+    "GITHUB_RUN_ID": "42",
+    "GITHUB_RUN_ATTEMPT": null,
+    "QUINT_HOST_RUN": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shards name one run: QUINT_HOST_RUN is set beside GITHUB_RUN_ID"
+   }
+  },
+  {
+   "function": "shard_run",
+   "case": "an_environment_that_names_a_run_of_each_kind_is_refused",
+   "rule": "each",
+   "arguments": {
+    "GITHUB_RUN_ID": null,
+    "GITHUB_RUN_ATTEMPT": "3",
+    "QUINT_HOST_RUN": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shards name one run: QUINT_HOST_RUN is set beside GITHUB_RUN_ATTEMPT"
+   }
+  },
+  {
+   "function": "shard_run",
+   "case": "an_environment_that_names_a_run_of_each_kind_is_refused",
+   "rule": "each",
+   "arguments": {
+    "GITHUB_RUN_ID": "",
+    "GITHUB_RUN_ATTEMPT": null,
+    "QUINT_HOST_RUN": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shards name one run: QUINT_HOST_RUN is set beside GITHUB_RUN_ID"
+   }
+  },
+  {
+   "function": "shard_run",
+   "case": "an_environment_that_names_a_run_of_each_kind_is_refused",
+   "rule": "each",
+   "arguments": {
+    "GITHUB_RUN_ID": "42",
+    "GITHUB_RUN_ATTEMPT": "3",
+    "QUINT_HOST_RUN": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shards name one run: QUINT_HOST_RUN is set beside GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT"
+   }
+  },
+  {
+   "function": "shard_run",
+   "case": "an_environment_that_names_no_run_is_refused_with_both_ways_to_name_one",
+   "rule": "none",
+   "arguments": {
+    "GITHUB_RUN_ID": null,
+    "GITHUB_RUN_ATTEMPT": null,
+    "QUINT_HOST_RUN": null
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shards require a GitHub run and attempt in GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT, or a host run's name in QUINT_HOST_RUN, which `python3 scripts/judge-quint.py host-run` mints"
+   }
+  },
+  {
+   "function": "shard_run",
+   "case": "a_join_under_no_one_run_writes_the_lanes_refused_receipt",
+   "rule": "none",
+   "arguments": {
+    "GITHUB_RUN_ID": null,
+    "GITHUB_RUN_ATTEMPT": null,
+    "QUINT_HOST_RUN": null
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shards require a GitHub run and attempt in GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT, or a host run's name in QUINT_HOST_RUN, which `python3 scripts/judge-quint.py host-run` mints"
+   }
+  },
+  {
+   "function": "shard_run",
+   "case": "a_join_under_no_one_run_writes_the_lanes_refused_receipt",
+   "rule": "each",
+   "arguments": {
+    "GITHUB_RUN_ID": null,
+    "GITHUB_RUN_ATTEMPT": "3",
+    "QUINT_HOST_RUN": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shards name one run: QUINT_HOST_RUN is set beside GITHUB_RUN_ATTEMPT"
+   }
+  },
+  {
+   "function": "shard_run",
+   "case": "a_join_under_no_one_run_writes_the_lanes_refused_receipt",
+   "rule": "none",
+   "arguments": {
+    "GITHUB_RUN_ID": "host-20261204T112307Z-9f2c61ab",
+    "GITHUB_RUN_ATTEMPT": "host-20261204T112307Z-9f2c61ab",
+    "QUINT_HOST_RUN": null
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shards require a GitHub run and attempt in GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT, or a host run's name in QUINT_HOST_RUN, which `python3 scripts/judge-quint.py host-run` mints"
+   }
+  },
+  {
+   "function": "shard_run",
+   "case": "a_join_under_no_one_run_writes_the_lanes_refused_receipt",
+   "rule": "name",
+   "arguments": {
+    "GITHUB_RUN_ID": null,
+    "GITHUB_RUN_ATTEMPT": null,
+    "QUINT_HOST_RUN": "42"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "QUINT_HOST_RUN holds '42', which is no host run's name"
+   }
+  },
+  {
+   "function": "shard_run",
+   "case": "composed",
+   "rule": "none",
+   "arguments": {
+    "GITHUB_RUN_ID": "0",
+    "GITHUB_RUN_ATTEMPT": "3",
+    "QUINT_HOST_RUN": null
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shards require a GitHub run and attempt in GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT, or a host run's name in QUINT_HOST_RUN, which `python3 scripts/judge-quint.py host-run` mints"
+   }
+  },
+  {
+   "function": "shard_run",
+   "case": "composed",
+   "rule": "none",
+   "arguments": {
+    "GITHUB_RUN_ID": "42",
+    "GITHUB_RUN_ATTEMPT": "0",
+    "QUINT_HOST_RUN": null
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shards require a GitHub run and attempt in GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT, or a host run's name in QUINT_HOST_RUN, which `python3 scripts/judge-quint.py host-run` mints"
+   }
+  },
+  {
+   "function": "shard_run",
+   "case": "composed",
+   "rule": "none",
+   "arguments": {
+    "GITHUB_RUN_ID": "042",
+    "GITHUB_RUN_ATTEMPT": "3",
+    "QUINT_HOST_RUN": null
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shards require a GitHub run and attempt in GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT, or a host run's name in QUINT_HOST_RUN, which `python3 scripts/judge-quint.py host-run` mints"
+   }
+  },
+  {
+   "function": "shard_run",
+   "case": "composed",
+   "rule": "none",
+   "arguments": {
+    "GITHUB_RUN_ID": "42",
+    "GITHUB_RUN_ATTEMPT": "042",
+    "QUINT_HOST_RUN": null
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shards require a GitHub run and attempt in GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT, or a host run's name in QUINT_HOST_RUN, which `python3 scripts/judge-quint.py host-run` mints"
+   }
+  },
+  {
+   "function": "shard_run",
+   "case": "composed",
+   "rule": "none",
+   "arguments": {
+    "GITHUB_RUN_ID": "-1",
+    "GITHUB_RUN_ATTEMPT": "3",
+    "QUINT_HOST_RUN": null
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shards require a GitHub run and attempt in GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT, or a host run's name in QUINT_HOST_RUN, which `python3 scripts/judge-quint.py host-run` mints"
+   }
+  },
+  {
+   "function": "shard_run",
+   "case": "composed",
+   "rule": "none",
+   "arguments": {
+    "GITHUB_RUN_ID": "42",
+    "GITHUB_RUN_ATTEMPT": "-1",
+    "QUINT_HOST_RUN": null
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shards require a GitHub run and attempt in GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT, or a host run's name in QUINT_HOST_RUN, which `python3 scripts/judge-quint.py host-run` mints"
+   }
+  },
+  {
+   "function": "shard_run",
+   "case": "composed",
+   "rule": "none",
+   "arguments": {
+    "GITHUB_RUN_ID": "1\n",
+    "GITHUB_RUN_ATTEMPT": "3",
+    "QUINT_HOST_RUN": null
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shards require a GitHub run and attempt in GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT, or a host run's name in QUINT_HOST_RUN, which `python3 scripts/judge-quint.py host-run` mints"
+   }
+  },
+  {
+   "function": "shard_run",
+   "case": "composed",
+   "rule": "none",
+   "arguments": {
+    "GITHUB_RUN_ID": "42",
+    "GITHUB_RUN_ATTEMPT": "1\n",
+    "QUINT_HOST_RUN": null
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shards require a GitHub run and attempt in GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT, or a host run's name in QUINT_HOST_RUN, which `python3 scripts/judge-quint.py host-run` mints"
+   }
+  },
+  {
+   "function": "shard_run",
+   "case": "composed",
+   "rule": "none",
+   "arguments": {
+    "GITHUB_RUN_ID": "\uff11",
+    "GITHUB_RUN_ATTEMPT": "3",
+    "QUINT_HOST_RUN": null
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shards require a GitHub run and attempt in GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT, or a host run's name in QUINT_HOST_RUN, which `python3 scripts/judge-quint.py host-run` mints"
+   }
+  },
+  {
+   "function": "shard_run",
+   "case": "composed",
+   "rule": "none",
+   "arguments": {
+    "GITHUB_RUN_ID": "42",
+    "GITHUB_RUN_ATTEMPT": "\uff11",
+    "QUINT_HOST_RUN": null
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shards require a GitHub run and attempt in GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT, or a host run's name in QUINT_HOST_RUN, which `python3 scripts/judge-quint.py host-run` mints"
+   }
+  },
+  {
+   "function": "shard_run",
+   "case": "composed",
+   "rule": "none",
+   "arguments": {
+    "GITHUB_RUN_ID": "99999999999999999999999999999999999999999999999999",
+    "GITHUB_RUN_ATTEMPT": "3",
+    "QUINT_HOST_RUN": null
+   },
+   "difference": null,
+   "returned": {
+    "GITHUB_RUN_ID": "99999999999999999999999999999999999999999999999999",
+    "GITHUB_RUN_ATTEMPT": "3"
+   },
+   "raised": null
+  },
+  {
+   "function": "shard_run",
+   "case": "composed",
+   "rule": "none",
+   "arguments": {
+    "GITHUB_RUN_ID": "42",
+    "GITHUB_RUN_ATTEMPT": "99999999999999999999999999999999999999999999999999",
+    "QUINT_HOST_RUN": null
+   },
+   "difference": null,
+   "returned": {
+    "GITHUB_RUN_ID": "42",
+    "GITHUB_RUN_ATTEMPT": "99999999999999999999999999999999999999999999999999"
+   },
+   "raised": null
+  },
+  {
+   "function": "shard_run",
+   "case": "composed",
+   "rule": "none",
+   "arguments": {
+    "GITHUB_RUN_ID": "",
+    "GITHUB_RUN_ATTEMPT": "3",
+    "QUINT_HOST_RUN": null
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shards require a GitHub run and attempt in GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT, or a host run's name in QUINT_HOST_RUN, which `python3 scripts/judge-quint.py host-run` mints"
+   }
+  },
+  {
+   "function": "shard_run",
+   "case": "composed",
+   "rule": "none",
+   "arguments": {
+    "GITHUB_RUN_ID": "42",
+    "GITHUB_RUN_ATTEMPT": "",
+    "QUINT_HOST_RUN": null
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shards require a GitHub run and attempt in GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT, or a host run's name in QUINT_HOST_RUN, which `python3 scripts/judge-quint.py host-run` mints"
+   }
+  },
+  {
+   "function": "shard_run",
+   "case": "composed",
+   "rule": "none",
+   "arguments": {
+    "GITHUB_RUN_ID": " 1",
+    "GITHUB_RUN_ATTEMPT": "3",
+    "QUINT_HOST_RUN": null
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shards require a GitHub run and attempt in GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT, or a host run's name in QUINT_HOST_RUN, which `python3 scripts/judge-quint.py host-run` mints"
+   }
+  },
+  {
+   "function": "shard_run",
+   "case": "composed",
+   "rule": "none",
+   "arguments": {
+    "GITHUB_RUN_ID": "42",
+    "GITHUB_RUN_ATTEMPT": " 1",
+    "QUINT_HOST_RUN": null
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shards require a GitHub run and attempt in GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT, or a host run's name in QUINT_HOST_RUN, which `python3 scripts/judge-quint.py host-run` mints"
+   }
+  },
+  {
+   "function": "shard_run",
+   "case": "composed",
+   "rule": "none",
+   "arguments": {
+    "GITHUB_RUN_ID": "1 ",
+    "GITHUB_RUN_ATTEMPT": "3",
+    "QUINT_HOST_RUN": null
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shards require a GitHub run and attempt in GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT, or a host run's name in QUINT_HOST_RUN, which `python3 scripts/judge-quint.py host-run` mints"
+   }
+  },
+  {
+   "function": "shard_run",
+   "case": "composed",
+   "rule": "none",
+   "arguments": {
+    "GITHUB_RUN_ID": "42",
+    "GITHUB_RUN_ATTEMPT": "1 ",
+    "QUINT_HOST_RUN": null
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shards require a GitHub run and attempt in GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT, or a host run's name in QUINT_HOST_RUN, which `python3 scripts/judge-quint.py host-run` mints"
+   }
+  },
+  {
+   "function": "shard_run",
+   "case": "composed",
+   "rule": "none",
+   "arguments": {
+    "GITHUB_RUN_ID": "\udcff",
+    "GITHUB_RUN_ATTEMPT": "3",
+    "QUINT_HOST_RUN": null
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shards require a GitHub run and attempt in GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT, or a host run's name in QUINT_HOST_RUN, which `python3 scripts/judge-quint.py host-run` mints"
+   }
+  },
+  {
+   "function": "shard_run",
+   "case": "composed",
+   "rule": "none",
+   "arguments": {
+    "GITHUB_RUN_ID": "42",
+    "GITHUB_RUN_ATTEMPT": "\udcff",
+    "QUINT_HOST_RUN": null
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shards require a GitHub run and attempt in GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT, or a host run's name in QUINT_HOST_RUN, which `python3 scripts/judge-quint.py host-run` mints"
+   }
+  },
+  {
+   "function": "shard_run",
+   "case": "composed",
+   "rule": "kind",
+   "arguments": {
+    "GITHUB_RUN_ID": "99999999999999999999999999999999999999999999999999",
+    "GITHUB_RUN_ATTEMPT": "1",
+    "QUINT_HOST_RUN": null
+   },
+   "difference": null,
+   "returned": {
+    "GITHUB_RUN_ID": "99999999999999999999999999999999999999999999999999",
+    "GITHUB_RUN_ATTEMPT": "1"
+   },
+   "raised": null
+  },
+  {
+   "function": "shard_run",
+   "case": "composed",
+   "rule": "kind",
+   "arguments": {
+    "GITHUB_RUN_ID": "1",
+    "GITHUB_RUN_ATTEMPT": "10",
+    "QUINT_HOST_RUN": null
+   },
+   "difference": null,
+   "returned": {
+    "GITHUB_RUN_ID": "1",
+    "GITHUB_RUN_ATTEMPT": "10"
+   },
+   "raised": null
+  },
+  {
+   "function": "shard_run",
+   "case": "composed",
+   "rule": "none",
+   "arguments": {
+    "GITHUB_RUN_ID": "42",
+    "GITHUB_RUN_ATTEMPT": null,
+    "QUINT_HOST_RUN": null
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shards require a GitHub run and attempt in GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT, or a host run's name in QUINT_HOST_RUN, which `python3 scripts/judge-quint.py host-run` mints"
+   }
+  },
+  {
+   "function": "shard_run",
+   "case": "composed",
+   "rule": "none",
+   "arguments": {
+    "GITHUB_RUN_ID": null,
+    "GITHUB_RUN_ATTEMPT": "3",
+    "QUINT_HOST_RUN": null
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shards require a GitHub run and attempt in GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT, or a host run's name in QUINT_HOST_RUN, which `python3 scripts/judge-quint.py host-run` mints"
+   }
+  },
+  {
+   "function": "shard_run",
+   "case": "composed",
+   "rule": "each",
+   "arguments": {
+    "GITHUB_RUN_ID": null,
+    "GITHUB_RUN_ATTEMPT": "",
+    "QUINT_HOST_RUN": ""
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shards name one run: QUINT_HOST_RUN is set beside GITHUB_RUN_ATTEMPT"
+   }
+  },
+  {
+   "function": "shard_run",
+   "case": "composed",
+   "rule": "each",
+   "arguments": {
+    "GITHUB_RUN_ID": "host-20261204T112307Z-9f2c61ab",
+    "GITHUB_RUN_ATTEMPT": null,
+    "QUINT_HOST_RUN": "42"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shards name one run: QUINT_HOST_RUN is set beside GITHUB_RUN_ID"
+   }
+  },
+  {
+   "function": "shard_run",
+   "case": "composed",
+   "rule": "name",
+   "arguments": {
+    "GITHUB_RUN_ID": null,
+    "GITHUB_RUN_ATTEMPT": null,
+    "QUINT_HOST_RUN": "\udcff"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "QUINT_HOST_RUN holds '\\udcff', which is no host run's name"
+   }
+  },
+  {
+   "function": "shard_run",
+   "case": "composed",
+   "rule": "name",
+   "arguments": {
+    "GITHUB_RUN_ID": null,
+    "GITHUB_RUN_ATTEMPT": null,
+    "QUINT_HOST_RUN": "host-20261204T112307Z-\udcff61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "QUINT_HOST_RUN holds 'host-20261204T112307Z-\\udcff61ab', which is no host run's name"
+   }
+  },
+  {
+   "function": "shard_run",
+   "case": "composed",
+   "rule": "name",
+   "arguments": {
+    "GITHUB_RUN_ID": null,
+    "GITHUB_RUN_ATTEMPT": null,
+    "QUINT_HOST_RUN": "\u0378"
+   },
+   "difference": "unassigned",
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "QUINT_HOST_RUN holds '\\u0378', which is no host run's name"
+   }
+  },
+  {
+   "function": "minted",
+   "case": "composed",
+   "rule": "calendar",
+   "arguments": {
+    "name": "host-20240229T000000Z-00000000"
+   },
+   "difference": null,
+   "returned": 1709164800,
+   "raised": null,
+   "isoformat": "2024-02-29T00:00:00+00:00"
+  },
+  {
+   "function": "minted",
+   "case": "composed",
+   "rule": "calendar",
+   "arguments": {
+    "name": "host-20260229T000000Z-00000000"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null,
+   "isoformat": null
+  },
+  {
+   "function": "minted",
+   "case": "composed",
+   "rule": "calendar",
+   "arguments": {
+    "name": "host-20000229T120000Z-0123abcd"
+   },
+   "difference": null,
+   "returned": 951825600,
+   "raised": null,
+   "isoformat": "2000-02-29T12:00:00+00:00"
+  },
+  {
+   "function": "minted",
+   "case": "composed",
+   "rule": "calendar",
+   "arguments": {
+    "name": "host-19000229T120000Z-0123abcd"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null,
+   "isoformat": null
+  },
+  {
+   "function": "minted",
+   "case": "composed",
+   "rule": "calendar",
+   "arguments": {
+    "name": "host-20261204T112360Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null,
+   "isoformat": null
+  },
+  {
+   "function": "minted",
+   "case": "composed",
+   "rule": "calendar",
+   "arguments": {
+    "name": "host-20261204T112359Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": 1796383439,
+   "raised": null,
+   "isoformat": "2026-12-04T11:23:59+00:00"
+  },
+  {
+   "function": "minted",
+   "case": "composed",
+   "rule": "calendar",
+   "arguments": {
+    "name": "host-00000101T000500Z-00000000"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null,
+   "isoformat": null
+  },
+  {
+   "function": "minted",
+   "case": "composed",
+   "rule": "calendar",
+   "arguments": {
+    "name": "host-20260001T000000Z-00000000"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null,
+   "isoformat": null
+  },
+  {
+   "function": "minted",
+   "case": "composed",
+   "rule": "calendar",
+   "arguments": {
+    "name": "host-20260100T000000Z-00000000"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null,
+   "isoformat": null
+  },
+  {
+   "function": "minted",
+   "case": "composed",
+   "rule": "calendar",
+   "arguments": {
+    "name": "host-20261231T235959Z-ffffffff"
+   },
+   "difference": null,
+   "returned": 1798761599,
+   "raised": null,
+   "isoformat": "2026-12-31T23:59:59+00:00"
+  },
+  {
+   "function": "minted",
+   "case": "composed",
+   "rule": "calendar",
+   "arguments": {
+    "name": "host-10000101T000000Z-00000000"
+   },
+   "difference": null,
+   "returned": -30610224000,
+   "raised": null,
+   "isoformat": "1000-01-01T00:00:00+00:00"
+  },
+  {
+   "function": "minted",
+   "case": "composed",
+   "rule": "calendar",
+   "arguments": {
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": 1796383387,
+   "raised": null,
+   "isoformat": "2026-12-04T11:23:07+00:00"
+  },
+  {
+   "function": "minted",
+   "case": "composed",
+   "rule": "calendar",
+   "arguments": {
+    "name": "host-20261204T112307Z-9f2c61ab\n"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null,
+   "isoformat": null
+  },
+  {
+   "function": "minted",
+   "case": "composed",
+   "rule": "calendar",
+   "arguments": {
+    "name": ""
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null,
+   "isoformat": null
+  },
+  {
+   "function": "minted",
+   "case": "composed",
+   "rule": "calendar",
+   "arguments": {
+    "name": "\udcff"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null,
+   "isoformat": null
+  },
+  {
+   "function": "minted",
+   "case": "composed",
+   "rule": "calendar",
+   "arguments": {
+    "name": "host-00010101T000500Z-00000000"
+   },
+   "difference": null,
+   "returned": -62135596500,
+   "raised": null,
+   "isoformat": "0001-01-01T00:05:00+00:00"
+  },
+  {
+   "function": "minted",
+   "case": "composed",
+   "rule": "calendar",
+   "arguments": {
+    "name": "host-00010101T000459Z-00000000"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null,
+   "isoformat": null
+  },
+  {
+   "function": "minted",
+   "case": "composed",
+   "rule": "calendar",
+   "arguments": {
+    "name": "host-99991231T175459Z-00000000"
+   },
+   "difference": null,
+   "returned": 253402278899,
+   "raised": null,
+   "isoformat": "9999-12-31T17:54:59+00:00"
+  },
+  {
+   "function": "minted",
+   "case": "composed",
+   "rule": "calendar",
+   "arguments": {
+    "name": "host-99991231T175500Z-00000000"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null,
+   "isoformat": null
+  },
+  {
+   "function": "minted",
+   "case": "composed",
+   "rule": "calendar",
+   "arguments": {
+    "name": "host-20261204t112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null,
+   "isoformat": null
+  },
+  {
+   "function": "minted",
+   "case": "composed",
+   "rule": "calendar",
+   "arguments": {
+    "name": "host-20261204T112307z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null,
+   "isoformat": null
+  },
+  {
+   "function": "check_start",
+   "case": "a_host_shard_started_outside_the_window_its_runs_name_opens_is_refused",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T11:18:07+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "check_start",
+   "case": "a_host_shard_started_outside_the_window_its_runs_name_opens_is_refused",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T11:18:06+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's runner started at 2026-12-04T11:18:06+00:00, outside the 360 minutes behind the second its run's name host-20261204T112307Z-9f2c61ab states and the 5-minute clock slack"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "a_host_shard_started_outside_the_window_its_runs_name_opens_is_refused",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T17:28:07+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "check_start",
+   "case": "a_host_shard_started_outside_the_window_its_runs_name_opens_is_refused",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T17:28:08+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's runner started at 2026-12-04T17:28:08+00:00, outside the 360 minutes behind the second its run's name host-20261204T112307Z-9f2c61ab states and the 5-minute clock slack"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "a_host_shard_started_outside_the_window_its_runs_name_opens_is_refused",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-05T11:23:07+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's runner started at 2026-12-05T11:23:07+00:00, outside the 360 minutes behind the second its run's name host-20261204T112307Z-9f2c61ab states and the 5-minute clock slack"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "a_host_shard_started_outside_the_window_its_runs_name_opens_is_refused",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T16:53:08+05:30",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "check_start",
+   "case": "a_host_shard_whose_results_state_no_start_with_an_offset_is_refused",
+   "rule": "offset",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T11:24:07",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's results record the start '2026-12-04T11:24:07', no time with a UTC offset"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "a_host_shard_whose_results_state_no_start_with_an_offset_is_refused",
+   "rule": "offset",
+   "arguments": {
+    "shard": 1,
+    "date": "yesterday",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's results record the start 'yesterday', no time with a UTC offset"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "a_host_shard_whose_results_state_no_start_with_an_offset_is_refused",
+   "rule": "offset",
+   "arguments": {
+    "shard": 1,
+    "date": 1796383447,
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's results record the start 1796383447, no time with a UTC offset"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "a_host_shard_whose_results_state_no_start_with_an_offset_is_refused",
+   "rule": "offset",
+   "arguments": {
+    "shard": 1,
+    "date": null,
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's results record the start None, no time with a UTC offset"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "a_host_shard_whose_results_state_no_start_with_an_offset_is_refused",
+   "rule": "offset",
+   "arguments": {
+    "shard": 1,
+    "date": [
+     "2026-12-04T11:24:07+00:00"
+    ],
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's results record the start ['2026-12-04T11:24:07+00:00'], no time with a UTC offset"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T11+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's runner started at 2026-12-04T11+00:00, outside the 360 minutes behind the second its run's name host-20261204T112307Z-9f2c61ab states and the 5-minute clock slack"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T12+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T11:24+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T11:24:07+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T11:24:07.123+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T11:24:07.123456+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T12.123+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T12.123456+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T11:24.123+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T11:24.123456+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T11:24:07:123+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T11:24:07:123456+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T12x+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T11:24x+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T11:24:07x+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T12:+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T12.+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T11:24:07.+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T11:24:07 +00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T12\u0000+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "offset",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T12\u00e9+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's results record the start '2026-12-04T12\u00e9+00:00', no time with a UTC offset"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "offset",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T12\u20ac+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's results record the start '2026-12-04T12\u20ac+00:00', no time with a UTC offset"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "offset",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T11:24:07.123x+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's results record the start '2026-12-04T11:24:07.123x+00:00', no time with a UTC offset"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T11:24:07+05:30",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's runner started at 2026-12-04T11:24:07+05:30, outside the 360 minutes behind the second its run's name host-20261204T112307Z-9f2c61ab states and the 5-minute clock slack"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T16:54:07+05:30",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T16:54:07+05:30:15",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T16:54:07+05:30:15.123456",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T16:54:07+05:30:15:123456",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "offset",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T11:24:07+05:30.123",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's results record the start '2026-12-04T11:24:07+05:30.123', no time with a UTC offset"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "offset",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T11:24:07+05.123",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's results record the start '2026-12-04T11:24:07+05.123', no time with a UTC offset"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "offset",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T11:24:07+05.123456",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's results record the start '2026-12-04T11:24:07+05.123456', no time with a UTC offset"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "offset",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T11:24:07+05:30:15.123",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's results record the start '2026-12-04T11:24:07+05:30:15.123', no time with a UTC offset"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T06:24:07-05:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "offset",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T11:24:07Z",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's results record the start '2026-12-04T11:24:07Z', no time with a UTC offset"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "offset",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T11:24:07+0000",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's results record the start '2026-12-04T11:24:07+0000', no time with a UTC offset"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "offset",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T11:24:07.1+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's results record the start '2026-12-04T11:24:07.1+00:00', no time with a UTC offset"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "offset",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T11:24:07.1234567+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's results record the start '2026-12-04T11:24:07.1234567+00:00', no time with a UTC offset"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "offset",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's results record the start '2026-12-04', no time with a UTC offset"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "offset",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's results record the start '2026-12-04T', no time with a UTC offset"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "offset",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T11",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's results record the start '2026-12-04T11', no time with a UTC offset"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "offset",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T11:24:07",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's results record the start '2026-12-04T11:24:07', no time with a UTC offset"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "offset",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T12x",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's results record the start '2026-12-04T12x', no time with a UTC offset"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "offset",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T12\u0000",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's results record the start '2026-12-04T12\\x00', no time with a UTC offset"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "offset",
+   "arguments": {
+    "shard": 1,
+    "date": " 2026-12-04T11:24:07+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's results record the start ' 2026-12-04T11:24:07+00:00', no time with a UTC offset"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "offset",
+   "arguments": {
+    "shard": 1,
+    "date": "202\u0666-12-04T11:24:07+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's results record the start '202\u0666-12-04T11:24:07+00:00', no time with a UTC offset"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "offset",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T11:24:07+24:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's results record the start '2026-12-04T11:24:07+24:00', no time with a UTC offset"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "offset",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T11:24:07-24:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's results record the start '2026-12-04T11:24:07-24:00', no time with a UTC offset"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T11:24:07+23:59",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's runner started at 2026-12-04T11:24:07+23:59, outside the 360 minutes behind the second its run's name host-20261204T112307Z-9f2c61ab states and the 5-minute clock slack"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T11:24:07+00:60",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's runner started at 2026-12-04T11:24:07+00:60, outside the 360 minutes behind the second its run's name host-20261204T112307Z-9f2c61ab states and the 5-minute clock slack"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T11:24:07+23:59:59.999999",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's runner started at 2026-12-04T11:24:07+23:59:59.999999, outside the 360 minutes behind the second its run's name host-20261204T112307Z-9f2c61ab states and the 5-minute clock slack"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "offset",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T11:24:07+99:99",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's results record the start '2026-12-04T11:24:07+99:99', no time with a UTC offset"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "offset",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T24:00:00+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's results record the start '2026-12-04T24:00:00+00:00', no time with a UTC offset"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "offset",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T11:60:07+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's results record the start '2026-12-04T11:60:07+00:00', no time with a UTC offset"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "offset",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T11:24:60+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's results record the start '2026-12-04T11:24:60+00:00', no time with a UTC offset"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "offset",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-02-30T11:24:07+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's results record the start '2026-02-30T11:24:07+00:00', no time with a UTC offset"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "offset",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-13-04T11:24:07+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's results record the start '2026-13-04T11:24:07+00:00', no time with a UTC offset"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "offset",
+   "arguments": {
+    "shard": 1,
+    "date": "0000-01-01T00:00:00+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's results record the start '0000-01-01T00:00:00+00:00', no time with a UTC offset"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T11:24:07+00:00:00.000001",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T11:24:07-00:00:00.000001",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T11:18:08+00:00:01.000001",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's runner started at 2026-12-04T11:18:08+00:00:01.000001, outside the 360 minutes behind the second its run's name host-20261204T112307Z-9f2c61ab states and the 5-minute clock slack"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T11:18:08+00:00:01.000000",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04\u00e911:24:07+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04\u20ac11:24:07+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04\ud83d\ude0011:24:07+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04\ud80011:24:07+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04\ud80018:24:07+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": "surrogate",
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's runner started at 2026-12-04\ud80018:24:07+00:00, outside the 360 minutes behind the second its run's name host-20261204T112307Z-9f2c61ab states and the 5-minute clock slack"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "offset",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T11:24:07\ud800+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's results record the start '2026-12-04T11:24:07\\ud800+00:00', no time with a UTC offset"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "offset",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T11:24:07+00:00\n",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's results record the start '2026-12-04T11:24:07+00:00\\n', no time with a UTC offset"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "offset",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T11:24:07+-5:30",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's results record the start '2026-12-04T11:24:07+-5:30', no time with a UTC offset"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "offset",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T11:24:07++05:30",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's results record the start '2026-12-04T11:24:07++05:30', no time with a UTC offset"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T11:18:06.999999+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's runner started at 2026-12-04T11:18:06.999999+00:00, outside the 360 minutes behind the second its run's name host-20261204T112307Z-9f2c61ab states and the 5-minute clock slack"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T11:18:07.000000+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T17:28:07+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T17:28:07.000001+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's runner started at 2026-12-04T17:28:07.000001+00:00, outside the 360 minutes behind the second its run's name host-20261204T112307Z-9f2c61ab states and the 5-minute clock slack"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T11:23:07+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "offset",
+   "arguments": {
+    "shard": 1,
+    "date": true,
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's results record the start True, no time with a UTC offset"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "offset",
+   "arguments": {
+    "shard": 1,
+    "date": false,
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's results record the start False, no time with a UTC offset"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "offset",
+   "arguments": {
+    "shard": 1,
+    "date": 1.5,
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's results record the start 1.5, no time with a UTC offset"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "offset",
+   "arguments": {
+    "shard": 1,
+    "date": {
+     "date": "x"
+    },
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's results record the start {'date': 'x'}, no time with a UTC offset"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "offset",
+   "arguments": {
+    "shard": 1,
+    "date": "",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's results record the start '', no time with a UTC offset"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "offset",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T11:24:07\u0378",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": "unassigned",
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's results record the start '2026-12-04T11:24:07\\u0378', no time with a UTC offset"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "calendar",
+   "arguments": {
+    "shard": 1,
+    "date": "0001-01-01T00:00:00+23:59",
+    "name": "host-00010101T000500Z-00000000"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's runner started at 0001-01-01T00:00:00+23:59, outside the 360 minutes behind the second its run's name host-00010101T000500Z-00000000 states and the 5-minute clock slack"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "calendar",
+   "arguments": {
+    "shard": 1,
+    "date": "0001-01-01T00:00:00+00:00",
+    "name": "host-00010101T000500Z-00000000"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "calendar",
+   "arguments": {
+    "shard": 1,
+    "date": "0001-01-01T00:10:00+00:00",
+    "name": "host-00010101T000500Z-00000000"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "calendar",
+   "arguments": {
+    "shard": 1,
+    "date": "9999-12-31T23:59:59.999999-23:59",
+    "name": "host-99991231T175459Z-00000000"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's runner started at 9999-12-31T23:59:59.999999-23:59, outside the 360 minutes behind the second its run's name host-99991231T175459Z-00000000 states and the 5-minute clock slack"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "calendar",
+   "arguments": {
+    "shard": 1,
+    "date": "9999-12-31T23:59:59+00:00",
+    "name": "host-99991231T175459Z-00000000"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "calendar",
+   "arguments": {
+    "shard": 1,
+    "date": "9999-12-31T17:49:59+00:00",
+    "name": "host-99991231T175459Z-00000000"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "calendar",
+   "arguments": {
+    "shard": 1,
+    "date": "9999-12-31T17:49:58.999999+00:00",
+    "name": "host-99991231T175459Z-00000000"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's runner started at 9999-12-31T17:49:58.999999+00:00, outside the 360 minutes behind the second its run's name host-99991231T175459Z-00000000 states and the 5-minute clock slack"
+   }
+  },
+  {
+   "function": "producer_path",
+   "case": "a_shard_artifact_off_its_layout_or_with_unusable_producer_paths_is_refused",
+   "rule": "producer",
+   "arguments": {
+    "value": null
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint producer path is invalid: None"
+   }
+  },
+  {
+   "function": "producer_path",
+   "case": "a_shard_artifact_off_its_layout_or_with_unusable_producer_paths_is_refused",
+   "rule": "producer",
+   "arguments": {
+    "value": "/work/producer/quint\n"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint producer path is invalid: '/work/producer/quint\\n'"
+   }
+  },
+  {
+   "function": "producer_path",
+   "case": "a_shard_artifact_off_its_layout_or_with_unusable_producer_paths_is_refused",
+   "rule": "producer",
+   "arguments": {
+    "value": "1/quint"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint producer path is not normalized: '1/quint'"
+   }
+  },
+  {
+   "function": "producer_path",
+   "case": "a_shard_artifact_off_its_layout_or_with_unusable_producer_paths_is_refused",
+   "rule": "producer",
+   "arguments": {
+    "value": "/work/producer/x/../quint"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint producer path is not normalized: '/work/producer/x/../quint'"
+   }
+  },
+  {
+   "function": "producer_path",
+   "case": "a_shard_artifact_off_its_layout_or_with_unusable_producer_paths_is_refused",
+   "rule": "producer",
+   "arguments": {
+    "value": "/work/producer//quint"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint producer path is not normalized: '/work/producer//quint'"
+   }
+  },
+  {
+   "function": "producer_path",
+   "case": "a_shard_artifact_off_its_layout_or_with_unusable_producer_paths_is_refused",
+   "rule": "producer",
+   "arguments": {
+    "value": "/work/producer/quint/"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint producer path is not normalized: '/work/producer/quint/'"
+   }
+  },
+  {
+   "function": "producer_path",
+   "case": "composed",
+   "rule": "producer",
+   "arguments": {
+    "value": "/work/producer/quint"
+   },
+   "difference": null,
+   "returned": "/work/producer/quint",
+   "raised": null
+  },
+  {
+   "function": "producer_path",
+   "case": "composed",
+   "rule": "producer",
+   "arguments": {
+    "value": "/usr/bin/quint"
+   },
+   "difference": null,
+   "returned": "/usr/bin/quint",
+   "raised": null
+  },
+  {
+   "function": "producer_path",
+   "case": "composed",
+   "rule": "producer",
+   "arguments": {
+    "value": "\r"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint producer path is invalid: '\\r'"
+   }
+  },
+  {
+   "function": "producer_path",
+   "case": "composed",
+   "rule": "producer",
+   "arguments": {
+    "value": "/x\r"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint producer path is invalid: '/x\\r'"
+   }
+  },
+  {
+   "function": "producer_path",
+   "case": "composed",
+   "rule": "producer",
+   "arguments": {
+    "value": "/x\u0000"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint producer path is invalid: '/x\\x00'"
+   }
+  },
+  {
+   "function": "producer_path",
+   "case": "composed",
+   "rule": "producer",
+   "arguments": {
+    "value": 42
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint producer path is invalid: 42"
+   }
+  },
+  {
+   "function": "producer_path",
+   "case": "composed",
+   "rule": "producer",
+   "arguments": {
+    "value": 1.5
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint producer path is invalid: 1.5"
+   }
+  },
+  {
+   "function": "producer_path",
+   "case": "composed",
+   "rule": "producer",
+   "arguments": {
+    "value": true
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint producer path is invalid: True"
+   }
+  },
+  {
+   "function": "producer_path",
+   "case": "composed",
+   "rule": "producer",
+   "arguments": {
+    "value": [
+     "/work/producer/quint"
+    ]
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint producer path is invalid: ['/work/producer/quint']"
+   }
+  },
+  {
+   "function": "producer_path",
+   "case": "composed",
+   "rule": "producer",
+   "arguments": {
+    "value": {
+     "path": "/work/producer/quint"
+    }
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint producer path is invalid: {'path': '/work/producer/quint'}"
+   }
+  },
+  {
+   "function": "producer_path",
+   "case": "composed",
+   "rule": "producer",
+   "arguments": {
+    "value": "//x"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint producer path is not normalized: '//x'"
+   }
+  },
+  {
+   "function": "producer_path",
+   "case": "composed",
+   "rule": "producer",
+   "arguments": {
+    "value": "///x"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint producer path is not normalized: '///x'"
+   }
+  },
+  {
+   "function": "producer_path",
+   "case": "composed",
+   "rule": "producer",
+   "arguments": {
+    "value": "/"
+   },
+   "difference": null,
+   "returned": "/",
+   "raised": null
+  },
+  {
+   "function": "producer_path",
+   "case": "composed",
+   "rule": "producer",
+   "arguments": {
+    "value": "/."
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint producer path is not normalized: '/.'"
+   }
+  },
+  {
+   "function": "producer_path",
+   "case": "composed",
+   "rule": "producer",
+   "arguments": {
+    "value": "/x/"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint producer path is not normalized: '/x/'"
+   }
+  },
+  {
+   "function": "producer_path",
+   "case": "composed",
+   "rule": "producer",
+   "arguments": {
+    "value": "/x/./y"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint producer path is not normalized: '/x/./y'"
+   }
+  },
+  {
+   "function": "producer_path",
+   "case": "composed",
+   "rule": "producer",
+   "arguments": {
+    "value": "/x//y"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint producer path is not normalized: '/x//y'"
+   }
+  },
+  {
+   "function": "producer_path",
+   "case": "composed",
+   "rule": "producer",
+   "arguments": {
+    "value": "/x/.."
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint producer path is not normalized: '/x/..'"
+   }
+  },
+  {
+   "function": "producer_path",
+   "case": "composed",
+   "rule": "producer",
+   "arguments": {
+    "value": "/.."
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint producer path is not normalized: '/..'"
+   }
+  },
+  {
+   "function": "producer_path",
+   "case": "composed",
+   "rule": "producer",
+   "arguments": {
+    "value": "/x/..."
+   },
+   "difference": null,
+   "returned": "/x/...",
+   "raised": null
+  },
+  {
+   "function": "producer_path",
+   "case": "composed",
+   "rule": "producer",
+   "arguments": {
+    "value": "/x/.y"
+   },
+   "difference": null,
+   "returned": "/x/.y",
+   "raised": null
+  },
+  {
+   "function": "producer_path",
+   "case": "composed",
+   "rule": "producer",
+   "arguments": {
+    "value": "/x/..y"
+   },
+   "difference": null,
+   "returned": "/x/..y",
+   "raised": null
+  },
+  {
+   "function": "producer_path",
+   "case": "composed",
+   "rule": "producer",
+   "arguments": {
+    "value": ""
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint producer path is not normalized: ''"
+   }
+  },
+  {
+   "function": "producer_path",
+   "case": "composed",
+   "rule": "producer",
+   "arguments": {
+    "value": "x"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint producer path is not normalized: 'x'"
+   }
+  },
+  {
+   "function": "producer_path",
+   "case": "composed",
+   "rule": "producer",
+   "arguments": {
+    "value": "."
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint producer path is not normalized: '.'"
+   }
+  },
+  {
+   "function": "producer_path",
+   "case": "composed",
+   "rule": "producer",
+   "arguments": {
+    "value": ".."
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint producer path is not normalized: '..'"
+   }
+  },
+  {
+   "function": "producer_path",
+   "case": "composed",
+   "rule": "producer",
+   "arguments": {
+    "value": "/x\udcff"
+   },
+   "difference": null,
+   "returned": "/x\udcff",
+   "raised": null
+  },
+  {
+   "function": "producer_path",
+   "case": "composed",
+   "rule": "producer",
+   "arguments": {
+    "value": "/x\u00e9"
+   },
+   "difference": null,
+   "returned": "/x\u00e9",
+   "raised": null
+  },
+  {
+   "function": "producer_path",
+   "case": "composed",
+   "rule": "producer",
+   "arguments": {
+    "value": "x\u0378"
+   },
+   "difference": "unassigned",
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint producer path is not normalized: 'x\\u0378'"
+   }
+  },
+  {
+   "function": "producer_path",
+   "case": "composed",
+   "rule": "producer",
+   "arguments": {
+    "value": "//"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint producer path is not normalized: '//'"
+   }
+  },
+  {
+   "function": "producer_path",
+   "case": "composed",
+   "rule": "producer",
+   "arguments": {
+    "value": "/x/."
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint producer path is not normalized: '/x/.'"
+   }
+  },
+  {
+   "function": "run_record",
+   "case": "composed",
+   "rule": "members",
+   "arguments": {
+    "run": {
+     "GITHUB_RUN_ID": "42",
+     "GITHUB_RUN_ATTEMPT": "3"
+    }
+   },
+   "difference": null,
+   "returned": {
+    "ci": {
+     "GITHUB_RUN_ID": "42",
+     "GITHUB_RUN_ATTEMPT": "3"
+    },
+    "host": {
+     "QUINT_HOST_RUN": null
+    }
+   },
+   "raised": null
+  },
+  {
+   "function": "run_record",
+   "case": "composed",
+   "rule": "members",
+   "arguments": {
+    "run": {
+     "QUINT_HOST_RUN": "host-20261204T112307Z-9f2c61ab"
+    }
+   },
+   "difference": null,
+   "returned": {
+    "ci": {
+     "GITHUB_RUN_ID": null,
+     "GITHUB_RUN_ATTEMPT": null
+    },
+    "host": {
+     "QUINT_HOST_RUN": "host-20261204T112307Z-9f2c61ab"
+    }
+   },
+   "raised": null
+  },
+  {
+   "function": "run_record",
+   "case": "composed",
+   "rule": "members",
+   "arguments": {
+    "run": {
+     "GITHUB_RUN_ID": "1",
+     "GITHUB_RUN_ATTEMPT": "10"
+    }
+   },
+   "difference": null,
+   "returned": {
+    "ci": {
+     "GITHUB_RUN_ID": "1",
+     "GITHUB_RUN_ATTEMPT": "10"
+    },
+    "host": {
+     "QUINT_HOST_RUN": null
+    }
+   },
+   "raised": null
+  },
+  {
+   "function": "shard_name",
+   "case": "artifact_prints_the_directory_a_join_reads_the_shard_from",
+   "rule": "artifact",
+   "arguments": {
+    "index": 0,
+    "run": {
+     "GITHUB_RUN_ID": "42",
+     "GITHUB_RUN_ATTEMPT": "3"
+    }
+   },
+   "difference": null,
+   "returned": "quint-shard-0-42-3",
+   "raised": null
+  },
+  {
+   "function": "shard_name",
+   "case": "artifact_prints_the_directory_a_join_reads_the_shard_from",
+   "rule": "artifact",
+   "arguments": {
+    "index": 1,
+    "run": {
+     "GITHUB_RUN_ID": "42",
+     "GITHUB_RUN_ATTEMPT": "3"
+    }
+   },
+   "difference": null,
+   "returned": "quint-shard-1-42-3",
+   "raised": null
+  },
+  {
+   "function": "shard_name",
+   "case": "composed",
+   "rule": "artifact",
+   "arguments": {
+    "index": 10,
+    "run": {
+     "GITHUB_RUN_ID": "42",
+     "GITHUB_RUN_ATTEMPT": "3"
+    }
+   },
+   "difference": null,
+   "returned": "quint-shard-10-42-3",
+   "raised": null
+  },
+  {
+   "function": "shard_name",
+   "case": "artifact_prints_the_directory_a_join_reads_the_shard_from",
+   "rule": "artifact",
+   "arguments": {
+    "index": 0,
+    "run": {
+     "QUINT_HOST_RUN": "host-20261204T112307Z-9f2c61ab"
+    }
+   },
+   "difference": null,
+   "returned": "quint-shard-0-host-20261204T112307Z-9f2c61ab",
+   "raised": null
+  },
+  {
+   "function": "shard_name",
+   "case": "artifact_prints_the_directory_a_join_reads_the_shard_from",
+   "rule": "artifact",
+   "arguments": {
+    "index": 1,
+    "run": {
+     "QUINT_HOST_RUN": "host-20261204T112307Z-9f2c61ab"
+    }
+   },
+   "difference": null,
+   "returned": "quint-shard-1-host-20261204T112307Z-9f2c61ab",
+   "raised": null
+  },
+  {
+   "function": "shard_name",
+   "case": "composed",
+   "rule": "artifact",
+   "arguments": {
+    "index": 10,
+    "run": {
+     "QUINT_HOST_RUN": "host-20261204T112307Z-9f2c61ab"
+    }
+   },
+   "difference": null,
+   "returned": "quint-shard-10-host-20261204T112307Z-9f2c61ab",
+   "raised": null
+  },
+  {
+   "function": "named_run",
+   "case": "artifact_named_for_this_attempt_cannot_supply_an_older_result",
+   "rule": "members",
+   "arguments": {
+    "record": {
+     "date": "x",
+     "ci": {
+      "GITHUB_RUN_ID": "42",
+      "GITHUB_RUN_ATTEMPT": "2"
+     },
+     "host": {
+      "QUINT_HOST_RUN": null
+     }
+    }
+   },
+   "difference": null,
+   "returned": {
+    "ci": {
+     "GITHUB_RUN_ID": "42",
+     "GITHUB_RUN_ATTEMPT": "2"
+    },
+    "host": {
+     "QUINT_HOST_RUN": null
+    }
+   },
+   "raised": null,
+   "equals": {
+    "run": {
+     "GITHUB_RUN_ID": "42",
+     "GITHUB_RUN_ATTEMPT": "3"
+    },
+    "equal": false
+   }
+  },
+  {
+   "function": "named_run",
+   "case": "artifact_named_for_this_attempt_cannot_supply_an_older_result",
+   "rule": "members",
+   "arguments": {
+    "record": {
+     "date": "x",
+     "ci": {
+      "GITHUB_RUN_ID": null,
+      "GITHUB_RUN_ATTEMPT": null
+     },
+     "host": {
+      "QUINT_HOST_RUN": "host-20261204T112307Z-00000000"
+     }
+    }
+   },
+   "difference": null,
+   "returned": {
+    "ci": {
+     "GITHUB_RUN_ID": null,
+     "GITHUB_RUN_ATTEMPT": null
+    },
+    "host": {
+     "QUINT_HOST_RUN": "host-20261204T112307Z-00000000"
+    }
+   },
+   "raised": null,
+   "equals": {
+    "run": {
+     "QUINT_HOST_RUN": "host-20261204T112307Z-9f2c61ab"
+    },
+    "equal": false
+   }
+  },
+  {
+   "function": "named_run",
+   "case": "an_identity_record_or_a_directory_of_another_run_of_this_kind_is_refused",
+   "rule": "members",
+   "arguments": {
+    "record": {
+     "index": 1,
+     "output": "/work/producer/quint",
+     "executable": "/usr/bin/quint",
+     "ci": {
+      "GITHUB_RUN_ID": "42",
+      "GITHUB_RUN_ATTEMPT": "2"
+     }
+    }
+   },
+   "difference": null,
+   "returned": {
+    "ci": {
+     "GITHUB_RUN_ID": "42",
+     "GITHUB_RUN_ATTEMPT": "2"
+    },
+    "host": {
+     "QUINT_HOST_RUN": null
+    }
+   },
+   "raised": null,
+   "equals": {
+    "run": {
+     "GITHUB_RUN_ID": "42",
+     "GITHUB_RUN_ATTEMPT": "3"
+    },
+    "equal": false
+   }
+  },
+  {
+   "function": "named_run",
+   "case": "an_identity_record_or_a_directory_of_another_run_of_this_kind_is_refused",
+   "rule": "members",
+   "arguments": {
+    "record": {
+     "index": 1,
+     "output": "/work/producer/quint",
+     "executable": "/usr/bin/quint",
+     "host": {
+      "QUINT_HOST_RUN": "host-20261204T112307Z-00000000"
+     },
+     "registry": "0000000000000000000000000000000000000000000000000000000000000000"
+    }
+   },
+   "difference": null,
+   "returned": {
+    "ci": {
+     "GITHUB_RUN_ID": null,
+     "GITHUB_RUN_ATTEMPT": null
+    },
+    "host": {
+     "QUINT_HOST_RUN": "host-20261204T112307Z-00000000"
+    }
+   },
+   "raised": null,
+   "equals": {
+    "run": {
+     "QUINT_HOST_RUN": "host-20261204T112307Z-9f2c61ab"
+    },
+    "equal": false
+   }
+  },
+  {
+   "function": "named_run",
+   "case": "a_shard_of_the_other_kind_of_run_is_refused_by_its_directory_its_identity_and_its_results",
+   "rule": "members",
+   "arguments": {
+    "record": {
+     "index": 1,
+     "output": "/work/producer/quint",
+     "executable": "/usr/bin/quint",
+     "host": {
+      "QUINT_HOST_RUN": "host-20261204T112307Z-9f2c61ab"
+     },
+     "registry": "0000000000000000000000000000000000000000000000000000000000000000"
+    }
+   },
+   "difference": null,
+   "returned": {
+    "ci": {
+     "GITHUB_RUN_ID": null,
+     "GITHUB_RUN_ATTEMPT": null
+    },
+    "host": {
+     "QUINT_HOST_RUN": "host-20261204T112307Z-9f2c61ab"
+    }
+   },
+   "raised": null,
+   "equals": {
+    "run": {
+     "GITHUB_RUN_ID": "42",
+     "GITHUB_RUN_ATTEMPT": "3"
+    },
+    "equal": false
+   }
+  },
+  {
+   "function": "named_run",
+   "case": "a_shard_of_the_other_kind_of_run_is_refused_by_its_directory_its_identity_and_its_results",
+   "rule": "members",
+   "arguments": {
+    "record": {
+     "index": 1,
+     "output": "/work/producer/quint",
+     "executable": "/usr/bin/quint",
+     "ci": {
+      "GITHUB_RUN_ID": "42",
+      "GITHUB_RUN_ATTEMPT": "3"
+     }
+    }
+   },
+   "difference": null,
+   "returned": {
+    "ci": {
+     "GITHUB_RUN_ID": "42",
+     "GITHUB_RUN_ATTEMPT": "3"
+    },
+    "host": {
+     "QUINT_HOST_RUN": null
+    }
+   },
+   "raised": null,
+   "equals": {
+    "run": {
+     "QUINT_HOST_RUN": "host-20261204T112307Z-9f2c61ab"
+    },
+    "equal": false
+   }
+  },
+  {
+   "function": "named_run",
+   "case": "a_shard_of_the_other_kind_of_run_is_refused_by_its_directory_its_identity_and_its_results",
+   "rule": "members",
+   "arguments": {
+    "record": {
+     "index": 1,
+     "output": "/work/producer/quint",
+     "executable": "/usr/bin/quint",
+     "ci": {
+      "GITHUB_RUN_ID": "42",
+      "GITHUB_RUN_ATTEMPT": "3"
+     }
+    }
+   },
+   "difference": null,
+   "returned": {
+    "ci": {
+     "GITHUB_RUN_ID": "42",
+     "GITHUB_RUN_ATTEMPT": "3"
+    },
+    "host": {
+     "QUINT_HOST_RUN": null
+    }
+   },
+   "raised": null,
+   "equals": {
+    "run": {
+     "GITHUB_RUN_ID": "42",
+     "GITHUB_RUN_ATTEMPT": "3"
+    },
+    "equal": true
+   }
+  },
+  {
+   "function": "named_run",
+   "case": "a_shard_of_the_other_kind_of_run_is_refused_by_its_directory_its_identity_and_its_results",
+   "rule": "members",
+   "arguments": {
+    "record": {
+     "index": 1,
+     "output": "/work/producer/quint",
+     "executable": "/usr/bin/quint",
+     "host": {
+      "QUINT_HOST_RUN": "host-20261204T112307Z-9f2c61ab"
+     },
+     "registry": "0000000000000000000000000000000000000000000000000000000000000000"
+    }
+   },
+   "difference": null,
+   "returned": {
+    "ci": {
+     "GITHUB_RUN_ID": null,
+     "GITHUB_RUN_ATTEMPT": null
+    },
+    "host": {
+     "QUINT_HOST_RUN": "host-20261204T112307Z-9f2c61ab"
+    }
+   },
+   "raised": null,
+   "equals": {
+    "run": {
+     "QUINT_HOST_RUN": "host-20261204T112307Z-9f2c61ab"
+    },
+    "equal": true
+   }
+  },
+  {
+   "function": "named_run",
+   "case": "a_record_that_names_a_run_of_each_kind_is_refused",
+   "rule": "members",
+   "arguments": {
+    "record": {
+     "index": 1,
+     "output": "/work/producer/quint",
+     "executable": "/usr/bin/quint",
+     "ci": {
+      "GITHUB_RUN_ID": "42",
+      "GITHUB_RUN_ATTEMPT": "3"
+     },
+     "host": {
+      "QUINT_HOST_RUN": "host-20261204T112307Z-9f2c61ab"
+     }
+    }
+   },
+   "difference": null,
+   "returned": {
+    "ci": {
+     "GITHUB_RUN_ID": "42",
+     "GITHUB_RUN_ATTEMPT": "3"
+    },
+    "host": {
+     "QUINT_HOST_RUN": "host-20261204T112307Z-9f2c61ab"
+    }
+   },
+   "raised": null,
+   "equals": {
+    "run": {
+     "GITHUB_RUN_ID": "42",
+     "GITHUB_RUN_ATTEMPT": "3"
+    },
+    "equal": false
+   }
+  },
+  {
+   "function": "named_run",
+   "case": "a_record_that_names_a_run_of_each_kind_is_refused",
+   "rule": "members",
+   "arguments": {
+    "record": {
+     "index": 1,
+     "output": "/work/producer/quint",
+     "executable": "/usr/bin/quint",
+     "host": {
+      "QUINT_HOST_RUN": "host-20261204T112307Z-9f2c61ab"
+     },
+     "ci": {
+      "GITHUB_RUN_ID": "42",
+      "GITHUB_RUN_ATTEMPT": "3"
+     }
+    }
+   },
+   "difference": null,
+   "returned": {
+    "ci": {
+     "GITHUB_RUN_ID": "42",
+     "GITHUB_RUN_ATTEMPT": "3"
+    },
+    "host": {
+     "QUINT_HOST_RUN": "host-20261204T112307Z-9f2c61ab"
+    }
+   },
+   "raised": null,
+   "equals": {
+    "run": {
+     "QUINT_HOST_RUN": "host-20261204T112307Z-9f2c61ab"
+    },
+    "equal": false
+   }
+  },
+  {
+   "function": "named_run",
+   "case": "a_host_shard_whose_results_hold_no_host_member_is_refused",
+   "rule": "members",
+   "arguments": {
+    "record": {
+     "date": "x",
+     "ci": {
+      "GITHUB_RUN_ID": null,
+      "GITHUB_RUN_ATTEMPT": null
+     }
+    }
+   },
+   "difference": null,
+   "returned": {
+    "ci": {
+     "GITHUB_RUN_ID": null,
+     "GITHUB_RUN_ATTEMPT": null
+    },
+    "host": {
+     "QUINT_HOST_RUN": null
+    }
+   },
+   "raised": null,
+   "equals": {
+    "run": {
+     "QUINT_HOST_RUN": "host-20261204T112307Z-9f2c61ab"
+    },
+    "equal": false
+   }
+  },
+  {
+   "function": "named_run",
+   "case": "composed",
+   "rule": "members",
+   "arguments": {
+    "record": {}
+   },
+   "difference": null,
+   "returned": {
+    "ci": {
+     "GITHUB_RUN_ID": null,
+     "GITHUB_RUN_ATTEMPT": null
+    },
+    "host": {
+     "QUINT_HOST_RUN": null
+    }
+   },
+   "raised": null,
+   "equals": {
+    "run": {
+     "GITHUB_RUN_ID": "42",
+     "GITHUB_RUN_ATTEMPT": "3"
+    },
+    "equal": false
+   }
+  },
+  {
+   "function": "named_run",
+   "case": "composed",
+   "rule": "members",
+   "arguments": {
+    "record": {
+     "ci": {
+      "GITHUB_RUN_ID": "42",
+      "GITHUB_RUN_ATTEMPT": "3"
+     }
+    }
+   },
+   "difference": null,
+   "returned": {
+    "ci": {
+     "GITHUB_RUN_ID": "42",
+     "GITHUB_RUN_ATTEMPT": "3"
+    },
+    "host": {
+     "QUINT_HOST_RUN": null
+    }
+   },
+   "raised": null,
+   "equals": {
+    "run": {
+     "GITHUB_RUN_ID": "42",
+     "GITHUB_RUN_ATTEMPT": "3"
+    },
+    "equal": true
+   }
+  },
+  {
+   "function": "named_run",
+   "case": "composed",
+   "rule": "members",
+   "arguments": {
+    "record": {
+     "ci": {
+      "GITHUB_RUN_ID": "42",
+      "GITHUB_RUN_ATTEMPT": "3"
+     },
+     "host": {
+      "QUINT_HOST_RUN": null
+     }
+    }
+   },
+   "difference": null,
+   "returned": {
+    "ci": {
+     "GITHUB_RUN_ID": "42",
+     "GITHUB_RUN_ATTEMPT": "3"
+    },
+    "host": {
+     "QUINT_HOST_RUN": null
+    }
+   },
+   "raised": null,
+   "equals": {
+    "run": {
+     "GITHUB_RUN_ID": "42",
+     "GITHUB_RUN_ATTEMPT": "3"
+    },
+    "equal": true
+   }
+  },
+  {
+   "function": "named_run",
+   "case": "composed",
+   "rule": "members",
+   "arguments": {
+    "record": {
+     "ci": {
+      "GITHUB_RUN_ID": "42",
+      "GITHUB_RUN_ATTEMPT": "3"
+     },
+     "host": null
+    }
+   },
+   "difference": null,
+   "returned": {
+    "ci": {
+     "GITHUB_RUN_ID": "42",
+     "GITHUB_RUN_ATTEMPT": "3"
+    },
+    "host": null
+   },
+   "raised": null,
+   "equals": {
+    "run": {
+     "GITHUB_RUN_ID": "42",
+     "GITHUB_RUN_ATTEMPT": "3"
+    },
+    "equal": false
+   }
+  },
+  {
+   "function": "named_run",
+   "case": "composed",
+   "rule": "members",
+   "arguments": {
+    "record": {
+     "ci": {
+      "GITHUB_RUN_ID": 42,
+      "GITHUB_RUN_ATTEMPT": 3
+     }
+    }
+   },
+   "difference": null,
+   "returned": {
+    "ci": {
+     "GITHUB_RUN_ID": 42,
+     "GITHUB_RUN_ATTEMPT": 3
+    },
+    "host": {
+     "QUINT_HOST_RUN": null
+    }
+   },
+   "raised": null,
+   "equals": {
+    "run": {
+     "GITHUB_RUN_ID": "42",
+     "GITHUB_RUN_ATTEMPT": "3"
+    },
+    "equal": false
+   }
+  },
+  {
+   "function": "named_run",
+   "case": "composed",
+   "rule": "members",
+   "arguments": {
+    "record": {
+     "ci": {
+      "GITHUB_RUN_ID": "42",
+      "GITHUB_RUN_ATTEMPT": "3",
+      "GITHUB_JOB": "quint"
+     }
+    }
+   },
+   "difference": null,
+   "returned": {
+    "ci": {
+     "GITHUB_RUN_ID": "42",
+     "GITHUB_RUN_ATTEMPT": "3",
+     "GITHUB_JOB": "quint"
+    },
+    "host": {
+     "QUINT_HOST_RUN": null
+    }
+   },
+   "raised": null,
+   "equals": {
+    "run": {
+     "GITHUB_RUN_ID": "42",
+     "GITHUB_RUN_ATTEMPT": "3"
+    },
+    "equal": false
+   }
+  },
+  {
+   "function": "named_run",
+   "case": "composed",
+   "rule": "members",
+   "arguments": {
+    "record": {
+     "ci": {
+      "GITHUB_RUN_ATTEMPT": "3",
+      "GITHUB_RUN_ID": "42"
+     }
+    }
+   },
+   "difference": null,
+   "returned": {
+    "ci": {
+     "GITHUB_RUN_ATTEMPT": "3",
+     "GITHUB_RUN_ID": "42"
+    },
+    "host": {
+     "QUINT_HOST_RUN": null
+    }
+   },
+   "raised": null,
+   "equals": {
+    "run": {
+     "GITHUB_RUN_ID": "42",
+     "GITHUB_RUN_ATTEMPT": "3"
+    },
+    "equal": true
+   }
+  },
+  {
+   "function": "named_run",
+   "case": "composed",
+   "rule": "members",
+   "arguments": {
+    "record": {
+     "host": {
+      "QUINT_HOST_RUN": "host-20261204T112307Z-9f2c61ab"
+     }
+    }
+   },
+   "difference": null,
+   "returned": {
+    "ci": {
+     "GITHUB_RUN_ID": null,
+     "GITHUB_RUN_ATTEMPT": null
+    },
+    "host": {
+     "QUINT_HOST_RUN": "host-20261204T112307Z-9f2c61ab"
+    }
+   },
+   "raised": null,
+   "equals": {
+    "run": {
+     "QUINT_HOST_RUN": "host-20261204T112307Z-9f2c61ab"
+    },
+    "equal": true
+   }
+  },
+  {
+   "function": "named_run",
+   "case": "composed",
+   "rule": "members",
+   "arguments": {
+    "record": {
+     "host": {
+      "QUINT_HOST_RUN": "host-20261204T112307Z-9f2c61ab"
+     },
+     "ci": null
+    }
+   },
+   "difference": null,
+   "returned": {
+    "ci": null,
+    "host": {
+     "QUINT_HOST_RUN": "host-20261204T112307Z-9f2c61ab"
+    }
+   },
+   "raised": null,
+   "equals": {
+    "run": {
+     "QUINT_HOST_RUN": "host-20261204T112307Z-9f2c61ab"
+    },
+    "equal": false
+   }
+  },
+  {
+   "function": "named_run",
+   "case": "composed",
+   "rule": "members",
+   "arguments": {
+    "record": {
+     "host": {
+      "QUINT_HOST_RUN": "host-20261204T112307Z-9f2c61ab"
+     },
+     "ci": {}
+    }
+   },
+   "difference": null,
+   "returned": {
+    "ci": {},
+    "host": {
+     "QUINT_HOST_RUN": "host-20261204T112307Z-9f2c61ab"
+    }
+   },
+   "raised": null,
+   "equals": {
+    "run": {
+     "QUINT_HOST_RUN": "host-20261204T112307Z-9f2c61ab"
+    },
+    "equal": false
+   }
+  },
+  {
+   "function": "named_run",
+   "case": "composed",
+   "rule": "members",
+   "arguments": {
+    "record": {
+     "host": [
+      "host-20261204T112307Z-9f2c61ab"
+     ]
+    }
+   },
+   "difference": null,
+   "returned": {
+    "ci": {
+     "GITHUB_RUN_ID": null,
+     "GITHUB_RUN_ATTEMPT": null
+    },
+    "host": [
+     "host-20261204T112307Z-9f2c61ab"
+    ]
+   },
+   "raised": null,
+   "equals": {
+    "run": {
+     "QUINT_HOST_RUN": "host-20261204T112307Z-9f2c61ab"
+    },
+    "equal": false
+   }
+  },
+  {
+   "function": "named_run",
+   "case": "composed",
+   "rule": "members",
+   "arguments": {
+    "record": {
+     "host": {
+      "QUINT_HOST_RUN": "host-20261204T112307Z-9f2c61ab"
+     },
+     "ci": {
+      "GITHUB_RUN_ID": null,
+      "GITHUB_RUN_ATTEMPT": null
+     }
+    }
+   },
+   "difference": null,
+   "returned": {
+    "ci": {
+     "GITHUB_RUN_ID": null,
+     "GITHUB_RUN_ATTEMPT": null
+    },
+    "host": {
+     "QUINT_HOST_RUN": "host-20261204T112307Z-9f2c61ab"
+    }
+   },
+   "raised": null,
+   "equals": {
+    "run": {
+     "QUINT_HOST_RUN": "host-20261204T112307Z-9f2c61ab"
+    },
+    "equal": true
+   }
+  },
+  {
+   "function": "host_run_name",
+   "case": "host_run_mints_a_name_of_the_host_form_from_the_clock_and_the_random_source",
+   "rule": "minting",
+   "arguments": {
+    "second": 1796383387,
+    "microsecond": 654321,
+    "random": "0000002a"
+   },
+   "difference": null,
+   "returned": "host-20261204T112307Z-0000002a",
+   "raised": null,
+   "minted": 1796383387
+  },
+  {
+   "function": "host_run_name",
+   "case": "host_run_mints_a_name_of_the_host_form_from_the_clock_and_the_random_source",
+   "rule": "minting",
+   "arguments": {
+    "second": 1796383387,
+    "microsecond": 654321,
+    "random": "9f2c61ab"
+   },
+   "difference": null,
+   "returned": "host-20261204T112307Z-9f2c61ab",
+   "raised": null,
+   "minted": 1796383387
+  },
+  {
+   "function": "host_run_name",
+   "case": "composed",
+   "rule": "minting",
+   "arguments": {
+    "second": -30610224000,
+    "microsecond": 0,
+    "random": "00000000"
+   },
+   "difference": null,
+   "returned": "host-10000101T000000Z-00000000",
+   "raised": null,
+   "minted": -30610224000
+  },
+  {
+   "function": "host_run_name",
+   "case": "composed",
+   "rule": "minting",
+   "arguments": {
+    "second": 253402278899,
+    "microsecond": 0,
+    "random": "00000000"
+   },
+   "difference": null,
+   "returned": "host-99991231T175459Z-00000000",
+   "raised": null,
+   "minted": 253402278899
+  },
+  {
+   "function": "host_run_name",
+   "case": "composed",
+   "rule": "minting",
+   "arguments": {
+    "second": 253402300799,
+    "microsecond": 999999,
+    "random": "00000000"
+   },
+   "difference": null,
+   "returned": "host-99991231T235959Z-00000000",
+   "raised": null,
+   "minted": null
+  },
+  {
+   "function": "host_run_name",
+   "case": "composed",
+   "rule": "minting",
+   "arguments": {
+    "second": 0,
+    "microsecond": 0,
+    "random": "00000000"
+   },
+   "difference": null,
+   "returned": "host-19700101T000000Z-00000000",
+   "raised": null,
+   "minted": 0
+  },
+  {
+   "function": "host_run_name",
+   "case": "composed",
+   "rule": "minting",
+   "arguments": {
+    "second": -1,
+    "microsecond": 0,
+    "random": "00000000"
+   },
+   "difference": null,
+   "returned": "host-19691231T235959Z-00000000",
+   "raised": null,
+   "minted": -1
+  },
+  {
+   "function": "host_run_name",
+   "case": "composed",
+   "rule": "minting",
+   "arguments": {
+    "second": 1709208000,
+    "microsecond": 0,
+    "random": "00000000"
+   },
+   "difference": null,
+   "returned": "host-20240229T120000Z-00000000",
+   "raised": null,
+   "minted": 1709208000
+  },
+  {
+   "function": "host_run_name",
+   "case": "composed",
+   "rule": "minting",
+   "arguments": {
+    "second": -30610224001,
+    "microsecond": 0,
+    "random": "ffffffff"
+   },
+   "difference": "unpadded-year",
+   "returned": "host-9991231T235959Z-ffffffff",
+   "raised": null,
+   "minted": null
+  },
+  {
+   "function": "host_run_name",
+   "case": "composed",
+   "rule": "minting",
+   "arguments": {
+    "second": -62135596500,
+    "microsecond": 0,
+    "random": "ffffffff"
+   },
+   "difference": "unpadded-year",
+   "returned": "host-10101T000500Z-ffffffff",
+   "raised": null,
+   "minted": null
+  }
+ ]
+}
