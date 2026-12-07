@@ -6518,10 +6518,139 @@ class Intake(unittest.TestCase):
         self.assertEqual(verify.gated_groups(text, text),
                          ((second, text.index("}", second) + 1, ("a",)), (third, len(text), ("b",))))
         self.assertEqual(verify.gated_groups("#[cfg(a", "#[cfg(a"), ())
+        # An attribute whose bracket holds a bracket closes at the mark that closes its own, and one that holds
+        # another attribute gives the predicate that holds it.
+        for inside in ("any(a, [b])", "a, #[cfg(b)]"):
+            text = f"#[cfg({inside})]\nwrap! {{\n}}\n"
+            self.assertEqual(verify.gated_groups(text, text), ((text.index("{"), len(text) - 1, (inside,)),))
         # A closing mark that opens nothing ends no reading: rustc refuses such a file, and the conditions of the
         # block behind the mark are read as without it.
         stray = ")\n#[cfg(any())]\nwrap! {\n#[test]\nfn t() {}\n}\n"
         self.assertEqual(verify.block_conditions(stray, stray, (0, len(stray)), stray.index("#[test]")), ["any()"])
+
+    def group_readings(self, text):
+        """Return the answer of `gated_groups` for the code `text`, read past its cache, the readings it took
+        and the calls of `attribute_conditions` on the way: one for each bracket read for its predicates, where
+        no bracket holds a `cfg_attr`. A reading is one match that a compiled pattern of the script gave on the
+        way, or one search or match of such a pattern that gave none, so the count depends on the text alone
+        and on no clock."""
+        readings = [0]
+
+        def counted(pattern):
+            def once(method):
+                def call(*arguments):
+                    readings[0] += 1
+                    return method(*arguments)
+                return call
+
+            def each(*arguments):
+                for found in pattern.finditer(*arguments):
+                    readings[0] += 1
+                    yield found
+
+            return types.SimpleNamespace(finditer=each, search=once(pattern.search), match=once(pattern.match),
+                                         fullmatch=once(pattern.fullmatch))
+
+        patterns = {name: counted(value) for name, value in vars(verify).items() if isinstance(value, re.Pattern)}
+        pairs = {mark: patterns[name] for mark, pattern in verify.PAIRS.items()
+                 for name in patterns if getattr(verify, name) is pattern}
+        with mock.patch.multiple(verify, PAIRS=pairs, **patterns), \
+                mock.patch.object(verify, "attribute_conditions", wraps=verify.attribute_conditions) as brackets:
+            return verify.gated_groups.__wrapped__(text, text), readings[0], brackets.call_count
+
+    def test_the_groups_under_attributes_are_read_in_readings_that_grow_with_the_marks_of_the_code(self):
+        def stacked(attributes, pairs):
+            return "#[cfg(a)]\n" * attributes + "wrap! {\n" + "{}\n" * pairs + "}\n"
+
+        # Each text holds 1,000 attributes, and its entries are stated by offset: a line `#[cfg(a)] {` is twelve
+        # characters with its brace at the tenth, `#[cfg(a)] (` the same with its parenthesis, `{ )` four with
+        # the parenthesis at the second, and `}` two.
+        count = 1000
+        over = stacked(count, 10000)
+        nested = "#[cfg(a)] {\n" * count + "}\n" * count
+        crossing = "#[cfg(a)] (\n" * count + "{ )\n" * count + "}\n" * count
+        cases = {
+            # One group of 10,000 pairs under 1,000 attributes: one entry for each attribute, all of the one
+            # group. The group is closed once, and the brackets between an attribute and the group are passed
+            # once, by the first attribute.
+            "stacked": (over, tuple((over.index("{"), len(over) - 1, ("a",)) for _ in range(count))),
+            # 1,000 groups, each inside the one before: the outermost first, each through its own closing
+            # brace. The second opens inside what the scan of the first has read, so its scan records the
+            # closing of each group inside it.
+            "nested": (nested, tuple((12 * depth + 10, 12 * count + 2 * (count - 1 - depth) + 1, ("a",))
+                                     for depth in range(count))),
+            # The same groups with no closing brace: each runs to the code's end, which the scan of the second
+            # records for every brace that stands open there.
+            "open": (nested[:12 * count], tuple((12 * depth + 10, 12 * count, ("a",)) for depth in range(count))),
+            # Groups of two kinds that cross, which rustc refuses and the reader takes as it takes a stray
+            # mark: the parenthesis of each attribute closes inside a deeper brace, so each attribute but the
+            # first also gives the brace behind that closing, the innermost first. A scan that reaches a brace
+            # closed before passes over its group.
+            "crossing": (crossing, tuple(entry for depth in range(count) for entry in (
+                (12 * depth + 10, 12 * count + 4 * (count - 1 - depth) + 3, ("a",)),
+                (12 * count + 4 * (count - depth), 16 * count + 2 * (depth - 1) + 1, ("a",)))[:1 + (depth > 0)])),
+        }
+        for name, (text, entries) in cases.items():
+            with self.subTest(shape=name):
+                groups, readings, _ = self.group_readings(text)
+                self.assertEqual(groups, entries)
+                # The count is of this reading, which takes one match at the least for each attribute, and it
+                # stays under three readings for each mark of the text. A reader that closes a group once for
+                # each attribute ahead of it, or once more for each group around it, takes hundreds of
+                # readings for each mark of these texts.
+                self.assertGreaterEqual(readings, count)
+                self.assertLessEqual(readings, 3 * len(re.findall(r"[;(){}\[\]]", text)))
+
+    def test_the_predicate_of_an_attribute_is_read_inside_its_bracket_or_where_a_group_stands_behind_it(self):
+        cases = {
+            # A bracket that does not close runs to the code's end, and so does each of 1,000 of them: no group
+            # stands behind any, so none gives an entry whatever its predicate, and no predicate is read. One
+            # scan closes the first, and one more records the code's end for each of the others.
+            "open": ("#[cfg(a\n" * 1000, 0),
+            # 1,000 attributes, each inside the bracket of the one before, and a `)` behind each bracket: the
+            # innermost bracket holds no other and is read, and no other is, since no group stands behind it.
+            "inside": ("#[cfg(" * 1000 + ")]\n" * 1000, 1),
+            # A bracket that holds no other is read whatever stands behind it: the reading stays inside the
+            # bracket, and no two such brackets share a character.
+            "ended": ("#[cfg(a)]\nuse x;\n" * 1000, 1000),
+            # An attribute under another name gives no condition, so neither its bracket is read for one nor
+            # what stands behind it.
+            "unnamed": ("#[inline]\nfn f() {}\n" * 1000, 0),
+        }
+        for name, (text, read) in cases.items():
+            with self.subTest(shape=name):
+                groups, readings, predicates = self.group_readings(text)
+                self.assertEqual(groups, ())
+                self.assertEqual(predicates, read)
+                self.assertLessEqual(readings, 3 * len(re.findall(r"[;(){}\[\]]", text)))
+        # An attribute with a group behind it is read once, also where the group stands behind other
+        # attributes and where its bracket holds a bracket.
+        text = "#[cfg(a)]\n#[inline]\n#[cfg(any(b, [c]))]\nwrap! {\n}\n"
+        group = (text.index("{"), len(text) - 1)
+        groups, _, predicates = self.group_readings(text)
+        self.assertEqual(groups, ((*group, ("a",)), (*group, ("any(b, [c])",))))
+        self.assertEqual(predicates, 2)
+
+    def test_an_attribute_gives_a_condition_only_under_a_name_that_condition_name_reads(self):
+        named = {"cfg(a)": "cfg", " cfg (a)": "cfg", "r#cfg(a)": "cfg", "cfg": "cfg", "cfg(": "cfg",
+                 "cfg_attr(a, cfg(b))": "cfg_attr", " r#cfg_attr(a, cfg(b))": "cfg_attr", "cfg_attr(a)": "cfg_attr",
+                 "cfg_attr(a, inline)": "cfg_attr", "inline": None, "test": None, "cfgs(a)": None, "cfg_attrs(a, cfg(b))": None,
+                 "allow(cfg(a))": None, "derive(cfg)": None, 'doc = "      "': None, "": None}
+        for inside, name in named.items():
+            with self.subTest(attribute=inside):
+                text = f"#[{inside}]\nwrap! {{\n}}\n"
+                conditions = verify.attribute_conditions(text, text, 2, 2 + len(inside))
+                self.assertEqual(verify.condition_name(text, 2, 2 + len(inside)), name)
+                # An attribute under another name gives no condition, and one that gives a condition gives it
+                # to the group behind it: `gated_groups` asks the name before it reads a predicate.
+                self.assertTrue(name or not conditions)
+                self.assertEqual(verify.gated_groups.__wrapped__(text, text),
+                                 ((text.index("{"), len(text) - 1, tuple(conditions)),) if conditions else ())
+                # Both take the name from the one function: where it reads none, the attribute gives no
+                # condition and its group no entry. A name that only one of the two reads fails here.
+                with mock.patch.object(verify, "condition_name", return_value=None):
+                    self.assertEqual(verify.attribute_conditions(text, text, 2, 2 + len(inside)), [])
+                    self.assertEqual(verify.gated_groups.__wrapped__(text, text), ())
 
     def test_a_mod_item_inside_a_group_that_is_no_module_stands_under_the_conditions_ahead_of_the_group(self):
         def wrapped(item, opened="(", closed=");"):

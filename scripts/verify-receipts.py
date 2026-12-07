@@ -1506,7 +1506,16 @@ def list_parts(masked, start, end):
     return [*parts, (start, end)]
 
 
-def attribute_conditions(code, masked, start, end, depth=0):
+def condition_name(masked, start, end):
+    """Return the name of the attribute between the offsets `start` and `end` of masked code where it is one
+    that can give a condition, `cfg` or `cfg_attr`, each under its raw identifier as well, and None for any
+    other attribute, which gives none."""
+    if CFG_NAMED.match(masked, start, end):
+        return "cfg"
+    return "cfg_attr" if CFG_ATTR_NAMED.match(masked, start, end) else None
+
+
+def attribute_conditions(code, masked, start, end, depth=0, named=None):
     """Return the predicates that the attribute between the offsets `start` and `end` of `code` and of its
     masked code gives: of a `cfg` its predicate, as `cfg_predicates` states it, and of a `cfg_attr` one for each
     `cfg` that its list yields, itself or through a `cfg_attr` of the list. rustc reads a `cfg_attr` whose
@@ -1518,11 +1527,13 @@ def attribute_conditions(code, masked, start, end, depth=0):
     `cfg` gives its predicate where `cfg_formula` does not read it, and nothing where it does. The words of a
     `cfg` inside another attribute of the list give none. `depth` counts the `cfg_attr` around the attribute:
     one inside `CFG_ATTR_DEPTH` others is not followed and gives the empty text, so the text that those around
-    it compose refuses the ID."""
-    if CFG_NAMED.match(masked, start, end):
+    it compose refuses the ID. `named` is the name that `condition_name` gives for the attribute, from a caller
+    that has read it."""
+    named = named or condition_name(masked, start, end)
+    if named == "cfg":
         whole = CFG_WHOLE.fullmatch(masked, start, end)
         return [code[whole.start(1):whole.end(1)] if whole else ""]
-    if not CFG_ATTR_NAMED.match(masked, start, end):
+    if not named:
         return []
     whole = depth < CFG_ATTR_DEPTH and CFG_ATTR_WHOLE.fullmatch(masked, start, end)
     (opened, closed), *yielded = list_parts(masked, *whole.span(1)) if whole else [(end, end)]
@@ -1888,10 +1899,60 @@ def target_roots(crate_dir):
     return [path for path in (crate_dir / "src/lib.rs", crate_dir / "src/main.rs") if path.is_file()]
 
 
-# Over masked code: the `#` of an outer attribute through its bracket, with the blank between the two. And a
-# mark that opens or closes a group or ends a statement, the bracket of an attribute with its `#`.
-OUTER_ATTRIBUTE = re.compile(r"#\s*\[")
+# Over masked code: the `#` of an outer attribute through the mark that opens its bracket, captured, with the
+# blank between the two, and on through the mark that closes the bracket where it holds no square bracket. And
+# a mark that opens or closes a group or ends a statement, the bracket of an attribute with its `#`.
+OUTER_ATTRIBUTE = re.compile(r"#\s*(\[)([^\[\]]*\])?")
 GROUP_MARK = re.compile(r"(#\s*)?\[|[;(){}\]]")
+
+
+def group_closing(masked, opened, closed, read):
+    """Return the offset past the mark that closes the group at `opened` in masked code, a brace, a parenthesis
+    or a square bracket, as `closing` gives it for the mark's kind, or the code's end where none closes it.
+    `closed` holds each such offset by opening mark, and `read` by kind of mark the offset that the scans of
+    `closing` have reached. A group that opens at or behind that offset is closed by `closing`, whose scan reads
+    marks that none has read. One that opens ahead of it is closed by a scan that keeps the marks it finds open:
+    it records the closing of each group of the kind that stands inside the one it closes, passes over a group
+    that `closed` holds, and at the code's end records that end for each mark that stands open. So the calls
+    that share `closed` and `read` read each mark of the code twice at most for its kind."""
+    kind = masked[opened]
+    if opened not in closed and opened >= read.get(kind, 0):
+        closed[opened] = read[kind] = closing(masked, opened, PAIRS[kind]) or len(masked)
+    at, pending = opened, []
+    while opened not in closed:
+        for mark in PAIRS[kind].finditer(masked, at):
+            start = mark.start()
+            if masked[start] != kind:
+                closed[pending.pop()] = start + 1
+                if not pending:
+                    break
+            elif start in closed:
+                at = closed[start]
+                break
+            else:
+                pending.append(start)
+        else:
+            closed.update(dict.fromkeys(pending, len(masked)))
+    return closed[opened]
+
+
+def group_behind(masked, at, closed, read, behind):
+    """Return the offset of the mark that opens the first group at or behind the offset `at` of masked code,
+    the bracket of each attribute on the way passed over, or None where a mark that opens nothing comes first
+    or no mark at all. `behind` holds each answer by offset, and `closed` and `read` what `group_closing` keeps.
+    The answer is recorded for the offset ahead of each bracket passed, so a run of attributes is passed once,
+    by the first call that reaches it."""
+    passed = []
+    while at not in behind:
+        mark = GROUP_MARK.search(masked, at)
+        if mark and mark[1]:
+            passed.append(at)
+            at = group_closing(masked, mark.end() - 1, closed, read)
+        else:
+            behind[at] = mark.start() if mark and mark[0] in "([{" else None
+    for offset in passed:
+        behind[offset] = behind[at]
+    return behind[at]
 
 
 @cache
@@ -1903,18 +1964,30 @@ def gated_groups(code, masked):
     in no group between: from an attribute on, each group up to the end of the item or statement, which is a
     `;`, the closing of a group of braces, or the closing of the group around. The bracket of another attribute
     on the way is no group. A group under two attributes is given once for each, in their order, and a group
-    around another ahead of it."""
-    groups = []
+    around another ahead of it. Each closing is read twice at most for the file and each run of attributes
+    once. The predicates of an attribute whose bracket holds no square bracket are read first, inside that
+    bracket, and a group is looked for where it gives one; such brackets hold no part of each other. Those of
+    an attribute whose bracket holds another bracket, or does not close, are read only where a group stands
+    behind it. So the marks read grow with the marks of the code, and the rest of the work with the entries
+    returned. The entries are one for each group and each attribute that gives a condition ahead of it."""
+    groups, closed, read, behind = [], {}, {}, {}
     for found in OUTER_ATTRIBUTE.finditer(masked):
-        at = closing(masked, found.end() - 1, SQUARE) or len(masked)
-        predicates = tuple(cfg_predicates(code, masked, [(found.end() - 1, at)]))
-        while predicates and (mark := GROUP_MARK.search(masked, at)) and mark[0][-1] in "([{":
-            opened = mark.end() - 1
-            at = closing(masked, opened, PAIRS[masked[opened]]) or len(masked)
-            if not mark[1]:
-                groups.append((opened, at, predicates))
-            if mark[0] == "{":
-                break
+        bracket, plain = found.start(1), found.lastindex == 2
+        at = found.end() if plain else group_closing(masked, bracket, closed, read)
+        inside = (bracket + 1, at - 1)
+        named = condition_name(masked, *inside)
+        if not named:
+            continue
+        if plain:
+            predicates = tuple(attribute_conditions(code, masked, *inside, named=named))
+            opened = group_behind(masked, at, closed, read, behind) if predicates else None
+        else:
+            opened = group_behind(masked, at, closed, read, behind)
+            predicates = opened is not None and tuple(attribute_conditions(code, masked, *inside, named=named))
+        while predicates and opened is not None:
+            at = group_closing(masked, opened, closed, read)
+            groups.append((opened, at, predicates))
+            opened = None if masked[opened] == "{" else group_behind(masked, at, closed, read, behind)
     return tuple(groups)
 
 

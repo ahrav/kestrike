@@ -215,7 +215,12 @@ Apply these rules to every commit and PR.
   change's figures as text in its pull request. A comparison of two commits
   runs from a harness kept there and laid over both. A microbenchmark, which
   times or counts one step or one path in isolation, stays outside whatever
-  its form: a bench target, a test or a module. An end-to-end benchmark is
+  its form: a bench target, a test or a module. A case that asserts a stated
+  bound on a deterministic count of the code's own work on a made input, with
+  the counter in the test file and none in the code under test, no clock read
+  and no figure printed or written but the message of a failed assertion, is
+  a test of that code's cost and stays beside the function's other cases. An
+  end-to-end benchmark is
   the one kind that may live in the tree, and only where the product needs it
   there. One that is a test cell a lane runs, as the open-loop hit gate is,
   stays as a harness. The change that adds one as a bench target names the
