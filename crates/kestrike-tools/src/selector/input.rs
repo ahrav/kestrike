@@ -118,10 +118,7 @@ fn bytes_of<'a>(
     if size > bound {
         return Err(refused(path, &format!("over {bound} bytes")));
     }
-    let block = usize::try_from(status.blksize())
-        .ok()
-        .filter(|&block| block > 1)
-        .unwrap_or(DEFAULT_BLOCK);
+    let block = block_of(path, status.blksize())?;
     let mut bytes = Vec::new();
     let wanted =
         usize::try_from(size.saturating_add(1)).map_err(|error| unreadable(path, error))?;
@@ -134,6 +131,19 @@ fn bytes_of<'a>(
         return Err(refused(path, "it grew while it was read"));
     }
     Ok(bytes)
+}
+
+/// `block_of` gives the block size of [`in_blocks`] for the `reported` block size of a file's status, and
+/// refuses a block size past [`READ_BYTES`] before [`in_blocks`] zeroes a buffer of that size.
+fn block_of(path: &Path, reported: u64) -> Result<usize, Error> {
+    if reported > READ_BYTES {
+        let words = format!("a block of {reported} bytes, over {READ_BYTES} bytes");
+        return Err(refused(path, &words));
+    }
+    Ok(usize::try_from(reported)
+        .ok()
+        .filter(|&block| block > 1)
+        .unwrap_or(DEFAULT_BLOCK))
 }
 
 /// `in_blocks` appends at most `wanted` bytes of `reader` to `bytes`, whose capacity holds them. While

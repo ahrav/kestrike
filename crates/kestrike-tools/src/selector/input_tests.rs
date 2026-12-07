@@ -18,7 +18,9 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use super::{READ_BYTES, bytes_of, in_blocks, read, read_through, read_within, without_ansi};
+use super::{
+    READ_BYTES, block_of, bytes_of, in_blocks, read, read_through, read_within, without_ansi,
+};
 use crate::classes::compiled;
 use crate::fixtures::close;
 use crate::json::{self, Integer, Object, Value};
@@ -532,6 +534,23 @@ impl Read for Records {
         buffer[..8].fill(1);
         Ok(8)
     }
+}
+
+#[test]
+fn a_block_size_past_the_bound_is_refused_and_one_of_1_byte_or_less_takes_8192() {
+    let path = Path::new("input");
+    for (reported, block) in [
+        (0, 8192),
+        (1, 8192),
+        (2, 2),
+        (4096, 4096),
+        (268_435_456, 268_435_456),
+    ] {
+        assert_eq!(block_of(path, reported), Ok(block), "{reported}");
+    }
+    let found = block_of(path, 268_435_457).map(|_| Text::new());
+    let words = "a block of 268435457 bytes, over 268435456 bytes";
+    assert_eq!(written(&found), refusal_at(path, words));
 }
 
 #[test]
