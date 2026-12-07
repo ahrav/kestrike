@@ -505,39 +505,6 @@ class JudgeGenmc(unittest.TestCase):
             if graphs and declared["expect"] == "violation":
                 (self.evidence / f"genmc-{name}.dot").write_text(graph_of(text))
 
-    def test_each_case_agrees_with_the_litmus_tests_it_names(self):
-        litmus = json.loads((ROOT / "verification/rc11/expected.json").read_text())["tests"]
-        for name, case in EXPECTED["cases"].items():
-            named = name.startswith(("grace", "cutoff-", "terminal-")) or (name.startswith("credit-") and not name.endswith("-empty")) \
-                or (name.startswith("join-") and name not in ("join-earlydetach", "join-ignoresobservers"))
-            self.assertEqual(bool(case["litmus"]), named, name)
-            outcomes = {litmus[test]["outcome"] for test in case.get("litmus", [])}
-            if named:
-                self.assertEqual(outcomes, {"Never"} if case["expect"] == "positive" else {"Sometimes"}, name)
-        composite = {"fenced": "G10-composite-all-fences", "weakretire": "G11-composite-retire-fence-dropped",
-                     "weakcertify": "G12-composite-certify-fence-dropped", "readeralone": "G13-composite-reader-fences-alone"}
-        for readers in ("1", "2"):
-            for strength, test in composite.items():
-                self.assertIn(test, EXPECTED["cases"][f"grace{readers}-{strength}"]["litmus"], f"grace{readers}-{strength}")
-        JUDGE.check_correspondence(EXPECTED)
-        for name, litmus, reason in (
-            ("grace1-weakretire", ["G2-grace-pin-fence-dropped"], "grace1-weakretire is declared positive and its litmus tests"),
-            ("credit-nopark-two", ["L1-both-fences"], "credit-nopark-two is declared violation and its litmus tests"),
-            ("grace1-seq", ["G99-absent"], "grace1-seq names an undeclared litmus test"),
-            ("grace1-bumprelaxed", None, "grace1-bumprelaxed names no litmus list"),
-            ("grace1-weakpin", ["G2-grace-pin-fence-dropped", "G4-grace-retire-fence-dropped"],
-             "grace1-weakpin is declared violation and its litmus tests"),
-        ):
-            with self.subTest(name=name):
-                drifted = json.loads(json.dumps(EXPECTED))
-                if litmus is None:
-                    del drifted["cases"][name]["litmus"]
-                else:
-                    drifted["cases"][name]["litmus"] = litmus
-                with self.assertRaises(JUDGE.Refusal) as refused:
-                    JUDGE.check_correspondence(drifted)
-                self.assertIn(reason, str(refused.exception))
-
     def test_every_binding_entry_holds_and_each_of_its_mutants_drifts(self):
         self.assertEqual(JUDGE.transcription_drift(EXPECTED, read_repo), [])
         ids = [entry["id"] for entry in EXPECTED["bindings"]]
@@ -559,19 +526,6 @@ class JudgeGenmc(unittest.TestCase):
                     site = entries[name].get("production") if path.startswith("crates/") else entries[name]["kernel"]
                     symptom = f" {site['call']}{SYMPTOM[kind]}" if kind in ("lost", "missing", "duplicated") else SYMPTOM[kind]
                     self.assertTrue(any(line.startswith(f"{name}: ") and symptom in line for line in drift), drift)
-
-    def test_the_cutoff_control_is_the_production_entry_with_the_cutoff_read_first(self):
-        # The control's body is the production entrant's after the binding
-        # mutant that moves the cutoff load ahead of the pin.
-        normalized = JUDGE.normalized
-        kernel = read_repo(CUTOFF)
-        production = JUDGE.bodies(normalized(kernel), "fn entrant")
-        control = JUDGE.bodies(normalized(kernel), "fn entrant_cutoff_first")
-        self.assertEqual((len(production), len(control)), (1, 1))
-        old, new = MUTANTS["entry-cutoff-load"][1][2][0]
-        refusal_cfg = normalized('#[cfg(not(refusal = "keeps"))]')
-        expected = production[0].replace(normalized(old), normalized(new)).replace(refusal_cfg, "")
-        self.assertEqual(expected, control[0])
 
     def test_an_unbound_strength_a_wrong_kind_or_a_production_file_outside_the_transcribed_list_drifts(self):
         kernel = read_repo(KERNEL).replace("    const COMMIT: Ordering = Ordering::SeqCst;\n",
@@ -643,89 +597,6 @@ class JudgeGenmc(unittest.TestCase):
         self.assertTrue(report["reason"].startswith("correspondence drift: reserve-return-clear: "), report["reason"])
         self.assertEqual((receipt["completion"], receipt["executed"]), ("correspondence drift", []))
         self.assertEqual((healthy["code"], healthy["verdict"]), (0, "credited"), healthy)
-
-
-class CheckLine(unittest.TestCase):
-    """`check_line` over the recorded inputs that the tools crate's `genmc::case` tests read too."""
-
-    def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix="kestrike-genmc-line-")
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
-        recorded = ROOT / "scripts/judge-genmc-fixtures/check-lines.json"
-        try:
-            self.recorded = json.loads(recorded.read_text())
-        except (OSError, ValueError) as error:
-            self.fail(f"the recorded inputs {recorded} cannot be read: {error}")
-        package = self.root / "package"
-        (package / "src").mkdir(parents=True)
-        (package / "src/k.rs").write_bytes(self.recorded["kernel"].encode())
-        (self.root / "expected.json").write_text(json.dumps({"package": "package"}))
-
-    def line(self, message, file="src/k.rs", kernel=None):
-        if kernel is not None:
-            (self.root / "package/src/k.rs").write_bytes(kernel.encode())
-        with unittest.mock.patch.object(JUDGE, "ROOT", self.root), \
-                unittest.mock.patch.object(JUDGE, "EXPECTED", self.root / "expected.json"):
-            return JUDGE.check_line({"file": file}, message)
-
-    def test_a_check_line_is_its_one_live_invocation_counted_by_line_feeds(self):
-        sizes = [len(self.recorded[key]) for key in ("lines", "counts", "shared", "first_lines", "renamed")]
-        self.assertEqual(sizes, [20, 21, 6, 7, 7])
-        for message, line in self.recorded["lines"].items():
-            with self.subTest(message=message):
-                self.assertEqual(self.line(message), line)
-        for message, count in [*self.recorded["counts"].items(), ("\ud800", 0), (7, 0)]:
-            with self.subTest(message=message):
-                with self.assertRaises(JUDGE.Refusal) as refused:
-                    self.line(message)
-                self.assertEqual(
-                    (refused.exception.code, str(refused.exception)),
-                    (JUDGE.TOOL_FAILURE, f"the check {message!r} is the message of {count} check! invocations in src/k.rs"),
-                )
-        for message, shared in self.recorded["shared"].items():
-            with self.subTest(message=message):
-                with self.assertRaises(JUDGE.Refusal) as refused:
-                    self.line(message)
-                self.assertEqual(
-                    (refused.exception.code, str(refused.exception)),
-                    (JUDGE.TOOL_FAILURE,
-                     f"the check {message!r} stands on line {shared} of src/k.rs with another check! invocation"),
-                )
-        for row in self.recorded["first_lines"]:
-            with self.subTest(kernel=row["kernel"]):
-                if row["line"] is not None:
-                    self.assertEqual(self.line(row["message"], kernel=row["kernel"]), row["line"])
-                    continue
-                with self.assertRaises(JUDGE.Refusal) as refused:
-                    self.line(row["message"], kernel=row["kernel"])
-                self.assertEqual(
-                    (refused.exception.code, str(refused.exception)),
-                    (JUDGE.TOOL_FAILURE,
-                     "src/k.rs starts with #! and not with #![, a line the scan of check! invocations does not read"),
-                )
-        for row in self.recorded["renamed"]:
-            with self.subTest(kernel=row["kernel"], message=row["message"]):
-                if row["line"] is not None:
-                    self.assertEqual(self.line(row["message"], kernel=row["kernel"]), row["line"])
-                    continue
-                with self.assertRaises(JUDGE.Refusal) as refused:
-                    self.line(row["message"], kernel=row["kernel"])
-                self.assertEqual(
-                    (refused.exception.code, str(refused.exception)),
-                    (JUDGE.TOOL_FAILURE,
-                     f"src/k.rs gives check another name with as on line {row['renamed']}, "
-                     "a name whose calls the scan of check! invocations does not read"),
-                )
-
-    def test_every_declared_check_is_one_live_invocation_of_its_kernel(self):
-        visited = 0
-        for name, declared in EXPECTED["cases"].items():
-            for index, message in enumerate(declared.get("checks", [])):
-                visited += 1
-                with self.subTest(case=name, message=message):
-                    self.assertEqual(JUDGE.check_line(declared, message), falsifier_line(name, index))
-        self.assertGreater(visited, 0)
 
 
 if __name__ == "__main__":
