@@ -7,7 +7,7 @@ use super::{READS, Stopped, parent_gates, spelled_gates, stopped_gates};
 use crate::hit_gate::{Kind, Refusal};
 use crate::json::{Object, Value};
 use crate::measurement_frame::Sources;
-use crate::measurement_frame::replay::{recorded, replay};
+use crate::measurement_frame::replay::{manifest, recorded, replay};
 use crate::measurement_frame::tracked_tree::{environ, git, output, sources, starts, tracked_tree};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
@@ -94,12 +94,70 @@ impl Built {
     }
 }
 
+/// `confined` panics unless `path`, behind an optional `<above>/`, is relative and each of its
+/// components is non-empty and other than `.`, `..` and `.git`. It also panics where the path
+/// stands in the scratch directory, behind `<above>/` or as the case's `tree`, and its first
+/// component is `cargo` or `rust`, the two directories of the stand-ins. The panic names the case
+/// and `member`.
+fn confined(name: &Text, member: &str, path: &[u8]) {
+    let above = path.strip_prefix(b"<above>/");
+    let mut parts = above.unwrap_or(path).split(|byte| *byte == b'/');
+    let inside = parts
+        .clone()
+        .all(|part| !part.is_empty() && part != b"." && part != b".." && part != b".git");
+    let first = parts.next().unwrap_or_default();
+    let stand_in = (above.is_some() || member == "tree") && (first == b"cargo" || first == b"rust");
+    assert!(
+        inside && !stand_in,
+        "{name}: {member} holds {:?}, which leaves the scratch tree or names a stand-in or `.git`",
+        String::from_utf8_lossy(path)
+    );
+}
+
 fn built(name: &str, files: &[(Vec<u8>, Vec<u8>)]) -> Built {
-    let case = spec(name);
-    let scratch = Scratch::new("gates");
+    built_from(spec(name), files)
+}
+
+/// `destinations` checks the `tree` of the recorded case `case`, each path of `files` and each
+/// path of the case's `links`, `dirs`, `gone` and `modes` with [`confined`].
+fn destinations(case: &Object, files: &[(Vec<u8>, Vec<u8>)]) {
+    let Some(Value::String(name)) = case.get("name") else {
+        panic!("a recorded case is named");
+    };
     let Some(Value::String(tree)) = case.get("tree") else {
         panic!("tree is a text");
     };
+    let Some(Value::Object(links)) = case.get("links") else {
+        panic!("links is an object");
+    };
+    confined(name, "tree", &bytes(tree));
+    for (path, _) in files {
+        confined(name, "files", path);
+    }
+    for (link, _) in links.iter() {
+        confined(name, "links", &bytes(link));
+    }
+    for member in ["dirs", "gone"] {
+        for path in paths(case, member) {
+            confined(name, member, &path);
+        }
+    }
+    for (path, _) in modes(case) {
+        confined(name, "modes", &path);
+    }
+}
+
+/// `built_from` makes the scratch tree of the recorded case `case` with `files` as its files. It
+/// runs [`destinations`] before it makes the scratch directory.
+fn built_from(case: &Object, files: &[(Vec<u8>, Vec<u8>)]) -> Built {
+    destinations(case, files);
+    let Some(Value::String(tree)) = case.get("tree") else {
+        panic!("tree is a text");
+    };
+    let Some(Value::Object(links)) = case.get("links") else {
+        panic!("links is an object");
+    };
+    let scratch = Scratch::new("gates");
     let root = scratch.0.join(os(&bytes(tree)));
     fs::create_dir(&root).expect("the tree is made");
     let tools = replay(&scratch.0);
@@ -115,9 +173,6 @@ fn built(name: &str, files: &[(Vec<u8>, Vec<u8>)]) -> Built {
     for (path, data) in files {
         fs::write(place(path), data).expect("the file is written");
     }
-    let Some(Value::Object(links)) = case.get("links") else {
-        panic!("links is an object");
-    };
     for (link, target) in links.iter() {
         let Value::String(target) = target else {
             panic!("a link's target is a text");
@@ -205,17 +260,84 @@ fn recorded_files(name: &str) -> Vec<(Vec<u8>, Vec<u8>)> {
         .collect()
 }
 
+fn position(bytes: &[u8], needle: &[u8]) -> Option<usize> {
+    bytes
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
+/// `unrooted` writes `<root>` in the place of `root` in `sentence`. Inside a path that
+/// [`Text::repr`] rendered, it takes the root as `repr` escapes it and writes the path's two
+/// quotes as apostrophes, so the result is the sentence of a root that needs no escape.
+fn unrooted(sentence: &Text, root: &Text) -> Text {
+    let token = Text::from("<root>");
+    let quoted = root.repr();
+    let (quote, inner) = (&quoted[..1], &quoted[1..quoted.len() - 1]);
+    if quote == "'" && *root == inner {
+        return sentence.replace(root, &token);
+    }
+    let open = Text::from(format!("{quote}{inner}"));
+    let bytes = sentence.as_bytes();
+    let mut plain = Text::new();
+    let mut at = 0;
+    while let Some(found) = position(&bytes[at..], open.as_bytes()) {
+        let start = at + found;
+        plain.push_range(sentence, at..start);
+        plain.push_str("'<root>");
+        let rest = start + open.as_bytes().len();
+        let close = position(&bytes[rest..], quote.as_bytes())
+            .expect("a rendered path closes its quote")
+            + rest;
+        plain.push_range(sentence, rest..close);
+        plain.push_str("'");
+        at = close + 1;
+    }
+    plain.push_range(sentence, at..bytes.len());
+    plain.replace(root, &token)
+}
+
 fn outcome(found: Result<bool, Refusal>, root: &Path) -> Outcome {
     match found {
         Ok(gated) => Outcome::Value(gated),
         Err(refusal) => {
             let shown = Text::from_os(root.as_os_str());
-            let sentence = refusal.sentence().replace(&shown, &Text::from("<root>"));
+            let sentence = unrooted(refusal.sentence(), &shown);
             match refusal.kind() {
                 Kind::Refused => Outcome::Refused(sentence),
                 Kind::Fault => Outcome::Raises(sentence),
             }
         }
+    }
+}
+
+#[test]
+fn a_root_whose_name_holds_quotes_gives_the_sentence_of_a_plain_root() {
+    let recorded = recorded_answer("manifest_over_limit");
+    assert_eq!(
+        recorded,
+        refused(
+            "its manifest Cargo.toml: manifest PosixPath('<root>/Cargo.toml') exceeds 10 bytes"
+        )
+    );
+    for root in [
+        "/scratch/plain/tree",
+        "/scratch/o'brien/tree",
+        "/scratch/a \"quoted\" name/tree",
+        "/scratch/it's \"q\\u/tree",
+    ] {
+        let path = Text::from(format!("{root}/Cargo.toml"));
+        let refusal = Refusal::refused(text!(
+            "its manifest Cargo.toml: manifest PosixPath(",
+            path.repr(),
+            ") exceeds 10 bytes"
+        ));
+        assert_eq!(outcome(Err(refusal), Path::new(root)), recorded, "{root}");
+        let bare = Refusal::fault(text!(path, ": gone"));
+        assert_eq!(
+            outcome(Err(bare), Path::new(root)),
+            Outcome::Raises(Text::from("<root>/Cargo.toml: gone")),
+            "{root}"
+        );
     }
 }
 
@@ -280,9 +402,10 @@ fn walked(name: &str, files: &[(Vec<u8>, Vec<u8>)], rows: &[(&[u8], &str)]) -> W
     }
 }
 
-/// A recorded case whose answer or reads moved when the walk began to keep the refusal of an
-/// undeclared file above the target. The recorded file holds both as the earlier walk gave them;
-/// the row holds them as the walk gives them now. `value` is the new answer, and `None` where the
+/// `Moved` describes a case whose answer or reads differ from the recording because the walk keeps
+/// the first refusal above a file that declares its target and reads on. The recording holds a
+/// run in which that refusal ends the walk that met it; the row gives the answer and the reads of
+/// the walk that reads on. `value` is the walk's answer, and `None` where the
 /// recorded answer stands. `reads` names each read in order by its path below the root, a manifest's
 /// with `=manifest` behind it. `why` says what moved the case.
 struct Moved {
@@ -292,7 +415,7 @@ struct Moved {
     why: &'static str,
 }
 
-const MOVED: [Moved; 14] = [
+const MOVED: [Moved; 16] = [
     Moved {
         name: "parent_within_limit",
         value: None,
@@ -377,7 +500,24 @@ const MOVED: [Moved; 14] = [
         reads: "scratch/lib.rs scratch/main.rs scratch/main.rs scratch/main.rs scratch/lib.rs scratch/main.rs",
         why: "The walks above `scratch/lib.rs` and `scratch/main.rs` each keep a refusal and read the files beside their targets behind it.",
     },
+    Moved {
+        name: "exclusive_cfg_chain_with_refused_walk",
+        value: Some(false),
+        reads: "src/a/main.rs src/a.rs src/a.rs src/lib.rs Cargo.toml=manifest",
+        why: "`src/a/main.rs` is declared by no file and its refusal is kept. The ungated `mod x;` of `src/a.rs`, which the ungated `mod a;` of the crate root `src/lib.rs` declares, places `src/a/x.rs`, so the answer is ungated.",
+    },
+    Moved {
+        name: "parent_of_declaring_file_refused_with_ungated_parent",
+        value: Some(false),
+        reads: "src/bin/tool/mod.rs src/bin.rs src/bin/tool/main.rs Cargo.toml=manifest",
+        why: "The lister refuses `src/bin.rs`, the file above `src/bin/tool/mod.rs`, and the walk keeps that refusal of the walk above `src/bin/tool/mod.rs`. The ungated `mod a;` of the crate root `src/bin/tool/main.rs` places `src/bin/tool/a.rs`, so the answer is ungated.",
+    },
 ];
+
+/// The files whose sources a case of [`MOVED`] lists behind the recorded ones, in the order of
+/// their first listing.
+const LISTED_BEHIND: [(&str, &[&str]); 1] =
+    [("exclusive_cfg_chain_with_refused_walk", &["src/lib.rs"])];
 
 fn moved(name: &str) -> Option<&'static Moved> {
     MOVED.iter().find(|moved| moved.name == name)
@@ -463,11 +603,30 @@ fn first(mut listed: Vec<String>) -> Vec<String> {
     listed
 }
 
+fn content_of<'f>(files: &'f [(Vec<u8>, Vec<u8>)], path: &str) -> &'f [u8] {
+    match files.iter().find(|(file, _)| file == path.as_bytes()) {
+        Some((_, content)) => content,
+        None => panic!("the tree holds {path}"),
+    }
+}
+
+/// `stated_listing` returns the recorded digests of `name`, then the digest of the source in
+/// `files` of each path in the matching row of [`LISTED_BEHIND`].
+fn stated_listing(name: &str, files: &[(Vec<u8>, Vec<u8>)]) -> Vec<String> {
+    let mut digests = listed(name);
+    let behind = LISTED_BEHIND.iter().find(|(case, _)| *case == name);
+    for path in behind.map_or(&[][..], |(_, paths)| paths) {
+        digests.push(hexdigest(content_of(files, path)));
+    }
+    digests
+}
+
 fn differing(name: &str) -> Outcome {
-    let walked = walked(name, &recorded_files(name), &[]);
+    let files = recorded_files(name);
+    let walked = walked(name, &files, &[]);
     assert_eq!(
         first(walked.listed),
-        listed(name),
+        stated_listing(name, &files),
         "the sources {name} lists"
     );
     assert_eq!(walked.read, stated_reads(name), "the files {name} reads");
@@ -532,6 +691,9 @@ fn each_case_the_kept_refusal_moves_gives_its_stated_answer_and_reads() {
             row.name
         );
         assert_eq!(differing(row.name), answer, "{}: {}", row.name, row.why);
+    }
+    for (name, _) in &LISTED_BEHIND {
+        assert!(moved(name).is_some(), "{name} is a row of MOVED");
     }
 }
 
@@ -1562,7 +1724,13 @@ fn chained(beside: bool, count: usize) -> (Vec<(String, &'static str)>, String) 
     (files, format!("{directory}/{name}"))
 }
 
-fn chain(beside: bool, count: usize) -> Outcome {
+struct Chain {
+    found: Outcome,
+    read: Vec<(Text, Text)>,
+    target: String,
+}
+
+fn chain(beside: bool, count: usize) -> Chain {
     let scratch = Scratch::new("gates");
     let root = scratch.0.join("tree");
     fs::create_dir(&root).expect("the tree is made");
@@ -1573,17 +1741,17 @@ fn chain(beside: bool, count: usize) -> Outcome {
         let place = root.join(path);
         let directory = place.parent().expect("a file has a directory");
         fs::create_dir_all(directory).expect("its directory is made");
-        directories.extend(
-            directory
-                .ancestors()
-                .take_while(|above| *above != root)
-                .map(Path::to_path_buf),
-        );
+        for above in directory.ancestors().take_while(|above| *above != root) {
+            if !directories.insert(above.to_path_buf()) {
+                break;
+            }
+        }
         fs::write(&place, data).expect("the file is written");
     }
     tracked_tree(&root);
     let mut sources = sources(&root).with_cargo(tools.into_os_string());
     let found = outcome(parent_gates(&mut sources, &root.join(&target)), &root);
+    let read = reads_of(&root);
     fs::remove_dir_all(root.join(".git")).expect("the index is removed");
     for (path, _) in &files {
         fs::remove_file(root.join(path)).expect("the file is removed");
@@ -1593,69 +1761,150 @@ fn chain(beside: bool, count: usize) -> Outcome {
     for directory in directories {
         fs::remove_dir(&directory).expect("the directory is removed");
     }
-    found
+    Chain {
+        found,
+        read,
+        target,
+    }
 }
 
-fn depths(kind: &str) -> Vec<(usize, Outcome)> {
-    let Value::Object(depth) = recorded("depth") else {
-        panic!("the recorded depths are an object");
+/// One recorded chain: its count of files, the recorded outcome, and the count and the digest of
+/// the recorded reads. The digest is the SHA-256 of the reads, each as its path, a tab, its role
+/// and a line feed.
+struct Depth {
+    count: usize,
+    script: Outcome,
+    reads: usize,
+    digest: String,
+}
+
+fn depths(kind: &str) -> Vec<Depth> {
+    let rows = |member: &str| {
+        let Value::Object(depth) = recorded(member) else {
+            panic!("the recorded {member} is an object");
+        };
+        let Some(Value::Array(rows)) = depth.get(kind) else {
+            panic!("the recorded {member} holds {kind}");
+        };
+        rows
     };
-    let Some(Value::Array(counts)) = depth.get(kind) else {
-        panic!("the recorded depths hold {kind}");
+    let number = |value: &Value| match value {
+        Value::Integer(number) => number.to_string().parse().expect("a count fits"),
+        other => panic!("a count is an integer, not {other:?}"),
     };
-    counts
+    let (outcomes, reads) = (rows("depth"), rows("depth_read"));
+    assert_eq!(outcomes.len(), reads.len());
+    outcomes
         .iter()
+        .zip(reads)
         .map(|pair| match pair {
-            Value::Array(pair) => match &pair[..] {
-                [Value::Integer(count), Value::Object(found)] => (
-                    count.to_string().parse().expect("a count fits"),
-                    recorded_outcome(found),
-                ),
-                other => panic!("a depth is a count and an outcome, not {other:?}"),
+            (Value::Array(outcome), Value::Array(read)) => match (&outcome[..], &read[..]) {
+                ([count, Value::Object(found)], [same, reads, Value::String(digest)]) => {
+                    assert_eq!(count, same);
+                    Depth {
+                        count: number(count),
+                        script: recorded_outcome(found),
+                        reads: number(reads),
+                        digest: digest.to_str().expect("a digest is ASCII").to_owned(),
+                    }
+                }
+                other => panic!("a depth is a count with an outcome and with reads, not {other:?}"),
             },
-            other => panic!("a depth is an array, not {other:?}"),
+            other => panic!("a depth is two arrays, not {other:?}"),
         })
         .collect()
 }
 
-fn deepest_walks(beside: bool) {
+/// The recorded chains that end in an answer, by their counts of files, and for each other
+/// recorded chain its count of files, the count of the walk's reads and the walk's last read.
+struct Stops {
+    answered: &'static [usize],
+    past: [(usize, usize, &'static str); 3],
+}
+
+fn deepest_walks(beside: bool, stops: &Stops) {
     let recorded = depths(if beside { "beside" } else { "above" });
-    let answered = recorded
-        .iter()
-        .filter(|(_, script)| matches!(script, Outcome::Value(_)))
-        .map(|(count, _)| *count)
-        .max()
-        .unwrap_or(0);
-    assert!(answered < super::DEPTH, "{answered}");
-    for (count, script) in recorded {
-        let found = chain(beside, count);
-        if matches!(script, Outcome::Value(_)) {
-            assert_eq!(found, script, "{count}");
+    let counts: Vec<usize> = recorded.iter().map(|depth| depth.count).collect();
+    let stated = stops.answered.iter().copied();
+    let stated: Vec<usize> = stated
+        .chain(stops.past.iter().map(|(count, _, _)| *count))
+        .collect();
+    assert_eq!(counts, stated);
+    let mut answered: Vec<(usize, Vec<(Text, Text)>)> = Vec::new();
+    let mut past = Vec::new();
+    for depth in recorded {
+        let count = depth.count;
+        let walk = chain(beside, count);
+        let lines = |reads: &[(Text, Text)]| {
+            let lines: Vec<Text> = reads
+                .iter()
+                .map(|(path, what)| text!(path, "\t", what, "\n"))
+                .collect();
+            hexdigest(Text::join("", &lines).as_bytes())
+        };
+        assert!(walk.read.len() >= depth.reads, "{count}");
+        assert_eq!(lines(&walk.read[..depth.reads]), depth.digest, "{count}");
+        if matches!(depth.script, Outcome::Value(_)) {
+            assert_eq!(walk.found, depth.script, "{count}");
+            assert_eq!(walk.read.len(), depth.reads, "{count}");
+            answered.push((count, walk.read));
             continue;
         }
         assert_eq!(
-            script,
+            depth.script,
             Outcome::Raises(Text::from("RecursionError")),
             "{count}"
         );
-        if count <= super::DEPTH {
-            assert_eq!(found, Outcome::Value(false), "{count}");
+        let (_, shorter) = answered
+            .iter()
+            .rfind(|(short, _)| !beside || short % 2 == count % 2)
+            .expect("a shorter chain of the same shape was answered");
+        let tail = if count <= 512 {
+            assert_eq!(walk.found, Outcome::Value(false), "{count}");
+            &shorter[..]
         } else {
-            let (_, target) = chained(beside, count);
-            let fault = format!("the walk above {target} is deeper than 512 modules");
-            assert_eq!(found, Outcome::Raises(Text::from(fault)), "{count}");
-        }
+            let fault = format!("the walk above {} is deeper than 512 modules", walk.target);
+            assert_eq!(walk.found, Outcome::Raises(Text::from(fault)), "{count}");
+            &shorter[..shorter.len() - 1]
+        };
+        assert!(walk.read.ends_with(tail), "{count}");
+        let last = walk.read.last().expect("the walk reads a file");
+        past.push((count, walk.read.len(), last.0.clone()));
     }
+    let answered: Vec<usize> = answered.iter().map(|(count, _)| *count).collect();
+    assert_eq!(answered, stops.answered);
+    let stated: Vec<(usize, usize, Text)> = stops
+        .past
+        .iter()
+        .map(|(count, reads, last)| (*count, *reads, text!("<root>/", *last)))
+        .collect();
+    assert_eq!(past, stated);
 }
 
 #[test]
 fn a_walk_of_512_modules_answers_and_one_of_513_is_a_fault() {
-    deepest_walks(false);
+    let stops = Stops {
+        answered: &[492],
+        past: [
+            (493, 493, "Cargo.toml"),
+            (512, 512, "Cargo.toml"),
+            (513, 512, "src/lib.rs"),
+        ],
+    };
+    deepest_walks(false, &stops);
 }
 
 #[test]
 fn a_walk_through_files_beside_has_the_same_bound() {
-    deepest_walks(true);
+    let stops = Stops {
+        answered: &[491, 492],
+        past: [
+            (493, 740, "Cargo.toml"),
+            (512, 768, "Cargo.toml"),
+            (513, 769, "src/lib.rs"),
+        ],
+    };
+    deepest_walks(true, &stops);
 }
 
 #[test]
@@ -1832,6 +2081,111 @@ fn a_path_attribute_under_cfg_attr_places_nothing() {
         agreed("cfg_attr_path_plain"),
         refused("no `mod side;` line in src/lib.rs declares src/side.rs")
     );
+    let (under, plain) = ("cfg_attr_path_declared", "cfg_attr_path_declared_plain");
+    let (files, control) = (recorded_files(under), recorded_files(plain));
+    let declared = (
+        b"src/lib.rs".to_vec(),
+        b"#[cfg(test)]\nmod helper;\nmod side;\n".to_vec(),
+    );
+    assert_eq!((&files[1], &control[1]), (&declared, &declared));
+    assert_eq!(files[3].0, b"src/side.rs");
+    assert_eq!(
+        control[3],
+        (b"src/side.rs".to_vec(), PATHLINE.as_bytes().to_vec())
+    );
+    assert_eq!((&files[..3], files.len()), (&control[..3], 4));
+    let under_attribute = "#[cfg_attr(feature = \"x\", path = \"helper.rs\")]\nmod support;\n";
+    assert_eq!(
+        files[3],
+        (b"src/side.rs".to_vec(), under_attribute.as_bytes().to_vec())
+    );
+    assert_eq!(*reply(under_attribute), "production\titem\tmod support\n");
+    assert_eq!(
+        *reply(PATHLINE),
+        "production\titem\tmod support\nproduction\tpath\tmod support = helper.rs\n"
+    );
+    assert_eq!(agreed(under), Outcome::Value(true));
+    assert_eq!(agreed(plain), Outcome::Value(false));
+}
+
+#[test]
+fn each_declaring_line_is_judged_by_the_build_of_its_own_row() {
+    let (chain, kept) = (
+        "exclusive_cfg_chain",
+        "exclusive_cfg_chain_with_refused_walk",
+    );
+    let mut files = recorded_files(chain);
+    assert_eq!(
+        files[1..3],
+        [
+            (b"src/lib.rs".to_vec(), b"#[cfg(unix)]\nmod a;\n".to_vec()),
+            (
+                b"src/a.rs".to_vec(),
+                b"#[cfg(not(unix))]\nmod x;\n".to_vec()
+            ),
+        ]
+    );
+    assert_eq!(
+        *reply("#[cfg(unix)]\nmod a;\n"),
+        "production\tmodule\tmod a\n"
+    );
+    assert_eq!(
+        *reply("#[cfg(not(unix))]\nmod x;\n"),
+        "production\tmodule\tmod x\n"
+    );
+    assert_eq!(agreed(chain), Outcome::Value(false));
+    files.push((b"src/a/main.rs".to_vec(), b"mod x;\n".to_vec()));
+    assert_eq!(recorded_files(kept), files);
+    assert_eq!(
+        recorded_answer(kept),
+        refused("no `mod main;` line in src/a.rs declares src/a/main.rs")
+    );
+    assert_eq!(agreed(kept), Outcome::Value(false));
+}
+
+#[test]
+fn a_file_above_that_cannot_be_listed_refuses_at_once_and_a_refused_walk_above_one_is_read_past() {
+    let (direct, above) = (
+        "direct_parent_refused_with_ungated_parent",
+        "parent_of_declaring_file_refused_with_ungated_parent",
+    );
+    let unparsed =
+        "source-anchors: the source does not parse as Rust: cannot parse string into token stream";
+    let read = |path: &str| (text!("<root>/", path), Text::from("source"));
+    let (files, moved) = (recorded_files(direct), recorded_files(above));
+    let file = |files: &[(Vec<u8>, Vec<u8>)], path: &str| {
+        String::from_utf8(content_of(files, path).to_vec()).expect("UTF-8")
+    };
+    assert_eq!(file(&files, "src/bin.rs"), "mod tool;\n");
+    assert_eq!(file(&files, "src/bin/tool/mod.rs"), "mod a;\nfn (\n");
+    assert_eq!(file(&moved, "src/bin.rs"), "mod tool;\nfn (\n");
+    assert_eq!(file(&moved, "src/bin/tool/mod.rs"), "mod a;\n");
+    for tree in [&files, &moved] {
+        assert_eq!(file(tree, "src/bin/tool/main.rs"), "mod a;\n");
+        assert_eq!(tree.len(), 5);
+    }
+    assert_eq!(
+        agreed(direct),
+        refused(&format!(
+            "its parent module src/bin/tool/mod.rs: {unparsed}"
+        ))
+    );
+    assert_eq!(stated_reads(direct), [read("src/bin/tool/mod.rs")]);
+    assert_eq!(
+        recorded_answer(above),
+        refused(&format!("its parent module src/bin.rs: {unparsed}"))
+    );
+    assert_eq!(agreed(above), Outcome::Value(false));
+    let walk = walked(above, &moved, &[]);
+    assert_eq!(walk.found, Outcome::Value(false));
+    assert_eq!(
+        walk.read[..3],
+        [
+            read("src/bin/tool/mod.rs"),
+            read("src/bin.rs"),
+            read("src/bin/tool/main.rs")
+        ]
+    );
 }
 
 #[test]
@@ -1841,6 +2195,87 @@ fn a_workspace_manifest_with_no_package_leaves_src_lib_rs_a_root() {
         agreed("virtual_workspace_moved"),
         refused("no file above src/lib.rs declares it, and it is no crate root")
     );
+}
+
+/// `without_autobins` holds the row `kept` to `manifest` and `target`, and the row `control` to the
+/// same tree with `autobins = false` ahead of the manifest's `[[bin]]`. The walk answers ungated
+/// for `kept` with the manifest as its one read, and gated for `control`.
+fn without_autobins(kept: &str, control: &str, manifest: &str, target: &str) {
+    for name in [kept, control] {
+        assert_eq!(
+            spec(name).get("target"),
+            Some(&Value::String(Text::from(target))),
+            "{name}"
+        );
+    }
+    let (files, twin) = (recorded_files(kept), recorded_files(control));
+    assert_eq!(
+        files[0],
+        (b"Cargo.toml".to_vec(), manifest.as_bytes().to_vec())
+    );
+    assert_eq!(files[1..], twin[1..]);
+    let binary = "[[bin]]\n";
+    assert_eq!(manifest.matches(binary).count(), 1, "{manifest}");
+    assert!(!manifest.contains("autobins"), "{manifest}");
+    let off = manifest.replacen(binary, &format!("autobins = false\n{binary}"), 1);
+    assert_eq!(twin[0], (b"Cargo.toml".to_vec(), off.into_bytes()));
+    assert_eq!(agreed(kept), Outcome::Value(false));
+    assert_eq!(
+        recorded_reads(kept),
+        [(Text::from("<root>/Cargo.toml"), Text::from("manifest"))]
+    );
+    assert_eq!(agreed(control), Outcome::Value(true));
+}
+
+#[test]
+fn an_absent_autobins_finds_binaries_in_a_package_of_edition_2015_that_lists_a_binary() {
+    without_autobins(
+        "autobins_absent_edition_2015",
+        "autobins_false_edition_2015",
+        "[package]\nname = \"p\"\nedition = \"2015\"\n[[bin]]\nname = \"selected\"\npath = \"src/bin/selected.rs\"\n",
+        "src/bin/helper.rs",
+    );
+}
+
+/// The walk recognizes `src/bin/tool.rs` as an inferred binary root after reading only
+/// `Cargo.toml`, whose one `[[bin]]` has the name `tool` and the path `src/bin/real.rs`. With
+/// `autobins = false`, `src/bin/tool.rs` takes the gate on `mod tool;` in `src/bin/main.rs`.
+#[test]
+fn a_file_of_src_bin_is_a_root_though_an_explicit_binary_takes_its_name() {
+    without_autobins(
+        "inferred_name_taken",
+        "inferred_name_taken_no_autobins",
+        "[package]\nname = \"p\"\n[[bin]]\nname = \"tool\"\npath = \"src/bin/real.rs\"\n",
+        "src/bin/tool.rs",
+    );
+}
+
+#[test]
+fn a_file_of_src_bin_whose_name_is_not_utf_8_is_a_root() {
+    let (file, directory, elsewhere) = (
+        "bin_file_name_no_utf8",
+        "bin_directory_name_no_utf8",
+        "file_name_no_utf8_elsewhere",
+    );
+    for name in [directory, elsewhere] {
+        assert_eq!(spec(name).get("files"), spec(file).get("files"), "{name}");
+    }
+    let target = |name: &str| match spec(name).get("target") {
+        Some(Value::String(target)) => bytes(target),
+        other => panic!("the target of {name} is a text, not {other:?}"),
+    };
+    assert_eq!(target(file), b"src/bin/\xff.rs");
+    assert_eq!(target(directory), b"src/bin/\xff/main.rs");
+    assert_eq!(target(elsewhere), b"other/\xff.rs");
+    assert_eq!(agreed(file), Outcome::Value(false));
+    assert_eq!(agreed(directory), Outcome::Value(false));
+    let byte = Text::from_os(std::ffi::OsStr::from_bytes(b"\xff"));
+    let sentence = text!(
+        "no file above other/",
+        byte,
+        ".rs declares it, and it is no crate root"
+    );
+    assert_eq!(agreed(elsewhere), Outcome::Refused(sentence));
 }
 
 #[test]
@@ -1874,6 +2309,90 @@ fn a_fault_inside_a_walk_beside_passes_ahead_of_a_kept_refusal() {
             "`<lister>` listed a row of 2 fields: 'production\\tmodule'"
         ))
     );
+}
+
+/// `src/bin/tool/mod.rs` and `src/bin/tool/main.rs` each declare the target, and the walk above
+/// `src/bin/tool/mod.rs` lists `src/bin.rs`. A refusal of that listing is kept and the walk reads
+/// `src/bin/tool/main.rs`; a row of two fields for the same source is a fault of the lister, and
+/// the walk ends with `src/bin.rs` as its last read.
+///
+/// In the second tree the walk above `d/mod.rs` takes the status of the file named for the
+/// directory above `d`. With a directory name three bytes short of the scratch directory's limit
+/// for a name, that file's name has the limit's length and is absent: the walk above `d/mod.rs` is
+/// refused and the walk reads `d/main.rs`. With a name two bytes short, the file's name is one byte
+/// past the limit and its status is a fault, and the walk ends with `d/mod.rs` as its one read.
+#[test]
+fn a_fault_of_the_walk_above_a_declaring_file_ends_the_walk_where_a_refusal_is_read_past() {
+    let name = "parent_of_declaring_file_refused_with_ungated_parent";
+    let files = recorded_files(name);
+    let unparsed = b"mod tool;\nfn (\n";
+    assert!(files.contains(&(b"src/bin.rs".to_vec(), unparsed.to_vec())));
+    let kept = walked(name, &files, &[]);
+    assert_eq!(kept.found, Outcome::Value(false));
+    assert_eq!(kept.read, stated_reads(name));
+    let last = (Text::from("<root>/src/bin.rs"), Text::from("source"));
+    assert_eq!(kept.read[1], last);
+    assert_eq!(kept.read.len(), 4);
+    let started = [hexdigest(b"mod a;\n"), hexdigest(unparsed)];
+    assert_eq!(kept.listed, started);
+    let faulted = walked(name, &files, &[(&unparsed[..], "production\tmodule\n")]);
+    assert_eq!(
+        faulted.found,
+        Outcome::Raises(Text::from(
+            "`<lister>` listed a row of 2 fields: 'production\\tmodule'"
+        ))
+    );
+    assert_eq!(faulted.read, kept.read[..2]);
+    assert_eq!(faulted.listed, started);
+
+    let above = |length: usize| {
+        let long = "d".repeat(length);
+        let files: Vec<(Vec<u8>, Vec<u8>)> = [
+            ("mod.rs", "mod a;\n"),
+            ("main.rs", "mod a;\n"),
+            ("a.rs", ""),
+        ]
+        .into_iter()
+        .map(|(file, content)| {
+            let path = format!("src/{long}/d/{file}");
+            (path.into_bytes(), content.as_bytes().to_vec())
+        })
+        .collect();
+        let mut built = built("plain_line", &files);
+        built.target = built.root.join(format!("src/{long}/d/a.rs"));
+        let found = outcome(built.gated(), &built.root);
+        (found, reads_of(&built.root), long)
+    };
+    let read = |long: &str, file: &str| {
+        (
+            Text::from(format!("<root>/src/{long}/d/{file}")),
+            Text::from("source"),
+        )
+    };
+    let limit = {
+        let scratch = Scratch::new("gates-limit");
+        let path = std::ffi::CString::new(scratch.0.as_os_str().as_bytes())
+            .expect("a scratch path holds no NUL");
+        // SAFETY: `path` is a NUL-terminated string that outlives the call, and `pathconf` reads
+        // it.
+        let limit = unsafe { libc::pathconf(path.as_ptr(), libc::_PC_NAME_MAX) };
+        usize::try_from(limit).expect("the scratch directory states its limit for a name")
+    };
+    let (found, reads, long) = above(limit - 3);
+    assert_eq!(
+        found,
+        refused(&format!(
+            "no file above src/{long}/d/mod.rs declares it, and it is no crate root"
+        ))
+    );
+    assert_eq!(reads[..2], [read(&long, "mod.rs"), read(&long, "main.rs")]);
+    let (found, reads, long) = above(limit - 2);
+    let Outcome::Raises(sentence) = found else {
+        panic!("a name one byte past the limit faults, not {found:?}");
+    };
+    let prefix = format!("'<root>/src/{long}.rs': File name too long");
+    assert!(sentence.starts_with(&Text::from(prefix)), "{sentence:?}");
+    assert_eq!(reads, [read(&long, "mod.rs")]);
 }
 
 fn reply(source: &str) -> &'static Text {
@@ -2136,4 +2655,138 @@ fn a_refusal_from_a_walk_above_or_beside_the_target_ends_the_walk_as_other() {
         let kept = refused("no `mod main;` line in src/lib.rs declares src/main.rs");
         assert_eq!(stopped_in(name, &files), Err((false, kept)));
     }
+}
+
+/// The manifest of `nested_manifest_moved` is the text of the manifest row `deepest_tree`: a `lib`
+/// whose `path` is an integer, and under `at` 80 nested inline tables that each hold one key of 80
+/// parts. The walk reads it for `src/lib.rs` and refuses the file. Without the `lib` line the same
+/// nesting leaves `src/lib.rs` the library's root, and the walk answers ungated. With `0x` in the
+/// place of the innermost integer of that second manifest the walk refuses the file again.
+#[test]
+fn a_manifest_of_80_nested_tables_with_keys_of_80_parts_is_decoded_behind_the_walk_s_read() {
+    let (root, moved, leaf) = (
+        "nested_manifest_root",
+        "nested_manifest_moved",
+        "nested_manifest_invalid_leaf",
+    );
+    let nested = manifest("deepest_tree").0.as_bytes().to_vec();
+    let mut files = recorded_files(moved);
+    assert_eq!(files[0], (b"Cargo.toml".to_vec(), nested.clone()));
+    let line = b"lib = { path = 1 }\n";
+    files[0].1 = nested.strip_prefix(line).expect("a lib line").to_vec();
+    assert_eq!(recorded_files(root), files);
+    let text = String::from_utf8(files[0].1.clone()).expect("the manifest is UTF-8");
+    assert_eq!(text.matches(" = 1 }").count(), 1);
+    files[0].1 = text.replacen(" = 1 }", " = 0x }", 1).into_bytes();
+    assert_eq!(recorded_files(leaf), files);
+    let read = [(Text::from("<root>/Cargo.toml"), Text::from("manifest"))];
+    for name in [root, moved, leaf] {
+        assert_eq!(recorded_reads(name), read, "{name}");
+    }
+    assert_eq!(agreed(root), Outcome::Value(false));
+    for name in [moved, leaf] {
+        assert_eq!(
+            agreed(name),
+            refused("no file above src/lib.rs declares it, and it is no crate root"),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_walk_of_more_than_512_entries_on_a_trail_of_two_files_answers() {
+    let name = "wide_path_rows";
+    let files = recorded_files(name);
+    let lines = String::from_utf8(content_of(&files, "d/lib.rs").to_vec()).expect("UTF-8");
+    assert_eq!(lines.matches("#[path = \"x.rs\"]\nmod m").count(), 513);
+    assert_eq!(agreed(name), Outcome::Value(false));
+    let reads = recorded_reads(name);
+    let probe = (Text::from("<root>/d/probe.rs"), Text::from("source"));
+    assert_eq!(reads.iter().filter(|read| **read == probe).count(), 513);
+    assert_eq!(reads.len(), 515);
+}
+
+#[test]
+fn a_recorded_path_that_leaves_the_scratch_tree_is_refused_ahead_of_any_change() {
+    let sentinel = Scratch::new("gates-sentinel");
+    let kept = sentinel.0.join("kept");
+    fs::write(&kept, b"kept\n").expect("the sentinel is written");
+    let mode = |path: &Path| {
+        let status = fs::symlink_metadata(path).expect("the sentinel stands");
+        status.permissions().mode()
+    };
+    let before = mode(&kept);
+    let absolute = Text::from_os(kept.as_os_str());
+    let plain = spec("plain_line");
+    let files = recorded_files("plain_line");
+    let text = |path: &Text| Value::String(path.clone());
+    let mut refusals = 0;
+    let digest = hexdigest(b"mod a;\n");
+    for path in [
+        absolute,
+        Text::from("../escaped"),
+        Text::from("src/../../escaped"),
+        Text::from("<above>/../escaped"),
+        Text::from("src//a.rs"),
+        Text::from("./a.rs"),
+        Text::new(),
+        Text::from("<above>/cargo/cargo"),
+        Text::from(format!("<above>/rust/{digest}")),
+        Text::from(".git"),
+        Text::from("<above>/.git"),
+        Text::from("src/.git/config"),
+    ] {
+        let mut held = Object::new();
+        held.insert(path.clone(), Value::Integer(0_u64.into()));
+        let mut linked = Object::new();
+        linked.insert(path.clone(), Value::String(Text::from("target")));
+        let mut planted = files.clone();
+        planted.push((bytes(&path), b"planted\n".to_vec()));
+        let members = [
+            ("tree", text(&path), None),
+            ("files", Value::Null, Some(&planted)),
+            ("links", Value::Object(linked), None),
+            ("dirs", Value::Array(vec![text(&path)]), None),
+            ("gone", Value::Array(vec![text(&path)]), None),
+            ("modes", Value::Object(held), None),
+        ];
+        for (member, value, given) in members {
+            let mut case = plain.clone();
+            if given.is_none() {
+                case.insert(member, value);
+            }
+            let given = given.unwrap_or(&files);
+            let caught = std::panic::catch_unwind(|| built_from(&case, given).root);
+            let payload = caught.expect_err("a path that leaves the tree panics");
+            let message = payload.downcast_ref::<String>().expect("a message");
+            let prefix = format!("plain_line: {member} holds ");
+            assert!(message.starts_with(&prefix), "{message}");
+            refusals += 1;
+            assert_eq!(fs::read(&kept).expect("the sentinel stands"), b"kept\n");
+            assert_eq!(mode(&kept), before, "{member}");
+            let names: Vec<_> = fs::read_dir(&sentinel.0)
+                .expect("the sentinel's directory is listed")
+                .map(|entry| entry.expect("an entry").file_name())
+                .collect();
+            assert_eq!(names, ["kept"], "{member}");
+        }
+    }
+    assert_eq!(refusals, 72);
+    let Value::Array(cases) = recorded("parent_gates") else {
+        panic!("the recorded cases are an array");
+    };
+    for case in cases {
+        let Value::Object(case) = case else {
+            panic!("a recorded case is an object");
+        };
+        let Some(Value::String(name)) = case.get("name") else {
+            panic!("a recorded case is named");
+        };
+        destinations(
+            case,
+            &recorded_files(name.to_str().expect("a name is UTF-8")),
+        );
+    }
+    assert_eq!(cases.len(), 237);
+    assert!(built_from(plain, &files).root.is_dir());
 }

@@ -4,6 +4,9 @@
 //! reads and checks: at exit 0 nothing reaches standard error, and a refusal is one message
 //! `judge-genmc: <words>` ending in one line feed on standard error. A write to standard output that
 //! returns an error or makes no progress returns 120.
+//!
+//! `config` trusts the directory `--evidence` names, which [`check_config`] reads by name: it asks for
+//! the type of `cargo-config.json` there and then opens that name again.
 
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
@@ -16,10 +19,12 @@ use super::evidence::check_config;
 #[cfg(target_os = "linux")]
 use super::identity::identity;
 use super::profile::profile_cases;
-use super::refusal::{Error, member, read_json, text, texts};
+use super::refusal::{Error, member, read_json, texts};
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Reads, any, unrecognized};
 use crate::environ::Environ;
 use crate::json::Value;
+use crate::paths::pure_bytes;
+use crate::python::truthy;
 use crate::stream::Unbuffered;
 use crate::text::Text;
 
@@ -74,16 +79,19 @@ fn usage(help: &str) -> &str {
 /// `run` parses `args`, the arguments behind the program's name, and runs the command with the
 /// process's environment, standard output and standard error. The declaration is
 /// `verification/genmc/expected.json` under `top`, and `config` reads the directory that `--evidence`
-/// names as spelled; [`parse`] refuses a `config`, an `identity` or a `judge` whose `--evidence` is
-/// `--`, the value `--evidence=--` gives, an `identity` whose `--toolchain` is `--` and a `judge` whose
-/// `--profile` or `--toolchain` is `--`. On Linux, `identity` reads,
-/// starts and writes by the pure POSIX form of `--toolchain` and `--evidence`. `run` returns the
-/// command's exit.
+/// names in the form [`pure_bytes`] gives it. When `truthy` returns false for the stored `--evidence`
+/// value, as for `--evidence=--`, [`parse`] refuses `config` with `config needs --evidence` and
+/// `identity` with `identity needs --evidence`, and it refuses `identity` likewise for `--toolchain`. On
+/// Linux, `identity` reads, starts and writes by the pure POSIX form of `--toolchain` and `--evidence`.
+/// A `-h=` reached as an option is the usage fault `argument -h/--help: ignored explicit argument ''`
+/// with exit 2, where the parser of Python 3.9.25 ends with a traceback and exit 1.
 ///
 /// A write of a standard stream past the soft file size limit returns `EFBIG` where the process
 /// catches SIGXFSZ with the handler of [`crate::stream::catch_file_size_signal`], and `run` returns
-/// 120; under SIGXFSZ's default action that write ends the process. [`Unbuffered`] discards writes to
-/// a closed standard-stream descriptor, and `run` then returns the command's exit.
+/// 120; under SIGXFSZ's default action that write ends the process. A write of either stream to a pipe
+/// with no reader returns `EPIPE` and `run` returns 120 where the process ignores SIGPIPE; under
+/// SIGPIPE's default action that write ends the process. [`Unbuffered`] discards writes to a closed
+/// standard-stream descriptor, and `run` then returns the command's exit.
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
     let (stdout, stderr) = (io::stdout(), io::stderr());
     let environ: Environ = std::env::vars_os().collect();
@@ -97,11 +105,11 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
 }
 
 /// `command` returns 0 with the help or the command's output on `out`, the reader's code with a usage
-/// fault on `err`, 2 with the line of a refusal, a failed read or a missing key on `err`, and 1 with
-/// one line on `err` for an [`Error`] of another variant. `identity` and `judge` start their children
-/// with `environ`. `judge` returns the report's code with the report's line on `out` and, where the
-/// report holds a reason, `judge-genmc: <reason>` on `err`. A failed write to `out` puts its error on
-/// `err`, and a failed write to either stream returns 120.
+/// fault on `err`, 2 with the message of a refusal, a failed read or a missing key on `err`, and 1 with
+/// one message on `err` for an [`Error`] of another variant, each message ending in one line feed.
+/// `identity` and `judge` start their children with `environ`. `judge` returns the report's code with
+/// the report's line on `out` and, where the report holds a reason, `judge-genmc: <reason>` on `err`. A
+/// failed write to `out` puts its error on `err`, and a failed write to either stream returns 120.
 pub(crate) fn command(
     top: &Path,
     args: &[OsString],
@@ -121,8 +129,11 @@ pub(crate) fn command(
     let given = |name: &str| values.get(name).unwrap_or_default();
     let done = match word.as_bytes() {
         b"options" => options(top).map(Done::Printed),
-        b"cases" => cases(top, &profile(values.get("--profile"))).map(Done::Printed),
-        b"config" => check_config(Path::new(given("--evidence"))).map(|()| Done::Quiet),
+        b"cases" => cases(top, &stored(values.get("--profile"))).map(Done::Printed),
+        b"config" => {
+            let evidence = pure_bytes(given("--evidence").as_bytes());
+            check_config(Path::new(OsStr::from_bytes(&evidence))).map(|()| Done::Quiet)
+        }
         b"identity" => {
             identity(top, given("--toolchain"), given("--evidence"), environ).map(Done::Printed)
         }
@@ -228,11 +239,7 @@ fn parse(reader: &Reader, args: &[OsString]) -> Parsed {
     if !extras.is_empty() {
         return reader.refuse(unrecognized(&extras));
     }
-    let absent = |name: &str| {
-        values
-            .get(name)
-            .is_none_or(|value| value.is_empty() || value == "--")
-    };
+    let absent = |name: &str| !truthy(&stored(values.get(name)));
     if word == "judge" && (absent("--profile") || absent("--toolchain")) {
         return reader.refuse("judge needs --profile and --toolchain".to_owned());
     }
@@ -289,17 +296,19 @@ fn options(top: &Path) -> Result<Vec<u8>, Error> {
 
 fn cases(top: &Path, profile: &Value) -> Result<Vec<u8>, Error> {
     let expected = read_json(&top.join(EXPECTED))?;
-    let names = profile_cases(&expected, profile)?;
-    let names: Vec<Text> = names
-        .iter()
-        .map(|name| text(name, "a case name").cloned())
+    let names: Vec<Text> = profile_cases(&expected, profile)?
+        .into_iter()
+        .map(|name| match name {
+            Value::String(name) => Ok(name),
+            _ => Err(Error::Type("a case name is no string".to_owned())),
+        })
         .collect::<Result<_, _>>()?;
     listing(&names)
 }
 
-/// `profile` returns `null` for `None`, an empty array for the value `--` that `--profile=--` gives,
-/// and the text of any other value.
-fn profile(spelled: Option<&OsStr>) -> Value {
+/// `stored` returns `null` for `None`, an empty array for `--` (as in `--profile=--`), and the text of
+/// any other value.
+fn stored(spelled: Option<&OsStr>) -> Value {
     match spelled {
         None => Value::Null,
         Some(spelled) if spelled == "--" => Value::Array(Vec::new()),

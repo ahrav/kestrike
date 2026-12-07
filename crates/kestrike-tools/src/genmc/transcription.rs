@@ -494,9 +494,9 @@ pub fn transcription_drift(declared: &Value, root: &Path) -> Result<Vec<String>,
             if side == "production"
                 && !contains(
                     member(declared, "transcribed")?,
+                    "the transcribed files",
                     file,
                     "a transcribed file",
-                    "the transcribed files",
                 )?
             {
                 drift.push(format!(
