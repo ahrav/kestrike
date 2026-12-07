@@ -185,7 +185,8 @@ enum ReportTo {
 /// text; a run text names the stand-in test executable by `@EXE@`. `stale` maps paths under the
 /// evidence directory to texts written there ahead of the lane. `report` is what the control's
 /// process writes, and `None` writes nothing. `relative` passes `EVIDENCE` as
-/// `../<evidence_name>`, and `linked` reaches the run directory through a link beside it.
+/// `../<evidence_name>`, and `linked` reaches the run directory through a link beside it. `early`
+/// has the stand-in Cargo print the run text before it touches `ready` in a cut run.
 struct Tsan {
     machine: &'static str,
     symbolizer: Symbolizer,
@@ -202,6 +203,7 @@ struct Tsan {
     relative: bool,
     linked: bool,
     evidence_name: &'static str,
+    early: bool,
 }
 
 impl Default for Tsan {
@@ -222,13 +224,15 @@ impl Default for Tsan {
             relative: false,
             linked: false,
             evidence_name: "evidence",
+            early: false,
         }
     }
 }
 
 /// The outcome of one run: the lane's exit and streams, the run directory as the lane was given
 /// it, its evidence directory, and the texts of the stand-in Cargo's and test executable's call
-/// logs, each empty where its stand-in made no call.
+/// logs, each empty where its stand-in made no call. `lane` borrows the [`Lane`] whose drop removes
+/// the directories these paths name.
 struct Ran<'a> {
     step: Run,
     run_dir: PathBuf,
@@ -270,6 +274,10 @@ fn logged(path: &Path) -> String {
     }
 }
 
+/// `tsan_system` makes `lane`'s `tsan-system`, with one link for each command name on the
+/// support's `PATH` to the first directory entry of that name, leaving out `llvm-symbolizer` so the
+/// host's symbolizer stays off the lane's `PATH`. It creates the directory exclusively, so a second
+/// call for one `Lane` panics in [`new_dir`].
 fn tsan_system(lane: &Lane) -> PathBuf {
     let system = lane.path("tsan-system");
     new_dir(&system);
@@ -333,7 +341,8 @@ fn stand_in_cargo(options: &Tsan, run_dir: &Path, calls: &Path, ready: &str) -> 
             "    [ {build} = 0 ] || {{ touch {ready}; sleep 5; }}\n",
             "    cat {list}; exit {list_exit} ;;\n",
             "  *\" --skip \"*)\n",
-            "    [ {run_report} = 0 ] || printf 'WARNING: ThreadSanitizer: data race\\n' > \"${{TSAN_OPTIONS##*log_path=}}.4242\"\n",
+            "    [ {run_report} = 0 ] || printf 'WARNING: ThreadSanitizer: data race\\n' > \"${{TSAN_OPTIONS#*log_path=}}.4242\"\n",
+            "{early}",
             "    [ {run} = 0 ] || {{ touch {ready}; sleep 5; }}\n",
             "    cat {run_dir}/\"$shown\"; exit {run_exit} ;;\n",
             "esac\n",
@@ -345,6 +354,11 @@ fn stand_in_cargo(options: &Tsan, run_dir: &Path, calls: &Path, ready: &str) -> 
         list = shell_word(&run_dir.join("list.txt")),
         list_exit = options.list_exit,
         run_report = u8::from(options.run_report),
+        early = if options.early {
+            format!("    cat {}/\"$shown\"\n", shell_word(run_dir))
+        } else {
+            String::new()
+        },
         run = cut(Cut::Run),
         run_dir = shell_word(run_dir),
         run_exit = options.run_exit,
@@ -363,15 +377,29 @@ fn stand_in_cargo(options: &Tsan, run_dir: &Path, calls: &Path, ready: &str) -> 
 /// `<log_path>.4243` and on, or to standard error, and exits with `control_exit`. The run text
 /// stands in four files: plain, with its `Running` word colored, with the `Running` line dropped,
 /// and with that line replaced by the backquoted command line, which holds the control's id.
+///
+/// # Panics
+///
+/// `tsan_lane` panics before it writes the row's files if the run directory's spelled path, or for
+/// a `relative` row its canonical path, holds a byte outside printable ASCII, a space, a comma, a
+/// colon or a percent sign. The lane refuses an evidence path with a space, a comma, a colon or a
+/// percent sign, and `printf '%q '` writes a byte outside printable ASCII in a form
+/// [`shell::split`] reads otherwise.
 fn tsan_lane<'a>(lane: &'a Lane, options: &Tsan) -> Ran<'a> {
     let made = fresh(lane.dir(), "run-");
-    let physical =
-        fs::canonicalize(&made).unwrap_or_else(|error| panic!("{}: {error}", made.display()));
-    for path in [&made, &physical] {
+    let mut checked = vec![made.clone()];
+    if options.relative {
+        checked.push(
+            fs::canonicalize(&made).unwrap_or_else(|error| panic!("{}: {error}", made.display())),
+        );
+    }
+    for path in &checked {
+        let spelled = utf8(path);
         assert!(
-            !utf8(path).contains([' ', '\t', '\n', '\x0b', '\x0c', '\r', ',', ':', '%']),
-            "{}: the TSan rows need a scratch path with no whitespace, comma, colon or percent sign, which TSAN_OPTIONS cannot carry in log_path",
-            path.display()
+            spelled
+                .bytes()
+                .all(|byte| byte.is_ascii_graphic() && !b",:%".contains(&byte)),
+            "{spelled}: the TSan rows need a scratch path of printable ASCII with no space, comma, colon or percent sign"
         );
     }
     let run_dir = if options.linked {
@@ -421,7 +449,7 @@ fn tsan_lane<'a>(lane: &'a Lane, options: &Tsan) -> Ran<'a> {
     let texts = options.report.map_or_else(Vec::new, Report::texts);
     for (index, text) in texts.iter().enumerate() {
         let target = match options.report_to {
-            ReportTo::File => format!("\"${{TSAN_OPTIONS##*log_path=}}.{}\"", 4243 + index),
+            ReportTo::File => format!("\"${{TSAN_OPTIONS#*log_path=}}.{}\"", 4243 + index),
             ReportTo::Stderr => "/dev/stderr".to_owned(),
         };
         lines.push(format!("printf '%s' {} > {target}", quoted(text)));
@@ -543,16 +571,35 @@ fn the_tsan_step_runs_the_selection_then_requires_the_control_to_race() {
         format!("{selected} RUSTFLAGS=-Zsanitizer=thread -C target-feature=+lse | {run_options} |");
     assert!(calls.contains(&sanitized), "{calls}");
     let profile = Regex::new(
-        r"\| encoded=unset \| opt=1 \| debug=line-tables-only \| color=never \| quiet=false \| verbose=false \| target=[^|\n]+-tsan\n",
+        r"\| encoded=unset \| opt=1 \| debug=line-tables-only \| color=never \| quiet=false \| verbose=false \| target=([^\n]+-tsan)\n",
     )
     .expect("the profile pattern compiles");
     assert_eq!(profile.find_iter(calls).count(), 2, "{calls}");
+    let at = |needle: &str| {
+        calls
+            .find(needle)
+            .unwrap_or_else(|| panic!("{needle}: {calls}"))
+    };
+    assert!(at(&listed) < at(&selected), "{calls}");
     assert_eq!(ran.evidence("exit.txt"), "0\n");
-    let target = Regex::new(r"\| target=([^|\n]+-tsan)\n")
-        .expect("the target pattern compiles")
-        .captures(calls)
-        .unwrap_or_else(|| panic!("a call names the lane's target: {calls}"))[1]
+    let targets: Vec<&str> = profile
+        .captures_iter(calls)
+        .map(|found| {
+            found
+                .get(1)
+                .expect("the pattern captures the target")
+                .as_str()
+        })
+        .collect();
+    let selection_call = calls
+        .lines()
+        .find(|line| line.starts_with(&selected))
+        .unwrap_or_else(|| panic!("a call is the selection: {calls}"));
+    let target = profile
+        .captures(&format!("{selection_call}\n"))
+        .unwrap_or_else(|| panic!("the selection names the lane's target: {calls}"))[1]
         .to_owned();
+    assert_eq!(targets, [target.as_str(); 2], "{calls}");
     assert!(
         target.contains(' '),
         "HOME holds a space, so the replay must quote the target directory"
@@ -702,6 +749,19 @@ fn the_tsan_step_clears_earlier_reports_and_records_before_it_runs() {
 
 const UNCARRIED: &str = "holds a character TSAN_OPTIONS cannot carry in log_path";
 
+const SELECTION: &str = " --skip ";
+
+const RUN_VERDICT: &str = "- ThreadSanitizer run: ";
+
+const CONTROL_VERDICT: &str = " and reported its race in ";
+
+const AT_LISTING: [&str; 4] = [
+    "a failed listing",
+    "a cut build",
+    "an empty filter",
+    "a listing without the control",
+];
+
 /// The stand-in Cargo runs the tests from the package directory, as Cargo does. A relative
 /// `EVIDENCE` still collects the run's reports, and a linked one keeps its spelling. A path that
 /// `TSAN_OPTIONS` cannot carry in `log_path` fails the step before the build. The plain and
@@ -752,6 +812,16 @@ fn the_tsan_step_reads_reports_at_the_evidence_path_cargo_s_test_processes_write
     assert_eq!(ran.step.code, Some(0), "linked: {}", ran.output());
     let run = format!("log_path={} |", utf8(&ran.evidence.join("tsan-run/report")));
     assert!(ran.calls.contains(&run), "{}", ran.calls);
+    let selected = format!(" --skip {TSAN_CONTROL} | ");
+    let selection_call = ran
+        .calls
+        .lines()
+        .find(|line| line.contains(&selected))
+        .unwrap_or_else(|| panic!("linked: a call is the selection: {}", ran.calls));
+    assert!(
+        format!("{selection_call}\n").contains(&run),
+        "linked: {selection_call}"
+    );
     let control = format!(
         "log_path={}\n",
         utf8(&ran.evidence.join("tsan-control/report"))
@@ -760,6 +830,7 @@ fn the_tsan_step_reads_reports_at_the_evidence_path_cargo_s_test_processes_write
 
     for (name, evidence_name, relative) in [
         ("a space", "evi dence", false),
+        ("a tab", "evi\tdence", false),
         ("a colon", "evi:dence", false),
         ("a percent sign", "evi%dence", false),
         (
@@ -832,7 +903,9 @@ fn the_tsan_constants_name_the_gate_workload_and_its_miri_roles() {
     assert!(roles.contains(&constants[1].1), "{roles:?}");
 }
 
-/// The control row uses `aarch64` with `Symbolizer::Usable` and reaches both stand-ins.
+/// The step refuses each row's host or symbolizer before either stand-in is called, and leaves
+/// `failure.txt` as the evidence directory's one entry. The control row has the same stale files,
+/// `aarch64` and `Symbolizer::Usable`, and reaches both stand-ins.
 #[test]
 fn the_tsan_step_refuses_another_host_or_a_missing_symbolizer_before_building() {
     let mut records: Vec<(String, String)> = TSAN_RECORDS
@@ -901,13 +974,20 @@ fn clean(body: &str, exe: &str) -> String {
 /// The clean row provides a baseline for the assertion that the control never ran: it differs from
 /// the row of a failed listing in the listing's exit alone. A row named `<row> naming the stand-in`
 /// gives the run of `<row>` the runnable stand-in executable, so its empty control log shows the
-/// step refused that run before starting the control.
+/// step refused that run before starting the control. A row named `<row> printing the stand-in`
+/// makes the cut run name the runnable stand-in in its output before its deadline.
 #[test]
 fn the_tsan_step_fails_each_unclean_run_before_the_control() {
     let first = Lane::new();
     let ran = tsan_lane(&first, &Tsan::default());
     assert_eq!(ran.step.code, Some(0), "the clean row: {}", ran.output());
     assert!(!ran.executions.is_empty());
+    assert!(ran.calls.contains(SELECTION), "{}", ran.calls);
+    let summary = ran.summary();
+    assert!(
+        summary.contains(RUN_VERDICT) && summary.contains(CONTROL_VERDICT),
+        "{summary}"
+    );
 
     let absent = utf8(&first.path("absent")).to_owned();
     let (passed, list) = (tsan_passed(), tsan_list());
@@ -929,6 +1009,10 @@ fn the_tsan_step_fails_each_unclean_run_before_the_control() {
     );
     let failed =
         format!("{passed}test storage::x ... FAILED\n\ntest result: FAILED. 3 passed; 1 failed;");
+    let zero = "test result: ok. 0 passed; 0 failed; 0 ignored;".to_owned();
+    let no_positive = passed.replace(&format!("test {TSAN_POSITIVE} ... ok\n"), "") + TSAN_RESULT;
+    let executed = format!("{passed}test {TSAN_CONTROL} ... ok\n{TSAN_RESULT}");
+    let all_ignored = format!("{ignored}{TSAN_RESULT}");
     let two = clean(&format!("{passed}{TSAN_RESULT}"), "@EXE@")
         + "     Running unittests src/lib.rs (@EXE@)\n";
     let rows = [
@@ -1000,43 +1084,62 @@ fn the_tsan_step_fails_each_unclean_run_before_the_control() {
             "deadline after writing reports report.4242; see run.txt and tsan-run/".to_owned(),
         ),
         (
+            "a cut run printing the stand-in",
+            Tsan {
+                cut: Some(Cut::Run),
+                early: true,
+                ..Tsan::default()
+            },
+            "the sanitized run reached its".to_owned(),
+        ),
+        (
+            "a cut run after a report printing the stand-in",
+            Tsan {
+                cut: Some(Cut::Run),
+                run_report: true,
+                early: true,
+                ..Tsan::default()
+            },
+            "deadline after writing reports report.4242; see run.txt and tsan-run/".to_owned(),
+        ),
+        (
             "a 0 passed summary",
-            fed("test result: ok. 0 passed; 0 failed; 0 ignored;".to_owned()),
+            fed(zero.clone()),
             "reported no passing test result".to_owned(),
         ),
         (
             "a 0 passed summary naming the stand-in",
-            named("test result: ok. 0 passed; 0 failed; 0 ignored;".to_owned()),
+            named(zero),
             "reported no passing test result".to_owned(),
         ),
         (
             "no positive gate line",
-            fed(passed.replace(&format!("test {TSAN_POSITIVE} ... ok\n"), "") + TSAN_RESULT),
+            fed(no_positive.clone()),
             format!("no passing line for {TSAN_POSITIVE}"),
         ),
         (
             "no positive gate line naming the stand-in",
-            named(passed.replace(&format!("test {TSAN_POSITIVE} ... ok\n"), "") + TSAN_RESULT),
+            named(no_positive),
             format!("no passing line for {TSAN_POSITIVE}"),
         ),
         (
             "a run that executed the control",
-            fed(format!("{passed}test {TSAN_CONTROL} ... ok\n{TSAN_RESULT}")),
+            fed(executed.clone()),
             format!("the sanitized run executed {TSAN_CONTROL}"),
         ),
         (
             "a run that executed the control naming the stand-in",
-            named(format!("{passed}test {TSAN_CONTROL} ... ok\n{TSAN_RESULT}")),
+            named(executed),
             format!("the sanitized run executed {TSAN_CONTROL}"),
         ),
         (
             "a filter whose tests were all ignored",
-            fed(format!("{ignored}{TSAN_RESULT}")),
+            fed(all_ignored.clone()),
             "passed no test that starts with the filter index::".to_owned(),
         ),
         (
             "a filter whose tests were all ignored naming the stand-in",
-            named(format!("{ignored}{TSAN_RESULT}")),
+            named(all_ignored),
             "passed no test that starts with the filter index::".to_owned(),
         ),
         (
@@ -1065,6 +1168,19 @@ fn the_tsan_step_fails_each_unclean_run_before_the_control() {
         );
         let summary = ran.summary();
         assert!(summary.contains(NO_CREDIT), "{name}: {summary}");
+        assert!(
+            !summary.contains(RUN_VERDICT) && !summary.contains(CONTROL_VERDICT),
+            "{name}: {summary}"
+        );
+        if AT_LISTING.contains(&name) {
+            assert!(!ran.calls.contains(SELECTION), "{name}: {}", ran.calls);
+        }
+        if options.early {
+            let exe = ran.run_dir.join("kestrike-0000000000000003");
+            let running = format!("Running unittests src/lib.rs ({})\n", utf8(&exe));
+            let run = ran.evidence("run.txt");
+            assert!(run.contains(&running), "{name}: {run}");
+        }
         if options.cut.is_some() {
             assert_eq!(ran.evidence("exit.txt"), "124\n", "{name}");
         }
@@ -1158,6 +1274,14 @@ fn the_tsan_step_fails_each_control_without_its_race_report() {
         assert!(failure.contains(&exited), "{name}: {failure}");
         let summary = ran.summary();
         assert!(summary.contains(NO_CREDIT), "{name}: {summary}");
+        assert!(!summary.contains(CONTROL_VERDICT), "{name}: {summary}");
+        if matches!(options.report_to, ReportTo::File) {
+            let texts = options.report.map_or_else(Vec::new, Report::texts);
+            for (index, text) in texts.iter().enumerate() {
+                let report = format!("tsan-control/report.{}", 4243 + index);
+                assert_eq!(&ran.evidence(&report), text, "{name}: {report}");
+            }
+        }
         if matches!(options.report_to, ReportTo::Stderr) {
             let race = Report::Race.texts().concat();
             let control = ran.evidence("control.txt");
