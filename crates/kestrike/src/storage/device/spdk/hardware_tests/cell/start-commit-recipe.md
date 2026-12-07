@@ -94,7 +94,9 @@ another character than a space, is not counted. The arguments start behind the l
 option, and a line that holds that text twice, apart or with one space between the two, counts as none at
 one unit. The check reads
 the options the printed line shows; an option from an argument file or a compiler wrapper stands outside that
-line. A build that Cargo reports fresh prints no such line, and the block ends there. `units` also ends the block
+line. `units` counts a compiler line and an executable line of one fresh run of a pinned, unwrapped Cargo; it
+does not prove their association by itself, and a replaced Cargo, a compiler wrapper or hidden arguments stand
+outside the recipe. A build that Cargo reports fresh prints no such line, and the block ends there. `units` also ends the block
 where the output holds no `Executable` line or more than one, and where that line's path holds a quote, a
 backtick or white space, or the line does not end at the backtick that closes the path; Cargo prints a path
 that holds a space or a quote with its shell quoting: a build directory whose path holds a space or a quote
@@ -751,7 +753,10 @@ block ends, with a message, where `declare -p` still prints one of those names, 
 the inputs are variables of the shell's top level or of its environment. The block takes the lock a writer holds on the kind's directory, `flock` on `$kind/.publish.lock`, shared
 and without waiting, ahead of its read of the pair file, and holds it to its end, behind the check of the
 copies: it ends, with a message, while a publishing block, the first block or a later build, holds that
-lock, and a publishing block ends while a reader holds it. Two readers do not refuse each other. Under the
+lock, and a publishing block ends while a reader holds it. Two readers do not refuse each other. The check
+of the lock file's kind followed by its open by name is not free of a race; the lock coordinates cooperating
+readers and publishers on one stable inode and not a writer that replaces the name; recorded exclusive
+administration of the kind's directory and its parents covers it for a credited run. Under the
 lock and ahead of its first read it ends, with a message that names the entry, where the pair file or
 either copy in the kind's directory is missing, is no regular file or is a symbolic link, and, with the
 count's message, where the count file is; no copy stands in `$into` then. It reads the pair file once,

@@ -1030,7 +1030,7 @@ const LISTING: &str = concat!(
     "  cargo test --locked -p kestrike --lib -- storage::device::spdk::hardware_tests::cell:: --ignored --list\n",
 );
 
-const PLACED: [&str; 4] = [
+const PLACED: [&str; 6] = [
     concat!(
         "The start form uses the start commit's source with the cell harness, built at one codegen unit rather than ",
         "its own manifest's default of sixteen; the head form also uses one unit, and both measured executables are ",
@@ -1045,6 +1045,17 @@ const PLACED: [&str; 4] = [
     concat!(
         "A checkout filter on a source file is outside what the status shows: the status compares a file through ",
         "its filters, so a tree reads clean while that file's bytes differ from its blob's.",
+    ),
+    concat!(
+        "`units` counts a compiler line and an executable line of one fresh run of a pinned, unwrapped Cargo; it ",
+        "does not prove their association by itself, and a replaced Cargo, a compiler wrapper or hidden arguments ",
+        "stand outside the recipe.",
+    ),
+    concat!(
+        "The check of the lock file's kind followed by its open by name is not free of a race; the lock ",
+        "coordinates cooperating readers and publishers on one stable inode and not a writer that replaces the ",
+        "name; recorded exclusive administration of the kind's directory and its parents covers it for a credited ",
+        "run.",
     ),
 ];
 
