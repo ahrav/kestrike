@@ -6,7 +6,7 @@ use std::path::Path;
 
 use kestrike_tools::json::{self, Value};
 use kestrike_tools::plants::{
-    HelperVerdict, Kind, NoVerdict, Rerun, archive_pins, first_object, judge_rerun, last_object,
+    HelperVerdict, Kind, Rerun, archive_pins, first_object, judge_rerun, last_object,
 };
 use kestrike_tools::text::{Text, strip_str};
 
@@ -285,13 +285,13 @@ fn a_proof_rerun_is_judged_in_the_order_of_its_checks() {
         });
         let got = judge_rerun(&rerun, |exit, line| {
             calls.push((exit, line.to_string()));
-            Ok(if counted {
+            if counted {
                 HelperVerdict::Counted
             } else {
                 HelperVerdict::Uncounted {
                     expected: expected_line,
                 }
-            })
+            }
         });
         let got = got.map_err(|ending| (ending.kind(), ending.reason().to_string()));
         let expected = expected.map_err(|(kind, reason)| (kind, reason.to_owned()));
@@ -302,25 +302,6 @@ fn a_proof_rerun_is_judged_in_the_order_of_its_checks() {
             .collect();
         assert_eq!(calls, asked, "{holds} {code} {out:?}");
     }
-}
-
-/// The helper's own refusal, which its caller composes, is the rerun's ending.
-#[test]
-fn a_verdict_the_helper_cannot_give_is_the_reruns_ending() {
-    let proof = Text::from("net::the_test");
-    let rerun = Rerun {
-        proof: &proof,
-        log: Path::new("l"),
-        kept: Path::new("k"),
-        holds_lock: true,
-        code: 1,
-        out: "reproduced",
-    };
-    let refused = Text::from("the head's verdict check failed");
-    assert_eq!(
-        judge_rerun(&rerun, |_, _| Err(refused.clone())),
-        Err(NoVerdict::plain(refused))
-    );
 }
 
 /// An archive's build exit, its last line and its four pins as text decide its pins.

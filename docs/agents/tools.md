@@ -232,14 +232,13 @@ that is no script. The run needs `git`, which a case starts from the host's `PAT
 case makes; some cases also ask `git` about the checkout itself and write no tracked file there, as
 `crates/kestrike-tools/src/hook_tests.rs`, `crates/kestrike-tools/src/rust_tokens_tests.rs` and
 `crates/kestrike-tools/tests/mutants_diff/functions.rs` list its tracked files.
-Where a tool sends Python text of its own to python3 (`crates/kestrike-tools/src/plants/child.rs`,
-`crates/kestrike-tools/src/links/question.rs`,
+Where a tool sends Python text of its own to python3 (`crates/kestrike-tools/src/links/question.rs`,
 `crates/kestrike-tools/src/measurement_frame/declarations.rs`,
 `crates/kestrike-tools/src/hardware_host/registry.rs`, and no other without
 a ruling), named cases of its test file run that text under /usr/bin/python3 through a stand-in that
 execs it, on files the case writes, load no tracked file, assert nothing the interpreter words, fail on a
 host without the interpreter, and are deleted with the text by the port of the files it reads.
-`crates/kestrike-tools/src/plants/child_tests.rs`, `crates/kestrike-tools/src/links_tests.rs`,
+`crates/kestrike-tools/src/links_tests.rs`,
 `crates/kestrike-tools/src/measurement_frame/declarations_tests.rs` and
 `crates/kestrike-tools/src/readiness/command_tests.rs`, which holds the five named cases of the text of
 `crates/kestrike-tools/src/hardware_host/registry.rs`, hold those named cases. The test run

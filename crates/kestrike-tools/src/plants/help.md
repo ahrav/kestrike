@@ -56,22 +56,16 @@ head under `<work>/plants/<id>/` with Git hooks disabled, it:
    run can read, leaves as it stands, and with a Cargo target directory of
    its own.
    Both reruns run the head's `reproduce-test.py` and `select-tests.py` from
-   copies under `<work>/proof/scripts/`, outside the tree a patch changes,
-   and the run asks the helper, which `python3` loads from the bytes the run
-   read once when it made the copies, for the verdict texts of exits 0 and 1
-   in its `RESULTS` and whether its `reported` counts each rerun's last line
-   beside its exit. A selector the helper loads by its path through Python's
-   source file loader, as the repository's helper does, comes from those
-   bytes too; a helper that reads its selector another way reads the copy as
-   it stands. Each rerun starts the copy of the helper by its name. Each
-   rerun and each of those questions starts the first `python3` on `PATH`; a
-   run in which no patch applies starts none. The
+   copies under `<work>/proof/scripts/`, outside the tree a patch changes.
+   Each rerun starts the copy of the helper by its name with the first
+   `python3` on `PATH`; a run in which no patch applies starts none. The
    run first reruns on the head the proof of each plant whose patch applies,
    then applies each such plant there in turn, reruns its proof and resets
    the tree. A rerun counts when the tree still holds a regular `Cargo.lock`
-   of the run's bytes after it and its exit of 0 or 1 stands beside the
-   verdict line the helper prints last for that exit, `not reproduced` or
-   `reproduced`. A plant whose proof's reruns both count, and do not exit 0
+   of the run's bytes after it and the last line it prints opens with the
+   verdict text this tool holds for its exit of 0 or 1, `not reproduced` or
+   `reproduced`, whatever text the head's helper gives that exit. A plant
+   whose proof's reruns both count, and do not exit 0
    on the head and 1 on the plant, is `not live`: `n` does not count it. Any
    other ending leaves the plant with no verdict: a build failure (3), a
    crash (4), a watchdog expiry (6), a rejected test ID (2), an exit of 0 or
@@ -84,7 +78,7 @@ head under `<work>/plants/<id>/` with Git hooks disabled, it:
    left without the run's `Cargo.lock` gets the no verdict of a patch that
    changes it, and its own rerun is skipped. A build failure on the head
    gives every proof of the same target not yet rerun there that reason. A setup of the proof's
-   worktree or of the helper's check that fails, an apply or a reset there
+   worktree or of the helper's copies that fails, an apply or a reset there
    that fails, or a rerun whose check finds the `Cargo.lock` changed, leaves that plant
    and every later one with no verdict; a `Cargo.lock` that already stands in
    the worktree and is no regular file of the run's bytes that the run can
@@ -238,8 +232,7 @@ list, and exits 128 plus the signal number without a score. A signal that
 lands once the run has begun to write its score ends nothing: the run
 finishes with its score and its own exit. A signal the run inherited as
 ignored stays ignored. A Git command that runs when the signal arrives gets
-SIGKILL and a wait of at most 10 s; a worktree add, a child's start, the
-question to the head's copy of `reproduce-test.py` for its verdict check,
+SIGKILL and a wait of at most 10 s; a worktree add, a child's start,
 the removals of the proof's worktree and of an
 archive's target directory, and the cleanup each run whole first. A progress
 line waits until standard error reports room, and a signal ends that wait

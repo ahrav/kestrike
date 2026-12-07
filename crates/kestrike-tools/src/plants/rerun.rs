@@ -1,7 +1,3 @@
-//! A proof rerun judged from values: whether the proof's worktree still holds the run's `Cargo.lock`, the
-//! helper's exit code and output, and the verdict of the head's staged helper, which the caller asks for
-//! the exit and the last line alone.
-
 use std::path::Path;
 
 use super::verdict::{Kind, NoVerdict};
@@ -20,27 +16,25 @@ pub struct Rerun<'a> {
     pub out: &'a str,
 }
 
-/// What the head's staged helper says of a rerun's exit and last line: it counts them as a reported
-/// result, or it does not, with the verdict line it prints for that exit.
+/// What the caller's verdict check says of a rerun's exit and last line: it counts them as a reported
+/// result, or it does not, with the verdict text of that exit.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HelperVerdict {
     Counted,
     Uncounted { expected: Text },
 }
 
-/// `judge_rerun` returns the rerun's exit, 0 or 1, once its tree holds the run's `Cargo.lock` and the
-/// helper counts its last line beside that exit. `ask` is given the exit and the last line of the output
-/// with Python's whitespace stripped, or the empty text, and is called for an exit of 0 or 1 alone; its
-/// caller composes the no verdict of a helper that cannot give its verdict.
+/// `judge_rerun` returns the rerun's exit, 0 or 1, once its tree holds the run's `Cargo.lock` and `ask`
+/// counts its last line beside that exit. For exit 0 or 1, `judge_rerun` passes `ask` the exit and the
+/// last output line with Python's whitespace stripped, or empty text if the output has no lines.
 ///
 /// # Errors
 ///
 /// In this order: a tree without the run's lockfile ([`Kind::Relocked`]); exit 3 ([`Kind::Unbuilt`]);
-/// any remaining exit below 0 or above 1; an `Err` from `ask`, whose reason becomes a [`Kind::Plain`]
-/// no verdict; and a verdict the helper leaves uncounted.
+/// any remaining exit below 0 or above 1; and a verdict `ask` leaves uncounted.
 pub fn judge_rerun(
     rerun: &Rerun<'_>,
-    ask: impl FnOnce(i32, &Text) -> Result<HelperVerdict, Text>,
+    ask: impl FnOnce(i32, &Text) -> HelperVerdict,
 ) -> Result<u8, NoVerdict> {
     let (proof, code) = (rerun.proof, rerun.code);
     let (log, kept) = (rerun.log, rerun.kept);
@@ -88,7 +82,7 @@ pub fn judge_rerun(
         }
     };
     let lines = Text::from(rerun.out).strip().splitlines();
-    let verdict = ask(code, lines.last().unwrap_or(&Text::new())).map_err(NoVerdict::plain)?;
+    let verdict = ask(code, lines.last().unwrap_or(&Text::new()));
     if let HelperVerdict::Uncounted { expected } = verdict {
         return Err(NoVerdict::plain(text!(
             "the rerun of the proof ",

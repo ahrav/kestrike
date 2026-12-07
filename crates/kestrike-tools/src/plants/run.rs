@@ -39,21 +39,10 @@ pub struct Run<'a> {
     /// The head's committer date in strict ISO 8601.
     pub(super) date: String,
     trees: Vec<PathBuf>,
-    /// The judge of the proof's reruns, once the proof's setup stands.
-    pub(super) judge: Option<Judge>,
     pub(super) on_head: Vec<((Text, Text), Result<u8, NoVerdict>)>,
     pub(super) proof_tree: Option<PathBuf>,
     pub(super) proof_failure: Option<NoVerdict>,
     pub(super) base: Option<Result<(PathBuf, Pins), NoVerdict>>,
-}
-
-/// The staged helper as the proof's setup left it: the source of the helper and the source of the
-/// selector it loads, each as read once, which every question loads, and the helper's verdict texts
-/// of exits 0 and 1.
-pub(super) struct Judge {
-    pub(super) helper: Vec<u8>,
-    pub(super) selector: Vec<u8>,
-    pub(super) results: [Text; 2],
 }
 
 /// Why [`Run::add_tree`] added no worktree: the step's ending, or a failure before Git answered,
@@ -203,7 +192,6 @@ impl<'a> Run<'a> {
             interrupt,
             date: crate::text::strip_str(&shown.stdout).to_owned(),
             trees: Vec::new(),
-            judge: None,
             on_head: Vec::new(),
             proof_tree: None,
             proof_failure: None,
