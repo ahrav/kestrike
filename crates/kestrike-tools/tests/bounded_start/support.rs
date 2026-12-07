@@ -169,6 +169,33 @@ pub(super) const PIDFD_REFUSED: &str = "pidfd-refused";
 
 pub(super) const WAIT_REFUSED: &str = "pidfd-wait-refused";
 
+pub(super) const DESCRIPTORS_SPENT: &str = "descriptors-spent";
+
+/// `spent` lowers the soft limit of open descriptors to at most 64 and opens the null device until
+/// an open fails with `EMFILE`, so the next open of a descriptor by this process fails with
+/// `EMFILE` while the returned files stay open.
+fn spent() -> Vec<File> {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `limit` is a valid `rlimit`, which `getrlimit` writes during the call alone.
+    let read = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) };
+    assert_eq!(read, 0, "{}", io::Error::last_os_error());
+    limit.rlim_cur = limit.rlim_cur.min(64);
+    // SAFETY: `limit` is a valid `rlimit`, which `setrlimit` reads during the call alone.
+    let set = unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) };
+    assert_eq!(set, 0, "{}", io::Error::last_os_error());
+    let mut held = Vec::new();
+    loop {
+        match File::open("/dev/null") {
+            Ok(file) => held.push(file),
+            Err(error) if error.raw_os_error() == Some(libc::EMFILE) => return held,
+            Err(error) => panic!("the null device opens: {error}"),
+        }
+    }
+}
+
 /// The supervisor runs [`start`] in a separate test process, so only the supervisor's descendants
 /// inherit the start's pipes.
 pub(super) struct Isolated {
@@ -399,6 +426,7 @@ fn a_started_role_supervises_the_start_its_request_names() {
         refused(libc::SYS_waitid, true);
     }
     let stdin = io::stdin();
+    let spent = settings.contains(&DESCRIPTORS_SPENT).then(spent);
     let begun = Instant::now();
     let ended = start(
         &program,
@@ -408,6 +436,7 @@ fn a_started_role_supervises_the_start_its_request_names() {
         &interrupt,
     );
     let elapsed = begun.elapsed().as_millis().to_string();
+    drop(spent);
     assert_childless();
     let (kind, reason, stdout, stderr) = match ended {
         Ended::Clean {

@@ -582,15 +582,17 @@ The ends:
   ahead of the start (`took signal <n>`); a host that refuses `pidfd_open` on the supervisor's own
   id, or that lets the open through and refuses through that descriptor the wait the group stop
   makes first (`waitid` with `WEXITED | WNOWAIT | WNOHANG`, whose answer `ECHILD` shows the
-  host's support), where the group stop could signal nothing (where the host answers the open
-  with a lack of descriptors or of memory, the start goes on and the stop signals the leader by
-  its id); a start that failed, as for a
+  host's support), where the group stop could signal nothing; a probe whose open fails refuses
+  with the open's error, whatever the error; a start that failed, as for a
   program path that names no file; a standard input that polls readable ahead of the start, as the
   null device, a
   pipe at its end, a pipe that holds a byte and a closed descriptor 0, which the Rust runtime opens on
   the null device, do. The look at standard input and at the signal record comes last, behind the
   probe and the command's preparation and directly ahead of the spawn, and bounds the refusal
-  with no start: a close, a byte or a signal behind it stops the tool at the wait's first turn.
+  with no start: a close, a byte or a signal behind it stops the tool at the wait's first turn,
+  except where the spawn itself returns behind the limit: the wait then returns at the limit
+  before it looks at standard input, and the line names the limit, or a signal, which the end
+  reads from the signal record itself.
 
 Between two readings of the leader's state, at most 20 ms apart, the supervisor waits in `poll` on
 both pipes and its standard input, reads each pipe as its bytes arrive, up to 32 reads of a pipe
@@ -598,7 +600,9 @@ between two looks at its standard input and its signal record, and returns to th
 when a pipe reaches its end or the clock reads the limit. Behind the leader's exit, a pipe whose
 read end does not report `POLLHUP` still has a writer, which ends the start as a held stream; a pipe
 that reports it is read to its end, and a read of it that returns `WouldBlock` while it is open and
-empty shows a writer that reopened it, which ends the start as a held stream too. The limit, the
+empty shows a writer that reopened it, which ends the start as a held stream too, unless the same
+watch records a cut (the requester's close or byte, or the other stream's bound), whose reason
+stands. The limit, the
 requester's end and a signal take effect once
 the spawn has returned: the time the kernel takes to start the program counts toward the limit and
 is watched by nothing.

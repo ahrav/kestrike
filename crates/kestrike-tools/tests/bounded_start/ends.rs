@@ -9,7 +9,9 @@ use std::time::Duration;
 
 use kestrike_tools::bounded_start::{Ended, REAP, REFUSED, report};
 
-use super::support::{Holders, Isolated, PIDFD_REFUSED, SIGNALLED, Scratch, WAIT_REFUSED, started};
+use super::support::{
+    DESCRIPTORS_SPENT, Holders, Isolated, PIDFD_REFUSED, SIGNALLED, Scratch, WAIT_REFUSED, started,
+};
 
 /// The opening of a stand-in whose first argument names the holders' FIFO and whose second names a
 /// FIFO of its own: a descendant with both output streams on the null device writes the holders'
@@ -77,17 +79,20 @@ fn reported(ended: Ended) -> (u8, Vec<u8>, Vec<u8>) {
     (code, stdout, stderr)
 }
 
-/// The start returns no sooner than its limit and within the limit, the reap's bound and a
-/// working allowance of 20 seconds for a loaded host.
+/// The start returns after at least [`LONG`] seconds and before `LONG` seconds plus `REAP` plus 20
+/// seconds for host load. The test waits for the descendant's byte before checking the stop reason
+/// and elapsed time.
 #[test]
 fn a_descendant_that_outlives_its_leader_ends_with_the_leader_s_group_at_the_limit() {
     let mut staged = Staged::new();
-    let mut isolated = staged.isolated(STALL, &[], 2, 4096, Stdio::piped());
+    let mut isolated = staged.isolated(STALL, &[], LONG, 4096, Stdio::piped());
     let input = isolated.input();
+    assert!(staged.holders.started(), "the leader's group runs");
     let (ended, elapsed) = isolated.timed();
     drop(input);
-    assert_eq!(ended, stopped("the limit of 2 seconds passed"));
-    let limit = Duration::from_secs(2);
+    let reason = format!("the limit of {LONG} seconds passed");
+    assert_eq!(ended, stopped(&reason));
+    let limit = Duration::from_secs(LONG);
     assert!(
         elapsed >= limit && elapsed < limit + REAP + Duration::from_secs(20),
         "the start took {elapsed:?}"
@@ -476,8 +481,10 @@ fn the_started_process_leads_a_session_with_descriptors_0_1_and_2_alone_and_the_
 /// The stand-in is the start's direct child and writes its marker as its first command. The rows
 /// differ from the control's in the role's settings: a signal its record holds ahead of the start;
 /// a filter that fails `pidfd_open`, which the group stop needs; a filter that lets the open
-/// through and fails `waitid` on a process descriptor, the stop's first wait; and the signal with
-/// the first filter, where the probe's refusal stands ahead of the last look at the signal record.
+/// through and fails `waitid` on a process descriptor, the stop's first wait; a soft limit of
+/// descriptors that the role's open files fill, so the probe's open fails with `EMFILE`; and the
+/// signal with the first filter, where the probe's refusal stands ahead of the last look at the
+/// signal record.
 #[test]
 fn a_recorded_signal_or_a_refused_process_descriptor_starts_no_stand_in() {
     let scratch = Scratch::new();
@@ -489,11 +496,15 @@ fn a_recorded_signal_or_a_refused_process_descriptor_starts_no_stand_in() {
     let wait = format!(
         "waitid on a process descriptor failed, so no stop could signal the tool: {refused}"
     );
-    let rows: [(&str, &[&str], Option<String>); 5] = [
+    let full = io::Error::from_raw_os_error(libc::EMFILE);
+    let full =
+        format!("a process descriptor cannot be opened, so no stop could signal the tool: {full}");
+    let rows: [(&str, &[&str], Option<String>); 6] = [
         ("control", &[], None),
         ("signalled", &[SIGNALLED], Some("took signal 15".to_owned())),
         ("refused", &[PIDFD_REFUSED], Some(descriptor.clone())),
         ("wait-refused", &[WAIT_REFUSED], Some(wait)),
+        ("spent", &[DESCRIPTORS_SPENT], Some(full)),
         (
             "signalled-and-refused",
             &[SIGNALLED, PIDFD_REFUSED],

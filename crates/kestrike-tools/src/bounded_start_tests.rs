@@ -304,8 +304,8 @@ fn a_turn_reads_bytes_as_they_arrive_until_the_pipe_s_end() {
     assert_eq!(capture.read[0], b"abc");
 }
 
-/// The holder closes the write end at 5 seconds at the latest, which bounds a drain that reads on
-/// while the pipe stays open.
+/// The holder closes the write end once the drain returned or at 120 seconds, so a drain that reads
+/// on while the pipe stays open returns at that bound.
 #[test]
 fn a_read_that_blocks_on_an_open_pipe_behind_the_exit_is_the_held_stream_end() {
     for (at, name) in NAMES.into_iter().enumerate() {
@@ -313,7 +313,7 @@ fn a_read_that_blocks_on_an_open_pipe_behind_the_exit_is_the_held_stream_end() {
         let (reader, writer) = io::pipe().expect("the tool's pipe is made");
         let (returned, closes) = std::sync::mpsc::channel::<()>();
         let holder = std::thread::spawn(move || {
-            let _ = closes.recv_timeout(Duration::from_secs(5));
+            let _ = closes.recv_timeout(Duration::from_secs(120));
             drop(writer);
         });
         let mut capture = Capture::reserved(16, requester.as_fd()).expect("the capture reserves");

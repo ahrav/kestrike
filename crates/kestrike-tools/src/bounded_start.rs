@@ -160,7 +160,9 @@ impl Cut {
 /// command that cannot be prepared, and then, in [`spawned`] directly ahead of the spawn, a
 /// `requester` that polls readable, as at its end or on the null device, and a signal that
 /// `interrupt` records. That last look bounds the refusal with no start: a close of `requester` or
-/// a signal behind it stops the tool at the wait's first turn. `start` measures the limit from the
+/// a signal behind it stops the tool at the wait's first turn. Where the spawn returns after the
+/// cutoff, the wait observes the expired cutoff before checking `requester`, and the reason names
+/// the limit, or a signal, which the end reads from `interrupt`. `start` measures the limit from the
 /// monotonic clock reading after the SIGCHLD check and before the capture's reservation.
 /// [`process::leader_left_by`] waits for the leader until the cutoff and waits at most [`POLL`]
 /// between two checks of the leader, beside the reads of a watch; between leader checks, the wait
@@ -231,9 +233,8 @@ pub fn start(
 /// `WEXITED | WNOWAIT | WNOHANG`, which reaps nothing. `ECHILD`, the answer that this process is
 /// no child of itself, shows the host's support. `stoppable` retries `waitid` on `EINTR`, up to
 /// [`TRIES`] attempts, and returns a refusal naming the wait and its last error where every
-/// attempt returns `EINTR` or `waitid` fails with an error other than `ECHILD` or `EINTR`. If
-/// `pidfd_open` fails with `EMFILE`, `ENFILE` or `ENOMEM`, `stoppable` returns `Ok(())`, because
-/// [`process::stop_group`] can then signal the leader by its id.
+/// attempt returns `EINTR` or `waitid` fails with an error other than `ECHILD` or `EINTR`. A failed
+/// `pidfd_open` makes `stoppable` return a refusal naming the error.
 fn stoppable() -> Result<(), String> {
     const ZERO: libc::c_long = 0;
     let unopened = |error| {
@@ -247,11 +248,7 @@ fn stoppable() -> Result<(), String> {
     // passes six `c_long` words, the number musl's `syscall` reads.
     let opened = unsafe { libc::syscall(libc::SYS_pidfd_open, own, ZERO, ZERO, ZERO, ZERO, ZERO) };
     if opened < 0 {
-        let error = io::Error::last_os_error();
-        return match error.raw_os_error() {
-            Some(libc::EMFILE | libc::ENFILE | libc::ENOMEM) => Ok(()),
-            _ => Err(unopened(error)),
-        };
+        return Err(unopened(io::Error::last_os_error()));
     }
     let fd = libc::c_int::try_from(opened).map_err(|_| invalid(io::ErrorKind::InvalidData))?;
     // SAFETY: `fd` is the descriptor that `pidfd_open` returned, and the `OwnedFd` alone owns it.
