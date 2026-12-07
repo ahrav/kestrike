@@ -84,12 +84,14 @@ fn a_word_outside_the_five_commands_exits_2() {
         "{stderr}"
     );
     assert!(stderr.starts_with("usage: judge-genmc [-h] "), "{stderr}");
-    assert!(
-        stderr.contains(
-            "\njudge-genmc: error: argument command: invalid choice: 'nonesuch' (choose from "
-        ),
-        "{stderr}"
-    );
+    let fault = "\njudge-genmc: error: argument command: invalid choice: 'nonesuch' (choose from ";
+    let choices = stderr
+        .split_once(fault)
+        .map(|(_, choices)| choices)
+        .unwrap_or_else(|| panic!("{stderr}"));
+    for word in ["options", "cases", "identity", "config", "judge"] {
+        assert!(choices.contains(&format!("'{word}'")), "{stderr}");
+    }
     let control = ran(&["cases", "--profile", "pr"]);
     assert_eq!(
         (control.status.code(), control.stderr.len()),
