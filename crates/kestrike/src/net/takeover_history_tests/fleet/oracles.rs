@@ -1620,8 +1620,8 @@ enum Held {
 /// `fleet::BOOT_INVALIDATE`). [`Held::Booted`] holds that and one booted row ([`DegradedLog::booted`]) for each
 /// zone of the shape, each a zone the loops' log holds booted (`ReconLog::booted`) and logged by an actuated tick
 /// of that zone's loops ([`of_loop`]) in its round (`DegradedLog::ticks`): a loop logs its zone booted inside an
-/// actuation, and [`unplanned`] fails a tick that did not actuate only where it holds a step. [`Held::Reserved`]
-/// holds from the first tick of
+/// actuation, and [`unplanned`] fails a tick that did not actuate only where it holds a step or a refused `End`.
+/// [`Held::Reserved`] holds from the first tick of
 /// a zone's loop, in run order, whose plan reserved a replacement, which is also the run's first tick whose requests
 /// hold a write of its zone's census: the replacement's reservation is the loops' first census write.
 /// [`Held::AttachRecorded`] holds from the first tick of the stuck cell's zone loop whose plan holds the recorded
@@ -1926,17 +1926,18 @@ fn unscripted_window(report: &super::Report) -> Option<Verdict> {
 }
 
 /// The failure of a run whose logged ticks and whose outcome rows (`ReconLog::outcomes`) are not two records of the
-/// same actuations. A tick logs the steps of the plan its survey made and, behind them, the `End`s that plan
+/// same actuations. A tick logs the steps of the plan its survey made and, apart from them, the `End`s that plan
 /// refused (`Plan::refused`), and a row is one outcome the actuation of that plan returned, under the tick's round
 /// and actor; `ZoneLoop::actuate` returns one outcome for each planned step, in plan order, then one for each
-/// refused `End`, and none for a survey it does not actuate. A refused `End` is logged as an `End` step, so it
-/// takes that step's row of the step table though its actuation sends no request. So, in order: a tick that did not actuate holds
-/// no step; every row stands at the round and actor of a tick; the steps of the ticks of one round and actor, in log
-/// order, are the kinds and shards of that round's and actor's rows, in log order, which leaves a tick that did not
-/// actuate no row and a tick logged twice no rows for its second copy; and the log's reservations and census
-/// releases are its `Reserve` and `Release` rows that advanced, since only an advanced step made or observed its
-/// effect. A tick's request bound grants each of its steps a row of the step table ([`span_verdict`]), so a step
-/// that no outcome bears out, of any kind, fails here.
+/// refused `End`, and none for a survey it does not actuate. So, in order: a tick that did not actuate holds no
+/// step and no refused `End`; every row stands at the round and actor of a tick; the steps of the ticks of one
+/// round and actor, each tick's followed by its refused `End`s, in log order, are the kinds and shards of that
+/// round's and actor's rows, in log order, which leaves a tick that did not actuate no row and a tick logged twice
+/// no rows for its second copy; and the log's reservations and census releases are its `Reserve` and `Release`
+/// rows that advanced, since only an advanced step made or observed its effect. A tick's request bound grants each
+/// of its steps a row of the step table ([`span_verdict`]), so a step that no outcome bears out, of any kind, fails
+/// here. A refused `End` is no step: its actuation sends no request, the bound grants it none, and a control-plane
+/// outage's contract (`plane_verdict`) reads it as no repair.
 pub(super) fn unplanned(report: &super::Report) -> Option<Verdict> {
     use super::degraded::Kind;
     type Stepped = BTreeMap<(u64, u32), Vec<(Kind, u32)>>;
@@ -1945,12 +1946,14 @@ pub(super) fn unplanned(report: &super::Report) -> Option<Verdict> {
     let mut planned = Stepped::new();
     for tick in &report.degraded.ticks {
         let at = (tick.round, tick.actor);
-        if !tick.actuated && !tick.steps.is_empty() {
-            let idle = format!("{}: did not actuate and holds {:?}", place(at), tick.steps);
+        let logged = || tick.steps.iter().chain(&tick.refused).copied();
+        if !tick.actuated && logged().next().is_some() {
+            let held: Vec<_> = logged().collect();
+            let idle = format!("{}: did not actuate and holds {held:?}", place(at));
             return Some(fail(UNPLANNED, idle));
         }
         let steps = planned.entry(at).or_default();
-        steps.extend(tick.steps.iter().copied());
+        steps.extend(logged());
     }
     let mut returned = Stepped::new();
     for row in &recon.outcomes {
@@ -2008,8 +2011,9 @@ fn stray_tick(report: &super::Report) -> Option<Verdict> {
 /// surveys at most once a round and the fleet logs one tick a survey, so every judgment of the ticks reads a tick as
 /// its reconciler's one tick of its round. The request bounds allow each tick its own survey's reads and fail two
 /// ticks of one period only where a span of a window holds one of them ([`crowded`]), and [`unplanned`] compares the
-/// steps the ticks hold. A second tick of its round that holds no step, in a round no span reaches, as one past the
-/// first recovery window is, changes nothing either of them reads, and fails here. A tick is a reconciler's under
+/// steps and the refused `End`s the ticks hold with the outcome rows. A second tick of its round that holds no step
+/// and no refused `End`, in a round no span reaches, as one past the first recovery window is, changes nothing
+/// either of them reads, and fails here. A tick is a reconciler's under
 /// the actor of a reconciler the shape runs ([`loop_zone`]), and the rule counts those ticks: [`stray_tick`], read
 /// ahead of it on both paths of [`degraded`], fails a row under another actor.
 fn twice_ticked(report: &super::Report) -> Option<Verdict> {
@@ -2064,7 +2068,8 @@ type Listing = (u8, Option<crate::failover::records::VolumeId>);
 /// that log fails [`PLANE_CALL`]; a call the outage failed, or an attach, detach or replacement step in the plan
 /// of a tick of the zone's loop inside the outage, fails [`PLANE_ATTEMPT`]; any other step of such a plan but the
 /// release of a census slot fails [`PLANE_REPAIR`], since a reservation, a recorded attach, a designation and an
-/// attach end each act on a host's loss or readiness, which the loop reads from the instance listing; a tick of
+/// attach end each act on a host's loss or readiness, which the loop reads from the instance listing, while an
+/// `End` such a plan refused (`Tick::refused`) is no step of it and ran nothing; a tick of
 /// the outage whose status read
 /// its instance or its volume listing complete, or a tick with no status, fails [`PLANE_STATUS`]; more instance
 /// listings or more volume listings than the outage's loop ticks, or more attachment listings of one volume than
@@ -2473,8 +2478,9 @@ fn window_verdict(
 /// episode's logged firing, or that fired or healed past the run's end or outside its drawn round's span, by
 /// [`UNFIRED`] ([`unscripted_window`], [`window_fired_by_trigger`]), or a drawn-cycles one that holds no first
 /// recovery window, by [`UNCOUNTED`] ([`unscripted_window`]); the stuck-enrollment
-/// scenario's host window (`enroll_verdict`); ticks of one round and actor whose steps, in log order, are not that
-/// round's and actor's outcome rows, an outcome row outside a tick, or a count of reservations or census releases
+/// scenario's host window (`enroll_verdict`); ticks of one round and actor whose steps, each tick's followed by its
+/// refused `End`s, in log order, are not that round's and actor's outcome rows, a tick that did not actuate and
+/// holds a step or a refused `End`, an outcome row outside a tick, or a count of reservations or census releases
 /// other than the rows that advanced, by [`UNPLANNED`] ([`unplanned`]); behind those judgments, a tick under an
 /// actor that is no reconciler's of the shape, or that names another zone than its reconciler's, by [`STRAY_TICK`]
 /// ([`stray_tick`]), then a second tick of one round and reconciler, by [`TICKED_TWICE`] ([`twice_ticked`]); and a
@@ -2490,8 +2496,9 @@ fn window_verdict(
 /// against its root's drawn rounds ([`unscripted_plane`], [`unscripted_window`]), [`UNPLANNED`] over its ticks and
 /// its outcome rows, the two tick rules, and [`UNRECOVERED`] and [`UNEXCUSED`] over its unserved shards. A run of
 /// another scenario with no window that logs ticks is read against [`STRAY_TICK`] and [`TICKED_TWICE`] alone: its
-/// ticks' steps are not read by [`UNPLANNED`], and its unserved shards are read by neither [`UNRECOVERED`] nor
-/// [`UNEXCUSED`] here. F5 judges those shards, by the same reading of the two blockers ([`settled`]).
+/// ticks' steps and refused `End`s are not read by [`UNPLANNED`], and its unserved shards are read by neither
+/// [`UNRECOVERED`] nor [`UNEXCUSED`] here. F5 judges those shards, by the same reading of the two blockers
+/// ([`settled`]).
 pub(crate) fn degraded(report: &super::Report) -> Option<Verdict> {
     if let Some(failed) = ranged(report).or_else(|| unclosed(report)) {
         return Some(failed);
