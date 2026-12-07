@@ -644,7 +644,7 @@ pub(crate) fn ended(outcome: &Object, places: &Places) -> Ended {
 }
 
 /// `edited` applies the recorded edits, which rename the program in the recorded usage text.
-fn edited(text: &[u8]) -> Vec<u8> {
+pub(crate) fn edited(text: &[u8]) -> Vec<u8> {
     let mut text = String::from_utf8(text.to_vec()).expect("a usage text is UTF-8");
     for edit in items(at(members(at(&RECORDED, "recorded")), "edits")) {
         let pair = items(edit);

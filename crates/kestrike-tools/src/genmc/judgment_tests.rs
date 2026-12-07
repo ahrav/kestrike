@@ -1465,6 +1465,7 @@ fn a_positive_case_s_graph_is_never_read_and_a_violation_s_is_released() {
         toolchain: toolchain.as_os_str(),
         evidence: evidence.as_os_str(),
         environ: &environ,
+        site: crate::genmc::evidence::Site::Lane,
     };
     let found = Evidence::new(lane.evidence).expect("the evidence lists");
     let ended = derive(&lane, &found).expect("the judgment ends");
