@@ -8429,13 +8429,14 @@ const DRAWN_INTO: &str = "KESTRIKE_CELL_TEST_DRAWN_INTO";
 
 #[test]
 fn clean_stops_of_two_processes_draw_nonces_that_differ_and_are_not_zero() {
-    use crate::exact_child::{ExactChild, credited, entered, report};
+    use crate::exact_child::{ExactChild, credited, entered, is_child, report};
     let case = concat!(
         "storage::device::spdk::hardware_tests::cell::owner_tests::",
         "clean_stops_of_two_processes_draw_nonces_that_differ_and_are_not_zero",
     );
     let quiet = super::binding::spawn_quiet();
-    if let Some(into) = std::env::var_os(DRAWN_INTO) {
+    if is_child(case) {
+        let into = std::env::var_os(DRAWN_INTO).unwrap();
         report(&entered(case));
         let scratch = Scratch::new();
         let arena = shape().arena(TestPlatform::heap(4096));
@@ -8459,6 +8460,27 @@ fn clean_stops_of_two_processes_draw_nonces_that_differ_and_are_not_zero() {
         assert_eq!(nonce.len(), 32, "{nonce}");
         assert_ne!(u128::from_str_radix(nonce, 16), Ok(0), "{nonce}");
     }
+}
+
+#[test]
+fn the_draw_case_compares_two_processes_where_its_runner_inherits_the_variable() {
+    use crate::exact_child::{ExactChild, credited, entered, is_child, report};
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::cell::owner_tests::",
+        "the_draw_case_compares_two_processes_where_its_runner_inherits_the_variable",
+    );
+    if is_child(case) {
+        report(&entered(case));
+        return clean_stops_of_two_processes_draw_nonces_that_differ_and_are_not_zero();
+    }
+    assert_eq!(super::tools::children_awaited(), Ok(()));
+    let scratch = Scratch::new();
+    let inherited = scratch.path().join("inherited");
+    let child = ExactChild::spawn(case, &[(DRAWN_INTO, inherited.to_str().unwrap())]).unwrap();
+    let limit = std::time::Instant::now() + std::time::Duration::from_secs(150);
+    let (ended, told) = child.finish_observed(limit);
+    assert!(credited(case, &ended), "{ended:?}: {told:?}");
+    assert!(std::fs::symlink_metadata(&inherited).is_err());
 }
 
 #[test]
