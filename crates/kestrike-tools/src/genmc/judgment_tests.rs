@@ -1042,7 +1042,7 @@ fn complete_matching_runs_credit_every_case_of_the_checkouts_own_top() {
          'binary: rustc' 'commit-hash: {commit}' 'release: {release}' 'LLVM version: {llvm}'\n"
     );
     fs::remove_file(&compiler).expect("the placed compiler is removed");
-    file_at(&compiler, reported.as_bytes(), 0o700);
+    crate::fixtures::tests::script(&compiler, &reported);
     let Some(Value::Object(rustc)) = record.get_mut("rustc") else {
         panic!("the record holds its rustc");
     };
