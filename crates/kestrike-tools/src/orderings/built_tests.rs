@@ -700,6 +700,15 @@ fn a_path_whose_text_leaves_the_top_is_read_where_the_kernel_places_it() {
     assert_eq!(answer(&top, &top, "../side/dangling"), "fresh");
     written(&top.join("input.rs"), b"", built(0));
     assert_eq!(answer(&top, &top, "d/../../input.rs/"), "stale");
+    linked("../top/input.rs", &side.join("alias"));
+    assert_eq!(answer(&top, &top, "../side/alias/"), "stale");
+    let long = top.join(format!("{}.rs", "n".repeat(200)));
+    written(&long, b"", built(0));
+    let padding = 3_999_usize.saturating_sub(top.as_os_str().len()) / 2;
+    for dots in [0, 3, padding] {
+        let root = PathBuf::from(format!("{}{}", top.display(), "/.".repeat(dots)));
+        assert_eq!(answer(&root, &top, &spelled(&long)), "fresh", "{dots}");
+    }
     fs::create_dir(top.join("e")).expect("made");
     for at in 1..=5 {
         let next = match at {

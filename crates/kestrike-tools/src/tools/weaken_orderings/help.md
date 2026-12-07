@@ -689,8 +689,9 @@ inside the checkout. A path whose text leaves the checkout is inspected
 where its place, each link followed, stands under the place the top
 leads to; a place is what the C library's `realpath` gives. Where the
 path has no place, it is inspected where the longest leading part of
-the listed path that has a place, or the entry at which `check`'s
-reading of the path's links stopped, stands under the top's place,
+the listed path that has a place, or the directory of the entry at
+which `check`'s reading of the path's links stopped, stands under the
+top's place,
 itself or with the names behind it taken by name. A path that has a
 status, each link followed, and no place is inspected too. Such a path is also
 inspected where it passes a link whose own modification time is later
@@ -721,10 +722,12 @@ count, up to the 40 links the kernel follows for one path. `check`
 learns the links from the kernel: it asks the status of each leading
 part of the path as listed, from the first name to the whole path,
 without following that part's last name, and reads a link's target in
-the link's place, from the link's directory, so the kernel resolves
-every name,
-each `..` among them. A relative path is asked from the top as its
-caller gave it, and so is an absolute path spelled under that top; every
+the link's place, from the link's directory, so `check` asks the
+kernel for every name it can spell,
+each `..` among them; a link of procfs whose target text is no path is
+one the kernel follows and `check` cannot. A relative path is asked from the top as its
+caller gave it, and an absolute path spelled under that top from its own
+leading part as the record spells it; every
 other absolute path and an absolute link target are asked from `/`. A
 link in the top's own path is therefore the caller's and is not held
 behind a path listed under the top, and it is held where an absolute

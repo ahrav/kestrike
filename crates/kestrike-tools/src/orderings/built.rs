@@ -69,7 +69,7 @@ pub enum Refusal {
     /// message names the file as the caller gave it.
     Unreadable(Text),
     /// A listed path whose text starts with the crate's source directory leaves the checkout, or
-    /// its walk cannot be followed to a place under the checkout.
+    /// [`reached`], which takes each `..` by name, cannot follow it to a place under the checkout.
     Outside(Outside),
 }
 
@@ -102,14 +102,16 @@ impl Record {
     /// inspected where the lexical normal form of `root.join(path)` lies inside `root`, where
     /// `Walk::held` is set, or where [`placed`] returns `true`: `fs::canonicalize` of the path as
     /// listed first determines whether the canonical path starts with `top`. If canonicalization
-    /// fails, [`placed`] checks prefixes of the listed path, then prefixes of the walk's stop.
+    /// fails, [`placed`] returns `true` for a path that `fs::metadata` gives a status, and else
+    /// checks prefixes of the listed path, then prefixes of the walk's stop.
     /// Each check accepts a canonical prefix under `top` or a joined remainder that [`topped`]
     /// places under `top`. For an
     /// inspected path, the record is stale if the
     /// status as listed fails, names no regular file or is newer than the record, if [`reached`]
     /// reports that an inspection error stopped its walk, if `Walk::stale` is true, or if
     /// `fs::canonicalize(root)` fails. `Record::read` passes [`walked`] a relative path as listed
-    /// and strips the absolute `root` prefix from an absolute path when that prefix matches. It
+    /// from `root`, and an absolute path whose leading components match the absolute form of
+    /// `root` from that leading part as the record spells it. It
     /// treats an empty `root` as `.` for [`walked`], for the lexical normal form and for
     /// `fs::canonicalize`.
     ///
@@ -121,7 +123,8 @@ impl Record {
     /// the place of `CRATE`, a stale one with no such path and none whose text starts with that
     /// directory. `Record::read` returns [`Refusal::Outside`] for a listed path whose text starts
     /// with the crate's source directory and that leaves `root`, by its `..` components where its
-    /// normal form climbs out and else through a link, or whose walk cannot be followed.
+    /// normal form climbs out and else through a link, or that [`reached`] cannot follow. A path
+    /// that [`reached`] follows and whose status the kernel then refuses makes the record stale.
     pub fn read(root: &Path, given: &Path) -> Result<Self, Refusal> {
         let refuse = |reason: &str| Refusal::Unreadable(text!(given, " ", reason));
         let failed = |error: &std::io::Error| refuse(&format!("cannot be read: {error}"));
@@ -163,10 +166,14 @@ impl Record {
             let at = root.join(&path);
             let homed = path.starts_with(&spelled);
             sourced |= homed;
-            let below = Path::new(&path);
-            let below = below.strip_prefix(&base).unwrap_or(below);
-            let walk = walked(given_top, below, &top, written);
-            let asked = given_top.join(below);
+            let listed = Path::new(&path);
+            let (start, below) = match listed.strip_prefix(&base) {
+                Ok(rest) => (listed.ancestors().nth(rest.components().count()), rest),
+                Err(_) => (None, listed),
+            };
+            let start = start.unwrap_or(given_top);
+            let walk = walked(start, below, &top, written);
+            let asked = start.join(below);
             let inside = || walk.held || placed(&top, &asked, &walk);
             if !homed && !topped(given_top, &asked) && !inside() {
                 continue;
