@@ -125,8 +125,10 @@ fn an_unwritable_verdict_stream_returns_120() {
             .arg(format!("exec ./runner check record a 1 {redirect}"));
         outcome(&run(cmd), 120, b"");
     }
-    let mut cmd = command(&dir.0, &["check", "record", "a", "1"]);
-    cmd.env("CHECK_BROKEN_PIPE", "yes");
-    outcome(&run(cmd), 120, b"");
+    for (condition, code) in [("CHECK_BROKEN_PIPE", 120), ("CHECK_CLOSED_STDOUT", 0)] {
+        let mut cmd = command(&dir.0, &["check", "record", "a", "1"]);
+        cmd.env(condition, "yes");
+        outcome(&run(cmd), code, b"");
+    }
     outcome(&run(command(&dir.0, &["check", "record", "a", "1"])), 0, b"the library's test process a (exit 0) peaked at 1 MiB resident, within its bound of 1 MiB\n");
 }

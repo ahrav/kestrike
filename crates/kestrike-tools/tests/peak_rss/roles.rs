@@ -53,6 +53,10 @@ fn runner() {
             );
         }
     }
+    if env::var_os("CHECK_CLOSED_STDOUT").is_some() {
+        // SAFETY: descriptor 1 belongs to this dedicated runner. The case observes its exit through wait.
+        assert_eq!(unsafe { libc::close(1) }, 0);
+    }
     if env::var_os("CHECK_BROKEN_PIPE").is_some() {
         use std::os::fd::AsRawFd;
         let (read, write) = std::io::pipe().unwrap();

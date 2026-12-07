@@ -105,6 +105,8 @@ pub fn verdict(
     )
 }
 
+/// A closed stdout discards the line and preserves its verdict. A write failure on an open
+/// stdout takes precedence over the verdict and returns 120.
 pub(super) fn check(
     record: &OsStr,
     name: &OsStr,

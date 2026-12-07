@@ -55,16 +55,9 @@ fn the_runner_defaults_a_fatal_signal_and_returns_its_number_plus_128_when_block
         cmd.current_dir(&dir.0)
             .env_clear()
             .env("PEAK_RSS_RECORD", "peak-rss.txt")
-            .args([
-                mode,
-                "./runner",
-                "run",
-                "/usr/bin/env",
-                "--default-signal=TERM",
-                "/bin/sh",
-                "-c",
-                "kill -TERM $$",
-            ]);
+            .args([mode, "./runner", "run"])
+            .args(["/usr/bin/env", "--default-signal=TERM"])
+            .args(["/bin/sh", "-c", "kill -TERM $$"]);
         let out = run(cmd);
         assert_eq!(
             (out.status.code(), out.status.signal()),
