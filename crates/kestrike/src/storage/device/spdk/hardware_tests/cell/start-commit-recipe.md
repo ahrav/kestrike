@@ -107,10 +107,14 @@ that block printed into the run's notes beside the executable's digest; the meas
 the digest and no count. A digest alone is no proof of the count.
 
 Each block also ends, ahead of its first build and beside its check of the measure variable, where its
-environment holds `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_BUILD_RUSTFLAGS`, a variable whose name starts
-with `CARGO_PROFILE_` or a variable `CARGO_TARGET_<TRIPLE>_RUSTFLAGS` for any target triple, and it names the
-variable. It reads the names of the two patterns from the list of exported names that `compgen -e` prints,
-and it ends with an error where that list cannot be read, so a failed listing never reads as an empty one.
+environment holds `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_BUILD_RUSTFLAGS`, `CARGO_INCREMENTAL`,
+`CARGO_BUILD_INCREMENTAL`, a variable whose name starts with `CARGO_PROFILE_` or a variable
+`CARGO_TARGET_<TRIPLE>_RUSTFLAGS` or `CARGO_TARGET_<TRIPLE>_LINKER` for any target triple, and it names the
+variable. Under either incremental variable Cargo adds `-C incremental` to the release compiler line, which
+still names one codegen unit once, and a target's linker variable names the program that links the measured
+executable. It reads the two incremental names and the names of the three patterns from the list of exported
+names that `compgen -e` prints, and it ends with an error where that list cannot be read, so a failed listing
+never reads as an empty one.
 It excepts the names it sets itself as command prefixes, whose
 prefix overrides an inherited value: in each block the lane's two, `CARGO_PROFILE_DEV_OPT_LEVEL` and
 `CARGO_PROFILE_DEV_DEBUG`, on its lane builds, and in the first block `CARGO_PROFILE_RELEASE_CODEGEN_UNITS` on
@@ -146,7 +150,8 @@ exported="$(compgen -e)" || { echo "the environment's names cannot be listed" >&
 while IFS= read -r name; do
   case "$name" in
     CARGO_PROFILE_DEV_OPT_LEVEL | CARGO_PROFILE_DEV_DEBUG | CARGO_PROFILE_RELEASE_CODEGEN_UNITS) ;;
-    CARGO_PROFILE_* | CARGO_TARGET_*_RUSTFLAGS) printf 'the environment sets %s\n' "$name" >&2; false ;;
+    CARGO_PROFILE_* | CARGO_TARGET_*_RUSTFLAGS | CARGO_TARGET_*_LINKER | CARGO_INCREMENTAL | CARGO_BUILD_INCREMENTAL)
+      printf 'the environment sets %s\n' "$name" >&2; false ;;
   esac
 done <<<"$exported"
 names="$(git rev-parse --local-env-vars)"
@@ -411,7 +416,8 @@ exported="$(compgen -e)" || { echo "the environment's names cannot be listed" >&
 while IFS= read -r name; do
   case "$name" in
     CARGO_PROFILE_DEV_OPT_LEVEL | CARGO_PROFILE_DEV_DEBUG) ;;
-    CARGO_PROFILE_* | CARGO_TARGET_*_RUSTFLAGS) printf 'the environment sets %s\n' "$name" >&2; false ;;
+    CARGO_PROFILE_* | CARGO_TARGET_*_RUSTFLAGS | CARGO_TARGET_*_LINKER | CARGO_INCREMENTAL | CARGO_BUILD_INCREMENTAL)
+      printf 'the environment sets %s\n' "$name" >&2; false ;;
   esac
 done <<<"$exported"
 names="$(git rev-parse --local-env-vars)"
@@ -645,8 +651,8 @@ says nothing of a run's staged files, which a later run or a caller may remove.
 ## What each step holds
 
 - Each block first ends where `KESTRIKE_MEASURE_INSTALL_RUN` stands in its environment, set or empty, so every
-  ordinary build of the block is made with the variable unset. It ends next where its environment holds an
-  ambient flag or profile variable that the section "The codegen units" names, and then where the environment sets a
+  ordinary build of the block is made with the variable unset. It ends next where its environment holds a
+  variable that the section "The codegen units" names as refused, and then where the environment sets a
   variable that `git rev-parse --local-env-vars` names, such as `GIT_DIR`, `GIT_WORK_TREE` or
   `GIT_INDEX_FILE`, and where `git rev-parse --show-toplevel` reads another directory than the block's own,
   read with `pwd -P`, so the commit the block captures and both of its reads are of the checkout it stands

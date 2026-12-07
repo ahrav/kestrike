@@ -986,7 +986,8 @@ const MEASURED_TAIL: &str = "  2>&1 | units)\"";
 const AMBIENT: &str = "for name in RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS; do";
 const NAMES: &str = r#"exported="$(compgen -e)" || { echo "the environment's names cannot be listed" >&2; false; }"#;
 const EXCEPTED: &str = "    CARGO_PROFILE_DEV_OPT_LEVEL | CARGO_PROFILE_DEV_DEBUG";
-const PATTERNS: &str = r#"    CARGO_PROFILE_* | CARGO_TARGET_*_RUSTFLAGS) printf 'the environment sets %s\n' "$name" >&2; false ;;"#;
+const PATTERNS: &str = "    CARGO_PROFILE_* | CARGO_TARGET_*_RUSTFLAGS | CARGO_TARGET_*_LINKER | CARGO_INCREMENTAL | CARGO_BUILD_INCREMENTAL)";
+const REFUSED: &str = r#"      printf 'the environment sets %s\n' "$name" >&2; false ;;"#;
 const SCANNED: &str = r#"done <<<"$exported""#;
 const COUNTED: &str = r#"printf '%s  codegen-units=1\n' "${digest%% *}" >| "$counted""#;
 const PRINTED: &str = r#"printf '%s  codegen-units=1\n' "${counts%% *}""#;
@@ -1148,6 +1149,7 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         r#"  case "$name" in"#,
         &excepted,
         PATTERNS,
+        REFUSED,
         "  esac",
         SCANNED,
         r#"names="$(git rev-parse --local-env-vars)""#,
@@ -1522,6 +1524,26 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
             PATTERNS.replacen("CARGO_PROFILE_* | ", "", 1).as_str(),
             key,
         ),
+        (
+            PATTERNS,
+            PATTERNS
+                .replacen(" | CARGO_TARGET_*_LINKER", "", 1)
+                .as_str(),
+            key,
+        ),
+        (
+            PATTERNS,
+            PATTERNS.replacen(" | CARGO_INCREMENTAL", "", 1).as_str(),
+            key,
+        ),
+        (
+            PATTERNS,
+            PATTERNS
+                .replacen(" | CARGO_BUILD_INCREMENTAL", "", 1)
+                .as_str(),
+            key,
+        ),
+        (format!("{REFUSED}\n").as_str(), "      ;;\n", key),
         (NAMES, r#"exported="$(compgen -e)" || true"#, key),
         (SCANNED, "done <<<\"$(compgen -e)\"", key),
         (COUNTED, "", key),
@@ -1938,8 +1960,11 @@ fn ran(
             "RUSTFLAGS",
             "CARGO_ENCODED_RUSTFLAGS",
             "CARGO_BUILD_RUSTFLAGS",
+            "CARGO_INCREMENTAL",
+            "CARGO_BUILD_INCREMENTAL",
         ];
-        let targeted = inherited.starts_with("CARGO_TARGET_") && inherited.ends_with("_RUSTFLAGS");
+        let targeted = inherited.starts_with("CARGO_TARGET_")
+            && (inherited.ends_with("_RUSTFLAGS") || inherited.ends_with("_LINKER"));
         let ambient =
             inherited.starts_with("CARGO_PROFILE_") || targeted || flags.contains(&&*inherited);
         if inherited.starts_with("GIT_")
@@ -2241,14 +2266,17 @@ fn each_block_counts_the_measure_build_s_codegen_units_and_refuses_ambient_flags
             ("RUSTFLAGS", false),
             ("CARGO_ENCODED_RUSTFLAGS", false),
             ("CARGO_BUILD_RUSTFLAGS", false),
+            ("CARGO_INCREMENTAL", false),
+            ("CARGO_BUILD_INCREMENTAL", false),
             ("CARGO_PROFILE_RELEASE_LTO", false),
             ("CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS", false),
             ("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS", false),
             ("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", own),
             ("CARGO_PROFILE_DEV_OPT_LEVEL", true),
             ("CARGO_PROFILE_DEV_DEBUG", true),
+            ("CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER", false),
+            ("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER", false),
             ("CARGO_TARGET_DIR", true),
-            ("CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER", true),
         ] {
             let planted = ran(dir, &script, &[(name, os("1"))]);
             let named = match excepted {
