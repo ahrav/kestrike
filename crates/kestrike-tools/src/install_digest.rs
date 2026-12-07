@@ -114,12 +114,12 @@ fn hashed_file(path: &Path, regular: bool, block: &mut [u8]) -> io::Result<(bool
 /// `hashed_through` returns `ENXIO` for an entry whose `lstat` named a FIFO, a socket or a device, ahead
 /// of any open. It opens a regular file through `open` with `O_NONBLOCK`. Where that open fails with
 /// `EWOULDBLOCK`, as under another process's write lease, and the entry's `lstat` still names a regular
-/// file, `hashed_through` calls `open(0)`, which waits until the kernel breaks the lease; where `lstat`
-/// names another kind, the entry gives `ENXIO` unopened. A FIFO renamed over the entry between that
-/// `lstat` and `open(0)` makes the open wait for a writer. `fstat` of the opened descriptor decides:
-/// another kind of file gives `ENXIO`; for a regular file, the result is whether any execute bit is set
-/// and the hex SHA-256 digest of the bytes read from that descriptor. `close` then closes the
-/// descriptor, and its error takes the place of the result.
+/// file, `hashed_through` calls `open(0)`, which waits until the holder releases the lease or the kernel
+/// breaks it; where `lstat` names another kind, the entry gives `ENXIO` unopened. A FIFO renamed over
+/// the entry between that `lstat` and `open(0)` makes the open wait for a writer. `fstat` of the opened
+/// descriptor decides: another kind of file gives `ENXIO`; for a regular file, the result is whether
+/// any execute bit is set and the hex SHA-256 digest of the bytes read from that descriptor. `close`
+/// then closes the descriptor, and its error takes the place of the result.
 fn hashed_through<O, C>(
     path: &Path,
     regular: bool,
@@ -242,6 +242,11 @@ fn spelled_root(root: &Path) -> &Path {
     }
 }
 
+fn below<'a>(path: &'a Path, root: &Path) -> &'a Path {
+    path.strip_prefix(root)
+        .expect("walk joins each name to the path of its directory, which starts at root")
+}
+
 /// `install_digest` sorts the entries [`walk`] lists under `root`, reads each link's target and each
 /// file's hash, and digests the manifest. A `root` that is no directory gives the digest of the empty
 /// text and the count 0. The digest describes the tree while the tree, the resolution of `root` and,
@@ -250,8 +255,9 @@ fn spelled_root(root: &Path) -> &Path {
 ///
 /// Each file's first open passes `O_NONBLOCK`. On Linux, an open that conflicts with another process's
 /// write lease makes the kernel notify the lease holder; where that open fails with `EWOULDBLOCK`,
-/// `install_digest` retries the open once and waits for the lease to clear, a wait the kernel's
-/// `fs.lease-break-time` bounds. The call returns once every hashing thread has returned.
+/// `install_digest` retries the open once, and the retried open waits until the holder releases the
+/// lease or the kernel breaks it, which `fs.lease-break-time` bounds where it is positive (45 seconds
+/// by default). The call returns once every hashing thread has returned.
 ///
 /// # Errors
 ///
@@ -263,12 +269,15 @@ fn spelled_root(root: &Path) -> &Path {
 pub fn install_digest(root: &Path) -> Result<InstallDigest, DigestError> {
     let root = spelled_root(root);
     let mut paths = walk(root).map_err(|error| walked(root, error))?;
-    paths.sort_by_cached_key(|path| {
-        decoded(
-            path.strip_prefix(root)
-                .expect("walk joins each name to the path of its directory, which starts at root"),
-        )
-    });
+    // UTF-8 bytes order as their code points, so `Path`'s order of components is the decoded order.
+    if paths
+        .iter()
+        .all(|path| std::str::from_utf8(below(path, root).as_os_str().as_bytes()).is_ok())
+    {
+        paths.sort();
+    } else {
+        paths.sort_by_cached_key(|path| decoded(below(path, root)));
+    }
     let mut entries = Vec::with_capacity(paths.len());
     for path in paths {
         let found = fs::symlink_metadata(&path).map_err(|error| entry(&path, error))?;
@@ -291,9 +300,7 @@ pub fn install_digest(root: &Path) -> Result<InstallDigest, DigestError> {
     let mut hashes = hashed(&files, hashed_file)?.into_iter();
     let mut manifest = Sha256::new();
     for (path, listed) in &entries {
-        let relative = path
-            .strip_prefix(root)
-            .expect("walk joins each name to the path of its directory, which starts at root");
+        let relative = below(path, root);
         match listed {
             Listed::Link(target) => {
                 utf8(path, target)?;

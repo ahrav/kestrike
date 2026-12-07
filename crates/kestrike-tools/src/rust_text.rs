@@ -327,11 +327,27 @@ fn utf8_closed(
 ) -> Result<String, Unreadable> {
     let failed = |error| Unreadable::Io(PathError::new(path, error));
     let mut file = File::open(path).map_err(failed)?;
-    let mut bytes = Vec::new();
-    let read = file.read_to_end(&mut bytes);
+    let read = read_whole(&mut file);
     close(file).map_err(failed)?;
-    read.map_err(failed)?;
+    let bytes = read.map_err(failed)?;
     utf8_decoded(path, bytes).map_err(Unreadable::NotUtf8)
+}
+
+const BLOCK: usize = 1 << 16;
+
+/// `read_whole` reads `file` to its end through one block of [`BLOCK`] bytes, so each read offers a
+/// pipe in packet mode room for a whole packet, which the pipe gives at most `PIPE_BUF` bytes.
+fn read_whole(file: &mut File) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let mut block = vec![0; BLOCK];
+    loop {
+        match file.read(&mut block) {
+            Ok(0) => return Ok(bytes),
+            Ok(count) => bytes.extend_from_slice(&block[..count]),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 /// `source_text` is the text of [`utf8_text`] with each `\r\n` read as `\n` and a lone `\r` kept.

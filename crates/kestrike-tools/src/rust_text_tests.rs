@@ -443,6 +443,45 @@ fn a_failed_close_behind_a_full_read_ends_the_text_with_the_close_s_error() {
         crate::rust_text::utf8_closed(&file, crate::fixtures::close).expect("the file reads"),
         "fn a() {}\n"
     );
+    let directory = scratch.0.clone();
+    for (closer, errno) in [
+        (
+            failing as fn(std::fs::File) -> std::io::Result<()>,
+            libc::EIO,
+        ),
+        (crate::fixtures::close, libc::EISDIR),
+    ] {
+        match crate::rust_text::utf8_closed(&directory, closer) {
+            Err(Unreadable::Io(error)) => assert_eq!(error.error().raw_os_error(), Some(errno)),
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_packet_of_a_pipe_in_packet_mode_reads_whole() {
+    use std::io::Write;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    let text = "0123456789".repeat(5);
+    let packet = || {
+        let mut ends = [0; 2];
+        // SAFETY: `pipe2` writes two descriptors into `ends`, an array of two `c_int` that outlives the call.
+        let made = unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_DIRECT | libc::O_CLOEXEC) };
+        assert_eq!(made, 0, "{}", std::io::Error::last_os_error());
+        // SAFETY: `pipe2` returned 0, so each of `ends` is an open descriptor that nothing else owns.
+        let (reader, writer) =
+            unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) };
+        std::fs::File::from(writer)
+            .write_all(text.as_bytes())
+            .expect("the packet is written");
+        reader
+    };
+    for read in [utf8_text, source_text] {
+        let reader = packet();
+        let path = std::path::PathBuf::from(format!("/proc/self/fd/{}", reader.as_raw_fd()));
+        assert_eq!(read(&path).expect("the pipe reads"), text);
+        drop(reader);
+    }
 }
 
 fn spaced(text: &str, spans: &[(Lexeme, usize, usize)], skip: usize) -> std::string::String {
