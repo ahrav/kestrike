@@ -5136,17 +5136,13 @@ fn start_fill_and_check_keep_their_reserve_of_the_scan_budget_and_write_nothing_
         assert_eq!(reason, Err(refusal(command, reserve)), "{command}");
     }
 
-    let _quiet = super::binding::spawn_quiet();
     let host = super::binding::Host::system();
-    let (scratch, admitted) = launchable();
-    let in_host = host.in_initial_pid_namespace().ok() == Some(true);
-    let premise = super::binding::private_state_dir(scratch.path(), euid()).is_ok();
-    if !(in_host && premise) {
-        eprintln!(
-            "skipped: start's rows need the host's PID namespace and a private scratch directory"
-        );
+    if host.in_initial_pid_namespace().ok() != Some(true) {
+        eprintln!("skipped: start's reserve rows need the host's PID namespace");
         return;
     }
+    let _quiet = super::binding::spawn_quiet();
+    let (scratch, admitted) = launchable_in(private_scratch());
     let state = scratch.path().join("state");
     filled_to(&state, SCAN_ENTRIES - START_RESERVE);
     assert_eq!(
