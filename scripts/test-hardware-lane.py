@@ -550,6 +550,7 @@ class StopProof(unittest.TestCase):
         custody = Path(tempfile.mkdtemp(prefix="hardware-lane-custody-"))
         self.addCleanup(shutil.rmtree, custody)
         killer.args = types.SimpleNamespace(custody=str(custody), episode="ended", profile="p", role="owner-a")
+        killer.terminated = None
         entry = {"id": CONTRACT}
         self.assertEqual(killer.kill({"id": CONTRACT, "grace": 1}, entry, process, {}), 0)
         self.assertNotIn("killed", entry)
@@ -3144,6 +3145,102 @@ class Lane(unittest.TestCase):
                 self.assertEqual((code, case.get("stop"), case.get("grace"), "killed" in case), (*closed, False),
                                  out + err + json.dumps(case))
                 self.assertFalse(section["credited"])
+
+    def test_a_signal_that_stands_once_the_kill_marker_is_written_closes_the_case_and_leaves_no_kill_marker(self):
+        """The poll that finds a role's kill point due looks at the signal ahead of its kill check, and the kill
+        writes the host's kill marker ahead of its SIGKILL. The test puts the signal behind that look and ahead of
+        the SIGKILL by events it makes itself: it wraps the lane's `write_custody_marker`, and once the kill marker
+        is written it waits for the owner's record, which the fake leaves behind its close handler, and sends the
+        lane SIGTERM. The handler has run when the wrapper returns, so the signal stands when the kill goes on.
+
+        The lane asks the case to close, the owner's close handler answers within the grace, no SIGKILL is sent,
+        and the marker that was written is gone, so nothing refuses the host.
+
+        `HANG` bounds the wait for the owner's record and the grace, and the deadline is twice that, so no span of
+        time decides the case."""
+        evidence = self.state / "evidence.json"
+        evidence.write_text("{}")
+        self.env["KESTRIKE_ABRUPT_DEATH_EVIDENCE"] = str(evidence)
+        owner = self.manifest["profiles"]["host-pair-two-owners-sigkill"]["roles"]["owner-a"]
+        owner["kill"] = 0
+        owner["cases"][0].update(deadline=2 * HANG, grace=HANG)
+        self.plan({OWNER: {"outcome": "close"}})
+        record, lane, order = self.state / f"{OWNER}.ready", lane_module(), []
+        write, handle = lane.write_custody_marker, lane.Lane.on_signal
+
+        def on_signal(supervisor, signum, frame):
+            handle(supervisor, signum, frame)
+            order.append(f"lane signal {signum}")
+
+        def write_ahead_of_the_signal(directory, name, **fields):
+            write(directory, name, **fields)
+            if name.startswith("killed-"):
+                limit = time.monotonic() + HANG
+                while not record.exists() and time.monotonic() < limit:
+                    time.sleep(0.01)
+                order.append(("kill marker", (Path(directory) / f"{name}.json").exists()))
+                order.append(("owner's record", record.exists()))
+                os.kill(os.getpid(), signal.SIGTERM)
+                order.append("returned")
+
+        lane.write_custody_marker, lane.Lane.on_signal = write_ahead_of_the_signal, on_signal
+        code, out, err = self.run_in_process(lane, lambda: None, "beside-the-kill",
+                                             profile="host-pair-two-owners-sigkill", role="owner-a")
+        self.assertEqual(order, [("kill marker", True), ("owner's record", True), "lane signal 15", "returned"],
+                         "the test made the order of the kill marker, the owner's record and the signal")
+        section, _ = self.receipt(err)
+        case = section["cases"][0]
+        self.assertEqual((code, case.get("stop"), case.get("grace"), "killed" in case),
+                         (5, "lane signal 15", "exited within grace", False), out + err + json.dumps(case))
+        self.assertEqual(case.get("closed"), "close requested by SIGTERM", "the owner ran its close handler")
+        self.assertEqual([marker.name for marker in (self.state / "custody").glob("killed-*.json")], [],
+                         "no SIGKILL was sent, so no kill marker refuses the host")
+        self.assertFalse(section["credited"])
+
+    def test_a_signal_behind_the_kill_s_last_look_meets_the_kill_and_the_kill_marker_stays(self):
+        """The kill looks at the signal for the last time behind the kill marker's write. The test puts a signal
+        behind that look and ahead of the SIGKILL's system call: it wraps `os.killpg` for the lane's run, and at the
+        first SIGKILL, with the kill marker standing, it sends the lane SIGTERM and lets the SIGKILL go once the
+        handler has run.
+
+        The case is killed at its point: the kill is recorded, the case's exit is the SIGKILL's, and the marker
+        stays to refuse the host, since the owner took a SIGKILL whose teardown nothing proves. The lane ends
+        interrupted and uncredited. A lane that took the marker away for a signal that stands once the SIGKILL is
+        sent would leave a killed owner's host unguarded."""
+        evidence = self.state / "evidence.json"
+        evidence.write_text("{}")
+        self.env["KESTRIKE_ABRUPT_DEATH_EVIDENCE"] = str(evidence)
+        owner = self.manifest["profiles"]["host-pair-two-owners-sigkill"]["roles"]["owner-a"]
+        owner["kill"] = 0
+        owner["cases"][0].update(deadline=2 * HANG, grace=HANG)
+        self.plan({OWNER: {"outcome": "close"}})
+        marker, lane, order = self.state / "custody" / "killed-behind-the-look.json", lane_module(), []
+        killpg, handle = os.killpg, lane.Lane.on_signal
+
+        def on_signal(supervisor, signum, frame):
+            handle(supervisor, signum, frame)
+            order.append(f"lane signal {signum}")
+
+        def killpg_behind_the_signal(group, signum):
+            if signum == signal.SIGKILL and not order:
+                order.append(("kill marker", marker.exists()))
+                os.kill(os.getpid(), signal.SIGTERM)
+                order.append("returned")
+            return killpg(group, signum)
+
+        lane.Lane.on_signal = on_signal
+        with mock.patch.object(lane.os, "killpg", killpg_behind_the_signal):
+            code, out, err = self.run_in_process(lane, lambda: None, "behind-the-look",
+                                                 profile="host-pair-two-owners-sigkill", role="owner-a")
+        self.assertEqual(order, [("kill marker", True), "lane signal 15", "returned"],
+                         "the test made the order of the kill marker, the signal and the SIGKILL")
+        section, _ = self.receipt(err)
+        case = section["cases"][0]
+        self.assertEqual((code, case.get("stop"), case.get("exit"), "killed" in case),
+                         (5, None, -signal.SIGKILL, True), out + err + json.dumps(case))
+        self.assertEqual([left.name for left in (self.state / "custody").glob("killed-*.json")], [marker.name],
+                         "the SIGKILL was sent, so its marker refuses the host")
+        self.assertFalse(section["credited"])
 
     def test_a_killed_role_whose_group_outlives_its_sigkill_is_held_and_uncredited(self):
         evidence = self.state / "evidence.json"
