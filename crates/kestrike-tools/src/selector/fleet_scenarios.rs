@@ -352,7 +352,8 @@ fn judged_table(row: &Value) -> Result<HashMap<Text, (&Value, &Value)>, Error> {
             continue;
         }
         // `verdicts` and `situations` give the same value or the same fault for every name of the group,
-        // so one read before its first name stands for a read at each name.
+        // so one read before its first name stands for a read at each name. The read stands ahead of the
+        // refusal of a name: a group that lacks a member faults on the member whatever its first name is.
         let verdicts = member(group, "verdicts", "a group of `judged`")?;
         let situations = member(group, "situations", "a group of `judged`")?;
         for name in names {

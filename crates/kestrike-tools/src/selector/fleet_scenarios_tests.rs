@@ -143,11 +143,21 @@ fn member_text(op: &Value, key: &str) -> Text {
     }
 }
 
-/// `applied` returns `lines` with the edits of `ops` made in order.
+/// `applied` returns `lines` with the edits of `ops` made in order. On every edit it refuses an `all`
+/// other than a boolean and an `unless` of null, as the recorder asserts them.
 fn applied(ops: &[Value], lines: &[Text]) -> Vec<Text> {
     let mut lines = lines.to_vec();
     for op in ops {
         let before = lines.clone();
+        let all = match object(op).get("all") {
+            None | Some(Value::Bool(false)) => false,
+            Some(Value::Bool(true)) => true,
+            Some(other) => panic!("`all` of the edit {op:?} is {other:?}"),
+        };
+        assert!(
+            !matches!(object(op).get("unless"), Some(Value::Null)),
+            "`unless` of the edit {op:?} is null"
+        );
         let place = member_text(op, "at");
         if has(op, "drop") {
             let (dropped, unless) = (
@@ -160,11 +170,6 @@ fn applied(ops: &[Value], lines: &[Text]) -> Vec<Text> {
         } else if has(op, "replace") {
             let (old, new) = (piece(at(op, "replace")), piece(at(op, "with")));
             assert!(!old.is_empty(), "the edit {op:?} replaces a text");
-            let all = match object(op).get("all") {
-                None | Some(Value::Bool(false)) => false,
-                Some(Value::Bool(true)) => true,
-                Some(other) => panic!("`all` of the edit {op:?} is {other:?}"),
-            };
             for line in lines.iter_mut().filter(|line| line.contains(&place)) {
                 *line = if all {
                     line.replace(&old, &new)
@@ -381,8 +386,8 @@ fn each_recorded_row_gives_the_script_s_reasons() {
         );
         compared += 1;
     }
-    assert_eq!(rows("judge_fleet_scenarios").len(), 186);
-    assert_eq!(compared, 186 - 3 - 26);
+    assert_eq!(rows("judge_fleet_scenarios").len(), 191);
+    assert_eq!(compared, 191 - 3 - 28);
 }
 
 /// `LOADED` holds each file the recorder loaded at commit `4798111d36` with its blob, in the order of the
@@ -479,6 +484,7 @@ fn a_legal_run_of_a_scenario_in_no_group_is_no_legal_scenario() {
             "a judged table that is an empty string",
             "a judged table that is an empty object",
             "a group whose scenarios are a string",
+            "a group whose scenarios are a string of two names, with a run of each name and of the whole string",
         ],
         " is no legal scenario of the row",
         &[
@@ -491,6 +497,14 @@ fn a_legal_run_of_a_scenario_in_no_group_is_no_legal_scenario() {
         .map(|root| Text::from(format!("stall root {root} is no legal scenario of the row")))
         .collect();
     assert_eq!(found, each);
+    assert_eq!(
+        judged(
+            "a group whose scenarios are a string of two names, with a run of each name and of the whole string"
+        ),
+        Ok(vec![Text::from(
+            "ab root 3 is no legal scenario of the row"
+        )])
+    );
 }
 
 #[test]
@@ -542,6 +556,8 @@ fn a_hostile_run_ends_under_its_entry_s_profile_in_its_credit() {
             "a hostile entry that is null",
             "a hostile entry under another profile and without its credit",
             "a hostile entry whose profile is a number",
+            "a hostile entry whose profile is a number that the line prints as its profile",
+            "a hostile entry whose credit is a number that the line prints as its credit",
             "a hostile entry under another profile and without its situations",
             "a hostile run with a wrong credit and a wrong count",
             "an undeclared hostile run that reaches short of its count",
@@ -970,6 +986,16 @@ fn a_row_member_the_script_raises_on_is_a_fault_that_names_it() {
             "TypeError",
             "the judge cannot read the row's `judged`: it is of type str",
         ),
+        (
+            "a group that names a list first and lacks its verdicts",
+            "KeyError",
+            "the judge cannot read `verdicts` of a group of `judged`: it is absent",
+        ),
+        (
+            "a group that names a list first and lacks its situations",
+            "KeyError",
+            "the judge cannot read `situations` of a group of `judged`: it is absent",
+        ),
     ];
     let faults: Vec<&Value> = rows("judge_fleet_scenarios")
         .iter()
@@ -1023,7 +1049,8 @@ fn a_line_that_holds_a_lone_surrogate_is_a_fault_that_names_its_number() {
     let count = "fleet: scenarios: 1 legal runs passed and 0 hostile runs ended in their required outcome on roots 1 to 1, ";
     let hostile = PASSING[548].to_str().expect("a line of scalar values");
     let row = at(&RECORDED, "row");
-    for second in [count, hostile] {
+    let situations = "fleet: situations reached: veto 1";
+    for second in [count, hostile, situations, "other"] {
         let lines = [Text::from("other \u{fffd}"), ended(second, 0xd800)];
         assert_eq!(judge_fleet_scenarios(row, &lines), fault(2), "{second}");
         let lines = [Text::from("other \u{fffd}"), ended(second, 0xfffd)];
@@ -1063,6 +1090,8 @@ fn a_long_member_or_many_lines_ahead_of_a_fault_ask_no_memory_for_each_item() {
     let unread = "the judge cannot read `verdicts` of a group of `judged`: it is absent";
     let without = Value::Object(without(base, &[Value::String(Text::from("judged"))]));
     let many = vec![Text::new(); 1 << 14];
+    let names = Value::Array(vec![Value::String(Text::from("s")); 1 << 14]);
+    let runs = vec![Text::from("fleet: scenario s root 1"); 1 << 14];
     let cases = [
         (
             with(long.clone()),
@@ -1076,9 +1105,15 @@ fn a_long_member_or_many_lines_ahead_of_a_fault_ask_no_memory_for_each_item() {
         ),
         (with(group(&long)), &[][..], unread),
         (with(group(&keys)), &[][..], unread),
+        (with(group(&names)), &[][..], unread),
+        (
+            without.clone(),
+            &many[..],
+            "the judge cannot read `judged` of the row: it is absent",
+        ),
         (
             without,
-            &many[..],
+            &runs[..],
             "the judge cannot read `judged` of the row: it is absent",
         ),
     ];
@@ -1087,6 +1122,17 @@ fn a_long_member_or_many_lines_ahead_of_a_fault_ask_no_memory_for_each_item() {
         assert_eq!(found, Err(Error::Fault(Text::from(*sentence))));
         assert!(bytes < 4096, "{sentence}: {bytes} bytes");
     }
+    let item = "s".repeat(1 << 22);
+    let lines = [Text::from(format!("fleet: situations reached: {item} 1"))];
+    let whole = at(&RECORDED, "row");
+    let (found, bytes) = crate::heap::asked(|| judge_fleet_scenarios(whole, &lines));
+    assert_eq!(
+        found,
+        Ok(vec![Text::from(
+            "the situations line counts 1, the lines reached 0"
+        )])
+    );
+    assert!(bytes < 1 << 20, "a situations item of 4 MiB: {bytes} bytes");
 }
 
 #[test]
@@ -1107,6 +1153,28 @@ fn a_piece_past_its_budget_or_with_a_unit_other_than_a_text_is_refused() {
     ] {
         assert!(refused(&parsed(refusal)), "{refusal}");
     }
+}
+
+#[test]
+fn a_piece_s_budget_counts_encoded_bytes_and_a_piece_holds_512_kib() {
+    let parsed = |text: &str| json::parse_unique(text).expect("JSON");
+    let refused =
+        |piece: &dyn Fn() -> Text| std::panic::catch_unwind(AssertUnwindSafe(piece)).is_err();
+    let at_budget = parsed(r#"["\u00e9", ["\u00e9", 1]]"#);
+    assert_eq!(
+        piece_within(&at_budget, 4),
+        Text::from("\u{e9}\u{e9}"),
+        "two code points of two bytes each fill a budget of four bytes"
+    );
+    let a_byte_past = parsed(r#"["\u00e9", ["\u00e9", 1], "a"]"#);
+    assert!(
+        refused(&|| piece_within(&a_byte_past, 4)),
+        "three code points of five bytes pass a budget of four bytes"
+    );
+    let full = parsed(r#"[["abcdefgh", 65536]]"#);
+    assert_eq!(piece(&full).as_bytes().len(), MAX_PIECE_BYTES);
+    let past = parsed(r#"[["abcdefgh", 65536], "i"]"#);
+    assert!(refused(&|| piece(&past)), "a piece of 512 KiB and a byte");
 }
 
 #[test]
@@ -1134,6 +1202,44 @@ fn a_replacement_takes_the_first_old_text_or_with_all_every_one() {
         let replayed =
             std::panic::catch_unwind(AssertUnwindSafe(|| applied(slice::from_ref(&op), &lines)));
         assert!(replayed.is_err(), "{op:?}");
+    }
+}
+
+#[test]
+fn every_edit_refuses_an_all_other_than_a_boolean_and_an_unless_of_null() {
+    let lines = [Text::from("a x x")];
+    let parsed = |text: &str| json::parse_unique(text).expect("JSON");
+    let replayed = |op: &str| {
+        let op = parsed(op);
+        std::panic::catch_unwind(AssertUnwindSafe(|| applied(slice::from_ref(&op), &lines)))
+    };
+    let texts = |lines: &[&str]| lines.iter().map(|line| Text::from(*line)).collect();
+    for (op, after) in [
+        (r#"{"drop": "x"}"#, &[][..]),
+        (r#"{"drop": "x", "all": true}"#, &[][..]),
+        (
+            r#"{"replace": "x", "with": "y", "unless": "z"}"#,
+            &["a y x"][..],
+        ),
+        (r#"{"append": ["z"]}"#, &["a x x", "z"][..]),
+        (
+            r#"{"append": ["z"], "all": false, "unless": "q"}"#,
+            &["a x x", "z"][..],
+        ),
+        (r#"{"prepend": ["z"]}"#, &["z", "a x x"][..]),
+    ] {
+        let expected: Vec<Text> = texts(after);
+        assert_eq!(replayed(op).ok(), Some(expected), "{op}");
+    }
+    for op in [
+        r#"{"drop": "x", "all": 1}"#,
+        r#"{"replace": "x", "with": "y", "unless": null}"#,
+        r#"{"append": ["z"], "all": "true"}"#,
+        r#"{"append": ["z"], "unless": null}"#,
+        r#"{"prepend": ["z"], "all": null}"#,
+        r#"{"prepend": ["z"], "unless": null}"#,
+    ] {
+        assert!(replayed(op).is_err(), "{op}");
     }
 }
 
