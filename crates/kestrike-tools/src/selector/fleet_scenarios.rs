@@ -4,16 +4,19 @@
 //!
 //! A legal run names its group's verdicts in order, each with ` pass`, and requires its group's count of
 //! situations. A hostile run ends under its entry's profile in its entry's credit, requires its entry's
-//! count, names its entry's verdicts, and fails first the verdict its credit names, or none where the
-//! credit names no failure. Each run reaches what it requires. The count line counts the legal and the
-//! hostile run lines, each hostile scenario of the table runs once on each root of the count line's range,
-//! and the situations line's counts sum to the situations the run lines reached.
+//! count and names its entry's verdicts; under a credit that starts with `FAIL `, the first `FAIL ` word of
+//! its verdicts equals the credit, and under any other credit no verdict's word starts with `FAIL `. Each
+//! run reaches what it requires. Where one count line stands and its totals prefix reads, it counts the
+//! legal and the hostile run lines, and each hostile scenario of the table runs once on each root number
+//! of its range. Where one situations line stands, its counts sum to the situations the run lines
+//! reached; an item it cannot read makes the sum `None`.
 //!
 //! The judge returns [`Error::Fault`] for a line that holds a lone surrogate before it reads the row. It
 //! reads the row's `judged` table before it matches any run line, reads each other member where a line
 //! needs it, and returns [`Error::Fault`] for a member it cannot read.
 
 use std::collections::{BTreeMap, HashMap};
+use std::fmt;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -69,28 +72,35 @@ pub(super) fn closing_line<'a>(
 /// each `, ` and returns each item's count. It returns `None` where an item is other than a name of
 /// `[a-z0-9-]` characters, a blank and one to nine ASCII digits.
 pub(super) fn counts_of(line: &Text, prefix: &str) -> Option<Vec<u32>> {
-    let rest: String = line
-        .code_points()
-        .skip(prefix.chars().count())
-        .map(char::from_u32)
-        .collect::<Option<String>>()?;
-    rest.split(", ")
+    let bytes = line.as_bytes();
+    let at = (0..bytes.len())
+        .filter(|&at| bytes[at] & 0xc0 != 0x80)
+        .nth(prefix.chars().count())
+        .unwrap_or(bytes.len());
+    std::str::from_utf8(&bytes[at..])
+        .ok()?
+        .split(", ")
         .map(|item| COUNT_ITEM.captures(item).map(|found| digits(&found[1])))
         .collect()
 }
 
 /// `digits` reads a group of one to nine ASCII digits.
+///
+/// # Panics
+///
+/// `digits` panics where `group` is no decimal number that fits in a `u32`.
 pub(super) fn digits(group: &str) -> u32 {
     group
         .parse()
         .expect("nine ASCII digits or fewer fit in a u32")
 }
 
-/// `judge_fleet_scenarios` returns the reasons that `lines` disagree with `row`: those of each run line in
-/// order, then the count of scenario lines outside the run line's form, then those of the count line and
-/// of the situations line. A run line holds its form to its last code point, so one that ends in a line
-/// feed stands outside the form. A count line or a situations line that is absent gives no reason, so the
-/// returned list is empty for empty `lines`.
+/// `judge_fleet_scenarios` returns the reasons that `lines`, the output lines of the row's own tests each
+/// without its line break, disagree with `row`: those of each run line in order, then the count of
+/// scenario lines outside the run line's form, then those of the count line and of the situations line.
+/// A run line holds its form to its last code point, so one that ends in a line feed stands outside the
+/// form. A count line or a situations line that is absent, and a count line outside its totals form, give
+/// no reason, so for a `row` whose `judged` table the judge reads, empty `lines` give an empty list.
 ///
 /// # Errors
 ///
@@ -98,28 +108,27 @@ pub(super) fn digits(group: &str) -> u32 {
 /// member of `row` the judge cannot read, and either that value's type or that it is absent: a row other
 /// than an object or without a member the judge reads; a `judged` table other than a list or an empty
 /// string or object; a group other than an object or without `scenarios`; `scenarios` that do not
-/// iterate or that name a list or an object; a group without `verdicts` or `situations` where it names a
-/// scenario; a `hostile` table other than an object where a hostile line reads it, or without a length
-/// where the count line reads it; and a hostile entry other than an object or null, or without a member
-/// its line reads.
+/// iterate or that name a list or an object; a group without `verdicts` or `situations` where its
+/// `scenarios` hold an item; a `hostile` table other than an object where a hostile line reads it, or
+/// without a length where the count line reads it; and a hostile entry other than an object or null, or
+/// without a member its line reads.
 pub fn judge_fleet_scenarios(row: &Value, lines: &[Text]) -> Result<Vec<Text>, Error> {
-    let mut read = Vec::new();
-    for (at, line) in lines.iter().enumerate() {
-        read.push(line.to_str().ok_or_else(|| {
-            Error::Fault(Text::from(format!(
-                "the judge cannot read line {}: it holds a lone surrogate",
-                at + 1
-            )))
-        })?);
+    if let Some(at) = lines.iter().position(|line| line.to_str().is_none()) {
+        return Err(Error::Fault(Text::from(format!(
+            "the judge cannot read line {}: it holds a lone surrogate",
+            at + 1
+        ))));
     }
     let judged = judged_table(row)?;
     let mut reasons = Vec::new();
     let (mut legal, mut unread) = (0usize, 0usize);
     let mut hostile: BTreeMap<(String, u32), usize> = BTreeMap::new();
     let mut reached = 0u128;
-    for line in read {
+    let start = Text::from(FLEET_SCENARIO_LINE);
+    for line in lines.iter().filter(|line| line.starts_with(&start)) {
+        let line = line.to_str().expect("each line passed the surrogate check");
         let Some(found) = FLEET_SCENARIO.captures(line) else {
-            unread += usize::from(line.starts_with(FLEET_SCENARIO_LINE));
+            unread += 1;
             continue;
         };
         let (name, root, profile) = (&found[1], &found[2], &found[3]);
@@ -128,16 +137,17 @@ pub fn judge_fleet_scenarios(row: &Value, lines: &[Text]) -> Result<Vec<Text>, E
         reached += u128::from(hit);
         if profile == "legal" {
             legal += 1;
-            let names = found[4]
-                .split("; ")
-                .map(|verdict| match verdict.strip_suffix(" pass") {
-                    Some(kept) => Value::String(Text::from(kept)),
-                    None => Value::Null,
-                });
-            let names = Value::Array(names.collect());
             match judged.get(&Text::from(name)) {
                 None => reasons.push(text!(run, " is no legal scenario of the row")),
                 Some((verdicts, situations)) => {
+                    let names =
+                        found[4]
+                            .split("; ")
+                            .map(|verdict| match verdict.strip_suffix(" pass") {
+                                Some(kept) => Value::String(Text::from(kept)),
+                                None => Value::Null,
+                            });
+                    let names = Value::Array(names.collect());
                     if !equal(&names, verdicts) || !equal(&number(required), situations) {
                         reasons.push(text!(
                             run,
@@ -157,12 +167,7 @@ pub fn judge_fleet_scenarios(row: &Value, lines: &[Text]) -> Result<Vec<Text>, E
             *hostile.entry((name.to_owned(), digits(root))).or_default() += 1;
             let want = hostile_entry(row, name)?;
             reasons.extend(hostile_reason(
-                want,
-                (name, &run),
-                profile,
-                &found[5],
-                required,
-                &found[4],
+                want, name, &run, profile, &found[5], required, &found[4],
             )?);
         }
         if hit != required {
@@ -178,8 +183,9 @@ pub fn judge_fleet_scenarios(row: &Value, lines: &[Text]) -> Result<Vec<Text>, E
     }
     let count = closing_line(lines, FLEET_SCENARIO_COUNT, &mut reasons);
     if let Some(totals) = count.and_then(|line| {
+        let line = line.to_str().expect("each line passed the surrogate check");
         FLEET_SCENARIO_TOTALS
-            .captures(line.to_str()?)
+            .captures(line)
             .map(|found| [1, 2, 3, 4].map(|at| digits(&found[at])))
     }) {
         count_reasons(row, totals, legal, &hostile, &mut reasons)?;
@@ -201,22 +207,19 @@ pub fn judge_fleet_scenarios(row: &Value, lines: &[Text]) -> Result<Vec<Text>, E
 /// where it agrees; a `want` of `None` gives the reason of the required outcome.
 fn hostile_reason(
     want: Option<&Object>,
-    (name, run): (&str, &str),
+    name: &str,
+    run: &str,
     profile: &str,
     credit: &str,
     required: u32,
     verdicts: &str,
 ) -> Result<Option<Text>, Error> {
-    let owner = format!("the hostile entry {name}");
+    let owner = Entry(name);
+    let is = |value: &Value, text: &str| matches!(value, Value::String(found) if *found == text);
     let want = match want {
         Some(want)
-            if equal(
-                &Value::String(Text::from(profile)),
-                member(want, "profile", &owner)?,
-            ) && equal(
-                &Value::String(Text::from(credit)),
-                member(want, "credit", &owner)?,
-            ) =>
+            if is(member(want, "profile", &owner)?, profile)
+                && is(member(want, "credit", &owner)?, credit) =>
         {
             want
         }
@@ -240,8 +243,8 @@ fn hostile_reason(
         .split("; ")
         .map(|verdict| {
             FLEET_VERDICT.captures(verdict).map(|found| {
-                let part = |at: usize| found.get(at).map_or("", |part| part.as_str());
-                (part(1), part(2))
+                let (_, [name, word]) = found.extract();
+                (name, word)
             })
         })
         .collect();
@@ -293,6 +296,8 @@ fn count_reasons(
         )));
     }
     let table = member_of(row, "hostile")?;
+    // Each run of `hostile` passed `hostile_entry`, which faults on a `hostile` table other than an
+    // object, so `listed` reads an object wherever `hostile` holds a run.
     let listed = |name: &str| matches!(table, Value::Object(object) if object.get(name).is_some());
     let stray: Vec<(&str, u32)> = hostile
         .iter()
@@ -330,19 +335,33 @@ fn judged_table(row: &Value) -> Result<HashMap<Text, (&Value, &Value)>, Error> {
             return Err(unreadable("a group of `judged`", Some(group)));
         };
         let scenarios = member(group, "scenarios", "a group of `judged`")?;
-        let names = python::iterated(scenarios)
-            .ok_or_else(|| unreadable("the `scenarios` of a group", Some(scenarios)))?;
-        for name in names.iter() {
-            let verdicts = member(group, "verdicts", "a group of `judged`")?;
-            let situations = member(group, "situations", "a group of `judged`")?;
+        let names: Box<dyn Iterator<Item = Result<Option<Text>, &Value>>> = match scenarios {
+            Value::Array(items) => Box::new(items.iter().map(|name| match name {
+                Value::String(name) => Ok(Some(name.clone())),
+                Value::Array(_) | Value::Object(_) => Err(name),
+                _ => Ok(None),
+            })),
+            Value::Object(object) => Box::new(object.iter().map(|(key, _)| Ok(Some(key.clone())))),
+            Value::String(text) => Box::new(
+                text.code_points()
+                    .map(|code| Ok(Text::from_code_points([code]))),
+            ),
+            other => return Err(unreadable("the `scenarios` of a group", Some(other))),
+        };
+        if !python::truthy(scenarios) {
+            continue;
+        }
+        // `verdicts` and `situations` give the same value or the same fault for every name of the group,
+        // so one read before its first name stands for a read at each name.
+        let verdicts = member(group, "verdicts", "a group of `judged`")?;
+        let situations = member(group, "situations", "a group of `judged`")?;
+        for name in names {
             match name {
-                Value::String(name) => {
-                    table.insert(name.clone(), (verdicts, situations));
+                Ok(Some(name)) => {
+                    table.insert(name, (verdicts, situations));
                 }
-                Value::Array(_) | Value::Object(_) => {
-                    return Err(unreadable("a scenario of a group", Some(name)));
-                }
-                _ => {}
+                Ok(None) => {}
+                Err(name) => return Err(unreadable("a scenario of a group", Some(name))),
             }
         }
     }
@@ -357,10 +376,16 @@ fn hostile_entry<'a>(row: &'a Value, name: &str) -> Result<Option<&'a Object>, E
     match entries.get(name) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::Object(entry)) => Ok(Some(entry)),
-        Some(other) => Err(unreadable(
-            &format!("the hostile entry {name}"),
-            Some(other),
-        )),
+        Some(other) => Err(unreadable(&Entry(name).to_string(), Some(other))),
+    }
+}
+
+/// `Entry` writes the owner of a hostile entry's members in a fault sentence.
+struct Entry<'a>(&'a str);
+
+impl fmt::Display for Entry<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "the hostile entry {}", self.0)
     }
 }
 
@@ -371,7 +396,7 @@ fn member_of<'a>(row: &'a Value, key: &str) -> Result<&'a Value, Error> {
     }
 }
 
-fn member<'a>(object: &'a Object, key: &str, owner: &str) -> Result<&'a Value, Error> {
+fn member<'a>(object: &'a Object, key: &str, owner: impl fmt::Display) -> Result<&'a Value, Error> {
     object
         .get(key)
         .ok_or_else(|| unreadable(&format!("`{key}` of {owner}"), None))

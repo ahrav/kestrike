@@ -104,7 +104,8 @@ pub enum Error {
     /// From [`parse_summaries`], the message names the target and the count: a `passed`, `failed`,
     /// `ignored` or `filtered` count written with more than [`MAX_INTEGER_DIGITS`] digits, leading zeros
     /// counted, or a sum of such counts whose value has more digits than that. From
-    /// [`super::judge_fleet_scenarios`], it names the member of the row the judge cannot read.
+    /// [`super::judge_fleet_scenarios`], it names a line, the row or a member of the row the judge cannot
+    /// read.
     Fault(Text),
 }
 
