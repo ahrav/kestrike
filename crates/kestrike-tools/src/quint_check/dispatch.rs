@@ -60,19 +60,29 @@ pub(super) const ORDER: &[&[&str]] = &[
     &["overlap"],
 ];
 
-pub type InputTexts = Vec<(String, String)>;
-type Argv = fn(&Case, &OsStr, &Path, Option<u16>) -> Result<Vec<OsString>, Refusal>;
+pub(super) fn family_names() -> impl Iterator<Item = &'static str> {
+    ORDER.iter().flat_map(|group| group.iter().copied())
+}
 
-/// Families in one module share the generator so their cases can interleave.
-pub struct Family {
-    pub(super) constants: &'static [(&'static str, &'static str)],
+/// Input filenames and contents in write order.
+pub type InputTexts = Vec<(String, String)>;
+type Argv = fn(&Case, &OsStr, &Path, Option<u16>, Option<&str>) -> Result<Vec<OsString>, Refusal>;
+
+/// Co-registered members of a group share one static module and its interleaved generator.
+pub(super) struct Module {
     pub(super) witness_model: Option<&'static str>,
     pub(super) cases: fn(Option<&str>) -> Result<Vec<Case>, Refusal>,
+}
+
+pub struct Family {
+    pub(super) constants: &'static [(&'static str, &'static str)],
+    pub(super) module: &'static Module,
     pub(super) inputs: fn(&Case, &Path) -> Result<InputTexts, Refusal>,
     pub(super) argv: Argv,
     pub(super) binds_traces: bool,
 }
 
+/// Registration names must be unique and strictly ascending for binary lookup.
 pub struct Dispatch(pub(super) &'static [(&'static str, &'static Family)]);
 
 pub const DISPATCH: Dispatch = Dispatch(&[]);
@@ -88,7 +98,7 @@ impl Dispatch {
     pub fn family_checks(&self, case: &Case) -> Result<&Family, Refusal> {
         let f = case.fields();
         self.registered(&f.family).ok_or_else(|| {
-            let reason = if ORDER.iter().any(|group| group.contains(&f.family.as_str())) {
+            let reason = if family_names().any(|name| name == f.family) {
                 format!("family {} is not registered", f.family)
             } else {
                 format!("unknown family {}", f.family)
@@ -108,6 +118,7 @@ impl Dispatch {
         Ok(result)
     }
 
+    /// Unknown settings take precedence over inapplicable settings, then trace binding, then file reads.
     pub fn inputs(&self, case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
         let family = self.family_checks(case)?;
         let f = case.fields();
@@ -146,17 +157,21 @@ impl Dispatch {
         (family.inputs)(case, source)
     }
 
+    /// The caller supplies the normalized witness text used for generation. For TLC the first
+    /// `--step` value determines whether the command selects the declared scheduler.
     pub fn command(
         &self,
         case: &Case,
         quint: &OsStr,
         directory: &Path,
         port: Option<u16>,
+        model: Option<&str>,
     ) -> Result<Vec<OsString>, Refusal> {
-        let argv = (self.family_checks(case)?.argv)(case, quint, directory, port)?;
+        let argv = (self.family_checks(case)?.argv)(case, quint, directory, port, model)?;
         checked_argv(case, argv)
     }
 
+    /// The caller supplies the normalized witness text, or `None` for a model-free generator.
     pub fn family_cases(&self, case: &Case, model: Option<&str>) -> Result<Vec<Case>, Refusal> {
         let family = self.family_checks(case)?;
         let name = &case.fields().family;
@@ -183,6 +198,7 @@ impl Dispatch {
                 .find_map(|&name| Some((name, self.registered(name)?)))
             {
                 let model = family
+                    .module
                     .witness_model
                     .map(|file| {
                         let path = source.join(file);
@@ -194,20 +210,13 @@ impl Dispatch {
                         read.map(|_| newlines(text)).map_err(failed)
                     })
                     .transpose()?;
-                loaded.push((group, name, family, model));
+                loaded.push((name, family, model));
             }
         }
         let mut cases = Vec::new();
-        for (group, name, family, model) in loaded {
+        for (name, family, model) in loaded {
             for case in module_cases(name, family, model.as_deref())? {
-                let owner = case.fields().family.as_str();
-                if !group.contains(&owner) {
-                    return Err(Refusal(format!(
-                        "{}: {name} generated a {owner} case",
-                        case.fields().name
-                    )));
-                }
-                if self.registered(owner).is_some() {
+                if self.registered(&case.fields().family).is_some() {
                     cases.push(case);
                 }
             }
@@ -221,7 +230,7 @@ fn module_cases(name: &str, family: &Family, model: Option<&str>) -> Result<Vec<
     if name == "join" {
         cases.push(forms::typecheck(name)?);
     }
-    cases.extend((family.cases)(model)?);
+    cases.extend((family.module.cases)(model)?);
     Ok(cases)
 }
 

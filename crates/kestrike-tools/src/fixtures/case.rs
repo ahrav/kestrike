@@ -50,6 +50,8 @@ pub fn settle(bound: usize, recipe: Option<&[&str]>) -> String {
     )
 }
 
+/// Callers choose `main` independently of the imported `model` and supply ready-to-insert text for
+/// its `bindings` and trailing definitions (`extra`), including each definition's terminating line feed.
 pub(crate) fn module(main: &str, model: &str, bindings: &str, extra: &str) -> String {
     format!("module {main} {{\n  import {model}({bindings}).* from \"./{model}\"\n{extra}}}\n")
 }

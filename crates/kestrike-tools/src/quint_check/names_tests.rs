@@ -5,7 +5,8 @@ use std::io::Write;
 use std::path::Path;
 use std::sync::LazyLock;
 
-use super::dispatch::ORDER;
+use super::case_tests::{array, object, text};
+use super::dispatch::{ORDER, family_names};
 use super::*;
 use crate::json::{self, Object, Value};
 use crate::red_green::tree::blob_id;
@@ -15,28 +16,10 @@ pub(super) fn rows(member: &str) -> Vec<Value> {
     recorded_tests::rows(include_str!("names_recorded.json"), &blob, member).unwrap()
 }
 
-pub(super) fn text(value: &Value) -> &str {
-    let Value::String(s) = value else {
-        panic!("expected text: {value:?}")
-    };
-    s.to_str().unwrap()
-}
-pub(super) fn object(value: &Value) -> &Object {
-    let Value::Object(o) = value else {
-        panic!("expected an object: {value:?}")
-    };
-    o
-}
-pub(super) fn array(value: &Value) -> &[Value] {
-    let Value::Array(a) = value else {
-        panic!("expected an array: {value:?}")
-    };
-    a
-}
-
 static NAMES: LazyLock<Vec<(String, String)>> = LazyLock::new(|| {
-    rows("names")
-        .iter()
+    let rows = rows("names");
+    assert_eq!(rows.len(), 2607, "incomplete name recording");
+    rows.iter()
         .map(|v| {
             let [family, name] = array(v) else {
                 panic!("expected family and name")
@@ -62,21 +45,8 @@ fn module_order_and_registered_cases_follow_recorded_names() {
     modules.dedup();
     assert_eq!(modules, ORDER.iter().map(|g| g[0]).collect::<Vec<_>>());
     let recorded: BTreeSet<_> = NAMES.iter().map(|(f, _)| f.as_str()).collect();
-    assert_eq!(
-        ORDER
-            .iter()
-            .flat_map(|g| g.iter().copied())
-            .collect::<Vec<_>>()
-            .len(),
-        recorded.len()
-    );
-    assert_eq!(
-        ORDER
-            .iter()
-            .flat_map(|g| g.iter().copied())
-            .collect::<BTreeSet<_>>(),
-        recorded
-    );
+    assert_eq!(family_names().count(), recorded.len());
+    assert_eq!(family_names().collect::<BTreeSet<_>>(), recorded);
     let registered: BTreeSet<_> = DISPATCH.0.iter().map(|r| r.0).collect();
     assert!(registered.is_subset(&recorded));
     assert!(DISPATCH.0.windows(2).all(|pair| pair[0].0 < pair[1].0));
@@ -130,10 +100,8 @@ fn compare(
         let family = if let Some(&family) = owners.get(name) {
             family
         } else {
-            let mut prefixes = ORDER
-                .iter()
-                .flat_map(|g| g.iter().copied())
-                .filter(|f| name.strip_prefix(f).is_some_and(|s| s.starts_with('-')));
+            let mut prefixes =
+                family_names().filter(|f| name.strip_prefix(f).is_some_and(|s| s.starts_with('-')));
             let family = prefixes.next().unwrap_or("session");
             assert!(prefixes.next().is_none(), "ambiguous family for {name}");
             writeln!(log, "{name}: {family}").unwrap();
@@ -187,9 +155,10 @@ fn the_pin_rejects_a_changed_outcome_and_reports_inferred_owners() {
     f.expected = Expected::Violation;
     let cases = [
         Case::try_from(f).unwrap(),
+        forms::safety("capture").unwrap(),
         forms::typecheck("join").unwrap(),
     ];
-    let pin = r#"{"cxT1":{"outcome":"violation live"},"join-typecheck":{"outcome":"ok"},"capturex-new":{"outcome":"ok"},"route-new":{"outcome":"ok"}}"#;
+    let pin = r#"{"cxT1":{"outcome":"violation live"},"capture-safety":{"outcome":"ok safety"},"join-typecheck":{"outcome":"ok"},"capturex-new":{"outcome":"ok"},"route-new":{"outcome":"ok"}}"#;
     let check = |pin: &str, families: &[&str]| {
         let mut log = Vec::new();
         let result = compare(
@@ -205,6 +174,13 @@ fn the_pin_rejects_a_changed_outcome_and_reports_inferred_owners() {
     assert!(
         check(
             &pin.replace("violation live", "ok live"),
+            &["capture", "join"]
+        )
+        .is_err()
+    );
+    assert!(
+        check(
+            &pin.replace(r#""join-typecheck":{"outcome":"ok"},"#, ""),
             &["capture", "join"]
         )
         .is_err()

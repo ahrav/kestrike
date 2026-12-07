@@ -2,7 +2,8 @@
 
 use super::super::{
     CaseFields,
-    names_tests::{array, object, rows, text},
+    case_tests::{array, fields as recorded_fields, object, text},
+    names_tests::rows,
 };
 use super::*;
 use crate::paths::tests::Scratch;
@@ -10,15 +11,17 @@ use std::cell::Cell;
 
 const MADE: Family = Family {
     constants: &[("BOUND", "3"), ("SIZE", "1")],
-    witness_model: None,
-    cases: |_| Ok(vec![forms::safety("allowance")?]),
+    module: &Module {
+        witness_model: None,
+        cases: |_| Ok(vec![forms::safety("allowance")?]),
+    },
     inputs: |case, path| {
         Ok(vec![(
             "case.qnt".into(),
             format!("{}:{}", case.fields().name, path.display()),
         )])
     },
-    argv: |case, quint, dir, port| {
+    argv: |case, quint, dir, port, _model| {
         let f = case.fields();
         let step = if f.recipe.is_empty() {
             f.step.as_deref()
@@ -34,8 +37,21 @@ const MADE_ROWS: Dispatch = Dispatch(&[
     (
         "creation",
         &Family {
+            constants: &[("BOUND", "8")],
+            module: &Module {
+                witness_model: None,
+                cases: |_| Ok(vec![forms::safety("creation")?]),
+            },
+            inputs: |_, source| Ok(vec![("creation.qnt".into(), source.display().to_string())]),
+            argv: |_, q, dir, port, model| {
+                Ok(vec![
+                    q.into(),
+                    dir.into(),
+                    port.unwrap().to_string().into(),
+                    model.unwrap().into(),
+                ])
+            },
             binds_traces: true,
-            ..MADE
         },
     ),
 ]);
@@ -55,7 +71,7 @@ fn check_dispatchers(d: &Dispatch, case: &Case, message: &str) {
         d.family_cases(case, None).unwrap_err(),
         d.constants(case).unwrap_err(),
         d.inputs(case, dir).unwrap_err(),
-        d.command(case, OsStr::new("quint"), dir, Some(1))
+        d.command(case, OsStr::new("quint"), dir, Some(1), None)
             .unwrap_err(),
     ] {
         assert_eq!(error.to_string(), message);
@@ -76,8 +92,14 @@ fn every_dispatcher_refuses_an_undeclared_family() {
         })
         .unwrap();
         check_dispatchers(&DISPATCH, &case, "stray: unknown family nope");
+        check_dispatchers(&MADE_ROWS, &case, "stray: unknown family nope");
     }
-    for &family in ORDER.iter().flat_map(|g| g.iter()) {
+    check_dispatchers(
+        &MADE_ROWS,
+        &Case::try_from(fields("join")).unwrap(),
+        "stray: family join is not registered",
+    );
+    for family in family_names() {
         let case = Case::try_from(fields(family)).unwrap();
         check_dispatchers(
             &EMPTY,
@@ -90,11 +112,11 @@ fn every_dispatcher_refuses_an_undeclared_family() {
 fn check_step(case: &Case, expected: &str, reason: &str) {
     const GOOD: Dispatch = Dispatch(&[("capture", &MADE), ("join", &MADE)]);
     const DROP: Family = Family {
-        argv: |_, _, _, _| Ok(vec!["quint".into(), "verify".into()]),
+        argv: |_, _, _, _, _| Ok(vec!["quint".into(), "verify".into()]),
         ..MADE
     };
     const OTHER: Family = Family {
-        argv: |_, _, _, _| {
+        argv: |_, _, _, _, _| {
             Ok(vec![
                 "quint".into(),
                 "verify".into(),
@@ -106,14 +128,38 @@ fn check_step(case: &Case, expected: &str, reason: &str) {
     };
     const MISSING: Dispatch = Dispatch(&[("capture", &DROP), ("join", &DROP)]);
     const WRONG: Dispatch = Dispatch(&[("capture", &OTHER), ("join", &OTHER)]);
-    let call = |d: &Dispatch| d.command(case, OsStr::new("q"), Path::new("evidence"), Some(1));
+    let call =
+        |d: &Dispatch| d.command(case, OsStr::new("q"), Path::new("evidence"), Some(1), None);
     assert!(
         call(&GOOD)
             .unwrap()
             .ends_with(&[OsString::from("--step"), expected.into()])
     );
+    let repeated: Vec<_> = ["--step", expected, "--step", "conflict"]
+        .map(OsString::from)
+        .into();
+    assert_eq!(checked_argv(case, repeated.clone()).unwrap(), repeated);
     for d in [MISSING, WRONG] {
         assert_eq!(call(&d).unwrap_err().to_string(), reason);
+    }
+}
+
+#[test]
+fn only_tlc_requires_a_nonempty_scheduler() {
+    for (command, step, recipe) in [
+        (Command::Simulate, Some("next"), vec![]),
+        (Command::Simulate, None, vec!["act".into()]),
+        (Command::Tlc, Some(""), vec![]),
+    ] {
+        let c = Case::try_from(CaseFields {
+            command,
+            step: step.map(Into::into),
+            recipe,
+            ..fields("board")
+        })
+        .unwrap();
+        let argv = vec![OsString::from("no scheduler")];
+        assert_eq!(checked_argv(&c, argv.clone()).unwrap(), argv);
     }
 }
 
@@ -157,59 +203,95 @@ fn constants_overlay_in_place_and_inputs_reach_the_selected_family() {
             ("NEW".into(), "2".into())
         ]
     );
-    f.settings = Settings::default();
-    f.settings.insert("BOUND".into(), "9".into());
+    f = fields("creation");
     let c = Case::try_from(f).unwrap();
     assert_eq!(
-        MADE_ROWS.inputs(&c, Path::new("models")).unwrap(),
-        [("case.qnt".into(), "stray:models".into())]
+        MADE_ROWS.constants(&c).unwrap().entries(),
+        &[("BOUND".into(), "8".into())]
     );
+    let dir = Path::new("missing evidence");
+    assert_eq!(
+        MADE_ROWS.inputs(&c, dir).unwrap(),
+        [("creation.qnt".into(), "missing evidence".into())]
+    );
+    for model in ["first witness", "other witness", "first witness"] {
+        assert_eq!(
+            MADE_ROWS
+                .command(&c, OsStr::new("chosen quint"), dir, Some(93), Some(model))
+                .unwrap(),
+            ["chosen quint", "missing evidence", "93", model]
+        );
+    }
     assert_eq!(
         MADE_ROWS.family_cases(&c, None).unwrap(),
-        [forms::safety("allowance").unwrap()]
+        [forms::safety("creation").unwrap()]
     );
 }
 
 #[test]
+fn trace_binding_follows_both_settings_checks_and_precedes_the_input_read() {
+    thread_local! { static CALLS: Cell<u32> = const { Cell::new(0) }; }
+    const COUNT: Family = Family {
+        inputs: |_, _| {
+            CALLS.update(|n| n + 1);
+            Ok(vec![("seen".into(), "contents".into())])
+        },
+        ..MADE
+    };
+    const TABLE: Dispatch = Dispatch(&[
+        ("allowance", &COUNT),
+        (
+            "creation",
+            &Family {
+                binds_traces: true,
+                ..COUNT
+            },
+        ),
+    ]);
+    let run = |family, command, key: Option<&str>| {
+        let mut f = fields(family);
+        f.command = command;
+        if let Some(key) = key {
+            f.settings.insert(key.into(), "1".into());
+        }
+        TABLE.inputs(&Case::try_from(f).unwrap(), Path::new("."))
+    };
+    for (key, reason) in [
+        (Some("X"), "stray: settings ['X'] name no creation constant"),
+        (Some("BOUND"), "stray: a replay applies no settings"),
+        (None, "stray: the creation replay requires committed traces"),
+    ] {
+        assert_eq!(
+            run("creation", Command::Replay, key)
+                .unwrap_err()
+                .to_string(),
+            reason
+        );
+        assert_eq!(CALLS.get(), 0);
+    }
+    for (family, command) in [("creation", Command::Tlc), ("allowance", Command::Replay)] {
+        assert_eq!(
+            run(family, command, None).unwrap(),
+            [("seen".into(), "contents".into())]
+        );
+    }
+    assert_eq!(CALLS.get(), 2);
+}
+
+#[test]
 fn recorded_inputs_commands_and_mutations_give_the_first_refusal() {
+    let no_property =
+        crate::json::parse_unique(r#"{"family":"allowance","step":"declared"}"#).unwrap();
+    assert!(Case::try_from(recorded_fields(&no_property)).is_err());
     let rows = rows("refusals");
     assert_eq!(rows.len(), 21);
     for row in &rows {
         let r = object(row);
         let get = |k| r.get(k).unwrap();
-        let args = object(get("fields"));
-        let mut f = fields(text(args.get("family").unwrap()));
-        for (k, v) in args.iter() {
-            match k.to_str().unwrap() {
-                "family" => (),
-                "invariant" => f.invariant = Some(text(v).into()),
-                "step" => f.step = Some(text(v).into()),
-                "recipe" => f.recipe = array(v).iter().map(|v| text(v).into()).collect(),
-                "command" => {
-                    f.command = match text(v) {
-                        "replay" => Command::Replay,
-                        "typecheck" => Command::Typecheck,
-                        s => panic!("{s}"),
-                    }
-                }
-                "settings" => {
-                    for (k, v) in object(v).iter() {
-                        f.settings
-                            .insert(k.to_str().unwrap().into(), text(v).into());
-                    }
-                }
-                "mutations" => {
-                    for pair in array(v) {
-                        let [a, b] = array(pair) else {
-                            panic!("expected a pair")
-                        };
-                        f.mutations.push((text(a).into(), text(b).into()));
-                    }
-                }
-                s => panic!("unexpected case field {s}"),
-            }
-        }
-        let c = Case::try_from(f).unwrap();
+        let args = get("fields");
+        let family = text(object(args).get("family").unwrap());
+        let c = Case::try_from(recorded_fields(args)).unwrap();
+        assert_eq!(c.fields().family, family);
         let refusal = match text(get("op")) {
             "family" => EMPTY.family_checks(&c).err(),
             "inputs" => MADE_ROWS.inputs(&c, Path::new(".")).err(),
@@ -252,11 +334,13 @@ fn all_model_reads_precede_generation_and_join_starts_with_typecheck() {
         (
             "allowance",
             &Family {
-                witness_model: Some("first.qnt"),
-                cases: |model| {
-                    assert_eq!(model, Some("a\nb\nc"));
-                    CALLS.update(|n| n + 1);
-                    Ok(vec![forms::safety("allowance")?])
+                module: &Module {
+                    witness_model: Some("first.qnt"),
+                    cases: |model| {
+                        assert_eq!(model, Some("a\nb\nc"));
+                        CALLS.update(|n| n + 1);
+                        Ok(vec![forms::safety("allowance")?])
+                    },
                 },
                 ..MADE
             },
@@ -264,10 +348,12 @@ fn all_model_reads_precede_generation_and_join_starts_with_typecheck() {
         (
             "join",
             &Family {
-                witness_model: Some("last.qnt"),
-                cases: |model| {
-                    assert_eq!(model, Some("last"));
-                    Ok(vec![forms::safety("join")?])
+                module: &Module {
+                    witness_model: Some("last.qnt"),
+                    cases: |model| {
+                        assert_eq!(model, Some("last"));
+                        Ok(vec![forms::safety("join")?])
+                    },
                 },
                 ..MADE
             },
@@ -325,11 +411,69 @@ fn all_model_reads_precede_generation_and_join_starts_with_typecheck() {
         ]
     );
     assert_eq!(CALLS.get(), 1);
+    assert_eq!(
+        READS
+            .family_cases(&forms::safety("join").unwrap(), Some("last"))
+            .unwrap(),
+        [
+            forms::typecheck("join").unwrap(),
+            forms::safety("join").unwrap()
+        ]
+    );
+}
+
+#[test]
+fn generated_cases_follow_module_order_and_keep_registered_owners() {
+    const TABLE: Dispatch = Dispatch(&[
+        ("allowance", &MADE),
+        (
+            "board",
+            &Family {
+                module: &Module {
+                    witness_model: None,
+                    cases: |_| {
+                        Ok(vec![
+                            forms::safety("board")?,
+                            forms::typecheck("allowance")?,
+                        ])
+                    },
+                },
+                ..MADE
+            },
+        ),
+    ]);
+    assert_eq!(
+        TABLE.cases(Path::new(".")).unwrap(),
+        [
+            forms::safety("board").unwrap(),
+            forms::typecheck("allowance").unwrap(),
+            forms::safety("allowance").unwrap()
+        ]
+    );
+    assert_eq!(
+        TABLE
+            .family_cases(&forms::safety("board").unwrap(), None)
+            .unwrap(),
+        [forms::safety("board").unwrap()]
+    );
+}
+
+fn shared_modules_agree(table: &Dispatch) -> bool {
+    ORDER.iter().all(|group| {
+        let mut modules = group
+            .iter()
+            .filter_map(|name| table.registered(name))
+            .map(|f| f.module);
+        modules
+            .next()
+            .is_none_or(|first| modules.all(|m| std::ptr::eq(m, first)))
+    })
 }
 
 #[test]
 fn detect_and_route_keep_one_interleaved_generation_slot() {
-    const SHARED: Family = Family {
+    static SHARED_MODULE: Module = Module {
+        witness_model: None,
         cases: |_| {
             Ok(vec![
                 forms::typecheck("detect")?,
@@ -337,9 +481,23 @@ fn detect_and_route_keep_one_interleaved_generation_slot() {
                 forms::safety("detect")?,
             ])
         },
+    };
+    const SHARED: Family = Family {
+        module: &SHARED_MODULE,
         ..MADE
     };
     const BOTH: Dispatch = Dispatch(&[("detect", &SHARED), ("route", &SHARED)]);
+    assert!(shared_modules_agree(&DISPATCH));
+    assert!(shared_modules_agree(&BOTH));
+    assert!(!shared_modules_agree(&Dispatch(&[
+        ("detect", &SHARED),
+        ("route", &MADE)
+    ])));
+    assert_eq!(
+        BOTH.family_cases(&forms::safety("route").unwrap(), None)
+            .unwrap(),
+        [forms::typecheck("route").unwrap()]
+    );
     assert_eq!(
         BOTH.cases(Path::new(".")).unwrap(),
         [

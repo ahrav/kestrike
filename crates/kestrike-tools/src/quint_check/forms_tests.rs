@@ -1,8 +1,9 @@
 //! Shared declarations bind the selected property, action count and scheduler to the same case.
 
-use super::{CaseFields, Command, Expected, forms::*};
+use super::{Case, CaseFields, Command, Expected, forms::*};
 use crate::fixtures::case::{grouped, module, turned};
 use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 #[test]
@@ -34,11 +35,11 @@ fn family_templates_declare_the_exact_cases_in_recipe_order() {
             ..f("f-reach-seen")
         }
     );
-    let recipe = ["seal".into(), "drop".into(), "seal".into()];
+    let recipe = ["seal", "drop", "seal"];
     let cases = directed("f", "path", &recipe, "done").unwrap();
     let mut base = f("path");
     base.settings.insert("BOUND".into(), "3".into());
-    base.recipe = recipe.to_vec();
+    base.recipe = recipe.map(String::from).to_vec();
     assert_eq!(
         cases[0].fields(),
         &CaseFields {
@@ -74,6 +75,49 @@ fn an_instance_takes_its_main_name_bindings_and_scheduler_separately() {
         module("chosen", "model", "X = 7, Y = 8", "  val p = true\n"),
         "module chosen {\n  import model(X = 7, Y = 8).* from \"./model\"\n  val p = true\n}\n"
     );
+}
+
+#[test]
+fn later_mutations_require_one_target_in_the_edited_model() {
+    for (model, first, target, expected) in [
+        ("a", "b", "b", Some("done")),
+        ("ab", "b", "b", None),
+        ("a", "b", "a", None),
+    ] {
+        let mut f = safety("board").unwrap().fields().clone();
+        f.mutations = vec![("a".into(), first.into()), (target.into(), "done".into())];
+        let result = mutate(&Case::try_from(f).unwrap(), model.into());
+        match expected {
+            Some(text) => assert_eq!(result.unwrap(), text),
+            None => assert_eq!(
+                result.unwrap_err().to_string(),
+                "board-safety: mutation target is not unique"
+            ),
+        }
+    }
+}
+
+#[test]
+fn config_arguments_use_lexical_path_bytes() {
+    for (dir, expected) in [
+        (b".".as_slice(), b"tlc.json".as_slice()),
+        (b"./out", b"out/tlc.json"),
+        (b"a//b", b"a/b/tlc.json"),
+        (b"a/./b", b"a/b/tlc.json"),
+        (b"//a/../\xff", b"//a/../\xff/tlc.json"),
+        (b"///a", b"/a/tlc.json"),
+    ] {
+        let argv = verify_argv(
+            OsStr::new("q"),
+            Path::new(OsStr::from_bytes(dir)),
+            None,
+            "m",
+            "safe",
+            None,
+        );
+        assert_eq!(argv[9], "--tlc-config");
+        assert_eq!(argv[10].as_bytes(), expected);
+    }
 }
 
 #[test]

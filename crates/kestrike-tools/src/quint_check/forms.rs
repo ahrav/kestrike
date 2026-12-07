@@ -1,7 +1,9 @@
 //! A directed run checks safety before reachability. Both cases bind the action count to the recipe length.
 
 use super::{Case, CaseFields, Command, Expected, Refusal};
+use crate::paths;
 use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
 
 fn declaration(family: &str, name: String) -> CaseFields {
@@ -31,15 +33,16 @@ pub fn reach(family: &str, witness: &str) -> Result<Case, Refusal> {
     Case::try_from(f)
 }
 
+/// Callers provide the full safety-case name; its `-reached` companion shares the recipe and bound.
 pub fn directed(
     family: &str,
     name: &str,
-    recipe: &[String],
+    recipe: &[&str],
     outcome: &str,
 ) -> Result<[Case; 2], Refusal> {
     let mut run = declaration(family, name.into());
     let len = recipe.len();
-    run.recipe = recipe.to_vec();
+    run.recipe = recipe.iter().map(|&action| action.into()).collect();
     run.settings.insert("BOUND".into(), len.to_string());
     let mut reached = run.clone();
     run.invariant = Some("runSafety".into());
@@ -51,6 +54,7 @@ pub fn directed(
     Ok([Case::try_from(run)?, Case::try_from(reached)?])
 }
 
+/// Each mutation requires one non-overlapping match in the text produced by earlier mutations.
 pub fn mutate(case: &Case, mut text: String) -> Result<String, Refusal> {
     let f = case.fields();
     for (old, new) in &f.mutations {
@@ -69,6 +73,7 @@ pub fn typecheck_argv(quint: &OsStr, model_file: &str) -> Vec<OsString> {
     vec![quint.into(), "typecheck".into(), model_file.into()]
 }
 
+/// An absent port still contributes an endpoint argument: `127.0.0.1:None`.
 pub fn verify_argv(
     quint: &OsStr,
     directory: &Path,
@@ -92,7 +97,10 @@ pub fn verify_argv(
         "--backend".into(),
         "tlc".into(),
         "--tlc-config".into(),
-        directory.join("tlc.json").into(),
+        OsString::from_vec(paths::pure_bytes(&paths::join(
+            directory.as_os_str().as_bytes(),
+            b"tlc.json",
+        ))),
         "--invariant".into(),
         invariant.into(),
     ];
