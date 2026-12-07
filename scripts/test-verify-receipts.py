@@ -6735,6 +6735,78 @@ class Intake(unittest.TestCase):
                 self.assertEqual(gap(path, name) or "credited",
                                  f"fix.regression 'crates/demo/src/{path}' declares no #[test] fn {name!r}")
 
+    def test_the_raw_identifier_of_any_names_the_predicate_that_no_build_meets(self):
+        test = "#[test]\nfn t() {}\n"
+        gap, _ = self.walked({
+            "lib.rs": "macro_rules! wrap {\n    ($($body:tt)*) => { $($body)* };\n}\n"
+                      '#[cfg(r#any())]\ninclude!("off.rs");\n#[cfg(r#any())]\nwrap! {\n    include!("more.rs");\n}\n'
+                      "#[cfg(r#any(),)]\nmod item;\nmod head;\n#[cfg(not(r#false))]\nmod option;\n",
+            "off.rs": "mod called;\n", "more.rs": "mod grouped;\n", "head.rs": "#![cfg(r#any ( ))]\n" + test,
+            **{f"{name}.rs": test for name in ("called", "grouped", "item", "option")}})
+        # rustc 1.99.0 lists `option::t` alone of this crate: it reads `r#any()` as `any()`, the predicate that
+        # no build meets, on an `include!` call, ahead of a group around one, on a `mod` item and at a file's
+        # head. `r#false` is no constant: it names an option, which a build may leave unset.
+        self.assertIsNone(gap("option.rs", "option::t"))
+        for name in ("called", "grouped", "item", "head"):
+            with self.subTest(unbuilt=name):
+                self.assertEqual(gap(f"{name}.rs", f"{name}::t") or "credited",
+                                 f"fix.regression 'crates/demo/src/{name}.rs' declares no #[test] fn '{name}::t'")
+
+    def test_the_raw_identifier_of_false_names_an_option_that_a_build_may_set(self):
+        test = "#[test]\nfn t() {}\n"
+        gap, _ = self.walked({
+            "lib.rs": "macro_rules! wrap {\n    ($($body:tt)*) => { $($body)* };\n}\n"
+                      '#[cfg(r#false)]\ninclude!("on.rs");\n#[cfg(r#false)]\nwrap! {\n    include!("more.rs");\n}\n'
+                      "#[cfg(r#false,)]\nmod item;\nmod head;\n",
+            "on.rs": "mod called;\n", "more.rs": "mod grouped;\n", "head.rs": "#![cfg(r#false)]\n" + test,
+            **{f"{name}.rs": test for name in ("called", "grouped", "item")}})
+        # rustc 1.99.0 lists the four tests of this crate in a build with `--cfg r#false` and none without:
+        # `r#false` names an option and is no spelling of `false`, the predicate that no build meets.
+        for name in ("called", "grouped", "item", "head"):
+            with self.subTest(built=name):
+                self.assertIsNone(gap(f"{name}.rs", f"{name}::t"))
+
+    def test_the_raw_identifiers_of_all_any_and_not_are_the_combinators_inside_a_predicate(self):
+        test = "#[test]\nfn t() {}\n"
+        gap, _ = self.walked({
+            "lib.rs": "macro_rules! wrap {\n    ($($body:tt)*) => { $($body)* };\n}\n"
+                      '#[cfg(r#any())]\n#[path = "old.rs"]\nmod x;\nmod x;\n#[cfg(r#any())]\n#[test]\nfn own() {}\n'
+                      "#[cfg(r#any())]\nwrap! {\n    mod inner;\n    #[test]\n    fn grouped() {}\n}\n"
+                      "#[cfg(not(r#any()))]\nmod kept;\n#[cfg(all(r#any(), unix))]\nmod part;\n"
+                      "#[cfg(r#not(r#any()))]\nmod rawnot;\n#[cfg(r#all())]\nmod rawall;\n"
+                      "#[cfg(r#all(r#not(r#any())))]\nmod rawboth;\n#[cfg(any(r#all()))]\nmod inany;\n"
+                      "#[cfg(r#not ( r#any ( ) , ) )]\nmod spaced;\n#[cfg(not(r#all))]\nmod unset;\n"
+                      "#[cfg(r#any())]\nwrap!(\n    mod paren;\n);\n",
+            "old.rs": test,
+            **{f"{name}.rs": test for name in ("x", "inner", "kept", "part", "rawnot", "rawall", "rawboth", "inany",
+                                                "spaced", "unset", "paren")}})
+        # rustc 1.99.0 lists eight tests of this crate: `x::t`, of the item beside the one under `cfg(r#any())`,
+        # and the `t` of `kept`, `rawnot`, `rawall`, `rawboth`, `inany`, `spaced` and `unset`. It reads `r#all`,
+        # `r#any` and `r#not` ahead of a parenthesis as the combinators, blanks and the closing comma included,
+        # and `r#all` with no parenthesis behind it as an option, which a build may leave unset.
+        for name in ("x", "kept", "rawnot", "rawall", "rawboth", "inany", "spaced", "unset"):
+            with self.subTest(built=name):
+                self.assertIsNone(gap(f"{name}.rs", f"{name}::t"))
+        # It lists no test under `cfg(r#any())`: the walk reads the item's own predicate, a test's and a
+        # group's as it reads `cfg(any())` there, and a predicate that holds `r#any()` as one that holds `any()`.
+        # The walk follows no `mod` item inside a group of braces, so `inner` is no module to it whatever
+        # stands ahead of the group; the item in the group of parentheses is the one that the group's
+        # predicate reaches.
+        for path, name in (("old.rs", "x::t"), ("lib.rs", "own"), ("inner.rs", "inner::t")):
+            with self.subTest(unbuilt=name):
+                self.assertEqual(gap(path, name) or "credited",
+                                 f"fix.regression 'crates/demo/src/{path}' declares no #[test] fn {name!r}")
+        for path, name, unmet in (("lib.rs", "grouped", "r#any()"), ("paren.rs", "paren::t", "r#any()"),
+                                  ("part.rs", "part::t", "all(r#any(), unix)")):
+            with self.subTest(unmet=name):
+                self.assertEqual(gap(path, name) or "credited", f"fix.regression test {name!r} stands under conditions "
+                                 f"that no build meets together: cfg({unmet})")
+        self.assertEqual(verify.cfg_formula("r#not ( r#all ( r#any ( ) , ) , )"), verify.cfg_formula("not(all(any()))"))
+        self.assertEqual(verify.cfg_formula("r#any"), ("is", "any", None))
+        for torn in ("r#not()", "r#not(unix, test)", "r#all("):
+            with self.subTest(torn=torn), self.assertRaises(verify.Unparsed):
+                verify.cfg_formula(torn)
+
     def test_a_cfg_that_a_cfg_attr_yields_is_the_condition_that_its_predicate_fails_or_the_cfg_holds(self):
         def gated(name, attribute):
             return f"#[{attribute}]\n#[test]\nfn {name}() {{}}\n"

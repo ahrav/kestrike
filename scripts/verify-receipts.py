@@ -1405,7 +1405,8 @@ def brace_blocks(masked):
 # the same built-in attribute.
 CFG = r"(?:r#)?cfg"
 # The predicate that no build meets, `any()` or `false`, with the comma that may end the list of a `cfg`.
-NEVER = r"(?:any\s*\(\s*\)|false)\s*,?"
+# rustc reads the raw identifier `r#any` as `any`; `r#false` is no constant and names an option.
+NEVER = r"(?:(?:r#)?any\s*\(\s*\)|false)\s*,?"
 UNBUILT = re.compile(rf"#\[\s*{CFG}\s*\(\s*{NEVER}\s*\)\s*\]")
 # Over masked code: one inner attribute and the blank ahead of it, its bracket captured, and the bracket of a
 # condition that no build meets.
@@ -1588,7 +1589,9 @@ def cfg_formula(predicate):
     `("not", formula)`, or `("is", name, value)` for an option, whose value is None, and for a key-value pair,
     whose value is as `cfg_value` gives it. `true` is the `all` of no formula and `false` the `any` of none. A
     name is an identifier as `name_of` and `word_of` give it, so a raw identifier names the option of its word,
-    and `r#true` an option and no constant. A word of `CFG_KEYWORDS` names none, and neither does the raw
+    and `r#true` an option and no constant. `all`, `any` and `not` ahead of a parenthesis are the combinators
+    under their raw identifiers too, as rustc 1.99.0 reads them, and with none behind them the raw identifier
+    names an option. A word of `CFG_KEYWORDS` names none, and neither does the raw
     identifier of a word of `NEVER_RAW`. A comma may end the list of an `all`, an `any` and a `not` and the
     predicate itself, as rustc reads them. Unparsed for a predicate that does not parse, which rustc refuses,
     and ValueError for one that nests its parentheses deeper than `CFG_DEPTH`, which this reader does not
@@ -1599,7 +1602,7 @@ def cfg_formula(predicate):
 
     def parse(at):
         name = tokens[at]
-        if name in ("all", "any", "not") and tokens[at + 1:at + 2] == ["("]:
+        if (combinator := word_of(name)) in ("all", "any", "not") and tokens[at + 1:at + 2] == ["("]:
             parts, at = [], at + 2
             while tokens[at] != ")":
                 part, at = parse(at)
@@ -1607,9 +1610,9 @@ def cfg_formula(predicate):
                 if tokens[at] not in (",", ")"):
                     raise ValueError
                 at += tokens[at] == ","
-            if name == "not" and len(parts) != 1:
+            if combinator == "not" and len(parts) != 1:
                 raise ValueError
-            return ((name, parts[0]) if name == "not" else (name, tuple(parts))), at + 1
+            return ((combinator, parts[0]) if combinator == "not" else (combinator, tuple(parts))), at + 1
         if name in ("true", "false"):
             return ("all" if name == "true" else "any", ()), at + 1
         word = word_of(name_of(name))

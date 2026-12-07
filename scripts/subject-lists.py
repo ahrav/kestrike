@@ -40,8 +40,8 @@ read there:
 - An item under `#[cfg(any())]` or `#[cfg(false)]`, which no build compiles, names no file, and neither
   does an item in a block under one, nor any item of a block or a file that opens with the inner form,
   `#![cfg(any())]` or `#![cfg(false)]`. A file opens with it behind a shebang line too, which rustc passes
-  over. The attribute is one of these itself, under the raw identifier `r#cfg` and with a comma behind its
-  predicate as well: the same words inside a `cfg_attr` are attributes only where its condition holds,
+  over. The attribute is one of these itself, under the raw identifiers `r#cfg` and `r#any` and with a comma
+  behind its predicate as well: the same words inside a `cfg_attr` are attributes only where its condition holds,
   which is not weighed, so the item below them names its file.
 - Where two or more items of one name stand in one place, as one under `#[cfg(kani)]` with a `path` value
   beside one under `#[cfg(not(kani))]` without, each names its files, and the module is all of them.

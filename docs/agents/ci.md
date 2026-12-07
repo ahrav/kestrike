@@ -2672,7 +2672,8 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
   such a predicate does, whatever its list holds; the other attributes of
   its list are left to the build. It weighs no `cfg` other than
   `cfg(any())` and `cfg(false)`, each with the comma that may end its list
-  or without, on an `include!` call or ahead of a block around one, no
+  or without and the first as `cfg(r#any())` too, on an `include!` call or
+  ahead of a block around one, no
   feature against a manifest, no option against a target and no macro that
   drops a test, so review checks those. It expands no macro: a `cfg`
   attribute among the tokens of a macro call counts for the block behind
