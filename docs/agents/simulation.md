@@ -425,11 +425,24 @@ in one target cache, so a second lane's build replaces the cache's binary
 and leaves the first run's copy as it was. That directory must lie where
 programs run: the runner rejects a copy on a filesystem mounted `noexec` at
 its start, ahead of any worktree, with exit 2 and `no campaign binary at`
-the copy's path. The lane is green when the score names the checkout's
+the copy's path. Behind the runner the lane starts the tool's judge (`bash
+scripts/tool.sh plant-runner judge`) on the score, the runner's exit and
+the work directory the runner names in the first line of its error output.
+The lane is green when the score names the checkout's
 `HEAD` and holds exactly the selected plants, a plant named twice counting
 once, each proof exits 0 on the head
 and 1 on its plant, each plant is `caught` or is `missed` with the
-`miss_cause` its record declares, and the runner exits 0. A miss with its
+`miss_cause` its record declares, and the runner exits 0. The judge reads
+each proof's two exits from the record that the head's
+`scripts/reproduce-test.py` wrote for each rerun under the work directory,
+`artifact.json`: the score names that file and the SHA-256 of its bytes in
+`proof_logs`, and the lane is red where a named record is missing, has other
+bytes, states another exit than the score's `proof_exits`, or is the record of
+another test, target or revision than the plant's proof at the score's
+commit. The runner writes those names and digests itself, so the lane
+catches a run that sums its reruns up wrongly and credits a run that writes
+false records; `bash scripts/tool.sh plant-runner judge --help` states the
+rule whole. A miss with its
 declared cause therefore keeps the lane green, and the summary names it: the
 heading of a credited summary carries the tally, as `credited, 0 of 9
 caught, 9 missed with their declared cause`.
@@ -474,9 +487,20 @@ under a plant's directory, to a file its record names in `files`, or to the
 file that holds its proof makes that plant due. A record names its proof by
 test ID and no file, so the command takes the proof's file from the ID: the
 file that `module_walk` of `scripts/verify-receipts.py` reaches for the ID's
-module path in the library of `kestrike`, through each `mod` declaration
-and each `#[path]` attribute, as the compiler looks a module up. Where the
-change touches that library, the command also walks the merge base's tree:
+module path from the root of the proof's test target, through each `mod`
+declaration and each `#[path]` attribute, as the compiler looks a module up.
+A record without a `target` walks from the library's root of `kestrike`. A
+record with one walks from that target's root, the `path` of the `[[test]]`
+table of that name in `crates/kestrike/Cargo.toml`, by default
+`tests/<target>.rs`; a change of that root file makes the plant due, and so
+does a table of the target that differs between the merge base and the
+checkout. The command reads a table's `name` and `path` where each is a
+basic string alone on its line, as `name = "failover_unit"`. Where it finds
+no such table for a record's `target` in the merge base or in the checkout,
+or cannot read the table's `path`, every change under `crates/kestrike/`
+makes that plant due, and its line says that the manifest's table of the
+target cannot be read. Where the
+change touches that crate, the command also walks the merge base's tree:
 a removed proof file makes its plant due, and so does a changed declaration
 that moves the proof's module to another file or cuts it off. A file the
 proof draws on beside its own, such as a fixture another module holds, is

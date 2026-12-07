@@ -2444,10 +2444,14 @@ PLANTS_RUN_MINUTES=210
 # user and a host for every plants lane, so another lane's build there replaces `debug/campaign` while this
 # run's runner is at work: the runner gets a copy of the binary this lane built, in a directory the lane makes for
 # the run under RUNNER_TEMP, TMPDIR or `/tmp` and removes behind the runner, at a stop of the lane or where the copy fails. The runner applies each
-# plant, reruns its proof on the head and on the plant, and sweeps its expected profiles; the lane judges the
-# score the runner wrote against the checkout's HEAD and the store. It is green when the score names HEAD and
-# holds exactly the selected plants, a plant named twice counting once, each proof exits 0 on the head and 1 on its plant, each plant is caught or is
-# missed with the cause its record declares, and the runner exits 0. The heading of a credited summary carries
+# plant, reruns its proof on the head and on the plant, and sweeps its expected profiles; the tool's `judge` then
+# judges the score the runner wrote against the checkout's HEAD, the store and the record each proof rerun wrote
+# under the runner's work directory, which the runner names in the first line of its error output. The lane is
+# green when the score names HEAD and holds exactly the selected plants, a plant named twice counting once, each
+# proof exits 0 on the head and 1 on its plant by the score and by the rerun's record, which the score names with
+# its SHA-256, each plant is caught or is missed with the cause its record declares, and the runner exits 0. The
+# runner writes those records' names and digests itself, so the judgment fails a score that sums a run up wrongly
+# and passes a runner that writes false records. The heading of a credited summary carries
 # the tally: how many of the plants were caught and how many missed with their declared cause. PLANTS_WORKERS
 # sets the sweep's workers, by default one a processor up to the runner's own 28; PLANTS_WORK names the runner's
 # work directory, by default one the runner makes under TMPDIR. The lane runs from the checkout's top and first
@@ -2498,53 +2502,10 @@ plants() {
   [ -f target/plants/score.json ] || fail "the plant runner exited $code and wrote no score; see runner-err.txt"
   # Where EVIDENCE is the score's own directory, the score stands in the evidence already.
   [ target/plants/score.json -ef "$EVIDENCE/score.json" ] || cp target/plants/score.json "$EVIDENCE/score.json"
-  reason=$(python3 - "$EVIDENCE/score.json" "$GITHUB_STEP_SUMMARY" "$code" "$workers" "$@" <<'PY'
-import json, subprocess, sys
-from pathlib import Path
-
-score_path, summary, code, workers = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
-# The runner writes one record a plant, however often the run names it, so the selection holds each name once.
-selected = list(dict.fromkeys(sys.argv[5:]))
-store = {path.parent.name: json.loads(path.read_text(encoding="utf-8"))
-         for path in sorted(Path("verification/plants").glob("*/plant.json"))}
-head = subprocess.run(["git", "rev-parse", "--verify", "HEAD^{commit}"],
-                      capture_output=True, text=True, check=True).stdout.strip()
-score = json.loads(Path(score_path).read_text(encoding="utf-8"))
-expected = sorted(selected or store)
-records = score["plants"]
-reasons, lines = [], []
-if score["commit"] != head:
-    reasons.append(f"the score names the commit {score['commit']}, and the checkout's HEAD is {head}")
-if sorted(record["id"] for record in records) != expected:
-    reasons.append(f"the score holds the plants {', '.join(record['id'] for record in records) or 'none'}, "
-                   f"and the run selected {', '.join(expected)}")
-for record in records:
-    name, result, exits, cause = record["id"], record["result"], record["proof_exits"], record.get("miss_cause")
-    declared = store.get(name, {}).get("miss_cause")
-    if exits != {"head": 0, "plant": 1}:
-        reasons.append(f"{name}: the proof's exits are {exits}, not 0 on the head and 1 on the plant")
-    if result == "missed":
-        if declared is None or cause != declared:
-            reasons.append(f"{name}: the miss carries the cause {cause}, and the plant's record declares {declared}")
-    elif result != "caught":
-        reasons.append(f"{name}: {result} ({record['reason']})")
-    lines.append(f"- `{name}`: {result} ({record['reason']}); proof exits {exits}"
-                 + (f"; declared cause `{cause.get('cause')}`" if result == "missed" and isinstance(cause, dict) else ""))
-if code != 0:
-    reasons.append(f"the plant runner exited {code}")
-caught = sum(record["result"] == "caught" for record in records)
-with open(summary, "a", encoding="utf-8") as out:
-    out.write("\n".join([
-        f"### Plants: red (runner exit {code})" if reasons else
-        f"### Plants: credited, {caught} of {len(records)} caught, {len(records) - caught} missed with their "
-        f"declared cause (runner exit {code})",
-        f"- {score['sentence']}; selected: {', '.join(selected) or 'the whole store'}; {workers} workers; "
-        f"campaign sha256 {score['settings']['campaign_sha256']}",
-        *lines]) + "\n")
-print("; ".join(reasons))
-sys.exit(1 if reasons else 0)
-PY
-  ) || fail "the plant score is not credited: ${reason:-the judge read no score it could judge; see score.json}"
+  place=$(sed -n '1s/^work: //p' "$EVIDENCE/runner-err.txt")
+  reason=$(bash scripts/tool.sh plant-runner judge --score "$EVIDENCE/score.json" --work "$place" \
+    --summary "$GITHUB_STEP_SUMMARY" --runner-exit "$code" --workers "$workers" "${selected[@]}") \
+    || fail "the plant score is not credited: ${reason:-the judge read no score it could judge; see score.json}"
 }
 
 # Says whether the plant lane is due for the change from the merge base of $1 (by default origin/main) and HEAD to
@@ -2558,10 +2519,18 @@ PY
 # the whole store due and the lane's run shows the runner's refusal. A changed file under a plant's directory, one that
 # a plant's record names in `files`, or the file that holds its proof makes that plant due. A record names its
 # proof by test ID, and the runner reruns it in its record's `target`, else in the library: the proof's file is the one that
-# `module_walk` of scripts/verify-receipts.py reaches for the ID's module path from a root of that crate, through
-# each `mod` declaration and each `#[path]`, as the compiler looks a module up. A proof whose module path the
-# crate does not declare, or whose files cannot be read, is selected by `files` alone. Where the change touches
-# that library, the proof's file is also the one the walk reaches in the merge base's tree, so a removed proof
+# `module_walk` of scripts/verify-receipts.py reaches for the ID's module path from that target's root, through
+# each `mod` declaration and each `#[path]`, as the compiler looks a module up. A record without a `target` walks
+# from the library's and the binary's roots. The root of a record's `target` is the `path` of the `[[test]]`
+# table of that name in the crate's manifest, by default `tests/<target>.rs`. The rule reads a table's `name`
+# and `path` where each is a basic string alone on its line, as `name = "net_unit"`. A changed root file of a
+# record's `target` makes its plant due, and so does a table of that target that differs between the merge
+# base's manifest and the checkout's. Where the rule finds no table of a record's `target` in either tree, or
+# cannot read the table's `path`, every change under the crate makes that plant due, and the line says that the
+# table cannot be read. If the walk cannot resolve the proof in a tree, `place` returns `None` for that tree's
+# proof file. Changes to `files`, the plant directory, the target root, or the target table can still make the
+# plant due. Where the change touches
+# that crate, the proof's file is also the one the walk reaches in the merge base's tree, so a removed proof
 # file makes its plant due, and so does a changed declaration that moves the proof's module to another file or
 # cuts it off: the two trees then give the proof another file, and the line says which. A path of four parts
 # or more in a directory of the store that the checkout no longer holds, as a removed plant's, makes nothing due.
@@ -2571,7 +2540,7 @@ plants_due() {
   git rev-parse --verify --quiet "$base^{commit}" > /dev/null \
     || { echo "plants-due: $base names no commit" >&2; exit 2; }
   python3 - "$base" "${PLANTS_STORE_FILES[@]}" <<'PY'
-import importlib.util, io, json, shlex, subprocess, sys, tarfile, tempfile
+import importlib.util, io, json, re, shlex, subprocess, sys, tarfile, tempfile
 from pathlib import Path
 
 base, store_wide = sys.argv[1], sys.argv[2:]
@@ -2592,32 +2561,44 @@ spec.loader.exec_module(receipts)
 top, library = receipts.ROOT.resolve(), "crates/kestrike"
 
 
-def proof_file(proof, tree):
+def place(plant, tree):
+    """The file of `tree` that holds the plant's proof, and for a record with a `target` the root its walk starts
+    from, the `path` of the manifest's `[[test]]` table of that name, with the table; no root where neither reads."""
+    target, manifest, root = plant.get("target"), tree / library / "Cargo.toml", None
+    text = manifest.read_text(encoding="utf-8", errors="replace") if target is not None and manifest.is_file() else ""
+    tables = (dict(re.findall(r"^\s*(\w+)\s*=\s*(.+?)\s*$", block, re.M))
+              for block in re.split(r"^\[", text, flags=re.M) if block.startswith("[test]]"))
+    table = next((found for found in tables if found.get("name") == json.dumps(target)), None)
     try:
-        found = next((walked for source in receipts.target_roots(tree / library)
-                      if (walked := receipts.module_walk(source, proof.split("::")[:-1], tree / library))), None)
-    except receipts.Unreadable:
-        return None
-    return found and found[0].relative_to(tree).as_posix()
+        root = table and f"{library}/{json.loads(table.get('path', json.dumps(f'tests/{target}.rs')))}"
+        held = next((walked for source in ([tree / root] if root else receipts.target_roots(tree / library))
+                     if (walked := receipts.module_walk(source, plant["proof"].split("::")[:-1], tree / library))), None)
+    except (receipts.Unreadable, ValueError):
+        held = None
+    return held and held[0].relative_to(tree).as_posix(), root, table
 
 
-proofs = {name: {proof_file(plant["proof"], top)} for name, plant in store.items()}
+proofs = {name: [place(plant, top)] for name, plant in store.items()}
 # A removed file is no file of the checkout's walk, and a changed declaration can move a proof's module or cut it
-# off with its file untouched. So where the change touches the library, each proof's file is also the one the
-# merge base's tree gives it, and `moved` holds the plants whose proof the two trees give another file.
+# off while its file stays unchanged. For changes under `library`, compare each proof's place in the checkout
+# with its place at the merge base. `moved` also flags a plant with a `target` when either tree lacks its root.
 moved = {}
-if any(path.startswith(f"{library}/src/") for path in changed):
+if any(path.startswith(f"{library}/") for path in changed):
     held = subprocess.run(["git", "merge-base", base, "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
-    packed = subprocess.run(["git", "archive", held, "--", f"{library}/src"], capture_output=True, check=False)
+    packed = subprocess.run(["git", "archive", held, "--", library], capture_output=True, check=False)
     with tempfile.TemporaryDirectory() as before:
         if packed.returncode == 0:
             with tarfile.open(fileobj=io.BytesIO(packed.stdout)) as tree:
                 tree.extractall(before, **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
         for name, plant in store.items():
-            was, now = proof_file(plant["proof"], Path(before).resolve()), next(iter(proofs[name]))
-            if was != now:
-                moved[name] = f"the proof's file was {was or 'none'} and is {now or 'none'}"
-            proofs[name].add(was)
+            was, now = place(plant, Path(before).resolve()), proofs[name][0]
+            if "target" in plant and not (was[1] and now[1]):
+                moved[name] = f"the manifest's table of the test target {plant['target']} cannot be read"
+            elif was[0] != now[0]:
+                moved[name] = f"the proof's file was {was[0] or 'none'} and is {now[0] or 'none'}"
+            elif was != now:
+                moved[name] = f"the manifest's table of the test target {plant['target']} changed"
+            proofs[name].append(was)
 whole, due = [], {}
 for path in changed:
     parts = Path(path).parts
@@ -2629,7 +2610,7 @@ for path in changed:
     elif parts[:2] == root.parts and (Path(path).exists() or (root / parts[2]).is_dir()):
         whole.append(path)
     for name, plant in store.items():
-        if path in plant["files"] or path in proofs[name]:
+        if path in plant["files"] or any(path in found[:2] for found in proofs[name]):
             due.setdefault(name, []).append(path)
 for name, change in moved.items():
     due.setdefault(name, [change])

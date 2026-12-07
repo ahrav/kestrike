@@ -5,9 +5,12 @@
 //! `kestrike_tools::plants::judge` with the row's files and outputs. A case of a run builds a
 //! [`fixture::Fixture`] and starts the tool as a child process, beside stand-ins of `campaign` and
 //! `python3` that are this test executable started again in a role ([`standins`]); a case that installs
-//! the signal handlers or adopts orphaned processes starts this test executable again for itself. No
-//! case changes the test process's directory, environment, umask or signal dispositions, and a Git
-//! command the fixture runs is a child process.
+//! the signal handlers or adopts orphaned processes starts this test executable again for itself. A
+//! case of the lane's judge starts `plant-runner judge` on what such a run left ([`judged`]), and a
+//! case of the lane's selection rule starts `bash scripts/rust-lane.sh plants-due`, and through it
+//! `python3` in the case's own Git checkout ([`due`]). Each case preserves the test process's
+//! directory, environment, umask, and signal dispositions. The fixture runs Git commands as child
+//! processes.
 //!
 //! A `git` stand-in whose case wants the tool signalled pauses, and the case sends the signal to the
 //! tool, a child it holds unreaped. A stand-in that sends a signal itself does so through the fixture's
@@ -24,6 +27,7 @@
 
 mod checkout;
 mod confirmed;
+mod due;
 mod exits;
 mod fixture;
 mod git_call;
