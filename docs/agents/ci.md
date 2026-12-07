@@ -3407,7 +3407,8 @@ require:
   the checkout. A writer commits the script's change and runs each recorder
   with `python3 -I -B` from the top of the clean checkout, under Python
   3.9.25, the release each head names as `python`, with standard output
-  written outside the checkout. Once every recorder has run, the outputs
+  written outside the checkout. All four recorders refuse another interpreter
+  release. Once every recorder has run, the outputs
   take the documents' places; a recorder
   refuses a checkout that holds a change,
   so an output written over its document fails the next recorder. A

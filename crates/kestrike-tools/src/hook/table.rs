@@ -393,8 +393,8 @@ const SUITE_READS: [&str; 4] = [
 /// documents they replay. A change at or under it runs the module's cases at any tip.
 const TLA_CHECK_OWN: [&str; 1] = ["crates/kestrike-tools/src/tla_check/"];
 
-/// At a tip with library cases, a change to a recorded input or the case registry needs the same
-/// check as a change to the reader itself.
+/// The cases read the runner script, whose blob each recording names, the four base configurations,
+/// the eight models named by the definitions recording, and the checker's declaration of its cases.
 const TLA_CHECK_READS: [&str; 14] = [
     "tla/check.py",
     "tla/Device.cfg",
