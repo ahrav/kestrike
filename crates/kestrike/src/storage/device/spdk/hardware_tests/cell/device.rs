@@ -377,7 +377,7 @@ pub(crate) struct Spdk<'a, 'l> {
     pub(crate) arena: &'a BufferArena<TestPlatform>,
     pub(crate) registration: Option<ArenaRegistration<'a>>,
     pub(crate) authorities: VecDeque<Result<super::binding::Draw, Refused>>,
-    /// The reservation pair `Spdk::start` passes to `binding::attach`. A rig whose `authorities` field holds sessions from `device::authorities` sets `pair` to their reservation pair, `gate_fixture::own()`.
+    /// The reservation pair `Spdk::start` passes to `binding::attach`. A rig whose `authorities` field holds sessions from `device::authorities` sets `pair` to their reservation pair, `gate_fixture::own()`. `try_attach` starts the driver only when `binding::authority_pair(&authority)` equals `Some(self.pair)`; otherwise it returns `Refused::new("pair")`.
     pub(crate) pair: Pair,
     pub(crate) records: Option<super::binding::Records>,
     pub(crate) failed: Option<String>,
@@ -573,6 +573,9 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
         storage: &'s Storage<TestPlatform>,
         authority: ServingAuthority,
     ) -> Result<RigVolume<'s, 'a, Self::Disk>, Refused> {
+        if super::binding::authority_pair(&authority) != Some(self.pair) {
+            return Err(Refused::new("pair"));
+        }
         let disk = self.start()?;
         let reserved = disk
             .reservation_limits()

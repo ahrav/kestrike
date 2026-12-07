@@ -9,17 +9,17 @@ use super::binding::{
     controller_of, moved,
 };
 use super::device::{
-    Bound, Sessions, allows_no_iommu, arena, attachable, authorities, drawn, held_dir,
-    held_dir_with, initialized, started, taken_authorities, unmarked,
+    Bound, Sessions, Spdk, allows_no_iommu, arena, attachable, authorities, drawn, held_dir,
+    held_dir_with, initialized, limits, started, taken_authorities, unmarked,
 };
 use super::measure::{
     Advance, Device, Standing, Untenured, advanced, as_admitted, held_to, marked, retired,
 };
 use super::measure_steps_tests::{freed, made_host};
 use super::owner::{
-    Cut, KEEPING, KEPT, Opened, RETIRING, Refused, Shape, Storages, admit_store, clean_stop,
-    cpus_of, drawn_behind_zero, identity, keep_store, open, recover_store, remove_store,
-    settle_store, store_absent, zero,
+    CellRig, Cut, KEEPING, KEPT, Opened, RETIRING, Refused, Shape, Storages, admit_store,
+    clean_stop, cpus_of, drawn_behind_zero, identity, keep_store, open, recover_store,
+    remove_store, settle_store, store_absent, zero,
 };
 use super::owner_tests::{Scratch, scripted, shape};
 use super::phases::{Bench, Plan, Runner, Stretch, five_phases};
@@ -1697,6 +1697,69 @@ fn the_measure_rig_and_the_fixture_owner_s_rig_attach_under_the_fixture_pair() {
         assert!(writes.is_empty(), "{path}: {writes:?}");
         let rig = path == "device.rs" || path == "commands.rs";
         assert_eq!(literals, usize::from(rig), "{path}");
+    }
+}
+
+#[test]
+fn a_rig_whose_pair_differs_from_its_authority_s_is_refused_with_no_driver_made_and_one_whose_pair_equals_it_reaches_the_registration()
+ {
+    let (plan, scratch) = (plan(), BuildScratch::new());
+    let (mut lock, _) = stored(&scratch);
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let storage = plan.shape.storage(false).unwrap();
+    let env = crate::native::Environment::detached();
+    let own = crate::storage::gate_fixture::own();
+    let foreign = crate::storage::gate_fixture::foreign();
+    let head = include_str!("binding.rs") != include_str!("binding_start.rs");
+    let rows = [
+        (foreign, None, own),
+        (own, None, own),
+        (own, Some(foreign), foreign),
+        (foreign, Some(foreign), foreign),
+    ];
+    for (pair, minted, carried) in rows {
+        let authorities = authorities(&mut lock, 1);
+        let mut rig = Spdk {
+            lock: &lock,
+            host: Host::system(),
+            env: &env,
+            arena: &arena,
+            registration: None,
+            authorities,
+            pair,
+            records: None,
+            failed: None,
+            serial: String::new(),
+            run: super::sim::RUN.to_owned(),
+            cycle: super::sim::CYCLE,
+            bytes: plan.shape.bytes,
+            depth: plan.shape.values().table_depth,
+            unstopped: false,
+            io: None,
+            started: Vec::new(),
+        };
+        let authority = match minted {
+            Some(under) => {
+                let session = crate::storage::recovery::session_at(3, 0);
+                ServingAuthority::fixture_pair_under(limits().unwrap(), session, under)
+            }
+            None => rig.authority().unwrap(),
+        };
+        let carried = if head { carried } else { own };
+        assert_eq!(super::binding::authority_pair(&authority), Some(carried));
+        let expected = if carried == pair {
+            "registration"
+        } else {
+            "pair"
+        };
+        let refused = rig.try_attach(&storage, authority).err();
+        let refused = refused.map(|refused| refused.code);
+        assert_eq!(refused.as_deref(), Some(expected), "{pair:?} {minted:?}");
+        let driverless = rig.registration.is_none() && rig.io.is_none() && !rig.unstopped;
+        assert!(
+            driverless && rig.started.is_empty(),
+            "a driver stands behind {expected}, the only place of a Register or an Acquire"
+        );
     }
 }
 
