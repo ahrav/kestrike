@@ -396,16 +396,13 @@ fn a_case_naming_half_a_channel_is_rejected() {
 }
 
 #[test]
-fn a_malformed_manifest_or_uncovered_registry_row_is_rejected() {
-    in_role(
-        "a_malformed_manifest_or_uncovered_registry_row_is_rejected",
-        || {
-            let rows = parsed(DATA);
-            let rows = list(field(&rows, "manifest"));
-            assert_eq!(rows.len(), 32);
-            malformed(&rows[1..]);
-        },
-    );
+fn a_malformed_manifest_is_rejected() {
+    in_role("a_malformed_manifest_is_rejected", || {
+        let rows = parsed(DATA);
+        let rows = list(field(&rows, "manifest"));
+        assert_eq!(rows.len(), 32);
+        malformed(&rows[1..]);
+    });
 }
 
 #[test]
@@ -1015,7 +1012,7 @@ fn each_preflight_process_case_claims_its_own_start() {
         "usage_faults_and_help_end_at_the_option_reader",
         "every_refusal_uses_the_requested_role_for_its_end",
         "a_case_naming_half_a_channel_is_rejected",
-        "a_malformed_manifest_or_uncovered_registry_row_is_rejected",
+        "a_malformed_manifest_is_rejected",
         "a_refused_role_file_still_records_the_role_s_end",
         "recorded_role_files_require_their_own_inputs",
         "prepared_inputs_use_the_recorded_pairs_and_digest",
