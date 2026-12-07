@@ -47,15 +47,15 @@ pub static S2E: LazyLock<Settings> = LazyLock::new(|| overlay(&S2H, &[
     ("USED", "Map(1 -> 0, 2 -> 0, 3 -> 0)"), ("LOSSES", "0"), ("OCCUPY", "0"),
 ]));
 
-fn acts(texts: &[&str]) -> Vec<String> {
+pub(super) fn acts(texts: &[&str]) -> Vec<String> {
     texts.iter().map(|text| (*text).into()).collect()
 }
 
-fn chain(parts: &[&[String]]) -> Vec<String> {
+pub(super) fn chain(parts: &[&[String]]) -> Vec<String> {
     parts.concat()
 }
 
-fn times(texts: &[&str], count: usize) -> Vec<String> {
+pub(super) fn times(texts: &[&str], count: usize) -> Vec<String> {
     vec![acts(texts); count].concat()
 }
 
