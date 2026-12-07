@@ -804,7 +804,6 @@ class JudgeGenmc(unittest.TestCase):
                 self.assertIn("pins.txt is not the provenance identity.json records", report["reason"])
 
 
-
 class CheckLine(unittest.TestCase):
     """`check_line` over the recorded inputs that the tools crate's `genmc::case` tests read too."""
 

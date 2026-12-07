@@ -84,7 +84,11 @@ fn usage(help: &str) -> &str {
 /// `identity` with `identity needs --evidence`, and it refuses `identity` likewise for `--toolchain`. On
 /// Linux, `identity` reads, starts and writes by the pure POSIX form of `--toolchain` and `--evidence`.
 /// A `-h=` reached as an option is the usage fault `argument -h/--help: ignored explicit argument ''`
-/// with exit 2, where the parser of Python 3.9.25 ends with a traceback and exit 1.
+/// with exit 2, where the parser of Python 3.9.25 ends with a traceback and exit 1. [`parse`] refuses
+/// `judge` with `judge needs --profile and --toolchain` if either option is missing, empty or `--`;
+/// otherwise it refuses `judge` with `judge needs --evidence` if `--evidence` is missing, empty or
+/// `--`. On Linux, `judge` writes `report.json` and `receipt.json` in the `--evidence` directory,
+/// takes the receipt's `ci` member from the environment and returns the report's code, 0 to 3.
 ///
 /// A write of a standard stream past the soft file size limit returns `EFBIG` where the process
 /// catches SIGXFSZ with the handler of [`crate::stream::catch_file_size_signal`], and `run` returns
@@ -145,15 +149,15 @@ pub(crate) fn command(
             values.get("--revision"),
             environ,
         ),
-        _ => Err(super::refusal::tool_failure(choice(word))),
+        _ => unreachable!("parse admits the five words of WORDS alone"),
     };
     match done {
         Ok(Done::Quiet) => 0,
         Ok(Done::Printed(text)) => printed(out, err, &text),
         #[cfg(target_os = "linux")]
-        Ok(Done::Judged { line, reason, code }) => match (printed(out, err, &line), reason) {
-            (0, Some(reason)) => refused(err, code, &reason),
-            (0, None) => code,
+        Ok(Done::Judged(report)) => match (printed(out, err, &report.line), report.reason) {
+            (0, Some(reason)) => refused(err, report.code, &reason),
+            (0, None) => report.code,
             (failed, _) => failed,
         },
         Err(error @ (Error::Refusal(_) | Error::Os(_) | Error::Key(_))) => {
@@ -167,11 +171,7 @@ enum Done {
     Quiet,
     Printed(Vec<u8>),
     #[cfg(target_os = "linux")]
-    Judged {
-        line: Vec<u8>,
-        reason: Option<String>,
-        code: u8,
-    },
+    Judged(super::judgment::Report),
 }
 
 #[cfg(target_os = "linux")]
@@ -190,12 +190,7 @@ fn judge(
         evidence,
         environ,
     };
-    let report = super::judgment::judge(&lane, revision)?;
-    Ok(Done::Judged {
-        line: report.line,
-        reason: report.reason,
-        code: report.code,
-    })
+    super::judgment::judge(&lane, revision).map(Done::Judged)
 }
 
 /// `judge` on a host other than Linux refuses the command, whose children and writes rest on Linux's

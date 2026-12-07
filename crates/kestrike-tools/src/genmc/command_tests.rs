@@ -717,3 +717,72 @@ fn profile_cases_returns_the_sorted_union_of_any_values() {
         "[2, nan, 1]"
     );
 }
+
+#[test]
+fn judge_refuses_each_usage_fault_in_the_parsers_order() {
+    let (_scratch, top) = declared();
+    for (words, fault) in [
+        (&["judge"][..], "judge needs --profile and --toolchain"),
+        (
+            &["judge", "--evidence", "/nowhere", "--toolchain", "/nowhere"],
+            "judge needs --profile and --toolchain",
+        ),
+        (
+            &[
+                "judge",
+                "--profile",
+                "pr",
+                "--evidence",
+                "/nowhere",
+                "--toolchain=",
+            ],
+            "judge needs --profile and --toolchain",
+        ),
+        (
+            &["judge", "--profile", "pr", "--toolchain", "/nowhere"],
+            "judge needs --evidence",
+        ),
+    ] {
+        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+        let exit = command(
+            &top,
+            &arguments(words),
+            &Vec::new(),
+            &mut stdout,
+            &mut stderr,
+        );
+        assert_eq!(exit, 2, "{words:?}");
+        assert!(stdout.is_empty(), "{words:?}");
+        let ending = format!("judge-genmc: error: {fault}\n");
+        assert!(stderr.ends_with(ending.as_bytes()), "{words:?}: {stderr:?}");
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn judge_is_refused_off_linux() {
+    let (_scratch, top) = declared();
+    let words = [
+        "judge",
+        "--profile",
+        "pr",
+        "--toolchain",
+        "/nowhere",
+        "--evidence",
+        "/nowhere",
+    ];
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    let exit = command(
+        &top,
+        &arguments(&words),
+        &Vec::new(),
+        &mut stdout,
+        &mut stderr,
+    );
+    assert_eq!(exit, 2);
+    assert!(stdout.is_empty());
+    assert_eq!(
+        stderr,
+        b"judge-genmc: the command judge is served on Linux alone\n"
+    );
+}
