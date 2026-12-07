@@ -6,14 +6,16 @@
 //! The readers require a regular file and read through the same descriptor up to [`READ_BOUND`] bytes,
 //! and the digest, the text and the value come from those bytes. [`model_files`] lists `tla` by its
 //! path and follows a link there. [`entry`] and [`check_entries`] read each case's base through
-//! [`tla_check::configuration`], whose open follows a link. A setting name or a nonempty invariant
-//! outside `[A-Za-z_][A-Za-z0-9_]*` causes [`entry`] and [`check_entries`] to return
-//! [`Error::Runtime`].
+//! [`tla_check::configuration`], by its path, once for each case reached: `source` is the start of a
+//! relative base and an absolute base replaces it, and the read follows a link, takes the whole file and
+//! waits at the open of a FIFO. A setting name or a nonempty invariant outside `[A-Za-z_][A-Za-z0-9_]*`
+//! causes [`entry`] and [`check_entries`] to return [`Error::Runtime`].
 //!
 //! The judge's own refusals are tool failures, and a missing entry of the `cases` map is
 //! [`Error::Key`]. An error of the runner's library keeps its class: a refusal is [`Error::Value`], a
-//! failed read [`Error::Os`], a case of another shape [`Error::Type`], and an outcome with no exit
-//! status or a setting name that is an invalid pattern [`Error::Runtime`].
+//! failed open or read of a base [`Error::Os`] with the text `[Errno N] <text>: '<path>'`, a case of
+//! another shape [`Error::Type`], and an outcome with no exit status or a name outside the identifier
+//! class [`Error::Runtime`].
 
 use std::collections::BTreeMap;
 use std::ffi::{CString, OsStr, OsString};
@@ -147,7 +149,7 @@ fn read_leaf(
     if status.len() > bound {
         return Err(larger);
     }
-    match bounded(&opened, bound) {
+    match bounded(&opened, bound, status.len()) {
         Ok(Some(bytes)) => Ok(bytes),
         Ok(None) => Err(larger),
         Err(error) => Err(SystemError::of(&error, &[]).to_string()),
@@ -168,9 +170,14 @@ fn retried(open: impl Fn() -> io::Result<OwnedFd>) -> io::Result<OwnedFd> {
 }
 
 /// `bounded` returns `None` where more than `bound` bytes remain from the file's offset, and otherwise
-/// the remaining bytes.
-fn bounded(file: &File, bound: u64) -> io::Result<Option<Vec<u8>>> {
+/// the remaining bytes. `expected` affects only the initial reservation: `bounded` requests
+/// `min(expected, bound) + 1` bytes, capped at the smaller of `u64::MAX` and `usize::MAX`.
+fn bounded(file: &File, bound: u64, expected: u64) -> io::Result<Option<Vec<u8>>> {
     let mut bytes = Vec::new();
+    let room = usize::try_from(expected.min(bound).saturating_add(1)).unwrap_or(usize::MAX);
+    bytes
+        .try_reserve_exact(room)
+        .map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory))?;
     file.take(bound.saturating_add(1)).read_to_end(&mut bytes)?;
     Ok((bytes.len() as u64 <= bound).then_some(bytes))
 }
@@ -245,51 +252,34 @@ fn deeper_than(value: &Value, bound: usize) -> bool {
     }
     let mut open = vec![first];
     while let Some(innermost) = open.last_mut() {
-        match innermost.next() {
-            None => {
-                open.pop();
-            }
-            Some(member) => {
-                if let Some(inner) = members(member) {
-                    if open.len() == bound {
-                        return true;
-                    }
-                    open.push(inner);
-                }
-            }
+        let Some(member) = innermost.next() else {
+            open.pop();
+            continue;
+        };
+        let Some(inner) = members(member) else {
+            continue;
+        };
+        if open.len() == bound {
+            return true;
         }
+        open.push(inner);
     }
     false
 }
 
-enum Members<Items, Pairs> {
-    Array(Items),
-    Object(Pairs),
-}
-
-impl<'v, Items, Pairs> Iterator for Members<Items, Pairs>
-where
-    Items: Iterator<Item = &'v Value>,
-    Pairs: Iterator<Item = &'v Value>,
-{
-    type Item = &'v Value;
-
-    fn next(&mut self) -> Option<&'v Value> {
-        match self {
-            Self::Array(items) => items.next(),
-            Self::Object(pairs) => pairs.next(),
-        }
-    }
-}
-
-fn members(
-    value: &Value,
-) -> Option<Members<std::slice::Iter<'_, Value>, impl Iterator<Item = &Value>>> {
-    match value {
-        Value::Array(items) => Some(Members::Array(items.iter())),
-        Value::Object(object) => Some(Members::Object(object.iter().map(|(_, member)| member))),
-        _ => None,
-    }
+fn members(value: &Value) -> Option<impl Iterator<Item = &Value>> {
+    let (items, object) = match value {
+        Value::Array(items) => (items.as_slice(), None),
+        Value::Object(object) => (&[][..], Some(object)),
+        _ => return None,
+    };
+    Some(
+        items.iter().chain(
+            object
+                .into_iter()
+                .flat_map(|object| object.iter().map(|(_, member)| member)),
+        ),
+    )
 }
 
 /// `repeated` returns the names whose counts in `keys` sum to more than one, sorted by code point, as
@@ -344,29 +334,27 @@ pub fn registry(top: &Path) -> Result<(Object, String), Error> {
 /// `EPERM`; its text is `[Errno N] <text>: '<top>/tla'`.
 pub fn model_files(top: &Path) -> Result<Vec<PathBuf>, Error> {
     let folder = top.join(MODELS);
-    let names =
-        model_names(&folder).map_err(|error| os_error(&error, &shown(top, Path::new(MODELS))))?;
-    Ok(names.into_iter().map(|name| folder.join(name)).collect())
+    let names = match fs::metadata(&folder) {
+        Ok(status) if status.is_dir() => listed(&folder),
+        Ok(_) => Ok(Vec::new()),
+        Err(error) if missing(&error) => Ok(Vec::new()),
+        Err(error) => Err(error),
+    }
+    .map_err(|error| os_error(&error, &shown(top, Path::new(MODELS))))?;
+    Ok(with_runner(names)
+        .into_iter()
+        .map(|name| folder.join(name))
+        .collect())
 }
 
 /// `os_error` is an [`Error::Os`] of the kind of `error` whose text is Python's `str` of the `OSError`
-/// of a call on `path`, `[Errno N] <text>: '<path>'`. The returned error's `raw_os_error` is `None`.
+/// of a call on `path`, `[Errno N] <text>: '<path>'`. The returned error's `raw_os_error` is `None`;
+/// its payload is the [`SystemError`], whose `errno` gives the number.
 fn os_error(error: &io::Error, path: &Path) -> Error {
     Error::Os(io::Error::new(
         error.kind(),
-        SystemError::of(error, &[path]).to_string(),
+        SystemError::of(error, &[path]),
     ))
-}
-
-/// `model_names` returns the names that [`model_files`] joins to `folder`, sorted.
-fn model_names(folder: &Path) -> io::Result<Vec<OsString>> {
-    let names = match fs::metadata(folder) {
-        Ok(status) if status.is_dir() => listed(folder)?,
-        Ok(_) => Vec::new(),
-        Err(error) if missing(&error) => Vec::new(),
-        Err(error) => return Err(error),
-    };
-    Ok(with_runner(names))
 }
 
 fn missing(error: &io::Error) -> bool {
@@ -378,7 +366,7 @@ fn missing(error: &io::Error) -> bool {
 
 fn with_runner(mut names: Vec<OsString>) -> Vec<OsString> {
     names.push(OsStr::new(RUNNER).to_owned());
-    names.sort_by_key(|name| Text::from_os(name));
+    names.sort_by_cached_key(|name| Text::from_os(name));
     names
 }
 
@@ -409,16 +397,17 @@ fn listed(folder: &Path) -> io::Result<Vec<OsString>> {
 /// for each file with its name, SHA-256 digest and bytes. When `tla` opens as a directory,
 /// `model_digests` keeps its descriptor for the listing and the file reads, so the names and the bytes
 /// come from one folder. The listing reads `/proc/self/fd/<fd>`, where `<fd>` is that descriptor; on a
-/// host without `/proc` the listing fails, and `model_digests` reports `a committed model is unreadable:
-/// [Errno 2] No such file or directory: '<top>/tla'`.
+/// host without `/proc` the status of that path fails, and `model_digests` reports `a committed model is
+/// unreadable: [Errno 2] No such file or directory: '/proc/self/fd/<fd>'`.
 ///
 /// # Errors
 ///
 /// `model_digests` reports `a committed model is unreadable: <words>`. `<words>` is `tla is a symbolic
 /// link` for a link at `tla`, the same reason as [`read_json`] for a failed read, a link, an entry that
-/// is no regular file or a file past [`READ_BOUND`]. An open of `tla` that fails as `missing` reads
-/// `tla/check.py` alone, and a listing that its permissions deny gives no names; another error of the
-/// open or the listing names `<top>/tla`.
+/// is no regular file or a file past [`READ_BOUND`]. Where the lookup of `tla` fails with `ENOENT`,
+/// `ENOTDIR`, `EBADF` or `ELOOP`, or finds no directory, the words are that error, or `ENOTDIR`,
+/// written for `<top>/tla/check.py`, the one file the listing then holds. A listing its permissions deny
+/// leaves `tla/check.py` alone to read; another error of the lookup or the listing names `<top>/tla`.
 pub fn model_digests(top: &Path) -> Result<Vec<Model>, Error> {
     digests(top, READ_BOUND)
 }
@@ -432,7 +421,7 @@ fn digests(top: &Path, bound: u64) -> Result<Vec<Model>, Error> {
         retried(|| opened_at(above.as_fd(), c"tla", libc::O_PATH | libc::O_NOFOLLOW))
     });
     let models = match opened {
-        Err(error) if missing(&error) => None,
+        Err(error) if missing(&error) => return Err(runner_alone(top, error.raw_os_error())),
         Err(error) => return Err(system(&error)),
         Ok(opened) => {
             let models = File::from(opened);
@@ -443,18 +432,39 @@ fn digests(top: &Path, bound: u64) -> Result<Vec<Model>, Error> {
             if kind.is_symlink() {
                 return Err(unreadable(linked(Path::new(MODELS))));
             }
-            kind.is_dir().then_some(models)
+            if !kind.is_dir() {
+                return Err(runner_alone(top, Some(libc::ENOTDIR)));
+            }
+            models
         }
     };
-    let Some(models) = models else {
-        return with_runner(Vec::new())
-            .iter()
-            .map(|name| model(name, read_below(top, &Path::new(MODELS).join(name), bound)))
-            .collect::<Result<_, _>>()
-            .map_err(unreadable);
-    };
-    let names = listed(Path::new(&format!("/proc/self/fd/{}", models.as_raw_fd())))
-        .map_err(|error| system(&error))?;
+    held_models(top, &models, bound)
+}
+
+/// `runner_alone` reports a read error for `tla/check.py`, the sole entry [`model_files`] lists when
+/// `tla` is missing or is not a directory. A missing lookup supplies its errno (`ENOENT` by default); a
+/// successful lookup of a non-directory supplies `ENOTDIR`. The error names `<top>/tla/check.py`.
+fn runner_alone(top: &Path, errno: Option<i32>) -> Error {
+    let path = shown(top, &Path::new(MODELS).join(RUNNER));
+    let error = io::Error::from_raw_os_error(errno.unwrap_or(libc::ENOENT));
+    tool_failure(format!(
+        "a committed model is unreadable: {}",
+        SystemError::of(&error, &[&path])
+    ))
+}
+
+/// `held_models` lists the folder `models` holds and reads each model through that descriptor. The
+/// listing opens `/proc/self/fd/<fd>`. If the metadata lookup of that path fails, `held_models` returns
+/// an error that names it; a listing its permissions deny gives `tla/check.py` alone.
+fn held_models(top: &Path, models: &File, bound: u64) -> Result<Vec<Model>, Error> {
+    let unreadable =
+        |words: String| tool_failure(format!("a committed model is unreadable: {words}"));
+    let listing = PathBuf::from(format!("/proc/self/fd/{}", models.as_raw_fd()));
+    fs::metadata(&listing)
+        .map_err(|error| unreadable(SystemError::of(&error, &[&listing]).to_string()))?;
+    let names = listed(&listing).map_err(|error| {
+        unreadable(SystemError::of(&error, &[&shown(top, Path::new(MODELS))]).to_string())
+    })?;
     with_runner(names)
         .iter()
         .map(|name| {
@@ -504,10 +514,12 @@ pub fn section<'r>(registry: &'r Object, name: &str, kind: Kind) -> Result<&'r V
 ///
 /// # Errors
 ///
-/// `entry` maps errors from [`tla_check::configuration`] and [`tla_check::checked`] through `runner`.
-/// [`tla_check::configuration`] reads the base by its path under `source`, and returns the error that
-/// `runner` maps to [`Error::Runtime`] for a setting's name or a nonempty invariant outside
-/// `[A-Za-z_][A-Za-z0-9_]*`, a name such as `Frag[s]` among them.
+/// `entry` returns the runner's errors in these classes: a refusal as [`Error::Value`], a failed open or
+/// read of the base as [`Error::Os`] with the text `[Errno N] <text>: '<path>'`, a case of another shape
+/// as [`Error::Type`], and an outcome with no exit status or a setting's name or a nonempty invariant
+/// outside `[A-Za-z_][A-Za-z0-9_]*` as [`Error::Runtime`]. It reads the base by its path, once: `source`
+/// starts a relative base and an absolute base replaces it, and the read follows a link, takes the
+/// whole file and waits at the open of a FIFO.
 pub fn entry(case: &Case, source: &Path, distinct: Option<Integer>) -> Result<Object, Error> {
     Ok(entry_of(case, &generated(case, source)?, distinct))
 }
@@ -558,9 +570,9 @@ fn runner(error: tla_check::Error) -> Error {
 ///
 /// # Errors
 ///
-/// `check_entries` returns [`Error::Key`] when `declared` lacks a case name. It propagates errors from
-/// [`entry`], the [`Error::Runtime`] of a setting's name outside `[A-Za-z_][A-Za-z0-9_]*` among them, and
-/// maps errors from [`tla_check::completes`] through `runner`. It prefixes the first tool
+/// `check_entries` returns [`Error::Key`] when `declared` lacks a case name. It returns the errors of
+/// [`entry`] in their classes, and an error of [`tla_check::completes`] in the same classes. It prefixes
+/// the first tool
 /// failure with `<case>: `: `the registry's entry <repr> is no JSON object`; `the registry declares
 /// outcome <repr>, the runner <repr>`; `the registry pins a count on a violation` or `the registry pins
 /// no count on a case that completes`; `the registry pins the count <repr>, not a positive integer`;
@@ -641,13 +653,14 @@ fn pinned<'d>(declared: &'d Object, case: &Case) -> Result<&'d Object, Error> {
 /// entry the runner generates for `case`, the second pass of [`check_entries`].
 fn matches_generated(case: &Case, pin: &Object, source: &Path) -> Result<(), Error> {
     let names = generated(case, source)?;
+    let derived = entry_of(case, &names, None);
     let empty = Value::Array(Vec::new());
     let invariants = pin.get("invariants").unwrap_or(&Value::Null);
     let properties = pin.get("properties").unwrap_or(&empty);
-    let (generated_invariants, generated_properties) =
-        (texts(&names.invariants), texts(&names.properties));
-    if !(python::equal(invariants, &generated_invariants)
-        && python::equal(properties, &generated_properties))
+    let generated_invariants = derived.get("invariants").unwrap_or(&empty);
+    let generated_properties = derived.get("properties").unwrap_or(&empty);
+    if !(python::equal(invariants, generated_invariants)
+        && python::equal(properties, generated_properties))
     {
         return Err(drift(
             case,
@@ -655,12 +668,11 @@ fn matches_generated(case: &Case, pin: &Object, source: &Path) -> Result<(), Err
                 "the registry's lists {} and {} differ from the generated configuration's {} and {}",
                 python::str_of(invariants),
                 python::str_of(properties),
-                python::repr(&generated_invariants),
-                python::repr(&generated_properties)
+                python::repr(generated_invariants),
+                python::repr(generated_properties)
             ),
         ));
     }
-    let derived = entry_of(case, &names, None);
     let held = || pin.iter().filter(|(name, _)| *name != "distinct");
     let alike = held().count() == derived.len()
         && held().all(|(name, value)| {

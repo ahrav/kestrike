@@ -9,9 +9,9 @@
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
-use std::io::Write;
+use std::io::{Seek, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -19,8 +19,8 @@ use sha1::Sha1;
 use sha2::{Digest, Sha256};
 
 use super::{
-    Kind, NESTING_BOUND, READ_BOUND, REGISTRY, bounded, check_entries, digests, entry,
-    model_digests, model_files, read_bounded, read_json, registry, section,
+    Kind, NESTING_BOUND, READ_BOUND, REGISTRY, bounded, check_entries, digests, entry, held_models,
+    model_digests, model_files, opened_top, read_bounded, read_json, registry, runner, section,
 };
 use crate::genmc::case::tests::in_time;
 use crate::genmc::refusal::Error;
@@ -29,7 +29,7 @@ use crate::paths::tests::Scratch;
 use crate::red_green::tree::blob_id;
 use crate::text::Text;
 use crate::tla_check::recorded_support::case_of;
-use crate::tla_check::{Case, configuration};
+use crate::tla_check::{self, Case, configuration};
 
 const NAME: &str = "registry_recorded.json";
 const DOCUMENT: &str = include_str!("registry_recorded.json");
@@ -182,10 +182,20 @@ fn contents(item: &Object) -> Vec<u8> {
     }
     if let Some(depth) = item.get("nested") {
         let depth: usize = integer(depth);
-        return ["[".repeat(depth), "]".repeat(depth)].concat().into_bytes();
+        assert!(
+            depth <= NESTED_BUDGET,
+            "{depth} nested levels pass the fixture's budget"
+        );
+        let mut nested = Vec::with_capacity(2 * depth);
+        nested.resize(depth, b'[');
+        nested.resize(2 * depth, b']');
+        return nested;
     }
     repeated(string(get(item, "repeat"))).into_bytes()
 }
+
+/// The deepest `nested` entry a row may ask for, ten times the deepest recorded row.
+const NESTED_BUDGET: usize = 1_000_000;
 
 fn integer<T: std::str::FromStr>(value: &Value) -> T {
     match value {
@@ -310,7 +320,17 @@ fn case_list(changes: &[Value]) -> Vec<Case> {
             }
         }
     }
-    cases.iter().map(case_of).collect()
+    let cases: Vec<Case> = cases.iter().map(case_of).collect();
+    for case in &cases {
+        assert_eq!(
+            Path::new(&case.base).components().count(),
+            1,
+            "{:?}",
+            case.base
+        );
+        below(Path::new(""), &case.base);
+    }
+    cases
 }
 
 /// `source` writes the head's four `.cfg` texts into `folder` with each change applied: a file's text
@@ -320,6 +340,12 @@ fn source(folder: &Path, changes: &[Value]) {
         .iter()
         .map(|(name, text)| (name.to_string(), string(text).to_owned()))
         .collect();
+    for change in changes.iter().map(object) {
+        configuration_path(folder, string(get(change, "file")));
+    }
+    for (name, _) in object(get(&RECORDED.head, "configurations")).iter() {
+        configuration_path(folder, &name.to_string());
+    }
     for change in changes.iter().map(object) {
         let name = string(get(change, "file"));
         files.retain(|(held, _)| held != name);
@@ -398,6 +424,10 @@ fn call(row: &Object, scratch: &Path, top: &Path) -> Result<Value, Error> {
             ),
         "a row that writes its source files names no top"
     );
+    assert!(
+        tree(row).is_empty() || !matches!(function(row), "check_entries" | "entry"),
+        "a row that writes its source files holds no tree"
+    );
     build(scratch, tree(row));
     let read_again =
         |below: &Path| sha256(&fs::read(top.join(below)).expect("the file reads again"));
@@ -426,10 +456,11 @@ fn call(row: &Object, scratch: &Path, top: &Path) -> Result<Value, Error> {
         }),
         "model_digests" => model_digests(top).map(|models| {
             let mut found = Object::new();
-            for model in models {
+            for model in &models {
                 assert_eq!(model.digest, sha256(&model.bytes));
-                found.insert(model.name, text(&model.digest));
+                found.insert(model.name.clone(), text(&model.digest));
             }
+            assert_eq!(found.len(), models.len(), "a model is listed twice");
             Value::Object(found)
         }),
         "section" => {
@@ -494,17 +525,15 @@ fn outcome(result: Result<Value, Error>) -> Object {
             found.insert("sentence", text(refusal.reason()));
             return found;
         }
-        Err(Error::Os(error)) => ("OSError", Some(error.to_string())),
-        Err(Error::Key(words)) => ("KeyError", Some(words)),
-        Err(Error::Value(words)) => ("ValueError", Some(words)),
-        Err(Error::Type(words)) => ("TypeError", Some(words)),
-        Err(Error::Runtime(words)) => ("Runtime", Some(words)),
-        Err(Error::Index(words)) => ("IndexError", Some(words)),
+        Err(Error::Os(error)) => ("OSError", error.to_string()),
+        Err(Error::Key(words)) => ("KeyError", words),
+        Err(Error::Value(words)) => ("ValueError", words),
+        Err(Error::Type(words)) => ("TypeError", words),
+        Err(Error::Runtime(words)) => ("Runtime", words),
+        Err(Error::Index(words)) => ("IndexError", words),
     };
     found.insert("raised", text(class));
-    if let Some(sentence) = sentence {
-        found.insert("sentence", text(&sentence));
-    }
+    found.insert("sentence", text(&sentence));
     found
 }
 
@@ -535,6 +564,10 @@ fn placed(sentence: &str, top: &Path) -> String {
         written.push_str(&bare(&rest[..at]));
         let after = &rest[at + "'<top>".len()..];
         let end = after.find('\'').expect("a quoted name closes");
+        assert!(
+            !after[..end].contains('\\'),
+            "a quoted name's escapes stand in {sentence:?}"
+        );
         let mut name = shown.clone();
         name.push_str(&after[..end]);
         written.push_str(&name.repr());
@@ -663,7 +696,7 @@ const TESTS: [(&str, usize); 9] = [
         "test_an_unreadable_receipt_input_is_a_tool_failure_with_a_report",
         2,
     ),
-    ("test_each_registry_control_is_refused_by_its_rule", 47),
+    ("test_each_registry_control_is_refused_by_its_rule", 48),
     ("test_each_source_control_is_refused_by_its_rule", 24),
     (
         "test_pins_leaves_out_only_the_comparisons_with_the_cases_map",
@@ -762,10 +795,17 @@ fn pins_prints_the_committed_entry_of_each_case_of_the_run() {
     replays("test_pins_prints_the_committed_entry_of_each_case_of_the_run");
     let cases = object(get(&RECORDED.registry, "cases"));
     let named = of_test("test_pins_prints_the_committed_entry_of_each_case_of_the_run");
+    let mut tested = BTreeSet::new();
     for row in RECORDED.rows.iter().filter(|row| named(row)) {
         let name = string(get(object(get(row, "arguments")), "case"));
+        assert!(tested.insert(name), "{name} is tested twice");
         assert_eq!(get(row, "returned"), get(cases, name), "{name}");
     }
+    let listed: BTreeSet<&str> = array(get(&RECORDED.head, "cases"))
+        .iter()
+        .map(|case| string(get(object(case), "name")))
+        .collect();
+    assert_eq!(tested, listed);
 }
 
 #[test]
@@ -785,12 +825,12 @@ fn the_models_list_and_digests_hold_their_composed_rows() {
 
 #[test]
 fn section_and_check_entries_hold_their_composed_rows() {
-    assert_eq!(replayed(composed(&["section", "check_entries"])), 20);
+    assert_eq!(replayed(composed(&["section", "check_entries"])), 24);
 }
 
 #[test]
 fn entry_holds_its_composed_rows() {
-    assert_eq!(replayed(composed(&["entry"])), 4);
+    assert_eq!(replayed(composed(&["entry"])), 5);
 }
 
 /// Every row names one of the seven functions and a self-test case of [`TESTS`] or `composed`, so the
@@ -806,7 +846,7 @@ fn every_row_is_replayed_by_a_case() {
         );
     }
     let listed: usize = TESTS.iter().map(|(_, count)| count).sum();
-    assert_eq!(listed + 31 + 10 + 26 + 20 + 4, RECORDED.rows.len());
+    assert_eq!(listed + 31 + 10 + 26 + 24 + 5, RECORDED.rows.len());
 }
 
 fn row_named(function_name: &str, input: &str) -> &'static Object {
@@ -853,11 +893,17 @@ fn a_read_refuses_a_file_one_byte_past_its_bound() {
 
 #[test]
 fn a_read_stops_one_byte_past_its_bound() {
-    let endless = File::open("/dev/zero").expect("the endless source opens");
-    assert_eq!(bounded(&endless, 4).expect("the source reads"), None);
+    let scratch = Scratch::new("judge-tlc");
+    let mut item = Object::new();
+    item.insert("path", text("long"));
+    item.insert("text", text("0123456789"));
+    build(&scratch.0, &[Value::Object(item)]);
+    let mut long = File::open(scratch.0.join("long")).expect("the file opens");
+    assert_eq!(bounded(&long, 4, 0).expect("the file reads"), None);
+    assert_eq!(long.stream_position().expect("the offset reads"), 5);
     let empty = File::open("/dev/null").expect("the empty source opens");
     assert_eq!(
-        bounded(&empty, 4).expect("the source reads"),
+        bounded(&empty, 4, 0).expect("the source reads"),
         Some(Vec::new())
     );
 }
@@ -882,9 +928,7 @@ fn a_read_refuses_json_nested_past_the_module_s_bound() {
         );
         let scratch = Scratch::new("judge-tlc");
         build(&scratch.0, tree(row));
-        let found = outcome(
-            read_bounded(&scratch.0, Path::new(REGISTRY), READ_BOUND).map(|(value, _)| value),
-        );
+        let found = outcome(read_json(&scratch.0, Path::new(REGISTRY)).map(|(value, _)| value));
         if depth <= NESTING_BOUND {
             assert_eq!(found, recorded(row, &scratch.0), "{input}");
         } else {
@@ -976,28 +1020,30 @@ fn refusal(sentence: String) -> Object {
     found
 }
 
-/// The mode-0 folder above the link's target separates the refusal of the link at `tla` from a
-/// permission error of the target.
+/// The link at `tla` names a target of 300 bytes, so a lookup that follows it fails with `ENAMETOOLONG`
+/// regardless of process privileges, distinguishing a target lookup error from a refusal of `tla`
+/// itself.
 #[test]
 fn a_link_at_tla_is_refused_before_its_target_is_read() {
     let scratch = Scratch::new("judge-tlc");
+    let mut link = Object::new();
+    link.insert("path", text("top/tla"));
+    link.insert("link", text(&"x".repeat(300)));
     build(
         &scratch.0,
         &[
-            json::parse(r#"{"path": "outer/real/check.py", "text": "c\n"}"#).expect("an entry"),
-            json::parse(r#"{"path": "top/tla", "link": "../outer/real"}"#).expect("an entry"),
-            json::parse(r#"{"path": "outer", "mode": 0}"#).expect("an entry"),
+            json::parse(r#"{"path": "real/check.py", "text": "c\n"}"#).expect("an entry"),
+            Value::Object(link),
         ],
     );
-    let linked = outcome(model_digests(&scratch.0.join("top")).map(|_| Value::Null));
-    fs::set_permissions(scratch.0.join("outer"), Permissions::from_mode(0o700))
-        .expect("the mode is cleared");
+    let followed = fs::metadata(scratch.0.join("top/tla")).expect_err("the target is too long");
+    assert_eq!(followed.raw_os_error(), Some(libc::ENAMETOOLONG));
     assert_eq!(
-        linked,
+        outcome(model_digests(&scratch.0.join("top")).map(|_| Value::Null)),
         refusal("a committed model is unreadable: tla is a symbolic link".to_owned())
     );
     fs::remove_file(scratch.0.join("top/tla")).expect("the link leaves");
-    fs::rename(scratch.0.join("outer/real"), scratch.0.join("top/tla")).expect("the folder moves");
+    fs::rename(scratch.0.join("real"), scratch.0.join("top/tla")).expect("the folder moves");
     let named = model_digests(&scratch.0.join("top")).expect("the folder reads");
     assert_eq!(
         named
@@ -1005,6 +1051,106 @@ fn a_link_at_tla_is_refused_before_its_target_is_read() {
             .map(|model| model.name.to_string())
             .collect::<Vec<_>>(),
         ["check.py"]
+    );
+}
+
+#[test]
+fn the_models_come_from_the_folder_the_descriptor_holds() {
+    let scratch = Scratch::new("judge-tlc");
+    build(
+        &scratch.0,
+        &[
+            json::parse(r#"{"path": "tla/check.py", "text": "first\n"}"#).expect("an entry"),
+            json::parse(r#"{"path": "tla/A.tla", "text": "a\n"}"#).expect("an entry"),
+            json::parse(r#"{"path": "other/check.py", "text": "second\n"}"#).expect("an entry"),
+            json::parse(r#"{"path": "other/B.tla", "text": "b\n"}"#).expect("an entry"),
+        ],
+    );
+    let held = File::open(scratch.0.join("tla")).expect("the folder opens");
+    fs::rename(scratch.0.join("tla"), scratch.0.join("aside")).expect("the folder moves");
+    fs::rename(scratch.0.join("other"), scratch.0.join("tla")).expect("the folder moves");
+    let models = held_models(&scratch.0, &held, READ_BOUND).expect("the held folder reads");
+    assert_eq!(
+        models
+            .iter()
+            .map(|model| (model.name.to_string(), model.bytes.clone()))
+            .collect::<Vec<_>>(),
+        [
+            ("A.tla".to_owned(), b"a\n".to_vec()),
+            ("check.py".to_owned(), b"first\n".to_vec())
+        ]
+    );
+}
+
+#[test]
+fn the_runner_s_errors_keep_their_classes() {
+    let words = || Text::from("words");
+    let cases = [
+        (tla_check::Error::Refused(words()), "ValueError"),
+        (tla_check::Error::Type(words()), "TypeError"),
+        (tla_check::Error::Pattern(words()), "Runtime"),
+    ];
+    for (error, class) in cases {
+        let mut expected = Object::new();
+        expected.insert("raised", text(class));
+        expected.insert("sentence", text("words"));
+        assert_eq!(outcome(Err(runner(error))), expected, "{class}");
+    }
+    let missing = tla_check::Error::Os {
+        path: PathBuf::from("/a/Lifecycle.cfg"),
+        error: std::io::Error::from_raw_os_error(libc::ENOENT),
+    };
+    match runner(missing) {
+        Error::Os(error) => {
+            assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+            assert_eq!(
+                error.to_string(),
+                "[Errno 2] No such file or directory: '/a/Lifecycle.cfg'"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_failed_read_names_no_path_and_an_empty_top_is_the_working_directory() {
+    assert_eq!(
+        outcome(read_json(Path::new("/proc/self"), Path::new("mem")).map(|(value, _)| value)),
+        refusal("unreadable /proc/self/mem: [Errno 5] Input/output error".to_owned())
+    );
+    let here = opened_top(Path::new("")).expect("the working directory opens");
+    let dot = opened_top(Path::new(".")).expect("the working directory opens");
+    let (here, dot) = (
+        File::from(here).metadata().expect("its status reads"),
+        File::from(dot).metadata().expect("its status reads"),
+    );
+    assert_eq!((here.dev(), here.ino()), (dot.dev(), dot.ino()));
+}
+
+#[test]
+fn read_json_reads_the_path_it_is_given() {
+    let scratch = Scratch::new("judge-tlc");
+    build(
+        &scratch.0,
+        &[
+            json::parse(r#"{"path": "verification/tlc/expected.json", "text": "{}"}"#)
+                .expect("an entry"),
+            json::parse(r#"{"path": "evidence/results.json", "text": "[1, 2]"}"#)
+                .expect("an entry"),
+        ],
+    );
+    let (value, digest) =
+        read_json(&scratch.0, Path::new("evidence/results.json")).expect("the file reads");
+    assert_eq!(
+        (value, digest),
+        (json::parse("[1, 2]").expect("a value"), sha256(b"[1, 2]"))
+    );
+    assert_eq!(
+        outcome(read_json(&scratch.0, Path::new("evidence/absent.json")).map(|(value, _)| value)),
+        refusal(format!(
+            "unreadable {0}/evidence/absent.json: [Errno 2] No such file or directory: '{0}/evidence/absent.json'",
+            Text::from_os(scratch.0.as_os_str())
+        ))
     );
 }
 
@@ -1101,7 +1247,7 @@ fn the_head_names_the_blobs_of_its_texts() {
 }
 
 /// `MARKED` lists each marked row as `(function, input, mark)` in document order.
-const MARKED: [(&str, &str, &str); 23] = [
+const MARKED: [(&str, &str, &str); 25] = [
     ("read_json", "deep nesting", "words"),
     ("read_json", "bytes that are no UTF-8", "words"),
     ("read_json", "a text that is no JSON", "words"),
@@ -1145,8 +1291,18 @@ const MARKED: [(&str, &str, &str); 23] = [
         "pattern",
     ),
     (
+        "check_entries",
+        "an invariant outside the identifier class",
+        "pattern",
+    ),
+    (
         "entry",
         "a setting's name that is a pattern of another name",
+        "pattern",
+    ),
+    (
+        "entry",
+        "an invariant outside the identifier class",
         "pattern",
     ),
 ];

@@ -3422,7 +3422,10 @@ require:
   the checkout. A writer commits the script's change and runs each recorder
   with `python3 -I -B` from the top of the clean checkout, under Python
   3.9.25, the release each head names as `python`, with standard output
-  written outside the checkout. Every recorder, the runner's four and the
+  written outside the checkout, as a user whose file and directory modes
+  bind it: the judge's recorder records rows whose reads a mode of 0 denies
+  on a file, a listing and a search, so a process with `CAP_DAC_OVERRIDE` or
+  `CAP_DAC_READ_SEARCH`, root among them, records other results. Every recorder, the runner's four and the
   judge's one, refuses another interpreter release. Once every recorder has run, the outputs
   take the documents' places; a recorder
   refuses a checkout that holds a change,
