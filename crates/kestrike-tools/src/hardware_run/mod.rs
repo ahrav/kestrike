@@ -23,9 +23,12 @@
 //! The module writes the custody markers, the observer log and the case's output files in the
 //! directories and paths its caller names, with the caller's authority, whoever owns them.
 
+mod close;
+mod controller;
 mod held;
 mod lane;
 mod supervise;
 
+pub use controller::ask;
 pub use lane::{Case, Error, Host, Lane, Role};
 pub use supervise::{Ended, Start, Supervised};

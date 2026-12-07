@@ -104,7 +104,9 @@ pub(crate) fn role(name: &str, declaration: &str) -> Role {
 }
 
 pub(crate) fn case(deadline: &str) -> Case {
-    let case = format!("{{\"id\": \"the::case\", \"deadline\": {deadline}}}");
+    let case = format!(
+        r#"{{"id":"the::case","deadline":{deadline},"grace":1,"closes_on_sigterm":false,"restoration":"none"}}"#
+    );
     let Value::Object(case) = json::parse(&case).expect("a case is JSON") else {
         panic!("a case is an object");
     };
@@ -591,6 +593,29 @@ fn a_declaration_or_a_case_of_another_shape_is_refused() {
             "{case:?}: {made:?}"
         );
     }
+    let Value::Object(valid) = json::parse(
+        r#"{"id":"c","deadline":1,"grace":2,"closes_on_sigterm":true,"restoration":null}"#,
+    )
+    .unwrap() else {
+        unreachable!()
+    };
+    for (name, replacement) in [
+        ("grace", None),
+        ("grace", Some(Value::Float(0.0))),
+        ("grace", Some(Value::Float(f64::INFINITY))),
+        ("grace", Some(Value::Bool(true))),
+        ("closes_on_sigterm", None),
+        ("closes_on_sigterm", Some(Value::Null)),
+        ("restoration", None),
+    ] {
+        let mut row = valid.clone();
+        row.remove(name);
+        if let Some(value) = replacement {
+            row.insert(name, value);
+        }
+        assert!(Case::new(&row).is_err(), "{row:?}");
+    }
+    assert!(Case::new(&valid).is_ok());
     assert_eq!(case("1.5").deadline, 1.5);
 }
 

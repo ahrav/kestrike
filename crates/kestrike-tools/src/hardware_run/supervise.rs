@@ -75,6 +75,18 @@ enum Ending {
 }
 
 impl Supervised {
+    pub(super) fn child(&self, lane: u64) -> Result<&Child, Error> {
+        if self.lane != lane || self.ending != Ending::Open {
+            return Err(Error::refused(Text::from(
+                "the handle is not an open case of this lane",
+            )));
+        }
+        if held(self.pid()).map_err(Error::Process)? == Held::Gone {
+            return Err(Error::Process(io::Error::from_raw_os_error(libc::ECHILD)));
+        }
+        Ok(&self.child)
+    }
+
     pub fn pid(&self) -> u32 {
         self.child.id()
     }
@@ -384,7 +396,7 @@ impl<C: Clocks> Lane<'_, C> {
 
     /// `survivors` asks [`group_alive`] once, with the group running; its two passes over the process
     /// table narrow, and leave open, the window in which a member that a fork replaces goes unseen.
-    fn survivors(&self, child: &Child, entry: &mut Object) -> Result<bool, Error> {
+    pub(super) fn survivors(&self, child: &Child, entry: &mut Object) -> Result<bool, Error> {
         let leader = Leader::new(child).map_err(Error::Custody)?;
         let alive = group_alive(&leader, &self.proc).map_err(Error::Processes)?;
         if alive {

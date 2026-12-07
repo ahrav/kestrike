@@ -111,20 +111,23 @@ impl Role {
     }
 }
 
-/// One case of a role: its `id` and its deadline in seconds from the start.
+/// The checked manifest fields used to supervise and close one case.
 #[derive(Clone, Debug)]
 pub struct Case {
     pub(super) id: Text,
     pub(super) deadline: f64,
+    pub(super) grace: f64,
+    pub(super) closes_on_sigterm: bool,
+    pub(super) restoration: Value,
 }
 
 impl Case {
-    /// `new` reads `id` and `deadline` from the case's manifest object.
+    /// The restoration value travels unchanged in the containment request.
     ///
     /// # Errors
     ///
-    /// `new` returns a [`REJECTED`] refusal unless `id` is text and `deadline` is a finite number
-    /// above 0.
+    /// A missing field, a non-text ID, a non-boolean close declaration, or a deadline or grace
+    /// outside the positive finite seconds gives a [`REJECTED`] refusal.
     pub fn new(case: &Object) -> Result<Self, Error> {
         let Some(Value::String(id)) = case.get("id") else {
             return Err(Error::refused(Text::from("a case's id is no text")));
@@ -136,9 +139,26 @@ impl Case {
             .ok_or_else(|| {
                 Error::refused(text!(id, "'s deadline is no count of seconds above 0"))
             })?;
+        let grace = case
+            .get("grace")
+            .and_then(seconds_of)
+            .filter(|grace| *grace > 0.0)
+            .ok_or_else(|| Error::refused(text!(id, "'s grace is no count of seconds above 0")))?;
+        let Some(Value::Bool(closes_on_sigterm)) = case.get("closes_on_sigterm") else {
+            return Err(Error::refused(text!(
+                id,
+                "'s closes_on_sigterm is no boolean"
+            )));
+        };
+        let restoration = case
+            .get("restoration")
+            .ok_or_else(|| Error::refused(text!(id, " has no restoration")))?;
         Ok(Self {
             id: id.clone(),
             deadline,
+            grace,
+            closes_on_sigterm: *closes_on_sigterm,
+            restoration: restoration.clone(),
         })
     }
 }

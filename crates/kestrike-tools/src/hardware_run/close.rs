@@ -1,0 +1,210 @@
+//! A stopped group can receive SIGKILL only after the controller acknowledges the case's ID.
+
+use std::io;
+use std::time::Duration;
+
+use super::controller::ask;
+use super::held::{Held, held};
+use super::{Case, Error, Lane, Supervised};
+use crate::hardware_host::{Clocks, Leader, POLL, group_alive, send, stopped};
+use crate::hardware_lane::STOP_SECONDS;
+use crate::host_stop::{Delivered, Record};
+use crate::json::{Integer, Object, Value};
+use crate::python::{repr, repr_float};
+use crate::text::{Text, strip_str, text};
+
+impl<C: Clocks> Lane<'_, C> {
+    /// The caller supplies the case and entry used for supervision and calls [`Lane::end`] even on error.
+    ///
+    /// # Errors
+    /// `close` returns an error if the handle is ineligible or a group signal, census, clock read,
+    /// sleep, or status read fails.
+    pub fn close(
+        &mut self,
+        case: &Case,
+        entry: &mut Object,
+        supervised: &Supervised,
+        controller: Option<&Text>,
+        seconds: f64,
+    ) -> Result<(), Error> {
+        let child = supervised.child(self.id)?;
+        if !matches!(
+            supervised.ended(),
+            Ok(super::Ended::Stopped(_) | super::Ended::Kill)
+        ) {
+            return Err(Error::refused(Text::from(
+                "close requires a supervision stop or a withheld kill",
+            )));
+        }
+        let grace = if !case.closes_on_sigterm {
+            "not requested: the case does not close on SIGTERM"
+        } else if entry.get("ready").is_none() {
+            "not requested: the case had not reported the readiness its close handler prints"
+        } else {
+            let now = self.clocks.monotonic_ns().map_err(Error::Clock)?;
+            entry.insert(
+                "close_requested",
+                Value::Float(Duration::from_nanos(now).as_secs_f64()),
+            );
+            let leader = Leader::new(child).map_err(Error::Custody)?;
+            send(&leader, libc::SIGTERM).map_err(Error::Custody)?;
+            let status = wait(&mut self.clocks, case.grace, || status(child.id()))?;
+            let grace = if status.is_some() {
+                "exited within grace"
+            } else {
+                "alive after grace"
+            };
+            entry.insert("grace", Value::String(Text::from(grace)));
+            if status == Some(0) && !self.survivors(child, entry)? {
+                return Ok(());
+            }
+            return self.contain_or_hold(case, entry, supervised, controller, seconds);
+        };
+        entry.insert("grace", Value::String(Text::from(grace)));
+        self.contain_or_hold(case, entry, supervised, controller, seconds)
+    }
+
+    /// The caller supplies the open case and its receipt entry and calls [`Lane::end`] even if
+    /// the stop proof fails. The handle retains the leader's wait status throughout.
+    ///
+    /// # Errors
+    /// `contain_or_hold` returns an error if the handle is ineligible or a signal, process read,
+    /// clock read, or sleep fails.
+    pub fn contain_or_hold(
+        &mut self,
+        case: &Case,
+        entry: &mut Object,
+        supervised: &Supervised,
+        controller: Option<&Text>,
+        seconds: f64,
+    ) -> Result<(), Error> {
+        let child = supervised.child(self.id)?;
+        let leader = Leader::new(child).map_err(Error::Custody)?;
+        send(&leader, libc::SIGSTOP).map_err(Error::Custody)?;
+        let running = stopped(
+            leader.pid(),
+            Duration::from_secs_f64(STOP_SECONDS),
+            &self.proc,
+            &mut self.clocks,
+        )
+        .map_err(Error::Custody)?;
+        if !running.is_empty() {
+            let members = repr(&Value::Array(
+                running.into_iter().map(Value::Integer).collect(),
+            ));
+            entry.insert(
+                "stopped",
+                Value::String(text!(
+                    "members ",
+                    members,
+                    " still running ",
+                    repr_float(STOP_SECONDS),
+                    " s after SIGSTOP"
+                )),
+            );
+            entry.insert(
+                "containment",
+                Value::Object(report(
+                    Value::Null,
+                    false,
+                    Text::from("not asked: the group had not stopped"),
+                )),
+            );
+            return Ok(());
+        }
+        entry.insert(
+            "stopped",
+            Value::String(Text::from(
+                "every member stopped before the controller was asked",
+            )),
+        );
+        let (containment, acknowledged) = self.contain(case, &leader, controller, seconds);
+        entry.insert("containment", Value::Object(containment));
+        if acknowledged {
+            send(&leader, libc::SIGKILL).map_err(Error::Custody)?;
+            wait(&mut self.clocks, STOP_SECONDS, || {
+                Ok((status(child.id())?.is_some()
+                    && !group_alive(&leader, &self.proc).map_err(Error::Processes)?)
+                .then_some(()))
+            })?;
+        }
+        Ok(())
+    }
+
+    fn contain(
+        &self,
+        case: &Case,
+        leader: &Leader<'_>,
+        controller: Option<&Text>,
+        seconds: f64,
+    ) -> (Object, bool) {
+        let mut request = Object::new();
+        request.insert("episode", Value::String(Text::from_os(&self.role.episode)));
+        request.insert("profile", Value::String(self.role.profile.clone()));
+        request.insert("role", Value::String(self.role.name.clone()));
+        request.insert("case", Value::String(case.id.clone()));
+        request.insert(
+            "pid",
+            Value::Integer(Integer::from(u64::from(leader.pid()))),
+        );
+        request.insert("restoration", case.restoration.clone());
+        let (ack, answer) = match controller.filter(|cmd| !cmd.is_empty()) {
+            None => (false, Text::from("no controller")),
+            Some(cmd) => match ask(cmd.clone(), seconds, Text::from("contain"), request.clone()) {
+                (None, reason) => (false, Text::from(reason)),
+                (Some(code), out) => {
+                    let answer = Text::from(strip_str(&out));
+                    (
+                        code == 0 && answer == text!("contained ", &case.id),
+                        text!("exit ", code.to_string(), ": ", answer),
+                    )
+                }
+            },
+        };
+        (report(Value::Object(request), ack, answer), ack)
+    }
+}
+
+fn report(request: Value, ack: bool, answer: Text) -> Object {
+    let mut entry = Object::new();
+    entry.insert("requested", request);
+    entry.insert("acknowledged", Value::Bool(ack));
+    entry.insert("answer", Value::String(answer));
+    entry
+}
+
+fn status(pid: u32) -> Result<Option<i32>, Error> {
+    match held(pid).map_err(Error::Process)? {
+        Held::Gone => Err(Error::Process(io::Error::from_raw_os_error(libc::ECHILD))),
+        Held::Ended(code) => Ok(Some(code)),
+        Held::Running => Ok(None),
+    }
+}
+
+fn wait<T>(
+    clocks: &mut impl Clocks,
+    seconds: f64,
+    mut observed: impl FnMut() -> Result<Option<T>, Error>,
+) -> Result<Option<T>, Error> {
+    let start = clocks.monotonic_ns().map_err(Error::Clock)?;
+    let delivered = Delivered::new();
+    let mut record = Record::new(&delivered);
+    loop {
+        if let Some(result) = observed()? {
+            return Ok(Some(result));
+        }
+        let now = clocks.monotonic_ns().map_err(Error::Clock)?;
+        let left = seconds - Duration::from_nanos(now.saturating_sub(start)).as_secs_f64();
+        if left <= 0.0 {
+            return Ok(None);
+        }
+        let pause = Duration::from_secs_f64(left.min(POLL.as_secs_f64()));
+        clocks
+            .sleep(&mut record, pause.max(Duration::from_nanos(1)))
+            .map_err(Error::Sleep)?;
+    }
+}
+
+#[cfg(test)]
+#[path = "close_tests.rs"]
+mod tests;

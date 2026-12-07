@@ -1,6 +1,5 @@
 //! [`Custody::hold`] sends SIGSTOP to the group of a [`Leader`] and walks the process table it is
-//! given until no member runs or the limit has passed. SIGSTOP is the one signal this module sends,
-//! and it goes to the group of a child that its caller holds unreaped as the leader of a group of its
+//! given until no member runs or the limit has passed. Each signal goes to the group of a child that its caller holds unreaped as the leader of a group of its
 //! own. The walks match the entries of that table against the IDs that `getpgid` and `killpg` give
 //! and take. [`group_running`] and the census of [`Custody::mark_custody`] read an absent or
 //! unreadable record as a process gone; [`group_alive`] reads an absent record as a process gone and
@@ -79,8 +78,8 @@ impl<'a> Leader<'a> {
 pub enum StopError {
     /// `Leader::new` refuses the child with this sentence.
     Refused(String),
-    /// The kernel refused SIGSTOP with an error other than `ESRCH`.
-    Signal(io::Error),
+    /// The signal number and the error the kernel returned for its group delivery.
+    Signal(i32, io::Error),
     /// The process table path is empty, listing the table failed, or a record holds invalid UTF-8 or a
     /// malformed integer field.
     Processes(CustodyError),
@@ -98,7 +97,9 @@ impl fmt::Display for StopError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Refused(sentence) => write!(f, "{sentence}"),
-            Self::Signal(error) => write!(f, "SIGSTOP to the case's process group failed: {error}"),
+            Self::Signal(signal, error) => {
+                write!(f, "signal {signal} to the process group failed: {error}")
+            }
             Self::Processes(error) => write!(f, "{error}"),
             Self::Clock(error) => write!(f, "the monotonic clock cannot be read: {error}"),
             Self::Interrupted(signal) => write!(f, "the stop proof's sleep ended by {signal}"),
@@ -391,7 +392,7 @@ impl Custody {
     ) -> Result<(), StopError> {
         let pgid = leader.pid();
         process_root(&self.proc).map_err(StopError::Processes)?;
-        stop(leader)?;
+        send(leader, libc::SIGSTOP)?;
         let limit = Duration::from_secs_f64(STOP_SECONDS);
         let running = stopped(pgid, limit, &self.proc, clocks)?;
         let pids = running.iter().cloned().map(Value::Integer).collect();
@@ -559,22 +560,23 @@ impl Custody {
     }
 }
 
-fn stop(leader: &Leader<'_>) -> Result<(), StopError> {
+/// A missing group has already ended. The leader's sole waiter reserves its PID through the send.
+pub(crate) fn send(leader: &Leader<'_>, signal: i32) -> Result<(), StopError> {
     // SAFETY: `killpg` reads its two integer arguments alone. `leader.pgid` is the pid of the child
     // `leader` borrows, which `Leader::new` admitted as its group's leader. The caller, as the child's
     // one waiter, holds it unreaped while the borrow stands, so `leader.pgid` stays reserved and names
     // that group or, once every member ended, no group.
-    if unsafe { libc::killpg(leader.pgid, libc::SIGSTOP) } == 0 {
+    if unsafe { libc::killpg(leader.pgid, signal) } == 0 {
         return Ok(());
     }
-    refused(io::Error::last_os_error())
+    refused(signal, io::Error::last_os_error())
 }
 
-fn refused(error: io::Error) -> Result<(), StopError> {
+fn refused(signal: i32, error: io::Error) -> Result<(), StopError> {
     if error.raw_os_error() == Some(libc::ESRCH) {
         Ok(())
     } else {
-        Err(StopError::Signal(error))
+        Err(StopError::Signal(signal, error))
     }
 }
 
