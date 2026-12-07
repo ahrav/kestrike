@@ -637,7 +637,8 @@ enum Outcome {
 /// `replay` holds the entry's streams and exit to the recorded ones outside the row's stated difference,
 /// its standard error to the row's `line` where it records one, and the evidence it leaves to the
 /// recorded `after`, unless `differs` is `"v"` and `entry.after` exists; then `replay` uses
-/// `entry.after`.
+/// `entry.after`. A row of letter `"v"` holds where the entry gives the row's `entry` and that differs
+/// from the script's outcome in its exit, a stream or the evidence left.
 fn replay(row: &Object, parent: Option<&Path>) -> Outcome {
     let name = utf8(at(row, "name"));
     let Some(Run {
@@ -695,7 +696,7 @@ fn replay(row: &Object, parent: Option<&Path>) -> Outcome {
                 stated_after = after;
             }
             let stated = ended(stated, &places);
-            entry == stated && entry != recorded
+            entry == stated && (entry != recorded || stated_after != at(row, "after"))
         }
         Some(other) => panic!("a stated difference of letter {other}"),
     };
@@ -768,13 +769,13 @@ fn the_entry_holds_every_composed_row() {
 
 /// `CENSUS` gives the expected row count for each `differs` value; `-` counts rows that omit `differs`.
 const CENSUS: [(&str, usize); 7] = [
-    ("-", 61),
+    ("-", 80),
     ("o", 1),
     ("p", 4),
-    ("t", 5),
+    ("t", 6),
     ("u", 7),
-    ("v", 7),
-    ("w", 8),
+    ("v", 12),
+    ("w", 11),
 ];
 
 #[test]
@@ -964,6 +965,41 @@ fn digest_of_hashes_every_block_of_a_file() {
 fn a_top_with_a_colon_is_refused_and_one_without_is_taken() {
     assert!(!separable(Path::new("/scratch/a:b/top")));
     assert!(separable(Path::new("/scratch/a b'\"\u{e9}/top")));
+    let scratch = Scratch::new("genmc-identity-colon");
+    let parent = scratch.0.join("a:b");
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&parent)
+        .expect("the parent is made");
+    let row = rows()
+        .find(|row| utf8(at(row, "name")) == "admitted")
+        .expect("the document records the admitted row");
+    let replayed = std::panic::catch_unwind(|| matches!(replay(row, Some(&parent)), Outcome::Held));
+    assert!(
+        panic_words(replayed).contains("holds a ':', which splits a PATH entry"),
+        "a row under a top that holds a ':' is refused before it is entered"
+    );
+}
+
+/// `panic_words` returns the text of a `String` or `&str` panic payload and an empty string for any
+/// other panic payload.
+///
+/// # Panics
+///
+/// `panic_words` panics when `caught` is `Ok(_)`.
+fn panic_words<T>(caught: std::thread::Result<T>) -> String {
+    let Err(payload) = caught else {
+        panic!("the call panics");
+    };
+    payload
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| {
+            payload
+                .downcast_ref::<&str>()
+                .map(|words| (*words).to_owned())
+        })
+        .unwrap_or_default()
 }
 
 #[test]
@@ -989,10 +1025,17 @@ fn the_observer_refuses_a_special_file_and_a_root_link_out_of_the_top() {
         .create(&evidence)
         .expect("the evidence is made");
     assert_eq!(listing(&evidence, &top), Value::Object(Object::new()));
-    let socket = std::os::unix::net::UnixListener::bind(evidence.join("s"));
-    let _socket = socket.expect("the socket is made");
+    crate::genmc::case::tests::socket_at(&evidence.join("s"));
     let observed = std::panic::catch_unwind(|| listing(&evidence, &top));
-    assert!(observed.is_err(), "a socket in the evidence is refused");
+    assert!(
+        panic_words(observed).ends_with("is a special file"),
+        "a socket in the evidence is refused as a special file"
+    );
+    let observed = std::panic::catch_unwind(|| listing(&evidence.join("s"), &top));
+    assert!(
+        panic_words(observed).ends_with("is a special file"),
+        "a socket at the observed path is refused as a special file"
+    );
     let outside = Scratch::new("genmc-identity-outside");
     symlink(&outside.0, top.join("linked")).expect("the link is made");
     let observed = std::panic::catch_unwind(|| listing(&top.join("linked"), &top));
@@ -1025,13 +1068,15 @@ fn rows_replay_under_a_top_whose_path_needs_quoting() {
     }
 }
 
-/// A name outside UTF-8 and the name U+E000 sort as Python sorts their decoded texts: the escape of the
-/// byte FF, U+DCFF, ahead of U+E000, so the name outside UTF-8 fails first.
+/// Python decodes the name of bytes EE 80 80 FE as U+E000 U+DCFE and the name of the byte FF as U+DCFF,
+/// so by code points the byte FF's name sorts first, where by bytes the other one does; `tree` refuses
+/// the first name outside UTF-8 it reaches, and its error quotes the byte FF's name.
 #[test]
 fn tree_orders_names_by_their_decoded_code_points() {
     let scratch = Scratch::new("genmc-identity-tree");
     let root = fs::canonicalize(&scratch.0).expect("the scratch directory resolves");
-    for name in [&b"\xff"[..], "\u{e000}".as_bytes()] {
+    let (first, second) = (&b"\xff"[..], &b"\xee\x80\x80\xfe"[..]);
+    for name in [first, second] {
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -1040,14 +1085,13 @@ fn tree_orders_names_by_their_decoded_code_points() {
             .expect("the file is made");
         file.write_all(b"x\n").expect("the file is written");
     }
-    let private = root.join("\u{e000}");
-    fs::set_permissions(&private, Permissions::from_mode(0o000)).expect("the mode is set");
-    if File::open(&private).is_ok() {
-        println!("tree's order is not checked: a file of mode 0 opens under this process");
-        return;
-    }
+    let quoted = |name: &[u8]| Text::from_os(std::ffi::OsStr::from_bytes(name)).repr();
+    let refused = match super::tree(&root) {
+        Err(Error::Value(refused)) => refused,
+        other => panic!("a name outside UTF-8 is refused, not {other:?}"),
+    };
     assert!(
-        matches!(super::tree(&root), Err(Error::Value(_))),
-        "the name outside UTF-8 fails ahead of the unreadable file"
+        refused.contains(&quoted(first)) && !refused.contains(&quoted(second)),
+        "the byte FF's name is refused first: {refused}"
     );
 }
