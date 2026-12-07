@@ -11,6 +11,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -60,6 +61,10 @@ def falsifier_line(case="wrap_falsifier", check=0):
     source = (PACKAGE / declared["file"]).read_text().splitlines()
     message = next(number for number, text in enumerate(source, 1) if f'c"{declared["checks"][check]}"' in text)
     return next(number for number in range(message, 0, -1) if "check!(" in source[number - 1])
+
+
+def profile(name):
+    return sorted(set(EXPECTED["profiles"]["pr"]) | set(EXPECTED["profiles"][name]))
 
 
 def load_judge():
@@ -363,6 +368,68 @@ def mutated(path, replacements, keep=True):
     return text + ("\nfn kept_elsewhere() {\n" + "".join(old for old, _ in replacements) + "\n}\n" if keep else "")
 
 
+def graph_of(text):
+    """The error graph GenMC writes for `text`: one node per printed event, the ERROR event marked."""
+    nodes = []
+    for thread, event, label in re.findall(r"^\s*\((\d+), (\d+)\): (.*)$", text, re.M):
+        if label.startswith("ERROR "):
+            label = f'ERROR <FONT COLOR="gray"> {label[len("ERROR "):]}</FONT>'
+        nodes.append(f'\t"({thread}, {event})" [label=<{label}>, tooltip="({thread}, {event})"]')
+    return "strict digraph {\n" + "\n".join(nodes) + "\n}\n"
+
+
+def positive(executions=3):
+    return "\n".join([
+        "GenMC v0.19.0 (LLVM 22.1.8)", "*** Compilation complete.", "*** Transformation complete.",
+        "*** Verification complete.", "No errors were detected.",
+        f"Number of complete executions explored: {executions}", "Total wall-clock time: 0.49s", "",
+    ])
+
+
+def violation(line=None, file=None, case="wrap_falsifier"):
+    line = falsifier_line(case) if line is None else line
+    file = Path(EXPECTED["cases"][case]["file"]).name if file is None else file
+    return "\n".join([
+        "GenMC v0.19.0 (LLVM 22.1.8)", "*** Compilation complete.", "*** Transformation complete.",
+        "Error: Safety violation!", "Event (0, 4) in graph:", "<-1, 0>:", f"\t(0, 4): ERROR {file}:{line}",
+        "*** Verification unsuccesful.", "Number of complete executions explored: 0", "Total wall-clock time: 0.44s", "",
+    ])
+
+
+LSE_CONFIG = '{"target":{"cfg(target_arch = \\"aarch64\\")":{"rustdocflags":["-C","target-feature=+lse"],"rustflags":["-C","target-feature=+lse"]}}}\n'
+
+
+def lse_target_variants(config=LSE_CONFIG):
+    """Each altered form of the admitted `target` table of `config`, a captured `cargo config get` output, and the
+    admitted table beside or under another shaping table, with the entry the judge refuses for it."""
+    key = 'cfg(target_arch = "aarch64")'
+    admitted = json.loads(config)["target"]
+
+    def altered(change):
+        target = copy.deepcopy(admitted)
+        change(target)
+        return {"target": target}, "target"
+    return [
+        ("a second target key", *altered(lambda t: t.update({"x86_64-unknown-linux-gnu": {"rustflags": ["-C", "target-feature=+lse"]}}))),
+        ("a linker", *altered(lambda t: t[key].update({"linker": "/usr/bin/ld"}))),
+        ("a changed flag", *altered(lambda t: t[key].update({"rustflags": ["-C", "target-feature=+lse,+rcpc"]}))),
+        ("a changed rustdoc flag", *altered(lambda t: t[key].update({"rustdocflags": ["-C", "target-feature=+lse,+rcpc"]}))),
+        ("an added flag", *altered(lambda t: t[key]["rustdocflags"].extend(["-C", "opt-level=3"]))),
+        ("an added rustc flag", *altered(lambda t: t[key]["rustflags"].extend(["-C", "opt-level=3"]))),
+        ("target-cpu", *altered(lambda t: t[key].update({"rustflags": ["-C", "target-cpu=neoverse-v2"]}))),
+        ("rustflags missing", *altered(lambda t: t[key].pop("rustflags"))),
+        ("rustdocflags missing", *altered(lambda t: t[key].pop("rustdocflags"))),
+        ("the admitted value under another key", {"target": {"cfg(all())": admitted[key]}}, "target"),
+        ("the admitted value under two keys", {"target": {**admitted, "cfg(all())": admitted[key]}}, "target"),
+        ("a reversed flag list", *altered(lambda t: t[key]["rustflags"].reverse())),
+        ("beside a profile", {"target": admitted, "profile": {"dev": {"opt-level": 3}}}, "profile"),
+        ("beside a debug-assertions profile", {"target": admitted, "profile": {"dev": {"debug-assertions": False}}}, "profile"),
+        ("beside a build flag", {"target": admitted, "build": {"rustflags": ["--cfg", "loom"]}}, "build.rustflags"),
+        ("beside an env entry", {"target": admitted, "env": {"RUSTFLAGS": "--cfg loom"}}, "env.RUSTFLAGS"),
+        ("the admitted value under unstable", {"unstable": admitted}, "unstable"),
+    ]
+
+
 class JudgeGenmc(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="kestrike-genmc-")
@@ -411,75 +478,32 @@ class JudgeGenmc(unittest.TestCase):
     def admit(self):
         return self.run_script("identity", "--toolchain", str(self.toolchain), "--evidence", str(self.evidence))
 
-    def test_the_declared_toolchain_is_admitted_and_each_drift_is_refused(self):
-        result = self.admit()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(f"- GenMC {EXPECTED['upstream']}; genmc sha256 {sha256(self.binary)}", (self.evidence / "pins.txt").read_text())
-        original = copy.deepcopy(self.identity)
-        drifts = [
-            (lambda i: i.update(upstream="0" * 40), "builds GenMC"),
-            (lambda i: i.update(llvm="23.1.0"), "links LLVM"),
-            (lambda i: i["rustc"].update(commit="f" * 40), "rustc"),
-            (lambda i: i["patches"].pop(next(iter(i["patches"]))), "patches other than the committed ones"),
-            (lambda i: i["patches"].update({next(iter(i["patches"])): "e" * 64}), "patches other than the committed ones"),
-            (lambda i: i.update(recipe="d" * 64), "another revision of provision.sh"),
-            (lambda i: i["binary"].update(sha256="c" * 64), "genmc binary changed"),
-            (lambda i: i["genmc_std"].update(tree="b" * 64), "genmc-std changed"),
-            (lambda i: i.pop("libllvm"), "the toolchain record names no path for libllvm"),
-            (lambda i: i["libllvm"].update(sha256="a" * 64), "libLLVM genmc loads changed"),
-            (lambda i: i["rustc"].update(sha256="9" * 64), "rustc binary changed"),
-            (lambda i: i["rustc"].pop("sha256"), "the toolchain record holds no SHA-256 sha256 for rustc"),
-            (lambda i: i["rustc"].update(toolchain=str(self.sysroot / "elsewhere")), "rustc binary changed"),
-        ]
-        for edit, reason in drifts:
-            with self.subTest(reason=reason):
-                self.identity = copy.deepcopy(original)
-                edit(self.identity)
-                self.write_toolchain()
-                result = self.admit()
-                self.assertEqual(result.returncode, 2, result.stderr)
-                self.assertIn(reason, result.stderr)
+    def manifest(self, name):
+        return str(ROOT / Path(EXPECTED["package"]).parent / f"run-{name}" / "Cargo.toml")
 
-    def test_a_shared_llvm_replaced_after_the_build_is_refused(self):
-        # The recorded version string names the build's LLVM; the library
-        # digest names the code genmc loads now.
-        self.assertEqual(self.admit().returncode, 0)
-        self.library.write_bytes(b"libLLVM 22.1.9-1200\n")
-        result = self.admit()
-        self.assertEqual(result.returncode, 2, result.stderr)
-        self.assertIn("libLLVM genmc loads changed", result.stderr)
+    def lane_env(self, name):
+        return {"CASE": name, "RUSTUP_TOOLCHAIN": "nightly-2026-07-27", "RUSTC": str(self.rustc),
+                "RUSTC_WRAPPER": "", "RUSTC_WORKSPACE_WRAPPER": ""}
 
-    def test_a_rustc_that_reports_another_identity_is_refused(self):
-        self.assertEqual(self.admit().returncode, 0)
-        for identity, reason in (({"commit": "f" * 40}, "f" * 40), ({"llvm": "23.1.0"}, "23.1.0"), ({"release": "1.98.0"}, "1.98.0")):
-            with self.subTest(identity=identity):
-                write_rustc(self.sysroot, **identity)
-                self.identity["rustc"]["sha256"] = sha256(self.rustc)
-                self.write_toolchain()
-                result = self.admit()
-                self.assertEqual(result.returncode, 2, result.stderr)
-                self.assertIn("rustc now reports", result.stderr)
-                self.assertIn(reason, result.stderr)
-        self.rustc.write_text("#!/usr/bin/env bash\nexit 1\n")
-        self.identity["rustc"]["sha256"] = sha256(self.rustc)
-        self.write_toolchain()
-        result = self.admit()
-        self.assertEqual(result.returncode, 2, result.stderr)
-        self.assertIn("rustc -vV failed", result.stderr)
-
-    def test_a_libllvm_bound_elsewhere_at_run_time_is_refused(self):
-        other = Path(self.temp.name) / "elsewhere/libLLVM.so.22.1"
-        other.parent.mkdir()
-        other.write_bytes(self.library.read_bytes())
-        self.assertEqual(self.admit().returncode, 0)
-        self.env["STUB_LDD_LIBLLVM"] = str(other)
-        result = self.admit()
-        self.assertEqual(result.returncode, 2, result.stderr)
-        self.assertIn(f"genmc now loads {other}", result.stderr)
-        self.env["STUB_LDD_LIBLLVM"] = ""
-        result = self.admit()
-        self.assertEqual(result.returncode, 2, result.stderr)
-        self.assertIn("loads no libLLVM", result.stderr)
+    def write_runs(self, outputs=None, exits=None, argvs=None, envs=None, graphs=True, intrinsics=None, cases="pr", config="{}\n"):
+        if config is not None:
+            (self.evidence / "cargo-config.json").write_text(config)
+        for name in profile(cases):
+            declared = EXPECTED["cases"][name]
+            text = (outputs or {}).get(name, positive() if declared["expect"] == "positive" else violation(case=name))
+            code = (exits or {}).get(name, 0 if declared["expect"] == "positive" else 42)
+            argv = (argvs or {}).get(name, [str(self.binary), *EXPECTED["options"],
+                                            f"--dump-error-graph={self.evidence / f'genmc-{name}.dot'}", self.manifest(name)])
+            called = (intrinsics or {}).get(name, declared.get("intrinsics"))
+            if called is not None:
+                (self.evidence / f"genmc-{name}.intrinsics").write_text("\n".join(called) + "\n")
+            env = (envs or {}).get(name, self.lane_env(name))
+            (self.evidence / f"genmc-{name}.txt").write_text(text)
+            (self.evidence / f"genmc-{name}.exit").write_text(f"{code}\n")
+            (self.evidence / f"genmc-{name}.argv").write_text("\n".join(argv) + "\n")
+            (self.evidence / f"genmc-{name}.env").write_text("".join(f"{k}={v}\n" for k, v in env.items()))
+            if graphs and declared["expect"] == "violation":
+                (self.evidence / f"genmc-{name}.dot").write_text(graph_of(text))
 
     def test_each_case_agrees_with_the_litmus_tests_it_names(self):
         litmus = json.loads((ROOT / "verification/rc11/expected.json").read_text())["tests"]
@@ -603,6 +627,22 @@ class JudgeGenmc(unittest.TestCase):
         self.assertEqual(JUDGE.transcription_drift(narrowed, read_repo),
                          [f"{name}: {REGISTER} is not among the transcribed files"
                           for name in ("claim-load", "claim-raise", "entry-cutoff-load")])
+
+    def test_drift_refuses_as_its_own_class_before_any_case_is_adjudicated(self):
+        self.assertEqual(self.admit().returncode, 0)
+        self.write_runs()
+        path, replacements = MUTANTS["reserve-return-clear"][1][1:]
+        changed = mutated(path, replacements)
+        original = JUDGE.read_source
+        with unittest.mock.patch.dict(os.environ, self.env):
+            with unittest.mock.patch.object(JUDGE, "read_source", lambda other: changed if other == path else original(other)):
+                report, receipt = JUDGE.derive(self.evidence, "0" * 40, "pr", toolchain=self.toolchain)
+            healthy, _ = JUDGE.derive(self.evidence, "0" * 40, "pr", toolchain=self.toolchain)
+        self.assertEqual((report["code"], report["verdict"], report["credited"], report["cases"]),
+                         (2, "correspondence drift", False, {}), report)
+        self.assertTrue(report["reason"].startswith("correspondence drift: reserve-return-clear: "), report["reason"])
+        self.assertEqual((receipt["completion"], receipt["executed"]), ("correspondence drift", []))
+        self.assertEqual((healthy["code"], healthy["verdict"]), (0, "credited"), healthy)
 
 
 

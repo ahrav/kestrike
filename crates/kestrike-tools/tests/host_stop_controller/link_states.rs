@@ -230,10 +230,14 @@ fn a_seal_whose_name_reads_absent_beside_a_link_count_of_1_may_stand_and_exits_1
     assert_eq!(case.seal_at(&root), 1, "{}", case.output());
     let (out, err) = case.since(at);
     let sha = passed.borrow().clone().expect("the seal synced its mark");
-    let look = "the name reads as absent while the file's link count of 1 shows a link";
     assert_eq!(
         err,
-        format!("host-stop-controller: {}\n", may_stand(&mark, EIO, look))
+        format!(
+            "host-stop-controller: {} may stand: the link to its name failed ({EIO}) and its name \
+             reads as absent while the written file's link count is 1, so the link's outcome is \
+             not known\n",
+            Text::from_os(mark.as_os_str())
+        )
     );
     assert_eq!(out, may_stand_digest(&sha));
     assert!(!mark.exists());

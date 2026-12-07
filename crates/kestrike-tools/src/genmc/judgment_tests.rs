@@ -1,7 +1,7 @@
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::LazyLock;
@@ -10,8 +10,8 @@ use super::{Evidence, Lane, derive, receipt as composed};
 use crate::environ::Environ;
 use crate::genmc::command::command;
 use crate::genmc::identity::tests::{
-    Ended, Places, argument, at, bytes, denies, edited, ended, items, members, one_line, place,
-    relative, utf8,
+    Ended, Places, argument, at, bytes, denies, ended, items, members, one_line, place, relative,
+    utf8,
 };
 use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
@@ -72,9 +72,11 @@ struct Run {
 
 fn written(path: &Path) -> Option<Vec<u8>> {
     let status = fs::symlink_metadata(path).ok()?;
-    status
-        .is_file()
-        .then(|| fs::read(path).expect("the written file reads"))
+    status.is_file().then(|| {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+            .expect("the file's mode is set");
+        fs::read(path).expect("the written file reads")
+    })
 }
 
 /// `listing` is each entry under `directory` by its name's bytes, with a file's bytes, a link's target
@@ -103,7 +105,7 @@ fn aside(listing: Vec<(Vec<u8>, String)>) -> Vec<(Vec<u8>, String)> {
     let outputs: [&[u8]; 2] = [b"report.json", b"receipt.json"];
     listing
         .into_iter()
-        .filter(|(name, _)| !outputs.contains(&name.as_slice()))
+        .filter(|(name, shown)| !(outputs.contains(&name.as_slice()) && shown.starts_with("file ")))
         .collect()
 }
 
@@ -151,15 +153,32 @@ fn entered(row: &Object) -> Option<Run> {
             stderr,
         }
     };
-    let ended = if let Some(cwd) = row.get("cwd") {
-        let cwd = PathBuf::from(OsString::from_vec(
+    let cwd = row.get("cwd").map(|cwd| {
+        PathBuf::from(OsString::from_vec(
             places.expand(utf8(cwd).as_bytes(), false),
-        ));
+        ))
+    });
+    let umask = row.get("umask").map(|mask| {
+        let Value::Integer(mask) = mask else {
+            panic!("a row's umask is an integer");
+        };
+        mask.to_string()
+            .parse::<libc::mode_t>()
+            .expect("a umask fits")
+    });
+    let ended = if cwd.is_some() || umask.is_some() {
         let inside = || {
             // SAFETY: `unshare(CLONE_FS)` takes no pointer; on success the calling thread holds its
-            // own working directory.
-            assert_eq!(unsafe { libc::unshare(libc::CLONE_FS) }, 0);
-            std::env::set_current_dir(&cwd).expect("the thread enters its directory");
+            // own working directory and umask.
+            let unshared = unsafe { libc::unshare(libc::CLONE_FS) };
+            assert_eq!(unshared, 0, "{}", std::io::Error::last_os_error());
+            if let Some(cwd) = &cwd {
+                std::env::set_current_dir(cwd).expect("the thread enters its directory");
+            }
+            if let Some(mask) = umask {
+                // SAFETY: `umask` takes no pointer and sets the mask of this thread's own `fs`.
+                unsafe { libc::umask(mask) };
+            }
             run()
         };
         std::thread::scope(|scope| scope.spawn(inside).join().expect("the command returns"))
@@ -172,7 +191,7 @@ fn entered(row: &Object) -> Option<Run> {
         report: written(&evidence.join("report.json")),
         receipt: written(&evidence.join("receipt.json")),
         probed: top.join("started").exists(),
-        kept: before.is_none() || before == after,
+        kept: before == after,
         places,
         _scratch: scratch,
     })
@@ -193,8 +212,11 @@ fn digested(value: &Value, top: &Path) -> Value {
                 let path = path
                     .strip_suffix('}')
                     .expect("a digest's placeholder ends in a brace");
-                let bytes = fs::read(top.join(path)).expect("the digested file reads");
-                Value::String(hexdigest(&bytes).into())
+                let digest = fs::read(top.join(path)).map_or_else(
+                    |error| format!("{path} does not read: {error}"),
+                    |bytes| hexdigest(&bytes),
+                );
+                Value::String(digest.into())
             }
             None => value.clone(),
         },
@@ -213,6 +235,12 @@ fn receipt(recorded: &Value, inputs: &Object, places: &Places) -> Option<Vec<u8>
     let Value::Object(mut receipt) = json::parse(&text).expect("a receipt is JSON") else {
         panic!("a receipt is an object");
     };
+    let mut layout = json::indented_by_nonfinite(&Value::Object(receipt.clone()), 2);
+    layout.push('\n');
+    assert_eq!(
+        layout, text,
+        "the crate writes the recorded receipt's bytes"
+    );
     let mut shared = members(at(head(), "inputs")).clone();
     for missing in items(at(inputs, "missing")) {
         shared = shared.without(utf8(missing));
@@ -396,6 +424,17 @@ enum Replayed {
     Unreplayed(String),
 }
 
+/// `edited_here` applies the edits of this document's head, which rename the program in the recorded
+/// usage text.
+fn edited_here(text: &[u8]) -> Vec<u8> {
+    let mut text = String::from_utf8(text.to_vec()).expect("a usage text is UTF-8");
+    for edit in items(at(head(), "edits")) {
+        let pair = items(edit);
+        text = text.replace(utf8(&pair[0]), utf8(&pair[1]));
+    }
+    crate::genmc::command::tests::seven(text.as_bytes())
+}
+
 /// `replay` holds the entry to the row's recorded end outside the row's stated difference and its
 /// standard error to the row's `line` where it records one. It returns `Held` only where `run.kept`
 /// holds and the row's `probed`, where present, equals `run.probed`.
@@ -423,8 +462,8 @@ fn replay(row: &Object) -> Replayed {
         Some("u") => {
             let edited = Ended {
                 exit: recorded.ended.exit,
-                stdout: edited(&recorded.ended.stdout),
-                stderr: edited(&recorded.ended.stderr),
+                stdout: edited_here(&recorded.ended.stdout),
+                stderr: edited_here(&recorded.ended.stderr),
             };
             entry.ended == edited && entry.report.is_none() && entry.receipt.is_none()
         }
@@ -602,13 +641,13 @@ fn the_entry_holds_every_composed_row() {
 
 /// `CENSUS` gives the count of rows of each stated difference; `-` counts the rows with none.
 const CENSUS: [(&str, usize); 7] = [
-    ("-", 126),
-    ("o", 5),
-    ("p", 4),
-    ("t", 3),
-    ("u", 8),
-    ("v", 5),
-    ("w", 10),
+    ("-", 143),
+    ("o", 6),
+    ("p", 5),
+    ("t", 5),
+    ("u", 9),
+    ("v", 6),
+    ("w", 12),
 ];
 
 const REFUSED: [&str; 2] = [
@@ -659,7 +698,7 @@ fn the_document_names_its_recording_and_each_row_its_case_and_defect() {
     assert_eq!(census, CENSUS);
     assert_eq!(
         cases.iter().filter(|case| **case != "composed").count(),
-        111
+        112
     );
     let count = names.len();
     names.sort_unstable();
@@ -674,6 +713,7 @@ fn every_control_is_rejected_with_the_scripts_code_and_nothing_executed() {
         ("positive-exits-42", 1),
         ("graph-of-another-case", 2),
         ("kernel-binding-weakened", 2),
+        ("production-binding-weakened", 2),
     ] {
         let row = row(name);
         assert_eq!(
@@ -719,7 +759,7 @@ fn a_recipe_that_changes_between_its_check_and_its_digest_is_not_caught() {
             fs::write(&recipe, b"#!/usr/bin/env bash\necho another\n")
                 .expect("the recipe is rewritten");
         }
-        let (receipt, _) =
+        let receipt =
             composed(&lane, &found, &Value::Null, &ended).expect("the receipt is composed");
         let inputs = members(at(&receipt, "inputs"));
         let digest = utf8(at(inputs, "verification/genmc/provision.sh"));
@@ -957,8 +997,10 @@ fn complete_matching_runs_credit_every_case_of_the_checkouts_own_top() {
     );
     written_file(&evidence.join("cargo-config.json"), "{}\n");
     let declared = Value::Object(head_declaration(&top));
-    let names = crate::genmc::profile::profile_cases(&declared, &Value::String("pr".into()))
-        .expect("the profile reads");
+    let mut names: Vec<Value> =
+        items(at(members(at(members(&declared), "profiles")), "pr")).to_vec();
+    names.sort_unstable_by(|one, other| utf8(one).cmp(utf8(other)));
+    names.dedup();
     for name in &names {
         let case = utf8(name);
         for (file, text) in run_of(
@@ -994,9 +1036,20 @@ fn complete_matching_runs_credit_every_case_of_the_checkouts_own_top() {
     let (report, receipt) = (read("report.json"), read("receipt.json"));
     let cases = members(at(members(&report), "cases"));
     let wrap = at(members(&declared), "cases");
-    let wrap = at(members(wrap), "wrap_falsifier");
-    let line = crate::genmc::case::check_line(&top, wrap, &items(at(members(wrap), "checks"))[0])
-        .expect("the check stands");
+    let wrap = members(at(members(wrap), "wrap_falsifier"));
+    let package = top.join(utf8(at(members(&declared), "package")));
+    let source = fs::read_to_string(package.join(utf8(at(wrap, "file")))).expect("the file reads");
+    let source: Vec<&str> = source.lines().collect();
+    let message = format!("c\"{}\"", utf8(&items(at(wrap, "checks"))[0]));
+    let carried = source
+        .iter()
+        .position(|text| text.contains(&message))
+        .expect("the message stands in the file");
+    let line = 1
+        + (0..=carried)
+            .rev()
+            .find(|at| source[*at].contains("check!("))
+            .expect("a check invocation carries the message");
     assert_eq!(
         json::line_sorted(at(cases, "wrap_falsifier")),
         format!(r#"{{"at": "qualification.rs:{line}", "executions": 0, "result": "violation"}}"#)
@@ -1089,14 +1142,17 @@ fn the_receipt_hashes_the_evidence_bytes_the_judgment_read() {
                 fs::write(path, b"- rewritten\n").expect("the evidence is rewritten");
             }
         }
-        let (receipt, _) =
+        let receipt =
             composed(&lane, &found, &Value::Null, &ended).expect("the receipt is composed");
         let inputs = members(at(&receipt, "inputs"));
         for (name, bytes) in ["genmc-sb_sc.txt", "pins.txt"].into_iter().zip(&judged) {
             assert_eq!(utf8(at(inputs, name)), hexdigest(bytes), "{name}");
         }
         let provenance = json::line(at(members(at(&receipt, "tool")), "provenance"));
-        assert_ne!(provenance, r#"["- rewritten"]"#);
+        let pins = String::from_utf8_lossy(&judged[1]).into_owned();
+        let lines = Text::from(pins.as_str()).strip().splitlines();
+        let wanted = Value::Array(lines.into_iter().map(Value::String).collect());
+        assert_eq!(provenance, json::line(&wanted));
     }
 }
 
@@ -1174,18 +1230,14 @@ fn each_python_case_of_the_document_has_its_rust_case() {
 /// again.
 #[test]
 fn the_document_names_the_blob_of_each_file_as_the_tree_holds_it() {
-    use sha1::{Digest, Sha1};
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let scripts = members(at(head(), "scripts"));
     assert_eq!(scripts.iter().count(), 4);
     for (name, recorded) in scripts.iter() {
         let name = name.to_str().expect("a file name is UTF-8");
         let bytes = fs::read(top.join(name)).expect("the file reads");
-        let mut blob = Sha1::new();
-        blob.update(format!("blob {}\0", bytes.len()).as_bytes());
-        blob.update(&bytes);
         assert_eq!(
-            crate::python::hex(&blob.finalize()),
+            crate::red_green::tree::blob_id::<sha1::Sha1>(&bytes),
             utf8(recorded),
             "{name} differs from the blob the recorded rows name; record them again"
         );

@@ -190,7 +190,8 @@ fn graph_text(
 pub enum Graph<'a> {
     /// A path that [`graph_text`] reads.
     At(&'a Path),
-    /// A caller's read of the graph file: its text, `None` for no nonempty regular file, or its error.
+    /// A caller's read of the graph file: its text decoded as `replaced` decodes the file under
+    /// [`Graph::At`], `None` for no nonempty regular file, or its error.
     Read(Result<Option<String>, Error>),
 }
 
