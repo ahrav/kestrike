@@ -24,9 +24,10 @@ fn stream() -> (UnixStream, Stdio) {
     (reader, Stdio::from(OwnedFd::from(writer)))
 }
 
-fn read(stream: &mut UnixStream, bytes: &mut Vec<u8>) -> io::Result<()> {
+fn read(stream: &mut UnixStream, bytes: &mut Vec<u8>) -> io::Result<bool> {
     let mut buf = [0; 8192];
     match stream.read(&mut buf) {
+        Ok(0) => return Ok(true),
         Ok(n) => bytes.extend_from_slice(&buf[..n]),
         Err(e)
             if matches!(
@@ -35,7 +36,7 @@ fn read(stream: &mut UnixStream, bytes: &mut Vec<u8>) -> io::Result<()> {
             ) => {}
         Err(e) => return Err(e),
     }
-    Ok(())
+    Ok(false)
 }
 
 fn ignores_term(pid: i32) -> Value {
@@ -47,12 +48,16 @@ fn ignores_term(pid: i32) -> Value {
     Value::Bool(u64::from_str_radix(mask.trim(), 16).unwrap() & (1 << (libc::SIGTERM - 1)) != 0)
 }
 
-fn observe(pid: i32, state: &Path, expected: &Value) {
+fn observe(pid: i32, state: &Path, expected: &Value, eof: [bool; 2]) {
     let leader = Stat::read(pid).unwrap().unwrap();
     assert_eq!(leader.group, pid);
     assert_ne!(leader.state, b'Z');
     assert_eq!(ignores_term(pid), *member(expected, "ignores_term"));
-    for (fd, open) in [1, 2].into_iter().zip(array(member(expected, "streams"))) {
+    let [out, err] = array(member(expected, "streams")) else {
+        panic!("expected two streams")
+    };
+    for ((fd, open), closed) in [(1, out), (2, err)].into_iter().zip(eof) {
+        assert_eq!(*open, Value::Bool(!closed), "live stream {fd}");
         let path = format!("/proc/{pid}/fd/{fd}");
         let open_now = match fs::read_link(path) {
             Ok(_) => true,
@@ -67,7 +72,7 @@ fn observe(pid: i32, state: &Path, expected: &Value) {
     assert_eq!(ids.len(), expected.len());
     for (id, disposition) in ids.into_iter().zip(expected) {
         assert_eq!(
-            fs::read(state.join("grandchild.pid")).unwrap(),
+            crate::process_support::marker(&state.join("grandchild.pid")).unwrap(),
             id.as_bytes()
         );
         let id = id.parse().unwrap();
@@ -95,9 +100,35 @@ pub(super) fn capture(mut command: Command, state: &Path, expected: &Value) -> O
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
     assert!(pid > 1);
+    let lost = std::cell::Cell::new(false);
     let signal = |sig| {
-        // SAFETY: The sole waiter retains the waitable group leader unreaped across both sends.
-        // Its positive `pid` selects only the group created by this spawn.
+        if lost.get() {
+            return Err(io::Error::from_raw_os_error(libc::ECHILD));
+        }
+        let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::uninit();
+        loop {
+            // SAFETY: `info` is writable storage for the kernel's siginfo_t result.
+            if unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    child.id(),
+                    info.as_mut_ptr(),
+                    libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+                )
+            } == 0
+            {
+                break;
+            }
+            let e = io::Error::last_os_error();
+            if e.kind() == io::ErrorKind::Interrupted && start.elapsed() < Duration::from_secs(15) {
+                continue;
+            }
+            lost.set(true);
+            return Err(e);
+        }
+        // SAFETY: `process_group(0)` makes the child's `pid` its group ID. With `pid > 1`, the
+        // send targets only that group. The check and send are separate calls; the starting
+        // thread must remain the leader's sole waiter.
         if unsafe { libc::killpg(pid, sig) } == 0 {
             Ok(())
         } else {
@@ -105,12 +136,15 @@ pub(super) fn capture(mut command: Command, state: &Path, expected: &Value) -> O
         }
     };
     let observed = catch_unwind(AssertUnwindSafe(|| {
+        let mut eof = [false; 2];
         while start.elapsed() < Duration::from_secs(2) {
-            read(&mut out, &mut stdout).unwrap();
-            read(&mut err, &mut stderr).unwrap();
+            eof = [
+                read(&mut out, &mut stdout).unwrap(),
+                read(&mut err, &mut stderr).unwrap(),
+            ];
             thread::sleep(Duration::from_millis(5));
         }
-        observe(pid, state, expected);
+        observe(pid, state, expected, eof);
         signal(libc::SIGTERM).unwrap();
         if *member(expected, "ignores_term") == Value::Bool(false) {
             while Stat::read(pid).unwrap().unwrap().state != b'Z'
@@ -136,21 +170,12 @@ pub(super) fn capture(mut command: Command, state: &Path, expected: &Value) -> O
         resume_unwind(panic);
     }
     for (stream, bytes) in [(&mut out, &mut stdout), (&mut err, &mut stderr)] {
-        let mut buf = [0; 8192];
-        loop {
+        while !read(stream, bytes).unwrap() {
             assert!(
                 start.elapsed() < Duration::from_secs(15),
                 "stream stayed open"
             );
-            match stream.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => bytes.extend_from_slice(&buf[..n]),
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    thread::sleep(Duration::from_millis(5))
-                }
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => (),
-                Err(e) => panic!("capture: {e}"),
-            }
+            thread::sleep(Duration::from_millis(5));
         }
     }
     Output {

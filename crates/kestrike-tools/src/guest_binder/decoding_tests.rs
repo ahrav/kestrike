@@ -60,6 +60,11 @@ impl Read for Reads {
 
 #[test]
 fn each_read_boundary_gives_the_recorded_pieces() {
+    assert_eq!(
+        string(field(&DOCUMENT, "blob")),
+        "1fd9aa6d134b908aae2b92a0c1336e5420f3145f"
+    );
+    assert_eq!(string(field(&DOCUMENT, "python")), "3.9.25");
     let rows = array(field(&DOCUMENT, "decoding"));
     assert_eq!(rows.len(), 24);
     for row in rows {

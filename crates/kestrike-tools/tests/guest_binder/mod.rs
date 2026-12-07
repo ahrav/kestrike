@@ -3,4 +3,5 @@
 #![cfg(target_os = "linux")]
 
 mod recorded;
+mod setup;
 mod sleeping;

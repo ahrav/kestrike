@@ -8,12 +8,13 @@ fi
 mode=$FAKE_GUEST
 state=$FAKE_STATE
 store() {
-    local path=$state/$1
+    local path=${state:-.}/$1
     [[ ! -L $path && ( ! -e $path || -f $path ) ]] || exit 1
     printf '%s' "$2" > "$path"
 }
 join_args() { local IFS=$'\n'; store argv.txt "$*"; }
 join_args "$@"
+unset backing
 for arg do
     if [[ $arg == file=* ]]; then
         backing=${arg%%,*}
@@ -22,6 +23,7 @@ for arg do
     fi
 done
 store backing.txt "${backing?missing drive}"
+[[ $backing != - ]] || backing=./-
 size=$(/usr/bin/stat -Lc %s -- "$backing")
 store backing-bytes.txt "$size"
 say() { printf '%s\n' "$1"; }
@@ -29,16 +31,22 @@ report() { say "guest-binder: $1"; }
 flood() {
     local n=$FAKE_FLOOD
     [[ $n =~ ^[[:space:]]*([+-]?)([0-9](_?[0-9])*)[[:space:]]*$ ]] || exit 1
-    if [[ ${BASH_REMATCH[1]} != - ]]; then
-        local digits=${BASH_REMATCH[2]//_/}
+    local sign=${BASH_REMATCH[1]} digits=${BASH_REMATCH[2]//_/} max=9223372036854775807
+    (( ${#digits} <= 4300 )) || exit 1
+    digits=${digits#"${digits%%[!0]*}"}
+    digits=${digits:-0}
+    [[ $sign != - ]] || max=9223372036854775808
+    if (( ${#digits} > 19 )) || { (( ${#digits} == 19 )) && [[ $digits > $max ]]; }; then exit 1; fi
+    if [[ $sign != - ]]; then
         /usr/bin/head -c "$digits" /dev/zero | /usr/bin/tr '\0' x
     fi
     say ''
 }
 pause_guest() {
-    # An open writer keeps the timed read asleep after the pipe's creator exits.
-    exec {timer}<> <(:)
-    wait "$!"
+    local fifo=${state:-.}/.delay
+    /usr/bin/mkfifo -m 600 -- "$fifo"
+    exec {timer}<>"$fifo"
+    /usr/bin/rm -- "$fifo"
     read -r -t 600 -u "$timer" || [[ $? -gt 128 ]]
     exec {timer}>&-
 }

@@ -5,8 +5,14 @@ use std::io::{self, Read};
 
 use super::LINE_CHARS;
 
-/// Emits each piece, including its final line feed if present. EOF completes a pending piece;
-/// a read error drops it. A consumer error stops further reads.
+/// Decodes UTF-8 with U+FFFD for malformed sequences. An incomplete suffix of up to three bytes
+/// waits for the next read and becomes one U+FFFD at EOF. CR and CRLF each become LF. A piece ends
+/// at LF or the [`LINE_CHARS`]th scalar, including any LF, whichever comes first.
+///
+/// # Errors
+///
+/// Interrupted reads retry with the same decoder state. A terminal read error drops the unfinished
+/// piece. A consumer error stops delivery immediately, including when EOF completes the last piece.
 pub fn decode_console(
     mut input: impl Read,
     mut emit: impl FnMut(&str) -> io::Result<()>,
@@ -24,39 +30,51 @@ pub fn decode_console(
         }
         Ok::<_, io::Error>(())
     };
+    let mut feed = |c| {
+        if cr {
+            push('\n')?;
+            cr = false;
+            if c == '\n' {
+                return Ok(());
+            }
+        }
+        if c == '\r' {
+            cr = true;
+            Ok(())
+        } else {
+            push(c)
+        }
+    };
     let mut buffer = [0; 8192];
     let mut pending = 0;
     loop {
-        let read = input.read(&mut buffer[pending..])?;
+        let read = match input.read(&mut buffer[pending..]) {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            result => result?,
+        };
         let end = pending + read;
         let mut bytes = &buffer[..end];
         while !bytes.is_empty() {
-            let (text, invalid) = match str::from_utf8(bytes) {
-                Ok(text) => (text, Some(0)),
-                Err(error) => (
-                    str::from_utf8(&bytes[..error.valid_up_to()]).expect("validated prefix"),
-                    error.error_len(),
-                ),
-            };
-            bytes = &bytes[text.len()..];
-            let skip = invalid.or_else(|| (read == 0).then_some(bytes.len()));
-            let replacement = skip.filter(|&n| n > 0).map(|_| char::REPLACEMENT_CHARACTER);
-            for c in text.chars().chain(replacement) {
-                if cr {
-                    push('\n')?;
-                    cr = false;
-                    if c == '\n' {
-                        continue;
-                    }
+            match str::from_utf8(bytes) {
+                Ok(text) => {
+                    text.chars().try_for_each(&mut feed)?;
+                    bytes = &[];
                 }
-                if c == '\r' {
-                    cr = true;
-                } else {
-                    push(c)?;
+                Err(e) => {
+                    let (prefix, tail) = bytes.split_at(e.valid_up_to());
+                    str::from_utf8(prefix)
+                        .expect("validated prefix")
+                        .chars()
+                        .try_for_each(&mut feed)?;
+                    bytes = tail;
+                    match e.error_len() {
+                        Some(n) => bytes = &tail[n..],
+                        None if read == 0 => bytes = &[],
+                        None => break,
+                    }
+                    feed(char::REPLACEMENT_CHARACTER)?;
                 }
             }
-            let Some(skip) = skip else { break };
-            bytes = &bytes[skip..];
         }
         pending = bytes.len();
         if read == 0 {

@@ -92,11 +92,16 @@ fn run(row: &Value, args: &[Value], console: &str) {
     for entry in fs::read_dir(&state).unwrap() {
         let entry = entry.unwrap();
         let key = entry.file_name().into_string().unwrap();
+        assert!(
+            object(member(row, "state")).get(&key).is_some(),
+            "{name}: {key}"
+        );
+        let bytes = crate::process_support::marker(&entry.path()).unwrap();
         let contents = if key == "grandchild.pid" {
             assert!(object(row).get("sleep").is_some());
             "<child>".to_string()
         } else {
-            fs::read_to_string(entry.path()).unwrap()
+            String::from_utf8(bytes).unwrap()
         };
         files.insert(key, contents);
     }
@@ -110,6 +115,13 @@ fn run(row: &Value, args: &[Value], console: &str) {
 #[test]
 fn every_guest_plays_its_recorded_console_state_children_and_exit() {
     let document = json::parse_unique(include_str!("qemu_recorded.json")).unwrap();
+    for (k, v) in [
+        ("blob", "d738098e56523d418f859a0a8818fc7f48e0908e"),
+        ("inventory_blob", "1f2cbda455125d9f6ae4ee1ec1dea054e6effdb6"),
+        ("python", "3.9.25"),
+    ] {
+        assert_eq!(string(member(&document, k)), v);
+    }
     let consoles =
         json::parse_unique(include_str!("../../src/guest_binder/console_recorded.json")).unwrap();
     let mut named: BTreeMap<_, _> = array(member(&consoles, "consoles"))

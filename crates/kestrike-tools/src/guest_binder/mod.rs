@@ -4,8 +4,8 @@
 //! against their place behind `released`. [`check`](fn@check) validates [`Args`] and starts `<qemu> --version`,
 //! and a [`Run`] hashes the inputs, makes its directory and its backing and writes `guest.json`.
 //!
-//! The console's readers compute each value from their arguments alone. They count characters as
-//! code points and split words where [`crate::text::words`] splits them.
+//! [`decode_console`] counts normalized code points across reads. [`log_console`] delivers the
+//! text within the character budget after each part's flush.
 
 mod check;
 mod console;
@@ -30,6 +30,8 @@ mod record_recorded_tests;
 mod recorded_tests;
 #[cfg(test)]
 mod run_tests;
+#[cfg(test)]
+mod stream_tests;
 
 pub use check::{Checked, VERSION_LIMIT, check, sha256};
 pub use console::{
