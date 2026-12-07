@@ -67,10 +67,7 @@ fn read_once(stream: &mut Option<impl Read>, bytes: &mut Vec<u8>) -> io::Result<
                 if matches!(
                     e.kind(),
                     io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
-                ) =>
-            {
-                ()
-            }
+                ) => {}
             Err(e) => return Err(e),
         }
     }
