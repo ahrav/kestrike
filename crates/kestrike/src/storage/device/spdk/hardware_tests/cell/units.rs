@@ -814,11 +814,22 @@ pub(crate) fn stop_exit(dir: &Path, base: &Base, ended_now: bool) -> Result<i32,
 pub(crate) type Opens<'o> =
     &'o mut dyn FnMut(&Path, u64, &Base) -> Result<Option<(Opening, String)>, String>;
 
+pub(crate) type Tenures<'t> = &'t mut dyn FnMut(&Path, u64, &Base) -> Result<bool, String>;
+
 pub(crate) fn stop_exit_by(
     dir: &Path,
     base: &Base,
     ended_now: bool,
     opening: Opens<'_>,
+) -> Result<i32, String> {
+    stop_exit_with(dir, base, ended_now, (opening, &mut entered))
+}
+
+pub(crate) fn stop_exit_with(
+    dir: &Path,
+    base: &Base,
+    ended_now: bool,
+    (opening, tenure): (Opens<'_>, Tenures<'_>),
 ) -> Result<i32, String> {
     let (source, mut read, opens) = (opening, Vec::new(), ordinals(dir, "open").map_err(unread)?);
     let mut opening = |dir: &Path, ordinal: u64, base: &Base| {
@@ -833,7 +844,10 @@ pub(crate) fn stop_exit_by(
     none_above(dir, last)?;
     for ordinal in ordinals(dir, "tenure").map_err(unread)? {
         started(dir, ordinal, base)?;
-        entered(dir, ordinal, base)?;
+        if !tenure(dir, ordinal, base)? {
+            let name = record_name("tenure", ordinal);
+            return Err(name + " was listed and its read found no record");
+        }
     }
     let mut opened = false;
     for ordinal in ordinals(dir, "ready").map_err(unread)? {

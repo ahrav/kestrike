@@ -7,7 +7,9 @@ use super::super::AbortOnUnwind;
 use super::binding::{Binder, Host, Manifest, OwnerLock, Recorded};
 use super::channel::{Call, Remote, SOCKET, dial};
 use super::device::{Spdk, arena, authorities, finish, no_iommu_allowed, reported, unbound};
-use super::exercise::{CHECK_RESERVE, FILL_RESERVE, OWNER_RESERVE, START_RESERVE, reserved};
+use super::exercise::{
+    CHECK_RESERVE, FILL_RESERVE, OWNER_REMAINDER, OWNER_RESERVE, START_RESERVE, reserved,
+};
 use super::exercise::{
     Ended, Exercise, Scene, USAGE, blank_book, clean, end_record, end_status, identity_serial,
     in_host_time, last_start, last_start_of_all, open_record, opening, record_name, serial_held,
@@ -19,8 +21,8 @@ use super::ledger::{
 };
 use super::measure::{
     Admitted, IDENTITY_UNSYNCED, MARK_PAUSE, NODE_POLL, Reads, Standing, Steps, Stopped, Untenured,
-    admit, bind, clock_us, collides, custody_begun, custody_ended, handed_back, handed_serial,
-    held_to, inside, kernel_read, mark_written, marked, placed, released_then, state_rule, tagged,
+    bind, clock_us, collides, custody_begun, custody_ended, handed_back, handed_serial, held_to,
+    inside, kernel_read, mark_written, marked, placed, released_then, state_rule, tagged,
     unrecorded_read,
 };
 use super::owner::{FORM, OpenRecord, Opened, Refused, Shape, Storages, cpus, open, startable};
@@ -263,8 +265,17 @@ pub(crate) fn admitted_start(
     owner: u32,
     probe: impl FnOnce(&OwnerLock) -> Result<super::measure::Device, String>,
 ) -> Result<(super::measure::Device, OwnerLock, u64), (i32, String)> {
+    admitted_start_by(base, owner, probe, super::measure::claimed)
+}
+
+pub(crate) fn admitted_start_by(
+    base: &Base,
+    owner: u32,
+    probe: impl FnOnce(&OwnerLock) -> Result<super::measure::Device, String>,
+    claim: impl FnOnce(&Path, &str) -> Result<bool, super::measure::Unclaimed>,
+) -> Result<(super::measure::Device, OwnerLock, u64), (i32, String)> {
     let mut next = None;
-    let admitted = admit(base, owner, |lock| {
+    let probe = |lock: &OwnerLock| {
         let read = history(base);
         let probed = match &read {
             Ok(_) => probe(lock),
@@ -272,7 +283,8 @@ pub(crate) fn admitted_start(
         };
         next = Some(read);
         probed
-    });
+    };
+    let admitted = super::measure::admit_by(base, owner, probe, claim);
     if let Some(Err(broken)) = &next {
         return Err((2, format!("{}: {broken}", Reader::name("STATE"))));
     }
@@ -827,23 +839,25 @@ impl Hand<'_> {
 
 /// `entered` admits one owner of start `ordinal` under the owner lock, where `ordinal` names the last start, and
 /// records its entry ahead of the owner's first device step so that every later owner of `ordinal` is refused.
-pub(crate) fn entered(base: &Base, ordinal: u64, _lock: &OwnerLock) -> Result<(), Refused> {
+pub(crate) fn entered(base: &Base, ordinal: u64, lock: OwnerLock) -> Result<OwnerLock, Refused> {
     let dir = base.state.as_path();
     is_last(last_start(dir), ordinal)?;
     unentered(dir, ordinal).map_err(|_| Refused::new("entered"))?;
-    reserved(dir, "the owner", OWNER_RESERVE).map_err(|reason| {
+    if let Err(reason) = reserved(dir, "the owner", OWNER_RESERVE) {
+        drop(lock);
         told(format_args!("{reason}"));
-        Refused::new("history")
-    })?;
+        return Err(Refused::new("history"));
+    }
     let line = tenure_record(base, ordinal);
-    state::publish(dir, &record_name("tenure", ordinal), line.as_bytes())
-        .map_err(|_| Refused::new("entry"))
+    let entry = state::publish(dir, &record_name("tenure", ordinal), line.as_bytes());
+    entry.map(|()| lock).map_err(|_| Refused::new("entry"))
 }
 
 fn is_last(last: std::io::Result<u64>, ordinal: u64) -> Result<(), Refused> {
-    match last.map_err(|_| Refused::new("history"))? == ordinal {
-        true => Ok(()),
-        false => Err(Refused::new("superseded")),
+    match last.map_err(|_| Refused::new("history"))? {
+        0 => Err(Refused::new("history")),
+        last if last == ordinal => Ok(()),
+        _ => Err(Refused::new("superseded")),
     }
 }
 
@@ -861,7 +875,12 @@ pub(crate) fn held_last<E>(
     (lock, env): (OwnerLock, E),
     teardown: impl FnOnce(E) -> Result<(), String>,
 ) -> Option<(OwnerLock, E)> {
-    let Err(refused) = is_last(last_start(&base.state), ordinal) else {
+    let last = is_last(last_start(&base.state), ordinal).map_err(|refused| (refused, None));
+    let roomy = last.and_then(|()| {
+        let room = reserved(&base.state, "the owner", OWNER_REMAINDER);
+        room.map_err(|reason| (Refused::new("history"), Some(reason)))
+    });
+    let Err((refused, reason)) = roomy else {
         return Some((lock, env));
     };
     open_published(base, ordinal, &refusal(&refused.code), &mut state::publish);
@@ -869,6 +888,9 @@ pub(crate) fn held_last<E>(
         told(format_args!("{unfinished}"));
     }
     drop(lock);
+    if let Some(reason) = reason {
+        told(format_args!("{reason}"));
+    }
     None
 }
 
@@ -1009,10 +1031,7 @@ pub(crate) fn open_published(
 pub(crate) fn owned(base: &Base, ordinal: u64, tenure: impl FnOnce(OwnerLock) -> bool) -> i32 {
     let claimed = OwnerLock::acquire(&base.state)
         .map_err(|_| "lock".to_owned())
-        .and_then(|lock| match entered(base, ordinal, &lock) {
-            Ok(()) => Ok(lock),
-            Err(refused) => Err(refused.code),
-        });
+        .and_then(|lock| entered(base, ordinal, lock).map_err(|refused| refused.code));
     match claimed {
         Ok(lock) => {
             let ended = match tenure(lock) {
@@ -1264,10 +1283,22 @@ pub(crate) fn end_published_by(
 }
 
 /// Under the lifecycle lock, `idle_with_room` repeats start's two preflight checks: no unit of the cycle is
-/// active, and the state directory's entries and start's reserve stay within the scan budget.
-pub(crate) fn idle_with_room(units: &mut dyn Units, base: &Base) -> Result<(), i32> {
+/// active, and the state directory's entries and start's reserve stay within the scan budget. On reserve failure,
+/// `idle_with_room` drops `cycle` before reporting the reason, so a stalled error stream leaves the lifecycle lock
+/// free.
+pub(crate) fn idle_with_room(
+    cycle: std::fs::File,
+    units: &mut dyn Units,
+    base: &Base,
+) -> Result<std::fs::File, i32> {
     idle(units, base)?;
-    reserved(&base.state, "start", START_RESERVE).map_err(|reason| usage(&reason))
+    match reserved(&base.state, "start", START_RESERVE) {
+        Ok(()) => Ok(cycle),
+        Err(reason) => {
+            drop(cycle);
+            Err(usage(&reason))
+        }
+    }
 }
 
 fn idle(units: &mut dyn Units, base: &Base) -> Result<(), i32> {
@@ -1455,6 +1486,7 @@ pub(crate) fn start_of(var: Var<'_>, kind: Kind<'_>) -> i32 {
                 (exercise, manifest),
                 units,
                 (clocks, host_time),
+                (0, &host),
             )
         },
     )
@@ -1530,47 +1562,47 @@ pub(crate) fn spelled(path: std::io::Result<std::path::PathBuf>) -> Option<Strin
     path.ok()?.into_os_string().into_string().ok()
 }
 
-fn launched(
+pub(crate) fn launched(
     var: Var<'_>,
     binder: &dyn Owner,
     (exercise, manifest): (&Exercise, &Manifest),
-    units: &mut Systemd,
+    units: &mut impl Runner,
     ((first, booted, wall), host_time): (Clocks, bool),
+    (owner, host): (u32, &Host),
 ) -> i32 {
     let Some(first) = first else {
         return usage("the clock");
     };
-    let (base, dir, host) = (
-        &exercise.base,
-        exercise.base.state.as_path(),
-        Host::system(),
-    );
+    let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let Some((_, boot)) = host.instance_and_boot() else {
         return usage("the host's boot id is unreadable");
     };
     let Some(executable) = spelled(std::env::current_exe()) else {
         return failed("the test executable's path is unreadable or not UTF-8");
     };
-    let held = match state_held(dir, 0) {
+    let held = match state_held(dir, owner) {
         Ok(held) => held,
         Err(reason) => return usage(&reason),
     };
-    let _cycle = match lifecycle(&within(&held)) {
+    let cycle = match lifecycle(&within(&held)) {
         Ok(cycle) => cycle,
         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
             return usage("another start or a stop of this state directory runs");
         }
         Err(error) => return failed(&format!("{LIFECYCLE}: {:?}", error.kind())),
     };
-    if let Err(exit) = idle_with_room(units, base) {
-        return exit;
-    }
-    let (device, lock, ordinal) =
-        match admitted_start(base, 0, |lock| super::measure::device(base, binder, lock)) {
-            Ok(admitted) => admitted,
-            Err((1, reason)) => return failed(&reason),
-            Err((_, reason)) => return usage(&reason),
-        };
+    let _cycle = match idle_with_room(cycle, units, base) {
+        Ok(cycle) => cycle,
+        Err(exit) => return exit,
+    };
+    let admission = admitted_start(base, owner, |lock| {
+        super::measure::device(base, binder, lock)
+    });
+    let (device, lock, ordinal) = match admission {
+        Ok(admitted) => admitted,
+        Err((1, reason)) => return failed(&reason),
+        Err((_, reason)) => return usage(&reason),
+    };
     let record = start_record(base, ordinal, &boot, (first, booted, wall), host_time);
     if let Err(error) = state::publish(dir, &record_name("start", ordinal), record.as_bytes()) {
         return failed(&format!("the start record: {:?}", error.kind()));

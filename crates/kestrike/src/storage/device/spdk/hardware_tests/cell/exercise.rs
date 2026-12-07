@@ -48,12 +48,16 @@ Required variables:
                              cell-lifecycle.lock and bind.lock, and refuses past 16384:
                              start, fill and check then exit 2, and stop exits 1 behind the unit's end
                              and the release, a refused release included; start, fill and check also
-                             exit 2, writing nothing, where
+                             exit 2, leaving no record, where
                              the entries and the command's reserve (64 for start, 8 for fill, 8 for
-                             check) pass 16384; the owner refuses its entry with the code history
+                             check) pass 16384, and start's refusal may leave its lifecycle lock
+                             file; the owner refuses its entry with the code history
                              where the entries and its reserve of 12 (the tenure, took, open, ready
-                             and end records and the custody mark, and a staging name for each) pass
-                             16384, and refuses behind its attach where the entries pass 16384; its
+                             and end records, the custody mark, the owner socket, the owner file,
+                             its scope record and the release's handoff directory, with a staging
+                             name for the tenure record and one for the publishes behind it) pass
+                             16384, and refuses behind its attach where the entries and the 10 of
+                             that reserve it has yet to write pass 16384; its
                              check at its handback that its start is still the last reads the start
                              records with no such bound, so that an owner that stopped cleanly past
                              the bound still clears its custody mark and hands the device back
@@ -97,8 +101,10 @@ refused the same way, until the operator empties the state directory.
 start exits 0 for a warm or cold open, 1 for a refused open or a unit that ended with no open record, 2 for
 a unit of the cycle still active or a start or stop of the state directory still running. start exits 1
 too where the units' listing, the start record, the bind, the custody check, the launch or the wait for the
-open record fails, and where an identity record that start wrote stays behind a failed sync of the state
-directory; a failed sync behind a standing identity record is a refused state directory, exit 2.
+open record fails, where an identity record that start wrote stays behind a failed sync of the state
+directory, and where the entry at the identity's name is unread behind start's link; a failed sync behind a
+standing identity record is a refused state directory, exit 2, and so is
+an identity's name that holds another entry than the one start linked, behind that link or behind a failed sync.
 start exits 1 where the test executable's path is unreadable or not UTF-8.
 Behind a failed launch or wait, start releases the device only
 where its unit never started or is shown ended; else it releases nothing, names the unit and exits 1, and
@@ -332,9 +338,13 @@ pub(crate) const START_RESERVE: usize = 64;
 pub(crate) const FILL_RESERVE: usize = 8;
 /// `CHECK_RESERVE` budgets 8 state-directory entries for `check`.
 pub(crate) const CHECK_RESERVE: usize = 8;
-/// `OWNER_RESERVE` budgets 12 state-directory entries for an owner's tenure: the tenure, took, open, ready and
-/// end records and the custody mark, and a staging name for each.
+/// `OWNER_RESERVE` budgets 12 state-directory entries for an owner's tenure: ten names (the tenure, took, open,
+/// ready and end records, the custody mark, the owner socket, the owner file, its scope record and the release's
+/// handoff directory) and two staging names.
 pub(crate) const OWNER_RESERVE: usize = 12;
+/// `OWNER_REMAINDER` budgets the entries of `OWNER_RESERVE` that an owner has yet to write behind its attach:
+/// the reserve less the tenure record and its staging name.
+pub(crate) const OWNER_REMAINDER: usize = OWNER_RESERVE - 2;
 
 /// `reserved` returns `Ok(())` when the scan succeeds within `SCAN_ENTRIES.saturating_sub(reserve)` entries.
 ///
