@@ -510,7 +510,7 @@ fn replay(row: &Object, parent: Option<&Path>) -> Replayed {
                     == (recorded.report.as_ref(), recorded.receipt.as_ref())
         }
         Some("w") => reworded(&entry, &recorded, &kept("kept")),
-        Some("v" | "x") => {
+        Some("n" | "v" | "x") => {
             let stated = members(at(row, "entry"));
             let stated = self::recorded(stated, stated.get("inputs").map(members), places);
             entry == stated && entry != recorded
@@ -665,8 +665,9 @@ fn the_entry_holds_every_composed_row() {
 }
 
 /// `CENSUS` gives the count of rows of each stated difference; `-` counts the rows with none.
-const CENSUS: [(&str, usize); 8] = [
+const CENSUS: [(&str, usize); 9] = [
     ("-", 153),
+    ("n", 1),
     ("o", 8),
     ("p", 5),
     ("t", 5),
