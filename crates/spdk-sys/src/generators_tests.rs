@@ -395,7 +395,7 @@ fn anonymous_members_are_read_through_when_nested_and_behind_a_path() {
 #[test]
 fn an_opaque_member_is_passed_over_and_an_opaque_entry_keeps_its_type_row_alone() {
     let bindings = "pub struct o {\n    pub a: u8,\n    pub __bindgen_anon_1: o__bindgen_ty_1,\n}\n\
-                    pub struct o__bindgen_ty_1 {\n    pub _bindgen_opaque_blob: [u8; 4],\n}\n\
+                    pub struct o__bindgen_ty_1 {\n    pub _bindgen_opaque_blob: [u8; 4],\n    pub hidden: u8,\n}\n\
                     pub struct entry {\n    pub _bindgen_opaque_blob: [u64; 2],\n    pub b: u8,\n}\n";
     let (c, _) = layout(bindings, NO_ENUM);
     assert_eq!(
