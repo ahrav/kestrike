@@ -1,0 +1,381 @@
+{"recording": {"commit": "4798111d36066368b860132e8888a044171b79b2", "interpreter": "3.9.25", "command": "python3 -I -B -", "script": "scripts/verify-receipts.py", "blob": "8fff930e2d2b78ac0d9b951514e846dfb4b4e927"},"trees":[
+{"tree":"declarations","files":{
+"crates/binary/src/main.rs":"#[test]\nfn at_main() {}\nmod control {\n#[test]\nfn probe() { \"second\"; }\n}\n",
+"crates/both/src/lib.rs":"mod shared;\n",
+"crates/both/src/main.rs":"mod shared;\nmod launcher {\n    mod tests {\n#[test]\nfn in_binary() {}\n    }\n}\n",
+"crates/both/src/shared.rs":"#[test]\nfn probe() { \"shared\"; }\n",
+"crates/tree/src/commented.rs":"#[test]\nfn witness() {}\n",
+"crates/tree/src/conditional.rs":"#[test]\nfn conventional_twin() {}\n",
+"crates/tree/src/declared.rs":"mod inner {\n#[test]\nfn witness() {}\n}\n",
+"crates/tree/src/deep.rs":"#[cfg(a)]\nmod spliced {\n#[test]\nfn probe() { \"planted\"; }\n}\n#[cfg(not(a))]\nmod spliced {\n    include!(\"unseen.rs\");\n}\n",
+"crates/tree/src/hidden.rs":"#[test]\nfn witness() {}\n",
+"crates/tree/src/lib.rs":"mod declared;\nmod sibling {\n    mod hidden;\n}\nconst TEXT: &str = r\"\nmod quoted;\n\";\n/*\nmod commented;\n*/\nmod outer {\n    #[path = \"moved.rs\"]\n    mod inner;\n}\n#[path = \"gone.rs\"]\nmod gone;\nmod absent;\n#[path = \"real.rs\"]\nmod mapped;\n#[cfg_attr(test, path = \"real.rs\")]\nmod conditional;\n#[cfg(test)] mod braced {\n    const OPEN: &str = \"{\";\n#[test]\nfn witness() {}\n}\n#[cfg(a)]\nmod alternative {}\n#[cfg(not(a))]\nmod alternative {\n#[test]\nfn witness() {}\n}\n#[cfg(any())]\n#[path = \"real.rs\"]\nmod disabled;\n#[cfg(any())]\nmod skipped;\n#[cfg( any ( ) )]\nmod unbuilt {\n#[test]\nfn witness() {}\n}\n#[cfg(not(any()))]\nmod enabled {\n#[test]\nfn witness() {}\n}\n#[cfg(test)] // not #[cfg(any())]\nmod remarked {\n#[test]\nfn witness() {}\n}\nmod control {\n    mod nested {\n#[test]\nfn probe() { \"planted\"; }\n    }\n#[test]\nfn probe() {}\n}\n#[cfg(a)]\nmod twin {\n#[test]\nfn probe() { \"planted\"; }\n}\n#[cfg(not(a))]\nmod twin {\n#[test]\nfn probe() {}\n}\n#[cfg(a)]\nmod reached;\n#[cfg(not(a))]\npub(crate) mod reached;\nmod deep;\n#[cfg(a)]\nmod rerouted {\n#[test]\nfn probe() { \"planted\"; }\n}\n#[cfg_attr(not(a), path = \"unseen.rs\")]\nmod rerouted;\n#[cfg(a)]\nmod wrapped {\n#[test]\nfn probe() { \"planted\"; }\n}\n#[cfg_attr(\n    not(a),\n    path = \"unseen.rs\"\n)]\nmod wrapped;\n#[cfg_attr(\n    test,\n    path = \"real.rs\"\n)]\nmod lone;\n#[cfg(\n    any()\n)]\nmod never {\n#[test]\nfn witness() {}\n}\n#[path =\n    \"real.rs\"]\nmod folded;\n#[cfg_attr(\n    not(test),\n    expect(dead_code, reason = \"the path [of] least ] resistance\")\n)]\npub(crate) mod linted;\n#[cfg(test)]\n// #[path = \"real.rs\"]\nmod noted;\n/*\ninclude!(\"removed.rs\");\ninclude!(\"remarked.rs\");\n*/\n#[test]\nfn at_root() {}\n",
+"crates/tree/src/linted.rs":"#[test]\nfn probe() { \"linted\"; }\n",
+"crates/tree/src/lone.rs":"#[test]\nfn conventional_lone() {}\n",
+"crates/tree/src/mapped.rs":"#[test]\nfn conventional() {}\n",
+"crates/tree/src/moved.rs":"#[test]\nfn decoy() {}\n",
+"crates/tree/src/noted.rs":"#[test]\nfn live() {}\n",
+"crates/tree/src/orphan/mod.rs":"#[test]\nfn witness() {}\n",
+"crates/tree/src/orphan.rs":"#[test]\nfn witness() {}\n",
+"crates/tree/src/outer/moved.rs":"#[test]\nfn moved_witness() {}\n",
+"crates/tree/src/quoted.rs":"#[test]\nfn witness() {}\n",
+"crates/tree/src/reached.rs":"#[test]\nfn probe() { \"kept\"; }\n",
+"crates/tree/src/real.rs":"#[test]\nfn mapped_witness() {}\n",
+"crates/tree/src/remarked.rs":"#[test]\nfn at_remarked_root() {}\n",
+"crates/tree/src/sibling/hidden.rs":"#[test]\nfn hidden_witness() {}\n",
+"crates/tree/src/skipped.rs":"#[test]\nfn witness() {}\n",
+"crates/tree/src/unseen.rs":"#[test]\nfn probe() {}\n"
+},"roots":[
+["binary", [["main.rs", "#[test]\nfn at_main() {}\nmod control {\n#[test]\nfn probe() { \"second\"; }\n}\n"]]],
+["both", [["lib.rs", "mod shared;\n"], ["main.rs", "mod shared;\nmod launcher {\n    mod tests {\n#[test]\nfn in_binary() {}\n    }\n}\n"]]],
+["tree", [["lib.rs", "mod declared;\nmod sibling {\n    mod hidden;\n}\nconst TEXT: &str = r\"\nmod quoted;\n\";\n/*\nmod commented;\n*/\nmod outer {\n    #[path = \"moved.rs\"]\n    mod inner;\n}\n#[path = \"gone.rs\"]\nmod gone;\nmod absent;\n#[path = \"real.rs\"]\nmod mapped;\n#[cfg_attr(test, path = \"real.rs\")]\nmod conditional;\n#[cfg(test)] mod braced {\n    const OPEN: &str = \"{\";\n#[test]\nfn witness() {}\n}\n#[cfg(a)]\nmod alternative {}\n#[cfg(not(a))]\nmod alternative {\n#[test]\nfn witness() {}\n}\n#[cfg(any())]\n#[path = \"real.rs\"]\nmod disabled;\n#[cfg(any())]\nmod skipped;\n#[cfg( any ( ) )]\nmod unbuilt {\n#[test]\nfn witness() {}\n}\n#[cfg(not(any()))]\nmod enabled {\n#[test]\nfn witness() {}\n}\n#[cfg(test)] // not #[cfg(any())]\nmod remarked {\n#[test]\nfn witness() {}\n}\nmod control {\n    mod nested {\n#[test]\nfn probe() { \"planted\"; }\n    }\n#[test]\nfn probe() {}\n}\n#[cfg(a)]\nmod twin {\n#[test]\nfn probe() { \"planted\"; }\n}\n#[cfg(not(a))]\nmod twin {\n#[test]\nfn probe() {}\n}\n#[cfg(a)]\nmod reached;\n#[cfg(not(a))]\npub(crate) mod reached;\nmod deep;\n#[cfg(a)]\nmod rerouted {\n#[test]\nfn probe() { \"planted\"; }\n}\n#[cfg_attr(not(a), path = \"unseen.rs\")]\nmod rerouted;\n#[cfg(a)]\nmod wrapped {\n#[test]\nfn probe() { \"planted\"; }\n}\n#[cfg_attr(\n    not(a),\n    path = \"unseen.rs\"\n)]\nmod wrapped;\n#[cfg_attr(\n    test,\n    path = \"real.rs\"\n)]\nmod lone;\n#[cfg(\n    any()\n)]\nmod never {\n#[test]\nfn witness() {}\n}\n#[path =\n    \"real.rs\"]\nmod folded;\n#[cfg_attr(\n    not(test),\n    expect(dead_code, reason = \"the path [of] least ] resistance\")\n)]\npub(crate) mod linted;\n#[cfg(test)]\n// #[path = \"real.rs\"]\nmod noted;\n/*\ninclude!(\"removed.rs\");\ninclude!(\"remarked.rs\");\n*/\n#[test]\nfn at_root() {}\n"]]]
+],"rows":[
+["absent::witness", "*", []],
+["alternative::witness", "*", [["tree", "lib.rs", ""], ["tree", "lib.rs", "\n#[test]\nfn witness() {}\n"]]],
+["at_main", "*", [["binary", "main.rs", "#[test]\nfn at_main() {}\nmod control {\n#[test]\nfn probe() { \"second\"; }\n}\n"], ["both", "lib.rs", "mod shared;\n"], ["both", "main.rs", "mod shared;\nmod launcher {\n    mod tests {\n#[test]\nfn in_binary() {}\n    }\n}\n"], ["tree", "lib.rs", "mod declared;\nmod sibling {\n    mod hidden;\n}\nconst TEXT: &str = r\"\nmod quoted;\n\";\n/*\nmod commented;\n*/\nmod outer {\n    #[path = \"moved.rs\"]\n    mod inner;\n}\n#[path = \"gone.rs\"]\nmod gone;\nmod absent;\n#[path = \"real.rs\"]\nmod mapped;\n#[cfg_attr(test, path = \"real.rs\")]\nmod conditional;\n#[cfg(test)] mod braced {\n    const OPEN: &str = \"{\";\n#[test]\nfn witness() {}\n}\n#[cfg(a)]\nmod alternative {}\n#[cfg(not(a))]\nmod alternative {\n#[test]\nfn witness() {}\n}\n#[cfg(any())]\n#[path = \"real.rs\"]\nmod disabled;\n#[cfg(any())]\nmod skipped;\n#[cfg( any ( ) )]\nmod unbuilt {\n#[test]\nfn witness() {}\n}\n#[cfg(not(any()))]\nmod enabled {\n#[test]\nfn witness() {}\n}\n#[cfg(test)] // not #[cfg(any())]\nmod remarked {\n#[test]\nfn witness() {}\n}\nmod control {\n    mod nested {\n#[test]\nfn probe() { \"planted\"; }\n    }\n#[test]\nfn probe() {}\n}\n#[cfg(a)]\nmod twin {\n#[test]\nfn probe() { \"planted\"; }\n}\n#[cfg(not(a))]\nmod twin {\n#[test]\nfn probe() {}\n}\n#[cfg(a)]\nmod reached;\n#[cfg(not(a))]\npub(crate) mod reached;\nmod deep;\n#[cfg(a)]\nmod rerouted {\n#[test]\nfn probe() { \"planted\"; }\n}\n#[cfg_attr(not(a), path = \"unseen.rs\")]\nmod rerouted;\n#[cfg(a)]\nmod wrapped {\n#[test]\nfn probe() { \"planted\"; }\n}\n#[cfg_attr(\n    not(a),\n    path = \"unseen.rs\"\n)]\nmod wrapped;\n#[cfg_attr(\n    test,\n    path = \"real.rs\"\n)]\nmod lone;\n#[cfg(\n    any()\n)]\nmod never {\n#[test]\nfn witness() {}\n}\n#[path =\n    \"real.rs\"]\nmod folded;\n#[cfg_attr(\n    not(test),\n    expect(dead_code, reason = \"the path [of] least ] resistance\")\n)]\npub(crate) mod linted;\n#[cfg(test)]\n// #[path = \"real.rs\"]\nmod noted;\n/*\ninclude!(\"removed.rs\");\ninclude!(\"remarked.rs\");\n*/\n#[test]\nfn at_root() {}\n"]]],
+["at_remarked_root", "*", [["binary", "main.rs", "#[test]\nfn at_main() {}\nmod control {\n#[test]\nfn probe() { \"second\"; }\n}\n"], ["both", "lib.rs", "mod shared;\n"], ["both", "main.rs", "mod shared;\nmod launcher {\n    mod tests {\n#[test]\nfn in_binary() {}\n    }\n}\n"], ["tree", "lib.rs", "mod declared;\nmod sibling {\n    mod hidden;\n}\nconst TEXT: &str = r\"\nmod quoted;\n\";\n/*\nmod commented;\n*/\nmod outer {\n    #[path = \"moved.rs\"]\n    mod inner;\n}\n#[path = \"gone.rs\"]\nmod gone;\nmod absent;\n#[path = \"real.rs\"]\nmod mapped;\n#[cfg_attr(test, path = \"real.rs\")]\nmod conditional;\n#[cfg(test)] mod braced {\n    const OPEN: &str = \"{\";\n#[test]\nfn witness() {}\n}\n#[cfg(a)]\nmod alternative {}\n#[cfg(not(a))]\nmod alternative {\n#[test]\nfn witness() {}\n}\n#[cfg(any())]\n#[path = \"real.rs\"]\nmod disabled;\n#[cfg(any())]\nmod skipped;\n#[cfg( any ( ) )]\nmod unbuilt {\n#[test]\nfn witness() {}\n}\n#[cfg(not(any()))]\nmod enabled {\n#[test]\nfn witness() {}\n}\n#[cfg(test)] // not #[cfg(any())]\nmod remarked {\n#[test]\nfn witness() {}\n}\nmod control {\n    mod nested {\n#[test]\nfn probe() { \"planted\"; }\n    }\n#[test]\nfn probe() {}\n}\n#[cfg(a)]\nmod twin {\n#[test]\nfn probe() { \"planted\"; }\n}\n#[cfg(not(a))]\nmod twin {\n#[test]\nfn probe() {}\n}\n#[cfg(a)]\nmod reached;\n#[cfg(not(a))]\npub(crate) mod reached;\nmod deep;\n#[cfg(a)]\nmod rerouted {\n#[test]\nfn probe() { \"planted\"; }\n}\n#[cfg_attr(not(a), path = \"unseen.rs\")]\nmod rerouted;\n#[cfg(a)]\nmod wrapped {\n#[test]\nfn probe() { \"planted\"; }\n}\n#[cfg_attr(\n    not(a),\n    path = \"unseen.rs\"\n)]\nmod wrapped;\n#[cfg_attr(\n    test,\n    path = \"real.rs\"\n)]\nmod lone;\n#[cfg(\n    any()\n)]\nmod never {\n#[test]\nfn witness() {}\n}\n#[path =\n    \"real.rs\"]\nmod folded;\n#[cfg_attr(\n    not(test),\n    expect(dead_code, reason = \"the path [of] least ] resistance\")\n)]\npub(crate) mod linted;\n#[cfg(test)]\n// #[path = \"real.rs\"]\nmod noted;\n/*\ninclude!(\"removed.rs\");\ninclude!(\"remarked.rs\");\n*/\n#[test]\nfn at_root() {}\n"]]],
+["at_root", "*", [["binary", "main.rs", "#[test]\nfn at_main() {}\nmod control {\n#[test]\nfn probe() { \"second\"; }\n}\n"], ["both", "lib.rs", "mod shared;\n"], ["both", "main.rs", "mod shared;\nmod launcher {\n    mod tests {\n#[test]\nfn in_binary() {}\n    }\n}\n"], ["tree", "lib.rs", "mod declared;\nmod sibling {\n    mod hidden;\n}\nconst TEXT: &str = r\"\nmod quoted;\n\";\n/*\nmod commented;\n*/\nmod outer {\n    #[path = \"moved.rs\"]\n    mod inner;\n}\n#[path = \"gone.rs\"]\nmod gone;\nmod absent;\n#[path = \"real.rs\"]\nmod mapped;\n#[cfg_attr(test, path = \"real.rs\")]\nmod conditional;\n#[cfg(test)] mod braced {\n    const OPEN: &str = \"{\";\n#[test]\nfn witness() {}\n}\n#[cfg(a)]\nmod alternative {}\n#[cfg(not(a))]\nmod alternative {\n#[test]\nfn witness() {}\n}\n#[cfg(any())]\n#[path = \"real.rs\"]\nmod disabled;\n#[cfg(any())]\nmod skipped;\n#[cfg( any ( ) )]\nmod unbuilt {\n#[test]\nfn witness() {}\n}\n#[cfg(not(any()))]\nmod enabled {\n#[test]\nfn witness() {}\n}\n#[cfg(test)] // not #[cfg(any())]\nmod remarked {\n#[test]\nfn witness() {}\n}\nmod control {\n    mod nested {\n#[test]\nfn probe() { \"planted\"; }\n    }\n#[test]\nfn probe() {}\n}\n#[cfg(a)]\nmod twin {\n#[test]\nfn probe() { \"planted\"; }\n}\n#[cfg(not(a))]\nmod twin {\n#[test]\nfn probe() {}\n}\n#[cfg(a)]\nmod reached;\n#[cfg(not(a))]\npub(crate) mod reached;\nmod deep;\n#[cfg(a)]\nmod rerouted {\n#[test]\nfn probe() { \"planted\"; }\n}\n#[cfg_attr(not(a), path = \"unseen.rs\")]\nmod rerouted;\n#[cfg(a)]\nmod wrapped {\n#[test]\nfn probe() { \"planted\"; }\n}\n#[cfg_attr(\n    not(a),\n    path = \"unseen.rs\"\n)]\nmod wrapped;\n#[cfg_attr(\n    test,\n    path = \"real.rs\"\n)]\nmod lone;\n#[cfg(\n    any()\n)]\nmod never {\n#[test]\nfn witness() {}\n}\n#[path =\n    \"real.rs\"]\nmod folded;\n#[cfg_attr(\n    not(test),\n    expect(dead_code, reason = \"the path [of] least ] resistance\")\n)]\npub(crate) mod linted;\n#[cfg(test)]\n// #[path = \"real.rs\"]\nmod noted;\n/*\ninclude!(\"removed.rs\");\ninclude!(\"remarked.rs\");\n*/\n#[test]\nfn at_root() {}\n"]]],
+["at_root_missing", "*", [["binary", "main.rs", "#[test]\nfn at_main() {}\nmod control {\n#[test]\nfn probe() { \"second\"; }\n}\n"], ["both", "lib.rs", "mod shared;\n"], ["both", "main.rs", "mod shared;\nmod launcher {\n    mod tests {\n#[test]\nfn in_binary() {}\n    }\n}\n"], ["tree", "lib.rs", "mod declared;\nmod sibling {\n    mod hidden;\n}\nconst TEXT: &str = r\"\nmod quoted;\n\";\n/*\nmod commented;\n*/\nmod outer {\n    #[path = \"moved.rs\"]\n    mod inner;\n}\n#[path = \"gone.rs\"]\nmod gone;\nmod absent;\n#[path = \"real.rs\"]\nmod mapped;\n#[cfg_attr(test, path = \"real.rs\")]\nmod conditional;\n#[cfg(test)] mod braced {\n    const OPEN: &str = \"{\";\n#[test]\nfn witness() {}\n}\n#[cfg(a)]\nmod alternative {}\n#[cfg(not(a))]\nmod alternative {\n#[test]\nfn witness() {}\n}\n#[cfg(any())]\n#[path = \"real.rs\"]\nmod disabled;\n#[cfg(any())]\nmod skipped;\n#[cfg( any ( ) )]\nmod unbuilt {\n#[test]\nfn witness() {}\n}\n#[cfg(not(any()))]\nmod enabled {\n#[test]\nfn witness() {}\n}\n#[cfg(test)] // not #[cfg(any())]\nmod remarked {\n#[test]\nfn witness() {}\n}\nmod control {\n    mod nested {\n#[test]\nfn probe() { \"planted\"; }\n    }\n#[test]\nfn probe() {}\n}\n#[cfg(a)]\nmod twin {\n#[test]\nfn probe() { \"planted\"; }\n}\n#[cfg(not(a))]\nmod twin {\n#[test]\nfn probe() {}\n}\n#[cfg(a)]\nmod reached;\n#[cfg(not(a))]\npub(crate) mod reached;\nmod deep;\n#[cfg(a)]\nmod rerouted {\n#[test]\nfn probe() { \"planted\"; }\n}\n#[cfg_attr(not(a), path = \"unseen.rs\")]\nmod rerouted;\n#[cfg(a)]\nmod wrapped {\n#[test]\nfn probe() { \"planted\"; }\n}\n#[cfg_attr(\n    not(a),\n    path = \"unseen.rs\"\n)]\nmod wrapped;\n#[cfg_attr(\n    test,\n    path = \"real.rs\"\n)]\nmod lone;\n#[cfg(\n    any()\n)]\nmod never {\n#[test]\nfn witness() {}\n}\n#[path =\n    \"real.rs\"]\nmod folded;\n#[cfg_attr(\n    not(test),\n    expect(dead_code, reason = \"the path [of] least ] resistance\")\n)]\npub(crate) mod linted;\n#[cfg(test)]\n// #[path = \"real.rs\"]\nmod noted;\n/*\ninclude!(\"removed.rs\");\ninclude!(\"remarked.rs\");\n*/\n#[test]\nfn at_root() {}\n"]]],
+["braced::witness", "*", [["tree", "lib.rs", "\n    const OPEN: &str = \"{\";\n#[test]\nfn witness() {}\n"]]],
+["commented::witness", "*", []],
+["conditional::conventional_twin", "*", [["tree", "lib.rs", ""]]],
+["conditional::mapped_witness", "*", [["tree", "lib.rs", ""]]],
+["control::probe", "*", [["binary", "main.rs", "\n#[test]\nfn probe() { \"second\"; }\n"], ["tree", "lib.rs", "\n    mod nested {\n#[test]\nfn probe() { \"planted\"; }\n    }\n#[test]\nfn probe() {}\n"]]],
+["declared::inner::witness", "*", [["tree", "lib.rs", "\n#[test]\nfn witness() {}\n"]]],
+["deep::spliced::probe", "*", [["tree", "lib.rs", "\n#[test]\nfn probe() { \"planted\"; }\n"], ["tree", "lib.rs", "\n    include!(\"unseen.rs\");\n"]]],
+["disabled::mapped_witness", "*", []],
+["enabled::witness", "*", [["tree", "lib.rs", "\n#[test]\nfn witness() {}\n"]]],
+["folded::mapped_witness", "*", [["tree", "lib.rs", "#[test]\nfn mapped_witness() {}\n"]]],
+["gone::witness", "*", []],
+["hidden::witness", "*", []],
+["launcher::tests::in_binary", "*", [["both", "main.rs", "\n#[test]\nfn in_binary() {}\n    "]]],
+["linted::probe", "*", [["tree", "lib.rs", "#[test]\nfn probe() { \"linted\"; }\n"]]],
+["lone::conventional_lone", "*", [["tree", "lib.rs", ""]]],
+["lone::mapped_witness", "*", [["tree", "lib.rs", ""]]],
+["mapped::conventional", "*", [["tree", "lib.rs", "#[test]\nfn mapped_witness() {}\n"]]],
+["mapped::mapped_witness", "*", [["tree", "lib.rs", "#[test]\nfn mapped_witness() {}\n"]]],
+["never::witness", "*", []],
+["noted::live", "*", [["tree", "lib.rs", "#[test]\nfn live() {}\n"]]],
+["noted::mapped_witness", "*", [["tree", "lib.rs", "#[test]\nfn live() {}\n"]]],
+["orphan::witness", "*", []],
+["outer::inner::decoy", "*", [["tree", "lib.rs", "#[test]\nfn moved_witness() {}\n"]]],
+["outer::inner::moved_witness", "*", [["tree", "lib.rs", "#[test]\nfn moved_witness() {}\n"]]],
+["quoted::witness", "*", []],
+["reached::probe", "*", [["tree", "lib.rs", "#[test]\nfn probe() { \"kept\"; }\n"], ["tree", "lib.rs", "#[test]\nfn probe() { \"kept\"; }\n"]]],
+["remarked::witness", "*", [["tree", "lib.rs", "\n#[test]\nfn witness() {}\n"]]],
+["rerouted::probe", "*", [["tree", "lib.rs", "\n#[test]\nfn probe() { \"planted\"; }\n"], ["tree", "lib.rs", ""]]],
+["root", "*", [["binary", "main.rs", "#[test]\nfn at_main() {}\nmod control {\n#[test]\nfn probe() { \"second\"; }\n}\n"], ["both", "lib.rs", "mod shared;\n"], ["both", "main.rs", "mod shared;\nmod launcher {\n    mod tests {\n#[test]\nfn in_binary() {}\n    }\n}\n"], ["tree", "lib.rs", "mod declared;\nmod sibling {\n    mod hidden;\n}\nconst TEXT: &str = r\"\nmod quoted;\n\";\n/*\nmod commented;\n*/\nmod outer {\n    #[path = \"moved.rs\"]\n    mod inner;\n}\n#[path = \"gone.rs\"]\nmod gone;\nmod absent;\n#[path = \"real.rs\"]\nmod mapped;\n#[cfg_attr(test, path = \"real.rs\")]\nmod conditional;\n#[cfg(test)] mod braced {\n    const OPEN: &str = \"{\";\n#[test]\nfn witness() {}\n}\n#[cfg(a)]\nmod alternative {}\n#[cfg(not(a))]\nmod alternative {\n#[test]\nfn witness() {}\n}\n#[cfg(any())]\n#[path = \"real.rs\"]\nmod disabled;\n#[cfg(any())]\nmod skipped;\n#[cfg( any ( ) )]\nmod unbuilt {\n#[test]\nfn witness() {}\n}\n#[cfg(not(any()))]\nmod enabled {\n#[test]\nfn witness() {}\n}\n#[cfg(test)] // not #[cfg(any())]\nmod remarked {\n#[test]\nfn witness() {}\n}\nmod control {\n    mod nested {\n#[test]\nfn probe() { \"planted\"; }\n    }\n#[test]\nfn probe() {}\n}\n#[cfg(a)]\nmod twin {\n#[test]\nfn probe() { \"planted\"; }\n}\n#[cfg(not(a))]\nmod twin {\n#[test]\nfn probe() {}\n}\n#[cfg(a)]\nmod reached;\n#[cfg(not(a))]\npub(crate) mod reached;\nmod deep;\n#[cfg(a)]\nmod rerouted {\n#[test]\nfn probe() { \"planted\"; }\n}\n#[cfg_attr(not(a), path = \"unseen.rs\")]\nmod rerouted;\n#[cfg(a)]\nmod wrapped {\n#[test]\nfn probe() { \"planted\"; }\n}\n#[cfg_attr(\n    not(a),\n    path = \"unseen.rs\"\n)]\nmod wrapped;\n#[cfg_attr(\n    test,\n    path = \"real.rs\"\n)]\nmod lone;\n#[cfg(\n    any()\n)]\nmod never {\n#[test]\nfn witness() {}\n}\n#[path =\n    \"real.rs\"]\nmod folded;\n#[cfg_attr(\n    not(test),\n    expect(dead_code, reason = \"the path [of] least ] resistance\")\n)]\npub(crate) mod linted;\n#[cfg(test)]\n// #[path = \"real.rs\"]\nmod noted;\n/*\ninclude!(\"removed.rs\");\ninclude!(\"remarked.rs\");\n*/\n#[test]\nfn at_root() {}\n"]]],
+["shared::probe", "*", [["both", "lib.rs", "#[test]\nfn probe() { \"shared\"; }\n"], ["both", "main.rs", "#[test]\nfn probe() { \"shared\"; }\n"]]],
+["sibling::hidden::hidden_witness", "*", [["tree", "lib.rs", "#[test]\nfn hidden_witness() {}\n"]]],
+["sibling::hidden::witness", "*", [["tree", "lib.rs", "#[test]\nfn hidden_witness() {}\n"]]],
+["skipped::witness", "*", []],
+["twin::probe", "*", [["tree", "lib.rs", "\n#[test]\nfn probe() { \"planted\"; }\n"], ["tree", "lib.rs", "\n#[test]\nfn probe() {}\n"]]],
+["unbuilt::witness", "*", []],
+["wrapped::probe", "*", [["tree", "lib.rs", "\n#[test]\nfn probe() { \"planted\"; }\n"], ["tree", "lib.rs", ""]]],
+["at_main", "binary", [["binary", "main.rs", "#[test]\nfn at_main() {}\nmod control {\n#[test]\nfn probe() { \"second\"; }\n}\n"]]],
+["control::probe", "binary", [["binary", "main.rs", "\n#[test]\nfn probe() { \"second\"; }\n"]]],
+["launcher::tests::in_binary", "both", [["both", "main.rs", "\n#[test]\nfn in_binary() {}\n    "]]],
+["shared::probe", "both", [["both", "lib.rs", "#[test]\nfn probe() { \"shared\"; }\n"], ["both", "main.rs", "#[test]\nfn probe() { \"shared\"; }\n"]]],
+["absent::witness", "tree", []],
+["alternative::witness", "tree", [["tree", "lib.rs", ""], ["tree", "lib.rs", "\n#[test]\nfn witness() {}\n"]]],
+["at_main", "tree", [["tree", "lib.rs", "mod declared;\nmod sibling {\n    mod hidden;\n}\nconst TEXT: &str = r\"\nmod quoted;\n\";\n/*\nmod commented;\n*/\nmod outer {\n    #[path = \"moved.rs\"]\n    mod inner;\n}\n#[path = \"gone.rs\"]\nmod gone;\nmod absent;\n#[path = \"real.rs\"]\nmod mapped;\n#[cfg_attr(test, path = \"real.rs\")]\nmod conditional;\n#[cfg(test)] mod braced {\n    const OPEN: &str = \"{\";\n#[test]\nfn witness() {}\n}\n#[cfg(a)]\nmod alternative {}\n#[cfg(not(a))]\nmod alternative {\n#[test]\nfn witness() {}\n}\n#[cfg(any())]\n#[path = \"real.rs\"]\nmod disabled;\n#[cfg(any())]\nmod skipped;\n#[cfg( any ( ) )]\nmod unbuilt {\n#[test]\nfn witness() {}\n}\n#[cfg(not(any()))]\nmod enabled {\n#[test]\nfn witness() {}\n}\n#[cfg(test)] // not #[cfg(any())]\nmod remarked {\n#[test]\nfn witness() {}\n}\nmod control {\n    mod nested {\n#[test]\nfn probe() { \"planted\"; }\n    }\n#[test]\nfn probe() {}\n}\n#[cfg(a)]\nmod twin {\n#[test]\nfn probe() { \"planted\"; }\n}\n#[cfg(not(a))]\nmod twin {\n#[test]\nfn probe() {}\n}\n#[cfg(a)]\nmod reached;\n#[cfg(not(a))]\npub(crate) mod reached;\nmod deep;\n#[cfg(a)]\nmod rerouted {\n#[test]\nfn probe() { \"planted\"; }\n}\n#[cfg_attr(not(a), path = \"unseen.rs\")]\nmod rerouted;\n#[cfg(a)]\nmod wrapped {\n#[test]\nfn probe() { \"planted\"; }\n}\n#[cfg_attr(\n    not(a),\n    path = \"unseen.rs\"\n)]\nmod wrapped;\n#[cfg_attr(\n    test,\n    path = \"real.rs\"\n)]\nmod lone;\n#[cfg(\n    any()\n)]\nmod never {\n#[test]\nfn witness() {}\n}\n#[path =\n    \"real.rs\"]\nmod folded;\n#[cfg_attr(\n    not(test),\n    expect(dead_code, reason = \"the path [of] least ] resistance\")\n)]\npub(crate) mod linted;\n#[cfg(test)]\n// #[path = \"real.rs\"]\nmod noted;\n/*\ninclude!(\"removed.rs\");\ninclude!(\"remarked.rs\");\n*/\n#[test]\nfn at_root() {}\n"]]],
+["at_remarked_root", "tree", [["tree", "lib.rs", "mod declared;\nmod sibling {\n    mod hidden;\n}\nconst TEXT: &str = r\"\nmod quoted;\n\";\n/*\nmod commented;\n*/\nmod outer {\n    #[path = \"moved.rs\"]\n    mod inner;\n}\n#[path = \"gone.rs\"]\nmod gone;\nmod absent;\n#[path = \"real.rs\"]\nmod mapped;\n#[cfg_attr(test, path = \"real.rs\")]\nmod conditional;\n#[cfg(test)] mod braced {\n    const OPEN: &str = \"{\";\n#[test]\nfn witness() {}\n}\n#[cfg(a)]\nmod alternative {}\n#[cfg(not(a))]\nmod alternative {\n#[test]\nfn witness() {}\n}\n#[cfg(any())]\n#[path = \"real.rs\"]\nmod disabled;\n#[cfg(any())]\nmod skipped;\n#[cfg( any ( ) )]\nmod unbuilt {\n#[test]\nfn witness() {}\n}\n#[cfg(not(any()))]\nmod enabled {\n#[test]\nfn witness() {}\n}\n#[cfg(test)] // not #[cfg(any())]\nmod remarked {\n#[test]\nfn witness() {}\n}\nmod control {\n    mod nested {\n#[test]\nfn probe() { \"planted\"; }\n    }\n#[test]\nfn probe() {}\n}\n#[cfg(a)]\nmod twin {\n#[test]\nfn probe() { \"planted\"; }\n}\n#[cfg(not(a))]\nmod twin {\n#[test]\nfn probe() {}\n}\n#[cfg(a)]\nmod reached;\n#[cfg(not(a))]\npub(crate) mod reached;\nmod deep;\n#[cfg(a)]\nmod rerouted {\n#[test]\nfn probe() { \"planted\"; }\n}\n#[cfg_attr(not(a), path = \"unseen.rs\")]\nmod rerouted;\n#[cfg(a)]\nmod wrapped {\n#[test]\nfn probe() { \"planted\"; }\n}\n#[cfg_attr(\n    not(a),\n    path = \"unseen.rs\"\n)]\nmod wrapped;\n#[cfg_attr(\n    test,\n    path = \"real.rs\"\n)]\nmod lone;\n#[cfg(\n    any()\n)]\nmod never {\n#[test]\nfn witness() {}\n}\n#[path =\n    \"real.rs\"]\nmod folded;\n#[cfg_attr(\n    not(test),\n    expect(dead_code, reason = \"the path [of] least ] resistance\")\n)]\npub(crate) mod linted;\n#[cfg(test)]\n// #[path = \"real.rs\"]\nmod noted;\n/*\ninclude!(\"removed.rs\");\ninclude!(\"remarked.rs\");\n*/\n#[test]\nfn at_root() {}\n"]]],
+["at_root", "tree", [["tree", "lib.rs", "mod declared;\nmod sibling {\n    mod hidden;\n}\nconst TEXT: &str = r\"\nmod quoted;\n\";\n/*\nmod commented;\n*/\nmod outer {\n    #[path = \"moved.rs\"]\n    mod inner;\n}\n#[path = \"gone.rs\"]\nmod gone;\nmod absent;\n#[path = \"real.rs\"]\nmod mapped;\n#[cfg_attr(test, path = \"real.rs\")]\nmod conditional;\n#[cfg(test)] mod braced {\n    const OPEN: &str = \"{\";\n#[test]\nfn witness() {}\n}\n#[cfg(a)]\nmod alternative {}\n#[cfg(not(a))]\nmod alternative {\n#[test]\nfn witness() {}\n}\n#[cfg(any())]\n#[path = \"real.rs\"]\nmod disabled;\n#[cfg(any())]\nmod skipped;\n#[cfg( any ( ) )]\nmod unbuilt {\n#[test]\nfn witness() {}\n}\n#[cfg(not(any()))]\nmod enabled {\n#[test]\nfn witness() {}\n}\n#[cfg(test)] // not #[cfg(any())]\nmod remarked {\n#[test]\nfn witness() {}\n}\nmod control {\n    mod nested {\n#[test]\nfn probe() { \"planted\"; }\n    }\n#[test]\nfn probe() {}\n}\n#[cfg(a)]\nmod twin {\n#[test]\nfn probe() { \"planted\"; }\n}\n#[cfg(not(a))]\nmod twin {\n#[test]\nfn probe() {}\n}\n#[cfg(a)]\nmod reached;\n#[cfg(not(a))]\npub(crate) mod reached;\nmod deep;\n#[cfg(a)]\nmod rerouted {\n#[test]\nfn probe() { \"planted\"; }\n}\n#[cfg_attr(not(a), path = \"unseen.rs\")]\nmod rerouted;\n#[cfg(a)]\nmod wrapped {\n#[test]\nfn probe() { \"planted\"; }\n}\n#[cfg_attr(\n    not(a),\n    path = \"unseen.rs\"\n)]\nmod wrapped;\n#[cfg_attr(\n    test,\n    path = \"real.rs\"\n)]\nmod lone;\n#[cfg(\n    any()\n)]\nmod never {\n#[test]\nfn witness() {}\n}\n#[path =\n    \"real.rs\"]\nmod folded;\n#[cfg_attr(\n    not(test),\n    expect(dead_code, reason = \"the path [of] least ] resistance\")\n)]\npub(crate) mod linted;\n#[cfg(test)]\n// #[path = \"real.rs\"]\nmod noted;\n/*\ninclude!(\"removed.rs\");\ninclude!(\"remarked.rs\");\n*/\n#[test]\nfn at_root() {}\n"]]],
+["at_root_missing", "tree", [["tree", "lib.rs", "mod declared;\nmod sibling {\n    mod hidden;\n}\nconst TEXT: &str = r\"\nmod quoted;\n\";\n/*\nmod commented;\n*/\nmod outer {\n    #[path = \"moved.rs\"]\n    mod inner;\n}\n#[path = \"gone.rs\"]\nmod gone;\nmod absent;\n#[path = \"real.rs\"]\nmod mapped;\n#[cfg_attr(test, path = \"real.rs\")]\nmod conditional;\n#[cfg(test)] mod braced {\n    const OPEN: &str = \"{\";\n#[test]\nfn witness() {}\n}\n#[cfg(a)]\nmod alternative {}\n#[cfg(not(a))]\nmod alternative {\n#[test]\nfn witness() {}\n}\n#[cfg(any())]\n#[path = \"real.rs\"]\nmod disabled;\n#[cfg(any())]\nmod skipped;\n#[cfg( any ( ) )]\nmod unbuilt {\n#[test]\nfn witness() {}\n}\n#[cfg(not(any()))]\nmod enabled {\n#[test]\nfn witness() {}\n}\n#[cfg(test)] // not #[cfg(any())]\nmod remarked {\n#[test]\nfn witness() {}\n}\nmod control {\n    mod nested {\n#[test]\nfn probe() { \"planted\"; }\n    }\n#[test]\nfn probe() {}\n}\n#[cfg(a)]\nmod twin {\n#[test]\nfn probe() { \"planted\"; }\n}\n#[cfg(not(a))]\nmod twin {\n#[test]\nfn probe() {}\n}\n#[cfg(a)]\nmod reached;\n#[cfg(not(a))]\npub(crate) mod reached;\nmod deep;\n#[cfg(a)]\nmod rerouted {\n#[test]\nfn probe() { \"planted\"; }\n}\n#[cfg_attr(not(a), path = \"unseen.rs\")]\nmod rerouted;\n#[cfg(a)]\nmod wrapped {\n#[test]\nfn probe() { \"planted\"; }\n}\n#[cfg_attr(\n    not(a),\n    path = \"unseen.rs\"\n)]\nmod wrapped;\n#[cfg_attr(\n    test,\n    path = \"real.rs\"\n)]\nmod lone;\n#[cfg(\n    any()\n)]\nmod never {\n#[test]\nfn witness() {}\n}\n#[path =\n    \"real.rs\"]\nmod folded;\n#[cfg_attr(\n    not(test),\n    expect(dead_code, reason = \"the path [of] least ] resistance\")\n)]\npub(crate) mod linted;\n#[cfg(test)]\n// #[path = \"real.rs\"]\nmod noted;\n/*\ninclude!(\"removed.rs\");\ninclude!(\"remarked.rs\");\n*/\n#[test]\nfn at_root() {}\n"]]],
+["braced::witness", "tree", [["tree", "lib.rs", "\n    const OPEN: &str = \"{\";\n#[test]\nfn witness() {}\n"]]],
+["commented::witness", "tree", []],
+["conditional::conventional_twin", "tree", [["tree", "lib.rs", ""]]],
+["conditional::mapped_witness", "tree", [["tree", "lib.rs", ""]]],
+["control::probe", "tree", [["tree", "lib.rs", "\n    mod nested {\n#[test]\nfn probe() { \"planted\"; }\n    }\n#[test]\nfn probe() {}\n"]]],
+["declared::inner::witness", "tree", [["tree", "lib.rs", "\n#[test]\nfn witness() {}\n"]]],
+["deep::spliced::probe", "tree", [["tree", "lib.rs", "\n#[test]\nfn probe() { \"planted\"; }\n"], ["tree", "lib.rs", "\n    include!(\"unseen.rs\");\n"]]],
+["disabled::mapped_witness", "tree", []],
+["enabled::witness", "tree", [["tree", "lib.rs", "\n#[test]\nfn witness() {}\n"]]],
+["folded::mapped_witness", "tree", [["tree", "lib.rs", "#[test]\nfn mapped_witness() {}\n"]]],
+["gone::witness", "tree", []],
+["hidden::witness", "tree", []],
+["linted::probe", "tree", [["tree", "lib.rs", "#[test]\nfn probe() { \"linted\"; }\n"]]],
+["lone::conventional_lone", "tree", [["tree", "lib.rs", ""]]],
+["lone::mapped_witness", "tree", [["tree", "lib.rs", ""]]],
+["mapped::conventional", "tree", [["tree", "lib.rs", "#[test]\nfn mapped_witness() {}\n"]]],
+["mapped::mapped_witness", "tree", [["tree", "lib.rs", "#[test]\nfn mapped_witness() {}\n"]]],
+["never::witness", "tree", []],
+["noted::live", "tree", [["tree", "lib.rs", "#[test]\nfn live() {}\n"]]],
+["noted::mapped_witness", "tree", [["tree", "lib.rs", "#[test]\nfn live() {}\n"]]],
+["orphan::witness", "tree", []],
+["outer::inner::decoy", "tree", [["tree", "lib.rs", "#[test]\nfn moved_witness() {}\n"]]],
+["outer::inner::moved_witness", "tree", [["tree", "lib.rs", "#[test]\nfn moved_witness() {}\n"]]],
+["quoted::witness", "tree", []],
+["reached::probe", "tree", [["tree", "lib.rs", "#[test]\nfn probe() { \"kept\"; }\n"], ["tree", "lib.rs", "#[test]\nfn probe() { \"kept\"; }\n"]]],
+["remarked::witness", "tree", [["tree", "lib.rs", "\n#[test]\nfn witness() {}\n"]]],
+["rerouted::probe", "tree", [["tree", "lib.rs", "\n#[test]\nfn probe() { \"planted\"; }\n"], ["tree", "lib.rs", ""]]],
+["root", "tree", [["tree", "lib.rs", "mod declared;\nmod sibling {\n    mod hidden;\n}\nconst TEXT: &str = r\"\nmod quoted;\n\";\n/*\nmod commented;\n*/\nmod outer {\n    #[path = \"moved.rs\"]\n    mod inner;\n}\n#[path = \"gone.rs\"]\nmod gone;\nmod absent;\n#[path = \"real.rs\"]\nmod mapped;\n#[cfg_attr(test, path = \"real.rs\")]\nmod conditional;\n#[cfg(test)] mod braced {\n    const OPEN: &str = \"{\";\n#[test]\nfn witness() {}\n}\n#[cfg(a)]\nmod alternative {}\n#[cfg(not(a))]\nmod alternative {\n#[test]\nfn witness() {}\n}\n#[cfg(any())]\n#[path = \"real.rs\"]\nmod disabled;\n#[cfg(any())]\nmod skipped;\n#[cfg( any ( ) )]\nmod unbuilt {\n#[test]\nfn witness() {}\n}\n#[cfg(not(any()))]\nmod enabled {\n#[test]\nfn witness() {}\n}\n#[cfg(test)] // not #[cfg(any())]\nmod remarked {\n#[test]\nfn witness() {}\n}\nmod control {\n    mod nested {\n#[test]\nfn probe() { \"planted\"; }\n    }\n#[test]\nfn probe() {}\n}\n#[cfg(a)]\nmod twin {\n#[test]\nfn probe() { \"planted\"; }\n}\n#[cfg(not(a))]\nmod twin {\n#[test]\nfn probe() {}\n}\n#[cfg(a)]\nmod reached;\n#[cfg(not(a))]\npub(crate) mod reached;\nmod deep;\n#[cfg(a)]\nmod rerouted {\n#[test]\nfn probe() { \"planted\"; }\n}\n#[cfg_attr(not(a), path = \"unseen.rs\")]\nmod rerouted;\n#[cfg(a)]\nmod wrapped {\n#[test]\nfn probe() { \"planted\"; }\n}\n#[cfg_attr(\n    not(a),\n    path = \"unseen.rs\"\n)]\nmod wrapped;\n#[cfg_attr(\n    test,\n    path = \"real.rs\"\n)]\nmod lone;\n#[cfg(\n    any()\n)]\nmod never {\n#[test]\nfn witness() {}\n}\n#[path =\n    \"real.rs\"]\nmod folded;\n#[cfg_attr(\n    not(test),\n    expect(dead_code, reason = \"the path [of] least ] resistance\")\n)]\npub(crate) mod linted;\n#[cfg(test)]\n// #[path = \"real.rs\"]\nmod noted;\n/*\ninclude!(\"removed.rs\");\ninclude!(\"remarked.rs\");\n*/\n#[test]\nfn at_root() {}\n"]]],
+["sibling::hidden::hidden_witness", "tree", [["tree", "lib.rs", "#[test]\nfn hidden_witness() {}\n"]]],
+["sibling::hidden::witness", "tree", [["tree", "lib.rs", "#[test]\nfn hidden_witness() {}\n"]]],
+["skipped::witness", "tree", []],
+["twin::probe", "tree", [["tree", "lib.rs", "\n#[test]\nfn probe() { \"planted\"; }\n"], ["tree", "lib.rs", "\n#[test]\nfn probe() {}\n"]]],
+["unbuilt::witness", "tree", []],
+["wrapped::probe", "tree", [["tree", "lib.rs", "\n#[test]\nfn probe() { \"planted\"; }\n"], ["tree", "lib.rs", ""]]]
+]}
+,
+{"tree":"includes","files":{
+"crates/tree/src/bytes.rs":{"bytes": [109, 111, 100, 32, 99, 117, 116, 32, 123, 10, 35, 91, 116, 101, 115, 116, 93, 10, 102, 110, 32, 119, 105, 116, 110, 101, 115, 115, 40, 41, 32, 123, 125, 10, 125, 10, 47, 47, 32, 255, 10]},
+"crates/tree/src/held.rs":{"directory": true},
+"crates/tree/src/lib.rs":"#[cfg(feature = \"made\")]\ninclude!(\"made.rs\");\ninclude!(\"bytes.rs\");\ninclude!(\"held.rs\");\ninclude!(\"open.rs\");\nmod kept {\n#[test]\nfn witness() {}\n}\ninclude!(\"parts.rs\");\n",
+"crates/tree/src/open.rs":"/* never closed\nmod lost {\n#[test]\nfn witness() {}\n}\n",
+"crates/tree/src/parts.rs":"mod part {\n#[test]\nfn witness() {}\n}\n"
+},"roots":[
+["tree", [["lib.rs", "#[cfg(feature = \"made\")]\ninclude!(\"made.rs\");\ninclude!(\"bytes.rs\");\ninclude!(\"held.rs\");\ninclude!(\"open.rs\");\nmod kept {\n#[test]\nfn witness() {}\n}\nmod part {\n#[test]\nfn witness() {}\n}\n\n"]]]
+],"rows":[
+["cut::witness", "*", []],
+["kept::witness", "*", [["tree", "lib.rs", "\n#[test]\nfn witness() {}\n"]]],
+["lost::witness", "*", []],
+["part::witness", "*", [["tree", "lib.rs", "\n#[test]\nfn witness() {}\n"]]],
+["root", "*", [["tree", "lib.rs", "#[cfg(feature = \"made\")]\ninclude!(\"made.rs\");\ninclude!(\"bytes.rs\");\ninclude!(\"held.rs\");\ninclude!(\"open.rs\");\nmod kept {\n#[test]\nfn witness() {}\n}\nmod part {\n#[test]\nfn witness() {}\n}\n\n"]]],
+["cut::witness", "tree", []],
+["kept::witness", "tree", [["tree", "lib.rs", "\n#[test]\nfn witness() {}\n"]]],
+["lost::witness", "tree", []],
+["part::witness", "tree", [["tree", "lib.rs", "\n#[test]\nfn witness() {}\n"]]],
+["root", "tree", [["tree", "lib.rs", "#[cfg(feature = \"made\")]\ninclude!(\"made.rs\");\ninclude!(\"bytes.rs\");\ninclude!(\"held.rs\");\ninclude!(\"open.rs\");\nmod kept {\n#[test]\nfn witness() {}\n}\nmod part {\n#[test]\nfn witness() {}\n}\n\n"]]]
+]}
+,
+{"tree":"walk","files":{
+"crates/t*/src/lib.rs":"literal package",
+"crates/tree/src/bag/leaf/mod.rs":"second",
+"crates/tree/src/bag/leaf.rs":"\ufeffchosen\rnext\r\n",
+"crates/tree/src/bag/mod.rs":"mod leaf;\n",
+"crates/tree/src/explicit.rs":"#[path = r#\"rel/first\"#] mod side;\n#[path=\"rel\"] mod inner {\nmod side;\n}\n",
+"crates/tree/src/lib.rs":"mod bag;\nmod explicit;\nmod closed {\n}\nmod open {\n#[cfg_attr(test, path=\"p\")] mod unknown {\n",
+"crates/tree/src/rel/first":"mod side;\n",
+"crates/tree/src/rel/side.rs":"value"
+},"roots":[
+["t*", [["lib.rs", "literal package"]]],
+["tree", [["lib.rs", "mod bag;\nmod explicit;\nmod closed {\n}\nmod open {\n#[cfg_attr(test, path=\"p\")] mod unknown {\n"]]]
+],"rows":[
+["bag::leaf::x", "*", [["tree", "lib.rs", "\ufeffchosen\nnext\n"]]],
+["closed::x", "*", [["tree", "lib.rs", "\n"]]],
+["explicit::inner::side::x", "*", [["tree", "lib.rs", "value"]]],
+["explicit::side::side::x", "*", [["tree", "lib.rs", "value"]]],
+["open::x", "*", []],
+["root", "*", [["t*", "lib.rs", "literal package"], ["tree", "lib.rs", "mod bag;\nmod explicit;\nmod closed {\n}\nmod open {\n#[cfg_attr(test, path=\"p\")] mod unknown {\n"]]],
+["unknown::more::x", "*", [["tree", "lib.rs", ""]]],
+["root", "t*", [["t*", "lib.rs", "literal package"], ["tree", "lib.rs", "mod bag;\nmod explicit;\nmod closed {\n}\nmod open {\n#[cfg_attr(test, path=\"p\")] mod unknown {\n"]], [["t*", "lib.rs", "literal package"]], "literal crate name"],
+["bag::leaf::x", "tree", [["tree", "lib.rs", "\ufeffchosen\nnext\n"]]],
+["closed::x", "tree", [["tree", "lib.rs", "\n"]]],
+["explicit::inner::side::x", "tree", [["tree", "lib.rs", "value"]]],
+["explicit::side::side::x", "tree", [["tree", "lib.rs", "value"]]],
+["open::x", "tree", []],
+["unknown::more::x", "tree", [["tree", "lib.rs", ""]]]
+]}
+,
+{"tree":"splice","files":{
+"crates/outside":"other",
+"crates/tree/elsewhere":"\ufeffkept\r\nnext\rline\ninclude!(\"inner\");",
+"crates/tree/src/away":{"link": "../../outside"},
+"crates/tree/src/inner":"second pass",
+"crates/tree/src/large":{"length": 8388609},
+"crates/tree/src/lib.rs":"\ufeffroot\n::core::include!(\"ok\");\nstd::include!(\"large\");\n::include!(\"away\");\ninclude!(\"part/skip\");\nconst S: &str = r#\"\ninclude!(\"ok\");\n\"#;\ninclude!(\"loop\");\n",
+"crates/tree/src/loop":{"link": "loop"},
+"crates/tree/src/ok":{"link": "../elsewhere"},
+"crates/tree/src/part/skip":"nested"
+},"roots":[
+["tree", [["lib.rs", "\ufeffroot\nkept\nnext\rline\ninclude!(\"inner\");\nstd::include!(\"large\");\n::include!(\"away\");\ninclude!(\"part/skip\");\nconst S: &str = r#\"\ninclude!(\"ok\");\n\"#;\ninclude!(\"loop\");\n"]]]
+],"rows":[
+["root", "*", [["tree", "lib.rs", "\ufeffroot\nkept\nnext\rline\ninclude!(\"inner\");\nstd::include!(\"large\");\n::include!(\"away\");\ninclude!(\"part/skip\");\nconst S: &str = r#\"\ninclude!(\"ok\");\n\"#;\ninclude!(\"loop\");\n"]]],
+["root", "tree", [["tree", "lib.rs", "\ufeffroot\nkept\nnext\rline\ninclude!(\"inner\");\nstd::include!(\"large\");\n::include!(\"away\");\ninclude!(\"part/skip\");\nconst S: &str = r#\"\ninclude!(\"ok\");\n\"#;\ninclude!(\"loop\");\n"]]]
+]}
+,
+{"tree":"root-fault","files":{
+"crates/sound/src/lib.rs":"sound",
+"crates/tree/src/lib.rs":{"bytes": [255]}
+},"roots":[
+["sound", [["lib.rs", "sound"]]],
+["tree", {"exception": "UnicodeDecodeError", "file": "crates/tree/src/lib.rs", "rust": "InvalidData"}]
+],"rows":[
+["bad::x", "*", {"exception": "UnicodeDecodeError", "file": "crates/tree/src/lib.rs", "rust": "InvalidData"}],
+["root", "*", {"exception": "UnicodeDecodeError", "file": "crates/tree/src/lib.rs", "rust": "InvalidData"}],
+["root", "sound", [["sound", "lib.rs", "sound"]]],
+["bad::x", "tree", {"exception": "UnicodeDecodeError", "file": "crates/tree/src/lib.rs", "rust": "InvalidData"}]
+]}
+,
+{"tree":"module-fault","files":{
+"crates/sound/src/lib.rs":"sound",
+"crates/tree/src/bad.rs":{"bytes": [255]},
+"crates/tree/src/lib.rs":"mod bad;\n"
+},"roots":[
+["sound", [["lib.rs", "sound"]]],
+["tree", [["lib.rs", "mod bad;\n"]]]
+],"rows":[
+["bad::x", "*", {"exception": "UnicodeDecodeError", "file": "crates/tree/src/bad.rs", "rust": "InvalidData"}],
+["root", "*", [["sound", "lib.rs", "sound"], ["tree", "lib.rs", "mod bad;\n"]]],
+["root", "sound", [["sound", "lib.rs", "sound"]]],
+["bad::x", "tree", {"exception": "UnicodeDecodeError", "file": "crates/tree/src/bad.rs", "rust": "InvalidData"}]
+]}
+,
+{"tree":"status-fault","files":{
+"crates/sound/src/lib.rs":"sound",
+"crates/tree/src/lib.rs":"#[path=\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"] mod bad;\n"
+},"roots":[
+["sound", [["lib.rs", "sound"]]],
+["tree", [["lib.rs", "#[path=\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"] mod bad;\n"]]]
+],"rows":[
+["bad::x", "*", {"exception": "OSError", "file": "crates/tree/src/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", "rust": "ENAMETOOLONG"}],
+["root", "*", [["sound", "lib.rs", "sound"], ["tree", "lib.rs", "#[path=\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"] mod bad;\n"]]],
+["root", "sound", [["sound", "lib.rs", "sound"]]],
+["bad::x", "tree", {"exception": "OSError", "file": "crates/tree/src/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", "rust": "ENAMETOOLONG"}]
+]}
+,
+{"tree":"modes-readable","files":{
+"crates/sound/src/lib.rs":"sound",
+"crates/tree/src/lib.rs":"mod part;\n",
+"crates/tree/src/part.rs":"body"
+},"roots":[
+["sound", [["lib.rs", "sound"]]],
+["tree", [["lib.rs", "mod part;\n"]]]
+],"rows":[
+["part::x", "*", [["tree", "lib.rs", "body"]]],
+["root", "*", [["sound", "lib.rs", "sound"], ["tree", "lib.rs", "mod part;\n"]]],
+["root", "sound", [["sound", "lib.rs", "sound"]]],
+["part::x", "tree", [["tree", "lib.rs", "body"]]]
+]}
+,
+{"tree":"root-mode","files":{
+"crates/sound/src/lib.rs":"sound",
+"crates/tree/src/lib.rs":{"unreadable": "mod part;\n"},
+"crates/tree/src/part.rs":"body"
+},"roots":[
+["sound", [["lib.rs", "sound"]]],
+["tree", {"exception": "PermissionError", "file": "crates/tree/src/lib.rs", "rust": "PermissionDenied"}]
+],"rows":[
+["part::x", "*", {"exception": "PermissionError", "file": "crates/tree/src/lib.rs", "rust": "PermissionDenied"}],
+["root", "*", {"exception": "PermissionError", "file": "crates/tree/src/lib.rs", "rust": "PermissionDenied"}],
+["root", "sound", [["sound", "lib.rs", "sound"]]],
+["part::x", "tree", {"exception": "PermissionError", "file": "crates/tree/src/lib.rs", "rust": "PermissionDenied"}]
+]}
+,
+{"tree":"module-mode","files":{
+"crates/sound/src/lib.rs":"sound",
+"crates/tree/src/lib.rs":"mod part;\n",
+"crates/tree/src/part.rs":{"unreadable": "body"}
+},"roots":[
+["sound", [["lib.rs", "sound"]]],
+["tree", [["lib.rs", "mod part;\n"]]]
+],"rows":[
+["part::x", "*", {"exception": "PermissionError", "file": "crates/tree/src/part.rs", "rust": "PermissionDenied"}],
+["root", "*", [["sound", "lib.rs", "sound"], ["tree", "lib.rs", "mod part;\n"]]],
+["root", "sound", [["sound", "lib.rs", "sound"]]],
+["part::x", "tree", {"exception": "PermissionError", "file": "crates/tree/src/part.rs", "rust": "PermissionDenied"}]
+]}
+,
+{"tree":"short-links","files":{
+"crates/tree/src/lib.rs":"include!(\"part0\");\n",
+"crates/tree/src/part0":{"link": "part1"},
+"crates/tree/src/part1":{"link": "part2"},
+"crates/tree/src/part2":{"link": "part3"},
+"crates/tree/src/part3":"scope"
+},"roots":[
+["tree", [["lib.rs", "scope\n"]]]
+],"rows":[
+["root", "*", [["tree", "lib.rs", "scope\n"]]],
+["root", "tree", [["tree", "lib.rs", "scope\n"]]]
+]}
+,
+{"tree":"long-links","files":{
+"crates/tree/src/lib.rs":"include!(\"part0\");\n",
+"crates/tree/src/part0":{"link": "part1"},
+"crates/tree/src/part1":{"link": "part2"},
+"crates/tree/src/part10":{"link": "part11"},
+"crates/tree/src/part11":{"link": "part12"},
+"crates/tree/src/part12":{"link": "part13"},
+"crates/tree/src/part13":{"link": "part14"},
+"crates/tree/src/part14":{"link": "part15"},
+"crates/tree/src/part15":{"link": "part16"},
+"crates/tree/src/part16":{"link": "part17"},
+"crates/tree/src/part17":{"link": "part18"},
+"crates/tree/src/part18":{"link": "part19"},
+"crates/tree/src/part19":{"link": "part20"},
+"crates/tree/src/part2":{"link": "part3"},
+"crates/tree/src/part20":{"link": "part21"},
+"crates/tree/src/part21":{"link": "part22"},
+"crates/tree/src/part22":{"link": "part23"},
+"crates/tree/src/part23":{"link": "part24"},
+"crates/tree/src/part24":{"link": "part25"},
+"crates/tree/src/part25":{"link": "part26"},
+"crates/tree/src/part26":{"link": "part27"},
+"crates/tree/src/part27":{"link": "part28"},
+"crates/tree/src/part28":{"link": "part29"},
+"crates/tree/src/part29":{"link": "part30"},
+"crates/tree/src/part3":{"link": "part4"},
+"crates/tree/src/part30":{"link": "part31"},
+"crates/tree/src/part31":{"link": "part32"},
+"crates/tree/src/part32":{"link": "part33"},
+"crates/tree/src/part33":{"link": "part34"},
+"crates/tree/src/part34":{"link": "part35"},
+"crates/tree/src/part35":{"link": "part36"},
+"crates/tree/src/part36":{"link": "part37"},
+"crates/tree/src/part37":{"link": "part38"},
+"crates/tree/src/part38":{"link": "part39"},
+"crates/tree/src/part39":{"link": "part40"},
+"crates/tree/src/part4":{"link": "part5"},
+"crates/tree/src/part40":{"link": "part41"},
+"crates/tree/src/part41":{"link": "part42"},
+"crates/tree/src/part42":{"link": "part43"},
+"crates/tree/src/part43":{"link": "part44"},
+"crates/tree/src/part44":{"link": "part45"},
+"crates/tree/src/part45":{"link": "part46"},
+"crates/tree/src/part46":{"link": "part47"},
+"crates/tree/src/part47":{"link": "part48"},
+"crates/tree/src/part48":{"link": "part49"},
+"crates/tree/src/part49":{"link": "part50"},
+"crates/tree/src/part5":{"link": "part6"},
+"crates/tree/src/part50":{"link": "part51"},
+"crates/tree/src/part51":{"link": "part52"},
+"crates/tree/src/part52":{"link": "part53"},
+"crates/tree/src/part53":{"link": "part54"},
+"crates/tree/src/part54":{"link": "part55"},
+"crates/tree/src/part55":{"link": "part56"},
+"crates/tree/src/part56":{"link": "part57"},
+"crates/tree/src/part57":{"link": "part58"},
+"crates/tree/src/part58":{"link": "part59"},
+"crates/tree/src/part59":{"link": "part60"},
+"crates/tree/src/part6":{"link": "part7"},
+"crates/tree/src/part60":{"link": "part61"},
+"crates/tree/src/part61":{"link": "part62"},
+"crates/tree/src/part62":{"link": "part63"},
+"crates/tree/src/part63":{"link": "part64"},
+"crates/tree/src/part64":"scope",
+"crates/tree/src/part7":{"link": "part8"},
+"crates/tree/src/part8":{"link": "part9"},
+"crates/tree/src/part9":{"link": "part10"}
+},"roots":[
+["tree", [["lib.rs", "scope\n"]], [["lib.rs", "include!(\"part0\");\n"]], "native link limit"]
+],"rows":[
+["root", "*", [["tree", "lib.rs", "scope\n"]], [["tree", "lib.rs", "include!(\"part0\");\n"]], "native link limit"],
+["root", "tree", [["tree", "lib.rs", "scope\n"]], [["tree", "lib.rs", "include!(\"part0\");\n"]], "native link limit"]
+]}
+,
+{"tree":"word","files":{
+"crates/tree/src/kawi.rs":"kawi",
+"crates/tree/src/lib.rs":"mod /*\u00e9*/odd {42}\n#[path=\"space.rs\"] mod  \t;\n#[cfg(\u0345path)] mod marked;\n#[cfg(\u00b2path)] mod number;\nmod\u001cwide {yes}\n#[cfg(\ud807\udf02path)] mod kawi;\n",
+"crates/tree/src/marked.rs":"mark",
+"crates/tree/src/number.rs":"number",
+"crates/tree/src/space.rs":"space"
+},"roots":[
+["tree", [["lib.rs", "mod /*\u00e9*/odd {42}\n#[path=\"space.rs\"] mod  \t;\n#[cfg(\u0345path)] mod marked;\n#[cfg(\u00b2path)] mod number;\nmod\u001cwide {yes}\n#[cfg(\ud807\udf02path)] mod kawi;\n"]]]
+],"rows":[
+["      odd::x", "*", []],
+["     odd::x", "*", [["tree", "lib.rs", "42"]]],
+[" ::x", "*", [["tree", "lib.rs", "space"]]],
+["kawi::x", "*", [["tree", "lib.rs", ""]], [["tree", "lib.rs", "kawi"]], "Unicode letter added after Python 3.9"],
+["marked::x", "*", [["tree", "lib.rs", ""]]],
+["number::x", "*", [["tree", "lib.rs", "number"]]],
+["wide::x", "*", [["tree", "lib.rs", "yes"]]],
+["      odd::x", "tree", []],
+["     odd::x", "tree", [["tree", "lib.rs", "42"]]],
+[" ::x", "tree", [["tree", "lib.rs", "space"]]],
+["kawi::x", "tree", [["tree", "lib.rs", ""]], [["tree", "lib.rs", "kawi"]], "Unicode letter added after Python 3.9"],
+["marked::x", "tree", [["tree", "lib.rs", ""]]],
+["number::x", "tree", [["tree", "lib.rs", "number"]]],
+["wide::x", "tree", [["tree", "lib.rs", "yes"]]]
+]}
+]}

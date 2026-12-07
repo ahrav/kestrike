@@ -1,0 +1,352 @@
+//! Scope rows retain declaration order, including identical text reached from different roots.
+
+use std::fs::{self, File};
+use std::io::{ErrorKind, Write};
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::Path;
+
+use crate::json::{self, Object, Value};
+use crate::ownership::PathError;
+use crate::paths::tests::Scratch;
+
+use super::module_scopes;
+use super::roots::crate_roots;
+
+fn object(value: &Value) -> &Object {
+    let Value::Object(v) = value else {
+        panic!("expected object: {value:?}")
+    };
+    v
+}
+fn array(value: &Value) -> &[Value] {
+    let Value::Array(v) = value else {
+        panic!("expected array: {value:?}")
+    };
+    v
+}
+fn string(value: &Value) -> &str {
+    let Value::String(v) = value else {
+        panic!("expected string: {value:?}")
+    };
+    v.to_str().unwrap()
+}
+fn number(value: &Value) -> u64 {
+    let Value::Integer(v) = value else {
+        panic!("expected integer: {value:?}")
+    };
+    v.to_string().parse().unwrap()
+}
+fn field<'a>(value: &'a Value, name: &str) -> &'a Value {
+    object(value).get(name).unwrap()
+}
+fn strings(values: impl IntoIterator<Item = String>) -> Value {
+    Value::Array(
+        values
+            .into_iter()
+            .map(|s| Value::String(s.into()))
+            .collect(),
+    )
+}
+fn recorded() -> Value {
+    json::parse_unique(include_str!("recorded.json")).unwrap()
+}
+
+fn plant(top: &Path, tree: &Value) -> bool {
+    let mut reads_mode_zero = false;
+    for (path, data) in object(field(tree, "files")).iter() {
+        let path = top.join(path.to_str().unwrap());
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        if let Value::String(text) = data {
+            File::create_new(path)
+                .unwrap()
+                .write_all(text.to_str().unwrap().as_bytes())
+                .unwrap();
+            continue;
+        }
+        let obj = object(data);
+        if let Some(target) = obj.get("link") {
+            symlink(string(target), path).unwrap();
+        } else if obj.get("directory") == Some(&Value::Bool(true)) {
+            fs::create_dir(path).unwrap();
+        } else if let Some(body) = obj.get("unreadable") {
+            let mut file = File::create_new(&path).unwrap();
+            file.write_all(string(body).as_bytes()).unwrap();
+            file.set_permissions(fs::Permissions::from_mode(0o000))
+                .unwrap();
+            reads_mode_zero = match File::open(path) {
+                Ok(_) => true,
+                Err(e) if e.kind() == ErrorKind::PermissionDenied => false,
+                Err(e) => panic!("mode-zero probe: {e}"),
+            };
+        } else if let Some(size) = obj.get("length") {
+            File::create_new(path)
+                .unwrap()
+                .set_len(number(size))
+                .unwrap();
+        } else {
+            let bytes: Vec<u8> = array(field(data, "bytes"))
+                .iter()
+                .map(|n| u8::try_from(number(n)).unwrap())
+                .collect();
+            File::create_new(path).unwrap().write_all(&bytes).unwrap();
+        }
+    }
+    reads_mode_zero
+}
+
+fn compare(result: Result<Vec<Value>, PathError>, top: &Path, expected: &Value, label: &str) {
+    match result {
+        Ok(scopes) => assert_eq!(&Value::Array(scopes), expected, "{label}"),
+        Err(e) => {
+            assert_eq!(
+                e.path(),
+                top.join(string(field(expected, "file"))),
+                "{label}"
+            );
+            match string(field(expected, "rust")) {
+                "InvalidData" => assert_eq!(e.error().kind(), ErrorKind::InvalidData, "{label}"),
+                "PermissionDenied" => {
+                    assert_eq!(e.error().kind(), ErrorKind::PermissionDenied, "{label}")
+                }
+                "ENAMETOOLONG" => assert_eq!(
+                    e.error().raw_os_error(),
+                    Some(libc::ENAMETOOLONG),
+                    "{label}"
+                ),
+                kind => panic!("unexpected error kind {kind}"),
+            }
+        }
+    }
+}
+
+fn expected<'a>(top: &Path, same: &'a Value, diff: &'a [Value]) -> &'a Value {
+    match diff {
+        [] => same,
+        [value, reason] if string(reason) == "native link limit" => {
+            match top.join("crates/tree/src/part0").canonicalize() {
+                Ok(_) => same,
+                Err(e) => {
+                    assert_eq!(e.raw_os_error(), Some(libc::ELOOP));
+                    value
+                }
+            }
+        }
+        [value, _reason] => value,
+        _ => panic!("bad difference"),
+    }
+}
+
+fn check(tree: &Value) {
+    let scratch = Scratch::new("module-scopes");
+    let top = &scratch.0;
+    let doc = recorded();
+    let tree = if plant(top, tree) {
+        array(field(&doc, "trees"))
+            .iter()
+            .find(|t| string(field(t, "tree")) == "modes-readable")
+            .unwrap()
+    } else {
+        tree
+    };
+    for row in array(field(tree, "roots")) {
+        let [package, same, diff @ ..] = array(row) else {
+            panic!("bad root row")
+        };
+        let package = string(package);
+        let result = crate_roots(&top.join("crates").join(package)).map(|roots| {
+            roots
+                .into_iter()
+                .map(|(name, text)| strings([name.into(), text]))
+                .collect()
+        });
+        compare(result, top, expected(top, same, diff), package);
+    }
+    for row in array(field(tree, "rows")) {
+        let [id, package, same, diff @ ..] = array(row) else {
+            panic!("bad scope row")
+        };
+        let expected = expected(top, same, diff);
+        let result = module_scopes(top, string(id), string(package).as_ref()).map(|scopes| {
+            scopes
+                .into_iter()
+                .map(|s| strings([s.crate_name.into_string().unwrap(), s.root.into(), s.text]))
+                .collect()
+        });
+        compare(result, top, expected, &format!("{package:?} {id:?}"));
+    }
+}
+
+fn check_named(name: &str) {
+    let doc = recorded();
+    let tree = array(field(&doc, "trees"))
+        .iter()
+        .find(|t| string(field(t, "tree")) == name)
+        .unwrap();
+    check(tree);
+}
+
+#[test]
+fn a_witness_resolves_only_through_declarations_from_the_crate_root() {
+    check_named("declarations");
+}
+
+#[test]
+fn a_crate_root_keeps_the_line_of_an_include_whose_file_cannot_be_read() {
+    check_named("includes");
+}
+
+#[test]
+fn file_layout_attributes_and_faults_select_the_recorded_scopes() {
+    let doc = recorded();
+    let trees = array(field(&doc, "trees"));
+    assert_eq!(trees.len(), 13);
+    for tree in trees {
+        if !matches!(string(field(tree, "tree")), "declarations" | "includes") {
+            check(tree);
+        }
+    }
+}
+
+#[test]
+fn every_qualified_include_uses_its_sibling_only_at_a_code_semicolon() {
+    let scratch = Scratch::new("qualified-include");
+    let src = scratch.0.join("src");
+    fs::create_dir(&src).unwrap();
+    let calls = ["", "core::", "std::", "::", "::core::", "::std::"]
+        .map(|prefix| format!("\t{prefix}include!(\"part\");\n"))
+        .concat();
+    let quoted = format!("r#\"\n{calls}\"#\n");
+    let comment = format!("/*\n{calls}*/\n");
+    let body = format!("{quoted}{calls}{comment}");
+    File::create_new(src.join("lib.rs"))
+        .unwrap()
+        .write_all(body.as_bytes())
+        .unwrap();
+    assert_eq!(crate_roots(&scratch.0).unwrap(), [("lib.rs", body)]);
+    File::create_new(src.join("part"))
+        .unwrap()
+        .write_all(b"read")
+        .unwrap();
+    assert_eq!(
+        crate_roots(&scratch.0).unwrap(),
+        [("lib.rs", format!("{quoted}{}{comment}", "read\n".repeat(6)))]
+    );
+}
+
+#[test]
+fn a_path_override_resolves_relative_to_the_file_or_inline_directory() {
+    let scratch = Scratch::new("override");
+    let top = scratch.0.join("checkout");
+    let src = top.join("crates/example/src");
+    fs::create_dir_all(&src).unwrap();
+    let shared = scratch.0.join("shared");
+    fs::create_dir_all(shared.join("nested")).unwrap();
+    let target = shared.join("other.rs");
+    let body = format!("#[path = \"{}\"] mod entry;\n", target.display());
+    File::create_new(src.join("lib.rs"))
+        .unwrap()
+        .write_all(body.as_bytes())
+        .unwrap();
+    File::create_new(target)
+        .unwrap()
+        .write_all(b"#[path=\"nested\"] mod group {\n#[path=\"../end.rs\"] mod mapped;\n}\n")
+        .unwrap();
+    File::create_new(shared.join("end.rs"))
+        .unwrap()
+        .write_all(b"end")
+        .unwrap();
+    let result = module_scopes(&top, "entry::group::mapped::x", "example".as_ref()).unwrap();
+    assert_eq!(result.len(), 1);
+    assert_eq!(result[0].text, "end");
+}
+
+#[test]
+fn a_denied_package_lookup_ends_wildcard_enumeration_in_directory_order() {
+    let scratch = Scratch::new("package-permissions");
+    let top = &scratch.0;
+    let crates = top.join("crates");
+    fs::create_dir(&crates).unwrap();
+    for name in ["a", "b"] {
+        let package = top.join(name).join("pkg");
+        fs::create_dir_all(package.join("src")).unwrap();
+        File::create_new(package.join("src/lib.rs")).unwrap();
+        symlink(package, crates.join(name)).unwrap();
+    }
+    let selected = || module_scopes(top, "root", "*".as_ref()).unwrap();
+    let complete = selected();
+    assert_eq!(complete.len(), 2);
+    let first = fs::read_dir(&crates)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .file_name();
+    let parent = top.join(&first);
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o000)).unwrap();
+    let status = fs::metadata(crates.join(&first));
+    let limited = module_scopes(top, "root", "*".as_ref());
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o700)).unwrap();
+    match status {
+        Ok(_) => assert_eq!(limited.unwrap(), complete),
+        Err(e) => {
+            assert_eq!(e.kind(), ErrorKind::PermissionDenied);
+            assert!(limited.unwrap().is_empty());
+        }
+    }
+    assert_eq!(selected(), complete);
+}
+
+#[test]
+fn wildcard_package_names_can_select_a_single_package_again() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let scratch = Scratch::new("package-order");
+    let names = [
+        OsStr::new("a"),
+        OsStr::from_bytes(b"\xff"),
+        OsStr::new("😀"),
+    ];
+    for name in names {
+        let src = scratch.0.join("crates").join(name).join("src");
+        fs::create_dir_all(&src).unwrap();
+        File::create_new(src.join("lib.rs")).unwrap();
+    }
+    let all = module_scopes(&scratch.0, "x", "*".as_ref()).unwrap();
+    assert_eq!(
+        all.iter()
+            .map(|s| s.crate_name.as_os_str())
+            .collect::<Vec<_>>(),
+        names
+    );
+    for scope in all {
+        assert_eq!(
+            module_scopes(&scratch.0, "x", &scope.crate_name).unwrap(),
+            [scope]
+        );
+    }
+}
+
+#[test]
+fn an_include_accepts_the_last_byte_at_its_limit() {
+    let scratch = Scratch::new("include-bound");
+    let source = scratch.0.join("src");
+    fs::create_dir(&source).unwrap();
+    let call = "include!(\"part\");";
+    File::create_new(source.join("lib.rs"))
+        .unwrap()
+        .write_all(call.as_bytes())
+        .unwrap();
+    let mut file = File::create_new(source.join("part")).unwrap();
+    let size = 8 << 20;
+    file.set_len(size - 1).unwrap();
+    std::io::Seek::seek(&mut file, std::io::SeekFrom::End(0)).unwrap();
+    file.write_all(b"x").unwrap();
+    let roots = crate_roots(&scratch.0).unwrap();
+    assert_eq!(roots[0].1.len() as u64, size);
+    assert!(roots[0].1.ends_with('x'));
+    file.write_all(b"y").unwrap();
+    assert_eq!(
+        crate_roots(&scratch.0).unwrap(),
+        [("lib.rs", call.to_owned())]
+    );
+}

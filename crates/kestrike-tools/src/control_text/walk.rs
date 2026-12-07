@@ -1,0 +1,170 @@
+//! A lookup follows every direct declaration, so one test id can reach the same file twice.
+
+use std::ffi::{OsStr, OsString};
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use crate::ownership::{self, PathError};
+use crate::paths::pure;
+use crate::text::Text;
+
+use super::declarations::{Declaration, declarations};
+use super::roots::{crate_roots, read_source};
+
+/// The root distinguishes scopes from a package's library and binary even when their text agrees.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Scope {
+    pub crate_name: OsString,
+    pub root: &'static str,
+    pub text: String,
+}
+
+fn packages(top: &Path, crate_name: &OsStr) -> Result<Vec<PathBuf>, PathError> {
+    let crates = top.join("crates");
+    if !ownership::status(top)?.is_some_and(|s| s.is_dir()) {
+        return Ok(Vec::new());
+    }
+    let names = if crate_name == "*" {
+        let entries = match fs::read_dir(&crates) {
+            Ok(entries) => entries,
+            Err(e) if ownership::ignored(&e) || e.kind() == io::ErrorKind::PermissionDenied => {
+                return Ok(vec![]);
+            }
+            Err(e) => return Err(PathError::new(&crates, e)),
+        };
+        match entries
+            .map(|e| e.map(|entry| entry.file_name()))
+            .collect::<io::Result<Vec<_>>>()
+        {
+            Ok(names) => names,
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => return Ok(vec![]),
+            Err(e) => return Err(PathError::new(&crates, e)),
+        }
+    } else if Path::new(crate_name)
+        .file_name()
+        .is_some_and(|n| n == crate_name)
+    {
+        vec![crate_name.into()]
+    } else {
+        return Err(PathError::new(
+            &crates,
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected one crate directory name",
+            ),
+        ));
+    };
+    let mut packages = Vec::new();
+    for name in names {
+        let package = crates.join(name);
+        match ownership::status(&package) {
+            Ok(Some(s)) if s.is_dir() => (),
+            Ok(_) => continue,
+            Err(e) if e.error().kind() == io::ErrorKind::PermissionDenied => break,
+            Err(e) => return Err(e),
+        }
+        match ownership::status(&package.join("src")) {
+            Ok(Some(_)) => packages.push(package),
+            Ok(None) => (),
+            Err(e) if e.error().kind() == io::ErrorKind::PermissionDenied => (),
+            Err(e) => return Err(e),
+        }
+    }
+    packages.sort_by_cached_key(|p| Text::from_os(p.as_os_str()));
+    Ok(packages)
+}
+
+enum Input {
+    Body(String, PathBuf),
+    Override(PathBuf),
+    Conventional { flat: PathBuf, directory: PathBuf },
+    Unknown,
+}
+
+/// `module_scopes` trusts the checkout and its module path overrides. Each returned `Scope` owns
+/// the text read during the call.
+///
+/// # Errors
+///
+/// A lookup or UTF-8 read that fails for a root or module file returns its path and error.
+pub fn module_scopes(top: &Path, test: &str, crate_name: &OsStr) -> Result<Vec<Scope>, PathError> {
+    let mut names: Vec<_> = test.split("::").collect();
+    names.pop();
+    let mut scopes = Vec::new();
+    for package in packages(top, crate_name)? {
+        let source = package.join("src");
+        for (root, body) in crate_roots(&package)? {
+            let first = Input::Body(body, source.clone());
+            for text in walk(first, &names)? {
+                scopes.push(Scope {
+                    crate_name: package
+                        .file_name()
+                        .expect("a package has a directory name")
+                        .into(),
+                    root,
+                    text,
+                });
+            }
+        }
+    }
+    Ok(scopes)
+}
+
+fn walk(first: Input, names: &[&str]) -> Result<Vec<String>, PathError> {
+    let mut pending = vec![(first, names)];
+    let mut found = Vec::new();
+    while let Some((input, names)) = pending.pop() {
+        let (body, directory, attr_dir) = match input {
+            Input::Unknown => {
+                found.push(String::new());
+                continue;
+            }
+            Input::Body(text, dir) => (text, dir.clone(), dir),
+            Input::Override(target) => {
+                let Some(text) = read_source(&target)? else {
+                    continue;
+                };
+                let base = target.parent().expect("a file has a parent").to_owned();
+                (text, base.clone(), base)
+            }
+            Input::Conventional { flat, directory } => {
+                let nested = directory.join("mod.rs");
+                let has_flat = ownership::is_file(&flat)?;
+                let has_nested = ownership::is_file(&nested)?;
+                let target = if has_flat {
+                    flat
+                } else if has_nested {
+                    nested
+                } else {
+                    continue;
+                };
+                let text = read_source(&target)?
+                    .ok_or_else(|| PathError::new(&target, io::ErrorKind::NotFound.into()))?;
+                let base = target.parent().expect("a file has a parent").to_owned();
+                (text, directory, base)
+            }
+        };
+        let Some((&name, rest)) = names.split_first() else {
+            found.push(body);
+            continue;
+        };
+        for decl in declarations(&body, name).into_iter().rev() {
+            let child = match decl {
+                Declaration::Unknown => Input::Unknown,
+                Declaration::Inline(text, path) => {
+                    let dir =
+                        path.map_or_else(|| directory.join(pure(name)), |p| attr_dir.join(pure(p)));
+                    Input::Body(text.to_owned(), dir)
+                }
+                Declaration::File(Some(p)) => Input::Override(attr_dir.join(pure(p))),
+                Declaration::File(None) => Input::Conventional {
+                    flat: directory.join(pure(&format!("{name}.rs"))),
+                    directory: directory.join(pure(name)),
+                },
+            };
+            pending.push((child, rest));
+        }
+    }
+    Ok(found)
+}
