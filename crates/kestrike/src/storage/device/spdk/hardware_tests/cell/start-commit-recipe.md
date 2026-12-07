@@ -848,7 +848,9 @@ as no pair.
   both reads. In the first block the checkout the block started in read its commit clean at both reads, and
   the start tree read the start commit with exactly the prescribed overlay at its own two reads, ahead of the
   first Cargo command and behind the block's last build. The name `measure-<T>-<H>` and the printed digests
-  say that much, and they do not say that every build read those bytes. An edit, or a switch to another
+  say that much, and they do not say that every build read those bytes. A checkout filter on a source file
+  is outside what the status shows: the status compares a file through its filters, so a tree reads clean
+  while that file's bytes differ from its blob's. An edit, or a switch to another
   commit, made and taken back between the two reads is not seen and may be in the measure executable or the
   binder. A later build's reads list no ignored file but `.cargo/config` at the checkout's root, and the
   first block lists ignored files at the start tree's first read alone, so what an earlier build left in a

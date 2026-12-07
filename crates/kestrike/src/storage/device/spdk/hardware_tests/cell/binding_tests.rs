@@ -1030,7 +1030,7 @@ const LISTING: &str = concat!(
     "  cargo test --locked -p kestrike --lib -- storage::device::spdk::hardware_tests::cell:: --ignored --list\n",
 );
 
-const PLACED: [&str; 3] = [
+const PLACED: [&str; 4] = [
     concat!(
         "The start form uses the start commit's source with the cell harness, built at one codegen unit rather than ",
         "its own manifest's default of sixteen; the head form also uses one unit, and both measured executables are ",
@@ -1042,10 +1042,14 @@ const PLACED: [&str; 3] = [
         "the block runs past a refusal, and bash's manual names a command behind `!` beside them: a block is run in ",
         "none of those places.",
     ),
+    concat!(
+        "A checkout filter on a source file is outside what the status shows: the status compares a file through ",
+        "its filters, so a tree reads clean while that file's bytes differ from its blob's.",
+    ),
 ];
 
 fn worded(recipe: &str) -> Result<(), String> {
-    let flat = recipe.replace('\n', " ");
+    let flat = recipe.split_whitespace().collect::<Vec<_>>().join(" ");
     for sentence in PLACED {
         let count = flat.matches(sentence).count();
         if count != 1 {
@@ -2231,7 +2235,7 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
     let recipe = include_str!("start-commit-recipe.md");
     assert_eq!(worded(recipe), Ok(()));
     for sentence in PLACED {
-        let flat = recipe.replace('\n', " ");
+        let flat = recipe.split_whitespace().collect::<Vec<_>>().join(" ");
         let out = flat.replacen(sentence, "", 1);
         assert_ne!(out, flat, "{sentence}");
         assert!(worded(&out).is_err(), "{sentence}");
