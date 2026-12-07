@@ -18,7 +18,7 @@ use std::io;
 use std::path::Path;
 
 use super::files::{Files, Links, proc_path};
-use crate::gameday::{Standing, link_outcome};
+use crate::gameday::{Standing, link_outcome, unknown_outcome};
 use crate::plants::files::strerror;
 use crate::text::Text;
 
@@ -104,10 +104,10 @@ impl Unwritten {
             Self::MayStand { error, look } => {
                 sentence.push_text(&shown);
                 sentence.push_str(&format!(
-                    " may stand: the link to its name failed ({}) and its name cannot be compared \
-                     with the file this write made ({}), so the link's outcome is not known",
+                    " may stand: the link to its name failed ({}) and {}, so the link's outcome is \
+                     not known",
                     strerror(error),
-                    strerror(look)
+                    unknown_outcome(look, "this write made")
                 ));
             }
             Self::Removed { error } => {
