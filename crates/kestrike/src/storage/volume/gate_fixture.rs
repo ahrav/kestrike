@@ -230,7 +230,7 @@ pub(crate) const BOOTSTRAP_COMMAND_BOUND_NS: u64 = super::metadata::BOOTSTRAP_CO
 pub(crate) fn pick_drained<P: super::super::os::Platform, D: Disk>(
     volume: &super::Volume<'_, '_, P, D>,
 ) -> bool {
-    volume.pick_drained
+    volume.pick_drained.get()
 }
 
 pub(crate) fn medium(control: &super::super::device::sim::SimControl) -> usize {

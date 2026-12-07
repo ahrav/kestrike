@@ -52,9 +52,9 @@
     "crates/kestrike/src/storage/extent/partition.rs": "ed17938377fe70fec853142119127c4a82e47a907624e3bb84d75d8c08b09a37",
     "crates/kestrike/src/storage/image.rs": "c01e3c0a8b4dec005fe5a8d00385479bd61662201590dbf5e48aab0b5802102a",
     "crates/kestrike/src/storage/volume/write.rs": "ff338a082b5beffe2cfe4d37ce0f1cf6479831c80913fb132fb0730b4f2b6c8f",
-    "crates/kestrike/src/storage/volume/attach.rs": "242d2aa677bd3488917ec5db1aec93cfc70412df397fac5cd533f9f057099c0d",
+    "crates/kestrike/src/storage/volume/attach.rs": "69f9e014a46c5f3ad8d73ddb67c4ef3b991d8a7d84e6d79de9437461a3dbfe7f",
     "crates/kestrike/src/storage/recovery/layout.rs": "67a59fea5141024ea9b2edf25c15a0996127871bef98b5d9eedbb5e1dd31a614",
-    "crates/kestrike/src/storage/volume/metadata.rs": "676ae30c199110fa1c606250fd9665a468d2188b40d314213dcaa8ec2f888a8e",
+    "crates/kestrike/src/storage/volume/metadata.rs": "611b3e15b184b73ba7092dd1bfa807c6ab5d970982ca0c06cc96f544a5e0c297",
     "crates/kestrike/src/storage/recovery/root.rs": "78b4d835c9079e8e6e5aa09803667037d458db32af530779016bc6847bede870",
     "crates/kestrike/src/storage/recovery/persisted.rs": "a37ede09bdb8e0d84982ec0b326175dc6d81c8f2e555c4a1f9ca0605742e76f3",
     "crates/kestrike/src/storage/recovery/durable.rs": "5486d2e43a56949e47c1e588fd756af56122baab247148e38f24540d1ac979b9",
@@ -63,7 +63,7 @@
     "crates/kestrike/src/storage/portable/expiry.rs": "1e029f2b2e4392d2c5767f17622b245c1164eb9ed214e754811c16ece5498781",
     "crates/kestrike/src/storage/coverage/step.rs": "109e128e1595098041fadba8a086ff271f63604a0cf4d13592b7267bbded42d5",
     "crates/kestrike/src/storage/coverage/epochs.rs": "da316e314f580612ddc0f5355c6e63ccffccdf18fb3b4bee7fcf23663419e911",
-    "crates/kestrike/src/storage/volume/clock.rs": "f36cde8863f78b5460a3859045a071a1a69c72a066b55ef784d43c4f0e10ba68"
+    "crates/kestrike/src/storage/volume/clock.rs": "159911209b66d94f5e127982a8c596db42f1fc11e9c1924919ac3f93c20c12df"
   },
   "rows": [
     {"item": "window::contains: exact half-open interval membership", "source": "crates/kestrike/src/failover/window.rs", "class": "verified"},

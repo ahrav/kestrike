@@ -182,7 +182,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             drained = picked.limit > 0 && picked.delivered + picked.stale == 0 && picked.drained;
             self.observe_loss();
         }
-        self.pick_drained = drained;
+        self.pick_drained.set(drained);
         // Only `close` moves the table toward `Stopped`, so an open volume skips the proof.
         if self.closed && !self.quiesced {
             let table = self.table.report();

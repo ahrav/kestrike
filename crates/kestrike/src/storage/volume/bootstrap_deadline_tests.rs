@@ -1683,7 +1683,7 @@ fn decisive(volume: &mut Successor<'_, '_>, out: usize) -> Pick {
     let stale = volume.report().stale;
     let _ = volume.poll_storage(0, &mut events);
     let stale = usize::try_from(volume.report().stale - stale).unwrap();
-    let eligible = volume.pick_drained;
+    let eligible = volume.pick_drained.get();
     let recorded = pick_events();
     let pick = match recorded[..] {
         [] => Pick {
@@ -1720,7 +1720,10 @@ fn applied_tick<D: Disk>(volume: &mut Tested<'_, '_, D>, out: usize) -> (u64, bo
     let mut events = Vec::with_capacity(out);
     let done = volume.report().metadata_done;
     let _ = volume.poll_storage(0, &mut events);
-    (volume.report().metadata_done - done, volume.pick_drained)
+    (
+        volume.report().metadata_done - done,
+        volume.pick_drained.get(),
+    )
 }
 
 fn spend_picks(count: usize) {

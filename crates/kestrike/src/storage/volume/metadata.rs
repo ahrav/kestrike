@@ -49,12 +49,42 @@ fn expired(stamp: u64, sample: u64) -> bool {
     sample.saturating_sub(stamp) > BOOTSTRAP_COMMAND_BOUND_NS
 }
 
-fn sampled<P: Platform>(platform: &P, floor: &Cell<u64>) -> Option<u64> {
+fn sampled<P: Platform>(platform: &P, floor: &Cell<Sample>) -> Option<u64> {
     let sample = platform
         .now_ticks()
-        .filter(|sample| *sample >= floor.get())?;
-    floor.set(sample);
+        .filter(|sample| *sample >= floor_of(floor))?;
+    floor.set(Sample::of(Some(sample)));
     Some(sample)
+}
+
+/// Returns the bootstrap's sample floor, 0 until its first sample.
+pub(super) fn floor_of(floor: &Cell<Sample>) -> u64 {
+    floor.get().value().unwrap_or(0)
+}
+
+/// `Sample` stores an optional monotonic sample in nine bytes with one-byte alignment. Every bit pattern is valid.
+#[derive(Clone, Copy)]
+pub(super) struct Sample {
+    tag: u8,
+    bytes: [u8; 8],
+}
+
+impl Sample {
+    pub(super) const NONE: Self = Self {
+        tag: 0,
+        bytes: [0; 8],
+    };
+
+    pub(super) fn of(sample: Option<u64>) -> Self {
+        sample.map_or(Self::NONE, |sample| Self {
+            tag: 1,
+            bytes: sample.to_ne_bytes(),
+        })
+    }
+
+    pub(super) fn value(self) -> Option<u64> {
+        (self.tag != 0).then_some(u64::from_ne_bytes(self.bytes))
+    }
 }
 
 /// Each deadline check classifies the bootstrap's outstanding commands against a monotonic clock sample.
@@ -128,8 +158,6 @@ pub(super) struct Metadata<'a> {
     /// The earliest time the delta writer tries a sealed block it could not stage for want of a maintenance buffer
     /// or of the serving table's admission, and the failed writes of the block at the head of the queue.
     pub(super) delta_retry: (u64, u32),
-    /// `deadline_due` stores the sample it read when it asks for a step; the next `metadata_step` takes that sample for its deadline check when it is at or above `sample_floor`.
-    pub(super) asked: Cell<Option<u64>>,
 }
 
 /// A metadata command: staged while it holds its buffer, outstanding once its submit was accepted.
@@ -140,7 +168,7 @@ pub(super) struct Command<'a> {
     /// `Failed` terminals this command's writes took.
     failures: u32,
     /// `submit` records the clock sample at acceptance. If that sample fails, the first valid deadline check supplies the stamp.
-    stamp: Option<u64>,
+    stamp: Sample,
 }
 
 impl<'a> Command<'a> {
@@ -159,7 +187,7 @@ impl<'a> Command<'a> {
             },
             buffer: Some(buffer),
             failures: 0,
-            stamp: None,
+            stamp: Sample::NONE,
         }
     }
 
@@ -183,7 +211,7 @@ impl<'a> Command<'a> {
             recorded,
             buffer: Some(buffer),
             failures: 0,
-            stamp: None,
+            stamp: Sample::NONE,
         }
     }
 }
@@ -309,7 +337,6 @@ impl<'a> Metadata<'a> {
             unit_unwound: false,
             delta: None,
             delta_retry: (0, 0),
-            asked: Cell::new(None),
         }
     }
 
@@ -435,9 +462,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// A gate whose serving machine lost authority ends `Unfenced(AuthorityLost)`; a gate whose `Register` or `Acquire` is overdue ends `Unfenced(CommandFailed(step))`.
     /// An outstanding bootstrap metadata command expires when the monotonic clock sample exceeds its stamp by more than [`BOOTSTRAP_COMMAND_BOUND_US`]. On expiry, `metadata_step` withholds readiness and stops the bootstrap.
     pub(super) fn metadata_step(&mut self, quota: u32) -> u32 {
-        let asked = self.metadata.asked.get();
+        let asked = self.asked.get().value();
         if asked.is_some() {
-            self.metadata.asked.set(None);
+            self.asked.set(Sample::NONE);
         }
         if self.closed || self.lost || !self.scratch.is_empty() {
             return 0;
@@ -462,8 +489,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             }
             Deadline::Unstamped(sample) => {
                 for command in self.metadata.commands.iter_mut().flatten() {
-                    if command.outstanding() && command.stamp.is_none() {
-                        command.stamp = Some(sample);
+                    if command.outstanding() && command.stamp.value().is_none() {
+                        command.stamp = Sample::of(Some(sample));
                     }
                 }
             }
@@ -526,7 +553,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             Deadline::Quiet => return false,
             Deadline::Unstamped(sample) | Deadline::Expired(sample) => sample,
         };
-        self.metadata.asked.set(Some(sample));
+        self.asked.set(Sample::of(Some(sample)));
         true
     }
 
@@ -545,15 +572,15 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return Deadline::Quiet;
         }
         let floor = &self.sample_floor;
-        let Some(sample) = (asked.filter(|asked| *asked >= floor.get()))
+        let Some(sample) = (asked.filter(|asked| *asked >= floor_of(floor)))
             .or_else(|| sampled(&self.storage.platform, floor))
         else {
             return Deadline::Quiet;
         };
         let mut unstamped = false;
         for command in outstanding {
-            match command.stamp {
-                Some(stamp) if self.pick_drained && expired(stamp, sample) => {
+            match command.stamp.value() {
+                Some(stamp) if self.pick_drained.get() && expired(stamp, sample) => {
                     return Deadline::Expired(sample);
                 }
                 Some(_) => {}
@@ -640,7 +667,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             Ok(token) => {
                 map_token(&mut self.tokens, token, Owner::Metadata(cell as u32), 0);
                 if bootstrap {
-                    command.stamp = sampled(&self.storage.platform, &self.sample_floor);
+                    command.stamp = Sample::of(sampled(&self.storage.platform, &self.sample_floor));
                 }
                 #[cfg(test)]
                 self.record_bound(token, super::attach::Bound::Metadata { block });
@@ -847,7 +874,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     && metadata.outcome != MetadataOutcome::MetadataFailed
                 {
                     command.buffer = Some(buffer);
-                    command.stamp = None;
+                    command.stamp = Sample::NONE;
                     metadata.staged += 1;
                 } else {
                     metadata.commands[cell] = None;

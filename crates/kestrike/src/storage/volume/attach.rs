@@ -324,9 +324,11 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) next_deadline: u64,
     /// Dropping the volume is a use of its storage and arena borrows.
     _borrows: (BorrowUntilDrop<'s>, BorrowUntilDrop<'a>),
-    pub(super) pick_drained: bool,
+    pub(super) pick_drained: std::cell::Cell<bool>,
     /// The highest valid monotonic sample the bootstrap's metadata submits and deadline checks observed; a stamp and a deadline check take only a sample at or above it.
-    pub(super) sample_floor: std::cell::Cell<u64>,
+    pub(super) sample_floor: std::cell::Cell<super::metadata::Sample>,
+    /// The next `metadata_step` call consumes the pending `asked` sample.
+    pub(super) asked: std::cell::Cell<super::metadata::Sample>,
 }
 
 impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
@@ -497,8 +499,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             waiting_cursor: 0,
             next_deadline: u64::MAX,
             _borrows: (BorrowUntilDrop::new(), BorrowUntilDrop::new()),
-            pick_drained: false,
-            sample_floor: std::cell::Cell::new(0),
+            pick_drained: std::cell::Cell::new(false),
+            sample_floor: std::cell::Cell::new(super::metadata::Sample::NONE),
+            asked: std::cell::Cell::new(super::metadata::Sample::NONE),
         })
     }
 

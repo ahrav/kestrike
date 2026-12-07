@@ -85,7 +85,8 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         if self.metadata.running() {
             let high = [before, after].into_iter().flatten().max();
             if let Some(high) = high {
-                self.sample_floor.set(self.sample_floor.get().max(high));
+                let floor = super::metadata::floor_of(&self.sample_floor);
+                (self.sample_floor).set(super::metadata::Sample::of(Some(floor.max(high))));
             }
         }
         self.clock.note(&reading, after);
