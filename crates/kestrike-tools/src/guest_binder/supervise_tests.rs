@@ -349,7 +349,7 @@ fn other_row(case: &str, dir: &Path, args: &Args, mut sup: Supervision<'_>, inte
             assert_eq!(record.qemu_reaped, Some(true));
         }
         "lines" => {
-            let body = "[[ $(/usr/bin/readlink /proc/self/fd/0) == /dev/null ]] || exit 99; printf 'running 1 test\\nguest-binder: ready first\\n'; printf 'guest-binder: ready second\\n' >&2; printf 'guest-binder: exit -7\\n'; for i in {1..5}; do printf 'test result: %d\\n' \"$i\"; done; for i in {1..256}; do printf 'guest-binder: %d\\n' \"$i\"; done";
+            let body = "read -r pid comm state ppid group sid rest </proc/self/stat; [[ $pid == $$ && $group == $$ && $sid == $$ ]] || exit 98; [[ $(/usr/bin/readlink /proc/self/fd/0) == /dev/null ]] || exit 99; printf 'running 1 test\\nguest-binder: ready first\\n'; printf 'guest-binder: ready second\\n' >&2; printf 'guest-binder: exit -7\\n'; for i in {1..5}; do printf 'test result: %d\\n' \"$i\"; done; for i in {1..256}; do printf 'guest-binder: %d\\n' \"$i\"; done";
             for (extra, exit, count) in [
                 ("", Some(-7), 1),
                 ("; echo 'guest-binder: exit 0'", None, 2),
