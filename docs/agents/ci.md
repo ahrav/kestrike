@@ -3602,7 +3602,8 @@ The inventory, the registry and the admission script each get a listing of
 their own; the Rust files get one listing for each of the line's two commits
 with every such path of that commit, the base's ahead of the tip's, and where
 those paths pass the count one listing for each run, in runs of at most 65,536
-bytes of path arguments, each path counted with its `:(literal)` prefix. Both commands carry `core.precomposeUnicode=false`, so Git on macOS
+bytes of path arguments, each path counted with its `:(literal)` prefix and a
+longer path listed alone. Both commands carry `core.precomposeUnicode=false`, so Git on macOS
 asks for a path in the spelling the batch read's name has. A path with no
 entry in that tree reads as an absent file, and so do a submodule's entry
 whose id names no blob of this clone and a directory at the path of the
@@ -3620,8 +3621,8 @@ admission script admits with no base, and an absent Rust file reads as an
 empty text. A line so starts one more Git command for each file it reads this
 way that the commit lacks: the inventory and the registry on a line with a
 comparison base, the admission script on a line whose checks hold the
-admission, and for the Rust files one for each of the line's two commits that
-lacks one, as where the push adds or removes one. A line with no comparison
+admission, and for the Rust files one listing for each run of each commit's
+missed paths, as where the push adds or removes one. A line with no comparison
 base lists the registry once and reads neither file's bytes, and a changed
 Rust path that holds a line feed selects the checks ahead of the batch read. The
 selector reads no further schema:
@@ -3803,7 +3804,9 @@ and the later scans, the guard and the worktree checks still run behind it;
 [the scan's guide](tools.md#the-research-artifact-scan) gives its codes. A
 failed write of the tool's own announcement ends the push with 120, as for
 the weakened-test scan. A Git read of the sent commits that exits nonzero ends
-the push with exit 2 and Git's words, as every read of the plan does; with
+the push with exit 2 and Git's words, as the reads of the plan do apart from
+those the list of exit 2 below sets aside, `git remote get-url origin` among
+them; with
 `refs/remotes/origin/main` at an object the clone lacks, that read fails
 where the ref is a bound. A
 scan in flight runs to its end before a recorded signal ends the push with
@@ -3864,7 +3867,8 @@ of `refs/remotes/origin/main` and a tip that exits 1 with no output is Git's
 answer that the two share no commit and names no
 base where the listing holds that name, a `git remote get-url origin` that
 exits nonzero reads as a clone with no remote of that name, and the commits
-the push sends are then bounded by the destination's remote-tracking refs, and a
+the push sends are then bounded by the destination's remote-tracking refs
+beside the line's remote commit, and a
 removal that
 Git refuses is a warning. 120 is a failed write to standard error. Where a
 row that holds the lock of `target/tools` has ended its checks or its

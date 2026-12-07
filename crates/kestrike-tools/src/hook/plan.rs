@@ -205,7 +205,7 @@ impl Plan {
     /// [`Failure::Form`]. A `git ls-tree` listing of the entries at asked paths that exits 0 and holds a
     /// record of another form than a blob's, a tree's or a submodule's at one of those paths or below
     /// one, or two
-    /// records for one path, is [`Failure::Form`] too. A line whose tip has a parent while no bound of its
+    /// records for one asked path, is [`Failure::Form`] too. A line whose tip has a parent while no bound of its
     /// sent commits names a
     /// commit, and a line that takes the push's sent commits past [`super::SENT_LIMIT`], each commit
     /// counted once, is [`Failure::Refused`].
