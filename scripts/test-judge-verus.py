@@ -94,6 +94,17 @@ class JudgeVerus(unittest.TestCase):
         for name in ("verification/verus/expected.json", "verification/verus/inventory.json", *package, *EXPECTED["sources"]):
             self.assertIn(name, receipt["inputs"])
 
+    def test_identity_drift_is_a_tool_failure(self):
+        for key, value, fragment in (("version", "0.0", "declared"), ("commit", "f" * 40, "declared"),
+                                     ("toolchain", "1.0.0", "declared"), ("z3", "Z3 version 4.8.0 - 64 bit", "declared"),
+                                     ("install", {"sha256": "0" * 64, "files": 1}, "install tree"),
+                                     ("z3_path", "/elsewhere/z3", "solver path"), ("z3_path", None, "solver path")):
+            with self.subTest(key=key, value=value):
+                saved = self.identity[key]
+                self.identity[key] = value
+                self.refused(2, fragment)
+                self.identity[key] = saved
+
     def test_a_scoped_or_other_command_is_refused(self):
         for separator in ("\x0c", "\r\n"):
             with self.subTest(separator=separator):
