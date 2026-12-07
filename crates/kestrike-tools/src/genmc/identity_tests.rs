@@ -6,6 +6,8 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
+use sha1::Sha1;
+
 use super::{Host, check_identity};
 use crate::environ::Environ;
 use crate::fixtures::tests::script;
@@ -13,6 +15,7 @@ use crate::genmc::command::command;
 use crate::genmc::refusal::{Error, parse_json};
 use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
+use crate::red_green::tree::blob_id;
 use crate::text::Text;
 
 static RECORDED: LazyLock<Object> = LazyLock::new(|| {
@@ -673,6 +676,35 @@ fn the_document_names_its_recording_and_each_row_its_case_and_defect() {
     names.sort_unstable();
     names.dedup();
     assert_eq!(names.len(), count, "each row has a name of its own");
+}
+
+/// Each of the three scripts must hash to the SHA-1 blob ID that `recorded.scripts` names for it; with
+/// `scripts/judge-genmc.py` absent the case returns before it compares an ID.
+#[test]
+fn the_document_names_the_blob_of_each_script_the_tree_holds() {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let scripts = members(at(members(at(&RECORDED, "recorded")), "scripts"));
+    for script in [
+        "scripts/judge-genmc.py",
+        "scripts/judge-rc11.py",
+        "scripts/hit-gate.py",
+    ] {
+        let bytes = match fs::read(top.join(script)) {
+            Ok(bytes) => bytes,
+            Err(error)
+                if error.kind() == io::ErrorKind::NotFound
+                    && script == "scripts/judge-genmc.py" =>
+            {
+                return;
+            }
+            Err(error) => panic!("{script}: {error}"),
+        };
+        assert_eq!(
+            utf8(at(scripts, script)),
+            blob_id::<Sha1>(&bytes),
+            "{script} differs from the blob its rows were recorded from"
+        );
+    }
 }
 
 fn admitted_record(places: &Places) -> Value {
