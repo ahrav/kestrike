@@ -184,16 +184,59 @@ fn checkout() -> &'static Path {
         .unwrap()
 }
 
+fn definition<'a>(script: &'a str, name: &str) -> &'a str {
+    let prefix = format!("def {name}(");
+    let mut starts = script
+        .match_indices(&prefix)
+        .map(|(i, _)| i)
+        .filter(|&i| i == 0 || script.as_bytes()[i - 1] == b'\n');
+    let start = starts
+        .next()
+        .unwrap_or_else(|| panic!("missing definition: {name}"));
+    assert!(starts.next().is_none(), "duplicate definition: {name}");
+    let mut lines = script[start..].split_inclusive('\n');
+    let header = lines.next().unwrap();
+    let body: usize = lines
+        .take_while(|line| line.starts_with([' ', '\t']) || line.trim_ascii().is_empty())
+        .map(str::len)
+        .sum();
+    &script[start..start + header.len() + body]
+}
+
 #[test]
-fn recorded_scopes_name_the_verifier_blob_in_the_checkout() {
+fn recorded_scopes_name_the_verifier_functions_they_exercise() {
     let doc = recorded();
     let provenance = field(&doc, "recording");
     let script = "scripts/verify-receipts.py";
     assert_eq!(string(field(provenance, "script")), script);
-    let bytes = fs::read(checkout().join(script)).unwrap();
+    let source = fs::read_to_string(checkout().join(script)).unwrap();
+    let functions = object(field(provenance, "functions"));
+    assert_eq!(functions.len(), 16);
+    for (name, digest) in functions.iter() {
+        let body = definition(&source, name.to_str().unwrap());
+        assert_eq!(
+            crate::python::hexdigest(body.as_bytes()),
+            string(digest),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_definition_digest_covers_the_body_up_to_the_next_top_level_line() {
+    let original = "@cache\ndef selected(x):\n    if x:\n        return 1\n\n    return 0\n\ndef other():\n    return 2\n";
+    let body = definition(original, "selected");
     assert_eq!(
-        crate::red_green::tree::blob_id::<sha1::Sha1>(&bytes),
-        string(field(provenance, "blob"))
+        body,
+        "def selected(x):\n    if x:\n        return 1\n\n    return 0\n\n"
+    );
+    assert_eq!(
+        definition(&original.replace("return 2", "return 3"), "selected"),
+        body
+    );
+    assert_ne!(
+        definition(&original.replace("return 0", "return 3"), "selected"),
+        body
     );
 }
 
