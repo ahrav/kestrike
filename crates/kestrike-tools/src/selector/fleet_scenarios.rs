@@ -80,7 +80,7 @@ pub(super) fn counts_of(line: &Text, prefix: &str) -> Option<Vec<u32>> {
 }
 
 /// `digits` reads a group of one to nine ASCII digits.
-fn digits(group: &str) -> u32 {
+pub(super) fn digits(group: &str) -> u32 {
     group
         .parse()
         .expect("nine ASCII digits or fewer fit in a u32")
