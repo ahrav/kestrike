@@ -203,9 +203,10 @@ fn decoded(bytes: &[u8]) -> Result<Value, String> {
 }
 
 /// `shown` is `line` as the judge writes it to its output and to the summary: a lone surrogate as
-/// `\u` and four hex digits, and a line break or another code point `str.isprintable` excludes as
-/// [`Text::repr`] escapes it, so a value of the score or of a record that holds a line break stays
-/// on the judge's one line.
+/// `\u` and four hex digits, and each code point that the Unicode 13.0 data assigns and marks
+/// nonprintable as [`Text::repr`] escapes it. Escaping line breaks keeps score and record values
+/// on one output line. A code point that Unicode 13.0 leaves unassigned, such as U+0378, passes
+/// through unchanged, as do a backslash and a quote.
 fn shown(line: &Text) -> String {
     crate::text::escaped(&line.to_string())
 }

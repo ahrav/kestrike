@@ -47,8 +47,13 @@ With `--summary` the judge appends a heading, `### Plants: credited, K of N
 caught, M missed with their declared cause (runner exit 0)` or `### Plants:
 red (runner exit CODE)`, the score's sentence with the selection, the workers
 and the `campaign` digest, and one line a plant. In a summary line and in the
-line of reasons, a line break or another unprintable character of a value the
-score or a record holds is written as its escape, so each stays one line; the
+line of reasons, a code point of a value the score or a record holds that
+the Unicode 13.0 data assigns and marks nonprintable (a control character, a
+line break among them, a format character, a private-use code point, a line
+or paragraph separator, or a space separator from U+00A0 up) is written as
+its escape, `\t`, `\n`, `\r`, `\xXX`, `\uXXXX` or `\UXXXXXXXX`, so each stays
+one line. A code point that Unicode 13.0 leaves unassigned, such as U+0378,
+is written as it stands, and so are a backslash and a quote. The
 line of reasons writes a lone surrogate as `\udXXX`, `\u` and its four
 hexadecimal digits.
 
@@ -75,7 +80,9 @@ as `the score holds a lone surrogate in` and the member, such as
 unless its own write failed. The judge reads a score nested up to 1,000
 levels and gives no judgment for a deeper one; the Python text this judge
 replaced ended near 995 levels under Python 3.9, so a score with a member
-nested between the two is judged here. The
+nested between the two is judged here. The judge reads its arguments by
+their bytes whatever the locale, and it takes an integer of at most 4,300
+digits whatever the caller sets in `PYTHONINTMAXSTRDIGITS`. The
 judge reads the score whole, as the file of the run it judges. The lane
 `plants` takes `--work` from the text of the run's `work: ` line, so a work
 directory whose path holds a line feed or bytes outside UTF-8 reaches the
