@@ -459,9 +459,10 @@ fn replay(row: &Object) -> Replayed {
         }
         Some(other) => panic!("a stated difference of letter {other}"),
     };
-    let line = row
-        .get("line")
-        .is_none_or(|line| entry.ended.stderr == places.expand(utf8(line).as_bytes(), false));
+    let line = row.get("line").is_none_or(|line| {
+        let line = places.expand(utf8(line).as_bytes(), false);
+        entry.ended.stderr == crate::genmc::command::tests::seven(&line)
+    });
     let probed = row
         .get("probed")
         .is_none_or(|probed| matches!(probed, Value::Bool(probed) if *probed == run.probed));
@@ -707,6 +708,7 @@ fn a_recipe_that_changes_between_its_check_and_its_digest_is_not_caught() {
             toolchain: toolchain.as_os_str(),
             evidence: evidence.as_os_str(),
             environ: &environ,
+            site: crate::genmc::evidence::Site::Lane,
         };
         let found = Evidence::new(lane.evidence).expect("the evidence lists");
         let ended = derive(&lane, &found).expect("the judgment ends");
@@ -1075,6 +1077,7 @@ fn the_receipt_hashes_the_evidence_bytes_the_judgment_read() {
             toolchain: toolchain.as_os_str(),
             evidence: evidence.as_os_str(),
             environ: &environ,
+            site: crate::genmc::evidence::Site::Lane,
         };
         let found = Evidence::new(lane.evidence).expect("the evidence lists");
         let ended = derive(&lane, &found).expect("the judgment ends");

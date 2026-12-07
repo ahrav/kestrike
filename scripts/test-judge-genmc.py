@@ -11,7 +11,6 @@ import hashlib
 import importlib.util
 import json
 import os
-import re
 import subprocess
 import sys
 import tempfile
@@ -61,10 +60,6 @@ def falsifier_line(case="wrap_falsifier", check=0):
     source = (PACKAGE / declared["file"]).read_text().splitlines()
     message = next(number for number, text in enumerate(source, 1) if f'c"{declared["checks"][check]}"' in text)
     return next(number for number in range(message, 0, -1) if "check!(" in source[number - 1])
-
-
-def profile(name):
-    return sorted(set(EXPECTED["profiles"]["pr"]) | set(EXPECTED["profiles"][name]))
 
 
 def load_judge():
@@ -368,34 +363,6 @@ def mutated(path, replacements, keep=True):
     return text + ("\nfn kept_elsewhere() {\n" + "".join(old for old, _ in replacements) + "\n}\n" if keep else "")
 
 
-def graph_of(text):
-    """The error graph GenMC writes for `text`: one node per printed event, the ERROR event marked."""
-    nodes = []
-    for thread, event, label in re.findall(r"^\s*\((\d+), (\d+)\): (.*)$", text, re.M):
-        if label.startswith("ERROR "):
-            label = f'ERROR <FONT COLOR="gray"> {label[len("ERROR "):]}</FONT>'
-        nodes.append(f'\t"({thread}, {event})" [label=<{label}>, tooltip="({thread}, {event})"]')
-    return "strict digraph {\n" + "\n".join(nodes) + "\n}\n"
-
-
-def positive(executions=3):
-    return "\n".join([
-        "GenMC v0.19.0 (LLVM 22.1.8)", "*** Compilation complete.", "*** Transformation complete.",
-        "*** Verification complete.", "No errors were detected.",
-        f"Number of complete executions explored: {executions}", "Total wall-clock time: 0.49s", "",
-    ])
-
-
-def violation(line=None, file=None, case="wrap_falsifier"):
-    line = falsifier_line(case) if line is None else line
-    file = Path(EXPECTED["cases"][case]["file"]).name if file is None else file
-    return "\n".join([
-        "GenMC v0.19.0 (LLVM 22.1.8)", "*** Compilation complete.", "*** Transformation complete.",
-        "Error: Safety violation!", "Event (0, 4) in graph:", "<-1, 0>:", f"\t(0, 4): ERROR {file}:{line}",
-        "*** Verification unsuccesful.", "Number of complete executions explored: 0", "Total wall-clock time: 0.44s", "",
-    ])
-
-
 class JudgeGenmc(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="kestrike-genmc-")
@@ -443,43 +410,6 @@ class JudgeGenmc(unittest.TestCase):
 
     def admit(self):
         return self.run_script("identity", "--toolchain", str(self.toolchain), "--evidence", str(self.evidence))
-
-    def manifest(self, name):
-        return str(ROOT / Path(EXPECTED["package"]).parent / f"run-{name}" / "Cargo.toml")
-
-    def lane_env(self, name):
-        return {"CASE": name, "RUSTUP_TOOLCHAIN": "nightly-2026-07-27", "RUSTC": str(self.rustc),
-                "RUSTC_WRAPPER": "", "RUSTC_WORKSPACE_WRAPPER": ""}
-
-    def write_runs(self, outputs=None, exits=None, argvs=None, envs=None, graphs=True, intrinsics=None, cases="pr", config="{}\n"):
-        if config is not None:
-            (self.evidence / "cargo-config.json").write_text(config)
-        for name in profile(cases):
-            declared = EXPECTED["cases"][name]
-            text = (outputs or {}).get(name, positive() if declared["expect"] == "positive" else violation(case=name))
-            code = (exits or {}).get(name, 0 if declared["expect"] == "positive" else 42)
-            argv = (argvs or {}).get(name, [str(self.binary), *EXPECTED["options"],
-                                            f"--dump-error-graph={self.evidence / f'genmc-{name}.dot'}", self.manifest(name)])
-            called = (intrinsics or {}).get(name, declared.get("intrinsics"))
-            if called is not None:
-                (self.evidence / f"genmc-{name}.intrinsics").write_text("\n".join(called) + "\n")
-            env = (envs or {}).get(name, self.lane_env(name))
-            (self.evidence / f"genmc-{name}.txt").write_text(text)
-            (self.evidence / f"genmc-{name}.exit").write_text(f"{code}\n")
-            (self.evidence / f"genmc-{name}.argv").write_text("\n".join(argv) + "\n")
-            (self.evidence / f"genmc-{name}.env").write_text("".join(f"{k}={v}\n" for k, v in env.items()))
-            if graphs and declared["expect"] == "violation":
-                (self.evidence / f"genmc-{name}.dot").write_text(graph_of(text))
-
-    def judge(self, cases="pr"):
-        result = self.run_script("judge", "--profile", cases, "--toolchain", str(self.toolchain), "--evidence", str(self.evidence), "--revision", "0" * 40)
-        try:
-            report = json.loads((self.evidence / "report.json").read_text())
-            receipt = json.loads((self.evidence / "receipt.json").read_text())
-        except (OSError, ValueError) as error:
-            self.fail(f"the judge wrote no report: {error} {result.stderr}")
-        self.assertEqual(result.returncode, report["code"], report)
-        return report, receipt
 
     def test_the_declared_toolchain_is_admitted_and_each_drift_is_refused(self):
         result = self.admit()
@@ -673,85 +603,6 @@ class JudgeGenmc(unittest.TestCase):
         self.assertEqual(JUDGE.transcription_drift(narrowed, read_repo),
                          [f"{name}: {REGISTER} is not among the transcribed files"
                           for name in ("claim-load", "claim-raise", "entry-cutoff-load")])
-
-    def test_another_command_environment_or_case_set_is_refused(self):
-        self.assertEqual(self.admit().returncode, 0)
-        graph = f"--dump-error-graph={self.evidence / 'genmc-sb_sc.dot'}"
-        manifest = self.manifest("sb_sc")
-        for argv in (
-            ["/usr/bin/genmc", *EXPECTED["options"], graph, manifest],
-            [str(self.binary), "-rc11", graph, manifest],
-            [str(self.binary), *EXPECTED["options"], "--bound=2", graph, manifest],
-            [str(self.binary), *EXPECTED["options"], graph, self.manifest("sb_prior_rmw")],
-            [str(self.binary), *EXPECTED["options"], graph, str(Path(self.temp.name) / "elsewhere/run-sb_sc/Cargo.toml")],
-            [str(self.binary), *EXPECTED["options"], "--dump-error-graph=/tmp/stale.dot", manifest],
-        ):
-            with self.subTest(argv=argv):
-                self.write_runs(argvs={"sb_sc": argv})
-                report, _ = self.judge()
-                self.assertEqual(report["code"], 2, report)
-                self.assertIn("sb_sc ran", report["reason"])
-        for env in (
-            dict(self.lane_env("sb_prior_rmw"), CASE="sb_sc") | {"CASE": "sb_prior_rmw"},
-            {"CASE": "sb_sc", "RUSTUP_TOOLCHAIN": "nightly-2026-07-27"},
-            dict(self.lane_env("sb_sc"), RUSTC="/usr/bin/rustc"),
-            dict(self.lane_env("sb_sc"), RUSTC_WRAPPER="sccache"),
-            dict(self.lane_env("sb_sc"), RUSTC_WORKSPACE_WRAPPER="sccache"),
-        ):
-            with self.subTest(env=env):
-                self.write_runs(envs={"sb_sc": env})
-                report, _ = self.judge()
-                self.assertIn("sb_sc ran with", report["reason"])
-        for name, argv in (
-                ("another dump name", [str(self.binary), *EXPECTED["options"], f"--dump-error-graph={self.evidence / 'other.dot'}", manifest]),
-                ("a manifest of another repository path", [str(self.binary), *EXPECTED["options"], graph,
-                                                           str(Path(self.temp.name) / "elsewhere/run-sb_sc/Cargo.toml")])):
-            with self.subTest(host=False, argv=name):
-                self.write_runs(argvs={"sb_sc": argv})
-                with unittest.mock.patch.dict(os.environ, self.env):
-                    report, _ = JUDGE.derive(self.evidence, "0" * 40, "pr", host=False)
-                self.assertEqual(report["code"], 2, report)
-                self.assertIn("sb_sc ran", report["reason"])
-        relative = Path(manifest).relative_to(ROOT)
-        for name, argv in (
-                ("one case under another checkout", [str(self.binary), *EXPECTED["options"], graph, f"/srv/other/{relative}"]),
-                ("one case dumping into another directory", [str(self.binary), *EXPECTED["options"],
-                                                             "--dump-error-graph=/srv/other/genmc-sb_sc.dot", manifest])):
-            with self.subTest(host=False, argv=name):
-                self.write_runs(argvs={"sb_sc": argv})
-                with unittest.mock.patch.dict(os.environ, self.env):
-                    report, _ = JUDGE.derive(self.evidence, "0" * 40, "pr", host=False)
-                self.assertEqual(report["code"], 2, report)
-                self.assertIn("another evidence directory or checkout", report["reason"])
-        for falsy in (None, 0, ""):
-            with self.subTest(host=falsy):
-                self.write_runs(argvs={"sb_sc": [str(self.binary), *EXPECTED["options"], graph, f"/srv/other/{relative}"]})
-                with unittest.mock.patch.dict(os.environ, self.env):
-                    report, _ = JUDGE.derive(self.evidence, "0" * 40, "pr", host=falsy, toolchain=self.toolchain)
-                self.assertIn("sb_sc ran", report["reason"])
-        self.write_runs()
-        identity = JUDGE.read_json(self.evidence / "identity.json")
-        (self.evidence / "identity.json").write_text(json.dumps({**identity, "binary": {"path": ""}}))
-        with unittest.mock.patch.dict(os.environ, self.env):
-            report, _ = JUDGE.derive(self.evidence, "0" * 40, "pr", host=False)
-        self.assertIn("the toolchain record names no path for binary", report["reason"])
-        (self.evidence / "identity.json").write_text(json.dumps(identity))
-        (self.evidence / "genmc-extra.txt").write_text(positive())
-        report, _ = self.judge()
-        self.assertIn("outside the pr profile ['extra']", report["reason"])
-
-    def test_pins_that_contradict_the_identity_are_refused_on_and_off_the_host(self):
-        """pins.txt is the receipt's provenance, so a credited judgment requires it to be the lines identity.json's
-        record gives, on the lane's host and away from it."""
-        self.assertEqual(self.admit().returncode, 0)
-        self.write_runs()
-        pins = (self.evidence / "pins.txt").read_text()
-        (self.evidence / "pins.txt").write_text(pins.replace("genmc sha256 ", "genmc sha256 0", 1))
-        for host in (True, False):
-            with self.subTest(host=host), unittest.mock.patch.dict(os.environ, self.env):
-                report, _ = JUDGE.derive(self.evidence, "0" * 40, "pr", host=host, toolchain=self.toolchain)
-                self.assertEqual(report["code"], 2, report)
-                self.assertIn("pins.txt is not the provenance identity.json records", report["reason"])
 
 
 

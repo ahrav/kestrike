@@ -24,6 +24,35 @@ const EDITS: [(&str, &str); 2] = [
     ("judge-genmc.py", "judge-genmc"),
 ];
 
+/// The first pair expands the five-command list of a usage block or a help text to the entry's seven
+/// commands; the second appends `derive` and `declared-sources` to a refusal's choice list.
+pub(crate) const SEVEN: [(&str, &str); 2] = [
+    (
+        "{options,cases,identity,config,judge}",
+        "{options,cases,identity,config,judge,derive,declared-sources}",
+    ),
+    (
+        "'config', 'judge')",
+        "'config', 'judge', 'derive', 'declared-sources')",
+    ),
+];
+
+/// The script refuses `derive` as an unknown word; the entry serves it and reports the usage fault of a
+/// `derive` call missing all three required options. The pair's second member holds the text after the
+/// error prefix.
+const SERVED: [(&str, &str); 1] = [(
+    "arguments-derive",
+    "derive needs --profile, --evidence and --revision\n",
+)];
+
+fn letter_of(row: &Object) -> Option<&str> {
+    let name = utf8(at(row, "name"));
+    if SERVED.iter().any(|(served, _)| *served == name) {
+        return Some("d");
+    }
+    row.get("differs").map(utf8)
+}
+
 /// The members a row may hold. `dashes` marks a row recorded beside a `--/cargo-config.json` in the
 /// script's working directory; the replay runs in the test's own working directory, so such a row
 /// replays as `config-evidence-dashes` does and holds through the usage fault `parse` gives.
@@ -228,7 +257,7 @@ fn with_top(text: &[u8], top: &Path) -> Vec<u8> {
 
 fn edited(text: &[u8]) -> Vec<u8> {
     let mut text = String::from_utf8(text.to_vec()).expect("a usage text is UTF-8");
-    for (from, to) in EDITS {
+    for (from, to) in EDITS.into_iter().chain(SEVEN) {
         text = text.replace(from, to);
     }
     text.into_bytes()
@@ -323,18 +352,33 @@ fn usage_edited(stderr: &[u8]) -> Vec<u8> {
     let (block, last) = stderr.split_at(at);
     let mut out = edited(block);
     out.extend_from_slice(b"judge-genmc: error: ");
-    out.extend_from_slice(&last[prefix.len() - 1..]);
+    let words = String::from_utf8_lossy(&last[prefix.len() - 1..]).into_owned();
+    let (from, to) = SEVEN[1];
+    out.extend_from_slice(words.replace(from, to).as_bytes());
     out
 }
 
 fn stated(row: &Object, top: &Path) -> Ended {
     let stated = members(at(row, "entry"));
-    ended(
+    let ended = ended(
         at(stated, "exit"),
         at(stated, "stdout"),
         at(stated, "stderr"),
         top,
-    )
+    );
+    Ended {
+        exit: ended.exit,
+        stdout: seven(&ended.stdout),
+        stderr: seven(&ended.stderr),
+    }
+}
+
+pub(crate) fn seven(text: &[u8]) -> Vec<u8> {
+    let mut text = text.to_vec();
+    for (from, to) in SEVEN {
+        text = substituted(&text, from.as_bytes(), to.as_bytes());
+    }
+    text
 }
 
 fn mismatch(row: &Object) -> Option<String> {
@@ -346,8 +390,31 @@ fn mismatch(row: &Object) -> Option<String> {
         return None;
     };
     let line = || with_top(utf8(at(row, "line")).as_bytes(), &top);
-    let held = match row.get("differs").map(utf8) {
+    let held = match letter_of(row) {
         None => entry == recorded,
+        Some("d") => {
+            let usage = usage_edited(&recorded.stderr);
+            let prefix = b"judge-genmc: error: ";
+            let cut = usage
+                .windows(prefix.len())
+                .position(|window| window == prefix)
+                .expect("the edited usage fault holds the entry's error prefix")
+                + prefix.len();
+            let name = utf8(at(row, "name"));
+            let (_, words) = SERVED
+                .iter()
+                .find(|(served, _)| *served == name)
+                .expect("a served row");
+            let mut stderr = usage[..cut].to_vec();
+            stderr.extend_from_slice(words.as_bytes());
+            entry
+                == Ended {
+                    exit: 2,
+                    stdout: Vec::new(),
+                    stderr,
+                }
+                && entry != recorded
+        }
         Some("u") => {
             entry
                 == Ended {
@@ -449,7 +516,7 @@ fn the_document_names_its_recording_and_each_stated_difference() {
     assert_eq!(names.len(), count, "each row has a name of its own");
     let mut letters = std::collections::BTreeMap::new();
     for row in rows().iter().map(members) {
-        let letter = row.get("differs").map_or("-", utf8);
+        let letter = letter_of(row).unwrap_or("-");
         *letters.entry(letter).or_insert(0) += 1;
     }
     let letters: Vec<(&str, usize)> = letters.into_iter().collect();
@@ -459,11 +526,12 @@ fn the_document_names_its_recording_and_each_stated_difference() {
             139,
             vec![
                 ("-", 60),
+                ("d", 1),
                 ("h", 4),
                 ("o", 2),
                 ("p", 1),
                 ("t", 22),
-                ("u", 31),
+                ("u", 30),
                 ("v", 4),
                 ("w", 11),
                 ("x", 4)

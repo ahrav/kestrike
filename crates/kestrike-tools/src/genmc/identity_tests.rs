@@ -482,6 +482,9 @@ pub(crate) fn edited(text: &[u8]) -> Vec<u8> {
         let pair = items(edit);
         text = text.replace(utf8(&pair[0]), utf8(&pair[1]));
     }
+    for (from, to) in crate::genmc::command::tests::SEVEN {
+        text = text.replace(from, to);
+    }
     text.into_bytes()
 }
 

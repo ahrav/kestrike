@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 
 use super::case::{EXPECTED, Graph, Judged, judge_run};
 use super::correspondence::{LITMUS, check_correspondence};
-use super::evidence::{Roots, check_command, config_held, lookup_error, resolved};
+use super::evidence::{Roots, Site, check_command, config_held, lookup_error, resolved};
 use super::identity::{Host, PATCHES, RECIPE, check_identity, joined, pin_lines, write};
 use super::profile::profile_cases;
 use super::refusal::{
@@ -275,6 +275,7 @@ pub(super) struct Lane<'a> {
     pub(super) toolchain: &'a OsStr,
     pub(super) evidence: &'a OsStr,
     pub(super) environ: &'a Environ,
+    pub(super) site: Site,
 }
 
 fn refused<T>(reason: String) -> Result<T, Error> {
@@ -343,7 +344,9 @@ fn judgment(lane: &Lane<'_>, evidence: &Evidence) -> Result<Object, Error> {
         }
         let argv = lines(&evidence.strict(&argv)?);
         let path = joined(&evidence.directory, "");
-        let roots = check_command(lane.top, name, &expected, &record, &argv, &recorded, &path)?;
+        let roots = check_command(
+            lane.top, name, &expected, &record, &argv, &recorded, &path, lane.site,
+        )?;
         match &first {
             None => first = Some(roots),
             Some(kept) if *kept != roots => {
@@ -400,10 +403,14 @@ fn result(judged: &Judged) -> Value {
     Value::Object(result)
 }
 
-/// `identified` checks `record` on the lane's host against the record provisioned under the lane's
-/// toolchain, which it reads once. Where that read fails, `identified` returns the read's error in the
-/// place of `check_identity`'s refusal of the comparison with the provisioned record.
+/// `identified` checks `record` against the declaration, and on the lane's host against the record
+/// provisioned under the lane's toolchain, which it reads once. Where that read fails, `identified`
+/// returns the read's error in the place of `check_identity`'s refusal of the comparison with the
+/// provisioned record.
 fn identified(lane: &Lane<'_>, expected: &Value, record: &Value) -> Result<(), Error> {
+    if lane.site == Site::Away {
+        return check_identity(lane.top, expected, record, &Host::Away);
+    }
     let toolchain = Text::from_os(lane.toolchain);
     let provisioned = read_json(&joined(lane.toolchain.as_bytes(), "identity.json"));
     let unequal = Value::Null;
@@ -519,7 +526,7 @@ fn source_error(error: io::Error) -> Error {
 
 /// `declared_sources` returns the files of the package `declared` names with the production files its
 /// `#[path]` attributes include, then its transcribed files, each resolved and each once.
-fn declared_sources(top: &Path, declared: &Value) -> Result<Vec<PathBuf>, Error> {
+pub(super) fn declared_sources(top: &Path, declared: &Value) -> Result<Vec<PathBuf>, Error> {
     let package = string(member(declared, "package")?, "the declared package")?;
     let mut sources = package_sources(&top.join(package), top).map_err(source_error)?;
     for path in listed(member(declared, "transcribed")?, "the transcribed files")?.iter() {
@@ -722,6 +729,24 @@ fn revision(top: &Path, environ: &Environ) -> Result<Value, Error> {
     } else {
         Value::Null
     })
+}
+
+/// `derived` returns the report and the receipt, in that order, for `lane.evidence`, with `revision` as
+/// the receipt's revision, and leaves the evidence directory unchanged. The receipt's `report.json`
+/// digest is that of the entry `report.json` as the judgment found it.
+///
+/// # Errors
+///
+/// `derived` propagates the errors of the receipt's construction and the error of a sum of executions
+/// past the digit limit.
+pub(super) fn derived(lane: &Lane<'_>, revision: &Value) -> Result<(Value, Value), Error> {
+    let evidence = Evidence::new(lane.evidence)?;
+    let ended = derive(lane, &evidence)?;
+    let (receipt, unwritable) = receipt(lane, &evidence, revision, &ended)?;
+    if let Some(error) = unwritable {
+        return Err(error);
+    }
+    Ok((ended.report(lane.profile), Value::Object(receipt)))
 }
 
 /// The end of the command `judge`: `line` is the report with sorted keys and the line feed `judge`

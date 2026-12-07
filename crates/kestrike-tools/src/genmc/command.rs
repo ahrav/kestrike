@@ -6,7 +6,8 @@
 //! returns an error or makes no progress returns 120.
 //!
 //! `config` trusts the directory `--evidence` names, which [`check_config`] reads by name: it asks for
-//! the type of `cargo-config.json` there and then opens that name again.
+//! the type of `cargo-config.json` there and then opens that name again. `derive` trusts the directory
+//! `--evidence` names and the records it reads there by name, and `declared-sources` the checkout's top.
 
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
@@ -15,14 +16,14 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use super::case::EXPECTED;
-use super::evidence::check_config;
+use super::evidence::{Site, check_config};
 #[cfg(target_os = "linux")]
 use super::identity::identity;
 use super::profile::profile_cases;
 use super::refusal::{Error, member, read_json, texts};
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Reads, any, unrecognized};
 use crate::environ::Environ;
-use crate::json::Value;
+use crate::json::{self, Object, Value};
 use crate::paths::pure_bytes;
 use crate::python::truthy;
 use crate::stream::Unbuffered;
@@ -30,15 +31,23 @@ use crate::text::Text;
 
 const TOOL: &str = "judge-genmc";
 const STREAM_FAILED: u8 = 120;
-const WORDS: [&str; 5] = ["options", "cases", "identity", "config", "judge"];
+const WORDS: [&str; 7] = [
+    "options",
+    "cases",
+    "identity",
+    "config",
+    "judge",
+    "derive",
+    "declared-sources",
+];
 
 const HELP: &str = concat!(
     "usage: judge-genmc [-h] [--profile PROFILE] [--toolchain TOOLCHAIN]\n",
     "                   [--evidence EVIDENCE] [--revision REVISION]\n",
-    "                   {options,cases,identity,config,judge}\n\n",
+    "                   {options,cases,identity,config,judge,derive,declared-sources}\n\n",
     "Check the GenMC toolchain identity and judge its case runs.\n\n",
     "positional arguments:\n",
-    "  {options,cases,identity,config,judge}\n\n",
+    "  {options,cases,identity,config,judge,derive,declared-sources}\n\n",
     "optional arguments:\n",
     "  -h, --help            show this help message and exit\n",
     "  --profile PROFILE\n",
@@ -145,6 +154,15 @@ pub(crate) fn command(
             values.get("--revision"),
             environ,
         ),
+        b"derive" => derive(
+            top,
+            given("--profile"),
+            given("--evidence"),
+            given("--revision"),
+            environ,
+        )
+        .map(Done::Printed),
+        b"declared-sources" => declared(top).map(Done::Printed),
         _ => Err(super::refusal::tool_failure(choice(word))),
     };
     match done {
@@ -189,6 +207,7 @@ fn judge(
         toolchain,
         evidence,
         environ,
+        site: Site::Lane,
     };
     let report = super::judgment::judge(&lane, revision)?;
     Ok(Done::Judged {
@@ -214,9 +233,82 @@ fn judge(
     ))
 }
 
+/// `derive` judges `evidence` under [`Site::Away`] and returns `{"receipt": ..., "report": ...}` as one
+/// line with sorted keys, as Python's `json.dumps(value, sort_keys=True)` writes it, and one line feed.
+/// The receipt's revision is `revision` and its `ci` the three run variables of `environ`.
+#[cfg(target_os = "linux")]
+fn derive(
+    top: &Path,
+    profile: &OsStr,
+    evidence: &OsStr,
+    revision: &OsStr,
+    environ: &Environ,
+) -> Result<Vec<u8>, Error> {
+    let lane = super::judgment::Lane {
+        top,
+        profile,
+        toolchain: OsStr::new(""),
+        evidence,
+        environ,
+        site: Site::Away,
+    };
+    let revision = Value::String(Text::from_os(revision));
+    let (report, receipt) = super::judgment::derived(&lane, &revision)?;
+    let mut pair = Object::new();
+    pair.insert("receipt", receipt);
+    pair.insert("report", report);
+    let mut line = json::line_sorted(&Value::Object(pair)).into_bytes();
+    line.push(b'\n');
+    Ok(line)
+}
+
+/// `declared` returns the paths [`super::judgment::declared_sources`] gives for the declaration under
+/// `top` as one JSON array of strings, as Python's `json.dumps` writes it, and one line feed.
+///
+/// # Errors
+///
+/// `declared` returns the errors of [`read_json`] and of the sources' listing, and a tool failure for a
+/// path that is no UTF-8.
+#[cfg(target_os = "linux")]
+fn declared(top: &Path) -> Result<Vec<u8>, Error> {
+    let expected = read_json(&top.join(EXPECTED))?;
+    let mut paths = Vec::new();
+    for path in super::judgment::declared_sources(top, &expected)? {
+        let Some(path) = path.to_str() else {
+            return Err(super::refusal::tool_failure(format!(
+                "the declared source {} is no UTF-8 path",
+                Text::from_os(path.as_os_str()).repr()
+            )));
+        };
+        paths.push(Value::String(path.into()));
+    }
+    let mut line = json::line(&Value::Array(paths)).into_bytes();
+    line.push(b'\n');
+    Ok(line)
+}
+
+/// `derive` on a host other than Linux refuses the command, whose judgment rests on Linux's file
+/// interfaces.
+#[cfg(not(target_os = "linux"))]
+fn derive(_: &Path, _: &OsStr, _: &OsStr, _: &OsStr, _: &Environ) -> Result<Vec<u8>, Error> {
+    Err(super::refusal::tool_failure(
+        "the command derive is served on Linux alone".to_owned(),
+    ))
+}
+
+/// `declared` on a host other than Linux refuses the command, whose listing rests on Linux's file
+/// interfaces.
+#[cfg(not(target_os = "linux"))]
+fn declared(_: &Path) -> Result<Vec<u8>, Error> {
+    Err(super::refusal::tool_failure(
+        "the command declared-sources is served on Linux alone".to_owned(),
+    ))
+}
+
 /// `parse` checks, in order, for an unknown command found by [`word_at`] where every argument ahead of
 /// the first `--` reads, a reader fault, an unknown parsed command, leftover arguments, a `judge` whose
-/// `--profile` or `--toolchain` is missing, empty or `--`, a `config`, `identity` or `judge` whose
+/// `--profile` or `--toolchain` is missing, empty or `--`, a `derive` whose `--profile`, `--evidence` or
+/// `--revision` is missing, empty or `--`, a `config`, `identity` or `judge` whose
 /// `--evidence` is missing, empty or `--`, and an `identity` whose `--toolchain` is missing, empty or
 /// `--`.
 fn parse(reader: &Reader, args: &[OsString]) -> Parsed {
@@ -242,6 +334,13 @@ fn parse(reader: &Reader, args: &[OsString]) -> Parsed {
     let absent = |name: &str| !truthy(&stored(values.get(name)));
     if word == "judge" && (absent("--profile") || absent("--toolchain")) {
         return reader.refuse("judge needs --profile and --toolchain".to_owned());
+    }
+    if word == "derive"
+        && ["--profile", "--evidence", "--revision"]
+            .into_iter()
+            .any(absent)
+    {
+        return reader.refuse("derive needs --profile, --evidence and --revision".to_owned());
     }
     if matches!(word.as_bytes(), b"config" | b"identity" | b"judge") && absent("--evidence") {
         return reader.refuse(format!("{} needs --evidence", Text::from_os(word)));
@@ -374,4 +473,8 @@ fn refused(err: &mut dyn Write, exit: u8, words: &str) -> u8 {
 
 #[cfg(test)]
 #[path = "command_tests.rs"]
-mod tests;
+pub(super) mod tests;
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "derive_tests.rs"]
+mod derive_tests;
