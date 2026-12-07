@@ -2045,3 +2045,103 @@ fn a_hold_on_a_replacement_volume_counts_from_its_fresh_activation() {
     });
     ran.expect("a run inside the limits");
 }
+
+/// The agreed property `admitted-set-enrollment-is-not-ownership` over the fleet, on `small` with one reconciler:
+/// after its volume write commits, a standby's attach record reads the shard record again and returns no witness
+/// unless that record still names the volume active. s3's volume holds an earlier build's format and s3 names no
+/// standby, so s3's boot restart parks with its retirement request while the zone loop, which reads no request for
+/// the shard, reserves a standby and plans its attach record. At that step the operator's exit B flips s3 to a
+/// spare, and the flip's shard write, parked in the store, applies behind the step's reads and ahead of its volume
+/// write. The step's write commits the standby's attach entry on the displaced volume, its row waits
+/// `OwnerNotReady` and no attach request follows for that volume; the operator retires the displaced volume, the
+/// spare's host serves s3 cold and the loop names a standby on the spare. The run earns credit, meets its catalog
+/// entry and replays to an equal report.
+#[test]
+fn a_flip_across_a_standby_s_attach_record_leaves_its_entry_and_returns_no_witness() {
+    use crate::failover::records::VolumeState;
+    use crate::failover::zone_loop::actuate::{Reason, Verdict as StepVerdict};
+    use crate::failover::zone_loop::plan::Step;
+    let config = Config::standby_across_flip(1);
+    let report = run_shared(&config).expect("a run that ends");
+    let summary = report.summary();
+    assert_eq!(hosts::expected(&report), Verdict::Pass, "{summary}");
+    assert_eq!(report.credit(), Verdict::Pass, "{summary}");
+    let entry = catalog::Entry::new("standby-across-flip", config);
+    let replayed = replay(&config, &report.recording());
+    assert_eq!(entry.credited(&report, &replayed), Ok(()), "{summary}");
+    let reached = [
+        (true, hosts::RETIREMENT),
+        (true, hosts::SPARE_SERVED),
+        (true, hosts::FLIP_ACROSS),
+        (true, hosts::RECORD_REFUSED),
+    ];
+    assert_eq!(hosts::situations(&report), reached);
+    let across = report.recon.across.expect("the operator's flip");
+    assert_eq!((across.shard, across.host.get()), (S3, H0));
+    assert!(across.crossed, "{across:?}");
+    let refused = StepVerdict::Wait(Reason::OwnerNotReady);
+    assert_eq!(across.verdict, Some(refused));
+    assert_eq!(
+        across.requests, 0,
+        "no attach request names the displaced volume"
+    );
+    // The step's row is the one attach record the loop planned on the displaced volume, and it did not advance.
+    let records: Vec<_> = (report.recon.outcomes.iter())
+        .filter(|row| {
+            matches!(row.step, Step::RecordAttach { shard, host, .. }
+                if shard.get() == S3 && host == across.host)
+        })
+        .map(|row| (row.round, row.verdict))
+        .collect();
+    assert_eq!(records, [(across.round, refused)]);
+    // One flip moved s3, to the spare on the host the step recorded, and the displaced volume's stored record reads
+    // retired with that host's attach entry, which the step's write left there.
+    assert_eq!(flips(&report, S3), 1);
+    let versions = history(&report, S3);
+    let (first, last) = (versions[0], versions[versions.len() - 1]);
+    assert_eq!(across.volume, first.active);
+    assert_ne!(last.active, across.volume);
+    assert_eq!(last.owner, across.host);
+    assert_eq!(report.volumes.served_retirements, [(S3, 1, true)]);
+    let volumes = report.evidence.volume_histories.iter();
+    let displaced = volumes
+        .filter(|(volume, _)| *volume == across.volume)
+        .filter_map(|(_, versions)| versions.last())
+        .map(|(_, held)| (held.state, held.live(across.host).is_some()))
+        .collect::<Vec<_>>();
+    assert_eq!(displaced, [(VolumeState::Retired, true)]);
+}
+
+/// Controls of the standby-across-flip outcome, each over the passing report of root 1 with one field altered: a
+/// step's row that advanced fails the run by the witness rule's text, a flip that did not land inside the step
+/// leaves the crossing unreached, and a step's row that waits on another reason, or that the tick did not log,
+/// leaves the refusal unreached.
+#[test]
+fn a_witness_on_the_displaced_volume_fails_the_standby_across_flip_by_its_rule() {
+    use crate::failover::zone_loop::actuate::{Reason, Verdict as StepVerdict};
+    let report = passing(&Config::standby_across_flip(1));
+    let across = report.recon.across.expect("the operator's flip");
+    let altered = |edit: &dyn Fn(&mut reconcile::Across)| {
+        let mut report = report.clone();
+        let mut across = across;
+        edit(&mut across);
+        report.recon.across = Some(across);
+        hosts::expected(&report)
+    };
+    let advanced = altered(&|across| across.verdict = Some(StepVerdict::Advance));
+    let rule = "a standby's attach record returned its witness on a volume a flip displaced";
+    assert_eq!(hosts::DISPLACED_WITNESS, rule);
+    let at = format!("shard {S3} host {H0} round {}", across.round);
+    assert_eq!(advanced, Verdict::Fail(rule, at));
+    let uncrossed = altered(&|across| across.crossed = false);
+    assert_eq!(uncrossed, Verdict::Unrun(hosts::FLIP_ACROSS));
+    let moved = altered(&|across| across.verdict = Some(StepVerdict::Wait(Reason::Moved)));
+    assert_eq!(moved, Verdict::Unrun(hosts::RECORD_REFUSED));
+    let unlogged = altered(&|across| across.verdict = None);
+    assert_eq!(unlogged, Verdict::Unrun(hosts::RECORD_REFUSED));
+    // A report with no crossing reads the spare's service unreached ahead of it: the witness names the host the
+    // step recorded.
+    let mut none = report.clone();
+    none.recon.across = None;
+    assert_eq!(hosts::expected(&none), Verdict::Unrun(hosts::SPARE_SERVED));
+}

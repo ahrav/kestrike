@@ -102,13 +102,14 @@ pub(crate) fn record_controls<'o>(
         .collect()
 }
 
-/// The tests the inventory lists by name for the crate's two unit-test
-/// targets that no workspace record cites. The `kestrike` witness lists
-/// only such tests: the selector refuses a test listed there that a
+/// The tests the inventory lists by name for the library's test target and
+/// `net_unit` that no workspace record cites. The `kestrike` witness
+/// lists only such tests: the selector refuses a test listed there that a
 /// workspace record also cites. The `net_unit` witness also lists the cited
 /// tests that target holds, since the selector requires a record's tests of
 /// `kestrike` unless another target lists them, so those are left out
-/// here.
+/// here. The `failover_unit` witness lists cited tests alone, which
+/// `scripts/test-select-tests.py` holds it to, so it adds none.
 pub(crate) fn anchors<'i>(inventory: &'i Value, obligations: &Value) -> BTreeSet<&'i str> {
     let cited = workspace_tests(obligations);
     let required = &inventory["ordinary"]["kestrike"]["required"];
