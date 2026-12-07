@@ -1,6 +1,9 @@
 //! Tests cover both `native/` generators: their recorded script results in
 //! `src/generator_rows/`, layout-table rules, pattern matching, text reading, the C tables of
 //! the committed outputs, and both programs compiled as `regenerate.sh` compiles them.
+//!
+//! A row's `limit` file holds the read bound `row_problems` passes to `run_within` in place of
+//! `LIMIT`, and a row's `env` file holds the environment of a compiled program's run.
 
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
@@ -192,7 +195,7 @@ fn every_recorded_row_of_both_scripts_holds_for_its_program() {
         .filter(|path| path.is_dir())
         .collect();
     rows.sort();
-    assert_eq!(rows.len(), 104);
+    assert_eq!(rows.len(), 107);
     let mut problems = Vec::new();
     for row in &rows {
         if row.join("program").exists() && !row.join("program/difference").is_file() {
@@ -536,6 +539,19 @@ fn a_keyword_field_drops_its_trailing_underscore_in_c_alone() {
         rust[1],
         "(\"k\", Some(\"type_\"), 0, 0, offset_of!(k, type_)),"
     );
+    let keywords = [
+        "type", "match", "ref", "mod", "fn", "use", "impl", "loop", "move", "box", "where", "priv",
+        "crate", "gen",
+    ];
+    let fields: String = keywords
+        .iter()
+        .map(|word| format!("    pub {word}_: u8,\n"))
+        .collect();
+    let (c, _) = layout(&format!("pub struct k {{\n{fields}}}\n"), NO_ENUM);
+    let rows = keywords
+        .iter()
+        .map(|word| format!("{{\"k\", \"{word}_\", 0, 0, offsetof(struct k, {word})}},"));
+    assert!(c[1..].iter().cloned().eq(rows), "{c:#?}");
 }
 
 #[test]
@@ -584,6 +600,16 @@ fn a_member_that_leads_back_to_a_type_on_its_path_is_one_line_and_exit_1() {
         )
     );
     assert_eq!((c, rust), (None, None));
+    let twice = "pub struct a {\n    pub __bindgen_anon_1: b,\n    pub __bindgen_anon_2: b,\n}\n\
+                 pub struct b {\n    pub x: u8,\n}\n";
+    let (c, _) = layout(twice, NO_ENUM);
+    assert_eq!(
+        c[1..3],
+        [
+            "{\"a\", \"__bindgen_anon_1.x\", 0, 0, offsetof(struct a, x)},",
+            "{\"a\", \"__bindgen_anon_2.x\", 0, 0, offsetof(struct a, x)},",
+        ]
+    );
     let acyclic = bindings.replace("__bindgen_anon_1: a,", "__bindgen_anon_1: c,");
     let (c, _) = layout(&acyclic, NO_ENUM);
     assert_eq!(

@@ -201,6 +201,9 @@ fn preprocessed(cpp: &[OsString], input: &[u8], limit: u64) -> Result<String, St
         .spawn()
         .map_err(|error| format!("cannot start the preprocessor {}: {error}", shown(program)))?;
     let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
+    // `feed` writes on its own thread while two threads read `stdout` and `stderr`, so a
+    // child that fills one pipe before it drains another makes progress. Each closure owns
+    // its pipe and drops it on return, ahead of `child.wait()`.
     let (fed, stdout, stderr) = thread::scope(|scope| {
         let fed = thread::Builder::new().spawn_scoped(scope, move || feed(stdin, input));
         let stderr = thread::Builder::new()
@@ -208,6 +211,7 @@ fn preprocessed(cpp: &[OsString], input: &[u8], limit: u64) -> Result<String, St
         let stdout = stream(stdout, "standard output", limit);
         (joined(fed), stdout, joined(stderr))
     });
+    // `preprocessed` reaps the child even when pipe I/O fails.
     let status = child
         .wait()
         .map_err(|error| format!("cannot wait for the preprocessor: {error}"))?;
@@ -253,25 +257,17 @@ fn listed<'a>(items: impl Iterator<Item = &'a &'a str>) -> String {
 }
 
 fn quoted(text: &str) -> String {
-    let quote = if text.contains('\'') && !text.contains('"') {
-        '"'
-    } else {
-        '\''
-    };
-    let mut out = String::from(quote);
+    let mut out = String::from('\'');
     for c in text.chars() {
         match c {
             '\\' => out.push_str("\\\\"),
             '\t' => out.push_str("\\t"),
-            c if c == quote => {
-                out.push('\\');
-                out.push(c);
-            }
+            '\'' => out.push_str("\\'"),
             c if c < ' ' || c == '\x7f' => out.push_str(&format!("\\x{:02x}", u32::from(c))),
             c => out.push(c),
         }
     }
-    out.push(quote);
+    out.push('\'');
     out
 }
 

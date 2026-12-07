@@ -1,0 +1,11 @@
+macro_closure
+all.h
+/proc/self/comm
+^(WANT_SUM)$
+cc
+-E
+-P
+-w
+-x
+c
+-

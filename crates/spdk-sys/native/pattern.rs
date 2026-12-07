@@ -159,9 +159,8 @@ pub fn read_text(
     limit: u64,
 ) -> Result<std::string::String, std::string::String> {
     let mut bytes = std::vec::Vec::new();
-    source
-        .take(limit.saturating_add(1))
-        .read_to_end(&mut bytes)
+    let mut bounded = std::io::Read::take(source, limit.saturating_add(1));
+    std::io::Read::read_to_end(&mut bounded, &mut bytes)
         .map_err(|error| std::string::ToString::to_string(&error))?;
     if u64::try_from(bytes.len()).map_or(true, |len| len > limit) {
         return Err(std::format!("it holds more than {limit} bytes"));
@@ -174,8 +173,9 @@ pub fn read_text(
 }
 
 /// Creates or truncates `path` and runs `write` on a buffered writer of the file, then flushes
-/// the buffer and calls `sync_all` if the file is regular. `written` propagates the first error.
-/// Dropping the file closes it on both success and error.
+/// the buffer and calls `sync_all` if the file is regular. `written` propagates the first error,
+/// except a `sync_all` error of the kinds `InvalidInput` and `Unsupported`, which a file
+/// without a sync operation returns. Dropping the file closes it on both success and error.
 pub fn written(
     path: &std::path::Path,
     write: impl FnOnce(&mut std::io::BufWriter<std::fs::File>) -> std::io::Result<()>,
@@ -186,7 +186,14 @@ pub fn written(
         .into_inner()
         .map_err(std::io::IntoInnerError::into_error)?;
     if file.metadata()?.is_file() {
-        file.sync_all()?;
+        let no_sync = [
+            std::io::ErrorKind::InvalidInput,
+            std::io::ErrorKind::Unsupported,
+        ];
+        match file.sync_all() {
+            Err(error) if !no_sync.contains(&error.kind()) => return Err(error),
+            _ => {}
+        }
     }
     Ok(())
 }

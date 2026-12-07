@@ -8,12 +8,19 @@
 //! type alias whose whole name the pattern matches. The program writes the C table first and
 //! keeps it when the Rust table's write fails. Each refusal is one message on standard error,
 //! opened by `layout_table: `, and exit 1.
+//!
+//! A `pub struct` or `pub union` has an entry unless its name holds `__` or opens with `_`, its
+//! body holds `_unused: [u8; 0]`, or its body is `pub _address: u8,` alone. A body that holds
+//! `_bindgen_opaque_blob` has a type row and no field row. A field has a row unless its name
+//! opens with `_` or holds `bindgen`. A member whose name opens with `__bindgen_anon` adds the
+//! fields of its type under the member's path, where that type is a body of the file without
+//! `_bindgen_opaque_blob`, and adds no row otherwise.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::format;
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::string::{String, ToString};
 use std::vec::Vec;
 

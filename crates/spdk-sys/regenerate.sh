@@ -11,7 +11,7 @@
 # name with other contents fails the run, and an output no record names is
 # removed.
 # Usage: crates/spdk-sys/regenerate.sh
-# Requires bindgen-cli 0.73.2, clang 15.0.7 (libclang), rustc and rustfmt 1.10.0, and
+# Requires bindgen-cli 0.73.2, clang 15.0.7 (libclang), rustfmt 1.10.0 and rustc, and
 # reads the install through SPDK_PKG_CONFIG_PATH (default
 # /usr/local/lib/pkgconfig). To check that the checked-in files are current:
 #   crates/spdk-sys/regenerate.sh && git diff --exit-code -- crates/spdk-sys
