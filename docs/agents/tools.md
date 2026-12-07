@@ -521,6 +521,69 @@ asks for a rename. The tool `gameday-judge` is named
 by the SHA-256 of its running image under `owning_judges_sha256`, a form these digests leave as it
 stands.
 
+## The bounded start
+
+```sh
+bash scripts/tool.sh bounded-start --seconds <n> --bytes <n> -- <tool> [argument ...]
+```
+
+The tool starts `<tool>` of its own binary and ports no script, so its name follows no script's stem.
+Its program is the link `/proc/self/exe`, the image the supervisor runs, followed by the top level, the
+tool's name and its arguments, so a start judges with the supervisor's own build where the file at its
+path was replaced or removed. `--seconds` and `--bytes` are read as the crate's integer reads a number,
+as Python's `int` reads one; `--seconds` is a whole number of seconds. The child's standard input is the
+null device and its standard output and standard error are pipes to the supervisor. The child leads a
+session of its own, keeps the supervisor's environment, working directory and resource limits, the
+address-space limit among them, and holds descriptors 0, 1 and 2 alone: every descriptor above 2 is
+marked close-on-exec ahead of its `execve`, which needs Linux 5.11.
+
+The ends:
+
+- `-h` or `--help`: the usage on standard output, exit 0, no start.
+- A usage fault (a missing `--seconds`, `--bytes` or tool name, a word ahead of `--`, a value the
+  integer reader refuses): the crate's usage refusal on standard error, exit 2, no start.
+- A clean end: the leader exited, both streams reached their end, standard output holds at most
+  `--bytes` bytes, standard error is empty or one line of at most 4,096 bytes with its line feed (a last
+  line without a line feed passes as it stands), and the leader exited ahead of the limit. The limit is
+  compared at the wait's polls, at most 20 ms apart, so an end that a poll sees complete is clean
+  whatever the clock reads then. The supervisor writes that line to its standard error, then the tool's
+  standard output whole to its own, and exits with the tool's exit code, whatever it is.
+- Every other end writes nothing to standard output and one line `bounded-start: <reason>` of at most
+  4,096 bytes to standard error, and exits 125: the limit passed; standard output passed `--bytes`;
+  standard error held a byte behind its first line feed or a 4,097th byte; the leader exited while a
+  process it started holds a stream open; a read, a poll or the wait failed; the supervisor's standard
+  input polled readable, at its end or with a byte; the tool was ended by a signal; the supervisor took
+  SIGHUP, SIGINT or SIGTERM; the start failed, as for a program path that names no file.
+- Refusals ahead of any start, each one line and exit 125: an ignored SIGCHLD; a `--seconds` that is
+  not above zero, or that the monotonic clock cannot add to its reading; a `--bytes` below zero; a tool
+  named `bounded-start`; a standard input that polls readable ahead of the start, as the null device, a
+  pipe at its end, a pipe that holds a byte and a closed descriptor 0, which the Rust runtime opens on
+  the null device, do.
+
+At every end behind a start, the clean one included, the supervisor stops the leader's process group
+through `stop_group` of `crates/kestrike-tools/src/process.rs` while it holds the leader unreaped as its
+only waiter: SIGTERM and SIGKILL to the group with no grace between them, then a reap within 10
+seconds. At a clean end the group holds no process but a descendant that stayed in it behind closed
+streams, and that descendant ends with the group. A descendant in a group or a session of its own is
+outside the stop. The supervisor signals nothing else, waits for no stream's end behind the kill, and
+sends nothing behind the reap. A stop that fails or a leader still unreaped behind the reap's 10
+seconds is named in the reason, which then says that the session may still run.
+
+The exit 125 is one that no constant of the crate and no launcher returns; a tool that passes a child's
+status on can, and the prefix `bounded-start: ` tells the two apart.
+
+The requester's contract. The requester holds the write end of the supervisor's standard input alone,
+makes it behind any fork of its own and closes it only behind its read, and writes nothing to it: a
+close of that end, the requester's death among them, or a byte through it ends the start. Python's
+`communicate` closes standard input first and so ends the start. The requester reads standard output to
+its end and then the line of standard error, which fits a pipe's buffer, and reads a refusal of the
+tool from exit 125 together with the prefix. A requester that holds a deadline counts the limit, the
+reap's 10 seconds, the supervisor's start and its writes, which run outside the limit; through
+`scripts/tool.sh` also the launcher's build and its wait on Cargo's lock, which stand ahead of the
+supervisor's count and have no bound. A supervisor ended by a signal it cannot catch leaves the tool's
+session to run until a write of the tool to its closed pipe fails, where the tool ends as it ends at
+a failed write.
+
 ## The research-artifact scan
 
 ```sh

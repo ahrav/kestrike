@@ -387,6 +387,25 @@ pub(crate) fn file_size_signal_default() -> io::Result<()> {
     Ok(())
 }
 
+/// `session` makes the child lead its own session, sets each of SIGINT, SIGTERM and SIGHUP that has a
+/// handler to its default action, keeps an ignored one ignored, unblocks the three, and sets SIGXFSZ to
+/// its default action.
+pub(crate) fn session(command: &mut Command) {
+    let handled = handled_set();
+    // SAFETY: the hook runs in the forked child before `exec` and calls `setsid`, `child_defaults` and
+    // `file_size_signal_default`, which their contracts state are async-signal-safe; the error path
+    // reads `errno` alone. The closure owns its initialized `handled` set.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::setsid() == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            child_defaults(&handled)?;
+            file_size_signal_default()
+        });
+    }
+}
+
 /// Whether a command's environment was cleared with `env_clear`, which the standard library's
 /// stable accessors leave unreported; [`exec_last`] takes it from its caller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
