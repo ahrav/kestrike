@@ -2,13 +2,18 @@
 //! `fleet-scenarios` row's `judged` and `hostile` tables or with the count line and the situations line
 //! that close the run lines.
 //!
-//! The judge reads the row's `judged` table before any line and each other member where a line needs it,
-//! and returns [`Error::Fault`] for a member it cannot read. A lone surrogate of a line reaches the
-//! patterns as U+FFFD, which each of their classes holds where it holds a surrogate.
+//! A legal run names its group's verdicts in order, each with ` pass`, and requires its group's count of
+//! situations. A hostile run ends under its entry's profile in its entry's credit, requires its entry's
+//! count, names its entry's verdicts, and fails first the verdict its credit names, or none where the
+//! credit names no failure. Each run reaches what it requires. The count line counts the legal and the
+//! hostile run lines, each hostile scenario of the table runs once on each root of the count line's range,
+//! and the situations line's counts sum to the situations the run lines reached.
+//!
+//! The judge returns [`Error::Fault`] for a line that holds a lone surrogate before it reads the row. It
+//! reads the row's `judged` table before it matches any run line, reads each other member where a line
+//! needs it, and returns [`Error::Fault`] for a member it cannot read.
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
-use std::ops::Range;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -62,10 +67,10 @@ pub(super) fn closing_line<'a>(
 
 /// `counts_of` drops as many code points from the front of `line` as `prefix` holds, splits the rest at
 /// each `, ` and returns each item's count. It returns `None` where an item is other than a name of
-/// `[a-z0-9-]` characters, a blank and one to nine ASCII digits.
+/// `[a-z0-9-]` characters, a blank and one to nine ASCII digits, and where `line` holds a lone surrogate.
 pub(super) fn counts_of(line: &Text, prefix: &str) -> Option<Vec<u32>> {
-    let rest: String = Line::new(line)
-        .scalars
+    let rest: String = line
+        .to_str()?
         .chars()
         .skip(prefix.chars().count())
         .collect();
@@ -89,8 +94,8 @@ fn digits(group: &str) -> u32 {
 ///
 /// # Errors
 ///
-/// [`Error::Fault`] names the row or the member of `row` the judge cannot read, and either that value's
-/// type or that it is absent: a row other
+/// [`Error::Fault`] names the line that holds a lone surrogate, by its number from 1, or the row or the
+/// member of `row` the judge cannot read, and either that value's type or that it is absent: a row other
 /// than an object or without a member the judge reads; a `judged` table other than a list or an empty
 /// string or object; a group other than an object or without `scenarios`; `scenarios` that do not
 /// iterate or that name a list or an object; a group without `verdicts` or `situations` where it names a
@@ -98,36 +103,37 @@ fn digits(group: &str) -> u32 {
 /// where the count line reads it; and a hostile entry other than an object or null, or without a member
 /// its line reads.
 pub fn judge_fleet_scenarios(row: &Value, lines: &[Text]) -> Result<Vec<Text>, Error> {
+    let mut read = Vec::with_capacity(lines.len());
+    for (at, line) in lines.iter().enumerate() {
+        read.push(line.to_str().ok_or_else(|| {
+            Error::Fault(Text::from(format!(
+                "the judge cannot read line {}: it holds a lone surrogate",
+                at + 1
+            )))
+        })?);
+    }
     let judged = judged_table(row)?;
     let mut reasons = Vec::new();
     let (mut legal, mut unread) = (0usize, 0usize);
     let mut hostile: BTreeMap<(String, u32), usize> = BTreeMap::new();
     let mut reached = 0u128;
-    for text in lines {
-        let line = Line::new(text);
-        let Some(found) = FLEET_SCENARIO.captures(&line.scalars) else {
-            unread += usize::from(line.scalars.starts_with(FLEET_SCENARIO_LINE));
+    for line in read {
+        let Some(found) = FLEET_SCENARIO.captures(line) else {
+            unread += usize::from(line.starts_with(FLEET_SCENARIO_LINE));
             continue;
         };
-        let group = |at: usize| {
-            found
-                .get(at)
-                .expect("each group of the run line takes part")
-        };
-        let (name, root) = (group(1).as_str(), group(2).as_str());
+        let (name, root, profile) = (&found[1], &found[2], &found[3]);
         let run = format!("{name} root {root}");
-        let (hit, required) = (digits(group(6).as_str()), digits(group(7).as_str()));
+        let (hit, required) = (digits(&found[6]), digits(&found[7]));
         reached += u128::from(hit);
-        if group(3).as_str() == "legal" {
+        if profile == "legal" {
             legal += 1;
-            let names = line.verdicts(group(4).range()).map(|verdict| {
-                match line.scalars[verdict.clone()].strip_suffix(" pass") {
-                    Some(kept) => {
-                        Value::String(line.piece(verdict.start..verdict.start + kept.len()))
-                    }
+            let names = found[4]
+                .split("; ")
+                .map(|verdict| match verdict.strip_suffix(" pass") {
+                    Some(kept) => Value::String(Text::from(kept)),
                     None => Value::Null,
-                }
-            });
+                });
             let names = Value::Array(names.collect());
             match judged.get(&Text::from(name)) {
                 None => reasons.push(text!(run, " is no legal scenario of the row")),
@@ -149,17 +155,14 @@ pub fn judge_fleet_scenarios(row: &Value, lines: &[Text]) -> Result<Vec<Text>, E
             }
         } else {
             *hostile.entry((name.to_owned(), digits(root))).or_default() += 1;
-            let profile = line.piece(group(3).range());
-            let credit = line.piece(group(5).range());
             let want = hostile_entry(row, name)?;
             reasons.extend(hostile_reason(
                 want,
-                &line,
                 (name, &run),
-                &profile,
-                &credit,
+                profile,
+                &found[5],
                 required,
-                group(4).range(),
+                &found[4],
             )?);
         }
         if hit != required {
@@ -176,7 +179,7 @@ pub fn judge_fleet_scenarios(row: &Value, lines: &[Text]) -> Result<Vec<Text>, E
     let count = closing_line(lines, FLEET_SCENARIO_COUNT, &mut reasons);
     if let Some(totals) = count.and_then(|line| {
         FLEET_SCENARIO_TOTALS
-            .captures(&Line::new(line).scalars)
+            .captures(line.to_str()?)
             .map(|found| [1, 2, 3, 4].map(|at| digits(&found[at])))
     }) {
         count_reasons(row, totals, legal, &hostile, &mut reasons)?;
@@ -198,35 +201,29 @@ pub fn judge_fleet_scenarios(row: &Value, lines: &[Text]) -> Result<Vec<Text>, E
 /// where it agrees; a `want` of `None` gives the reason of the required outcome.
 fn hostile_reason(
     want: Option<&Object>,
-    line: &Line<'_>,
     (name, run): (&str, &str),
-    profile: &Text,
-    credit: &Text,
+    profile: &str,
+    credit: &str,
     required: u32,
-    verdicts: Range<usize>,
+    verdicts: &str,
 ) -> Result<Option<Text>, Error> {
     let owner = format!("the hostile entry {name}");
     let want = match want {
         Some(want)
             if equal(
-                &Value::String(profile.clone()),
+                &Value::String(Text::from(profile)),
                 member(want, "profile", &owner)?,
             ) && equal(
-                &Value::String(credit.clone()),
+                &Value::String(Text::from(credit)),
                 member(want, "credit", &owner)?,
             ) =>
         {
             want
         }
         _ => {
-            return Ok(Some(text!(
-                run,
-                " ends in credit ",
-                credit,
-                " under ",
-                profile,
-                ", not its required outcome"
-            )));
+            return Ok(Some(Text::from(format!(
+                "{run} ends in credit {credit} under {profile}, not its required outcome"
+            ))));
         }
     };
     let situations = member(want, "situations", &owner)?;
@@ -239,30 +236,24 @@ fn hostile_reason(
             python::str_of(situations)
         )));
     }
-    let found: Vec<Option<(Text, Text)>> = line
-        .verdicts(verdicts)
+    let found: Vec<Option<(&str, &str)>> = verdicts
+        .split("; ")
         .map(|verdict| {
-            FLEET_VERDICT
-                .captures(&line.scalars[verdict.clone()])
-                .map(|found| {
-                    let word = found.get(2).expect("the word group takes part").range();
-                    let word = line.piece(verdict.start + word.start..verdict.start + word.end);
-                    (Text::from(&found[1]), word)
-                })
+            FLEET_VERDICT.captures(verdict).map(|found| {
+                let part = |at: usize| found.get(at).map_or("", |part| part.as_str());
+                (part(1), part(2))
+            })
         })
         .collect();
-    let names = found.iter().map(|verdict| {
-        verdict
-            .as_ref()
-            .map_or(Value::Null, |(name, _)| Value::String(name.clone()))
-    });
+    let names = found
+        .iter()
+        .map(|verdict| verdict.map_or(Value::Null, |(name, _)| Value::String(Text::from(name))));
     let names = Value::Array(names.collect());
-    let fail = Text::from("FAIL ");
     let failed = found
         .iter()
         .flatten()
-        .map(|(_, word)| word)
-        .find(|word| word.starts_with(&fail));
+        .map(|(_, word)| *word)
+        .find(|word| word.starts_with("FAIL "));
     let wanted = member(want, "verdicts", &owner)?;
     if !equal(&names, wanted) {
         return Ok(Some(text!(
@@ -273,20 +264,16 @@ fn hostile_reason(
             python::str_of(wanted)
         )));
     }
-    if failed == credit.starts_with(&fail).then_some(credit) {
+    if failed == credit.starts_with("FAIL ").then_some(credit) {
         return Ok(None);
     }
-    let fails = match failed {
-        Some(word) => text!("a verdict by ", word),
-        None => Text::from("no verdict"),
-    };
-    Ok(Some(text!(
-        run,
-        " fails ",
-        fails,
-        ", not by its credit ",
-        credit
-    )))
+    let fails = failed.map_or_else(
+        || "no verdict".to_owned(),
+        |word| format!("a verdict by {word}"),
+    );
+    Ok(Some(Text::from(format!(
+        "{run} fails {fails}, not by its credit {credit}"
+    ))))
 }
 
 /// `count_reasons` adds the reasons the count line's legal count, hostile count, first root and last root
@@ -333,7 +320,8 @@ fn count_reasons(
 fn judged_table(row: &Value) -> Result<HashMap<Text, (&Value, &Value)>, Error> {
     let groups: &[Value] = match member_of(row, "judged")? {
         Value::Array(items) => items,
-        other if python::iterated(other).is_some_and(|items| items.is_empty()) => &[],
+        Value::String(text) if text.is_empty() => &[],
+        Value::Object(object) if object.is_empty() => &[],
         other => return Err(unreadable("the row's `judged`", Some(other))),
     };
     let mut table = HashMap::new();
@@ -412,52 +400,6 @@ fn pairs(items: &[(&str, u32)]) -> String {
         .map(|(name, root)| format!("({}, {root})", Text::from(*name).repr()))
         .collect();
     format!("[{}]", written.join(", "))
-}
-
-/// `scalars` holds each lone surrogate of `text` as U+FFFD. U+FFFD and a surrogate each take three bytes,
-/// so a byte range of `scalars` names the code points of `text` at the same offsets.
-struct Line<'a> {
-    text: &'a Text,
-    scalars: Cow<'a, str>,
-}
-
-impl<'a> Line<'a> {
-    fn new(text: &'a Text) -> Self {
-        let scalars = match text.to_str() {
-            Some(scalars) => Cow::Borrowed(scalars),
-            None => Cow::Owned(
-                text.code_points()
-                    .map(|code| char::from_u32(code).unwrap_or('\u{fffd}'))
-                    .collect(),
-            ),
-        };
-        Self { text, scalars }
-    }
-
-    /// `piece` is the code points of `text` that the byte range `range` of `scalars` names.
-    fn piece(&self, range: Range<usize>) -> Text {
-        if let Cow::Borrowed(scalars) = &self.scalars {
-            return Text::from(&scalars[range]);
-        }
-        let mut at = 0;
-        let codes = self.text.code_points().filter(|&code| {
-            let start = at;
-            at += char::from_u32(code).map_or(3, char::len_utf8);
-            range.contains(&start)
-        });
-        Text::from_code_points(codes).expect("each code point of a text is at most U+10FFFF")
-    }
-
-    /// `verdicts` returns ranges in byte offsets of `scalars`.
-    fn verdicts(&self, range: Range<usize>) -> impl Iterator<Item = Range<usize>> + '_ {
-        self.scalars[range.clone()]
-            .split("; ")
-            .scan(range.start, |at, verdict| {
-                let start = *at;
-                *at += verdict.len() + 2;
-                Some(start..start + verdict.len())
-            })
-    }
 }
 
 #[cfg(test)]

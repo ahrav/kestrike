@@ -339,8 +339,8 @@ fn each_recorded_row_gives_the_script_s_reasons() {
         assert_eq!(judged(name), Ok(script_reasons(name)), "the row {name}");
         compared += 1;
     }
-    assert_eq!(rows("judge_fleet_scenarios").len(), 138);
-    assert_eq!(compared, 138 - 2 - 21);
+    assert_eq!(rows("judge_fleet_scenarios").len(), 169);
+    assert_eq!(compared, 169 - 3 - 23);
 }
 
 #[test]
@@ -439,7 +439,7 @@ fn a_legal_run_names_its_group_s_verdicts_in_order_and_requires_its_count() {
             "a group whose verdicts are a string",
             "a group whose situations are past nine digits",
             "a later group that names the scenario again",
-            "a lone surrogate in a legal verdict and in a hostile credit",
+            "a legal run that requires more than its group",
             "a legal run that judges and reaches short of its count",
             "a legal root with a leading zero and a verdict removed",
         ],
@@ -486,6 +486,9 @@ fn a_hostile_run_requires_its_entry_s_count_of_situations() {
             "a hostile run that requires and reaches no situation, with the situations line lowered to agree",
             "a hostile entry whose situations are a fraction",
             "a hostile entry whose situations are a string",
+            "a hostile run that requires more than its entry",
+            "a hostile entry whose situations differ and without its verdicts",
+            "a hostile run with a wrong count and wrong names",
         ],
         " requires ",
         &[
@@ -507,6 +510,11 @@ fn a_hostile_run_names_its_entry_s_verdicts_each_with_its_word() {
             "a hostile run with a verdict renamed",
             "a hostile run with a word between a verdict's name and its pass",
             "a hostile entry whose verdicts are a string",
+            "a hostile verdict with a word behind its pass",
+            "a hostile verdict behind a character outside its name",
+            "a hostile unrun word without its bracket",
+            "a hostile failure word without its bracket",
+            "a hostile run with wrong names and a failure its credit does not name",
         ],
         " judges ",
         &["a hostile root written with a leading zero"],
@@ -543,6 +551,8 @@ fn each_run_reaches_the_situations_it_requires() {
             "fewer situations reached than required",
             "a legal run that judges and reaches short of its count",
             "an undeclared hostile run that reaches short of its count",
+            "a legal run that reaches more than it requires",
+            "a hostile reason ahead of a legal reason",
         ],
         " reached ",
         &[],
@@ -584,6 +594,9 @@ fn a_scenario_line_outside_the_run_line_s_form_is_counted() {
             "a run line with a situations count of ten digits",
             "a profile that holds a unit separator",
             "a profile that holds a no-break space",
+            "a legal root of ten digits",
+            "a hostile root of ten digits",
+            "a required count of ten digits",
         ],
         " scenario lines are outside the run line's form",
         &[],
@@ -604,9 +617,20 @@ fn the_count_line_counts_the_legal_and_hostile_run_lines() {
             "a skipped scenario",
             "a second line for a legal member, under another credit, with the situations line raised to agree",
             "a hostile table that is a list, with a count line",
+            "a run line behind other text",
         ],
         "the count line names ",
-        &["no count line", "a count line outside its form"],
+        &[
+            "no count line",
+            "a count line outside its form",
+            "a count line that holds a disagreeing tally behind its start",
+            "a count line's legal count of ten digits",
+            "a count line's hostile count of ten digits",
+            "a count line's first root of ten digits",
+            "a count line's last root of ten digits",
+            "a count line outside its form that counts wrong",
+            "a row without its hostile table beside a count line outside its form",
+        ],
     );
 }
 
@@ -643,11 +667,13 @@ fn the_situations_line_sums_the_situations_the_run_lines_reached() {
             "a situations item of ten digits",
             "an unreached situation",
             "a situations line with a count of more digits than an integer conversion takes",
+            "five runs whose situations line counts their sum modulo 32 bits",
         ],
         "the situations line counts ",
         &[
             "a situations line with a reach moved between two names",
             "no situations line",
+            "five runs whose situations sum past 32 bits",
         ],
     );
 }
@@ -659,6 +685,9 @@ fn a_closing_line_that_stands_twice_is_read_by_neither_reader() {
             "a second situations line",
             "a second count line after the witness's",
             "a second count line ahead of the witness's, over one root of hostile runs",
+            "a well-formed first count line and situations line ahead of the witness's",
+            "a run reason, a line outside the form and a second count line",
+            "a count line's reason beside a second situations line",
         ],
         " lines start with ",
         &[],
@@ -722,30 +751,7 @@ fn counts_of_reads_each_item_s_count_or_none() {
 
 #[test]
 fn a_row_member_the_script_raises_on_is_a_fault_that_names_it() {
-    let mut faults = 0;
-    for entry in rows("judge_fleet_scenarios") {
-        if stated(entry).and_then(Text::to_str) != Some("fault") {
-            continue;
-        }
-        let name = text_of(at(entry, "name"))
-            .to_str()
-            .expect("a name of scalar values");
-        assert!(has(at(entry, "script"), "raised"), "the row {name}");
-        let Err(Error::Fault(sentence)) = judged(name) else {
-            panic!("the row {name} faults: {:?}", judged(name));
-        };
-        assert!(
-            sentence.starts_with(&Text::from("the judge cannot read ")),
-            "{name}: {sentence:?}"
-        );
-        faults += 1;
-    }
-    assert_eq!(faults, 21);
-    for (name, sentence) in [
-        (
-            "a hostile entry without its credit",
-            "the judge cannot read `credit` of the hostile entry page-regressed: it is absent",
-        ),
+    let sentences = [
         (
             "a row that is a list",
             "the judge cannot read the row: it is of type list",
@@ -755,28 +761,138 @@ fn a_row_member_the_script_raises_on_is_a_fault_that_names_it() {
             "the judge cannot read `judged` of the row: it is absent",
         ),
         (
+            "a row without its judged table and no line",
+            "the judge cannot read `judged` of the row: it is absent",
+        ),
+        (
+            "a row without its judged and hostile tables beside a hostile line",
+            "the judge cannot read `judged` of the row: it is absent",
+        ),
+        (
+            "a judged table that is a number",
+            "the judge cannot read the row's `judged`: it is of type int",
+        ),
+        (
+            "a judged table that is an object",
+            "the judge cannot read the row's `judged`: it is of type dict",
+        ),
+        (
+            "a judged table that is a list of strings",
+            "the judge cannot read a group of `judged`: it is of type str",
+        ),
+        (
+            "a group without its scenarios",
+            "the judge cannot read `scenarios` of a group of `judged`: it is absent",
+        ),
+        (
+            "a group whose scenarios are a number",
+            "the judge cannot read the `scenarios` of a group: it is of type int",
+        ),
+        (
+            "a group that names an object",
+            "the judge cannot read a scenario of a group: it is of type dict",
+        ),
+        (
             "a group that names a list",
             "the judge cannot read a scenario of a group: it is of type list",
+        ),
+        (
+            "a group without its verdicts",
+            "the judge cannot read `verdicts` of a group of `judged`: it is absent",
+        ),
+        (
+            "a group without its situations",
+            "the judge cannot read `situations` of a group of `judged`: it is absent",
+        ),
+        (
+            "a row without its hostile table, with a hostile line",
+            "the judge cannot read `hostile` of the row: it is absent",
+        ),
+        (
+            "a row without its hostile table, with a count line",
+            "the judge cannot read `hostile` of the row: it is absent",
         ),
         (
             "a hostile table that is a list, with a hostile line",
             "the judge cannot read the row's `hostile`: it is of type list",
         ),
         (
+            "a hostile table that is a number, with a count line",
+            "the judge cannot read the row's `hostile`: it is of type int",
+        ),
+        (
+            "a hostile entry that is a list",
+            "the judge cannot read the hostile entry page-regressed: it is of type list",
+        ),
+        (
             "a hostile entry that is a string",
             "the judge cannot read the hostile entry page-regressed: it is of type str",
         ),
         (
-            "a hostile table that is a number, with a count line",
-            "the judge cannot read the row's `hostile`: it is of type int",
+            "a hostile entry without its profile",
+            "the judge cannot read `profile` of the hostile entry page-regressed: it is absent",
         ),
-    ] {
+        (
+            "a hostile entry without its credit",
+            "the judge cannot read `credit` of the hostile entry page-regressed: it is absent",
+        ),
+        (
+            "a hostile entry without its situations",
+            "the judge cannot read `situations` of the hostile entry page-regressed: it is absent",
+        ),
+        (
+            "a hostile entry without its verdicts",
+            "the judge cannot read `verdicts` of the hostile entry page-regressed: it is absent",
+        ),
+    ];
+    let faults: Vec<&Value> = rows("judge_fleet_scenarios")
+        .iter()
+        .filter(|entry| stated(entry).and_then(Text::to_str) == Some("fault"))
+        .collect();
+    assert_eq!(faults.len(), sentences.len());
+    for entry in faults {
+        let name = text_of(at(entry, "name"))
+            .to_str()
+            .expect("a name of scalar values");
+        assert!(has(at(entry, "script"), "raised"), "the row {name}");
+        let (_, sentence) = sentences
+            .iter()
+            .find(|(row, _)| *row == name)
+            .unwrap_or_else(|| panic!("a sentence for the row {name}"));
         assert_eq!(
             judged(name),
-            Err(Error::Fault(Text::from(sentence))),
+            Err(Error::Fault(Text::from(*sentence))),
             "the row {name}"
         );
     }
+}
+
+#[test]
+fn a_line_that_holds_a_lone_surrogate_is_a_fault_that_names_its_number() {
+    let name = "a lone surrogate in a legal verdict and in a hostile credit";
+    assert_eq!(
+        stated(judge_row(name)).map(Text::to_str),
+        Some(Some("surrogate"))
+    );
+    assert_eq!(script_reasons(name).len(), 2);
+    let lines = lines_of(judge_row(name));
+    let at = lines
+        .iter()
+        .position(|line| line.to_str().is_none())
+        .expect("a line of a lone surrogate");
+    let sentence = format!(
+        "the judge cannot read line {}: it holds a lone surrogate",
+        at + 1
+    );
+    assert_eq!(judged(name), Err(Error::Fault(Text::from(sentence))));
+    let row = Value::Array(Vec::new());
+    assert_eq!(
+        judge_fleet_scenarios(&row, &lines),
+        Err(Error::Fault(Text::from(format!(
+            "the judge cannot read line {}: it holds a lone surrogate",
+            at + 1
+        ))))
+    );
 }
 
 #[test]
