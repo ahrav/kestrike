@@ -63,7 +63,7 @@ fn an_inherited_backing_name_does_not_supply_a_missing_drive() {
     assert_eq!(marker(&scratch.path().join("argv.txt")).unwrap(), b"--name");
     assert_eq!(fs::read_dir(scratch.path()).unwrap().count(), 2);
     let mut cmd = guest(scratch.path(), "closed");
-    std::os::unix::fs::symlink("drive", scratch.path().join("link")).unwrap();
+    std::os::unix::fs::symlink("./drive", scratch.path().join("link")).unwrap();
     cmd.args(["--version", "file=link,format=raw,readonly=on"]);
     let out = bounded(cmd, LIMIT);
     assert!(out.status.success());
