@@ -986,6 +986,9 @@ fn a_link_at_the_device_directory_s_name_and_a_directory_inside_it_are_refused()
     std::os::unix::fs::symlink(&target, &fed).unwrap();
     let admitted = admitted_device_dir(&fed, own_uid(), &same);
     assert_eq!(admitted, refusal("view InvalidData"), "fed views");
+    let slashed = PathBuf::from(format!("{}/", fed.display()));
+    let spelled = admitted_device_dir(&slashed, own_uid(), &same);
+    assert_eq!(spelled, refusal("parent"), "a trailing separator");
     let direct = admitted_device_dir(&target, own_uid(), &same);
     assert_eq!(direct.map(Path::to_owned), Ok(target.clone()));
     let rows = [
@@ -1030,7 +1033,16 @@ fn a_device_directory_with_no_absolute_parent_or_no_name_is_refused_ahead_of_any
     let unread = |path: &Path| -> std::io::Result<(u64, u64, u64)> {
         panic!("an unexpected reading of {path:?}")
     };
-    for dir in ["relative/device", "device", "/", "/parent/.."] {
+    let spellings = [
+        "relative/device",
+        "device",
+        "/",
+        "/parent/..",
+        "/parent/device/",
+        "/parent/device/.",
+        "/parent//device",
+    ];
+    for dir in spellings {
         let admitted = admitted_device_dir(Path::new(dir), own_uid(), &unread);
         assert_eq!(admitted, refusal("parent"), "{dir}");
     }
