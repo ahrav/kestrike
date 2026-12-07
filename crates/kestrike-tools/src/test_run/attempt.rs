@@ -4,11 +4,17 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::run::{Run, decoded, read, within};
 use super::select::package_root;
-use super::{CRASH, REPRODUCED, Stop, WATCHDOG};
+use super::{CRASH, REJECTED, REPRODUCED, Stop, WATCHDOG};
 use crate::json::{Integer, Object, Value};
 use crate::python;
 use crate::selector::{self, parse_summaries};
 use crate::text::{Text, text};
+
+/// 2^63 nanoseconds, the first count that a signed 64-bit integer cannot hold. After the child starts,
+/// `attempt` rejects watchdogs of 2^63 nanoseconds or more: Python's `threading.Thread.join`
+/// represents its timeout as a signed 64-bit nanosecond count and raises `OverflowError` at or above
+/// that threshold.
+const UNWAITABLE: f64 = 9_223_372_036_854_775_808.0;
 
 pub fn attempt(
     run: &mut Run<'_>,
@@ -47,10 +53,27 @@ pub fn attempt(
     entry.insert("command", Value::Array(words.collect()));
     entry.insert("started", Value::Float(started));
     let index = joined(run, &step, entry)?;
-    let limit = Duration::try_from_secs_f64(watchdog).ok();
-    let ran = within(run, &step, &argv, &root, limit);
+    let waitable = watchdog * 1e9 < UNWAITABLE;
+    let limit = if waitable {
+        Duration::from_secs_f64(watchdog)
+    } else {
+        Duration::ZERO
+    };
+    let ran = within(run, &step, &argv, &root, Some(limit));
     let seconds = || elapsed(started, now());
     let (status, out) = match ran {
+        Ok(_) if !waitable => {
+            return Err(Stop::refused(
+                REJECTED,
+                text!(
+                    "attempt ",
+                    number,
+                    " cannot wait out the ",
+                    python::repr_float(watchdog),
+                    " s watchdog, which reaches 2^63 nanoseconds"
+                ),
+            ));
+        }
         Ok((Some(status), out)) => (status, out),
         Ok((None, _)) => {
             update(
@@ -265,7 +288,7 @@ fn digits_then<'a>(text: &'a str, literal: &str) -> Option<&'a str> {
 
 /// `is_digit` holds for a decimal digit of Unicode 13.0, as `\d` reads a `str` in Python 3.9.
 fn is_digit(c: char) -> bool {
-    python::digit_value(c).is_some() && !python::is_later_digit(u32::from(c))
+    crate::classes::is_digit(c) && !python::is_later_digit(u32::from(c))
 }
 
 #[cfg(test)]

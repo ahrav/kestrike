@@ -111,6 +111,10 @@ fn role() {
             format!("{name} {} cwd={here}", args.join(" ")),
         )
     };
+    let answer = object(object(Some(&answers)).get(&call));
+    if let Some(Value::Float(pause)) = answer.get("pause") {
+        thread::sleep(Duration::from_secs_f64(*pause));
+    }
     let failed = state.join("standin.failed");
     let shown = format!("{call} {args:?}");
     std::panic::set_hook(Box::new(move |info| {
@@ -122,7 +126,6 @@ fn role() {
         .open(state.join(log))
         .expect("the log opens");
     writeln!(logged, "{line}").expect("the call is logged");
-    let answer = object(object(Some(&answers)).get(&call));
     let wanted: Vec<String> = array(answer.get("args"))
         .iter()
         .map(|word| marked(&string(Some(word)), &state))
@@ -401,6 +404,7 @@ struct Replayed {
     held: Option<Held>,
     deliveries: usize,
     attempted: Option<Instant>,
+    seconds: Option<f64>,
     finished: Instant,
 }
 
@@ -411,33 +415,29 @@ struct Replayed {
 /// `logs`.
 fn replayed(row: &Object, watch: Watch) -> Replayed {
     let name = string(row.get("name"));
-    let state = State::new(&Object::new(), &[("kestrike", Vec::new())]);
-    fs::create_dir(state.path.join("attempt-starts")).expect("the starts directory is made");
-    executable(&state.path.join("kestrike"), &wrapper(&state.path));
-    let digest: String = Sha256::digest(fs::read(state.path.join("kestrike")).expect("read"))
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    let cargo = json::text(&Value::Object(object(recorded().get("cargo")).clone()));
-    fs::write(state.path.join("replay.json"), cargo).expect("the replay is written");
-    let answers = json::text(member(row, "answers").expect("the row answers its calls"));
-    fs::write(state.path.join("answers.json"), answers).expect("the answers are written");
+    let (state, digest) = arranged(row);
     let environ = state.environ(None);
     let interrupt = Interrupt::new();
-    let mut request = state.request(None);
-    request.test = Text::from(string(row.get("test")));
-    let mut run = Run::new(request, &interrupt, &environ);
+    let mut run = Run::new(request(&state, row), &interrupt, &environ);
     run.open(&Text::from(FALLBACK), host())
         .expect("the run opens");
     run.resolve().expect("the run resolves");
     let executable = build(&mut run).expect("the build names the executable");
     let chmod = row.get("chmod").map(|step| string(Some(step)));
+    let block = row.get("block").map(|file| string(Some(file)));
+    let dir = run.dir().expect("the run has a directory").to_path_buf();
     let unstartable = |step: &str| {
         if chmod.as_deref() == Some(step) {
             let mode = fs::Permissions::from_mode(0o644);
             fs::set_permissions(&executable, mode).expect("the executable's mode changes");
         }
+        if let Some(file) = &block
+            && file.starts_with(step)
+        {
+            fs::create_dir(dir.join(file)).expect("the output's name is taken");
+        }
     };
+    unstartable("list");
     unstartable("select");
     let watchdog = match row.get("watchdog") {
         Some(Value::Float(watchdog)) => *watchdog,
@@ -446,6 +446,7 @@ fn replayed(row: &Object, watch: Watch) -> Replayed {
     let marked = |text: &str| state.marked(text).replace("<sha256>", &digest);
     let steps = array(row.get("done")).len();
     let mut attempted = None;
+    let mut seconds = None;
     let held = thread::scope(|scope| {
         let watcher =
             (watch != Watch::None).then(|| scope.spawn(|| watched(&state.path, &interrupt, watch)));
@@ -479,7 +480,7 @@ fn replayed(row: &Object, watch: Watch) -> Replayed {
             let wanted = attempted_outcome(&state, &step);
             assert_eq!(outcome, wanted, "{name}: attempt {number}");
             let entry = object(array(run.record().get("attempts")).get(number - 1));
-            held_to(&name, number, entry, &step, (before, ended), &marked);
+            seconds = held_to(&name, number, entry, &step, (before, ended), &marked);
         }
         assert_eq!(artifact(&run), after, "{name}: the attempts save nothing");
         watcher.map(|watcher| {
@@ -489,7 +490,6 @@ fn replayed(row: &Object, watch: Watch) -> Replayed {
         })
     });
     let finished = Instant::now();
-    let dir = run.dir().expect("the run has a directory").to_path_buf();
     let files: Vec<String> = array(member(row, "files"))
         .iter()
         .map(|file| string(Some(file)))
@@ -522,8 +522,30 @@ fn replayed(row: &Object, watch: Watch) -> Replayed {
         held,
         deliveries,
         attempted,
+        seconds,
         finished,
     }
+}
+
+fn arranged(row: &Object) -> (State, String) {
+    let state = State::new(&Object::new(), &[("kestrike", Vec::new())]);
+    fs::create_dir(state.path.join("attempt-starts")).expect("the starts directory is made");
+    executable(&state.path.join("kestrike"), &wrapper(&state.path));
+    let digest: String = Sha256::digest(fs::read(state.path.join("kestrike")).expect("read"))
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let cargo = json::text(&Value::Object(object(recorded().get("cargo")).clone()));
+    fs::write(state.path.join("replay.json"), cargo).expect("the replay is written");
+    let answers = json::text(member(row, "answers").expect("the row answers its calls"));
+    fs::write(state.path.join("answers.json"), answers).expect("the answers are written");
+    (state, digest)
+}
+
+fn request(state: &State, row: &Object) -> kestrike_tools::test_run::Request {
+    let mut request = state.request(None);
+    request.test = Text::from(string(row.get("test")));
+    request
 }
 
 fn attempted_outcome(state: &State, step: &Object) -> Result<(), Stop> {
@@ -532,8 +554,8 @@ fn attempted_outcome(state: &State, step: &Object) -> Result<(), Stop> {
 
 /// `held_to` compares `entry` less `started` and `seconds` with the step's entry, and each clock
 /// member with the step's `clocks`: present where the script's entry held it, `started` between the
-/// case's two readings around the attempt and `seconds` in the inclusive range from zero to their
-/// difference plus 0.0005.
+/// case's two readings around the attempt, and, when both clocks are present, `seconds` at least zero
+/// and `started` plus `seconds` at most the later reading plus 0.0005. It returns `seconds`.
 fn held_to(
     name: &str,
     number: usize,
@@ -541,34 +563,37 @@ fn held_to(
     step: &Object,
     (before, ended): (f64, f64),
     marked: &dyn Fn(&str) -> String,
-) {
+) -> Option<f64> {
     let mut entry = entry.clone();
     let clocks: Vec<String> = array(step.get("clocks"))
         .iter()
         .map(|clock| string(Some(clock)))
         .collect();
-    for clock in ["started", "seconds"] {
+    let mut read = [None, None];
+    for (at, clock) in ["started", "seconds"].into_iter().enumerate() {
         let value = entry.remove(clock);
         assert_eq!(
             value.is_some(),
             clocks.iter().any(|held| held == clock),
             "{name}: attempt {number} holds {clock} where the script's entry does"
         );
-        let Some(value) = value else {
-            continue;
-        };
-        let Value::Float(value) = value else {
-            panic!("{name}: {clock} is a float, not {value:?}");
-        };
-        let (low, high) = if clock == "started" {
-            (before, ended)
-        } else {
-            (0.0, ended - before + 0.0005)
-        };
+        read[at] = value.map(|value| match value {
+            Value::Float(value) => value,
+            other => panic!("{name}: {clock} is a float, not {other:?}"),
+        });
+    }
+    let [started, seconds] = read;
+    if let Some(started) = started {
         assert!(
-            low <= value && value <= high,
-            "{name}: attempt {number}'s {clock} {value} stands between {low} and {high}"
+            before <= started && started <= ended,
+            "{name}: attempt {number}'s start {started} stands between {before} and {ended}"
         );
+        if let Some(seconds) = seconds {
+            assert!(
+                seconds >= 0.0 && started + seconds <= ended + 0.0005,
+                "{name}: attempt {number}'s {seconds} seconds end by {ended}"
+            );
+        }
     }
     let wanted = marked(&json::text(
         step.get("entry").expect("an attempt records its entry"),
@@ -578,6 +603,7 @@ fn held_to(
         wanted,
         "{name}: attempt {number}'s entry"
     );
+    seconds
 }
 
 const HANG_ROW: &str = "build_failure_crash_and_watchdog_have_distinct_codes, hang";
@@ -594,6 +620,17 @@ const OWN_CASES: [&str; 6] = [
     LISTING_ROW,
     ROOT_ROW,
 ];
+const REPLACED: [&str; 8] = [
+    "a listing that cannot start",
+    "a passing summary with a digit Unicode assigned after 13.0",
+    "a summary count of more digits than the interpreter converts",
+    "an attempt that cannot start",
+    "a watchdog above the interpreter's longest wait",
+    "a watchdog just past 2^63 nanoseconds is refused",
+    "an attempt whose output file is a directory",
+    "a listing whose output file is a directory",
+];
+const GENUINE_ROW: &str = "an_attempt_passes_only_on_the_requested_id_s_own_ok_outcome, genuine";
 
 fn attempts_in(row: &Object) -> bool {
     array(row.get("done"))
@@ -611,6 +648,11 @@ fn shared(attempts: bool) -> impl Iterator<Item = &'static Object> {
 fn each_row_stands_in_one_case() {
     let held = shared(false).count() + shared(true).count() + OWN_CASES.len();
     assert_eq!(held, rows().count());
+    let replaced: Vec<String> = rows()
+        .filter(|row| row.get("library").is_some())
+        .map(|row| string(row.get("name")))
+        .collect();
+    assert_eq!(replaced, REPLACED);
     for name in OWN_CASES {
         row_named(name);
     }
@@ -638,6 +680,11 @@ fn an_attempt_past_its_watchdog_stops_its_group_by_sigterm() {
     let held = replayed.held.expect("the watch pinned the group");
     assert!(held.leader.ended(), "the role has ended");
     assert!(ends(&held.grandchild), "the grandchild is gone or a zombie");
+    let seconds = replayed.seconds.expect("the entry holds its seconds");
+    assert!(
+        seconds >= 3.0,
+        "the entry's {seconds} seconds cover the watchdog"
+    );
     let waited = replayed.finished - replayed.attempted.expect("the row attempts");
     assert!(
         waited >= Duration::from_secs(3) && waited < Duration::from_secs(3) + GRACE,
@@ -657,6 +704,11 @@ fn a_stubborn_attempt_past_its_watchdog_is_stopped_by_sigkill() {
         replayed.state.path.join("leader.term").exists(),
         "SIGTERM reached the role while it ran"
     );
+    let seconds = replayed.seconds.expect("the entry holds its seconds");
+    assert!(
+        seconds >= 13.0,
+        "the entry's {seconds} seconds cover the grace"
+    );
     let waited = replayed.finished - replayed.attempted.expect("the row attempts");
     assert!(
         waited >= Duration::from_secs(3) + GRACE && waited < LIMIT,
@@ -665,7 +717,7 @@ fn a_stubborn_attempt_past_its_watchdog_is_stopped_by_sigkill() {
 }
 
 /// The first attempt's role exits 0 once the watch has pinned its grandchild, which sleeps on; the
-/// stop behind the leader's exit ends the grandchild before the second attempt starts.
+/// stop behind the leader's exit ends the grandchild within the case's poll of [`LIMIT`].
 #[test]
 fn a_passing_attempt_leaves_no_group_members_behind() {
     let replayed = replayed(row_named(STRAY_ROW), Watch::Stray);
@@ -700,4 +752,48 @@ fn an_interruption_during_the_listing_stops_the_listing_group() {
 #[test]
 fn the_listing_and_attempts_run_from_the_package_root() {
     replayed(row_named(ROOT_ROW), Watch::None);
+}
+
+/// The rows hold the script's behavior only while its text is the one the recorder loaded, so a
+/// change of the script fails this case until the rows are recorded again.
+#[test]
+fn the_recorded_script_is_the_script_in_the_tree() {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let script = match fs::read(top.join("scripts/reproduce-test.py")) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+        Err(error) => panic!("scripts/reproduce-test.py: {error}"),
+    };
+    let loaded = object(recorded().get("loaded"));
+    assert_eq!(
+        string(loaded.get("scripts/reproduce-test.py")),
+        kestrike_tools::red_green::tree::blob_id::<sha1::Sha1>(&script)
+    );
+}
+
+/// The 30.0-second control shows that the same run can record attempt 1 and create
+/// `attempt-1.stdout` after the watchdog fault.
+#[test]
+fn a_watchdog_that_is_no_positive_number_adds_no_entry_and_starts_nothing() {
+    let row = row_named(GENUINE_ROW);
+    let (state, _) = arranged(row);
+    let environ = state.environ(None);
+    let interrupt = Interrupt::new();
+    let mut run = Run::new(request(&state, row), &interrupt, &environ);
+    run.open(&Text::from(FALLBACK), host())
+        .expect("the run opens");
+    run.resolve().expect("the run resolves");
+    let executable = build(&mut run).expect("the build names the executable");
+    assert_eq!(select(&mut run, &executable), Ok(false));
+    let dir = run.dir().expect("the run has a directory").to_path_buf();
+    let wanted = "attempt-1: the watchdog 0.0 is no positive finite number of seconds";
+    assert_eq!(
+        attempt(&mut run, &executable, 1, false, 0.0),
+        Err(Stop::Fault(Text::from(wanted)))
+    );
+    assert_eq!(array(run.record().get("attempts")).len(), 0);
+    assert!(!dir.join("attempt-1.stdout").exists());
+    assert_eq!(attempt(&mut run, &executable, 1, false, 30.0), Ok(()));
+    assert_eq!(array(run.record().get("attempts")).len(), 1);
+    assert!(dir.join("attempt-1.stdout").exists());
 }

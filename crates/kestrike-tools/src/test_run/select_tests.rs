@@ -14,6 +14,7 @@ fn a_listed_line_counts_where_it_equals_the_wanted_line_alone() {
         ("a::b: test\r\na::b: test\r", 2),
         ("x\u{b}a::b: test\u{c}a::b: test\u{1c}", 2),
         ("x\u{85}a::b: test\u{2028}y\u{2029}a::b: test\u{1e}", 2),
+        ("a::b: test\u{1d}a::b: test\u{1d}", 2),
         (
             "a::b: test \n a::b: test\na::b: bench\na::b:test\nA::B: TEST\n",
             0,

@@ -20,6 +20,14 @@ fn the_summary_patterns_match_as_the_python_patterns_match() {
             false,
         ),
         (
+            "test result: ok. 1 passed; 0 failed; 0 ignored; \u{b2} measured; 0 filtered out;",
+            false,
+        ),
+        (
+            "test result: ok. 1 passed; 0 failed; 0 ignored; \u{ff11} measured; 0 filtered out;",
+            true,
+        ),
+        (
             "test result: ok. 1 passed; 0 failed; 0 ignored;  measured; 0 filtered out;",
             false,
         ),

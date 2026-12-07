@@ -1015,7 +1015,7 @@ fn timed_in(
 /// The 600-second sleep keeps the leader running past the 200-ms limit. On expiry, `timed` terminates
 /// and reaps the leader before returning.
 #[test]
-fn a_timed_wait_that_reaches_its_limit_expires_and_stops_the_group() {
+fn a_timed_wait_that_reaches_its_limit_expires_and_reaps_the_leader() {
     let scratch = Scratch::new("test-run-expiry");
     let mut pinned = None;
     let begun = Instant::now();
@@ -1028,7 +1028,10 @@ fn a_timed_wait_that_reaches_its_limit_expires_and_stops_the_group() {
     );
     assert!(matches!(outcome, Ok(super::Timed::Expired)), "{outcome:?}");
     assert!(begun.elapsed() >= Duration::from_millis(200));
-    assert!(begun.elapsed() < LIMIT, "SIGTERM ends the sleep at once");
+    assert!(
+        begun.elapsed() < super::GRACE,
+        "SIGTERM ends the sleep at once"
+    );
     assert!(
         pinned.expect("the hook ran").reaped(),
         "timed reaped the leader"
