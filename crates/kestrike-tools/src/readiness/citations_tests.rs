@@ -2575,9 +2575,9 @@ fn a_table_row_with_a_link_inside_a_span_that_crosses_a_cell_is_unread() {
             3,
         ),
         (
-            "a crossing span that shifts the pairing behind it",
-            format!("{THREE}| ` | ` x `{HIDDEN}` | c |\n"),
-            3,
+            "a table below a fence with an indented tag in its body",
+            format!("```\n  <b>\n```\n\n{THREE}| ` | {HIDDEN} | ` |\n"),
+            7,
         ),
         (
             "the link in the cell where the crossing span closes",
@@ -2622,12 +2622,11 @@ fn a_table_row_with_a_link_inside_a_span_that_crosses_a_cell_is_unread() {
     }
 }
 
-/// The reader accepts a line when each inline link in a span also lies in a span within its own
-/// cell, when the span contains no inline link, or when the line falls outside the rows
-/// [`table_rows`] returns. The page shows a span that holds no unescaped separator as code inside
-/// one cell. The second text's span crosses cells but contains no link, so the span scan yields no
-/// citations. For each other text, the reader cites the file its decoded text names on the stated
-/// zero-based line, with every line read.
+/// The reader accepts a table row when each code span that contains `](` preceded by an even
+/// number of backslashes stays within one cell. The reader also accepts lines outside the rows
+/// [`table_rows`] returns. The second text's span crosses cells but contains no link, so the span
+/// scan yields no citations. For each other text, the reader cites the file its decoded text or
+/// its link names on the stated zero-based line, with every line read.
 #[test]
 fn a_span_inside_one_cell_or_outside_a_table_row_is_read() {
     let nothing = || vec![(Vec::new(), Citations::default())];
@@ -2649,8 +2648,13 @@ fn a_span_inside_one_cell_or_outside_a_table_row_is_read() {
             credited(2),
         ),
         (
-            "a span of one cell inside a crossing span",
-            format!("{THREE}| ` | ``{HIDDEN}`` | ` |\n"),
+            "a code span in one cell and a link in another",
+            format!("{THREE}| `cmd` | [r](../../../scripts/missing.py) | c |\n"),
+            credited(2),
+        ),
+        (
+            "a link in a span of one cell behind a crossing span that shifts its pairing",
+            format!("{THREE}| ` | ` x `{HIDDEN}` | c |\n"),
             credited(2),
         ),
         (

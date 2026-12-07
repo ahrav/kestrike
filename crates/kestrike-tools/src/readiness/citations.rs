@@ -414,8 +414,8 @@ thread_local! {
 /// block, whose lines the page reads as text; a line of either kind of block in a run of nonblank
 /// lines below a line led by `<` after at most three spaces, provided that earlier line lies
 /// outside both kinds of block and its `<` does not start `<!--`, where the page can read an HTML
-/// block that a blank line ends; and a line that starts at its first byte inside a block whose
-/// fence run or `<` stands behind spaces, where the page can end a list item and its block.
+/// block that a blank line ends; and a nonblank line with no leading space in a run of coded lines
+/// whose first line has a leading space, where the page can end a list item and its block.
 fn table_rows(content: &str) -> BTreeSet<usize> {
     #[cfg(test)]
     counted(&TABLE_SCANS, 1);
@@ -428,9 +428,10 @@ fn table_rows(content: &str) -> BTreeSet<usize> {
     // start of input or after a line containing only spaces and tabs.
     let (mut header, mut blank): (Option<&str>, bool) = (None, true);
     // An uncoded line sets `html` when `<` follows zero to three leading spaces, except when
-    // `<!--` starts there. A blank line clears `html`. `inset` is true inside a block whose fence
-    // run or `<` stands behind spaces.
-    let (mut html, mut inset) = (false, false);
+    // `<!--` starts there. A blank line clears `html`. `inset` is true from an indented line that
+    // starts a run of coded lines through the last line of that run. The run can begin on the
+    // first input line.
+    let (mut html, mut inset, mut inside) = (false, false, false);
     for (at, line, block) in blocked(content) {
         let lead = line.trim_start_matches(' ');
         let indented = lead.len() < line.len();
@@ -446,7 +447,8 @@ fn table_rows(content: &str) -> BTreeSet<usize> {
             break;
         }
         raw = closer.filter(|closer| !closer.is_match(line));
-        inset = coded && (inset || indented && (RUN.is_match(line) || lead.starts_with('<')));
+        inset = coded && if inside { inset } else { indented };
+        inside = coded;
         let led = line.len() - lead.len() <= 3 && lead.starts_with('<');
         html = !empty && (html || !coded && led && !lead.starts_with("<!--"));
         let plain = !coded && !BLOCK.is_match(line);
@@ -474,48 +476,27 @@ fn table_rows(content: &str) -> BTreeSet<usize> {
 }
 
 /// `crossed` returns whether line `at` of `content`, whose text is `line`, is a row of a table
-/// ([`table_rows`]) with an inline link that the span scan reads as code and the page reads as a
-/// link: a `]` directly followed by `(`, behind an even count of backslashes, that stands inside a
-/// span [`spans`] gives for the line and outside every span it gives for the link's own cell. A
-/// cell ends at a `|` with no backslash directly ahead of it. The page splits a table's row into
-/// its cells ahead of the code spans, so it pairs the backtick runs of each cell by themselves.
-/// `rows` holds the rows of `content` after the first scan; subsequent calls reuse the cached set.
+/// ([`table_rows`]) on which a single span from [`spans`] contains both of these markers: a `|`
+/// with no backslash directly ahead of it, and a `]` directly followed by `(` behind an even count
+/// of backslashes. The page splits a table's row into its cells ahead of the code spans, so the
+/// backtick runs fall in separate cells and can expose link syntax. `rows` holds the rows of
+/// `content` after the first scan; subsequent calls reuse the cached set.
 fn crossed(line: &str, at: usize, content: &str, rows: &mut Option<BTreeSet<usize>>) -> bool {
-    if !(line.contains('`') && line.contains('|') && line.contains("](")) {
-        return false;
-    }
-    let within = |spans: &[Range<usize>], at: usize| {
-        let next = spans.partition_point(|span| span.end <= at);
-        spans.get(next).is_some_and(|span| span.start <= at)
-    };
-    let whole = spans(line);
-    let links: Vec<usize> = line
-        .match_indices("](")
-        .map(|(at, _)| at)
-        .filter(|&at| {
-            let ahead = line[..at].bytes().rev();
-            ahead.take_while(|&byte| byte == b'\\').count() % 2 == 0 && within(&whole, at)
+    line.contains('`')
+        && line.contains('|')
+        && line.contains("](")
+        && spans(line).into_iter().any(|span| {
+            let code = &line[span];
+            let even = |at: usize| {
+                let ahead = code[..at].bytes().rev();
+                ahead.take_while(|&byte| byte == b'\\').count() % 2 == 0
+            };
+            unescaped(code, "|").next().is_some()
+                && code.match_indices("](").any(|(at, _)| even(at))
         })
-        .collect();
-    if links.is_empty()
-        || !rows
+        && rows
             .get_or_insert_with(|| table_rows(content))
             .contains(&at)
-    {
-        return false;
-    }
-    let (mut from, mut link) = (0, 0);
-    for end in unescaped(line, "|").chain([line.len()]) {
-        let own = spans(&line[from..end]);
-        while let Some(&at) = links.get(link).filter(|&&at| at < end) {
-            if !within(&own, at - from) {
-                return true;
-            }
-            link += 1;
-        }
-        from = end + 1;
-    }
-    false
 }
 
 /// `escaped` writes each character of `target` from U+0000 to U+0020 as a percent escape of two
@@ -1046,8 +1027,8 @@ fn suffixed(listed: &[Text], normal: &str, rest: &[&str], ats: Range<usize>) -> 
 /// sorted. `shared` holds the citations that name more than one production source, `unread` the
 /// one-based numbers of lines that name a source file outside plain text, hold a link whose
 /// destination [`rendered_source`] resolves otherwise than [`linked_source`], or are rows of a table
-/// with an inline link that stands inside a code span of the line and outside the code spans of its
-/// own cell ([`crossed`]), `unplaced` the
+/// where one code span contains both a cell separator and `](` preceded by an even number of
+/// backslashes ([`crossed`]), `unplaced` the
 /// refusal messages from [`production`], and `links` the local link paths that name no tracked file.
 /// Each list is sorted.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -1247,8 +1228,8 @@ fn built(
 /// normalized path into `links`. `reading` passes each entry of `held` to [`named_sources`]. A line
 /// with a link whose destination [`rendered_source`] resolves otherwise than [`linked_source`]
 /// gives no citation and no link, and its one-based number goes to `unread`. So does a row of a
-/// table with an inline link inside a code span of the line and outside the code spans of its own
-/// cell ([`crossed`]).
+/// table on which one code span holds a cell separator and `](` preceded by an even number of
+/// backslashes ([`crossed`]).
 /// A fence run enables fence handling; `<!--` or an inset fence run disables it. On a visible line
 /// containing `<`, fence handling requires [`tagged`] to accept the text left after removing code
 /// spans. `source_citations` checks both the written and decoded forms of fenced lines. Every other
@@ -1427,7 +1408,7 @@ fn reading<'a>(
                 None => !(stripped.contains("]:") || unopened(line)),
             }
         {
-            // A row of a table with an inline link that the span scan alone reads as code is unread.
+            // A row of a table with an inline link inside a code span that crosses a cell is unread.
             if crossed(line, at, content, &mut rows) {
                 unread.insert(at + 1);
                 continue;
