@@ -249,6 +249,16 @@ fn an_integration_target_counts_by_its_name_and_the_kind_test() {
             "build: line 1 of build.stdout names a kind that is no list, text or object"
         )))
     );
+    for near in [
+        "store",
+        "store_history_2",
+        "a_store_history",
+        "store-history",
+        "Store_History",
+    ] {
+        let missed = named(&Text::from(line(near, r#"["test"]"#)), &target);
+        assert_eq!(missed, Ok(vec![]), "{near}");
+    }
     let other = |kind: &str| named(&Text::from(line("other_suite", kind)), &target);
     assert_eq!(other(r#"["test"]"#), Ok(vec![]));
     assert_eq!(other("5"), Ok(vec![]));
@@ -307,4 +317,53 @@ fn a_package_name_that_holds_a_surrogate_is_a_fault_ahead_of_the_target() {
             )))
         );
     }
+}
+
+#[test]
+fn the_recorded_command_holds_the_names_texts_where_their_bytes_spell_a_utf_8_sequence() {
+    let scratch = Scratch::new("test-run-build-command");
+    let empty = scratch.0.join("empty");
+    fs::create_dir(&empty).expect("the directory is made");
+    let environ: Environ = vec![(OsString::from("PATH"), empty.into_os_string())];
+    let interrupt = Interrupt::new();
+    let cargo = scratch.0.join("cargo");
+    script(&cargo, "#!/bin/sh\nexit 0\n");
+    let name = Text::from_code_points([0xdcc3, 0xdca9]).expect("surrogates are code points");
+    let request = Request {
+        test: Text::from("a::b"),
+        package: name.clone(),
+        cargo: cargo.into_os_string(),
+        artifacts: scratch.0.join("artifacts"),
+        run_id: Some(Text::from("command")),
+        lane: "lane".to_owned(),
+    };
+    let reproduction = Reproduction {
+        target: name.clone(),
+        attempts: 1u64.into(),
+        watchdog: 30.0,
+        release: false,
+    };
+    let mut run = Run::reproducing(request, reproduction, &interrupt, &environ);
+    let host = Host {
+        uname: Text::from("uname"),
+        cpu: Text::from("cpu"),
+    };
+    run.open(&Text::from("fallback"), host)
+        .expect("the run opens");
+    let argv = command(&run).expect("the names encode");
+    assert_eq!(argv[3].as_encoded_bytes(), b"\xc3\xa9");
+    assert_eq!(argv[5].as_encoded_bytes(), b"\xc3\xa9");
+    assert!(matches!(
+        build(&mut run),
+        Err(Stop::Refused { code: 2, .. })
+    ));
+    let Some(Value::Object(entry)) = run.record().get("build") else {
+        panic!("the record holds the build");
+    };
+    let Some(Value::Array(words)) = entry.get("command") else {
+        panic!("the build holds its command");
+    };
+    assert_eq!(words[3], Value::String(name.clone()));
+    assert_eq!(words[5], Value::String(name));
+    assert_eq!(words.len(), 8);
 }

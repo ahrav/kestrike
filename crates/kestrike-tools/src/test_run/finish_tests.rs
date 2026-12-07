@@ -133,10 +133,7 @@ fn a_run_ended_ahead_of_open_saves_nothing_and_writes_the_message_alone() {
     assert_eq!((exit, writes), (4, vec![("out", line(refused))]));
     assert_eq!(unopened.dir(), None);
     assert!(!scratch.0.join("artifacts").exists(), "nothing is saved");
-    assert_eq!(
-        unopened.record().get("exit"),
-        Some(&Value::Integer(4u64.into()))
-    );
+    assert_eq!(ending(&unopened), (Value::Integer(4u64.into()), refused));
     let mut control = opened(&scratch.0, "control", &interrupt, &environ);
     let (exit, writes) = finished(&mut control, 4, refused);
     assert_eq!(exit, 4);
@@ -351,6 +348,13 @@ fn a_second_finish_saves_the_record_and_writes_the_lines_again() {
     let environ = empty_path(&scratch.0);
     let mut run = opened(&scratch.0, "twice", &interrupt, &environ);
     let (first, _) = finished(&mut run, 1, "reproduced: reproduced on attempt 1");
+    assert_eq!(
+        ending(&run),
+        (
+            Value::Integer(1u64.into()),
+            "reproduced: reproduced on attempt 1"
+        )
+    );
     let earlier = saved(&run);
     let (second, writes) = finished(&mut run, 5, "interruption: interrupted by signal 2");
     assert_eq!((first, second), (1, 5));
@@ -361,6 +365,85 @@ fn a_second_finish_saves_the_record_and_writes_the_lines_again() {
             ("out", line("interruption: interrupted by signal 2"))
         ]
     );
+    assert_eq!(
+        ending(&run),
+        (
+            Value::Integer(5u64.into()),
+            "interruption: interrupted by signal 2"
+        )
+    );
     assert_ne!(saved(&run), earlier);
     assert_eq!(saved(&run), Some(record(&run)));
+}
+
+fn ending<'a>(run: &'a Run<'_>) -> (Value, &'a str) {
+    let exit = run.record().get("exit").cloned().expect("the exit stands");
+    let Some(Value::String(result)) = run.record().get("result") else {
+        panic!("the result is a text");
+    };
+    (
+        exit,
+        result.to_str().expect("the result holds no surrogate"),
+    )
+}
+
+struct Snapshot {
+    path: std::path::PathBuf,
+    seen: Option<Vec<u8>>,
+}
+
+impl Write for Snapshot {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if self.seen.is_none() {
+            self.seen = Some(fs::read(&self.path).expect("the record reads"));
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn the_record_holds_the_ending_when_the_first_byte_of_the_announcement_is_written() {
+    let scratch = Scratch::new("test-run-finish-snapshot");
+    let interrupt = Interrupt::new();
+    let environ = empty_path(&scratch.0);
+    let mut run = opened(&scratch.0, "snapshot", &interrupt, &environ);
+    let opened = saved(&run);
+    let mut err = Snapshot {
+        path: run.dir().expect("opened").join("artifact.json"),
+        seen: None,
+    };
+    let mut out = Vec::new();
+    let exit = finish(&mut run, 4, &Text::from(MESSAGE), &mut out, &mut err);
+    assert_eq!((exit, out), (4, line(MESSAGE)));
+    assert_eq!(ending(&run), (Value::Integer(4u64.into()), MESSAGE));
+    assert_eq!(err.seen, Some(record(&run)));
+    assert_ne!(err.seen, opened);
+}
+
+#[test]
+fn a_path_byte_outside_utf_8_is_escaped_on_err_and_a_control_character_stands_on_out() {
+    use std::os::unix::ffi::OsStrExt;
+    let scratch = Scratch::new("test-run-finish-bytes");
+    let interrupt = Interrupt::new();
+    let environ = empty_path(&scratch.0);
+    let mut request = request(&scratch.0, "bytes");
+    request.artifacts = scratch.0.join(std::ffi::OsStr::from_bytes(b"art\xff"));
+    let mut run = Run::new(request, &interrupt, &environ);
+    let host = Host {
+        uname: Text::from("uname"),
+        cpu: Text::from("cpu"),
+    };
+    run.open(&Text::from("fallback"), host)
+        .expect("the run opens");
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let exit = finish(&mut run, 4, &Text::from("a\tb\u{1b}c"), &mut out, &mut err);
+    let mut announced = b"artifact: ".to_vec();
+    announced.extend_from_slice(scratch.0.as_os_str().as_bytes());
+    announced.extend_from_slice(b"/art\\udcff/bytes-1-lane/artifact.json\n");
+    assert_eq!((exit, out), (4, b"a\tb\x1bc\n".to_vec()));
+    assert_eq!(err, announced);
 }

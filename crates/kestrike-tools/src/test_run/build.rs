@@ -30,7 +30,7 @@ use crate::text::{Text, text};
 /// A nonzero status yields `the build exited <status>` ([`BUILD_FAILURE`]) before `build` saves the
 /// record. If the output names zero or multiple executables, or the sole path fails the regular-file
 /// check, `build` returns `the build named <n> executables for <target>: <list>` ([`REJECTED`]). A
-/// package or target name that holds a surrogate, a
+/// package or target name that holds a surrogate outside U+DC80 to U+DCFF, a
 /// non-object JSON value on an output line, a non-object `target` or `profile`, a `kind` of another
 /// type, a sole non-string `executable`, a Cargo process that cannot start, a failed read and a failed
 /// save are faults. When [`json::try_parse`] cannot reserve memory for a line of `build.stdout`,
@@ -40,14 +40,17 @@ use crate::text::{Text, text};
 pub fn build(run: &mut Run<'_>) -> Result<PathBuf, Stop> {
     let argv = command(run)?;
     let (status, out) = exited(run, "build", &argv)?;
+    // `build` records the package at index 3 and the `--test` target at index 5 as the run's
+    // texts: decoding their encoded bytes would join two surrogates that spell a UTF-8 sequence.
+    let mut shown: Vec<Text> = argv.iter().map(|word| Text::from_os(word)).collect();
+    shown[3] = run.request().package.clone();
+    if *run.target() != "lib" {
+        shown[5] = run.target().clone();
+    }
     let mut entry = Object::new();
     entry.insert(
         "command",
-        Value::Array(
-            argv.iter()
-                .map(|word| Value::String(Text::from_os(word)))
-                .collect(),
-        ),
+        Value::Array(shown.into_iter().map(Value::String).collect()),
     );
     entry.insert("exit", Value::Integer(integer(status)));
     run.record_mut().insert("build", Value::Object(entry));

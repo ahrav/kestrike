@@ -1,6 +1,8 @@
 //! Each run uses a directory under the caller's artifacts directory, in which the probes of
 //! the tree and the toolchain, `cargo metadata` and the build of the target's test executable run as
-//! supervised children, and `artifact.json` holds the record.
+//! supervised children, and `artifact.json` holds the record. [`Run::new`] makes a run of the library
+//! target at the dev profile, [`Run::reproducing`] a run of the caller's target and profile, and
+//! [`finish()`] ends either with its code and verdict.
 //!
 //! Each child leads its own session and writes stdout and stderr to separate files in the run directory.
 //! [`supervise()`] checks the caller's

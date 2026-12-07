@@ -42,7 +42,10 @@ const ENVIRONMENT: [&str; 21] = [
 const ISOLATION: &str =
     "one test by exact ID in one executable, attempts run serially in fresh processes";
 
-/// [`release_units`] sets `CARGO_PROFILE_RELEASE_CODEGEN_UNITS` to this value.
+/// Release runs use the codegen-unit count that `LIBRARY_TEST_UNITS` in `scripts/rust-lane.sh` gives
+/// the loom lane's release build of the library test target. [`release_units`] sets
+/// `CARGO_PROFILE_RELEASE_CODEGEN_UNITS` to this value, and [`Run::open`] checks a release run's
+/// first value of that variable against it.
 pub const LIBRARY_TEST_UNITS: &str = "16";
 
 const UNITS: &str = "CARGO_PROFILE_RELEASE_CODEGEN_UNITS";
@@ -98,18 +101,13 @@ pub struct Run<'a> {
 }
 
 impl<'a> Run<'a> {
+    /// `new` records the target `lib`, one requested attempt, a `null` watchdog and no release build,
+    /// so [`build`](super::build()) builds the library target's test executable at the dev profile.
+    /// [`Run::reproducing`] takes a caller's four values.
     pub fn new(request: Request, interrupt: &'a Interrupt, environ: &'a Environ) -> Self {
         let target = Text::from("lib");
         let attempts = 1u64.into();
-        Self::made(
-            request,
-            target,
-            attempts,
-            Value::Null,
-            false,
-            interrupt,
-            environ,
-        )
+        Self::recording(request, target, attempts, None, false, interrupt, environ)
     }
 
     /// `reproducing` records the four values of `reproduction` as given. A release
@@ -128,17 +126,17 @@ impl<'a> Run<'a> {
             watchdog,
             release,
         } = reproduction;
-        let watchdog = Value::Float(watchdog);
-        Self::made(
+        let watchdog = Some(watchdog);
+        Self::recording(
             request, target, attempts, watchdog, release, interrupt, environ,
         )
     }
 
-    fn made(
+    fn recording(
         request: Request,
         target: Text,
         attempts: Integer,
-        watchdog: Value,
+        watchdog: Option<f64>,
         release: bool,
         interrupt: &'a Interrupt,
         environ: &'a Environ,
@@ -149,7 +147,10 @@ impl<'a> Run<'a> {
         record.insert("target", Value::String(target.clone()));
         record.insert("isolation", string(ISOLATION));
         record.insert("attempts_requested", Value::Integer(attempts));
-        record.insert("watchdog_seconds", watchdog);
+        record.insert(
+            "watchdog_seconds",
+            watchdog.map_or(Value::Null, Value::Float),
+        );
         record.insert("release", Value::Bool(release));
         record.insert("attempts", Value::Array(Vec::new()));
         record.insert("result", Value::Null);

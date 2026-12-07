@@ -1,3 +1,6 @@
+//! After saving the record with its `result` and `exit`, [`finish`] announces the `artifact.json` path on
+//! `err` before writing the verdict to `out`, so a reader of the announcement finds the saved ending.
+
 use std::io::{self, Write};
 
 use super::build::integer;
@@ -23,6 +26,11 @@ pub const STREAM_FAILED: i32 = 120;
 ///
 /// `finish` returns [`STREAM_FAILED`] where a write or a flush fails. If writing or flushing `err`
 /// fails, `finish` returns before writing to `out`. A second call saves and writes again.
+///
+/// `finish` proceeds regardless of the run's [`Interrupt`](crate::process::Interrupt) state and leaves
+/// every signal disposition as the caller set it. The save's write past the soft file size limit returns
+/// `EFBIG` when the caller ignores or catches SIGXFSZ. `finish` returns [`REJECTED`] if it writes and
+/// flushes the rejection line, or [`STREAM_FAILED`] if either operation fails.
 pub fn finish(
     run: &mut Run<'_>,
     code: i32,
