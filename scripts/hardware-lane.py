@@ -1076,8 +1076,11 @@ class Lane:
         next sweep and the FIS campaign refuse the host from the moment of the kill, whatever ends this supervisor
         or the runner afterwards, until an operator contains the host and removes the marker or a reboot ends the
         process hazard. A case whose group already ended gets no kill and no marker; a kill whose marker could not
-        be written is withheld and the case closed as on a lane signal, since nothing would guard the host. Once the
-        SIGKILL is sent the marker stays, whatever the leader's exit status, since any member may have taken it."""
+        be written is withheld and the case closed as on a lane signal, since nothing would guard the host. A lane
+        signal that stands once the marker is down withholds the kill too: the marker goes, and the case is closed as
+        the poll's look at the signal closes it. The lane looks once there, so a signal behind that look meets the kill.
+        Once the SIGKILL is sent the marker stays, whatever the leader's exit status, since any member may have taken
+        it."""
         if process.poll() is not None and not group_alive(process.pid):
             return process.returncode
         marker = Path(self.args.custody) / f"killed-{self.args.episode}.json"
@@ -1089,6 +1092,14 @@ class Lane:
             self.fail(f"{case['id']} was not killed: its kill marker could not be written under {self.args.custody}: "
                       f"{error}")
             entry["stop"] = "kill withheld: its marker could not be written"
+            return self.close(case, entry, process)
+        # The poll looked at the signal ahead of its kill check, and the marker's write may have waited on the custody
+        # directory. A signal that came since asks for a close, as at the poll's look, and a case that takes no
+        # SIGKILL leaves the marker nothing to guard.
+        if self.terminated is not None:
+            with contextlib.suppress(OSError):
+                marker.unlink()
+            entry["stop"] = f"lane signal {self.terminated}"
             return self.close(case, entry, process)
         try:
             os.killpg(process.pid, signal.SIGKILL)
