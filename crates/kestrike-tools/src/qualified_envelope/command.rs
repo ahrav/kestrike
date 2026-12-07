@@ -299,3 +299,7 @@ pub fn command(
     }
     0
 }
+
+#[cfg(test)]
+#[path = "command_tests.rs"]
+mod tests;
