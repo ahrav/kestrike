@@ -987,8 +987,7 @@ fn the_observer_refuses_a_special_file_and_a_root_link_out_of_the_top() {
         .create(&evidence)
         .expect("the evidence is made");
     assert_eq!(listing(&evidence, &top), Value::Object(Object::new()));
-    let socket = std::os::unix::net::UnixListener::bind(evidence.join("s"));
-    let _socket = socket.expect("the socket is made");
+    crate::genmc::case::tests::socket_at(&evidence.join("s"));
     let observed = std::panic::catch_unwind(|| listing(&evidence, &top));
     assert!(observed.is_err(), "a socket in the evidence is refused");
     let outside = Scratch::new("genmc-identity-outside");
