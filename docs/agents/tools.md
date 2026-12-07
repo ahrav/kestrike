@@ -923,11 +923,10 @@ with `#!` and a word follows that does not open with `[`, so the first line `#![
 starts none. The program's name is the last component of that word. Behind `env` it is the last
 component of the first later word that is no option, no operand of `-u`, `-C`, `-P`, `--unset` or
 `--chdir`, which each take the next word, and no assignment, a word that holds `=`; a text joined to
-`-S` or to `--split-string=`, as in `-Spython3`, is read as a word of its own. From that option on
-the tool takes one pair of matching quotes off a word, as `env` does in the option's text, so
-`-S 'python3' -I` names `python3`; `-S 'python3 -I'` names a program `python3 -I`, which `env` does
-not find, and is no Python first line. The tool reads no escape of `env` and no `${NAME}` in that
-text, so a first line that reaches a Python interpreter through either passes.
+`-S` or to `--split-string=`, as in `-Sbash`, is read as a word of its own, and from that option on
+the tool drops one pair of matching quotes around a word. The program's name decides whether the file
+is a shell file and whether the tool counts its lines. The third rule below decides a Python first
+line by the line's letters.
 
 - **A new shell file.** A shell file is a path whose name ends in `.sh`, or a regular file whose first
   line starts `sh`, `bash`, `dash`, `ash`, `zsh`, `ksh`, `mksh`, `csh`, `tcsh` or `fish`. A commit fails
@@ -951,11 +950,14 @@ text, so a first line that reaches a Python interpreter through either passes.
   `setup-python`, `python3-devel`, `python_lines`, `.python-version`, `python.org`), another spelling
   (`Python`, `pypy3`), and an interpreter that the line reaches by another name: a variable assigned
   elsewhere, or a program whose own first line names Python, which the next rule holds.
-- **A first line that names a Python interpreter.** A commit fails for a path that does not end in
-  `.py` and whose first line starts `python`, alone or followed by digits and dots, at the commit and
-  not at its first parent: a file the commit adds, and a file that gains that line. No entry of the
-  exceptions file lifts this fault. A file whose first line named a Python interpreter at the first
-  parent changes under the rule above alone.
+- **A first line that names a Python interpreter.** A first line names one where it starts a program
+  and holds the letters `python`, in any case, anywhere behind `#!`: in the program's path, in an
+  operand or an assignment of `env`, inside quotes, or joined to an option. `#!/opt/pythonista/bin/tool`
+  names one as well. A commit fails for a path that does not end in `.py` and whose first line names
+  one at the commit and not at its first parent: a file the commit adds, and a file that gains that
+  line. No entry of the exceptions file lifts this fault. A file whose first line named a Python
+  interpreter at the first parent changes under the rule above alone. An interpreter that a first
+  line starts under a name without those letters passes.
 
 The tool reads no line of a file outside these classes, and a new helper written into a shell file of
 the first parent passes it; that stays the reviewer's.

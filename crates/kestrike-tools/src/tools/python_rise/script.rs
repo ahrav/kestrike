@@ -11,7 +11,8 @@ const SHELLS: [&[u8]; 10] = [
 pub struct Kind {
     /// The path ends in `.sh`, or the first line opens with `#!` and starts a shell.
     pub shell: bool,
-    /// The first line opens with `#!` and names a Python interpreter.
+    /// The first line starts with `#!` and contains `python` in any ASCII case, except when the
+    /// first word after `#!` begins with `[`.
     pub python: bool,
     /// The count of lines that [`starts`] takes, in a file whose path ends in `.sh`, whose path
     /// stands under `.github/` and ends in `.yml` or `.yaml`, or whose first line opens with
@@ -19,14 +20,13 @@ pub struct Kind {
     pub starts: u64,
 }
 
-/// `python` tells whether `name` is `python` alone or followed by digits and dots, as `python3`
-/// and `python3.12`.
-fn python(name: &[u8]) -> bool {
-    let version = |rest: &[u8]| {
-        rest.iter()
-            .all(|byte| byte.is_ascii_digit() || *byte == b'.')
-    };
-    name.strip_prefix(b"python").is_some_and(version)
+/// `python` tells whether the first line `first` starts with `#!` and contains `python` in any
+/// ASCII case. It searches all bytes after `#!`, the first word included, and rejects a first
+/// word beginning with `[`, as a Rust attribute has.
+fn python(first: &[u8]) -> bool {
+    let letters = |held: &[u8]| held.eq_ignore_ascii_case(b"python");
+    let rest = first.strip_prefix(b"#!").unwrap_or_default();
+    !rest.trim_ascii_start().starts_with(b"[") && rest.windows(6).any(letters)
 }
 
 /// `interpreter` returns the name of the program that the first line `first` starts: the last
@@ -35,9 +35,8 @@ fn python(name: &[u8]) -> bool {
 /// and `--chdir` consume the next word. `interpreter` reads text joined to `-S` or to
 /// `--split-string=` as a word of its own, so `-Spython3` names `python3` and `-SFOO=bar` is an
 /// assignment. From that option on it strips one pair of matching quotes around a word, so
-/// `-S 'python3'` names `python3`. A first line with no
-/// word behind `#!`, or whose first word opens with `[` as a Rust attribute does, starts no
-/// program.
+/// `-S 'bash'` names `bash`. A first line with no word behind `#!`, or whose first word opens
+/// with `[` as a Rust attribute does, starts no program.
 fn interpreter(first: &[u8]) -> Option<&[u8]> {
     let words = first.strip_prefix(b"#!")?.split(u8::is_ascii_whitespace);
     let mut words = words.filter(|word| !word.is_empty()).peekable();
@@ -116,7 +115,7 @@ pub fn kind(path: &[u8], held: Option<&[u8]>) -> Kind {
         .filter(|line| counted && starts(line));
     Kind {
         shell: path.ends_with(b".sh") || name.is_some_and(|name| SHELLS.contains(&name)),
-        python: name.is_some_and(python),
+        python: python(first),
         starts: u64::try_from(count.count()).unwrap_or(u64::MAX),
     }
 }

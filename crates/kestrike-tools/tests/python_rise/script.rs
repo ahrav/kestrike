@@ -148,10 +148,8 @@ fn a_file_s_kind_is_read_from_its_path_and_its_first_line() {
             python,
         ),
         ("tools/run", "#!/usr/bin/env -S-i bash\n", shell),
-        ("tools/run", "#!/usr/bin/env -SFOO=python3 ruby\n", none),
         ("tools/run", "#!/usr/bin/env -S/usr/bin/python3\n", python),
-        // `env` splits the `-S` or `--split-string` operand into words. Matching quotes group
-        // text into one word, and `env` strips them, so `'python3'` names `python3`.
+        // The letters `python` anywhere behind `#!` name a Python interpreter, in any case.
         ("tools/run", "#!/usr/bin/env -S python3 -I\n", python),
         (
             "tools/run",
@@ -159,32 +157,34 @@ fn a_file_s_kind_is_read_from_its_path_and_its_first_line() {
             python,
         ),
         ("tools/run", "#!/usr/bin/env -S 'python3' -I\n", python),
-        ("tools/run", "#!/usr/bin/env -S'python3' -I\n", python),
+        ("tools/run", "#!/usr/bin/env -S 'python3 -I'\n", python),
         (
             "tools/run",
-            "#!/usr/bin/env -S \"/usr/bin/python3\" -I\n",
+            "#!/usr/bin/env --split-string='python3 -I'\n",
             python,
         ),
+        ("tools/run", "#!/usr/bin/env -S FOO='a b' python3\n", python),
+        ("tools/run", "#!/usr/bin/env -S python'3'\n", python),
+        ("tools/run", "#!/usr/bin/env -iSpython3\n", python),
+        ("tools/run", "#!/usr/bin/env 'python3'\n", python),
+        ("tools/run", "#!/usr/bin/env -SFOO=python3 ruby\n", python),
+        ("tools/run", "#!/usr/bin/env -u python3 ruby\n", python),
+        ("tools/run", "#!/opt/python3/bin/ruby\n", python),
+        ("tools/run", "#!/usr/bin/Python3\n", python),
+        ("tools/run", "#!/usr/bin/env -S PyThOn\n", python),
+        // Refused by design: the letters stand in the program's path.
+        ("tools/run", "#!/opt/pythonista/bin/tool\n", python),
+        ("tools/run", "#!/usr/bin/env -S 'pyth on3'\n", none),
         (
             "tools/run",
             "#!/usr/bin/env --split-string='bash' -e\n",
             shell,
         ),
-        // The quoted text `python3 -I` is one word, a program name with a space in it.
-        ("tools/run", "#!/usr/bin/env -S 'python3 -I'\n", none),
-        (
-            "tools/run",
-            "#!/usr/bin/env --split-string='python3 -I'\n",
-            none,
-        ),
-        // Outside a split-string operand the quotes are part of the program's name.
-        ("tools/run", "#!/usr/bin/env 'python3'\n", none),
         ("tools/run", "#!/usr/bin/env --split-string=\n", none),
         ("tools/run", "#!/usr/bin/env -S -C /tmp bash\n", shell),
         ("tools/run", "#!/usr/bin/env -u ENV sh\n", shell),
         ("tools/run", "#!/usr/bin/env --chdir /tmp dash\n", shell),
         ("tools/run", "#!/usr/bin/env -Sbash -e\n", shell),
-        ("tools/run", "#!/usr/bin/env -u python3 ruby\n", none),
         ("tools/run", "#!/usr/bin/env -C sh perl\n", none),
         ("tools/run", "#!/usr/bin/env -u\n", none),
         ("tools/run", "#!/usr/bin/env -S\n", none),
@@ -203,11 +203,15 @@ fn a_file_s_kind_is_read_from_its_path_and_its_first_line() {
         ),
         (
             "src/lib.rs",
+            "#![cfg(feature = \"python\")]\nconst A: u8 = 0;\n",
+            none,
+        ),
+        (
+            "src/lib.rs",
             "#! [allow(dead_code)]\nconst A: &str = \"python3 a.py\";\n",
             none,
         ),
         ("tools/run", "#!/usr/bin/env ruby\n", none),
-        ("tools/run", "#!/opt/python3/bin/ruby\n", none),
         ("tools/run", "#!/bin/shell\n", none),
         ("tools/run", "\n#!/bin/sh\npython3 a.py\n", none),
         ("tools/run", " #!/bin/sh\n", none),
