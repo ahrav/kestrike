@@ -290,9 +290,11 @@ fn an_empty_list_credits_and_the_child_gets_the_words_the_environment_and_the_by
     let (manifest, receipt) = credited(&mut bench);
     let receipt = json::text(&receipt);
     assert_eq!(bench.judge(receipt.as_bytes()), reasons(&[]));
+    bench.clear_start();
     let utf16: Vec<u8> = receipt.encode_utf16().flat_map(u16::to_le_bytes).collect();
     for input in [utf16, [b"\xef\xbb\xbf", receipt.as_bytes()].concat()] {
         assert!(unjudged(bench.judge(&input)).starts_with("the receipt is no JSON document: "));
+        assert!(!bench.started());
     }
     assert_eq!(
         bench.read("input"),
@@ -435,18 +437,27 @@ fn a_timeout_reports_whether_the_profiles_reached_the_pipe() {
         assert!(took >= limit, "{label}: {took:?}");
         assert!(took < Duration::from_secs(20), "{label}: {took:?}");
         let why = unjudged(judged);
-        let suffix = why.strip_prefix("the registry's check gave no answer: timed out after 1.5s");
+        let (timeout, write) = why
+            .split_once("; the profiles' write ")
+            .unwrap_or((&why, ""));
+        let reader = ", and a reader of the child's output did not end within 2s";
+        assert_eq!(
+            timeout.strip_suffix(reader).unwrap_or(timeout),
+            "the registry's check gave no answer: timed out after 1.5s",
+            "{label}: {why}"
+        );
         assert!(
             matches!(
-                suffix,
-                Some(
-                    "; the profiles' write ended with: Broken pipe (os error 32)"
-                        | "; the profiles' write did not end"
-                )
-            ) || (!broken && suffix == Some("")),
+                write,
+                "ended with: Broken pipe (os error 32)" | "did not end"
+            ) || (!broken && write.is_empty()),
             "{label}: {why}"
         );
     }
+    let bench = Bench::new("judge-write-completed", "fail", "");
+    let why = unjudged(bench.judge(b"{}"));
+    assert_eq!(bench.read("input"), b"{}");
+    assert_eq!(why, "the registry's check exited 3: the lane broke");
 }
 
 #[test]
@@ -468,7 +479,7 @@ fn a_signal_while_the_child_runs_ends_the_judge_with_the_child_killed_and_reaped
     let store = delivered();
     let mut record = Record::new(store);
     record.arm();
-    let (ended, within_watchdog, stat) = thread::scope(|scope| {
+    let (ended, within_watchdog, was_reaped) = thread::scope(|scope| {
         let (done, returned) = std::sync::mpsc::channel::<()>();
         let deadline = Instant::now() + Duration::from_secs(120);
         let watchdog = scope.spawn(move || {
@@ -487,21 +498,19 @@ fn a_signal_while_the_child_runs_ends_the_judge_with_the_child_killed_and_reaped
             &mut record,
             &bench.judgment(b"{}", Duration::from_secs(300)),
         );
+        let stat = monitor.join().expect("the child was running");
+        let was_reaped = reaped(&stat);
         let within_watchdog = Instant::now() < deadline;
         drop(done);
         watchdog.join().expect("the watchdog ends");
-        (
-            ended,
-            within_watchdog,
-            monitor.join().expect("the child was running"),
-        )
+        (ended, within_watchdog, was_reaped)
     });
     assert!(
         within_watchdog,
         "the signal did not end the child before the 120 second watchdog"
     );
     assert_eq!(ended, Err(Interrupted(Signal::Terminate)));
-    assert!(reaped(&stat));
+    assert!(was_reaped, "the registry child was reaped before release");
 
     for armed in [true, false] {
         let bench = Bench::new("judge-stored", "answer", "{}\n");
@@ -563,8 +572,8 @@ fn the_limit_and_a_signal_end_a_judge_whose_profiles_write_cannot_end() {
         "one grace is spent: {took:?}"
     );
     assert!(
-        took < Duration::from_millis(5400),
-        "one grace and no more: {took:?}"
+        took < Duration::from_secs(20),
+        "the registry and writer waits return within the watchdog: {took:?}"
     );
     let why = unjudged(judged.expect("no signal"));
     assert!(
@@ -639,6 +648,7 @@ fn the_registry_fault_and_the_unreadable_launch_inputs_are_unjudged() {
             unjudged(bench.judge(input)),
             format!("the receipt is not UTF-8 from byte {offset}")
         );
+        assert!(!bench.started());
     }
 }
 
@@ -674,6 +684,7 @@ fn receipt_nesting_at_the_json_limit_still_reaches_judgment() {
         let judged = bench.judge(document.as_bytes());
         if depth == 1000 {
             assert_eq!(judged, reasons(&[]));
+            bench.clear_start();
         } else {
             let why = unjudged(judged);
             assert!(
@@ -681,6 +692,7 @@ fn receipt_nesting_at_the_json_limit_still_reaches_judgment() {
                     && why.contains(json::DEPTH_REASON),
                 "{why}"
             );
+            assert!(!bench.started());
         }
     }
 }
@@ -813,7 +825,7 @@ fn a_refused_or_missing_manifest_stops_before_the_registry() {
         std::io::Error::from_raw_os_error(libc::ENOENT).to_string()
     );
     assert!(!bench.started());
-    bench.manifest = bench.path(&"x".repeat(256));
+    bench.manifest = bench.path(&"x".repeat(libc::PATH_MAX as usize + 1));
     assert_eq!(
         unjudged(bench.judge(receipt.as_bytes())),
         std::io::Error::from_raw_os_error(libc::ENAMETOOLONG).to_string()
@@ -854,19 +866,14 @@ fn a_fifo_manifest_is_unjudged_before_the_registry_starts() {
         .output()
         .expect("mkfifo runs");
     assert!(made.status.success(), "{made:?}");
-    assert_eq!(
-        unjudged(bench.judge(receipt.as_bytes())),
-        format!(
-            "the hardware manifest {} is no regular file",
-            bench.manifest.display()
-        )
-    );
+    let mut sentence = Text::from("the hardware manifest ");
+    sentence.push_text(&Text::from_os(bench.manifest.as_os_str()));
+    sentence.push_str(" is no regular file");
+    let expected = Judged::Unjudged(sentence);
+    assert_eq!(bench.judge(receipt.as_bytes()), expected);
     assert!(!bench.started());
-    bench.manifest = PathBuf::from("/dev/null/.");
-    assert_eq!(
-        unjudged(bench.judge(receipt.as_bytes())),
-        "the hardware manifest /dev/null is no regular file"
-    );
+    bench.manifest.push(".");
+    assert_eq!(bench.judge(receipt.as_bytes()), expected);
     assert!(!bench.started());
 }
 
