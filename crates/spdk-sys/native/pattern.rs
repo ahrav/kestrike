@@ -161,9 +161,6 @@ pub fn read_text(
         let valid = error.utf8_error().valid_up_to();
         std::format!("its bytes from offset {valid} on are not UTF-8")
     })?;
-    if !text.contains('\r') {
-        return Ok(text);
-    }
     Ok(text.replace("\r\n", "\n").replace('\r', "\n"))
 }
 
