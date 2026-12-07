@@ -2,7 +2,10 @@
   "models": [
     {"path": "tla/Lifecycle.tla", "kinds": ["action"]},
     {"path": "tla/Identity.tla", "kinds": ["action"]},
-    {"path": "tla/Recovery.tla", "kinds": ["action"]}
+    {"path": "tla/Recovery.tla", "kinds": ["action"]},
+    {"path": "quint/endbind.qnt", "kinds": ["action"]},
+    {"path": "quint/creation.qnt", "kinds": ["action"]},
+    {"path": "quint/detect.qnt", "kinds": ["action"]}
   ],
   "rows": [
     {
@@ -744,6 +747,132 @@
       "model": "tla/Recovery.tla", "kind": "action", "name": "Finished",
       "abstraction": "the terminal stutter",
       "note": "`Finished` changes no variable and stands for no step of the code."
+    },
+    {
+      "model": "quint/endbind.qnt", "kind": "action", "name": "begin",
+      "abstraction": "the caller's start of an operation: the end of a host's latest entry with the instance the caller's directory lists for the host, or the gone mark of a host's latest entry",
+      "note": "No item of the code picks the operation, its host or the listed instance for the step. The zone loop's reclaim (`failover/zone_loop/reclaim.rs`) chooses them from its survey, its plan and its listings, none of which the model holds, and the steps take them as the arguments of `Reconciler::end_attach_bound`, `Reconciler::end_attach`, `Reconciler::detachable` and `Reconciler::release_attach`. `begin` issues no request, as those entry points issue none ahead of the first read on `request`'s row."
+    },
+    {
+      "model": "quint/endbind.qnt", "kind": "action", "name": "request",
+      "anchors": [
+        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "fn end(", "digest": "6fd773505c0ece7a413a6faa787ed326e7d8ee626aa25d5594578babe2908a50"},
+        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "fn names(", "digest": "b04896bdf86afbf5472bef3f919c5ecce88f68fef6e899f66532fa59917014c1"},
+        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "fn end_ready(", "digest": "f8aff7eb479cec6fa65bbae66ac43fc8c17dcb77d6fda1e0a210f1b12789fb3d"},
+        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "fn end_unbound(", "digest": "05169374d0f71a153ba834b0e040b1615c63b0d386ad10ddd78a45c410c16be0"},
+        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "fn ended_bound(", "digest": "4cdac45db6119e7c73cc6ecb0b493838c40f536a67ed6b90f0822a7d52758428"},
+        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "fn bound(", "digest": "a5945ea016647bbfaf0177d4d52f45e3a613ffd61a78d186afc3cfc4a1835ad1"},
+        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "fn binding_refusal(", "digest": "7e423bd62faa650cb213826a04a0e23c0cf85b670ae4973a206305e5ccaba8ff"},
+        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "fn end_binds(", "digest": "f49760efb8963c68672204bed27d03211540556e7eb91252617ef4e90fb59fd1"},
+        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "fn moved(", "digest": "1776d0bdc29f77625fb15c550975b2ec6f68ae882b0162c177157699ff9b9c4a"},
+        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn detachable(", "digest": "a4e15a5b22a6f49c62a0f472f69cb3bc3919bbce4ab8212d785bd4531ab52f7b"},
+        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "fn detach_ready(", "digest": "38887592443c0dd12606c661d219da271f680d98904c8200feae6833f089c6c1"},
+        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn release_attach(", "digest": "44e63aa440c64514613e45c722d14b02f7e45999ef50ac813eb26dde16f23f61"},
+        {"path": "crates/kestrike/src/failover/records.rs", "quote": "fn latest(", "digest": "12505122997550da520001f4b073e699451db431e87fcb2dcf8969dfdd47f6be"},
+        {"path": "crates/kestrike/src/storage/store/client.rs", "quote": "fn exact_one<R: Tracked>(", "digest": "44f3f2bdbe1698098b37d6053ee5bf9f5fed3edad54f582c33dafa9413f00398"}
+      ],
+      "note": "`end`, the step of `Reconciler::end_attach_bound` and of `Reconciler::end_attach` (the model's lookup 0), issues the four requests of the model's end in order: the shard read, the volume read, the write and the shard reread. After the volume read it refuses as the model's `endReads` does: a latest entry that is neither an attach nor ended (`nolive`), a host the shard record names (`names`, the model's owner, `named`) and an unbound entry with no lookup (`norow`). It goes to the reread over an ended entry and writes otherwise. `end_ready` admits the entry that binds an instance, which `moved` ends as it stands; `end_unbound` admits the live attach that binds none, which `ended_bound` ends bound to the lookup. The model refuses a taken instance at the volume read, with no write request (`taken`). The code refuses it with no request by another way: the successor rule refuses the write in the client (`bind`'s row), and `binding_refusal` with `bound`, the model's `taken`, reads that refusal as `Conflict`. `end_binds` joins `end_unbound` and `bound` into the condition of the binding write; the step does not call it, and the zone loop's plan asks it before it plans a binding end. `VolumeRecord::latest` (`failover/records.rs`), the model's `latest`, gives `end`, `end_ready`, `end_unbound`, `detach_ready` and `release_attach` the host's latest entry. `detachable` with `detach_ready` is the gone mark's first read and its witness, the model's `detachable`. `release_attach` is its second read: it returns over the witnessed entry gone (`found`), refuses a moved entry or another instance than the witness's (`moved`) and writes the entry gone through `moved`. Each write goes through `Client::replace` and `replace_one` (`bind`'s row) to `exact_one` (`storage/store/client.rs`), which conditions it on the version of the read the step hands it, the model's `expect`. A refused exact-version write ends either operation with the store's refusal (`condition`). Outside the model: the refusals of a shard record at `E = 0` or with another active volume, of a `seq` that is not the host's latest entry and of a named standby, since the model's shard record is fixed with no standby and its end names the latest entry; a recorded pair (`foreign_key`, `pinned`), since no entry of the model holds one; and the listings and settle times of `release_attach`, which the model takes as clean."
+    },
+    {
+      "model": "quint/endbind.qnt", "kind": "action", "name": "unknown",
+      "anchors": [
+        {"path": "crates/kestrike/src/storage/store/client.rs", "quote": "fn submit(", "digest": "d7d2a8de2a7fe9596ba4de9fa61844c70e79fdce35b705cde65dadebc17b76c6"}
+      ],
+      "note": "`submit` returns `StoreError::Unknown` for a write whose outcome the store does not report, and `Client::replace`, `end` and `release_attach` pass it up with no second request, so the operation ends unknown as the model's does. Whether the write committed, was lost or is held is the store's and the network's: no item of the code decides it, and the replay arms the simulated store for each fault. The item's other arms, a committed version held to the watermark and a refusal, lie on the write branch of `request`."
+    },
+    {
+      "model": "quint/endbind.qnt", "kind": "action", "name": "deliver",
+      "abstraction": "a held write reaches the store after its operation ended unknown; the store and the network deliver it, and no item of the code does",
+      "note": "The model holds one held write and lets it commit at its version or be refused. The replay delivers it with the simulated store's `Shared::release`. The operation that issued it ended on `unknown`'s row and issues nothing more."
+    },
+    {
+      "model": "quint/endbind.qnt", "kind": "action", "name": "bind",
+      "anchors": [
+        {"path": "crates/kestrike/src/failover/records.rs", "quote": "fn events_follow(", "digest": "f976d1ed844a7dd64446eff5fe5266ac5ab9da3523996b1319bcec14dd7179a5"},
+        {"path": "crates/kestrike/src/failover/records.rs", "quote": "fn binds_alone(", "digest": "8bc9d4abea6d6b7ea8e5135474fa0e1c6cb6be27d7076109f74e2a7e3078910f"},
+        {"path": "crates/kestrike/src/failover/records.rs", "quote": "!self.events_follow(prior, legacy)"},
+        {"path": "crates/kestrike/src/storage/store/client.rs", "quote": "fn replace_one<R: Tracked>(", "digest": "31f8c4d23be41ee0a1fe2d1f687b05fd75b186de326a67d3598d213db928279f"},
+        {"path": "crates/kestrike/src/failover/records.rs", "quote": "fn live(", "digest": "d6f0693a0ca810958679efcc0e8946b6138a5cbb11ce85ba009ee56bc144cb55"},
+        {"path": "crates/kestrike/src/failover/records.rs", "quote": "fn latest(", "digest": "12505122997550da520001f4b073e699451db431e87fcb2dcf8969dfdd47f6be"},
+        {"path": "crates/kestrike/src/failover/records.rs", "quote": "fn listed(", "digest": "b6c2e625153e3d54a1b5a75b7f3cc2af654677f847829652048e7c804672084f"}
+      ],
+      "note": "`bind` stands for every writer of the volume record other than the end and the gone mark. `replace_one` asks the record's successor rule before any request, so a write the rule refuses never reaches the store, the model's `refused`. `VolumeRecord::succeeds` refuses with `SuccessorRule::Events` where `events_follow` fails; several records implement `succeeds` under one header, so the anchor is the call, which carries no digest. The `kept` clause of `events_follow` is the model's `forward` and `follows`: an entry keeps its kind or moves from attach to ended or from ended to gone, and it keeps its instance or, as its host's live attach that binds none, takes a first instance that `binds_alone` finds on no other attach or ended entry, the model's `taken`. `VolumeRecord::live` over `VolumeRecord::latest` names that live attach, the model's `live` over `latest`, and `EventKind::listed` is the attach or ended kind that `binds_alone` counts. Outside the model: the clauses of `events_follow` on new entries, dropped entries, revived attaches and the force mark, since a `bind` adds and drops no entry; the pair that pins an ended entry against the move to gone; and the other rules of `succeeds`."
+    },
+    {
+      "model": "quint/creation.qnt", "kind": "action", "name": "begin",
+      "abstraction": "the caller's start of an operation: a shard creation of one of two shard records, a provision, or the attach record of a host",
+      "note": "No item of the code picks the operation or its argument for the step: the callers of `Reconciler::create_shard`, `Reconciler::provision` and `Reconciler::record_attach` do, from state the model does not hold. `begin` issues no request. `create_shard` refuses an unclean record and `provision` a layout below the floor, each before any request; the model starts neither."
+    },
+    {
+      "model": "quint/creation.qnt", "kind": "action", "name": "request",
+      "anchors": [
+        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn create_shard(", "digest": "f315ee5b32d2b00ffe1937f2b9c5a267a2fe36d2c1ab9a7602786d8f85e035c4"},
+        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "fn created(", "digest": "5fbcb7783c01ed437eea02791e9781f729f65162bee95098de6c271dc9c3015b"},
+        {"path": "crates/kestrike/src/storage/store/client.rs", "quote": "pub fn create_shard(", "digest": "1dbd3de5d055bf36bf7e37ea94416d720b9f828cfb46c00d8c48ca150d636fa0"},
+        {"path": "crates/kestrike/src/storage/store/client.rs", "quote": "fn unwritten(", "digest": "38579ff22b0503b0159adee90b8a43321dd5d6a155f7e9f6153e47000ce62b30"},
+        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "fn provision_naming(", "digest": "7ff360d868b159213c10553fca09ddaa3414720b5f780b8ba23bc3a0ce4f8230"},
+        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn record_attach(", "digest": "7c4a57e4eda210df0343ca1bead911b2e42acf6442b3fbdcefa6a40019f40b50"},
+        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "fn provisioned(", "digest": "4fb5a99df689cbdb402d8dd8769f1384fd4b48320c21ac93fc71f30532b4d323"},
+        {"path": "crates/kestrike/src/failover/records.rs", "quote": "pub fn push(", "digest": "da5577603a4a356dae8b764e8811124551dca92a5f47faca0de006e05e5f3221"},
+        {"path": "crates/kestrike/src/storage/store/client.rs", "quote": "pub fn create<R: Tracked>(", "digest": "58948f8e297c3f3d1032b932a8696d8e850af421f9a3331f8c6d7296ff3ee162"},
+        {"path": "crates/kestrike/src/storage/store/client.rs", "quote": "fn exact_one<R: Tracked>(", "digest": "44f3f2bdbe1698098b37d6053ee5bf9f5fed3edad54f582c33dafa9413f00398"}
+      ],
+      "note": "`Reconciler::create_shard` reads the shard record and returns over one it finds, which `created` judges as a replay of this creation (`found`) or as another (`conflict`). Over an absent record it calls `Client::create_shard`, which creates each page and then the shard record, the model's requests 1 to 5. A page create refused on its condition is followed by `unwritten`'s read of the page, which passes a page that is empty at its first version, the model's unfenced page at version 1. A refused page or a refused shard-record create sends `Reconciler::create_shard` to its last read, where an absent record is a `conflict`. `provision_naming`, which `Reconciler::provision` calls with no shard, creates the volume record and reads it after a refusal: the record it would create is `found`, any other a `conflict`. `record_attach` reads the volume record. It returns the store's `Absent` for none and the witness for a fresh record that holds exactly this attach (`recorded`), and it writes the attach over a provisioning record with no event; `VolumeRecord::push` (`failover/records.rs`) builds that event, the host's attach at the record's next number, so the record the write commits is the model's fresh record with the host's one attach event. `provisioned` holds the record to a provisioned origin, and a refused write ends with the store's refusal (`condition`). `Client::create` conditions the create of the shard record and of the volume record on an absent record, as `Client::create_shard` does for each page, and `exact_one` conditions the attach write on the version `record_attach` read: the model's `create` and `expect`. Outside the model: the page count `B`, where the model has two pages; the watermark checks of `unwritten`; the branch of `provision_naming` for a stored record that names no shard, which a provision that names none never takes; the era of the attach event; and the clauses of `provisioned`, since the model's volume record has three states and no pair, fence, lineage or layout."
+    },
+    {
+      "model": "quint/creation.qnt", "kind": "action", "name": "unknown",
+      "anchors": [
+        {"path": "crates/kestrike/src/storage/store/client.rs", "quote": "fn submit(", "digest": "d7d2a8de2a7fe9596ba4de9fa61844c70e79fdce35b705cde65dadebc17b76c6"}
+      ],
+      "note": "`submit` returns `StoreError::Unknown` for a create or an exact-version write whose outcome the store does not report, and `Client::create_shard`, `Client::create`, `Client::replace` and the three steps pass it up with no second request, so the operation ends unknown as the model's does. Whether the write committed, was lost or is held is the store's and the network's: no item of the code decides it, and the replay arms the simulated store for each fault. The item's other arms, a committed version held to the watermark and a refusal, lie on the write branch of `request`."
+    },
+    {
+      "model": "quint/creation.qnt", "kind": "action", "name": "release",
+      "abstraction": "a held write reaches the store after its operation ended unknown; the store and the network deliver it, and no item of the code does",
+      "note": "The model holds one held create or exact-version write and lets it commit or be refused by the rule of its kind. The replay delivers it with the simulated store's `Shared::release`."
+    },
+    {
+      "model": "quint/creation.qnt", "kind": "action", "name": "fence",
+      "abstraction": "the owner's first fence of a coverage page of the created shard, the write of another writer than the creation steps",
+      "note": "The owner's coverage code (`storage/cache/coverage.rs`) fences a page under rules the model holds no state for, and the replay writes a nonzero fence on the store itself. The model keeps the write for what it does to a retried shard creation: `unwritten`, on `request`'s row, refuses a page that holds a fence or stands past its first version."
+    },
+    {
+      "model": "quint/detect.qnt", "kind": "action", "name": "beat",
+      "anchors": [
+        {"path": "crates/kestrike/src/failover/detect.rs", "quote": "pub fn heartbeat(&mut self, sequence: u64, progress: u64, healthy: bool)", "digest": "419e03146e635661b97713b4c4f3608296fe64ea258339de89a0e83efec19018"}
+      ],
+      "note": "`Peer::heartbeat` is the model's `heartbeat`: a sequence at or below the stored one changes nothing, and a higher one is stored, marks the window seen, marks it affirmed for a healthy sender, ends the empty count and, where progress rose, stores the progress, marks the window progressed and ends the stalled count. `Detector::heartbeat` is the same call on a tracked slot. The item also ends `declares` on a healthy heartbeat. `close` sets that flag from its reading ahead of the gap and exhaustion masks: a declaring window under a declared suspicion sets it also at an unobserved or an exhausted close, where the model reports `Gray` or `Unknown`. The model has no such flag: its `reported` is the masked reading, which `beat` leaves as it stands. The statement under the test `cfg` reads a planted defect's switch and stands in no production build."
+    },
+    {
+      "model": "quint/detect.qnt", "kind": "action", "name": "closeWindow",
+      "anchors": [
+        {"path": "crates/kestrike/src/failover/detect.rs", "quote": "fn close(", "digest": "ba9c60223374b0375e6298f9c73b45f227a19becbf402b47435820552df4f826"}
+      ],
+      "note": "`close` is the model's `window` and the reading of `closeWindow`. A healthy heartbeat ends the declared count and turns a declared suspicion gray. An observed close counts the empty, the stalled and the declared windows, sets a suspicion at the bound once the new-peer grace has passed, relabels a held one at the declared onset and judges its exit. An unobserved close keeps the counts and ends the exit count. The reading is silent at the empty bound, gray for a declared suspicion whose window did not declare or was not observed, and `Unknown` under exhaustion. `Peer::window` validates the bounds and calls `close`, and `Detector::window` calls it with its table's bounds. The model fixes the bounds (`D` at 3, the grace, the exit count and the dwell at 2) and closes each window one unit after the last, so the item's time-range refusal has no step in the model; the model caps its counts where the item saturates. The statement under the test `cfg` reads a planted defect's switch and stands in no production build."
+    },
+    {
+      "model": "quint/detect.qnt", "kind": "action", "name": "probe",
+      "abstraction": "a prober answers dead and its vote enters the vote set; the cores under the model take votes as the caller's evidence, and no item of them produces one",
+      "note": "The model lets a prober vote once, and only while the last reading is a suspicion. The replay runs no Rust for the step and builds each nomination's votes from the evidence its step records. `Watch::probe` (`failover/detect/host.rs`) keeps a bounded record of votes with each vote's partition and class under a replacement rule; of these the model holds the set of probers that voted (`votes`) and no more."
+    },
+    {
+      "model": "quint/detect.qnt", "kind": "action", "name": "nominate",
+      "anchors": [
+        {"path": "crates/kestrike/src/failover/arbiter.rs", "quote": "pub fn nominate(", "digest": "f4d2b9c4da3e022b510a4c0f35b41f8e6ed01591c7e1ea8a0624a8505184a2ed"},
+        {"path": "crates/kestrike/src/failover/arbiter.rs", "quote": "pub fn validate(self) -> Result<Self, Decline>", "digest": "98b37c2930510f4937b714c52dabab60e4cc08d387af07da21936a11dc5134b9"},
+        {"path": "crates/kestrike/src/failover/arbiter.rs", "quote": "fn age(", "digest": "ca904c778c2b093e1db9d6549f29448ff6c0650e78cd05f653784c1c77644fa2"},
+        {"path": "crates/kestrike/src/failover/detect.rs", "quote": "pub fn needs_second_class(self) -> bool", "digest": "0778ec56d564f6faaa5ddd5b3f735990252d5a3521cb2f3506ab012d205e3e24"}
+      ],
+      "note": "`nominate` returns the model's `verdict`: the bounds (`ArbiterBounds::validate`: `Dwell`, then `Bounds`), an unhealthy observer, a suspicion of another generation or with a later stamp, the holder grace (`age`: `Time` where `now` precedes the holder's tenure), a vote out of its round (`ProbeBound`), an alive vote, an unknown vote, no vote (`SelfSuspect`), fewer than `k` distinct partitions among the counted votes (`Quorum`), a gray suspicion or a counted gray vote with no second observer class (`needs_second_class`), and a clock that is untrusted or stale. The model tests `SelfSuspect` ahead of the alive and the unknown vote; the two orders agree, since an empty vote list holds neither. The model's `NotSuspect` has no item: a `Nomination` carries a `Suspicion`, so no call names a peer that is not suspected, and no committed trace takes that verdict. The model's evidence flags stand for the votes: `dead` and `answers` for their number, `distinct` and `second` for their partitions and classes. The model takes the validity of the bounds as evidence too (`dwellValid`, `boundsValid`) and fixes `k` at 2, the holder grace at 2 and the clock age at 3, the replay's bounds; the conditions of `validate`, the floor `QUORUM_MIN` among them, lie outside it. Outside the model: the refusal of more votes than `hosts`, the `Time` refusal of a `SelfSuspect` deadline that overflows, the slots of the partition count and the statements under the test `cfg`, which read planted defects' switches."
+    },
+    {
+      "model": "quint/detect.qnt", "kind": "action", "name": "retrack",
+      "anchors": [
+        {"path": "crates/kestrike/src/failover/detect.rs", "quote": "pub fn retrack(\n        &mut self,\n        generation: ObservationGeneration,", "digest": "f9f97a5664aed981fac3ceb7c11bc0d2bdb977ea1a116d4fc65cc1fac043148e"},
+        {"path": "crates/kestrike/src/failover/detect.rs", "quote": "fn admit(", "digest": "435f81d48c5f82d67027692031bf446d238368c58bd965702498e4e9e10e57ea"},
+        {"path": "crates/kestrike/src/failover/detect.rs", "quote": "pub fn new(generation: ObservationGeneration, now: u64) -> Self", "digest": "19e1b40af0f2e04632486e19b84dd3805e33d2fd5b3cbc61953068013e372287"}
+      ],
+      "note": "`Peer::retrack` starts fresh observations under a newer generation and keeps the sequence and the progress high-water, the model's `fresh` peer at generation 2 with `seq` and `progress` kept; `Peer::new` is that fresh peer, tracked since `now`. `admit` refuses a generation that is not newer and a time before the last close; the model retracks once, from generation 1 and at its own clock, so it takes neither refusal. `Detector::retrack` is the same call on a tracked slot. The model's step also reads `Alive` and empties the vote set, which the caller of the cores holds: the replay resets its reading, and `Watch::sync` (`failover/detect/host.rs`) sets its reading `Alive` behind `Detector::retrack` and starts a probe cycle with no vote (`Watched::restart`). The row cites no item of the watch: the replay runs none, and `probe`'s row holds the votes as the caller's evidence."
     }
   ]
 }

@@ -17,10 +17,13 @@ CHECK = ROOT / "scripts/model-links.py"
 REGISTRY = "verification/models/links.json"
 MODEL = "tla/Lifecycle.tla"
 PLANTED = "crates/planted/item.rs"
-# The Quint model the made registries enroll, the directory of its committed traces, and the choices of its `step`.
+# The Quint model the made registries enroll and the directory of its committed traces. A made registry names one
+# row for each row the tree's registry holds for the model, so it follows the choices of the model's `step`.
 QUINT = "quint/endbind.qnt"
 TRACES = "crates/kestrike/src/failover/endbind_replay_fixtures"
-CHOICES = ("begin", "request", "unknown", "deliver", "bind")
+# The end of the Quint model: the brace that closes the `any` of its `step`, its last definition, and the brace
+# that closes the module. A case that edits the end of `step` names these two lines, whichever choice stands last.
+STEP_END = "  }\n}"
 # The digest's span must end at the brace that closes `fn braces`, skipping the braces of its comment and literals,
 # and the quote count must skip the doc comment that repeats its header. `BRACES` is that span with comments blanked
 # and white space collapsed.
@@ -153,13 +156,17 @@ class ModelLinks(unittest.TestCase):
         """Copy the Quint runner, the files it loads beside itself, the models and the committed traces of
         `quint/endbind.qnt` into the sandbox, and enroll `model` as the registry's one Quint model, in place of
         any the tree's registry enrolls, with one row a choice of that model's `step`: `bind` anchored at the
-        planted item under its digest, every other choice an abstraction."""
+        planted item under its digest, every other choice an abstraction. The choices are the names of the rows
+        the tree's registry holds for `quint/endbind.qnt`, which passed the check on the tree before any case
+        ran."""
+        rows = json.loads((ROOT / REGISTRY).read_text())["rows"]
+        choices = [row["name"] for row in rows if row["model"] == QUINT]
         self.copy_quint(ROOT, [TRACES])
         (self.root / PLANTED).parent.mkdir(parents=True, exist_ok=True)
         (self.root / PLANTED).write_text(ITEM)
         data = self.without_quint()
         data["models"].append({"path": model, "kinds": ["action"]})
-        for name in CHOICES:
+        for name in choices:
             row = {"model": model, "kind": "action", "name": name, "note": "made"}
             if name == "bind":
                 row["anchors"] = [{"path": PLANTED, "quote": "fn braces(", "digest": sha256(BRACES)}]
@@ -301,10 +308,10 @@ class ModelLinks(unittest.TestCase):
         """`step` as one block of `nondet` bindings and an `any`, a `step` with comments that hold names, commas
         and brackets, one with such a string and one with definitions behind it give the same choices."""
         block = (("  action step = any {\n", "  action step = {\n    nondet spare = PROCS.oneOf()\n    any {\n"),
-                 ("    bind(e, kind, inst),\n  }\n}", "    bind(e, kind, inst),\n  }\n  }\n}"))
+                 (STEP_END, "  }\n" + STEP_END))
         comment = (("    deliver,\n", '    deliver, // then spare, { or ghost(\n    /* gone, } */\n'),)
         string = (("    request(p),\n", '    request(if ("a, {" == "") p else p),\n'),)
-        followed = (("    bind(e, kind, inst),\n  }\n}", "    bind(e, kind, inst),\n  }\n  pure def after(x) = x\n"
+        followed = ((STEP_END, "  }\n  pure def after(x) = x\n"
                      "  action later = any { deliver }\n  val Last = true\n}"),)
         for name, edits in (("block", block), ("comment", comment), ("string", string), ("followed", followed)):
             with self.subTest(form=name):
@@ -320,7 +327,7 @@ class ModelLinks(unittest.TestCase):
         absent = (f"{QUINT}: the committed traces take deliver, which is no choice of step",
                   f"{QUINT} action deliver: the row names no action of {QUINT}")
         block = (("  action step = any {\n", "  action step = {\n    nondet first = PROCS.oneOf()\n    any {\n"),
-                 ("    bind(e, kind, inst),\n  }\n}", "    bind(e, kind, inst),\n  }\n  }\n}"))
+                 (STEP_END, "  }\n" + STEP_END))
         for choice in ("{ deliver }", "all { deliver, deliver }", "deliver(1).and(deliver)", "deliver or deliver",
                        "nondet spare = PROCS.oneOf() deliver", "nondet spare = PROCS.oneOf()"):
             for form, edits in (("any", ()), ("block", block)):
@@ -340,40 +347,40 @@ class ModelLinks(unittest.TestCase):
         self.sandbox()
         self.enroll_quint()
         self.edit_quint("  action step = any {\n", "  action step = {\n    nondet first = PROCS.oneOf() any {\n")
-        self.edit_quint("    bind(e, kind, inst),\n  }\n}", "    bind(e, kind, inst),\n  }\n  }\n}")
+        self.edit_quint(STEP_END, "  }\n" + STEP_END)
         self.refused(f"{QUINT}: step is no `any {{ ... }}`, alone or behind the nondet bindings of one block")
 
     def test_quint_step_that_goes_on_behind_its_any(self):
         """An expression behind the `any { ... }` of `step`, or behind its block, can take an action that is no
         choice: the check reads `step` up to that closing brace and refuses what goes on behind it."""
-        opening, tail = "  action step = any {\n", "    bind(e, kind, inst),\n  }\n}"
+        opening = "  action step = any {\n"
         for behind in (" or ghost", ".or(ghost)", " or any { ghost, }", "\n  or ghost", " == ghost"):
             with self.subTest(behind=behind):
                 self.sandbox()
                 self.enroll_quint()
-                self.edit_quint(tail, f"    bind(e, kind, inst),\n  }}{behind}\n}}")
+                self.edit_quint(STEP_END, f"  }}{behind}\n}}")
                 self.refused(f"{QUINT}: step goes on behind its `any {{ ... }}` or its block")
         self.sandbox()
         self.enroll_quint()
         self.edit_quint(opening, "  action step = {\n    any {\n")
-        self.edit_quint(tail, "    bind(e, kind, inst),\n  }\n  } or ghost\n}")
+        self.edit_quint(STEP_END, "  }\n  } or ghost\n}")
         self.refused(f"{QUINT}: step goes on behind its `any {{ ... }}` or its block")
 
     def test_quint_step_the_check_cannot_read(self):
         """The block that never closes ends the file inside it: the module's closing brace would close it."""
-        opening, tail = "  action step = any {\n", "    bind(e, kind, inst),\n  }\n}"
+        opening = "  action step = any {\n"
         for reason, *edits in (
             ("the model defines 0 actions named step, and the check reads one",
              (opening, "  action stepped = any {\n")),
             ("the model defines 2 actions named step, and the check reads one",
-             (tail, tail + "\nmodule again {\n  action step = any { deliver }\n}")),
+             (STEP_END, STEP_END + "\nmodule again {\n  action step = any { deliver }\n}")),
             ("step is no `any { ... }`, alone or behind the nondet bindings of one block",
              (opening, "  action step = all {\n")),
             ("step is no `any { ... }`, alone or behind the nondet bindings of one block",
              (opening, "  action step = {\n    deliver\n    any {\n")),
-            ("the choices of step never close", (tail, "    bind(e, kind, inst),\n")),
+            ("the choices of step never close", (STEP_END, "")),
             ("the block of step never closes",
-             (opening, "  action step = {\n    any {\n"), (tail, "    bind(e, kind, inst),\n  }\n")),
+             (opening, "  action step = {\n    any {\n"), (STEP_END, "  }\n")),
             ("the block of step holds more than nondet bindings and one `any { ... }`",
              (opening, "  action step = {\n    any { deliver }\n    any {\n")),
         ):
