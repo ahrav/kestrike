@@ -437,6 +437,27 @@ impl<'a, 'l> Spdk<'a, 'l> {
         self.start_by(pair, ArenaRegistration::register, attach)
     }
 
+    pub(super) fn start_under(
+        &mut self,
+        authority: &ServingAuthority,
+        register: impl FnOnce(
+            &'a Environment,
+            &'a BufferArena<TestPlatform>,
+            DmaPolicy,
+        ) -> Result<ArenaRegistration<'a>, RegistrationError>,
+        bind: impl FnOnce(
+            &Host,
+            &'l OwnerLock,
+            &mut ArenaRegistration<'a>,
+            SpdkConfig,
+            Pair,
+            ReservationLimits,
+        ) -> Result<SpdkDisk<'l>, SpdkAttachError>,
+    ) -> Result<Capped<SpdkDisk<'l>>, Refused> {
+        let pair = self.admitted(authority)?;
+        self.start_by(pair, register, bind)
+    }
+
     pub(super) fn start_by(
         &mut self,
         pair: Pair,
@@ -603,8 +624,7 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
         storage: &'s Storage<TestPlatform>,
         authority: ServingAuthority,
     ) -> Result<RigVolume<'s, 'a, Self::Disk>, Refused> {
-        let pair = self.admitted(&authority)?;
-        let disk = self.start(pair)?;
+        let disk = self.start_under(&authority, ArenaRegistration::register, attach)?;
         let reserved = disk
             .reservation_limits()
             .map_or(0, |limits| limits.commands());

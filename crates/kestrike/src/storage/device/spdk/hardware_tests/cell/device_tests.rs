@@ -1669,6 +1669,7 @@ fn the_measure_rig_and_the_fixture_owner_s_rig_attach_under_the_fixture_pair() {
     let started = body(device, "\n    pub(super) fn start_by(", "\n    }\n");
     let admitted = body(device, "\n    pub(super) fn admitted(", "\n    }\n").concat();
     let tried = body(device, "\n    fn try_attach<'s>(", "\n    }\n").concat();
+    let under = body(device, "\n    pub(super) fn start_under(", "\n    }\n").concat();
     let driven = body(device, "\n    fn driver(&mut self)", "\n    }\n").concat();
     for (rig, indent) in [(device, "        "), (commands, "    ")] {
         let opened = format!("\n{indent}let mut rig = Spdk {{\n");
@@ -1688,13 +1689,17 @@ fn the_measure_rig_and_the_fixture_owner_s_rig_attach_under_the_fixture_pair() {
                     returnErr(Refused::new(\"\"));}Ok(pair)";
     assert_eq!(admitted.matches(compared).count(), 1, "{admitted}");
     assert_eq!(admitted.matches("pair").count(), 5, "{admitted}");
-    let handed = "letpair=self.admitted(&authority)?;letdisk=self.start(pair)?;";
+    let handed = "letdisk=self.start_under(&authority,ArenaRegistration::register,attach)?;";
     assert_eq!(tried.matches(handed).count(), 1, "{tried}");
-    assert_eq!(tried.matches("pair").count(), 2, "{tried}");
+    assert_eq!(tried.matches("pair").count(), 0, "{tried}");
+    let admitting = "{letpair=self.admitted(authority)?;self.start_by(pair,register,bind)";
+    assert!(under.ends_with(admitting), "{under}");
+    assert_eq!(under.matches("pair").count(), 2, "{under}");
     assert!(driven.ends_with("{self.start(self.pair)"), "{driven}");
     let starts = crate::oracle::guard_tests::tokens(device).concat();
-    assert_eq!(starts.matches(".start(").count(), 2, "{starts}");
-    assert_eq!(starts.matches(".start_by(").count(), 1, "{starts}");
+    assert_eq!(starts.matches(".start(").count(), 1, "{starts}");
+    assert_eq!(starts.matches(".start_by(").count(), 2, "{starts}");
+    assert_eq!(starts.matches(".start_under(").count(), 1, "{starts}");
     assert_eq!(starts.matches(".admitted(").count(), 1, "{starts}");
     for named in [&over, &tenure, &start] {
         let pairs = named.iter().filter(|token| **token == "pair").count();
@@ -1723,6 +1728,15 @@ fn the_measure_rig_and_the_fixture_owner_s_rig_attach_under_the_fixture_pair() {
         assert!(writes.is_empty(), "{path}: {writes:?}");
         let rig = path == "device.rs" || path == "commands.rs";
         assert_eq!(literals, usize::from(rig), "{path}");
+    }
+}
+
+fn registration_refused(retained: bool) -> crate::native::RegistrationError {
+    crate::native::RegistrationError {
+        step: crate::native::RegistrationStep::SpdkRegister,
+        code: Some(-12),
+        page: None,
+        retained,
     }
 }
 
@@ -1767,7 +1781,6 @@ fn a_rig_whose_pair_differs_from_its_authority_s_is_refused_with_no_driver_made_
     let (plan, scratch) = (plan(), BuildScratch::new());
     let (mut lock, _) = stored(&scratch);
     let arena = plan.shape.arena(TestPlatform::heap(4096));
-    let storage = plan.shape.storage(false).unwrap();
     let env = crate::native::Environment::detached();
     let own = crate::storage::gate_fixture::own();
     let foreign = crate::storage::gate_fixture::foreign();
@@ -1801,13 +1814,22 @@ fn a_rig_whose_pair_differs_from_its_authority_s_is_refused_with_no_driver_made_
         };
         let carried = if head { carried } else { Some(own) };
         assert_eq!(super::binding::authority_pair(&authority), carried);
-        let expected = if carried == Some(pair) {
-            "registration"
+        let (expected, calls) = if carried == Some(pair) {
+            ("registration", 1)
         } else {
-            "pair"
+            ("pair", 0)
         };
-        let refused = rig.try_attach(&storage, authority).err();
-        let refused = refused.map(|refused| refused.code);
+        let registers = Cell::new(0);
+        let refused = rig.start_under(
+            &authority,
+            |_, _, _| {
+                registers.set(registers.get() + 1);
+                Err(registration_refused(false))
+            },
+            |_, _, _, _, _, _| panic!("the bind step runs behind a refused registration"),
+        );
+        assert_eq!(registers.get(), calls, "{pair:?} {made:?}");
+        let refused = refused.err().map(|refused| refused.code);
         assert_eq!(refused.as_deref(), Some(expected), "{pair:?} {made:?}");
         let driverless = rig.registration.is_none() && rig.io.is_none() && !rig.unstopped;
         assert!(
