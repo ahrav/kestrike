@@ -33,6 +33,14 @@
 //!   recorded, and rereads the shard record, reporting a designation that committed after a read made before the end.
 //!   The owner drops the pair only after a Report shows its key absent ([`VolumeRecord::dropped`]), under the fence
 //!   the record holds; the record's successor rule admits that drop because the prior record holds the entry ended.
+//! - END-BINDS: every entry an end leaves ended names an instance, the one its detach witness and its gone mark are
+//!   judged against. [`Reconciler::end_attach`] keeps live an entry that binds none, and
+//!   [`Reconciler::end_attach_bound`] ends such an entry only with the instance its caller's directory lists for
+//!   the host, bound in the one write that ends it, where no attach or ended entry of the record binds that
+//!   instance ([`end_binds`]). An ended entry that names no instance, which no end of this module leaves and a
+//!   stored record can still hold, takes no detach witness and no gone mark and never takes an instance: its
+//!   host's own entry closes every later attach of it, and the owner's judges admit its host's listed instance
+//!   through the owner's own lookup alone (`VolumeRecord::bound_by_lookup`).
 //! - DETACH-AFTER-DROP: the control-plane detach of an enrolled attach follows the owner's drop of its pair: the
 //!   caller detaches an ended entry only with a [`Detachable`], which a read showing the entry ended with no pair
 //!   makes. The caller detaches an instance that lists again after its entry's gone mark only with a [`Relisted`],
@@ -913,8 +921,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// A successful call ends only the attach identified by `seq`, even if `host` later reattaches to `volume`: a
     /// retry that finds a later entry for `host` returns [`ReconcileError::Conflict`] before writing.
     ///
-    /// A live entry that binds no instance keeps its slot until a [`Reconciler::record_standby`] write binds it,
-    /// because the detach and the gone mark check listings against the entry's instance. A live entry keeps its slot
+    /// A live entry that binds no instance keeps its slot here until a [`Reconciler::record_standby`] write binds it
+    /// or [`Reconciler::end_attach_bound`] ends it with its instance, because the detach and the gone mark check
+    /// listings against the entry's instance (END-BINDS). A live entry keeps its slot
     /// when its recorded pair's key differs from [`attachment_key`] of its number and is no spent key. A spent key
     /// (`VolumeRecord::spent_key`) is the [`attachment_key`] of a number below `next` that no live attach holds and
     /// whose retained event, when the record keeps one, is an attach, ended or gone entry; the key of a retained
@@ -943,6 +952,53 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         host: Host,
         seq: u32,
     ) -> Result<AttachEnded, ReconcileError> {
+        self.end(shard, volume, host, seq, None)
+    }
+
+    /// [`Reconciler::end_attach`] for an entry that may bind no instance. END-BINDS: every entry an end leaves
+    /// ended names the instance that its detach witness ([`Reconciler::detachable`]) and its gone mark
+    /// ([`Reconciler::release_attach`]) are judged against, so the entry's attachment is detached, the entry turns
+    /// gone and its host's own entry closes no later attach of it for good (ATTACH-AFTER-GONE). An entry ended
+    /// with no instance would leave its host's attachment listed with no step to detach it, admitted by the owner's
+    /// poll through the owner's own instance lookup alone (`VolumeRecord::bound_by_lookup`): a lookup that names
+    /// no instance leaves it outside the owner's admitted set, and the poll retires the active volume.
+    ///
+    /// Where the host's live entry binds no instance and `lookup`, the instance the caller's directory lists for
+    /// `host`, is one [`end_binds`] admits, the step's one exact-version replace moves the entry to ended and binds
+    /// `lookup` to it. The condition of that replace is the volume record this call read, so the binding and the
+    /// end commit together or not at all, and a record that moved since the read fails the write. An entry that
+    /// binds an instance ends as it stands whatever `lookup` holds, and with `None` the step is
+    /// [`Reconciler::end_attach`]. Either way the end is one read of the shard record, one of the volume record,
+    /// one write and the shard reread.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Reconciler::end_attach`], which refuses an entry that binds no instance only where `lookup` is
+    /// `None` or an attach or ended entry of the record binds it.
+    pub fn end_attach_bound(
+        &mut self,
+        _gate: &StandbyGate,
+        shard: Shard,
+        volume: VolumeId,
+        host: Host,
+        seq: u32,
+        lookup: Option<InstanceId>,
+    ) -> Result<AttachEnded, ReconcileError> {
+        self.end(shard, volume, host, seq, lookup)
+    }
+
+    /// The end step of [`Reconciler::end_attach`] and [`Reconciler::end_attach_bound`].
+    // The attribute asks the compiler for the step in each of the two bodies, so the end of an entry that binds
+    // its own instance passes no instance and carries no branch for one.
+    #[inline(always)]
+    fn end(
+        &mut self,
+        shard: Shard,
+        volume: VolumeId,
+        host: Host,
+        seq: u32,
+        lookup: Option<InstanceId>,
+    ) -> Result<AttachEnded, ReconcileError> {
         let record = self.client.read::<ShardRecord>(Key::Shard(shard))?;
         let tenure = record.value();
         shared(tenure)?;
@@ -957,11 +1013,33 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             .ok_or(ReconcileError::Conflict)?;
         match event.kind {
             EventKind::Attach => {
-                if names(tenure, host) || end_ready(held, host).is_none() {
+                if names(tenure, host) {
                     return Err(ReconcileError::Conflict);
                 }
-                let next = moved(held, seq, EventKind::Ended).ok_or(ReconcileError::Conflict)?;
-                self.client.replace(&read, next)?;
+                // END-BINDS: the entry ends as it stands where it binds an instance, and with `lookup` bound in
+                // the same write where it binds none. Each branch writes its own successor, so the end of an
+                // entry that binds its instance holds no place for the other's.
+                let names_instance = |next: &VolumeRecord| {
+                    let ended = next.event(seq);
+                    ended.is_some_and(|ended| ended.instance.is_some())
+                };
+                if end_ready(held, host).is_none() {
+                    let bound = lookup.and_then(|lookup| ended_bound(held, host, lookup));
+                    let next = bound.ok_or(ReconcileError::Conflict)?;
+                    debug_assert!(
+                        names_instance(&next),
+                        "END-BINDS: an end binds its instance"
+                    );
+                    self.client.replace(&read, next)?;
+                } else {
+                    let next =
+                        moved(held, seq, EventKind::Ended).ok_or(ReconcileError::Conflict)?;
+                    debug_assert!(
+                        names_instance(&next),
+                        "END-BINDS: an end keeps its instance"
+                    );
+                    self.client.replace(&read, next)?;
+                }
             }
             EventKind::Ended => {}
             _ => return Err(ReconcileError::Conflict),
@@ -2391,14 +2469,60 @@ fn names(record: &ShardRecord, host: Host) -> bool {
     record.owner == host || record.standby == Some(host)
 }
 
+/// Whether the pair `held` pins to `host`'s entry `seq` carries a key other than [`attachment_key`] of `seq` that
+/// is no spent key. An end keeps such an entry live ([`Reconciler::end_attach`]).
+// The attribute asks the compiler for the check in each caller's body: `end_ready` runs for a slot host of every
+// shard a plan reads.
+#[inline(always)]
+fn foreign_key(held: &VolumeRecord, host: Host, seq: u32) -> bool {
+    held.pinned(host, seq)
+        .is_some_and(|pair| Some(pair.key) != attachment_key(seq) && !held.spent_key(pair.key))
+}
+
+/// The number of `host`'s latest entry in `held` when [`Reconciler::end_attach`] ends it as it stands: a live
+/// attach that binds an instance (END-BINDS) and that no foreign key pins.
 pub(crate) fn end_ready(held: &VolumeRecord, host: Host) -> Option<u32> {
     let (seq, event) = held.latest(host)?;
-    let foreign_key = held
-        .pinned(host, seq)
-        .is_some_and(|pair| Some(pair.key) != attachment_key(seq) && !held.spent_key(pair.key));
+    let foreign_key = foreign_key(held, host, seq);
     (event.kind == EventKind::Attach && event.instance.is_some() && !foreign_key).then_some(seq)
 }
 
+/// END-BINDS: the number of `host`'s latest entry in `held` when [`Reconciler::end_attach_bound`] ends it with
+/// `lookup` bound to it: a live attach that binds no instance and that no foreign key pins, as [`end_ready`]
+/// asks of an entry but for its instance, while no attach or ended entry of `held` binds `lookup`. The last
+/// clause keeps instance bindings unique across the attach and ended entries ([`bindings_hold`]): the detach of
+/// the ended entry's instance would otherwise detach the attachment another entry of the record admits. A gone
+/// entry's instance is free, since two settled listings showed it detached.
+pub(crate) fn end_binds(held: &VolumeRecord, host: Host, lookup: InstanceId) -> Option<u32> {
+    let (seq, event) = held.latest(host)?;
+    let unbound = event.kind == EventKind::Attach && event.instance.is_none();
+    (unbound && !foreign_key(held, host, seq) && !bound(held, lookup)).then_some(seq)
+}
+
+/// Whether an attach or ended entry of `held` binds `instance`. A gone entry binds none for this rule: two settled
+/// listings showed its instance detached.
+fn bound(held: &VolumeRecord, instance: InstanceId) -> bool {
+    let binds = |other: &AttachmentEvent| {
+        matches!(other.kind, EventKind::Attach | EventKind::Ended)
+            && other.instance == Some(instance)
+    };
+    held.events.iter().any(binds)
+}
+
+/// END-BINDS: `held` with the entry [`end_binds`] admits for `host` ended and bound to `lookup`, `None` where it
+/// admits none.
+fn ended_bound(held: &VolumeRecord, host: Host, lookup: InstanceId) -> Option<VolumeRecord> {
+    let seq = end_binds(held, host, lookup)?;
+    let mut next = moved(held, seq, EventKind::Ended)?;
+    let entry = next.events.iter_mut().find(|entry| entry.seq == seq)?;
+    entry.instance = Some(lookup);
+    Some(next)
+}
+
+/// The number and instance of `host`'s latest entry in `held` when a detach may take it: an ended entry with no
+/// recorded pair whose instance no other attach entry, and no other entry with a recorded pair, binds. END-BINDS:
+/// the entry names the instance the detach goes to, so an ended entry that names none takes no detach witness, and
+/// with no witness no gone mark ([`Reconciler::release_attach`]).
 fn detach_ready(held: &VolumeRecord, host: Host) -> Option<(u32, InstanceId)> {
     let (seq, event) = held.latest(host)?;
     let instance = event.instance?;
@@ -2416,11 +2540,7 @@ fn detach_ready(held: &VolumeRecord, host: Host) -> Option<(u32, InstanceId)> {
 pub(crate) fn relist_ready(held: &VolumeRecord, host: Host) -> Option<(u32, InstanceId)> {
     let (seq, event) = held.latest(host)?;
     let instance = event.instance?;
-    let bound = held.events.iter().any(|other| {
-        other.instance == Some(instance)
-            && matches!(other.kind, EventKind::Attach | EventKind::Ended)
-    });
-    (event.kind == EventKind::Gone && !bound).then_some((seq, instance))
+    (event.kind == EventKind::Gone && !bound(held, instance)).then_some((seq, instance))
 }
 
 fn moved(held: &VolumeRecord, seq: u32, kind: EventKind) -> Option<VolumeRecord> {

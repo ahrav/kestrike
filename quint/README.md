@@ -1077,8 +1077,10 @@ produce it, each holding a field or a kind format 2 lacks:
 `Reconciler::record_standby` writes an attach entry that binds its host's
 instance (A3), `Reconciler::end_attach` marks a live entry ended and
 `Reconciler::release_attach` marks an ended entry gone. The zone loop calls
-all three (`zone_loop::actuate` and `zone_loop::reclaim`), and each takes a
-`StandbyGate`, which only test builds construct. Every later write of a record
+the first and the third, and ends an entry through
+`Reconciler::end_attach_bound`, which runs `end_attach`'s step for an entry
+that binds its instance (`zone_loop::actuate` and `zone_loop::reclaim`). Each
+takes a `StandbyGate`, which only test builds construct. Every later write of a record
 that holds a bound, ended or gone entry or a removed sequence number,
 `enroll_standby`'s included, encodes format 3 as well (`VolumeRecord::encode`).
 Each attach has a reservation
@@ -6921,8 +6923,13 @@ still recorded, where Rust's format-2 `Attach::of` still counts the pair and
 the event (slot reuse in Rust waits for U31 and U37).
 
 The attach end, which the ticket calls `endAttach`, is
-`Reconciler::end_attach`, `detachable` and `release_attach` in Rust, which
-the zone loop's reclaim calls. The model takes it in
+`Reconciler::end_attach`, `detachable` and `release_attach` in Rust. The
+zone loop's reclaim calls the last two and reaches the first through
+`Reconciler::end_attach_bound`, which is `end_attach`'s step for an entry
+that binds its instance. For an entry that binds none it binds the instance
+the zone loop's directory lists for the host in the write that ends the
+entry (END-BINDS in `failover/reconcile.rs`); the model holds no instance
+and no step for that write. The model takes the end in
 two steps. `endRead(s, h)` decides the end of a live attach whose host the
 shard record names neither owner nor standby at `E > 0`. The decision reads
 no census, as `Reconciler::end_attach` of #264 reads none, so a census entry
@@ -7908,6 +7915,16 @@ traces do not reach or that the driver's fixed inputs make vacuous:
   foreign key) and its return over an ended entry: the model's `endRead`
   holds them as guards, and the driver passes the active volume and the
   host's latest entry number;
+- `end_attach_bound`'s branch that binds an instance to an entry that binds
+  none and ends it in one write, which the zone loop's end takes for such an
+  entry where `end_attach` refuses it, and `end_binds`, which admits it: the
+  driver calls `end_attach` and passes no unbound entry, so no model step and
+  no trace holds that write. Its tests are
+  `reconcile_tests::end_attach_bound_binds_a_free_instance_to_an_unbound_entry_and_ends_it`
+  and
+  `reconcile_tests::end_binds_admits_an_unbound_attach_for_a_free_instance_and_refuses_where_end_ready_refuses`,
+  and the zone loop's tests of the binding end
+  (`failover/zone_loop_tests/reclaim.rs`);
 - `release_attach`'s return over an entry already gone, its listing rule
   (`omits`) and its settle timing: the driver passes two empty listings one
   time unit apart, right after `detachable`;

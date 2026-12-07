@@ -10364,6 +10364,205 @@ fn an_unbound_entry_at_the_live_cap_keeps_its_slot_until_another_attach_ends() {
     assert_eq!(stored_volume(&store, active).live(host(third)), None);
 }
 
+/// END-BINDS at the end write. `end_attach` leaves a third host's entry that binds no instance live, and
+/// `end_attach_bound` ends it only with an instance it can bind to it: an instance that another host's live attach
+/// binds refuses with no write, and so does one an ended entry binds, since the ended entry's detach would go to
+/// an attachment another entry of the record admits. With an instance no attach or ended entry binds, the step's
+/// one write ends the entry and binds it. The ended entry then names its instance: the detach
+/// witness carries it, the owner's listing check admits it from the record with no peer of the owner's own
+/// lookup, and a retry returns the witness with no write.
+#[test]
+fn end_attach_bound_binds_a_free_instance_to_an_unbound_entry_and_ends_it() {
+    use crate::failover::sim::instance_of_host;
+    let gate = StandbyGate::qualified();
+    let active = record().active;
+    let (named, third) = (SPARE, SPARE + 1);
+    let mut unbound = stored_volume(&standby_world(&[named, third], &[named]), active);
+    let entry = unbound.live(host(third)).unwrap();
+    let event = unbound.events.iter_mut().find(|event| event.seq == entry);
+    event.unwrap().instance = None;
+    let store = seeded_with(unbound);
+    crate::failover::takeover::tests::designate(&store, Some(host(named)));
+    let end = |h: u64, lookup: Option<u64>| {
+        let lookup = lookup.map(|of| instance_of_host(host(of)));
+        let seq = latest_seq(&store, h);
+        reconciler(&store)
+            .end_attach_bound(&gate, sid(), active, host(h), seq, lookup)
+            .map(drop)
+    };
+    let stands = |what: &str| {
+        let held = stored_volume(&store, active);
+        let event = held.event(entry).unwrap();
+        assert_eq!(
+            (event.kind, event.instance),
+            (EventKind::Attach, None),
+            "{what}"
+        );
+    };
+
+    let before = commits(&store, Key::Volume(active));
+    assert_eq!(end(third, None), Err(ReconcileError::Conflict));
+    stands("no instance to bind");
+    assert_eq!(end(third, Some(named)), Err(ReconcileError::Conflict));
+    stands("an instance a live attach binds");
+    assert_eq!(commits(&store, Key::Volume(active)), before);
+
+    crate::failover::takeover::tests::designate(&store, None);
+    assert_eq!(end(named, None), Ok(()));
+    let ended = stored_volume(&store, active);
+    let (_, other) = ended.latest(host(named)).unwrap();
+    let bound = Some(instance_of_host(host(named)));
+    assert_eq!((other.kind, other.instance), (EventKind::Ended, bound));
+    let before = commits(&store, Key::Volume(active));
+    assert_eq!(end(third, Some(named)), Err(ReconcileError::Conflict));
+    stands("an instance an ended entry binds");
+    assert_eq!(commits(&store, Key::Volume(active)), before);
+
+    assert_eq!(end(third, Some(third)), Ok(()));
+    assert_eq!(commits(&store, Key::Volume(active)), before + 1);
+    let held = stored_volume(&store, active);
+    let own = instance_of_host(host(third));
+    let event = held.event(entry).unwrap();
+    assert_eq!((event.kind, event.instance), (EventKind::Ended, Some(own)));
+    assert!(!held.bound_by_lookup(host(third)));
+    assert!(held.instances_beside(host(OWNER)).any(|id| *id == own));
+    let witness = reconciler(&store).detachable(active, host(third)).unwrap();
+    assert_eq!((witness.seq(), witness.instance()), (entry, own));
+    assert_eq!(end(third, Some(third)), Ok(()));
+    assert_eq!(end(third, None), Ok(()));
+    assert_eq!(commits(&store, Key::Volume(active)), before + 1);
+}
+
+/// A stored record can hold an ended entry that names no instance, though no end leaves one. Its readers refuse it
+/// what an instance is needed for and leave it as it is: `detachable` gives no witness, `release_attach` marks
+/// nothing gone under a witness made for the host's instance, an end over it returns its witness and binds
+/// nothing, with or without an instance to bind, and the host takes no new attach while the entry stands
+/// (`Closed::OwnEntry`). The owner's listing check gets no instance for it from the record: the host is one the
+/// owner's caller binds through its own lookup (`bound_by_lookup`).
+#[test]
+fn an_ended_entry_that_names_no_instance_takes_no_witness_no_gone_mark_and_no_instance() {
+    use crate::failover::sim::instance_of_host;
+    use crate::failover::standbys::Closed;
+    let gate = StandbyGate::qualified();
+    let active = record().active;
+    let (named, third) = (SPARE, SPARE + 1);
+    let mut unnamed = stored_volume(&standby_world(&[named, third], &[named]), active);
+    let entry = unnamed.live(host(third)).unwrap();
+    let event = unnamed.events.iter_mut().find(|event| event.seq == entry);
+    let event = event.unwrap();
+    (event.kind, event.instance) = (EventKind::Ended, None);
+    let store = seeded_with(unnamed.clone());
+    crate::failover::takeover::tests::designate(&store, Some(host(named)));
+    let own = instance_of_host(host(third));
+    let before = commits(&store, Key::Volume(active));
+
+    let witness = reconciler(&store).detachable(active, host(third));
+    assert_eq!(witness.map(drop), Err(ReconcileError::Conflict));
+    let forged = Detachable::forged(active, host(third), entry, own);
+    let clean = |at: u64| Listing { at, instances: &[] };
+    let timing = Settle {
+        requested: 0,
+        settle: 300,
+    };
+    let two = [clean(400), clean(700)];
+    let released = reconciler(&store).release_attach(&gate, &forged, &two, timing);
+    assert_eq!(released.map(drop), Err(ReconcileError::Conflict));
+    for lookup in [None, Some(own)] {
+        let ended =
+            reconciler(&store).end_attach_bound(&gate, sid(), active, host(third), entry, lookup);
+        assert_eq!(ended.map(drop), Ok(()));
+    }
+    assert_eq!(commits(&store, Key::Volume(active)), before);
+    let held = stored_volume(&store, active);
+    assert_eq!(held, unnamed);
+    assert_eq!(
+        Closed::of(&held, host(third), &wide()),
+        Some(Closed::OwnEntry)
+    );
+    assert!(held.bound_by_lookup(host(third)));
+    assert!(!held.instances_beside(host(OWNER)).any(|id| *id == own));
+}
+
+/// The entries `end_binds` admits, clause by clause, over one record: the owner's entry, a named standby's live
+/// attach and a third host's live attach that binds no instance. It admits that entry for an instance no attach or
+/// ended entry binds, and for one a gone entry binds. It refuses an instance a live attach binds and one an ended
+/// entry binds. And it refuses wherever `end_ready` refuses an entry for more than its instance, so the two cannot
+/// differ on what an end may take: a host with no entry, a latest entry that is ended, and a pair under a key
+/// that is neither the entry's own nor a spent one. An entry that binds an instance is `end_ready`'s alone.
+#[test]
+fn end_binds_admits_an_unbound_attach_for_a_free_instance_and_refuses_where_end_ready_refuses() {
+    use crate::failover::reconcile::{end_binds, end_ready};
+    use crate::failover::records::attachment_key;
+    use crate::failover::sim::instance_of_host;
+    let active = record().active;
+    let (named, third) = (SPARE, SPARE + 1);
+    let world = standby_world(&[named, third], &[named]);
+    let mut base = stored_volume(&world, active);
+    let entry = base.live(host(third)).unwrap();
+    let at = |held: &VolumeRecord, seq: u32| held.events.iter().position(|e| e.seq == seq).unwrap();
+    let unbound = at(&base, entry);
+    base.events[unbound].instance = None;
+    let peer = at(&base, base.live(host(named)).unwrap());
+    let (own, other) = (instance_of_host(host(third)), instance_of_host(host(named)));
+    assert_eq!(base.events[peer].instance, Some(other));
+
+    assert_eq!(end_ready(&base, host(third)), None);
+    assert_eq!(end_binds(&base, host(third), own), Some(entry));
+    assert_eq!(
+        end_binds(&base, host(third), other),
+        None,
+        "a live attach binds it"
+    );
+    let mut ended = base.clone();
+    ended.events[peer].kind = EventKind::Ended;
+    assert_eq!(
+        end_binds(&ended, host(third), other),
+        None,
+        "an ended entry binds it"
+    );
+    let mut gone = base.clone();
+    gone.events[peer].kind = EventKind::Gone;
+    assert_eq!(end_binds(&gone, host(third), other), Some(entry));
+
+    let mut bound = base.clone();
+    bound.events[unbound].instance = Some(own);
+    assert_eq!(end_ready(&bound, host(third)), Some(entry));
+    assert_eq!(
+        end_binds(&bound, host(third), instance_of_host(host(99))),
+        None
+    );
+
+    let mut closed = base.clone();
+    closed.events[unbound].kind = EventKind::Ended;
+    let mut pinned = base.clone();
+    pinned.pairs.push(RecordedPair {
+        host: host(third),
+        attach: entry,
+        pair: Pair {
+            exhid: crate::failover::evidence_tests::exhid(third as u8),
+            key: attachment_key(entry + 4).unwrap(),
+        },
+    });
+    let refusals = [
+        (&base, host(99), "a host with no entry"),
+        (&closed, host(third), "a latest entry that is ended"),
+        (
+            &pinned,
+            host(third),
+            "a pair under a key a later attach would take",
+        ),
+    ];
+    for (held, of, what) in refusals {
+        // The refusal stands once the entry binds an instance, so it is none of `end_ready`'s for the instance.
+        let mut named_instance = held.clone();
+        for event in &mut named_instance.events {
+            event.instance = event.instance.or(Some(own));
+        }
+        assert_eq!(end_ready(&named_instance, of), None, "{what}");
+        assert_eq!(end_binds(held, of, own), None, "{what}");
+    }
+}
+
 /// KEY-PER-ATTACH at the end write: an entry stays live while its pair carries a key that an attach holds or can
 /// still take. The record holds the owner's entry 0, a gone entry 1, two live unenrolled standby attaches at 2 and 3
 /// and the next number 4. The first standby's pair under the key of the other live attach, under the key of the next
