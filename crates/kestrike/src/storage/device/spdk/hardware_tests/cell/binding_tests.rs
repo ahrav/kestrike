@@ -2762,6 +2762,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     let count_file = kind.join(COUNT);
     let counted = |build: &str| std::fs::read_to_string(&count_file).unwrap() == count_line(build);
     let into = dir.join("into");
+    let quiet = |output: &str| !output.contains("  codegen-units=1\n");
     let read = || {
         let _ = std::fs::remove_dir_all(&into);
         std::fs::create_dir(&into).unwrap();
@@ -2832,6 +2833,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     let (code, output) = published("third", failing, segment);
     assert_eq!((code, copies(&kind)), (Some(1), pair("second")), "{output}");
     assert!(verifies(&kind));
+    assert!(quiet(&output), "a count line behind a refusal: {output}");
     for (build, signal, at, tail) in [
         ("fourth", "HUP", "bind", tails[1]),
         ("fifth", "TERM", "bind", tails[1]),
@@ -2871,6 +2873,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         output.contains(concat!("measure-", trees!(), ": FAILED")),
         "{output}"
     );
+    assert!(quiet(&output), "a count line behind a refusal: {output}");
     let (code, output) = published("twelfth", ":", segment);
     let replaced = (pair("twelfth").0, pair("twelfth").1, 11);
     assert_eq!((code, copies(&kind)), (Some(0), replaced), "{output}");
@@ -2897,6 +2900,10 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         let (code, taken_files, output) = read();
         let found = (code, taken_files, output.contains(unread));
         assert_eq!(found, (Some(1), Vec::new(), true), "{row}: {output}");
+        assert!(
+            quiet(&output),
+            "{row}: a count line behind a refusal: {output}"
+        );
     }
     std::fs::write(&count_file, &own).unwrap();
     let (code, taken_files, output) = read();
@@ -2938,6 +2945,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
             false => (Some(1), Vec::new()),
         };
         assert_eq!((code, taken_files), wanted, "{row}: {output}");
+        assert_eq!(quiet(&output), !admitted, "{row}: {output}");
     }
     let within = "timeout -k 5 20 bash -c \"$READER\"\n";
     let bounded = |row: &str| {
@@ -3018,6 +3026,10 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         let (code, taken_files, output) = bounded(row);
         let found = (code, taken_files, output.contains(told));
         assert_eq!(found, (Some(1), Vec::new(), true), "{row}: {output}");
+        assert!(
+            quiet(&output),
+            "{row}: a count line behind a refusal: {output}"
+        );
         let restored = ran(&kind, &[strict, back].concat(), &named);
         assert_eq!(restored.0, Some(0), "{row}: {}", restored.1);
         let (code, taken_files, output) = bounded(row);
@@ -3045,6 +3057,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         };
         let found = (code, taken_files, output.contains(reached));
         assert_eq!(found, wanted, "{row}: {output}");
+        assert_eq!(quiet(&output), !admitted, "{row}: {output}");
     }
     std::fs::write(kind.join(PAIR), &rows).unwrap();
     std::fs::write(&count_file, count_line("tenth")).unwrap();
@@ -3068,6 +3081,10 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
             (Some(1), Vec::new()),
             "another copy's digest, {row}: {output}"
         );
+        assert!(
+            quiet(&output),
+            "{row}: a count line behind a refusal: {output}"
+        );
     }
     std::fs::write(&count_file, &own).unwrap();
     let (code, taken_files, output) = read();
@@ -3080,6 +3097,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     ];
     let (code, output) = ran(&renames, &[reader(), "\n"].concat(), &set);
     assert_eq!(code, Some(1), "{output}");
+    assert!(quiet(&output), "a count line behind a refusal: {output}");
     let kept = std::fs::read_to_string(into.join(MEASURE)).unwrap();
     assert_eq!(kept, "the reader's own\n");
     let (local, decoy) = (dir.join("local"), dir.join("decoy"));
@@ -3115,6 +3133,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
             wanted,
             "{row}: {output}"
         );
+        assert_eq!(quiet(&output), wrong, "{row}: {output}");
         assert_eq!(held_by(&decoy.join("into")), taken("twelfth"), "{row}");
     }
     let execs = dir.join("execs");
@@ -3228,6 +3247,10 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
             (Some(1), Vec::new()),
             "{unset}: {output}"
         );
+        assert!(
+            quiet(&output),
+            "{unset}: a count line behind a refusal: {output}"
+        );
     }
 
     let corrupted =
@@ -3257,6 +3280,10 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         let (code, output) = published(build, setup, tail);
         assert_eq!(code, Some(1), "{build}: {output}");
         assert!(output.contains(unread), "{build}: {output}");
+        assert!(
+            quiet(&output),
+            "{build}: a count line behind a refusal: {output}"
+        );
         let damaged = match trails {
             true => format!("{}\n", count_line(build)),
             false => "other\n".to_owned(),
@@ -3272,6 +3299,10 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         let (code, taken_files, output) = read();
         let found = (code, taken_files, output.contains(unread));
         assert_eq!(found, (Some(1), Vec::new(), true), "{build}: {output}");
+        assert!(
+            quiet(&output),
+            "{build}: a count line behind a refusal: {output}"
+        );
     }
 
     fresh();
@@ -3311,6 +3342,10 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         refused.2
     );
     assert!(refused.2.contains("a run holds "), "{}", refused.2);
+    assert!(
+        quiet(&two.1) && quiet(&refused.2),
+        "a count line behind a refusal"
+    );
     assert_eq!((one.0, copies(&kind)), (Some(0), pair("one")), "{}", one.1);
     assert!(verifies(&kind));
     let (code, taken_files, output) = read();
