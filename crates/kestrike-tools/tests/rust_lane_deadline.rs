@@ -465,7 +465,8 @@ fn a_stop_between_a_leader_s_reap_and_its_drain_kills_the_group_at_once() {
 
 /// `stop_group` sends the leader's group `TERM`, starts its grace timer and waits with `wait -n`
 /// for the leader or the grace timer to exit. If the shell reaps the leader after `TERM` but
-/// before that wait, `kill -0` takes the handler to the `KILL` at once. The `DEBUG` trap pauses
+/// before that wait, `stop_group` reads an empty record for the leader and goes past the wait.
+/// The `DEBUG` trap pauses
 /// the first `stop_group` command after the grace timer starts until the leader exits, then runs
 /// `eval :`. Once `kill -0` finds the leader reaped, `eval :` makes bash read a new command
 /// string, at which bash drops the leader's finished job from its table ahead of the handler's
