@@ -1,6 +1,10 @@
-//! The cases stop a lane of `scripts/rust-lane.sh` at the exit of the `wait4` that reaped the timer
-//! of its command's deadline, and check the stop handler's effects: the lane exits with status
-//! 143, its command got the handler's `SIGTERM`, and no process of the lane remains.
+//! Two cases stop a lane of `scripts/rust-lane.sh` at the exit of the `wait4` that reaped the timer
+//! of its command's deadline, and check the stop handler's effects: `evidence/exit.txt` holds 143,
+//! the command got the handler's `SIGTERM`, and the scan for the case's marker lists no process.
+//! The first case reads 143 as the lane's own exit status. The second runs the lane under the
+//! workflow's `timeout`, which exits 124. A third case verifies that the helper refuses a shell
+//! that is not the step's: it checks the refusal's sentence and that the stand-in shell then runs
+//! with 0 as its tracer.
 //!
 //! Each case builds a [`Lane`] and starts its commands from [`Lane::command`], each as a [`Step`]
 //! in a process group of its own with the null device as its standard streams. The helper in
@@ -10,6 +14,9 @@
 //!
 //! A kernel that refuses the trace of the shell leaves a case unjudged: the case prints the
 //! refusal and returns.
+//!
+//! The entry compiles for Linux with glibc, the targets of the pre-push cases' `try_trace` and
+//! `trace`, through which the helper makes its trace requests.
 
 #![cfg(all(target_os = "linux", target_env = "gnu"))]
 
@@ -21,21 +28,21 @@ use std::path::Path;
 use std::time::Instant;
 
 use crate::pre_push_checks::push::{signal, top};
-use crate::process_support::marker;
+use crate::process_support::{Pinned, marker};
 use crate::restart::executable;
 use crate::rust_lane::{Lane, scanned};
 use crate::rust_lane_workflows::workflow::{HARDWARE_WORKFLOW, WORKFLOW, lane_commands, read};
 
-use trace::{HANG, Step, Stop, stop_as_the_shell_s_wait_takes_the_timer_s_exit, tracer};
+use trace::{HANG, Step, Stop, positive, stop_as_the_shell_s_wait_takes_the_timer_s_exit, tracer};
 
-/// The recorder's `sleep` is a child of the recorder, so the shell that starts the recorder keeps
-/// exactly one `sleep` child of its own.
+/// The recorder becomes `sleep` in the session that `setsid` gave it, so the shell that starts it
+/// keeps exactly one child in its own process group.
 const RECORDER: &str =
-    "#!/usr/bin/env bash\nprintf '%s\\n' \"$$\" > \"$STUB_PIDS\"\nsleep 600 &\nwait\n";
+    "#!/usr/bin/env bash\nprintf '%s\\n' \"$$\" > \"$STUB_PIDS\"\nexec sleep 600\n";
 
-/// A stand-in shell: it starts a `sleep` and the program its first argument names, and waits for
-/// both, as a lane's shell waits for its timer and its command.
-const WAITING: &str = "sleep 600 &\n\"$1\" &\nwait";
+/// A stand-in shell: it starts the program its first argument names in a session of its own, then
+/// a `sleep`, and waits for both, as a lane's shell starts its command and then its timer.
+const WAITING: &str = "setsid \"$1\" &\nsleep 600 &\nwait";
 
 /// `reaped` runs the helper on `step` and returns the command's id once the shell has its
 /// `SIGTERM` at the reap of the timer. Where the kernel refused the trace, `reaped` prints the
@@ -47,7 +54,7 @@ const WAITING: &str = "sleep 600 &\n\"$1\" &\nwait";
 fn reaped(
     lane: &Lane,
     step: &mut Step,
-    stop: impl FnOnce(libc::pid_t) -> Result<(), String>,
+    stop: impl FnOnce(&Pinned) -> Result<(), String>,
 ) -> Option<libc::pid_t> {
     match stop_as_the_shell_s_wait_takes_the_timer_s_exit(lane, step, stop) {
         Ok(Stop::AtTheReap(command)) => Some(command),
@@ -59,17 +66,13 @@ fn reaped(
     }
 }
 
-/// `sent` sends `number` to `pid`, a process the case holds unreaped or a child of a shell the
-/// case holds stopped, so the id names that process alone.
-fn sent(pid: libc::pid_t, number: libc::c_int) {
-    signal(
-        u32::try_from(pid).expect("a process id is positive"),
-        number,
-    );
-}
-
 /// `handled` lists the ids of the commands that recorded the `SIGTERM` they handled, and is empty
 /// where no command recorded one.
+///
+/// # Panics
+///
+/// `handled` panics where the record's read fails other than for an absent file and where the
+/// record is no UTF-8 text.
 fn handled(lane: &Lane) -> Vec<String> {
     let path = lane.path("pids.stopped");
     let bytes = match marker(&path) {
@@ -77,10 +80,9 @@ fn handled(lane: &Lane) -> Vec<String> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
         Err(error) => panic!("{}: {error}", path.display()),
     };
-    String::from_utf8_lossy(&bytes)
-        .split_whitespace()
-        .map(str::to_owned)
-        .collect()
+    let text = String::from_utf8(bytes)
+        .unwrap_or_else(|error| panic!("{} holds no UTF-8 text: {error}", path.display()));
+    text.split_whitespace().map(str::to_owned).collect()
 }
 
 /// `left` scans for the processes of `lane`'s marker until a scan finds none or [`HANG`] has
@@ -95,6 +97,20 @@ fn left(lane: &Lane) -> Vec<libc::pid_t> {
     scan()
 }
 
+/// `sysroot_inside` holds for a lane that made its Miri sysroot directory in the scratch
+/// directory's `tmp`, which the case gave the lane as `RUNNER_TEMP`.
+fn sysroot_inside(lane: &Lane) -> bool {
+    let tmp = lane.path("tmp");
+    let listed =
+        std::fs::read_dir(&tmp).unwrap_or_else(|error| panic!("{}: {error}", tmp.display()));
+    listed.filter_map(Result::ok).any(|entry| {
+        entry
+            .file_name()
+            .as_encoded_bytes()
+            .starts_with(b"miri-sysroot.")
+    })
+}
+
 /// A `SIGTERM` to a lane's process group reaches the shell and the timer of the command the shell
 /// waits for, and the timer can exit before the shell's handler runs. A handler that then waited
 /// for the timer would wait for an exit the kernel has already given the shell, which is a wait
@@ -104,10 +120,12 @@ fn left(lane: &Lane) -> Vec<libc::pid_t> {
 fn a_stop_that_reaches_the_shell_as_its_wait_takes_the_timer_s_exit_ends_the_lane() {
     let lane = Lane::new();
     let script = Path::new("scripts/rust-lane.sh");
-    let mut step = Step::started(lane.lane(top(), script, &["miri"]));
-    let to_the_timer = |timer| {
-        sent(timer, libc::SIGTERM);
-        Ok(())
+    let mut command = lane.lane(top(), script, &["miri"]);
+    command.env("RUNNER_TEMP", lane.path("tmp"));
+    let mut step = Step::started(command);
+    let to_the_timer = |timer: &Pinned| match timer.signal(libc::SIGTERM) {
+        Ok(true) => Ok(()),
+        sent => Err(format!("the timer {} takes SIGTERM: {sent:?}", timer.pid)),
     };
     let Some(command) = reaped(&lane, &mut step, to_the_timer) else {
         return;
@@ -120,6 +138,7 @@ fn a_stop_that_reaches_the_shell_as_its_wait_takes_the_timer_s_exit_ends_the_lan
         "the stop handler sent the command no TERM"
     );
     assert_eq!(left(&lane), [], "a process of the stopped lane remains");
+    assert!(sysroot_inside(&lane), "the lane made its sysroot elsewhere");
 }
 
 /// The workflow runs a lane under `timeout --kill-after`. At the step's limit `timeout` sends a
@@ -144,11 +163,12 @@ fn a_step_s_limit_that_reaches_the_shell_as_its_wait_takes_the_timer_s_exit_leav
     shell
         .args(["--noprofile", "--norc", "-eo", "pipefail"])
         .arg(&script)
-        .current_dir(top());
+        .current_dir(top())
+        .env("RUNNER_TEMP", lane.path("tmp"));
     let mut step = Step::started(shell);
-    let limited = step.id();
-    let at_the_limit = |_| {
-        sent(limited, libc::SIGALRM);
+    let limited = positive(step.id());
+    let at_the_limit = |_: &Pinned| {
+        signal(limited, libc::SIGALRM);
         Ok(())
     };
     let Some(command) = reaped(&lane, &mut step, at_the_limit) else {
@@ -162,11 +182,14 @@ fn a_step_s_limit_that_reaches_the_shell_as_its_wait_takes_the_timer_s_exit_leav
     );
     assert_eq!(lane.read("evidence/exit.txt"), "143\n");
     assert_eq!(status.code(), Some(124), "{status}");
+    assert!(sysroot_inside(&lane), "the lane made its sysroot elsewhere");
 }
 
 /// The stand-in command records its own PID in `pids`. The stand-in shell waits for both a command
 /// and a timer, matching the lane shell's wait, so step ownership is the distinguishing condition.
-/// The cases that seize a lane's shell provide a positive control for the `/proc` tracer check.
+/// The `stop` the case passes panics, so a helper that calls it fails the case whatever the
+/// helper then returns. The cases that seize a lane's shell provide a positive control for the
+/// `/proc` tracer check.
 #[test]
 fn a_shell_that_is_not_the_step_s_gets_no_trace_and_no_signal_of_the_stop_at_the_reap() {
     let lane = Lane::new();
@@ -178,10 +201,11 @@ fn a_shell_that_is_not_the_step_s_gets_no_trace_and_no_signal_of_the_stop_at_the
     let mut sleeper = lane.command("sleep");
     sleeper.arg("600");
     let mut step = Step::started(sleeper);
-    let went_on = |timer| {
-        Err(format!(
-            "the helper went on to its stop of the timer {timer} of a shell that is not the step's"
-        ))
+    let went_on = |timer: &Pinned| -> Result<(), String> {
+        panic!(
+            "the helper went on to its stop of the timer {} of a shell that is not the step's",
+            timer.pid
+        )
     };
     let refusal = match stop_as_the_shell_s_wait_takes_the_timer_s_exit(&lane, &mut step, went_on) {
         Err(refusal) => refusal,
