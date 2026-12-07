@@ -3390,8 +3390,8 @@ require:
   `cargo test --locked --package kestrike-tools --lib -- tla_check::`,
   built into `target/tools` as the host stop controller's row above is, last
   in the run order. Each recorded document of the module
-  (`case_recorded.json`, `configuration_recorded.json` and
-  `log_recorded.json` under `crates/kestrike-tools/src/tla_check/`) names the
+  (`case_recorded.json`, `configuration_recorded.json`,
+  `definitions_recorded.json` and `log_recorded.json` under `crates/kestrike-tools/src/tla_check/`) names the
   blob of `tla/check.py` it was recorded from, and of each other file its
   rows read, and the cases refuse a tree that holds another blob, so an edit
   of the script fails them until each document is recorded again. A change
@@ -3403,7 +3403,9 @@ require:
   `tla/check.py`, to
   one of the four base configurations the generated configurations start
   from (`tla/Device.cfg`, `tla/Identity.cfg`, `tla/Lifecycle.cfg`,
-  `tla/Recovery.cfg`) or to `verification/tlc/expected.json`, the checker's
+  `tla/Recovery.cfg`), to one of the eight model files named by
+  `crates/kestrike-tools/src/tla_check/definitions_recorded.json`, or to
+  `verification/tlc/expected.json`, the checker's
   declaration of its cases, runs them at a tip that holds
   `crates/kestrike-tools/src/tla_check/mod.rs`, so a branch cut before the
   module runs nothing for this row. Where the row's command exits other than
@@ -3412,13 +3414,12 @@ require:
   `pre-push: failed: cargo test --locked --package kestrike-tools --lib -- tla_check::: a change of tla/check.py records each *_recorded.json under crates/kestrike-tools/src/tla_check/ again, with the recorder that document's head holds under command (python3 -I -B, from the top of a clean checkout); where a row's answer changes, the Rust module owes the same change in this pull request`.
   The recorder of a document is the string its head holds as
   `recorded.command`, decoded from the JSON and saved alone as a file outside
-  the checkout. A writer commits the script's change and runs each of the
-  three files as `python3 -I -B` from the top of the clean checkout, under
-  Python 3.9.25, the release each head names as `python`, with its standard
-  output written outside the checkout. The recorders of the configuration
-  and of the log refuse another release; the recorder of the cases checks
-  none and writes the release it ran under into its head. Once every
-  recorder has run, the three outputs take the documents' places; a recorder
+  the checkout. A writer commits the script's change and runs each recorder
+  with `python3 -I -B` from the top of the clean checkout, under Python
+  3.9.25, the release each head names as `python`, with standard output
+  written outside the checkout. All four recorders refuse another interpreter
+  release. Once every recorder has run, the outputs
+  take the documents' places; a recorder
   refuses a checkout that holds a change,
   so an output written over its document fails the next recorder. A
   recorder asserts what it expects of the script, the counts of its cases
@@ -3428,7 +3429,10 @@ require:
   configuration alone owes the same recording of
   `configuration_recorded.json`, the one document whose `inputs` name the
   bases; `verification/tlc/expected.json` stands in no document, and the
-  cases compare it with the declared cases. The row
+  cases compare it with the declared cases. A change confined to one of the
+  eight models requires a new recording of `definitions_recorded.json`; for a
+  registered model, its `Safety` conjuncts must match the ordered list under
+  `models` in `verification/tlc/expected.json`. The row
   prints the same sentence for a failure with another cause, as a case that
   a change of the module itself breaks. On a host other than Linux the row
   prints that the hook runs the cases on Linux alone and runs nothing, so a
@@ -3469,12 +3473,12 @@ inventory, the registry and the catalog that judge loads. Its cases start the
 tool's binary and the stand-ins they write, so the lists end there, and they
 take their scratch root from `crates/kestrike-tools/tests/scratch_support.rs`,
 which no row names. The row of the TLC runner's library module runs with
-`--lib` and names the module's directory and the six files its cases read
+`--lib` and names the module's directory and the files its cases read
 from the tree; its cases start no test executable again, so it names neither
 directory of that helper. A case of
 `crates/kestrike-tools/tests/pre_push_checks/functions.rs` reads the script
 and the inputs each recorded document names and the base of each declared
-case, and fails where one of them does not select the row; it holds the six
+case, and fails where one of them does not select the row; it holds the
 files as a list of its own too, so a new file is added to that list and to
 the row's. A library
 module outside those lists that the cases compile against (`text`, `json`,
