@@ -266,22 +266,29 @@ impl Place {
 fn usage_faults_and_help_end_at_the_option_reader() {
     in_role("usage_faults_and_help_end_at_the_option_reader", || {
         let rows = parsed(DATA);
-        assert_eq!(list(field(&rows, "usage")).len(), 25);
+        let usage = list(field(&rows, "usage"));
+        assert_eq!(usage.len(), 26);
+        assert_eq!(string(field(&usage[25], "stderr_encoding")), "ascii");
         let p = Place::new();
-        for row in list(field(&rows, "usage")) {
+        for row in usage {
             let args = p.args(row);
             let (code, out, err) = p.call(&args);
             assert!(p.log().is_none());
             let expected = list(field(row, "result"));
             assert_eq!(parsed(&code.to_string()), expected[0], "{args:?}");
             assert_eq!(out, string(&expected[1]));
+            let (_, sentence) = string(&expected[2]).split_once(": error: ").unwrap();
+            let want = if args.last().is_some_and(|arg| arg == "café") {
+                assert_eq!(field(row, "ends"), &parsed("[]"));
+                assert_eq!(string(field(row, "stderr_encoding")), "ascii");
+                assert!(sentence.contains(r"caf\xe9"));
+                sentence.replace(r"\xe9", "é")
+            } else {
+                sentence.replace(r"\u0378", "\u{378}")
+            };
             assert_eq!(
-                err.split_once(": error: ").unwrap().1,
-                string(&expected[2])
-                    .split_once(": error: ")
-                    .unwrap()
-                    .1
-                    .replace(r"\u0378", "\u{378}"),
+                err.split_once(": error: ").unwrap().1.as_bytes(),
+                want.as_bytes(),
                 "{args:?}"
             );
         }
@@ -1129,14 +1136,8 @@ fn the_artifact_resolver_identifies_loops_and_its_nesting_limit() {
                 ] {
                     assert!(matches!(artifact_error(error), Failure::Refused(_)));
                 }
-                let mut args = words(&[
-                    "--profile=host-pair",
-                    "--role=owner",
-                    "--platform",
-                    PLATFORM,
-                    "--artifacts",
-                ]);
-                args.push(p.at("0").into());
+                let mut args = role_args("host-pair", "owner");
+                args.extend(["--artifacts".into(), p.at("0").into()]);
                 let (code, out, err) = p.call(&args);
                 assert_eq!((code, out), (1, String::new()));
                 assert_eq!(
