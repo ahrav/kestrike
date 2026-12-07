@@ -713,7 +713,8 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         }
     }
 
-    /// A failed device terminal or an unwound submit, which `terminal_failed` reports, records `SoakFailure::Fill`, but outstanding commands keep the fill open while `filling.begun.elapsed() <= self.config.patience`. During close, the soak checks an open fill's write terminals before applying the drain deadline.
+    /// A terminal failure records `SoakFailure::Fill`, but outstanding commands keep the fill open while `filling.begun.elapsed() <= self.config.patience`. During close, the soak checks an open fill's write terminals before applying the drain deadline.
+    /// During the close, an outstanding write keeps the fill open at any age until the drain's deadline.
     fn pause(&mut self) {
         let Some(mut filling) = self.filling.take() else {
             return;
