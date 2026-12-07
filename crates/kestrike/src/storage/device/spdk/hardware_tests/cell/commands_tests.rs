@@ -4946,8 +4946,6 @@ fn a_start_whose_directory_grows_behind_its_preflight_is_refused_under_the_lifec
     }
 }
 
-/// A command's reserve refusal goes to its error stream, which a case in this process cannot read, so this case
-/// reads the three calls from the commands' source: each command passes its own name with its own reserve.
 #[test]
 fn start_fill_and_check_each_ask_for_their_own_reserve_under_their_own_name() {
     let source = include_str!("commands.rs");
