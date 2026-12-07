@@ -239,7 +239,7 @@ fn bound(
             on
         ));
     };
-    let relative = path.to_os().filter(|_| side.names(record.id, path));
+    let relative = side.names(record.id, path).then(|| path.to_os()).flatten();
     let Some(relative) = relative else {
         return Err(text!(
             "the score names ",

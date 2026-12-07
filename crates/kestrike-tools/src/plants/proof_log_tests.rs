@@ -31,7 +31,7 @@ fn a_rerun_s_directory_without_one_entry_or_without_its_record_names_none() {
     let kept = scratch.0.join("kept");
     fs::create_dir(&kept).expect("the rerun's directory is made");
     let none = named(&scratch.0, &kept).expect_err("an empty directory");
-    assert_eq!(none, "the rerun's directory holds 0 entries");
+    assert_eq!(none, "the rerun's directory holds no entry");
     fs::create_dir(kept.join("one")).expect("made");
     let absent = named(&scratch.0, &kept).expect_err("an entry without a record");
     assert_eq!(absent, "No such file or directory");
@@ -39,7 +39,7 @@ fn a_rerun_s_directory_without_one_entry_or_without_its_record_names_none() {
     named(&scratch.0, &kept).expect("one entry with its record");
     fs::create_dir(kept.join("two")).expect("made");
     let two = named(&scratch.0, &kept).expect_err("two entries");
-    assert_eq!(two, "the rerun's directory holds 2 entries");
+    assert_eq!(two, "the rerun's directory holds more than one entry");
     let gone = named(&scratch.0, &scratch.0.join("absent")).expect_err("no directory");
     assert_eq!(gone, "No such file or directory");
 }

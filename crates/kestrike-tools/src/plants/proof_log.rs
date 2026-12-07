@@ -86,16 +86,20 @@ pub(super) fn read(path: &Path) -> io::Result<Vec<u8>> {
 ///
 /// # Errors
 ///
-/// `named` returns the cause as text if listing `kept` fails, if `kept` holds another count of
-/// entries than one, which the text states, or if [`read`] fails.
+/// `named` returns the I/O error as text if `read_dir` fails or its sole item is an error. If the
+/// iterator yields zero or two items, `named` reports the entry count as zero or more than
+/// one. If [`read`] fails, `named` returns its error as text. `named` examines at most two entries
+/// of `kept`.
 pub(super) fn named(work: &Path, kept: &Path) -> Result<ProofLog, String> {
-    let listed = fs::read_dir(kept).and_then(Iterator::collect::<io::Result<Vec<_>>>);
-    let entries = listed.map_err(|error| strerror(&error))?;
-    let [entry] = entries.as_slice() else {
-        return Err(format!(
-            "the rerun's directory holds {} entries",
-            entries.len()
-        ));
+    let mut listed = fs::read_dir(kept).map_err(|error| strerror(&error))?;
+    let entry = match (listed.next(), listed.next()) {
+        (Some(entry), None) => entry.map_err(|error| strerror(&error))?,
+        (None, _) => return Err(String::from("the rerun's directory holds no entry")),
+        (Some(_), Some(_)) => {
+            return Err(String::from(
+                "the rerun's directory holds more than one entry",
+            ));
+        }
     };
     let record = entry.path().join(RECORD);
     let bytes = read(&record).map_err(|error| strerror(&error))?;
