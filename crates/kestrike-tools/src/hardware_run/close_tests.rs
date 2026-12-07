@@ -539,6 +539,9 @@ fn controller_answers_and_concurrent_requests() {
 fn drained_pipes_leave_one_status_sample_at_expiry() {
     use super::super::controller::collect;
     use std::cell::Cell;
+    if !isolated("drained_pipes_leave_one_status_sample_at_expiry") {
+        return;
+    }
     for ended in [true, false] {
         let mut child = Command::new("/usr/bin/head")
             .args(["-c", "32768", "/dev/zero"])
@@ -551,6 +554,14 @@ fn drained_pipes_leave_one_status_sample_at_expiry() {
         // SAFETY: `fd` borrows the open pipe; F_SETPIPE_SZ takes its capacity in bytes.
         assert!(unsafe { libc::fcntl(fd, libc::F_SETPIPE_SZ, 32_768) } >= 32_768);
         until(|| held(child.id()).unwrap() == Held::Ended(0));
+        let mut stderr = libc::pollfd {
+            fd: child.stderr.as_ref().unwrap().as_raw_fd(),
+            events: 0,
+            revents: 0,
+        };
+        // SAFETY: `stderr` is one writable poll entry borrowing the child's open pipe reader.
+        assert_eq!(unsafe { libc::poll(&mut stderr, 1, 0) }, 1);
+        assert_ne!(stderr.revents & libc::POLLHUP, 0);
         let awake = Cell::new(false);
         let credit = Cell::new(5);
         let observed = collect(
