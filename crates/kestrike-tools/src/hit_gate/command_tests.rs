@@ -17,8 +17,8 @@ use super::{
 use crate::hardware_lane::ENVELOPE;
 use crate::heap::limited;
 use crate::hit_gate::run_support::{
-    Arranged as Campaign, EPISODE, as_object as members, as_object_mut, at_mut, counts,
-    integer_value as integer, text,
+    Arranged as Campaign, EPISODE, as_object as members, as_object_mut, at_mut, client_named,
+    counts, integer_value as integer, text,
 };
 use crate::hit_gate::test_support::{
     CANDIDATE, DIGEST, MAIN, REQUESTS, SEED, UNFIT_LIMIT, file, fitting, padded, placed_again, top,
@@ -1604,6 +1604,67 @@ fn a_manifest_without_a_qualification_has_no_schedule() {
         "refused: ",
         "hit-gate: refused: manifest.qualification is missing\n",
     );
+}
+
+#[test]
+fn each_command_refuses_a_client_role_named_toolchain_or_dependencies_and_takes_another_name() {
+    let scratch = scratch("hit-gate-role-names");
+    let dir = scratch.0.to_str().expect("the scratch path is UTF-8");
+    let filled = json::parse_unique(&document_text("filled")).expect("the document is JSON");
+    let campaign = format!("{dir}/campaign.json");
+    file(Path::new(&campaign), br#"{"campaign": "c", "runs": []}"#);
+    let commands: [&[&str]; 3] = [
+        &["check"],
+        &[
+            "schedule",
+            "--main",
+            MAIN,
+            "--candidate",
+            CANDIDATE,
+            "--workload",
+            "request-weighted",
+            "--phase",
+            "idle",
+        ],
+        &["judge", "--campaign", &campaign],
+    ];
+    let ran = |name: &str| {
+        let mut manifest = filled.clone();
+        client_named(&mut manifest, name);
+        let path = format!("{dir}/{name}.json");
+        file(Path::new(&path), json::line(&manifest).as_bytes());
+        commands.map(|command| {
+            let args: Vec<OsString> = command
+                .iter()
+                .chain(&["--manifest", &path])
+                .map(OsString::from)
+                .collect();
+            ran_under(&top(), &args, dir)
+        })
+    };
+    for name in ["toolchain", "dependencies"] {
+        for (found, command) in ran(name).into_iter().zip(commands) {
+            assert_eq!(
+                found,
+                Ran {
+                    exit: 2,
+                    out: String::new(),
+                    err: format!(
+                        "hit-gate: refused: malformed qualification: role {name} has the name of \
+                         the gate's own record in a cell's identity\n"
+                    ),
+                },
+                "{name}: {command:?}"
+            );
+        }
+    }
+    let [checked, scheduled, judged] = ran("driver");
+    assert_eq!((checked.exit, checked.err.as_str()), (0, ""));
+    assert_eq!((scheduled.exit, scheduled.err.as_str()), (0, ""));
+    assert_eq!(scheduled.out.lines().count(), 17);
+    assert_eq!((judged.exit, judged.err.as_str()), (1, ""));
+    let receipt = json::parse_unique(&judged.out).expect("the receipt is JSON");
+    assert_eq!(*at(members(&receipt), "campaign"), text("c"));
 }
 
 /// `Untouched` panics on every write and every flush.
