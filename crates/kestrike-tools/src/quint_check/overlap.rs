@@ -1,4 +1,7 @@
-//! Overlap family.
+//! Overlap family: the cases of the former-owner window model `overlap.qnt` in its three
+//! configurations, and the scan that admits the model against the family's tables.
+//!
+//! Case construction requires the model text to pass both the scan and the table checks.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -31,11 +34,17 @@ pub(super) const FAMILY: Family = Family {
     binds_traces: false,
 };
 
+/// Model validation and case construction share these declarations.
 pub(super) struct Tables<'a> {
+    /// The configurations, in case order; each one has a row in `targets` and in `owed`.
     pub(super) configs: &'a [&'a str],
+    /// Each configuration's targets with the outcome its search declares.
     pub(super) targets: &'a [(&'a str, &'a [(&'a str, Expected)])],
+    /// The length of the shortest trace to each reached target, keyed `<config>-<target>`.
     pub(super) shortest: &'a [(&'a str, u64)],
+    /// The witnesses every configuration owes.
     pub(super) controls: &'a [&'a str],
+    /// The further witnesses each configuration owes.
     pub(super) owed: &'a [(&'a str, &'a [&'a str])],
 }
 
@@ -90,18 +99,19 @@ static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
 static TARGET: LazyLock<Regex> =
     LazyLock::new(|| classes::compiled(&format!(r#"\A"H{}"\z"#, *python::DIGIT)));
 
-fn row<T: Copy>(table: &[(&str, T)], key: &str) -> Option<T> {
+fn get<T: Copy>(table: &[(&str, T)], key: &str) -> Option<T> {
     table
         .iter()
         .find(|(name, _)| *name == key)
         .map(|&(_, value)| value)
 }
 
-fn owed<'a>(t: &Tables<'a>, config: &str) -> impl Iterator<Item = &'a str> {
-    t.controls
-        .iter()
-        .chain(row(t.owed, config).unwrap_or_default())
-        .copied()
+fn row<T: Copy>(table: &[(&str, T)], key: &str) -> Result<T, Refusal> {
+    get(table, key).ok_or_else(|| Refusal(format!("overlap: the tables hold no row {key}")))
+}
+
+fn owed<'a>(t: &Tables<'a>, config: &str) -> Result<impl Iterator<Item = &'a str>, Refusal> {
+    Ok(t.controls.iter().chain(row(t.owed, config)?).copied())
 }
 
 fn listed<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
@@ -113,6 +123,17 @@ fn listed<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
     ))
 }
 
+/// Returns the targets the model's `rec` calls record, then the witness names it defines, from one
+/// pass over its code tokens.
+///
+/// The pass skips a hashbang at the text's start, each `//` comment and each `/* */` comment, and
+/// takes the text from an opening double quote through the next double quote as one token. A
+/// recorder is `rec("H1")`, with or without a comma behind the string, or `"H1".rec()`; it records
+/// a target where its string is `H` and one decimal digit. A witness is each name that begins
+/// `witness` behind a definition keyword, alone or inside a `(...)` or `{...}` pattern up to its
+/// closer or the next keyword. The scan refuses any other use of `rec`, a second definition of
+/// `rec`, and an unclosed string or comment, each with the line of its token: one plus the count
+/// of line feeds ahead of it.
 fn recorded(text: &str) -> Result<(BTreeSet<String>, BTreeSet<String>), Refusal> {
     let refusal = |at: usize, what: &str| {
         Refusal(format!(
@@ -121,15 +142,12 @@ fn recorded(text: &str) -> Result<(BTreeSet<String>, BTreeSet<String>), Refusal>
         ))
     };
     let mut tokens: Vec<(&str, usize)> = Vec::new();
-    for found in TOKEN.captures_iter(text) {
-        let at = found.get(0).map_or(0, |m| m.start());
-        let token = found.get(1).map(|m| m.as_str());
-        if token == Some("\"") || (token == Some("/") && text[at..].starts_with("/*")) {
+    for found in TOKEN.captures_iter(text).filter_map(|c| c.get(1)) {
+        let (token, at) = (found.as_str(), found.start());
+        if token == "\"" || (token == "/" && text[at..].starts_with("/*")) {
             return Err(refusal(at, "an unclosed string or comment"));
         }
-        if let Some(token) = token {
-            tokens.push((token, at));
-        }
+        tokens.push((token, at));
     }
     let token = |index: usize| tokens.get(index).map_or("", |&(found, _)| found);
     let (mut names, mut witnesses, mut defined) = (BTreeSet::new(), BTreeSet::new(), 0);
@@ -183,24 +201,31 @@ fn recorded(text: &str) -> Result<(BTreeSet<String>, BTreeSet<String>), Refusal>
     Ok((names, witnesses))
 }
 
+/// Admits the model `text` against the tables `t`, or refuses it with the first failed check.
+///
+/// The checks run in this order: a missing row of `owed`, the scan's own refusals, the model's
+/// witnesses against the union of `controls` and the `owed` rows of `configs`, a missing row of
+/// `targets`, a declared target that no recorder records, and the keys of `shortest` against the
+/// targets whose searches declare a violation.
 pub(super) fn check_model(text: &str, t: &Tables<'_>) -> Result<(), Refusal> {
+    let mut declared = BTreeSet::new();
+    for config in t.configs {
+        declared.extend(owed(t, config)?);
+    }
     let (names, witnesses) = recorded(text)?;
-    let declared: BTreeSet<&str> = t
-        .configs
-        .iter()
-        .flat_map(|config| owed(t, config))
-        .collect();
     if declared != witnesses.iter().map(String::as_str).collect() {
         return Err(Refusal(format!(
             "overlap: the controls {} of the model differ from the declared ones",
             listed(witnesses.iter().map(String::as_str))
         )));
     }
-    let targets = |config: &str| row(t.targets, config).unwrap_or_default().iter();
-    let missing: BTreeSet<&str> = t
-        .configs
+    let mut targets = Vec::new();
+    for &config in t.configs {
+        targets.push((config, row(t.targets, config)?));
+    }
+    let missing: BTreeSet<&str> = targets
         .iter()
-        .flat_map(|config| targets(config).map(|&(target, _)| target))
+        .flat_map(|(_, declared)| declared.iter().map(|&(target, _)| target))
         .filter(|target| !names.contains(*target))
         .collect();
     if !missing.is_empty() {
@@ -209,11 +234,11 @@ pub(super) fn check_model(text: &str, t: &Tables<'_>) -> Result<(), Refusal> {
             listed(missing)
         )));
     }
-    let reached: BTreeSet<String> = t
-        .configs
+    let reached: BTreeSet<String> = targets
         .iter()
-        .flat_map(|config| {
-            targets(config)
+        .flat_map(|&(config, declared)| {
+            declared
+                .iter()
                 .filter(|(_, expected)| *expected == Expected::Violation)
                 .map(move |(target, _)| format!("{config}-{target}"))
         })
@@ -258,14 +283,14 @@ fn cases(model: Option<&str>) -> Result<Vec<Case>, Refusal> {
     let bound: u64 = BOUND.parse().expect("BOUND is a decimal literal");
     let mut cases = vec![forms::typecheck("overlap")?];
     for &config in t.configs {
-        for &(target, expected) in row(t.targets, config).unwrap_or_default() {
+        for &(target, expected) in row(t.targets, config)? {
             let mut f = declared(
                 format!("overlap-{config}-{target}"),
                 &format!("no{target}"),
                 expected,
                 settings(config, target, BOUND),
             );
-            f.after = row(t.shortest, &format!("{config}-{target}"))
+            f.after = get(t.shortest, &format!("{config}-{target}"))
                 .map(|shortest| Integer::from(shortest - 1));
             cases.push(Case::try_from(f)?);
         }
@@ -275,18 +300,14 @@ fn cases(model: Option<&str>) -> Result<Vec<Case>, Refusal> {
             Expected::Ok,
             settings(config, END_WATCH, BOUND),
         ))?);
-        for witness in owed(t, config) {
-            let mut f = declared(
-                format!("overlap-{config}-reach-{witness}"),
-                "unreached",
-                Expected::Violation,
-                settings(config, witness, BOUND),
-            );
-            f.extra = format!("  val unreached = not({witness})\n");
+        for witness in owed(t, config)? {
+            let mut f = forms::reach("overlap", witness)?.fields().clone();
+            f.name = format!("overlap-{config}-reach-{witness}");
+            f.settings = settings(config, witness, BOUND);
             f.after = once(Expected::Violation);
             cases.push(Case::try_from(f)?);
         }
-        let lock = row(LOCK_OUTCOME, config).unwrap_or_default();
+        let lock = row(LOCK_OUTCOME, config)?;
         let mut f = declared(
             format!("overlap-{config}-lock"),
             "lockExcludes",
@@ -301,7 +322,7 @@ fn cases(model: Option<&str>) -> Result<Vec<Case>, Refusal> {
             Expected::Ok,
             settings(config, "every", &(bound + 1).to_string()),
         );
-        f.depth = row(LONGEST, config).map(|longest| Depth::after(&Integer::from(longest)));
+        f.depth = Some(Depth::after(&Integer::from(row(LONGEST, config)?)));
         cases.push(Case::try_from(f)?);
     }
     for &(config, mutant, target, expected) in MUTANT_CASES {
@@ -316,8 +337,7 @@ fn cases(model: Option<&str>) -> Result<Vec<Case>, Refusal> {
             expected,
             settings(config, if end { END_WATCH } else { target }, BOUND),
         );
-        f.mutations = row(MUTANTS, mutant)
-            .unwrap_or_default()
+        f.mutations = row(MUTANTS, mutant)?
             .iter()
             .map(|&(old, new)| (old.into(), new.into()))
             .collect();

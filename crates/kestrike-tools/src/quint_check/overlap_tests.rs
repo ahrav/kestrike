@@ -50,12 +50,13 @@ fn model() -> String {
     crate::text::newlines(include_str!("../../../../quint/overlap.qnt").into())
 }
 
+static ALL: LazyLock<Vec<Case>> = LazyLock::new(|| DISPATCH.cases(&source()).unwrap());
+
 static CASES: LazyLock<Vec<Case>> = LazyLock::new(|| {
-    let cases: Vec<_> = DISPATCH
-        .cases(&source())
-        .unwrap()
-        .into_iter()
+    let cases: Vec<_> = ALL
+        .iter()
         .filter(|c| c.fields().family == "overlap")
+        .cloned()
         .collect();
     assert_eq!(cases, super::cases(Some(&model())).unwrap());
     cases
@@ -170,13 +171,108 @@ fn a_shortest_table_whose_keys_differ_from_the_reached_targets_refuses_the_model
         .iter()
         .map(|(key, v)| (key.to_str().unwrap(), python::repr(v).parse().unwrap()))
         .collect();
+    let less: BTreeMap<&str, u64> = TABLES
+        .shortest
+        .iter()
+        .copied()
+        .filter(|&(key, _)| key != "U-H4")
+        .collect();
+    assert_eq!(made.iter().copied().collect::<BTreeMap<_, _>>(), less);
     let tables = Tables {
         shortest: &made,
         ..TABLES
     };
     let result = check_model(&model(), &tables).unwrap_err().to_string();
     assert_eq!(result, text(row.get("result").unwrap()));
+    let more: Vec<(&str, u64)> = TABLES
+        .shortest
+        .iter()
+        .copied()
+        .chain([("L-H1", 5)])
+        .collect();
+    let tables = Tables {
+        shortest: &more,
+        ..TABLES
+    };
+    assert_eq!(
+        check_model(&model(), &tables).unwrap_err().to_string(),
+        "overlap: the shortest traces ['D-H3', 'D-H4', 'L-H1', 'U-H3', 'U-H4'] differ from the reached targets"
+    );
     check_model(&model(), &TABLES).unwrap();
+}
+
+#[test]
+fn a_missing_row_of_a_table_refuses_the_model() {
+    let refusal = "overlap: the tables hold no row L";
+    let targets = Tables {
+        targets: &TABLES.targets[1..],
+        ..TABLES
+    };
+    assert_eq!(
+        check_model(&model(), &targets).unwrap_err().to_string(),
+        refusal
+    );
+    let owed = Tables {
+        owed: &TABLES.owed[1..],
+        ..TABLES
+    };
+    assert_eq!(check_model("\"", &owed).unwrap_err().to_string(), refusal);
+}
+
+#[test]
+fn the_scan_reads_each_form_of_a_recorder_and_a_witness_and_refuses_the_others() {
+    let refused = "overlap: line 1: a use of rec other than a call with one string literal";
+    for text in [r#"rec("H1", x)"#, r#"rec("H1""#, r#""H1".rec("H2")"#] {
+        assert_eq!(recorded(text).unwrap_err().to_string(), refused, "{text}");
+    }
+    assert_eq!(
+        recorded("x\n#! rec").unwrap_err().to_string(),
+        "overlap: line 2: a use of rec other than a call with one string literal"
+    );
+    assert_eq!(
+        recorded("/* a\n b */\n\"").unwrap_err().to_string(),
+        "overlap: line 3: an unclosed string or comment"
+    );
+    let set = |names: &[&str]| names.iter().map(|&n| n.to_owned()).collect::<BTreeSet<_>>();
+    for (text, names, witnesses) in [
+        (r#""H1".rec()"#, &["H1"][..], &[][..]),
+        (
+            "val { witnessA, witnessB } = s",
+            &[],
+            &["witnessA", "witnessB"],
+        ),
+        ("val y = witnessA", &[], &[]),
+        ("val (witnessA) = witnessB", &[], &["witnessA"]),
+        ("val (witnessA def foo witnessB)", &[], &["witnessA"]),
+        ("/* rec\n */ rec(\"H1\")", &["H1"], &[]),
+        ("#! rec\nrec(\"H1\")", &["H1"], &[]),
+        ("a / b", &[], &[]),
+        (
+            "rec(\"H\u{0663}\") rec(\"H12\") rec(\"X1\") rec(\"H2\")",
+            &["H2", "H\u{0663}"],
+            &[],
+        ),
+    ] {
+        assert_eq!(
+            recorded(text).unwrap(),
+            (set(names), set(witnesses)),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn an_instance_binds_every_constant_in_declaration_order() {
+    let case = edit(named("overlap-L-H1"), |f| {
+        let mut settings = Settings::default();
+        settings.insert("WATCH".into(), "\"H2\"".into());
+        settings.insert("BOUND".into(), "7".into());
+        f.settings = settings;
+    });
+    assert_eq!(
+        DISPATCH.inputs(&case, &source()).unwrap()[1].1,
+        "module overlapCase {\n  import overlap(BOUND = 7, CONFIG = \"L\", WATCH = \"H2\").* from \"./overlap\"\n}\n"
+    );
 }
 
 #[test]
@@ -203,11 +299,13 @@ fn an_empty_or_unclosed_model_text_or_none_refuses_ahead_of_every_case() {
         "overlap: the cases read the witnesses of overlap.qnt"
     );
     let root = crate::paths::tests::Scratch::new("overlap-entry");
+    std::fs::write(root.0.join("overlap.qnt"), "\"").unwrap();
     let entry = DISPATCH.cases(&root.0).unwrap_err().to_string();
     assert!(
-        entry.contains("overlap.qnt") || entry.contains("mint.qnt"),
+        entry.starts_with(&format!("{}: ", root.0.join("mint.qnt").display())),
         "{entry}"
     );
+    std::fs::remove_file(root.0.join("overlap.qnt")).unwrap();
     std::fs::copy(source().join("mint.qnt"), root.0.join("mint.qnt")).unwrap();
     let entry = DISPATCH.cases(&root.0).unwrap_err().to_string();
     assert!(
@@ -273,7 +371,9 @@ fn record(catalog: &Value) -> Result<Record, String> {
 }
 
 static CATALOG: LazyLock<Value> = LazyLock::new(|| {
-    crate::json::parse_unique(include_str!("../../../../verification/obligations.json")).unwrap()
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../verification/obligations.json");
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    crate::json::parse_unique(&text).unwrap()
 });
 
 fn checked(case: &Case) -> Option<(Option<String>, String)> {
@@ -289,6 +389,11 @@ fn instance(case: &Case) -> String {
     IMPORT.captures(&inputs[1].1).unwrap()[1].to_owned()
 }
 
+/// Returns the sorted names on which `record` and the overlap cases of `cases` disagree: a case
+/// that the record lists zero or several times across `tests` and `controls`, a listed name
+/// outside the overlap family, and a case on the wrong list. A control is a case that must violate
+/// an invariant, with its own definitions, that an unmutated passing TLC case of the family holds;
+/// every other case is a test.
 fn misnamed(record: &Record, cases: &[Case]) -> Vec<String> {
     let family: BTreeMap<&str, &Case> = cases
         .iter()
@@ -345,6 +450,13 @@ fn predicate(case: &Case) -> String {
     format!("{invariant} at {}", instance(case))
 }
 
+/// Returns, sorted, each requirement of the record that the overlap TLC cases of `cases` leave
+/// unmet. `gaps` counts the unmutated passing cases with empty definitions by invariant and
+/// rendered instance: exactly one checks each cell of `CELLS`, and those five are the only target
+/// searches; exactly one checks each check of `SUPPORTING` in each configuration. Each target
+/// search has a mutant control of the record that violates its invariant in the same instance.
+/// Each invariant an unmutated passing case holds has a violating control, except `withinBound`,
+/// which the declared depth of each bound case holds instead.
 fn gaps(record: &Record, cases: &[Case]) -> Vec<String> {
     let family: BTreeMap<&str, &Case> = cases
         .iter()
@@ -518,11 +630,14 @@ fn without(record: &Record, names: &[&str]) -> (Record, Vec<Case>) {
 #[test]
 fn the_obligation_record_names_every_case_of_the_family_once_as_a_test_or_a_control() {
     let record = record(&CATALOG).unwrap();
-    assert!(misnamed(&record, &CASES).is_empty());
-    assert_eq!(record.tests.len() + record.controls.len(), 61);
+    assert!(misnamed(&record, &ALL).is_empty());
+    assert_eq!(record.tests.len() + record.controls.len(), CASES.len());
     let (tests, controls) = (&record.tests, &record.controls);
     let moved = controls[0].0.clone();
     let reach = ("overlap-D-H3", "violation noH3");
+    // `never` passes under its own definition of `unreached`, so the reach cases stay tests.
+    // `stray` is a test because it violates `noH9`, an invariant outside the set held by
+    // unmutated passing cases.
     let never = edit(named("overlap-L-reach-witnessHitInWindow"), |f| {
         f.name = "overlap-L-never".into();
         f.expected = Expected::Ok;
@@ -597,7 +712,7 @@ type Edited = (Record, Vec<Case>);
 #[test]
 fn the_record_s_five_target_searches_stand_and_each_held_invariant_has_a_control() {
     let record = record(&CATALOG).unwrap();
-    assert!(gaps(&record, &CASES).is_empty());
+    assert!(gaps(&record, &ALL).is_empty());
     let h1 = named("overlap-L-H1");
     let h2 = r#"noH2 at BOUND = 32, CONFIG = "U", WATCH = "H2""#;
     let control = named("overlap-U-mutant-anyRecord-H2");
@@ -648,6 +763,14 @@ fn the_record_s_five_target_searches_stand_and_each_held_invariant_has_a_control
         (
             vec!["overlap-U-H2: no mutant control in its instance".into()],
             (record.clone(), swapped(control, |f| { f.settings.insert("WATCH".into(), "\"witnessPastCommit\"".into()); })),
+        ),
+        (
+            vec!["overlap-U-H2: no mutant control in its instance".into()],
+            (record.clone(), swapped(control, |f| f.mutations.clear())),
+        ),
+        (
+            vec!["overlap-D-H1: no mutant control in its instance".into()],
+            without(&record, &["overlap-D-mutant-answerTime-H1"]),
         ),
         (
             vec!["overlap-L-bound: no declared depth".into()],
