@@ -6,6 +6,7 @@ use std::io::{self, Read};
 use std::path::Path;
 
 use super::case::property_repr;
+use super::traces::{Traces, verify_fixtures};
 use super::{Case, Command, Refusal, Settings, forms};
 use crate::text::newlines;
 
@@ -82,7 +83,7 @@ pub struct Family {
     pub(super) module: &'static Module,
     pub(super) inputs: fn(&Case, &Path) -> Result<InputTexts, Refusal>,
     pub(super) argv: Argv,
-    pub(super) binds_traces: bool,
+    pub(super) binds_traces: Traces,
 }
 
 /// Registration names must be unique and strictly ascending for binary lookup.
@@ -185,11 +186,14 @@ impl Dispatch {
             };
             return Err(Refusal(format!("{}: a {kind} applies no settings", f.name)));
         }
-        if f.command == Command::Replay && family.binds_traces {
-            return Err(Refusal(format!(
-                "{}: the {} replay requires committed traces",
-                f.name, f.family
-            )));
+        if let Some(declared) = self.replay_traces(case)? {
+            let top = source.parent().unwrap_or(source);
+            verify_fixtures(
+                &top.join(declared.directory()),
+                source,
+                declared.key(),
+                declared.traces(),
+            )?;
         }
         (family.inputs)(case, source)
     }

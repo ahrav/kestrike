@@ -3573,10 +3573,12 @@ with `quint run --mbt`: five directed recipes (`replacement`, `exhausted`,
 `full`, `in_progress`, `second_record`) and four traces of eight steps of the
 model's own `step` under pinned seeds. They are committed under
 `crates/kestrike/src/storage/fill_replay_fixtures`, each naming the
-model's sha256, its recipe, its seed and its step count, and
-`scripts/test-judge-quint.py` requires the committed traces to carry the
-names and the metadata `fill_check.fixtures()` declares and one state for
-`init` and one for each step. `storage::fill_replay_tests` replays them
+model's sha256, its recipe, its seed and its step count, and the case
+`a_directory_binds_or_is_refused_at_its_first_fault` of
+`crates/kestrike-tools/src/quint_check/traces_tests.rs` requires the
+committed traces to carry the names and the metadata `fill_check.fixtures()`
+declares and one state for `init` and one for each step, held to rows
+recorded from `quint/check.py`. `storage::fill_replay_tests` replays them
 against `Storage::begin_fill`, `Storage::invalidate`, `FillAttempt::abort`
 and `Storage::service_fills` on the heap-backed test platform, on one
 thread. The replay refuses a directed trace whose state records another
@@ -6734,9 +6736,13 @@ fixtures and replays them.
 [detect_witness_fixtures.py](detect_witness_fixtures.py) declare the traces
 committed under `crates/kestrike/src/failover/creation_replay_fixtures`
 and `crates/kestrike/src/failover/detect_witness_fixtures`.
-`scripts/test-judge-quint.py` binds each directory to its declaration: the
-trace names, each trace's model digest, its recipe, its seed and step count
-where the declaration names them, and one state more than its steps. The
+The case `a_directory_binds_or_is_refused_at_its_first_fault` of
+`crates/kestrike-tools/src/quint_check/traces_tests.rs` binds each directory
+to its declaration, held to rows recorded from `quint/check.py`: the trace
+names, each trace's model digest, its recipe, its seed and step count where
+the declaration names them, and one state more than its steps.
+`scripts/test-judge-quint.py` checks that each replay counts the declared
+traces and steps. The
 `creation-replay` and `detect-witness-replay` cases check the same binding,
 regenerate each declared trace with Quint and require its states to equal
 the committed fixture before the replay; the detect witness traces replay
