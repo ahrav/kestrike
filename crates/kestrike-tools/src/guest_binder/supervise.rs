@@ -33,20 +33,20 @@ pub struct Supervision<'a> {
     pub interrupt: &'a Interrupt,
 }
 
-struct Reader {
+pub(super) struct Reader {
     lines: Receiver<String>,
     end: Receiver<(bool, io::Result<()>)>,
 }
 
-struct Settings {
-    grace: Duration,
-    limit: usize,
-    reader: fn(PipeReader, File, usize) -> io::Result<Reader>,
-    at_grace: fn(&Interrupt),
-    stop: fn(&mut Child, &GroupStop<'_>) -> io::Result<GroupStopped>,
+pub(super) struct Settings {
+    pub(super) grace: Duration,
+    pub(super) limit: usize,
+    pub(super) reader: fn(PipeReader, File, usize) -> io::Result<Reader>,
+    pub(super) at_grace: fn(&Interrupt),
+    pub(super) stop: fn(&mut Child, &GroupStop<'_>) -> io::Result<GroupStopped>,
 }
 
-const NORMAL: Settings = Settings {
+pub(super) const NORMAL: Settings = Settings {
     grace: Duration::from_secs(10),
     limit: CONSOLE_BYTES,
     reader: read_console,
@@ -224,7 +224,7 @@ impl Supervision<'_> {
         }
     }
 
-    fn run(
+    pub(super) fn run(
         &self,
         argv: &[OsString],
         dir: &Path,

@@ -34,6 +34,8 @@ mod recorded_tests;
 mod run_tests;
 #[cfg(test)]
 mod stream_tests;
+#[cfg(test)]
+mod supervise_tests;
 
 pub use check::{Checked, VERSION_LIMIT, check, sha256};
 pub use console::{
