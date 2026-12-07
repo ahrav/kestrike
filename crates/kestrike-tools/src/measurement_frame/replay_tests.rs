@@ -109,49 +109,66 @@ fn one_listing_runs_through_stand_ins_built_under_a_name_with_quotes_and_a_backs
 }
 
 /// `replayed` panics before writing any files if a `rows` or `refused` key fails the 64-digit
-/// lowercase hexadecimal check. With a valid digest key, `replayed` writes the reply.
+/// lowercase hexadecimal check, even if a valid key precedes the invalid key in
+/// the same member or in `rows`. When every key passes validation, `replayed` writes the replies.
 #[test]
 fn a_reply_keyed_by_another_text_than_a_digest_is_written_nowhere() {
     let scratch = Scratch::new("replay-keys");
     let digest = hexdigest(b"mod a;\n");
-    let document = |member: &str, key: &str| {
+    let document = |rows: &[&str], refused: &[&str]| {
         let mut document = Object::new();
-        for name in ["rows", "refused"] {
+        for (name, keys) in [("rows", rows), ("refused", refused)] {
             let mut replies = Object::new();
-            if name == member {
-                replies.insert(key, Value::String(Text::from("reply\n")));
+            for key in keys {
+                replies.insert(*key, Value::String(Text::from("reply\n")));
             }
             document.insert(name, Value::Object(replies));
         }
         document
     };
-    let upper = digest.to_uppercase();
-    for (at, (member, suffix)) in [("rows", ""), ("refused", ".refused")]
-        .into_iter()
-        .enumerate()
-    {
-        for (turn, key) in ["../escaped", "/escaped", &digest[1..], upper.as_str()]
-            .into_iter()
-            .enumerate()
-        {
-            let directory = scratch.0.join(format!("refused-{at}-{turn}"));
-            DirBuilder::new()
-                .mode(0o700)
-                .create(&directory)
-                .expect("the directory is made");
-            let malformed = document(member, key);
-            let caught = std::panic::catch_unwind(|| replayed(&directory, &malformed));
-            assert!(caught.is_err(), "{member} keyed by {key:?}");
-            assert!(names_in(&directory).is_empty(), "{member} keyed by {key:?}");
-            assert!(!scratch.0.join(format!("escaped{suffix}")).exists());
-        }
-        let directory = scratch.0.join(format!("written-{at}"));
+    let made = |name: String| {
+        let directory = scratch.0.join(name);
         DirBuilder::new()
             .mode(0o700)
             .create(&directory)
             .expect("the directory is made");
-        replayed(&directory, &document(member, &digest));
-        let reply = fs::read(directory.join(format!("rust/{digest}{suffix}")));
+        directory
+    };
+    let (upper, letters) = (digest.to_uppercase(), "g".repeat(64));
+    let keys = [
+        "../escaped",
+        "/escaped",
+        &digest[1..],
+        upper.as_str(),
+        letters.as_str(),
+    ];
+    let mut malformed = Vec::new();
+    for key in keys {
+        malformed.push(document(&[key], &[]));
+        malformed.push(document(&[], &[key]));
+        malformed.push(document(&[&digest, key], &[]));
+        malformed.push(document(&[], &[&digest, key]));
+        malformed.push(document(&[&digest], &[key]));
+    }
+    for (turn, document) in malformed.iter().enumerate() {
+        let directory = made(format!("refused-{turn}"));
+        let caught = std::panic::catch_unwind(|| replayed(&directory, document));
+        assert!(caught.is_err(), "{document:?}");
+        assert!(names_in(&directory).is_empty(), "{document:?}");
+    }
+    for name in ["escaped", "escaped.refused"] {
+        assert!(!scratch.0.join(name).exists(), "{name}");
+    }
+    for (at, (rows, refused, name)) in [
+        (&[digest.as_str()][..], &[][..], digest.clone()),
+        (&[][..], &[digest.as_str()][..], format!("{digest}.refused")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let directory = made(format!("written-{at}"));
+        replayed(&directory, &document(rows, refused));
+        let reply = fs::read(directory.join("rust").join(name));
         assert_eq!(reply.expect("the reply stands"), b"reply\n");
     }
 }

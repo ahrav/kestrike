@@ -208,17 +208,84 @@ fn recorded_files(name: &str) -> Vec<(Vec<u8>, Vec<u8>)> {
         .collect()
 }
 
+fn position(bytes: &[u8], needle: &[u8]) -> Option<usize> {
+    bytes
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
+/// `unrooted` writes `<root>` in the place of `root` in `sentence`. Inside a path that
+/// [`Text::repr`] rendered, it takes the root as `repr` escapes it and writes the path's two
+/// quotes as apostrophes, so the result is the sentence of a root that needs no escape.
+fn unrooted(sentence: &Text, root: &Text) -> Text {
+    let token = Text::from("<root>");
+    let quoted = root.repr();
+    let (quote, inner) = (&quoted[..1], &quoted[1..quoted.len() - 1]);
+    if quote == "'" && *root == inner {
+        return sentence.replace(root, &token);
+    }
+    let open = Text::from(format!("{quote}{inner}"));
+    let bytes = sentence.as_bytes();
+    let mut plain = Text::new();
+    let mut at = 0;
+    while let Some(found) = position(&bytes[at..], open.as_bytes()) {
+        let start = at + found;
+        plain.push_range(sentence, at..start);
+        plain.push_str("'<root>");
+        let rest = start + open.as_bytes().len();
+        let close = position(&bytes[rest..], quote.as_bytes())
+            .expect("a rendered path closes its quote")
+            + rest;
+        plain.push_range(sentence, rest..close);
+        plain.push_str("'");
+        at = close + 1;
+    }
+    plain.push_range(sentence, at..bytes.len());
+    plain.replace(root, &token)
+}
+
 fn outcome(found: Result<bool, Refusal>, root: &Path) -> Outcome {
     match found {
         Ok(gated) => Outcome::Value(gated),
         Err(refusal) => {
             let shown = Text::from_os(root.as_os_str());
-            let sentence = refusal.sentence().replace(&shown, &Text::from("<root>"));
+            let sentence = unrooted(refusal.sentence(), &shown);
             match refusal.kind() {
                 Kind::Refused => Outcome::Refused(sentence),
                 Kind::Fault => Outcome::Raises(sentence),
             }
         }
+    }
+}
+
+#[test]
+fn a_root_whose_name_holds_quotes_gives_the_sentence_of_a_plain_root() {
+    let recorded = recorded_answer("manifest_over_limit");
+    assert_eq!(
+        recorded,
+        refused(
+            "its manifest Cargo.toml: manifest PosixPath('<root>/Cargo.toml') exceeds 10 bytes"
+        )
+    );
+    for root in [
+        "/scratch/plain/tree",
+        "/scratch/o'brien/tree",
+        "/scratch/a \"quoted\" name/tree",
+        "/scratch/it's \"q\\u/tree",
+    ] {
+        let path = Text::from(format!("{root}/Cargo.toml"));
+        let refusal = Refusal::refused(text!(
+            "its manifest Cargo.toml: manifest PosixPath(",
+            path.repr(),
+            ") exceeds 10 bytes"
+        ));
+        assert_eq!(outcome(Err(refusal), Path::new(root)), recorded, "{root}");
+        let bare = Refusal::fault(text!(path, ": gone"));
+        assert_eq!(
+            outcome(Err(bare), Path::new(root)),
+            Outcome::Raises(Text::from("<root>/Cargo.toml: gone")),
+            "{root}"
+        );
     }
 }
 
@@ -2198,9 +2265,10 @@ fn a_fault_inside_a_walk_beside_passes_ahead_of_a_kept_refusal() {
 /// the walk ends with `src/bin.rs` as its last read.
 ///
 /// In the second tree the walk above `d/mod.rs` takes the status of the file named for the
-/// directory above `d`. With a directory name of 252 bytes that file's name has 255 bytes and is
-/// absent: the walk above `d/mod.rs` is refused and the walk reads `d/main.rs`. With 253 bytes the
-/// name has 256 bytes and its status is a fault, and the walk ends with `d/mod.rs` as its one read.
+/// directory above `d`. With a directory name three bytes short of the scratch directory's limit
+/// for a name, that file's name has the limit's length and is absent: the walk above `d/mod.rs` is
+/// refused and the walk reads `d/main.rs`. With a name two bytes short, the file's name is one byte
+/// past the limit and its status is a fault, and the walk ends with `d/mod.rs` as its one read.
 #[test]
 fn a_fault_of_the_walk_above_a_declaring_file_ends_the_walk_where_a_refusal_is_read_past() {
     let name = "parent_of_declaring_file_refused_with_ungated_parent";
@@ -2241,8 +2309,7 @@ fn a_fault_of_the_walk_above_a_declaring_file_ends_the_walk_where_a_refusal_is_r
         let mut built = built("plain_line", &files);
         built.target = built.root.join(format!("src/{long}/d/a.rs"));
         let found = outcome(built.gated(), &built.root);
-        let root = Text::from_os(built.root.as_os_str());
-        (found, reads_of(&built.root), long, root)
+        (found, reads_of(&built.root), long)
     };
     let read = |long: &str, file: &str| {
         (
@@ -2250,7 +2317,16 @@ fn a_fault_of_the_walk_above_a_declaring_file_ends_the_walk_where_a_refusal_is_r
             Text::from("source"),
         )
     };
-    let (found, reads, long, _) = above(252);
+    let limit = {
+        let scratch = Scratch::new("gates-limit");
+        let path = std::ffi::CString::new(scratch.0.as_os_str().as_bytes())
+            .expect("a scratch path holds no NUL");
+        // SAFETY: `path` is a NUL-terminated string that outlives the call, and `pathconf` reads
+        // it.
+        let limit = unsafe { libc::pathconf(path.as_ptr(), libc::_PC_NAME_MAX) };
+        usize::try_from(limit).expect("the scratch directory states its limit for a name")
+    };
+    let (found, reads, long) = above(limit - 3);
     assert_eq!(
         found,
         refused(&format!(
@@ -2258,16 +2334,12 @@ fn a_fault_of_the_walk_above_a_declaring_file_ends_the_walk_where_a_refusal_is_r
         ))
     );
     assert_eq!(reads[..2], [read(&long, "mod.rs"), read(&long, "main.rs")]);
-    let (found, reads, long, root) = above(253);
+    let (found, reads, long) = above(limit - 2);
     let Outcome::Raises(sentence) = found else {
-        panic!("a name of 256 bytes faults, not {found:?}");
+        panic!("a name one byte past the limit faults, not {found:?}");
     };
-    let named = Text::from(text!(&root, "/src/", long.as_str(), ".rs").repr());
-    let prefix = text!(
-        named.replace(&root, &Text::from("<root>")),
-        ": File name too long"
-    );
-    assert!(sentence.starts_with(&prefix), "{sentence:?}");
+    let prefix = format!("'<root>/src/{long}.rs': File name too long");
+    assert!(sentence.starts_with(&Text::from(prefix)), "{sentence:?}");
     assert_eq!(reads, [read(&long, "mod.rs")]);
 }
 
