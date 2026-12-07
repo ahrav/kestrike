@@ -28,6 +28,7 @@ use std::time::Duration;
 
 use crate::fis_support::process::{Running, spawn};
 use crate::pre_push_checks::push::{Run, fresh};
+use crate::process_support::{Pinned, Stat};
 use crate::restart::{bounded, executable};
 use crate::scratch_support::scratch_root;
 
@@ -214,12 +215,61 @@ impl Lane {
 }
 
 impl Drop for Lane {
+    /// `drop` sends `SIGKILL`, each through a pidfd that [`Pinned::carrying`] opened and checked,
+    /// to each process [`tracked`] finds with this `Lane`'s marker, and then removes the scratch
+    /// directory. A step the lane runs under its `deadline` leads a session of its own, outside the
+    /// group [`Lane::run`] and [`Lane::start`] end, so `drop` identifies the step by its marker.
     fn drop(&mut self) {
+        for (pid, _) in tracked(&self.marker) {
+            let held = Pinned::carrying(pid, "RUNNER_TRACKING_ID", OsStr::new(&self.marker));
+            drop(held);
+        }
         let removed = fs::remove_dir_all(&self.dir);
         if !std::thread::panicking() {
             removed.expect("the case's scratch directory is removed");
         }
     }
+}
+
+/// `tracked` scans `/proc` once and returns the id and the command line of each process whose
+/// `environ` holds `RUNNER_TRACKING_ID=<marker>` followed by a NUL and whose `stat` state is no
+/// `Z`. `tracked` skips processes with unreadable `environ` or `stat` records and returns an empty
+/// command line when reading `cmdline` fails.
+///
+/// # Panics
+///
+/// `tracked` panics where `/proc` cannot be listed.
+pub(crate) fn tracked(marker: &str) -> Vec<(libc::pid_t, String)> {
+    let needle = format!("RUNNER_TRACKING_ID={marker}\0").into_bytes();
+    let listed = fs::read_dir("/proc").expect("/proc is listed");
+    let mut found = Vec::new();
+    for entry in listed {
+        let entry = entry.expect("/proc is listed");
+        let name = entry.file_name();
+        let Some(pid) = name
+            .to_str()
+            .filter(|name| name.bytes().all(|byte| byte.is_ascii_digit()))
+            .and_then(|name| name.parse::<libc::pid_t>().ok())
+        else {
+            continue;
+        };
+        let Ok(environ) = fs::read(entry.path().join("environ")) else {
+            continue;
+        };
+        if !environ.windows(needle.len()).any(|window| window == needle) {
+            continue;
+        }
+        let Ok(Some(stat)) = Stat::read(pid) else {
+            continue;
+        };
+        if stat.state == b'Z' {
+            continue;
+        }
+        let line = fs::read(entry.path().join("cmdline")).unwrap_or_default();
+        let line = String::from_utf8_lossy(&line).replace('\0', " ");
+        found.push((pid, line.trim().to_owned()));
+    }
+    found
 }
 
 /// `made` creates the new directory `path`, requesting mode 0700; it panics where `path` exists.
