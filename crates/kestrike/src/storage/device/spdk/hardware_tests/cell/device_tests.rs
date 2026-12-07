@@ -1920,6 +1920,46 @@ fn the_binding_receives_the_foreign_pair_the_admission_accepted_when_the_rig_s_f
     assert!(released.is_ok(), "{released:?}");
 }
 
+#[test]
+fn a_retained_registration_error_latches_the_rig_s_unstopped_state_and_an_unretained_one_keeps_the_latch_as_it_stood()
+ {
+    let (plan, scratch) = (plan(), Scratch::new());
+    let lock = OwnerLock::acquire(scratch.path()).unwrap();
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let env = crate::native::Environment::detached();
+    let own = crate::storage::gate_fixture::own();
+    let session = crate::storage::recovery::session_at(3, 0);
+    let authority = ServingAuthority::fixture_pair_under(limits().unwrap(), session, own);
+    for (retained, latched, unstopped) in [
+        (true, false, true),
+        (false, false, false),
+        (false, true, true),
+    ] {
+        let mut rig = rig_under(&lock, &env, &arena, &plan, own, VecDeque::new());
+        rig.unstopped = latched;
+        let registers = Cell::new(0);
+        let refused = rig.start_under(
+            &authority,
+            |_, _, _| {
+                registers.set(registers.get() + 1);
+                Err(registration_refused(retained))
+            },
+            |_, _, _, _, _, _| panic!("the bind step runs behind a refused registration"),
+        );
+        let row = format!("retained {retained}, latched {latched}");
+        assert_eq!(registers.get(), 1, "{row}");
+        let refused = refused.err().map(|refused| refused.code);
+        assert_eq!(refused.as_deref(), Some("registration"), "{row}");
+        assert!(
+            rig.registration.is_none() && rig.io.is_none() && rig.started.is_empty(),
+            "{row}"
+        );
+        assert_eq!(rig.unstopped, unstopped, "the rig's unstopped state, {row}");
+    }
+    let released = arena.release().map_err(|blocked| blocked.registrations);
+    assert!(released.is_ok(), "{released:?}");
+}
+
 /// `guard_tests::tokens` drops comments and string literals before `rig_spellings` matches tokens. In a source that
 /// names the token `Spdk`, `rig_spellings` counts qualified and unqualified `Spdk {` expressions and `Self {`
 /// expressions inside `impl` blocks of `Spdk`. `rig_spellings` reads an `impl` header's implementing type as the path

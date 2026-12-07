@@ -481,6 +481,7 @@ impl<'a, 'l> Spdk<'a, 'l> {
         let limits = limits()?;
         let mut registration = register(self.env, self.arena, policy)
             .inspect_err(|error| noted("register", error))
+            .inspect_err(|error| self.unstopped |= error.retained)
             .map_err(|_| Refused::new("registration"))?;
         let attached = bind(
             &self.host,
