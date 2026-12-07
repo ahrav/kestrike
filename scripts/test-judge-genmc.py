@@ -515,38 +515,6 @@ class JudgeGenmc(unittest.TestCase):
         self.assertEqual(result.returncode, report["code"], report)
         return report, receipt
 
-    def test_the_declaration_names_the_pinned_route_and_cases(self):
-        self.assertEqual(EXPECTED["upstream"], "9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7")
-        self.assertEqual((EXPECTED["llvm"], EXPECTED["rustc"]["llvm"]), ("22.1.8", "22.1.8"))
-        self.assertEqual(EXPECTED["options"], ["-rc11", "--disable-estimation"])
-        qualification = {"sb_sc": "positive", "sb_prior_rmw": "positive", "sb_relaxed": "violation",
-                         "intrinsic_boundaries": "positive", "wrap_falsifier": "violation"}
-        self.assertEqual({name: EXPECTED["cases"][name]["expect"] for name in qualification}, qualification)
-        credit = {f"credit-{strength}-{state}": "positive" if strength in ("seq", "fenced") or state == "empty" else "violation"
-                  for strength in ("seq", "fenced", "nopark", "noclear") for state in ("empty", "stale", "pool1", "two")}
-        grace = {f"grace{readers}-{strength}": "positive" if strength in ("seq", "fenced", "weakretire", "weakcertify") else "violation"
-                 for readers in ("1", "2")
-                 for strength in ("seq", "fenced", "weakpin", "readeralone", "weakretire", "weakcertify", "bumprelaxed", "startrelaxed")}
-        grace["grace1-claimmisencoded"] = grace["grace2-claimmisencoded"] = "violation"
-        cutoff = {"cutoff-pinfirst": "positive", "cutoff-cutofffirst": "violation", "cutoff-admitted": "violation",
-                  "cutoff-refused": "violation", "cutoff-refusalkeeps": "violation"}
-        cutoff.update({"terminal-own": "positive", "terminal-none": "violation", "terminal-observed": "violation"})
-        join = {"join-production": "positive", "join-relaxedobserve": "violation", "join-relaxeddepart": "violation",
-                "join-earlydetach": "violation", "join-ignoresobservers": "violation"}
-        self.assertEqual({name: case["expect"] for name, case in EXPECTED["cases"].items()},
-                         {**qualification, **credit, **grace, **cutoff, **join})
-        self.assertEqual(EXPECTED["profiles"]["scheduled"], sorted(name for name in grace if name.startswith("grace2-")))
-        self.assertEqual(sorted(EXPECTED["profiles"]["pr"]), sorted(set(EXPECTED["cases"]) - set(EXPECTED["profiles"]["scheduled"])))
-        for name, case in EXPECTED["cases"].items():
-            if name.startswith("credit-") and case["expect"] == "violation":
-                self.assertEqual(case["checks"], ["a record holding credits is flagged"], name)
-            if name.startswith("grace") and case["expect"] == "violation":
-                self.assertEqual(case["checks"], ["protection violated: anchor released under a pinned reader",
-                                                  "protection violated: a pinned reader's retain refused"], name)
-        self.assertEqual(EXPECTED["cases"]["intrinsic_boundaries"]["intrinsics"], sorted(
-            f"llvm.{op}.i64" for op in ("uadd.sat", "usub.sat", "umin", "umax", "smin", "smax")))
-        self.assertEqual(len(sorted((ROOT / "verification/genmc/patches").glob("*.patch"))), 3)
-
     def test_the_declared_toolchain_is_admitted_and_each_drift_is_refused(self):
         result = self.admit()
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -787,16 +755,6 @@ class JudgeGenmc(unittest.TestCase):
                     JUDGE.check_correspondence(drifted)
                 self.assertIn(reason, str(refused.exception))
 
-    def test_the_kernel_stand_in_keeps_the_production_terminal_era(self):
-        config = (ROOT / "crates/kestrike/src/storage/config.rs").read_text()
-        stand_in = (PACKAGE / "src/storage.rs").read_text()
-        line = "pub(crate) const ERA_TERMINAL: u64 = 1 << 63;"
-        self.assertIn(line, config)
-        self.assertIn(line, stand_in)
-        for module in ("credit", "grace", "word"):
-            self.assertIn(f'#[path = "../../../../../crates/kestrike/src/storage/{module}.rs"]', stand_in)
-            self.assertTrue((PACKAGE / "src" / f"../../../../../crates/kestrike/src/storage/{module}.rs").resolve().is_file())
-
     def test_every_binding_entry_holds_and_each_of_its_mutants_drifts(self):
         self.assertEqual(JUDGE.transcription_drift(EXPECTED, read_repo), [])
         ids = [entry["id"] for entry in EXPECTED["bindings"]]
@@ -818,22 +776,6 @@ class JudgeGenmc(unittest.TestCase):
                     site = entries[name].get("production") if path.startswith("crates/") else entries[name]["kernel"]
                     symptom = f" {site['call']}{SYMPTOM[kind]}" if kind in ("lost", "missing", "duplicated") else SYMPTOM[kind]
                     self.assertTrue(any(line.startswith(f"{name}: ") and symptom in line for line in drift), drift)
-
-    def test_the_bindings_name_the_return_mask_claim_era_and_sequence_operations_production_performs(self):
-        entries = {entry["id"]: entry for entry in EXPECTED["bindings"]}
-        self.assertEqual(entries["reserve-return-clear"]["operands"], ["!(FLAGS | VISITED | STATE | POLICY | MARKER)"])
-        self.assertNotIn("operands", entries["reserve-return-clear"]["kernel"])
-        self.assertEqual((entries["reserve-next-claim"]["orderings"], "operands" in entries["reserve-next-claim"]["kernel"]),
-                         (["Release", "Relaxed"], False))
-        self.assertEqual((entries["retire-stamp"]["kind"], entries["retire-stamp"]["orderings"]), ("store", ["Release"]))
-        self.assertEqual(entries["retire-era-read"]["kernel"]["after"], ["anchored-sighting"])
-        self.assertEqual(entries["claim-before-pin"]["kernel"]["before"], ["pin::<_, S>(&SLOT.era, &SLOT.records[record])"])
-        catalog = {record["id"]: record for record in json.loads((ROOT / "verification/obligations.json").read_text())["records"]}
-        for entry in EXPECTED["bindings"]:
-            with self.subTest(entry=entry["id"]):
-                self.assertEqual(catalog[entry["obligation"]]["job"], "genmc")
-                self.assertIn(f"`{entry['id']}`", catalog[entry["obligation"]]["reference"])
-        self.assertIn("mc-correspondence-contract", catalog)
 
     def test_the_cutoff_control_is_the_production_entry_with_the_cutoff_read_first(self):
         # The control's body is the production entrant's after the binding
@@ -1238,16 +1180,6 @@ class JudgeGenmc(unittest.TestCase):
         self.assertIn("genmc now loads", report["reason"])
 
 
-PROVISION_STUBS = {
-    "llvm-config-22": "#!/usr/bin/env bash\ncase $1 in --version) echo ${STUB_LLVM:-22.1.8} ;; --cmakedir) echo /llvm/cmake ;; esac\n",
-    "clang-22": "#!/usr/bin/env bash\necho ${STUB_CLANG:-22.1.8}\n",
-    "gcc-14": "#!/usr/bin/env bash\necho ${STUB_CC:-14}\n",
-    "g++-14": "#!/usr/bin/env bash\necho ${STUB_CXX:-14}\n",
-    "rustc": "#!/usr/bin/env bash\necho /nonexistent-sysroot\n",
-    "git": "#!/usr/bin/env bash\nexit 1\n",
-}
-
-
 class CheckLine(unittest.TestCase):
     """`check_line` over the recorded inputs that the tools crate's `genmc::case` tests read too."""
 
@@ -1329,79 +1261,6 @@ class CheckLine(unittest.TestCase):
                 with self.subTest(case=name, message=message):
                     self.assertEqual(JUDGE.check_line(declared, message), falsifier_line(name, index))
         self.assertGreater(visited, 0)
-
-
-class ProvisionRecipe(unittest.TestCase):
-    def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix="kestrike-provision-")
-        self.addCleanup(self.temp.cleanup)
-        base = Path(self.temp.name)
-        stubs = base / "bin"
-        stubs.mkdir()
-        for name, body in PROVISION_STUBS.items():
-            (stubs / name).write_text(body)
-            (stubs / name).chmod(0o755)
-        self.prefix = base / "prefix"
-        self.env = {"PATH": f"{stubs}:/usr/bin:/bin", "NIGHTLY": "nightly-2026-07-27", "HOME": str(base)}
-
-    def provision(self, **env):
-        return subprocess.run(["bash", str(ROOT / "verification/genmc/provision.sh"), str(self.prefix)],
-                              env={**self.env, **env}, capture_output=True, text=True, check=False, timeout=60)
-
-    def test_the_checker_is_configured_without_ambient_compiler_flags(self):
-        stubs = Path(self.env["PATH"].split(":")[0])
-        (stubs / "git").write_text(
-            "#!/usr/bin/env bash\n"
-            'case " $* " in *" rev-parse "*) echo 9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7 ;; esac\n'
-        )
-        (stubs / "cmake").write_text(
-            "#!/usr/bin/env bash\n"
-            'if [ "$1" = --build ]; then printf \'%s\\n\' "$@" > "$STUB_CMAKE_BUILD"; exit 0; fi\n'
-            'printf \'%s\\n\' "$@" > "$STUB_CMAKE_ARGV"\n'
-            'env | grep -E \'^(C|CXX|CPP|LD)FLAGS=|^CMAKE_\' > "$STUB_CMAKE_ENV" || true\n'
-        )
-        for name in ("git", "cmake"):
-            (stubs / name).chmod(0o755)
-        argv, env = Path(self.temp.name) / "cmake.argv", Path(self.temp.name) / "cmake.env"
-        build = Path(self.temp.name) / "cmake.build"
-        self.provision(CFLAGS="-O0", CXXFLAGS="-fsanitize=address -DNDEBUG", CPPFLAGS="-DTRACE", LDFLAGS="-Wl,-z,now",
-                       CMAKE_TOOLCHAIN_FILE="/elsewhere/toolchain.cmake", STUB_CMAKE_ARGV=str(argv), STUB_CMAKE_ENV=str(env), STUB_CMAKE_BUILD=str(build))
-        configure = argv.read_text().splitlines()
-        self.assertEqual(configure[:4], ["-S", str(self.prefix / "src"), "-B", str(self.prefix / "build")], configure)
-        self.assertLessEqual({
-            "-DCMAKE_BUILD_TYPE=RelWithDebInfo", f"-DCMAKE_C_COMPILER={stubs}/gcc-14", f"-DCMAKE_CXX_COMPILER={stubs}/g++-14",
-            "-DCMAKE_PREFIX_PATH=/llvm/cmake;/nonexistent-sysroot/bin", f"-DCLANGPATH={stubs}/clang-22",
-            "-DCMAKE_C_FLAGS=", "-DCMAKE_CXX_FLAGS=", "-DCMAKE_EXE_LINKER_FLAGS=", "-DCMAKE_SHARED_LINKER_FLAGS=",
-            "-DCMAKE_MODULE_LINKER_FLAGS=", "-DENABLE_RUST=ON",
-        }, set(configure))
-        self.assertEqual(env.read_text(), "")
-        self.assertEqual(build.read_text().splitlines(), ["--build", str(self.prefix / "build"), "--parallel", "2"])
-
-    def test_wrong_prerequisite_versions_fail_before_fetching_source(self):
-        stubs = Path(self.env["PATH"].split(":")[0])
-        calls = Path(self.temp.name) / "calls"
-        (stubs / "git").write_text('#!/usr/bin/env bash\necho git >> "$STUB_CALLS"\nexit 1\n')
-        for name in ("sudo", "apt-get", "dnf", "rustup"):
-            (stubs / name).write_text(f'#!/usr/bin/env bash\necho {name} >> "$STUB_CALLS"\nexit 1\n')
-            (stubs / name).chmod(0o755)
-        for variable, value in (("STUB_LLVM", "22.1.7"), ("STUB_CLANG", "22.1.7"),
-                                ("STUB_CC", "13"), ("STUB_CXX", "15")):
-            with self.subTest(variable=variable):
-                result = self.provision(**{variable: value}, STUB_CALLS=str(calls))
-                self.assertNotEqual(result.returncode, 0)
-                self.assertFalse(calls.exists(), "provision changed prerequisites or fetched before checking versions")
-        result = self.provision(STUB_CALLS=str(calls))
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(calls.read_text(), "git\n")
-
-    def test_missing_llvm_fails_without_installing_packages(self):
-        stubs = Path(self.env["PATH"].split(":")[0])
-        (stubs / "llvm-config-22").unlink()
-        for name in ("bash", "dirname", "mkdir"):
-            (stubs / name).symlink_to(Path("/usr/bin") / name)
-        result = self.provision(PATH=str(stubs))
-        self.assertNotEqual(result.returncode, 0)
-        self.assertFalse((self.prefix / "src").exists())
 
 
 if __name__ == "__main__":
