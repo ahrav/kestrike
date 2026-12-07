@@ -2,15 +2,16 @@ use std::ffi::OsStr;
 use std::fs::{self, DirBuilder, File};
 use std::io::{self, Write as _};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
-use std::os::unix::net::UnixListener;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use sha1::Sha1;
 
 use super::installation::{check_identity, trees};
+use crate::genmc::case::tests::socket_at;
 use crate::genmc::refusal::Error;
+use crate::install_digest::DigestError;
 use crate::json::{self, Object, Value};
 use crate::ownership::real_uid;
 use crate::paths::tests::Scratch;
@@ -20,7 +21,7 @@ use crate::text::Text;
 
 const RECORDED: &str = include_str!("installation_recorded.json");
 
-const RULES: [&str; 19] = [
+const RULES: [&str; 21] = [
     "absent",
     "declaration",
     "declared",
@@ -35,11 +36,13 @@ const RULES: [&str; 19] = [
     "order",
     "pass",
     "read",
+    "root",
     "special",
     "staged",
     "tool",
     "type",
     "unreadable",
+    "walk",
 ];
 
 static DOCUMENT: LazyLock<Object> = LazyLock::new(|| match json::parse_unique(RECORDED) {
@@ -108,6 +111,16 @@ fn ruled(rule: &str) -> Vec<&'static Object> {
     found
 }
 
+fn errno(error: &io::Error) -> Option<i32> {
+    error
+        .raw_os_error()
+        .or_else(|| match error.get_ref()?.downcast_ref::<DigestError>()? {
+            DigestError::Entry(entry) => entry.error().raw_os_error(),
+            DigestError::Walk { error, .. } => error.raw_os_error(),
+            DigestError::NameNotUtf8 { .. } => None,
+        })
+}
+
 fn raised(error: &Error, scratch: &Path) -> Value {
     let spelled = |text: &str| {
         Value::String(Text::from(text.replace(
@@ -134,10 +147,7 @@ fn raised(error: &Error, scratch: &Path) -> Value {
         Error::Os(error) => members(vec![
             ("class", Value::String(Text::from("OSError"))),
             ("sentence", spelled(&error.to_string())),
-            (
-                "errno",
-                error.raw_os_error().map_or(Value::Null, integer_value),
-            ),
+            ("errno", errno(error).map_or(Value::Null, integer_value)),
         ]),
         Error::Value(sentence) => class("ValueError", sentence),
         Error::Key(sentence) => class("KeyError", sentence),
@@ -171,7 +181,21 @@ fn made(scratch: &Path, files: &Value) {
                 .write_all(string(get(entry, "text")).as_bytes())
                 .expect("the file is written"),
             "link" => symlink(string(get(entry, "target")), &path).expect("the link is made"),
-            "socket" => drop(UnixListener::bind(&path).expect("the socket is bound")),
+            "socket" => socket_at(&path),
+            "nested" => {
+                let depth = usize::try_from(number(get(entry, "depth"))).expect("a depth");
+                let deepest: PathBuf = std::iter::once(path.clone())
+                    .chain(std::iter::repeat_n(PathBuf::from("d"), depth))
+                    .collect();
+                DirBuilder::new()
+                    .mode(0o700)
+                    .recursive(true)
+                    .create(&deepest)
+                    .expect("the nested directories are made");
+                created(&deepest.join("file"))
+                    .write_all(b"x")
+                    .expect("the file is written");
+            }
             other => panic!("no entry kind {other}"),
         }
         if let Some(mode) = entry.get("mode") {
@@ -185,6 +209,7 @@ fn created(path: &Path) -> File {
     File::options()
         .write(true)
         .create_new(true)
+        .mode(0o644)
         .open(path)
         .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 }
@@ -195,7 +220,10 @@ fn outcome(row: &Object, scratch: &Path) -> Value {
             let models = object(get(row, "models"));
             let listing = match models.get("listing") {
                 Some(listing) => Ok(object(listing)),
-                None => Err(Error::Os(io::Error::from_raw_os_error(libc::ENOENT))),
+                None => match string(get(models, "failure")) {
+                    "absent" => Err(Error::Os(io::Error::from_raw_os_error(libc::ENOENT))),
+                    other => panic!("no listing failure {other}"),
+                },
             };
             let registry = object(get(row, "registry"));
             match check_identity(registry, object(get(row, "record")), listing) {
@@ -255,6 +283,67 @@ fn needs_permissions(row: &Object) -> bool {
     })
 }
 
+fn difference(row: &Object) -> Option<&str> {
+    match get(row, "difference") {
+        Value::Null => None,
+        said => Some(string(said)),
+    }
+}
+
+fn quoted_path(sentence: &str) -> Option<&str> {
+    let (_, path) = sentence.rsplit_once(": '")?;
+    path.strip_suffix('\'')
+}
+
+fn compared(difference: Option<&str>, found: &Value, wanted: &Value, label: &str) {
+    let Some(difference) = difference else {
+        assert_eq!(found, wanted, "{label}");
+        return;
+    };
+    let found = raised_of(found).unwrap_or_else(|| panic!("{label}: {found:?} is no error"));
+    let wanted = raised_of(wanted).expect("a row with a difference records an error");
+    let class = |raised: &Object| string(get(raised, "class")).to_owned();
+    let sentence = string(get(found, "sentence"));
+    let recorded = || string(get(wanted, "sentence"));
+    match (difference, class(wanted).as_str()) {
+        ("words", "Refusal") => {
+            assert_eq!(class(found), "Refusal", "{label}");
+            for key in ["code", "completion"] {
+                assert_eq!(get(found, key), get(wanted, key), "{label}: {key}");
+            }
+            let lead = lead(recorded());
+            assert!(
+                sentence.starts_with(lead) && sentence.len() > lead.len(),
+                "{label}: {sentence}"
+            );
+            let tail = &sentence[lead.len()..];
+            assert!(
+                !tail.starts_with('\'') || recorded().contains(tail),
+                "{label}: the key {tail} stands in no part of {}",
+                recorded()
+            );
+        }
+        ("words", "OSError") => {
+            assert_eq!(class(found), "OSError", "{label}");
+            assert_eq!(get(found, "errno"), get(wanted, "errno"), "{label}");
+            let path = quoted_path(recorded()).expect("an error that names its path");
+            assert!(
+                sentence.contains(path),
+                "{label}: {sentence} names no {path}"
+            );
+        }
+        ("words", wanted @ ("TypeError" | "ValueError")) => {
+            assert_eq!(class(found), wanted, "{label}");
+        }
+        ("attribute", "AttributeError") => assert_eq!(class(found), "TypeError", "{label}"),
+        ("listing" | "special" | "walk", "OSError") => {
+            assert_eq!(class(found), "OSError", "{label}");
+            assert_eq!(get(found, "errno"), get(wanted, "errno"), "{label}");
+        }
+        (difference, class) => panic!("{label}: {difference} of {class} is no stated difference"),
+    }
+}
+
 fn replay(row: &Object) {
     let label = format!(
         "{} of {} ({}) on {}",
@@ -264,74 +353,12 @@ fn replay(row: &Object) {
         json::line(&Value::Object(row.clone()))
     );
     if real_uid() == 0 && needs_permissions(row) {
+        eprintln!("{label}: skipped, since root reads a file of mode 0");
         return;
     }
     let scratch = Scratch::new("judge-quint-installation");
     let found = outcome(row, &scratch.0);
-    let wanted = expected(row);
-    let difference = match get(row, "difference") {
-        Value::Null => None,
-        said => Some(string(said)),
-    };
-    let library = !matches!(get(row, "library"), Value::Null);
-    assert!(
-        row.get("returned").is_some() != row.get("raised").is_some(),
-        "{label}: a row holds the script's result once"
-    );
-    assert_eq!(
-        library,
-        difference == Some("special"),
-        "{label}: a library result stands for a special file alone"
-    );
-    let class = |raised: &Object| string(get(raised, "class")).to_owned();
-    match difference {
-        None => assert_eq!(found, wanted, "{label}"),
-        Some("words") => {
-            let (found, wanted) = (
-                raised_of(&found).expect("an error"),
-                raised_of(&wanted).expect("an error"),
-            );
-            assert_eq!(class(found), class(wanted), "{label}");
-            match class(wanted).as_str() {
-                "Refusal" => {
-                    for key in ["code", "completion"] {
-                        assert_eq!(get(found, key), get(wanted, key), "{label}: {key}");
-                    }
-                    let sentence = string(get(found, "sentence"));
-                    let lead = lead(string(get(wanted, "sentence")));
-                    assert!(
-                        sentence.starts_with(lead) && sentence.len() > lead.len(),
-                        "{label}: {sentence}"
-                    );
-                }
-                "OSError" => assert_eq!(get(found, "errno"), get(wanted, "errno"), "{label}"),
-                "TypeError" | "ValueError" => {}
-                other => panic!("{label}: the words of {other} stand as no difference"),
-            }
-        }
-        Some("attribute") => {
-            assert_eq!(
-                class(raised_of(&wanted).expect("an error")),
-                "AttributeError",
-                "{label}"
-            );
-            assert_eq!(
-                class(raised_of(&found).expect("an error")),
-                "TypeError",
-                "{label}"
-            );
-        }
-        Some("listing" | "special") => {
-            let (found, wanted) = (
-                raised_of(&found).expect("an error"),
-                raised_of(&wanted).expect("an error"),
-            );
-            assert_eq!(class(found), "OSError", "{label}");
-            assert_eq!(class(wanted), "OSError", "{label}");
-            assert_eq!(get(found, "errno"), get(wanted, "errno"), "{label}");
-        }
-        Some(other) => panic!("{label}: {other} is no stated difference"),
-    }
+    compared(difference(row), &found, &expected(row), &label);
 }
 
 fn replayed(rule: &str) {
@@ -436,9 +463,36 @@ fn a_special_file_in_a_tree_is_an_operating_system_error() {
 }
 
 #[test]
-fn every_row_replays_as_recorded() {
-    for rule in RULES {
-        replayed(rule);
+fn a_root_that_is_no_directory_digests_as_the_empty_tree() {
+    replayed("root");
+}
+
+#[test]
+fn a_tree_nested_past_the_walk_depth_is_an_operating_system_error() {
+    replayed("walk");
+}
+
+#[test]
+fn every_row_holds_one_result_and_a_stated_difference_or_none() {
+    for row in rows() {
+        let label = json::line(&Value::Object(row.clone()));
+        assert!(
+            row.get("returned").is_some() != row.get("raised").is_some(),
+            "{label}: a row holds the script's result once"
+        );
+        let difference = difference(row);
+        assert!(
+            matches!(
+                difference,
+                None | Some("words" | "attribute" | "listing" | "special" | "walk")
+            ),
+            "{label}: {difference:?} is no stated difference"
+        );
+        assert_eq!(
+            !matches!(get(row, "library"), Value::Null),
+            matches!(difference, Some("special" | "walk")),
+            "{label}: a library result stands for a special file and a walk past its depth alone"
+        );
     }
 }
 

@@ -4,6 +4,7 @@
 //! Every refusal is a tool failure, [`Code::ToolFailure`](crate::genmc::refusal::Code::ToolFailure)
 //! (exit status 2), and a check ends at its first refusal or error.
 
+use std::io;
 use std::path::Path;
 
 use super::readers::{joined, read_json};
@@ -16,6 +17,8 @@ use crate::text::Text;
 /// The registry's path below the checkout's top.
 const REGISTRY: &str = "verification/quint/expected.json";
 
+const NULL: &Value = &Value::Null;
+
 /// `trees` reads the registry below `top` once through [`read_json`] and takes its `node.install` and
 /// `quint.install` before digesting `node`; it digests `modules` only once the digest of `node` equals
 /// `node.install`. [`install_digest`] treats links below each root as leaves. `trees` compares declared
@@ -27,26 +30,22 @@ const REGISTRY: &str = "verification/quint/expected.json";
 /// `install` or is no object is the tool failure `<registry> declares no node or quint install digest:
 /// <error>`, `<registry>` the path [`joined`] spells. A digest other than the declared one is the tool
 /// failure `the staged node tree digests to <digest>, declared <value>`, with `node_modules` for the
-/// tree at `modules`. A failed walk or entry of [`install_digest`] is [`Error::Os`] with that error,
-/// and a name or a link target outside UTF-8 is [`Error::Value`].
+/// tree at `modules`. A failed walk or entry of [`install_digest`] is [`Error::Os`] of that failure's
+/// kind, holding the [`DigestError`] that names the path, and a name or a link target outside UTF-8 is
+/// [`Error::Value`].
 pub fn trees(top: &Path, node: &Path, modules: &Path) -> Result<(), Error> {
     let below = Path::new(REGISTRY);
     let registry = Value::Object(read_json(top, below)?.0);
     let declared = |tool: &str| member(member(&registry, tool)?, "install");
-    let declarations = declared("node")
-        .and_then(|first| {
-            Ok([
-                ("node", node, first),
-                ("node_modules", modules, declared("quint")?),
-            ])
-        })
+    let (first, second) = declared("node")
+        .and_then(|first| Ok((first, declared("quint")?)))
         .map_err(|error| {
             tool_failure(format!(
                 "{} declares no node or quint install digest: {error}",
                 joined(top, below)
             ))
         })?;
-    for (name, root, declared) in declarations {
+    for (name, root, declared) in [("node", node, first), ("node_modules", modules, second)] {
         let found = install_digest(root).map_err(digest_error)?;
         if !equal(&Value::String(Text::from(found.sha256())), declared) {
             return Err(tool_failure(format!(
@@ -60,11 +59,12 @@ pub fn trees(top: &Path, node: &Path, modules: &Path) -> Result<(), Error> {
 }
 
 fn digest_error(error: DigestError) -> Error {
-    match error {
-        DigestError::Walk { error, .. } => Error::Os(error),
-        DigestError::Entry(error) => Error::Os(error.into_error()),
-        named @ DigestError::NameNotUtf8 { .. } => Error::Value(named.to_string()),
-    }
+    let kind = match &error {
+        DigestError::Walk { error, .. } => error.kind(),
+        DigestError::Entry(entry) => entry.error().kind(),
+        DigestError::NameNotUtf8 { .. } => return Error::Value(error.to_string()),
+    };
+    Error::Os(io::Error::new(kind, error))
 }
 
 fn subscript<'v>(object: &'v Object, key: &str) -> Result<&'v Value, Error> {
@@ -72,13 +72,13 @@ fn subscript<'v>(object: &'v Object, key: &str) -> Result<&'v Value, Error> {
         .get(key)
         .ok_or_else(|| Error::Key(Text::from(key).repr()))
 }
-const NULL: &Value = &Value::Null;
 
 /// `check_identity` stops at the first failed check. In order, it checks the java version, the JDK
 /// tree, the node version and tree, the Apalache tree, the quint version and tree, the Apalache version
 /// quint launches, and the record's `models` against `models`, the caller's listing of the bound
-/// files. Version lookups use an empty object for a missing `java`, `node` or `quint`; tree checks
-/// subscript `record` directly. Tree checks treat an `install` that [`truthy`] holds false as a
+/// files. Version lookups and the quint tree check use an empty object for a missing `java`, `node` or
+/// `quint`; the JDK, Node.js and Apalache tree checks subscript `record` directly. Tree checks treat an
+/// `install` that [`truthy`] holds false as a
 /// missing digest. The java check reads the registry ahead of the record; the later checks read the
 /// record first. The java version check uses [`contains`]; the remaining checks use [`equal`].
 ///
@@ -108,10 +108,10 @@ pub fn check_identity(
     quoted.push_text(&str_of(java));
     quoted.push_str("\"");
     let reported = lookup(tool("java"), "version")?;
-    let none = Value::String(Text::new());
+    let empty_text = Value::String(Text::new());
     let quoted = Value::String(quoted);
     if !contains(
-        reported.unwrap_or(&none),
+        reported.unwrap_or(&empty_text),
         "java versions",
         &quoted,
         "a version",
@@ -123,15 +123,14 @@ pub fn check_identity(
         )));
     }
     let tree = |key: &str, name: &str| {
-        if equal(
-            installed(subscript(record, key)?)?,
-            declared(key, "install")?,
-        ) {
+        let found = installed(subscript(record, key)?)?;
+        let declared = declared(key, "install")?;
+        if equal(found, declared) {
             return Ok(());
         }
         Err(tool_failure(format!(
             "the {name} install tree differs from the declared sha256 {}",
-            str_of(declared(key, "install")?)
+            str_of(declared)
         )))
     };
     tree("java", "JDK")?;
@@ -148,13 +147,12 @@ pub fn check_identity(
     tree("apalache", "Apalache")?;
     let quint = tool("quint");
     let reported = lookup(quint, "version")?.unwrap_or(NULL);
-    if !equal(reported, declared("quint", "version")?)
-        || !equal(installed(quint)?, declared("quint", "install")?)
-    {
+    let version = declared("quint", "version")?;
+    if !equal(reported, version) || !equal(installed(quint)?, declared("quint", "install")?) {
         return Err(tool_failure(format!(
             "quint {} or its node_modules tree differs from the declared {} install",
             repr(reported),
-            str_of(declared("quint", "version")?)
+            str_of(version)
         )));
     }
     let launched = lookup(quint, "apalache")?.unwrap_or(NULL);
