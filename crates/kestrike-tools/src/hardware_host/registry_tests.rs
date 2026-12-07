@@ -168,7 +168,9 @@ fn the_writer_grace_limits_each_receive_and_a_pending_signal_precedes_its_result
         assert_eq!(calls, usize::from(!pending));
     }
 
-    for armed in [false, true] {
+    for (armed, left_ms) in [(false, 0), (true, 0), (false, 20), (true, 20)] {
+        let left = Duration::from_millis(left_ms);
+        let elapsed = Duration::from_millis(if left_ms == 0 { 3000 } else { 1980 });
         for (write, expected) in [
             (Some(Ok(())), None),
             (
@@ -194,16 +196,17 @@ fn the_writer_grace_limits_each_receive_and_a_pending_signal_precedes_its_result
                     if first.replace(false) {
                         origin
                     } else {
-                        origin + Duration::from_secs(3)
+                        origin + elapsed
                     }
                 },
                 |wait| {
+                    assert!(waits.is_empty(), "a terminal receive ran twice");
                     waits.push(wait);
                     store.deliver(Signal::Terminate);
                     receiver.recv_timeout(wait)
                 },
             );
-            assert_eq!(waits, [Duration::ZERO]);
+            assert_eq!(waits, [left]);
             if armed {
                 assert_eq!(ended, Err(Interrupted(Signal::Terminate)));
             } else {
@@ -214,16 +217,28 @@ fn the_writer_grace_limits_each_receive_and_a_pending_signal_precedes_its_result
     let (sender, receiver) = std::sync::mpsc::channel();
     drop(sender);
     let mut calls = 0;
-    let ended = super::wait_written(
-        &mut record,
-        || origin,
-        |wait| {
-            calls += 1;
-            assert_eq!(calls, 1);
-            assert_eq!(wait, Duration::from_millis(50));
-            receiver.recv_timeout(wait)
-        },
-    );
-    assert_eq!(ended, Ok(Some("did not end".into())));
-    assert_eq!(calls, 1);
+    for armed in [false, true] {
+        let store = Delivered::new();
+        let mut record = Record::new(&store);
+        if armed {
+            record.arm();
+        }
+        let ended = super::wait_written(
+            &mut record,
+            || origin,
+            |wait| {
+                assert_eq!(calls, usize::from(armed));
+                calls += 1;
+                assert_eq!(wait, Duration::from_millis(50));
+                store.deliver(Signal::Terminate);
+                receiver.recv_timeout(wait)
+            },
+        );
+        if armed {
+            assert_eq!(ended, Err(Interrupted(Signal::Terminate)));
+        } else {
+            assert_eq!(ended, Ok(Some("did not end".into())));
+        }
+    }
+    assert_eq!(calls, 2);
 }
