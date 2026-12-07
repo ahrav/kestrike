@@ -995,27 +995,53 @@ fn a_pending_ready_record_of_start_s_digest_or_another_leaves_the_wait_going() {
 }
 
 #[test]
-fn awaited_reads_the_ready_record_again_where_the_unit_ends_beside_its_open() {
+fn awaited_reads_the_ready_record_again_when_the_unit_ends() {
     let loaded =
         Err("KESTRIKE_CELL_WORKLOAD: the owner of start 1 loaded another workload".to_owned());
+    let malformed = Err("cell-ready.1 is no record".to_owned());
     let other = "cd".repeat(32);
-    for open in [Opened::Warm, Opened::Cold, Opened::Refused] {
+    let other = Some(other.as_str());
+    for (open, digest, expected) in [
+        (None, Some(SNAPSHOT), Ok(None)),
+        (None, other, loaded.clone()),
+        (Some(Opened::Warm), other, loaded.clone()),
+        (Some(Opened::Cold), other, loaded.clone()),
+        (Some(Opened::Refused), other, loaded),
+        (None, None, malformed.clone()),
+        (Some(Opened::Warm), None, malformed),
+    ] {
         let scratch = Scratch::new();
         let (dir, base) = (scratch.path(), base(scratch.path()));
-        publish(dir, "ready", 1, &pending_ready_record(&base, 1, &other));
-        let records = vec![
-            ("open", open_record(&base, 1, &record(open))),
-            ("ready", ready_record(&base, 1, &other)),
-        ];
-        let mut units = Fake {
+        publish(dir, "ready", 1, &pending_ready_record(&base, 1, SNAPSHOT));
+        let ready =
+            digest.map_or_else(|| "{\n".to_owned(), |digest| ready_record(&base, 1, digest));
+        let mut records = vec![("ready", ready)];
+        if let Some(open) = open {
+            records.push(("open", open_record(&base, 1, &record(open))));
+        }
+        let mut units = ListedOnce(Fake {
             live: vec![unit_name(&base, 1)],
             published: Some((dir.to_owned(), records)),
             ..Fake::default()
+        });
+        let (time, expected_reads) = if expected.is_ok() { (8, 1) } else { (9, 0) };
+        let mut reads = 0;
+        let mut clock = || {
+            reads += 1;
+            Some(time)
         };
-        let waited = awaited((dir, &base, 1), SNAPSHOT, &mut units, (&mut clock(), 9));
-        assert_eq!(waited, loaded, "{open:?}");
-        assert_eq!(units.listings, 1, "{open:?}");
-        assert!(units.stopped.is_empty(), "{open:?}: the wait stops no unit");
+        let waited = awaited_by(
+            (dir, &base, 1),
+            SNAPSHOT,
+            &mut units,
+            (&mut clock, 9),
+            &mut |_| panic!("a pause after the unit ended"),
+        );
+        let row = format!("{open:?} beside a ready record of digest {digest:?}");
+        assert_eq!(waited, expected, "{row}");
+        assert_eq!(reads, expected_reads, "{row}: clock reads");
+        assert_eq!(units.0.listings, 1, "{row}");
+        assert!(units.0.stopped.is_empty(), "{row}: the wait stops no unit");
     }
 }
 
