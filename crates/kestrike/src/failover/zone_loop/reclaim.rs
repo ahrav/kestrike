@@ -2,7 +2,7 @@
 //! requests the detach of an ended attach whose recorded pair is gone, marks the ended entry gone after two settled
 //! listings omit its instance, and requests the detach of a gone entry's instance that a listing shows again.
 //!
-//! - END-NAMED: when the reread of `Reconciler::end_attach` names the host owner or standby, `end` returns
+//! - END-NAMED: when the reread of `Reconciler::end_attach_bound` names the host owner or standby, `end` returns
 //!   `Wait(Moved)` with `EndedNamed`. The tick's loss evidence takes only the ends that advance, and the shard's later
 //!   steps wait for the next survey.
 //! - DETACH-LISTED: `detach` requests a detach only with a fresh witness for the surveyed entry, a `Detachable` from
@@ -30,13 +30,13 @@
 use std::collections::BTreeMap;
 
 use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted};
-use crate::failover::reconcile::{Listing, ReconcileError, Settle, StandbyGate};
-use crate::failover::records::{EventKind, Host, ShardRecord, VolumeId};
+use crate::failover::reconcile::{Listing, ReconcileError, Settle, StandbyGate, end_binds};
+use crate::failover::records::{EventKind, Host, ShardRecord, VolumeId, VolumeRecord};
 use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::actuate::{
     Budget, Reason, Reclaim, Tick, Verdict, listing, records,
 };
-use crate::failover::zone_loop::observe::Observation;
+use crate::failover::zone_loop::observe::{Observation, ZoneView};
 use crate::failover::zone_loop::sources::{Attacher, DetachReply, Witness};
 use crate::net::ownership::Shard;
 use crate::storage::store::{Key, Store, WatermarkLog};
@@ -99,6 +99,46 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         fresh.entry(volume).or_default().extend(ids.iter().cloned());
     }
 
+    /// END-BINDS: the instance the end of `host`'s entry `seq` binds to it, `None` for an entry that binds its
+    /// own. An entry that binds none ends with the instance the directory lists for its host, in the row the
+    /// survey read. The step reads that row again in the loop's last admitted directory and waits `Moved` where
+    /// the two differ, so the end runs again on a survey of the row as it stands; a chain of admitted directories
+    /// never gives a host another instance (ONE-IDENTITY in `zone_loop::directory`), so the row a later survey
+    /// reads names the same one. Where the directory lists no entry for the host, or an attach or ended entry of
+    /// the surveyed record binds the instance it lists (`end_binds`), the end has no instance to bind. The plan
+    /// decides that from the same directory and record, plans no `End` for such an entry (`Zone::ends`) and names
+    /// its host in `Plan::refused` (`Zone::refused`). A step that is handed one all the same alarms `Binding` on
+    /// its `End` of the host and writes nothing, and the entry stays live as it was.
+    ///
+    /// # Errors
+    ///
+    /// The step's verdict where it binds nothing and ends nothing.
+    fn binding(
+        &self,
+        view: &ZoneView,
+        held: &VolumeRecord,
+        host: Host,
+        seq: u32,
+    ) -> Result<Option<InstanceId>, Verdict> {
+        if held
+            .event(seq)
+            .is_some_and(|event| event.instance.is_some())
+        {
+            return Ok(None);
+        }
+        let Some(row) = view.directory.host(host) else {
+            return Err(Verdict::Alarm(Reason::Binding));
+        };
+        let admitted = self.directory.as_ref();
+        if admitted.and_then(|directory| directory.host(host)) != Some(row) {
+            return Err(Verdict::Wait(Reason::Moved));
+        }
+        if end_binds(held, host, row.instance).is_none() {
+            return Err(Verdict::Alarm(Reason::Binding));
+        }
+        Ok(Some(row.instance))
+    }
+
     pub(super) fn end(
         &mut self,
         gate: &StandbyGate,
@@ -113,7 +153,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let Some(seq) = records.active.live(host) else {
             return (Verdict::Wait(Reason::Moved), None);
         };
-        match self.reconciler.end_attach(gate, shard, volume, host, seq) {
+        let lookup = match self.binding(tick.view, &records.active, host, seq) {
+            Ok(lookup) => lookup,
+            Err(verdict) => return (verdict, None),
+        };
+        let ended = (self.reconciler).end_attach_bound(gate, shard, volume, host, seq, lookup);
+        match ended {
             Ok(ended) if ended.named() => (Verdict::Wait(Reason::Moved), Some(Reclaim::EndedNamed)),
             Ok(_) => {
                 tick.ended.insert((shard, host));

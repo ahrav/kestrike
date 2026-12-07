@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 26 |
+| Revision | 27 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -359,7 +359,10 @@
   yields its slot: where the entry binds no instance, or its recorded pair is under a key that is neither the
   entry's own nor a spent one, or where the host holds no live attach, the plan reads the host as failed for the
   slot, as a host that reads lost does (`drained` and `Zone::slot_failed`), and reserves the slot for another
-  host, or for the live named standby alone; the attach stays live with no end. At `E = 0` no host is
+  host, or for the live named standby alone; the attach stays live with no end from that rule. An attach with
+  no enrolled pair that binds no instance is ended once it is in the planner's stuck set, with the instance
+  `{directory_file}` lists for its host bound to it, where no attach or ended entry of the record binds that
+  instance (`Zone::ends`; [RB-attach-slots](RB-attach-slots.md) states the refusal). At `E = 0` no host is
   designated: `Reconciler::designate` refuses a record with no attempt. The draining host the record already
   names standby keeps that role and its census entry while it holds a live attach. On this tree those steps are
   behind `StandbyGate`. One
