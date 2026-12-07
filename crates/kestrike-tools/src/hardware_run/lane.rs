@@ -122,6 +122,7 @@ pub struct Case {
 }
 
 impl Case {
+    /// The caller supplies a checked manifest case within the JSON reader's nesting limit.
     /// The restoration value travels unchanged in the containment request.
     ///
     /// # Errors

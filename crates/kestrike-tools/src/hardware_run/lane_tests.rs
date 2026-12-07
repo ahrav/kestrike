@@ -576,23 +576,6 @@ fn a_declaration_or_a_case_of_another_shape_is_refused() {
         (Some(Text::from("R")), Some(1.0), None)
     );
     assert_eq!(role("r", r#"{"ready": ""}"#).ready, None);
-    for case in [
-        r#"{"deadline": 1}"#,
-        r#"{"id": "c", "deadline": "1"}"#,
-        r#"{"id": "c", "deadline": true}"#,
-        r#"{"id": "c", "deadline": 0}"#,
-        r#"{"id": "c", "deadline": -1.5}"#,
-        r#"{"id": "c", "deadline": 1e999}"#,
-    ] {
-        let Value::Object(case) = json::parse(case).expect("JSON") else {
-            panic!("an object");
-        };
-        let made = Case::new(&case);
-        assert!(
-            matches!(made, Err(Error::Refused { code: REJECTED, .. })),
-            "{case:?}: {made:?}"
-        );
-    }
     let Value::Object(valid) = json::parse(
         r#"{"id":"c","deadline":1,"grace":2,"closes_on_sigterm":true,"restoration":null}"#,
     )
@@ -600,6 +583,12 @@ fn a_declaration_or_a_case_of_another_shape_is_refused() {
         unreachable!()
     };
     for (name, replacement) in [
+        ("id", None),
+        ("deadline", Some(Value::String(Text::from("1")))),
+        ("deadline", Some(Value::Bool(true))),
+        ("deadline", Some(json::parse("0").unwrap())),
+        ("deadline", Some(Value::Float(-1.5))),
+        ("deadline", Some(Value::Float(f64::INFINITY))),
         ("grace", None),
         ("grace", Some(Value::Float(0.0))),
         ("grace", Some(Value::Float(f64::INFINITY))),
@@ -613,9 +602,15 @@ fn a_declaration_or_a_case_of_another_shape_is_refused() {
         if let Some(value) = replacement {
             row.insert(name, value);
         }
-        assert!(Case::new(&row).is_err(), "{row:?}");
+        assert!(
+            matches!(Case::new(&row), Err(Error::Refused { code: REJECTED, .. })),
+            "{row:?}"
+        );
     }
-    assert!(Case::new(&valid).is_ok());
+    let accepted = Case::new(&valid).unwrap();
+    assert_eq!(accepted.grace, 2.0);
+    assert!(accepted.closes_on_sigterm);
+    assert_eq!(accepted.restoration, Value::Null);
     assert_eq!(case("1.5").deadline, 1.5);
 }
 

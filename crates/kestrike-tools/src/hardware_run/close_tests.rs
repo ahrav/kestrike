@@ -49,6 +49,8 @@ extern "C" fn failed(_: i32) {
 
 #[test]
 fn child_role() {
+    // SAFETY: getppid takes no pointers and observes only this process's parent.
+    let parent = unsafe { libc::getppid() };
     let Some(root) = started_again(KEY) else {
         return;
     };
@@ -66,7 +68,25 @@ fn child_role() {
             );
         }
         fs::write(root.join("request"), request).unwrap();
-        assert_eq!(std::env::var("VERB").unwrap(), "contain");
+        let verb = std::env::var("VERB").unwrap();
+        if let Some(peer) = name.strip_prefix("peer-") {
+            assert_eq!(verb, name);
+            assert_eq!(
+                fs::read_to_string(root.join("request")).unwrap(),
+                format!(r#"{{"peer": "{peer}"}}"#)
+            );
+            let other = fs::read_to_string(root.join("other")).unwrap();
+            until(|| Path::new(&other).join("request").exists());
+            assert_eq!(std::env::var("CLOSE_PROBE").unwrap(), "inherited");
+            assert_eq!(fs::read("inherited").unwrap(), b"caller");
+        } else {
+            assert_eq!(verb, "contain");
+        }
+        // SAFETY: getsid with zero reads this process's session ID.
+        assert_eq!(
+            unsafe { libc::getsid(0) },
+            i32::try_from(std::process::id()).unwrap()
+        );
         let mut output = fs::OpenOptions::new()
             .write(true)
             .open("/proc/self/fd/3")
@@ -74,6 +94,20 @@ fn child_role() {
         let (code, bytes): (_, &[u8]) = match name {
             "ack" => (0, b" contained the::case\n"),
             "wrong" => (0, b"contained other"),
+            "near" => (0, b"contained the::case extra"),
+            "peer-a" => (3, b"first"),
+            "peer-b" => (4, b"second"),
+            "drained" => {
+                output.write_all(b"early").unwrap();
+                drop(output);
+                // SAFETY: the isolated controller owns the three output descriptors its launcher set.
+                for fd in [1, 2, 3] {
+                    assert_eq!(unsafe { libc::close(fd) }, 0);
+                }
+                fs::write(root.join("drained"), "").unwrap();
+                thread::sleep(LIMIT);
+                std::process::exit(0);
+            }
             "refusal" => (7, b"contained the::case"),
             "bytes" => (0, b"x\xff"),
             "timeout" => {
@@ -106,12 +140,31 @@ fn child_role() {
         output.write_all(bytes).unwrap();
         std::process::exit(code);
     }
+    let unused: libc::c_ulong = 0;
+    // SAFETY: PR_SET_PDEATHSIG takes a signal number and three unused c_ulong operands;
+    // getppid takes no pointers. A changed parent means the arming window was missed.
+    unsafe {
+        assert_eq!(
+            libc::prctl(
+                libc::PR_SET_PDEATHSIG,
+                libc::SIGKILL as libc::c_ulong,
+                unused,
+                unused,
+                unused
+            ),
+            0
+        );
+        if libc::getppid() != parent {
+            libc::_exit(1);
+        }
+    }
     let handler = match name.as_str() {
         "clean" | "survivor" | "withheld" => clean as extern "C" fn(i32) as libc::sighandler_t,
         "failed" => failed as extern "C" fn(i32) as libc::sighandler_t,
-        _ => libc::SIG_IGN,
+        "slow" => libc::SIG_IGN,
+        _ => libc::SIG_DFL,
     };
-    if name == "survivor" {
+    if matches!(name.as_str(), "survivor" | "natural-survivor") {
         let member = Command::new("/bin/sh")
             .args([
                 "-c",
@@ -126,13 +179,18 @@ fn child_role() {
         leave_for_subreaper(member, &root);
         until(|| root.join("member-ready").exists());
     }
-    // SAFETY: `handler` is SIG_IGN or an extern C handler that calls only `_exit`.
+    // SAFETY: `handler` is a disposition constant or an extern C handler that calls only `_exit`.
     assert_ne!(
         unsafe { libc::signal(libc::SIGTERM, handler) },
         libc::SIG_ERR
     );
-    println!("READY");
+    if name != "unready" {
+        println!("READY");
+    }
     fs::write(root.join("armed"), "").unwrap();
+    if name.starts_with("natural-") {
+        std::process::exit(0);
+    }
     thread::sleep(Duration::from_secs(60));
 }
 
@@ -196,6 +254,7 @@ struct Clock<'a> {
     token: &'a Token,
     interrupt: &'a Interrupt,
     stop: bool,
+    synthetic: bool,
 }
 
 impl Clocks for Clock<'_> {
@@ -206,12 +265,16 @@ impl Clocks for Clock<'_> {
         0.0
     }
     fn sleep(&mut self, _: &mut Record<'_>, pause: Duration) -> Result<(), Interrupted> {
-        until(|| self.token.place().join("armed").exists());
         if self.stop {
+            until(|| self.token.place().join("armed").exists());
             self.interrupt.record(libc::SIGTERM);
         }
         self.now += u64::try_from(pause.as_nanos()).unwrap();
-        thread::sleep(Duration::from_millis(2));
+        thread::sleep(if self.synthetic {
+            Duration::from_millis(1)
+        } else {
+            pause
+        });
         Ok(())
     }
 }
@@ -255,30 +318,41 @@ fn reap(pid: i32) {
 
 fn isolated(name: &str) -> bool {
     if started_again(OUTER).is_some() {
-        // SAFETY: PR_SET_CHILD_SUBREAPER reads the integer flag and touches no caller memory.
+        let zero: libc::c_ulong = 0;
+        // SAFETY: PR_SET_CHILD_SUBREAPER takes four c_ulong operands and touches no caller memory.
         assert_eq!(
-            unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) },
+            unsafe {
+                libc::prctl(
+                    libc::PR_SET_CHILD_SUBREAPER,
+                    1 as libc::c_ulong,
+                    zero,
+                    zero,
+                    zero,
+                )
+            },
             0
         );
         return true;
     }
     let mut command = Command::new(std::env::current_exe().unwrap());
-    let token = Token::of(&mut command, OUTER);
-    command.args([
-        "--exact",
-        &format!("hardware_run::close::tests::{name}"),
-        "--nocapture",
-        "--test-threads=1",
-    ]);
-    let output = crate::restart::bounded(command, Duration::from_secs(90));
-    assert!(
-        output.status.success(),
-        "{} {}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    token.expect_taken();
+    let root = Token::new(KEY);
+    fs::write(root.place().join("inherited"), b"caller").unwrap();
+    command
+        .env("CLOSE_PROBE", "inherited")
+        .current_dir(root.place());
+    crate::restart::rerun(command, module_path!(), name, OUTER);
     false
+}
+
+fn invoke(cmd: Text, seconds: f64, verb: &str) -> (Option<i32>, String) {
+    ask(cmd, seconds, Text::from(verb), Object::new())
+}
+
+fn refused(cmd: Text, seconds: f64, verb: &str, reason: &str) {
+    assert_eq!(
+        invoke(cmd, seconds, verb),
+        (None, format!("unavailable: {reason}"))
+    );
 }
 
 #[test]
@@ -288,56 +362,133 @@ fn controller_answers_and_concurrent_requests() {
     }
     let expected = rows("ask");
     thread::scope(|scope| {
-        let mut threads = Vec::new();
         for (name, value) in expected.iter() {
-            threads.push(scope.spawn(move || {
+            scope.spawn(move || {
                 let name = name.to_str().unwrap();
                 let token = Token::new(KEY);
                 let seconds = if name == "timeout" { 0.1 } else { 5.0 };
-                let (code, out) = ask(controller(&token, name), seconds, Text::from("contain"), Object::new());
-                let Value::Array(row) = value else { unreachable!() };
-                assert_eq!(code.map_or(Value::Null, |n| Value::Integer(Integer::from(u64::try_from(n).unwrap()))), row[0]);
-                if name == "missing" {
-                    assert_eq!(out, format!("unavailable: {}", io::Error::from_raw_os_error(libc::ENOENT)));
-                    assert!(matches!(&row[1], Value::String(text) if text.to_str().unwrap().contains("[Errno 2]")));
-                } else {
-                    assert_eq!(Value::String(Text::from(out)), row[1]);
-                    if name != "timeout" { assert_eq!(fs::read(token.place().join("request")).unwrap(), b"{}"); }
-                    if token.place().join("controller").exists() { assert_controller_reaped(&token); }
+                let (code, out) = invoke(controller(&token, name), seconds, "contain");
+                let Value::Array(row) = value else {
+                    unreachable!()
+                };
+                assert_eq!(
+                    code.map_or(Value::Null, |n| Value::Integer(Integer::from(
+                        u64::try_from(n).unwrap()
+                    ))),
+                    row[0]
+                );
+                let Value::String(want) = &row[1] else {
+                    unreachable!()
+                };
+                assert_eq!(out, local_error_text(want.to_str().unwrap()));
+                if !matches!(name, "timeout" | "missing") {
+                    assert_eq!(fs::read(token.place().join("request")).unwrap(), b"{}");
                 }
-            }));
+                if token.place().join("controller").exists() {
+                    assert_controller_reaped(&token);
+                }
+            });
         }
-        for t in threads {
-            t.join().unwrap();
+    });
+    let (a, b) = (Token::new(KEY), Token::new(KEY));
+    thread::scope(|scope| {
+        for (own, other, peer, code, reply) in
+            [(&a, &b, "a", 3, "first"), (&b, &a, "b", 4, "second")]
+        {
+            scope.spawn(move || {
+                fs::write(
+                    own.place().join("other"),
+                    other.place().as_os_str().as_encoded_bytes(),
+                )
+                .unwrap();
+                let mode = format!("peer-{peer}");
+                let mut request = Object::new();
+                request.insert("peer", Value::String(Text::from(peer)));
+                assert_eq!(
+                    ask(controller(own, &mode), 10.0, Text::from(mode), request),
+                    (Some(code), reply.into())
+                );
+                assert_controller_reaped(own);
+            });
         }
     });
     for (mode, expected) in [
         ("helper", (None, "no answer within 3.0 s")),
         ("answer-helper", (Some(0), "early")),
+        ("drained", (None, "no answer within 3.0 s")),
     ] {
         let token = Token::new(KEY);
-        let answer = ask(
-            controller(&token, mode),
-            3.0,
-            Text::from("contain"),
-            Object::new(),
-        );
+        let answer = invoke(controller(&token, mode), 3.0, "contain");
         assert_eq!((answer.0, answer.1.as_str()), expected);
-        let member = pid_at(token.place(), "member");
-        until(|| status_of(member) == 'Z');
-        reap(i32::try_from(member).unwrap());
+        if mode == "drained" {
+            assert!(token.place().join("drained").exists());
+        } else {
+            let member = pid_at(token.place(), "member");
+            until(|| matches!(held(member).unwrap(), Held::Ended(_)));
+            let status = held(member).unwrap();
+            reap(i32::try_from(member).unwrap());
+            assert_eq!(status, Held::Ended(-libc::SIGKILL));
+        }
         assert_controller_reaped(&token);
     }
-    assert_eq!(
-        ask(Text::from("'"), 1.0, Text::from("contain"), Object::new()),
-        (None, "unavailable: No closing quotation".into())
-    );
+    let Value::String(bad) = json::parse(r#""\ud800""#).unwrap() else {
+        unreachable!()
+    };
+    for (cmd, reason) in [
+        (bad, "a controller word cannot be encoded"),
+        ("foo\\".into(), "No escaped character"),
+        ("'".into(), "No closing quotation"),
+    ] {
+        refused(cmd, 1.0, "contain", reason);
+    }
+    for blank in ["", " \t"] {
+        refused(
+            blank.into(),
+            1.0,
+            "/bin/mkdir",
+            "the controller command has no words",
+        );
+        assert!(!Path::new("{}").exists());
+    }
+    assert_eq!(invoke("/bin/mkdir".into(), 1.0, "positive").0, Some(0));
+    assert!(Path::new("{}").is_dir());
     let token = Token::new(KEY);
     let cmd = controller(&token, "ack");
+    for window in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -0.5] {
+        refused(
+            cmd.clone(),
+            window,
+            "contain",
+            "the controller window must be finite and nonnegative",
+        );
+        assert!(!token.taken());
+    }
+    for (window, reason) in [
+        (0.0, "no answer within 0.0 s"),
+        (
+            3e6,
+            "unavailable: the controller window exceeds the poll limit",
+        ),
+    ] {
+        let other = Token::new(KEY);
+        assert_eq!(
+            invoke(controller(&other, "ack"), window, "contain"),
+            (None, reason.into())
+        );
+        if other.place().join("controller").exists() {
+            assert_controller_reaped(&other);
+        }
+    }
+    let edge = f64::from(i32::MAX) / 1000.0;
+    assert_eq!(
+        super::super::controller::poll_millis(edge).unwrap(),
+        i32::MAX
+    );
+    assert!(super::super::controller::poll_millis(edge + 0.001).is_err());
     // SAFETY: this isolated process owns the SIGCHLD disposition and has reaped its children.
     let previous = unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
     assert_ne!(previous, libc::SIG_ERR);
-    let answer = ask(cmd.clone(), 5.0, Text::from("contain"), Object::new());
+    let answer = invoke(cmd.clone(), 5.0, "contain");
     assert_eq!(answer.0, None);
     assert!(answer.1.contains("SIGCHLD"), "{answer:?}");
     assert!(!token.taken());
@@ -346,12 +497,16 @@ fn controller_answers_and_concurrent_requests() {
         unsafe { libc::signal(libc::SIGCHLD, previous) },
         libc::SIG_ERR
     );
-    assert_eq!(
-        ask(cmd, 5.0, Text::from("contain"), Object::new()).0,
-        Some(0)
-    );
+    assert_eq!(invoke(cmd, 5.0, "contain").0, Some(0));
     assert!(token.taken());
     assert_controller_reaped(&token);
+}
+
+fn local_error_text(recorded: &str) -> String {
+    recorded.replace(
+        "[Errno 2] No such file or directory: '/nonexistent-1826-controller'",
+        &io::Error::from_raw_os_error(libc::ENOENT).to_string(),
+    )
 }
 
 fn assert_controller_reaped(token: &Token) {
@@ -374,36 +529,46 @@ fn close_receipts_and_group_disposition() {
     close_row("withheld", rows.get("clean").unwrap());
     close_row("late-member", rows.get("disabled").unwrap());
     close_row("empty-controller", rows.get("no-controller").unwrap());
+    close_row("near", rows.get("nonzero").unwrap());
+    close_row("blank", rows.get("no-controller").unwrap());
+    close_row("natural-survivor", rows.get("survivor").unwrap());
+    close_row("natural-clean", rows.get("clean").unwrap());
 }
 
 fn close_row(name: &str, row: &Value) {
     let place = Place::new("case-close");
     let token = Token::new(KEY);
     mode(&token, name);
-    let mut case = super::super::lane::tests::case("120");
-    case.restoration = json::parse(r#"["repair", null]"#).unwrap();
     let mut entry = entry();
-    case.closes_on_sigterm = matches!(
+    let closes = matches!(
         name,
         "clean" | "withheld" | "failed" | "survivor" | "slow" | "unready"
     );
-    case.grace = if name == "slow" { 0.1 } else { 5.0 };
+    let grace = if name == "slow" { 0.1 } else { 5.0 };
+    let mut manifest = entry.clone();
+    manifest.insert("deadline", Value::Float(120.0));
+    manifest.insert("closes_on_sigterm", Value::Bool(closes));
+    manifest.insert("grace", Value::Float(grace));
+    manifest.insert("restoration", json::parse(r#"["repair",null]"#).unwrap());
+    let case = Case::new(&manifest).unwrap();
+    assert_eq!(case.grace, grace);
+    let synthetic = matches!(name, "not-stopped" | "late-member");
     let interrupt = Interrupt::new();
     let clocks = Clock {
         now: 1_000_000_000,
         token: &token,
         interrupt: &interrupt,
-        stop: name != "withheld",
+        stop: name != "withheld" && !name.starts_with("natural-"),
+        synthetic,
     };
     let role = role(
         "owner",
         match name {
-            "unready" => "{}",
+            "unready" => r#"{"ready":"READY","closing":"CLOSED"}"#,
             "withheld" => r#"{"ready":"READY","kill":0}"#,
             _ => r#"{"ready":"READY"}"#,
         },
     );
-    let synthetic = matches!(name, "not-stopped" | "late-member");
     let proc = if synthetic {
         place.proc.as_path()
     } else {
@@ -427,7 +592,15 @@ fn close_row(name: &str, row: &Value) {
     let pid = handle.pid();
     let cleanup = Cleanup::new(pid);
     let stop = entry.get("stop").cloned();
-    if name == "withheld" {
+    if name.starts_with("natural-") {
+        assert_eq!(
+            handle.ended().unwrap(),
+            &Ended::Exited {
+                status: 0,
+                descendants: name == "natural-survivor"
+            }
+        );
+    } else if name == "withheld" {
         assert_eq!(handle.ended().unwrap(), &Ended::Kill);
         assert_eq!(stop, None);
     } else {
@@ -454,6 +627,7 @@ fn close_row(name: &str, row: &Value) {
     let answer = match name {
         "slow" => "wrong",
         "nonzero" => "refusal",
+        "near" => "near",
         "timeout" => "timeout",
         "missing" => "missing",
         _ => "ack",
@@ -461,31 +635,81 @@ fn close_row(name: &str, row: &Value) {
     let cmd = controller(&replying, answer);
     let cmd = match name {
         "empty-controller" => Some(Text::new()),
+        "blank" => Some(Text::from(" \t")),
         "survivor" | "no-controller" => None,
         _ => Some(cmd),
     };
     let seconds = if name == "timeout" { 0.1 } else { 5.0 };
-    let start = lane.clocks.now;
-    lane.close(&case, &mut entry, &handle, cmd.as_ref(), seconds)
-        .unwrap();
+    lane.clocks.now = 1_570_000_000;
+    assert_eq!(entry.get("ready").is_some(), name != "unready");
+    if name == "natural-survivor" {
+        let member = pid_at(token.place(), "member");
+        thread::scope(|scope| {
+            scope.spawn(move || {
+                until(|| matches!(held(member), Ok(Held::Ended(_))));
+                let status = held(member).unwrap();
+                reap(i32::try_from(member).unwrap());
+                assert_eq!(status, Held::Ended(-libc::SIGKILL));
+            });
+            lane.contain_or_hold(&case, &mut entry, &handle, cmd.as_ref(), seconds)
+                .unwrap();
+        });
+    } else if name == "natural-clean" {
+        let before = entry.clone();
+        assert!(matches!(
+            lane.close(&case, &mut entry, &handle, cmd.as_ref(), seconds),
+            Err(Error::Refused { .. })
+        ));
+        assert!(matches!(
+            lane.contain_or_hold(&case, &mut entry, &handle, cmd.as_ref(), seconds),
+            Err(Error::Refused { .. })
+        ));
+        assert_eq!(entry, before);
+        assert!(!replying.taken());
+    } else {
+        lane.close(&case, &mut entry, &handle, cmd.as_ref(), seconds)
+            .unwrap();
+    }
+    let elapsed = lane.clocks.now - 1_570_000_000;
+    if name == "not-stopped" {
+        assert_eq!(elapsed, 10_000_000_000);
+    }
+    if name == "slow" {
+        assert!((100_000_000..5_000_000_000).contains(&elapsed));
+    }
     assert_eq!(entry.get("stop"), stop.as_ref());
     assert_eq!(entry.get("custody"), None);
     assert!(lane.held().is_empty());
-    let expected = json::line(row).replace("456789", &pid.to_string()).replace(
-        "[Errno 2] No such file or directory: '/nonexistent-1826-controller'",
-        &io::Error::from_raw_os_error(libc::ENOENT).to_string(),
-    );
+    let expected = local_error_text(&json::line(row).replace("456789", &pid.to_string()));
     let Value::Object(mut expected) = json::parse(&expected).unwrap() else {
         unreachable!()
     };
+    if name.starts_with("natural-") {
+        expected.remove("close_requested");
+        expected.remove("grace");
+    }
+    if matches!(name, "natural-survivor" | "near" | "blank") {
+        let Some(Value::Object(mut c)) = expected.remove("containment") else {
+            unreachable!()
+        };
+        let custody = expected.remove("custody").unwrap();
+        let (ack, answer) = match name {
+            "near" => (false, "exit 0: contained the::case extra"),
+            "blank" => (false, "unavailable: the controller command has no words"),
+            _ => (true, "exit 0: contained the::case"),
+        };
+        c.insert("acknowledged", Value::Bool(ack));
+        c.insert("answer", Value::String(Text::from(answer)));
+        expected.insert("containment", Value::Object(c));
+        if !ack {
+            expected.insert("custody", custody);
+        }
+    }
     if expected.get("close_requested").is_some() {
-        expected.insert(
-            "close_requested",
-            Value::Float(Duration::from_nanos(start).as_secs_f64()),
-        );
+        expected.insert("close_requested", Value::Float(1.57));
     }
     if name == "late-member" {
-        assert!(lane.clocks.now - start >= 10_000_000_000);
+        assert!((10_000_000_000..20_000_000_000).contains(&elapsed));
         expected.insert(
             "custody",
             Value::String(Text::from(format!(
@@ -524,6 +748,8 @@ fn close_row(name: &str, row: &Value) {
                     | "survivor"
                     | "no-controller"
                     | "empty-controller"
+                    | "natural-clean"
+                    | "blank"
                     | "timeout"
             ),
             "{name}"
@@ -553,7 +779,12 @@ fn check_end(
     if held_row.is_some() && !matches!(name, "survivor" | "late-member") {
         until(|| status_of(pid) == 'T');
     } else {
-        assert!(matches!(held(pid), Ok(Held::Ended(_))));
+        let code = match name {
+            "clean" | "withheld" | "survivor" | "natural-clean" | "natural-survivor" => 0,
+            "failed" => 7,
+            _ => -libc::SIGKILL,
+        };
+        assert_eq!(held(pid).unwrap(), Held::Ended(code));
     }
     lane.end(handle, entry).unwrap();
     let marker = fs::read_to_string(place.custody.join(format!("{pid}.json"))).unwrap();

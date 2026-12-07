@@ -13,8 +13,13 @@ use crate::json::{Integer, Object, Value};
 use crate::python::{repr, repr_float};
 use crate::text::{Text, strip_str, text};
 
+const KILL_WAIT_SECONDS: f64 = 10.0;
+
 impl<C: Clocks> Lane<'_, C> {
-    /// The caller supplies the case and entry used for supervision and calls [`Lane::end`] even on error.
+    /// After a supervision stop or withheld kill, a declared close gets SIGTERM and its grace
+    /// on the lane clock if `entry` contains `ready`, including null. A clean exit with an empty
+    /// group completes the close; the other paths use [`Lane::contain_or_hold`]. The caller owns
+    /// the stop reason and supplies the case and entry used for supervision.
     ///
     /// # Errors
     /// `close` returns an error if the handle is ineligible or a group signal, census, clock read,
@@ -36,6 +41,7 @@ impl<C: Clocks> Lane<'_, C> {
                 "close requires a supervision stop or a withheld kill",
             )));
         }
+        let mut exit = None;
         let grace = if !case.closes_on_sigterm {
             "not requested: the case does not close on SIGTERM"
         } else if entry.get("ready").is_none() {
@@ -44,28 +50,32 @@ impl<C: Clocks> Lane<'_, C> {
             let now = self.clocks.monotonic_ns().map_err(Error::Clock)?;
             entry.insert(
                 "close_requested",
-                Value::Float(Duration::from_nanos(now).as_secs_f64()),
+                Value::Float(crate::fis_controller::seconds(now)),
             );
             let leader = Leader::new(child).map_err(Error::Custody)?;
             send(&leader, libc::SIGTERM).map_err(Error::Custody)?;
-            let status = wait(&mut self.clocks, case.grace, || status(child.id()))?;
-            let grace = if status.is_some() {
+            exit = wait(&mut self.clocks, case.grace, || status(child.id()))?;
+            if exit.is_some() {
                 "exited within grace"
             } else {
                 "alive after grace"
-            };
-            entry.insert("grace", Value::String(Text::from(grace)));
-            if status == Some(0) && !self.survivors(child, entry)? {
-                return Ok(());
             }
-            return self.contain_or_hold(case, entry, supervised, controller, seconds);
         };
         entry.insert("grace", Value::String(Text::from(grace)));
+        if exit == Some(0) && !self.survivors(child, entry)? {
+            return Ok(());
+        }
         self.contain_or_hold(case, entry, supervised, controller, seconds)
     }
 
-    /// The caller supplies the open case and its receipt entry and calls [`Lane::end`] even if
-    /// the stop proof fails. The handle retains the leader's wait status throughout.
+    /// Stops the group after a supervision stop, withheld kill, or exit with survivors. The stop
+    /// proof requires a process table that exposes the group's members and tasks. After the proof,
+    /// an absent or empty `controller` records `no controller`. Otherwise, exit zero and the
+    /// stripped answer `contained <case id>` within `seconds` authorize SIGKILL.
+    ///
+    /// The receipt records `stopped` and `containment`. `Ok(())` also covers an expired stop proof,
+    /// an unanswered request and members still present ten seconds after SIGKILL. The caller passes
+    /// the supervised case and entry and calls [`Lane::end`] on success or error for custody or reap.
     ///
     /// # Errors
     /// `contain_or_hold` returns an error if the handle is ineligible or a signal, process read,
@@ -79,6 +89,19 @@ impl<C: Clocks> Lane<'_, C> {
         seconds: f64,
     ) -> Result<(), Error> {
         let child = supervised.child(self.id)?;
+        if !matches!(
+            supervised.ended(),
+            Ok(super::Ended::Stopped(_)
+                | super::Ended::Kill
+                | super::Ended::Exited {
+                    descendants: true,
+                    ..
+                })
+        ) {
+            return Err(Error::refused(Text::from(
+                "containment requires a supervision stop, a withheld kill or an exit with survivors",
+            )));
+        }
         let leader = Leader::new(child).map_err(Error::Custody)?;
         send(&leader, libc::SIGSTOP).map_err(Error::Custody)?;
         let running = stopped(
@@ -121,8 +144,9 @@ impl<C: Clocks> Lane<'_, C> {
         let (containment, acknowledged) = self.contain(case, &leader, controller, seconds);
         entry.insert("containment", Value::Object(containment));
         if acknowledged {
+            status(child.id())?;
             send(&leader, libc::SIGKILL).map_err(Error::Custody)?;
-            wait(&mut self.clocks, STOP_SECONDS, || {
+            wait(&mut self.clocks, KILL_WAIT_SECONDS, || {
                 Ok((status(child.id())?.is_some()
                     && !group_alive(&leader, &self.proc).map_err(Error::Processes)?)
                 .then_some(()))
