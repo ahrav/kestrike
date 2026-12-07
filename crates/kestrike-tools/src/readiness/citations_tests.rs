@@ -2843,8 +2843,9 @@ fn each_reader_of_the_span_scan_takes_a_span_across_cells_as_code() {
     assert_eq!(outcomes[2], both);
 }
 
-/// [`table_rows`] returns the lines below a header and its delimiter row through the last line
-/// before an interruption. The expected values are zero-based row indices. In the interruption
+/// [`table_rows`] returns a table's header line and the lines below its delimiter row through the
+/// last line before an interruption. The expected values are zero-based line indices. In the
+/// interruption
 /// cases, the candidate line stands between two lines `r` below one table: the first `r` is the
 /// only row where the candidate interrupts the table; otherwise all three lines are rows. Each raw
 /// HTML block of the last list holds a table's lines between a blank line and its closer, and the

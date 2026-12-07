@@ -1228,8 +1228,8 @@ fn built(
 /// normalized path into `links`. `reading` passes each entry of `held` to [`named_sources`]. A line
 /// with a link whose destination [`rendered_source`] resolves otherwise than [`linked_source`]
 /// gives no citation and no link, and its one-based number goes to `unread`. So does a row of a
-/// table on which one code span holds a cell separator and `](` preceded by an even number of
-/// backslashes ([`crossed`]).
+/// table that names a source file and on which one code span holds a cell separator and `](`
+/// preceded by an even number of backslashes ([`crossed`]).
 /// A fence run enables fence handling; `<!--` or an inset fence run disables it. On a visible line
 /// containing `<`, fence handling requires [`tagged`] to accept the text left after removing code
 /// spans. `source_citations` checks both the written and decoded forms of fenced lines. Every other
