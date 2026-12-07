@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::python::hexdigest;
 
-use super::fixture::{Done, Fixture, shown, text_of};
+use super::fixture::{CAUSE, Done, Fixture, shown, text_of, write_plant};
 use super::standins::NO_RECORD;
 
 /// `judge` starts the judge in the fixture's repository on the run's score and work directory, with
@@ -22,14 +22,20 @@ fn judge(fx: &Fixture, names: &[&str], code: &str) -> (Done, Option<String>) {
 fn judge_with(fx: &Fixture, names: &[&str], code: &str, work: OsString) -> (Done, Option<String>) {
     let summary = fx.scratch.join("summary.md");
     let _ = fs::remove_file(&summary);
+    let mut option = OsString::from("--summary=");
+    option.push(&summary);
+    let done = judge_into(fx, names, code, work, option);
+    (done, fs::read_to_string(&summary).ok())
+}
+
+fn judge_into(fx: &Fixture, names: &[&str], code: &str, work: OsString, summary: OsString) -> Done {
     let mut args: Vec<OsString> = vec![
         "judge".into(),
         "--score".into(),
         fx.score.clone().into_os_string(),
         "--work".into(),
         work,
-        "--summary".into(),
-        summary.clone().into_os_string(),
+        summary,
         "--runner-exit".into(),
         code.into(),
         "--workers".into(),
@@ -40,8 +46,7 @@ fn judge_with(fx: &Fixture, names: &[&str], code: &str, work: OsString) -> (Done
             .iter()
             .map(|name| OsString::from(format!("--plant={name}"))),
     );
-    let done = fx.run_with(&args, &fx.environment(&[]), &fx.repo);
-    (done, fs::read_to_string(&summary).ok())
+    fx.run_with(&args, &fx.environment(&[]), &fx.repo)
 }
 
 /// `ran` runs the tool on `names` and asserts that it exits 0, so the judgment that follows is of a
@@ -143,6 +148,9 @@ fn a_rerun_whose_helper_leaves_no_record_keeps_its_result_and_the_judge_refuses_
     let mut fx = Fixture::new();
     let done = fx.run(&["p-catch", "p-miss"], &[(NO_RECORD, r#"["pass"]"#)]);
     assert_eq!(done.code, 0, "{}", done.stderr);
+    let unnamed = "\np-miss: the record of the proof's rerun on the plant cannot be named: No such \
+                   file or directory\n";
+    assert!(done.stderr.contains(unnamed), "{}", done.stderr);
     let record = fx.verdict("p-miss", "missed", "");
     assert_eq!(shown(record.get("proof_exits")), r#"{"head":0,"plant":1}"#);
     let Some(Value::Object(logs)) = record.get("proof_logs") else {
@@ -413,4 +421,144 @@ fn the_help_of_the_judge_and_of_the_run_say_what_a_credit_holds() {
             run.stdout
         );
     }
+}
+
+#[test]
+fn the_judge_appends_its_summary_and_makes_no_judgment_where_it_cannot_write_it() {
+    let mut fx = Fixture::new();
+    ran(&mut fx, &["p-catch", "p-miss"]);
+    let work = fx.work.as_os_str().to_os_string();
+    let kept = fx.scratch.join("kept.md");
+    fs::write(&kept, "an earlier line\n").expect("the summary is written");
+    let mut option = OsString::from("--summary=");
+    option.push(&kept);
+    let judged = judge_into(&fx, &["p-catch", "p-miss"], "0", work.clone(), option);
+    assert_eq!(judged.code, 0, "{}{}", judged.stdout, judged.stderr);
+    let appended = fs::read_to_string(&kept).expect("the summary reads");
+    let lines: Vec<&str> = appended.lines().collect();
+    assert_eq!(lines.len(), 5, "{appended}");
+    assert_eq!(lines[0], "an earlier line");
+    assert!(
+        lines[1].starts_with("### Plants: credited, 1 of 2 caught, "),
+        "{appended}"
+    );
+    assert!(lines[3].starts_with("- `p-catch`: caught ("), "{appended}");
+
+    let absent = fx.scratch.join("absent").join("summary.md");
+    let mut option = OsString::from("--summary=");
+    option.push(&absent);
+    let judged = judge_into(&fx, &["p-catch", "p-miss"], "0", work.clone(), option);
+    assert_eq!(
+        (judged.code, judged.stdout.as_str(), judged.stderr.as_str()),
+        (
+            2,
+            "",
+            format!(
+                "plant-runner judge: the summary {} cannot be written: No such file or directory\n",
+                absent.display()
+            )
+            .as_str()
+        )
+    );
+
+    let dashed = OsString::from("--summary=-report.md");
+    let judged = judge_into(&fx, &["p-catch", "p-miss"], "0", work, dashed);
+    assert_eq!(judged.code, 0, "{}{}", judged.stdout, judged.stderr);
+    let report = fs::read_to_string(fx.repo.join("-report.md")).expect("the summary reads");
+    assert!(report.starts_with("### Plants: credited, "), "{report}");
+}
+
+#[test]
+fn a_value_with_a_line_break_or_a_lone_surrogate_stays_on_one_line_of_utf_8() {
+    let mut fx = Fixture::new();
+    ran(&mut fx, &["p-catch", "p-miss"]);
+    let reason = json::parse(r#""half \ud800 of a pair""#).expect("the reason parses");
+    rescored(&fx, "p-catch", |record| record.insert("reason", reason));
+    let (judged, summary) = judge(&fx, &["p-catch", "p-miss"], "0");
+    assert_eq!(judged.code, 0, "{}{}", judged.stdout, judged.stderr);
+    let summary = summary.expect("the summary is UTF-8 text");
+    assert!(
+        summary.contains(r"- `p-catch`: caught (half \ud800 of a pair); proof exits "),
+        "{summary}"
+    );
+
+    rescored(&fx, "p-catch", |record| {
+        record.insert("result", Value::String("no verdict".into()));
+        record.insert("reason", Value::String("a first line\nand a second".into()));
+    });
+    let (judged, summary) = judge(&fx, &["p-catch", "p-miss"], "0");
+    assert_eq!(judged.code, 1, "{}", judged.stderr);
+    assert_eq!(
+        judged.stdout,
+        "p-catch: no verdict (a first line\\nand a second)\n"
+    );
+    let summary = summary.expect("the judge wrote the summary");
+    assert_eq!(summary.lines().count(), 4, "{summary}");
+    assert!(
+        summary.contains(r"- `p-catch`: no verdict (a first line\nand a second); proof exits "),
+        "{summary}"
+    );
+}
+
+#[test]
+fn the_judge_reads_a_score_of_more_than_64_mib_whole() {
+    let mut fx = Fixture::new();
+    ran(&mut fx, &["p-catch", "p-miss"]);
+    let padded = std::process::Command::new("sh")
+        .args([
+            "-c",
+            r#"head -c 68157440 /dev/zero | tr '\000' ' ' >> "$1""#,
+            "sh",
+        ])
+        .arg(&fx.score)
+        .status()
+        .expect("the shell starts");
+    assert!(
+        padded.success(),
+        "the score takes 65 MiB of spaces: {padded}"
+    );
+    let length = fs::metadata(&fx.score).expect("the score's status").len();
+    assert!(length > 64 << 20, "{length}");
+    let (judged, _) = judge(&fx, &["p-catch", "p-miss"], "0");
+    assert_eq!(
+        (judged.code, judged.stdout.as_str(), judged.stderr.as_str()),
+        (0, "", "")
+    );
+}
+
+#[test]
+fn the_judge_holds_a_record_s_target_to_the_plant_s_record_in_the_store() {
+    let mut fx = Fixture::new();
+    write_plant(
+        &fx.store,
+        "p-unit",
+        ("pass", &["a"], CAUSE, "base"),
+        &[("target", "\"failover_unit\"")],
+        None,
+    );
+    fx.commit("a plant whose proof builds in a test target");
+    ran(&mut fx, &["p-unit"]);
+    let (judged, _) = judge(&fx, &["p-unit"], "0");
+    assert_eq!(judged.code, 0, "{}{}", judged.stdout, judged.stderr);
+
+    let mut reasons = Vec::new();
+    for side in ["head", "plant"] {
+        let (path, _) = log_of(&fx, "p-unit", side);
+        let kept = fs::read_to_string(record_at(&fx, &path)).expect("the record reads");
+        let other = kept.replace(r#""target":"failover_unit""#, r#""target":"net_unit""#);
+        assert_ne!(other, kept, "the record states its target");
+        fs::write(record_at(&fx, &path), &other).expect("the record is written");
+        renamed(&fx, "p-unit", side, &path, other.as_bytes());
+        reasons.push(format!(
+            "p-unit: the record {path} of the rerun on the {side} is of the test a::test in the \
+             target net_unit, and the plant's record names the proof a::test in the target \
+             failover_unit"
+        ));
+    }
+    rescored(&fx, "p-unit", |record| {
+        record.insert("target", Value::String("net_unit".into()));
+    });
+    let (judged, _) = judge(&fx, &["p-unit"], "0");
+    assert_eq!(judged.code, 1, "{}", judged.stderr);
+    assert_eq!(judged.stdout, format!("{}\n", reasons.join("; ")));
 }

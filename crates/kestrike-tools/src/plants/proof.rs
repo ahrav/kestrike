@@ -50,9 +50,9 @@ fn os(text: &Text) -> OsString {
 /// The most bytes a copied helper may hold; the head's two helpers hold under 64 KiB each.
 const HELPER_BOUND: u64 = 16 << 20;
 
-/// A counted rerun: its exit, 0 or 1, and the helper's record of it, `None` if the run cannot read
-/// that record.
-pub(super) type Counted = (u8, Option<ProofLog>);
+/// A counted rerun: its exit, 0 or 1, and the helper's record of it, or the cause the run gives for
+/// a record it cannot name.
+pub(super) type Counted = (u8, Result<ProofLog, String>);
 
 /// `copy` is [`copy_within`] under the bound the soft file size limit gives when `copy` starts.
 fn copy(from: &Path, to: &Path) -> io::Result<Vec<u8>> {
@@ -359,7 +359,7 @@ impl Run<'_> {
             }
         });
         self.interrupt.check()?;
-        Ok((judged?, named(self.work(), &kept).ok()))
+        Ok((judged?, named(self.work(), &kept)))
     }
 
     /// `reset` is `git reset --hard --quiet` of the proof's worktree.

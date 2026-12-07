@@ -1988,10 +1988,10 @@ class LaneCancellation(unittest.TestCase):
         plan = json.loads(Path(os.environ["STUB_PLAN"]).read_text())
         if sys.argv[1:2] == ["judge"]:
             Path(os.environ["STUB_ARGV"]).with_name("judge.json").write_text(json.dumps(sys.argv[2:]))
-            print(plan["reason"])
+            sys.stdout.write(plan["reason"] and plan["reason"] + "\\n")
             sys.exit(1 if plan["reason"] else plan["judge_exit"])
         Path(os.environ["STUB_ARGV"]).write_text(json.dumps([sys.argv[1:], os.environ.get("RUSTUP_TOOLCHAIN")]))
-        print("work: /work/made", file=sys.stderr)
+        print("launcher: a line ahead of the runner's\\nwork: /work/made", file=sys.stderr)
         parser = argparse.ArgumentParser()
         for name in ("--campaign", "--workers", "--work"):
             parser.add_argument(name)
@@ -2144,8 +2144,8 @@ class LaneCancellation(unittest.TestCase):
         self.assertIn("- plant runner: 28 workers, deadline 210 minutes\n", (evidence / "pins.txt").read_text())
         self.assertFalse((evidence / "failure.txt").exists())
         self.assertEqual(json.loads((evidence.parent / "judge.json").read_text()), [
-            "--score", str(evidence / "score.json"), "--work", "/work/made", "--summary",
-            str(evidence.parent / "summary.md"), "--runner-exit", "0", "--workers", "28"])
+            f"--score={evidence / 'score.json'}", "--work=/work/made", f"--summary={evidence.parent / 'summary.md'}",
+            "--runner-exit=0", "--workers=28"])
 
     def test_the_plants_lane_hands_the_runner_a_copy_of_the_campaign_it_built_in_a_directory_of_the_run_s_own(self):
         """The target cache is one a user and a host for every plants lane, so a second lane's build replaces
@@ -2222,8 +2222,8 @@ class LaneCancellation(unittest.TestCase):
                                                         PLANTS_WORKERS="5", PLANTS_WORK="/work/run")
         self.assertEqual(step.returncode, 0, step.stdout + step.stderr)
         self.assertEqual(argv[2:], ["--workers", "5", "--work", "/work/run", "--plant=r02-missed"])
-        self.assertEqual(json.loads((evidence.parent / "judge.json").read_text())[6:],
-                         ["--runner-exit", "0", "--workers", "5", "--plant=r02-missed"])
+        self.assertEqual(json.loads((evidence.parent / "judge.json").read_text())[3:],
+                         ["--runner-exit=0", "--workers=5", "--plant=r02-missed"])
 
     def test_the_plants_lane_selects_a_plant_whose_name_opens_with_a_dash(self):
         """A plant's name that opens with `-` reaches the runner as the value of `--plant`, in one word with the
@@ -2263,6 +2263,7 @@ class LaneCancellation(unittest.TestCase):
                 self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
                 self.assertEqual((evidence / "failure.txt").read_text(), f"the plant score is not credited: {reason}\n")
                 self.assertEqual((evidence / "exit.txt").read_text(), f"{settings.get('code', 0)}\n")
+                self.assertIn(f"--runner-exit={settings.get('code', 0)}", json.loads((evidence.parent / "judge.json").read_text()))
 
     def test_the_plants_lane_judges_no_score_of_an_earlier_run(self):
         """A run whose runner writes no score is red on the runner's exit, whatever score an earlier run left in

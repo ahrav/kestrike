@@ -38,7 +38,7 @@
 //! gate for its rename, and [`conclude`] writes the score and prints its lines.
 //!
 //! [`judge_lane`] is the lane's judgment of a finished run: it holds the score against the checkout,
-//! the store and the record each proof rerun's helper wrote, which the score names as a [`ProofLog`].
+//! the store and the record each proof rerun's helper wrote, which the score names in `proof_logs`.
 
 mod campaign;
 mod child;
@@ -78,7 +78,6 @@ pub use judgment::{Ask, Sweep, judge};
 pub use options::{FLOOR, Options};
 pub use output::{Pins, archive_pins, first_object, last_object};
 pub use prepare::{Inputs, Outcome, prepare};
-pub use proof_log::{LOG_BOUND, ProofLog};
 pub(crate) use publish::UNANNOUNCED;
 pub use publish::{
     Creation, Gate, PublishError, Staging, THREAD_STATUS, conclude, publish, publish_staged,

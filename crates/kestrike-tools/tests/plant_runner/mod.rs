@@ -6,9 +6,8 @@
 //! [`fixture::Fixture`] and starts the tool as a child process, beside stand-ins of `campaign` and
 //! `python3` that are this test executable started again in a role ([`standins`]); a case that installs
 //! the signal handlers or adopts orphaned processes starts this test executable again for itself. A
-//! case of the lane's judge starts `plant-runner judge` on what such a run left ([`judged`]), and a
-//! case of the lane's selection rule starts `bash scripts/rust-lane.sh plants-due`, and through it
-//! `python3` in the case's own Git checkout ([`due`]). Each case preserves the test process's
+//! case of the lane's judge starts `plant-runner judge` on what such a run left ([`judged`]). Each
+//! case preserves the test process's
 //! directory, environment, umask, and signal dispositions. The fixture runs Git commands as child
 //! processes.
 //!
@@ -27,7 +26,6 @@
 
 mod checkout;
 mod confirmed;
-mod due;
 mod exits;
 mod fixture;
 mod git_call;
@@ -40,7 +38,7 @@ mod outputs;
 mod planted;
 mod plants;
 mod proofs;
-mod repository;
+pub(crate) mod repository;
 mod scores;
 mod seeded;
 mod signals;

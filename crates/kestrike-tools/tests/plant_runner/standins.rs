@@ -1109,6 +1109,7 @@ fn leave_record(args: &[String], mode: &str, code: i32, line: &str) {
         "exit",
         Value::Integer(Integer::from(u64::try_from(code).unwrap_or(255))),
     );
+    fields.insert("artifacts", string(option(args, "--artifacts")));
     fields.insert("result", string(line));
     fields.insert(
         "revision",

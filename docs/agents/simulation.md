@@ -427,7 +427,10 @@ programs run: the runner rejects a copy on a filesystem mounted `noexec` at
 its start, ahead of any worktree, with exit 2 and `no campaign binary at`
 the copy's path. Behind the runner the lane starts the tool's judge (`bash
 scripts/tool.sh plant-runner judge`) on the score, the runner's exit and
-the work directory the runner names in the first line of its error output.
+the work directory the runner names on its error output, in the first line
+there that starts with `work: `. A work directory whose path holds a line
+feed or bytes outside UTF-8 reaches the judge altered, so the judge reads no
+record there and the lane is red.
 The lane is green when the score names the checkout's
 `HEAD` and holds exactly the selected plants, a plant named twice counting
 once, each proof exits 0 on the head
@@ -491,15 +494,24 @@ module path from the root of the proof's test target, through each `mod`
 declaration and each `#[path]` attribute, as the compiler looks a module up.
 A record without a `target` walks from the library's root of `kestrike`. A
 record with one walks from that target's root, the `path` of the `[[test]]`
-table of that name in `crates/kestrike/Cargo.toml`, by default
-`tests/<target>.rs`; a change of that root file makes the plant due, and so
-does a table of the target that differs between the merge base and the
-checkout. The command reads a table's `name` and `path` where each is a
-basic string alone on its line, as `name = "failover_unit"`. Where it finds
+table of that name in `crates/kestrike/Cargo.toml`, read in Git's spelling of
+the path, or for a table without `path` the one of `tests/<target>.rs` and
+`tests/<target>/main.rs` that is a file; a change of that root file makes
+the plant due, and so does a table of the target whose lines, comments and
+blank lines apart, differ between the merge base and the
+checkout. The command reads a table's `name` where it is a basic string
+alone on its line, as `name = "failover_unit"`, and its `path` where it is a
+basic string alone on its line behind a bare or quoted key. Where it finds
 no such table for a record's `target` in the merge base or in the checkout,
-or cannot read the table's `path`, every change under `crates/kestrike/`
+cannot read the table's `path`, or finds no file at the root, every change
+under `crates/kestrike/`
 makes that plant due, and its line says that the manifest's table of the
-target cannot be read. Where the
+target cannot be read; a record with a `target` whose proof the walk reaches
+in neither tree is due for every such change too. The walk follows the first
+route to the proof's module and weighs no `cfg` on the way, so a change of a
+condition alone, or of another file that a `cfg_attr` names for a module,
+makes no plant due, and neither does a change to a file that supplies a test
+through `include!`. Where the
 change touches that crate, the command also walks the merge base's tree:
 a removed proof file makes its plant due, and so does a changed declaration
 that moves the proof's module to another file or cuts it off. A file the

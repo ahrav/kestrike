@@ -12,15 +12,15 @@ fn a_rerun_s_record_is_named_from_the_work_directory_with_the_digest_of_its_byte
     fs::write(kept.join("run-1-local/artifact.json"), b"{\"exit\": 0}\n").expect("written");
     let log = named(&scratch.0, &kept).expect("the record is named");
     assert_eq!(
-        log.path().to_str(),
+        log.path.to_str(),
         Some("proof/artifacts/head-0/run-1-local/artifact.json")
     );
-    assert_eq!(log.sha256(), crate::python::hexdigest(b"{\"exit\": 0}\n"));
+    assert_eq!(log.sha256, crate::python::hexdigest(b"{\"exit\": 0}\n"));
     assert_eq!(
         crate::json::text(&log.member()),
         format!(
             r#"{{"path":"proof/artifacts/head-0/run-1-local/artifact.json","sha256":"{}"}}"#,
-            log.sha256()
+            log.sha256
         )
     );
 }
@@ -31,21 +31,17 @@ fn a_rerun_s_directory_without_one_entry_or_without_its_record_names_none() {
     let kept = scratch.0.join("kept");
     fs::create_dir(&kept).expect("the rerun's directory is made");
     let none = named(&scratch.0, &kept).expect_err("an empty directory");
-    assert_eq!(
-        none.to_string(),
-        "the rerun's directory does not hold one entry"
-    );
+    assert_eq!(none, "the rerun's directory holds 0 entries");
     fs::create_dir(kept.join("one")).expect("made");
     let absent = named(&scratch.0, &kept).expect_err("an entry without a record");
-    assert_eq!(absent.kind(), std::io::ErrorKind::NotFound);
+    assert_eq!(absent, "No such file or directory");
     fs::write(kept.join("one/artifact.json"), b"{}").expect("written");
     named(&scratch.0, &kept).expect("one entry with its record");
     fs::create_dir(kept.join("two")).expect("made");
     let two = named(&scratch.0, &kept).expect_err("two entries");
-    assert_eq!(
-        two.to_string(),
-        "the rerun's directory does not hold one entry"
-    );
+    assert_eq!(two, "the rerun's directory holds 2 entries");
+    let gone = named(&scratch.0, &scratch.0.join("absent")).expect_err("no directory");
+    assert_eq!(gone, "No such file or directory");
 }
 
 /// The test uses `set_len` to exercise both sides of `LOG_BOUND` without writing a full-size fixture.
@@ -61,6 +57,12 @@ fn a_read_takes_a_regular_file_within_the_bound_and_refuses_a_link_and_a_directo
     assert_eq!(linked.raw_os_error(), Some(libc::ELOOP));
     let directory = read(&scratch.0).expect_err("a directory");
     assert_eq!(directory.to_string(), "it is no regular file");
+    let queue = scratch.0.join("queue.json");
+    let name = std::ffi::CString::new(queue.as_os_str().as_encoded_bytes()).expect("a path");
+    // SAFETY: `mkfifo` reads the NUL-terminated path `name`, which lives through the call.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    let unwritten = read(&queue).expect_err("a named pipe that no process has open for writing");
+    assert_eq!(unwritten.to_string(), "it is no regular file");
     let sized = |len: u64| {
         crate::plants::tests::sizable(len);
         fs::File::create(&record)

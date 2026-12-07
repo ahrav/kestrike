@@ -3,8 +3,8 @@ Judge the score of a plant run against the checkout, the store and the records t
 options:
   -h, --help          show this help and exit
   --score PATH        the score the run wrote
-  --work DIR          the run's work directory, which the run names in the first line of its
-                      standard error
+  --work DIR          the run's work directory, which the run names on its standard error in
+                      its line `work: DIR`; an empty value is a run that named none
   --runner-exit CODE  the run's exit code
   --workers N         the run's workers, for the summary
   --summary PATH      a file that takes the judgment's heading and one line a plant, appended
@@ -45,12 +45,26 @@ a run that writes false records is credited.
 With `--summary` the judge appends a heading, `### Plants: credited, K of N
 caught, M missed with their declared cause (runner exit 0)` or `### Plants:
 red (runner exit CODE)`, the score's sentence with the selection, the workers
-and the `campaign` digest, and one line a plant.
+and the `campaign` digest, and one line a plant. In a summary line and in the
+line of reasons, a line break or another unprintable character of a value the
+score or a record holds is written as its escape, so each stays one line.
 
 Exit 0: the score is credited; nothing is printed. Exit 1: it is not; one line
-on standard output gives every reason, joined by `; `. Exit 2: no judgment: a
+on standard output gives every reason, joined by `; `. A plant whose record in
+the score holds no `proof_logs`, and a miss whose record holds no `miss_cause`,
+are judged so, and a run that named no work directory is refused with one
+reason of its own. Exit 2: no judgment: a
 command line the judge refuses, a checkout or a store the run's checks refuse,
-a score that cannot be read or lacks a member the judgment reads, or a summary
+a score that cannot be read, that is no JSON object with unique members, or
+that lacks `commit`, `sentence`, `settings` with `campaign_sha256`, `plants`,
+or a plant's `id`, `result`, `reason` or `proof_exits`, or a summary
 that cannot be written; standard error gives the reason, standard output
 nothing, and the summary stays as it was unless its own write failed. The
+judge reads the score whole, as the file of the run it judges. The lane
+`plants` takes `--work` from the text of the run's `work: ` line, so a work
+directory whose path holds a line feed or bytes outside UTF-8 reaches the
+judge altered: the judge reads no record there and the run is not credited.
+The judge's call of the launcher stands outside the runner's deadline in the
+lane and waits only on a build that another process holds in the same
+checkout. The
 judge runs on Linux alone.

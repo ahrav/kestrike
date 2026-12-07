@@ -3,13 +3,14 @@
 //! library root and test target's root each include a file that declares the module `a`, and a store
 //! of two plants: one whose record names that target and one whose record names none. The rule is
 //! Python text of the lane script, so each run starts `python3`.
+#![cfg(target_os = "linux")]
 
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use super::repository::{claimed, git_in, write};
+use crate::plant_runner::repository::{claimed, git_in, write};
 
 const NOT_DUE: &str = "not due: base...HEAD changes no plant, no file a plant names, no file of the \
                        runner or its self-tests, and not Cargo.lock";
@@ -43,6 +44,10 @@ impl Checkout {
     /// `new` commits the checkout on the branch `base`, with `manifest` as the crate's manifest and
     /// `target` as the test target the second plant's record names.
     fn new(manifest: &str, target: &str) -> Self {
+        Self::holding(manifest, target, &[])
+    }
+
+    fn holding(manifest: &str, target: &str, files: &[(&str, &str)]) -> Self {
         let base = crate::scratch_support::scratch_root()
             .canonicalize()
             .expect("the scratch base resolves");
@@ -72,6 +77,9 @@ impl Checkout {
         ] {
             write(&source.join(path), text);
         }
+        for (path, text) in files {
+            write(&root.join(path), text);
+        }
         let store = root.join("verification/plants");
         for (id, proof, target) in [
             ("p-library", "a::serve_tests::one", None),
@@ -85,7 +93,11 @@ impl Checkout {
         }
         write(&scratch.join("gitconfig"), "");
         let mut env: Vec<(OsString, OsString)> = std::env::vars_os()
-            .filter(|(name, _)| !name.to_string_lossy().starts_with("GIT_") && name != "STABLE")
+            .filter(|(name, _)| {
+                let name = name.to_string_lossy();
+                let owned = ["STABLE", "EVIDENCE", "GITHUB_STEP_SUMMARY", "LC_ALL"];
+                !name.starts_with("GIT_") && !owned.contains(&name.as_ref())
+            })
             .collect();
         for (name, value) in [
             ("GIT_CONFIG_NOSYSTEM", OsString::from("1")),
@@ -94,6 +106,12 @@ impl Checkout {
                 scratch.join("gitconfig").into_os_string(),
             ),
             ("GIT_CEILING_DIRECTORIES", scratch.clone().into_os_string()),
+            ("EVIDENCE", scratch.join("evidence").into_os_string()),
+            (
+                "GITHUB_STEP_SUMMARY",
+                scratch.join("summary.md").into_os_string(),
+            ),
+            ("LC_ALL", OsString::from("C")),
             ("GIT_AUTHOR_NAME", OsString::from("fixture")),
             ("GIT_AUTHOR_EMAIL", OsString::from("fixture@invalid")),
             ("GIT_COMMITTER_NAME", OsString::from("fixture")),
@@ -371,4 +389,150 @@ fn a_table_without_a_path_has_its_root_under_the_crate_s_tests() {
         );
     });
     assert_eq!(made, due_plant("p-target", root));
+}
+
+const TABLE: &str = "[[test]]\nname = \"failover_unit\"\npath = \"src/failover_unit.rs\"\n";
+
+fn manifest_with(table: &str) -> String {
+    assert!(MANIFEST.ends_with(TABLE));
+    MANIFEST.replace(TABLE, table)
+}
+
+#[test]
+fn a_table_is_compared_by_its_lines_and_ends_at_an_indented_header() {
+    let checkout = Checkout::new(MANIFEST, "failover_unit");
+    let changed = due_plant(
+        "p-target",
+        "the manifest's table of the test target failover_unit changed",
+    );
+    let gained = checkout.due(|checkout| {
+        checkout.append(MANIFEST_PATH, "required-features = [\n    \"extra\",\n]\n");
+    });
+    assert_eq!(
+        gained, changed,
+        "a key with a hyphen and a value over lines"
+    );
+
+    let listed = manifest_with(&format!("{TABLE}required-features = [\n    \"one\",\n]\n"));
+    let checkout = Checkout::new(&listed, "failover_unit");
+    let element = checkout.due(|checkout| checkout.replace(MANIFEST_PATH, "\"one\"", "\"two\""));
+    assert_eq!(element, changed, "one element of a value over lines");
+
+    let indented = manifest_with(&format!(
+        "{TABLE}\n  [package.metadata.docs]\n  all = true\n"
+    ));
+    let checkout = Checkout::new(&indented, "failover_unit");
+    let below =
+        checkout.due(|checkout| checkout.replace(MANIFEST_PATH, "all = true", "all = false"));
+    assert_eq!(below, [NOT_DUE], "a table behind an indented header");
+
+    let second = manifest_with(&format!("{TABLE}\n  [[test]]\n  name = \"other_unit\"\n"));
+    let root = "crates/kestrike/tests/other_unit.rs";
+    let checkout = Checkout::holding(&second, "other_unit", &[(root, "mod a;\n")]);
+    let edited = checkout.due(|checkout| checkout.append(root, ITEM));
+    assert_eq!(
+        edited,
+        due_plant("p-target", root),
+        "the root of an indented table"
+    );
+}
+
+#[test]
+fn a_root_is_read_in_git_s_spelling_behind_a_bare_or_a_quoted_key() {
+    for (name, path) in [
+        (
+            "a path with a dot step",
+            "path = \"./src/failover_unit.rs\"",
+        ),
+        (
+            "a path with a doubled slash",
+            "path = \"src//failover_unit.rs\"",
+        ),
+        (
+            "a path behind a quoted key",
+            "\"path\" = \"src/failover_unit.rs\"",
+        ),
+    ] {
+        let manifest = MANIFEST.replace("path = \"src/failover_unit.rs\"", path);
+        assert_ne!(manifest, MANIFEST, "{name}");
+        let checkout = Checkout::new(&manifest, "failover_unit");
+        let edited = checkout.due(|checkout| checkout.append(TARGET_ROOT, ITEM));
+        assert_eq!(edited, due_plant("p-target", TARGET_ROOT), "{name}");
+    }
+    let twice = manifest_with(&format!("{TABLE}path = \"src/net_unit.rs\"\n"));
+    let checkout = Checkout::new(&twice, "failover_unit");
+    let edited = checkout.due(|checkout| checkout.append("crates/kestrike/src/lib.rs", ITEM));
+    let unread = "the manifest's table of the test target failover_unit cannot be read";
+    assert_eq!(edited, due_plant("p-target", unread), "two paths");
+}
+
+#[test]
+fn a_target_whose_root_or_proof_resolves_in_neither_tree_is_due_for_every_change_of_the_crate() {
+    let unread = "the manifest's table of the test target failover_unit cannot be read";
+    let absent = MANIFEST.replace("src/failover_unit.rs", "src/absent_unit.rs");
+    let checkout = Checkout::new(&absent, "failover_unit");
+    let proof = checkout.due(|checkout| checkout.append(TARGET_PROOF, ITEM));
+    assert_eq!(
+        proof,
+        due_plant("p-target", TARGET_PROOF),
+        "a root that is no file"
+    );
+    let library = checkout.due(|checkout| checkout.append("crates/kestrike/src/lib.rs", ITEM));
+    assert_eq!(
+        library,
+        due_plant("p-target", unread),
+        "a root that is no file"
+    );
+
+    let pathless = MANIFEST.replace("path = \"src/failover_unit.rs\"\n", "");
+    let main = "crates/kestrike/tests/failover_unit/main.rs";
+    let tree = "#[path = \"../../src/a/mod.rs\"]\nmod a;\n";
+    let checkout = Checkout::holding(&pathless, "failover_unit", &[(main, tree)]);
+    let edited = checkout.due(|checkout| checkout.append(main, ITEM));
+    assert_eq!(
+        edited,
+        due_plant("p-target", main),
+        "a root in a directory of the target's name"
+    );
+    let both = "crates/kestrike/tests/failover_unit.rs";
+    let checkout = Checkout::holding(&pathless, "failover_unit", &[(main, tree), (both, tree)]);
+    let library = checkout.due(|checkout| checkout.append("crates/kestrike/src/lib.rs", ITEM));
+    assert_eq!(library, due_plant("p-target", unread), "two default roots");
+
+    let empty = [(TARGET_ROOT, "")];
+    let checkout = Checkout::holding(MANIFEST, "failover_unit", &empty);
+    let proof = checkout.due(|checkout| checkout.append(TARGET_PROOF, ITEM));
+    let nowhere = due_plant("p-target", "the proof's file was none and is none");
+    assert_eq!(
+        proof, nowhere,
+        "a root that declares no module of the proof"
+    );
+}
+
+#[test]
+fn a_link_in_the_merge_base_and_a_path_nested_past_the_reader_s_depth_end_no_run() {
+    let link = "crates/kestrike/tests/elsewhere";
+    let checkout = Checkout::new(MANIFEST, "failover_unit");
+    checkout.git(&["checkout", "--quiet", "base"]);
+    fs::create_dir(checkout.path("crates/kestrike/tests")).expect("the directory is made");
+    std::os::unix::fs::symlink("/proc/self/environ", checkout.path(link))
+        .expect("the link is made");
+    checkout.commit();
+    let edited = checkout.due(|checkout| checkout.append("crates/kestrike/src/lib.rs", ITEM));
+    assert_eq!(
+        edited,
+        [NOT_DUE],
+        "a link outside the sources at the merge base"
+    );
+
+    let nested = format!("path = {}", "[".repeat(100_000));
+    let manifest = MANIFEST.replace("path = \"src/failover_unit.rs\"", &nested);
+    let checkout = Checkout::new(&manifest, "failover_unit");
+    let edited = checkout.due(|checkout| checkout.append("crates/kestrike/src/lib.rs", ITEM));
+    let unread = "the manifest's table of the test target failover_unit cannot be read";
+    assert_eq!(
+        edited,
+        due_plant("p-target", unread),
+        "a path nested past the reader's depth"
+    );
 }

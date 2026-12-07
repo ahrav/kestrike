@@ -1,8 +1,9 @@
 //! A plant's entry in the score: its record's identity, the steps' values and its result with the reason,
 //! as a JSON object whose members stand in the order the steps first set them.
 //!
-//! An entry starts with `id`, `row`, `fix`, `files` and `proof` from the plant's record, then `campaign`,
-//! `profiles`, `proof_exits`, `proof_logs`, `commit`, `tree`, `archive`, `counts`, `runs`, `controls`,
+//! An entry starts with `id`, `row`, `fix`, `files` and `proof` from the plant's record, and `target`
+//! behind them where the record holds one. `campaign` and `profiles` follow, which [`Entry::new`]
+//! fills, then `proof_exits`, `proof_logs`, `commit`, `tree`, `archive`, `counts`, `runs`, `controls`,
 //! `histories`, `keys` and `head_failures`, each `null` or empty until a step sets it. A result adds
 //! `result` and `reason`; a catch adds `suspect`, and a finished miss adds `miss_cause`.
 
@@ -161,7 +162,7 @@ impl Entry {
 
     /// `logged` records each proof rerun's helper record path and the digest of its bytes; a side is
     /// `null` if its record is unreadable.
-    pub fn logged(&mut self, head: Option<&ProofLog>, planted: Option<&ProofLog>) {
+    pub(super) fn logged(&mut self, head: Option<&ProofLog>, planted: Option<&ProofLog>) {
         let member = |log: Option<&ProofLog>| log.map_or(Value::Null, ProofLog::member);
         let mut logs = Object::new();
         logs.insert("head", member(head));

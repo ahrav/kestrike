@@ -12,6 +12,7 @@ use std::io::{self, Read};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
+use super::files::strerror;
 use crate::json::{Object, Value};
 use crate::text::Text;
 
@@ -25,26 +26,17 @@ pub(super) const HEAD_LABEL: &str = "head-";
 pub(super) const PLANT_LABEL: &str = "plant-";
 
 /// The most bytes a rerun's record may hold; the helper's record of one attempt holds under 64 KiB.
-pub const LOG_BOUND: u64 = 16 << 20;
+pub(super) const LOG_BOUND: u64 = 16 << 20;
 
-/// A rerun's record as a score names it.
+/// A rerun's record as a score names it: its path from the work directory, and the SHA-256 of its
+/// bytes as 64 lowercase hexadecimal digits.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ProofLog {
+pub(super) struct ProofLog {
     path: PathBuf,
     sha256: String,
 }
 
 impl ProofLog {
-    /// The record's path from the work directory.
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
-    /// The SHA-256 of the record's bytes as 64 lowercase hexadecimal digits.
-    pub fn sha256(&self) -> &str {
-        &self.sha256
-    }
-
     /// `member` is the object a score holds for the record: `path`, then `sha256`.
     pub(super) fn member(&self) -> Value {
         let mut named = Object::new();
@@ -94,17 +86,19 @@ pub(super) fn read(path: &Path) -> io::Result<Vec<u8>> {
 ///
 /// # Errors
 ///
-/// `named` returns an error if listing `kept` fails, its entry count differs from one, or [`read`]
-/// fails.
-pub(super) fn named(work: &Path, kept: &Path) -> io::Result<ProofLog> {
-    let mut entries = fs::read_dir(kept)?;
-    let (Some(first), None) = (entries.next(), entries.next()) else {
-        return Err(io::Error::other(
-            "the rerun's directory does not hold one entry",
+/// `named` returns the cause as text if listing `kept` fails, if `kept` holds another count of
+/// entries than one, which the text states, or if [`read`] fails.
+pub(super) fn named(work: &Path, kept: &Path) -> Result<ProofLog, String> {
+    let listed = fs::read_dir(kept).and_then(Iterator::collect::<io::Result<Vec<_>>>);
+    let entries = listed.map_err(|error| strerror(&error))?;
+    let [entry] = entries.as_slice() else {
+        return Err(format!(
+            "the rerun's directory holds {} entries",
+            entries.len()
         ));
     };
-    let record = first?.path().join(RECORD);
-    let bytes = read(&record)?;
+    let record = entry.path().join(RECORD);
+    let bytes = read(&record).map_err(|error| strerror(&error))?;
     Ok(ProofLog {
         path: record.strip_prefix(work).unwrap_or(&record).to_path_buf(),
         sha256: crate::python::hexdigest(&bytes),

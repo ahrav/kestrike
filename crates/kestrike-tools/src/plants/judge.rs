@@ -16,7 +16,6 @@ use std::path::{Path, PathBuf};
 use super::files::strerror;
 use super::prepare::checkout;
 use super::proof_log::{self, HEAD_LABEL, PLANT_LABEL, RECORD};
-use super::run::said;
 use super::stop::Stop;
 use super::store::load_plants;
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, any, integer, integer_check};
@@ -28,10 +27,6 @@ use crate::text::{Text, text};
 const TOOL: &str = "plant-runner judge";
 const USAGE: &str = "usage: plant-runner judge [-h] --score PATH --work DIR --runner-exit CODE \
                      --workers N [--summary PATH] [--plant ID]";
-
-/// The most bytes of a score the judge reads; the score of a store of fifteen plants holds under
-/// 1 MiB.
-const SCORE_BOUND: u64 = 64 << 20;
 
 const fn value(names: &'static [&'static str], required: bool, check: crate::args::Check) -> Opt {
     Opt {
@@ -183,8 +178,11 @@ impl Side {
     /// `head-` and decimal digits on the head's side and `plant-` and the plant's `id` on the
     /// plant's, and `<run>` is one name other than `.` and `..`.
     fn names(self, id: &Text, path: &Text) -> bool {
-        let parts: Vec<&[u8]> = path.as_bytes().split(|byte| *byte == b'/').collect();
-        let [b"proof", b"artifacts", label, run, record] = parts[..] else {
+        let mut parts = path.as_bytes().splitn(6, |byte| *byte == b'/');
+        let mut part = || parts.next();
+        let (Some(b"proof"), Some(b"artifacts"), Some(label), Some(run), Some(record), None) =
+            (part(), part(), part(), part(), part(), part())
+        else {
             return false;
         };
         let labelled = match self {
@@ -195,6 +193,20 @@ impl Side {
         };
         labelled && !matches!(run, b"" | b"." | b"..") && record == RECORD.as_bytes()
     }
+}
+
+fn decoded(bytes: &[u8]) -> Result<Value, String> {
+    std::str::from_utf8(bytes)
+        .map_err(|error| error.to_string())
+        .and_then(|read| json::parse_unique(read).map_err(|error| error.to_string()))
+}
+
+/// `shown` is `line` as the judge writes it to its output and to the summary: a lone surrogate as
+/// `\udXXXX`, and a line break or another code point that Python's `str.isprintable` excludes as
+/// [`Text::repr`] escapes it, so a value of the score or of a record that holds a line break stays
+/// on the judge's one line.
+fn shown(line: &Text) -> String {
+    crate::text::escaped(&line.to_string())
 }
 
 /// `bound` checks the record the score names for `side` of `record`'s proof: the name's form, the
@@ -215,25 +227,17 @@ fn bound(
 ) -> Result<(), Text> {
     let on = side.name();
     let named = match record.logs {
-        Value::Object(logs) => logs.get(on),
+        Value::Object(logs) => match logs.get(on) {
+            Some(Value::Object(log)) => Some((log.get("path"), log.get("sha256"))),
+            _ => None,
+        },
         _ => None,
     };
-    let (path, sha256) = match named {
-        Some(Value::Object(log)) => match (log.get("path"), log.get("sha256")) {
-            (Some(Value::String(path)), Some(Value::String(sha256))) => (path, sha256),
-            _ => {
-                return Err(text!(
-                    "the score names no record of the proof's rerun on the ",
-                    on
-                ));
-            }
-        },
-        _ => {
-            return Err(text!(
-                "the score names no record of the proof's rerun on the ",
-                on
-            ));
-        }
+    let Some((Some(Value::String(path)), Some(Value::String(sha256)))) = named else {
+        return Err(text!(
+            "the score names no record of the proof's rerun on the ",
+            on
+        ));
     };
     let relative = path.to_os().filter(|_| side.names(record.id, path));
     let Some(relative) = relative else {
@@ -258,10 +262,7 @@ fn bound(
             sha256
         ));
     }
-    let parsed = std::str::from_utf8(&bytes)
-        .map_err(|error| error.to_string())
-        .and_then(|read| json::parse_unique(read).map_err(|error| error.to_string()));
-    let fields = match parsed {
+    let fields = match decoded(&bytes) {
         Ok(Value::Object(fields)) => fields,
         Ok(_) => return Err(text!(of, " is no JSON object")),
         Err(why) => return Err(text!(of, " is no JSON with unique members: ", why)),
@@ -318,8 +319,11 @@ fn bound(
 ///
 /// # Errors
 ///
-/// `judgment` returns an error if `score` is no object, lacks a member it reads, or holds another
-/// kind of value there.
+/// `judgment` returns an error if `score` is no object; if it lacks `commit`, `sentence`,
+/// `settings` with `campaign_sha256`, or `plants`; if a plant lacks `id`, `result`, `reason` or
+/// `proof_exits`; or if one of those but `campaign_sha256` and `proof_exits` holds another kind of
+/// value than the judgment reads. A plant without `proof_logs` or `miss_cause` is judged, with
+/// `null` in the member's place.
 pub(super) fn judgment(score: &Value, facts: &Facts<'_>) -> Result<Judgment, Text> {
     let Value::Object(score) = score else {
         return Err(Text::from("the score is no JSON object"));
@@ -378,7 +382,7 @@ pub(super) fn judgment(score: &Value, facts: &Facts<'_>) -> Result<Judgment, Tex
     for record in &records {
         let (id, result) = (record.id, record.result);
         let expected = facts.expected.iter().find(|plant| plant.id == *id);
-        let exits = python::repr(record.exits);
+        let exits = python::str_of(record.exits);
         if !python::equal(record.exits, &live) {
             reasons.push(text!(
                 id,
@@ -411,9 +415,9 @@ pub(super) fn judgment(score: &Value, facts: &Facts<'_>) -> Result<Judgment, Tex
                 reasons.push(text!(
                     id,
                     ": the miss carries the cause ",
-                    python::repr(record.cause),
+                    python::str_of(record.cause),
                     ", and the plant's record declares ",
-                    python::repr(declared)
+                    python::str_of(declared)
                 ));
             }
             if let Value::Object(cause) = record.cause {
@@ -497,11 +501,9 @@ fn judged(
         })
         .collect();
     let path = here.join(&options.score);
-    let bytes = proof_log::bounded(&path, 0, SCORE_BOUND)
+    let bytes = proof_log::bounded(&path, 0, u64::MAX)
         .map_err(|error| text!("the score ", path, " cannot be read: ", strerror(&error)))?;
-    let score = std::str::from_utf8(&bytes)
-        .map_err(|error| error.to_string())
-        .and_then(|read| json::parse_unique(read).map_err(|error| error.to_string()))
+    let score = decoded(&bytes)
         .map_err(|why| text!("the score ", path, " is no JSON with unique members: ", why))?;
     let work = (!options.work.is_empty()).then(|| here.join(&options.work));
     let facts = Facts {
@@ -519,7 +521,8 @@ fn judged(
 /// from the invoking directory `here`. It appends the judgment's summary to `--summary` before it
 /// answers, and returns 0 for a credited score; 1 for a score that is not credited, with the
 /// reasons, joined by `; `, as one line on `out`; and 2 where it made no judgment or could not write
-/// the summary, with the reason on `err`. The help goes to `out` with exit 0, or 120 if the write
+/// the summary, with the reason on `err`. It writes each summary line and the line of reasons as
+/// [`shown`] gives them. The help goes to `out` with exit 0, or 120 if the write
 /// fails, and a refused command line to `err` with the reader's code.
 pub fn judge_lane(
     args: &[OsString],
@@ -551,8 +554,11 @@ pub fn judge_lane(
     };
     if let Some(summary) = &options.summary {
         let path = here.join(summary);
-        let mut lines = Text::join("\n", &judgment.summary);
-        lines.push_str("\n");
+        let lines: String = judgment
+            .summary
+            .iter()
+            .map(|line| shown(line) + "\n")
+            .collect();
         let written = OpenOptions::new()
             .append(true)
             .create(true)
@@ -571,7 +577,8 @@ pub fn judge_lane(
     if judgment.reasons.is_empty() {
         return 0;
     }
-    let _ = said(out, &Text::join("; ", &judgment.reasons));
+    let reasons = shown(&Text::join("; ", &judgment.reasons));
+    let _ = writeln!(out, "{reasons}").and_then(|()| out.flush());
     1
 }
 

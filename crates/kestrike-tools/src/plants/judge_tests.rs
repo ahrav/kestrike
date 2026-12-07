@@ -4,7 +4,7 @@ use std::path::Path;
 use super::{Expected, Facts, Judgment, Side, judgment};
 use crate::json::{self, Integer, Object, Value};
 use crate::paths::tests::Scratch;
-use crate::plants::LOG_BOUND;
+use crate::plants::proof_log::LOG_BOUND;
 use crate::text::Text;
 
 const HEAD: &str = "1111111111111111111111111111111111111111";
@@ -65,7 +65,12 @@ fn expected(missed_cause: &str) -> Vec<Expected> {
         .to_vec()
 }
 
-fn judged(score: &Value, expected: &[Expected], code: u64, work: Option<&Path>) -> Judgment {
+fn attempted(
+    score: &Value,
+    expected: &[Expected],
+    code: u64,
+    work: Option<&Path>,
+) -> Result<Judgment, Text> {
     let facts = Facts {
         head: HEAD,
         named: &[],
@@ -74,7 +79,11 @@ fn judged(score: &Value, expected: &[Expected], code: u64, work: Option<&Path>) 
         workers: &Text::from("28"),
         work,
     };
-    judgment(score, &facts).expect("the score is judged")
+    judgment(score, &facts)
+}
+
+fn judged(score: &Value, expected: &[Expected], code: u64, work: Option<&Path>) -> Judgment {
+    attempted(score, expected, code, work).expect("the score is judged")
 }
 
 fn shown(lines: &[Text]) -> Vec<String> {
@@ -82,15 +91,9 @@ fn shown(lines: &[Text]) -> Vec<String> {
 }
 
 fn plant(score: &mut Value, number: usize) -> &mut Object {
-    let Value::Object(score) = score else {
-        panic!("the score is an object")
-    };
-    match score.get_mut("plants") {
-        Some(Value::Array(plants)) => match &mut plants[number] {
-            Value::Object(plant) => plant,
-            _ => panic!("a plant is an object"),
-        },
-        _ => panic!("the score lists its plants"),
+    match &mut plants(score)[number] {
+        Value::Object(plant) => plant,
+        _ => panic!("a plant is an object"),
     }
 }
 
@@ -117,10 +120,7 @@ fn relogged(
     of: (&str, &str, &str),
 ) {
     let named = parsed(&logged(work, label, exit, of));
-    match plant(score, number).get_mut("proof_logs") {
-        Some(Value::Object(logs)) => logs.insert(side, named),
-        _ => panic!("a plant names its proof's records"),
-    }
+    logs_of(score, number).insert(side, named);
 }
 
 #[test]
@@ -191,7 +191,28 @@ fn each_reason_of_the_lane_s_judgment_stands_in_its_words_for_a_score_that_break
             record_of(label)
         )
     };
-    let rows: [(&str, Change, &str, u64, Vec<String>); 9] = [
+    let rows: [(&str, Change, &str, u64, Vec<String>); 11] = [
+        (
+            "exits that are a string",
+            |score, _| plant(score, 0).insert("proof_exits", Value::String(Text::from("lost"))),
+            ENVIRONMENT,
+            0,
+            vec![
+                "r01-caught: the proof's exits are lost, not 0 on the head and 1 on the plant"
+                    .to_owned(),
+            ],
+        ),
+        (
+            "a miss whose cause is a string",
+            |score, _| plant(score, 1).insert("miss_cause", Value::String(Text::from("lost"))),
+            ENVIRONMENT,
+            0,
+            vec![
+                "r02-missed: the miss carries the cause lost, and the plant's record declares \
+                 {'cause': 'environment', 'evidence': 'no profile runs the file'}"
+                    .to_owned(),
+            ],
+        ),
         (
             "another commit",
             |score, _| top(score).insert("commit", Value::String(Text::from("0".repeat(40)))),
@@ -349,28 +370,11 @@ fn a_score_without_a_member_the_judgment_reads_gives_no_judgment() {
         let scratch = Scratch::new("judge-unread");
         let mut score = run(&scratch.0);
         change(&mut score, &scratch.0);
-        let facts = Facts {
-            head: HEAD,
-            named: &[],
-            expected: &expected(ENVIRONMENT),
-            code: &Integer::from(0u64),
-            workers: &Text::from("28"),
-            work: Some(&scratch.0),
-        };
-        let refused = judgment(&score, &facts).expect_err(name);
+        let refused =
+            attempted(&score, &expected(ENVIRONMENT), 0, Some(&scratch.0)).expect_err(name);
         assert_eq!(refused.to_string(), why, "{name}");
     }
-    let whole = judgment(
-        &parsed("[]"),
-        &Facts {
-            head: HEAD,
-            named: &[],
-            expected: &[],
-            code: &Integer::from(0u64),
-            workers: &Text::from("28"),
-            work: None,
-        },
-    );
+    let whole = attempted(&parsed("[]"), &[], 0, None);
     assert_eq!(
         whole.expect_err("a list").to_string(),
         "the score is no JSON object"
@@ -433,7 +437,21 @@ const OTHER_REVISION: &str = "2222222222222222222222222222222222222222";
 
 #[test]
 fn each_rerun_s_record_is_held_to_the_name_the_digest_and_the_members_the_score_gives() {
-    let rows: [(&str, Change, Reasons); 17] = [
+    let rows: [(&str, Change, Reasons); 18] = [
+        (
+            "a path that goes on behind the record's name",
+            |score, _| {
+                let named = format!(r#"{{"path": "{}/x", "sha256": ""}}"#, record_of("head-0"));
+                logs_of(score, 0).insert("head", parsed(&named));
+            },
+            |_, _| {
+                vec![format!(
+                    "r01-caught: the score names {}/x for the rerun on the head, which is no record \
+                     of that rerun under proof/artifacts",
+                    record_of("head-0")
+                )]
+            },
+        ),
         (
             "a record that is missing",
             |_, work| fs::remove_file(work.join(record_of("head-0"))).expect("removed"),
@@ -687,6 +705,8 @@ fn a_side_takes_the_one_path_form_of_its_label_under_the_artifacts() {
         "proof/artifacts/head-0//artifact.json",
         "proof/artifacts/head-0/run/other.json",
         "proof/artifacts/head-0/run/deeper/artifact.json",
+        "proof/artifacts/head-0/run/artifact.json/",
+        "proof/artifacts/head-0/run/artifact.json/x/y",
         "proof/artifacts/head-0/artifact.json",
         "/proof/artifacts/head-0/run/artifact.json",
         "../proof/artifacts/head-0/run/artifact.json",
