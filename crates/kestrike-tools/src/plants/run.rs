@@ -23,6 +23,7 @@ use super::entry::{Entry, Finished};
 use super::git::{self, CallError, Done};
 use super::output::Pins;
 use super::prepare::Inputs;
+use super::proof::Counted;
 use super::record::Plant;
 use super::removal::remove;
 use super::verdict::NoVerdict;
@@ -39,7 +40,7 @@ pub struct Run<'a> {
     /// The head's committer date in strict ISO 8601.
     pub(super) date: String,
     trees: Vec<PathBuf>,
-    pub(super) on_head: Vec<((Text, Text), Result<u8, NoVerdict>)>,
+    pub(super) on_head: Vec<((Text, Text), Result<Counted, NoVerdict>)>,
     pub(super) proof_tree: Option<PathBuf>,
     pub(super) proof_failure: Option<NoVerdict>,
     pub(super) base: Option<Result<(PathBuf, Pins), NoVerdict>>,
@@ -512,7 +513,10 @@ fn proof_line(plant: &Plant, entry: &Entry, exits: Option<(u8, u8)>) -> Text {
 impl Run<'_> {
     /// `run_store` runs the selected plants in the two phases and returns their entries in store order.
     /// In the first phase a plant writes `ID: RESULT` to `err` when its apply check settles it, and
-    /// `ID: proof RESULT` or `ID: proof {'head': H, 'plant': P}` once its proof reruns end; in the second
+    /// `ID: proof RESULT` or `ID: proof {'head': H, 'plant': P}` once its proof reruns end. For a
+    /// plant whose two reruns both count and whose reset of the proof's worktree succeeds, a line
+    /// `ID: the record of the proof's rerun on the SIDE cannot be named: CAUSE` follows the proof
+    /// line for each side whose record the run cannot name; in the second
     /// every plant writes `ID: RESULT`. The run reads the signal record after each step, and while a
     /// line waits for room in `err`.
     ///
@@ -557,9 +561,22 @@ impl Run<'_> {
             if entry.verdict().is_some() {
                 continue;
             }
+            let mut unnamed = Vec::new();
             let exits = match self.live(plant) {
-                Ok((head, planted)) => {
+                Ok(((head, head_log), (planted, planted_log))) => {
                     entry.prove(head, planted);
+                    entry.logged(head_log.as_ref().ok(), planted_log.as_ref().ok());
+                    for (side, log) in [("head", head_log), ("plant", planted_log)] {
+                        if let Err(why) = log {
+                            unnamed.push(text!(
+                                plant.id(),
+                                ": the record of the proof's rerun on the ",
+                                side,
+                                " cannot be named: ",
+                                why
+                            ));
+                        }
+                    }
                     Some((head, planted))
                 }
                 Err(ending) => {
@@ -570,6 +587,9 @@ impl Run<'_> {
             };
             self.interrupt.check()?;
             progress(err, &proof_line(plant, entry, exits), self.interrupt)?;
+            for line in unnamed {
+                progress(err, &line, self.interrupt)?;
+            }
         }
         let remained = self.release_proof()?;
         let held: Vec<Text> = remained

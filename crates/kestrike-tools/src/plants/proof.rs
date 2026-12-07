@@ -27,6 +27,7 @@ use super::child::{Logged, PYTHON, logged};
 use super::ending::{Halt, Step, Stopped};
 use super::entry::Entry;
 use super::git::{CallError, Done};
+use super::proof_log::{HEAD_LABEL, PLANT_LABEL, ProofLog, named};
 use super::record::{LIBRARY, Plant};
 use super::rerun::{Rerun, judge_rerun};
 use super::run::{Run, write_new};
@@ -35,7 +36,7 @@ use crate::red_green::runner::reported;
 use crate::text::{Text, text};
 
 /// The package of every proof rerun; the rerun's `--target` follows it.
-const PACKAGE: [&str; 2] = ["--package", "kestrike"];
+pub(super) const PACKAGE: [&str; 2] = ["--package", "kestrike"];
 /// The arguments of every proof rerun between its target and `--test`.
 const ATTEMPTS: [&str; 2] = ["--attempts", "1"];
 /// The head's helper and the selector it loads, copied out of the proof's worktree.
@@ -48,6 +49,10 @@ fn os(text: &Text) -> OsString {
 
 /// The most bytes a copied helper may hold; the head's two helpers hold under 64 KiB each.
 const HELPER_BOUND: u64 = 16 << 20;
+
+/// A counted rerun: its exit, 0 or 1, and the helper's record of it, or the cause the run gives for
+/// a record it cannot name.
+pub(super) type Counted = (u8, Result<ProofLog, String>);
 
 /// `copy` is [`copy_within`] under the bound the soft file size limit gives when `copy` starts.
 fn copy(from: &Path, to: &Path) -> io::Result<()> {
@@ -219,8 +224,8 @@ impl Run<'_> {
             if self.on_head.iter().any(|(rerun, _)| rerun == proof) {
                 continue;
             }
-            match self.proof(&tree, proof, &format!("head-{number}")) {
-                Ok(code) => self.on_head.push((proof.clone(), Ok(code))),
+            match self.proof(&tree, proof, &format!("{HEAD_LABEL}{number}")) {
+                Ok(counted) => self.on_head.push((proof.clone(), Ok(counted))),
                 Err(Stopped::NoVerdict(ending)) if ending.kind() == Kind::Relocked => {
                     self.proof_failure = Some(ending);
                     return Ok(());
@@ -252,9 +257,16 @@ impl Run<'_> {
     /// `proof` reruns the proof of `rerun` in its test target, in the proof's worktree `tree` as it
     /// stands, logged as `label`, and returns
     /// its exit, 0 or 1, once the tree holds the run's `Cargo.lock` and [`reported`] holds for that
-    /// exit and the rerun's last line. The run reads the signal record after the rerun and after its
+    /// exit and the rerun's last line, with the record the helper left under the rerun's directory,
+    /// which [`named`] reads once. The run reads the signal record after the rerun and after its
     /// judgment.
-    fn proof(&self, tree: &Path, rerun: &(Text, Text), label: &str) -> Result<u8, Stopped> {
+    ///
+    /// # Errors
+    ///
+    /// `Stopped::NoVerdict` for the rerun's own endings and a last line that [`reported`] does not
+    /// count; `Stopped::Halt` for a signal recorded before or during the rerun, which ends the run
+    /// once the child has ended, and for a SIGTERM or a wait after it that fails.
+    fn proof(&self, tree: &Path, rerun: &(Text, Text), label: &str) -> Result<Counted, Stopped> {
         let (target, proof) = rerun;
         let place = self.proof_place();
         let (log, kept) = (place.join(label), place.join("artifacts").join(label));
@@ -290,7 +302,7 @@ impl Run<'_> {
         };
         let judged = judge_rerun(&rerun, reported);
         self.interrupt.check()?;
-        Ok(judged?)
+        Ok((judged?, named(self.work(), &kept)))
     }
 
     /// `reset` is `git reset --hard --quiet` of the proof's worktree.
@@ -299,7 +311,7 @@ impl Run<'_> {
         self.git(tree, &args).and_then(Done::checked)
     }
 
-    /// `live` returns the proof's exits on the head and on the plant. It applies the staged
+    /// `live` returns the proof's counted reruns on the head and on the plant. It applies the staged
     /// `plant.patch`, as read at apply time, to the proof's worktree and reruns the proof when the
     /// tree still holds the root `Cargo.lock` of the run. When the patched tree no longer holds it,
     /// `live` skips the plant's rerun and gives that plant alone the patch's no verdict. Once the
@@ -308,7 +320,7 @@ impl Run<'_> {
     /// than `CallError::Interrupted`, or when the lockfile check behind a rerun with UTF-8 output
     /// finds the tree without the run's lockfile. A failed reset outranks the rerun's ending and the
     /// patch's no verdict.
-    pub(super) fn live(&mut self, plant: &Plant) -> Result<(u8, u8), Step> {
+    pub(super) fn live(&mut self, plant: &Plant) -> Result<(Counted, Counted), Step> {
         if let Some(failure) = &self.proof_failure {
             return Err(failure.clone().into());
         }
@@ -317,7 +329,7 @@ impl Run<'_> {
             .iter()
             .find(|(rerun, _)| *rerun == plant.rerun())
         {
-            Some((_, Ok(code))) => *code,
+            Some((_, Ok(counted))) => counted.clone(),
             Some((_, Err(ending))) => return Err(ending.clone().into()),
             None => unreachable!("the head reran every applying plant's proof"),
         };
@@ -349,7 +361,7 @@ impl Run<'_> {
             self.proof(
                 &tree,
                 &plant.rerun(),
-                &text!("plant-", plant.id()).to_string(),
+                &text!(PLANT_LABEL, plant.id()).to_string(),
             )
         } else {
             Err(NoVerdict::plain(text!(
@@ -366,7 +378,7 @@ impl Run<'_> {
             return Err(broken(error, self));
         }
         match planted {
-            Ok(code) => Ok((head, code)),
+            Ok(counted) => Ok((head, counted)),
             Err(Stopped::NoVerdict(ending)) if ending.kind() == Kind::Relocked => {
                 self.proof_failure = Some(ending.clone());
                 Err(ending.into())
