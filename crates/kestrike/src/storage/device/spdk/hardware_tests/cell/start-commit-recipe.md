@@ -72,7 +72,8 @@ capture of its output run together 300 seconds at most and are killed five secon
 their end signal, so a process that the probe left behind with the output open ends the capture at that
 bound and the block ends there. The block takes 65,536
 bytes of its output at most, counts the bytes it took, and ends where that count reached the bound or where
-the output holds another count of result lines than one.
+the output holds another count of result lines than one. Ahead of the shell's substitution, which drops a
+NUL, `tr` turns each NUL of those bytes into a byte of value 1, so the count is of the bytes taken.
 
 ## The codegen units
 
@@ -299,7 +300,7 @@ listing() {
 }
 reads() {
   local want="$1" file="$2" text code=0 line
-  text="$(timeout -k 5 300 bash -c 'set -o pipefail; "$1" --ignored --exact "$2" 2>&1 | head -c 65536' \
+  text="$(timeout -k 5 300 bash -c 'set -o pipefail; "$1" --ignored --exact "$2" 2>&1 | head -c 65536 | tr "\0" "\001"' \
       reads "$file" "$probe"
     code=$?; printf x; exit "$code")" || code=$?
   text="${text%x}"
@@ -536,7 +537,7 @@ clean() {
 }
 reads() {
   local want="$1" file="$2" text code=0 line
-  text="$(timeout -k 5 300 bash -c 'set -o pipefail; "$1" --ignored --exact "$2" 2>&1 | head -c 65536' \
+  text="$(timeout -k 5 300 bash -c 'set -o pipefail; "$1" --ignored --exact "$2" 2>&1 | head -c 65536 | tr "\0" "\001"' \
       reads "$file" "$probe"
     code=$?; printf x; exit "$code")" || code=$?
   text="${text%x}"

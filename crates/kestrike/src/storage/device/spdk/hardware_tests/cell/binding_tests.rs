@@ -2214,7 +2214,7 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         &[
             "reads() {",
             r#"  local want="$1" file="$2" text code=0 line"#,
-            "  text=\"$(timeout -k 5 300 bash -c 'set -o pipefail; \"$1\" --ignored --exact \"$2\" 2>&1 | head -c 65536' \\",
+            "  text=\"$(timeout -k 5 300 bash -c 'set -o pipefail; \"$1\" --ignored --exact \"$2\" 2>&1 | head -c 65536 | tr \"\\0\" \"\\001\"' \\",
             "      reads \"$file\" \"$probe\"",
             "    code=$?; printf x; exit \"$code\")\" || code=$?",
             r#"  text="${text%x}""#,
@@ -2982,6 +2982,37 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
             code == Some(0),
             passes,
             "{bytes} bytes, exit {exit}: {output}"
+        );
+    }
+
+    for (row, padding, passes) in [
+        (
+            "NUL bytes behind the result line, under the cap",
+            65_000,
+            true,
+        ),
+        (
+            "NUL bytes behind the result line, past the cap",
+            70_000,
+            false,
+        ),
+    ] {
+        let probe =
+            format!("#!/bin/bash\nprintf '{line}\\n'\nhead -c {padding} /dev/zero\nexit 0\n");
+        executable(&reads.join("probe"), &probe);
+        let script = [
+            strict,
+            "probe=x\n",
+            function(later, "reads"),
+            "reads 0 \"$PWD/probe\" 'test result: ok\\. 1 passed; 0 failed; .*'\n",
+        ]
+        .concat();
+        let (code, output) = ran(&reads, &script, &[]);
+        assert_eq!(
+            code == Some(0),
+            passes,
+            "{row}: exit {code:?}, {} bytes",
+            output.len()
         );
     }
 
