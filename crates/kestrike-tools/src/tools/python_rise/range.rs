@@ -11,7 +11,7 @@ use std::ffi::{OsStr, OsString};
 use std::fmt;
 
 use super::rows::{feeds, row_path};
-use super::rule::{Change, Counts, Row, fault};
+use super::rule::{Before, Change, Counts, Row, fault};
 use crate::environ::Environ;
 use crate::git::{self, GitError, blob_bytes, is_object_id};
 use crate::text::Text;
@@ -57,8 +57,10 @@ pub struct Range {
     pub faults: Vec<String>,
 }
 
-/// One record of `git diff-tree --raw`.
+/// One record of `git diff-tree --raw`: whether the entry is a regular file at the first parent
+/// (`was`) and at the commit (`regular`), its two object ids and its status letter.
 struct Entry {
+    was: bool,
     regular: bool,
     old: String,
     new: String,
@@ -202,8 +204,10 @@ fn entries(
             && is_object_id(new)
             && matches!(*status, "A" | "D" | "M" | "T")
             && !path.is_empty();
+        let file = |mode: &str| matches!(mode, "100644" | "100755");
         let entry = Entry {
-            regular: matches!(*after, "100644" | "100755"),
+            was: before.strip_prefix(':').is_some_and(file),
+            regular: file(after),
             old: (*old).to_owned(),
             new: (*new).to_owned(),
             status: status.as_bytes().first().copied().unwrap_or_default(),
@@ -264,8 +268,10 @@ fn counts(
 }
 
 /// `row` returns the state of the row file of the Python file at `path`, whose record is
-/// `python`, among the `changed` records of one commit. It reads the two blobs by their object
-/// ids where the commit adds the row file or changes its bytes.
+/// `python`, among the `changed` records of one commit. Where the commit adds the row file or
+/// changes its bytes, `row` returns `Row::Irregular` if either file is irregular at the commit.
+/// Otherwise, `row` reads both blobs at the commit by their object ids, and with them the row
+/// file's blob at the first parent where that entry is a regular file.
 fn row(
     environ: &Environ,
     changed: &HashMap<Vec<u8>, Entry>,
@@ -281,17 +287,29 @@ fn row(
     if !(set.regular && python.regular) {
         return Ok(Row::Irregular);
     }
-    let ids = [set.new.clone(), python.new.clone()];
+    let mut ids = vec![set.new.clone(), python.new.clone()];
+    if set.was {
+        ids.push(set.old.clone());
+    }
     let mut blobs = blob_bytes(environ, &ids)?.into_iter();
-    let (Some(Some(held)), Some(Some(file))) = (blobs.next(), blobs.next()) else {
-        return Err(Refusal::Input(format!(
-            "git cat-file --batch: {} or {} is no blob Git reads",
-            ids[0], ids[1]
-        )));
+    let mut blob = || {
+        blobs.next().flatten().ok_or_else(|| {
+            Refusal::Input(format!(
+                "git cat-file --batch: {} is no blob Git reads",
+                ids.join(" or ")
+            ))
+        })
+    };
+    let (held, file) = (blob()?, blob()?);
+    let before = match (set.status, set.was) {
+        (b'A', _) => Before::Absent,
+        (_, false) => Before::Irregular,
+        (_, true) => Before::Held(blob()?),
     };
     Ok(Row::Set {
         held,
         lines: feeds(&file),
+        before,
     })
 }
 

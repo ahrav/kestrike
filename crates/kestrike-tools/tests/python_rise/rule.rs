@@ -1,6 +1,6 @@
 //! The fault of one Python file's change in one commit, from the change as data.
 
-use kestrike_tools::tools::python_rise::{Change, ROWS, Row, fault, row_path, shown};
+use kestrike_tools::tools::python_rise::{Before, Change, ROWS, Row, fault, row_path, shown};
 
 const ROW: &str = "crates/kestrike-tools/tests/python_lines/rows/scripts/a.py.lines";
 
@@ -13,11 +13,22 @@ fn change(added: bool, counts: Option<(u64, u64)>, row: Row) -> Change {
     }
 }
 
+/// A row file the commit adds with the bytes `held`, beside a Python file of `lines` lines.
 fn set(held: &str, lines: u64) -> Row {
+    changed(held, lines, Before::Absent)
+}
+
+/// A row file the commit sets to the bytes `held` where its first parent holds `before`.
+fn changed(held: &str, lines: u64, before: Before) -> Row {
     Row::Set {
         held: held.as_bytes().to_vec(),
         lines,
+        before,
     }
+}
+
+fn earlier(bytes: &str) -> Before {
+    Before::Held(bytes.as_bytes().to_vec())
 }
 
 /// The three changes that fail under a row file the commit keeps: an added file, a file with
@@ -98,6 +109,76 @@ fn a_row_file_the_commit_sets_to_the_file_s_count_lifts_each_fault() {
         assert!(
             fault(&change(added, counts, Row::Kept)).is_some(),
             "{added} {counts:?} fails under a row file the commit keeps"
+        );
+    }
+}
+
+#[test]
+fn a_row_file_the_commit_raises_to_the_file_s_count_lifts_each_fault() {
+    for (added, counts) in failing() {
+        for (before, held, lines) in [
+            ("8\n", "9\n", 9),
+            ("0\n", "1\n", 1),
+            ("18446744073709551614\n", "18446744073709551615\n", u64::MAX),
+        ] {
+            assert_eq!(
+                fault(&change(
+                    added,
+                    counts,
+                    changed(held, lines, earlier(before))
+                )),
+                None,
+                "{added} {counts:?} {before:?} {held:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_row_file_the_commit_lowers_to_the_file_s_count_lifts_no_fault_and_is_named() {
+    for (added, counts) in failing() {
+        for (before, count) in [("9\n", 9), ("5\n", 5), ("18446744073709551615\n", u64::MAX)] {
+            let named = fault(&change(added, counts, changed("4\n", 4, earlier(before))))
+                .expect("the change fails");
+            assert!(
+                named.ends_with(&format!(
+                    "; the row file {ROW} holds 4 at the commit and {count} at its first \
+                     parent, and only a row file the commit adds or raises lifts the fault"
+                )),
+                "{before:?}: {named}"
+            );
+        }
+        assert_eq!(
+            fault(&change(added, counts, changed("4\n", 4, earlier("3\n")))),
+            None,
+            "the same row file over a first parent's count of 3 is raised"
+        );
+    }
+}
+
+#[test]
+fn a_row_file_with_no_count_at_the_first_parent_lifts_no_fault_and_is_named() {
+    let none = format!(
+        "; the row file {ROW} holds 4 at the commit and no count of lines at its first parent, \
+         and only a row file the commit adds or raises lifts the fault"
+    );
+    for (added, counts) in failing() {
+        for before in [
+            Before::Irregular,
+            earlier(""),
+            earlier("3"),
+            earlier("03\n"),
+            earlier("three\n"),
+            earlier("3\n\n"),
+        ] {
+            let named = fault(&change(added, counts, changed("4\n", 4, before.clone())))
+                .expect("the change fails");
+            assert!(named.ends_with(&none), "{before:?}: {named}");
+        }
+        assert_eq!(
+            fault(&change(added, counts, changed("4\n", 4, Before::Absent))),
+            None,
+            "the same row file is added where the first parent holds no entry"
         );
     }
 }

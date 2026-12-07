@@ -2,14 +2,26 @@
 //!
 //! A change fails where the commit adds the file, where Git counts more lines added than removed,
 //! and where Git reports no line counts for the difference. The commit's row file lifts a fault
-//! only where the commit sets it and its count equals the file's count of line feed bytes at the
-//! commit.
+//! only where its count equals the file's count of line feed bytes at the commit and the commit
+//! adds the row file or raises the count its first parent holds.
 
 use super::rows::{ROW_BYTES, ceiling};
 
 /// `Some((added, removed))` holds Git's line counts; `None` means Git omitted the counts, as it
 /// does for binary files.
 pub type Counts = Option<(u64, u64)>;
+
+/// The row file of a changed Python file at the commit's first parent, for a row file the commit
+/// sets.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Before {
+    /// The first parent holds no entry at the row file's path: the commit adds the row file.
+    Absent,
+    /// The first parent's entry at the row file's path is a link or a gitlink.
+    Irregular,
+    /// The row file's bytes at the first parent.
+    Held(Vec<u8>),
+}
 
 /// The row file of a changed Python file, as the commit leaves it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -19,8 +31,13 @@ pub enum Row {
     /// The commit sets the row file, and either path refers to a nonregular file at the commit.
     Irregular,
     /// The commit adds the row file or changes its bytes: `held` is the row file's bytes at the
-    /// commit, and `lines` the Python file's count of line feed bytes there.
-    Set { held: Vec<u8>, lines: u64 },
+    /// commit, `lines` the Python file's count of line feed bytes there, and `before` the row
+    /// file at the first parent.
+    Set {
+        held: Vec<u8>,
+        lines: u64,
+        before: Before,
+    },
 }
 
 /// One path whose name ends in `.py` that a commit adds or changes.
@@ -44,7 +61,9 @@ pub fn shown(bytes: &[u8]) -> String {
 
 /// `fault` returns `None` if the change passes. Otherwise, it returns the diagnostic following the
 /// commit's id: the path, the counted lines and the fault, then the row file's state where
-/// `change.row` is `Row::Irregular` or `Row::Set` with an invalid or mismatched count.
+/// `change.row` is `Row::Irregular` or a `Row::Set` that lifts no fault. A `Row::Set` lifts the
+/// fault where its count equals the file's and its `before` is `Before::Absent` or holds a
+/// lower count.
 pub fn fault(change: &Change) -> Option<String> {
     let reason = match (change.added, change.counts) {
         (true, _) => "the commit adds the file",
@@ -66,8 +85,31 @@ pub fn fault(change: &Change) -> Option<String> {
                  count of lines and one line feed take 21 at most"
             )
         }
-        Row::Set { held, lines } => match ceiling(held) {
-            Some(count) if count == *lines => return None,
+        Row::Set {
+            held,
+            lines,
+            before,
+        } => match ceiling(held) {
+            Some(count) if count == *lines => {
+                let raised = match before {
+                    Before::Absent => return None,
+                    Before::Irregular => None,
+                    Before::Held(bytes) => ceiling(bytes),
+                };
+                match raised {
+                    Some(earlier) if earlier < count => return None,
+                    Some(earlier) => format!(
+                        "; the row file {row} holds {count} at the commit and {earlier} at its \
+                         first parent, and only a row file the commit adds or raises lifts the \
+                         fault"
+                    ),
+                    None => format!(
+                        "; the row file {row} holds {count} at the commit and no count of lines \
+                         at its first parent, and only a row file the commit adds or raises \
+                         lifts the fault"
+                    ),
+                }
+            }
             Some(count) => format!(
                 "; the row file {row} holds {count} at the commit and the file {lines} lines"
             ),

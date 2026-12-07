@@ -111,6 +111,87 @@ fn a_rise_fails_where_the_same_commit_sets_the_row_file_to_another_count() {
 }
 
 #[test]
+fn a_rise_fails_where_the_same_commit_lowers_the_row_file_to_the_file_s_count() {
+    let repo = Repo::new("lowered");
+    let base = repo.commit(&[(FILE, "one\ntwo\nthree\n"), (row(FILE).as_str(), "9\n")]);
+    let head = repo.commit(&[(FILE, TWO_FOR_ONE), (row(FILE).as_str(), "4\n")]);
+    assert_eq!(
+        faults(&repo, &base, &head),
+        [format!(
+            "{head} {FILE}: {GROWN}; the row file {} holds 4 at the commit and 9 at its first \
+             parent, and only a row file the commit adds or raises lifts the fault",
+            row(FILE)
+        )],
+        "the file grew inside the room under its row file, and no row file's count rose"
+    );
+    let repo = Repo::new("lowered-first");
+    let base = repo.commit(&[(FILE, "one\ntwo\nthree\n"), (row(FILE).as_str(), "9\n")]);
+    let lowered = repo.commit(&[(row(FILE).as_str(), "3\n")]);
+    let raised = repo.commit(&[(FILE, TWO_FOR_ONE), (row(FILE).as_str(), "4\n")]);
+    assert_eq!(
+        (
+            faults(&repo, &base, &lowered),
+            faults(&repo, &lowered, &raised)
+        ),
+        (Vec::new(), Vec::new()),
+        "a commit that only lowers the row file passes, and the next raises it with the file"
+    );
+}
+
+#[test]
+fn a_rise_fails_where_the_first_parent_s_row_file_holds_no_count() {
+    let none = |head: &str| {
+        format!(
+            "{head} {FILE}: {GROWN}; the row file {} holds 4 at the commit and no count of \
+             lines at its first parent, and only a row file the commit adds or raises lifts the \
+             fault",
+            row(FILE)
+        )
+    };
+    let repo = Repo::new("formless");
+    let base = repo.commit(&[(FILE, "one\ntwo\nthree\n"), (row(FILE).as_str(), "3")]);
+    let head = repo.commit(&[(FILE, TWO_FOR_ONE), (row(FILE).as_str(), "4\n")]);
+    assert_eq!(faults(&repo, &base, &head), [none(&head)]);
+
+    let repo = Repo::new("linked");
+    repo.commit(&[(FILE, "one\ntwo\nthree\n")]);
+    let count = repo.blob(b"3\n");
+    repo.stage("120000", &count, row(FILE).as_bytes());
+    let base = repo.commit(&[] as &[(&str, &str)]);
+    let head = repo.commit(&[(FILE, TWO_FOR_ONE), (row(FILE).as_str(), "4\n")]);
+    assert_eq!(
+        faults(&repo, &base, &head),
+        [none(&head)],
+        "a link whose target reads as a lower count is no row file at the first parent"
+    );
+}
+
+#[test]
+fn a_new_python_file_over_a_row_file_of_the_first_parent_passes_only_where_the_commit_raises_it() {
+    let (repo, _) = held("stale");
+    let base = repo.commit(&[
+        (row("scripts/low.py").as_str(), "1\n"),
+        (row("scripts/high.py").as_str(), "9\n"),
+    ]);
+    let head = repo.commit(&[
+        ("scripts/low.py", "a = 1\nb = 2\n"),
+        (row("scripts/low.py").as_str(), "2\n"),
+        ("scripts/high.py", "a = 1\nb = 2\n"),
+        (row("scripts/high.py").as_str(), "2\n"),
+    ]);
+    assert_eq!(
+        faults(&repo, &base, &head),
+        [format!(
+            "{head} scripts/high.py: +2 -0 lines: the commit adds the file; the row file {} \
+             holds 2 at the commit and 9 at its first parent, and only a row file the commit \
+             adds or raises lifts the fault",
+            row("scripts/high.py")
+        )],
+        "the row file raised from 1 to 2 lifts its file's fault"
+    );
+}
+
+#[test]
 fn a_rise_fails_where_the_same_commit_sets_the_row_file_in_another_form() {
     let (repo, base) = held("form");
     let head = repo.commit(&[(FILE, TWO_FOR_ONE), (row(FILE).as_str(), "4")]);
@@ -206,6 +287,64 @@ fn a_merge_is_judged_by_its_difference_from_its_first_parent() {
             "{merged} {FILE}: +2 -0 lines: the commit adds more lines than it removes"
         )],
         "the merge is named, and the commit of its second parent is not"
+    );
+    repo.commit(&[(row(FILE).as_str(), "9\n")]);
+    let roomy = repo.git(&["rev-parse", "HEAD"]);
+    repo.git(&["checkout", "-q", "-b", "lower"]);
+    repo.commit(&[(row(FILE).as_str(), "4\n")]);
+    repo.commit(&[
+        (FILE, "one\nthree\nfour\nfive\nsix\n"),
+        (row(FILE).as_str(), "5\n"),
+    ]);
+    repo.git(&["checkout", "-q", "main"]);
+    repo.commit(&[("crates/demo/src/lib.rs", "// three\n")]);
+    let ahead = repo.git(&["rev-parse", "HEAD"]);
+    repo.git(&["merge", "-q", "--no-ff", "-m", "join the lower", "lower"]);
+    let joined = repo.git(&["rev-parse", "HEAD"]);
+    assert_eq!(
+        faults(&repo, &roomy, &joined),
+        [format!(
+            "{joined} {FILE}: +1 -0 lines: the commit adds more lines than it removes; the row \
+             file {} holds 5 at the commit and 9 at its first parent, and only a row file the \
+             commit adds or raises lifts the fault",
+            row(FILE)
+        )],
+        "the side lowers the row file and then raises it, and the merge's first parent {ahead} \
+         holds 9"
+    );
+}
+
+#[test]
+fn a_branch_s_merge_into_its_target_is_judged_by_the_branch_s_net_change() {
+    let (repo, forked) = held("target");
+    repo.git(&["checkout", "-q", "-b", "topic"]);
+    repo.commit(&[("crates/demo/src/lib.rs", "// topic\n")]);
+    repo.git(&["checkout", "-q", "main"]);
+    repo.commit(&[
+        (FILE, "one\ntwo\nthree\nfour\nfive\n"),
+        (row(FILE).as_str(), "5\n"),
+    ]);
+    let target = repo.commit(&[(FILE, "one\ntwo\nthree\nfour\n")]);
+    repo.git(&["checkout", "-q", "topic"]);
+    repo.git(&["merge", "-q", "--no-ff", "-m", "join the target", "main"]);
+    let kept_up = repo.git(&["rev-parse", "HEAD"]);
+    assert_eq!(
+        faults(&repo, &forked, &kept_up),
+        [format!(
+            "{kept_up} {FILE}: +1 -0 lines: the commit adds more lines than it removes; the row \
+             file {} holds 5 at the commit and the file 4 lines",
+            row(FILE)
+        )],
+        "the merge of the target into the branch answers for the target's rise and its cut"
+    );
+    repo.git(&["checkout", "-q", "main"]);
+    repo.git(&["merge", "-q", "--no-ff", "-m", "land the topic", "topic"]);
+    let landed = repo.git(&["rev-parse", "HEAD"]);
+    let read = judged(&repo, &target, &landed).expect("the range has a verdict");
+    assert_eq!(
+        (read.commits, read.files, read.faults.len()),
+        (1, 0, 0),
+        "the merge of the branch into the target holds the branch's own change alone"
     );
 }
 
