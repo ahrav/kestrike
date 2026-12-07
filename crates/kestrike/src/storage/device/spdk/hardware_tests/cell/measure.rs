@@ -480,11 +480,12 @@ pub(crate) fn claimed_by(
     let linked = file
         .write_all(line.as_bytes())
         .and_then(|()| file.sync_all())
-        .and_then(|()| link(&file, &named));
+        .and_then(|()| link(&file, &named))
+        .and_then(|()| state::installed(&named, &file));
     let claimed = claim_kind(
         linked,
         || state::sync_directory(state),
-        || fs::remove_file(&named),
+        || state::installed(&named, &file).and_then(|()| fs::remove_file(&named)),
     )?;
     match claimed {
         true => state::installed(&named, &file)

@@ -2052,6 +2052,54 @@ fn a_custody_mark_s_cleanup_behind_a_failed_directory_sync_removes_its_own_mark_
 }
 
 #[test]
+fn an_identity_replaced_at_a_failed_directory_sync_is_left_in_place() {
+    use super::binding::{RecordStep, Scripted};
+    let unsynced = || vec![(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))];
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let line = identity(&inputs.base(), "vol0abc", "nvme1n1");
+    let mismatch = |dir: &Path| {
+        let named = dir.join("cell-identity").display().to_string();
+        format!("{named} is another entry than the file written")
+    };
+    let dir = scratch.path().to_owned();
+    let named = dir.join("cell-identity");
+    let planted = Planted::default();
+    let swapped = |file: &File, named: &Path| {
+        super::ledger::linked(file, named)?;
+        let side = named.with_file_name("side");
+        std::fs::write(&side, "another\n")?;
+        std::fs::rename(&side, named)?;
+        planted.set(Some(identity_of(named)));
+        Ok(())
+    };
+    let claim = || super::measure::claimed_by(&dir, &line, swapped);
+    let (refused, reached) = super::owner_tests::scripted(unsynced(), Box::new(|_| {}), claim);
+    assert_eq!(
+        refused,
+        Err(Unclaimed::Refused(mismatch(&dir))),
+        "an identity replaced at the link: {reached:?}"
+    );
+    let kept = std::fs::read_to_string(&named).ok();
+    assert_eq!(kept.as_deref(), Some("another\n"), "replaced at the link");
+    assert_eq!(Some(identity_of(&named)), planted.get(), "at the link");
+
+    let scratch = Scratch::new();
+    let dir = scratch.path().to_owned();
+    let named = dir.join("cell-identity");
+    let (observe, planted) = replaced_at_a_sync(named.clone());
+    let claim = || super::measure::claimed_by(&dir, &line, super::ledger::linked);
+    let (refused, reached) = super::owner_tests::scripted(unsynced(), observe, claim);
+    assert!(
+        matches!(&refused, Err(Unclaimed::Left(why)) if why.ends_with(&mismatch(&dir))),
+        "an identity replaced during the failed sync: {refused:?}, {reached:?}"
+    );
+    let kept = std::fs::read_to_string(&named).ok();
+    assert_eq!(kept.as_deref(), Some("another\n"), "during the failed sync");
+    assert_eq!(Some(identity_of(&named)), planted.get(), "during the sync");
+}
+
+#[test]
 fn the_directories_behind_a_linked_state_path_are_synced_and_a_failed_sync_is_returned() {
     let scratch = Scratch::new();
     let root = std::fs::canonicalize(scratch.path()).unwrap();
