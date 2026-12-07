@@ -947,6 +947,29 @@ fn digest_of_hashes_every_block_of_a_file() {
     }
 }
 
+/// A read into an empty block returns 0 for a file that holds bytes, which `streamed` would take as
+/// the file's end, so `digest_of` panics on an empty block.
+#[test]
+fn digest_of_refuses_an_empty_block() {
+    let scratch = Scratch::new("genmc-identity-empty-block");
+    let path = scratch.0.join("f");
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)
+        .expect("the file is made");
+    file.write_all(b"bytes").expect("the file is written");
+    let refused = std::panic::catch_unwind(|| super::digest_of(&path, &mut []));
+    let message = refused.expect_err("an empty block is refused");
+    assert_eq!(
+        message.downcast_ref::<&str>(),
+        Some(&"a digest reads into a block of at least one byte")
+    );
+    let found = super::digest_of(&path, &mut [0; 1]).expect("the file hashes");
+    assert_eq!(found, Some(crate::python::hexdigest(b"bytes")));
+}
+
 #[test]
 fn a_top_with_a_colon_is_refused_and_one_without_is_taken() {
     assert!(!separable(Path::new("/scratch/a:b/top")));
