@@ -185,12 +185,11 @@ pub(super) fn run(binary: &OsStr, args: &[OsString]) -> Result<u8, String> {
     let pid = libc::pid_t::try_from(child.id()).expect("a child PID fits pid_t");
     drop(child);
     let ended = collected(leave_group(), || waited(pid))?;
-    if str::from_utf8(name).is_err() {
+    let opened = open_record(record.as_deref().unwrap_or_default());
+    if opened.is_ok() && str::from_utf8(name).is_err() {
         return Err("binary basename is not UTF-8".into());
     }
-    if let Err(e) = open_record(record.as_deref().unwrap_or_default())
-        .and_then(|file| append(file, crate::fixtures::close, name, ended))
-    {
+    if let Err(e) = opened.and_then(|file| append(file, crate::fixtures::close, name, ended)) {
         let label = record
             .as_deref()
             .map_or_else(|| "None".into(), |s| Text::from_os(s).repr());

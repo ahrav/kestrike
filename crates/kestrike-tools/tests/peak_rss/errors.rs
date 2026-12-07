@@ -145,6 +145,48 @@ fn a_non_utf8_basename_is_refused_after_the_binary_runs() {
 }
 
 #[test]
+fn a_non_utf8_basename_with_a_record_that_cannot_be_opened_keeps_the_binary_exit() {
+    let name = OsStr::from_bytes(b"a\xff\r");
+    for (path, label, error) in [
+        (None, "None", "No such file or directory"),
+        (
+            Some("missing/r"),
+            "'missing/r'",
+            "No such file or directory",
+        ),
+        (Some("."), "'.'", "Is a directory"),
+    ] {
+        let dir = files();
+        symlink("/bin/echo", dir.0.join(name)).unwrap();
+        let mut cmd = command(&dir.0, &["run"]);
+        cmd.arg(name).arg("measured");
+        match path {
+            Some(path) => cmd.env("PEAK_RSS_RECORD", path),
+            None => cmd.env_remove("PEAK_RSS_RECORD"),
+        };
+        let out = run(cmd);
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        assert_eq!(out.stdout, b"measured\n");
+        let line = format!("peak-rss: recording to PEAK_RSS_RECORD={label} failed: {error}\n");
+        assert_eq!(out.stderr, line.as_bytes());
+    }
+}
+
+#[test]
+fn a_non_utf8_basename_with_an_absent_record_creates_it_empty_and_returns_1() {
+    let dir = files();
+    let name = OsStr::from_bytes(b"a\xff\r");
+    symlink("/bin/echo", dir.0.join(name)).unwrap();
+    let mut cmd = command(&dir.0, &["run"]);
+    cmd.arg(name).arg("measured");
+    let out = run(cmd);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(out.stdout, b"measured\n");
+    assert_eq!(out.stderr, b"peak-rss: binary basename is not UTF-8\n");
+    assert_eq!(fs::read(dir.0.join("peak-rss.txt")).unwrap(), b"");
+}
+
+#[test]
 fn an_unwritable_verdict_stream_returns_120() {
     let dir = files();
     fs::write(dir.0.join("record"), b"a\texit 0\t1024\n").unwrap();
