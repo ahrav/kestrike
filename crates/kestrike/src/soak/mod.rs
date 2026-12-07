@@ -713,7 +713,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         }
     }
 
-    /// A terminal failure records `SoakFailure::Fill`, but outstanding commands keep the fill open while `filling.begun.elapsed() <= self.config.patience`. During close, the soak checks an open fill's write terminals before applying the drain deadline.
+    /// A failed device terminal or an unwound submit, which `terminal_failed` reports, records `SoakFailure::Fill`, but outstanding commands keep the fill open while `filling.begun.elapsed() <= self.config.patience`. During close, the soak checks an open fill's write terminals before applying the drain deadline.
     fn pause(&mut self) {
         let Some(mut filling) = self.filling.take() else {
             return;
@@ -1375,10 +1375,11 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
     /// cancellation of every live read and drains them, then closes the
     /// volume until it quiesces within a fresh `patience` window, and writes
     /// the final lifecycle line, which names the remaining logical records
-    /// and physical commands. A fill that `pause()` marked stays open until
-    /// its write terminals arrive or `patience` passes; a write whose device
-    /// terminal failed, or one still outstanding when `patience` passes,
-    /// triggers [`SoakFailure::Fill`].
+    /// and physical commands. The fill open at the close stays open until its
+    /// write terminals arrive or the drain's `patience` passes; a write whose
+    /// device terminal failed, or one still outstanding at the drain's end,
+    /// triggers [`SoakFailure::Fill`], and a write whose terminal the serving
+    /// token refused ends with the fill's abort.
     pub fn close(mut self) -> Ended<'s, 'a, P, D, W> {
         if self.witnesses.served && self.failure.is_none() && self.paused() {
             self.fail(SoakFailure::Unrenewed {
