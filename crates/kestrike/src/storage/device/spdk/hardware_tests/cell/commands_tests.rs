@@ -3938,8 +3938,10 @@ fn an_owner_whose_error_stream_is_a_full_device_reaches_its_hold_behind_an_unpro
     let ended = child_of(case, |child| {
         child.env(STATE, scratch.path()).stderr(full_device());
     });
-    assert!(
-        custody_held(scratch.path(), BOOT),
+    let mark = std::fs::read_to_string(scratch.path().join("cell-unstopped"));
+    assert_eq!(
+        mark.as_deref().ok(),
+        Some(BOOT),
         "the mark stands behind the child's end: {ended}"
     );
     assert!(ended.success(), "{ended}");
@@ -5206,7 +5208,8 @@ fn an_owner_enters_within_its_reserve_and_is_refused_behind_its_attach_past_the_
         let refusal = (!kept).then(|| (Opened::Refused, "history".to_owned()));
         assert_eq!(published, refusal, "{what}");
         assert!(OwnerLock::acquire(dir).is_ok(), "{what}: the lock is free");
-        assert!(!custody_held(dir, BOOT), "{what}: no custody mark");
+        let mark = std::fs::symlink_metadata(dir.join("cell-unstopped"));
+        assert!(mark.is_err(), "{what}: no custody mark");
     }
 }
 
