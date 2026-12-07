@@ -530,7 +530,7 @@ fn holds(function: &str, rule_of: fn(&Value) -> &'static str, rule: &str) -> usi
 
 #[test]
 fn a_registry_holds_the_file_s_rows_in_order_each_under_its_key() {
-    assert_eq!(holds("load_registry", load_rule, "loaded"), 36);
+    assert_eq!(holds("load_registry", load_rule, "loaded"), 38);
 }
 
 #[test]
@@ -579,11 +579,19 @@ fn a_registry_nested_past_the_reader_s_depth_is_a_fault() {
     let levels = index(at(at(&RECORDED, "recorded"), "script levels"));
     assert_eq!(levels, 989);
     assert_eq!(super::MAX_REGISTRY_DEPTH, 256);
-    let bound = load_agrees(row("load_registry", "a registry nested 256 levels"));
-    assert!(bound.result.is_ok());
+    for name in [
+        "a registry nested 256 levels",
+        "a replaced rows member nested 256 levels",
+    ] {
+        assert!(
+            load_agrees(row("load_registry", name)).result.is_ok(),
+            "{name}"
+        );
+    }
     for name in [
         "a registry nested 257 levels",
         "a registry nested 1001 levels",
+        "a replaced rows member nested 257 levels",
         "a replaced rows member nested 300 levels",
         "a replaced rows member nested one level past the script s",
         "a registry nested 257 levels at another baseline",
@@ -624,21 +632,27 @@ fn a_key_listed_twice_is_an_inventory_mismatch() {
 }
 
 /// The thread's limit is the larger of `4 * text.len()` and twice the file's block size, so the file buffer
-/// and the block buffer of `read` fit within it, while the parser's array of 100,000 `Value`s needs one
-/// request past it; `Error::Fault` therefore identifies the parser's allocation failure. The control calls
-/// `load_registry` with no limit.
+/// and the block buffer of `read` fit within it. The case writes the registry again with more rows until
+/// the parser's array of `rows` `Value`s needs one request past that limit; `Error::Fault` therefore
+/// identifies the parser's allocation failure. The control calls `load_registry` with no limit.
 #[test]
 fn a_parse_that_the_allocator_refuses_is_a_fault() {
     let scratch = Scratch::new("selector-registry");
-    let path = scratch.0.join("registry.json");
     let baseline = str_of(at(committed_document(), "baseline"));
-    let zeros = vec!["0"; 100_000].join(",");
-    let text = format!("{{\"baseline\": \"{baseline}\", \"rows\": [{zeros}]}}");
-    write_new(&path, text.as_bytes());
-    let status = fs::metadata(&path).expect("the registry's status");
-    let block = usize::try_from(status.blksize()).expect("a block size within usize");
-    let limit = (4 * text.len()).max(2 * block);
-    assert!(100_000 * size_of::<Value>() > limit, "{limit} bytes");
+    let mut rows = 100_000;
+    let (path, limit) = loop {
+        let path = scratch.0.join(format!("registry-{rows}.json"));
+        let zeros = vec!["0"; rows].join(",");
+        let text = format!("{{\"baseline\": \"{baseline}\", \"rows\": [{zeros}]}}");
+        write_new(&path, text.as_bytes());
+        let status = fs::metadata(&path).expect("the registry's status");
+        let block = usize::try_from(status.blksize()).expect("a block size within usize");
+        let limit = (4 * text.len()).max(2 * block);
+        if rows * size_of::<Value>() > limit {
+            break (path, limit);
+        }
+        rows = 2 * limit / size_of::<Value>() + 1;
+    };
     let refused = crate::heap::limited(limit, || load_registry(&path, baseline));
     let Err(Error::Fault(sentence)) = refused else {
         panic!("the parse is refused: {refused:?}");
@@ -706,7 +720,8 @@ fn a_key_orders_by_cfg_then_target_then_id() {
     assert_eq!(keys, sorted);
 }
 
-/// `load_registry` requests at most 4096 bytes beyond the cost of reading and parsing the file.
+/// For `rows` that is a string or an object, `load_registry` requests at most 4096 bytes beyond the cost of
+/// reading and parsing the file.
 #[test]
 fn rows_that_are_a_string_or_an_object_are_judged_by_their_first_member() {
     let scratch = Scratch::new("selector-registry");
@@ -859,7 +874,7 @@ fn each_stated_row_names_one_of_the_stated_differences() {
             }
         }
     }
-    assert_eq!(count, 43);
+    assert_eq!(count, 44);
 }
 
 #[test]

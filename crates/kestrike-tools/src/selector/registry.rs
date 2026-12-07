@@ -103,9 +103,10 @@ impl Registry {
 /// `baseline`, the baseline's form, the baseline's value, whether `rows` is iterable, and then each row
 /// before its key, and returns the first error:
 ///
-/// - [`Error::Fault`] for a text whose parse the allocator refuses, for a text that nests past
-///   [`json::MAX_DEPTH`] levels, and for a JSON text whose brackets outside strings nest past
-///   [`MAX_REGISTRY_DEPTH`] levels, which counts the members that a repeated key replaces.
+/// - [`Error::Fault`] for a text whose parse the allocator refuses, for a text in which the parser meets
+///   more than [`json::MAX_DEPTH`] levels ahead of any syntax error, and for a JSON text whose brackets
+///   outside strings nest past [`MAX_REGISTRY_DEPTH`] levels, which counts the members that a repeated key
+///   replaces.
 /// - [`Error::Refused`] with [`TOOL_FAILURE`]: `unreadable registry <path>: ` for invalid JSON that nests
 ///   at most [`json::MAX_DEPTH`] levels or a document missing `rows` or `baseline`, and
 ///   `malformed registry <path>: ` for a baseline other than 40 lower-case hexadecimal digits.
@@ -117,6 +118,9 @@ impl Registry {
 ///
 /// `load_registry` requires a truthy `cause`, of any JSON type; for `flaky-quarantine`, the cause must also
 /// start with `flaky`. A `rows` member that is an empty string or an empty object loads as no rows.
+///
+/// An allocation failure outside [`json::try_parse`], including during row vector growth, aborts the
+/// process.
 pub fn load_registry(path: &Path, baseline: &str) -> Result<Registry, Error> {
     let text = read(path)?;
     // `read` decodes the file's bytes as UTF-8, so its text holds no lone surrogate.
