@@ -68,6 +68,8 @@ const UNACCOUNTED: &str = "a datagram a link delivered to an owner has no single
 const UNREPORTED: &str = "an upload collected as published without its result";
 const EXPOSED: &str = "a refused read exposed bytes";
 const FOREIGN: &str = "a GET returned bytes no upload of its key wrote";
+const DISPLACED: &str =
+    "a standby's attach record returned its witness on a volume a flip displaced";
 /// The payload of the debug assertion the `asserting` control plants. A
 /// worker built without debug assertions runs past it, so the control
 /// ends unsuccessful under [`UNSEEN`] there.
@@ -240,8 +242,16 @@ const CONTENDED_ACKED: Control = Control {
     failure: Failure::Violation(2, Some(UNREPORTED)),
 };
 
+/// The control of `fleet-standby-across-flip`: the fleet's report with the
+/// standby step's verdict replaced by the verdict of a witness. Its plant
+/// takes effect only on a root whose run forms the flip inside the step.
+const FLEET_ADVANCED: Control = Control {
+    profile: "fleet-standby-across-flip-advanced",
+    failure: Failure::Violation(8, Some(DISPLACED)),
+};
+
 /// Every healthy profile a sweep runs controls beside.
-pub(in crate::campaign) const HEALTHY: [&str; 21] = [
+pub(in crate::campaign) const HEALTHY: [&str; 22] = [
     "upload",
     "long",
     "rekey",
@@ -263,6 +273,7 @@ pub(in crate::campaign) const HEALTHY: [&str; 21] = [
     "boundary-fragmentation",
     "boundary-mixed-size",
     "boundary-real-counter",
+    "fleet-standby-across-flip",
 ];
 
 /// The controls calibration requires of the healthy profile `profile`.
@@ -340,6 +351,7 @@ fn sweep_only(profile: &str) -> &'static [Control<'static>] {
         "failing" => &FAILING,
         "uncertain" => &UNCERTAIN,
         "contended" => &[CONTENDED_ACKED],
+        "fleet-standby-across-flip" => &[FLEET_ADVANCED],
         "cluster-broad" => &ORDERED,
         "cluster-swarm" => &[
             // Key 0's uploads and reads at the wrong owner fail a routing,
@@ -674,6 +686,7 @@ mod tests {
             include_str!("../../../../kestrike/src/net/world_tests/cluster.rs"),
             include_str!("../../../../kestrike/src/net/world_tests.rs"),
             include_str!("../../../../kestrike/src/net/observe.rs"),
+            include_str!("../../../../kestrike/src/net/world_tests/fleet.rs"),
         ]
         .concat();
         for rule in [
@@ -693,6 +706,7 @@ mod tests {
             UNREPORTED,
             EXPOSED,
             FOREIGN,
+            DISPLACED,
         ] {
             assert!(
                 sources.contains(&format!("\"{rule}\"")),

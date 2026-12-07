@@ -7,6 +7,13 @@
 //! step runs the cores. The driver compares each step's result with the recorded one and, after each step, the
 //! peer's stored suspicion kind, window health flag and declared count, capped at the model's 3.
 
+// The tests of this module and of the module below it build in the library's test target, where `failover`'s
+// own `unit_test!` would give them to `failover_unit`: the Quint check of the model runs the replays there
+// by name.
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
+}
+
 use super::{arbiter::*, detect::*, identity::Exhid, route::*};
 use crate::net::ownership::{ActivatedEpoch, ShardGeneration, Tenure};
 use serde_json::Value;

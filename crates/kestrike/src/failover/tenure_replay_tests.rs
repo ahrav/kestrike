@@ -32,6 +32,13 @@
 //! entry's arguments. The section "Replay against the fencer and the serving authority" of `quint/README.md` lists
 //! the requests with no model step of their own.
 
+// The tests of this module build in the library's test target, where
+// `failover`'s own `unit_test!` would give them to `failover_unit`: the
+// Quint check of the model runs the replay there by name.
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
+}
+
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;

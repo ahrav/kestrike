@@ -120,7 +120,7 @@ fn a_link_to_a_directory_is_a_plant() {
     assert_eq!(
         repository.refused(&repository.call(&[])),
         "rejected: alpha: plant.json holds exactly the fields id, row, fix, files, restores, proof, \
-         expected, miss_cause"
+         expected, miss_cause, and target where its proof builds in another test target than the library's"
     );
 }
 

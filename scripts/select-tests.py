@@ -62,7 +62,8 @@ architecture's build compiles.
 
 A crate's unit tests may build as several targets from one module tree, each
 test in the one target that keeps it, as Kestrike's do in its library
-target and `net_unit`. Such a crate names those targets as its `unit_tests`,
+target, `net_unit` and `failover_unit`. Such a crate names those targets as
+its `unit_tests`,
 two or more of its `targets`. A test name that two of them list is an
 inventory mismatch that names the test and its targets: the test was compiled
 into both, as one whose attribute goes around the tree's `#[test]` is, and

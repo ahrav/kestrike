@@ -28,21 +28,16 @@ use super::child::{Logged, PYTHON, Staged, counts, logged, verdict_texts};
 use super::ending::{Halt, Step, Stopped};
 use super::entry::Entry;
 use super::git::{CallError, Done};
-use super::record::Plant;
+use super::record::{LIBRARY, Plant};
 use super::rerun::{HelperVerdict, Rerun, judge_rerun};
 use super::run::{Judge, Run, write_new};
 use super::verdict::{Kind, NoVerdict};
 use crate::text::{Text, text};
 
-/// The arguments of every proof rerun before `--test`.
-const PROOF: [&str; 6] = [
-    "--package",
-    "kestrike",
-    "--target",
-    "lib",
-    "--attempts",
-    "1",
-];
+/// The package of every proof rerun; the rerun's `--target` follows it.
+const PACKAGE: [&str; 2] = ["--package", "kestrike"];
+/// The arguments of every proof rerun between its target and `--test`.
+const ATTEMPTS: [&str; 2] = ["--attempts", "1"];
 /// The head's helper and the selector it loads, copied out of the proof's worktree.
 const HELPER: [&str; 2] = ["reproduce-test.py", "select-tests.py"];
 
@@ -224,15 +219,17 @@ impl Run<'_> {
         Ok(tree)
     }
 
-    /// `prove_head` prepares the proof's worktree and reruns each of `proofs` on the head, so the head
-    /// builds once. A setup that fails is kept for every plant. A head rerun that fails is kept for its
-    /// proof; one whose library tests do not build fails every proof not yet rerun with that reason; one
-    /// that leaves the tree without the run's lockfile ends the head's reruns and is kept for every plant.
+    /// `prove_head` prepares the proof's worktree and reruns each of `proofs`, a test target with a
+    /// proof each, on the head, so the head builds each named target once. A setup that fails is kept
+    /// for every plant. A head rerun that fails is kept for its proof; one whose tests of a target do
+    /// not build fails every proof of that target not yet rerun with that reason, since no test id
+    /// changes the target's build, and the proofs of the other targets still rerun; one that leaves
+    /// the tree without the run's lockfile ends the head's reruns and is kept for every plant.
     ///
     /// # Errors
     ///
     /// The run ended.
-    pub(super) fn prove_head(&mut self, proofs: &[Text]) -> Result<(), Halt> {
+    pub(super) fn prove_head(&mut self, proofs: &[(Text, Text)]) -> Result<(), Halt> {
         let tree = match self.setup() {
             Ok(tree) => tree,
             Err(Step::Halt(halt)) => return Err(halt),
@@ -253,6 +250,9 @@ impl Run<'_> {
         };
         self.proof_tree = Some(tree.clone());
         for (number, proof) in proofs.iter().enumerate() {
+            if self.on_head.iter().any(|(rerun, _)| rerun == proof) {
+                continue;
+            }
             match self.proof(&tree, proof, &format!("head-{number}")) {
                 Ok(code) => self.on_head.push((proof.clone(), Ok(code))),
                 Err(Stopped::NoVerdict(ending)) if ending.kind() == Kind::Relocked => {
@@ -260,14 +260,21 @@ impl Run<'_> {
                     return Ok(());
                 }
                 Err(Stopped::NoVerdict(ending)) if ending.kind() == Kind::Unbuilt => {
+                    let target = &proof.0;
+                    let named = if *target == LIBRARY {
+                        Text::from("library tests")
+                    } else {
+                        text!("tests of the target ", target)
+                    };
                     let shared = NoVerdict::plain(text!(
-                        "the head's library tests do not build, so no proof reruns on the head: ",
+                        "the head's ",
+                        named,
+                        " do not build, so no proof reruns on the head: ",
                         ending.reason()
                     ));
-                    for later in &proofs[number..] {
+                    for later in proofs[number..].iter().filter(|later| later.0 == *target) {
                         self.on_head.push((later.clone(), Err(shared.clone())));
                     }
-                    return Ok(());
                 }
                 Err(Stopped::NoVerdict(ending)) => self.on_head.push((proof.clone(), Err(ending))),
                 Err(Stopped::Halt(halt)) => return Err(halt),
@@ -276,7 +283,8 @@ impl Run<'_> {
         Ok(())
     }
 
-    /// `proof` reruns `proof` in the proof's worktree `tree` as it stands, logged as `label`, and returns
+    /// `proof` reruns the proof of `rerun` in its test target, in the proof's worktree `tree` as it
+    /// stands, logged as `label`, and returns
     /// its exit, 0 or 1, once the tree holds the run's `Cargo.lock` and the staged helper counts the
     /// rerun's last line beside that exit. The run reads the signal record after the rerun, just before
     /// the helper's question starts and after it ends.
@@ -286,11 +294,14 @@ impl Run<'_> {
     /// `Stopped::NoVerdict` for the rerun's own endings and a question that gives no answer;
     /// `Stopped::Halt` for a signal recorded before or during the rerun or the question, which ends the
     /// run once the child has ended, and for a SIGTERM or a wait after it that fails.
-    fn proof(&self, tree: &Path, proof: &Text, label: &str) -> Result<u8, Stopped> {
+    fn proof(&self, tree: &Path, rerun: &(Text, Text), label: &str) -> Result<u8, Stopped> {
+        let (target, proof) = rerun;
         let place = self.proof_place();
         let (log, kept) = (place.join(label), place.join("artifacts").join(label));
         let mut argv = vec![OsString::from(PYTHON), self.helper().into_os_string()];
-        argv.extend(PROOF.map(OsString::from));
+        argv.extend(PACKAGE.map(OsString::from));
+        argv.extend([OsString::from("--target"), os(target)]);
+        argv.extend(ATTEMPTS.map(OsString::from));
         argv.extend([
             OsString::from("--test"),
             os(proof),
@@ -367,7 +378,7 @@ impl Run<'_> {
         let head = match self
             .on_head
             .iter()
-            .find(|(proof, _)| proof == plant.proof())
+            .find(|(rerun, _)| *rerun == plant.rerun())
         {
             Some((_, Ok(code))) => *code,
             Some((_, Err(ending))) => return Err(ending.clone().into()),
@@ -400,7 +411,7 @@ impl Run<'_> {
         let planted = if self.holds_lock(&tree) {
             self.proof(
                 &tree,
-                plant.proof(),
+                &plant.rerun(),
                 &text!("plant-", plant.id()).to_string(),
             )
         } else {

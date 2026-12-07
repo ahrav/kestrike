@@ -44,7 +44,7 @@ const OUTLIVED: &str = "a pressured request outlived its one deadline";
 /// `pressured_outcome_untyped` of `histories/incidents.rs` raises.
 const UNTYPED: &str = "a GET past the share ended without a typed pressure outcome";
 
-const READS_ARMED: &str = "read holds armed";
+pub(super) const READS_ARMED: &str = "read holds armed";
 const READS_HELD: &str = "saturating reads held";
 const DROP_ARMED: &str = "the link drops every ERROR toward the client";
 const OBSERVED: &str = "the link observes and changes no frame";

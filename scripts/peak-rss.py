@@ -48,7 +48,9 @@ lane starts the suite with a pipe as its standard output and error and copies th
 stream of BINARY is a file there.
 
 `peak-rss.py holds DIRECTORY` exits 0 when this host lets the runner hold DIRECTORY so: it starts, as `run` would, a
-process that tries to make a file in DIRECTORY, and the kernel refuses the file. Otherwise it writes one line with the
+process that tries to make a file in DIRECTORY, and the kernel refuses the file. The file's name is the call's own,
+`peak-rss.py.holds.` and 32 hexadecimal digits of the system's random source, so no entry stands at it, whatever a
+process left in DIRECTORY before the call. Otherwise it writes one line with the
 reason to standard error and exits 1. A trying process that has not ended in PROBE_SECONDS is killed, and that is such a
 reason. The bound runs from the trying process's start: the building of the domain before it is the caller's to bound,
 as the lane does with its `deadline`. The kernel offers such a domain from Linux 6.2 with Landlock among its security
@@ -73,6 +75,7 @@ import ctypes
 import functools
 import os
 import re
+import secrets
 import signal
 import stat
 import struct
@@ -237,11 +240,13 @@ def check(record, name, bound_mib, *what):
 
 def holds(directory):
     # The trying process starts as a binary of `run` does, so its answer is the kernel's for such a binary. It makes
-    # the file only where the hold does not hold, and then removes it and exits 3. Any other failure is its own
-    # traceback. One that has not ended in PROBE_SECONDS is killed and waited for.
+    # the file only where the hold does not hold, and then removes it and exits 3. Where an entry stands at the name,
+    # the kernel answers the exclusive create with the name-exists error ahead of the domain's refusal, which says
+    # nothing of the hold, so the name is this call's own: no process that ran before the call left an entry at it.
+    # Any other failure is its own traceback. One that has not ended in PROBE_SECONDS is killed and waited for.
     tries = [sys.executable, "-c", "import os, sys\ntry:\n    os.close(os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT | "
              "os.O_EXCL))\nexcept PermissionError:\n    sys.exit(0)\nos.unlink(sys.argv[1])\nsys.exit(3)",
-             os.path.join(directory, "peak-rss.py.holds")]
+             os.path.join(directory, f"peak-rss.py.holds.{secrets.token_hex(16)}")]
     try:
         made = subprocess.run(tries, preexec_fn=functools.partial(hold, directory), check=False,
                               timeout=PROBE_SECONDS).returncode

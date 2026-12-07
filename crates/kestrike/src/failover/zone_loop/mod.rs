@@ -95,7 +95,12 @@ pub struct ZoneLoop<S, L> {
     displaced: replace::Displaced,
     /// The replacement volumes a listing mismatch rejected, until their retirements settle.
     rejected: replace::Rejected,
-    sighted: actuate::Sightings,
+    /// `sighted` records when a survey of the current run first found each live, unenrolled entry in a state that
+    /// starts its stuck clock in `ZoneLoop::stuck`. A survey that reads the shard and finds the entry waiting for
+    /// its first attach request under a listing that omits its instance ends the run, and one that finds it so
+    /// under a listing that cannot tell leaves the sighting unjudged: the entry stays out of that survey's stuck
+    /// set.
+    sighted: actuate::Sighted,
     /// `displacing` records when a survey of the current run first observed each live, unenrolled entry on a census
     /// slot host that displaces a live named standby. A survey that reads the shard and finds the entry outside that
     /// state ends the run.
@@ -148,7 +153,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             creates: replace::Creates::new(),
             displaced: replace::Displaced::new(),
             rejected: replace::Rejected::new(),
-            sighted: actuate::Sightings::new(),
+            sighted: actuate::Sighted::new(),
             displacing: actuate::Sightings::new(),
             attached: actuate::Sightings::new(),
             detached: reclaim::Detached::new(),

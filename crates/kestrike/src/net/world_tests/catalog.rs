@@ -70,7 +70,7 @@ const fn entry(name: &'static str, class: Class) -> Entry {
 
 /// Every fixed profile name admission accepts, beside the `settled-`
 /// family and the composed histories.
-pub(crate) const FIXED: [Entry; 68] = [
+pub(crate) const FIXED: [Entry; 70] = [
     entry("upload", Class::Live),
     entry("recovery-16k", Class::Recovery),
     entry("recovery-512", Class::Recovery),
@@ -139,6 +139,8 @@ pub(crate) const FIXED: [Entry; 68] = [
     entry("cluster-order-1", Class::Control),
     entry("cluster-order-2", Class::Control),
     entry("cluster-order-3", Class::Control),
+    entry("fleet-standby-across-flip", Class::Live),
+    entry("fleet-standby-across-flip-advanced", Class::Control),
 ];
 
 /// The words a `settled-` name joins after `settled`, each named at most

@@ -229,14 +229,11 @@ fn list(items: impl IntoIterator<Item = String>) -> String {
 }
 
 fn gap(cases: &[String], outcomes: &[String], bodies: &[String]) -> String {
-    let found = outcomes
-        .iter()
-        .map(|outcome| format!("test {outcome}"))
-        .chain(bodies.iter().map(|case| body(case)));
     format!(
-        "unheld.txt holds the outcome and body lines {}, not one passing outcome line and one body line of each \
-         of {} outside the hold",
-        list(found),
+        "unheld.txt holds the case lines {} and the body lines of {}, not one passing run and one body line of \
+         each of {} outside the hold",
+        list(outcomes.iter().cloned()),
+        list(bodies.iter().cloned()),
         list(cases.iter().cloned())
     )
 }

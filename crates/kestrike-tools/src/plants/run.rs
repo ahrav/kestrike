@@ -41,7 +41,7 @@ pub struct Run<'a> {
     trees: Vec<PathBuf>,
     /// The judge of the proof's reruns, once the proof's setup stands.
     pub(super) judge: Option<Judge>,
-    pub(super) on_head: Vec<(Text, Result<u8, NoVerdict>)>,
+    pub(super) on_head: Vec<((Text, Text), Result<u8, NoVerdict>)>,
     pub(super) proof_tree: Option<PathBuf>,
     pub(super) proof_failure: Option<NoVerdict>,
     pub(super) base: Option<Result<(PathBuf, Pins), NoVerdict>>,
@@ -554,10 +554,11 @@ impl Run<'_> {
             }
             entries.push((plant, entry, tree));
         }
-        let mut proofs: Vec<Text> = Vec::new();
+        let mut proofs: Vec<(Text, Text)> = Vec::new();
         for (plant, entry, _) in &entries {
-            if entry.verdict().is_none() && !proofs.contains(plant.proof()) {
-                proofs.push(plant.proof().clone());
+            let rerun = plant.rerun();
+            if entry.verdict().is_none() && !proofs.contains(&rerun) {
+                proofs.push(rerun);
             }
         }
         if !proofs.is_empty() {

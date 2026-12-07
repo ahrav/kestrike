@@ -104,6 +104,15 @@ fn each_wrong_red_is_refused_by_its_own_reason() {
         if name == "absent" {
             assert!(line.contains("matched 0 listed"), "{line}");
         }
+        if ["crash", "head-crash"].contains(&name) {
+            let leg = if name == "head-crash" { "head" } else { "base" };
+            let flag = fs::read_to_string(fx.state.join(format!("{leg}.dumpable")));
+            assert_eq!(
+                flag.expect("the stand-in wrote its flag"),
+                "0",
+                "{name}: PR_GET_DUMPABLE ahead of the signal"
+            );
+        }
         if name == "hang" {
             assert_gone(pid_in(&fx.state.join("grandchild.pid")));
         }

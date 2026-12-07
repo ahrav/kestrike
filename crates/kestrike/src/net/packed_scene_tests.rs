@@ -84,7 +84,11 @@ fn polled(scene: &mut Scene<'_, '_>) -> Vec<(usize, Vec<Header>)> {
 }
 
 /// Takes every fragment client 0 holds for `ids` into `bytes`.
-fn take<'m>(client: &mut Client<'m, LinkEnd<'m>>, ids: &[RequestId], bytes: &mut [Vec<u8>]) {
+pub(super) fn take<'m>(
+    client: &mut Client<'m, LinkEnd<'m>>,
+    ids: &[RequestId],
+    bytes: &mut [Vec<u8>],
+) {
     for (id, bytes) in ids.iter().zip(bytes) {
         while let Some(fragment) = client.take(*id) {
             bytes.extend_from_slice(fragment.bytes());
@@ -289,7 +293,7 @@ fn each_get_of_a_packed_datagram_keeps_its_own_deadline_and_read() {
 
 /// Ends client 0's template GET, the one the scene's refresh sent and its link cleared, so its retries leave the
 /// client's counters and wire to the scenario's own requests.
-fn quiet(scene: &mut Scene<'_, '_>) {
+pub(super) fn quiet(scene: &mut Scene<'_, '_>) {
     let template = scene.template_id(0);
     assert_eq!(
         scene.clients[0].get_wire(template),

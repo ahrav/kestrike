@@ -1,0 +1,12 @@
+{
+  "id": "contract-change-3033",
+  "kind": "contract-change",
+  "pull_request": 3033,
+  "changed": "The rule texts of crates/kestrike/src/net/world_tests/narrate/rules.rs: array MIXED gains one text, \"a ready fill was published on a lost volume\", which the histories of net/world_tests/histories/lost_publications.rs judge under the history obligation. No other text, no invariant of verification/obligations.json, no model and no item a row of verification/models/links.json cites changes.",
+  "property_action": {
+    "action": "added",
+    "place": "rule",
+    "reference": "a ready fill was published on a lost volume",
+    "reason": "The text states the sentence of the module documentation of crates/kestrike/src/storage/publication.rs: before binding the record or taking the shard gate, publication refuses Lost for a lost volume, for a ready record and for an unready one, and leaves the index unchanged. WritableFill::publish enforces it ahead of its authority check. The history lp1-ready-fill-on-a-lost-volume makes a local fill ready, loses the volume by a driver unwind of a second fill's write submit and asks the owner to publish the ready fill: a publication breaks the rule. Its sibling lp1-ready-fill-on-a-live-volume unwinds nothing and reads the published object exactly, the control lp1-ready-fill-judged-as-published hands the judgment a publication and ends in the rule's violation, and the falsifier lp1-ready-fill-on-a-live-volume-judged-as-lost runs the judging step on a live volume and ends unsuccessful under the loss premise. The cache's behavior is as it was: the change adds the check that a sweep runs."
+  }
+}

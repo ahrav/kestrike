@@ -146,6 +146,166 @@ fn each_plant_is_judged_by_its_own_proof_on_the_head() {
     assert_eq!(pairs(&fx), want);
 }
 
+/// `moved` writes a plant whose proof `proof` builds in the test target `failover_unit`.
+fn moved(fx: &Fixture, name: &str, proof: &str) {
+    let proof = json_text(proof);
+    write_plant(
+        &fx.store,
+        name,
+        ("otherproof", &["a"], CAUSE, "base"),
+        &[("proof", proof.as_str()), ("target", "\"failover_unit\"")],
+        None,
+    );
+}
+
+/// `targets` are the mode, the test target and the test id of each proof rerun `keep` takes, in the
+/// log's order.
+fn targets(fx: &Fixture, keep: impl Fn(&str) -> bool) -> Vec<(String, String, String)> {
+    fx.proof_log()
+        .iter()
+        .map(|record| record.iter().map(text_of).collect::<Vec<String>>())
+        .filter(|texts| keep(&texts[0]))
+        .map(|texts| {
+            let behind = |word: &str| {
+                let at = texts.iter().position(|text| text == word).expect(word);
+                texts[at + 1].clone()
+            };
+            (texts[0].clone(), behind("--target"), behind("--test"))
+        })
+        .collect()
+}
+
+/// A record that holds `target` names the test target of `kestrike` that builds its proof, and one
+/// without it names a test of the library's target. The runner hands the helper that target on the
+/// head and on the plant. The head reruns one proof for each target and test: a second plant with the
+/// same test in another target is a rerun of its own. The score keeps the record's `target` beside
+/// its `proof`, and the entry of a record without one holds none.
+#[test]
+fn a_plant_s_proof_reruns_in_the_test_target_its_record_names() {
+    let mut fx = Fixture::new();
+    moved(&fx, "p-moved", "a::test");
+    fx.commit("a proof of another test target");
+    let done = fx.run(&["p-miss", "p-moved"], &[]);
+    assert_eq!(done.code, 0, "{}", done.stderr);
+    let mut reruns = targets(&fx, |_| true);
+    reruns.sort();
+    let want = [
+        ("base", "failover_unit", "a::test"),
+        ("base", "lib", "a::test"),
+        ("otherproof", "failover_unit", "a::test"),
+        ("pass", "lib", "a::test"),
+    ]
+    .map(|(mode, target, test)| (mode.to_owned(), target.to_owned(), test.to_owned()));
+    assert_eq!(reruns, want);
+    for proof in fx.proof_log() {
+        let texts: Vec<String> = proof.iter().map(text_of).collect();
+        let target = texts[9].clone();
+        assert_eq!(
+            texts[6..14],
+            [
+                "--package",
+                "kestrike",
+                "--target",
+                target.as_str(),
+                "--attempts",
+                "1",
+                "--test",
+                "a::test"
+            ]
+        );
+    }
+    let (_, plants) = fx.results();
+    assert_eq!(shown(plants["p-moved"].get("target")), "\"failover_unit\"");
+    assert_eq!(
+        shown(plants["p-moved"].get("proof_exits")),
+        r#"{"head":0,"plant":1}"#
+    );
+    assert!(plants["p-miss"].get("target").is_none());
+}
+
+/// The unit-test targets build apart, so a target whose tests do not build on the head gives that
+/// reason, under the target's name, to every proof of that target not yet rerun, and reruns none of
+/// them. The library's proof reruns ahead of that target and keeps its verdict.
+#[test]
+fn a_target_that_does_not_build_on_the_head_fails_its_own_proofs_and_leaves_the_other_target_s_judged()
+ {
+    let mut fx = Fixture::new();
+    moved(&fx, "p-moved", "b::test");
+    moved(&fx, "p-moved-too", "c::test");
+    fx.commit("two proofs of another test target");
+    let done = fx.run(
+        &["p-moved", "p-moved-too", "p-miss"],
+        &[("STANDIN_HEAD_PROOFS", r#"{"b::test": 3}"#)],
+    );
+    assert_eq!(done.code, 3, "{}", done.stderr);
+    for name in ["p-moved", "p-moved-too"] {
+        fx.verdict(
+            name,
+            "no verdict",
+            "the head's tests of the target failover_unit do not build, so no proof reruns on the head: \
+             the rerun of the proof b::test exited 3; its verdict is in proof/head-1.out and its build \
+             output under proof/artifacts/head-1",
+        );
+    }
+    fx.verdict("p-miss", "missed", "each expected profile reached 300 runs");
+    let heads: Vec<(String, String)> = targets(&fx, |mode| mode == "base")
+        .into_iter()
+        .map(|(_, target, test)| (target, test))
+        .collect();
+    let want = [("lib", "a::test"), ("failover_unit", "b::test")]
+        .map(|(target, test)| (target.to_owned(), test.to_owned()));
+    assert_eq!(heads, want);
+    assert!(
+        !fx.work.join("proof/head-2.out").exists(),
+        "the second proof of the unbuilt target is not rerun"
+    );
+}
+
+/// The store's plants rerun in the order of their names, so the target that reruns first is the one
+/// that fails here: the library's proof exits 3 on the head, and the two proofs of `failover_unit`
+/// behind it still rerun there, each in a rerun of its own, and are judged.
+#[test]
+fn a_library_that_does_not_build_on_the_head_leaves_the_proofs_of_another_target_rerun_and_judged()
+{
+    let mut fx = Fixture::new();
+    moved(&fx, "p-moved", "b::test");
+    moved(&fx, "p-moved-too", "c::test");
+    fx.commit("two proofs of another test target");
+    let done = fx.run(
+        &["p-miss", "p-moved", "p-moved-too"],
+        &[("STANDIN_HEAD_PROOFS", r#"{"a::test": 3}"#)],
+    );
+    assert_eq!(done.code, 3, "{}", done.stderr);
+    fx.verdict(
+        "p-miss",
+        "no verdict",
+        "the head's library tests do not build, so no proof reruns on the head: the rerun of the proof \
+         a::test exited 3; its verdict is in proof/head-0.out and its build output under \
+         proof/artifacts/head-0",
+    );
+    for name in ["p-moved", "p-moved-too"] {
+        let record = fx.verdict(name, "missed", "each expected profile reached 300 runs");
+        assert_eq!(shown(record.get("proof_exits")), r#"{"head":0,"plant":1}"#);
+    }
+    let heads: Vec<(String, String)> = targets(&fx, |mode| mode == "base")
+        .into_iter()
+        .map(|(_, target, test)| (target, test))
+        .collect();
+    let want = [
+        ("lib", "a::test"),
+        ("failover_unit", "b::test"),
+        ("failover_unit", "c::test"),
+    ]
+    .map(|(target, test)| (target.to_owned(), test.to_owned()));
+    assert_eq!(heads, want);
+    for label in ["head-1", "head-2"] {
+        assert!(
+            fx.work.join(format!("proof/{label}.out")).is_file(),
+            "{label}"
+        );
+    }
+}
+
 /// A proof that fails on the head makes its plant not live, with no archive.
 #[test]
 fn a_plant_whose_proof_fails_on_the_head_is_not_live() {

@@ -7,10 +7,11 @@ use super::{Ran, Scratch, body, declaration, lane_script, listed, ran, top};
 
 const STABLE: &str = "1.99.0";
 const LISTINGS: [&str; 3] = ["list.txt", "ignored.txt", "selection.json"];
-const FUNCTIONS: [&str; 6] = [
+const FUNCTIONS: [&str; 7] = [
     "deadline",
     "fail",
     "summary",
+    "standing",
     "mount_cases",
     "unheld_lines",
     "unheld_case",
@@ -273,9 +274,9 @@ fn the_lane_sets_the_variable_on_the_run_outside_the_hold_alone_and_places_that_
         run.find(text)
             .unwrap_or_else(|| panic!("unheld_case holds {text}"))
     };
-    assert!(at("\n  mount_cases\n") < at("sha256sum"));
-    assert!(at("sha256sum") < at("rm -f \"$EVIDENCE/unheld.txt\"\n  deadline 60s env "));
-    assert!(at("deadline 60s env ") < run.rfind("sha256sum").expect("a second digest"));
+    assert!(at("\n  mount_cases\n") < at("listed=$(standing)"));
+    assert!(at("listed=$(standing)") < at("rm -f \"$EVIDENCE/unheld.txt\"\n  deadline 60s env "));
+    assert!(at("deadline 60s env ") < run.rfind("standing").expect("a second listing"));
 }
 
 #[test]
@@ -394,8 +395,8 @@ fn a_run_that_changes_a_listing_fails_the_lane_with_five_passing_cases() {
     };
     let mut lane = lane(&plan);
     lane.ran.out = behind_the_run_s_line(&lane.ran.out).to_owned();
-    let reason = "the run of the cases that mount outside the hold changed list.txt, ignored.txt or \
-                  selection.json in the evidence";
+    let reason = "the run of the cases that mount outside the hold changed, removed or replaced \
+                  ignored.txt in the evidence";
     assert_fails_ahead_of_the_suite(&lane, reason, "");
     assert_eq!(lane.read("evidence/unheld.txt"), Some(green));
     assert_eq!(
