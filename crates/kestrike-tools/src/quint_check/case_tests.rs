@@ -11,28 +11,28 @@ static ROWS: LazyLock<Vec<Value>> = LazyLock::new(|| {
     recorded_tests::rows(include_str!("case_recorded.json"), &blob, "refusals").unwrap()
 });
 
-fn object(v: &Value) -> &Object {
+pub(super) fn object(v: &Value) -> &Object {
     let Value::Object(o) = v else {
         panic!("expected object: {v:?}")
     };
     o
 }
-fn array(v: &Value) -> &[Value] {
+pub(super) fn array(v: &Value) -> &[Value] {
     let Value::Array(a) = v else {
         panic!("expected array: {v:?}")
     };
     a
 }
-fn text(v: &Value) -> &str {
+pub(super) fn text(v: &Value) -> &str {
     let Value::String(t) = v else {
         panic!("expected text: {v:?}")
     };
     t.to_str().unwrap()
 }
-fn texts(v: &Value) -> Vec<String> {
+pub(super) fn texts(v: &Value) -> Vec<String> {
     array(v).iter().map(|v| text(v).into()).collect()
 }
-fn pairs(v: &Value) -> Vec<(String, String)> {
+pub(super) fn pairs(v: &Value) -> Vec<(String, String)> {
     array(v)
         .iter()
         .map(|v| {
@@ -43,7 +43,7 @@ fn pairs(v: &Value) -> Vec<(String, String)> {
         })
         .collect()
 }
-fn settings(v: &Value) -> Settings {
+pub(super) fn settings(v: &Value) -> Settings {
     let mut result = Settings::default();
     for (key, v) in object(v).iter() {
         result.insert(key.to_str().unwrap().into(), text(v).into());
@@ -53,14 +53,14 @@ fn settings(v: &Value) -> Settings {
 fn maybe_text(v: &Value) -> Option<String> {
     (v != &Value::Null).then(|| text(v).into())
 }
-fn count(v: &Value) -> Option<Integer> {
+pub(super) fn count(v: &Value) -> Option<Integer> {
     match v {
         Value::Null => None,
         Value::Integer(n) => Some(n.clone()),
         _ => panic!("bad count: {v:?}"),
     }
 }
-fn fields(v: &Value) -> CaseFields {
+pub(super) fn fields(v: &Value) -> CaseFields {
     let mut f = CaseFields::new("stray");
     for (key, v) in object(v).iter() {
         match key.to_str().unwrap() {
@@ -104,7 +104,7 @@ fn fields(v: &Value) -> CaseFields {
     }
     f
 }
-fn projection(v: &Value) -> Projection {
+pub(super) fn projection(v: &Value) -> Projection {
     let obj = object(v);
     let get = |k| obj.get(k).unwrap();
     let constants = get("settings");
