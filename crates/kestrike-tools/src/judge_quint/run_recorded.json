@@ -1,6 +1,6 @@
 {
  "recorded": {
-  "commit": "5a0b67002fb6fd45362d5ee4d08e02dca0102959",
+  "commit": "c42fd1a5e720d20c8c741e397158322467b70c20",
   "python": "3.9.25",
   "command": "python3 -I -B record.py > crates/kestrike-tools/src/judge_quint/run_recorded.json, run in the top level of a checkout at member commit, with record.py the recorder the pull request's body gives",
   "method": "each row calls the script's function directly; shard_run under an environment replaced by the row's three values, an absent value unset; host_run_name rows run main(['host-run']) with the module's clock giving the row's second and microsecond and os.urandom giving the row's four bytes; minted returns the second the name states counted from 1970-01-01T00:00:00 UTC; the producer path of the self-test's layout case is fixed at /work/producer/quint and the draws of its minting case at 0000002a and 9f2c61ab",
@@ -991,6 +991,78 @@
    "arguments": {
     "GITHUB_RUN_ID": "42",
     "GITHUB_RUN_ATTEMPT": "\udcff",
+    "QUINT_HOST_RUN": null
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shards require a GitHub run and attempt in GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT, or a host run's name in QUINT_HOST_RUN, which `python3 scripts/judge-quint.py host-run` mints"
+   }
+  },
+  {
+   "function": "shard_run",
+   "case": "composed",
+   "rule": "none",
+   "arguments": {
+    "GITHUB_RUN_ID": "1a",
+    "GITHUB_RUN_ATTEMPT": "3",
+    "QUINT_HOST_RUN": null
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shards require a GitHub run and attempt in GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT, or a host run's name in QUINT_HOST_RUN, which `python3 scripts/judge-quint.py host-run` mints"
+   }
+  },
+  {
+   "function": "shard_run",
+   "case": "composed",
+   "rule": "none",
+   "arguments": {
+    "GITHUB_RUN_ID": "42",
+    "GITHUB_RUN_ATTEMPT": "1a",
+    "QUINT_HOST_RUN": null
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shards require a GitHub run and attempt in GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT, or a host run's name in QUINT_HOST_RUN, which `python3 scripts/judge-quint.py host-run` mints"
+   }
+  },
+  {
+   "function": "shard_run",
+   "case": "composed",
+   "rule": "none",
+   "arguments": {
+    "GITHUB_RUN_ID": "4x2",
+    "GITHUB_RUN_ATTEMPT": "3",
+    "QUINT_HOST_RUN": null
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shards require a GitHub run and attempt in GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT, or a host run's name in QUINT_HOST_RUN, which `python3 scripts/judge-quint.py host-run` mints"
+   }
+  },
+  {
+   "function": "shard_run",
+   "case": "composed",
+   "rule": "none",
+   "arguments": {
+    "GITHUB_RUN_ID": "42",
+    "GITHUB_RUN_ATTEMPT": "4x2",
     "QUINT_HOST_RUN": null
    },
    "difference": null,
@@ -2984,6 +3056,114 @@
     "code": 2,
     "completion": "tool failure",
     "sentence": "Quint shard 1's runner started at 2026-12-04T17:28:07.001-00:00:00.000999, outside the 360 minutes behind the second its run's name host-20261204T112307Z-9f2c61ab states and the 5-minute clock slack"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "offset",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T16:24:07+05",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's results record the start '2026-12-04T16:24:07+05', no time with a UTC offset"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "offset",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T16:24:07+05:",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's results record the start '2026-12-04T16:24:07+05:', no time with a UTC offset"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "offset",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T16:54:07+05:3",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's results record the start '2026-12-04T16:54:07+05:3', no time with a UTC offset"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "offset",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T16:54:07+05:30:",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's results record the start '2026-12-04T16:54:07+05:30:', no time with a UTC offset"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "offset",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T16:54:07+05:30:1",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's results record the start '2026-12-04T16:54:07+05:30:1', no time with a UTC offset"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "offset",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T16:54:07+05:30:15.12345",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's results record the start '2026-12-04T16:54:07+05:30:15.12345', no time with a UTC offset"
    }
   },
   {
