@@ -562,11 +562,13 @@ fn a_newer_link_or_a_newer_file_behind_a_link_leaves_the_record_unused() {
 /// directory or as that link's absolute path. With the top given as the
 /// empty string and as `.` from the top itself, `check` refuses the leaf under a record of
 /// relative paths, and reads that record stale once it also lists `out.rs`, a link in the top
-/// with the record's time to a newer file outside the top.
+/// with the record's time to a newer file outside the top, or `Cargo.toml`, a file at the top
+/// newer than the record.
 #[test]
 fn a_relative_or_an_empty_top_reads_the_record_as_the_top_s_own_path_does() {
     let tree = Tree::new("record-tops", "live/leaf.rs", false, TRANSCRIBER);
-    let alias = tree.scratch.0.join("alias");
+    let place = fs::canonicalize(&tree.scratch.0).expect("the scratch directory's place");
+    let alias = place.join("alias");
     linked("top", &alias, built(1));
     let all = all(TRANSCRIBER);
     let others = all.iter().filter(|path| **path != tree.leaf);
@@ -579,7 +581,7 @@ fn a_relative_or_an_empty_top_reads_the_record_as_the_top_s_own_path_does() {
     let record = ["check", "--record", RECORD];
     let expected = printed(&report(&[&tree.refuted()], &excluded, None, Some(RECORD)));
     for top in [Path::new("alias"), alias.as_path()] {
-        let run = tool(top, &record, &tree.scratch.0);
+        let run = tool(top, &record, &place);
         let printed = String::from_utf8(run.stdout).expect("UTF-8");
         assert_eq!((run.status.code(), printed), (Some(1), expected.clone()));
     }
@@ -587,12 +589,21 @@ fn a_relative_or_an_empty_top_reads_the_record_as_the_top_s_own_path_does() {
     written(&tree.scratch.0.join("outside/out.rs"), "", built(1));
     linked("../outside/out.rs", &tree.top.join("out.rs"), built(0));
     let given = format!("../{RECORD}");
-    let line = format!(
-        "{given}: stale and not used, since out.rs is newer than the record or cannot be inspected"
-    );
+    written(&tree.top.join("Cargo.toml"), "", built(1));
+    let unused = |listed: &str| {
+        let line = format!(
+            "{given}: stale and not used, since {listed} is newer than the record or cannot be \
+             inspected"
+        );
+        printed(&report(&[], &excluded, None, Some(&line)))
+    };
     let used = printed(&report(&[&tree.refuted()], &excluded, None, Some(&given)));
-    let unused = printed(&report(&[], &excluded, None, Some(&line)));
-    for (also, code, expected) in [(None, 1, used), (Some("out.rs"), 0, unused)] {
+    let rows = [
+        (None, 1, used),
+        (Some("out.rs"), 0, unused("out.rs")),
+        (Some("Cargo.toml"), 0, unused("Cargo.toml")),
+    ];
+    for (also, code, expected) in rows {
         let listed: Vec<&str> = listed.iter().copied().chain(also).collect();
         tree.build(&listed);
         for top in ["", "."] {

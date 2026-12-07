@@ -625,12 +625,17 @@ fn a_path_outside_the_crate_s_spelling_is_skipped_by_its_text_or_read_by_its_sta
 /// `d` is a link to `sub/deep`, so the listed path `d/../../input.rs` leaves the top by its text
 /// but resolves to the top's `input.rs`: the record is fresh while that file is as
 /// old as the record and stale once the file is newer, is removed or lies in a missing
-/// directory, and where the path names a FIFO. The same spellings with one more `..` end outside
+/// directory, and where the path names a FIFO as old as the record. The same spellings with one more `..` end outside
 /// the top, where a missing and a newer file leave the record fresh. A top given through a link
 /// whose own time is later than the record's gives the same result for a relative path and an
 /// absolute path spelled under that top. An absolute path spelled through that link and read
 /// against the top's own path makes the record stale. A record whose only listed path uses
 /// `d/../../` as a relative prefix for the path of a crate source lists that source.
+/// `../side/S1/m` and `../side/L1/m` pass five links beside the top whose targets hold 2 and 200
+/// pairs of `d/..`, and end at a link to the top's `input.rs`. The first is fresh with that file
+/// as old as the record and stale with it newer. The second is stale for both: `walked` stops
+/// where its spelling passes the path length limit, and `fs::canonicalize` places the path under
+/// the top.
 #[test]
 fn a_path_whose_text_leaves_the_top_is_read_where_the_kernel_places_it() {
     let (scratch, top) = checkout("built-placed", &["a.rs"]);
@@ -663,7 +668,26 @@ fn a_path_whose_text_leaves_the_top_is_read_where_the_kernel_places_it() {
     let name = CString::new(top.join("pipe").as_os_str().as_bytes()).expect("a path without NUL");
     // SAFETY: `name` is a NUL-terminated path that outlives the call, which reads it alone.
     assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    retimed(&top.join("pipe"), built(0));
     assert_eq!(answer(&top, &top, "d/../../pipe"), "stale");
+    let side = top.with_file_name("side");
+    fs::create_dir_all(side.join("d")).expect("made");
+    linked("../../top/input.rs", &side.join("d/m"));
+    for (family, pairs) in [("S", 2), ("L", 200)] {
+        for at in 1..=5 {
+            let next = match at {
+                5 => "d".to_owned(),
+                _ => format!("{family}{}", at + 1),
+            };
+            let target = format!("{}{next}", "d/../".repeat(pairs));
+            linked(target, &side.join(format!("{family}{at}")));
+        }
+    }
+    for (later, short) in [(0, "fresh"), (1, "stale")] {
+        written(&top.join("input.rs"), b"", built(later));
+        assert_eq!(answer(&top, &top, "../side/S1/m"), short);
+        assert_eq!(answer(&top, &top, "../side/L1/m"), "stale");
+    }
     let a = format!("{SOURCES}/a.rs");
     let only = record(&top, &[&format!("d/../../{a}")]);
     let read = Record::read(&top, &only).expect("the record reads");
@@ -680,7 +704,8 @@ fn a_path_whose_text_leaves_the_top_is_read_where_the_kernel_places_it() {
 /// it. `ext` is a link above the top whose target passes the top's `under` and a `..`: the
 /// record is fresh while `under` is a directory and stale once `under` is a regular file. With
 /// `d` made
-/// anew as a link to `sub`, `d/../../input.rs` resolves above the top: the record is stale
+/// anew as a link to `sub`, `d/../../input.rs` resolves to a file above the top as old as the
+/// record: the record is stale
 /// while the link's own time is later than the record's and fresh once the link has the
 /// record's modification time. With `d` a regular file the kernel cannot traverse `d` to
 /// resolve `..`, so the record is stale.
@@ -710,6 +735,7 @@ fn a_path_the_kernel_no_longer_follows_into_the_top_makes_the_record_stale() {
     written(&top.join("under"), b"", built(0));
     assert_eq!(answer(&top, &top, "../ext"), "stale");
     assert_eq!(answer(&top, &top, "d/../../input.rs"), "fresh");
+    written(&top.with_file_name("input.rs"), b"", built(0));
     fs::remove_file(&d).expect("removed");
     symlink("sub", &d).expect("linked");
     retimed(&d, built(1));
@@ -723,7 +749,8 @@ fn a_path_the_kernel_no_longer_follows_into_the_top_makes_the_record_stale() {
 
 /// The record is stale where a link that an inspected path passes has a later modification
 /// time of its own than the record: the path's last component, a directory of the path, a link
-/// inside another link's target and a link of a path spelled outside the crate's sources. A
+/// inside another link's target, a link behind another link's absolute target and a link of a
+/// path spelled outside the crate's sources. A
 /// link as old as the record leaves the record fresh, and the record lists the file the link
 /// leads to. A link made under another name at the record's time and renamed into place keeps
 /// that time, so the record stays fresh and lists the new target. A link with a later time
@@ -748,10 +775,13 @@ fn a_link_an_inspected_path_passes_is_held_by_its_own_time() {
     linked("live/leaf.rs", &sources.join("inner.rs"));
     linked("inner.rs", &sources.join("outer.rs"));
     linked(sources.join("live/leaf.rs"), &top.join("side.rs"));
+    let placed = fs::canonicalize(&sources).expect("the sources' place");
+    linked(placed.join("inner.rs"), &sources.join("whole.rs"));
     let rows = [
         ("SOURCES/alias.rs", sources.join("alias.rs")),
         ("SOURCES/dir/leaf.rs", sources.join("dir")),
         ("SOURCES/outer.rs", sources.join("inner.rs")),
+        ("SOURCES/whole.rs", sources.join("inner.rs")),
         ("side.rs", top.join("side.rs")),
     ];
     for (listed, link) in &rows {

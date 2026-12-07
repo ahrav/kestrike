@@ -151,8 +151,9 @@ impl Record {
             let below = Path::new(&path);
             let below = below.strip_prefix(&base).unwrap_or(below);
             let walk = walked(given_top, below, &top, written);
-            let inside = || walk.held || placed(&top, &walk);
-            if !homed && !topped(given_top, &given_top.join(below)) && !inside() {
+            let asked = given_top.join(below);
+            let inside = || walk.held || placed(&top, &asked, &walk);
+            if !homed && !topped(given_top, &asked) && !inside() {
                 continue;
             }
             let refused = |outside: Outside| {
@@ -341,12 +342,17 @@ fn walked(start: &Path, listed: &Path, top: &Path, written: SystemTime) -> Walk 
     }
 }
 
-/// `placed` takes the longest prefix of `Walk::spelled` that `fs::canonicalize` places, starting
+/// `placed` returns whether `fs::canonicalize` places `asked`, the listed path as spelled from
+/// the top, under `top`. If `fs::canonicalize` gives `asked` no place, `placed` takes the longest
+/// prefix of `Walk::spelled` that it places, starting
 /// at the directory of the entry where the walk stopped or at the whole path. It returns `true`
 /// if that place lies under `top`, or if the lexical normal form of the place joined with the
 /// names behind the prefix does. The joined names require lexical handling because kernel
 /// resolution stops at the first unresolved component.
-fn placed(top: &Path, walk: &Walk) -> bool {
+fn placed(top: &Path, asked: &Path, walk: &Walk) -> bool {
+    if let Ok(place) = fs::canonicalize(asked) {
+        return place.starts_with(top);
+    }
     let from = match &walk.rest {
         Some(_) => walk.spelled.parent(),
         None => Some(walk.spelled.as_path()),
