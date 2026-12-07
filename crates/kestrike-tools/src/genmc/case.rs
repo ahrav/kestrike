@@ -23,7 +23,7 @@ use crate::ownership::status;
 use crate::paths::{confined, plain, pure_bytes};
 use crate::python::{DIGIT, decimal, equal, repr, sorted, str_of};
 
-const EXPECTED: &str = "verification/genmc/expected.json";
+pub(super) const EXPECTED: &str = "verification/genmc/expected.json";
 
 static ABORTS: LazyLock<Regex> = LazyLock::new(|| {
     compiled(

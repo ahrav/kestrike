@@ -1,8 +1,9 @@
 //! One library entry serves the GenMC judge's commands. [`run`] parses its arguments before any file
 //! read, and every command parses the same options. A help request writes its help text and returns 0,
 //! and a usage fault writes its refusal and returns 2. A command writes its output once, after its
-//! reads and checks: at exit 0 nothing reaches standard error, and a refusal is one line
-//! `judge-genmc: <words>` on standard error. A failed or short write to standard output returns 120.
+//! reads and checks: at exit 0 nothing reaches standard error, and a refusal is one message
+//! `judge-genmc: <words>` ending in one line feed on standard error. A write to standard output that
+//! returns an error or makes no progress returns 120.
 
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
@@ -10,16 +11,17 @@ use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
+use super::case::EXPECTED;
 use super::evidence::check_config;
 use super::profile::profile_cases;
-use super::refusal::{Error, member, read_json, texts};
+use super::refusal::{Error, member, read_json, text, texts};
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Reads, any, unrecognized};
+use crate::json::Value;
 use crate::stream::Unbuffered;
 use crate::text::Text;
 
 const TOOL: &str = "judge-genmc";
 const STREAM_FAILED: u8 = 120;
-const EXPECTED: &str = "verification/genmc/expected.json";
 const WORDS: [&str; 5] = ["options", "cases", "identity", "config", "judge"];
 
 const HELP: &str = concat!(
@@ -70,6 +72,11 @@ fn usage(help: &str) -> &str {
 /// process's standard output and standard error. The declaration is `verification/genmc/expected.json`
 /// under `top`, and `config` reads the directory that `--evidence` names as spelled. `run` returns the
 /// command's exit.
+///
+/// A write of a standard stream past the soft file size limit returns `EFBIG` where the process
+/// catches SIGXFSZ with the handler of [`crate::stream::catch_file_size_signal`], and `run` returns
+/// 120; under SIGXFSZ's default action that write ends the process. [`Unbuffered`] discards writes to
+/// a closed standard-stream descriptor, and `run` then returns the command's exit.
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
     let (stdout, stderr) = (io::stdout(), io::stderr());
     command(
@@ -102,7 +109,7 @@ pub(crate) fn command(
     let word = values.get("command").unwrap_or_default();
     let done = match word.as_bytes() {
         b"options" => options(top).map(Some),
-        b"cases" => cases(top, values.get("--profile")).map(Some),
+        b"cases" => cases(top, &profile(values.get("--profile"))).map(Some),
         b"config" => {
             check_config(Path::new(values.get("--evidence").unwrap_or_default())).map(|()| None)
         }
@@ -121,10 +128,15 @@ pub(crate) fn command(
     }
 }
 
-/// `parse` checks, in order, for an unknown command found by [`word_at`], a reader fault, an unknown
-/// parsed command, leftover arguments, and a missing or empty `--evidence` for `config`.
+/// `parse` checks, in order, for an unknown command found by [`word_at`] where every argument ahead of
+/// the first `--` reads, a reader fault, an unknown parsed command, leftover arguments, and a `config`
+/// whose `--evidence` is missing, empty or `--`.
 fn parse(reader: &Reader, args: &[OsString]) -> Parsed {
-    if let Some(word) = word_at(reader, args).filter(|word| !known(word)) {
+    let classified = args
+        .iter()
+        .take_while(|arg| *arg != "--")
+        .all(|arg| reader.reads(arg).is_ok());
+    if let Some(word) = word_at(reader, args).filter(|word| classified && !known(word)) {
         return reader.refuse(choice(word));
     }
     let (values, extras) = match reader.parse_known(args) {
@@ -139,7 +151,8 @@ fn parse(reader: &Reader, args: &[OsString]) -> Parsed {
     if !extras.is_empty() {
         return reader.refuse(unrecognized(&extras));
     }
-    if word == "config" && values.get("--evidence").is_none_or(OsStr::is_empty) {
+    let evidence = values.get("--evidence");
+    if word == "config" && evidence.is_none_or(|evidence| evidence.is_empty() || evidence == "--") {
         return reader.refuse("config needs --evidence".to_owned());
     }
     Parsed::Run(values)
@@ -187,10 +200,24 @@ fn options(top: &Path) -> Result<Vec<u8>, Error> {
     listing(&texts(member(&expected, "options")?, "an option")?)
 }
 
-fn cases(top: &Path, profile: Option<&OsStr>) -> Result<Vec<u8>, Error> {
+fn cases(top: &Path, profile: &Value) -> Result<Vec<u8>, Error> {
     let expected = read_json(&top.join(EXPECTED))?;
-    let profile = profile.map(Text::from_os);
-    listing(&profile_cases(&expected, profile.as_ref())?)
+    let names = profile_cases(&expected, profile)?;
+    let names: Vec<Text> = names
+        .iter()
+        .map(|name| text(name, "a case name").cloned())
+        .collect::<Result<_, _>>()?;
+    listing(&names)
+}
+
+/// `profile` returns `null` for `None`, an empty array for the value `--` that `--profile=--` gives,
+/// and the text of any other value.
+fn profile(spelled: Option<&OsStr>) -> Value {
+    match spelled {
+        None => Value::Null,
+        Some(spelled) if spelled == "--" => Value::Array(Vec::new()),
+        Some(spelled) => Value::String(Text::from_os(spelled)),
+    }
 }
 
 /// `listing` returns the UTF-8 bytes of `names`, one to a line, each line ending in a line feed, and a
