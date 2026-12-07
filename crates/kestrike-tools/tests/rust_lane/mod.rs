@@ -62,8 +62,8 @@ case " $* " in
   *) [ -z "${STUB_RUN:-}" ] || { cat "$STUB_RUN"; exit "${STUB_RUN_EXIT:-0}"; } ;;
 esac
 [ -z "${STUB_EXIT:-}" ] || exit "$STUB_EXIT"
+trap 'echo "$$" >> "$STUB_PIDS.stopped"; sleep 1; exit 143' TERM
 echo "$$" >> "$STUB_PIDS"
-trap 'sleep 1; exit 143' TERM
 while :; do sleep 0.1; done
 "#;
 
