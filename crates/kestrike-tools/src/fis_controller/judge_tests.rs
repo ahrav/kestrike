@@ -45,7 +45,17 @@ fn a_signal_after_registry_admission_precedes_the_local_judgment() {
         environ: &vec![],
         limit: Duration::ZERO,
     };
-    for armed in [false, true] {
+    let fault = Text::from("the launched identity: null stands where an object is read by key");
+    for (armed, identity) in [
+        (false, judgment.identity),
+        (true, judgment.identity),
+        (false, &Value::Null),
+        (true, &Value::Null),
+    ] {
+        let judgment = Judgment {
+            identity,
+            ..judgment
+        };
         let store = Delivered::new();
         let mut record = Record::new(&store);
         if armed {
@@ -53,14 +63,23 @@ fn a_signal_after_registry_admission_precedes_the_local_judgment() {
         }
         let result = judge_with(&mut record, &judgment, |_, path, receipt| {
             let judged = judge_launch(path, receipt, judgment.identity, |_| Ok(()));
-            assert!(matches!(&judged, Ok(reasons) if reasons.is_empty()));
+            if *identity == Value::Null {
+                assert!(matches!(&judged, Err(LaunchError::Fault(why)) if *why == fault));
+            } else {
+                assert!(matches!(&judged, Ok(reasons) if reasons.is_empty()));
+            }
             store.deliver(Signal::Terminate);
             judged
         });
         if armed {
             assert_eq!(result, Err(Interrupted(Signal::Terminate)));
         } else {
-            assert_eq!(result, Ok(Judged::Reasons(vec![])));
+            let expected = if *identity == Value::Null {
+                Judged::Unjudged(fault.clone())
+            } else {
+                Judged::Reasons(vec![])
+            };
+            assert_eq!(result, Ok(expected));
             assert_eq!(store.stored(), Some(Signal::Terminate));
         }
     }
