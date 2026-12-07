@@ -41,6 +41,14 @@ fn has(value: &Value, key: &str) -> bool {
     matches!(value, Value::Object(object) if object.get(key).is_some())
 }
 
+fn at_or_null<'a>(value: &'a Value, key: &str) -> &'a Value {
+    if has(value, key) {
+        at(value, key)
+    } else {
+        &Value::Null
+    }
+}
+
 fn text_of(value: &Value) -> &Text {
     let Value::String(text) = value else {
         panic!("a text, not {value:?}");
@@ -81,6 +89,7 @@ fn piece(value: &Value) -> Text {
                         };
                         let times: usize =
                             times.to_string().parse().expect("a count fits in usize");
+                        assert!(times <= 100_000, "a repeat of {times} units");
                         for _ in 0..times {
                             joined.push_text(text_of(unit));
                         }
@@ -140,7 +149,7 @@ fn applied(ops: &[Value], lines: &[Text]) -> Vec<Text> {
         } else if has(op, "replace") {
             let (old, new) = (piece(at(op, "replace")), piece(at(op, "with")));
             for line in lines.iter_mut().filter(|line| line.contains(&place)) {
-                *line = if has(op, "all") {
+                *line = if matches!(at_or_null(op, "all"), Value::Bool(true)) {
                     line.replace(&old, &new)
                 } else {
                     replaced_once(line, &old, &new)
@@ -340,14 +349,6 @@ fn the_tree_s_script_is_the_blob_the_rows_were_recorded_from() {
     let script = loaded
         .get("scripts/select-tests.py")
         .expect("the head names the script's blob");
-    let tree =
-        fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/select-tests.py"));
-    let tree = match tree {
-        Ok(bytes) => blob_id::<Sha1>(&bytes),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return,
-        Err(error) => panic!("the script reads: {error}"),
-    };
-    assert_eq!(*text_of(script), tree.as_str());
     assert_eq!(
         *text_of(at(head, "commit")),
         "4798111d36066368b860132e8888a044171b79b2"
@@ -371,6 +372,14 @@ fn the_tree_s_script_is_the_blob_the_rows_were_recorded_from() {
         .collect::<Vec<_>>()
     );
     assert!(text_of(at(head, "command")).starts_with(&Text::from("python3 -I -B -c ")));
+    let tree =
+        fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/select-tests.py"));
+    let tree = match tree {
+        Ok(bytes) => blob_id::<Sha1>(&bytes),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return,
+        Err(error) => panic!("the script reads: {error}"),
+    };
+    assert_eq!(*text_of(script), tree.as_str());
 }
 
 #[test]

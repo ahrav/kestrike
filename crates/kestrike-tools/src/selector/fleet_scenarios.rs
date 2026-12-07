@@ -49,16 +49,14 @@ pub(super) fn closing_line<'a>(
     reasons: &mut Vec<Text>,
 ) -> Option<&'a Text> {
     let start = Text::from(start);
-    let found: Vec<&Text> = lines
-        .iter()
-        .filter(|line| line.starts_with(&start))
-        .collect();
-    if found.len() > 1 {
-        reasons.push(text!(found.len(), " lines start with ", start.repr()));
-    }
-    match found[..] {
-        [line] => Some(line),
-        _ => None,
+    let mut found = lines.iter().filter(|line| line.starts_with(&start));
+    let first = found.next()?;
+    match found.count() {
+        0 => Some(first),
+        more => {
+            reasons.push(text!(more + 1, " lines start with ", start.repr()));
+            None
+        }
     }
 }
 
@@ -85,11 +83,14 @@ fn digits(group: &str) -> u32 {
 
 /// `judge_fleet_scenarios` returns the reasons that `lines` disagree with `row`: those of each run line in
 /// order, then the count of scenario lines outside the run line's form, then those of the count line and
-/// of the situations line.
+/// of the situations line. A run line holds its form to its last code point, so one that ends in a line
+/// feed stands outside the form. A count line or a situations line that is absent gives no reason, so the
+/// returned list is empty for empty `lines`.
 ///
 /// # Errors
 ///
-/// [`Error::Fault`] names the member of `row` the judge cannot read and that member's type: a row other
+/// [`Error::Fault`] names the row or the member of `row` the judge cannot read, and either that value's
+/// type or that it is absent: a row other
 /// than an object or without a member the judge reads; a `judged` table other than a list or an empty
 /// string or object; a group other than an object or without `scenarios`; `scenarios` that do not
 /// iterate or that name a list or an object; a group without `verdicts` or `situations` where it names a
@@ -315,11 +316,12 @@ fn count_reasons(
             **count != 1 || !listed(name) || !(first..=last).contains(root)
         })
         .map(|((name, root), _)| (name.as_str(), *root))
+        .take(8)
         .collect();
     let size = python::len(table).ok_or_else(|| unreadable("the row's `hostile`", Some(table)))?;
     let wanted = size as i128 * (i128::from(last) - i128::from(first) + 1);
     if !stray.is_empty() || hostile.len() as i128 != wanted {
-        let shown = pairs(&stray[..stray.len().min(8)]);
+        let shown = pairs(&stray);
         reasons.push(Text::from(format!(
             "{} hostile runs, {shown} among those repeated or outside roots {first} to {last}, where the row's hostile scenarios need {wanted}",
             hostile.len()
@@ -410,7 +412,7 @@ fn number(count: u32) -> Value {
 fn pairs(items: &[(&str, u32)]) -> String {
     let written: Vec<String> = items
         .iter()
-        .map(|(name, root)| format!("({}, {root})", repr(&Value::String(Text::from(*name)))))
+        .map(|(name, root)| format!("({}, {root})", Text::from(*name).repr()))
         .collect();
     format!("[{}]", written.join(", "))
 }
