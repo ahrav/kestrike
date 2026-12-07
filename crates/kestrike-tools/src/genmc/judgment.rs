@@ -164,7 +164,8 @@ struct Evidence {
     base: Option<PathBuf>,
     /// The `genmc-*` entries in byte order.
     listed: Vec<String>,
-    /// The names among [`FIXED`] and the listed entries that [`escapes`] holds for.
+    /// The names among [`FIXED`] and the listed entries that [`escapes`] holds for and that name a
+    /// regular file.
     outside: Vec<String>,
     refusal: Option<String>,
     /// The keys of the names of [`FIXED`], whose bytes [`Evidence::release`] keeps.
@@ -177,7 +178,7 @@ struct Evidence {
 impl Evidence {
     /// `new` collects the UTF-8 `genmc-*` names from [`listing`] in byte order and propagates its
     /// errors. If a `genmc-*` name is no UTF-8, `refusal` holds [`NO_UTF8`]; otherwise it holds the
-    /// [`linked_out`] message for the first name satisfying [`escapes`], checking [`FIXED`] before
+    /// [`linked_out`] message for the first name of `outside`, checking [`FIXED`] before
     /// `listed`, or `None` if none qualifies.
     fn new(directory: &OsStr) -> Result<Self, Error> {
         let directory = directory.as_bytes().to_vec();
@@ -200,7 +201,10 @@ impl Evidence {
                 .iter()
                 .copied()
                 .chain(listed.iter().map(String::as_str))
-                .filter(|name| escapes(base, &path.join(name)))
+                .filter(|name| {
+                    let entry = path.join(name);
+                    escapes(base, &entry) && fs::metadata(&entry).is_ok_and(|found| found.is_file())
+                })
                 .map(str::to_owned)
                 .collect(),
             None => Vec::new(),
