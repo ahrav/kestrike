@@ -762,7 +762,7 @@ fn shown(found: Option<&Value>) -> Text {
     found.map_or_else(|| "None".into(), str_of)
 }
 
-fn refuse<T>(reason: String) -> Result<T, Error> {
+pub(super) fn refuse<T>(reason: String) -> Result<T, Error> {
     Err(tool_failure(reason))
 }
 

@@ -14,12 +14,13 @@ use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use super::case::{EXPECTED, Graph, Judged, judge_run};
 use super::correspondence::{LITMUS, check_correspondence};
 use super::evidence::{Roots, Site, check_command, config_held, lookup_error, resolved};
-use super::identity::{Host, PATCHES, RECIPE, check_identity, joined, pin_lines, write};
+use super::identity::{Host, PATCHES, RECIPE, check_identity, joined, pin_lines, refuse, write};
 use super::profile::profile_cases;
 use super::refusal::{
     DRIFT, Error, lines, listed, member, parse_json, read_json, string, tool_failure,
@@ -66,24 +67,76 @@ pub(super) fn verdict(code: u8) -> &'static str {
     }
 }
 
-/// An entry of the evidence directory as its one look found it, links followed.
-enum Found {
-    Absent,
-    File(io::Result<Held>),
-    Directory,
-    /// A FIFO, a socket or a device, which the first rule that needs its bytes reads by name.
-    Special(Option<io::Result<Vec<u8>>>),
-    /// A lookup that failed for a reason other than an absent path.
-    Unknown(io::Error),
-    /// An entry that `outside` names or that [`escapes`] holds for at its first lookup.
-    Outside,
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Key {
+    Inode(u64, u64),
+    Path(PathBuf),
 }
 
-/// A regular file's bytes of its one read, with their digest. `bytes` is `None` once
-/// [`Evidence::release`] has dropped them.
-struct Held {
-    digest: String,
-    bytes: Option<Vec<u8>>,
+/// The first [`Bytes::load`] call caches the read error or the bytes and their computed digest.
+enum Bytes {
+    Unread,
+    Read(Vec<u8>, String),
+    /// [`Bytes::release`] drops the bytes and retains their digest.
+    Released(String),
+    Failed(io::Error),
+}
+
+impl Bytes {
+    fn load(&mut self, read: impl FnOnce() -> io::Result<Vec<u8>>) {
+        if matches!(self, Self::Unread) {
+            *self = match read() {
+                Ok(bytes) => {
+                    let digest = hexdigest(&bytes);
+                    Self::Read(bytes, digest)
+                }
+                Err(error) => Self::Failed(error),
+            };
+        }
+    }
+
+    fn bytes(
+        &mut self,
+        name: &str,
+        read: impl FnOnce() -> io::Result<Vec<u8>>,
+    ) -> Result<&[u8], Error> {
+        self.load(read);
+        match self {
+            Self::Read(bytes, _) => Ok(bytes),
+            Self::Released(_) => Err(released(name)),
+            Self::Failed(error) => Err(Error::Os(again(error))),
+            Self::Unread => unreachable!("load reads an unread entry"),
+        }
+    }
+
+    fn digest(&mut self, read: impl FnOnce() -> io::Result<Vec<u8>>) -> Result<String, Error> {
+        self.load(read);
+        match self {
+            Self::Read(_, digest) | Self::Released(digest) => Ok(digest.clone()),
+            Self::Failed(error) => Err(Error::Os(again(error))),
+            Self::Unread => unreachable!("load reads an unread entry"),
+        }
+    }
+
+    fn release(&mut self) {
+        if let Self::Read(_, digest) = self {
+            *self = Self::Released(std::mem::take(digest));
+        }
+    }
+}
+
+/// An entry of the evidence directory as [`looked`] found it, links followed.
+enum Found {
+    Absent,
+    /// A regular file and its length at the lookup.
+    File(u64, Bytes),
+    Directory,
+    /// A FIFO, a socket or a device.
+    Special(Bytes),
+    /// A lookup that failed for a reason other than an absent path.
+    Unknown(io::Error),
+    /// An entry for which [`escapes`] holds.
+    Outside,
 }
 
 fn lossy(bytes: &[u8]) -> String {
@@ -97,16 +150,27 @@ fn again(error: &io::Error) -> io::Error {
     )
 }
 
-fn looked(path: &Path) -> Found {
+/// With `Some(base)`, `looked` checks [`escapes`] against the canonical evidence directory before it
+/// calls [`status`]; with `None`, it calls `status` directly.
+fn looked(path: &Path, base: Option<&Path>) -> (Key, Found) {
+    let own = || Key::Path(path.to_owned());
+    if base.is_some_and(|base| escapes(base, path)) {
+        return (own(), Found::Outside);
+    }
     match status(path) {
-        Err(error) => Found::Unknown(error.into_error()),
-        Ok(None) => Found::Absent,
-        Ok(Some(found)) if found.is_dir() => Found::Directory,
-        Ok(Some(found)) if !found.is_file() => Found::Special(None),
-        Ok(Some(_)) => Found::File(regular(path).map(|bytes| Held {
-            digest: hexdigest(&bytes),
-            bytes: Some(bytes),
-        })),
+        Err(error) => (own(), Found::Unknown(error.into_error())),
+        Ok(None) => (own(), Found::Absent),
+        Ok(Some(found)) => {
+            let key = Key::Inode(found.dev(), found.ino());
+            let found = if found.is_dir() {
+                Found::Directory
+            } else if found.is_file() {
+                Found::File(found.len(), Bytes::Unread)
+            } else {
+                Found::Special(Bytes::Unread)
+            };
+            (key, found)
+        }
     }
 }
 
@@ -154,33 +218,44 @@ fn listing(directory: &Path) -> Result<Vec<OsString>, Error> {
 }
 
 fn released(name: &str) -> Error {
-    Error::Os(io::Error::other(format!(
-        "{name} changed while it was judged"
-    )))
+    tool_failure(format!(
+        "{name} was read after the judgment released its bytes"
+    ))
+}
+
+fn case_files(name: &str) -> [String; 6] {
+    ["argv", "env", "txt", "exit", "intrinsics", "dot"].map(|kind| format!("genmc-{name}.{kind}"))
 }
 
 /// The evidence directory of one judgment.
 struct Evidence {
     directory: Vec<u8>,
+    /// The canonical path where `canonicalize` succeeds, and `None` where it fails and `is_dir` returns
+    /// `false`.
     base: Option<PathBuf>,
     /// The `genmc-*` entries in byte order.
     listed: Vec<String>,
-    /// The names among [`FIXED`] and the listed entries that [`escapes`] holds for and that name a
-    /// regular file.
+    /// The names among [`FIXED`] and `listed` whose entry is [`Found::Outside`] and leads to a regular
+    /// file.
     outside: Vec<String>,
     refusal: Option<String>,
     /// The keys of the names of [`FIXED`], whose bytes [`Evidence::release`] keeps.
-    kept: Vec<PathBuf>,
-    /// `found` caches each [`Found`] by the canonical path of its entry, or by the entry's path where
-    /// `canonicalize` fails; names with the same key share one read.
-    found: RefCell<BTreeMap<PathBuf, Found>>,
+    kept: Vec<Key>,
+    /// The key of each name at its first lookup.
+    names: RefCell<BTreeMap<String, Key>>,
+    found: RefCell<BTreeMap<Key, Found>>,
 }
 
 impl Evidence {
-    /// `new` collects the UTF-8 `genmc-*` names from [`listing`] in byte order and propagates its
-    /// errors. If a `genmc-*` name is no UTF-8, `refusal` holds [`NO_UTF8`]; otherwise it holds the
-    /// [`linked_out`] message for the first name of `outside`, checking [`FIXED`] before
-    /// `listed`, or `None` if none qualifies.
+    /// `new` sorts the UTF-8 `genmc-*` names from [`listing`] in byte order and looks up each name of
+    /// [`FIXED`] and of `listed`. If a `genmc-*` name is no UTF-8, `refusal` holds [`NO_UTF8`];
+    /// otherwise it holds the [`linked_out`] message for the first name of `outside`, checking
+    /// [`FIXED`] before `listed`, or `None` if none qualifies.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`listing`], and [`Error::Os`] where the path names a directory that
+    /// `canonicalize` cannot resolve.
     fn new(directory: &OsStr) -> Result<Self, Error> {
         let directory = directory.as_bytes().to_vec();
         let path = joined(&directory, "");
@@ -196,46 +271,51 @@ impl Evidence {
             }
         }
         listed.sort_unstable();
-        let base = fs::canonicalize(&path).ok();
-        let outside: Vec<String> = match &base {
-            Some(base) => FIXED
-                .iter()
-                .copied()
-                .chain(listed.iter().map(String::as_str))
-                .filter(|name| {
-                    let entry = path.join(name);
-                    escapes(base, &entry) && fs::metadata(&entry).is_ok_and(|found| found.is_file())
-                })
-                .map(str::to_owned)
-                .collect(),
-            None => Vec::new(),
+        let base = match fs::canonicalize(&path) {
+            Ok(base) => Some(base),
+            Err(error) if is_dir(&path).map_err(|error| Error::Os(error.into_error()))? => {
+                return Err(Error::Os(error));
+            }
+            Err(_) => None,
         };
-        if refusal.is_none() {
-            refusal = outside.first().map(|name| linked_out(name).to_string());
-        }
-        let kept = FIXED
-            .iter()
-            .map(|name| {
-                let path = path.join(name);
-                fs::canonicalize(&path).unwrap_or(path)
-            })
-            .collect();
-        Ok(Self {
+        let mut evidence = Self {
             directory,
             base,
             listed,
-            outside,
+            outside: Vec::new(),
             refusal,
-            kept,
+            kept: Vec::new(),
+            names: RefCell::new(BTreeMap::new()),
             found: RefCell::new(BTreeMap::new()),
-        })
+        };
+        evidence.kept = FIXED.iter().map(|name| evidence.key(name)).collect();
+        let named: Vec<&str> = FIXED
+            .iter()
+            .copied()
+            .chain(evidence.listed.iter().map(String::as_str))
+            .collect();
+        let outside: Vec<String> = named
+            .into_iter()
+            .filter(|name| {
+                evidence.read(name, |found| matches!(found, Found::Outside))
+                    && fs::metadata(evidence.path(name)).is_ok_and(|found| found.is_file())
+            })
+            .map(str::to_owned)
+            .collect();
+        evidence.outside = outside;
+        if evidence.refusal.is_none() {
+            evidence.refusal = evidence
+                .outside
+                .first()
+                .map(|name| linked_out(name).to_string());
+        }
+        Ok(evidence)
     }
-
     fn path(&self, name: &str) -> PathBuf {
         joined(&self.directory, name)
     }
 
-    fn held(&self) -> Result<(), Error> {
+    fn admitted(&self) -> Result<(), Error> {
         self.refusal
             .clone()
             .map_or(Ok(()), |reason| Err(tool_failure(reason)))
@@ -245,23 +325,31 @@ impl Evidence {
         self.outside.iter().any(|link| link == name)
     }
 
-    fn key(&self, name: &str) -> PathBuf {
-        let path = self.path(name);
-        fs::canonicalize(&path).unwrap_or(path)
+    /// `key` looks `name` up at its first call and returns the key of that lookup at every later call,
+    /// so that a name keeps the entry it first led to. An entry already found under the same key keeps
+    /// its state.
+    fn key(&self, name: &str) -> Key {
+        if let Some(key) = self.names.borrow().get(name) {
+            return key.clone();
+        }
+        let (key, found) = looked(&self.path(name), self.base.as_deref());
+        self.found.borrow_mut().entry(key.clone()).or_insert(found);
+        self.names.borrow_mut().insert(name.to_owned(), key.clone());
+        key
     }
 
     fn read<R>(&self, name: &str, then: impl FnOnce(&mut Found) -> R) -> R {
-        let path = self.path(name);
+        let key = self.key(name);
         let mut found = self.found.borrow_mut();
-        let entry = found.entry(self.key(name)).or_insert_with(|| {
-            let out = self.is_outside(name)
-                || self.base.as_ref().is_some_and(|base| escapes(base, &path));
-            if out { Found::Outside } else { looked(&path) }
-        });
-        then(entry)
+        then(
+            found
+                .get_mut(&key)
+                .expect("key inserts the entry of each key it returns"),
+        )
     }
 
-    /// Python's `Path.exists` of the entry `name`.
+    /// `exists` returns `false` for an absent entry and `Err(linked_out(name))` for
+    /// [`Found::Outside`], whatever the target.
     fn exists(&self, name: &str) -> Result<bool, Error> {
         self.read(name, |found| match found {
             Found::Absent => Ok(false),
@@ -271,47 +359,57 @@ impl Evidence {
         })
     }
 
-    /// Python's `Path.is_file` of the entry `name`.
+    /// `present` is [`Evidence::exists`] with `false` for an entry of [`Found::Outside`].
+    fn present(&self, name: &str) -> Result<bool, Error> {
+        self.read(name, |found| match found {
+            Found::Absent | Found::Outside => Ok(false),
+            Found::Unknown(error) => Err(Error::Os(again(error))),
+            _ => Ok(true),
+        })
+    }
+
     fn is_file(&self, name: &str) -> Result<bool, Error> {
         self.read(name, |found| match found {
-            Found::File(_) => Ok(true),
+            Found::File(..) => Ok(true),
             Found::Unknown(error) => Err(Error::Os(again(error))),
-            Found::Outside => Err(linked_out(name)),
             _ => Ok(false),
         })
     }
 
-    /// `release` drops the held bytes of `name` unless its key is one of `kept`; the digest stays.
+    /// `release` drops the bytes of the entry of `name` unless its key is one of `kept`; a regular file's
+    /// digest stays.
     fn release(&self, name: &str) {
         let key = self.key(name);
         if self.kept.contains(&key) {
             return;
         }
-        if let Some(Found::File(Ok(held))) = self.found.borrow_mut().get_mut(&key) {
-            held.bytes = None;
+        if let Some(Found::File(_, bytes) | Found::Special(bytes)) =
+            self.found.borrow_mut().get_mut(&key)
+        {
+            bytes.release();
         }
     }
 
+    /// `with_bytes` calls `then` on the bytes of `name`, which the first call for its key reads: a
+    /// regular file through [`open_regular`], a FIFO, a socket or a device by name.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Os`] for a failed lookup or read and for an absent entry or a directory, the
+    /// [`linked_out`] tool failure for an entry of [`Found::Outside`], and the [`released`] tool failure
+    /// once [`Evidence::release`] has dropped the bytes.
     fn with_bytes<R>(&self, name: &str, then: impl FnOnce(&[u8]) -> R) -> Result<R, Error> {
         let path = self.path(name);
         self.read(name, |found| match found {
-            Found::File(Ok(held)) => held
-                .bytes
-                .as_deref()
-                .map(then)
-                .ok_or_else(|| released(name)),
-            Found::File(Err(error)) | Found::Unknown(error) => Err(Error::Os(again(error))),
+            Found::File(_, bytes) => bytes.bytes(name, || regular(&path)).map(then),
+            Found::Special(bytes) => bytes.bytes(name, || fs::read(&path)).map(then),
+            Found::Unknown(error) => Err(Error::Os(again(error))),
             Found::Absent => Err(Error::Os(io::Error::from_raw_os_error(libc::ENOENT))),
             Found::Directory => Err(Error::Os(io::Error::from_raw_os_error(libc::EISDIR))),
             Found::Outside => Err(linked_out(name)),
-            Found::Special(read) => match read.get_or_insert_with(|| fs::read(&path)) {
-                Ok(bytes) => Ok(then(bytes)),
-                Err(error) => Err(Error::Os(again(error))),
-            },
         })
     }
-
-    /// `strict` decodes `name` as UTF-8 and converts `\r\n` and a lone `\r` to `\n`.
+    /// `strict` decodes the entry's bytes as UTF-8 and converts `\r\n` and a lone `\r` to `\n`.
     fn strict(&self, name: &str) -> Result<String, Error> {
         self.with_bytes(name, |bytes| {
             std::str::from_utf8(bytes).map(|text| newlines(text.to_owned()))
@@ -323,43 +421,95 @@ impl Evidence {
         self.with_bytes(name, lossy)
     }
 
+    /// `digest` reads a regular file only if its key is unread; it then releases the bytes unless
+    /// `kept` contains the key, and returns the digest or the error.
     fn digest(&self, name: &str) -> Result<String, Error> {
+        let path = self.path(name);
         let digest = self.read(name, |found| match found {
-            Found::File(Ok(held)) => Ok(held.digest.clone()),
-            Found::File(Err(error)) => Err(Error::Os(again(error))),
+            Found::File(_, bytes) => bytes.digest(|| regular(&path)),
             _ => Err(Error::Os(io::Error::from_raw_os_error(libc::EISDIR))),
         });
         self.release(name);
         digest
     }
 
-    fn graph(&self, name: &str) -> Graph<'static> {
-        let read = self.read(name, |found| match found {
-            Found::File(Ok(held)) => match held.bytes.as_deref() {
-                Some([]) => Ok(None),
-                Some(bytes) => Ok(Some(lossy(bytes))),
-                None => Err(released(name)),
-            },
-            Found::File(Err(error)) | Found::Unknown(error) => Err(Error::Os(again(error))),
+    /// `graph` decodes nonempty file contents with [`lossy`]. It returns `None` for absent entries,
+    /// directories, special files and empty contents; a zero length at lookup skips the read.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Os`] for a failed lookup or read, and the tool failures of [`Evidence::with_bytes`].
+    fn graph(&self, name: &str) -> Result<Option<String>, Error> {
+        let path = self.path(name);
+        self.read(name, |found| match found {
+            Found::File(0, _) | Found::Absent | Found::Directory | Found::Special(_) => Ok(None),
+            Found::File(_, bytes) => bytes
+                .bytes(name, || regular(&path))
+                .map(|bytes| (!bytes.is_empty()).then(|| lossy(bytes))),
+            Found::Unknown(error) => Err(Error::Os(again(error))),
             Found::Outside => Err(linked_out(name)),
-            Found::Absent | Found::Directory | Found::Special(_) => Ok(None),
-        });
-        Graph::Read(read)
+        })
     }
 
-    fn holds(&self, path: &Path, name: &str) -> bool {
-        fs::canonicalize(path).is_ok_and(|path| path == self.key(name))
+    /// `schedule` maps the key of each file of the cases to the index of the last case whose files lead
+    /// to it; a case that is `None` adds nothing. The bytes of an entry stay held from their read to
+    /// the end of that case, so the bytes held at once are those of the current case, of the earlier
+    /// cases' entries that a later case also leads to, and of the names of [`FIXED`].
+    fn schedule(&self, cases: &[Option<&str>]) -> BTreeMap<Key, usize> {
+        let mut last = BTreeMap::new();
+        for (at, name) in cases.iter().enumerate() {
+            for file in name.iter().flat_map(|name| case_files(name)) {
+                last.insert(self.key(&file), at);
+            }
+        }
+        last
     }
 
-    /// `record` parses `identity.json`, and reports a read, UTF-8 or JSON value error as a tool failure
-    /// that names the path.
+    fn judged(&self, last: &BTreeMap<Key, usize>, at: usize, name: &str) {
+        for file in case_files(name) {
+            if last.get(&self.key(&file)) == Some(&at) {
+                self.release(&file);
+            }
+        }
+    }
+
+    /// `provisioned` parses the regular file at `path` from the bytes of the entry of this directory
+    /// that has its device and inode, as [`read_json`] parses a file; `None` where no looked-up entry
+    /// has them.
+    fn provisioned(&self, path: &Path) -> Option<Result<Value, Error>> {
+        let found = fs::metadata(path).ok()?;
+        let key = Key::Inode(found.dev(), found.ino());
+        if !matches!(self.found.borrow().get(&key), Some(Found::File(..))) {
+            return None;
+        }
+        let name = self
+            .names
+            .borrow()
+            .iter()
+            .find(|(_, named)| **named == key)
+            .map(|(name, _)| name.clone())?;
+        let unreadable =
+            |error: &Error| tool_failure(format!("unreadable {}: {error}", path.display()));
+        Some(match self.strict(&name) {
+            Err(error) => Err(unreadable(&error)),
+            Ok(text) => match parse_json(&text) {
+                Err(error @ Error::Value(_)) => Err(unreadable(&error)),
+                parsed => parsed,
+            },
+        })
+    }
+
+    /// `record` parses `identity.json`. It reports a read, UTF-8 or JSON value error as a tool failure
+    /// that names the path, and returns the [`linked_out`] tool failure as it stands.
     fn record(&self) -> Result<Value, Error> {
         let path = self.path("identity.json");
         let unreadable =
             |error: &Error| tool_failure(format!("unreadable {}: {error}", path.display()));
-        let text = self
-            .strict("identity.json")
-            .map_err(|error| unreadable(&error))?;
+        let text = match self.strict("identity.json") {
+            Ok(text) => text,
+            Err(error @ Error::Refusal(_)) => return Err(error),
+            Err(error) => return Err(unreadable(&error)),
+        };
         match parse_json(&text) {
             Err(error @ Error::Value(_)) => Err(unreadable(&error)),
             parsed => parsed,
@@ -367,9 +517,10 @@ impl Evidence {
     }
 }
 
-/// `Lane` holds the checkout's top, the command's arguments as spelled and the environment its
-/// children start with. `site` selects the rules of [`check_command`] and of the identity check;
-/// only a judgment under [`Site::Lane`] reads `toolchain`.
+/// `Lane` holds the checkout's top, the command's arguments as spelled and the environment that its
+/// children start with and that the receipt's `ci` member reads. `site` selects the rules of
+/// [`check_command`] and of the identity check; only a judgment under [`Site::Lane`] reads
+/// `toolchain`.
 pub(super) struct Lane<'a> {
     pub(super) top: &'a Path,
     pub(super) profile: &'a OsStr,
@@ -379,16 +530,12 @@ pub(super) struct Lane<'a> {
     pub(super) site: Site,
 }
 
-fn refused<T>(reason: String) -> Result<T, Error> {
-    Err(tool_failure(reason))
-}
-
 /// `judgment` returns the result of each case of the profile. It checks, in order, the evidence's
 /// names and links, the declaration, `identity.json`, the transcription, the correspondence, the
 /// identity, the pins, the recorded configuration, the profile's cases, the outputs outside the
 /// profile, and then each case.
 fn judgment(lane: &Lane<'_>, evidence: &Evidence) -> Result<Object, Error> {
-    evidence.held()?;
+    evidence.admitted()?;
     let expected = read_json(&lane.top.join(EXPECTED))?;
     let record = evidence.record()?;
     check_transcription(lane.top, &expected)?;
@@ -396,7 +543,7 @@ fn judgment(lane: &Lane<'_>, evidence: &Evidence) -> Result<Object, Error> {
     identified(lane, evidence, &expected, &record)?;
     let pins = Text::from(evidence.replaced("pins.txt")?.as_str()).splitlines();
     if pins != pin_lines(&record)? {
-        return refused("pins.txt is not the provenance identity.json records".to_owned());
+        return refuse("pins.txt is not the provenance identity.json records".to_owned());
     }
     config_held(match evidence.is_file("cargo-config.json")? {
         true => Some(evidence.strict("cargo-config.json")),
@@ -420,34 +567,26 @@ fn judgment(lane: &Lane<'_>, evidence: &Evidence) -> Result<Object, Error> {
         .map(|output| Value::String(output.into()))
         .collect();
     if !extra.is_empty() {
-        return refused(format!(
+        return refuse(format!(
             "outputs for cases outside the {profile} profile {}",
             repr(&Value::Array(extra))
         ));
     }
     let mut results = Object::new();
     let mut first: Option<Roots> = None;
-    let files = |name: &str| {
-        ["argv", "env", "txt", "exit", "intrinsics", "dot"]
-            .map(|kind| format!("genmc-{name}.{kind}"))
-    };
-    let mut last = BTreeMap::new();
-    let mut cases = Vec::new();
-    for (at, name) in names.iter().enumerate() {
-        let name = string(name, "a case name")?;
-        for file in files(name) {
-            last.insert(evidence.key(&file), at);
-        }
-        cases.push(name);
-    }
+    let cases: Vec<Option<&str>> = names
+        .iter()
+        .map(|name| string(name, "a case name").ok())
+        .collect();
+    let last = evidence.schedule(&cases);
     let path = joined(&evidence.directory, "");
-    for (at, name) in cases.into_iter().enumerate() {
-        let declared = member(member(&expected, "cases")?, name)?;
-        let [argv, env, txt, exit] =
-            ["argv", "env", "txt", "exit"].map(|kind| format!("genmc-{name}.{kind}"));
+    for (at, name) in names.iter().enumerate() {
+        let declared = member(member(&expected, "cases")?, string(name, "a case name")?)?;
+        let name = string(name, "a case name")?;
+        let [argv, env, txt, exit, called, dot] = case_files(name);
         for file in [&argv, &env, &txt, &exit] {
             if !evidence.exists(file)? {
-                return refused(format!("{name} has no recorded run"));
+                return refuse(format!("{name} has no recorded run"));
             }
         }
         let mut recorded = Object::new();
@@ -463,7 +602,7 @@ fn judgment(lane: &Lane<'_>, evidence: &Evidence) -> Result<Object, Error> {
         match &first {
             None => first = Some(roots),
             Some(kept) if *kept != roots => {
-                return refused(format!(
+                return refuse(format!(
                     "{name} ran under another evidence directory or checkout than the cases before it"
                 ));
             }
@@ -471,7 +610,6 @@ fn judgment(lane: &Lane<'_>, evidence: &Evidence) -> Result<Object, Error> {
         }
         let code = exit_code(name, evidence.strict(&exit))?;
         let text = evidence.replaced(&txt)?;
-        let called = format!("genmc-{name}.intrinsics");
         let mut intrinsics: Vec<String> = if evidence.exists(&called)? {
             let called = evidence.strict(&called)?;
             Text::from(called.as_str())
@@ -484,14 +622,18 @@ fn judgment(lane: &Lane<'_>, evidence: &Evidence) -> Result<Object, Error> {
         };
         intrinsics.sort_unstable();
         intrinsics.dedup();
-        let graph = evidence.graph(&format!("genmc-{name}.dot"));
-        let judged = judge_run(lane.top, name, declared, &text, &code, graph, &intrinsics)?;
+        let graph = || evidence.graph(&dot);
+        let judged = judge_run(
+            lane.top,
+            name,
+            declared,
+            &text,
+            &code,
+            Graph::Read(&graph),
+            &intrinsics,
+        )?;
         results.insert(name, result(&judged));
-        for file in files(name) {
-            if last.get(&evidence.key(&file)) == Some(&at) {
-                evidence.release(&file);
-            }
-        }
+        evidence.judged(&last, at, name);
     }
     Ok(results)
 }
@@ -500,6 +642,8 @@ fn output(name: &str) -> Option<&str> {
     name.strip_suffix(".txt")?.strip_prefix("genmc-")
 }
 
+/// `exit_code` reads the integer of the exit file: a decode error of `read` and digits `int` refuses give
+/// the tool failure `<name> records no exit code: <words>`, and every other error of `read` stands.
 fn exit_code(name: &str, read: Result<String, Error>) -> Result<Integer, Error> {
     let unread = |words: &str| tool_failure(format!("{name} records no exit code: {words}"));
     let text = match read {
@@ -524,8 +668,9 @@ fn result(judged: &Judged) -> Value {
 /// `identified` checks `record` against the declaration under [`Host::Away`] where `lane.site` is
 /// [`Site::Away`]. On the lane's host it checks `record` first against `Value::Null` as the
 /// provisioned record. Only a refusal whose reason equals `differs` leads to a second check:
-/// `identified` reads the provisioned record once, or uses `record` itself where
-/// `<toolchain>/identity.json` is the evidence's own `identity.json`, and checks `record` against it.
+/// `identified` reads the provisioned record once, through [`Evidence::provisioned`] where
+/// `<toolchain>/identity.json` matches a looked-up regular file by device and inode and through
+/// [`read_json`] otherwise, and checks `record` against it.
 fn identified(
     lane: &Lane<'_>,
     evidence: &Evidence,
@@ -548,10 +693,9 @@ fn identified(
         checked => return checked,
     }
     let path = joined(lane.toolchain.as_bytes(), "identity.json");
-    let provisioned = if evidence.holds(&path, "identity.json") {
-        record.clone()
-    } else {
-        read_json(&path)?
+    let provisioned = match evidence.provisioned(&path) {
+        Some(read) => read?,
+        None => read_json(&path)?,
     };
     check_identity(lane.top, expected, record, &host(&provisioned))
 }
@@ -626,12 +770,12 @@ impl Ended {
     }
 }
 
+/// `derive` propagates [`Error::Loop`], which ends `judge` before it writes either `report.json` or
+/// `receipt.json`.
 fn derive(lane: &Lane<'_>, evidence: &Evidence) -> Result<Ended, Error> {
     match judgment(lane, evidence) {
         Ok(results) => Ok(Ended::credited(results)),
-        Err(Error::Runtime(words)) if words.starts_with("symlink loop from ") => {
-            Err(Error::Runtime(words))
-        }
+        Err(error @ Error::Loop(_)) => Err(error),
         Err(error) => Ok(Ended::refused(error)),
     }
 }
@@ -689,7 +833,7 @@ fn inputs(top: &Path, evidence: &Evidence) -> Result<Object, Error> {
     }
     let mut patches = listing(&top.join(PATCHES))?;
     patches.retain(|name| name.as_bytes().ends_with(b".patch"));
-    patches.sort_unstable();
+    patches.sort_by_cached_key(|name| Text::from_os(name));
     for name in patches {
         let path = Path::new(PATCHES).join(&name);
         committed.push((Text::from_os(path.as_os_str()), top.join(path)));
@@ -730,8 +874,11 @@ fn executions(results: &Object) -> Result<Integer, Error> {
     let one = Integer::from(1_u64);
     let mut counts = Vec::new();
     for (_, result) in results.iter() {
-        let Value::Integer(count) = member(result, "executions")? else {
-            return Err(Error::Type("a case's executions are no integer".to_owned()));
+        let Value::Object(result) = result else {
+            unreachable!("result gives each case an object");
+        };
+        let Some(Value::Integer(count)) = result.get("executions") else {
+            unreachable!("result gives each case an integer count of executions");
         };
         counts.push(count.max(&one).clone());
     }
@@ -758,7 +905,7 @@ fn receipt(
     );
     receipt.insert("revision", revision.clone());
     receipt.insert("inputs", Value::Object(inputs(lane.top, evidence)?));
-    let provenance = if !evidence.is_outside("pins.txt") && evidence.exists("pins.txt")? {
+    let provenance = if evidence.present("pins.txt")? {
         let pins = evidence.with_bytes("pins.txt", lossy)?;
         let lines = Text::from(pins.as_str()).strip().splitlines();
         lines.into_iter().map(Value::String).collect()
@@ -788,7 +935,6 @@ fn receipt(
     if credited {
         executed = ended.results.iter().map(|(name, _)| name.clone()).collect();
     }
-    executed.sort_unstable();
     receipt.insert(
         "executed",
         Value::Array(executed.into_iter().map(Value::String).collect()),
@@ -812,13 +958,13 @@ fn receipt(
 }
 
 /// `revision` is the object id that `git -C <top> rev-parse --verify --quiet HEAD^{commit}` prints
-/// where Git exits 0 and its output, white space stripped, is 40 or 64 lowercase hexadecimal digits,
-/// and `null` otherwise.
+/// where Git exits 0, both of its streams are UTF-8 and its output, white space stripped, is 40 or 64
+/// lowercase hexadecimal digits, and `null` where Git exits otherwise or prints no such id.
 ///
 /// # Errors
 ///
 /// A tool failure where SIGCHLD is ignored, [`Error::Os`] for a Git that cannot start, and
-/// [`Error::Value`] for an output that is no UTF-8.
+/// [`Error::Value`] for standard output or standard error that is no UTF-8, whatever Git's exit.
 fn revision(top: &Path, environ: &Environ) -> Result<Value, Error> {
     crate::process::refuse_ignored_sigchld().map_err(tool_failure)?;
     let args = [
@@ -838,12 +984,7 @@ fn revision(top: &Path, environ: &Environ) -> Result<Value, Error> {
     String::from_utf8(output.stderr)
         .map_err(|error| Error::Value(format!("Git's standard error is no UTF-8: {error}")))?;
     let printed = Text::from(printed.as_str()).strip();
-    let object = printed.to_str().is_some_and(|id| {
-        (id.len() == 40 || id.len() == 64)
-            && id
-                .bytes()
-                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-    });
+    let object = printed.to_str().is_some_and(crate::git::is_object_id);
     Ok(if output.status.success() && object {
         Value::String(printed)
     } else {

@@ -441,7 +441,7 @@ fn a_graph_path_that_loops_is_a_runtime_error() {
         evidence,
         Site::Lane,
     );
-    assert!(matches!(result, Err(Error::Runtime(_))), "{result:?}");
+    assert!(matches!(result, Err(Error::Loop(_))), "{result:?}");
     let outside = check_command(
         &root(),
         "join-production",
@@ -452,7 +452,7 @@ fn a_graph_path_that_loops_is_a_runtime_error() {
         evidence,
         Site::Lane,
     );
-    assert!(matches!(outside, Err(Error::Runtime(_))), "{outside:?}");
+    assert!(matches!(outside, Err(Error::Loop(_))), "{outside:?}");
 }
 
 /// The admitted `target` table admits no other shaping entry beside it, and the same value under
@@ -559,7 +559,7 @@ fn the_manifest_stands_under_the_resolved_root_with_the_packages_own_root() {
     std::os::unix::fs::symlink(&looped, &looped).expect("the link is made");
     assert!(matches!(
         check(&looped, &packaged("/kernels/pkg"), &good.argv),
-        Err(Error::Runtime(_))
+        Err(Error::Loop(_))
     ));
     let manifest = evidence.join("run-join-production/Cargo.toml");
     let mut itself = good.argv.clone();

@@ -103,7 +103,9 @@ pub fn check_config(evidence: &Path) -> Result<(), Error> {
 }
 
 /// `config_held` holds the configuration `read` to the rules of [`check_config`]: `None` for no regular
-/// file, or the decoded text of the file, or the error of its read.
+/// file, or the file's text decoded as strict UTF-8 with `\r\n` and a lone `\r` as `\n`, or the error
+/// of its read. A failed decode arrives as [`Error::Value`], which gives the refusal of an unreadable
+/// configuration, and [`Error::Runtime`] gives malformed evidence.
 ///
 /// # Errors
 ///
@@ -201,11 +203,17 @@ pub(super) fn resolved(path: &Path) -> Result<PathBuf, Error> {
     Ok(resolved)
 }
 
-/// `lookup_error` maps an error of kind `Other`, which the walks give for a link loop, for links nested
-/// past [`crate::paths::DEPTH`] and for directories nested past [`crate::genmc::WALK_DEPTH`], to
-/// [`Error::Runtime`], and every other error to [`Error::Os`].
+/// `lookup_error` maps an error that holds a [`crate::paths::Loop`] to [`Error::Loop`], another error
+/// of kind `Other`, which the walks give for links nested past [`crate::paths::DEPTH`] and for
+/// directories nested past [`crate::genmc::WALK_DEPTH`], to [`Error::Runtime`], and every other error
+/// to [`Error::Os`].
 pub(super) fn lookup_error(error: io::Error) -> Error {
-    if error.kind() == io::ErrorKind::Other {
+    if error
+        .get_ref()
+        .is_some_and(|inner| inner.is::<crate::paths::Loop>())
+    {
+        Error::Loop(error.to_string())
+    } else if error.kind() == io::ErrorKind::Other {
         Error::Runtime(error.to_string())
     } else {
         Error::Os(error)
@@ -287,7 +295,8 @@ fn ran_declared(
 /// member the declaration or the identity record lacks, [`Error::Type`] for a member of another JSON
 /// type, [`Error::Value`] for a recorded path whose resolution looks up a name that holds a NUL byte and
 /// for a declared package whose manifest lies outside the resolved checkout root, [`Error::Runtime`] for
-/// a path whose lookup meets a link loop or links nested past [`crate::paths::DEPTH`], and [`Error::Os`]
+/// a path whose lookup meets links nested past [`crate::paths::DEPTH`], [`Error::Loop`] for one whose
+/// lookup meets a link loop, and [`Error::Os`]
 /// for another failed lookup. The graph path, the declared package and then the checkout root are read
 /// first, for an absolute package as for a relative one, and a manifest outside the checkout root is
 /// refused ahead of every other member and argument.

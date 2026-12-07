@@ -275,8 +275,9 @@ fn checked_command(
 ///   of the intrinsics file and, in a planted run, of the check log, and for a failed open or read of
 ///   the case's output;
 /// - [`Error::Runtime`] for nesting past [`crate::json::MAX_DEPTH`] in the identity record or in the
-///   declaration file a kill attempt reads, and for a path of the command check whose lookup meets a
-///   link loop or links nested past [`crate::paths::DEPTH`];
+///   declaration file a kill attempt reads, and for a path of the command check whose lookup meets
+///   links nested past [`crate::paths::DEPTH`];
+/// - [`Error::Loop`] for a path of the command check whose lookup meets a link loop;
 /// - [`Error::Type`] for a member of the declaration of another JSON type than the command check or an
 ///   attempt reads, and for a case declaration that is no object where the entry's failure and kernel
 ///   call for a kill attempt;
