@@ -50,7 +50,7 @@ fn family_case(name: &str) -> Case {
 
 #[test]
 fn every_recorded_blob_is_the_blob_of_the_tree_file() {
-    let blobs = recorded_tests::blobs(DOCUMENT).unwrap().unwrap();
+    let blobs = recorded_tests::blobs(DOCUMENT).unwrap();
     let paths: Vec<&str> = blobs.iter().map(|(path, _)| path.as_str()).collect();
     assert_eq!(paths, ["quint/check.py", "quint/read.qnt"]);
     for (path, id) in &blobs {
