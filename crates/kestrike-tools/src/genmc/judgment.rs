@@ -474,20 +474,13 @@ impl Evidence {
         }
     }
 
-    /// `provisioned` matches regular files by device and inode and special files by path, and parses
-    /// the text of a matching looked-up entry as [`read_json`] parses a file. It returns `None` where
-    /// the metadata lookup fails, no looked-up file or special entry matches, or no name leads to it.
+    /// `provisioned` parses the regular file at `path` from the bytes of the entry of this directory
+    /// that has its device and inode, as [`read_json`] parses a file; `None` where no looked-up entry
+    /// has them.
     fn provisioned(&self, path: &Path) -> Option<Result<Value, Error>> {
         let found = fs::metadata(path).ok()?;
-        let key = if found.is_file() {
-            Key::Inode(found.dev(), found.ino())
-        } else {
-            Key::Path(path.to_owned())
-        };
-        if !matches!(
-            self.found.borrow().get(&key),
-            Some(Found::File(..) | Found::Special(_))
-        ) {
+        let key = Key::Inode(found.dev(), found.ino());
+        if !matches!(self.found.borrow().get(&key), Some(Found::File(..))) {
             return None;
         }
         let name = self
@@ -670,8 +663,9 @@ fn result(judged: &Judged) -> Value {
 
 /// `identified` checks `record` on the lane's host, first against `Value::Null` as the provisioned
 /// record. Only a refusal whose reason equals `differs` leads to a second check: `identified` reads
-/// the provisioned record once, through [`Evidence::provisioned`] where it returns a read and through
-/// [`read_json`] otherwise, and checks `record` against it.
+/// the provisioned record once, through [`Evidence::provisioned`] where `<toolchain>/identity.json`
+/// matches a looked-up regular file by device and inode and through [`read_json`] otherwise, and
+/// checks `record` against it.
 fn identified(
     lane: &Lane<'_>,
     evidence: &Evidence,

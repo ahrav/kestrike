@@ -1726,26 +1726,6 @@ fn the_provisioned_record_shares_the_read_of_the_evidence_entry_it_leads_to() {
 }
 
 #[test]
-fn a_provisioned_record_at_a_fifo_of_the_evidence_shares_its_one_read() {
-    let scratch = Scratch::new("genmc-judgment-provisioned-fifo");
-    let evidence = private_directory(&scratch, "evidence");
-    let fifo = evidence.join("identity.json");
-    fifo_at(&fifo);
-    let found = Evidence::new(evidence.as_os_str()).expect("the evidence lists");
-    let writer = Fed::new(&fifo, b"{\"a\": 1}\n".to_vec());
-    let record = found.record();
-    writer.ended();
-    let record = record.expect("the record parses");
-    assert_eq!(bytes_state(&found, "identity.json"), "read");
-    let shared = found
-        .provisioned(&fifo)
-        .expect("the FIFO is an entry of the evidence")
-        .expect("the record parses");
-    assert_eq!(json::line(&shared), json::line(&record));
-    assert_eq!(json::line(&shared), r#"{"a": 1}"#);
-}
-
-#[test]
 fn two_names_of_one_fifo_are_each_read_on_their_own() {
     let scratch = Scratch::new("genmc-judgment-fifo-names");
     let evidence = private_directory(&scratch, "evidence");
