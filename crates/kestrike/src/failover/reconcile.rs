@@ -2416,20 +2416,22 @@ pub(crate) fn end_ready(held: &VolumeRecord, host: Host) -> Option<u32> {
 }
 
 /// END-BINDS: the number of `host`'s latest entry in `held` when [`Reconciler::end_attach_bound`] ends it with
-/// `lookup` bound to it: a live attach that binds no instance and that no foreign key pins, as [`end_ready`]
-/// asks of an entry but for its instance, while no attach or ended entry of `held` binds `lookup`. The last
-/// clause keeps instance bindings unique across the attach and ended entries ([`bindings_hold`]): the detach of
-/// the ended entry's instance would otherwise detach the attachment another entry of the record admits. A gone
-/// entry's instance is free, since two settled listings showed it detached.
+/// `lookup` bound to it: the entry [`end_unbound`] admits, a live attach that binds no instance and that no
+/// foreign key pins, as [`end_ready`] asks of an entry but for its instance, while no attach or ended entry of
+/// `held` binds `lookup`. The last clause keeps instance bindings unique across the attach and ended entries
+/// ([`bindings_hold`]): the detach of the ended entry's instance would otherwise detach the attachment another
+/// entry of the record admits. A gone entry's instance is free, since two settled listings showed it detached.
 pub(crate) fn end_binds(held: &VolumeRecord, host: Host, lookup: InstanceId) -> Option<u32> {
-    let (seq, event) = held.latest(host)?;
-    let unbound = event.kind == EventKind::Attach && event.instance.is_none();
-    (unbound && !foreign_key(held, host, seq) && !bound(held, lookup)).then_some(seq)
+    let seq = end_unbound(held, host)?;
+    (!bound(held, lookup)).then_some(seq)
 }
 
-/// The clauses of [`end_binds`] that the entry alone decides, for the step that leaves the last one to the
-/// successor rule: the number of `host`'s latest entry in `held` when it is a live attach that binds no instance
-/// and that no foreign key pins. It is `end_binds` for an instance that no attach or ended entry binds.
+/// The clauses of [`end_binds`] that the entry alone decides, which `end_binds` takes from here: the number of
+/// `host`'s latest entry in `held` when it is a live attach that binds no instance and that no foreign key pins.
+/// The end step builds from it and leaves the clause on the instance to the successor rule ([`ended_bound`]).
+// The attribute asks the compiler for the two clauses in each caller's body, so `end_binds` holds no call for
+// them: a plan asks `end_binds` for each stuck host of the shards it reads.
+#[inline(always)]
 pub(crate) fn end_unbound(held: &VolumeRecord, host: Host) -> Option<u32> {
     let (seq, event) = held.latest(host)?;
     let unbound = event.kind == EventKind::Attach && event.instance.is_none();

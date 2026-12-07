@@ -8264,7 +8264,7 @@ committed replay at a named step:
 |---|---|
 | `ended_bound` leaves the instance out of the successor | the step's END-BINDS assertion ends the operation: `binding_end: read at 17: the operation issued no request` |
 | the same with the assertion taken out | `binding_end: write at 18`, the stored entry ended with instance 0 where the model's names instance 3 |
-| `end_binds` without its clause on a bound instance | `binding_end: read at 6: the operation continues, modeled conflict` |
+| `events_follow` without `binds_alone` for a live attach's first instance, the clause on a bound instance that the end's write is judged by | `binding_end: read at 6: the operation continues, modeled conflict` |
 | `end_ready` without its instance clause, the assertion taken out | `binding_end: read at 3: the operation continues, modeled conflict` |
 | `events_follow` without its test of the host's live attach | `stored_record: bind at 1: proposal admitted, modeled refused` |
 
