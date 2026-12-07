@@ -192,6 +192,24 @@ fn stop_under(
     )
 }
 
+thread_local! {
+    /// How many times the stops this thread ran have waited through a child's handle.
+    static WAITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// `count_wait` records one wait through a child's handle for the calling thread.
+pub(super) fn count_wait() {
+    WAITS.set(WAITS.get() + 1);
+}
+
+/// `waits_of` runs `stop` on the calling thread and returns its result with the number of waits
+/// through a child's handle that the thread made meanwhile.
+fn waits_of<T>(stop: impl FnOnce() -> T) -> (T, usize) {
+    let before = WAITS.get();
+    let stopped = stop();
+    (stopped, WAITS.get() - before)
+}
+
 /// `readable` polls `descriptor` for input, returns `false` on timeout or any error other than
 /// `EINTR`, and returns `true` when `poll` returns 1. After `EINTR`, `readable` retries with the
 /// time left of `limit` since the call.
@@ -4543,40 +4561,28 @@ fn the_error_of_a_failed_identity_names_the_leader_and_the_kernel_the_stop_needs
 /// stored status. With an answer of gone for a child that runs, it requests zero signals and its
 /// error says that the id names no child. A failed answer counts as a held child. In the control
 /// the handle's child still runs. `stop_by_id` calls `kill` once and reaps the child after SIGKILL
-/// terminates it.
+/// terminates it. With no bound on the reap, the sender records the group's SIGKILL and sends
+/// nothing, so the leader runs until `kill`, and the stop returns with the leader reaped.
+///
+/// Each row states the waits through the handle that the stop makes with `try_wait`: one behind a
+/// stored status, zero behind an answer of gone, one ahead of the `kill` with no bound on the reap,
+/// and two or more where the stop polls for the leader's end under its bound.
 #[test]
 fn a_stop_by_the_id_sends_its_leader_nothing_where_the_handle_holds_a_status() {
-    let stop = super::GroupStop::new(WAIT, None, Some(WAIT), PAUSE);
-    let cause = refusal(libc::EMFILE);
+    let (bound, cause) = (Some(WAIT), refusal(libc::EMFILE));
     let requested = "so the stop requested SIGKILL for its group by its id";
     let unnamed = "and its id names no child of this process, so the stop sent no signal";
-    for (name, reaped, answer, did, signals, kills) in [
-        (
-            "a stored status",
-            true,
-            Ok(super::Held::Running),
-            requested,
-            1,
-            0,
-        ),
-        ("a gone answer", false, Ok(super::Held::Gone), unnamed, 0, 0),
-        (
-            "a failed answer",
-            false,
-            Err(refusal(libc::EIO)),
-            requested,
-            1,
-            1,
-        ),
-        (
-            "the control",
-            false,
-            Ok(super::Held::Running),
-            requested,
-            1,
-            1,
-        ),
-    ] {
+    let (running, gone) = (super::Held::Running, super::Held::Gone);
+    #[rustfmt::skip]
+    let rows = [
+        ("a stored status", true, Ok(running), bound, requested, 1, 0, 1..=1),
+        ("a gone answer", false, Ok(gone), bound, unnamed, 0, 0, 0..=0),
+        ("a failed answer", false, Err(refusal(libc::EIO)), bound, requested, 1, 1, 2..=usize::MAX),
+        ("the control", false, Ok(running), bound, requested, 1, 1, 2..=usize::MAX),
+        ("no bound", false, Ok(running), None, requested, 1, 1, 1..=1),
+    ];
+    for (name, reaped, answer, reap, did, signals, kills, waits) in rows {
+        let stop = super::GroupStop::new(WAIT, None, reap, PAUSE);
         let mut child = piped("read line");
         let pid = child.id();
         if reaped {
@@ -4595,12 +4601,15 @@ fn a_stop_by_the_id_sends_its_leader_nothing_where_the_handle_holds_a_status() {
             killed += 1;
             child.kill()
         };
-        let error = super::stop_by_id(&mut child, &stop, &cause, answer, &mut send, &mut kill);
+        let stopped =
+            waits_of(|| super::stop_by_id(&mut child, &stop, &cause, answer, &mut send, &mut kill));
+        let (error, waited) = stopped;
         let words = format!(
             "the leader {pid} could not be held by a process descriptor, {did}: pidfd_open: {cause}"
         );
         assert_eq!(error.to_string(), words, "{name}");
         assert_eq!((sent.len(), killed), (signals, kills), "{name}");
+        assert!(waits.contains(&waited), "{name}: {waited} waits");
         let left = (!child.pinned.reaped()).then(|| child.pinned.ended());
         let runs = (kills == 0 && !reaped).then_some(false);
         assert_eq!(left, runs, "{name}: the leader behind the stop");

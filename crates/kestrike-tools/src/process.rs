@@ -1882,6 +1882,14 @@ fn stop_opened(
     )
 }
 
+/// The stop polls by process ID through the caller's `Child` handle. Test builds count each call
+/// before polling so each test can read its thread's wait count.
+fn try_waited(child: &mut Child) -> io::Result<Option<ExitStatus>> {
+    #[cfg(test)]
+    tests::count_wait();
+    child.try_wait()
+}
+
 /// `stop_by_id` is the stop behind [`Unheld::Scarce`], by the id and through `child`, and returns
 /// the error [`unheld`] formats. `held` contains the result of `held(pid)`: [`Held::Gone`]
 /// withholds every signal and wait, and a failed answer counts as a held child. `stop_by_id` then
@@ -1903,17 +1911,17 @@ fn stop_by_id(
     }
     let group = libc::pid_t::try_from(child.id()).expect("a process id fits pid_t");
     let _ = send(group, libc::SIGKILL);
-    if matches!(child.try_wait(), Ok(None)) {
+    if matches!(try_waited(child), Ok(None)) {
         match kill(child) {
             Ok(()) => drop(match stop.reap {
                 Some(limit) => {
-                    let polls = || child.try_wait();
+                    let polls = || try_waited(child);
                     polled_while(&within(limit), stop.poll, &|| false, polls).map(drop)
                 }
                 None => child.wait().map(drop),
             }),
             Err(refused) if refused.raw_os_error() == Some(libc::ESRCH) => {}
-            Err(_) => drop(child.try_wait()),
+            Err(_) => drop(try_waited(child)),
         }
     }
     unheld(child.id(), Cleaned::Requested, error)
@@ -2034,7 +2042,7 @@ fn collected(child: &mut Child, when: Asked, ask: Ask<'_>) -> Result<GroupStoppe
     Ok(match ask(when)? {
         Held::Gone => GroupStopped::ReapedElsewhere,
         Held::Running => GroupStopped::Running,
-        Held::Ended(_) => match child.try_wait() {
+        Held::Ended(_) => match try_waited(child) {
             Ok(Some(status)) => GroupStopped::Reaped(status),
             Ok(None) => GroupStopped::ReapedElsewhere,
             Err(error) if error.raw_os_error() == Some(libc::ECHILD) => {
