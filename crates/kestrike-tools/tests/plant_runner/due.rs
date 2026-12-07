@@ -1,8 +1,8 @@
 //! These tests start `bash scripts/rust-lane.sh plants-due` in a Git checkout of their own, which
-//! holds the lane script and the files its rule loads from this tree, a crate `kestrike` with a
-//! library root and a test target's root over one module tree, and a store of two plants: one whose
-//! record names that target and one whose record names none. The rule is Python text of the lane
-//! script, so each run starts `python3`.
+//! holds the lane script and the files its rule loads from this tree, a crate `kestrike` whose
+//! library root and test target's root each include a file that declares the module `a`, and a store
+//! of two plants: one whose record names that target and one whose record names none. The rule is
+//! Python text of the lane script, so each run starts `python3`.
 
 use std::ffi::OsString;
 use std::fs;
@@ -62,7 +62,8 @@ impl Checkout {
         write(&root.join("crates/kestrike/Cargo.toml"), manifest);
         for (path, text) in [
             ("lib.rs", ROOT),
-            ("failover_unit.rs", ROOT),
+            ("failover_unit.rs", "::core::include!(\"unit.rs\");\n"),
+            ("unit.rs", "mod a;\n"),
             ("net_unit.rs", ROOT),
             ("mod.rs", "mod a;\n"),
             ("a/mod.rs", "mod serve_tests;\nmod unit_tests;\n"),
@@ -178,7 +179,15 @@ const ITEM: &str = "const _: () = ();\n";
 #[test]
 fn a_change_of_a_record_s_target_root_or_of_its_table_makes_its_plant_due() {
     let checkout = Checkout::new(MANIFEST, "failover_unit");
-    let rows: [Row; 5] = [
+    let rows: [Row; 6] = [
+        (
+            "a file the root includes drops the proof's module",
+            |checkout| write(&checkout.path("crates/kestrike/src/unit.rs"), ""),
+            due_plant(
+                "p-target",
+                "the proof's file was crates/kestrike/src/a/unit_tests.rs and is none",
+            ),
+        ),
         (
             "the root drops the shared tree",
             |checkout| write(&checkout.path(TARGET_ROOT), ""),
