@@ -4,7 +4,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::super::case_tests::{array, fields as recorded_fields, object, text};
+use super::super::case_tests::{fields as recorded_fields, object, pairs, text, texts};
 use super::super::{Case, CaseFields, Command, DISPATCH, Depth, forms, recorded_tests};
 use crate::json::Value;
 use crate::paths::tests::Scratch;
@@ -22,25 +22,9 @@ fn rows(member: &str) -> Vec<Value> {
     recorded_tests::rows(DOCUMENT, &blob, member).unwrap()
 }
 
-fn texts(v: &Value) -> Vec<String> {
-    array(v).iter().map(|v| text(v).into()).collect()
-}
-
-fn pairs(v: &Value) -> Vec<(String, String)> {
-    array(v)
-        .iter()
-        .map(|pair| {
-            let [name, value] = array(pair) else {
-                panic!("expected a pair: {pair:?}")
-            };
-            (text(name).into(), text(value).into())
-        })
-        .collect()
-}
-
 #[test]
 fn the_recorded_files_hold_the_trees_blobs() {
-    let blobs = recorded_tests::blobs(DOCUMENT).unwrap().unwrap();
+    let blobs = recorded_tests::blobs(DOCUMENT).unwrap();
     assert_eq!(
         blobs
             .iter()

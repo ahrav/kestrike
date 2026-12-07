@@ -35,9 +35,7 @@ pub(super) fn rows(document: &str, blob: &str, member: &str) -> Result<Vec<Value
     }
 }
 
-/// `blobs` returns each pair of `recorded.blobs`, a repository path and its Git object id, in document
-/// order, or `None` where the head holds no `blobs` member.
-pub(super) fn blobs(document: &str) -> Result<Option<Vec<(String, String)>>, String> {
+pub(super) fn blobs(document: &str) -> Result<Vec<(String, String)>, String> {
     let Value::Object(doc) = json::parse_unique(document).map_err(|e| e.to_string())? else {
         return Err("the recording must be an object".into());
     };
@@ -45,58 +43,73 @@ pub(super) fn blobs(document: &str) -> Result<Option<Vec<(String, String)>>, Str
         return Err("missing recorded head".into());
     };
     let Some(member) = head.get("blobs") else {
-        return Ok(None);
+        return Ok(Vec::new());
     };
     let Value::Object(member) = member else {
         return Err("recorded.blobs must be an object".into());
     };
-    let mut pairs = Vec::new();
-    for (path, id) in member.iter() {
-        let path = path
-            .to_str()
-            .filter(|path| !path.is_empty())
-            .ok_or("recorded.blobs holds a path that is no nonempty text")?;
-        match id {
-            Value::String(id)
-                if let Some(id) = id.to_str()
-                    && id.len() == 40
-                    && crate::git::is_object_id(id) =>
+    member
+        .iter()
+        .map(|(path, blob)| {
+            let Some(path) = path.to_str().filter(|p| !p.trim().is_empty()) else {
+                return Err("recorded.blobs names a path that is not nonempty text".into());
+            };
+            if let Value::String(id) = blob
+                && let Some(id) = id.to_str()
+                && id.len() == 40
+                && crate::git::is_object_id(id)
             {
-                pairs.push((path.to_owned(), id.to_owned()));
+                return Ok((path.into(), id.into()));
             }
-            _ => return Err(format!("recorded.blobs of {path} must be a Git object id")),
-        }
-    }
-    Ok(Some(pairs))
+            Err(format!("recorded.blobs.{path} must be a Git object id"))
+        })
+        .collect()
 }
 
 #[test]
-fn blobs_give_each_recorded_pair_and_none_without_the_member() {
+fn blobs_give_each_named_path_with_its_object_id_or_none_without_the_member() {
     const ID: &str = "0123456789abcdef0123456789abcdef01234567";
-    let make = |blobs: &str| format!(r#"{{"recorded":{{"blob":"{ID}"{blobs}}},"rows":[]}}"#);
-    assert_eq!(blobs(&make("")).unwrap(), None);
+    const OTHER: &str = "76543210fedcba9876543210fedcba9876543210";
+    let make = |blobs: &str| {
+        format!(
+            r#"{{"recorded":{{"commit":"{ID}","blob":"{ID}",{blobs}"python":"3.9.25","command":"record"}},"rows":[]}}"#
+        )
+    };
+    assert_eq!(blobs(&make("")).unwrap(), []);
+    let two = make(&format!(r#""blobs":{{"b.py":"{ID}","a.py":"{OTHER}"}},"#));
     assert_eq!(
-        blobs(&make(&format!(r#","blobs":{{"b":"{ID}","a":"{ID}"}}"#))).unwrap(),
-        Some(vec![("b".into(), ID.into()), ("a".into(), ID.into())])
+        blobs(&two).unwrap(),
+        [("b.py".into(), ID.into()), ("a.py".into(), OTHER.into())]
     );
-    assert_eq!(blobs(&make(r#","blobs":{}"#)).unwrap(), Some(Vec::new()));
+    let same = make(&format!(r#""blobs":{{"b.py":"{ID}","a.py":"{ID}"}},"#));
     assert_eq!(
-        blobs(&make(r#","blobs":[]"#)).unwrap_err(),
+        blobs(&same).unwrap(),
+        [("b.py".into(), ID.into()), ("a.py".into(), ID.into())]
+    );
+    assert_eq!(rows(&two, ID, "rows").unwrap(), []);
+    let refusal = |member: &str| blobs(&make(member)).unwrap_err();
+    assert_eq!(
+        refusal(r#""blobs":[],"#),
         "recorded.blobs must be an object"
     );
     assert_eq!(
-        blobs(&make(&format!(r#","blobs":{{"":"{ID}"}}"#))).unwrap_err(),
-        "recorded.blobs holds a path that is no nonempty text"
+        refusal(&format!(r#""blobs":{{" ":"{ID}"}},"#)),
+        "recorded.blobs names a path that is not nonempty text"
     );
-    for id in ["1".repeat(39), "A".repeat(40), "g".repeat(40)] {
+    for invalid in [
+        format!("\"{}\"", "1".repeat(39)),
+        format!("\"{}\"", "1".repeat(64)),
+        format!("\"{}\"", "A".repeat(40)),
+        "null".into(),
+    ] {
         assert_eq!(
-            blobs(&make(&format!(r#","blobs":{{"a":"{id}"}}"#))).unwrap_err(),
-            "recorded.blobs of a must be a Git object id"
+            refusal(&format!(r#""blobs":{{"a.py":{invalid}}},"#)),
+            "recorded.blobs.a.py must be a Git object id"
         );
     }
     assert_eq!(
-        blobs(&make(r#","blobs":{"a":null}"#)).unwrap_err(),
-        "recorded.blobs of a must be a Git object id"
+        refusal(&format!(r#""blobs":{{"a.py":"{ID}","a.py":"{ID}"}},"#)),
+        "repeated member a.py"
     );
     assert_eq!(blobs("[]").unwrap_err(), "the recording must be an object");
     assert_eq!(
