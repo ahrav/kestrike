@@ -295,6 +295,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 }
                 self.report.writes_submitted += 1;
                 self.recovery.submitted_write(&self.storage.readiness);
+                self.observe_loss();
                 Ok(())
             }
             Err(Rejected { buffer, refusal }) => {

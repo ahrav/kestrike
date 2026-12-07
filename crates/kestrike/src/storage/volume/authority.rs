@@ -869,6 +869,9 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             self.lost = true;
             self.halt_metadata();
         }
+        if !matches!(submitted, Err(Unsent::Deferred)) {
+            self.observe_loss();
+        }
         submitted.ok()
     }
 

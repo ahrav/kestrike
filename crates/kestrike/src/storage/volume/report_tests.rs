@@ -337,3 +337,104 @@ fn the_word_holds_the_state_it_decodes_in_every_reached_state() {
         }
     }
 }
+
+#[test]
+fn the_report_reads_its_two_io_figures_from_the_share_and_the_record_reads_them_zero() {
+    use super::super::recovery::IoClass;
+
+    let storage = storage_with(|_| {});
+    let buffers = arena_with(4, 5);
+    let mut dev = Device::over(&storage, &buffers, media(MEDIA));
+    let _ = dev.volume.poll_storage(1_000, &mut Vec::with_capacity(16));
+    let (share, tick) = dev.volume.recovery_io();
+    assert!(share.admit(tick, 4096, IoClass::Bulk));
+    dev.volume.refuse_recovery_io(tick);
+    let figures = dev.volume.recovery_io_peak();
+    assert!(figures.0 >= 4096 && figures.1 == 1, "{figures:?}");
+    let report = dev.volume.recovery_report();
+    assert_eq!((report.io_peak_bytes, report.io_saturated_windows), figures);
+    let record = dev.volume.recovery_record();
+    assert_eq!((record.io_peak_bytes, record.io_saturated_windows), (0, 0));
+    let zeroed = RecoveryReport {
+        io_peak_bytes: 0,
+        io_saturated_windows: 0,
+        ..report
+    };
+    assert_eq!(record, zeroed);
+    assert!(report.phase(RecoveryPhase::Initialization).start.is_some());
+}
+
+#[test]
+fn the_report_carries_each_recorded_value_in_its_own_field() {
+    use super::super::record::RecordIdentity;
+    use super::super::recovery::LoadCause;
+    use super::super::recovery::checkpoint::{Damage, SlotLoad, UnitDamage};
+    use super::super::recovery::delta::BlockHole;
+    use super::super::recovery::delta_replay::Hole;
+    use super::report::WarmReport;
+
+    let identity = RecordIdentity {
+        key: [0; 32],
+        allocation: 0,
+        session: 0,
+        version: 0,
+    };
+    let hole = Hole {
+        lsn: 0,
+        cause: BlockHole::Chunk,
+    };
+    let first = UnitDamage::Chunk { unit: 1 };
+    let mut load = SlotLoad::handed(Vec::new());
+    load.damage = Some(Damage {
+        first,
+        failed: vec![0; 1],
+        unread: vec![0; 2],
+        other: false,
+    });
+    load.suffix.damage = vec![hole; 3];
+    load.suffix.tails = vec![hole; 4];
+    load.suffix.dropped = vec![identity; 5];
+    load.suffix.unread = vec![0; 6];
+    (load.suffix.missed, load.suffix.overlong) = (7, 8);
+    (load.slot_superseded, load.slot_withheld) = (9, 10);
+    let mut recorder = Recorder::default();
+    recorder.warm_load(&load);
+    recorder.warm_converted(11);
+    recorder.warm_installed(12);
+    recorder.record_peaks((13, 14, 15));
+    recorder.record_held_units(16);
+    for (cause, cold_root) in [
+        (None, true),
+        (Some(LoadCause::Saved), false),
+        (Some(LoadCause::Limit), true),
+        (Some(LoadCause::Clock), false),
+    ] {
+        recorder.warm_caused(cause);
+        recorder.warm_rooted(cold_root);
+        let expected = RecoveryReport {
+            peak_jobs: 13,
+            peak_input_bytes: 14,
+            peak_output_bytes: 15,
+            held_units: 16,
+            warm: WarmReport {
+                failed_units: 1,
+                unread_units: 2,
+                first_damage: Some(first),
+                suffix_damage: 3,
+                suffix_tails: 4,
+                suffix_dropped: 5,
+                suffix_unread: 6,
+                suffix_missed: 7,
+                suffix_overlong: 8,
+                slot_superseded: 9,
+                slot_withheld: 10,
+                omitted: 11,
+                installed: 12,
+                cause,
+                cold_root,
+            },
+            ..RecoveryReport::default()
+        };
+        assert_eq!(recorder.report(), expected, "{cause:?} {cold_root}");
+    }
+}

@@ -600,7 +600,7 @@ when the step's test selection or the nightly pin changes.
   the runner; these runs had no swap.
   With the stamp predicate's four harnesses and the single-reach
   generation proof together, the profile holds 52 harnesses. The budget of
-  39 cuts five batches of 17, 4, 2, 13 and 16: the 48-harness cut with the
+  39 cuts five batches of 13, 8, 2, 13 and 16: the 48-harness cut with the
   four stamp harnesses in its last batch, where the ownership round-trip
   proof stays alone of its weight. At each budget from 42 to 56 one batch
   holds three proofs of weight 14, and at 40 and 41 the fourth of five

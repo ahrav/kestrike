@@ -133,13 +133,14 @@ fn successor_checks() -> Result<(), &'static str> {
     let next = successor("vol-0c");
     let mut decider = client(&store);
     let held = decider.read::<ShardRecord>(Key::Shard(shard())).unwrap();
-    decider
-        .supersede(&held, next.volume, next.host)
-        .map_err(|_| "the successor write commits")?;
+    let written = decider.supersede(&held, next.volume, next.host);
+    let (version, now) = stored(&store);
+    if commits(&store) == before || version != held.version().next().unwrap() {
+        return Err("the successor write commits");
+    }
     if pages(&store, &read) != paged {
         return Err("the successor write leaves every coverage page as it is");
     }
-    let (version, now) = stored(&store);
     if now.checkpoint.is_some() || now.cut != 0 || !now.ancestry.as_slice().is_empty() {
         return Err("the successor names no saved state");
     }
@@ -158,6 +159,9 @@ fn successor_checks() -> Result<(), &'static str> {
         .clone();
     if bytes.len() != crate::failover::records::SINGLE_REACH_LEN || commits(&store) != before + 1 {
         return Err("one write of format 4 commits");
+    }
+    if written.is_err() {
+        return Err("the writing client admits its successor write");
     }
     let store = store_of(read);
     let inner = store.clone();
