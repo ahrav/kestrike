@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 #[cfg(target_os = "linux")]
 use super::push::directory;
 use super::push::{Fixture, STUB, ZERO};
+use super::sent::tracks_an_unrelated_root;
 
 pub const CONTRACT_CHECK: &str = "validate_contract.py chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md";
 const CONTROLS: &str = "crates/campaign-supervisor/src/campaign/calibration/controls.rs";
@@ -144,6 +145,7 @@ fn a_game_day_input_push_runs_the_isolated_self_test_and_its_failure_blocks() {
         fx.clear();
         if remote == ZERO {
             fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+            tracks_an_unrelated_root(|args| fx.git(args));
         }
         let run = fx.push_with(&[(&tip, remote)], &[("cargo", 1)]);
         assert_eq!(run.code, Some(1), "{}", run.stderr);
@@ -223,6 +225,7 @@ fn a_suite_tool_input_push_runs_its_cases_and_their_failure_blocks() {
         fx.clear();
         if remote == ZERO {
             fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+            tracks_an_unrelated_root(|args| fx.git(args));
         }
         let run = fx.push_with(&[(&tip, remote)], &[("cargo", 1)]);
         assert_eq!(run.code, Some(1), "{}", run.stderr);
@@ -273,11 +276,10 @@ const TLA_CHECK_RUN: &str = "cargo test --locked --package kestrike-tools --lib 
 /// holds the module, with a base or with none, in the launcher's target directory under the checkout's
 /// top, while the checkout stands at a commit that lacks the module. Their failure fails the push, and
 /// its line in the list of failures, the push's last, holds the command and behind it what a change of
-/// the script owes. A passing run prints no such line. Each of the five other files the cases read
-/// runs the row at that tip when it alone changes. A push that changes a file under the module's
-/// directory runs the row at a tip that lacks the module's root; that push selects the links check as
-/// well, which fails on the fixture's tree without a registry. A push that changes a model, which the
-/// cases do not read, runs no row.
+/// the script owes. Each external input, including a model, selects the library cases only when the
+/// pushed tip holds the module. A push that changes a file under the module's directory runs the row
+/// at a tip that lacks the module's root; that push selects the links check as well, which fails on
+/// the fixture's tree without a registry.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_runner_script_push_runs_the_library_s_cases_and_their_failure_names_the_recording() {
@@ -310,6 +312,7 @@ fn a_runner_script_push_runs_the_library_s_cases_and_their_failure_names_the_rec
         fx.clear();
         if remote == ZERO {
             fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+            tracks_an_unrelated_root(|args| fx.git(args));
         }
         let run = fx.push_with(&[(&tip, remote)], &[("cargo", 1)]);
         assert_eq!(run.code, Some(1), "{}", run.stderr);
@@ -338,9 +341,17 @@ fn a_runner_script_push_runs_the_library_s_cases_and_their_failure_names_the_rec
     let mut parent = tip;
     for input in [
         "tla/Device.cfg",
+        "tla/Device.tla",
+        "tla/DeviceMC.tla",
         "tla/Identity.cfg",
+        "tla/Identity.tla",
+        "tla/IdentityMC.tla",
         "tla/Lifecycle.cfg",
+        "tla/Lifecycle.tla",
+        "tla/LifecycleMC.tla",
         "tla/Recovery.cfg",
+        "tla/Recovery.tla",
+        "tla/RecoveryMC.tla",
         "verification/tlc/expected.json",
     ] {
         fx.clear();
@@ -351,8 +362,9 @@ fn a_runner_script_push_runs_the_library_s_cases_and_their_failure_names_the_rec
         parent = changed;
     }
     fx.clear();
-    let model = fx.commit(&[("tla/Lifecycle.tla", "---- MODULE Lifecycle ----\n")]);
-    let run = fx.push(&[(&model, &parent)]);
+    fx.git(&["checkout", "-q", "--detach", &head]);
+    let model = fx.commit(&[("tla/Lifecycle.tla", "{}\n")]);
+    let run = fx.push(&[(&model, &head)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     assert_eq!(cargo_runs(&fx), Vec::<String>::new());
 }
@@ -544,6 +556,7 @@ fn the_hook_runs_the_host_stop_self_test_only_at_a_tip_that_holds_it() {
     assert!(!run.stderr.contains(&format!("failed: {HOST_STOP_RUN}")));
     assert_eq!(fx.ran(), [HOST_STOP_RUN]);
     fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+    tracks_an_unrelated_root(|args| fx.git(args));
     fx.clear();
     assert_eq!(fx.push(&[(&head, ZERO)]).code, Some(0));
     assert!(
@@ -604,6 +617,7 @@ fn a_new_branch_without_origin_main_runs_the_contract_checks_its_tip_holds() {
         expected.extend(every.iter().chain(&checks).map(|line| (*line).to_owned()));
     }
     fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+    tracks_an_unrelated_root(|args| fx.git(args));
     let run = fx.push(&[(&tips[0], ZERO), (&tips[1], ZERO), (&tips[2], ZERO)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     assert_eq!(fx.ran(), expected);

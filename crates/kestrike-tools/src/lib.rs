@@ -58,6 +58,7 @@ mod process_support;
 pub mod production_text;
 pub mod python;
 pub mod qualified_envelope;
+pub mod quint_check;
 #[cfg(target_os = "linux")]
 pub mod readiness;
 #[cfg(target_os = "linux")]
@@ -70,6 +71,8 @@ pub mod rust_text;
 pub mod rust_tokens;
 #[cfg(target_os = "linux")]
 pub mod scan_barriers;
+#[cfg(target_os = "linux")]
+pub mod scan_tag_compare;
 pub mod selector;
 pub mod shell;
 #[cfg(target_os = "linux")]
@@ -82,4 +85,5 @@ pub mod test_run;
 pub mod text;
 pub mod tla_check;
 pub mod tools;
+pub mod verify_receipts;
 pub mod verus;

@@ -6,6 +6,7 @@ use kestrike_tools::text::Text;
 use super::lines::{fixture, line};
 use super::push::{Fixture, STUB, ZERO, executable, fresh, top, which};
 use super::repository::{child, id};
+use super::sent::tracks_an_unrelated_root;
 
 pub(super) const SCRIPT: &str = "scripts/verify-receipts.py";
 const SELECTION: [&str; 2] = ["test-select-tests.py", "verify-receipts.py admit"];
@@ -166,6 +167,7 @@ fn admit_names_no_base_without_origin_main_a_shared_history_or_a_script_that_tak
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     assert_eq!(fx.ran(), SELECTION);
     fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+    tracks_an_unrelated_root(|args| fx.git(args));
     fx.clear();
     let run = fx.push(&[(&first, &untaught)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
@@ -372,7 +374,7 @@ fn a_line_that_read_a_base_and_fails_at_its_last_read_leaves_the_plan_as_it_was(
             matches!(&error, Failure::Git(_))
                 && error
                     .to_string()
-                    .starts_with("git rev-list --full-history "),
+                    .starts_with(&format!("git rev-list {head} --not ")),
             "{error}"
         );
         assert_eq!(format!("{plan:?}"), before);
@@ -395,10 +397,12 @@ fn a_line_that_read_a_base_and_fails_at_its_last_read_leaves_the_plan_as_it_was(
     let flag = wrapper.join("refuse");
     executable(
         &wrapper.join("git"),
-        &format!(
-            "#!/bin/sh\ncase \" $* \" in *' rev-list '*) if [ -e '{}' ]; then {REFUSED}; fi;; esac\nexec '{}' \"$@\"\n",
-            flag.display(),
-            which("git").display()
+        &crate::scratch_support::delegating(
+            true,
+            &format!(
+                "case \"$*\" in \"rev-list {head} --not \"*) if [ -e \"$ROW_FLAG\" ]; then {REFUSED}; fi;; esac"
+            ),
+            "REAL_GIT",
         ),
     );
     let mut path = wrapper.clone().into_os_string();
@@ -416,7 +420,10 @@ fn a_line_that_read_a_base_and_fails_at_its_last_read_leaves_the_plan_as_it_was(
             ("HEAD", &head),
             ("FLAG", &flag.to_string_lossy()),
         ],
-        &[("PATH", path.as_os_str())],
+        &[
+            ("PATH", path.as_os_str()),
+            ("REAL_GIT", which("git").as_os_str()),
+        ],
     );
 }
 
