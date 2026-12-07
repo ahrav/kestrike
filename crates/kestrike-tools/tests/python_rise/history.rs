@@ -30,17 +30,24 @@ fn environ(repo: &Repo) -> Environ {
     environ
 }
 
-/// `judged` reads the range from `base` to `head` in `repo` and returns the verdict, or the
-/// refusal's text.
-pub fn judged(repo: &Repo, base: &str, head: &str) -> Result<Range, String> {
-    read(&environ(repo), OsStr::new(base), OsStr::new(head)).map_err(|refusal| refusal.to_string())
+/// `read_in` reads the range from `base` to `head` with every Git child started in `environ`,
+/// and returns the verdict, or the refusal's text.
+pub fn read_in(environ: &Environ, base: &str, head: &str) -> Result<Range, String> {
+    read(environ, OsStr::new(base), OsStr::new(head)).map_err(|refusal| refusal.to_string())
 }
 
-/// `faults` is [`judged`] for a range that has a verdict: the fault lines alone.
+/// `judged` is [`read_in`] for the repository `repo`.
+pub fn judged(repo: &Repo, base: &str, head: &str) -> Result<Range, String> {
+    read_in(&environ(repo), base, head)
+}
+
+/// `faults` gives the fault lines of the range in `repo`, or the one line `refused: ` and the
+/// refusal's text, so a case that compares the lines fails at its own assertion on a refusal.
 pub fn faults(repo: &Repo, base: &str, head: &str) -> Vec<String> {
-    judged(repo, base, head)
-        .expect("the range has a verdict")
-        .faults
+    match judged(repo, base, head) {
+        Ok(read) => read.faults,
+        Err(refusal) => vec![format!("refused: {refusal}")],
+    }
 }
 
 /// `started` runs the tool with `args` in the repository's directory and environment.
@@ -73,7 +80,7 @@ done
 exec git "$@"
 "#;
 
-/// `stood_in` is the environment of [`judged`] with the stand-in `git` ahead of every other:
+/// `stood_in` is the environment of [`judged`] for [`read_in`], with the stand-in `git` ahead of every other:
 /// a Git child whose command line holds `word` answers `reply` on standard output and `error`
 /// on standard error and exits with `exit`. The stand-in's files stand in a directory the call
 /// makes under the repository's scratch directory, and a writer child holds the script's one
@@ -98,11 +105,4 @@ pub fn stood_in(repo: &Repo, word: &str, reply: &[u8], error: &str, exit: u8) ->
         kestrike_tools::environ::set(&mut environ, name, value);
     }
     environ
-}
-
-/// `refused` reads the range from `base` to `head` in `environ` and returns the refusal's text.
-pub fn refused(environ: &Environ, base: &str, head: &str) -> String {
-    read(environ, OsStr::new(base), OsStr::new(head))
-        .expect_err("the range is refused")
-        .to_string()
 }

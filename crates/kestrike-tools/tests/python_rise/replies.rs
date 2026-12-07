@@ -1,7 +1,7 @@
 //! A reply of Git that has another form than the read takes, or a Git child that fails, refuses
 //! the range. Each row puts a stand-in in the place of `git` for one command of the read.
 
-use super::history::{judged, refused, row, stood_in};
+use super::history::{judged, read_in, row, stood_in};
 use crate::scan_research_artifacts::Repo;
 
 const NEW: &str = "scripts/new.py";
@@ -39,8 +39,10 @@ fn a_listing_of_entries_of_another_form_is_refused() {
     ] {
         let environ = stood_in(&repo, "--raw", reply.as_bytes(), "", 0);
         assert_eq!(
-            refused(&environ, &base, &head),
-            format!("git diff-tree --raw {base} {head}: a record has another form"),
+            read_in(&environ, &base, &head),
+            Err(format!(
+                "git diff-tree --raw {base} {head}: a record has another form"
+            )),
             "{reply:?}"
         );
     }
@@ -66,8 +68,10 @@ fn a_count_of_lines_of_another_form_is_refused() {
     ] {
         let environ = stood_in(&repo, "--numstat", reply.as_bytes(), "", 0);
         assert_eq!(
-            refused(&environ, &base, &head),
-            format!("git diff-tree --numstat {base} {head}: a record has another form"),
+            read_in(&environ, &base, &head),
+            Err(format!(
+                "git diff-tree --numstat {base} {head}: a record has another form"
+            )),
             "{reply:?}"
         );
     }
@@ -86,16 +90,20 @@ fn a_first_parent_listing_or_a_commit_s_name_of_another_form_is_refused() {
     ] {
         let environ = stood_in(&repo, "rev-list", reply.as_bytes(), "", 0);
         assert_eq!(
-            refused(&environ, &base, &head),
-            format!("git rev-list --first-parent --parents {head}: a line has another form"),
+            read_in(&environ, &base, &head),
+            Err(format!(
+                "git rev-list --first-parent --parents {head}: a line has another form"
+            )),
             "{reply:?}"
         );
     }
     for reply in [String::new(), format!("{head}\n")] {
         let environ = stood_in(&repo, "rev-list", reply.as_bytes(), "", 0);
         assert_eq!(
-            refused(&environ, &base, &head),
-            format!("the base {base} is not on the first-parent line of the head {head}"),
+            read_in(&environ, &base, &head),
+            Err(format!(
+                "the base {base} is not on the first-parent line of the head {head}"
+            )),
             "a listing that ends ahead of the base: {reply:?}"
         );
     }
@@ -109,8 +117,8 @@ fn a_first_parent_listing_or_a_commit_s_name_of_another_form_is_refused() {
     ] {
         let environ = stood_in(&repo, "rev-parse", reply.as_bytes(), "", 0);
         assert_eq!(
-            refused(&environ, "main~1", "main"),
-            "--base 'main~1' names no single commit",
+            read_in(&environ, "main~1", "main"),
+            Err("--base 'main~1' names no single commit".to_owned()),
             "{reply:?}"
         );
     }
@@ -128,11 +136,11 @@ fn a_blob_git_does_not_read_and_a_git_child_that_fails_are_refused() {
     for reply in [missing, tree] {
         let environ = stood_in(&repo, "cat-file", reply.as_bytes(), "", 0);
         assert_eq!(
-            refused(&environ, &base, &head),
-            format!(
+            read_in(&environ, &base, &head),
+            Err(format!(
                 "git cat-file --batch: {} or {} is no blob Git reads",
                 ids[0], ids[1]
-            ),
+            )),
             "{reply:?}"
         );
     }
@@ -156,7 +164,7 @@ fn a_blob_git_does_not_read_and_a_git_child_that_fails_are_refused() {
         ("cat-file", "cat-file --batch".to_owned()),
     ] {
         let environ = stood_in(&repo, word, b"", "fatal: no\nobject\n", 3);
-        let refusal = refused(&environ, &base, &head);
+        let refusal = read_in(&environ, &base, &head).expect_err("the Git child fails");
         assert!(
             refusal.starts_with(&format!("git {command}"))
                 && refusal.ends_with(": fatal: no\nobject"),
