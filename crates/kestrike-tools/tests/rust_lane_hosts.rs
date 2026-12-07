@@ -94,8 +94,9 @@ fn word(path: &Path) -> String {
 
 /// `lane_copy` makes `root` and `root/scripts` and writes `root/scripts/rust-lane.sh`: the
 /// checkout's lane script with every occurrence of each pair's first text replaced by its second,
-/// pair by pair. It panics where a pair's first text occurs nowhere in the script as the earlier
-/// pairs left it, before it makes `root`, and where `root` exists.
+/// pair by pair. Each replacement must be valid in every context where it appears, a comment and a
+/// quoted message included. It panics where a pair's first text occurs nowhere in the script as
+/// the earlier pairs left it, before it makes `root`, and where `root` exists.
 pub(crate) fn lane_copy(root: &Path, swaps: &[(&str, &str)]) {
     let source = top().join(SCRIPT);
     let mut script =
