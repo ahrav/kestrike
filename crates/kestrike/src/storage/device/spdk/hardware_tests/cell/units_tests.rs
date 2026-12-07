@@ -1294,6 +1294,40 @@ fn stop_exit_answers_from_the_open_records_it_read() {
         "an open record removed behind the first listing, at the ready record's read of another"
     );
 
+    for (removed, read) in [
+        (false, Ok(1)),
+        (
+            true,
+            Err("cell-tenure.1 was listed and its read found no record".to_owned()),
+        ),
+    ] {
+        let scratch = Scratch::new();
+        let (dir, base) = (scratch.path(), super::exercise_tests::base(scratch.path()));
+        let start = start_record(&base, 1, "boot", (5, None, None), true);
+        publish(dir, "start", 1, &start);
+        publish(dir, "tenure", 1, &tenure_record(&base, 1));
+        publish(
+            dir,
+            "open",
+            1,
+            &open_record(&base, 1, &record(Opened::Cold)),
+        );
+        let mut reads = 0;
+        let mut gone = |dir: &Path, ordinal: u64, base: &super::inputs::Base| {
+            reads += 1;
+            if removed {
+                std::fs::remove_file(dir.join(record_name("tenure", ordinal))).unwrap();
+            }
+            super::exercise::entered(dir, ordinal, base)
+        };
+        let stop = super::units::stop_exit_with(dir, &base, false, (&mut opening, &mut gone));
+        assert_eq!(
+            (stop, reads),
+            (read, 1),
+            "a listed tenure record removed ahead of its read: {removed}"
+        );
+    }
+
     for (valid, torn) in [(1, 2), (2, 1)] {
         for valid_first in [true, false] {
             let scratch = Scratch::new();
