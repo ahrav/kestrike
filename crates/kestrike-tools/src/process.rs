@@ -1484,6 +1484,10 @@ enum Unheld {
     Refused(io::Error),
 }
 
+/// The flag word of `pidfd_open` and of `pidfd_send_signal`, at the width of one word of the C
+/// library's variadic `syscall`.
+const NO_FLAGS: libc::c_long = 0;
+
 /// `pidfd` opens a close-on-exec process descriptor on `pid` with `pidfd_open`.
 ///
 /// # Errors
@@ -1492,8 +1496,9 @@ enum Unheld {
 fn pidfd(pid: u32) -> io::Result<OwnedFd> {
     let id = libc::pid_t::try_from(pid).expect("a process id fits pid_t");
     // SAFETY: `pidfd_open` takes a process id and a flag word by value and touches no memory of the
-    // caller.
-    let opened = unsafe { libc::syscall(libc::SYS_pidfd_open, id, 0) };
+    // caller. Each of the two is passed as a `c_long`, the width at which the C library's `syscall`
+    // reads a variadic word.
+    let opened = unsafe { libc::syscall(libc::SYS_pidfd_open, libc::c_long::from(id), NO_FLAGS) };
     if opened < 0 {
         return Err(io::Error::last_os_error());
     }
@@ -1592,14 +1597,15 @@ impl Identity {
         };
         // SAFETY: `pidfd_send_signal` takes the descriptor, the signal and the flag word by value and
         // a null `siginfo_t` pointer, which it reads as absent. `descriptor` stays open across the
-        // call.
+        // call. Each of the three integers is passed as a `c_long`, the width at which the C
+        // library's `syscall` reads a variadic word, beside the pointer, which has that width.
         let sent = unsafe {
             libc::syscall(
                 libc::SYS_pidfd_send_signal,
-                descriptor.as_raw_fd(),
-                libc::SIGKILL,
+                libc::c_long::from(descriptor.as_raw_fd()),
+                libc::c_long::from(libc::SIGKILL),
                 std::ptr::null::<libc::siginfo_t>(),
-                0,
+                NO_FLAGS,
             )
         };
         if sent == 0 {
