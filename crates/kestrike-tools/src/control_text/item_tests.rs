@@ -135,10 +135,14 @@ fn declares(top: &Path, id: &str, package: &str) -> bool {
         .iter()
         .any(|s| {
             direct_items(&s.text, name).iter().any(|item| {
-                item.lines()
-                    .map(|l| l.trim_start_matches([' ', '\t']))
-                    .take_while(|l| l.starts_with("#[") && l.ends_with(']'))
-                    .any(|l| l == "#[test]")
+                headers(item, item, name)
+                    .first()
+                    .is_some_and(|h| h.start == 0)
+                    && item
+                        .split('\n')
+                        .map(|l| l.trim_start_matches([' ', '\t']))
+                        .take_while(|l| l.starts_with("#[") && l.ends_with(']'))
+                        .any(|l| l == "#[test]")
             })
         })
 }
@@ -153,6 +157,25 @@ fn check_tree(tree: &Value, shared: &[Value]) {
         )
     });
     plant(&top.0, files);
+    if let Some(cases) = object(tree).get("first_scopes") {
+        for row in array(cases) {
+            let [id, package, first, left] = array(row) else {
+                panic!("bad first scope row")
+            };
+            let id = string(id);
+            let scopes = module_scopes(&top.0, id, string(package).as_ref()).unwrap();
+            let (body, suffix) = match scopes.first() {
+                Some(s) => (s.text.as_str(), Vec::new()),
+                None => ("", id.split("::").take(id.matches("::").count()).collect()),
+            };
+            assert_eq!(body, string(first), "{row:?}");
+            assert_eq!(
+                suffix,
+                array(left).iter().map(string).collect::<Vec<_>>(),
+                "{row:?}"
+            );
+        }
+    }
     for row in array(field(tree, "rows")) {
         let [id, package, same, rest @ ..] = array(row) else {
             panic!("bad control row")
@@ -195,7 +218,7 @@ fn check_tree(tree: &Value, shared: &[Value]) {
             };
             assert_eq!(fault.error().kind(), kind);
         }
-        if object(tree).get("shared").is_some() {
+        if object(tree).get("shared").is_some() || string(field(tree, "tree")) == "raw-headers" {
             assert_eq!(
                 rest,
                 [Value::Bool(declares(&top.0, id, package))],
@@ -212,7 +235,7 @@ fn a_test_id_selects_the_recorded_item_or_walk_fault() {
     let d = doc();
     let shared = json::parse_unique(include_str!("recorded.json")).unwrap();
     let trees = array(field(&d, "trees"));
-    assert_eq!(trees.len(), 6);
+    assert_eq!(trees.len(), 7);
     for tree in trees {
         check_tree(tree, array(field(&shared, "trees")));
     }
@@ -280,7 +303,7 @@ fn recorded_item_rows_bind_the_definitions_they_exercise() {
     assert_eq!(string(field(header, "script")), path);
     let source = fs::read_to_string(checkout().join(path)).unwrap();
     let digests = object(field(header, "functions"));
-    assert_eq!(digests.len(), 24);
+    assert_eq!(digests.len(), 25);
     for (name, digest) in digests.iter() {
         let prefix = format!("def {name}(");
         let mut matches = source
