@@ -1,10 +1,5 @@
 //! [`run`] parses the Verus judge's arguments before any file read, and every command parses the same
-//! options. A help request writes its help text and returns 0, and a usage fault writes its refusal and
-//! returns 2. A command writes its output once, after its reads and checks: at exit 0 nothing reaches
-//! standard error, and a refusal is one line `judge-verus: <words>` on standard error with exit 2. A
-//! declaration nested past the reader's bound is one line `judge-verus: <statement>` with exit 1. A
-//! write to standard output that fails or makes no progress, and a failed write to standard error,
-//! cause [`run`] to return 120.
+//! options. A command writes its output once, after its reads and checks.
 
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
@@ -38,13 +33,18 @@ const HELP: &str = concat!(
     "  --revision REVISION\n",
 );
 
+/// The help row of [`ARGUMENTS`], which [`word_at`] also reads alone to tell a help option from the
+/// options that take a value.
+const HELP_ROW: Opt = Opt {
+    names: &["-h", "--help"],
+    kind: Kind::Help,
+};
+const HELP_ONLY: [Opt; 1] = [HELP_ROW];
+
 /// [`word_at`] expects one value for each of `--verus`, `--evidence` and `--revision`; the `command`
 /// row is positional.
 const ARGUMENTS: [Opt; 5] = [
-    Opt {
-        names: &["-h", "--help"],
-        kind: Kind::Help,
-    },
+    HELP_ROW,
     Opt {
         names: &["command"],
         kind: Kind::Positional,
@@ -70,13 +70,24 @@ fn usage(help: &str) -> &str {
 
 /// `run` parses `args`, the arguments behind the program's name, and runs the command with the
 /// process's standard output, standard error and environment. The declaration is
-/// `verification/verus/expected.json` under `top`. `run` returns the command's exit.
+/// `verification/verus/expected.json` under `top`. `run` returns:
 ///
-/// A write of a standard stream past the soft file size limit returns `EFBIG` where the process
-/// catches SIGXFSZ with the handler of [`crate::stream::catch_file_size_signal`], and `run` returns
-/// 120; under SIGXFSZ's default action that write ends the process. A write to a standard-stream
-/// descriptor that is closed when the write runs is discarded, and `run` then returns the command's
-/// exit.
+/// - 0 with the help text or the declared command on standard output and nothing on standard error;
+/// - 2 with a usage fault, or with the one line `judge-verus: <words>` of a refused declaration, on
+///   standard error;
+/// - 1 with one line `judge-verus: <statement>` on standard error for an [`Error`] of the reader other
+///   than a refusal, as for a declaration nested past the reader's bound;
+/// - 120 where a write to standard output returns an error or makes no progress, or a write to
+///   standard error returns an error. `run` writes the error of a failed write to standard output to
+///   standard error, and the result of that write leaves the exit at 120.
+///
+/// A write to a pipe that has no reader returns `EPIPE`, and `run` returns 120, where the process
+/// ignores SIGPIPE or catches it with a handler that returns; under SIGPIPE's default action that
+/// write ends the process. A write of a standard stream past the soft file size limit returns `EFBIG`
+/// where the process catches SIGXFSZ with the handler of [`crate::stream::catch_file_size_signal`], and
+/// `run` returns 120; under SIGXFSZ's default action that write ends the process. Where a
+/// standard-stream descriptor is closed at the write, `run` discards the write and returns the
+/// command's exit.
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
     let (stdout, stderr) = (io::stdout(), io::stderr());
     let environ: Environ = std::env::vars_os().collect();
@@ -117,11 +128,12 @@ pub(crate) fn command(
 /// `parse` checks, in order, for an unknown command found by [`word_at`] where every argument ahead of
 /// the first `--` reads, help or a reader fault, an unknown parsed command and leftover arguments.
 fn parse(reader: &Reader, args: &[OsString]) -> Parsed {
-    let classified = args
-        .iter()
-        .take_while(|arg| *arg != "--")
-        .all(|arg| reader.reads(arg).is_ok());
-    if let Some(word) = word_at(reader, args).filter(|word| classified && !known(word)) {
+    let classified = || {
+        args.iter()
+            .take_while(|arg| *arg != "--")
+            .all(|arg| reader.reads(arg).is_ok())
+    };
+    if let Some(word) = word_at(reader, args).filter(|word| !known(word) && classified()) {
         return reader.refuse(choice(word));
     }
     let (values, extras) = match reader.parse_known(args) {
@@ -144,18 +156,15 @@ fn parse(reader: &Reader, args: &[OsString]) -> Parsed {
 /// argument the reader refuses, and at an option or an unknown option where an option ahead of it
 /// still waits for its value.
 fn word_at<'a>(reader: &Reader, args: &'a [OsString]) -> Option<&'a OsStr> {
+    let help = Reader::new(TOOL, "", "", Prefixes::Select, &HELP_ONLY);
     let mut taking = false;
     for arg in args {
-        let name = arg
-            .as_bytes()
-            .split(|&byte| byte == b'=')
-            .next()
-            .unwrap_or_default();
-        let helps = name.starts_with(b"-h") || b"--help".starts_with(name);
         match reader.reads(arg) {
             Ok(Reads::Value) if taking => taking = false,
             Ok(Reads::Value) => return Some(arg),
-            Ok(Reads::Option) if !taking && !helps => taking = name.len() == arg.len(),
+            Ok(Reads::Option) if !taking && help.reads(arg) != Ok(Reads::Option) => {
+                taking = !arg.as_bytes().contains(&b'=');
+            }
             Ok(Reads::Unknown) if !taking => {}
             _ => return None,
         }
