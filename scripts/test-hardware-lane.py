@@ -22,6 +22,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import time
 import types
 import unittest
@@ -230,6 +231,10 @@ CARGO = textwrap.dedent('''\
         sys.exit(0)
     with (state / "builds.txt").open("a") as out:
         out.write(" ".join(sys.argv[1:]) + "\\n")
+    # A test that made `build.gate` a FIFO and never writes to it holds the build here, behind the record above,
+    # until a signal ends the build.
+    if (state / "build.gate").exists():
+        (state / "build.gate").read_text()
     print(json.dumps({"reason": "compiler-artifact", "target": {"name": "kestrike", "kind": ["lib"]},
                       "profile": {"test": True}, "executable": str(state / "kestrike-fake")}))
 ''')
@@ -3866,22 +3871,48 @@ class Lane(unittest.TestCase):
         self.assertNotEqual(process.returncode, 0, err)
         self.assertEqual(leftovers, [], "no supervisor or case of the episode outlives the sweep")
 
-    def test_a_sweep_that_fails_while_a_started_role_holds_custody_still_reports_held(self):
-        """The roles' own exits decide custody: a sweep whose second spawn fails while its owner is left held
-        exits 4 and names the held role, rather than 2 for its own failure."""
+    @staticmethod
+    def catches(pid, signum):
+        """Whether the kernel reports a handler of `signum` in the process: the signal's bit of `SigCgt` in its
+        status."""
+        caught = int(Path(f"/proc/{pid}/status").read_text().split("SigCgt:")[1].split()[0], 16)
+        return bool(caught >> signum - 1 & 1)
+
+    def failed_sweep(self, reached, interpreter=None):
+        """Runs a sweep of the host pair in this process whose second spawn, the client's, fails, and returns the
+        sweep's exit status, its output and the owner's supervisor as the sweep started and collected it.
+
+        The sweep answers the failed spawn with a SIGTERM to the supervisor it started, and what it reports then
+        follows from where that signal finds the supervisor: ahead of its handler, behind its handler and ahead of
+        its case, or behind its case's start. The spawn fails only once `reached(owner)` is true, so the caller's
+        event, read from records and from the kernel, decides the order, and the host's load decides none. The
+        wait looks every 0.01 s and fails once the supervisor ended without the event or `HANG` seconds passed.
+        Ahead of its case's start the caller holds the supervisor, or its build, at a FIFO nothing writes to: only
+        the sweep's stop ends it there, and the sweep waits for it without a bound. Behind its case's start the
+        case's deadline ends it as well. A watchdog kills a supervisor that still runs `HANG` seconds behind the
+        event, in each order: the sweep then collects one dead by SIGKILL, and the caller's assertion on the two
+        exit statuses fails.
+        With `interpreter`, the supervisor starts through that program in place of `sys.executable`."""
         lane = lane_module()
-        spawned, popen = [], lane.subprocess.Popen
+        spawns, popen = [], lane.subprocess.Popen
+        watchdog = threading.Timer(HANG, lambda: spawns[0].kill())
 
-        def second_spawn_fails(*args, **kwargs):
-            spawned.append(args)
-            if len(spawned) == 2:
+        def spawn(argv, **kwargs):
+            if spawns:
+                spawns.append(None)
+                limit = time.monotonic() + HANG
+                while not reached(spawns[0]):
+                    self.assertIsNone(spawns[0].poll(), "the owner's supervisor ended ahead of the event")
+                    self.assertLess(time.monotonic(), limit, "the event never stood")
+                    time.sleep(0.01)
+                watchdog.start()
                 raise OSError(11, "no process slots")
-            return popen(*args, **kwargs)
+            spawns.append(popen([interpreter or argv[0], *argv[1:]], **kwargs))
+            return spawns[0]
 
-        self.plan({OWNER: {"outcome": "hang"}})
         self.env.update(KESTRIKE_HARDWARE_ROLES="host-pair/owner host-pair/client", KESTRIKE_EPISODE="held-sweep",
                         KESTRIKE_HARDWARE_OBSERVER=str(self.state / "observer"))
-        lane.subprocess.Popen = second_spawn_fails
+        lane.subprocess.Popen = spawn
         handlers = {signum: signal.getsignal(signum) for signum in (signal.SIGTERM, signal.SIGINT)}
         environment, cwd = dict(os.environ), os.getcwd()
         os.environ.update(self.env)
@@ -3891,19 +3922,104 @@ class Lane(unittest.TestCase):
                 code = lane.main(["sweep", "--manifest", str(self.write_manifest()), "--cargo", str(self.state / "cargo"),
                                   "--artifacts", str(self.state / "artifacts"), "--custody", str(self.state / "custody")])
         finally:
+            watchdog.cancel()
             lane.subprocess.Popen = popen
             os.chdir(cwd)
             os.environ.clear()
             os.environ.update(environment)
             for signum, handler in handlers.items():
                 signal.signal(signum, handler)
-            self.kill_held()
-        self.assertEqual(len(spawned), 2, "the owner spawned, the client's spawn failed")
-        self.assertEqual(code, 4, out.getvalue())
-        # The SIGTERM may reach the owner's supervisor before its handler is installed: custody is then unknown.
-        self.assertRegex(out.getvalue(),
-                         r"custody stays with \['host-pair/owner \(custody (held|unknown; its supervisor died by signal 15)\)'\]")
+            # A wait that failed left the supervisor uncollected. This test holds it and ends it by its process ID.
+            if spawns and not spawns[0].stdout.closed:
+                spawns[0].kill()
+                spawns[0].communicate()
+        self.assertEqual(len(spawns), 2, "the owner spawned, the client's spawn failed")
         self.assertIn("no process slots", out.getvalue())
+        return code, out.getvalue(), spawns[0]
+
+    def custody_markers(self):
+        """Each marker under this test's custody directory by its file name."""
+        return {marker.name: json.loads(marker.read_text()) for marker in (self.state / "custody").glob("*.json")}
+
+    def test_a_sweep_that_fails_ahead_of_a_started_supervisor_s_handler_reports_its_custody_unknown(self):
+        """A supervisor the sweep's SIGTERM ends ahead of its handler reports nothing of its case: the sweep exits
+        4, names the role's custody unknown and leaves the marker with no group that holds the host.
+
+        The owner's supervisor starts through a stand-in that leaves its process ID on record and then waits for a
+        line from a FIFO nothing writes to, where the interpreter would start. The spawn fails once that record
+        names the supervisor and the kernel reports no handler of SIGTERM in it."""
+        record, stand_in = self.state / "supervisor.waiting", self.state / "python3"
+        os.mkfifo(self.state / "supervisor.gate")
+        stand_in.write_text(f'#!/bin/sh\necho "$$" > "{record}.writing"\nmv "{record}.writing" "{record}"\n'
+                            f'read line < "{self.state}/supervisor.gate"\n')
+        stand_in.chmod(0o755)
+
+        def waits_ahead_of_its_handler(owner):
+            if not record.exists():
+                return False
+            self.assertEqual(int(record.read_text()), owner.pid, "the stand-in is the supervisor the sweep started")
+            self.assertFalse(self.catches(owner.pid, signal.SIGTERM), "the waiting supervisor handles no SIGTERM")
+            return True
+
+        code, out, owner = self.failed_sweep(waits_ahead_of_its_handler, interpreter=str(stand_in))
+        self.assertEqual((code, owner.returncode), (4, -signal.SIGTERM), out)
+        self.assertIn("custody stays with ['host-pair/owner (custody unknown; its supervisor died by signal 15)']", out)
+        markers = self.custody_markers()
+        self.assertEqual(list(markers), [f"supervisor-{owner.pid}.json"])
+        marker = markers[f"supervisor-{owner.pid}.json"]
+        self.assertEqual((marker["pgid"], marker["role"], marker["custody"]),
+                         (None, "owner", "unknown; its supervisor died by signal 15"), marker)
+
+    def test_a_sweep_that_fails_ahead_of_a_started_role_s_case_exits_for_its_own_failure(self):
+        """A supervisor that takes the sweep's SIGTERM behind its handler and ahead of its case reports the
+        interruption and starts no case. No group holds custody then: the sweep exits 2 for its own failure, names
+        no custody and leaves no marker.
+
+        The fake cargo holds the supervisor's build at a gate, behind its record of the build, and no case starts
+        behind a build that has not ended. The spawn fails once that record stands and the kernel reports the
+        supervisor's handler of SIGTERM."""
+        os.mkfifo(self.state / "build.gate")
+        self.plan({OWNER: {"outcome": "hang"}})
+
+        def builds_behind_its_handler(owner):
+            if not (self.state / "builds.txt").exists():
+                return False
+            self.assertTrue(self.catches(owner.pid, signal.SIGTERM), "the lane installs its handler ahead of the build")
+            return True
+
+        code, out, owner = self.failed_sweep(builds_behind_its_handler)
+        self.assertEqual((code, owner.returncode), (2, 5), out)
+        # The role's report and the sweep's refusal are the output's last two lines: the sweep names no custody.
+        self.assertTrue(out.endswith(
+            "\nhost-pair/owner: not credited: interrupted by signal 15\n"
+            "rejected input: profile host-pair failed while its roles started or reported ([Errno 11] no process slots); "
+            "its 1 started roles were stopped and collected\n"), out)
+        self.assertEqual(self.custody_markers(), {}, "no marker holds the host")
+        self.assertFalse((self.state / "runs.txt").exists(), "no case started")
+
+    def test_a_sweep_that_fails_while_a_started_role_holds_custody_still_reports_held(self):
+        """The roles' own exits decide custody: a sweep whose second spawn fails once its owner's case runs exits
+        4 and names the held role, rather than 2 for its own failure.
+
+        The spawn fails once the fake's record of its helper stands. The case started then, and the helper ignores
+        SIGTERM, so the close the supervisor makes on the sweep's SIGTERM leaves a member for it to hold. The
+        observer log's `start` event would not order the two: the supervisor appends it ahead of the spawn and
+        looks for the signal again in between. The case's deadline is `HANG`, so the signal closes the case at
+        any load that lets the helper's record stand inside it."""
+        self.manifest["profiles"]["host-pair"]["roles"]["owner"]["cases"][0]["deadline"] = HANG
+        self.plan({OWNER: {"outcome": "hang"}})
+        helper = self.state / f"{OWNER}.grandchild"
+        code, out, owner = self.failed_sweep(lambda _: helper.exists())
+        self.assertEqual((code, owner.returncode), (4, 4), out)
+        self.assertIn("custody stays with ['host-pair/owner (custody held)']", out)
+        self.assertIn(f"\nhost-pair/owner: not credited: {OWNER} stopped by lane signal 15; its output is cut off\n", out)
+        group = os.getpgid(int(helper.read_text()))
+        markers = self.custody_markers()
+        self.assertEqual(list(markers), [f"{group}.json"])
+        marker = markers[f"{group}.json"]
+        self.assertEqual((marker["pgid"], marker["role"], marker["custody"]),
+                         (group, "owner", f"held: process group {group} stopped until an operator contains it"), marker)
+        self.assertEqual(state(int(helper.read_text())), "T", "the held helper stays stopped, not freed")
 
     def test_the_sweep_waits_for_every_started_role_when_a_report_fails_during_collection(self):
         """A role already collected is reaped once; the roles after it are still waited for."""
