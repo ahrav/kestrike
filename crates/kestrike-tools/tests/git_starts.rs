@@ -56,7 +56,7 @@ const MAKERS: [(&str, &str); 29] = [
     ("src/tools/weaken_orderings/runner.rs", "new"),
     // These name their program by a path: one `host_stop::find` selected, the test executable's
     // own, or a fixed one.
-    ("src/fis_controller/judge.rs", "judge"),
+    ("src/hardware_host/registry.rs", "registry_rows_under"),
     ("src/host_stop/launch.rs", "command"),
     (
         "src/restart/guard.rs",
