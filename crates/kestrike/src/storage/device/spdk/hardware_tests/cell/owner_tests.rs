@@ -6605,24 +6605,20 @@ fn a_grant_that_fits_four_commands_and_not_the_shape_s_depth_is_refused_ahead_of
         record: Some(super::shape::Record::parse(deep.as_bytes()).unwrap()),
         ..shape()
     };
-    let cases = [
-        (&deep, None, 8),
-        (&shape(), Some(4), 4),
-        (&shape(), Some(7), 7),
-    ];
-    for (shaped, grant, granted) in cases {
+    let cases = [(&deep, 16, 8), (&shape(), 8, 4), (&shape(), 8, 7)];
+    for (shaped, depth, grant) in cases {
         let scratch = Scratch::new();
         let arena = shaped.arena(TestPlatform::heap(4096));
-        let mut rig = Sim::new(&arena, shaped.bytes);
-        rig.grant = grant;
+        let mut rig = Sim::shaped(&arena, shaped);
+        rig.grant = Some(grant);
+        let asked = (rig.planner().table_depth, shaped.values().table_depth);
+        assert_eq!(asked, (depth, depth), "{grant:?}");
         let store = scratch.path().join(crate::soak::STORE_DIR);
         private(&store);
         put(&store.join("watermark"), b"x").unwrap();
         rig.media.borrow_mut().fill(0xA5);
         let cut = zero(&mut rig, scratch.path(), shaped).unwrap_err();
-        let depth = shaped.values().table_depth;
-        let named =
-            format!("table DepthExceedsDevice {{ depth: {depth}, queue_depth: {granted} }}");
+        let named = format!("table DepthExceedsDevice {{ depth: {depth}, queue_depth: {grant} }}");
         assert_eq!(cut.what, named);
         assert!(
             rig.media.borrow().iter().all(|&byte| byte == 0xA5),
