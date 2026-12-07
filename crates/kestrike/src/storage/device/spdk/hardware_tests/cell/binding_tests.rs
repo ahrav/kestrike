@@ -3025,7 +3025,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         }
     }
 
-    let renames = dir.join("renames");
+    let renames = dir.join("units.bind.measure.renames");
     let kind = renames.join("kind");
     let from = later.find("regular \"$kind/start-form.lock\" \"$kind/closure.txt\"\nsums=");
     let segment = &later[from.expect("the tail's first read of the kind")..];
@@ -3125,11 +3125,11 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
             (MEASURE.to_owned(), format!("{build}-measure")),
         ]
     };
-    let killed = "mv() { case \"$3\" in *bind.*) kill -KILL $$; sleep 0.2 ;; *) command mv \"$@\" ;; esac; }";
+    let killed = "mv() { case \"${3##*/}\" in bind.*) kill -KILL $$; sleep 0.2 ;; *) command mv \"$@\" ;; esac; }";
     let gate = dir.join("gate");
     std::fs::create_dir_all(gate.join("bin")).unwrap();
     let waits = concat!(
-        "#!/bin/bash\ncase \"$3\" in *\"$GATE_AT\".*)\n  : > \"$GATE/waiting\"\n",
+        "#!/bin/bash\ncase \"${3##*/}\" in \"$GATE_AT\".*)\n  : > \"$GATE/waiting\"\n",
         "  for _ in {1..12000}; do test ! -e \"$GATE/go\" || break; sleep 0.01; done\n",
         "  test -e \"$GATE/go\" || { echo \"the wait for the gate's release\" > \"$GATE/ran-out\"; exit 1; } ;;\n",
         "esac\nPATH=\"${PATH#*:}\" exec mv \"$@\"\n",
@@ -3158,7 +3158,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
             signal = signal
         )
     };
-    let failing = "mv() { case \"$3\" in *bind.*) return 1 ;; *) command mv \"$@\" ;; esac; }";
+    let failing = "mv() { case \"${3##*/}\" in bind.*) return 1 ;; *) command mv \"$@\" ;; esac; }";
     let ran_out = || std::fs::read_to_string(gate.join("ran-out")).unwrap_or_default();
 
     fresh();
@@ -3967,8 +3967,9 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     }
 
     let corrupted =
-        r#"chmod() { command chmod "$@"; case "$2" in *units.*) echo other > "$2" ;; esac; }"#;
-    let trailed = r#"chmod() { command chmod "$@"; case "$2" in *units.*) echo >> "$2" ;; esac; }"#;
+        r#"chmod() { command chmod "$@"; case "${2##*/}" in units.*) echo other > "$2" ;; esac; }"#;
+    let trailed =
+        r#"chmod() { command chmod "$@"; case "${2##*/}" in units.*) echo >> "$2" ;; esac; }"#;
     for (build, tail, setup, trails) in [
         ("thirteenth", tails[0], corrupted, false),
         ("fourteenth", tails[1], corrupted, false),
