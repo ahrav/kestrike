@@ -336,10 +336,11 @@ build with `the package moved after its build script ran; remove the build direc
 The change that makes a tool startable deletes its script and the script's self-test with `git rm`, and
 edits each caller's command text. The same change removes each row of
 [Rules held twice](#rules-held-twice) that names a file it deletes. A change that deletes a Python file
-deletes the file's row of `crates/kestrike-tools/tests/python_lines/counts.txt`, by which the case
+deletes the file's row file, `<path>.lines` under `crates/kestrike-tools/tests/python_lines/rows/` for
+the Python file at `<path>`, and touches no other row file. By the row files the case
 `python_lines::checkout::each_tracked_python_file_has_a_row_and_holds_at_most_the_row_s_lines` holds each
-tracked Python file to a count of lines, and a change may lower a row to the count its head holds.
-`scripts/hit-gate.py` and its
+tracked Python file to a count of lines, and a change may lower a row file's count to the count its head
+holds. `scripts/hit-gate.py` and its
 self-test stay, cut to the items that standing scripts load, until those scripts are ported; the rows
 of its removed rules leave with the cut, and the rows of the staying items stay until the file leaves.
 

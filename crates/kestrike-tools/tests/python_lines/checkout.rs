@@ -1,9 +1,10 @@
-//! The test compares line counts for tracked Python files with the table.
+//! The test compares line counts for tracked Python files with the tracked row files.
 //!
 //! One Git child lists the index of the checkout the test executable was built from. The test
 //! opens each tracked `.py` path of UTF-8 bytes once, rejects a symbolic link in the final path
 //! component, checks that the opened file is regular and counts the line feed bytes it reads
-//! through that descriptor.
+//! through that descriptor. It opens each tracked path under the rows directory the same way and
+//! reads at most [`ROW_BYTES`] bytes of it.
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
@@ -12,26 +13,39 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use super::rule::faults;
+use super::rule::{Row, faults};
 
-/// The table's path below the checkout's top.
-const TABLE: &str = "crates/kestrike-tools/tests/python_lines/counts.txt";
+/// `tracked` strips this prefix from row paths.
+const ROWS: &str = "crates/kestrike-tools/tests/python_lines/rows/";
+
+/// `tracked` requires Git's listing to contain this path.
+const ANCHOR: &str = "crates/kestrike-tools/tests/python_lines/mod.rs";
+
+/// The most bytes a row file holds. A ceiling of 64 bits takes 20 digits and one line feed.
+const ROW_BYTES: u64 = 64;
 
 fn top() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// `tracked` gives the bytes of each path Git tracks at `top` whose name ends in `.py`, each path
-/// once, in Git's listing order. `tracked` starts Git in `top`, strips inherited `GIT_` variables
-/// and runs Git under `crate::restart::bounded` with a limit of two minutes, which that function
-/// compares with the clock once `spawn` has returned.
+/// The paths of one listing, each once and in Git's listing order.
+struct Tracked {
+    /// The bytes of each path whose name ends in `.py`.
+    python: Vec<Vec<u8>>,
+    /// The bytes behind [`ROWS`] of each path that starts with it.
+    rows: Vec<Vec<u8>>,
+}
+
+/// `tracked` gives the paths Git tracks at `top` that the comparison reads. `tracked` starts Git
+/// in `top`, strips inherited `GIT_` variables and runs Git under `crate::restart::bounded` with a
+/// limit of two minutes, which that function compares with the clock once `spawn` has returned.
 ///
 /// # Panics
 ///
 /// `tracked` panics where Git exits with a failure, where a record of the listing is empty or its
-/// last record has no NUL behind it, and where the listing lacks [`TABLE`]. It also panics where
+/// last record has no NUL behind it, and where the listing lacks [`ANCHOR`]. It also panics where
 /// `crate::restart::bounded` does, past the limit included.
-fn tracked(top: &Path) -> Vec<Vec<u8>> {
+fn tracked(top: &Path) -> Tracked {
     let mut git = Command::new("git");
     git.args(["ls-files", "-z"]).current_dir(top);
     for (name, _) in std::env::vars_os() {
@@ -50,15 +64,26 @@ fn tracked(top: &Path) -> Vec<Vec<u8>> {
         .strip_suffix(b"\0")
         .expect("git ls-files ends its last record with a NUL");
     let mut held = false;
-    let mut paths: Vec<Vec<u8>> = Vec::new();
+    let mut paths = Tracked {
+        python: Vec::new(),
+        rows: Vec::new(),
+    };
+    let mut before: &[u8] = b"";
     for record in records.split(|&byte| byte == 0) {
         assert!(!record.is_empty(), "git ls-files lists an empty record");
-        held |= record == TABLE.as_bytes();
-        if record.ends_with(b".py") && paths.last().map(Vec::as_slice) != Some(record) {
-            paths.push(record.to_vec());
+        if record == before {
+            continue;
+        }
+        before = record;
+        held |= record == ANCHOR.as_bytes();
+        if record.ends_with(b".py") {
+            paths.python.push(record.to_vec());
+        }
+        if let Some(name) = record.strip_prefix(ROWS.as_bytes()) {
+            paths.rows.push(name.to_vec());
         }
     }
-    assert!(held, "the listing of {} holds {TABLE}", top.display());
+    assert!(held, "the listing of {} holds {ANCHOR}", top.display());
     paths
 }
 
@@ -112,41 +137,59 @@ fn counted(path: &Path) -> Result<u64, String> {
     }
 }
 
-/// `text` gives the UTF-8 text of the file at `path`, read through the one descriptor of
+/// `row` gives the bytes of the row file at `path`, read through the one descriptor of
 /// [`opened`].
 ///
 /// # Errors
 ///
-/// `text` propagates errors from [`opened`] and includes the read's error for a failed read and
-/// for bytes that are no UTF-8.
-fn text(path: &Path) -> Result<String, String> {
-    let mut held = String::new();
+/// `row` propagates errors from [`opened`], includes the system error for a failed read, and
+/// refuses a file of more than [`ROW_BYTES`] bytes.
+fn row(path: &Path) -> Result<Vec<u8>, String> {
+    let mut held = Vec::new();
     opened(path)?
-        .read_to_string(&mut held)
+        .take(ROW_BYTES + 1)
+        .read_to_end(&mut held)
         .map_err(|error| format!("is not read to its end: {error}"))?;
-    Ok(held)
+    if u64::try_from(held.len()).is_ok_and(|read| read <= ROW_BYTES) {
+        Ok(held)
+    } else {
+        Err(format!(
+            "holds more than {ROW_BYTES} bytes, where a count of lines and one line feed take 21 \
+             at most"
+        ))
+    }
 }
 
-/// The test lists the checkout's tracked Python files, counts each and fails with one line for
-/// each fault of [`faults`] and one for each path it cannot name or count. A path it cannot count
-/// enters the comparison with a count of 0, so the comparison judges whether a row names it and
-/// the path's own line says why it was not counted.
+/// `named` gives `bytes` as the path they spell, or pushes onto `found` one line that names the
+/// path, with `kind` for what it is, where the bytes are no UTF-8.
+fn named(bytes: Vec<u8>, kind: &str, found: &mut Vec<String>) -> Option<String> {
+    match String::from_utf8(bytes) {
+        Ok(path) => Some(path),
+        Err(error) => {
+            let shown = String::from_utf8_lossy(error.as_bytes());
+            found.push(format!(
+                "{}: {kind} whose path is no UTF-8, which the case does not read",
+                shown.escape_debug()
+            ));
+            None
+        }
+    }
+}
+
+/// The test lists the checkout's tracked Python files and the tracked files under the rows
+/// directory, skips the count or read for paths with invalid UTF-8, and fails with one line for
+/// each fault of [`faults`] and one for each path it cannot name or count. A Python file it
+/// cannot count enters the comparison with a count of 0, so the comparison judges whether a row
+/// file names it and the path's own line says why it was not counted.
 #[test]
 fn each_tracked_python_file_has_a_row_and_holds_at_most_the_row_s_lines() {
     let top = top();
+    let tracked = tracked(&top);
     let mut found = Vec::new();
     let mut listed = Vec::new();
-    for bytes in tracked(&top) {
-        let path = match String::from_utf8(bytes) {
-            Ok(path) => path,
-            Err(error) => {
-                let shown = String::from_utf8_lossy(error.as_bytes());
-                found.push(format!(
-                    "{}: a tracked Python file whose path is no UTF-8, which no row names",
-                    shown.escape_debug()
-                ));
-                continue;
-            }
+    for bytes in tracked.python {
+        let Some(path) = named(bytes, "a tracked Python file", &mut found) else {
+            continue;
         };
         let count = counted(&top.join(&path)).unwrap_or_else(|reason| {
             found.push(format!("{}: {reason}", path.escape_debug()));
@@ -154,13 +197,24 @@ fn each_tracked_python_file_has_a_row_and_holds_at_most_the_row_s_lines() {
         });
         listed.push((path, count));
     }
-    let table = text(&top.join(TABLE)).unwrap_or_else(|reason| panic!("{TABLE}: {reason}"));
-    found.extend(faults(&listed, &table));
+    let mut rows: Vec<Row> = Vec::new();
+    for bytes in tracked.rows {
+        let mut whole = ROWS.as_bytes().to_vec();
+        whole.extend(bytes);
+        let Some(path) = named(whole, "a tracked file under rows/", &mut found) else {
+            continue;
+        };
+        let held = row(&top.join(&path));
+        rows.push((path[ROWS.len()..].to_owned(), held));
+    }
+    found.extend(faults(&listed, &rows));
     assert!(
         found.is_empty(),
-        "the {} tracked Python files differ from the rows of {TABLE}; docs/DECISIONS.md states \
-         under \"Tooling\" when a change deletes, lowers, raises or adds a row:\n{}",
+        "the {} tracked Python files differ from the {} tracked files under {ROWS}; \
+         docs/DECISIONS.md states under \"Tooling\" when a change deletes, lowers, raises or adds \
+         a row file:\n{}",
         listed.len(),
+        rows.len(),
         found.join("\n")
     );
 }
@@ -223,7 +277,7 @@ fn a_link_a_directory_and_an_absent_file_are_refused_each_with_its_sentence() {
     std::os::unix::fs::symlink(&target, &link).expect("the link is made");
     let refused = "is a symbolic link, which the case does not follow".to_owned();
     assert_eq!(counted(&link), Err(refused.clone()));
-    assert_eq!(text(&link), Err(refused.clone()));
+    assert_eq!(row(&link), Err(refused.clone()));
     let dangling = scratch.0.join("dangling");
     std::os::unix::fs::symlink("absent", &dangling).expect("the link is made");
     assert_eq!(counted(&dangling), Err(refused));
@@ -232,8 +286,32 @@ fn a_link_a_directory_and_an_absent_file_are_refused_each_with_its_sentence() {
     assert_eq!(counted(&directory), Err("is no regular file".to_owned()));
     let absent = counted(&scratch.0.join("absent-file")).expect_err("no file stands there");
     assert!(absent.starts_with("is not opened: "), "{absent}");
-    assert_eq!(text(&target), Ok("a = 1\n".to_owned()));
-    let binary = scratch.file("binary", b"\xff\n");
-    let unread = text(&binary).expect_err("the bytes are no UTF-8");
-    assert!(unread.starts_with("is not read to its end: "), "{unread}");
+    assert_eq!(row(&directory), Err("is no regular file".to_owned()));
+}
+
+#[test]
+fn a_row_file_s_bytes_are_read_whole_up_to_the_bound_and_refused_past_it() {
+    let scratch = Scratch::new();
+    for (name, bytes) in [
+        ("empty", &b""[..]),
+        ("count", b"7437\n"),
+        ("open", b"7437"),
+        ("bytes", b"\xff\0\n"),
+        ("full", &[b'1'; 64]),
+    ] {
+        assert_eq!(
+            row(&scratch.file(name, bytes)),
+            Ok(bytes.to_vec()),
+            "{name}"
+        );
+    }
+    let refused =
+        "holds more than 64 bytes, where a count of lines and one line feed take 21 at most";
+    for (name, bytes) in [("over", vec![b'1'; 65]), ("long", b"1\n".repeat(100_000))] {
+        assert_eq!(
+            row(&scratch.file(name, &bytes)),
+            Err(refused.to_owned()),
+            "{name}"
+        );
+    }
 }
