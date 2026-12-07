@@ -1182,9 +1182,9 @@ fn tenure(
     let (record, tenure) = open(&mut rig, dir, shape, &storages, &mut || Ok(()));
     reported(&mut rig.started);
     let noted = announced(base, ordinal, &record, workload_sha256);
-    let served = match (tenure, noted) {
-        (Some(tenure), true) => serve(
-            &mut rig,
+    let served = tended(&mut rig, tenure, noted.is_ok(), |rig, tenure| {
+        serve(
+            rig,
             dir,
             (shape, exercise.seed),
             (&base.run, base.cycle),
@@ -1197,13 +1197,8 @@ fn tenure(
             ),
         )
         .map_err(|cut| told(format_args!("{}", cut.what)))
-        .is_ok(),
-        (Some(tenure), false) => {
-            let _ = super::owner::stop(&mut rig, tenure);
-            false
-        }
-        (None, _) => false,
-    };
+        .is_ok()
+    });
     let idle = rig.registration.is_none() && !rig.unstopped;
     drop(rig);
     drop(guard);
@@ -1217,7 +1212,11 @@ fn tenure(
             Err(unfinished) => Stopped::Unfinished(unfinished),
         },
     };
-    hand.parted(boot, &binding, stopped, lock) && served
+    let parted = hand.parted(boot, &binding, stopped, lock);
+    if let Err(Some(unheld)) = noted {
+        unheld.tell();
+    }
+    parted && served
 }
 
 #[cfg(test)]
@@ -1891,14 +1890,25 @@ pub(crate) fn readied(base: &Base, ordinal: u64, workload_sha256: &str) -> std::
     state::publish(&base.state, &ready_name(ordinal), record.as_bytes())
 }
 
+/// `Unheld` carries a `held_beside` error so the caller can report it after `hand.parted` returns.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Unheld(pub(crate) String);
+
+impl Unheld {
+    pub(crate) fn tell(self) {
+        told(format_args!("{}", self.0));
+    }
+}
+
+/// The caller treats `Err(None)` as a refusal and reports the `Unheld` reason on `Err(Some(_))`.
 pub(crate) fn announced(
     base: &Base,
     ordinal: u64,
     record: &OpenRecord,
     workload_sha256: &str,
-) -> bool {
+) -> Result<(), Option<Unheld>> {
     if !open_published(base, ordinal, record, &mut state::publish) {
-        return false;
+        return Err(None);
     }
     let (dir, name) = (&base.state, ready_name(ordinal));
     let pending = super::units::pending_ready_record(base, ordinal, workload_sha256);
@@ -1911,23 +1921,36 @@ pub(crate) fn announced(
                 kept.kind()
             ));
         }
-        return false;
+        return Err(None);
     }
     let line = ready_record(base, ordinal, workload_sha256);
     let open = (
         record_name("open", ordinal),
         open_record(base, ordinal, record),
     );
-    let held = match held_beside(dir, (&open.0, &open.1)) {
-        Ok(held) => held,
-        Err(why) => {
-            told(format_args!("{why}"));
-            return false;
-        }
-    };
+    let held = held_beside(dir, (&open.0, &open.1)).map_err(|why| Some(Unheld(why)))?;
     let within = within(&held);
     let read = confirmed(&within, &name, (&pending, &line, None), &mut state::publish);
-    matches!(read, Held::Confirmed | Held::Unread(_))
+    match read {
+        Held::Confirmed | Held::Unread(_) => Ok(()),
+        Held::Pending | Held::Other | Held::Absent => Err(None),
+    }
+}
+
+pub(crate) fn tended<'s, 'a, R: super::owner::CellRig<'a>>(
+    rig: &mut R,
+    tenure: Option<super::owner::Tenure<'s, 'a, R::Disk>>,
+    announced: bool,
+    serve: impl FnOnce(&mut R, super::owner::Tenure<'s, 'a, R::Disk>) -> bool,
+) -> bool {
+    match (tenure, announced) {
+        (Some(tenure), true) => serve(rig, tenure),
+        (Some(tenure), false) => {
+            let _ = super::owner::stop(rig, tenure);
+            false
+        }
+        (None, _) => false,
+    }
 }
 
 pub(crate) fn last_open(exercise: &Exercise, workload: &[u8]) -> Result<(u64, Opening), String> {

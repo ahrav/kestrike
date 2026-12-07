@@ -3998,7 +3998,7 @@ fn an_owner_s_tenure_on_a_stand_in_writes_the_names_its_reserve_lists() {
     note();
     let storages = Storages::default();
     let (record, tenure) = open(&mut rig, dir, &shape, &storages, &mut || Ok(()));
-    assert!(announced(&base, 1, &record, "a digest"));
+    assert!(announced(&base, 1, &record, "a digest").is_ok());
     note();
     let mut client = one_fill(dir, key_of(Fate::Once));
     let requested = || {
