@@ -6504,6 +6504,58 @@ fn a_ready_record_whose_confirmation_fails_over_other_text_attempts_its_removal_
 }
 
 #[test]
+fn a_ready_record_s_removal_behind_a_rebound_state_path_unlinks_in_the_held_state_directory() {
+    use super::binding::{RecordStep, Scripted};
+    let rename = RecordStep::Rename;
+    let cell = Cell::new(Opened::Warm).unannounced();
+    let (base, dir) = (&cell.exercise.base, cell.dir());
+    let moved = dir.with_file_name("state.held");
+    let another = ready_record(base, 1, &"0".repeat(64));
+    let sentinel = ready_record(base, 1, &"1".repeat(64));
+    let (at, to, kept) = (dir.to_owned(), moved.clone(), sentinel.clone());
+    let (mut renames, mut unlinks) = (0, 0);
+    let observe = Box::new(move |step: RecordStep| {
+        renames += usize::from(step == rename);
+        unlinks += usize::from(step == RecordStep::Unlink);
+        let ready = at.join("cell-ready.1");
+        if renames == 3 && step == rename {
+            std::fs::remove_file(&ready).unwrap();
+            super::owner_tests::put(&ready, another.as_bytes()).unwrap();
+        }
+        if unlinks == 1 && step == RecordStep::Unlink {
+            std::fs::rename(&at, &to).unwrap();
+            std::fs::create_dir(&at).unwrap();
+            super::owner_tests::put(&ready, kept.as_bytes()).unwrap();
+        }
+    });
+    let outcomes = vec![
+        (rename, Scripted::Pass),
+        (rename, Scripted::Pass),
+        (rename, Scripted::Errno(libc::EIO)),
+    ];
+    let announce = || announced(base, 1, &opened(Opened::Warm), &loaded_digest());
+    let (announced, reached) = super::owner_tests::scripted(outcomes, observe, announce);
+    assert!(!announced, "{reached:?}");
+    let unlinked = reached
+        .iter()
+        .filter(|(step, _)| *step == RecordStep::Unlink);
+    assert_eq!(unlinked.count(), 1, "one removal: {reached:?}");
+    let read = |dir: &Path| state::read(dir, "cell-ready.1").unwrap();
+    assert_eq!(
+        read(dir),
+        Some(sentinel),
+        "the replacement's sentinel stands"
+    );
+    assert_eq!(
+        read(&moved),
+        None,
+        "the removal is made in the held directory"
+    );
+    let open = state::read(&moved, &record_name("open", 1)).unwrap();
+    assert_eq!(open, Some(open_record(base, 1, &opened(Opened::Warm))));
+}
+
+#[test]
 fn a_ready_record_s_removal_behind_a_failed_publish_precedes_a_stalled_diagnostic() {
     use super::binding::{RecordStep, Scripted};
     const ROOT: &str = "KESTRIKE_CELL_CASE_STALLED_READY";

@@ -1434,6 +1434,20 @@ pub(crate) fn within(held: &std::fs::File) -> std::path::PathBuf {
     Path::new("/proc/self/fd").join(held.as_raw_fd().to_string())
 }
 
+fn held_beside(dir: &Path, (name, line): (&str, &str)) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(dir)?;
+    match state::read(&within(&held), name)? {
+        Some(text) if text == line => Ok(held),
+        _ => Err(std::io::Error::other(format!(
+            "{name} is not the owner's record"
+        ))),
+    }
+}
+
 /// `prelaunch` attempts to restore the volume to its kernel driver after a failed custody mark or a bind refusal with
 /// `Standing::Unrestored` or [`Standing::Misbound`]. For a misbound refusal it passes `release` the record the bind
 /// wrote. `Err` holds `start`'s exit code, 1, after a failed custody mark or any bind refusal.
@@ -1847,7 +1861,19 @@ pub(crate) fn announced(
         return false;
     }
     let line = ready_record(base, ordinal, workload_sha256);
-    let read = confirmed(dir, &name, (&pending, &line, None), &mut state::publish);
+    let open = (
+        record_name("open", ordinal),
+        open_record(base, ordinal, record),
+    );
+    let held = match held_beside(dir, (&open.0, &open.1)) {
+        Ok(held) => held,
+        Err(error) => {
+            told(format_args!("the state directory: {:?}", error.kind()));
+            return false;
+        }
+    };
+    let within = within(&held);
+    let read = confirmed(&within, &name, (&pending, &line, None), &mut state::publish);
     matches!(read, Held::Confirmed | Held::Unread(_))
 }
 
