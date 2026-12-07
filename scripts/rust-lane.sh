@@ -2557,7 +2557,7 @@ PY
 # one that is no JSON or names no `files` and no `proof`, is no plant's directory to it, so a change there makes
 # the whole store due and the lane's run shows the runner's refusal. A changed file under a plant's directory, one that
 # a plant's record names in `files`, or the file that holds its proof makes that plant due. A record names its
-# proof by test ID, and the runner reruns it in the library of `kestrike`: the proof's file is the one that
+# proof by test ID, and the runner reruns it in its record's `target`, else in the library: the proof's file is the one that
 # `module_walk` of scripts/verify-receipts.py reaches for the ID's module path from a root of that crate, through
 # each `mod` declaration and each `#[path]`, as the compiler looks a module up. A proof whose module path the
 # crate does not declare, or whose files cannot be read, is selected by `files` alone. Where the change touches
