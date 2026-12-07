@@ -1258,6 +1258,13 @@ pub(crate) fn end_published_by(
     i32::from(read != Held::Confirmed)
 }
 
+/// Under the lifecycle lock, `idle_with_room` repeats start's two preflight checks: no unit of the cycle is
+/// active, and the state directory's entries and start's reserve stay within the scan budget.
+pub(crate) fn idle_with_room(units: &mut dyn Units, base: &Base) -> Result<(), i32> {
+    idle(units, base)?;
+    reserved(&base.state, "start", START_RESERVE).map_err(|reason| usage(&reason))
+}
+
 fn idle(units: &mut dyn Units, base: &Base) -> Result<(), i32> {
     let Some(limit) = window(&mut clock_us, base.limit_s) else {
         return Err(failed("the clock"));
@@ -1550,7 +1557,7 @@ fn launched(
         }
         Err(error) => return failed(&format!("{LIFECYCLE}: {:?}", error.kind())),
     };
-    if let Err(exit) = idle(units, base) {
+    if let Err(exit) = idle_with_room(units, base) {
         return exit;
     }
     let (device, lock, ordinal) =

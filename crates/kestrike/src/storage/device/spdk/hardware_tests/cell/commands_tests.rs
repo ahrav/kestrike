@@ -4866,6 +4866,41 @@ fn an_owner_enters_within_its_reserve_and_is_refused_behind_its_attach_past_the_
     assert!(!custody_held(dir, BOOT), "no custody mark");
 }
 
+#[test]
+fn a_start_whose_directory_grows_behind_its_preflight_is_refused_under_the_lifecycle_lock() {
+    use super::commands::idle_with_room;
+    use super::exercise::{SCAN_ENTRIES, START_RESERVE};
+    struct Growing(std::path::PathBuf, usize);
+    impl Units for Growing {
+        fn active(&mut self, _: &str, _: u64) -> Result<Vec<Live>, String> {
+            for entry in 0..self.1 {
+                std::fs::File::create_new(self.0.join(format!("late-{entry}"))).unwrap();
+            }
+            Ok(Vec::new())
+        }
+
+        fn stop(&mut self, _: &str, _: u64) -> Result<Stopped, String> {
+            panic!("start stopped a unit")
+        }
+    }
+    for (late, exit) in [(0, Ok(())), (1, Err(2))] {
+        let scratch = Scratch::new();
+        let (dir, base) = (scratch.path(), base(scratch.path()));
+        for entry in 0..SCAN_ENTRIES - START_RESERVE {
+            std::fs::File::create_new(dir.join(format!("foreign-{entry}"))).unwrap();
+        }
+        let preflight = super::exercise::reserved(dir, "start", START_RESERVE);
+        assert_eq!(preflight, Ok(()), "the preflight admits the directory");
+        let _cycle = lifecycle(dir).unwrap();
+        let mut units = Growing(dir.to_owned(), late);
+        let row = format!("entries behind the preflight: {late}");
+        assert_eq!(idle_with_room(&mut units, &base), exit, "{row}");
+        let records = ["cell-start.1", super::record::IDENTITY];
+        let written = records.iter().filter(|name| dir.join(name).exists());
+        assert_eq!(written.count(), 0, "{row}: no record is written");
+    }
+}
+
 /// A command's reserve refusal goes to its error stream, which a case in this process cannot read, so this case
 /// reads the three calls from the commands' source: each command passes its own name with its own reserve.
 #[test]
@@ -4876,10 +4911,11 @@ fn start_fill_and_check_each_ask_for_their_own_reserve_under_their_own_name() {
         r#"reserved(&exercise.base.state, "fill", FILL_RESERVE)?;"#,
         r#"reserved(&base.state, "check", CHECK_RESERVE)?;"#,
         r#"reserved(dir, "the owner", OWNER_RESERVE).map_err("#,
+        r#"reserved(&base.state, "start", START_RESERVE).map_err("#,
     ] {
         assert_eq!(source.matches(call).count(), 1, "{call}");
     }
-    assert_eq!(source.matches("reserved(").count(), 4, "calls of reserved");
+    assert_eq!(source.matches("reserved(").count(), 5, "calls of reserved");
 }
 
 #[test]
@@ -5883,8 +5919,14 @@ fn start_locks_the_state_directory_it_opened() {
     let locked = launched
         .find("let _cycle = match lifecycle(&within(&held)) {")
         .unwrap();
+    let roomy = launched
+        .find("if let Err(exit) = idle_with_room(units, base) {")
+        .unwrap();
     let admitted = launched.find("admitted_start(base, 0,").unwrap();
-    assert!(held < locked && locked < admitted, "{launched}");
+    assert!(
+        held < locked && locked < roomy && roomy < admitted,
+        "{launched}"
+    );
     assert_eq!(launched.matches("lifecycle(").count(), 1, "{launched}");
     assert!(!launched.contains("settled("), "{launched}");
 }
