@@ -3961,8 +3961,11 @@ pull request that cites a mutation report, follow
   `.github/workflows/agent-checks.yml`; on x86-64, `SPDK_PKG_CONFIG_PATH` set
   to `/opt/spdk-v25.05.1-x86-64-v2/lib/pkgconfig`, since `build.rs` defaults
   to `/usr/local/lib/pkgconfig`; for the workspace lane,
-  `CARGO_PROFILE_DEV_OPT_LEVEL=1` and
-  `CARGO_PROFILE_DEV_DEBUG=line-tables-only`, and for its protocol contract
+  `CARGO_PROFILE_DEV_OPT_LEVEL=1`,
+  `CARGO_PROFILE_DEV_DEBUG=line-tables-only` and
+  `CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG=line-tables-only`, which gives
+  build scripts and procedural macros the unit hashes of the lane's build
+  and changes no code of a test binary, and for its protocol contract
   case also `CARGO_ENCODED_RUSTFLAGS` unset and
   `RUSTFLAGS="--cfg protocol_contract"`, with `CARGO_TARGET_DIR` set to the
   workspace target directory with `-contract` appended, as

@@ -4912,6 +4912,11 @@ class LaneCancellation(unittest.TestCase):
         self.assertEqual([name for name, _ in named],
                          ["fmt", "check", "clippy", "build-worker", "build-net", "build-failover", "build-library", "build", "census", "contract"],
                          nested)
+        # The build override's debug level follows the ordinary one, so `build` finds the three targets of the steps
+        # ahead of it built, and `clippy` checks on one Cargo job, so no two whole-tree checks run at once.
+        self.assertIn("\n  export CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG=$CARGO_PROFILE_DEV_DEBUG\n", lane)
+        self.assertRegex(lane, r'\n  step clippy deadline \d+m "\$\{STABLE_CARGO\[@\]\}" clippy --locked --workspace --all-targets '
+                               r"--jobs 1 -- -D warnings\n")
         cargo = r'"\$\{STABLE_CARGO\[@\]\}" test --locked --workspace'
         # Each build step starts Cargo through the peak runner, which records the step's largest process in a file of
         # the step's own, and `compiler_bound` reads the five records ahead of the listings.
@@ -5163,7 +5168,7 @@ class LaneCancellation(unittest.TestCase):
         """The workspace lane's build steps and listings run through `step`, so a job's log holds, for the runner that
         ran it, the seconds of each beside the deadline the lane's line sets: the figures a deadline of the lane is a
         multiple of. With a compile of five seconds the lane's output names the five build steps and the two
-        listings in the lane's order, the first build step's figure holds the compile, and the figures of all six
+        listings in the lane's order, the first build step's figure holds the compile, and the figures of all seven
         together are no more than the seconds the lines state of themselves at their end: a listing's seconds are
         a listing's. Seconds counted from the lines' start are more: each step behind the first build would hold
         the compile's five again. The case compares the shell's own figures and reads no clock, so a host on which
