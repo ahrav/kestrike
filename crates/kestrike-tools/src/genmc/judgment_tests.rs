@@ -67,6 +67,7 @@ struct Run {
     receipt: Option<Vec<u8>>,
     probed: bool,
     kept: bool,
+    top: PathBuf,
     places: Places,
     _scratch: Scratch,
 }
@@ -123,12 +124,6 @@ fn placed(row: &Object, parent: Option<&Path>) -> Option<(Scratch, PathBuf, Plac
         |parent| Scratch::under(parent, "genmc-judgment"),
     );
     let top = fs::canonicalize(&scratch.0).expect("the scratch directory resolves");
-    assert!(
-        separable(&top),
-        "the scratch top {} holds a ':', which splits a PATH entry; set TMPDIR to a directory whose path \
-         holds none",
-        top.display()
-    );
     let places = Places::new(&top);
     let mut denied = true;
     for (name, spec) in files(row) {
@@ -262,6 +257,7 @@ fn entered(row: &Object, parent: Option<&Path>) -> Option<Run> {
         receipt: written(&evidence.join("receipt.json")),
         probed: top.join("started").exists(),
         kept,
+        top,
         places,
         _scratch: scratch,
     })
@@ -531,6 +527,12 @@ fn replay(row: &Object, parent: Option<&Path>) -> Replayed {
     if held && line && probed && run.kept {
         Replayed::Held
     } else {
+        assert!(
+            separable(&run.top),
+            "the scratch top {} holds a ':', which splits a PATH entry, and the row {name} fails under \
+             it; set TMPDIR to a directory whose path holds none",
+            run.top.display()
+        );
         Replayed::Failed(format!("{name}: {}", json::line(&formed(&run))))
     }
 }
@@ -1315,13 +1317,18 @@ fn the_document_names_the_blob_of_each_file_as_the_tree_holds_it() {
 }
 
 #[test]
-fn a_judgment_top_with_a_colon_is_refused_before_it_is_entered() {
+fn a_judgment_top_with_a_colon_names_the_colon_where_a_row_fails_and_runs_a_row_that_reads_no_path()
+{
     let scratch = Scratch::new("genmc-judgment-colon");
     let parent = scratch.0.join("a:b");
     DirBuilder::new()
         .mode(0o700)
         .create(&parent)
         .expect("the parent is made");
+    assert!(matches!(
+        replay(row("production-binding-weakened"), Some(&parent)),
+        Replayed::Held
+    ));
     let replayed = std::panic::catch_unwind(|| {
         matches!(replay(row("credited"), Some(&parent)), Replayed::Held)
     });
