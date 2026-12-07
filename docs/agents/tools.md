@@ -772,6 +772,14 @@ variable, judges it; under the interpreter's default limit both give exit 2 at 4
   bytes than the decomposed record names and can refuse a bench target there that no entry admits;
   the tool reads each record's own blob and judges it. Neither side was run: the ground is a read of
   Git 2.50.1's `git.c`, `builtin/rev-parse.c` and `compat/precompose_utf8.c`.
+- On macOS the C library's `regexec` returns an error for a byte sequence that is no character of the
+  locale, and Git reads that error as no match. Under a UTF-8 locale the script's `git grep` then
+  selects no attribute line that holds such bytes behind its keyword: for a tree whose one attribute
+  line is `#[bench] // caf` and the byte 0xE9, in a file a `path` entry covers, the script finds the
+  entry unused, refuses it as `stale-admission` and exits 1, where the tool selects under `LC_ALL=C`,
+  credits the entry and exits 0. Nothing was run on macOS: the ground is a read of the matcher's
+  sources and of Git 2.50.1's `grep.c`. On Linux both exit 0 on that tree, run at commit
+  `76728ebf22bc`.
 - The words behind `is not TOML: `, `is not JSON: ` and `<path>: ` are the tool's: the TOML parser's
   message or the scan's own `a carriage return stands outside a line break`, the JSON reader's reason
   and byte offset or the scan's own `nesting deeper than 992 levels`, and Rust's UTF-8 error. A failed blob read names

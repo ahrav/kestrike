@@ -3673,6 +3673,117 @@ only at a tip that holds it; it also
 guards that tip's chaos records. A deleted ref needs no check, and a blank
 line is skipped.
 
+Behind the weakened-test scans and before the guard, the tool scans each
+commit the push sends with the research-artifact scan of
+`scan-research-artifacts`, called inside the tool with the push's environment
+and the tool's standard error for its refusal lines and its summary. A ref
+line that pushes a commit sends each commit its tip reaches that no bound
+reaches. The remote commit of the line bounds the range in every clone where
+it is the line's comparison base, which is the old tip Git gives on the line
+where this clone holds it as a commit. The other bound depends on the clone.
+In a clone where `git remote get-url origin` prints a URL of this repository,
+it is the object of `refs/remotes/origin/main` alone, for every destination:
+the project's main branch holds what that ref reaches, and the destination's
+remote-tracking refs are no bound there. `git for-each-ref` matches that name
+by prefix, so the tool lists each ref's name with its object and takes the
+object of the full name alone. In every other clone, and where `origin` has no
+URL, the other bounds are the destination's remote-tracking refs. Those refs
+are this clone's record of a fetch of each branch or of its own push, so they
+can be stale: they outlive a branch the destination deleted or rewrote until a
+fetch with pruning. The tool
+compares the URL of `origin` by host and path with the `repository` value of
+the tools
+crate's manifest, with the scheme, a user part, one trailing slash and a
+trailing `.git` set aside. A URL with a scheme names a place only under
+`https`, `http`, `ssh`, `git`, `git+ssh` or `ssh+git`, and its host ends at
+the first `/`, with no `?` or `#` ahead of it. A text without a scheme parts
+at its first colon, as `user@host:path`, and names a place only where no `/`
+stands ahead of that colon. The host holds ASCII letters, digits, `.`, `-`,
+`:`, `[` and `]` alone, so a port is part of the host. The host compares in
+any case of its ASCII letters and the path byte for byte. Every other text
+names no place, and the clone is then read as one of another repository. So is
+a clone of this repository whose URL names the host with a port or a trailing
+dot, or the path in another case: the destination's remote-tracking refs then
+bound its ranges, with the limit stated for them above, and
+`git remote set-url origin` with the manifest's spelling of the URL makes it a
+clone of this repository again. The test
+reads this clone's configuration and makes no network read, so it shows where
+this clone records `origin` to point and nothing of what that remote holds. A
+tip a bound reaches sends nothing.
+
+Where no bound names a commit, with none or with bounds that
+`git rev-list --max-count=1` answers with no commit, the tool reads the tip's
+parents with `git rev-list --max-count=1 --parents`. A tip with a parent is
+refused before any scan, with exit 2 and the line
+`pre-push: TIP: its history was not scanned: this clone knows no commit that the destination holds; REMEDY`,
+the tip's id in full. REMEDY says what gives a bound in the clone: in a clone
+of this repository, `fetch main from origin and push again`; in another clone
+that lists the destination as a remote whose name selects refs,
+`fetch the destination with pruning and push again`; and otherwise to push by
+the name of a remote whose refs the clone has fetched. A destination given by
+a URL, or by a name that selects no ref, has no remote-tracking refs: a new
+branch pushed to it is bounded by `refs/remotes/origin/main` in a clone of
+this repository, and in a clone whose `origin` is another repository it is
+refused whatever is fetched. A first push to a remote that holds no ref is
+refused the same way unless the project's
+main branch bounds it. A tip without a parent is scanned alone, by the id the
+line gives: a root commit, an annotated tag at one, or an object that is no
+commit. Where the bounds name a commit, `git rev-list --count` counts the
+range before it is listed. A push that sends more than 200 commits is refused
+before any scan: the tool counts each line's range, and behind the line's list
+the commits that no earlier line of the push sent, and refuses the line that
+takes the push past 200, with exit 2 and the line
+`pre-push: TIP: the push sends COUNT commits that the destination is not known to hold, above the bound of 200 commits; push the range in parts, or FETCH`.
+FETCH is `fetch main from origin so that it bounds the range` in a clone of
+this repository and
+`fetch the destination with pruning so that its remote-tracking refs bound the range`
+in another.
+COUNT is the line's range where that alone passes the bound, and otherwise
+the push's commits up to and with that line. A push of 200 commits is scanned:
+200 scans take about 50 s at the 0.251 s
+that one scan of this repository's `main` took on an aarch64 worker. Each
+refusal ends the push as a failed read of the plan does: the later ref lines
+of the same push are not planned, and no scan and no check starts. The
+reference hook, the script pre-push-checks.py of the repository's history at
+commit `bf8ea9e1247f7548fc778c7f113e413e5f9017a5`, is less strict in these
+five places: it took `refs/remotes/origin/main` as a bound in every clone, it
+took the destination's remote-tracking refs as bounds in a clone of this
+repository too, it took each ref below the name of `refs/remotes/origin/main`
+as a bound, it scanned the tip alone where no bound named a commit, and it set
+no bound on the count of commits.
+
+The list is Git's range output: the reads of the bounds, of the count and of
+the list name the tip's id and each bound's id with no `--` behind them, so an
+entry at the work tree's top named for one of those full ids fails the read,
+and Git can list a
+commit that a bound reaches only through commits of older committer dates,
+which the scan then reads. Each id is scanned once, in first-seen order over
+the push's lines, behind the line
+`pre-push: COMMIT: tool.sh scan-research-artifacts` with the id cut to 12
+characters. Every code of the scan other than 0, 120 for a failed write of
+its lines included, is a failed check, named
+`scripts/tool.sh scan-research-artifacts --head COMMIT` with the id in full,
+and the later scans, the guard and the worktree checks still run behind it;
+[the scan's guide](tools.md#the-research-artifact-scan) gives its codes. A
+failed write of the tool's own announcement ends the push with 120, as for
+the weakened-test scan. A Git read of the sent commits that exits nonzero ends
+the push with exit 2 and Git's words, as every read of the plan does; with
+`refs/remotes/origin/main` at an object the clone lacks, that read fails
+where the ref is a bound. A
+scan in flight runs to its end before a recorded signal ends the push with
+`128 + n`. The scan reads commits through Git alone and no
+file's content by its path; Git tests one name at the work tree's top, the
+scanned commit's full id, and an entry of that name makes the scan exit 2, a
+failed check of the push. Three further states of the clone, which
+[the scan's guide](tools.md#the-research-artifact-scan) names, bear on it: a
+work tree's top the scan cannot enter gives exit 1; `submodule.recurse` read
+as true with an active submodule whose repository lacks the commit its gitlink
+records gives exit 2; and in a partial clone the tree's listing with sizes and
+the reads of manifests can fetch objects the clone lacks, so there the scan can
+add objects to the clone's store, and it writes nothing else. No deadline
+stands over a scan: a push costs one scan for each commit it sends, at most
+200.
+
 The tool prints each failure as `pre-push: failed: FAILURE` at the end. Exit 0
 passes; 1 is a failed check or a failed step of the tool's own (reading the
 scratch directory's status, where the working directory of a relative
@@ -3715,7 +3826,7 @@ worktree's removal with exit 1 or 2 behind a written line, that exit stands
 though a line the tool writes behind it on a reap, an unlock or a group
 cannot be written; and where the line of each failed reap was written, its
 exit 1 stands though the group's line cannot be. A panic in
-the scan ends the tool with 101.
+either scan ends the tool with 101.
 
 The tool catches SIGXFSZ with a handler that does nothing, from its start. A
 write that a soft file size limit (`ulimit -f`) keeps from transferring any
@@ -3724,7 +3835,7 @@ would end the tool by that signal, which a shell on Linux reports as status
 153: on standard error it is exit 120, and on the step summary it is a
 failed scan, printed as `pre-push: failed: ` and its command with exit 1. Git
 and each check start with SIGXFSZ at its default action, whatever disposition
-the tool inherited. The scan started alone catches the signal the same way:
+the tool inherited. The weakened-test scan started alone catches the signal the same way:
 it exits 2 for a step summary it cannot append and 120 for a failed write to
 a standard stream. Where the handler cannot be installed, each of the two
 tools tries to block SIGXFSZ in its one thread and writes its diagnostic
@@ -3769,7 +3880,7 @@ prints the check's line and the worktree's path with the command that
 removes it, and exits `128 + n`. The same holds, with exit 1, where a probe
 of a check fails with no signal recorded and the stop that follows fails
 too. The read of standard input, each Git read of a plan or of
-the guard, and the scan are not interrupted; the record is acted on when each
+the guard, and the two scans are not interrupted; the record is acted on when each
 returns, also when it failed, before its result is used or a skipped scan's
 note is printed, so a tool started by hand with a
 pipe or a terminal on standard input waits for that input to end. No check
