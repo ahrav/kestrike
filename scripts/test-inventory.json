@@ -1866,6 +1866,7 @@
             "failover::zone_loop::tests::survey::the_loss_run_follows_the_configured_loss_ticks",
             "failover::zone_loop::tests::survey::the_reclaim_steps_follow_the_in_flight_steps_and_precede_the_reservations",
             "failover::zone_loop::tests::survey::the_release_of_a_census_entry_outside_the_view_is_the_plans_last_step",
+            "failover::zone_loop::tests::survey::the_state_precedence_takes_the_first_state_that_holds",
             "failover::zone_loop::tests::survey::the_zone_holds_withhold_replacement_work_and_keep_the_latch",
             "failover::zone_loop::tests::tick::a_candidate_s_latest_detach_counts_one_own_entry_shard",
             "failover::zone_loop::tests::tick::a_census_slot_with_no_record_reads_unread_beside_a_whole_store_read",
