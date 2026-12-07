@@ -1,10 +1,31 @@
 //! Shared family declarations, model mutations and arguments. Directed cases bind the action count to the recipe length.
 
-use super::{Case, CaseFields, Command, Expected, Refusal};
-use crate::paths;
+use super::{Case, CaseFields, Command, Expected, InputTexts, Refusal};
+use crate::json::Integer;
+use crate::{classes, fixtures, paths, python, text::newlines};
+use regex::Regex;
 use std::ffi::{OsStr, OsString};
+use std::fs::File;
+use std::io::Read;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
+use std::sync::LazyLock;
+
+/// Witness names retain their declaration order and duplicates in the normalized model text.
+pub(super) fn witnesses(model: &str) -> impl Iterator<Item = &str> {
+    static WITNESS: LazyLock<Regex> =
+        LazyLock::new(|| classes::compiled(&format!(r"(?m)^  val (witness{}+) =", *python::WORD)));
+    WITNESS.captures_iter(model).map(|c| c.extract::<1>().1[0])
+}
+
+#[test]
+fn witnesses_keep_order_and_duplicates_and_require_a_word_suffix() {
+    let model = "  val witness² = 1\n  val witness = 2\n   val witnessExtra = 3\n  val witnessα = 4\n  val witnessa\u{301} = 5\n  val witness² = 6";
+    assert_eq!(
+        witnesses(model).collect::<Vec<_>>(),
+        ["witness²", "witnessα", "witness²"]
+    );
+}
 
 fn declaration(family: &str, name: String) -> CaseFields {
     CaseFields {
@@ -127,4 +148,109 @@ pub fn replay_argv(test: &str) -> Vec<OsString> {
     .into_iter()
     .map(Into::into)
     .collect()
+}
+
+/// A fixture row's name and recipe, paired with the outcome that holds at the recipe's last turn.
+pub(super) type Run = ((&'static str, &'static [&'static str]), &'static str);
+
+/// A target text of the model and its replacement.
+pub(super) type Mutation = (&'static str, &'static str);
+
+/// Returns the typecheck, safety and reach cases, then each run's two [`directed`] cases. Each run
+/// is named `<family>-run-` followed by its row's name with every `_` replaced by `-`.
+pub(super) fn checked<'w>(
+    family: &str,
+    witnesses: impl IntoIterator<Item = &'w str>,
+    runs: &[Run],
+) -> Result<Vec<Case>, Refusal> {
+    let mut cases = vec![typecheck(family)?, safety(family)?];
+    for witness in witnesses {
+        cases.push(reach(family, witness)?);
+    }
+    for &((row, recipe), outcome) in runs {
+        let name = format!("{family}-run-{}", row.replace('_', "-"));
+        cases.extend(directed(family, &name, recipe, outcome)?);
+    }
+    Ok(cases)
+}
+
+/// The mutant's recipe is the concatenation of `parts`, and its `BOUND` setting is that recipe's length.
+pub(super) fn mutant(
+    family: &str,
+    name: String,
+    invariant: &str,
+    parts: &[&[&str]],
+    (old, new): (&str, &str),
+    trace: Option<Integer>,
+) -> Result<Case, Refusal> {
+    let mut f = declaration(family, name);
+    f.recipe = parts.concat().into_iter().map(Into::into).collect();
+    f.settings
+        .insert("BOUND".into(), f.recipe.len().to_string());
+    f.invariant = Some(invariant.into());
+    f.expected = Expected::Violation;
+    f.mutations = vec![(old.into(), new.into())];
+    f.trace = trace;
+    Case::try_from(f)
+}
+
+/// Returns `<family>.qnt` after the case's mutations, then `case.qnt` for module `<family>Case`.
+/// `BOUND` takes the case's setting when present and `bound` otherwise.
+///
+/// # Errors
+///
+/// `Refusal` names the model's path when opening, reading, closing or UTF-8 decoding fails, and
+/// carries the [`mutate`] refusal for a mutation target that does not occur exactly once.
+pub(super) fn instance(
+    case: &Case,
+    source: &Path,
+    family: &str,
+    bound: &str,
+    frame: fn(Option<&[&str]>) -> String,
+) -> Result<InputTexts, Refusal> {
+    let file = format!("{family}.qnt");
+    let path = source.join(&file);
+    let failed = |e| Refusal(format!("{}: {e}", path.display()));
+    let mut model = File::open(&path).map_err(failed)?;
+    let mut text = String::new();
+    let read = model.read_to_string(&mut text);
+    fixtures::close(model).map_err(failed)?;
+    let text = mutate(case, read.map(|_| newlines(text)).map_err(failed)?)?;
+    let f = case.fields();
+    let bound = f
+        .settings
+        .entries()
+        .iter()
+        .find(|(key, _)| key == "BOUND")
+        .map_or(bound, |(_, value)| value.as_str());
+    let recipe: Vec<&str> = f.recipe.iter().map(String::as_str).collect();
+    let extra = f.extra.clone() + &frame(Some(&recipe));
+    let main = format!("{family}Case");
+    let bindings = format!("BOUND = {bound}");
+    let instance = fixtures::case::module(&main, family, &bindings, &extra);
+    Ok(vec![(file, text), ("case.qnt".into(), instance)])
+}
+
+/// `Command::Typecheck` checks `<family>.qnt`; every other command verifies the case's invariant in
+/// `<family>Case`, with `--step recipe` when the case's recipe is nonempty.
+pub(super) fn instance_argv(
+    case: &Case,
+    quint: &OsStr,
+    directory: &Path,
+    port: Option<u16>,
+    family: &str,
+) -> Result<Vec<OsString>, Refusal> {
+    let f = case.fields();
+    if f.command == Command::Typecheck {
+        return Ok(typecheck_argv(quint, &format!("{family}.qnt")));
+    }
+    let invariant = f.invariant.as_deref().ok_or_else(|| {
+        Refusal(format!(
+            "{}: the {family} command needs an invariant",
+            f.name
+        ))
+    })?;
+    let main = format!("{family}Case");
+    let step = (!f.recipe.is_empty()).then_some("recipe");
+    Ok(verify_argv(quint, directory, port, &main, invariant, step))
 }

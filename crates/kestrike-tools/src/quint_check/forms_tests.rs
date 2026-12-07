@@ -1,8 +1,12 @@
 //! Shared declarations bind the selected property, action count and scheduler to the same case.
 
-use super::{Case, CaseFields, Command, Expected, forms::*};
+use super::{Case, CaseFields, Command, Expected, forms::*, recorded_tests};
 use crate::fixtures::case::{grouped, module, turned};
+use crate::json::Integer;
+use crate::paths::tests::Scratch;
+use crate::red_green::tree::blob_id;
 use std::ffi::{OsStr, OsString};
+use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
@@ -167,5 +171,146 @@ fn family_argv_preserve_each_argument_and_its_order() {
     assert_eq!(
         verify_argv(q, dir, None, "chosen", "safe", Some("recipe")),
         directed
+    );
+}
+
+fn declared(name: &str) -> CaseFields {
+    CaseFields {
+        family: "f".into(),
+        invariant: Some("safety".into()),
+        ..CaseFields::new(name)
+    }
+}
+
+#[test]
+fn checked_lists_typecheck_safety_each_witness_then_each_run_pair() {
+    let runs: [Run; 1] = [(("two_steps", &["a", "b"]), "done")];
+    let mut expected = vec![
+        typecheck("f").unwrap(),
+        safety("f").unwrap(),
+        reach("f", "w1").unwrap(),
+        reach("f", "w0").unwrap(),
+        reach("f", "w1").unwrap(),
+    ];
+    expected.extend(directed("f", "f-run-two-steps", &["a", "b"], "done").unwrap());
+    assert_eq!(checked("f", ["w1", "w0", "w1"], &runs).unwrap(), expected);
+}
+
+#[test]
+fn a_mutant_joins_its_recipe_parts_and_bounds_at_their_length() {
+    let parts: [&[&str]; 3] = [&["a"], &[], &["b", "a"]];
+    let trace = Some(Integer::from(2usize));
+    let case = mutant(
+        "f",
+        "f-mutant-x".into(),
+        "Inv",
+        &parts,
+        ("old", "new"),
+        trace.clone(),
+    );
+    let mut f = declared("f-mutant-x");
+    f.invariant = Some("Inv".into());
+    f.expected = Expected::Violation;
+    f.recipe = vec!["a".into(), "b".into(), "a".into()];
+    f.settings.insert("BOUND".into(), "3".into());
+    f.mutations = vec![("old".into(), "new".into())];
+    f.trace = trace;
+    assert_eq!(case.unwrap().fields(), &f);
+}
+
+#[test]
+fn an_instance_frames_the_mutated_model_at_the_cases_bound_or_the_default() {
+    let dir = Scratch::new("forms-instance");
+    fs::write(dir.0.join("f.qnt"), "val a = 1\r\nval b = 2\r").unwrap();
+    let mut f = declared("f-run");
+    f.extra = "  val x = 1\n".into();
+    f.recipe = vec!["a".into(), "b".into(), "a".into()];
+    f.mutations = vec![("val b = 2".into(), "val b = 3".into())];
+    let recipe = ["a", "b", "a"];
+    let texts = |f: &CaseFields, frame: fn(Option<&[&str]>) -> String| {
+        instance(&Case::try_from(f.clone()).unwrap(), &dir.0, "f", "9", frame)
+    };
+    let model = ("f.qnt".to_string(), "val a = 1\nval b = 3\n".to_string());
+    type Frame = fn(Option<&[&str]>) -> String;
+    let frames: [(Frame, &str); 2] = [(grouped, "9"), (turned, "007")];
+    for (frame, bound) in frames {
+        if bound != "9" {
+            f.settings.insert("BOUND".into(), bound.into());
+        }
+        let extra = format!("  val x = 1\n{}", frame(Some(&recipe)));
+        let case = module("fCase", "f", &format!("BOUND = {bound}"), &extra);
+        assert_eq!(
+            texts(&f, frame).unwrap(),
+            [model.clone(), ("case.qnt".into(), case)]
+        );
+    }
+    f.mutations[0].0 = "val".into();
+    assert_eq!(
+        texts(&f, grouped).unwrap_err().to_string(),
+        "f-run: mutation target is not unique"
+    );
+    let absent = dir.0.join("absent");
+    let error = instance(&safety("f").unwrap(), &absent, "f", "9", grouped).unwrap_err();
+    let path = absent.join("f.qnt");
+    assert!(
+        error
+            .to_string()
+            .starts_with(&format!("{}: ", path.display()))
+    );
+}
+
+#[test]
+fn an_instance_reads_the_model_as_the_recorded_rows_give_it() {
+    let blob = blob_id::<sha1::Sha1>(include_bytes!("../../../../quint/check.py"));
+    let document = include_str!("burst_recorded.json");
+    let rows = recorded_tests::rows(document, &blob, "reads").unwrap();
+    assert_eq!(rows.len(), 2);
+    let case = safety("burst").unwrap();
+    for row in rows {
+        let field =
+            |key| super::case_tests::text(super::case_tests::object(&row).get(key).unwrap());
+        let hex = field("model");
+        let bytes: Vec<u8> = (0..hex.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).unwrap())
+            .collect();
+        let dir = Scratch::new("forms-reads");
+        let path = dir.0.join("burst.qnt");
+        fs::write(&path, bytes).unwrap();
+        let got = instance(&case, &dir.0, "burst", "6", grouped);
+        if field("result") == "ok" {
+            assert_eq!(got.unwrap()[0].1, field("text"));
+        } else {
+            let error = got.unwrap_err().to_string();
+            assert!(
+                error.starts_with(&format!("{}: ", path.display())),
+                "{error}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_instance_argv_typechecks_the_model_or_verifies_the_invariant_of_the_case() {
+    let q = OsStr::new("quint");
+    let dir = Path::new("/evidence");
+    let argv = |f: CaseFields| instance_argv(&Case::try_from(f).unwrap(), q, dir, Some(1), "f");
+    assert_eq!(
+        argv(typecheck("f").unwrap().fields().clone()).unwrap(),
+        typecheck_argv(q, "f.qnt")
+    );
+    let plain = verify_argv(q, dir, Some(1), "fCase", "safety", None);
+    assert_eq!(argv(declared("f-safety")).unwrap(), plain);
+    let mut f = declared("f-run");
+    f.recipe = vec!["a".into()];
+    let stepped = verify_argv(q, dir, Some(1), "fCase", "safety", Some("recipe"));
+    assert_eq!(argv(f).unwrap(), stepped);
+    let mut f = declared("f-simulation");
+    f.command = Command::Simulate;
+    assert_eq!(argv(f.clone()).unwrap(), plain);
+    f.invariant = None;
+    assert_eq!(
+        argv(f).unwrap_err().to_string(),
+        "f-simulation: the f command needs an invariant"
     );
 }

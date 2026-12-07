@@ -4,11 +4,19 @@
 //! The recorded names identify the runner by its blob. A change confined to a family module can leave
 //! its recording stale until registration brings that family's generated names into the comparison.
 
+mod burst;
 mod case;
 mod dispatch;
 pub mod forms;
+mod gate;
+mod grace;
+mod lookup;
 mod projection;
+mod reclaim;
+mod register;
 mod settings;
+mod settle;
+mod watchdog;
 
 #[cfg(test)]
 mod case_tests;

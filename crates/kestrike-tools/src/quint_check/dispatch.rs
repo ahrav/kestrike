@@ -88,7 +88,16 @@ pub struct Family {
 /// Registration names must be unique and strictly ascending for binary lookup.
 pub struct Dispatch(pub(super) &'static [(&'static str, &'static Family)]);
 
-pub const DISPATCH: Dispatch = Dispatch(&[]);
+pub const DISPATCH: Dispatch = Dispatch(&[
+    ("burst", &super::burst::FAMILY),
+    ("gate", &super::gate::FAMILY),
+    ("grace", &super::grace::FAMILY),
+    ("lookup", &super::lookup::FAMILY),
+    ("reclaim", &super::reclaim::FAMILY),
+    ("register", &super::register::FAMILY),
+    ("settle", &super::settle::FAMILY),
+    ("watchdog", &super::watchdog::FAMILY),
+]);
 
 /// Ordered cases and the normalized witness texts from their load.
 pub struct LoadedCases<'d> {
