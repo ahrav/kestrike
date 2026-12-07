@@ -1,3 +1,11 @@
+//! Cases of three host checks of `scripts/rust-lane.sh`: the litmus step's loop selection and
+//! line judgment, the ISA lanes' architecture and feature refusals, and the ASan step's refusal of
+//! a host other than x86-64. A litmus or ISA run starts a copy of the script in `root` of a run
+//! directory of its own inside the case's [`Lane`] scratch directory; the ASan lane starts the
+//! checkout's script in the checkout and writes its evidence into the scratch directory.
+//! [`lane_copy`], [`uname`], [`native_pins`] and [`AARCH64_CPUINFO`] serve other case modules of
+//! the crate too.
+
 #![cfg(target_os = "linux")]
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -6,19 +14,20 @@ use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, symlink};
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use kestrike_tools::json::{self, Value};
 use kestrike_tools::shell;
 use kestrike_tools::text::{self, Text};
 use regex::Regex;
 
+use crate::host_stop_controller::listing_top;
 use crate::pre_push_checks::push::{Run, fresh, top, which};
-use crate::restart::executable;
+use crate::restart::{executable, shell_word};
 use crate::rust_lane::{Lane, led_by};
 
-/// The limit of a litmus lane and of the ASan lane, on the monotonic clock from before the start.
+/// The limit of a litmus lane and of the ASan lane, on the monotonic clock from a reading taken
+/// before the lane's start.
 const LITMUS_LIMIT: Duration = Duration::from_secs(120);
 
 /// The limit of an architecture qualification lane, on the monotonic clock from before the start.
@@ -52,6 +61,8 @@ const LITMUS: [(&str, &str); 3] = [
 
 const CREDITS_NOTHING: &str = "- this step credits no obligation record; zero forbidden outcomes is a finite sample for one build on one CPU\n";
 
+/// `new_file` creates the file `path` exclusively, with the mode the umask leaves of 0666, and
+/// writes `bytes` into it; it panics where `path` exists or the write fails.
 pub(crate) fn new_file(path: &Path, bytes: &[u8]) {
     OpenOptions::new()
         .write(true)
@@ -61,7 +72,7 @@ pub(crate) fn new_file(path: &Path, bytes: &[u8]) {
         .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
 }
 
-/// `new_dir` creates the directory `path` with mode 0700; it panics where `path` exists.
+/// `new_dir` creates the directory `path`, requesting mode 0700; it panics where `path` exists.
 pub(crate) fn new_dir(path: &Path) {
     DirBuilder::new()
         .mode(0o700)
@@ -74,14 +85,10 @@ fn utf8(path: &Path) -> &str {
     path.to_str().expect("a scratch path is UTF-8")
 }
 
-fn quoted(word: &str) -> String {
-    shell::join([&Text::from(word)]).to_string()
-}
-
 /// `lane_copy` makes `root` and `root/scripts` and writes `root/scripts/rust-lane.sh`: the
 /// checkout's lane script with every occurrence of each pair's first text replaced by its second,
 /// pair by pair. It panics where a pair's first text occurs nowhere in the script as the earlier
-/// pairs left it.
+/// pairs left it, before it makes `root`, and where `root` exists.
 pub(crate) fn lane_copy(root: &Path, swaps: &[(&str, &str)]) {
     let source = top().join(SCRIPT);
     let mut script =
@@ -100,19 +107,21 @@ pub(crate) fn lane_copy(root: &Path, swaps: &[(&str, &str)]) {
 }
 
 /// `uname` writes `bin/uname`, which prints `machine` where its arguments are `-m` alone and
-/// otherwise runs the `uname` that the test process's `PATH` names with its arguments.
+/// otherwise runs the `uname` that the test process's `PATH` names with its arguments. A second
+/// call on one `bin` writes the file again over the first. It panics where that `uname`'s path is
+/// not UTF-8.
 pub(crate) fn uname(bin: &Path, machine: &str) {
-    let host = which("uname");
+    let host = shell_word(Path::new(utf8(&which("uname"))));
     let body = format!(
-        "#!/usr/bin/env bash\n[ \"$*\" != -m ] || {{ echo {machine}; exit 0; }}\nexec {} \"$@\"\n",
-        host.display()
+        "#!/usr/bin/env bash\n[ \"$*\" != -m ] || {{ echo {machine}; exit 0; }}\nexec {host} \"$@\"\n"
     );
     executable(&bin.join("uname"), &body);
 }
 
 /// `native_pins` makes `run/include/spdk/version.h`, which defines SPDK version 25.5.1, and
 /// writes `bin/pkg-config`. That stand-in prints `run/include` where its arguments hold
-/// `--variable=includedir libdpdk`, and `25.03.0` where they do not.
+/// `--variable=includedir libdpdk`, and `25.03.0` where they do not. It panics where `run/include`
+/// exists.
 pub(crate) fn native_pins(run: &Path, bin: &Path) {
     let include = run.join("include");
     new_dir(&include);
@@ -123,7 +132,7 @@ pub(crate) fn native_pins(run: &Path, bin: &Path) {
     );
     let body = format!(
         "#!/usr/bin/env bash\ncase \" $* \" in\n  *' --variable=includedir libdpdk '*) echo {} ;;\n  *) echo 25.03.0 ;;\nesac\n",
-        quoted(utf8(&include))
+        shell_word(Path::new(utf8(&include)))
     );
     executable(&bin.join("pkg-config"), &body);
 }
@@ -178,22 +187,21 @@ const CLEAN: Litmus<'static> = Litmus {
     locale: &[("LC_ALL", "C.UTF-8")],
 };
 
-/// `pinned` panics unless `command` sets `name` to a value.
-fn pinned(command: &Command, name: &str) -> OsString {
-    command
-        .get_envs()
-        .find(|(key, _)| *key == name)
-        .and_then(|(_, value)| value)
-        .map(OsString::from)
-        .unwrap_or_else(|| panic!("the lane's command sets {name}"))
+fn fed(run: &[u8]) -> Litmus<'_> {
+    Litmus {
+        run: Some(run),
+        ..CLEAN
+    }
 }
 
 /// `litmus_lane` starts `bash scripts/rust-lane.sh litmus` in `root` of a new run directory
-/// inside `lane`'s scratch directory. It returns the step, the run's `evidence` directory, the text
-/// of the run's `cargo-calls`, empty where the stand-in Cargo made no call, and the lane's
-/// `SPDK_PKG_CONFIG_PATH`. The run's `bin/` stands ahead of the support's `PATH`; the lane's `HOME`
-/// holds a space, and its flag and profile variables hold values the lane clears or sets over.
-fn litmus_lane(lane: &Lane, options: &Litmus<'_>) -> (Run, PathBuf, String, OsString) {
+/// inside `lane`'s scratch directory. It returns the step, the run's `evidence` directory and the
+/// text of the run's `cargo-calls`, empty where the stand-in Cargo made no call. The run's `bin/`
+/// stands ahead of the support's `PATH`; the lane's `HOME` holds a space, and its flag and profile
+/// variables hold values the lane clears or sets over. The lane starts through [`Lane::start`]
+/// because its wait decodes both streams with replacement, and a run whose output holds an
+/// invalid byte puts that byte on the lane's standard output.
+fn litmus_lane(lane: &Lane, options: &Litmus<'_>) -> (Run, PathBuf, String) {
     let run_dir = fresh(lane.dir(), "run-");
     let (root, evidence, bin) = (
         run_dir.join("root"),
@@ -204,7 +212,8 @@ fn litmus_lane(lane: &Lane, options: &Litmus<'_>) -> (Run, PathBuf, String, OsSt
     native_pins(&run_dir, &bin);
     let cpuinfo = run_dir.join("cpuinfo");
     new_file(&cpuinfo, AARCH64_CPUINFO.as_bytes());
-    let mut swaps = vec![("/proc/cpuinfo", utf8(&cpuinfo))];
+    let cpuinfo = shell_word(Path::new(utf8(&cpuinfo)));
+    let mut swaps = vec![("/proc/cpuinfo", cpuinfo.as_str())];
     match options.cut {
         Some(Cut::Build) => swaps.push(("deadline \"${LITMUS_BUILD_MINUTES}m\"", "deadline 1")),
         Some(Cut::Run) => swaps.push(("deadline \"${LITMUS_RUN_MINUTES}m\"", "deadline 1")),
@@ -233,11 +242,11 @@ fn litmus_lane(lane: &Lane, options: &Litmus<'_>) -> (Run, PathBuf, String, OsSt
             "esac\n",
             "echo \"unexpected cargo $*\" >&2; exit 97\n",
         ),
-        calls = quoted(utf8(&calls)),
+        calls = shell_word(Path::new(utf8(&calls))),
         build_cut = cut(Cut::Build),
         build_exit = options.build_exit,
         run_cut = cut(Cut::Run),
-        run = quoted(utf8(&run_txt)),
+        run = shell_word(Path::new(utf8(&run_txt))),
         run_exit = options.run_exit,
     );
     executable(&bin.join("cargo"), &cargo);
@@ -262,8 +271,9 @@ fn litmus_lane(lane: &Lane, options: &Litmus<'_>) -> (Run, PathBuf, String, OsSt
         .env("CARGO_ENCODED_RUSTFLAGS", "--cfg ambient")
         .env("CARGO_PROFILE_DEV_OPT_LEVEL", "3")
         .env("CARGO_PROFILE_DEV_DEBUG", "full");
-    let pkgconfig = pinned(&command, "SPDK_PKG_CONFIG_PATH");
-    let (status, stdout, stderr) = lane.start(command).wait(LITMUS_LIMIT);
+    let begun = Instant::now();
+    let running = lane.start(command);
+    let (status, stdout, stderr) = running.wait(LITMUS_LIMIT.saturating_sub(begun.elapsed()));
     let step = Run {
         code: status.code(),
         stdout,
@@ -274,7 +284,7 @@ fn litmus_lane(lane: &Lane, options: &Litmus<'_>) -> (Run, PathBuf, String, OsSt
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(error) => panic!("{}: {error}", calls.display()),
     };
-    (step, evidence, calls, pkgconfig)
+    (step, evidence, calls)
 }
 
 fn holds(bytes: &[u8], part: &[u8]) -> bool {
@@ -286,9 +296,13 @@ fn read_bytes(path: &Path) -> Vec<u8> {
 }
 
 fn read_text(path: &Path) -> String {
-    fs::read_to_string(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+    let read = fs::read_to_string(path);
+    text::newlines(read.unwrap_or_else(|error| panic!("{}: {error}", path.display())))
 }
 
+/// Under a UTF-8 locale, grep's match of the grace line ends at the byte `0xff` behind its valid
+/// control and leaves a clean-looking line; the lane judges bytes, so the line keeps the byte and
+/// fails. `LC_ALL` selects the locale in one row and `LANG` alone in the other.
 #[test]
 fn the_litmus_step_judges_each_line_by_bytes_in_any_locale() {
     let lane = Lane::new();
@@ -308,7 +322,7 @@ fn the_litmus_step_judges_each_line_by_bytes_in_any_locale() {
             locale: &locale,
             ..CLEAN
         };
-        let (step, evidence, _, _) = litmus_lane(&lane, &options);
+        let (step, evidence, _) = litmus_lane(&lane, &options);
         assert_eq!(
             step.code,
             Some(1),
@@ -321,11 +335,18 @@ fn the_litmus_step_judges_each_line_by_bytes_in_any_locale() {
     }
 }
 
+/// `found` panics where `pattern` matches nothing, naming `text` whole up to 4,096 bytes and its
+/// length past that.
 fn found<'t>(pattern: &str, text: &'t str) -> regex::Captures<'t> {
     Regex::new(pattern)
         .expect("the pattern compiles")
         .captures(text)
-        .unwrap_or_else(|| panic!("{pattern} finds nothing in {text}"))
+        .unwrap_or_else(|| {
+            if text.len() <= 4096 {
+                panic!("{pattern} finds nothing in {text}")
+            }
+            panic!("{pattern} finds nothing in {} bytes", text.len())
+        })
 }
 
 fn words(line: &Text) -> Vec<String> {
@@ -339,7 +360,7 @@ fn words(line: &Text) -> Vec<String> {
 #[test]
 fn the_litmus_step_runs_each_loop_by_exact_id_and_reports_its_line() {
     let lane = Lane::new();
-    let (step, evidence, calls, pkgconfig) = litmus_lane(&lane, &CLEAN);
+    let (step, evidence, calls) = litmus_lane(&lane, &CLEAN);
     assert_eq!(step.code, Some(0), "{}{}", step.stdout, step.stderr);
     let flags =
         r"RUSTFLAGS=unset \| encoded=unset \| opt=1 \| debug=line-tables-only \| target=([^|\n]+)";
@@ -387,7 +408,8 @@ fn the_litmus_step_runs_each_loop_by_exact_id_and_reports_its_line() {
     .map(String::from)
     .into();
     expected.push(format!("CARGO_TARGET_DIR={target}"));
-    let pkgconfig = pkgconfig.to_str().expect("a scratch path is UTF-8");
+    let pkgconfig = lane.path("pkgconfig");
+    let pkgconfig = utf8(&pkgconfig);
     expected.push(format!("SPDK_PKG_CONFIG_PATH={pkgconfig}"));
     expected.push("cargo".to_owned());
     expected.extend(arguments);
@@ -411,7 +433,7 @@ fn the_litmus_step_refuses_another_host_before_building() {
     let lane = Lane::new();
     for machine in ["x86_64", "arm64"] {
         let options = Litmus { machine, ..CLEAN };
-        let (step, evidence, calls, _) = litmus_lane(&lane, &options);
+        let (step, evidence, calls) = litmus_lane(&lane, &options);
         assert_eq!(step.code, Some(1), "{machine}: {}", step.stderr);
         let reason = format!("the litmus loops need a native AArch64 host, not {machine}");
         let failure = read_text(&evidence.join("failure.txt"));
@@ -421,7 +443,7 @@ fn the_litmus_step_refuses_another_host_before_building() {
         let summary = read_text(&run_dir.join("summary.md"));
         assert_eq!(summary, format!("{CREDITS_NOTHING}- red: {reason}\n"));
     }
-    let (step, _, calls, _) = litmus_lane(&lane, &CLEAN);
+    let (step, _, calls) = litmus_lane(&lane, &CLEAN);
     assert_eq!(step.code, Some(0), "{}{}", step.stdout, step.stderr);
     assert_ne!(calls, "");
 }
@@ -441,59 +463,36 @@ fn the_litmus_step_fails_each_line_it_does_not_accept() {
     let rows = [
         (
             "a missing line",
-            Litmus {
-                run: Some(&missing),
-                ..CLEAN
-            },
+            fed(&missing),
             "the grace loop printed 0 lines",
         ),
         (
             "a repeated line",
-            Litmus {
-                run: Some(&repeated),
-                ..CLEAN
-            },
+            fed(&repeated),
             "the grace loop printed 2 lines",
         ),
         (
             "another round count",
-            Litmus {
-                run: Some(&rounds),
-                ..CLEAN
-            },
+            fed(&rounds),
             "the grace loop did not report aarch64, 10000000 rounds",
         ),
         (
             "a line without aarch64",
-            Litmus {
-                run: Some(&machine),
-                ..CLEAN
-            },
+            fed(&machine),
             "the grace loop did not report aarch64",
         ),
         (
             "forbidden=1",
             Litmus {
-                run: Some(&forbidden),
                 run_exit: 101,
-                ..CLEAN
+                ..fed(&forbidden)
             },
             "the grace loop did not report aarch64, 10000000 rounds, forbidden=0",
         ),
-        (
-            "control=0",
-            Litmus {
-                run: Some(&control),
-                ..CLEAN
-            },
-            "and a positive control",
-        ),
+        ("control=0", fed(&control), "and a positive control"),
         (
             "text after the control",
-            Litmus {
-                run: Some(&behind),
-                ..CLEAN
-            },
+            fed(&behind),
             "and a positive control",
         ),
         (
@@ -530,7 +529,7 @@ fn the_litmus_step_fails_each_line_it_does_not_accept() {
         ),
     ];
     for (name, options, message) in rows {
-        let (step, evidence, _, _) = litmus_lane(&lane, &options);
+        let (step, evidence, _) = litmus_lane(&lane, &options);
         assert_eq!(step.code, Some(1), "{name}: {}{}", step.stdout, step.stderr);
         let failure = read_text(&evidence.join("failure.txt"));
         assert!(failure.contains(message), "{name}: {failure}");
@@ -540,6 +539,9 @@ fn the_litmus_step_fails_each_line_it_does_not_accept() {
     }
 }
 
+/// GNU grep can read output that holds a NUL byte as binary and suppress its matching lines, which
+/// would hide the fill loop's second line behind the NUL; the lane fails such a run whatever its
+/// lines say. The filler puts the NUL past grep's first read, behind the first fill line.
 #[test]
 fn the_litmus_step_fails_a_run_that_holds_a_nul_byte() {
     let lane = Lane::new();
@@ -549,11 +551,7 @@ fn the_litmus_step_fails_a_run_that_holds_a_nul_byte() {
     run.extend_from_slice(b"\0\n");
     run.extend_from_slice(second.as_bytes());
     run.push(b'\n');
-    let options = Litmus {
-        run: Some(&run),
-        ..CLEAN
-    };
-    let (step, evidence, _, _) = litmus_lane(&lane, &options);
+    let (step, evidence, _) = litmus_lane(&lane, &fed(&run));
     assert_eq!(step.code, Some(1), "{}{}", step.stdout, step.stderr);
     let failure = read_text(&evidence.join("failure.txt"));
     assert!(
@@ -698,14 +696,12 @@ fn isa_lane(lane: &Lane, name: &str, cpuinfo: &str, machine: &str) -> (Run, Path
     let (root, evidence) = (run.join("root"), run.join("evidence"));
     let info = run.join("cpuinfo");
     new_file(&info, cpuinfo.as_bytes());
+    let info = shell_word(Path::new(utf8(&info)));
     let dispatch = "\ncase \"${1:-}\" in\n";
     let stood_in = format!(
         "\nqualified() {{ echo \"qualified $1\" > \"$EVIDENCE/qualified.txt\"; }}{dispatch}"
     );
-    lane_copy(
-        &root,
-        &[("/proc/cpuinfo", utf8(&info)), (dispatch, &stood_in)],
-    );
+    lane_copy(&root, &[("/proc/cpuinfo", &info), (dispatch, &stood_in)]);
     let inventory = "scripts/test-inventory.json";
     symlink(top().join(inventory), root.join(inventory)).expect("the link is made");
     uname(&lane.bin(), machine);
@@ -795,45 +791,70 @@ fn an_isa_lane_refuses_another_architecture_or_a_missing_feature_before_building
     }
 }
 
-fn asan_lane(lane: &Lane, machine: &str) -> Run {
+/// `asan_lane` starts `bash scripts/rust-lane.sh asan` in the checkout under a `uname -m` of
+/// `machine`, with `STUB_ENV` naming `cargo-calls.txt` of `lane`'s scratch directory. Where
+/// `pinned` is true, `native_pins` creates `include/spdk/version.h` and `bin/pkg-config` under
+/// `lane`'s scratch directory, so a second such call on one `lane` panics.
+fn asan_lane(lane: &Lane, machine: &str, pinned: bool) -> Run {
     uname(&lane.bin(), machine);
-    native_pins(lane.dir(), &lane.bin());
+    if pinned {
+        native_pins(lane.dir(), &lane.bin());
+    }
     let mut command = lane.lane(top(), Path::new(SCRIPT), &["asan"]);
     command.env("STUB_ENV", lane.path("cargo-calls.txt"));
     lane.run_within(command, LITMUS_LIMIT)
 }
 
-fn listed(directory: &Path) -> Vec<String> {
-    let entries =
-        fs::read_dir(directory).unwrap_or_else(|error| panic!("{}: {error}", directory.display()));
-    let mut names: Vec<String> = entries
-        .map(|entry| {
-            let name = entry.expect("the directory lists").file_name();
-            name.into_string().expect("an evidence name is UTF-8")
-        })
-        .collect();
-    names.sort();
-    names
-}
-
+/// Varying the native pins shows that the host refusal comes ahead of every native check. The
+/// `x86_64` control differs from the pinned refusal in the machine alone.
 #[test]
 fn the_asan_step_refuses_a_host_other_than_x86_64_before_any_work() {
-    let lane = Lane::new();
-    let step = asan_lane(&lane, "aarch64");
-    assert_eq!(step.code, Some(1), "{}", step.stderr);
     let message = "the ASan lane needs a native x86-64 host, not aarch64";
-    assert_eq!(lane.read("evidence/failure.txt"), format!("{message}\n"));
-    assert_eq!(listed(&lane.path("evidence")), ["failure.txt"]);
-    assert!(
-        !lane.path("cargo-calls.txt").exists(),
-        "the refusal came before any cargo call"
-    );
-    let summary = lane.read("summary.md");
-    assert!(summary.contains(&format!("- red: {message}")), "{summary}");
+    for pinned in [false, true] {
+        let lane = Lane::new();
+        let step = asan_lane(&lane, "aarch64", pinned);
+        assert_eq!(step.code, Some(1), "pins {pinned}: {}", step.stderr);
+        let failure = lane.read("evidence/failure.txt");
+        assert_eq!(failure, format!("{message}\n"), "pins {pinned}");
+        let listing = listing_top(&lane.path("evidence"));
+        assert_eq!(listing, ["failure.txt"], "pins {pinned}");
+        assert!(
+            !lane.path("cargo-calls.txt").exists(),
+            "pins {pinned}: the refusal came before any cargo call"
+        );
+        let summary = lane.read("summary.md");
+        let red = format!("- red: {message}");
+        assert!(summary.contains(&red), "pins {pinned}: {summary}");
+    }
 
     let control = Lane::new();
-    let step = asan_lane(&control, "x86_64");
+    let step = asan_lane(&control, "x86_64", true);
     assert_eq!(step.code, Some(1), "{}", step.stderr);
     assert!(control.path("cargo-calls.txt").exists(), "{}", step.stderr);
-    assert_ne!(listed(&control.path("evidence")), ["failure.txt"]);
+    let listing = listing_top(&control.path("evidence"));
+    assert!(
+        listing.len() > 1 && listing.iter().any(|name| name == "failure.txt"),
+        "{listing:?}"
+    );
+}
+
+/// The control replaces `/proc/cpuinfo` by itself, so its copy equals the checkout's script.
+#[test]
+fn the_script_copy_refuses_a_text_the_script_does_not_hold() {
+    let lane = Lane::new();
+    let run = fresh(lane.dir(), "run-");
+    let root = run.join("root");
+    let absent = "a text no lane script holds";
+    let refused = std::panic::catch_unwind(|| lane_copy(&root, &[(absent, "x")]));
+    let payload = refused.expect_err("the copy refuses a missing text");
+    let said = payload
+        .downcast_ref::<String>()
+        .expect("the panic carries a message");
+    assert!(said.ends_with(&format!("holds no {absent:?}")), "{said}");
+    assert!(!root.exists(), "the refusal comes before root is made");
+    lane_copy(&root, &[("/proc/cpuinfo", "/proc/cpuinfo")]);
+    assert_eq!(
+        read_text(&root.join(SCRIPT)),
+        read_text(&top().join(SCRIPT))
+    );
 }
