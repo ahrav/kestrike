@@ -35,12 +35,14 @@ use crate::main_ref_support::on_path;
 
 pub const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 pub const SOURCE: &str = "crates/kestrike/src";
-pub const DEFAULT_TESTS: [&str; 12] = [
+pub const DEFAULT_TESTS: [&str; 14] = [
     "--lib",
     "--test",
     "net_unit",
     "--test",
     "failover_unit",
+    "--test",
+    "storage_unit",
     "--",
     "--skip",
     "bind::",

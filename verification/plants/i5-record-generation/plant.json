@@ -10,6 +10,7 @@
   ],
   "restores": "`accepts` drops the clause `session >> 32 == reader >> 32`, so a record written under another generation than its reader's is accepted; the patch restores no fixed defect and removes that condition for the score.",
   "proof": "storage::recovery::corruption_tests::every_matrix_case_ends_in_its_declared_refusal_and_action",
+  "target": "storage_unit",
   "expected": [
     "upload",
     "faulted",

@@ -103,16 +103,13 @@ def fuzz_logs(path, record=COMPLETED_FUZZ):
 HEADER = "     Running unittests src/lib.rs (target/debug/deps/kestrike-b42c7cc1393e6040)"
 WORKER_HEADER = "     Running src/worker.rs (target/debug/deps/sim_worker-406c4a569d4203d8)"
 SOAK_HEADER = "     Running tests/soak_cli.rs (target/debug/deps/soak_cli-5b1f0c7d2a9e4c36)"
-NET_UNIT_HEADER = "     Running src/net_unit.rs (target/debug/deps/net_unit-7e1c9a3b5d2f4068)"
-FAILOVER_UNIT_HEADER = "     Running src/failover_unit.rs (target/debug/deps/failover_unit-2b4d6f8091a3c5e7)"
 # The workspace lane's protocol contract case, as scripts/rust-lane.sh names it.
 CONTRACT_CASE = re.search(r"^CONTRACT_CASE=(\S+)$", (ROOT / "scripts/rust-lane.sh").read_text(), re.M).group(1)
 # The workspace lane's bound on the peak resident memory of the library's test process, in MiB, as scripts/rust-lane.sh
 # names it, and the file name of that process's binary in the fixtures' `HEADER`.
 LIBRARY_PEAK_MIB = int(re.search(r"^LIBRARY_PEAK_MIB=(\d+)$", (ROOT / "scripts/rust-lane.sh").read_text(), re.M).group(1))
 LIBRARY_BINARY = "kestrike-b42c7cc1393e6040"
-NET_UNIT_BINARY = "net_unit-7e1c9a3b5d2f4068"
-FAILOVER_UNIT_BINARY = "failover_unit-2b4d6f8091a3c5e7"
+UNIT_BINARIES = {target: f"{target}-2b4d6f8091a3c5e7" for target in INVENTORY["ordinary"]["kestrike"]["unit_tests"][1:]}
 WORKSPACE_NAMED = {test for record in CATALOG["records"] if record["job"] == "workspace"
                    for test in [*record["tests"], *(control["test"] for control in record["controls"])]}
 # The required targets that hold a test a workspace record names.
@@ -153,11 +150,10 @@ def contract_output(outcome="ok"):
 def peak_record(library_kib=LIBRARY_PEAK_MIB << 9):
     """The record the workspace lane's peak runner leaves in `peak-rss.txt`: a row for each test binary of the suite,
     its file name, its end and its peak resident memory in KiB, the library's test process at `library_kib`, half the
-    lane's bound where none is given, and the processes of `net_unit` and `failover_unit` at a quarter of that bound
-    each."""
+    lane's bound where none is given, and the process of each other unit-test target at a quarter of that bound."""
     return (f"{LIBRARY_BINARY}\texit 0\t{library_kib}\n"
             "sim_worker-406c4a569d4203d8\texit 0\t262144\nsoak_cli-5b1f0c7d2a9e4c36\texit 0\t65536\n"
-            f"{NET_UNIT_BINARY}\texit 0\t{LIBRARY_PEAK_MIB << 8}\n{FAILOVER_UNIT_BINARY}\texit 0\t{LIBRARY_PEAK_MIB << 8}\n")
+            + "".join(f"{binary}\texit 0\t{LIBRARY_PEAK_MIB << 8}\n" for binary in UNIT_BINARIES.values()))
 
 
 def module_witnesses(target="kestrike", crate="kestrike"):
@@ -406,8 +402,8 @@ class VerifyReceipts(unittest.TestCase):
         ignores, `kestrike` first, and beside it `unheld.txt` with the passing run of the case the lane runs
         outside the hold, the passing output of the lane's protocol contract step and the peak runner's record of a
         suite whose library process stays within the lane's bound."""
-        headers = {"kestrike": HEADER, "sim_worker": WORKER_HEADER, "soak_cli": SOAK_HEADER, "net_unit": NET_UNIT_HEADER,
-                   "failover_unit": FAILOVER_UNIT_HEADER}
+        headers = {"kestrike": HEADER, "sim_worker": WORKER_HEADER, "soak_cli": SOAK_HEADER,
+                   **{target: f"     Running src/{target}.rs (target/debug/deps/{binary})" for target, binary in UNIT_BINARIES.items()}}
         self.assertLessEqual(set(WORKSPACE_TARGETS), set(headers), "a workspace record names a test of a target the fixture lists as generic")
         sections = []
         for crate, declared in INVENTORY["ordinary"].items():
@@ -1079,9 +1075,6 @@ class VerifyReceipts(unittest.TestCase):
 
     SPDK_HEADER = "     Running unittests src/lib.rs (/tmp/asan-target/x86_64-unknown-linux-gnu/debug/deps/spdk_sys-b25a6d8b23b3044e)"
     ASAN_HEADER = "     Running unittests src/lib.rs (/tmp/asan-target/x86_64-unknown-linux-gnu/debug/deps/kestrike-9182b89a273caa7d)"
-    ASAN_NET_HEADER = "     Running src/net_unit.rs (/tmp/asan-target/x86_64-unknown-linux-gnu/debug/deps/net_unit-64f1c9a2e07b35d8)"
-    ASAN_FAILOVER_HEADER = ("     Running src/failover_unit.rs "
-                            "(/tmp/asan-target/x86_64-unknown-linux-gnu/debug/deps/failover_unit-3c5d7e9f1a2b4c6d)")
     ENVELOPE = {
         "domain": "asan", "attempt": "1", "run": "7", "target": "x86_64-unknown-linux-gnu",
         "rustflags": "-Zsanitizer=address -Cforce-frame-pointers=yes", "sanitizer": "address",
@@ -1097,7 +1090,7 @@ class VerifyReceipts(unittest.TestCase):
 
     def asan_evidence(self, name="asan", envelope=ENVELOPE, controls=None, modules=None, chain_tests=None, **kwargs):
         """The ASan lane's evidence: the `spdk_sys` target with its shim controls, the `kestrike` target with
-        a witness of each required module and its declared ignores, and the `net_unit` and `failover_unit` targets,
+        a witness of each required module and its declared ignores, and each later unit-test target of the entry,
         each with a witness of its required module and its declared ignores, plus the qualified envelope."""
         asan = INVENTORY["asan"]
         controls = list(asan["required"]["spdk_sys"]["tests"]) if controls is None else list(controls)
@@ -1105,11 +1098,11 @@ class VerifyReceipts(unittest.TestCase):
         witnesses += list(asan["required"]["kestrike"]["tests"] if chain_tests is None else chain_tests)
         ignored = asan["ignored"]["kestrike"]
         cache = (self.ASAN_HEADER, witnesses + UNRELATED_ASAN, ignored)
-        net, failover = ((header, [f"{module}::a_sanitized_witness" for module in asan["required"][target]["modules"]],
-                          asan["ignored"][target])
-                         for header, target in ((self.ASAN_NET_HEADER, "net_unit"), (self.ASAN_FAILOVER_HEADER, "failover_unit")))
+        units = tuple((f"     Running src/{target}.rs (/tmp/asan-target/x86_64-unknown-linux-gnu/debug/deps/{target}-3c5d7e9f1a2b4c6d)",
+                       [f"{module}::a_sanitized_witness" for module in asan["required"][target]["modules"]], asan["ignored"][target])
+                      for target in asan["targets"][2:])
         evidence = self.evidence(name, controls + ["registry_tests::a_registry_probe"], [], header=self.SPDK_HEADER,
-                                 cfg_args=("--cfg", "asan"), more_targets=(cache, net, failover), **kwargs)
+                                 cfg_args=("--cfg", "asan"), more_targets=(cache, *units), **kwargs)
         if envelope is not None:
             (evidence / "qualified.json").write_text(json.dumps(envelope))
         return evidence
@@ -1129,8 +1122,9 @@ class VerifyReceipts(unittest.TestCase):
         native = 1 + len(INVENTORY["asan"]["required"]["kestrike"]["tests"])
         self.assertEqual(receipt["bounds"]["targets"]["kestrike"]["witnesses"]["executed_modules"],
                          {"bind": 1, "index": 1, "native": native})
-        self.assertEqual(receipt["bounds"]["targets"]["net_unit"]["witnesses"]["executed_modules"], {"net": 1})
-        self.assertEqual(receipt["bounds"]["targets"]["failover_unit"]["witnesses"]["executed_modules"], {"failover": 1})
+        for target in INVENTORY["asan"]["targets"][2:]:
+            self.assertEqual(receipt["bounds"]["targets"][target]["witnesses"]["executed_modules"],
+                             {INVENTORY["asan"]["required"][target]["modules"][0]: 1})
         self.assertEqual(receipt["replay"], "bash scripts/rust-lane.sh asan")
         self.assertTrue(any("leak detection is off" in line for line in receipt["assumptions"]))
 
@@ -1341,7 +1335,8 @@ class VerifyReceipts(unittest.TestCase):
         self.assertEqual((code, "timeout" in self.codes(report)), (1, True), report)
         empty = self.asan_evidence(name="asan-empty")
         (empty / "run.txt").write_text(f"{self.SPDK_HEADER}\n{summary(0, 0, 0)}\n{self.ASAN_HEADER}\n{summary(0, 0, 0)}\n"
-                                       f"{self.ASAN_NET_HEADER}\n{summary(0, 0, 0)}\n")
+                                       "     Running src/net_unit.rs (/tmp/asan-target/x86_64-unknown-linux-gnu/debug/deps/net_unit-3c5d7e9f1a2b4c6d)\n"
+                                       f"{summary(0, 0, 0)}\n")
         for stale in ("report.json", "selection.json"):
             (empty / stale).unlink()
         code, report = self.run_script("credit", "--job", "asan", "--evidence", str(empty), "--revision", REVISION, env=env)
@@ -4227,9 +4222,9 @@ class WorkspacePeak(WorkspaceCredit):
 
     def test_a_peak_record_without_the_library_s_process_within_its_bound_is_refused_on_each_path(self):
         """Each record holds no peak of the library's process within the bound: the process one KiB over the bound, alone
-        and beside a second row of it within the bound, no row of it, the process of `net_unit` or of `failover_unit`,
-        which run the library's unit tests of `net` and of `failover`, one KiB over the bound beside the others within
-        it, no row of one of the two beside the others' within the bound, a last row cut short, a carriage return
+        and beside a second row of it within the bound, no row of it, the process of each other unit-test target,
+        which runs the library's unit tests of one module, one KiB over the bound beside the others within
+        it, no row of one of them beside the others' within the bound, a last row cut short, a carriage return
         at each row's end, and no file. The lane's failure record is absent, as it is where the file changed behind the lane's
         read, so the receipt completes, and credit's own check of the bound file refuses it with the check's line."""
         whole, no_row = peak_record(), "is not a file name, an end and a peak in KiB parted by tabs"
@@ -4241,17 +4236,13 @@ class WorkspacePeak(WorkspaceCredit):
                  ("over the bound beside a row within it", peak_record(self.OVER) + f"{LIBRARY_BINARY}\texit 0\t1024\n", self.ABOVE),
                  ("no row of the library's process", whole.split("\n", 1)[1],
                   "no peak resident memory recorded for a test process named kestrike-[0-9a-f]+ in peak-rss.txt"),
-                 ("the process of net_unit over the bound", whole + f"{NET_UNIT_BINARY}\texit 0\t{self.OVER}\n",
-                  f"the library's test process {NET_UNIT_BINARY} (exit 0) peaked at {LIBRARY_PEAK_MIB + 1} MiB resident, "
-                  f"above its bound of {LIBRARY_PEAK_MIB} MiB"),
-                 ("no row of the process of net_unit", without(NET_UNIT_BINARY),
-                  "no peak resident memory recorded for a test process named net_unit-[0-9a-f]+ in peak-rss.txt"),
-                 ("the process of failover_unit over the bound", whole + f"{FAILOVER_UNIT_BINARY}\texit 0\t{self.OVER}\n",
-                  f"the library's test process {FAILOVER_UNIT_BINARY} (exit 0) peaked at {LIBRARY_PEAK_MIB + 1} MiB resident, "
-                  f"above its bound of {LIBRARY_PEAK_MIB} MiB"),
-                 ("no row of the process of failover_unit", without(FAILOVER_UNIT_BINARY),
-                  "no peak resident memory recorded for a test process named failover_unit-[0-9a-f]+ in peak-rss.txt"),
-                 ("a row cut short", whole[:-1], f"peak-rss.txt line 5 ends with no newline, as a row cut short does: {rows[4]!r}"),
+                 *(file for target, binary in UNIT_BINARIES.items() for file in (
+                     (f"the process of {target} over the bound", whole + f"{binary}\texit 0\t{self.OVER}\n",
+                      f"the library's test process {binary} (exit 0) peaked at {LIBRARY_PEAK_MIB + 1} MiB resident, "
+                      f"above its bound of {LIBRARY_PEAK_MIB} MiB"),
+                     (f"no row of the process of {target}", without(binary),
+                      f"no peak resident memory recorded for a test process named {target}-[0-9a-f]+ in peak-rss.txt"))),
+                 ("a row cut short", whole[:-1], f"peak-rss.txt line {len(rows)} ends with no newline, as a row cut short does: {rows[-1]!r}"),
                  ("carriage returns", whole.replace("\n", "\r\n"), f"peak-rss.txt line 1 {no_row}: {returned!r}"),
                  ("no file", None, None))
         for name, text, line in files:

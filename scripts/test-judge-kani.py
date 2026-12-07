@@ -1219,8 +1219,8 @@ class JudgeKani(unittest.TestCase):
         config = (ROOT / ".cargo/config.toml").read_text(encoding="utf-8")
         manifest = (ROOT / "crates/kestrike/Cargo.toml").read_text(encoding="utf-8")
         tree = source(ROOT / "crates/kestrike/src/mod.rs")
-        roots = {name: source(ROOT / "crates/kestrike/src" / name)
-                 for name in ("lib.rs", "worker.rs", "net_unit.rs", "failover_unit.rs")}
+        roots = {name: source(ROOT / "crates/kestrike/src" / name) for name in ("lib.rs", *(
+            target["path"].removeprefix("src/") for target in judge_kani.TOML.loads(manifest)["test"] if target["path"].startswith("src/")))}
         build = source(ROOT / "crates/kestrike/build.rs")
         listing = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z"], capture_output=True, check=True).stdout
         configs = cargo_configs(listing)
@@ -1270,9 +1270,9 @@ class JudgeKani(unittest.TestCase):
                 "the manifest does not select src/failover_unit.rs as the failover_unit root"),
             "the unit-test attribute ahead of the include of failover_unit": (
                 root("failover_unit.rs", "#[macro_use]\nextern crate unit_test_attribute;\n\n" + include), unopened("failover_unit.rs")),
-            "a fourth test target of the module tree": (
-                {"manifest": manifest + '\n[[test]]\nname = "storage_unit"\npath = "src/storage_unit.rs"\n'},
-                "the manifest's test targets ['src/storage_unit.rs'] compile the module tree from roots this check does not read"),
+            "a fifth test target of the module tree": (
+                {"manifest": manifest + '\n[[test]]\nname = "index_unit"\npath = "src/index_unit.rs"\n'},
+                "the manifest's test targets ['src/index_unit.rs'] compile the module tree from roots this check does not read"),
             "the unit-test attribute ahead of the include": (
                 root("net_unit.rs", "#[macro_use]\nextern crate unit_test_attribute;\n\n" + include), unopened("net_unit.rs")),
             "a root macro ahead of the include": (

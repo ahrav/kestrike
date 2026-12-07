@@ -10,6 +10,7 @@
   ],
   "restores": "`admits` drops the comparison `found.key == named.key`, so a record header that names another key than the index entry is admitted where its allocation word, session and cache version match; the comparison decides a read only where `check_header` hands `admits` two identities, the serving read and the decodes of recovery's checkpoint units and delta blocks, while the four other callers pass one identity twice; the patch restores no fixed defect and removes that condition for the score.",
   "proof": "storage::record::key_bits_tests::admits_refuses_identities_that_differ_in_one_key_bit_at_every_position",
+  "target": "storage_unit",
   "expected": [
     "boundary-collision",
     "upload",

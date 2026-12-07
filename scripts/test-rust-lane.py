@@ -2334,8 +2334,6 @@ class LaneCancellation(unittest.TestCase):
 
     SPDK_HEADER = "     Running unittests src/lib.rs (/tmp/asan/x86_64-unknown-linux-gnu/debug/deps/spdk_sys-b25a6d8b23b3044e)"
     CACHE_HEADER = "     Running unittests src/lib.rs (/tmp/asan/x86_64-unknown-linux-gnu/debug/deps/kestrike-9182b89a273caa7d)"
-    NET_HEADER = "     Running src/net_unit.rs (/tmp/asan/x86_64-unknown-linux-gnu/debug/deps/net_unit-64f1c9a2e07b35d8)"
-    FAILOVER_HEADER = "     Running src/failover_unit.rs (/tmp/asan/x86_64-unknown-linux-gnu/debug/deps/failover_unit-3c5d7e9f1a2b4c6d)"
 
     def symbolizer_stub(self, usable=True, directory=None):
         """A stub `llvm-symbolizer` in `directory` (this test's bin by default) whose `--version` reports the pinned
@@ -2349,7 +2347,7 @@ class LaneCancellation(unittest.TestCase):
                   instrumented=None, third_minutes=17):
         """Run the ASan lane over a stub install (its archives uninstrumented when `instrumented` is False) and stub
         cargo whose listings hold the shim `controls` (every required one by default) beside a witness of each
-        required module of Kestrike's three unit-test targets and every required kestrike test, under a stub `llvm-symbolizer` that reports the pinned LLVM or, without
+        required module of Kestrike's unit-test targets and every required kestrike test, under a stub `llvm-symbolizer` that reports the pinned LLVM or, without
         `symbolizer`, fails its version query, then credit its evidence; without `envelope`,
         scripts/qualified-envelope.py refuses the envelope. The script's `minutes` answers `third_minutes` for the third
         build step, or with `third_minutes` of None refuses as it does over a measurement that holds no figure of that
@@ -2361,11 +2359,11 @@ class LaneCancellation(unittest.TestCase):
         spdk = [*controls, "registry_tests::a_registry_probe"]
         witnesses = [f"{module}::a_sanitized_witness" for module in asan["required"]["kestrike"]["modules"]]
         witnesses += asan["required"]["kestrike"]["tests"]
-        net, failover = ([f"{module}::a_sanitized_witness" for module in asan["required"][target]["modules"]]
-                         for target in ("net_unit", "failover_unit"))
-        ignored, net_ignored, failover_ignored = (
-            sorted(row["id"] for row in registry["rows"] if row["cfg"] in ("ordinary", "asan") and row["target"] == target)
-            for target in ("kestrike", "net_unit", "failover_unit"))
+        units = {target: (f"     Running src/{target}.rs (/tmp/asan/x86_64-unknown-linux-gnu/debug/deps/{target}-3c5d7e9f1a2b4c6d)",
+                          [f"{module}::a_sanitized_witness" for module in asan["required"][target]["modules"]],
+                          sorted(row["id"] for row in registry["rows"] if row["cfg"] in ("ordinary", "asan") and row["target"] == target))
+                 for target in asan["targets"][2:]}
+        ignored = sorted(row["id"] for row in registry["rows"] if row["cfg"] in ("ordinary", "asan") and row["target"] == "kestrike")
 
         def listing(sections):
             text = ""
@@ -2391,12 +2389,10 @@ class LaneCancellation(unittest.TestCase):
             archive.parent.mkdir(parents=True)
             archive.write_bytes(b"!<arch>\n")
         stubs = {
-            "list": listing([(self.SPDK_HEADER, spdk), (self.CACHE_HEADER, [*witnesses, *ignored]), (self.NET_HEADER, [*net, *net_ignored]),
-                             (self.FAILOVER_HEADER, [*failover, *failover_ignored])]),
-            "ignored": listing([(self.SPDK_HEADER, []), (self.CACHE_HEADER, ignored), (self.NET_HEADER, net_ignored),
-                                (self.FAILOVER_HEADER, failover_ignored)]),
-            "run": run([(self.SPDK_HEADER, spdk, []), (self.CACHE_HEADER, witnesses, ignored), (self.NET_HEADER, net, net_ignored),
-                        (self.FAILOVER_HEADER, failover, failover_ignored)]),
+            "list": listing([(self.SPDK_HEADER, spdk), (self.CACHE_HEADER, [*witnesses, *ignored]),
+                             *((header, [*tests, *skips]) for header, tests, skips in units.values())]),
+            "ignored": listing([(self.SPDK_HEADER, []), (self.CACHE_HEADER, ignored), *((header, skips) for header, _, skips in units.values())]),
+            "run": run([(self.SPDK_HEADER, spdk, []), (self.CACHE_HEADER, witnesses, ignored), *units.values()]),
         }
         for name, text in stubs.items():
             (self.dir / f"stub-{name}.txt").write_text(text)
@@ -2450,23 +2446,24 @@ class LaneCancellation(unittest.TestCase):
         required_count = len(json.loads((ROOT / "scripts/test-inventory.json").read_text())["asan"]["required"]["kestrike"]["tests"])
         self.assertEqual(receipt["bounds"]["targets"]["kestrike"]["witnesses"]["executed_modules"],
                          {"bind": 1, "index": 1, "native": 1 + required_count})
-        self.assertEqual(receipt["bounds"]["targets"]["net_unit"]["witnesses"]["executed_modules"], {"net": 1})
-        self.assertEqual(receipt["bounds"]["targets"]["failover_unit"]["witnesses"]["executed_modules"], {"failover": 1})
-        self.assertEqual((receipt["completion"], receipt["selection"]["cfg"], receipt["executions"]), ("completed", "asan", 8 + required_count))
+        units = {"net_unit": "net", "failover_unit": "failover", "storage_unit": "storage"}
+        for target, module in units.items():
+            self.assertEqual(receipt["bounds"]["targets"][target]["witnesses"]["executed_modules"], {module: 1})
+        self.assertEqual((receipt["completion"], receipt["selection"]["cfg"], receipt["executions"]), ("completed", "asan", 9 + required_count))
         self.assertIn("qualified.json", receipt["inputs"])
         # The three targets that compile Kestrike's module tree build in a step each, on the lane's own two
         # jobs, and the listings and the run behind them name all three.
         sanitized = "+nightly-2026-07-27 test --locked -Zbuild-std --target x86_64-unknown-linux-gnu -p spdk-sys -p kestrike"
-        units = "--lib --test net_unit --test failover_unit"
+        selected = "--lib " + " ".join(f"--test {target}" for target in units)
         self.assertEqual([call.removeprefix("encoded unset ") for call in calls if " test --locked -Zbuild-std " in call],
-                         [f"{sanitized} --jobs 2 --lib --no-run", f"{sanitized} --jobs 2 --test net_unit --no-run",
-                          f"{sanitized} --jobs 2 --test failover_unit --no-run", f"{sanitized} {units} -- --list",
-                          f"{sanitized} {units} -- --list --ignored", f"{sanitized} {units} --no-fail-fast"], calls)
+                         [f"{sanitized} --jobs 2 --lib --no-run", *(f"{sanitized} --jobs 2 --test {target} --no-run" for target in units),
+                          f"{sanitized} {selected} -- --list",
+                          f"{sanitized} {selected} -- --list --ignored", f"{sanitized} {selected} --no-fail-fast"], calls)
         self.assertTrue(all(call.startswith("encoded unset ") for call in calls), calls)
         # The two measured build steps run under the lane's constant, and the third under the minutes the lane read
         # from the measurement, here the stand-in's 17.
         self.assertEqual(re.findall(r"(?m)^(build\S*) took \d+ s of its (\d+m) deadline$", lane.stdout),
-                         [("build", "63m"), ("build-net", "63m"), ("build-failover", "17m")], lane.stdout)
+                         [("build", "63m"), ("build-net", "63m"), ("build-failover", "17m"), ("build-storage", "63m")], lane.stdout)
         dumped = env_dump(self.dir / "cargo-env.txt")
         self.assertEqual(dumped.get("RUSTFLAGS"), "-Zsanitizer=address -Cforce-frame-pointers=yes")
         self.assertEqual(dumped.get("ASAN_OPTIONS"), "detect_leaks=0:allocator_may_return_null=1")
@@ -2479,13 +2476,13 @@ class LaneCancellation(unittest.TestCase):
         step = subprocess.run(["bash", "scripts/rust-lane.sh", "summary", "asan"], cwd=ROOT, env=self.env, capture_output=True, text=True)
         self.assertEqual(step.returncode, 0, step.stderr)
         summary = (self.dir / "summary.md").read_text()
-        for line in ("### Address-sanitized library tests: selection credited",
-                     f"- kestrike: {3 + required_count} executed, {receipt['bounds']['targets']['kestrike']['observed_ignored']} ignored",
-                     f"attributed per module: bind 1, index 1, native {1 + required_count}",
-                     f"- net_unit: 1 executed, {receipt['bounds']['targets']['net_unit']['observed_ignored']} ignored",
-                     "attributed per module: net 1",
-                     f"- failover_unit: 1 executed, {receipt['bounds']['targets']['failover_unit']['observed_ignored']} ignored",
-                     "attributed per module: failover 1",
+        lines = ["### Address-sanitized library tests: selection credited",
+                 f"- kestrike: {3 + required_count} executed, {receipt['bounds']['targets']['kestrike']['observed_ignored']} ignored",
+                 f"attributed per module: bind 1, index 1, native {1 + required_count}"]
+        for target, module in units.items():
+            lines += [f"- {target}: 1 executed, {receipt['bounds']['targets'][target]['observed_ignored']} ignored",
+                      f"attributed per module: {module} 1"]
+        for line in (*lines,
                      "- spdk_sys: 3 executed, 0 ignored; controls `shim_tests::a_one_byte_header_read_is_reported_at_the_shim_frame`",
                      "- attempt 3; target x86_64-unknown-linux-gnu; sanitizer address",
                      "- leak detection off"):
@@ -3175,7 +3172,7 @@ class LaneCancellation(unittest.TestCase):
         lane = script.split("\nasan() {", 1)[1].split("\n}\n", 1)[0]
         minutes = {name: int(matched(rf"(?m)^ASAN_{name}_MINUTES=(\d+)$", script).group(1)) for name in ("BUILD", "LIST", "RUN")}
         builds = re.findall(r'\n  step (\S+) deadline "\$\{(\w+)\}m" ', lane)
-        self.assertEqual(builds, [("build", "ASAN_BUILD_MINUTES"), ("build-net", "ASAN_BUILD_MINUTES"), ("build-failover", "failover")])
+        self.assertEqual(builds, [("build", "ASAN_BUILD_MINUTES"), ("build-net", "ASAN_BUILD_MINUTES"), ("build-failover", "failover"), ("build-storage", "ASAN_BUILD_MINUTES")])
         read = '\n  failover=$(python3 scripts/qualified-envelope.py minutes asan build-failover) \\\n    || fail "'
         self.assertEqual(lane.count(read), 1, "the lane reads the third build's minutes from the measurement, or fails")
         self.assertLess(lane.index(read), lane.index("\n  envelope=$(python3 scripts/qualified-envelope.py asan "),
@@ -3183,13 +3180,13 @@ class LaneCancellation(unittest.TestCase):
         self.assertEqual(re.findall(r"\bfailover=", lane), ["failover="], "the lane sets the third build's minutes there alone")
         self.assertIn('\n  LIST=(deadline "${ASAN_LIST_MINUTES}m" ', lane)
         self.assertTrue(lane.endswith('\n  judge "${ASAN_RUN_MINUTES}m" --cfg asan'), lane[-80:])
-        self.assertEqual(len(re.findall(r"\bdeadline ", lane)), 4, "the lane's deadlines are its builds' and its listings'")
+        self.assertEqual(len(re.findall(r"\bdeadline ", lane)), 5, "the lane's deadlines are its builds' and its listings'")
         envelope = load("qualified_envelope", ROOT / "scripts/qualified-envelope.py")
         try:
             failover = envelope.step_minutes(envelope.measurement(envelope.measurement_path("asan"), "asan"), "asan", "build-failover")
         except envelope.Refusal as refusal:
             self.fail(f"the step's budget stands on no measure of the third build: {refusal}")
-        nested = [minutes["BUILD"]] * 2 + [failover] + [minutes["LIST"]] * 2 + [minutes["RUN"]]
+        nested = [minutes["BUILD"]] * 2 + [failover, minutes["BUILD"]] + [minutes["LIST"]] * 2 + [minutes["RUN"]]
         budgets = [int(m) for m in re.findall(r"--kill-after=\d+s (\d+)m", workflow_jobs(WORKFLOW.read_text())["asan"])]
         self.assertGreaterEqual(budgets[1] - sum(nested), 5, (budgets, nested))
 
@@ -3243,23 +3240,24 @@ class LaneCancellation(unittest.TestCase):
         receipt = {"job": "workspace", "module": None, "revision": "0" * 40, "completion": "completed"}
         no_peak = f"the library's test process has no peak within its bound of {mib} MiB in the peak-rss.txt the receipt binds"
         at, half = mib << 10, mib << 9
-        row, net, failover = (f"{name}\texit 0\t{{}}\n".format for name in ("kestrike-0a1b", "net_unit-6a7b", "failover_unit-8c9d"))
-        within, other = net(half) + failover(half), "sim_worker-4e5f\texit 0\t1024\n"
+        processes = matched(r"(?m)^UNIT_TEST_PROCESSES=\([^()]+\)$", script).group(0)
+        names = re.findall(r"'(\w+)-\[0-9a-f\]\+'", processes)
+        row, *units = (f"{name}-0a1b\texit 0\t{{}}\n".format for name in names)
+        def others(at_unit=None, peak=None):
+            return "".join(unit(half) if index != at_unit else "" if peak is None else unit(peak) for index, unit in enumerate(units))
+        within, other = others(), "sim_worker-4e5f\texit 0\t1024\n"
         records = (("half the bound", row(at >> 1) + within, 0), ("the bound", row(at) + within, 0),
                    ("one KiB over the bound", row(at + 1) + within, 1),
                    ("another process over the bound", row(at) + within + f"kestrike_bind-2c3d\texit 0\t{at + 1}\n", 0),
                    ("a second row of the library over the bound", row(at) + within + f"kestrike-4e5f\texit 0\t{at + 1}\n", 1),
-                   ("the process of net_unit at the bound", row(half) + net(at) + failover(half), 0),
-                   ("the process of net_unit over the bound", row(half) + net(at + 1) + failover(half), 1),
-                   ("the process of failover_unit at the bound", row(half) + net(half) + failover(at), 0),
-                   ("the process of failover_unit over the bound", row(half) + net(half) + failover(at + 1), 1),
+                   *((f"the process of {names[1 + index]} {label}", row(half) + others(index, peak), code)
+                     for index in range(len(units)) for label, peak, code in (("at the bound", at, 0), ("over the bound", at + 1, 1))),
                    ("no row of the library", within + other, 1),
-                   ("no row of net_unit", row(half) + failover(half) + other, 1),
-                   ("no row of failover_unit", row(half) + net(half) + other, 1), ("an empty record", "", 1),
+                   *((f"no row of {names[1 + index]}", row(half) + others(index) + other, 1) for index in range(len(units))),
+                   ("an empty record", "", 1),
                    ("a row cut short", within + row(at)[:-1], 1), ("a negative peak", row(-1) + within, 1),
                    ("carriage returns", (row(at) + within).replace("\n", "\r\n"), 1),
                    ("bytes that are no UTF-8", (row(at) + within).encode() + b"\xff\xfe\texit 0\t1\n", 1), ("no file", None, 1))
-        processes = matched(r"(?m)^UNIT_TEST_PROCESSES=\([^()]+\)$", script).group(0)
         for name, record, code in records:
             with self.subTest(name), tempfile.TemporaryDirectory() as evidence:
                 data = record.encode() if isinstance(record, str) else record
@@ -3353,7 +3351,7 @@ class LaneCancellation(unittest.TestCase):
         self.assertEqual((len(listings), len(judged)), (1, 1), lane)
         nested = [*steps, *listings, *listings, *judged]
         self.assertEqual([name for name, _ in named],
-                         ["fmt", "check", "clippy", "build-worker", "build-net", "build-failover", "build-library", "build", "census", "contract"],
+                         ["fmt", "check", "clippy", "build-worker", "build-net", "build-failover", "build-storage", "build-library", "build", "census", "contract"],
                          nested)
         cargo = r'"\$\{STABLE_CARGO\[@\]\}" test --locked --workspace'
         # Each build step starts Cargo through the peak runner, which records the step's largest process in a file of
@@ -3361,20 +3359,21 @@ class LaneCancellation(unittest.TestCase):
         recorded = r'env PEAK_RSS_RECORD="\$EVIDENCE/{}-peak\.txt" "\$\{{built\[@\]\}}"'
         self.assertRegex(lane, rf"\n  step clippy [^\n]*\n(?:  #[^\n]*\n)*"
                                rf"  built=\(python3 scripts/peak-rss\.py run {cargo} --no-run\)\n"
-                               r'  rm -f "\$EVIDENCE/build-worker-peak\.txt" "\$EVIDENCE/build-net-peak\.txt" "\$EVIDENCE/build-failover-peak\.txt" \\\n    "\$EVIDENCE/build-library-peak\.txt" "\$EVIDENCE/build-peak\.txt"\n'
+                               r'  rm -f "\$EVIDENCE/build-worker-peak\.txt" "\$EVIDENCE/build-net-peak\.txt" "\$EVIDENCE/build-failover-peak\.txt" \\\n    "\$EVIDENCE/build-storage-peak\.txt" "\$EVIDENCE/build-library-peak\.txt" "\$EVIDENCE/build-peak\.txt"\n'
                                rf"  step build-worker deadline \d+m {recorded.format('build-worker')} --test sim_worker\n"
                                rf"  step build-net deadline \d+m {recorded.format('build-net')} --test net_unit\n"
                                rf"  step build-failover deadline \d+m {recorded.format('build-failover')} --test failover_unit\n"
+                               rf"  step build-storage deadline \d+m {recorded.format('build-storage')} --test storage_unit\n"
                                rf"  step build-library deadline \d+m {recorded.format('build-library')} --lib \\\n    --exclude campaign-supervisor --exclude kept-threads --exclude kestrike-aws --exclude kestrike-tools \\\n    --exclude sim-host --exclude source-anchors --exclude spdk-sys --exclude unit-test-attribute\n"
                                rf"  step build deadline \d+m {recorded.format('build')} --message-format=json-render-diagnostics\n"
-                               r"  compiler_bound build-worker build-net build-failover build-library build\n"
+                               r"  compiler_bound build-worker build-net build-failover build-storage build-library build\n"
                                r"""  record=\$\(python3 -c '[^']*' "\$EVIDENCE/build\.txt"\) \\\n    \|\| fail "[^\n]*"\n"""
                                r"""  cp -p --remove-destination "\$record" "\$EVIDENCE/build-record\.d" \\\n    \|\| fail "[^\n]*"\n"""
                                r"""  summary "[^\n]*"\n  record=\$EVIDENCE/build-record\.d\n"""
                                rf"  LIST=\(deadline \d+m {cargo}\)\n  listings --cfg ordinary\n")
         manifest = (ROOT / "crates/kestrike/Cargo.toml").read_text()
         trees = re.findall(r'(?m)^name = "(\w+)"\npath = "src/\w+\.rs"$', manifest)
-        self.assertEqual(trees, ["sim_worker", "net_unit", "failover_unit"],
+        self.assertEqual(trees, ["sim_worker", "net_unit", "failover_unit", "storage_unit"],
                          "each test target whose root is a file of the library's sources builds in a step of its own")
         self.assertRegex(lane, r"\n  listings --cfg ordinary\n  unheld_case\n  suite_hold\n")
         self.assertEqual(re.findall(r"\bdeadline \d+s ", lane), [], "the lane's own lines count their deadlines in minutes")
@@ -3475,7 +3474,7 @@ class LaneCancellation(unittest.TestCase):
 
     # `BUILDS` lists the Cargo arguments after `+{stable}` in lane execution order.
     BUILDS = ("test --locked --workspace --no-run --test sim_worker", "test --locked --workspace --no-run --test net_unit",
-              "test --locked --workspace --no-run --test failover_unit", "test --locked --workspace --no-run --lib --exclude campaign-supervisor --exclude kept-threads --exclude kestrike-aws --exclude kestrike-tools --exclude sim-host --exclude source-anchors --exclude spdk-sys --exclude unit-test-attribute",
+              "test --locked --workspace --no-run --test failover_unit", "test --locked --workspace --no-run --test storage_unit", "test --locked --workspace --no-run --lib --exclude campaign-supervisor --exclude kept-threads --exclude kestrike-aws --exclude kestrike-tools --exclude sim-host --exclude source-anchors --exclude spdk-sys --exclude unit-test-attribute",
               "test --locked --workspace --no-run --message-format=json-render-diagnostics")
 
     @property
@@ -3509,13 +3508,14 @@ class LaneCancellation(unittest.TestCase):
                                  f"+{stable} test --locked --workspace -- --list --ignored"])
         finished = "    Finished the test profile\n"
         self.assertEqual((evidence / "build-worker.txt").read_text(), "   Compiling member v0.1.0\n" + finished)
-        self.assertEqual([(evidence / f"{step}.txt").read_text() for step in ("build-net", "build-failover", "build-library", "build")],
-                         [finished, finished, finished, "".join(f"{message}\n" for message in self.MESSAGES) + finished])
-        for step in ("build-worker", "build-net", "build-failover", "build-library", "build"):
+        steps = ("build-worker", "build-net", "build-failover", "build-storage", "build-library", "build")
+        self.assertEqual([(evidence / f"{step}.txt").read_text() for step in steps[1:]],
+                         [finished] * 4 + ["".join(f"{message}\n" for message in self.MESSAGES) + finished])
+        for step in steps:
             self.assertRegex((evidence / f"{step}-peak.txt").read_text(), r"\Acargo\texit 0\t\d+\n\Z")
         self.assertRegex((self.dir / "summary.md").read_text(),
-                         r"\A(- the largest process of the build(-worker|-net|-failover|-library)? step, cargo \(exit 0\) peaked at \d+ MiB resident, "
-                         r"within its bound of \d+ MiB\n){5}"
+                         r"\A(- the largest process of the build(-worker|-net|-failover|-storage|-library)? step, cargo \(exit 0\) peaked at \d+ MiB resident, "
+                         r"within its bound of \d+ MiB\n){6}"
                          r"- the suite's run of `weaken-orderings check` on the checkout is given build-record\.d in the evidence, "
                          rf"a copy that keeps the time of the build record {re.escape(str(self.record))}\n\Z")
         self.record.write_text("another checkout's build\n")
@@ -3570,7 +3570,7 @@ class LaneCancellation(unittest.TestCase):
         took = [matched(r"\A(\S+) took (\d+) s of its (\d+)s deadline\Z", line, message=ran.stdout).groups()
                 for line in ran.stdout.splitlines() if " took " in line]
         self.assertEqual([(name, int(limit)) for name, _, limit in took],
-                         [(name, limits[name]) for name in ("build-worker", "build-net", "build-failover", "build-library", "build", "list", "ignored")],
+                         [(name, limits[name]) for name in ("build-worker", "build-net", "build-failover", "build-storage", "build-library", "build", "list", "ignored")],
                          ran.stdout)
         self.assertGreaterEqual(int(took[0][1]), 5, "the first build step's figure holds the compile")
         whole = int((self.dir / "seconds").read_text())
@@ -4623,7 +4623,7 @@ class LaneCancellation(unittest.TestCase):
         self.assertRegex(script, r"\nLIBRARY_PEAK_MIB=\d+\n")
         bound = script.split("\npeak_bound() {", 1)[1].split("\n}\n", 1)[0]
         self.assertRegex(script, r"\nUNIT_TEST_PROCESSES=\('kestrike-\[0-9a-f\]\+' 'net_unit-\[0-9a-f\]\+' "
-                                 r"'failover_unit-\[0-9a-f\]\+'\)\n")
+                                 r"'failover_unit-\[0-9a-f\]\+' 'storage_unit-\[0-9a-f\]\+'\)\n")
         self.assertIn("""for process in "${UNIT_TEST_PROCESSES[@]}"; do\n    verdict=$(python3 scripts/peak-rss.py check """
                       """"$EVIDENCE/peak-rss.txt" "$process" "$LIBRARY_PEAK_MIB")""", bound)
         self.assertIn('|| fail "$verdict"', bound)

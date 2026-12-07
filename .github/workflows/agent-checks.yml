@@ -176,7 +176,7 @@ jobs:
   workspace:
     needs: preflight
     runs-on: [self-hosted, linux, x64, "${{ (github.event_name == 'pull_request' || github.event_name == 'push') && 'kestrike-vm-build' || 'kestrike-ci-heavy' }}"]
-    timeout-minutes: 230
+    timeout-minutes: 241
     env:
       EVIDENCE: ${{ github.workspace }}/evidence
     steps:
@@ -191,7 +191,7 @@ jobs:
         env:
           CARGO_BUILD_JOBS: "2"
         run: >-
-          exec timeout --kill-after=60s 210m
+          exec timeout --kill-after=60s 221m
           bash scripts/rust-lane.sh workspace
       - name: Summary
         if: always()
@@ -401,7 +401,7 @@ jobs:
       github.event_name == 'workflow_dispatch')
     needs: [preflight, workspace]
     runs-on: [self-hosted, linux, arm64, kestrike-isa-aarch64]
-    timeout-minutes: 175
+    timeout-minutes: 201
     env:
       EVIDENCE: ${{ github.workspace }}/evidence
       # The AArch64 host keeps its native install; the portable install is
@@ -419,14 +419,12 @@ jobs:
         run: >-
           exec timeout --kill-after=60s 70m
           bash scripts/rust-lane.sh isa-aarch64
-      # The 50-minute timeout covers the lane's build (26 minutes), run
-      # (16 minutes), and control (3 minutes) deadlines.
       - name: ThreadSanitizer run and planted race
         if: ${{ !cancelled() }}
         env:
           EVIDENCE: ${{ github.workspace }}/evidence/tsan
         run: >-
-          exec timeout --kill-after=60s 50m
+          exec timeout --kill-after=60s 76m
           bash scripts/rust-lane.sh tsan
       # The litmus lane writes to `evidence/litmus` to keep its results
       # separate from qualification evidence.
@@ -620,7 +618,7 @@ jobs:
       github.event_name == 'workflow_dispatch'
     needs: [preflight, workspace]
     runs-on: [self-hosted, linux, x64, kestrike-ci-heavy]
-    timeout-minutes: 295
+    timeout-minutes: 358
     env:
       EVIDENCE: ${{ github.workspace }}/evidence
       SPDK_PKG_CONFIG_PATH: /opt/spdk-v25.05.1-asan/lib/pkgconfig
@@ -632,12 +630,9 @@ jobs:
         run: >-
           exec timeout --kill-after=60s 10m
           bash scripts/rust-lane.sh toolchains
-      # The step holds the deadlines of the two build steps the measurement's first run held (63 minutes each), of
-      # the third, `build-failover` (21, four times its measured 312 s), of both listings (2 each) and of the run
-      # (119), with five minutes beyond their sum of 270.
       - name: Address-sanitized library tests
         run: >-
-          exec timeout --kill-after=60s 275m
+          exec timeout --kill-after=60s 338m
           bash scripts/rust-lane.sh asan
       - name: Summary
         if: always()

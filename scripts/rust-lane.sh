@@ -31,16 +31,15 @@ esac
 REGISTRY_TESTS=4
 # The simulation worker's protocol contract case, which the workspace lane runs under cfg(protocol_contract).
 CONTRACT_CASE=contract::the_supervisor_parses_every_worker_form
-# The bound on the peak resident memory of each process that runs the library's unit tests in the workspace lane,
-# the library's own test process, `net_unit`'s and `failover_unit`'s, in MiB, on four test threads. With every unit test in the
+# With four test threads, the workspace lane caps each process matched by `UNIT_TEST_PROCESSES` at
+# `LIBRARY_PEAK_MIB` MiB of peak resident memory. With every unit test in the
 # library's process, that process peaked at 2.2 to 3.1 GiB on aarch64 and at 2385 MiB in the lane's run on the
 # x86-64 build runner; with the tests of `net` in `net_unit`, the library's peaks at 1.5 GiB and `net_unit`'s at
 # 2.2 GiB on aarch64. The bound fails the lane well below a build runner's memory.
 LIBRARY_PEAK_MIB=4096
-# The processes that run the library's unit tests in the workspace lane, each as the pattern of its test binary's
-# file name: the library's own test process, `net_unit`'s and `failover_unit`'s. The lane and the credit of its
-# receipt hold each of them to the bound, so a record that lacks the row of one is no evidence of another's peak.
-UNIT_TEST_PROCESSES=('kestrike-[0-9a-f]+' 'net_unit-[0-9a-f]+' 'failover_unit-[0-9a-f]+')
+# The workspace lane requires a separate receipt row for each matched process to verify its peak resident memory
+# against `LIBRARY_PEAK_MIB`.
+UNIT_TEST_PROCESSES=('kestrike-[0-9a-f]+' 'net_unit-[0-9a-f]+' 'failover_unit-[0-9a-f]+' 'storage_unit-[0-9a-f]+')
 # The bound on the peak resident memory of the largest process of one of the workspace lane's build steps, in MiB,
 # where the lane builds on two Cargo jobs, the count the workflow gives the lane's step. That process is the
 # compiler of a test target that holds Kestrike's whole module tree, and a build runner's service ends the
@@ -641,15 +640,16 @@ workspace() {
   # `build` step fails, the 40 lines `step` prints may hold message lines, and build.txt holds the compiler's errors.
   built=(python3 scripts/peak-rss.py run "${STABLE_CARGO[@]}" test --locked --workspace --no-run)
   rm -f "$EVIDENCE/build-worker-peak.txt" "$EVIDENCE/build-net-peak.txt" "$EVIDENCE/build-failover-peak.txt" \
-    "$EVIDENCE/build-library-peak.txt" "$EVIDENCE/build-peak.txt"
+    "$EVIDENCE/build-storage-peak.txt" "$EVIDENCE/build-library-peak.txt" "$EVIDENCE/build-peak.txt"
   step build-worker deadline 8m env PEAK_RSS_RECORD="$EVIDENCE/build-worker-peak.txt" "${built[@]}" --test sim_worker
   step build-net deadline 15m env PEAK_RSS_RECORD="$EVIDENCE/build-net-peak.txt" "${built[@]}" --test net_unit
   step build-failover deadline 7m env PEAK_RSS_RECORD="$EVIDENCE/build-failover-peak.txt" "${built[@]}" --test failover_unit
+  step build-storage deadline 11m env PEAK_RSS_RECORD="$EVIDENCE/build-storage-peak.txt" "${built[@]}" --test storage_unit
   step build-library deadline 22m env PEAK_RSS_RECORD="$EVIDENCE/build-library-peak.txt" "${built[@]}" --lib \
     --exclude campaign-supervisor --exclude kept-threads --exclude kestrike-aws --exclude kestrike-tools \
     --exclude sim-host --exclude source-anchors --exclude spdk-sys --exclude unit-test-attribute
   step build deadline 28m env PEAK_RSS_RECORD="$EVIDENCE/build-peak.txt" "${built[@]}" --message-format=json-render-diagnostics
-  compiler_bound build-worker build-net build-failover build-library build
+  compiler_bound build-worker build-net build-failover build-storage build-library build
   record=$(python3 -c 'import json, sys
 from pathlib import Path
 found = []
@@ -885,9 +885,10 @@ asan() {
   step build deadline "${ASAN_BUILD_MINUTES}m" "${sanitized[@]}" --jobs "$ASAN_BUILD_JOBS" --lib --no-run
   step build-net deadline "${ASAN_BUILD_MINUTES}m" "${sanitized[@]}" --jobs "$ASAN_BUILD_JOBS" --test net_unit --no-run
   step build-failover deadline "${failover}m" "${sanitized[@]}" --jobs "$ASAN_BUILD_JOBS" --test failover_unit --no-run
-  LIST=(deadline "${ASAN_LIST_MINUTES}m" "${sanitized[@]}" --lib --test net_unit --test failover_unit)
+  step build-storage deadline "${ASAN_BUILD_MINUTES}m" "${sanitized[@]}" --jobs "$ASAN_BUILD_JOBS" --test storage_unit --no-run
+  LIST=(deadline "${ASAN_LIST_MINUTES}m" "${sanitized[@]}" --lib --test net_unit --test failover_unit --test storage_unit)
   listings --cfg asan
-  RUN=("${sanitized[@]}" --lib --test net_unit --test failover_unit --no-fail-fast)
+  RUN=("${sanitized[@]}" --lib --test net_unit --test failover_unit --test storage_unit --no-fail-fast)
   printf 'CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only SPDK_PKG_CONFIG_PATH=%s RUSTFLAGS="%s" ASAN_OPTIONS=%s %s\n' \
     "$SPDK_PKG_CONFIG_PATH" "$RUSTFLAGS" "$ASAN_OPTIONS" "${RUN[*]}" > "$EVIDENCE/replay.txt"
   judge "${ASAN_RUN_MINUTES}m" --cfg asan
@@ -929,7 +930,7 @@ tsan() {
   local symbolizer version filter listed passed exe code found reports report run_reports control_reports
   run_reports=$EVIDENCE/tsan-run control_reports=$EVIDENCE/tsan-control
   rm -rf -- "$run_reports" "$control_reports"
-  rm -f -- "$EVIDENCE"/{pins,pkg-config,replay,list,run,exit,control,controls,failure}.txt
+  rm -f -- "$EVIDENCE"/{pins,pkg-config,replay,build,list,run,exit,control,controls,failure}.txt
   summary "- this step credits no obligation record; a clean run judges only the schedules that ran and is no evidence about reordering on a weakly ordered CPU"
   # The runtime splits TSAN_OPTIONS at whitespace, commas and colons and expands % patterns in log_path.
   case $EVIDENCE in *[[:space:],:%]*) fail "the evidence path $EVIDENCE holds a character TSAN_OPTIONS cannot carry in log_path" ;; esac
@@ -951,12 +952,14 @@ tsan() {
   local control_options="halt_on_error=1 allocator_may_return_null=1 log_path=$control_reports/report"
   printf '%s\n' "${PINS[@]}" "- RUSTFLAGS=$RUSTFLAGS; TSAN_OPTIONS=$TSAN_OPTIONS" \
     "- llvm-symbolizer $symbolizer; $(printf '%s' "$version" | tr -s '[:space:]' ' ' | sed 's/ $//')" > "$EVIDENCE/pins.txt"
-  local build=(cargo "+$NIGHTLY" test --locked -Zbuild-std --target "$TSAN_TARGET" -p kestrike --lib)
+  local sanitized=(cargo "+$NIGHTLY" test --locked -Zbuild-std --target "$TSAN_TARGET" -p kestrike)
+  local build=("${sanitized[@]}" --lib --test storage_unit)
   local run=("${build[@]}" -- "${TSAN_FILTERS[@]}" --skip "$TSAN_CONTROL")
   { printf '%q ' env -u CARGO_ENCODED_RUSTFLAGS CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \
       CARGO_TERM_COLOR=never CARGO_TERM_QUIET=false CARGO_TERM_VERBOSE=false \
       "CARGO_TARGET_DIR=$CARGO_TARGET_DIR" "SPDK_PKG_CONFIG_PATH=$SPDK_PKG_CONFIG_PATH" "RUSTFLAGS=$RUSTFLAGS" \
       "TSAN_OPTIONS=$TSAN_OPTIONS" "${run[@]}"; printf '\n'; } > "$EVIDENCE/replay.txt"
+  step build deadline "${TSAN_BUILD_MINUTES}m" "${sanitized[@]}" --lib --no-run
   step list deadline "${TSAN_BUILD_MINUTES}m" "${build[@]}" -- --list
   for filter in "${TSAN_FILTERS[@]}"; do
     listed=$(grep -c -- "^${filter}.*: test$" "$EVIDENCE/list.txt" || true)

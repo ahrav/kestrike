@@ -946,7 +946,10 @@ fn the_asan_builds_take_the_job_count_their_measurement_was_taken_at() {
         ),
         lane,
     );
-    assert_eq!(named, ["build", "build-net", "build-failover"]);
+    assert_eq!(
+        named,
+        ["build", "build-net", "build-failover", "build-storage"]
+    );
     let measured = document("verification/asan/measurement.json");
     let count = python::decimal(jobs[0]).unwrap_or_else(|error| panic!("{error}"));
     let build_jobs = member(&measured, "build_jobs");

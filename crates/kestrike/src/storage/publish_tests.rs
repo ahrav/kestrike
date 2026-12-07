@@ -1462,10 +1462,6 @@ fn the_place_walk_stops_at_the_chains_first_free_pair() {
 /// waits for that after its first publication), and every key is found once
 /// the publishers finish.
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "real-thread stress; the loom kernel covers the protocol"
-)]
 fn concurrent_readers_see_stable_states_only() {
     use std::sync::Barrier;
     use std::sync::atomic::AtomicUsize;

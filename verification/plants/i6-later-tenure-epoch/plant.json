@@ -10,6 +10,7 @@
   ],
   "restores": "`accepts` requires `epoch == reader & 0xFFFF_FFFF` in place of `epoch <= reader & 0xFFFF_FFFF`, so a later tenure of the same generation refuses a record an earlier tenure wrote; the patch restores no fixed defect and narrows that condition for the score.",
   "proof": "storage::checkpoint::tests::a_later_tenure_reads_the_checkpoint_and_another_generation_does_not",
+  "target": "storage_unit",
   "expected": [
     "upload",
     "faulted",

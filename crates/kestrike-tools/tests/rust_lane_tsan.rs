@@ -62,10 +62,11 @@ const TSAN_RACE_SUMMARY: &str = "SUMMARY: ThreadSanitizer: data race /src/crates
 const NO_CREDIT: &str = "- this step credits no obligation record;";
 
 /// The record files the step clears at its start, each `<name>.txt` in the evidence directory.
-const TSAN_RECORDS: [&str; 9] = [
+const TSAN_RECORDS: [&str; 10] = [
     "pins",
     "pkg-config",
     "replay",
+    "build",
     "list",
     "run",
     "exit",
@@ -337,6 +338,9 @@ fn stand_in_cargo(options: &Tsan, run_dir: &Path, calls: &Path, ready: &str) -> 
             "mkdir -p crates/kestrike && cd crates/kestrike\n",
             "case \" $* \" in\n",
             "  *\" fuzz --version \"*) echo \"cargo-fuzz $CARGO_FUZZ\"; exit 0 ;;\n",
+            "  *\" --no-run \"*)\n",
+            "    [ {build} = 0 ] || {{ touch {ready}; sleep 5; }}\n",
+            "    exit 0 ;;\n",
             "  *\" --list \"*)\n",
             "    [ {build} = 0 ] || {{ touch {ready}; sleep 5; }}\n",
             "    cat {list}; exit {list_exit} ;;\n",
@@ -557,7 +561,12 @@ fn the_tsan_step_runs_the_selection_then_requires_the_control_to_race() {
     let ran = tsan_lane(&lane, &Tsan::default());
     let (calls, executions, evidence) = (&ran.calls, &ran.executions, &ran.evidence);
     assert_eq!(ran.step.code, Some(0), "{}", ran.output());
-    let build = "+nightly-2026-07-27 test --locked -Zbuild-std --target aarch64-unknown-linux-gnu -p kestrike --lib --";
+    let sanitized = "+nightly-2026-07-27 test --locked -Zbuild-std --target aarch64-unknown-linux-gnu -p kestrike";
+    let built = format!(
+        "{sanitized} --lib --no-run | RUSTFLAGS=-Zsanitizer=thread -C target-feature=+lse |"
+    );
+    assert!(calls.contains(&built), "{calls}");
+    let build = format!("{sanitized} --lib --test storage_unit --");
     let listed = format!("{build} --list | RUSTFLAGS=-Zsanitizer=thread -C target-feature=+lse |");
     assert!(calls.contains(&listed), "{calls}");
     let selected = format!("{build} storage:: index:: net::client::route --skip {TSAN_CONTROL} |");
@@ -574,13 +583,16 @@ fn the_tsan_step_runs_the_selection_then_requires_the_control_to_race() {
         r"\| encoded=unset \| opt=1 \| debug=line-tables-only \| color=never \| quiet=false \| verbose=false \| target=([^\n]+-tsan)\n",
     )
     .expect("the profile pattern compiles");
-    assert_eq!(profile.find_iter(calls).count(), 2, "{calls}");
+    assert_eq!(profile.find_iter(calls).count(), 3, "{calls}");
     let at = |needle: &str| {
         calls
             .find(needle)
             .unwrap_or_else(|| panic!("{needle}: {calls}"))
     };
-    assert!(at(&listed) < at(&selected), "{calls}");
+    assert!(
+        at(&built) < at(&listed) && at(&listed) < at(&selected),
+        "{calls}"
+    );
     assert_eq!(ran.evidence("exit.txt"), "0\n");
     let targets: Vec<&str> = profile
         .captures_iter(calls)
@@ -599,7 +611,7 @@ fn the_tsan_step_runs_the_selection_then_requires_the_control_to_race() {
         .captures(&format!("{selection_call}\n"))
         .unwrap_or_else(|| panic!("the selection names the lane's target: {calls}"))[1]
         .to_owned();
-    assert_eq!(targets, [target.as_str(); 2], "{calls}");
+    assert_eq!(targets, [target.as_str(); 3], "{calls}");
     assert!(
         target.contains(' '),
         "HOME holds a space, so the replay must quote the target directory"
@@ -631,6 +643,8 @@ fn the_tsan_step_runs_the_selection_then_requires_the_control_to_race() {
         "-p",
         "kestrike",
         "--lib",
+        "--test",
+        "storage_unit",
         "--",
         "storage::",
         "index::",
@@ -1030,7 +1044,7 @@ fn the_tsan_step_fails_each_unclean_run_before_the_control() {
                 cut: Some(Cut::Build),
                 ..Tsan::default()
             },
-            "list failed".to_owned(),
+            "build failed".to_owned(),
         ),
         (
             "an empty filter",

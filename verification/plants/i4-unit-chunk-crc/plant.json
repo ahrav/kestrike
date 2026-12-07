@@ -10,6 +10,7 @@
   ],
   "restores": "The checkpoint-unit decode of `Context` skips the payload's chunk-crc check, so a unit whose payload fails its chunk crc is judged by the content checks after it alone and adds its rows when they pass; the patch restores no fixed defect and removes that check for the score.",
   "proof": "storage::recovery::checkpoint_tests::a_torn_unit_loses_only_the_entries_with_a_row_on_it",
+  "target": "storage_unit",
   "expected": [
     "wl1-closed-pass-lost",
     "wl1-closed-without-pass",

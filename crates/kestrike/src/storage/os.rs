@@ -998,7 +998,6 @@ mod tests {
     /// identify the path any one call took, and nothing here tests a sample
     /// against an atomic access.
     #[test]
-    #[cfg_attr(miri, ignore = "Miri cannot call clock_getres")]
     fn the_linux_clock_is_monotonic_with_a_positive_resolution() {
         let resolution = LinuxPlatform.clock_resolution().unwrap();
         assert!(resolution > 0);
@@ -1045,7 +1044,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore = "Miri cannot call syscall(SYS_pread64)")]
     fn positioned_reads_count_their_bytes_and_refuse_failed_calls() {
         let dir = crate::scratch::own_dir(&std::env::temp_dir(), "os-read-at", 0o777);
         let path = dir.join("file");

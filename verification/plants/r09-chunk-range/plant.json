@@ -10,6 +10,7 @@
   ],
   "restores": "`ValidatedChunk::crc` asserts only that the range ends inside the chunk, so it accepts a wrapping or backward range.",
   "proof": "storage::sequence_read_tests::a_chunk_s_checksum_of_a_wrapping_or_backward_range_panics",
+  "target": "storage_unit",
   "expected": [
     "upload",
     "faulted",

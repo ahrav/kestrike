@@ -102,28 +102,32 @@ pub(crate) fn record_controls<'o>(
         .collect()
 }
 
-/// The tests the inventory lists by name for the library's test target and
-/// `net_unit` that no workspace record cites. The `kestrike` witness
+/// The inventory lists anchor candidates for `kestrike`, `net_unit`, and
+/// `storage_unit`; the anchors are those no workspace record cites. The `kestrike` witness
 /// lists only such tests: the selector refuses a test listed there that a
 /// workspace record also cites. The `net_unit` witness also lists the cited
 /// tests that target holds, since the selector requires a record's tests of
 /// `kestrike` unless another target lists them, so those are left out
 /// here. The `failover_unit` witness lists cited tests alone, which
 /// `scripts/test-select-tests.py` holds it to, so it adds none.
+/// A `storage_unit` witness can list both anchors and tests assigned to that
+/// target by a workspace record.
 pub(crate) fn anchors<'i>(inventory: &'i Value, obligations: &Value) -> BTreeSet<&'i str> {
     let cited = workspace_tests(obligations);
     let required = &inventory["ordinary"]["kestrike"]["required"];
+    let listed = |target: &str| {
+        test_ids(
+            &required[target]["tests"],
+            "the witness tests of a unit-test target",
+        )
+        .filter(|test| !cited.contains(test))
+    };
     test_ids(
         &required["kestrike"]["tests"],
         "the library target's witness tests",
     )
-    .chain(
-        test_ids(
-            &required["net_unit"]["tests"],
-            "the witness tests of net_unit",
-        )
-        .filter(|test| !cited.contains(test)),
-    )
+    .chain(listed("net_unit"))
+    .chain(listed("storage_unit"))
     .collect()
 }
 
@@ -135,16 +139,17 @@ fn the_anchors_are_the_listed_tests_of_both_targets_that_no_record_cites() {
     let inventory: Value = serde_json::from_str(
         r#"{"ordinary":{"kestrike":{"required":{
         "kestrike":{"tests":["a::library_anchor"]},
-        "net_unit":{"tests":["net::cited","net::anchor"]}}}}}"#,
+        "net_unit":{"tests":["net::cited","net::anchor"]},
+        "storage_unit":{"tests":["storage::cited","storage::anchor"]}}}}}"#,
     )
     .unwrap();
     let catalog: Value = serde_json::from_str(
-        r#"{"records":[{"id":"first","job":"workspace","tests":["net::cited"],"controls":[]}]}"#,
+        r#"{"records":[{"id":"first","job":"workspace","tests":["net::cited"],"controls":[{"test":"storage::cited","violation":"v"}]}]}"#,
     )
     .unwrap();
     assert_eq!(
         anchors(&inventory, &catalog),
-        BTreeSet::from(["a::library_anchor", "net::anchor"])
+        BTreeSet::from(["a::library_anchor", "net::anchor", "storage::anchor"])
     );
 }
 

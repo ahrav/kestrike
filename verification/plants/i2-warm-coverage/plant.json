@@ -10,6 +10,7 @@
   ],
   "restores": "The deadline check of `convert` omits an entry only when its deadline has expired, without the clause `|| job.coverage.excludes(&named.key, CacheVersion(named.version))`, so a warm load restores an entry its coverage covers; the patch restores no fixed defect and removes that condition for the score.",
   "proof": "storage::volume::warm::tests::a_covered_or_expired_entry_is_omitted_and_its_units_stay_free",
+  "target": "storage_unit",
   "expected": [
     "wl1-closed-pass-lost",
     "wl1-closed-without-pass",
