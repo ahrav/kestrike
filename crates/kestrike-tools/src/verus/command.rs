@@ -8,6 +8,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use super::declaration::check_declaration;
+use super::inventory::{check_inventory, read_document};
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Reads, any, unrecognized};
 use crate::environ::Environ;
 use crate::genmc::refusal::{Error, read_json};
@@ -17,15 +18,16 @@ use crate::text::Text;
 const TOOL: &str = "judge-verus";
 const STREAM_FAILED: u8 = 120;
 const EXPECTED: &str = "verification/verus/expected.json";
-const WORDS: [&str; 1] = ["command"];
+const WORDS: [&str; 2] = ["command", "reconcile"];
+const MATCHED: &[u8] = b"judge-verus: the trust inventory matches its sources\n";
 
 const HELP: &str = concat!(
     "usage: judge-verus [-h] [--verus VERUS] [--evidence EVIDENCE]\n",
     "                   [--revision REVISION]\n",
-    "                   {command}\n\n",
+    "                   {command,reconcile}\n\n",
     "Pin the Verus installation and judge the verification package run.\n\n",
     "positional arguments:\n",
-    "  {command}\n\n",
+    "  {command,reconcile}\n\n",
     "optional arguments:\n",
     "  -h, --help            show this help message and exit\n",
     "  --verus VERUS\n",
@@ -72,11 +74,14 @@ fn usage(help: &str) -> &str {
 /// process's standard output, standard error and environment. The declaration is
 /// `verification/verus/expected.json` under `top`. `run` returns:
 ///
-/// - 0 with the help text or the declared command on standard output and nothing on standard error;
+/// - 0 with the help text, the declared command or the line of a matching `reconcile` on standard
+///   output and nothing on standard error;
 /// - 2 with a usage fault, or with the one line `judge-verus: <words>` of a refused declaration, on
-///   standard error;
-/// - 1 with one line `judge-verus: <statement>` on standard error for an [`Error`] of the reader other
-///   than a refusal, as for a declaration nested past the reader's bound;
+///   standard error, and for `reconcile` also with that line for a refused inventory and an error of
+///   the operating system;
+/// - 1 with one line `judge-verus: <statement>` on standard error for any [`Error`] outside
+///   `Error::Refusal`, `Error::Os` and `Error::Key`, as for a declaration nested past the reader's
+///   bound;
 /// - 120 where a write to standard output returns an error or makes no progress, or a write to
 ///   standard error returns an error. `run` writes the error of a failed write to standard output to
 ///   standard error, and the result of that write leaves the exit at 120.
@@ -101,7 +106,8 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
 }
 
 /// `command` returns 0 with the help or the command's output on `out`, 2 with a usage fault or the line
-/// of a refusal on `err`, and 1 with one line on `err` for an [`Error`] of another variant. A failed
+/// of a refusal, an operating-system error or a missing key on `err`, and 1 with one line on `err` for
+/// an [`Error`] of another variant. A failed
 /// write to `out` puts its error on `err`, and `command` returns 120 if a write to either stream fails.
 pub(crate) fn command(
     top: &Path,
@@ -111,16 +117,25 @@ pub(crate) fn command(
     err: &mut dyn Write,
 ) -> u8 {
     let reader = Reader::new(TOOL, usage(HELP), HELP, Prefixes::Select, &ARGUMENTS);
-    match parse(&reader, args) {
-        Parsed::Run(_) => {}
+    let values = match parse(&reader, args) {
+        Parsed::Run(values) => values,
         Parsed::Help(text) => return printed(out, err, text.as_bytes()),
         Parsed::Refused { code, text } => {
             return written(err, text.as_bytes()).map_or(STREAM_FAILED, |()| code);
         }
-    }
-    match declared(top) {
+    };
+    let result = if values.get("command").unwrap_or_default() == "reconcile" {
+        read_document(&top.join(EXPECTED))
+            .and_then(|declaration| check_inventory(top, &declaration))
+            .map(|()| MATCHED.to_vec())
+    } else {
+        declared(top)
+    };
+    match result {
         Ok(text) => printed(out, err, &text),
-        Err(error @ Error::Refusal(_)) => refused(err, 2, &error.to_string()),
+        Err(error @ (Error::Refusal(_) | Error::Os(_) | Error::Key(_))) => {
+            refused(err, 2, &error.to_string())
+        }
         Err(error) => refused(err, 1, &error.to_string()),
     }
 }
@@ -220,4 +235,4 @@ fn refused(err: &mut dyn Write, exit: u8, words: &str) -> u8 {
 
 #[cfg(test)]
 #[path = "command_tests.rs"]
-mod tests;
+pub(in crate::verus) mod tests;

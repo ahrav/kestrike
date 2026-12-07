@@ -35,6 +35,8 @@ const EDITS: [(&str, &str); 2] = [
 ];
 
 const UNREADABLE: &str = "judge-verus: unreadable {top}/verification/verus/expected.json: ";
+const INVENTORY_UNREADABLE: &str =
+    "judge-verus: unreadable {top}/verification/verus/inventory.json: ";
 const RECURSION: &[u8] =
     b"RecursionError: maximum recursion depth exceeded while decoding a JSON array \
                            from a unicode string\n";
@@ -405,9 +407,9 @@ fn line(row: &Object, top: &Path) -> Vec<u8> {
 }
 
 fn refusal_line(entry: &Ended, row: &Object, top: &Path) -> bool {
-    let line = line(row, top);
-    utf8(at(row, "kept")) == UNREADABLE
-        && line.starts_with(&with_top(UNREADABLE.as_bytes(), &shown(top)))
+    let (line, kept) = (line(row, top), utf8(at(row, "kept")));
+    [UNREADABLE, INVENTORY_UNREADABLE].contains(&kept)
+        && line.starts_with(&with_top(kept.as_bytes(), &shown(top)))
         && *entry
             == Ended {
                 exit: 2,
@@ -456,8 +458,7 @@ fn word_refusal(word: &str) -> String {
 }
 
 /// `deferred_held` holds the script's own result for each word it runs and the entry refuses: a usage
-/// fault that asks for `--evidence` for `identity` and `judge`, and the refusal of an absent inventory
-/// for `reconcile`.
+/// fault that asks for `--evidence` for `identity` and `judge`.
 fn deferred_held(row: &Object, entry: &Ended, recorded: &Ended, top: &Path) -> bool {
     let name = utf8(at(row, "name"));
     let word = name
@@ -466,14 +467,6 @@ fn deferred_held(row: &Object, entry: &Ended, recorded: &Ended, top: &Path) -> b
     let shown = match word {
         "identity" | "judge" => usage_fault(&recorded.stderr)
             .is_some_and(|(_, reason)| reason == format!("{word} needs --evidence\n").as_bytes()),
-        "reconcile" => {
-            recorded.stderr
-                == with_top(
-                    b"judge-verus: unreadable {top}/verification/verus/inventory.json: [Errno 2] No such \
-                      file or directory: '{top}/verification/verus/inventory.json'\n",
-                    raw(top),
-                )
-        }
         other => panic!("{other} is no word the script runs and the entry refuses"),
     };
     recorded.exit == 2
@@ -536,7 +529,7 @@ fn mismatch(row: &Object) -> Option<String> {
                 && recorded.stdout.is_empty()
                 && recorded
                     .stderr
-                    .starts_with(&with_top(UNREADABLE.as_bytes(), raw(top)))
+                    .starts_with(&with_top(utf8(at(row, "kept")).as_bytes(), raw(top)))
                 && refusal_line(&entry, row, top)
         }
         Some("n") => {
@@ -656,8 +649,8 @@ fn a_row_altered_beyond_its_letter_fails() {
                 "stderr",
                 stderr_with(
                     "arguments-word-reconcile",
-                    "[Errno 2] No such file or directory: '{top}/verification/verus/inventory.json'",
-                    "Expecting value: line 1 column 1 (char 0)",
+                    "unreadable {top}/verification/verus/inventory.json",
+                    "unreadable {top}/verification/verus/expected.json",
                 ),
             )],
         ),
@@ -1103,7 +1096,6 @@ fn a_word_outside_the_list_is_refused_with_the_words_the_entry_holds() {
         ("arguments-unknown-word-ahead-of-a-fault", "listing"),
         ("arguments-word-identity", "identity"),
         ("arguments-word-judge", "judge"),
-        ("arguments-word-reconcile", "reconcile"),
     ] {
         let (entry, _recorded, _scratch) = entered(row(name));
         assert_eq!(entry.exit, 2, "{name}");
@@ -1363,11 +1355,11 @@ fn the_document_names_its_recording_and_each_stated_difference() {
                 ("n", 2),
                 ("p", 2),
                 ("r", 2),
-                ("s", 3),
+                ("s", 2),
                 ("t", 2),
                 ("u", 15),
                 ("v", 7),
-                ("w", 8)
+                ("w", 9)
             ]
         ),
         "the rows and their stated differences are the reviewed set"
@@ -1377,7 +1369,7 @@ fn the_document_names_its_recording_and_each_stated_difference() {
 /// `script_blob` returns the blob id of the regular file `script` under `top`, read through the one
 /// descriptor it checks, or `None` where no entry stands at that name. A link, a dangling one included,
 /// and every entry other than a regular file are errors.
-fn script_blob(top: &Path, script: &str) -> Result<Option<String>, String> {
+pub(in crate::verus) fn script_blob(top: &Path, script: &str) -> Result<Option<String>, String> {
     let path = top.join(script);
     let opened = OpenOptions::new()
         .read(true)

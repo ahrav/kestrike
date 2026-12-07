@@ -4,6 +4,7 @@
 
 mod command;
 pub mod declaration;
+pub mod inventory;
 pub mod modules;
 
 pub use command::run;

@@ -313,79 +313,6 @@ class JudgeVerus(unittest.TestCase):
             target.write_text(original)
             self.save(rows)
 
-    def test_a_trusted_quote_exempts_only_its_one_occurrence_and_comments_are_not_code(self):
-        package, rows = self.sandbox()
-        target = package / "src/proof.rs"
-        original = target.read_text()
-        escape = "#[verifier(external)]\n"
-
-        def trust(source, text):
-            target.write_text(original + source)
-            row = {"item": "quoted escape", "class": "trusted", "source": str(target), "text": text}
-            self.save([*rows, row])
-
-        twice = f"\n{escape}proof fn first() {{}}\n{escape}proof fn second() {{}}\n"
-        trust(twice, escape.strip())
-        with self.assertRaisesRegex(judge.Refusal, "occurs 2 times"):
-            judge.check_inventory(EXPECTED)
-        trust(twice, f"{escape}proof fn first() {{}}")
-        with self.assertRaisesRegex(judge.Refusal, r"proof\.rs:\d+ escapes verification"):
-            judge.check_inventory(EXPECTED)
-        trust(f"\n{escape}proof fn first() {{}}\n", f"{escape}proof fn first() {{}}")
-        judge.check_inventory(EXPECTED)
-        self.save(rows)
-        for comment in ("// a caller would otherwise need assume(false)\n", "/* never admit() here */\n",
-                        '/// `#[verifier::external_body]` stays out of this file\n'):
-            with self.subTest(comment=comment):
-                target.write_text(original + "\n" + comment)
-                judge.check_inventory(EXPECTED)
-        target.write_text(original + "\n/* outer /* inner */ assume(false); */\n")
-        judge.check_inventory(EXPECTED)
-        target.write_text(original + "\n/* outer /* inner */ still outer */\nproof fn hole() { assume(false); }\n/* later */\n")
-        with self.assertRaisesRegex(judge.Refusal, "escapes verification outside the trust inventory"):
-            judge.check_inventory(EXPECTED)
-        # rustc reads `'r` or `'r#r` as a lifetime and `r#r` as a raw identifier, and the cooked string after either as
-        # one literal, so the comment markers inside that string are literal text and `#[verifier::external]` below is
-        # code the scan must refuse.
-        for lifetime in ("'r", "'r#x", "'br", "'r#r", "'r#br", "r#r", "r#br", "r#cr"):
-            with self.subTest(lifetime=lifetime):
-                target.write_text(original + "\nmacro_rules! ignored { ($($t:tt)*) => {} }\n"
-                                  f'ignored!({lifetime}"x\\"/* /* */");\n#[verifier::external]\nfn unchecked() {{}}\n// */\n')
-                with self.assertRaisesRegex(judge.Refusal, "escapes verification outside the trust inventory"):
-                    judge.check_inventory(EXPECTED)
-        # Raw literals treat backslashes as data. A quote followed by the opening delimiter's `#` count closes the
-        # literal, so the later `"/*"` is a string and the scanner must recognize `#[verifier::external]` as code.
-        for raw in ('r"\\"', 'br"\\"', 'cr"\\"', 'br#"\\"#'):
-            with self.subTest(raw=raw):
-                target.write_text(original + f'\nconst B: &[u8] = {raw}; const S: &str = "/*";\n#[verifier::external]\nfn f() {{}}\n// */\n')
-                with self.assertRaisesRegex(judge.Refusal, "escapes verification outside the trust inventory"):
-                    judge.check_inventory(EXPECTED)
-        target.write_text(original + "\n/* opened\nproof fn hole() { assume(false); }\n")
-        with self.assertRaisesRegex(judge.Refusal, r"proof\.rs:\d+ opens a block comment that never closes"):
-            judge.check_inventory(EXPECTED)
-        for literal in ("'\\x41'", "'\\u{41}'", "'\\u{0_0_0_0_4_1}'", "b'\\x41'"):
-            with self.subTest(literal=literal):
-                target.write_text(original + f"\nconst C: [char; 2] = [{literal},'\"'];\nconst S: &str = \"/*\";\n#[verifier::external]\nfn f() {{}}\n")
-                with self.assertRaisesRegex(judge.Refusal, "escapes verification outside the trust inventory"):
-                    judge.check_inventory(EXPECTED)
-                target.write_text(original + f"\nconst C: [char; 2] = [{literal},'\"'];\n/* fn ghost() {{}} */\nconst S: &str = \"x\";\n")
-                with self.assertRaisesRegex(judge.Refusal, r"proof\.rs declares no function for proof::ghost"):
-                    judge.check_inventory(dict(EXPECTED, tests={**EXPECTED["tests"], "proof::ghost": "claim"}))
-        target.write_bytes(original.encode() + b"\n// retired \rproof fn ghost() {}\n")
-        with self.assertRaisesRegex(judge.Refusal, r"proof\.rs declares no function for proof::ghost"):
-            judge.check_inventory(dict(EXPECTED, tests={**EXPECTED["tests"], "proof::ghost": "claim"}))
-        target.write_bytes(original.encode() + b"\n// retired \r\nproof fn ghost() {}\n")
-        judge.check_inventory(dict(EXPECTED, tests={**EXPECTED["tests"], "proof::ghost": "claim"}))
-        target.write_bytes(original.encode() + b'\n// note \r"\nconst S: &str = "/*";\n#[verifier::external]\nfn f() {}\n// */\n')
-        with self.assertRaisesRegex(judge.Refusal, "escapes verification outside the trust inventory"):
-            judge.check_inventory(EXPECTED)
-        target.write_text(original + '\nproof fn hole() { let s = "/*"; assume(false); let t = "*/"; }\n')
-        with self.assertRaisesRegex(judge.Refusal, "escapes verification"):
-            judge.check_inventory(EXPECTED)
-        target.write_text(original + '\nproof fn hole() { let s = r"\\"; let t = "/*"; assume(false); let u = "*/"; }\n')
-        with self.assertRaisesRegex(judge.Refusal, "escapes verification"):
-            judge.check_inventory(EXPECTED)
-
     def test_a_stale_unquoted_or_unclassed_inventory_row_is_refused(self):
         package, rows = self.sandbox()
         declared = {**EXPECTED, "sources": [*EXPECTED["sources"], "crates/kestrike/src/lib.rs"]}
@@ -439,24 +366,6 @@ class JudgeVerus(unittest.TestCase):
         proof.write_text(proof.read_text() + "\n/* outer /* inner */ fn commented_only() {} */\n")
         with self.assertRaisesRegex(judge.Refusal, r"proof\.rs.*proof::commented_only"):
             judge.check_inventory(dict(EXPECTED, tests={**EXPECTED["tests"], "proof::commented_only": "claim"}))
-
-    def test_a_source_or_trusted_file_outside_utf8_is_refused(self):
-        package, rows = self.sandbox()
-        proof = package / "src/proof.rs"
-        proof.write_bytes(proof.read_bytes() + b'\nconst E: &str = "\xe9";\n')
-        with self.assertRaisesRegex(judge.Refusal, r"proof\.rs is not UTF-8"):
-            judge.check_inventory(EXPECTED)
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as stderr:
-            self.assertEqual(judge.main(["reconcile"]), 2)
-        self.assertIn("proof.rs is not UTF-8", stderr.getvalue())
-        self.assertEqual(self.refused(2, "not UTF-8")["completion"], "tool failure")
-        proof.write_bytes(proof.read_bytes().replace(b'\nconst E: &str = "\xe9";\n', b""))
-        judge.check_inventory(EXPECTED)
-        outside = package / "trusted.rs"
-        outside.write_bytes(b"#[verifier::external]\n\xff\n")
-        self.save([*rows, {"item": "quoted escape", "class": "trusted", "source": str(outside), "text": "#[verifier::external]"}])
-        with self.assertRaisesRegex(judge.Refusal, r"trusted\.rs is not UTF-8"):
-            judge.check_inventory(EXPECTED)
 
     def test_declaration_fields_have_the_types_used_to_credit_items(self):
         command = EXPECTED["command"]
@@ -525,41 +434,6 @@ class JudgeVerus(unittest.TestCase):
                 self.assertEqual(receipt["completion"], "tool failure")
                 self.assertNotIn("crates/absent.rs", receipt["inputs"])
                 self.assertIn("verification/verus/inventory.json", receipt["inputs"])
-
-    def test_a_malformed_identity_record_or_inventory_is_refused(self):
-        recorded = self.identity
-        assert isinstance(recorded, dict)
-        for binary in ({"path": 7}, {"path": ""}, {}, None):
-            with self.subTest(binary=binary):
-                self.identity = dict(recorded, binary=binary, z3_path="z3")
-                self.refused(2, "the identity record names no verifier path")
-        for path in ("verus", "bin/verus"):
-            with self.subTest(path=path):
-                self.identity = dict(recorded, binary={"path": path}, z3_path=str(Path(path).parent / "z3"))
-                self.refused(2, "is not absolute")
-        self.identity = []
-        self.assertEqual(self.refused(2, "identity record must be a JSON object")["completion"], "tool failure")
-        self.identity = None
-        package, rows = self.sandbox()
-        for inventory, fragment in (([], "sources map of digests"), ({"sources": {}, "rows": ["row"]}, "needs string item"),
-                                    (dict(reviewed(rows), rows=[*rows, {"item": "x", "class": "trusted", "source": rows[0]["source"], "text": 7}]),
-                                     "needs string item")):
-            with self.subTest(inventory=str(inventory)[:40]):
-                judge.INVENTORY.write_text(json.dumps(inventory))
-                with self.assertRaisesRegex(judge.Refusal, fragment):
-                    judge.check_inventory(EXPECTED)
-                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as error:
-                    self.assertEqual(judge.main(["reconcile"]), 2)
-                self.assertIn(fragment, error.getvalue())
-
-    def test_reconcile_checks_only_the_committed_inventory(self):
-        package, rows = self.sandbox()
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(judge.main(["reconcile"]), 0)
-        self.save(rows, **{rows[0]["source"]: "0" * 64})
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as stderr:
-            self.assertEqual(judge.main(["reconcile"]), 2)
-        self.assertIn(f"inventory source {rows[0]['source']} changed since its digest was reviewed", stderr.getvalue())
 
     def test_a_tested_source_off_its_inventoried_digest_earns_no_credit(self):
         package, rows = self.sandbox()

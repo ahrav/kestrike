@@ -70,7 +70,7 @@
    "entry": {
     "exit": 2,
     "stdout": "",
-    "stderr": "usage: judge-verus [-h] [--verus VERUS] [--evidence EVIDENCE]\n                   [--revision REVISION]\n                   {command}\njudge-verus: error: argument command: invalid choice: 'identity' (choose from 'command')\n"
+    "stderr": "usage: judge-verus [-h] [--verus VERUS] [--evidence EVIDENCE]\n                   [--revision REVISION]\n                   {command,reconcile}\njudge-verus: error: argument command: invalid choice: 'identity' (choose from 'command', 'reconcile')\n"
    }
   },
   {
@@ -86,7 +86,7 @@
    "entry": {
     "exit": 2,
     "stdout": "",
-    "stderr": "usage: judge-verus [-h] [--verus VERUS] [--evidence EVIDENCE]\n                   [--revision REVISION]\n                   {command}\njudge-verus: error: argument command: invalid choice: 'judge' (choose from 'command')\n"
+    "stderr": "usage: judge-verus [-h] [--verus VERUS] [--evidence EVIDENCE]\n                   [--revision REVISION]\n                   {command,reconcile}\njudge-verus: error: argument command: invalid choice: 'judge' (choose from 'command', 'reconcile')\n"
    }
   },
   {
@@ -98,12 +98,9 @@
    "exit": 2,
    "stdout": "",
    "stderr": "judge-verus: unreadable {top}/verification/verus/inventory.json: [Errno 2] No such file or directory: '{top}/verification/verus/inventory.json'\n",
-   "differs": "s",
-   "entry": {
-    "exit": 2,
-    "stdout": "",
-    "stderr": "usage: judge-verus [-h] [--verus VERUS] [--evidence EVIDENCE]\n                   [--revision REVISION]\n                   {command}\njudge-verus: error: argument command: invalid choice: 'reconcile' (choose from 'command')\n"
-   }
+   "differs": "w",
+   "kept": "judge-verus: unreadable {top}/verification/verus/inventory.json: ",
+   "line": "judge-verus: unreadable {top}/verification/verus/inventory.json: No such file or directory (os error 2)\n"
   },
   {
    "name": "arguments-unknown-word-ahead-of-a-fault",
@@ -478,7 +475,7 @@
    "entry": {
     "exit": 2,
     "stdout": "",
-    "stderr": "usage: judge-verus [-h] [--verus VERUS] [--evidence EVIDENCE]\n                   [--revision REVISION]\n                   {command}\njudge-verus: error: argument -h/--help: ignored explicit argument ''\n"
+    "stderr": "usage: judge-verus [-h] [--verus VERUS] [--evidence EVIDENCE]\n                   [--revision REVISION]\n                   {command,reconcile}\njudge-verus: error: argument -h/--help: ignored explicit argument ''\n"
    }
   },
   {
@@ -495,7 +492,7 @@
    "entry": {
     "exit": 2,
     "stdout": "",
-    "stderr": "usage: judge-verus [-h] [--verus VERUS] [--evidence EVIDENCE]\n                   [--revision REVISION]\n                   {command}\njudge-verus: error: argument -h/--help: ignored explicit argument ''\n"
+    "stderr": "usage: judge-verus [-h] [--verus VERUS] [--evidence EVIDENCE]\n                   [--revision REVISION]\n                   {command,reconcile}\njudge-verus: error: argument -h/--help: ignored explicit argument ''\n"
    }
   },
   {
@@ -511,7 +508,7 @@
    "entry": {
     "exit": 2,
     "stdout": "",
-    "stderr": "usage: judge-verus [-h] [--verus VERUS] [--evidence EVIDENCE]\n                   [--revision REVISION]\n                   {command}\njudge-verus: error: argument command: invalid choice: '͸' (choose from 'command')\n"
+    "stderr": "usage: judge-verus [-h] [--verus VERUS] [--evidence EVIDENCE]\n                   [--revision REVISION]\n                   {command,reconcile}\njudge-verus: error: argument command: invalid choice: '͸' (choose from 'command', 'reconcile')\n"
    }
   },
   {
