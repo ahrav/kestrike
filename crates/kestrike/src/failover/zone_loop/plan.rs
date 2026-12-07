@@ -527,8 +527,8 @@ fn serving(entry: &VolumeEntry) -> bool {
 /// which one comparison then leaves out.
 fn reclaimable(record: &ShardRecord, host: Host) -> bool {
     host != record.owner
-        && record.standby != Some(host)
         && record.attempts > 0
+        && record.standby != Some(host)
         && record.reach == Reach::Shared
 }
 
