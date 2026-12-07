@@ -69,6 +69,9 @@ fn every_case_with_its_input_texts_and_argv_is_the_recorded_one() {
         assert_eq!(object(recorded).len(), 16);
         assert_eq!(case.fields(), &fields(recorded));
         let inputs = DISPATCH.inputs(case, &source()).unwrap();
+        let name = &case.fields().name;
+        assert_eq!(inputs[1].0, "case.qnt", "{name}");
+        assert_eq!(inputs[1].1, text(row.get("instance").unwrap()), "{name}");
         let named: Vec<_> = inputs
             .iter()
             .map(|(name, contents)| vec![name.clone(), blob(contents.as_bytes())])
@@ -78,7 +81,6 @@ fn every_case_with_its_input_texts_and_argv_is_the_recorded_one() {
             .map(|pair| array(pair).iter().map(|v| text(v).to_owned()).collect())
             .collect();
         assert_eq!(named, want, "{}", case.fields().name);
-        assert_eq!(inputs[1].1, text(row.get("instance").unwrap()));
         let argv = DISPATCH
             .command(
                 case,
@@ -206,17 +208,21 @@ fn a_mutant_row_outside_its_form_refuses_by_name() {
         assert_eq!(refusal.to_string(), script, "{row:?}");
     }
     assert_eq!(untyped, 8);
-    let reason = with_stray(stray(
-        "InDomain",
-        BINDS,
-        Search::Directed {
-            recipe: &[""],
-            start: 1,
-        },
-    ))
-    .unwrap_err()
-    .to_string();
-    assert_eq!(reason, text(object(&rows[0]).get("result").unwrap()));
+    let empty: [&[&str]; 3] = [&[""], &["write", ""], &["", "write"]];
+    for recipe in empty {
+        let reason = with_stray(stray(
+            "InDomain",
+            BINDS,
+            Search::Directed { recipe, start: 1 },
+        ))
+        .unwrap_err()
+        .to_string();
+        assert_eq!(
+            reason,
+            text(object(&rows[0]).get("result").unwrap()),
+            "{recipe:?}"
+        );
+    }
     for search in [
         Search::Free { after: 1 },
         Search::Free { after: 28 },
@@ -259,9 +265,17 @@ fn the_model_copy_takes_each_mutation_target_once_and_reads_strict_utf8() {
             None => assert_eq!(result.unwrap_err().to_string(), refused),
         }
     }
+    let mut spanning = case.fields().clone();
+    spanning.mutations = vec![("X\nb".into(), "Z\rW".into())];
+    let spanning = Case::try_from(spanning).unwrap();
+    std::fs::write(root.0.join("mint.qnt"), "a\r\nX\r\nb").unwrap();
+    let copy = DISPATCH.inputs(&spanning, &root.0).unwrap();
+    assert_eq!(copy[0], ("mint.qnt".into(), "a\nZ\rW".into()));
     std::fs::write(root.0.join("mint.qnt"), b"X\xff").unwrap();
     let invalid = DISPATCH.inputs(&case, &root.0).unwrap_err().to_string();
-    assert!(invalid.contains("valid UTF-8"), "{invalid}");
+    let path = root.0.join("mint.qnt");
+    let error = std::fs::read_to_string(&path).unwrap_err();
+    assert_eq!(invalid, format!("{}: {error}", path.display()));
     assert!(DISPATCH.cases(&root.0).is_err());
     std::fs::remove_file(root.0.join("mint.qnt")).unwrap();
     let entry = DISPATCH.cases(&root.0).unwrap_err().to_string();
@@ -293,4 +307,77 @@ fn a_verify_argv_requires_the_cases_invariant() {
             .to_string(),
         "mint-safety: the mint command names no invariant"
     );
+}
+
+const MADE: &str = concat!(
+    "  val witnessB = 1\n",
+    "  val witnessA = 2\n",
+    "   val witnessC = 3\n",
+    "  // val witnessD = 4\n",
+    "  val witness = 5\n",
+    "  val witnessE: bool = 6\n",
+    "  val witnessF= 7\n",
+    "  val witness\u{08be} = 8\n",
+    "  val witness\u{1e290} = 9\n",
+    "  val witness\u{0663}x = 10\n",
+    "val witnessG = 11\n",
+);
+
+fn reach_names(cases: &[Case]) -> Vec<&str> {
+    cases
+        .iter()
+        .map(|c| c.fields().name.as_str())
+        .filter(|name| name.starts_with("mint-reach-"))
+        .collect()
+}
+
+#[test]
+fn the_witnesses_are_the_model_lines_of_the_pattern_in_file_order() {
+    let want = [
+        "mint-reach-witnessB",
+        "mint-reach-witnessA",
+        "mint-reach-witness\u{08be}",
+        "mint-reach-witness\u{0663}x",
+    ];
+    let made = cases_with(Some(MADE), MUTANTS).unwrap();
+    assert_eq!(reach_names(&made), want);
+    let root = Scratch::new("mint-witnesses");
+    std::fs::write(root.0.join("mint.qnt"), MADE).unwrap();
+    std::fs::copy(source().join("overlap.qnt"), root.0.join("overlap.qnt")).unwrap();
+    let listed: Vec<_> = DISPATCH
+        .cases(&root.0)
+        .unwrap()
+        .into_iter()
+        .filter(|c| c.fields().family == "mint")
+        .collect();
+    assert_eq!(listed, made);
+}
+
+#[test]
+fn a_replay_of_a_mint_case_takes_the_input_texts_of_its_tlc_twin() {
+    let tlc = generated()[1].clone();
+    let mut f = tlc.fields().clone();
+    f.command = Command::Replay;
+    let replay = Case::try_from(f).unwrap();
+    assert_eq!(
+        DISPATCH.inputs(&replay, &source()).unwrap(),
+        DISPATCH.inputs(&tlc, &source()).unwrap()
+    );
+}
+
+#[test]
+fn a_failed_close_of_the_model_stands_in_place_of_its_read() {
+    let root = Scratch::new("mint-close");
+    let path = root.0.join("mint.qnt");
+    let failing = |file: File| {
+        drop(file);
+        Err(io::Error::other("close failed"))
+    };
+    let closed = format!("{}: close failed", path.display());
+    for model in [&b"a\r\nb"[..], b"X\xff"] {
+        std::fs::write(&path, model).unwrap();
+        assert_eq!(read_model(&path, failing).unwrap_err().to_string(), closed);
+    }
+    std::fs::write(&path, b"a\r\nb").unwrap();
+    assert_eq!(read_model(&path, crate::fixtures::close).unwrap(), "a\nb");
 }
