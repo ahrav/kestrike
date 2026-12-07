@@ -95,20 +95,22 @@ fn our_schedule(schedule: Schedule) -> (String, Vec<(String, String)>) {
 
 #[test]
 fn the_recording_names_the_tree_s_blobs() {
+    let runs = include_str!("runs_recorded.json");
     recorded_tests::rows(DOCUMENT, &SCRIPT_BLOB, "tables").unwrap();
-    assert_eq!(
-        recorded_tests::blobs(DOCUMENT).unwrap(),
-        [
-            (
-                "quint/tenure_check.py".to_owned(),
-                blob_id::<sha1::Sha1>(include_bytes!("../../../../../quint/tenure_check.py")),
-            ),
-            (
-                "quint/standbys_check.py".to_owned(),
-                blob_id::<sha1::Sha1>(include_bytes!("../../../../../quint/standbys_check.py")),
-            ),
-        ]
-    );
+    recorded_tests::rows(runs, &SCRIPT_BLOB, "values").unwrap();
+    let tree = [
+        (
+            "quint/tenure_check.py".to_owned(),
+            blob_id::<sha1::Sha1>(include_bytes!("../../../../../quint/tenure_check.py")),
+        ),
+        (
+            "quint/standbys_check.py".to_owned(),
+            blob_id::<sha1::Sha1>(include_bytes!("../../../../../quint/standbys_check.py")),
+        ),
+    ];
+    for document in [DOCUMENT, runs] {
+        assert_eq!(recorded_tests::blobs(document).unwrap(), tree);
+    }
 }
 
 #[test]
