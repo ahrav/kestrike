@@ -3,7 +3,7 @@
 
 use kestrike_tools::tools::python_rise::ROWS;
 
-use super::history::{row, started, stood_in};
+use super::history::{granted, row, started, stood_in};
 use std::fs::File;
 use std::process::Stdio;
 
@@ -14,7 +14,7 @@ const FILE: &str = "scripts/a.py";
 const USAGE: &str = "usage: python-rise [-h] --base BASE [--head HEAD]\n";
 
 fn held(name: &str) -> (Repo, String) {
-    let repo = Repo::new(name);
+    let repo = granted(name);
     let base = repo.commit(&[(FILE, "one\ntwo\nthree\n"), (row(FILE).as_str(), "3\n")]);
     (repo, base)
 }

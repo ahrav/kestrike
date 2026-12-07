@@ -10,8 +10,10 @@ use std::collections::{BTreeSet, HashMap};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 
-use super::rows::{feeds, row_path};
-use super::rule::{Before, Change, Counts, Row, fault};
+use super::exceptions::{EXCEPTIONS, named};
+use super::rows::{feeds, row_path, rowed};
+use super::rule::{Before, Change, Counts, Row, fault, raised, shown};
+use super::script::{Kind, NAMES_PYTHON, faults, kind};
 use crate::environ::Environ;
 use crate::git::{self, GitError, blob_bytes, is_object_id};
 use crate::text::Text;
@@ -52,8 +54,8 @@ pub struct Range {
     pub commits: usize,
     /// The count of distinct paths ending in `.py` that those commits add, change or delete.
     pub files: usize,
-    /// One line per failing file of each commit, oldest commit first and by path within a
-    /// commit: the commit's full id, a space and the line [`fault`] gives.
+    /// One line per fault of each commit, oldest commit first and by path within a commit: the
+    /// commit's full id, a space, the path and the fault.
     pub faults: Vec<String>,
 }
 
@@ -329,10 +331,117 @@ fn row(
     })
 }
 
+/// `excepted` returns the paths that [`EXCEPTIONS`] names in the tree of the commit `base`, and no
+/// path where that tree holds no blob there.
+fn excepted(environ: &Environ, base: &str) -> Result<BTreeSet<Vec<u8>>, Refusal> {
+    let blob = blob_bytes(environ, &[format!("{base}:{EXCEPTIONS}")])?;
+    let Some(held) = blob.into_iter().next().flatten() else {
+        return Ok(BTreeSet::new());
+    };
+    named(&held)
+        .map_err(|reason| Refusal::Input(format!("{EXCEPTIONS} at the base {base} {reason}")))
+}
+
+/// `unnamed` closes the fault of a path that the base's exceptions do not name.
+fn unnamed(path: &[u8]) -> String {
+    format!("; {EXCEPTIONS} at the base does not name {}", shown(path))
+}
+
+/// `judged` returns the faults of `commit` against `parent` among the `changed` records, each
+/// with its path. A Python file that `named` holds is judged with its row file, and one that
+/// `named` lacks without it. Of each other path whose bytes the commit sets, `judged` reads the
+/// blob at the commit and the blob at the first parent, each where the entry is a regular file,
+/// and judges the row file of a Python file that `named` lacks by [`raised`] and every file
+/// that is no row file by [`faults`].
+fn judged(
+    environ: &Environ,
+    named: &BTreeSet<Vec<u8>>,
+    (parent, commit): (&str, &str),
+    changed: &HashMap<Vec<u8>, Entry>,
+) -> Result<Vec<(Vec<u8>, String)>, Refusal> {
+    let set = |(_, entry): &(&Vec<u8>, &Entry)| entry.status != b'D';
+    let (python, rest): (Vec<_>, Vec<_>) = changed
+        .iter()
+        .filter(set)
+        .partition(|(path, _)| path.ends_with(b".py"));
+    let mut found = Vec::new();
+    let counted = match python.is_empty() {
+        true => HashMap::new(),
+        false => counts(environ, parent, commit)?,
+    };
+    for (path, entry) in python {
+        let Some(counts) = counted.get(path) else {
+            return Err(other("--numstat", parent, commit));
+        };
+        let change = Change {
+            path: path.clone(),
+            added: entry.status == b'A',
+            counts: *counts,
+            row: Row::Kept,
+        };
+        let text = match fault(&change) {
+            Some(text) if !named.contains(path) => Some(text + &unnamed(path)),
+            Some(_) => fault(&Change {
+                row: row(environ, changed, path, entry)?,
+                ..change
+            }),
+            None => None,
+        };
+        found.extend(text.map(|text| (path.clone(), text)));
+    }
+    let rest: Vec<_> = rest
+        .into_iter()
+        .filter(|(_, entry)| entry.old != entry.new)
+        .filter(|(path, _)| !rowed(path).is_some_and(|python| named.contains(python)))
+        .collect();
+    let was = |entry: &Entry| entry.was && entry.status != b'A';
+    let mut ids = Vec::new();
+    for (_, entry) in &rest {
+        ids.extend(entry.regular.then(|| entry.new.clone()));
+        ids.extend(was(entry).then(|| entry.old.clone()));
+    }
+    let mut blobs = blob_bytes(environ, &ids)?.into_iter();
+    let mut blob = |held: bool| match held.then(|| blobs.next().flatten()) {
+        Some(None) => Err(Refusal::Input(
+            "git cat-file --batch: a changed entry is no blob Git reads".to_owned(),
+        )),
+        Some(read) => Ok(read),
+        None => Ok(None),
+    };
+    for (path, entry) in rest {
+        let (held, before) = (blob(entry.regular)?, blob(was(entry))?);
+        let (held, before) = (held.as_deref(), before.as_deref());
+        let added = entry.status == b'A';
+        let (subject, reasons) = match rowed(path) {
+            Some(python) => (python, raised(added, held, before).into_iter().collect()),
+            None => {
+                let old = if added {
+                    Kind::default()
+                } else {
+                    kind(path, before)
+                };
+                let new = kind(path, held);
+                (path.as_slice(), faults(new, old, named.contains(path)))
+            }
+        };
+        for reason in reasons {
+            let close = if reason == NAMES_PYTHON {
+                String::new()
+            } else {
+                unnamed(subject)
+            };
+            found.push((path.clone(), format!("{}: {reason}{close}", shown(path))));
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
 /// `read` judges the commits on the first-parent line from `base`, excluded, to `head`,
-/// included, each against its first parent, with every Git child started in `environ`. It
-/// counts the lines of a commit only where the commit adds or changes a path ending in `.py`,
-/// and reads a row file only for a change that fails without it. Each child gets an empty
+/// included, each against its first parent, with every Git child started in `environ`, under
+/// the paths that the exceptions file names in the tree of `base`. It counts the lines of a
+/// commit only where the commit adds or changes a path ending in `.py`, and reads a row file
+/// only for a change of a named path that fails without it. Each child gets an empty
 /// `GIT_GRAFT_FILE` and an empty `GIT_SHALLOW_FILE`, each a path that names no file, so Git
 /// reads each commit's stored parents in a repository with grafts and in a shallow one, and
 /// `--` behind the revisions of each listing keeps a file named as a commit's id out of them.
@@ -341,8 +450,9 @@ fn row(
 /// # Errors
 ///
 /// `read` returns a [`Refusal`] for a `base` or `head` that names no single commit, for a `base`
-/// off the first-parent line of `head`, for a Git child that does not start or exits with a
-/// failure, and for a reply of another form than its reader takes.
+/// off the first-parent line of `head`, for an exceptions file of another form than
+/// [`named`] reads, for a Git child that does not start or exits with a failure, and for a
+/// reply of another form than its reader takes.
 pub fn read(environ: &Environ, base: &OsStr, head: &OsStr) -> Result<Range, Refusal> {
     let mut stored = environ.clone();
     for name in ["GIT_GRAFT_FILE", "GIT_SHALLOW_FILE"] {
@@ -352,41 +462,19 @@ pub fn read(environ: &Environ, base: &OsStr, head: &OsStr) -> Result<Range, Refu
     let base = commit(environ, "--base", base)?;
     let head = commit(environ, "--head", head)?;
     let pairs = line(environ, &base, &head)?;
+    let named = excepted(environ, &base)?;
     let mut files = BTreeSet::new();
     let mut faults = Vec::new();
     for (parent, commit) in &pairs {
         let changed = entries(environ, parent, commit)?;
-        let mut python: Vec<(&Vec<u8>, &Entry)> = changed
-            .iter()
-            .filter(|(path, _)| path.ends_with(b".py"))
-            .collect();
-        python.sort_by(|one, other| one.0.cmp(other.0));
-        files.extend(python.iter().map(|(path, _)| (*path).clone()));
-        python.retain(|(_, entry)| entry.status != b'D');
-        if python.is_empty() {
-            continue;
-        }
-        let counted = counts(environ, parent, commit)?;
-        for (path, entry) in python {
-            let Some(counts) = counted.get(path) else {
-                return Err(other("--numstat", parent, commit));
-            };
-            let change = Change {
-                path: path.clone(),
-                added: entry.status == b'A',
-                counts: *counts,
-                row: Row::Kept,
-            };
-            if fault(&change).is_none() {
-                continue;
-            }
-            let change = Change {
-                row: row(environ, &changed, path, entry)?,
-                ..change
-            };
-            if let Some(text) = fault(&change) {
-                faults.push(format!("{commit} {text}"));
-            }
+        files.extend(
+            changed
+                .keys()
+                .filter(|path| path.ends_with(b".py"))
+                .cloned(),
+        );
+        for (_, text) in judged(environ, &named, (parent, commit), &changed)? {
+            faults.push(format!("{commit} {text}"));
         }
     }
     Ok(Range {

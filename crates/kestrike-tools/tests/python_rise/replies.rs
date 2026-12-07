@@ -1,7 +1,7 @@
 //! A reply of Git that has another form than the read takes, or a Git child that fails, refuses
 //! the range. Each row puts a stand-in in the place of `git` for one command of the read.
 
-use super::history::{judged, read_in, row, stood_in};
+use super::history::{granted, judged, read_in, row, stood_in, stood_in_behind};
 use crate::scan_research_artifacts::Repo;
 
 const NEW: &str = "scripts/new.py";
@@ -9,7 +9,7 @@ const NEW: &str = "scripts/new.py";
 /// `rowed` makes a repository whose head adds [`NEW`] with its row file at the file's count, so
 /// the read of its one commit lists the entries, counts the lines and reads the two blobs.
 fn rowed(name: &str) -> (Repo, String, String) {
-    let repo = Repo::new(name);
+    let repo = granted(name);
     let base = repo.git(&["rev-parse", "HEAD"]);
     let head = repo.commit(&[(NEW, "a = 1\nb = 2\n"), (row(NEW).as_str(), "2\n")]);
     let read = judged(&repo, &base, &head).expect("the range has a verdict");
@@ -160,7 +160,7 @@ fn a_blob_git_does_not_read_and_a_git_child_that_fails_are_refused() {
     let missing = format!("{} missing\n{} missing\n", ids[0], ids[1]);
     let tree = format!("{} tree 0\n\n{} blob 0\n\n", ids[0], ids[1]);
     for reply in [missing, tree] {
-        let environ = stood_in(&repo, "cat-file", reply.as_bytes(), "", 0);
+        let environ = stood_in_behind(&repo, "cat-file", reply.as_bytes(), "", 0, true);
         assert_eq!(
             read_in(&environ, &base, &head),
             Err(format!(
@@ -168,6 +168,12 @@ fn a_blob_git_does_not_read_and_a_git_child_that_fails_are_refused() {
                 ids[0], ids[1]
             )),
             "{reply:?}"
+        );
+        let environ = stood_in(&repo, "cat-file", reply.as_bytes(), "", 0);
+        let refusal = read_in(&environ, &base, &head).expect_err("the reply is refused");
+        assert!(
+            refusal.starts_with("git cat-file --batch: the ") && !refusal.contains(&ids[0]),
+            "the read of the base's exceptions file is the first to take the reply: {refusal}"
         );
     }
     let compared = "diff-tree -r -z --no-renames --no-relative --ignore-submodules=none";

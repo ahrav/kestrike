@@ -8,6 +8,7 @@ use std::os::fd::AsFd;
 use std::path::Path;
 
 use super::NAME;
+use super::exceptions::EXCEPTIONS;
 use super::range::{Range, Refusal, read};
 use super::rows::ROWS;
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, any};
@@ -41,21 +42,32 @@ const OPTIONS: [Opt; 3] = [
 fn help() -> String {
     format!(
         "{USAGE}\n\n\
-         Fail a range of commits in which a Python file is new or grows.\n\n\
+         Fail a range of commits in which a Python file is new or grows, a row file is new or\n\
+         raised, a file gains a line that starts a Python interpreter, or a shell file is new.\n\n\
          The tool reads each commit on the first-parent line from BASE, not included, to HEAD,\n\
-         included, and compares it with its first parent, with renames turned off. In a commit, a\n\
-         path whose name ends in .py fails where the commit adds it, where the commit adds more\n\
-         lines to it than it removes, and where Git counts no lines for it, as for a file Git\n\
-         reads as binary. A commit passes for the Python file at PATH where it also adds the row\n\
-         file {ROWS}PATH.lines\n\
+         included, and compares it with its first parent, with renames turned off. An exception\n\
+         is a path that an entry of {EXCEPTIONS} names in the tree\n\
+         of BASE. In a commit, a path whose name ends in .py fails where the commit adds it,\n\
+         where the commit adds more lines to it than it removes, and where Git counts no lines\n\
+         for it, as for a file Git reads as binary, unless the path is an exception and the\n\
+         commit also adds the row file {ROWS}PATH.lines\n\
          or raises the count its first parent holds there, both are regular files at the commit,\n\
-         and that row file holds the file's count of line feed bytes at the commit.\n\n\
+         and that row file holds the file's count of line feed bytes at the commit. Where the\n\
+         Python file at PATH is no exception, a commit fails that adds its row file or raises\n\
+         the row file's count. A path that is no exception and does not end in .py fails where\n\
+         the commit makes it a shell file, one whose name ends in .sh or whose first line opens\n\
+         with #! and names a shell, and where the commit raises its count of lines that start a\n\
+         Python interpreter, counted in a file whose name ends in .sh, in a .yml or .yaml file\n\
+         under .github/ and in a file whose first line opens with #!. Such a line is no comment\n\
+         and holds python, alone or followed by digits and dots, as a whole word. A path that\n\
+         does not end in .py fails under every exception where the commit gives it a first line\n\
+         that opens with #! and names a Python interpreter.\n\n\
          Exit 0 with one line on standard output: the base, the head, the count of commits read\n\
          and the count of Python files they add, change or delete. Exit 1 with one line on\n\
          standard error for each failing file of each commit: the commit, the path, the lines\n\
          added and removed, and the fault. Exit 2 with one line on standard error where BASE or\n\
-         HEAD names no single commit, where BASE is off the first-parent line of HEAD, where Git\n\
-         fails, and where a reply of Git has another form than the tool reads.\n\n\
+         HEAD names no single commit, where BASE is off the first-parent line of HEAD, where the\n\
+         exceptions file of BASE has another form than the tool reads, where Git fails, and where a reply of Git has another form than the tool reads.\n\n\
          optional arguments:\n  \
          -h, --help   show this help message and exit\n  \
          --base BASE  the commit ahead of the first commit read\n  \

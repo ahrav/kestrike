@@ -3,13 +3,13 @@
 
 use std::ffi::{OsStr, OsString};
 
-use super::history::{faults, judged, read_in, row, within};
+use super::history::{faults, granted, judged, read_in, row, within};
 use crate::scan_research_artifacts::Repo;
 
 const FILE: &str = "scripts/a.py";
 
 fn held(name: &str) -> (Repo, String) {
-    let repo = Repo::new(name);
+    let repo = granted(name);
     let base = repo.commit(&[(FILE, "one\ntwo\nthree\n"), (row(FILE).as_str(), "3\n")]);
     (repo, base)
 }
@@ -79,7 +79,7 @@ fn the_lines_added_and_removed_are_git_s_and_the_row_file_s_count_is_of_line_fee
 
 #[test]
 fn a_row_file_whose_mode_alone_the_commit_changes_lifts_no_fault() {
-    let repo = Repo::new("mode");
+    let repo = granted("mode");
     let base = repo.commit(&[(FILE, "one\ntwo\nthree\n"), (row(FILE).as_str(), "4\n")]);
     repo.git(&["update-index", "--chmod=+x", "--", &row(FILE)]);
     let head = repo.commit(&[(FILE, "one\ntwo\nthree\nfour\n")]);

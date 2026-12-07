@@ -2,7 +2,7 @@
 
 use std::ffi::OsString;
 
-use super::history::{faults, judged, removed, row};
+use super::history::{faults, granted, judged, removed, row};
 use crate::scan_research_artifacts::Repo;
 
 const FILE: &str = "scripts/a.py";
@@ -11,7 +11,7 @@ const GROWN: &str = "+2 -1 lines: the commit adds more lines than it removes";
 /// `held` makes a repository whose head holds [`FILE`] with three lines under a row file of 3,
 /// and returns it with that commit, the base of the case's range.
 fn held(name: &str) -> (Repo, String) {
-    let repo = Repo::new(name);
+    let repo = granted(name);
     let base = repo.commit(&[(FILE, "one\ntwo\nthree\n"), (row(FILE).as_str(), "3\n")]);
     (repo, base)
 }
@@ -97,7 +97,7 @@ fn a_rise_passes_where_the_same_commit_sets_the_row_file_to_the_file_s_count() {
 #[test]
 fn a_rise_fails_where_the_same_commit_sets_the_row_file_to_another_count() {
     for (count, name) in [("5\n", "above"), ("3\n", "below")] {
-        let repo = Repo::new(name);
+        let repo = granted(name);
         let base = repo.commit(&[(FILE, "one\ntwo\nthree\n"), (row(FILE).as_str(), "9\n")]);
         let head = repo.commit(&[(FILE, TWO_FOR_ONE), (row(FILE).as_str(), count)]);
         assert_eq!(
@@ -114,7 +114,7 @@ fn a_rise_fails_where_the_same_commit_sets_the_row_file_to_another_count() {
 
 #[test]
 fn a_rise_fails_where_the_same_commit_lowers_the_row_file_to_the_file_s_count() {
-    let repo = Repo::new("lowered");
+    let repo = granted("lowered");
     let base = repo.commit(&[(FILE, "one\ntwo\nthree\n"), (row(FILE).as_str(), "9\n")]);
     let head = repo.commit(&[(FILE, TWO_FOR_ONE), (row(FILE).as_str(), "4\n")]);
     assert_eq!(
@@ -126,7 +126,7 @@ fn a_rise_fails_where_the_same_commit_lowers_the_row_file_to_the_file_s_count() 
         )],
         "the file grew inside the room under its row file, and no row file's count rose"
     );
-    let repo = Repo::new("lowered-first");
+    let repo = granted("lowered-first");
     let base = repo.commit(&[(FILE, "one\ntwo\nthree\n"), (row(FILE).as_str(), "9\n")]);
     let lowered = repo.commit(&[(row(FILE).as_str(), "3\n")]);
     let raised = repo.commit(&[(FILE, TWO_FOR_ONE), (row(FILE).as_str(), "4\n")]);
@@ -150,12 +150,12 @@ fn a_rise_fails_where_the_first_parent_s_row_file_holds_no_count() {
             row(FILE)
         )
     };
-    let repo = Repo::new("formless");
+    let repo = granted("formless");
     let base = repo.commit(&[(FILE, "one\ntwo\nthree\n"), (row(FILE).as_str(), "3")]);
     let head = repo.commit(&[(FILE, TWO_FOR_ONE), (row(FILE).as_str(), "4\n")]);
     assert_eq!(faults(&repo, &base, &head), [none(&head)]);
 
-    let repo = Repo::new("linked");
+    let repo = granted("linked");
     repo.commit(&[(FILE, "one\ntwo\nthree\n")]);
     let count = repo.blob(b"3\n");
     repo.stage("120000", &count, row(FILE).as_bytes());
@@ -397,14 +397,14 @@ fn a_base_off_the_head_s_first_parent_line_is_refused() {
 /// from the head to the base, whatever the dates.
 #[test]
 fn commit_dates_out_of_order_leave_a_base_on_or_off_the_line_as_the_parents_place_it() {
-    let mut repo = Repo::new("dated");
+    let mut repo = granted("dated");
     let dated = |repo: &mut Repo, year: &str| {
         for name in ["GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE"] {
             let date = OsString::from(format!("{year}-06-01T00:00:00Z"));
             kestrike_tools::environ::set(&mut repo.env, name, date);
         }
     };
-    let root = repo.base.clone();
+    let root = repo.git(&["rev-parse", "HEAD"]);
     dated(&mut repo, "2030");
     let fork = repo.commit(&[("crates/demo/src/lib.rs", "// fork\n")]);
     repo.git(&["checkout", "-q", "-b", "side"]);

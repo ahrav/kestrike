@@ -345,11 +345,12 @@ the Python file at `<path>`, and touches no other row file. By the row files the
 `python_lines::checkout::each_tracked_python_file_has_a_row_and_holds_at_most_the_row_s_lines` holds each
 tracked Python file to a count of lines. A change that removes lines of a Python file that stays leaves
 the file's row file as it is; the row files are lowered to the tip's counts by a change of their own.
-Beside the case, the tool `python-rise` fails a range of commits in which a commit adds a Python file or
-adds more lines to one than it removes, unless that commit adds the file's row file or raises its count,
-to the file's count.
-It holds the ranges it is run on: a caller starts it by hand with the range to judge, and a workflow,
-a lane or a hook that starts it is a change of its own. [The Python rise check](#the-python-rise-check)
+Beside the case, the tool `python-rise` fails a range of commits in which a commit adds a Python file,
+adds more lines to one than it removes, adds a row file or raises a row file's count, unless
+`verification/python-exceptions.json` names the Python file in the tree of the range's base and, for the
+Python file's rise, the commit sets the row file to the file's count.
+The hosted job `comment-policy` of `.github/workflows/agent-checks.yml` runs it on every pull request and
+on every push to `main`. [The Python rise check](#the-python-rise-check)
 states its rule.
 `scripts/hit-gate.py` and its
 self-test stay, cut to the items that standing scripts load, until those scripts are ported; the rows
@@ -821,7 +822,29 @@ parent, and the head is the merge, made as a trial merge where the branch has no
 commit's difference from the target's tip holds the branch's net change. A range along a branch's own
 first-parent line judges each merge of the target into the branch by everything the target changed
 since the branch last met it: such a merge fails for a Python file that the target raised with its row
-file and then shortened, though no commit of the branch changed the file. In a commit, a path whose name ends in `.py` fails in three cases:
+file and then shortened, though no commit of the branch changed the file.
+
+### The exceptions file
+
+`verification/python-exceptions.json` is a JSON array of entries. An entry is an object of five members,
+each a text that holds more than white space: `path`, the path of one tracked file from the top of the
+tree; `reason`, one sentence that says why the work cannot be Rust now; `decision`, the heading of the
+entry of `docs/DECISIONS.md` that rules it; `issue`, the issue that tracks the file's deletion; and
+`leaves`, the date by which the file leaves, as `YYYY-MM-DD`. The tool reads the file from the tree of
+`BASE` and from no other commit, so a change of the file inside the range grants nothing in that range:
+an entry lands on `main` in an earlier pull request than the change that uses it. A base whose tree
+holds no blob at that path names no path. A file there of another form is refused with exit 2: bytes
+that are no UTF-8 or no JSON, an object that repeats a key, a document that is no array, an entry that
+is no object, that lacks a member, holds another one, or holds one that is no text or a blank text, a
+`path` with an empty, `.` or `..` component, a `path` that an earlier entry names, and a `leaves` of
+another form. The tool compares no date with the day of its run. The case
+`python_rise::exceptions::the_checkout_s_exceptions_file_is_one_the_tool_reads` holds the checkout's
+file to that form and each `path` to a file of the checkout. A commit that adds or changes an entry
+passes the tool, and [the review policy](../../REVIEW.md#tests-and-evidence) has the reviewer report it.
+
+### Python files and their row files
+
+In a commit, a path whose name ends in `.py` fails in three cases:
 
 - The commit adds the path. The difference is read with renames turned off, so a renamed file is a
   deleted path and an added one.
@@ -830,8 +853,9 @@ file and then shortened, though no commit of the branch changed the file. In a c
 - Git counts no lines for the path, as for a file it reads as binary. No count then shows that the
   commit adds no more lines than it removes.
 
-A commit that deletes a Python file or removes at least as many lines as it adds passes. The one
-exception is read from the commit's tree: a commit passes for the Python file at `<path>` where it also
+A commit that deletes a Python file or removes at least as many lines as it adds passes. A path that
+the base's exceptions file does not name fails in each of the three cases whatever the commit does to
+a row file. For a path that the base's exceptions file names, a commit passes for the Python file at `<path>` where it also
 adds that file's row file, `<path>.lines` under `crates/kestrike-tools/tests/python_lines/rows/`, or
 raises its count above the count that the row file holds as a regular file at the first parent, where
 the row file and the Python file are regular files at the commit, and where the
@@ -842,21 +866,69 @@ where it holds another count, where it has another form, where the commit lowers
 the first parent's entry at its path holds no count or is no regular file; the fault's line names each
 of those four. A file that stands below its row file's count rises by the exception once an earlier
 commit has lowered the row file: the row files are lowered by a change of their own, as the entry of
-2026-12-07 on the row files states. The entries of `docs/DECISIONS.md` on the row files
-state when a change may set one; the tool reads that the row file is set, and whether the decision
-that the change's entry names grants it is the reviewers' to read.
+2026-12-07 on the row files states.
+
+A row file is a path `<path>.lines` under the row files' directory. Where the base's exceptions file
+does not name `<path>`, a commit that sets the row file's bytes fails in three cases: it adds the row
+file; it raises the count, both the commit and its first parent holding the row file as a regular file
+with a count; or one of the two holds no count there, so no count shows that the commit leaves the
+count unraised. A commit that lowers the count, keeps it or deletes the row file passes.
+
+### Shell files and lines that start Python
+
+The tool reads each other path whose bytes a commit sets, the blob at the commit and the blob at the
+first parent, each where the entry is a regular file. A first line starts a program where it opens
+with `#!` and a word follows that does not open with `[`, so the first line `#![...]` of a Rust file
+starts none. The program's name is the last component of that word, and behind `env` the last
+component of the next word that does not open with `-` and holds no `=`.
+
+- **A new shell file.** A shell file is a path whose name ends in `.sh`, or a regular file whose first
+  line starts `sh`, `bash`, `dash`, `ash`, `zsh`, `ksh`, `mksh`, `csh`, `tcsh` or `fish`. A commit fails
+  for a path that is a shell file at the commit and none at its first parent: a file the commit adds, a
+  renamed one included, and a file that gains such a first line. A shell file of the first parent
+  changes freely. The base's exceptions file lifts the fault for a path it names.
+- **A line that starts a Python interpreter.** The tool counts such lines in three classes of file: a
+  path whose name ends in `.sh`, a path under `.github/` whose name ends in `.yml` or `.yaml`, and a
+  file whose first line starts a program. A commit fails for a path whose count at the commit is above
+  its count at the first parent, where a path the first parent lacks, or holds outside the three
+  classes, counts 0. The base's exceptions file lifts the fault for a path it names. The pattern is
+  one: a line counts where its first byte that is no space or tab is other than `#`, and it holds
+  `python`, alone or followed by digits and dots (`python3`, `python3.12`), as a whole word. The word
+  ends at the line's end or at a byte other than an ASCII letter, a digit, `_` and `-`. On its left it
+  opens at the line's start or behind a byte other than an ASCII letter, a digit, `_` and `.`; a `-`
+  there closes it only behind a letter, a digit or `_`. The pattern takes the word in command position
+  (`python3 scripts/a.py`, `run: python3 -I a.py`, `exec python3`, `$(python3 -c ...)`, behind a pipe,
+  `&&`, `sudo` or `env`), as a path (`/usr/bin/python3`), in an assignment (`PYTHON=python3`,
+  `${PYTHON:-python3}`) and in an argument or a text (`dnf install python3`, `echo "needs python3"`,
+  a comment behind a command on the same line). It leaves a comment line, a longer name (`python-rise`,
+  `setup-python`, `python3-devel`, `python_lines`, `.python-version`, `python.org`), another spelling
+  (`Python`, `pypy3`), and an interpreter that the line reaches by another name: a variable assigned
+  elsewhere, or a program whose own first line names Python, which the next rule holds.
+- **A first line that names a Python interpreter.** A commit fails for a path that does not end in
+  `.py` and whose first line starts `python`, alone or followed by digits and dots, at the commit and
+  not at its first parent: a file the commit adds, and a file that gains that line. No entry of the
+  exceptions file lifts this fault. A file whose first line named a Python interpreter at the first
+  parent changes under the rule above alone.
+
+The tool reads no line of a file outside these classes, and a new helper written into a shell file of
+the first parent passes it; that stays the reviewer's.
 
 | Exit | Cause | Output |
 | --- | --- | --- |
 | 0 | No commit of the range holds a fault | One line on standard output: `python-rise: BASE..HEAD: N commits read, M Python files changed`, with both full ids, the count of commits on the line and the count of distinct `.py` paths they add, change or delete; a count of one reads `1 commit read` and `1 Python file changed` |
-| 1 | A commit of the range holds a fault | One line on standard error for each failing file of each commit, oldest commit first and by path within a commit: `python-rise: COMMIT PATH: +A -R lines: FAULT`, with the commit's full id, or `python-rise: COMMIT PATH: lines not counted, Git reads the file as binary: FAULT` where Git counts none. Where the commit sets the row file without lifting the fault, the line goes on with the row file's path and its count beside the file's, its bytes where they are no count, that it holds more than 64 bytes, that it or the Python file is no regular file, or the count its first parent holds where the commit does not raise it |
-| 2 | `BASE` or `HEAD` names no single commit, `BASE` is off the head's first-parent line, Git does not start or exits with a failure, or a reply of Git has another form than the tool reads, a Git that exits 0 included; a refused command line | One line on standard error, `python-rise: REASON`; for a refused command line the usage and `python-rise: error: REASON` |
+| 1 | A commit of the range holds a fault | One line on standard error for each fault of each commit, oldest commit first and by path within a commit, with the commit's full id. For a Python file: `python-rise: COMMIT PATH: +A -R lines: FAULT`, or `python-rise: COMMIT PATH: lines not counted, Git reads the file as binary: FAULT` where Git counts none. Where the base's exceptions file names the path and the commit sets the row file without lifting the fault, the line goes on with the row file's path and its count beside the file's, its bytes where they are no count, that it holds more than 64 bytes, that it or the Python file is no regular file, or the count its first parent holds where the commit does not raise it. For a row file, a shell file and a file that gains a line that starts a Python interpreter: `python-rise: COMMIT PATH: FAULT`. Each of these lines but that of a first line that names a Python interpreter ends with `; verification/python-exceptions.json at the base does not name PATH`, with the Python file's path for a row file |
+| 2 | `BASE` or `HEAD` names no single commit, `BASE` is off the head's first-parent line, the exceptions file in the tree of `BASE` has another form than the tool reads, Git does not start or exits with a failure, or a reply of Git has another form than the tool reads, a Git that exits 0 included; a refused command line | One line on standard error, `python-rise: REASON`; for a refused command line the usage and `python-rise: error: REASON` |
 | 120 | A write to standard output or standard error fails | The error on standard error, where that stream takes it |
 
 Every fault of the range is named in one run. A path's control characters and bytes that are no UTF-8
 are written as escapes, so each line is one fault. The tool replaces no script and has no row in
 [Rules held twice](#rules-held-twice): `crates/kestrike-tools/src/tools/python_rise/rows.rs` holds the
 row files' place, their form and the line count once, and the case reads the checkout by them.
+
+The job `comment-policy` of `.github/workflows/agent-checks.yml` runs the tool in its step
+`Python rise`: on a pull request with `HEAD^1` as the base, the first parent of the test merge, so the
+range is that one merge and holds the pull request's net change; on a push to `main` with the commit
+before the push as the base, so each commit the push adds to the first-parent line is judged.
 
 ## The readiness word tables
 

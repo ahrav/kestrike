@@ -7,8 +7,10 @@
 //! [`history`] holds what they share.
 
 mod command;
+mod exceptions;
 mod forms;
 mod history;
 mod range;
 mod replies;
 mod rule;
+mod script;

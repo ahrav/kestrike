@@ -1,0 +1,353 @@
+//! The range uses the exceptions file from its base commit.
+
+use kestrike_tools::tools::python_rise::{EXCEPTIONS, MEMBERS, named, raised};
+
+use super::history::{excepting, faults, judged, removed, row};
+use crate::scan_research_artifacts::Repo;
+
+const NEW: &str = "scripts/new.py";
+
+/// `unnamed` returns the fault-line suffix for a `path` missing from the base commit's
+/// exceptions file.
+pub fn unnamed(path: &str) -> String {
+    format!("; {EXCEPTIONS} at the base does not name {path}")
+}
+
+fn rowed() -> Vec<(String, String)> {
+    vec![
+        (NEW.to_owned(), "a = 1\nb = 2\n".to_owned()),
+        (row(NEW), "2\n".to_owned()),
+    ]
+}
+
+#[test]
+fn a_commit_that_adds_a_python_file_with_its_row_file_fails_where_the_base_names_no_path() {
+    let repo = Repo::new("unnamed");
+    let head = repo.commit(&rowed());
+    let added = format!(
+        " {NEW}: +2 -0 lines: the commit adds the file{}",
+        unnamed(NEW)
+    );
+    assert_eq!(
+        faults(&repo, &repo.base, &head),
+        [
+            format!(
+                "{head} {}: the commit adds the row file{}",
+                row(NEW),
+                unnamed(NEW)
+            ),
+            format!("{head}{added}"),
+        ],
+        "the base holds no exceptions file"
+    );
+    for (held, name) in [
+        ("[]\n".to_owned(), "empty"),
+        (excepting(&["scripts/other.py", "scripts"]), "others"),
+        (excepting(&[&row(NEW)]), "the-row-file"),
+    ] {
+        let repo = Repo::new(name);
+        let base = repo.commit(&[(EXCEPTIONS, held.as_str())]);
+        let head = repo.commit(&rowed());
+        let found = faults(&repo, &base, &head);
+        assert_eq!(found.len(), 2, "{name}: {found:?}");
+        assert_eq!(found[1], format!("{head}{added}"), "{name}");
+    }
+}
+
+#[test]
+fn the_same_commit_passes_where_the_base_s_exceptions_file_names_the_path() {
+    let repo = Repo::new("named");
+    let base = repo.commit(&[(EXCEPTIONS, excepting(&["scripts/other.py", NEW]).as_str())]);
+    let head = repo.commit(&rowed());
+    let read = judged(&repo, &base, &head).expect("the range has a verdict");
+    assert_eq!((read.commits, read.files, read.faults), (1, 1, Vec::new()));
+    let bare = repo.commit(&[("scripts/other.py", "a = 1\n")]);
+    assert_eq!(
+        faults(&repo, &head, &bare),
+        [format!(
+            "{bare} scripts/other.py: +1 -0 lines: the commit adds the file"
+        )],
+        "a named path fails without its row file"
+    );
+}
+
+/// The range reads exceptions from its base commit, so an entry added within the range takes
+/// effect only when a later range uses a base that contains the entry.
+#[test]
+fn a_commit_that_adds_the_entry_and_the_file_together_fails() {
+    let repo = Repo::new("together");
+    let mut files = rowed();
+    files.push((EXCEPTIONS.to_owned(), excepting(&[NEW])));
+    let both = repo.commit(&files);
+    let found = faults(&repo, &repo.base, &both);
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(
+        found[1].ends_with(&format!("the commit adds the file{}", unnamed(NEW))),
+        "{found:?}"
+    );
+    let grown = repo.commit(&[(NEW, "a = 1\nb = 2\nc = 3\n"), (row(NEW).as_str(), "3\n")]);
+    assert_eq!(
+        faults(&repo, &repo.base, &grown).len(),
+        4,
+        "the base of the range holds no entry, whatever a commit of the range adds"
+    );
+    assert_eq!(
+        faults(&repo, &both, &grown),
+        [] as [&str; 0],
+        "the base of this range is the commit that added the entry"
+    );
+}
+
+#[test]
+fn a_commit_that_removes_or_breaks_the_entry_keeps_the_exception_of_its_range() {
+    let repo = Repo::new("removed");
+    let base = repo.commit(&[(EXCEPTIONS, excepting(&[NEW]).as_str())]);
+    let emptied = repo.commit(&[(EXCEPTIONS, "[]\n")]);
+    repo.commit(&rowed());
+    let broken = repo.commit(&[(EXCEPTIONS, "{")]);
+    let head = removed(&repo, EXCEPTIONS);
+    assert_eq!(faults(&repo, &base, &head), [] as [&str; 0]);
+    assert_eq!(
+        faults(&repo, &emptied, &head).len(),
+        2,
+        "the same commits fail from the base that holds an empty list"
+    );
+    assert_eq!(
+        judged(&repo, &broken, &head).map(|read| read.commits),
+        Err(format!(
+            "{EXCEPTIONS} at the base {broken} is no JSON: expected a key at byte 1"
+        ))
+    );
+}
+
+#[test]
+fn a_raised_row_file_with_no_added_line_fails() {
+    const FILE: &str = "scripts/a.py";
+    let repo = Repo::new("raised");
+    let base = repo.commit(&[(FILE, "one\ntwo\nthree\n"), (row(FILE).as_str(), "3\n")]);
+    let raised = repo.commit(&[(row(FILE).as_str(), "9\n")]);
+    let line =
+        |commit: &str, fault: &str| format!("{commit} {}: {fault}{}", row(FILE), unnamed(FILE));
+    assert_eq!(
+        faults(&repo, &base, &raised),
+        [line(
+            &raised,
+            "the commit raises the row file's count from 3 to 9"
+        )]
+    );
+    let lowered = repo.commit(&[(row(FILE).as_str(), "3\n")]);
+    assert_eq!(faults(&repo, &raised, &lowered), [] as [&str; 0]);
+    let formless = repo.commit(&[(row(FILE).as_str(), "3")]);
+    let counted = repo.commit(&[(row(FILE).as_str(), "2\n")]);
+    let uncounted = "no count shows that the commit leaves the row file's count unraised";
+    assert_eq!(
+        faults(&repo, &lowered, &counted),
+        [line(&formless, uncounted), line(&counted, uncounted)]
+    );
+    let gone = removed(&repo, &row(FILE));
+    let back = repo.commit(&[(row(FILE).as_str(), "1\n"), (row("x.txt").as_str(), "0\n")]);
+    assert_eq!(
+        faults(&repo, &counted, &back),
+        [
+            line(&back, "the commit adds the row file"),
+            format!(
+                "{back} {}: the commit adds the row file{}",
+                row("x.txt"),
+                unnamed("x.txt")
+            ),
+        ],
+        "the commit {gone} that deletes the row file passes"
+    );
+    let named = Repo::new("raised-named");
+    let base = named.commit(&[
+        (FILE, "one\ntwo\nthree\n"),
+        (row(FILE).as_str(), "3\n"),
+        (EXCEPTIONS, excepting(&[FILE]).as_str()),
+    ]);
+    let raised = named.commit(&[(row(FILE).as_str(), "9\n")]);
+    assert_eq!(faults(&named, &base, &raised), [] as [&str; 0]);
+}
+
+#[test]
+fn a_row_file_s_change_fails_unless_both_counts_show_no_rise() {
+    for (held, before) in [
+        ("3\n", "3\n"),
+        ("2\n", "3\n"),
+        ("0\n", "18446744073709551615\n"),
+    ] {
+        assert_eq!(
+            raised(false, Some(held.as_bytes()), Some(before.as_bytes())),
+            None,
+            "{before:?} to {held:?}"
+        );
+    }
+    assert_eq!(
+        raised(false, Some(b"4\n"), Some(b"3\n")),
+        Some("the commit raises the row file's count from 3 to 4".to_owned())
+    );
+    for (held, before) in [
+        (Some(&b"3"[..]), Some(&b"3\n"[..])),
+        (Some(b"3\n"), Some(b"03\n")),
+        (Some(b"3\n"), None),
+        (None, Some(b"3\n")),
+        (None, None),
+    ] {
+        assert_eq!(
+            raised(false, held, before),
+            Some("no count shows that the commit leaves the row file's count unraised".to_owned()),
+            "{before:?} to {held:?}"
+        );
+    }
+    for held in [Some(&b"0\n"[..]), None] {
+        assert_eq!(
+            raised(true, held, None),
+            Some("the commit adds the row file".to_owned())
+        );
+    }
+}
+
+fn entry(members: &[(&str, &str)]) -> String {
+    let texts: Vec<String> = members
+        .iter()
+        .map(|(name, value)| format!("\"{name}\": {value}"))
+        .collect();
+    format!("{{{}}}", texts.join(", "))
+}
+
+const WHOLE: [(&str, &str); 5] = [
+    ("path", "\"scripts/a.py\""),
+    ("reason", "\"The port is open.\""),
+    ("decision", "\"2026-12-07. A rise needs an exception.\""),
+    ("issue", "\"#358\""),
+    ("leaves", "\"2027-01-31\""),
+];
+
+#[test]
+fn an_exceptions_file_names_the_path_of_each_entry() {
+    assert_eq!(MEMBERS, WHOLE.map(|(name, _)| name));
+    assert_eq!(named(b"[]"), Ok(Default::default()));
+    assert_eq!(named(b" [ ]\n"), Ok(Default::default()));
+    let mut other = WHOLE;
+    other[0].1 = "\".github/workflows/agent-checks.yml\"";
+    let read = named(format!("[{}, {}]", entry(&WHOLE), entry(&other)).as_bytes());
+    let paths: Vec<Vec<u8>> = read.expect("the file is read").into_iter().collect();
+    assert_eq!(
+        paths,
+        [
+            b".github/workflows/agent-checks.yml".to_vec(),
+            b"scripts/a.py".to_vec()
+        ]
+    );
+    assert_eq!(
+        named(excepting(&["scripts/a.py", "tools/b.sh"]).as_bytes()).map(|paths| paths.len()),
+        Ok(2),
+        "the text the cases commit is an exceptions file"
+    );
+}
+
+#[test]
+fn an_exceptions_file_of_another_form_is_refused() {
+    let with = |name: &str, value: &str| {
+        let mut members = WHOLE;
+        let at = MEMBERS.iter().position(|member| *member == name);
+        members[at.expect("the member is one of an entry")].1 = value;
+        format!("[{}]", entry(&members))
+    };
+    let mut extra = WHOLE.to_vec();
+    extra.push(("owner", "\"a\""));
+    let twice = format!("[{0}, {0}]", entry(&WHOLE));
+    let repeated = format!("[{}]", entry(&[WHOLE[0], WHOLE[0]]));
+    for (held, reason) in [
+        (String::new(), "is no JSON: "),
+        ("[".to_owned(), "is no JSON: "),
+        ("[] []".to_owned(), "is no JSON: "),
+        (repeated, "is no JSON: repeated member path"),
+        ("{}".to_owned(), "is no array of entries"),
+        ("null".to_owned(), "is no array of entries"),
+        ("[\"scripts/a.py\"]".to_owned(), "entry 0 is no object"),
+        ("[[]]".to_owned(), "entry 0 is no object"),
+        (
+            format!("[{}]", entry(&WHOLE[1..])),
+            "entry 0 holds no text as its member path",
+        ),
+        (
+            format!("[{}]", entry(&WHOLE[..4])),
+            "entry 0 holds no text as its member leaves",
+        ),
+        (
+            with("issue", "358"),
+            "entry 0 holds no text as its member issue",
+        ),
+        (
+            with("reason", "null"),
+            "entry 0 holds no text as its member reason",
+        ),
+        (
+            with("reason", "\" \""),
+            "entry 0 holds no text as its member reason",
+        ),
+        (
+            with("decision", "\"\""),
+            "entry 0 holds no text as its member decision",
+        ),
+        (
+            with("path", "[\"a.py\"]"),
+            "entry 0 holds no text as its member path",
+        ),
+        (
+            format!("[{}]", entry(&extra)),
+            "entry 0 holds a member that an entry does not have",
+        ),
+        (
+            with("path", "\"/scripts/a.py\""),
+            "entry 0 names no path from the top of the tree",
+        ),
+        (
+            with("path", "\"./a.py\""),
+            "entry 0 names no path from the top of the tree",
+        ),
+        (
+            with("path", "\"scripts/../a.py\""),
+            "entry 0 names no path from the top of the tree",
+        ),
+        (
+            with("path", "\"scripts/\""),
+            "entry 0 names no path from the top of the tree",
+        ),
+        (
+            with("leaves", "\"2027-1-31\""),
+            "entry 0 holds a date of another form than YYYY-MM-DD",
+        ),
+        (
+            with("leaves", "\"31-01-2027\""),
+            "entry 0 holds a date of another form than YYYY-MM-DD",
+        ),
+        (
+            with("leaves", "\"2027-01-31 \""),
+            "entry 0 holds a date of another form than YYYY-MM-DD",
+        ),
+        (twice, "entry 1 names the path of an earlier entry"),
+    ] {
+        let refusal = named(held.as_bytes()).expect_err("the file is refused");
+        assert!(refusal.starts_with(reason), "{held:?}: {refusal}");
+    }
+    assert!(
+        named(b"[\xff]").is_err_and(|reason| reason.starts_with("is no UTF-8: ")),
+        "a byte that is no UTF-8"
+    );
+}
+
+#[test]
+fn the_checkout_s_exceptions_file_is_one_the_tool_reads() {
+    let top = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let held = std::fs::read(top.join(EXCEPTIONS)).expect("the exceptions file is read");
+    let paths = named(&held).expect("the exceptions file has the form the tool reads");
+    for path in paths {
+        let path = std::path::Path::new(std::str::from_utf8(&path).expect("a path is UTF-8"));
+        assert!(
+            top.join(path).is_file(),
+            "{}: an entry names a file of the checkout",
+            path.display()
+        );
+    }
+}

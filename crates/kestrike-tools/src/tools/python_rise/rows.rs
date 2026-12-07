@@ -15,6 +15,12 @@ pub fn row_path(python: &[u8]) -> Vec<u8> {
     [ROWS.as_bytes(), python, b".lines"].concat()
 }
 
+/// `rowed` returns the path of the Python file whose row file stands at `row`, or `None` for a
+/// path that is no row file's.
+pub fn rowed(row: &[u8]) -> Option<&[u8]> {
+    row.strip_prefix(ROWS.as_bytes())?.strip_suffix(b".lines")
+}
+
 /// `ceiling` returns the row's `u64` value when `held` contains its ASCII decimal representation
 /// with no leading zeros except for `0`, followed by exactly one line feed. Otherwise it returns
 /// `None`.

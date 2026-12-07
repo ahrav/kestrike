@@ -59,6 +59,23 @@ pub fn shown(bytes: &[u8]) -> String {
     crate::text::escaped(&crate::text::Text::from_os(OsStr::from_bytes(bytes)).to_string())
 }
 
+/// `raised` returns the fault of a row file whose bytes a commit sets and whose Python file the
+/// base's exceptions name no path for: the commit adds it, raises its count, or leaves no count
+/// to compare, where `held` or `before`, its bytes as a regular file at the commit and at the
+/// first parent, is absent or holds no count. A commit that lowers the count passes.
+pub fn raised(added: bool, held: Option<&[u8]>, before: Option<&[u8]>) -> Option<String> {
+    if added {
+        return Some("the commit adds the row file".to_owned());
+    }
+    match (held.and_then(ceiling), before.and_then(ceiling)) {
+        (Some(count), Some(earlier)) if count <= earlier => None,
+        (Some(count), Some(earlier)) => Some(format!(
+            "the commit raises the row file's count from {earlier} to {count}"
+        )),
+        _ => Some("no count shows that the commit leaves the row file's count unraised".to_owned()),
+    }
+}
+
 /// `fault` returns `None` if the change passes. Otherwise, it returns the diagnostic following the
 /// commit's id: the path, the counted lines and the fault, then the row file's state where
 /// `change.row` is `Row::Irregular` or a `Row::Set` that lifts no fault. A `Row::Set` lifts the
