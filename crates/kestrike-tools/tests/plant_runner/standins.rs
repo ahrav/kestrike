@@ -1088,6 +1088,47 @@ fn listed(name: &str, test: &str) -> bool {
     matches!(parsed(name, "[]"), Value::Array(items) if items.iter().any(|item| matches!(item, Value::String(found) if found == &test)))
 }
 
+/// The variable that names the modes whose rerun leaves no record, as a JSON list.
+pub const NO_RECORD: &str = "STANDIN_NO_RECORD";
+
+/// `leave_record` writes the rerun's `artifact.json` under `stand-in-<pid>-1-local` in the
+/// `--artifacts` directory, as the head's helper does: the exit, the verdict line, the test and the
+/// target. It stores the trimmed contents of the worktree's `HEAD` in `revision` and
+/// `stand-in-<pid>` in `run_id`. A mode that [`NO_RECORD`] lists writes none.
+fn leave_record(args: &[String], mode: &str, code: i32, line: &str) {
+    if listed(NO_RECORD, mode) {
+        return;
+    }
+    let linked = read(Path::new(".git"));
+    let git_dir = linked
+        .trim()
+        .strip_prefix("gitdir: ")
+        .expect("a worktree's .git names its Git directory");
+    let mut fields = Object::new();
+    fields.insert(
+        "exit",
+        Value::Integer(Integer::from(u64::try_from(code).unwrap_or(255))),
+    );
+    fields.insert("result", string(line));
+    fields.insert(
+        "revision",
+        string(read(&Path::new(git_dir).join("HEAD")).trim()),
+    );
+    fields.insert(
+        "run_id",
+        string(&format!("stand-in-{}", std::process::id())),
+    );
+    fields.insert("target", string(option(args, "--target")));
+    fields.insert("test_id", string(option(args, "--test")));
+    let place = Path::new(option(args, "--artifacts"))
+        .join(format!("stand-in-{}-1-local", std::process::id()));
+    fs::create_dir_all(&place).expect("the rerun's directory is made");
+    write(
+        &place.join("artifact.json"),
+        &format!("{}\n", json::text(&Value::Object(fields))),
+    );
+}
+
 /// `helper` runs the staged helper `args[0]` in the tree it is started in. It loads the selector
 /// beside that helper by its name first, as the helper does when it starts: a selector that is gone
 /// or that holds [`BROKEN_SELECTOR`] ends the rerun with exit 1 and its error, and no line.
@@ -1217,8 +1258,10 @@ fn helper(args: &[String], out: &mut File) -> i32 {
         return 0;
     }
     let end = |out: &mut File, code: i32, silent: bool, line: Option<String>| {
+        let line = line.unwrap_or_else(|| full(code));
+        leave_record(args, &mode, code, &line);
         if !silent {
-            say(out, &line.unwrap_or_else(|| full(code)));
+            say(out, &line);
         }
         code
     };

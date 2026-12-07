@@ -28,6 +28,7 @@ mod exits;
 mod fixture;
 mod git_call;
 mod inputs;
+mod judged;
 mod judgment;
 mod judgment_rows;
 mod options;

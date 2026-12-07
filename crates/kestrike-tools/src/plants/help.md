@@ -192,7 +192,8 @@ that judged the run, and the plants `--plant` selected (null for the whole
 store). A run with `--plant` writes a score over the selected plants alone.
 For each plant it holds `id`, `row`, `fix`, `files` and `proof` from its
 record, and `target` where the record holds one, the result and its reason, the proof's exits on the head and on the
-plant, the planted commit and tree, the archive's
+plant (`proof_exits`), where the helper's record of each of those two reruns
+stands (`proof_logs`), the planted commit and tree, the archive's
 build digest, the campaign, the profiles, the counts, each profile's runs,
 `next`, run range, passes and suspects, the root's control and history
 totals, the verdict keys, the confirmed suspects whose seeds fail on the
@@ -203,6 +204,22 @@ base archive's digest is null when no seed check built it or its build failed.
 The `campaign` digest is of the file read at the start; replacing the binary
 during a run is unsupported, and so is replacing `target` or `target/plants`
 of the checkout, which the run judges once, at its start. A reason names the work directory as `<work>`.
+
+`proof_logs` is null until both of a plant's reruns count. It then holds, for
+`head` and for `plant`, the `path` of the rerun's `artifact.json` from the
+work directory, `proof/artifacts/<label>/<run>/artifact.json` with the label
+`head-<n>` or `plant-<id>`, and the `sha256` of its bytes, taken from the
+run's one read of the file; a side is null where the run cannot list the
+rerun's directory as one entry or cannot read a regular file of at most
+16 MiB there. A record the run cannot read changes no result.
+
+Where the first argument is the word `judge`, the tool judges a run's score
+and starts no run: `plant-runner judge --help` gives its options, what it
+credits and what a credit does not hold. The lane `plants` of
+`scripts/rust-lane.sh` calls it behind a run. It reads each rerun's exit
+from the record `proof_logs` names and refuses a score whose `proof_exits`
+that record does not state; it credits a run that writes false records, since
+the run writes the records' names and digests too.
 
 Exit 0: every plant is caught or missed and every miss has its cause. Exit 1:
 a miss has no `miss_cause`. Exit 3: no miss lacks its cause, and a plant has

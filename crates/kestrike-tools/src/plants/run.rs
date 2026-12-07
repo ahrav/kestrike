@@ -23,6 +23,7 @@ use super::entry::{Entry, Finished};
 use super::git::{self, CallError, Done};
 use super::output::Pins;
 use super::prepare::Inputs;
+use super::proof::Counted;
 use super::record::Plant;
 use super::removal::remove;
 use super::verdict::NoVerdict;
@@ -41,7 +42,7 @@ pub struct Run<'a> {
     trees: Vec<PathBuf>,
     /// The judge of the proof's reruns, once the proof's setup stands.
     pub(super) judge: Option<Judge>,
-    pub(super) on_head: Vec<((Text, Text), Result<u8, NoVerdict>)>,
+    pub(super) on_head: Vec<((Text, Text), Result<Counted, NoVerdict>)>,
     pub(super) proof_tree: Option<PathBuf>,
     pub(super) proof_failure: Option<NoVerdict>,
     pub(super) base: Option<Result<(PathBuf, Pins), NoVerdict>>,
@@ -570,8 +571,9 @@ impl Run<'_> {
                 continue;
             }
             let exits = match self.live(plant) {
-                Ok((head, planted)) => {
+                Ok(((head, head_log), (planted, planted_log))) => {
                     entry.prove(head, planted);
+                    entry.logged(head_log.as_ref(), planted_log.as_ref());
                     Some((head, planted))
                 }
                 Err(ending) => {
