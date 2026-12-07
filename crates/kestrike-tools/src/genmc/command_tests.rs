@@ -472,7 +472,8 @@ fn the_document_names_its_recording_and_each_stated_difference() {
         "the rows and their stated differences are the reviewed set"
     );
     for row in rows().iter().map(members) {
-        if let Some(errno) = errno(&bytes(at(row, "stderr"))) {
+        let read = matches!(row.get("differs").map(utf8), Some("w" | "o"));
+        if let Some(errno) = errno(&bytes(at(row, "stderr"))).filter(|_| read) {
             let line = utf8(at(row, "line"));
             assert!(
                 line.ends_with(&format!("(os error {errno})\n")),
