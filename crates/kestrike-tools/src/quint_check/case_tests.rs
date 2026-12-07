@@ -43,7 +43,7 @@ pub(super) fn pairs(v: &Value) -> Vec<(String, String)> {
         })
         .collect()
 }
-fn settings(v: &Value) -> Settings {
+pub(super) fn settings(v: &Value) -> Settings {
     let mut result = Settings::default();
     for (key, v) in object(v).iter() {
         result.insert(key.to_str().unwrap().into(), text(v).into());

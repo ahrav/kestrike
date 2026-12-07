@@ -56,13 +56,12 @@ pub(super) fn blobs(document: &str) -> Result<Vec<(String, String)>, String> {
                 return Err("recorded.blobs names a path that is no nonempty text".into());
             };
             match id {
-                Value::String(text)
-                    if text
-                        .to_str()
-                        .is_some_and(|s| s.len() == 40 && crate::git::is_object_id(s)) =>
-                {
-                    Ok((path.into(), text.to_str().unwrap_or_default().into()))
-                }
+                Value::String(text) => match text.to_str() {
+                    Some(s) if s.len() == 40 && crate::git::is_object_id(s) => {
+                        Ok((path.into(), s.into()))
+                    }
+                    _ => Err(format!("recorded.blobs.{path} must be a Git object id")),
+                },
                 _ => Err(format!("recorded.blobs.{path} must be a Git object id")),
             }
         })
@@ -83,7 +82,12 @@ fn blobs_name_each_recorded_path_with_its_object_id() {
         blobs(&make(r#","blobs":[]"#)).unwrap_err(),
         "recorded.blobs must be an object"
     );
-    for id in ["1".repeat(39), "A".repeat(40), "g".repeat(40)] {
+    for id in [
+        "1".repeat(39),
+        "a".repeat(64),
+        "A".repeat(40),
+        "g".repeat(40),
+    ] {
         let bad = make(&format!(r#","blobs":{{"a.py":"{id}"}}"#));
         assert_eq!(
             blobs(&bad).unwrap_err(),
@@ -98,11 +102,14 @@ fn blobs_name_each_recorded_path_with_its_object_id() {
         blobs(&make(&format!(r#","blobs":{{" ":"{ID}"}}"#))).unwrap_err(),
         "recorded.blobs names a path that is no nonempty text"
     );
-    assert_eq!(blobs("[]").unwrap_err(), "the recording must be an object");
     assert_eq!(
-        blobs(r#"{"rows":[]}"#).unwrap_err(),
-        "missing recorded head"
+        blobs(&make(&format!(r#","blobs":{{"\ud800":"{ID}"}}"#))).unwrap_err(),
+        "recorded.blobs names a path that is no nonempty text"
     );
+    assert_eq!(blobs("[]").unwrap_err(), "the recording must be an object");
+    for document in [r#"{"rows":[]}"#, r#"{"recorded":1}"#] {
+        assert_eq!(blobs(document).unwrap_err(), "missing recorded head");
+    }
     let repeated = make(&format!(r#","blobs":{{"a.py":"{ID}","a.py":"{ID}"}}"#));
     assert_eq!(blobs(&repeated).unwrap_err(), "repeated member a.py");
 }

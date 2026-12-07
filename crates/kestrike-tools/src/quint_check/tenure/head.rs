@@ -111,163 +111,182 @@ pub const BIND_WITHOUT_EVENT: Replacement = (
     "not(retired.contains(rec.active)),\n    not(bound.contains((rec.active, h)))",
 );
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ModelMutant {
+    pub name: &'static str,
+    pub invariant: &'static str,
+    pub replacements: &'static [Replacement],
+}
+
+const fn mutant(
+    name: &'static str,
+    invariant: &'static str,
+    replacements: &'static [Replacement],
+) -> ModelMutant {
+    ModelMutant {
+        name,
+        invariant,
+        replacements,
+    }
+}
+
 #[rustfmt::skip]
-pub const MUTANTS: [(&str, &str, &[Replacement]); 51] = [
-    ("flip-without-condition", "OneActiveVolumePerShard", &[(FLIP_CONDITION, "true")]),
-    ("bump-on-counter-alone", "NoBumpAfterFlip", &[
+pub const MUTANTS: [ModelMutant; 51] = [
+    mutant("flip-without-condition", "OneActiveVolumePerShard", &[(FLIP_CONDITION, "true")]),
+    mutant("bump-on-counter-alone", "NoBumpAfterFlip", &[
         ("r.g == s.g and r.active == s.active and r.owner == s.owner and r.e == s.e", "r.e == s.e"),
     ]),
-    ("reread-after-timeout", "NoEpochReuse", &[("val reread = false", "val reread = true")]),
-    ("idempotent-flip-commits", "OneFlipPerGeneration", &[
+    mutant("reread-after-timeout", "NoEpochReuse", &[("val reread = false", "val reread = true")]),
+    mutant("idempotent-flip-commits", "OneFlipPerGeneration", &[
         ("if (r.kind == \"flip\") flipHolds(r, s)",
          "if (r.kind == \"flip\") (flipHolds(r, s) or applied(r, s) == s)"),
     ]),
-    ("flip-ignores-spare", "ReplacedSpareNeverActive", &[
+    mutant("flip-ignores-spare", "ReplacedSpareNeverActive", &[
         ("s.spare == r.spare and s.spareHost == r.spareHost and s.g == r.g", "s.g == r.g"),
     ]),
-    ("fresh-reads-events", "FreshIsEmpty", &[
+    mutant("fresh-reads-events", "FreshIsEmpty", &[
         ("val fresh = rec.e > 0 or listed.get(rec.active) == Set(h)",
          "val fresh = rec.e > 0 or events.get(rec.active) == Set(h)"),
     ]),
-    ("poll-ignores-listing", "AttachOutsideDesiredStateRetires", &[
+    mutant("poll-ignores-listing", "AttachOutsideDesiredStateRetires", &[
         ("val inside = listing.contains(rec.owner) and listing.subseteq(admittedSet(rec.active))",
          "val inside = true"),
     ]),
-    ("poll-never-retires", "AttachOutsideDesiredStateRetires", &[
+    mutant("poll-never-retires", "AttachOutsideDesiredStateRetires", &[
         ("retired' = if (inside) retired else retired.union(Set(rec.active)),", "retired' = retired,"),
     ]),
-    ("poll-retires-kept", "AttachOutsideDesiredStateRetires", &[
+    mutant("poll-retires-kept", "AttachOutsideDesiredStateRetires", &[
         ("retired' = if (inside) retired else retired.union(Set(rec.active)),",
          "retired' = retired.union(Set(rec.active)),"),
     ]),
-    ("poll-filters-listing", "AttachOutsideDesiredStateRetires", &[
+    mutant("poll-filters-listing", "AttachOutsideDesiredStateRetires", &[
         ("  action poll = {\n    val listing = listed.get(rec.active)",
          "  action poll = {\n    val listing = listed.get(rec.active).intersect(events.get(rec.active))"),
     ]),
-    ("poll-admits-unbound-attach", "AttachOutsideDesiredStateRetires", &[
+    mutant("poll-admits-unbound-attach", "AttachOutsideDesiredStateRetires", &[
         ("listing.subseteq(admittedSet(rec.active))",
          "listing.subseteq(Set(rec.owner).union(events.get(rec.active)))"),
     ]),
-    ("admitted-set-ignores-binding", "AttachOutsideDesiredStateRetires", &[
+    mutant("admitted-set-ignores-binding", "AttachOutsideDesiredStateRetires", &[
         ("Set(rec.owner).union(events.get(v).filter(h => bound.contains((v, h))))",
          "Set(rec.owner).union(events.get(v))"),
     ]),
-    ("admitted-set-ignores-events", "AttachOutsideDesiredStateRetires", &[
+    mutant("admitted-set-ignores-events", "AttachOutsideDesiredStateRetires", &[
         BIND_WITHOUT_EVENT,
         ("Set(rec.owner).union(events.get(v).filter(h => bound.contains((v, h))))",
          "Set(rec.owner).union(boundHosts(v))"),
     ]),
-    ("bind-without-attach-event", "RecordedAttachRetiresNothing", &[BIND_WITHOUT_EVENT]),
-    ("poll-requires-every-standby", "RecordedAttachRetiresNothing", &[
+    mutant("bind-without-attach-event", "RecordedAttachRetiresNothing", &[BIND_WITHOUT_EVENT]),
+    mutant("poll-requires-every-standby", "RecordedAttachRetiresNothing", &[
         ("listing.subseteq(admittedSet(rec.active))", "listing == admittedSet(rec.active)"),
     ]),
-    ("poll-judges-recorded-events", "RecordedAttachRetiresNothing", &[
+    mutant("poll-judges-recorded-events", "RecordedAttachRetiresNothing", &[
         ("listing.subseteq(admittedSet(rec.active))",
          concat!("listing.subseteq(admittedSet(rec.active)) and events.get(rec.active).forall(",
                  "h => h == rec.owner or bound.contains((rec.active, h)))")),
     ]),
-    ("attach-request-before-record", "RecordedAttachRetiresNothing", &[
+    mutant("attach-request-before-record", "RecordedAttachRetiresNothing", &[
         ("val ordered = bound.contains((rec.active, h))", "val ordered = true"),
     ]),
-    ("attach-before-caller-binding", "RecordedAttachRetiresNothing", &[
+    mutant("attach-before-caller-binding", "RecordedAttachRetiresNothing", &[
         ("val ordered = bound.contains((rec.active, h))", "val ordered = events.get(rec.active).contains(h)"),
     ]),
-    ("foreign-detach", "FreshIsEmpty", &[("pure val FOREIGN_DETACH = false", "pure val FOREIGN_DETACH = true")]),
-    ("cross-host-preempt", "NoPreemptOfForeignKey", &[
+    mutant("foreign-detach", "FreshIsEmpty", &[("pure val FOREIGN_DETACH = false", "pure val FOREIGN_DETACH = true")]),
+    mutant("cross-host-preempt", "NoPreemptOfForeignKey", &[
         ("val admitted = h == rec.owner", "val admitted = true"),
         ("val ownKey = k == attachKey(h)", "val ownKey = k == attachKey(rec.owner)"),
     ]),
-    ("foreign-key-preempt", "NoPreemptOfForeignKey", &[("val ownKey = k == attachKey(h)", "val ownKey = true")]),
-    ("withdraw-fixed-list", "DetectedLossWithdraws", &[
+    mutant("foreign-key-preempt", "NoPreemptOfForeignKey", &[("val ownKey = k == attachKey(h)", "val ownKey = true")]),
+    mutant("withdraw-fixed-list", "DetectedLossWithdraws", &[
         ("val withdraws = LOSSES.contains(c)", "val withdraws = Set(\"flipped\", \"newerFence\").contains(c)"),
     ]),
-    ("command-after-withdraw", "DetectedLossWithdraws", &[
+    mutant("command-after-withdraw", "DetectedLossWithdraws", &[
         ("q.phase == \"active\", tick(\"command\", p)",
          "(q.phase == \"active\" or q.phase == \"withdrawn\"), tick(\"command\", p)"),
     ]),
-    ("poll-keeps-attempt", "DetectedLossWithdraws", &[
+    mutant("poll-keeps-attempt", "DetectedLossWithdraws", &[
         ("procs' = if (inside) procs else procs.keys().mapBy(", "procs' = if (true) procs else procs.keys().mapBy("),
     ]),
-    ("restart-skips-records", "RecordsBeforeDevice", &[
+    mutant("restart-skips-records", "RecordsBeforeDevice", &[
         ("val admitted = q.phase == from", "val admitted = q.phase == from or q.phase == \"ended\""),
     ]),
-    ("restart-ignores-fresh", "RecordsBeforeDevice", &[
+    mutant("restart-ignores-fresh", "RecordsBeforeDevice", &[
         ("nextId <= REQUESTS, rec.owner == h, rec.e > 0, rec.e < EMAX",
          "nextId <= REQUESTS, rec.owner == h, rec.e < EMAX"),
     ]),
-    ("restart-bump-rereads", "BumpAtOwnGeneration", &[
+    mutant("restart-bump-rereads", "BumpAtOwnGeneration", &[
         ("val request = { id: p, kind: \"bump\", g: q.g, active: q.vol, owner: q.host, e: q.n,",
          "val request = { id: p, kind: \"bump\", g: rec.g, active: rec.active, owner: rec.owner, e: rec.e,"),
     ]),
-    ("restart-drops-report-2", "NoPredecessorEffectAfterFB", &[(CONFIRMED, "val confirmed = true")]),
-    ("restart-ready-ignores-held", "NoPredecessorEffectAfterFB", &[
+    mutant("restart-drops-report-2", "NoPredecessorEffectAfterFB", &[(CONFIRMED, "val confirmed = true")]),
+    mutant("restart-ready-ignores-held", "NoPredecessorEffectAfterFB", &[
         ("held == 0 or (skipsDrainAfterHold", "true or (skipsDrainAfterHold"),
     ]),
-    ("restart-reread-after-timeout", "NoEpochReuse", &[("val reread = false", "val reread = q.restart")]),
-    ("fresh-report-before-bump", "OwnBumpBeforeFB", &[
+    mutant("restart-reread-after-timeout", "NoEpochReuse", &[("val reread = false", "val reread = q.restart")]),
+    mutant("fresh-report-before-bump", "OwnBumpBeforeFB", &[
         ("deviceStep(p, \"active\", \"active\", \"\", true),", "deviceStep(p, \"sent\", \"active\", \"\", true),"),
     ]),
-    ("fresh-writes-before-bump", "NoWriteBeforeFB", &[
+    mutant("fresh-writes-before-bump", "NoWriteBeforeFB", &[
         ("val fenced = q.phase == \"active\" and fb.keys().contains(p)",
          "val fenced = q.phase == \"sent\" or (q.phase == \"active\" and fb.keys().contains(p))"),
     ]),
-    ("takeover-reread-after-timeout", "NoEpochReuse", &[("val reread = false", "val reread = q.takeover")]),
-    ("takeover-report-before-cas", "OwnBumpBeforeFB", &[
+    mutant("takeover-reread-after-timeout", "NoEpochReuse", &[("val reread = false", "val reread = q.takeover")]),
+    mutant("takeover-report-before-cas", "OwnBumpBeforeFB", &[
         ("deviceStep(p, \"reported\", if (registered)", "deviceStep(p, \"sent\", if (registered)"),
     ]),
-    ("takeover-device-before-cas", "TakeoverCasBeforeDevice", &[
+    mutant("takeover-device-before-cas", "TakeoverCasBeforeDevice", &[
         ("q.phase == \"bumped\", advance(\"takeoverReport1\", p)",
          "(q.phase == \"bumped\" or q.phase == \"sent\"), advance(\"takeoverReport1\", p)"),
     ]),
-    ("takeover-unnamed-standby", "NamedStandbyTakesOver", &[
+    mutant("takeover-unnamed-standby", "NamedStandbyTakesOver", &[
         (NAMED, "val named = true"),
         ("bumpHolds(r, s) and s.standby == r.to", "bumpHolds(r, s)"),
     ]),
-    ("takeover-preempts-unrecorded-holder", "NoPreemptOfForeignKey", &[
+    mutant("takeover-preempts-unrecorded-holder", "NoPreemptOfForeignKey", &[
         (TAKEOVER_HOLDER, "val recordedHolder = holding and holder != q.key"),
     ]),
-    ("takeover-unnamed-reaches-device", "RecordsBeforeDevice", &[
+    mutant("takeover-unnamed-reaches-device", "RecordsBeforeDevice", &[
         ("pending' = if (named) pending.union(Set(request)) else pending", "pending' = pending.union(Set(request))"),
         ("phase: if (named) \"sent\" else \"refused\"", "phase: \"sent\""),
         ("bumpHolds(r, s) and s.standby == r.to", "bumpHolds(r, s)"),
     ]),
-    ("takeover-flips", "InterruptedTakeoverRetainsVolume", &[
+    mutant("takeover-flips", "InterruptedTakeoverRetainsVolume", &[
         ("else if (r.kind == \"takeover\") { ...s, owner: r.to, e: r.e + 1, standby: \"\" }",
          concat!("else if (r.kind == \"takeover\") { g: r.g + 1, active: \"v3\", owner: r.to, e: 0, spare: \"\", ",
                  "spareHost: \"\", standby: \"\" }")),
     ]),
-    ("interrupted-takeover-retires", "InterruptedTakeoverRetainsVolume", &[
+    mutant("interrupted-takeover-retires", "InterruptedTakeoverRetainsVolume", &[
         ("val interruptedRetires = false", "val interruptedRetires = true"),
     ]),
-    ("takeover-preempt-any-key", "NoPreemptOfForeignKey", &[
+    mutant("takeover-preempt-any-key", "NoPreemptOfForeignKey", &[
         ("admitted and (ownKey or succeeded(h, k) or endedForm(h, k) or bumpedForm(h, k)) and rec.e > 0",
          "admitted and rec.e > 0"),
     ]),
-    ("restart-retires-recorded-holder", "InterruptedTakeoverRetainsVolume", &[RECORDED_HOLDER_RETIRES]),
-    ("restart-retires-recorded-holder-observation", "RestartRetiresOnlyOnObservation", &[RECORDED_HOLDER_RETIRES]),
-    ("restart-retires-unheld", "InterruptedTakeoverRetainsVolume", &[
+    mutant("restart-retires-recorded-holder", "InterruptedTakeoverRetainsVolume", &[RECORDED_HOLDER_RETIRES]),
+    mutant("restart-retires-recorded-holder-observation", "RestartRetiresOnlyOnObservation", &[RECORDED_HOLDER_RETIRES]),
+    mutant("restart-retires-unheld", "InterruptedTakeoverRetainsVolume", &[
         ("else if (not(holding)) \"refusedUnheld\"", "else if (not(holding)) \"refusedForeign\""),
     ]),
-    ("restart-retires-unheld-observation", "RestartRetiresOnlyOnObservation", &[
+    mutant("restart-retires-unheld-observation", "RestartRetiresOnlyOnObservation", &[
         ("else if (not(holding)) \"refusedUnheld\"", "else if (not(holding)) \"refusedForeign\""),
     ]),
-    ("restart-retires-device-failure", "InterruptedTakeoverRetainsVolume", &[
+    mutant("restart-retires-device-failure", "InterruptedTakeoverRetainsVolume", &[
         DEVICE_FAILURE_RETIRES,
         DEVICE_FAILURE_TARGET,
     ]),
-    ("restart-retires-device-failure-observation", "RestartRetiresOnlyOnObservation", &[
+    mutant("restart-retires-device-failure-observation", "RestartRetiresOnlyOnObservation", &[
         DEVICE_FAILURE_RETIRES,
         DEVICE_FAILURE_TARGET,
     ]),
-    ("restart-retires-device-failure-retains", "DeviceFailureRetainsVolume", &[
+    mutant("restart-retires-device-failure-retains", "DeviceFailureRetainsVolume", &[
         DEVICE_FAILURE_RETIRES,
         DEVICE_FAILURE_TARGET,
     ]),
-    ("restart-device-failure-serves", "OwnBumpBeforeFB", &[
+    mutant("restart-device-failure-serves", "OwnBumpBeforeFB", &[
         ("val deviceFailureServes = false", "val deviceFailureServes = true"),
     ]),
-    ("restart-rerun-reuses-bump", "NoEpochReuse", &[("val adoptsHeldBump = false", "val adoptsHeldBump = true")]),
-    ("target-activates-on-read", "OwnBumpBeforePreempt", &[
+    mutant("restart-rerun-reuses-bump", "NoEpochReuse", &[("val adoptsHeldBump = false", "val adoptsHeldBump = true")]),
+    mutant("target-activates-on-read", "OwnBumpBeforePreempt", &[
         ("val bumped = q.phase == \"bumped\"", "val bumped = Set(\"bumped\", \"reportedHolder\").contains(q.phase)"),
     ]),
 ];
@@ -334,7 +353,7 @@ pub static TAKEOVER_CASES: LazyLock<Vec<&str>> = LazyLock::new(|| {
 });
 
 fn with_mutants(named: &[&'static str], prefix: &str) -> Vec<&'static str> {
-    let mutants = MUTANTS.iter().map(|row| row.0);
+    let mutants = MUTANTS.iter().map(|mutant| mutant.name);
     named
         .iter()
         .copied()

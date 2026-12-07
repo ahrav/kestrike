@@ -1,22 +1,22 @@
 //! These tests compare each tenure table and builder result with values recorded from the family's
 //! script, which the recording names by its blob.
 
+use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use super::*;
 use crate::json::Value;
-use crate::quint_check::case_tests::{array, object, pairs, text, texts};
+use crate::quint_check::case_tests::{array, object, pairs, settings, text, texts};
 use crate::quint_check::recorded_tests;
 use crate::red_green::tree::blob_id;
 
 const DOCUMENT: &str = include_str!("head_recorded.json");
 
-fn script_blob() -> String {
-    blob_id::<sha1::Sha1>(include_bytes!("../../../../../quint/check.py"))
-}
+static SCRIPT_BLOB: LazyLock<String> =
+    LazyLock::new(|| blob_id::<sha1::Sha1>(include_bytes!("../../../../../quint/check.py")));
 
 static TABLES: LazyLock<Vec<(String, Value)>> = LazyLock::new(|| {
-    recorded_tests::rows(DOCUMENT, &script_blob(), "tables")
+    recorded_tests::rows(DOCUMENT, &SCRIPT_BLOB, "tables")
         .unwrap()
         .iter()
         .map(|row| {
@@ -29,7 +29,7 @@ static TABLES: LazyLock<Vec<(String, Value)>> = LazyLock::new(|| {
 });
 
 static CALLS: LazyLock<Vec<(String, Vec<Value>, Value)>> = LazyLock::new(|| {
-    recorded_tests::rows(DOCUMENT, &script_blob(), "calls")
+    recorded_tests::rows(DOCUMENT, &SCRIPT_BLOB, "calls")
         .unwrap()
         .iter()
         .map(|row| {
@@ -65,10 +65,7 @@ fn owned_pairs(rows: &[(&str, &str)]) -> Vec<(String, String)> {
 }
 
 fn entries(v: &Value) -> Vec<(String, String)> {
-    object(v)
-        .iter()
-        .map(|(key, v)| (key.to_str().unwrap().to_owned(), text(v).to_owned()))
-        .collect()
+    settings(v).entries().to_vec()
 }
 
 fn pair(v: &Value) -> (String, String) {
@@ -95,9 +92,10 @@ fn recorded_schedule(v: &Value) -> Option<(String, Vec<(String, String)>)> {
 fn our_schedule(schedule: Schedule) -> (String, Vec<(String, String)>) {
     (schedule.step.into(), owned_pairs(schedule.settings))
 }
+
 #[test]
 fn the_recording_names_the_tree_s_blobs() {
-    assert!(recorded_tests::rows(DOCUMENT, &script_blob(), "tables").is_ok());
+    recorded_tests::rows(DOCUMENT, &SCRIPT_BLOB, "tables").unwrap();
     assert_eq!(
         recorded_tests::blobs(DOCUMENT).unwrap(),
         [
@@ -197,20 +195,26 @@ fn the_51_mutants_are_the_recorded_rows_in_order() {
         .collect();
     let ours: Vec<_> = MUTANTS
         .iter()
-        .map(|(name, invariant, replacements)| {
+        .map(|mutant| {
+            let replacements = owned_pairs(mutant.replacements);
             (
-                name.to_string(),
-                invariant.to_string(),
-                owned_pairs(replacements),
+                mutant.name.to_owned(),
+                mutant.invariant.to_owned(),
+                replacements,
             )
         })
         .collect();
     assert_eq!(ours, recorded);
-    let shapes = [1, 2, 3].map(|n| MUTANTS.iter().filter(|row| row.2.len() == n).count());
+    let shapes = [1, 2, 3].map(|n| {
+        let rows = MUTANTS
+            .iter()
+            .filter(|mutant| mutant.replacements.len() == n);
+        rows.count()
+    });
     assert_eq!(shapes, [44, 6, 1]);
 }
 #[test]
-fn the_schedule_tables_and_every_recorded_schedule_call_agree() {
+fn the_schedule_tables_are_the_recorded_tables() {
     assert_eq!(texts(table("RESTART_ONLY")), owned(&RESTART_ONLY));
     assert_eq!(texts(table("RESTART_ALSO")), owned(&RESTART_ALSO));
     assert_eq!(
@@ -223,7 +227,13 @@ fn the_schedule_tables_and_every_recorded_schedule_call_agree() {
     );
     assert_eq!(texts(table("RESTART_CASES")), owned(&RESTART_CASES));
     assert_eq!(texts(table("TAKEOVER_CASES")), owned(&TAKEOVER_CASES));
-    let mut states = [0; 4];
+}
+
+#[test]
+fn schedule_gives_the_recorded_scheduler_for_every_asked_name_in_each_state() {
+    let restart = texts(table("RESTART_CASES"));
+    let takeover = texts(table("TAKEOVER_CASES"));
+    let mut states = BTreeMap::new();
     let mut asked = Vec::new();
     for (_, args, result) in calls("schedule") {
         let [name] = args.as_slice() else {
@@ -236,15 +246,24 @@ fn the_schedule_tables_and_every_recorded_schedule_call_agree() {
             recorded_schedule(result),
             "{name}"
         );
-        let takeover = TAKEOVER_CASES.contains(&name);
-        let restart = RESTART_CASES.contains(&name);
-        states[usize::from(takeover) * 2 + usize::from(restart)] += 1;
+        let state = match (
+            takeover.iter().any(|n| n == name),
+            restart.iter().any(|n| n == name),
+        ) {
+            (true, true) => "both",
+            (true, false) => "takeover alone",
+            (false, true) => "restart alone",
+            (false, false) => "neither",
+        };
+        *states.entry(state).or_insert(0) += 1;
     }
-    assert!(states.iter().all(|&n| n > 0), "{states:?}");
-    assert!(TAKEOVER_CASES.contains(&"restart-retires-recorded-holder"));
-    assert!(RESTART_CASES.contains(&"restart-retires-recorded-holder"));
-    let mutants = MUTANTS.iter().map(|row| row.0);
-    let listed = RESTART_CASES.iter().chain(TAKEOVER_CASES.iter()).copied();
+    assert_eq!(
+        states.keys().copied().collect::<Vec<_>>(),
+        ["both", "neither", "restart alone", "takeover alone"]
+    );
+    assert!(asked.contains(&"restart-retires-recorded-holder"));
+    let mutants = MUTANTS.iter().map(|mutant| mutant.name);
+    let listed = restart.iter().chain(&takeover).map(String::as_str);
     for name in listed.chain(mutants).chain(WITNESSES) {
         assert!(asked.contains(&name), "{name} is not asked");
     }
@@ -253,6 +272,7 @@ fn the_schedule_tables_and_every_recorded_schedule_call_agree() {
 
 #[test]
 fn each_builder_gives_the_recorded_actions() {
+    let mut asked = Vec::new();
     for (function, args, result) in CALLS.iter().filter(|(f, _, _)| f != "schedule") {
         let actions = match (function.as_str(), args.as_slice()) {
             ("fresh_foreign_attach", [stale]) => fresh_foreign_attach(flag(stale)),
@@ -262,5 +282,24 @@ fn each_builder_gives_the_recorded_actions() {
             call => panic!("unknown call {call:?}"),
         };
         assert_eq!(actions, texts(result), "{function}{args:?}");
+        asked.push(format!(
+            "{function}{}",
+            crate::json::line(&Value::Array(args.clone()))
+        ));
     }
+    assert_eq!(
+        asked,
+        [
+            "fresh_foreign_attach[false]",
+            "fresh_foreign_attach[true]",
+            "mid_tenure[\"reset\"]",
+            "mid_tenure[\"abort\"]",
+            "mid_tenure[\"queueDelete\"]",
+            "mid_tenure[\"reset\", true]",
+            "arm[2]",
+            "arm[3]",
+            "arm[4]",
+            "arm[5]",
+        ]
+    );
 }
