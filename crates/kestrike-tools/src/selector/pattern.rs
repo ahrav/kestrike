@@ -753,7 +753,7 @@ impl Machine<'_> {
                 }
                 Op::Split(first, second) => {
                     self.step()?;
-                    self.stack.push(Frame::Resume { pc: *second, at });
+                    self.push(Frame::Resume { pc: *second, at });
                     resumes += 1;
                     pc = *first;
                     continue;
@@ -839,7 +839,7 @@ impl Machine<'_> {
     fn write_slot(&mut self, resumes: usize, slot: usize, value: Option<usize>) {
         let old = self.slots[slot];
         if resumes > 0 && old != value {
-            self.stack.push(Frame::Slot { slot, old });
+            self.push(Frame::Slot { slot, old });
         }
         self.slots[slot] = value;
     }
@@ -847,9 +847,17 @@ impl Machine<'_> {
     fn write_counter(&mut self, resumes: usize, counter: usize, value: u64) {
         let old = self.counters[counter];
         if resumes > 0 && old != value {
-            self.stack.push(Frame::Counter { counter, old });
+            self.push(Frame::Counter { counter, old });
         }
         self.counters[counter] = value;
+    }
+
+    fn push(&mut self, frame: Frame) {
+        debug_assert!(
+            u64::try_from(self.stack.len()).is_ok_and(|held| held < 2 * self.steps),
+            "a step pushes at most two frames"
+        );
+        self.stack.push(frame);
     }
 
     /// Whether `test` holds at `at`; a holding test that takes a character moves `at` past it.

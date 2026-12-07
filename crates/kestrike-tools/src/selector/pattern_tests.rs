@@ -730,12 +730,12 @@ fn a_held_lookahead_drops_its_other_alternatives() {
     );
 }
 
-/// A step pushes at most two frames, so a search holds at most twice [`MAX_STEPS`] frames: at 24
-/// bytes for each `Frame`, 805,306,368 bytes.
+/// A step pushes at most two frames, so a search holds at most twice [`MAX_STEPS`] frames: at no more
+/// than 24 bytes per `Frame`, the frames occupy at most 805,306,368 bytes.
 #[test]
 fn the_bound_of_steps_bounds_the_frames_a_search_holds() {
     let size = u64::try_from(std::mem::size_of::<Frame>()).expect("the size fits");
-    assert_eq!(size, 24);
+    assert!(size <= 24, "{size}");
     assert_eq!(2 * MAX_STEPS * size, 805_306_368);
 }
 
