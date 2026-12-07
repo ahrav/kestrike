@@ -238,3 +238,21 @@ fn each_changed_input_refuses_the_document_by_name() {
         fs::write(&path, original).unwrap();
     }
 }
+
+#[test]
+fn a_refused_instance_skips_the_replacement_allocation() {
+    let large = "z".repeat(8192);
+    for (module, refuses) in [("A == INSTANCE B", true), ("A == \"INSTANCE\" B", false)] {
+        let replace = |value| super::replacement_without_instances(module, "B", value);
+        assert_eq!(replace("x").is_none(), refuses);
+        let (small, short) = crate::heap::asked(|| replace("x"));
+        let (big, long) = crate::heap::asked(|| replace(&large));
+        assert_eq!(small.is_none(), refuses);
+        assert_eq!(big.is_none(), refuses);
+        if refuses {
+            assert_eq!(short, long);
+        } else {
+            assert!(long > short);
+        }
+    }
+}

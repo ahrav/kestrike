@@ -65,6 +65,14 @@ fn instantiates(text: &str) -> bool {
     })
 }
 
+fn replacement_without_instances(module: &str, anchor: &str, replacement: &str) -> Option<String> {
+    if instantiates(module) {
+        return None;
+    }
+    let mutated = module.replace(anchor, replacement);
+    (!instantiates(&mutated)).then_some(mutated)
+}
+
 fn strings<'a>(names: impl IntoIterator<Item = &'a str>) -> Value {
     Value::Array(
         names
@@ -116,12 +124,11 @@ pub fn kill_basis(case: &Case, source: &Path) -> Result<Object, Error> {
             case.spec
         )));
     }
-    let mutated = module.replace(anchor, replacement);
-    if instantiates(&module) || instantiates(&mutated) {
-        return Err(refuse(format!(
+    let mutated = replacement_without_instances(&module, anchor, replacement).ok_or_else(|| {
+        refuse(format!(
             "{target} instantiates a module, whose substitutions the kill rules do not follow"
-        )));
-    }
+        ))
+    })?;
     let config = statements(&configuration(case, source)?)?;
     let assigned = config
         .iter()
