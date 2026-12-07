@@ -19,8 +19,8 @@ use super::ledger::{
 };
 use super::measure::{
     Admitted, IDENTITY_UNSYNCED, MARK_PAUSE, NODE_POLL, Reads, Standing, Steps, Stopped, Untenured,
-    admit, bind, clock_us, collides, custody_begun, custody_ended, handed_back, handed_serial,
-    held_to, inside, kernel_read, mark_written, marked, placed, released_then, state_rule, tagged,
+    bind, clock_us, collides, custody_begun, custody_ended, handed_back, handed_serial, held_to,
+    inside, kernel_read, mark_written, marked, placed, released_then, state_rule, tagged,
     unrecorded_read,
 };
 use super::owner::{FORM, OpenRecord, Opened, Refused, Shape, Storages, cpus, open, startable};
@@ -263,8 +263,17 @@ pub(crate) fn admitted_start(
     owner: u32,
     probe: impl FnOnce(&OwnerLock) -> Result<super::measure::Device, String>,
 ) -> Result<(super::measure::Device, OwnerLock, u64), (i32, String)> {
+    admitted_start_by(base, owner, probe, super::measure::claimed)
+}
+
+pub(crate) fn admitted_start_by(
+    base: &Base,
+    owner: u32,
+    probe: impl FnOnce(&OwnerLock) -> Result<super::measure::Device, String>,
+    claim: impl FnOnce(&Path, &str) -> Result<bool, super::measure::Unclaimed>,
+) -> Result<(super::measure::Device, OwnerLock, u64), (i32, String)> {
     let mut next = None;
-    let admitted = admit(base, owner, |lock| {
+    let probe = |lock: &OwnerLock| {
         let read = history(base);
         let probed = match &read {
             Ok(_) => probe(lock),
@@ -272,7 +281,8 @@ pub(crate) fn admitted_start(
         };
         next = Some(read);
         probed
-    });
+    };
+    let admitted = super::measure::admit_by(base, owner, probe, claim);
     if let Some(Err(broken)) = &next {
         return Err((2, format!("{}: {broken}", Reader::name("STATE"))));
     }

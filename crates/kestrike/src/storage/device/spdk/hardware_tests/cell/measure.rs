@@ -483,15 +483,27 @@ pub(crate) fn claimed_by(
     let linked = file
         .write_all(line.as_bytes())
         .and_then(|()| file.sync_all())
-        .and_then(|()| link(&file, &named))
-        .and_then(|()| state::installed(&named, &file));
+        .and_then(|()| link(&file, &named));
+    let installed = || state::installed(&named, &file);
+    if linked.is_ok()
+        && let Err(error) = installed()
+    {
+        let absent = error.kind() == io::ErrorKind::NotFound;
+        return Err(match state::replaced(&error) || absent {
+            true => Unclaimed::Refused(error.to_string()),
+            false => Unclaimed::Left(format!(
+                "{} was linked, and the entry at its name is unread: {error}",
+                super::record::IDENTITY
+            )),
+        });
+    }
     let claimed = claim_kind(
         linked,
         || state::sync_directory(state),
-        || state::installed(&named, &file).and_then(|()| fs::remove_file(&named)),
+        || installed().and_then(|()| fs::remove_file(&named)),
     )?;
     match claimed {
-        true => state::installed(&named, &file)
+        true => installed()
             .map(|()| true)
             .map_err(|error| Unclaimed::Refused(error.to_string())),
         false => Ok(false),

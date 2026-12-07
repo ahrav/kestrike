@@ -2151,6 +2151,52 @@ fn an_identity_replaced_at_a_failed_sync_refuses_the_run_and_retires_nothing() {
 }
 
 #[test]
+fn a_lookup_that_fails_behind_a_successful_link_leaves_the_identity_and_ends_start_with_1() {
+    let _quiet = super::binding::spawn_quiet();
+    let scratch = Scratch::new();
+    let dir = scratch.path().join("state");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let (inputs, moved) = (inputs(&dir), scratch.path().join("moved"));
+    let line = identity(&inputs.base(), "vol0abc", "nvme1n1");
+    let unread = |file: &File, named: &Path| {
+        super::ledger::linked(file, named)?;
+        std::fs::rename(&dir, &moved)?;
+        std::fs::write(&dir, "")
+    };
+    let restored = || {
+        std::fs::remove_file(&dir).unwrap();
+        std::fs::rename(&moved, &dir).unwrap();
+    };
+    let left = super::measure::claimed_by(&dir, &line, unread);
+    restored();
+    let unread_entry = "cell-identity was linked, and the entry at its name is unread: ";
+    assert!(
+        matches!(&left, Err(Unclaimed::Left(why)) if why.starts_with(unread_entry)),
+        "{left:?}"
+    );
+    let held = state::read(&dir, "cell-identity").unwrap();
+    assert_eq!(
+        held.as_deref(),
+        Some(line.as_str()),
+        "the entry stays linked"
+    );
+    std::fs::remove_file(dir.join("cell-identity")).unwrap();
+
+    let fresh = |_: &OwnerLock| Ok(device(&inputs, Binding::Bind));
+    let claim = |state: &Path, line: &str| super::measure::claimed_by(state, line, unread);
+    let base = inputs.base();
+    let started = super::commands::admitted_start_by(&base, owner(&dir), fresh, claim);
+    restored();
+    let (exit, why) = started.map(drop).unwrap_err();
+    assert_eq!(exit, 1, "{why}");
+    assert!(
+        why.starts_with("identity-unsynced: ") && why.contains(unread_entry),
+        "{why}"
+    );
+}
+
+#[test]
 fn the_directories_behind_a_linked_state_path_are_synced_and_a_failed_sync_is_returned() {
     let scratch = Scratch::new();
     let root = std::fs::canonicalize(scratch.path()).unwrap();
