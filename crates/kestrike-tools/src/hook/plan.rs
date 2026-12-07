@@ -174,7 +174,7 @@ impl Plan {
     /// `line` adds one ref line, as the hook's caller decoded it from its input. A line with no comparison
     /// base gives `note` its [`Skipped`] note once the base and the links registry are read, before the
     /// line's later reads. Only a line whose own checks hold `Check::Admit` reads the admission's base,
-    /// in up to three Git reads, before its pushed commits.
+    /// before its pushed commits.
     ///
     /// # Errors
     ///
@@ -182,7 +182,9 @@ impl Plan {
     /// starts, a failed read is its error, and a probe that reports `Err` once a read returns is
     /// [`Failure::Cancelled`]. An answer of `git merge-base` for `refs/remotes/origin/main`, a commit or
     /// no shared history, where the listing of refs under that name held no line equal to it, is
-    /// [`Failure::Form`].
+    /// [`Failure::Form`]. A `git ls-tree` listing of the entries at asked paths that exits 0 and holds a
+    /// record of another form than a blob's, a tree's or a submodule's at one of those paths, or two
+    /// records for one path, is [`Failure::Form`] too.
     pub fn line(&mut self, line: &OsStr, note: impl FnOnce(Skipped)) -> Result<(), Failure> {
         let Some((local, remote)) = Self::object_ids(line)? else {
             return Ok(());

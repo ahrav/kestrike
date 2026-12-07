@@ -649,10 +649,15 @@ fn an_unrelated_edit_reads_no_self_test_presence() {
     let traced = std::fs::read_to_string(&trace).expect("the trace reads");
     let lookups: Vec<&str> = traced
         .lines()
-        .filter(|line| line.contains("git cat-file -e ") || line.contains("git ls-tree "))
+        .filter(|line| line.contains("trace: built-in: git "))
         .collect();
+    let named = |verb: &str, name: &str| {
+        lookups
+            .iter()
+            .any(|line| line.contains(verb) && line.contains(name))
+    };
     assert!(
-        lookups.iter().any(|line| line.contains("^{commit}")),
+        named("cat-file -e", "^{commit}") && named("ls-tree", "verification/models/links.json"),
         "{traced}"
     );
     assert!(
@@ -713,11 +718,11 @@ fn a_ref_line_reads_the_ledger_s_presence_once_and_only_where_the_answer_counts(
         let traced = std::fs::read_to_string(&trace).expect("the trace reads");
         let lookups: Vec<&str> = traced
             .lines()
-            .filter(|line| line.contains("trace: built-in: git ls-tree -z --full-tree"))
+            .filter(|line| line.contains("trace: built-in: git "))
             .collect();
         assert!(
             !lookups.is_empty(),
-            "{name}: the trace records the plan's presence reads: {traced}"
+            "{name}: the trace records the plan's reads: {traced}"
         );
         assert_eq!(
             lookups
@@ -946,7 +951,7 @@ fn probed_plan(lines: &[OsString], failing: usize) -> Option<Failure> {
 /// A probe that reports `Err` once any read of a plan returns ends the plan as [`Failure::Cancelled`]
 /// with its code and starts no later Git read, for the reads this fixture's plan makes: a line with no
 /// comparison base, a line whose remote commit the clone lacks so the merge base is read, a changed Rust
-/// file whose ignore spans are read in a batch, each line's batch read of the admission's script, and the
+/// file whose ignore spans are read in a batch, each line's read of the admission's script, and the
 /// guard's batch read of a chaos record the pushed tip holds. In the plan with no failing call, each probe
 /// call finds one more Git command in the trace than the call before it, but for the call that follows the
 /// skipped-scan note, which finds the same count, and no Git command follows the last call. A Git read of
@@ -973,8 +978,8 @@ fn a_probe_that_reports_err_at_any_read_ends_the_plan_and_starts_no_later_read()
                 .filter(|line| line.contains("trace: built-in: git cat-file --batch"))
                 .count();
         assert_eq!(
-            batches, 4,
-            "the ignore spans, each line's admission script and the guard each read a batch"
+            batches, 2,
+            "the ignore spans and the guard each read a batch"
         );
         assert_eq!(NOTES.load(Ordering::SeqCst), 1, "the unbased line is noted");
         assert_eq!(

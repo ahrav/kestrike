@@ -23,8 +23,8 @@ pub use plan::{Plan, Skipped};
 pub use reads::{Probe, destination_refs, ignored_tests};
 pub use table::{Check, Held, LAUNCHER, ORDER, Row, TOOLS_TARGET, checks_for};
 
-use failure::shown;
 pub(crate) use failure::{argument, short};
+use failure::{form, shown};
 
 #[cfg(test)]
 #[path = "../hook_tests.rs"]

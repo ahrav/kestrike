@@ -287,6 +287,18 @@ pub fn fresh(parent: &Path, prefix: &str) -> PathBuf {
 
 pub use crate::restart::executable;
 
+/// `unpacked` turns Git's automatic maintenance off in the repository at `top`, ahead of its first
+/// commit, so each object a commit writes stays a loose file that a case can move away and back.
+pub fn unpacked(top: &Path) {
+    let mut config = fs::OpenOptions::new()
+        .append(true)
+        .open(top.join(".git/config"))
+        .expect("the repository's configuration opens");
+    config
+        .write_all(b"[gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n")
+        .expect("the configuration is written");
+}
+
 /// The process umask masks `mode` at creation, so `set_permissions` applies `mode` itself to each
 /// directory `directory` made.
 pub fn directory(path: &Path, mode: u32) {
@@ -512,6 +524,7 @@ impl Fixture {
             umask: 0o022,
         };
         fixture.git(&["init", "-q", "-b", "main", "--template="]);
+        unpacked(&fixture.repo);
         fixture.base = fixture.commit(&[
             ("scripts/test-select-tests.py", STUB),
             ("scripts/verify-receipts.py", STUB),

@@ -5,14 +5,13 @@ use std::ffi::{OsStr, OsString};
 use std::process::Output;
 
 use crate::environ::Environ;
-use crate::git::{self as library, GitError};
+use crate::git::{self as library, GitError, is_object_id};
 use crate::rust_text::{FUNCTION, IGNORE};
 use crate::text::Text;
 
-use super::guard::form;
 use super::members::{Members, link_inputs, verus_sources};
 use super::table::LINKS_REGISTRY;
-use super::{Check, Failure, argument};
+use super::{Check, Failure, argument, form};
 
 /// `null_id` holds for the null object id of either object format, 40 or 64 zeros: the local id of a
 /// deleted ref and the remote id of a new one.
@@ -65,36 +64,67 @@ fn revision(commit: &Text, suffix: &str) -> OsString {
     revision
 }
 
-/// `holds` lists the entry of `path` in the tree of `commit` with `git ls-tree`, which reads the trees on
-/// the way to `path`. It returns `true` for a listed blob or tree, whether or not this clone holds the
-/// blob's bytes, and `false` for an empty listing and for a submodule's entry, whose object belongs to
-/// another repository.
+/// What the tree of a commit holds at a path: a blob, a symbolic link's among them, or a tree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Entry {
+    Blob,
+    Tree,
+}
+
+/// `entries` lists the entry of each of the distinct `paths` in the tree of `commit` with one
+/// `git ls-tree`, which reads the trees on the way to each path. Each path goes to Git as
+/// `:(literal)<path>`, so a path that starts with `:` is read as a name. The answer for a path is `None`
+/// where the listing holds no record for it, as for a path the tree lacks and for a tree that holds
+/// another path of `paths`, and where its record is a submodule's, whose object belongs to another
+/// repository.
 ///
 /// # Errors
 ///
-/// A listing that exits nonzero, as it does where this clone lacks `commit` or a tree on the way to
-/// `path`, is [`Failure::Git`] with the command, which names `commit` and `path`, and Git's error. A
-/// listing of another form is [`Failure::Form`]. Git that cannot start or a recorded signal ends the plan.
-pub(super) fn holds(reads: Reads<'_>, commit: &Text, path: &str) -> Result<bool, Failure> {
-    let args = [
+/// A listing that exits nonzero, as it does where this clone lacks `commit` or a tree on the way to a
+/// path, is [`Failure::Git`] with the command, which names `commit` and each path, and Git's error. A
+/// listing is [`Failure::Form`] unless each of its records ends in a NUL and is a mode, a kind and a
+/// full object id, a tab and one of `paths`, each path at most once, the mode and the kind those of a
+/// blob, a tree or a submodule. Git that cannot start or a recorded signal ends the plan.
+fn entries(reads: Reads<'_>, commit: &Text, paths: &[&str]) -> Result<Vec<Option<Entry>>, Failure> {
+    let mut args = vec![
         OsString::from("ls-tree"),
         "-z".into(),
         "--full-tree".into(),
         argument(commit),
         "--".into(),
-        path.into(),
     ];
+    args.extend(paths.iter().map(|path| format!(":(literal){path}").into()));
     let listed = git(reads, &args)?;
-    if listed.is_empty() {
-        return Ok(false);
+    let other = || form("ls-tree", commit, &listed);
+    let mut found: Vec<Option<Option<Entry>>> = vec![None; paths.len()];
+    let records = match listed.strip_suffix('\0') {
+        Some(records) => records.split('\0').collect(),
+        None if listed.is_empty() => Vec::new(),
+        None => return Err(other()),
+    };
+    for record in records {
+        let (meta, name) = record.split_once('\t').ok_or_else(other)?;
+        let fields: Vec<&str> = meta.split(' ').collect();
+        let entry = match fields.as_slice() {
+            ["100644" | "100755" | "120000", "blob", id] if is_object_id(id) => Some(Entry::Blob),
+            ["040000", "tree", id] if is_object_id(id) => Some(Entry::Tree),
+            ["160000", "commit", id] if is_object_id(id) => None,
+            _ => return Err(other()),
+        };
+        let at = paths.iter().position(|path| *path == name);
+        match at.map(|at| &mut found[at]) {
+            Some(slot @ None) => *slot = Some(entry),
+            _ => return Err(other()),
+        }
     }
-    let entry = listed
-        .strip_suffix('\0')
-        .and_then(|entry| entry.split_once('\t'));
-    match entry {
-        Some((meta, name)) if name == path => Ok(!meta.starts_with("160000 ")),
-        _ => Err(form("ls-tree", commit, &listed)),
-    }
+    Ok(found.into_iter().map(Option::flatten).collect())
+}
+
+/// `holds` holds where [`entries`] gives a blob or a tree for `path` at `commit`, whether or not this
+/// clone holds the blob's bytes. Git omits paths beneath files, symlinks, and submodules from the
+/// listing, so `holds` returns `false` for those paths. `holds` propagates errors from [`entries`].
+pub(super) fn holds(reads: Reads<'_>, commit: &Text, path: &str) -> Result<bool, Failure> {
+    Ok(entries(reads, commit, &[path])?[0].is_some())
 }
 
 /// `holds_check` holds when the tree of `commit` holds the file `check` asks for.
@@ -174,15 +204,11 @@ const ADMISSION_SCRIPT: &str = "scripts/verify-receipts.py";
 /// The option's spelling between double quotes, as the script's parser declares it.
 const QUOTED_BASE_OPTION: &[u8] = b"\"--base\"";
 
-/// `admission_base` returns the base the admission at `tip` names: [`main_base`] of `tip` where the tip's
-/// [`ADMISSION_SCRIPT`] is a blob that holds [`QUOTED_BASE_OPTION`], and `None` otherwise. Its three Git
-/// reads stop at the first that names no base, and each failed read is the plan's failure.
+/// `admission_base` returns [`main_base`] of `tip` when [`shown_file`] gives bytes of the tip's
+/// [`ADMISSION_SCRIPT`] that hold [`QUOTED_BASE_OPTION`], and `None` otherwise. The function propagates
+/// errors from [`shown_file`] and [`main_base`].
 pub(super) fn admission_base(reads: Reads<'_>, tip: &Text) -> Result<Option<Text>, Failure> {
-    let tip_id = tip.to_str().expect("a tip of the plan is a full object id");
-    let script = blob_bytes(reads, &[format!("{tip_id}:{ADMISSION_SCRIPT}")])?
-        .into_iter()
-        .next()
-        .flatten();
+    let script = shown_file(reads, tip, ADMISSION_SCRIPT)?;
     let takes_base = script.is_some_and(|bytes| {
         bytes
             .windows(QUOTED_BASE_OPTION.len())
@@ -194,29 +220,66 @@ pub(super) fn admission_base(reads: Reads<'_>, tip: &Text) -> Result<Option<Text
     main_base(reads, tip)
 }
 
-/// `shown_file` returns the bytes `git show <commit>:<path>` prints. Where that command exits nonzero,
-/// it asks [`holds`] for `path` at `commit`: `false` gives `None`, and `true` gives [`Failure::Git`] with
-/// the `git show` command and Git's error. A failed read of the tree is the failure of [`holds`]. Git
-/// that cannot start or a recorded signal ends the plan.
-fn shown_file(reads: Reads<'_>, commit: &Text, path: &str) -> Result<Option<Vec<u8>>, Failure> {
+/// `printed` runs `git cat-file blob <commit>:<path>` and returns the blob bytes on success, or for a
+/// nonzero exit the [`GitError::Failed`] with that command and Git's error. The command exits nonzero
+/// for a tree and for a submodule's entry as for a path the commit lacks.
+fn printed(
+    reads: Reads<'_>,
+    commit: &Text,
+    path: &str,
+) -> Result<Result<Vec<u8>, GitError>, Failure> {
     let args = [
-        OsString::from("show"),
+        OsString::from("cat-file"),
+        "blob".into(),
         revision(commit, &format!(":{path}")),
     ];
     let shown = output(reads, &args)?;
-    if shown.status.success() {
-        return Ok(Some(shown.stdout));
+    Ok(if shown.status.success() {
+        Ok(shown.stdout)
+    } else {
+        Err(library::failed(&args, &shown.stderr))
+    })
+}
+
+/// `shown_file` returns the bytes [`printed`] gives for `path` at `commit`. When [`printed`] returns
+/// `Ok(Err(failed))`, the answer of [`entries`] decides: `None` gives `None`, a tree gives empty bytes,
+/// which no selector decodes, and a blob gives [`Failure::Git`] with `failed`. A failed listing is the
+/// failure of [`entries`]. Git that cannot start or a recorded signal ends the plan.
+fn shown_file(reads: Reads<'_>, commit: &Text, path: &str) -> Result<Option<Vec<u8>>, Failure> {
+    let failed = match printed(reads, commit, path)? {
+        Ok(bytes) => return Ok(Some(bytes)),
+        Err(failed) => failed,
+    };
+    match entries(reads, commit, &[path])?[0] {
+        None => Ok(None),
+        Some(Entry::Tree) => Ok(Some(Vec::new())),
+        Some(Entry::Blob) => Err(failed.into()),
     }
-    if holds(reads, commit, path)? {
-        return Err(library::failed(&args, &shown.stderr).into());
+}
+
+/// `unread` settles the distinct `paths` of `commit` for which a batch read gave no bytes, with one
+/// call to [`entries`]: [`printed`] reads each listed blob, and its failure is the plan's failure.
+/// Every other path is `None`.
+fn unread(
+    reads: Reads<'_>,
+    commit: &Text,
+    paths: &[&str],
+) -> Result<Vec<Option<Vec<u8>>>, Failure> {
+    let listed = entries(reads, commit, paths)?;
+    let mut settled = Vec::with_capacity(paths.len());
+    for (path, entry) in paths.iter().zip(listed) {
+        settled.push(match entry {
+            Some(Entry::Blob) => Some(printed(reads, commit, path)??),
+            _ => None,
+        });
     }
-    Ok(None)
+    Ok(settled)
 }
 
 /// `sources` returns the paths the Verus inventory at `commit` names: an empty set where [`shown_file`]
-/// returns `None`, and `None` for bytes [`verus_sources`] cannot iterate, on which reconciliation runs
-/// and reports the defect. An inventory the tree holds and Git fails to print is the failure of
-/// [`shown_file`].
+/// returns `None`, and `None` for bytes [`verus_sources`] cannot iterate, on which a line with a
+/// nonempty diff selects reconciliation, which reports the defect. An inventory the tree holds as a
+/// blob and Git fails to print is the failure of [`shown_file`].
 pub(super) fn sources(reads: Reads<'_>, commit: &Text) -> Result<Option<Members>, Failure> {
     Ok(
         match shown_file(reads, commit, "verification/verus/inventory.json")? {
@@ -228,9 +291,9 @@ pub(super) fn sources(reads: Reads<'_>, commit: &Text) -> Result<Option<Members>
 
 /// `links` returns the paths whose change needs the links check at `commit`. A commit without the registry
 /// returns the registry alone, so removing or renaming the registry at a tip selects the links check,
-/// which refuses that tree. A registry the tree holds and Git fails to print is the failure of
-/// [`shown_file`], and bytes [`link_inputs`] cannot iterate return `None`, on which the check runs and
-/// reports the defect.
+/// which refuses that tree. A registry the tree holds as a blob and Git fails to print is the failure of
+/// [`shown_file`], and bytes [`link_inputs`] cannot iterate return `None`, on which a line with a
+/// nonempty diff selects the links check, which reports the defect.
 pub(super) fn links(reads: Reads<'_>, commit: &Text) -> Result<Option<Members>, Failure> {
     let Some(bytes) = shown_file(reads, commit, LINKS_REGISTRY)? else {
         return Ok(Some([LINKS_REGISTRY].into_iter().collect()));
@@ -312,30 +375,50 @@ pub(super) fn spans<'t>(
 /// precedes, at `base` against `local`. A renamed ignored test changes its span as an edited attribute
 /// does, and an edit elsewhere in a file leaves each span equal. A Rust path that holds a line feed, which a
 /// batch name cannot carry, holds without a read. Each file is read with every byte sequence outside UTF-8
-/// replaced by U+FFFD, and an absent file or an object other than a blob reads as an empty text.
+/// replaced by U+FFFD. [`unread`] resolves batch misses with one listing per commit with a batch miss:
+/// a path the commit's tree lacks and an entry other than a blob read as an empty text, and a blob Git
+/// fails to print ends the plan.
 pub(super) fn changes_ignore(
     reads: Reads<'_>,
     base: &Text,
     local: &Text,
     paths: &[String],
 ) -> Result<bool, Failure> {
-    let rust: Vec<&String> = paths.iter().filter(|path| path.ends_with(".rs")).collect();
+    let rust: Vec<&str> = paths
+        .iter()
+        .filter(|path| path.ends_with(".rs"))
+        .map(String::as_str)
+        .collect();
     if rust.iter().any(|path| path.contains('\n')) {
         return Ok(true);
     }
     if rust.is_empty() {
         return Ok(false);
     }
-    let [base, local] = [base, local].map(|commit| {
+    let commits = [base, local];
+    let ids = commits.map(|commit| {
         commit
             .to_str()
             .expect("a commit of the plan is a full object id or Git's UTF-8 output")
     });
     let names: Vec<String> = rust
         .iter()
-        .flat_map(|path| [base, local].map(|commit| format!("{commit}:{path}")))
+        .flat_map(|path| ids.map(|commit| format!("{commit}:{path}")))
         .collect();
-    let texts: Vec<String> = blob_bytes(reads, &names)?
+    let mut files = blob_bytes(reads, &names)?;
+    for (side, commit) in commits.into_iter().enumerate() {
+        let missed: Vec<usize> = (0..rust.len())
+            .filter(|at| files[2 * at + side].is_none())
+            .collect();
+        if missed.is_empty() {
+            continue;
+        }
+        let paths: Vec<&str> = missed.iter().map(|&at| rust[at]).collect();
+        for (at, settled) in missed.into_iter().zip(unread(reads, commit, &paths)?) {
+            files[2 * at + side] = settled;
+        }
+    }
+    let texts: Vec<String> = files
         .into_iter()
         .map(|bytes| {
             String::from_utf8(bytes.unwrap_or_default())

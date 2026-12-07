@@ -3529,23 +3529,33 @@ Git, by the lookup along the `PATH` its child receives that this section's first
 and a refused file ends it with exit 2.
 
 Any other Rust change runs no worktree check here, with three exceptions: a
-tip whose Verus inventory `git show` returns as bytes that are no UTF-8 JSON
+tip whose Verus inventory is a directory or holds bytes that are no UTF-8 JSON
 object, or whose `sources` is a number, a Boolean, `null` or a list holding a
 list or an object, runs reconciliation on any change; a tip whose links
-registry `git show` returns as bytes that are no UTF-8 JSON object, that lack
+registry is a directory or holds bytes that are no UTF-8 JSON object, that lack
 `models` or `rows`, or whose models, rows or anchors cannot be iterated or
 hold an item of another shape than the selector reads, runs the links check
 on any change; and a
 changed Rust path that holds a line feed runs the selection and admission
 checks. The first two apply on any nonempty diff from the comparison base,
-whatever path changed, and the third to `.rs` paths alone. Where a `git show`
-of the inventory or the registry exits nonzero, the tool lists the file's
-entry in the tip's tree with `git ls-tree`: a tree with no blob or tree at
-that path reads as an absent file, while a listed file, which ends the push
-with the `git show` command and Git's error, a listing that exits nonzero, Git
+whatever path changed, and the third to `.rs` paths alone. The tool reads the
+inventory, the registry and the admission script each with one
+`git cat-file blob TIP:PATH`, and the Rust files a line changes with one
+`git cat-file --batch`. Where `git cat-file blob` exits nonzero, or the batch
+gives no bytes for a file, the tool lists the entry at the file's path in
+that commit's tree with `git ls-tree -z --full-tree COMMIT -- :(literal)PATH`,
+one listing for each commit with every such path: a tree with no blob at the
+path reads as an absent file, while a listed blob that Git fails to print,
+which ends the push with the `git cat-file blob` command and Git's error, a
+listing that exits nonzero, Git
 that cannot start,
 output that cannot be read and a recorded signal end the plan: an absent inventory names no
-source, and an absent registry names the registry alone at every tip. The
+source, an absent registry names the registry alone at every tip, an absent
+admission script admits with no base, and an absent Rust file reads as an
+empty text. A push so starts one more Git command for each of the inventory,
+the registry and the admission script that a tip lacks, and one more for each
+of a line's two commits that lacks a Rust file the line changes, as where the
+push adds or removes one. The
 selector reads no further schema:
 an inventory with no `sources`, or whose `sources` is an object or a string,
 names the keys or the code points it iterates to, and a number, a Boolean or
@@ -3624,10 +3634,11 @@ the suite tool's cases and the cases of the TLC runner's library module each
 only at a tip that holds it; it also
 guards that tip's chaos records. A deleted ref needs no check, and a blank
 line is skipped. The tool asks whether a tip holds a row's file with
-`git ls-tree -z --full-tree TIP -- PATH`, which reads the trees on the way to
-the path and counts a blob or a tree there, and where Git exits nonzero, as in
-a clone that lacks the tip's commit or one of those trees, the push ends with
-exit 2 and `pre-push: git ls-tree -z --full-tree TIP -- PATH: ` before Git's
+`git ls-tree -z --full-tree TIP -- :(literal)PATH`, which reads the trees on
+the way to the path and counts a blob or a tree there, and where Git exits
+nonzero, as in a clone that lacks the tip's commit or one of those trees, the
+push ends with exit 2 and
+`pre-push: git ls-tree -z --full-tree TIP -- :(literal)PATH: ` before Git's
 error, ahead of every scan and check.
 
 The tool prints each failure as `pre-push: failed: FAILURE` at the end. Exit 0
@@ -3652,7 +3663,9 @@ refuses, a malformed ref
 line, a Git read whose start fails with an error that has no system error
 code, as the standard library gives for an argument it refuses, a Git read
 that exits
-nonzero where the read is not a presence test (Git's own text), Git output
+nonzero, apart from the remote commit's presence test, a `git cat-file blob`
+and a `git merge-base` as this paragraph's last sentences read them (Git's own
+text), Git output
 that is not UTF-8, a tree entry or a raw diff record of a form Git's manual
 does not give and an answer of `git merge-base` for
 `refs/remotes/origin/main` where the listing holds no line equal to that name
@@ -3661,10 +3674,12 @@ text), and a `git worktree add` that exits nonzero, which exits 1 where Git
 cannot start for the removal; 2 is also signal handlers that cannot be
 installed, named by a `pre-push-checks: ` line. A guarded chaos record that is
 missing or not JSON is a failure listed at the end, and exits 1 with the
-failed checks. The presence test of a line's remote commit that exits nonzero
-reads as a commit this clone lacks, a `git show` of the inventory or the
-registry that exits nonzero reads as an absent file where the listing of the
-tip's tree holds no file at its path, a `git merge-base`
+failed checks. The presence test of a line's remote commit,
+`git cat-file -e REMOTE^{commit}`, that exits nonzero reads as a commit this
+clone lacks, the ordinary state of a push over a remote branch that moved, and
+the line then compares against the tip's merge base with `origin/main`; a
+`git cat-file blob` that exits nonzero reads as an absent file where the
+listing of the commit's tree holds no blob at its path, a `git merge-base`
 of `refs/remotes/origin/main` and a tip that exits 1 with no output names no
 base where the listing holds that name, and a
 removal that

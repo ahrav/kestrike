@@ -194,7 +194,10 @@ fn admit_with_a_base_keeps_its_place_between_selection_and_reconciliation() {
 #[test]
 fn a_failed_read_of_the_base_ends_the_push_before_any_check() {
     let rows = [
-        (Some("cat-file --batch"), "git cat-file --batch: "),
+        (
+            Some("cat-file blob '*':scripts/verify-receipts.py"),
+            "git cat-file blob TIP:scripts/verify-receipts.py: ",
+        ),
         (
             Some("for-each-ref"),
             "git for-each-ref --format=%(refname) refs/remotes/origin/main: ",
@@ -213,6 +216,7 @@ fn a_failed_read_of_the_base_ends_the_push_before_any_check() {
             fx.wrap_git_around(&format!(
                 "case \" $* \" in *' {refused} '*) {REFUSED};; esac"
             ));
+            let failed = failed.replace("TIP", &t);
             format!("pre-push: {failed}fatal: refused by the stand-in")
         } else {
             fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
@@ -232,18 +236,20 @@ fn a_failed_read_of_the_base_ends_the_push_before_any_check() {
     let t = fx.commit(&[(SCRIPT, &taught())]);
     let read = fx.logged(".batch");
     fx.wrap_git_around(&format!(
-        "case \" $* \" in *' cat-file --batch '*) if [ -e \"$STUB_LOG.batch\" ]; then {REFUSED}; fi; : > \"$STUB_LOG.batch\";; esac"
+        "case \" $* \" in *' cat-file blob '*':scripts/verify-receipts.py '*) if [ -e \"$STUB_LOG.batch\" ]; then {REFUSED}; fi; : > \"$STUB_LOG.batch\";; esac"
     ));
     let run = fx.push(&[(&t, &fx.base)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     assert_eq!(fx.ran(), admitted(&fx.base));
     fx.clear();
-    std::fs::remove_file(&read).expect("the first batch read left its mark");
+    std::fs::remove_file(&read).expect("the first read of the script left its mark");
     let run = fx.push(&[(&t, &fx.base), (&t, ZERO)]);
     assert_eq!(run.code, Some(2), "{}", run.stderr);
     let last = run.stderr.lines().last().unwrap_or_default();
     assert!(
-        last.starts_with("pre-push: git cat-file --batch: fatal: refused by the stand-in"),
+        last.starts_with(&format!(
+            "pre-push: git cat-file blob {t}:scripts/verify-receipts.py: fatal: refused by the stand-in"
+        )),
         "{}",
         run.stderr
     );
