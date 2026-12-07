@@ -1,0 +1,724 @@
+//! Each case writes its evidence files into the evidence directory of a [`Lane`], starts
+//! `bash scripts/rust-lane.sh summary <words>` through [`Lane::run`] under the lane's limit, and
+//! asserts on the `summary.md` that the lane appends to. The evidence directory and `summary.md`
+//! stand in the `Lane`'s scratch directory for every case. The working directory is where the lane
+//! finds its scripts, inventory files and crate sources: the checkout for seven cases, and for the
+//! two loom source cases and the filled-registry control a scratch root from [`checkout`] that holds
+//! copies of [`COPIED`] beside the Rust sources the case writes.
+
+#![cfg(target_os = "linux")]
+
+use std::fs::{self, DirBuilder};
+use std::io;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
+
+use kestrike_tools::json::{Value, parse};
+
+use crate::pre_push_checks::push::{Run, top};
+use crate::rust_lane::Lane;
+use crate::suite_with_selection::{committed, member, texts};
+
+const SCRIPT: &str = "scripts/rust-lane.sh";
+
+const BASELINE: &str = "0123456789abcdef0123456789abcdef01234567";
+
+/// The scratch root needs these files because the `loom` summary loads the selector from its working
+/// directory, and the selector reads the inventory and registry in `scripts/` and the obligations in
+/// `verification/`.
+const COPIED: [&str; 5] = [
+    "scripts/rust-lane.sh",
+    "scripts/select-tests.py",
+    "scripts/test-inventory.json",
+    "scripts/test-registry.json",
+    "verification/obligations.json",
+];
+
+/// `evidence_dir` panics where `evidence` already stands in the scratch directory, so each case's
+/// evidence files lie in a directory that the case made.
+fn evidence_dir(lane: &Lane) -> PathBuf {
+    let path = lane.path("evidence");
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&path)
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    path
+}
+
+fn write(path: &Path, text: &str) {
+    fs::write(path, text).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+}
+
+fn unlink(path: &Path, missing_ok: bool) {
+    match fs::remove_file(path) {
+        Ok(()) => {}
+        Err(error) if missing_ok && error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => panic!("{}: {error}", path.display()),
+    }
+}
+
+fn started(lane: &Lane, cwd: &Path, words: &[&str]) -> Run {
+    let mut all = vec!["summary"];
+    all.extend_from_slice(words);
+    lane.run(lane.lane(cwd, Path::new(SCRIPT), &all))
+}
+
+fn summarized(lane: &Lane, cwd: &Path, words: &[&str]) -> String {
+    summarized_as(lane, cwd, words, "")
+}
+
+/// `row` names the table row in the panic message, since every row of a loop shares one caller.
+#[track_caller]
+fn summarized_as(lane: &Lane, cwd: &Path, words: &[&str], row: &str) -> String {
+    let step = started(lane, cwd, words);
+    assert_eq!(step.code, Some(0), "{row} {words:?}: {step:?}");
+    lane.read("summary.md")
+}
+
+/// `failed` checks that it can read `failure.txt` and that its contents start with
+/// `rust-lane.sh failed at line `.
+#[track_caller]
+fn failed(lane: &Lane, cwd: &Path, words: &[&str], reason: &str) {
+    let step = started(lane, cwd, words);
+    assert_eq!(step.code, Some(1), "{words:?}: {step:?}");
+    assert!(step.stderr.contains(reason), "{reason:?}: {step:?}");
+    let failure = lane.read("evidence/failure.txt");
+    assert!(
+        failure.starts_with("rust-lane.sh failed at line "),
+        "{failure:?}: {step:?}"
+    );
+}
+
+/// `absent` returns only for `NotFound` and panics for an existing entry, including a dangling
+/// symlink, or any other lookup error.
+#[track_caller]
+fn absent(path: &Path) {
+    match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        other => panic!("{}: {other:?}", path.display()),
+    }
+}
+
+#[track_caller]
+fn revision(lane: &Lane) -> String {
+    let mut command = lane.command("git");
+    command.args(["rev-parse", "HEAD"]).current_dir(top());
+    let step = lane.run(command);
+    assert_eq!(step.code, Some(0), "{step:?}");
+    step.stdout.trim().to_owned()
+}
+
+fn checkout(lane: &Lane, sources: &[(&str, &str)]) -> PathBuf {
+    let root = lane.path("checkout");
+    let made = |path: &Path| {
+        let parent = path.parent().expect("a file of the root has a parent");
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(parent)
+            .unwrap_or_else(|error| panic!("{}: {error}", parent.display()));
+    };
+    for name in COPIED {
+        let destination = root.join(name);
+        made(&destination);
+        fs::copy(top().join(name), &destination)
+            .unwrap_or_else(|error| panic!("{}: {error}", destination.display()));
+    }
+    for (name, text) in sources {
+        let destination = root.join(name);
+        made(&destination);
+        write(&destination, text);
+    }
+    root
+}
+
+#[track_caller]
+fn holds(summary: &str, line: &str) {
+    assert!(
+        summary.contains(line),
+        "{line:?} is missing from:\n{summary}"
+    );
+}
+
+#[track_caller]
+fn lacks(summary: &str, text: &str) {
+    assert!(!summary.contains(text), "{text:?} stands in:\n{summary}");
+}
+
+/// `whole` asserts that `line` is one complete line of `summary`, so text appended to it fails.
+#[track_caller]
+fn whole(summary: &str, line: &str) {
+    assert!(
+        summary.lines().any(|found| found == line),
+        "{line:?} is no whole line of:\n{summary}"
+    );
+}
+
+fn count(summary: &str, line: &str) -> usize {
+    summary.lines().filter(|found| *found == line).count()
+}
+
+/// A credited Quint report prints the replay case's traces and actions and the progress case's
+/// blocking issue.
+#[test]
+fn quint_summary_accepts_core_replay_and_blocked_cases() {
+    let lane = Lane::new();
+    let evidence = evidence_dir(&lane);
+    write(
+        &evidence.join("report.json"),
+        concat!(
+            r#"{"credited": true, "cases": {"#,
+            r#""detect-replay": {"command": "replay", "traces": 2, "actions": 45}, "#,
+            r#""detect-progress": {"command": "tlc", "distinct": 10, "depth": 7, "seconds": 1, "#,
+            r#""blocked": "AQ-15"}}}"#,
+        ),
+    );
+    let summary = summarized(&lane, top(), &["quint"]);
+    holds(&summary, "detect-replay: core replay, 2 traces, 45 actions");
+    holds(&summary, "detect-progress: withheld at AQ-15; no credit");
+}
+
+/// A credited TLC report prints one line per unreached span, the one empty-span line when every
+/// list is empty, and a model's refusal text in place of its spans.
+#[test]
+fn tlc_summary_prints_each_unreached_span_or_the_one_empty_line() {
+    let lane = Lane::new();
+    let evidence = evidence_dir(&lane);
+    let unreached = |lifecycle: &str, identity: &str| {
+        format!(
+            r#"{{"tla/Recovery.tla": [], "tla/Lifecycle.tla": {lifecycle}, "tla/Identity.tla": {identity}}}"#
+        )
+    };
+    let stale = r#"{"section": "CReturnStale", "at": "333:27-333:41", "text": "UNCHANGED board"}"#;
+    let line = "no listed span is unreached: 24 cases and 12854 span lines read";
+    let rows = [
+        (
+            "one span",
+            unreached("[]", &format!("[{stale}]")),
+            "- tla/Identity.tla: unreached span of CReturnStale at 333:27-333:41: `UNCHANGED board`"
+                .to_owned(),
+            line,
+        ),
+        (
+            "no span",
+            unreached("[]", "[]"),
+            format!("- {line}"),
+            "unreached span of",
+        ),
+        (
+            "a refused log",
+            unreached(r#""put: tlc.log has no complete coverage report""#, "[]"),
+            "- tla/Lifecycle.tla: unreached spans unread: put: tlc.log has no complete coverage report"
+                .to_owned(),
+            line,
+        ),
+    ];
+    let report = |unreached: &str| {
+        format!(
+            concat!(
+                r#"{{"credited": true, "cases": {{"put": {{"distinct": 5255, "seconds": 1.0, "#,
+                r#""liveness": false}}}}, "unreached": {}, "#,
+                r#""unreached_read": {{"cases": 24, "span_lines": 12854}}}}"#,
+            ),
+            unreached
+        )
+    };
+    let mut summaries = Vec::new();
+    for (name, unreached, present, absent) in rows {
+        write(&evidence.join("report.json"), &report(&unreached));
+        unlink(&lane.path("summary.md"), true);
+        let summary = summarized_as(&lane, top(), &["tlc", "pr"], name);
+        assert!(
+            summary.contains(&present),
+            "{name}: {present:?} in:\n{summary}"
+        );
+        assert!(
+            !summary.contains(absent),
+            "{name}: {absent:?} in:\n{summary}"
+        );
+        summaries.push(summary);
+    }
+    assert_eq!(
+        count(&summaries[1], &format!("- {line}")),
+        1,
+        "{}",
+        summaries[1]
+    );
+    let fresh = r#"{"section": "CReturnFresh", "at": "340:5-340:20", "text": "UNCHANGED tape"}"#;
+    write(
+        &evidence.join("report.json"),
+        &report(&unreached("[]", &format!("[{stale}, {fresh}]"))),
+    );
+    unlink(&lane.path("summary.md"), false);
+    let summary = summarized_as(&lane, top(), &["tlc", "pr"], "two spans");
+    for span in [
+        "- tla/Identity.tla: unreached span of CReturnStale at 333:27-333:41: `UNCHANGED board`",
+        "- tla/Identity.tla: unreached span of CReturnFresh at 340:5-340:20: `UNCHANGED tape`",
+    ] {
+        assert_eq!(count(&summary, span), 1, "{span:?} in:\n{summary}");
+    }
+    lacks(&summary, line);
+}
+
+/// `put_tests` is the executed count of `net::put_tests` under `executed_modules`, which the
+/// report omits when `put_tests` is `None`; `runnable_modules` always lists 36 for `net::put_tests`.
+fn workspace_report(verdict: &str, reason: &str, put_tests: Option<u32>) -> String {
+    let executed = put_tests
+        .map(|count| {
+            format!(r#", "executed_modules": {{"net::put_tests": {count}, "oracle": 249}}"#)
+        })
+        .unwrap_or_default();
+    format!(
+        concat!(
+            r#"{{"baseline": "{}", "verdict": "{}", "reason": {}, "targets": {{"kestrike": {{"#,
+            r#""executed": 1696, "observed_ignored": 15, "witnesses": {{"#,
+            r#""controls": ["net::put_tests::one", "net::upload_tests::two"], "#,
+            r#""runnable_modules": {{"net::put_tests": 36, "oracle": 249}}{}}}}}}}}}"#,
+        ),
+        BASELINE, verdict, reason, executed
+    )
+}
+
+/// A credited report prints the per-crate ignores, the revision and the executed witnesses; a
+/// refused report keeps its verdict in the heading; a missing report prints the listing's state.
+#[test]
+fn the_workspace_summary_names_the_executed_witnesses() {
+    let lane = Lane::new();
+    let evidence = evidence_dir(&lane);
+    let report = evidence.join("report.json");
+    write(&report, &workspace_report("credited", "null", Some(36)));
+    let credited = summarized(&lane, top(), &["workspace"]);
+    holds(&credited, "### Workspace suite: selection credited");
+    let per_crate = concat!(
+        "- 1696 executed; ignored per crate: 0 campaign-monitor, 0 campaign-supervisor, ",
+        "0 sim-host, 15 kestrike, 0 kestrike-aws, 0 kestrike-reconciler, 0 kestrike-tools, ",
+        "0 kept-threads, 0 source-anchors, 0 spdk-sys",
+    );
+    holds(&credited, per_crate);
+    let revision = revision(&lane);
+    let census = format!("- revision {revision}; census baseline {BASELINE}");
+    holds(&credited, &census);
+    let witnessed = concat!(
+        "- kestrike witnesses: 2 required controls executed; tests executed per required ",
+        "module: net::put_tests 36, oracle 249",
+    );
+    holds(&credited, witnessed);
+    let mismatch = r#""kestrike executed 2 of 3 runnable tests""#;
+    write(
+        &report,
+        &workspace_report("execution mismatch", mismatch, None),
+    );
+    let failure = evidence.join("failure.txt");
+    let trap = "rust-lane.sh failed at line 246: python3 scripts/select-tests.py run";
+    write(&failure, &format!("{trap}\n"));
+    unlink(&lane.path("summary.md"), false);
+    let summary = summarized(&lane, top(), &["workspace"]);
+    holds(
+        &summary,
+        "### Workspace suite: selection execution mismatch",
+    );
+    holds(&summary, &census);
+    holds(
+        &summary,
+        "- reason: kestrike executed 2 of 3 runnable tests",
+    );
+    lacks(&summary, "rust-lane.sh failed at line");
+    lacks(&summary, "witnesses");
+    unlink(&report, false);
+    unlink(&failure, false);
+    unlink(&lane.path("summary.md"), false);
+    let summary = summarized(&lane, top(), &["workspace"]);
+    holds(
+        &summary,
+        &format!("### Workspace suite: red\n- revision {revision}\n- listing not reached"),
+    );
+    whole(&credited, per_crate);
+    whole(&credited, witnessed);
+    write(&failure, &format!("{trap}\n"));
+    write(&report, &workspace_report("credited", "null", None));
+    unlink(&lane.path("summary.md"), false);
+    let summary = summarized(&lane, top(), &["workspace"]);
+    holds(&summary, "### Workspace suite: red\n");
+    whole(&summary, &format!("- reason: {trap}"));
+    write(
+        &report,
+        &workspace_report("execution mismatch", r#""the run exited 101""#, Some(35)),
+    );
+    unlink(&lane.path("summary.md"), false);
+    let summary = summarized(&lane, top(), &["workspace"]);
+    holds(
+        &summary,
+        "### Workspace suite: selection execution mismatch",
+    );
+    whole(
+        &summary,
+        concat!(
+            "- kestrike witnesses: 2 required controls executed; tests executed per required ",
+            "module: net::put_tests 35, oracle 249",
+        ),
+    );
+    unlink(&report, false);
+    unlink(&lane.path("summary.md"), false);
+    let summary = summarized(&lane, top(), &["workspace"]);
+    holds(
+        &summary,
+        &format!(
+            "### Workspace suite: red\n- revision {revision}\n\
+             - listing not reached; run not judged; reason: {trap}\n"
+        ),
+    );
+}
+
+fn loom_report(module: &str, count: u32) -> String {
+    format!(
+        concat!(
+            r#"{{"baseline": "{}", "verdict": "credited", "reason": null, "targets": "#,
+            r#"{{"{}": {{"listed": {}, "executed": {}, "observed_ignored": 0}}}}}}"#,
+        ),
+        BASELINE, module, count, count
+    )
+}
+
+/// The fence line lists the tests that registry rows of cfg `loom` add to the module's ignores,
+/// and reads `none` where the registry adds none.
+#[test]
+fn the_loom_summary_names_the_registry_ignores() {
+    let lane = Lane::new();
+    let evidence = evidence_dir(&lane);
+    write(
+        &evidence.join("report.json"),
+        &loom_report("credit_model", 8),
+    );
+    let summary = summarized(&lane, top(), &["loom", "credit_model"]);
+    let ignored = member(committed(), "loom")
+        .and_then(|loom| member(loom, "credit_model"))
+        .and_then(|module| member(module, "ignored"))
+        .expect("the inventory declares the ignores of loom credit_model");
+    let fences = texts(Some(ignored));
+    holds(&summary, "### Loom credit_model: selection credited");
+    holds(&summary, "- 8 listed, 8 executed, 0 ignored");
+    let listed = if fences.is_empty() {
+        "none".to_owned()
+    } else {
+        fences.join(", ")
+    };
+    holds(&summary, &format!("- excluded fence controls: {listed}"));
+    let filled = Lane::new();
+    let fences = [
+        "storage::credit_model::dropping_both_fences_hides_a_credit",
+        "storage::credit_model::dropping_the_return_fence_hides_a_credit",
+    ];
+    let registry = top().join("scripts/test-registry.json");
+    let committed_rows = fs::read_to_string(&registry)
+        .unwrap_or_else(|error| panic!("{}: {error}", registry.display()));
+    let rows: String = fences
+        .iter()
+        .map(|id| {
+            format!(
+                r#"    {{"cfg": "loom", "target": "credit_model", "id": "{id}", "class": "brittle-bound", "cause": "a fence control"}},"#
+            ) + "\n"
+        })
+        .collect();
+    let planted = committed_rows.replacen("\"rows\": [\n", &format!("\"rows\": [\n{rows}"), 1);
+    assert_ne!(
+        planted,
+        committed_rows,
+        "{} holds no rows list",
+        registry.display()
+    );
+    let root = checkout(
+        &filled,
+        &[(
+            "crates/kestrike/src/storage/credit_model.rs",
+            "fn credit() {\n    loom::model(|| {});\n}\n",
+        )],
+    );
+    write(&root.join("scripts/test-registry.json"), &planted);
+    let evidence = evidence_dir(&filled);
+    write(
+        &evidence.join("report.json"),
+        &loom_report("credit_model", 8),
+    );
+    let summary = summarized(&filled, &root, &["loom", "credit_model"]);
+    whole(
+        &summary,
+        &format!("- excluded fence controls: {}, {}", fences[0], fences[1]),
+    );
+}
+
+/// The inline `mod authority_model` block is the module's one source, so the bounds count its own
+/// `loom::model` call; a second such block makes two sources and the lane exits 1.
+#[test]
+fn the_loom_summary_reads_inline_models_without_sibling_bounds() {
+    let lane = Lane::new();
+    let root = checkout(
+        &lane,
+        &[(
+            "crates/kestrike/src/storage/readiness.rs",
+            concat!(
+                "mod authority_model {\n    loom::model(|| {});\n}\n",
+                "mod other_model {\n    loom::model(|| {});\n}\n",
+            ),
+        )],
+    );
+    let evidence = evidence_dir(&lane);
+    write(
+        &evidence.join("report.json"),
+        &loom_report("authority_model", 2),
+    );
+    let summary = summarized(&lane, &root, &["loom", "authority_model"]);
+    holds(&summary, "### Loom authority_model: selection credited");
+    holds(
+        &summary,
+        "preemption bounds: unbounded (loom::model) at 1 sites",
+    );
+    holds(&summary, "- 2 listed, 2 executed, 0 ignored");
+    absent(&evidence.join("failure.txt"));
+    assert!(
+        summary
+            .lines()
+            .any(|line| line.ends_with("preemption bounds: unbounded (loom::model) at 1 sites")),
+        "{summary}"
+    );
+    write(
+        &root.join("crates/kestrike/src/storage/second.rs"),
+        "mod authority_model {\n    loom::model(|| {});\n}\n",
+    );
+    failed(
+        &lane,
+        &root,
+        &["loom", "authority_model"],
+        "expected one source for Loom authority_model, found 2",
+    );
+}
+
+#[test]
+fn the_genmc_summary_names_the_records_its_receipt_credits() {
+    let lane = Lane::new();
+    let evidence = evidence_dir(&lane);
+    write(
+        &evidence.join("report.json"),
+        r#"{"credited": true, "cases": {}}"#,
+    );
+    for (profile, credited) in [
+        ("scheduled", "the pr and scheduled records"),
+        ("pr", "the pr records only"),
+    ] {
+        let summary = summarized_as(&lane, top(), &["genmc", profile], profile);
+        holds(&summary, &format!("### GenMC {profile} profile: credited"));
+        holds(&summary, &format!("; this receipt credits {credited}\n"));
+        unlink(&lane.path("summary.md"), false);
+    }
+}
+
+#[test]
+fn the_miri_summary_states_its_detectors_and_limits() {
+    let lane = Lane::new();
+    let evidence = evidence_dir(&lane);
+    let inventory = top().join("scripts/test-inventory.json");
+    let text = fs::read_to_string(&inventory)
+        .unwrap_or_else(|error| panic!("{}: {error}", inventory.display()));
+    let parsed = parse(&text).expect("the inventory is JSON");
+    let selected = match member(&parsed, "miri").and_then(|miri| member(miri, "tests")) {
+        Some(Value::Array(tests)) => tests.len(),
+        other => panic!("the inventory's miri tests are {other:?}"),
+    };
+    write(
+        &evidence.join("report.json"),
+        &format!(
+            concat!(
+                r#"{{"baseline": "{}", "verdict": "credited", "reason": null, "targets": "#,
+                r#"{{"kestrike": {{"executed": {}, "interpreter_ignored": 46}}}}}}"#,
+            ),
+            BASELINE, selected
+        ),
+    );
+    let pins = "- miri 0.1.0 (stub); MIRIFLAGS=-Zmiri-seed=0 -Zmiri-permissive-provenance";
+    write(&evidence.join("pins.txt"), &format!("{pins}\n"));
+    let control = "storage::gate::tests::negative_control_a_relaxed_take_races_the_guarded_counter";
+    let controls = evidence.join("controls.txt");
+    write(&controls, &format!("{control}\t1\tfound\n"));
+    let credited = summarized(&lane, top(), &["miri"]);
+    for line in [
+        "### Miri ownership corpus: selection credited".to_owned(),
+        format!(
+            "- {selected} of {selected} selected IDs executed at seed 0 on one test thread; \
+             46 interpreter ignores reconciled"
+        ),
+        format!("- control `{control}`: exit 1, diagnostic found"),
+        "with isolation enabled; no detector is disabled".to_owned(),
+        "- limit: one sampled schedule at seed 0; weak-memory emulation bounds store buffers and \
+         is incomplete"
+            .to_owned(),
+        "- limit: integer-to-pointer casts are accepted without warning across the run".to_owned(),
+        pins.to_owned(),
+    ] {
+        holds(&credited, &line);
+    }
+    write(&controls, &format!("{control}\t124\tfound\n"));
+    write(
+        &evidence.join("failure.txt"),
+        &format!(
+            "the Miri control {control} exited 124 without the diagnostic 'Data race detected'; \
+             see control-1.txt\n"
+        ),
+    );
+    unlink(&lane.path("summary.md"), false);
+    let summary = summarized(&lane, top(), &["miri"]);
+    holds(&summary, "### Miri ownership corpus: red");
+    holds(
+        &summary,
+        &format!("- reason: the Miri control {control} exited 124 without the diagnostic"),
+    );
+    holds(
+        &summary,
+        &format!("- control `{control}`: exit 124, diagnostic found"),
+    );
+    let heading = summary.split('\n').next().unwrap_or_default();
+    lacks(heading, "credited");
+    whole(
+        &credited,
+        "- detectors: Stacked Borrows aliasing (the default model), data races, weak memory and \
+         leaks, all at their defaults, with isolation enabled; no detector is disabled",
+    );
+    unlink(&evidence.join("failure.txt"), false);
+    unlink(&lane.path("summary.md"), false);
+    let summary = summarized(&lane, top(), &["miri"]);
+    let heading = summary.split('\n').next().unwrap_or_default();
+    holds(heading, "credited");
+}
+
+const CAMPAIGN: &str = concat!(
+    r#"{"seeds": 4, "runs": 400, "seconds": 120, "executed": 400, "pass": 390, "failure": 0, "#,
+    r#""nonseed_pass": 11}"#,
+);
+
+const PARSER: &str = concat!(
+    r#"{"seeds": 9, "runs": 9000, "seconds": 60, "executed": 9000, "pass": 8000, "failure": 0, "#,
+    r#""nonseed_pass": 7900}"#,
+);
+
+fn fuzz_record(runs: u32, campaign: bool, parsers: Option<&[&str]>) -> String {
+    let mut record = format!(r#"{{"seeds": 22, "runs": {runs}, "seconds": 61"#);
+    if campaign {
+        record.push_str(&format!(r#", "campaign": {CAMPAIGN}"#));
+    }
+    if let Some(names) = parsers {
+        let members: Vec<String> = names
+            .iter()
+            .map(|name| format!(r#""{name}": {PARSER}"#))
+            .collect();
+        record.push_str(&format!(r#", "parsers": {{{}}}"#, members.join(", ")));
+    }
+    record.push('}');
+    record
+}
+
+#[test]
+fn the_fuzz_summary_names_the_revision_on_both_verdicts() {
+    let lane = Lane::new();
+    let evidence = evidence_dir(&lane);
+    let revision = revision(&lane);
+    let both: &[&str] = &["record", "wire"];
+    let full = fuzz_record(1000, true, Some(both));
+    let unfinished = "- reason: the run did not finish";
+    let exited = "- reason: the fuzz run exited 1";
+    let rows = [
+        (
+            "passed",
+            full.clone(),
+            "- cargo-fuzz 0.13.2, sanitizer address, 22 seed files",
+        ),
+        (
+            "passed",
+            full.clone(),
+            concat!(
+                "- campaign: instrumented worker, 4 seeds each passed, wrong-byte control audited ",
+                "before its abort, 400 runs in 120 s, none failed, 11 generated passes",
+            ),
+        ),
+        (
+            "passed",
+            full.clone(),
+            concat!(
+                "- wire: instrumented worker, 9 seeds each passed, 9000 runs in 60 s, none failed, ",
+                "7900 generated passes; the real path against its literal reference",
+            ),
+        ),
+        ("red", fuzz_record(1000, false, None), unfinished),
+        (
+            "passed",
+            full.clone(),
+            concat!(
+                "- record: instrumented worker, 9 seeds each passed, 9000 runs in 60 s, none failed, ",
+                "7900 generated passes; the real path against its literal reference",
+            ),
+        ),
+        ("red", fuzz_record(1000, true, None), unfinished),
+        ("red", fuzz_record(23, true, Some(both)), unfinished),
+        (
+            "red",
+            fuzz_record(1000, true, Some(&["record"])),
+            unfinished,
+        ),
+        ("red", full, exited),
+    ];
+    for (index, (verdict, record, line)) in rows.into_iter().enumerate() {
+        let row = format!("row {index}");
+        write(&evidence.join("fuzz.json"), &record);
+        if line == exited {
+            write(&evidence.join("failure.txt"), "the fuzz run exited 1\n");
+        }
+        unlink(&lane.path("summary.md"), true);
+        let summary = summarized_as(&lane, top(), &["fuzz"], &row);
+        let heading =
+            format!("### Frame, campaign and parser fuzz: {verdict}\n- revision {revision}\n");
+        assert!(
+            summary.contains(&heading),
+            "{row}, {verdict}, {line}:\n{summary}"
+        );
+        assert!(
+            summary.contains(line),
+            "{row}, {verdict}, {line}:\n{summary}"
+        );
+    }
+}
+
+#[test]
+fn the_loom_summary_reads_the_sources_of_the_modules_own_crate() {
+    let lane = Lane::new();
+    let own = concat!(
+        "fn bounded(preemptions: usize, kernel: impl Fn()) {\n",
+        "    model.preemption_bound = Some(preemptions);\n}\n",
+        "fn first() {\n    bounded(2, || {});\n}\n",
+        "fn second() {\n    bounded(2, || {});\n}\n",
+    );
+    let decoy = "fn decoy() {\n    loom::model(|| {});\n}\n";
+    let root = checkout(
+        &lane,
+        &[
+            ("crates/kept-threads/src/kept_model.rs", own),
+            ("crates/kestrike/src/kept_model.rs", decoy),
+        ],
+    );
+    let evidence = evidence_dir(&lane);
+    write(&evidence.join("report.json"), &loom_report("kept_model", 9));
+    let summary = summarized(&lane, &root, &["loom", "kept_model"]);
+    holds(&summary, "### Loom kept_model: selection credited");
+    holds(&summary, "preemption bounds: 2 at 2 sites\n");
+    absent(&evidence.join("failure.txt"));
+    let moved = root.join("crates/kept-threads/src/decoy");
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&moved)
+        .unwrap_or_else(|error| panic!("{}: {error}", moved.display()));
+    let decoy = root.join("crates/kestrike/src/kept_model.rs");
+    fs::rename(&decoy, moved.join("kept_model.rs"))
+        .unwrap_or_else(|error| panic!("{}: {error}", decoy.display()));
+    failed(
+        &lane,
+        &root,
+        &["loom", "kept_model"],
+        "expected one source for Loom kept_model, found 2",
+    );
+}
