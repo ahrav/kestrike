@@ -3,6 +3,7 @@
 mod case;
 mod projection;
 mod settings;
+pub mod tenure;
 
 #[cfg(test)]
 mod case_tests;

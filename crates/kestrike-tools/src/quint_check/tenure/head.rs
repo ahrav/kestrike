@@ -1,0 +1,411 @@
+//! Tenure family tables.
+
+use std::sync::LazyLock;
+
+/// A model edit: the original model text first and its replacement second.
+pub type Replacement = (&'static str, &'static str);
+
+pub const CONSTANTS: &[(&str, &str)] = &[("BOUND", "9")];
+
+pub const INVARIANTS: [&str; 15] = [
+    "OneActiveVolumePerShard",
+    "NoEpochReuse",
+    "NoBumpAfterFlip",
+    "OneFlipPerGeneration",
+    "ReplacedSpareNeverActive",
+    "AttachOutsideDesiredStateRetires",
+    "RecordedAttachRetiresNothing",
+    "FreshIsEmpty",
+    "NoPreemptOfForeignKey",
+    "DetectedLossWithdraws",
+    "RecordsBeforeDevice",
+    "BumpAtOwnGeneration",
+    "NoPredecessorEffectAfterFB",
+    "NoWriteBeforeFB",
+    "OwnBumpBeforeFB",
+];
+
+pub const TAKEOVER_INVARIANTS: [&str; 12] = [
+    "NoEpochReuse",
+    "OwnBumpBeforeFB",
+    "RecordsBeforeDevice",
+    "NoPreemptOfForeignKey",
+    "InterruptedTakeoverRetainsVolume",
+    "StalePreemptRetainsVolume",
+    "NamedStandbyTakesOver",
+    "TakeoverCasBeforeDevice",
+    "RestartRetiresOnlyOnObservation",
+    "DeviceFailureRetainsVolume",
+    "OwnBumpBeforePreempt",
+    "ArmFbConfirmed",
+];
+
+pub const WITNESSES: [&str; 31] = [
+    "witnessFlip",
+    "witnessActivated",
+    "witnessSecondGeneration",
+    "witnessCommittedTimeout",
+    "witnessStaleBumpRefused",
+    "witnessFlipRaceLost",
+    "witnessSpareReplaced",
+    "witnessPollRetired",
+    "witnessKeptBesideStandby",
+    "witnessKeptBeforeStandbyListed",
+    "witnessPollRetiresUnbound",
+    "witnessSpareRetired",
+    "witnessFreshRefused",
+    "witnessFreshAfterRefusal",
+    "witnessPreempt",
+    "witnessDeposedObserved",
+    "witnessCommandThenLoss",
+    "witnessRestartDevice",
+    "witnessFreshFb",
+    "witnessFreshWrite",
+    "witnessTakeoverFb",
+    "witnessTakeoverChain",
+    "witnessSupersededPreempt",
+    "witnessLandAfterTakeoverFb",
+    "witnessStatusRetires",
+    "witnessUnnamedRefused",
+    "witnessStaleStandbyRefused",
+    "witnessUnknownThenRestart",
+    "witnessRerunAfterForeignRefusal",
+    "witnessRerunAfterUnheldRefusal",
+    "witnessRerunAfterDeviceRefusal",
+];
+
+pub const FLIP_CONDITION: &str = concat!(
+    "s.spare == r.spare and s.spareHost == r.spareHost and s.g == r.g and s.active == r.active ",
+    "and s.owner == r.owner and s.e == r.e",
+);
+
+pub const DEVICE_FAILURE_RETIRES: Replacement = (
+    "q.phase == \"refusedForeign\", rec.owner == q.host",
+    "Set(\"refusedForeign\", \"refusedDevice\").contains(q.phase), rec.owner == q.host",
+);
+pub const DEVICE_FAILURE_TARGET: Replacement = (
+    "rec.g == q.g, rec.e == q.n, advance(\"restartRetire\", p)",
+    concat!(
+        "rec.g == q.g, (rec.e == q.n or (q.phase == \"refusedDevice\" and rec.e == q.n + 1)), ",
+        "advance(\"restartRetire\", p)",
+    ),
+);
+pub const RECORDED_HOLDER_RETIRES: Replacement = (
+    "else if (lineageHolder) \"reportedHolder\"",
+    "else if (lineageHolder) \"refusedForeign\"",
+);
+pub const CONFIRMED: &str = concat!(
+    "val confirmed = holding and holder == q.key\n",
+    "      and ((not(q.takeover) and q.prkey == \"\") or (rec.owner == q.host and rec.e == q.n + 1))\n",
+    "      and liveKey(q.key)",
+);
+pub const TAKEOVER_HOLDER: &str = "val recordedHolder = holding and holder != q.key and paired(holder) and keyHost(holder) != q.host";
+pub const NAMED: &str = "val named = rec.standby == h and live(h) and paired(attachKey(h))";
+pub const TENURE_CHECK: &str =
+    "val current = rec.g == q.g and rec.owner == q.host and rec.e == q.n + 1 and liveKey(q.key)";
+pub const BIND_WITHOUT_EVENT: Replacement = (
+    concat!(
+        "not(retired.contains(rec.active)), events.get(rec.active).contains(h),\n",
+        "    not(bound.contains((rec.active, h)))",
+    ),
+    "not(retired.contains(rec.active)),\n    not(bound.contains((rec.active, h)))",
+);
+
+#[rustfmt::skip]
+pub const MUTANTS: [(&str, &str, &[Replacement]); 51] = [
+    ("flip-without-condition", "OneActiveVolumePerShard", &[(FLIP_CONDITION, "true")]),
+    ("bump-on-counter-alone", "NoBumpAfterFlip", &[
+        ("r.g == s.g and r.active == s.active and r.owner == s.owner and r.e == s.e", "r.e == s.e"),
+    ]),
+    ("reread-after-timeout", "NoEpochReuse", &[("val reread = false", "val reread = true")]),
+    ("idempotent-flip-commits", "OneFlipPerGeneration", &[
+        ("if (r.kind == \"flip\") flipHolds(r, s)",
+         "if (r.kind == \"flip\") (flipHolds(r, s) or applied(r, s) == s)"),
+    ]),
+    ("flip-ignores-spare", "ReplacedSpareNeverActive", &[
+        ("s.spare == r.spare and s.spareHost == r.spareHost and s.g == r.g", "s.g == r.g"),
+    ]),
+    ("fresh-reads-events", "FreshIsEmpty", &[
+        ("val fresh = rec.e > 0 or listed.get(rec.active) == Set(h)",
+         "val fresh = rec.e > 0 or events.get(rec.active) == Set(h)"),
+    ]),
+    ("poll-ignores-listing", "AttachOutsideDesiredStateRetires", &[
+        ("val inside = listing.contains(rec.owner) and listing.subseteq(admittedSet(rec.active))",
+         "val inside = true"),
+    ]),
+    ("poll-never-retires", "AttachOutsideDesiredStateRetires", &[
+        ("retired' = if (inside) retired else retired.union(Set(rec.active)),", "retired' = retired,"),
+    ]),
+    ("poll-retires-kept", "AttachOutsideDesiredStateRetires", &[
+        ("retired' = if (inside) retired else retired.union(Set(rec.active)),",
+         "retired' = retired.union(Set(rec.active)),"),
+    ]),
+    ("poll-filters-listing", "AttachOutsideDesiredStateRetires", &[
+        ("  action poll = {\n    val listing = listed.get(rec.active)",
+         "  action poll = {\n    val listing = listed.get(rec.active).intersect(events.get(rec.active))"),
+    ]),
+    ("poll-admits-unbound-attach", "AttachOutsideDesiredStateRetires", &[
+        ("listing.subseteq(admittedSet(rec.active))",
+         "listing.subseteq(Set(rec.owner).union(events.get(rec.active)))"),
+    ]),
+    ("admitted-set-ignores-binding", "AttachOutsideDesiredStateRetires", &[
+        ("Set(rec.owner).union(events.get(v).filter(h => bound.contains((v, h))))",
+         "Set(rec.owner).union(events.get(v))"),
+    ]),
+    ("admitted-set-ignores-events", "AttachOutsideDesiredStateRetires", &[
+        BIND_WITHOUT_EVENT,
+        ("Set(rec.owner).union(events.get(v).filter(h => bound.contains((v, h))))",
+         "Set(rec.owner).union(boundHosts(v))"),
+    ]),
+    ("bind-without-attach-event", "RecordedAttachRetiresNothing", &[BIND_WITHOUT_EVENT]),
+    ("poll-requires-every-standby", "RecordedAttachRetiresNothing", &[
+        ("listing.subseteq(admittedSet(rec.active))", "listing == admittedSet(rec.active)"),
+    ]),
+    ("poll-judges-recorded-events", "RecordedAttachRetiresNothing", &[
+        ("listing.subseteq(admittedSet(rec.active))",
+         concat!("listing.subseteq(admittedSet(rec.active)) and events.get(rec.active).forall(",
+                 "h => h == rec.owner or bound.contains((rec.active, h)))")),
+    ]),
+    ("attach-request-before-record", "RecordedAttachRetiresNothing", &[
+        ("val ordered = bound.contains((rec.active, h))", "val ordered = true"),
+    ]),
+    ("attach-before-caller-binding", "RecordedAttachRetiresNothing", &[
+        ("val ordered = bound.contains((rec.active, h))", "val ordered = events.get(rec.active).contains(h)"),
+    ]),
+    ("foreign-detach", "FreshIsEmpty", &[("pure val FOREIGN_DETACH = false", "pure val FOREIGN_DETACH = true")]),
+    ("cross-host-preempt", "NoPreemptOfForeignKey", &[
+        ("val admitted = h == rec.owner", "val admitted = true"),
+        ("val ownKey = k == attachKey(h)", "val ownKey = k == attachKey(rec.owner)"),
+    ]),
+    ("foreign-key-preempt", "NoPreemptOfForeignKey", &[("val ownKey = k == attachKey(h)", "val ownKey = true")]),
+    ("withdraw-fixed-list", "DetectedLossWithdraws", &[
+        ("val withdraws = LOSSES.contains(c)", "val withdraws = Set(\"flipped\", \"newerFence\").contains(c)"),
+    ]),
+    ("command-after-withdraw", "DetectedLossWithdraws", &[
+        ("q.phase == \"active\", tick(\"command\", p)",
+         "(q.phase == \"active\" or q.phase == \"withdrawn\"), tick(\"command\", p)"),
+    ]),
+    ("poll-keeps-attempt", "DetectedLossWithdraws", &[
+        ("procs' = if (inside) procs else procs.keys().mapBy(", "procs' = if (true) procs else procs.keys().mapBy("),
+    ]),
+    ("restart-skips-records", "RecordsBeforeDevice", &[
+        ("val admitted = q.phase == from", "val admitted = q.phase == from or q.phase == \"ended\""),
+    ]),
+    ("restart-ignores-fresh", "RecordsBeforeDevice", &[
+        ("nextId <= REQUESTS, rec.owner == h, rec.e > 0, rec.e < EMAX",
+         "nextId <= REQUESTS, rec.owner == h, rec.e < EMAX"),
+    ]),
+    ("restart-bump-rereads", "BumpAtOwnGeneration", &[
+        ("val request = { id: p, kind: \"bump\", g: q.g, active: q.vol, owner: q.host, e: q.n,",
+         "val request = { id: p, kind: \"bump\", g: rec.g, active: rec.active, owner: rec.owner, e: rec.e,"),
+    ]),
+    ("restart-drops-report-2", "NoPredecessorEffectAfterFB", &[(CONFIRMED, "val confirmed = true")]),
+    ("restart-ready-ignores-held", "NoPredecessorEffectAfterFB", &[
+        ("held == 0 or (skipsDrainAfterHold", "true or (skipsDrainAfterHold"),
+    ]),
+    ("restart-reread-after-timeout", "NoEpochReuse", &[("val reread = false", "val reread = q.restart")]),
+    ("fresh-report-before-bump", "OwnBumpBeforeFB", &[
+        ("deviceStep(p, \"active\", \"active\", \"\", true),", "deviceStep(p, \"sent\", \"active\", \"\", true),"),
+    ]),
+    ("fresh-writes-before-bump", "NoWriteBeforeFB", &[
+        ("val fenced = q.phase == \"active\" and fb.keys().contains(p)",
+         "val fenced = q.phase == \"sent\" or (q.phase == \"active\" and fb.keys().contains(p))"),
+    ]),
+    ("takeover-reread-after-timeout", "NoEpochReuse", &[("val reread = false", "val reread = q.takeover")]),
+    ("takeover-report-before-cas", "OwnBumpBeforeFB", &[
+        ("deviceStep(p, \"reported\", if (registered)", "deviceStep(p, \"sent\", if (registered)"),
+    ]),
+    ("takeover-device-before-cas", "TakeoverCasBeforeDevice", &[
+        ("q.phase == \"bumped\", advance(\"takeoverReport1\", p)",
+         "(q.phase == \"bumped\" or q.phase == \"sent\"), advance(\"takeoverReport1\", p)"),
+    ]),
+    ("takeover-unnamed-standby", "NamedStandbyTakesOver", &[
+        (NAMED, "val named = true"),
+        ("bumpHolds(r, s) and s.standby == r.to", "bumpHolds(r, s)"),
+    ]),
+    ("takeover-preempts-unrecorded-holder", "NoPreemptOfForeignKey", &[
+        (TAKEOVER_HOLDER, "val recordedHolder = holding and holder != q.key"),
+    ]),
+    ("takeover-unnamed-reaches-device", "RecordsBeforeDevice", &[
+        ("pending' = if (named) pending.union(Set(request)) else pending", "pending' = pending.union(Set(request))"),
+        ("phase: if (named) \"sent\" else \"refused\"", "phase: \"sent\""),
+        ("bumpHolds(r, s) and s.standby == r.to", "bumpHolds(r, s)"),
+    ]),
+    ("takeover-flips", "InterruptedTakeoverRetainsVolume", &[
+        ("else if (r.kind == \"takeover\") { ...s, owner: r.to, e: r.e + 1, standby: \"\" }",
+         concat!("else if (r.kind == \"takeover\") { g: r.g + 1, active: \"v3\", owner: r.to, e: 0, spare: \"\", ",
+                 "spareHost: \"\", standby: \"\" }")),
+    ]),
+    ("interrupted-takeover-retires", "InterruptedTakeoverRetainsVolume", &[
+        ("val interruptedRetires = false", "val interruptedRetires = true"),
+    ]),
+    ("takeover-preempt-any-key", "NoPreemptOfForeignKey", &[
+        ("admitted and (ownKey or succeeded(h, k) or endedForm(h, k) or bumpedForm(h, k)) and rec.e > 0",
+         "admitted and rec.e > 0"),
+    ]),
+    ("restart-retires-recorded-holder", "InterruptedTakeoverRetainsVolume", &[RECORDED_HOLDER_RETIRES]),
+    ("restart-retires-recorded-holder-observation", "RestartRetiresOnlyOnObservation", &[RECORDED_HOLDER_RETIRES]),
+    ("restart-retires-unheld", "InterruptedTakeoverRetainsVolume", &[
+        ("else if (not(holding)) \"refusedUnheld\"", "else if (not(holding)) \"refusedForeign\""),
+    ]),
+    ("restart-retires-unheld-observation", "RestartRetiresOnlyOnObservation", &[
+        ("else if (not(holding)) \"refusedUnheld\"", "else if (not(holding)) \"refusedForeign\""),
+    ]),
+    ("restart-retires-device-failure", "InterruptedTakeoverRetainsVolume", &[
+        DEVICE_FAILURE_RETIRES,
+        DEVICE_FAILURE_TARGET,
+    ]),
+    ("restart-retires-device-failure-observation", "RestartRetiresOnlyOnObservation", &[
+        DEVICE_FAILURE_RETIRES,
+        DEVICE_FAILURE_TARGET,
+    ]),
+    ("restart-retires-device-failure-retains", "DeviceFailureRetainsVolume", &[
+        DEVICE_FAILURE_RETIRES,
+        DEVICE_FAILURE_TARGET,
+    ]),
+    ("restart-device-failure-serves", "OwnBumpBeforeFB", &[
+        ("val deviceFailureServes = false", "val deviceFailureServes = true"),
+    ]),
+    ("restart-rerun-reuses-bump", "NoEpochReuse", &[("val adoptsHeldBump = false", "val adoptsHeldBump = true")]),
+    ("target-activates-on-read", "OwnBumpBeforePreempt", &[
+        ("val bumped = q.phase == \"bumped\"", "val bumped = Set(\"bumped\", \"reportedHolder\").contains(q.phase)"),
+    ]),
+];
+
+pub const RESTART_ONLY: [&str; 5] = [
+    "RecordsBeforeDevice",
+    "BumpAtOwnGeneration",
+    "NoPredecessorEffectAfterFB",
+    "NoWriteBeforeFB",
+    "OwnBumpBeforeFB",
+];
+pub const RESTART_ALSO: [&str; 1] = ["NoEpochReuse"];
+
+/// `step` names the action a case steps under; `settings` assigns its constants.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Schedule {
+    pub step: &'static str,
+    pub settings: &'static [(&'static str, &'static str)],
+}
+
+pub const RESTART_STEP: Schedule = Schedule {
+    step: "restartStep",
+    settings: &[("BOUND", "15")],
+};
+pub const TAKEOVER_STEP: Schedule = Schedule {
+    step: "takeoverStep",
+    settings: &[("BOUND", "12")],
+};
+
+pub static RESTART_CASES: LazyLock<Vec<&str>> = LazyLock::new(|| {
+    let named = [
+        "witnessRestartDevice",
+        "witnessFreshWrite",
+        "witnessRerunAfterDeviceRefusal",
+        "fresh-writes-before-bump",
+        "fresh-report-before-bump",
+    ];
+    with_mutants(&named, "restart-")
+});
+
+pub static TAKEOVER_CASES: LazyLock<Vec<&str>> = LazyLock::new(|| {
+    let named = [
+        "witnessTakeoverFb",
+        "witnessTakeoverChain",
+        "witnessSupersededPreempt",
+        "witnessLandAfterTakeoverFb",
+        "witnessStatusRetires",
+        "witnessUnnamedRefused",
+        "witnessStaleStandbyRefused",
+        "witnessUnknownThenRestart",
+        "witnessRerunAfterForeignRefusal",
+        "witnessRerunAfterUnheldRefusal",
+        "interrupted-takeover-retires",
+        "restart-retires-recorded-holder",
+        "restart-retires-unheld",
+        "restart-retires-recorded-holder-observation",
+        "restart-retires-unheld-observation",
+        "restart-retires-device-failure",
+        "restart-retires-device-failure-observation",
+        "restart-retires-device-failure-retains",
+        "target-activates-on-read",
+    ];
+    with_mutants(&named, "takeover-")
+});
+
+fn with_mutants(named: &[&'static str], prefix: &str) -> Vec<&'static str> {
+    let mutants = MUTANTS.iter().map(|row| row.0);
+    named
+        .iter()
+        .copied()
+        .chain(mutants.filter(|name| name.starts_with(prefix)))
+        .collect()
+}
+
+/// A name in both case lists takes [`TAKEOVER_STEP`].
+pub fn schedule(name: &str) -> Option<Schedule> {
+    if TAKEOVER_CASES.contains(&name) {
+        Some(TAKEOVER_STEP)
+    } else if RESTART_CASES.contains(&name) {
+        Some(RESTART_STEP)
+    } else {
+        None
+    }
+}
+
+pub fn fresh_foreign_attach(stale: bool) -> Vec<String> {
+    [
+        "requestFlip",
+        "decideAny",
+        &format!("foreignAttach(\"v2\", {stale})"),
+        "foreignWrite(\"v2\")",
+        "freshRefuse(\"h2\")",
+        "spare(\"v3\", \"h3\")",
+        "requestFlip",
+        "decideAny",
+        "start(\"h3\")",
+        "decideAny",
+        "reply(3)",
+    ]
+    .map(String::from)
+    .into()
+}
+
+pub fn mid_tenure(event: &str, unregisters: bool) -> Vec<String> {
+    let tail: &[&str] = if unregisters {
+        &["restartPreempt(2, true)", "restartReport2(2)", "landQueued"]
+    } else {
+        &["restartPreempt(2, false)", "restartReport2(2)"]
+    };
+    let event = format!("midTenure(1, \"{event}\", true)");
+    [
+        "start(\"h1\")",
+        "decideAny",
+        "reply(1)",
+        "freshReport(1)",
+        &event,
+        "restartRecords(\"h1\")",
+        "land",
+        "restartReady(2)",
+        "restartReport1(2)",
+        "restartBump(2)",
+        "decideAny",
+        "reply(2)",
+    ]
+    .iter()
+    .chain(tail)
+    .map(|action| action.to_string())
+    .collect()
+}
+
+pub fn arm(p: u64) -> Vec<String> {
+    vec![
+        format!("restartBump({p})"),
+        "decideAny".into(),
+        format!("reply({p})"),
+        format!("restartRegister({p})"),
+        format!("restartReread({p})"),
+        format!("restartLineagePreempt({p})"),
+        format!("restartReport2({p})"),
+    ]
+}
