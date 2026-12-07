@@ -994,6 +994,14 @@ const BUILT: &str = "  cargo test --locked -p kestrike --lib --no-run 2>&1 | bui
 const UNITS: &str = "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 ";
 const RUN_TAIL: &str = "  storage::device::spdk::hardware_tests::cell::";
 const MEASURED_TAIL: &str = "  2>&1 | units)\"";
+const CLEARED: [&str; 6] = [
+    "set -- IFS name exported names start head cell measure volume parent overlay probe root tree kind seeded closure \\",
+    "  listed whole lane held release measured copy kept pair staged paired earlier summed counted digest binder \\",
+    "  second sums counts CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR CARGO_RESOLVER_LOCKFILE_PATH CARGO_TERM_COLOR \\",
+    "  CARGO_TERM_QUIET CARGO_TERM_VERBOSE",
+    r#"unset -n "$@""#,
+    r#"unset -v "$@""#,
+];
 const AMBIENT: &str = "for name in RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS; do";
 const NAMES: &str = r#"exported="$(compgen -e)" || { echo "the environment's names cannot be listed" >&2; false; }"#;
 const EXCEPTED: &str = "    CARGO_PROFILE_DEV_OPT_LEVEL | CARGO_PROFILE_DEV_DEBUG";
@@ -1181,9 +1189,9 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         r#"exec 9>> "$kind/.publish.lock""#,
         r#"flock -n 9 || { echo "another run holds $kind" >&2; false; }"#,
     ];
-    let mut keys = vec![
-        "(",
-        "set -e -o pipefail",
+    let mut keys = vec!["(", "set -e -o pipefail"];
+    keys.extend(CLEARED);
+    keys.extend([
         &unset,
         AMBIENT,
         r#"  test -z "${!name+set}" || { printf 'the environment sets %s\n' "$name" >&2; false; }"#,
@@ -1208,7 +1216,7 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         &probe,
         &exported,
         &lockfile,
-    ];
+    ]);
     if first {
         keys.push(read);
         keys.extend([
@@ -1551,6 +1559,16 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         ),
         ("cargo test -v --locked", "cargo test --locked", key),
         (AMBIENT, "for name in RUSTFLAGS; do", key),
+        ("unset -n \"$@\"\n", "", key),
+        ("unset -v \"$@\"\n", "", key),
+        ("unset -v \"$@\"\n", "unset \"$@\"\n", key),
+        ("set -- IFS name exported names ", "set -- IFS names ", key),
+        ("set -- IFS name ", "set -- name ", key),
+        (
+            "unset -v \"$@\"\ntest -z",
+            "test -z \"${KESTRIKE_MEASURE_INSTALL_RUN+set}\"\nunset -v \"$@\"\ntest -z",
+            key,
+        ),
         (
             EXCEPTED,
             "    CARGO_PROFILE_DEV_OPT_LEVEL | CARGO_PROFILE_DEV_DEBUG | CARGO_PROFILE_RELEASE_LTO",
@@ -2446,6 +2464,35 @@ fn each_block_counts_the_measure_build_s_codegen_units_and_refuses_ambient_flags
                 false => (Some(1), format!("the environment sets {name}\n")),
             };
             assert_eq!(planted, named, "{name}, the first block: {own}");
+        }
+        for held in [
+            "declare -l exported",
+            "declare -l name",
+            "declare -i name",
+            "declare -i exported",
+            "declare -n name=other",
+            "declare -n exported=other",
+        ] {
+            for planted in ["CARGO_PROFILE_RELEASE_OPT_LEVEL", "RUSTFLAGS"] {
+                let inherited = format!("{held}\n{script}");
+                let refused = (Some(1), format!("the environment sets {planted}\n"));
+                let found = ran(dir, &inherited, &[(planted, os("1"))]);
+                assert_eq!(found, refused, "{held}, {planted}, the first block: {own}");
+            }
+        }
+        for held in [
+            "readonly name",
+            "readonly exported",
+            "declare -rn names=other",
+        ] {
+            let inherited = format!("{held}\n{script}");
+            let (code, output) = ran(dir, &inherited, &[("RUSTFLAGS", os("1"))]);
+            let ended =
+                output.contains(": cannot unset: readonly variable") && !output.contains("passed");
+            assert!(
+                code == Some(1) && ended,
+                "{held}, the first block: {own}: {output}"
+            );
         }
         let failing = format!("compgen() {{ return 2; }}\n{script}");
         let refused = (
@@ -3568,6 +3615,21 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     ] {
         let (ended, output) = ran(&dir.join(at), script, &set);
         assert_eq!((ended, output.as_str()), (code, text), "{row}");
+    }
+
+    for (form, script) in &scripts {
+        let split = format!("IFS=$'_\\n'\n{script}");
+        let set = [
+            ("GIT_DIR", git_dir.as_os_str()),
+            ("GIT_WORK_TREE", repo.as_os_str()),
+        ];
+        let (ended, output) = ran(&repo, &split, &set);
+        let refused = (Some(1), "the environment sets GIT_DIR\n");
+        assert_eq!(
+            (ended, output.as_str()),
+            refused,
+            "{form}, an underscore and a line end in IFS"
+        );
     }
 
     let cloned =

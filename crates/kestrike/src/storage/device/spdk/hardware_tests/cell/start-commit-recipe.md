@@ -142,13 +142,23 @@ inside `depends` ends it ahead of the filters. A block handles some failures its
 condition of an `if`, or ahead of `||` or `&&`, bash ignores the `set -e` inside the parentheses and the
 block runs past a refusal, and bash's manual names a command behind `!` beside them: a block is run in
 none of those places. Each block sets every name it uses, `kind`
-included, so the later block needs nothing of the first block's shell. A
+included, so the later block needs nothing of the first block's shell. Its subshell inherits the variables of
+the shell it is pasted into with their attributes, so each block first unsets `IFS` and every name that it
+assigns or exports outside a command's prefix, first as a name reference and then as a variable: a
+lower-case, upper-case or integer attribute or a name reference that the caller's shell declared on one of
+them changes no value the block stores, and a read-only one ends the block at that line. A
 block that ends at a failed command while a staged file of its own stands in `$kind` removes that file as
 it ends.
 
 ```bash
 (
 set -e -o pipefail
+set -- IFS name exported names start head cell measure volume parent overlay probe root tree kind seeded closure \
+  listed whole lane held release measured copy kept pair staged paired earlier summed counted digest binder \
+  second sums counts CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR CARGO_RESOLVER_LOCKFILE_PATH CARGO_TERM_COLOR \
+  CARGO_TERM_QUIET CARGO_TERM_VERBOSE
+unset -n "$@"
+unset -v "$@"
 test -z "${KESTRIKE_MEASURE_INSTALL_RUN+set}"
 for name in RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS; do
   test -z "${!name+set}" || { printf 'the environment sets %s\n' "$name" >&2; false; }
@@ -417,6 +427,12 @@ stands beside the kind's directory as the first build's checkout does:
 ```bash
 (
 set -e -o pipefail
+set -- IFS name exported names start head cell measure volume parent overlay probe root tree kind seeded closure \
+  listed whole lane held release measured copy kept pair staged paired earlier summed counted digest binder \
+  second sums counts CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR CARGO_RESOLVER_LOCKFILE_PATH CARGO_TERM_COLOR \
+  CARGO_TERM_QUIET CARGO_TERM_VERBOSE
+unset -n "$@"
+unset -v "$@"
 test -z "${KESTRIKE_MEASURE_INSTALL_RUN+set}"
 for name in RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS; do
   test -z "${!name+set}" || { printf 'the environment sets %s\n' "$name" >&2; false; }
