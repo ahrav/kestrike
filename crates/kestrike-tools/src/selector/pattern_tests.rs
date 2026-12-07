@@ -7,10 +7,13 @@
 
 use std::sync::LazyLock;
 
+use sha1::Sha1;
+
 use super::{Group, MAX_COUNT, MAX_NESTING, MAX_STEPS, Pattern, StepsExceeded};
 use crate::classes::{Class, NONSPACE};
 use crate::json::{self, Value};
 use crate::python::{DIGIT, WORD};
+use crate::red_green::tree::blob_id;
 
 static RECORDED: LazyLock<Value> = LazyLock::new(|| {
     json::parse_unique(include_str!("pattern_recorded.json"))
@@ -68,23 +71,40 @@ fn lines() -> &'static [Value] {
 }
 
 /// Each row as its pattern's entry, its line, Python's result and the matcher's.
-fn rows() -> impl Iterator<Item = (&'static Value, &'static str, &'static Value, &'static Value)> {
+fn rows() -> impl Iterator<Item = Row> {
     array(at(&RECORDED, "rows")).iter().map(|row| {
         let [pattern, line, python, matcher] = array(row) else {
             panic!("a row of four fields, not {row:?}");
         };
-        (
-            &patterns()[number(pattern)],
-            text(&lines()[number(line)]),
+        Row {
+            pattern: number(pattern),
+            line: text(&lines()[number(line)]),
             python,
             matcher,
-        )
+        }
     })
 }
 
-fn rows_of(rule: &str) -> Vec<(&'static Value, &'static str, &'static Value, &'static Value)> {
+struct Row {
+    pattern: usize,
+    line: &'static str,
+    python: &'static Value,
+    matcher: &'static Value,
+}
+
+impl Row {
+    fn entry(&self) -> &'static Value {
+        &patterns()[self.pattern]
+    }
+
+    fn text(&self) -> &'static str {
+        text(at(self.entry(), "text"))
+    }
+}
+
+fn rows_of(rule: &str) -> Vec<Row> {
     let found: Vec<_> = rows()
-        .filter(|(pattern, ..)| rule_of(pattern) == Some(rule))
+        .filter(|row| rule_of(row.entry()) == Some(rule))
         .collect();
     assert!(
         !found.is_empty(),
@@ -143,11 +163,11 @@ fn found(pattern: &str, line: &str) -> Found {
 /// Holds every row of each rule in `rules` to the matcher's recorded result.
 fn holds(rules: &[&str]) {
     for rule in rules {
-        for (pattern, line, _, matcher) in rows_of(rule) {
-            let pattern = text(at(pattern, "text"));
+        for row in rows_of(rule) {
+            let (pattern, line) = (row.text(), row.line);
             assert_eq!(
                 found(pattern, line),
-                expected(matcher),
+                expected(row.matcher),
                 "{rule}: {pattern:?} on {line:?}"
             );
         }
@@ -164,7 +184,7 @@ fn the_three_classes_hold_each_probe_as_python_does() {
         ("word class", Class::new(&WORD)),
         ("nonspace class", Class::new(NONSPACE)),
     ] {
-        for (_, line, python, _) in rows_of(rule) {
+        for Row { line, python, .. } in rows_of(rule) {
             let mut chars = line.chars();
             let (Some(c), None) = (chars.next(), chars.next()) else {
                 panic!("{rule}: the probe {line:?} is one character");
@@ -201,11 +221,11 @@ fn each_recorded_pattern_compiles_as_the_matcher_is_to_compile_it() {
 
 #[test]
 fn each_recorded_row_gives_the_matcher_s_result() {
-    for (pattern, line, _, matcher) in rows() {
-        let pattern = text(at(pattern, "text"));
+    for row in rows() {
+        let (pattern, line) = (row.text(), row.line);
         assert_eq!(
             found(pattern, line),
-            expected(matcher),
+            expected(row.matcher),
             "{pattern:?} on {line:?}"
         );
     }
@@ -223,15 +243,18 @@ fn compiled_groups(result: &Value) -> Option<&Value> {
 /// `MAX_STEPS`.
 #[test]
 fn the_fields_differ_on_the_stated_differences_alone() {
-    for pattern in patterns() {
+    let rows_apart: std::collections::HashSet<usize> = rows()
+        .filter(|row| row.python != row.matcher)
+        .map(|row| row.pattern)
+        .collect();
+    for (index, pattern) in patterns().iter().enumerate() {
         let Value::Object(object) = pattern else {
             panic!("an object, not {pattern:?}");
         };
         let stated = object.get("stated").map(text);
         let compiled_apart =
             compiled_groups(at(pattern, "python")) != compiled_groups(at(pattern, "matcher"));
-        let rows_apart =
-            rows().any(|(row, _, python, matcher)| std::ptr::eq(row, pattern) && python != matcher);
+        let rows_apart = rows_apart.contains(&index);
         assert_eq!(
             stated.is_some(),
             compiled_apart || rows_apart,
@@ -314,6 +337,7 @@ fn a_quantifier_takes_all_it_can() {
         "count of a group",
         "count of zero",
         "count at the largest",
+        "count with leading zeros",
     ]);
 }
 
@@ -324,6 +348,7 @@ fn a_quantifier_gives_back_one_item_at_a_time() {
         "plus gives back",
         "star of a group gives back",
         "count of a group gives back",
+        "count of a count gives back",
     ]);
 }
 
@@ -334,6 +359,8 @@ fn group_1_holds_its_last_capture_on_the_match_s_path() {
         "group 1 repeated",
         "group 1 in a lookahead",
         "group 1 in a lookahead, kept",
+        "group 1 in a lookahead, undone",
+        "group 1 in a lookahead, undone in a group",
         "group 1 in an alternative not taken",
         "group 1 in a failed alternative",
         "group 1 set and empty",
@@ -343,11 +370,15 @@ fn group_1_holds_its_last_capture_on_the_match_s_path() {
 
 #[test]
 fn the_search_takes_the_leftmost_start_that_matches() {
-    holds(&["match at a later start", "group 1 at a later start"]);
+    holds(&[
+        "match at a later start",
+        "group 1 at a later start",
+        "spans count code points",
+    ]);
 }
 
 /// Each refused text with the construct its refusal names and that construct's position.
-const REFUSALS: [(&str, &str, usize); 66] = [
+const REFUSALS: &[(&str, &str, usize)] = &[
     (r"\(", r"the escape `\(`", 0),
     (r"\\", r"the escape `\\`", 0),
     (r"\s", r"the escape `\s`", 0),
@@ -416,6 +447,16 @@ const REFUSALS: [(&str, &str, usize); 66] = [
         "a quantifier behind a group that can match the empty text",
         5,
     ),
+    (
+        "(?:a?){2}",
+        "a quantifier behind a group that can match the empty text",
+        6,
+    ),
+    (
+        "(?:a*)?",
+        "a quantifier behind a group that can match the empty text",
+        6,
+    ),
     ("a**", "a quantifier behind a quantifier", 2),
     ("a{2}{3}", "a quantifier behind a quantifier", 4),
     ("*a", "a quantifier with no item to repeat", 0),
@@ -458,7 +499,7 @@ fn each_refused_text_names_its_construct_and_position() {
     );
     let at_bound = Pattern::compile(&nested(MAX_NESTING)).expect("32 nested groups compile");
     assert_eq!(at_bound.groups(), 0);
-    for (pattern, construct, position) in REFUSALS {
+    for &(pattern, construct, position) in REFUSALS {
         let refusal = Pattern::compile(pattern).expect_err(pattern);
         assert_eq!(
             (refusal.construct(), refusal.at()),
@@ -475,6 +516,41 @@ fn each_refused_text_names_its_construct_and_position() {
             pattern == too_deep || REFUSALS.iter().any(|(refused, ..)| *refused == pattern),
             "{pattern:?}"
         );
+    }
+    for &(refused, ..) in REFUSALS {
+        assert!(
+            patterns()
+                .iter()
+                .any(|pattern| text(at(pattern, "text")) == refused
+                    && matches!(at(pattern, "matcher"), Value::String(_))),
+            "{refused:?} is a refused pattern of the recorded document"
+        );
+    }
+}
+
+#[test]
+fn each_recorded_search_ends_at_its_own_step_count() {
+    for row in rows() {
+        let Ok(compiled) = Pattern::compile(row.text()) else {
+            continue;
+        };
+        let Ok((found, steps)) = compiled.search_within(row.line, MAX_STEPS) else {
+            continue;
+        };
+        assert_eq!(
+            compiled.search_within(row.line, steps),
+            Ok((found, steps)),
+            "{:?}",
+            row.text()
+        );
+        if steps > 0 {
+            assert_eq!(
+                compiled.search_within(row.line, steps - 1),
+                Err(StepsExceeded { bound: steps - 1 }),
+                "{:?}",
+                row.text()
+            );
+        }
     }
 }
 
@@ -515,7 +591,10 @@ fn a_search_ends_at_its_bound_and_faults_one_step_past_it() {
 
 #[test]
 fn a_search_past_max_steps_ends_with_the_fault() {
-    holds(&["search past the step bound"]);
+    holds(&[
+        "search past the step bound",
+        "search past the step bound inside a negative lookahead",
+    ]);
 }
 
 /// A lookahead costs one step plus the steps its body takes.
@@ -565,14 +644,39 @@ fn a_long_line_is_searched_with_its_state_on_the_heap() {
 #[test]
 fn the_committed_patterns_take_at_most_the_recorded_steps() {
     let most = rows()
-        .filter(|(pattern, ..)| text(at(pattern, "source")) != "composed")
-        .filter_map(|(pattern, line, ..)| {
-            let compiled = Pattern::compile(text(at(pattern, "text"))).ok()?;
+        .filter(|row| text(at(row.entry(), "source")) != "composed")
+        .filter_map(|row| {
+            let compiled = Pattern::compile(row.text()).ok()?;
             let (_, steps) = compiled
-                .search_within(line, MAX_STEPS)
+                .search_within(row.line, MAX_STEPS)
                 .expect("a committed pattern ends within the bound");
             Some(steps)
         })
         .max();
     assert_eq!(most, Some(MOST_STEPS));
+}
+
+/// The test compares the Git blob ID of `scripts/select-tests.py` with the one `recorded.loaded` names
+/// and fails if the IDs differ. If reading the script returns `NotFound`, the test returns before the
+/// comparison.
+#[test]
+fn the_tree_s_script_is_the_blob_the_rows_were_recorded_from() {
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/select-tests.py");
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+        Err(error) => panic!("{}: {error}", path.display()),
+    };
+    let recorded = array(at(at(&RECORDED, "recorded"), "loaded"))
+        .iter()
+        .find_map(|entry| match array(entry) {
+            [name, blob] if text(name) == "scripts/select-tests.py" => Some(text(blob)),
+            _ => None,
+        })
+        .expect("the head names the script's blob");
+    assert_eq!(blob_id::<Sha1>(&bytes), recorded);
+    let mut changed = bytes;
+    changed.push(b'\n');
+    assert_ne!(blob_id::<Sha1>(&changed), recorded);
 }

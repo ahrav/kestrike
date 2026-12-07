@@ -107,6 +107,7 @@ pub enum Group {
     },
 }
 
+/// The match at the leftmost start of a line, with group 1 of its path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Match {
     start: usize,
@@ -120,6 +121,7 @@ impl Match {
         (self.start, self.end)
     }
 
+    /// Group 1 of the match, the group a row's `member` names.
     pub fn group(&self) -> &Group {
         &self.group
     }
@@ -171,12 +173,18 @@ enum Node {
         negative: bool,
         body: Vec<Vec<Node>>,
     },
-    /// `max` is `None` for a repeat without an upper count.
     Repeat {
         item: Box<Node>,
-        min: u64,
-        max: Option<u64>,
+        quantifier: Quantifier,
     },
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Quantifier {
+    Star,
+    Plus,
+    Optional,
+    Count(u64),
 }
 
 /// One instruction of a compiled program; a jump names the index of its target.
@@ -401,7 +409,7 @@ impl Parser {
     /// Reads a group behind its `(` at `at`, inside `depth` other groups.
     fn group(&mut self, at: usize, depth: usize) -> Result<Node, GrammarRefusal> {
         if depth == MAX_NESTING {
-            return Err(self.refusal(at, "a group nested deeper than 32"));
+            return Err(self.refusal(at, &format!("a group nested deeper than {MAX_NESTING}")));
         }
         let (look, capture) = if self.peek() == Some('?') {
             self.at += 1;
@@ -443,12 +451,12 @@ impl Parser {
     /// Reads the quantifier behind `item`, where one stands.
     fn quantified(&mut self, item: Node) -> Result<Node, GrammarRefusal> {
         let at = self.at;
-        let (min, max, width) = match self.peek() {
-            Some('*') => (0, None, 1),
-            Some('+') => (1, None, 1),
-            Some('?') => (0, Some(1), 1),
+        let (quantifier, width) = match self.peek() {
+            Some('*') => (Quantifier::Star, 1),
+            Some('+') => (Quantifier::Plus, 1),
+            Some('?') => (Quantifier::Optional, 1),
             Some('{') => match self.count(at)? {
-                Some((times, width)) => (times, Some(times), width),
+                Some((times, width)) => (Quantifier::Count(times), width),
                 None => return Ok(item),
             },
             _ => return Ok(item),
@@ -475,8 +483,7 @@ impl Parser {
             }
             _ => Ok(Node::Repeat {
                 item: Box::new(item),
-                min,
-                max,
+                quantifier,
             }),
         }
     }
@@ -497,7 +504,7 @@ impl Parser {
                 .saturating_add(c.to_digit(10).map_or(0, u64::from))
         });
         if times > MAX_COUNT {
-            return Err(self.refusal(at, "a count above 16777216"));
+            return Err(self.refusal(at, &format!("a count above {MAX_COUNT}")));
         }
         Ok(Some((times, width + 2)))
     }
@@ -508,7 +515,12 @@ fn nullable(node: &Node) -> bool {
         Node::Start | Node::End | Node::Look { .. } => true,
         Node::Char(_) | Node::Any | Node::Set(_) => false,
         Node::Group { body, .. } => body.iter().any(|items| items.iter().all(nullable)),
-        Node::Repeat { item, min, .. } => *min == 0 || nullable(item),
+        Node::Repeat { item, quantifier } => {
+            matches!(
+                quantifier,
+                Quantifier::Star | Quantifier::Optional | Quantifier::Count(0)
+            ) || nullable(item)
+        }
     }
 }
 
@@ -570,32 +582,32 @@ impl Compiler {
                     next: self.program.len(),
                 };
             }
-            Node::Repeat { item, min, max } => self.repeat(item, *min, *max),
+            Node::Repeat { item, quantifier } => self.repeat(item, *quantifier),
         }
     }
 
     /// For `*`, `+` and `?`, `Split` prefers the item's branch over the exit, which makes the repeat
     /// greedy.
-    fn repeat(&mut self, item: &Node, min: u64, max: Option<u64>) {
-        match (min, max) {
-            (0, None) => {
+    fn repeat(&mut self, item: &Node, quantifier: Quantifier) {
+        match quantifier {
+            Quantifier::Star => {
                 let split = self.placeholder();
                 self.node(item);
                 self.program.push(Op::Jump(split));
                 self.program[split] = Op::Split(split + 1, self.program.len());
             }
-            (1, None) => {
+            Quantifier::Plus => {
                 let head = self.program.len();
                 self.node(item);
                 let next = self.program.len() + 1;
                 self.program.push(Op::Split(head, next));
             }
-            (0, Some(1)) => {
+            Quantifier::Optional => {
                 let split = self.placeholder();
                 self.node(item);
                 self.program[split] = Op::Split(split + 1, self.program.len());
             }
-            (times, _) => {
+            Quantifier::Count(times) => {
                 let counter = self.counters;
                 self.counters += 1;
                 self.program.push(Op::CountStart(counter));
@@ -711,6 +723,8 @@ impl Machine<'_> {
                     self.counters[*counter] = count + 1;
                     true
                 }
+                // A nested run returns at `Op::Match` with its slot changes intact, so the outer stack
+                // takes one undo frame for each slot that a held positive lookahead changed.
                 Op::Look { negative, next } => {
                     self.step()?;
                     let before = self.slots;
