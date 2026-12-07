@@ -248,7 +248,8 @@ fn below<'a>(path: &'a Path, root: &Path) -> &'a Path {
 }
 
 /// `install_digest` sorts the entries [`walk`] lists under `root`, reads each link's target and each
-/// file's hash, and digests the manifest. A `root` that is no directory gives the digest of the empty
+/// file's hash, and digests the manifest. The empty path names the working directory, as Python's
+/// `Path("")` reads it. A `root` that is no directory gives the digest of the empty
 /// text and the count 0. The digest describes the tree while the tree, the resolution of `root` and,
 /// for a relative `root`, the working directory stay unchanged by every thread and process for the
 /// whole call, since each open guards only the last component of its path.

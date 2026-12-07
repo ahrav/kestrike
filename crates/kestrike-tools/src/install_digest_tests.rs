@@ -29,7 +29,7 @@ use crate::text::Text;
 const RECORDED: &str = include_str!("install_digest_recorded.json");
 
 const FUNCTIONS: [(&str, usize); 5] = [
-    ("install_digest", 46),
+    ("install_digest", 47),
     ("code_text", 44),
     ("masked_literals", 14),
     ("utf8_text", 19),
@@ -215,14 +215,17 @@ pub(crate) fn rows(function: &str) -> Vec<Row> {
 }
 
 /// The bytes a row gives as a text of code points below 256, one byte each, or as `{"repeat": text,
-/// "times": count}`, which expands to at most [`REPEATED`] bytes.
-fn bytes(value: &Value) -> Result<Vec<u8>, String> {
+/// "times": count}`. `bytes` refuses a result past `budget` bytes, and a `repeat` past [`REPEATED`].
+fn bytes(value: &Value, budget: usize) -> Result<Vec<u8>, String> {
     let latin = |text: &Text| -> Result<Vec<u8>, String> {
         text.code_points()
             .map(|code| u8::try_from(code).map_err(|_| format!("{code} is no byte")))
             .collect()
     };
     match value {
+        Value::String(data) if data.code_points().count() > budget => {
+            Err(format!("the text passes the budget of {budget} bytes"))
+        }
         Value::String(data) => latin(data),
         Value::Object(repeat) => {
             let (Some(Value::String(unit)), Some(Value::Integer(times)), 2) =
@@ -236,8 +239,11 @@ fn bytes(value: &Value) -> Result<Vec<u8>, String> {
                 .parse()
                 .map_err(|_| format!("{times:?} is no count"))?;
             match unit.len().checked_mul(times) {
-                Some(total) if total <= REPEATED => Ok(unit.repeat(times)),
-                total => Err(format!("{total:?} bytes pass the budget of {REPEATED}")),
+                Some(total) if total <= REPEATED.min(budget) => Ok(unit.repeat(times)),
+                total => Err(format!(
+                    "{total:?} bytes pass the budget of {}",
+                    REPEATED.min(budget)
+                )),
             }
         }
         other => Err(format!("{other:?} gives bytes")),
@@ -306,6 +312,7 @@ fn tree_entries(tree: &Value) -> Result<Vec<Entry>, String> {
         return Err(format!("{tree:?} is no tree"));
     };
     let mut entries: Vec<Entry> = Vec::new();
+    let mut total = 0usize;
     for entry in tree {
         let Value::Array(fields) = entry else {
             return Err(format!("{entry:?} is no entry"));
@@ -347,7 +354,11 @@ fn tree_entries(tree: &Value) -> Result<Vec<Entry>, String> {
         };
         let kind = match (kind.to_str(), null(held), null(data)) {
             (Some("dir"), false, true) => Kind::Dir(mode(held)?),
-            (Some("file"), false, false) => Kind::File(mode(held)?, bytes(data)?),
+            (Some("file"), false, false) => {
+                let data = bytes(data, TREE_BYTES - total)?;
+                total += data.len();
+                Kind::File(mode(held)?, data)
+            }
             (Some("link"), true, false) => {
                 let target = name(data)?;
                 let bytes = target.as_os_str().as_bytes();
@@ -368,18 +379,6 @@ fn tree_entries(tree: &Value) -> Result<Vec<Entry>, String> {
             return Err(format!("{} binds where an entry s stands", path.display()));
         }
         entries.push(Entry { name: path, kind });
-    }
-    let total = entries
-        .iter()
-        .map(|entry| match &entry.kind {
-            Kind::File(_, bytes) => bytes.len(),
-            _ => 0,
-        })
-        .fold(0usize, usize::saturating_add);
-    if total > TREE_BYTES {
-        return Err(format!(
-            "the tree's files hold {total} bytes, past {TREE_BYTES}"
-        ));
     }
     Ok(entries)
 }
@@ -654,6 +653,7 @@ fn the_document_holds_the_rows_of_the_five_functions_and_no_other() {
             "a root spelled with a trailing /. over a directory that may be neither listed nor searched",
             "a root spelled with a trailing /. over an empty directory that may be listed and not searched",
             "a FIFO that may not be read",
+            "a file under a directory named outside UTF-8",
         ]
     );
     let own: Vec<(&str, &str)> = ROWS

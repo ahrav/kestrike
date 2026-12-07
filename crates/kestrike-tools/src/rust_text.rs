@@ -258,8 +258,8 @@ impl std::error::Error for NotUtf8 {}
 /// Why [`utf8_text`] or [`source_text`] gives no text.
 #[derive(Debug)]
 pub enum Unreadable {
-    /// An open, read or close failed with an operating-system error, or with the standard library's
-    /// `InvalidInput`, which has no errno, for a path that holds a NUL byte.
+    /// An open, a read or the close failed. The error is the operating system's, or one with no errno,
+    /// as the standard library's `InvalidInput` for a path that holds a NUL byte.
     Io(PathError),
     NotUtf8(NotUtf8),
 }
