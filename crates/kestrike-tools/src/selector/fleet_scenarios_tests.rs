@@ -471,6 +471,8 @@ fn a_hostile_run_ends_under_its_entry_s_profile_in_its_credit() {
             "a hostile entry that is null",
             "a hostile entry under another profile and without its credit",
             "a hostile entry whose profile is a number",
+            "a hostile entry under another profile and without its situations",
+            "a hostile run with a wrong credit and a wrong count",
             "an undeclared hostile run that reaches short of its count",
         ],
         ", not its required outcome",
