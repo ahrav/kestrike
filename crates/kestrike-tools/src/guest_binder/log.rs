@@ -1,0 +1,34 @@
+//! Only flushed console text reaches the consumer. Truncation remains observable even when a later
+//! operation fails.
+
+use std::io::{self, Read, Write};
+
+use super::decoding::decode_console;
+
+/// Writes up to `limit` characters to the open log and delivers each nonempty kept part, including
+/// any line feed, after its flush. Reads continue at the limit. Returns whether any piece was cut
+/// and the result of draining the stream.
+pub fn log_console(
+    input: impl Read,
+    mut log: impl Write,
+    mut limit: usize,
+    mut kept: impl FnMut(&str),
+) -> (bool, io::Result<()>) {
+    let mut truncated = false;
+    let result = decode_console(input, |piece| {
+        let end = piece
+            .char_indices()
+            .nth(limit)
+            .map_or(piece.len(), |(i, _)| i);
+        truncated |= end < piece.len();
+        if end != 0 {
+            let part = &piece[..end];
+            log.write_all(part.as_bytes())?;
+            log.flush()?;
+            limit -= part.chars().count();
+            kept(part);
+        }
+        Ok(())
+    });
+    (truncated, result)
+}

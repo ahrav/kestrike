@@ -9,8 +9,10 @@
 
 mod check;
 mod console;
+mod decoding;
 mod inputs;
 mod inventory;
+mod log;
 mod outcome;
 mod record;
 mod run;
@@ -20,6 +22,8 @@ mod witnesses;
 mod check_tests;
 #[cfg(test)]
 mod console_tests;
+#[cfg(test)]
+mod decoding_tests;
 #[cfg(test)]
 mod record_recorded_tests;
 #[cfg(test)]
@@ -33,8 +37,10 @@ pub use console::{
     console_exit, console_lines, console_ready, console_reports, console_summary, exit_code,
     exit_value, kind, line_report, overflowed, passing_summary, ready_facts, summary_line,
 };
+pub use decoding::decode_console;
 pub use inputs::{Accel, Args, BOUNDS, INSTANCE, MODEL, PCI, TEST, VOLUME, guest_argv};
 pub use inventory::{Fault, namespace_ids};
+pub use log::log_console;
 pub use outcome::{Ended, OUTCOMES, Outcome, RunFault, Stop};
 pub use record::{Input, Record};
 pub use run::{Environment, Finished, Run, remove_tree, wall_seconds};
