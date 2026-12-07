@@ -1,9 +1,12 @@
 #define WANT 1
 #define ALIGN 8
-#define LATER 0x10UL
 #define x10UL 4
+#define LATER 0x10UL
+#define NOTPRAGMA 5
+#pragmatic NOTPRAGMA
 #  pragma pack(ALIGN)
-#pragmatic LATER
 #define DEEP LATER
 #pragma DEEP
-#pragma x10UL
+#define FS 6
+#pragma FS
+#define UNUSED 7

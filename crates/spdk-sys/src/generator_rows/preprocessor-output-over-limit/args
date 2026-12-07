@@ -4,4 +4,4 @@ kept.h
 ^(WANT)$
 sh
 -c
-cat >/dev/null; printf '"WANT" 1\n'; i=0; while [ $i -lt 100 ]; do printf '    \n'; i=$((i+1)); done
+cat >/dev/null; printf '"WANT" 1\n%200s\n' ''

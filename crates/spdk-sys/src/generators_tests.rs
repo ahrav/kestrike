@@ -78,7 +78,7 @@ fn want_stderr(row: &Path, program: &str) -> String {
 
 /// Runs the row's program on copies of the row's inputs in a new directory, with each relative
 /// file argument under it, and returns each way its result differs from the row's.
-fn row_problems(row: &Path) -> Vec<String> {
+fn row_problems(row: &Path, binary: Option<&Path>) -> Vec<String> {
     let args = String::from_utf8(fs::read(row.join("args")).unwrap()).unwrap();
     let mut args = args.lines();
     let program = args.next().unwrap();
@@ -90,24 +90,54 @@ fn row_problems(row: &Path) -> Vec<String> {
             fs::copy(entry.path(), dir.join(entry.file_name())).unwrap();
         }
     }
-    let paths = if program == "macro_closure" { 2 } else { 3 };
-    let args: Vec<OsString> = args
-        .enumerate()
-        .map(|(at, arg)| match at < paths && !arg.starts_with('/') {
-            true => dir.join(arg).into_os_string(),
-            false => arg.into(),
-        })
-        .collect();
-    let limit = row_file(row, "limit").map_or(LIMIT, |limit| {
-        String::from_utf8(limit).unwrap().trim().parse().unwrap()
-    });
-    let (code, stderr) = started(program, &args, limit);
-    let stderr = stderr.replace(&format!("{}/", dir.display()), "");
+    let limit = row_file(row, "limit").map(|limit| String::from_utf8(limit).unwrap());
+    let (code, stdout, stderr) = match binary {
+        None => {
+            let paths = if program == "macro_closure" { 2 } else { 3 };
+            let args: Vec<OsString> = args
+                .enumerate()
+                .map(|(at, arg)| match at < paths && !arg.starts_with('/') {
+                    true => dir.join(arg).into_os_string(),
+                    false => arg.into(),
+                })
+                .collect();
+            let limit = limit.map_or(LIMIT, |limit| limit.trim().parse().unwrap());
+            let (code, stderr) = started(program, &args, limit);
+            let stderr = stderr.replace(&format!("{}/", dir.display()), "");
+            (Some(i32::from(code)), Vec::new(), stderr)
+        }
+        Some(binary) => {
+            assert!(
+                limit.is_none(),
+                "{}: a binary takes no bound",
+                row.display()
+            );
+            let env =
+                row_file(row, "env").map_or(String::new(), |env| String::from_utf8(env).unwrap());
+            let ran = Command::new(binary)
+                .current_dir(&dir)
+                .args(args)
+                .envs(env.lines().map(|line| line.split_once('=').unwrap()))
+                .output()
+                .unwrap();
+            (
+                ran.status.code(),
+                ran.stdout,
+                String::from_utf8(ran.stderr).unwrap(),
+            )
+        }
+    };
     let mut problems = Vec::new();
-    let exit = String::from_utf8(expected(row, "exit").unwrap()).unwrap();
-    if format!("{code}\n") != exit {
+    if !stdout.is_empty() {
         problems.push(format!(
-            "exit {code}, where the row records {}",
+            "standard output {:?}",
+            String::from_utf8_lossy(&stdout)
+        ));
+    }
+    let exit = String::from_utf8(expected(row, "exit").unwrap()).unwrap();
+    if code.map(|code| format!("{code}\n")).as_deref() != Some(exit.as_str()) {
+        problems.push(format!(
+            "exit {code:?}, where the row records {}",
             exit.trim()
         ));
     }
@@ -131,15 +161,21 @@ fn row_problems(row: &Path) -> Vec<String> {
         problems.push(format!(
             "left {listed:?}, where the row records {want_left:?}"
         ));
+        fs::remove_dir_all(&dir).unwrap();
+        return problems;
     }
-    let outputs = match row.join("program/left").exists() {
-        true => row.join("program/out"),
-        false => row.join("out"),
-    };
-    for name in want_left.lines() {
-        let want = fs::read(outputs.join(name)).or_else(|_| fs::read(inputs.join(name)));
-        if fs::read(dir.join(name)).ok() != want.ok() {
-            problems.push(format!("{name} holds other bytes than the row records"));
+    let script_out = !row.join("program/left").exists();
+    for name in &left {
+        let recorded = [
+            Some(row.join("program/out").join(name)),
+            script_out.then(|| row.join("out").join(name)),
+            Some(inputs.join(name)),
+        ];
+        let recorded = recorded.into_iter().flatten().find(|path| path.exists());
+        let want = recorded.map(fs::read);
+        match (fs::read(dir.join(name)), want) {
+            (Ok(bytes), Some(Ok(want))) if bytes == want => {}
+            _ => problems.push(format!("{name:?} holds other bytes than the row records")),
         }
     }
     fs::remove_dir_all(&dir).unwrap();
@@ -156,13 +192,13 @@ fn every_recorded_row_of_both_scripts_holds_for_its_program() {
         .filter(|path| path.is_dir())
         .collect();
     rows.sort();
-    assert_eq!(rows.len(), 78);
+    assert_eq!(rows.len(), 104);
     let mut problems = Vec::new();
     for row in &rows {
         if row.join("program").exists() && !row.join("program/difference").is_file() {
             problems.push(format!("{}: program/ names no difference", row.display()));
         }
-        for problem in row_problems(row) {
+        for problem in row_problems(row, None) {
             problems.push(format!("{}: {problem}", row.display()));
         }
     }
@@ -264,6 +300,45 @@ fn the_reader_takes_utf8_up_to_its_bound_and_reads_each_carriage_return_as_a_lin
 }
 
 #[test]
+fn a_pattern_argument_that_is_not_utf8_is_one_line_and_exit_1_in_both_programs() {
+    let pattern = OsStr::from_bytes(b"^(WANT|\xff)$").to_os_string();
+    let dir = scratch("pattern-bytes");
+    fs::write(dir.join("all.h"), "#define WANT 1\n").unwrap();
+    let file = |name: &str| dir.join(name).into_os_string();
+    let closure = [file("all.h"), file("kept.h"), pattern.clone(), "cc".into()];
+    let layout = [file("all.h"), file("c"), file("rust"), pattern];
+    assert_eq!(
+        started("macro_closure", &closure, LIMIT),
+        (
+            1,
+            "macro_closure: the allowlist pattern is not UTF-8\n".to_string()
+        )
+    );
+    assert_eq!(
+        started("layout_table", &layout, LIMIT),
+        (
+            1,
+            "layout_table: the enum pattern is not UTF-8\n".to_string()
+        )
+    );
+    let left: Vec<OsString> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(left, ["all.h"]);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_long_name_against_deeply_nested_groups_is_answered_from_the_reachable_positions() {
+    let nested = |inner: &str| format!("{}{inner}{}", "(".repeat(128), ")".repeat(128));
+    let name = "x".repeat(4 << 20);
+    assert!(!Pattern::compile(&nested("WANT")).unwrap().full_match(&name));
+    assert!(Pattern::compile(&nested("x.*")).unwrap().full_match(&name));
+    assert!(!Pattern::compile(&nested("x.*y")).unwrap().full_match(&name));
+}
+
+#[test]
 fn white_space_is_the_29_characters_python_s_str_isspace_takes() {
     let spaces: Vec<u32> = (0..=0x10ffff)
         .filter_map(char::from_u32)
@@ -299,7 +374,11 @@ fn layout_at(
     let args: Vec<OsString> = files.into_iter().chain([enums.into()]).collect();
     let mut stderr = Vec::new();
     let code = layout_generator::run(&args, &mut stderr);
-    let read = |name: &str| fs::read_to_string(dir.join(name)).ok();
+    let read = |name: &str| match fs::read_to_string(dir.join(name)) {
+        Ok(table) => Some(table),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => panic!("cannot read {name}: {error}"),
+    };
     let result = (
         code,
         String::from_utf8(stderr).unwrap(),
@@ -528,13 +607,22 @@ fn the_c_table_stays_where_the_rust_table_cannot_be_written() {
     assert_eq!((code, c, rust), (1, None, None));
 }
 
-fn regenerate_pattern(variable: &str) -> String {
+fn regenerate_pattern(variable: &str, wrapped: &str) -> String {
     let script = fs::read_to_string(crate_dir().join("regenerate.sh")).unwrap();
+    assert!(script.contains(wrapped), "regenerate.sh holds no {wrapped}");
     let (first, more) = (format!("{variable}='"), format!("{variable}+='"));
+    let assigns = |line: &&str| {
+        line.strip_prefix(variable)
+            .is_some_and(|rest| rest.starts_with('=') || rest.starts_with("+="))
+    };
     let parts: String = script
         .lines()
-        .filter_map(|line| line.strip_prefix(&first).or(line.strip_prefix(&more)))
-        .map(|part| part.strip_suffix('\'').unwrap())
+        .filter(assigns)
+        .map(|line| {
+            let part = line.strip_prefix(&first).or(line.strip_prefix(&more));
+            let part = part.and_then(|part| part.strip_suffix('\''));
+            part.unwrap_or_else(|| panic!("the case reads no line of the form {line}"))
+        })
         .collect();
     assert!(!parts.is_empty(), "regenerate.sh composes no {variable}");
     format!("^({parts})$")
@@ -542,15 +630,22 @@ fn regenerate_pattern(variable: &str) -> String {
 
 #[test]
 fn both_patterns_regenerate_sh_composes_compile_and_match_a_name_of_their_lists() {
-    for (variable, name, other) in [
-        ("vars", "RTE_ETH_RX_OFFLOAD_CHECKSUM", "RTE_ETH_RX_OFFLOAD"),
+    let enums = "\"$out/layout_table.rs\" \"^($enums)$\"\n";
+    for (variable, wrapped, name, other) in [
+        (
+            "vars",
+            "\nvars_re=\"^($vars)$\"\n",
+            "RTE_ETH_RX_OFFLOAD_CHECKSUM",
+            "RTE_ETH_RX_OFFLOAD",
+        ),
         (
             "enums",
+            enums,
             "spdk_nvme_reservation_type",
             "spdk_nvme_reservation_types",
         ),
     ] {
-        let pattern = Pattern::compile(&regenerate_pattern(variable)).unwrap();
+        let pattern = Pattern::compile(&regenerate_pattern(variable, wrapped)).unwrap();
         assert!(pattern.full_match(name), "{variable} on {name}");
         assert!(!pattern.full_match(other), "{variable} on {other}");
     }
@@ -563,7 +658,7 @@ fn every_committed_output_s_tables_are_the_program_s_tables_of_its_bindings() {
     for output in fs::read_dir(outputs).unwrap() {
         let output = output.unwrap().path();
         let bindings = fs::read_to_string(output.join("bindings.rs")).unwrap();
-        let enums = regenerate_pattern("enums");
+        let enums = regenerate_pattern("enums", "\"^($enums)$\"\n");
         let (code, stderr, c, rust) = layout_at(&bindings, &enums, "layout.inc", "table");
         assert_eq!((code, stderr.as_str()), (0, ""), "{}", output.display());
         let committed = fs::read_to_string(output.join("layout.inc")).unwrap();
@@ -591,10 +686,19 @@ fn every_committed_output_s_tables_are_the_program_s_tables_of_its_bindings() {
 fn both_programs_compile_as_regenerate_sh_compiles_them_and_hold_a_recorded_row_of_each_exit() {
     let dir = scratch("compiled");
     for (stem, rows) in [
-        ("macro_closure", ["case-empty-allowlist", "case-kept"]),
-        ("layout_table", ["layout-cycle", "layout-rules"]),
+        (
+            "macro_closure",
+            &["case-empty-allowlist", "case-kept", "locale-latin-1"][..],
+        ),
+        ("layout_table", &["layout-cycle", "layout-rules"][..]),
     ] {
         let binary = dir.join(stem);
+        let script = fs::read_to_string(crate_dir().join("regenerate.sh")).unwrap();
+        let line = format!("\nrustc --edition 2024 -o \"$work/{stem}\" native/{stem}.rs\n");
+        assert!(
+            script.contains(&line),
+            "regenerate.sh compiles {stem} otherwise"
+        );
         let built = Command::new(env!("SPDK_SYS_RUSTC"))
             .current_dir(crate_dir())
             .args(["--edition", "2024", "-o"])
@@ -609,39 +713,82 @@ fn both_programs_compile_as_regenerate_sh_compiles_them_and_hold_a_recorded_row_
         );
         for row in rows {
             let row = rows_dir().join(row);
-            let run = scratch("compiled-run");
-            for entry in fs::read_dir(row.join("in")).unwrap() {
-                let entry = entry.unwrap();
-                fs::copy(entry.path(), run.join(entry.file_name())).unwrap();
-            }
-            let args = fs::read_to_string(row.join("args")).unwrap();
-            let ran = Command::new(&binary)
-                .current_dir(&run)
-                .args(args.lines().skip(1))
-                .output()
-                .unwrap();
-            let exit = fs::read_to_string(row.join("exit")).unwrap();
-            let stderr = String::from_utf8(ran.stderr).unwrap();
-            assert_eq!(
-                (ran.status.code(), ran.stdout, stderr),
-                (exit.trim().parse().ok(), vec![], want_stderr(&row, stem)),
-                "{}",
-                row.display()
-            );
-            let left = fs::read_to_string(row.join("left")).unwrap();
-            for name in left.lines() {
-                let want = fs::read(row.join("out").join(name));
-                let want = want
-                    .or_else(|_| fs::read(row.join("in").join(name)))
-                    .unwrap();
-                assert!(
-                    fs::read(run.join(name)).unwrap() == want,
-                    "{}: {name}",
-                    row.display()
-                );
-            }
-            fs::remove_dir_all(&run).unwrap();
+            let problems = row_problems(&row, Some(&binary));
+            assert!(problems.is_empty(), "{}: {problems:#?}", row.display());
         }
     }
+    let layout = dir.join("layout_table");
+    let run = |ahead: &str, c: &str, rust: &str| {
+        let run = scratch("compiled-state");
+        fs::copy(
+            rows_dir().join("layout-rules/in/bindings"),
+            run.join("bindings"),
+        )
+        .unwrap();
+        let ran = Command::new("sh")
+            .current_dir(&run)
+            .args([
+                "-c",
+                &format!("{ahead}; exec \"$0\" bindings {c} {rust} '^(color|shade_.*)$'"),
+            ])
+            .arg(&layout)
+            .output()
+            .unwrap();
+        let size = |name: &str| fs::metadata(run.join(name)).map(|file| file.len()).ok();
+        let result = (
+            ran.status.code(),
+            String::from_utf8(ran.stderr).unwrap(),
+            size("c"),
+            size("rust"),
+        );
+        fs::remove_dir_all(&run).unwrap();
+        result
+    };
+    let full = fs::metadata(rows_dir().join("layout-rules/out/layout.inc"))
+        .unwrap()
+        .len();
+    let too_large = "layout_table: cannot write the layout tables: File too large (os error 27)\n";
+    let (code, stderr, c, rust) = run("trap '' XFSZ; ulimit -f 1", "c", "rust");
+    assert_eq!((code, stderr.as_str(), rust), (Some(1), too_large, None));
+    assert!(
+        c.is_some_and(|len| len > 0 && len < full),
+        "{c:?} of {full}"
+    );
+    let (code, stderr, _, rust) = run("trap '' XFSZ; ulimit -f 1", "/dev/null", "rust");
+    assert_eq!((code, stderr.as_str()), (Some(1), too_large));
+    assert!(rust.is_some_and(|len| len > 0 && len < full), "{rust:?}");
+    let (code, stderr, c, rust) = run("ulimit -f 1", "c", "rust");
+    assert_eq!((code, stderr.as_str(), rust), (None, "", None));
+    assert!(
+        c.is_some_and(|len| len > 0 && len < full),
+        "{c:?} of {full}"
+    );
+    let (code, stderr, c, rust) = run("true", "c", "rust");
+    assert_eq!((code, stderr.as_str(), c), (Some(0), "", Some(full)));
+    assert!(rust.is_some_and(|len| len > full), "{rust:?}");
+    let run = scratch("compiled-state");
+    fs::write(run.join("all.h"), "#define WANT 1\n").unwrap();
+    let closure = |ahead: &str| {
+        let ran = Command::new("sh")
+            .current_dir(&run)
+            .args([
+                "-c",
+                &format!("{ahead}; exec \"$0\" all.h kept.h '^(WANT)$' cc -E -P -w -x c -"),
+            ])
+            .arg(dir.join("macro_closure"))
+            .output()
+            .unwrap();
+        let kept = fs::remove_file(run.join("kept.h")).is_ok();
+        (
+            ran.status.code(),
+            String::from_utf8(ran.stderr).unwrap(),
+            kept,
+        )
+    };
+    let lost =
+        "macro_closure: cannot wait for the preprocessor: No child processes (os error 10)\n";
+    assert_eq!(closure("trap '' CHLD"), (Some(1), lost.to_string(), false));
+    assert_eq!(closure("true"), (Some(0), String::new(), true));
+    fs::remove_dir_all(&run).unwrap();
     fs::remove_dir_all(&dir).unwrap();
 }

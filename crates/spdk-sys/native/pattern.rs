@@ -1,10 +1,10 @@
 /// The most bytes [`read_text`] takes from one source.
 pub const LIMIT: u64 = 256 << 20;
 
-/// The count of nested groups at which [`Pattern::compile`] refuses a pattern: the first depth at
-/// which `re.compile` under Python 3.9's default recursion limit of 1,000 frames ends in a
-/// `RecursionError`.
-const GROUPS: usize = 496;
+/// The most nested groups [`Pattern::compile`] reads. `re.compile` under Python 3.9's default
+/// recursion limit of 1,000 frames ends in a `RecursionError` at 495 or 496 nested groups, by
+/// the pattern's shape, so 128 keeps every compiled pattern below that depth.
+const GROUPS: usize = 128;
 
 enum Node {
     Char(char),
@@ -40,8 +40,10 @@ impl Pattern {
             let group = open.last_mut().expect("the outermost group stays open");
             let branch = group.last_mut().expect("a group holds a branch");
             match c {
-                '(' if depth >= GROUPS => {
-                    return Err(refused(&std::format!("groups that nest {GROUPS} deep"), at));
+                // `depth` counts the outermost branches as 1, so `depth - 1` groups are open.
+                '(' if depth > GROUPS => {
+                    let what = std::format!("groups that nest deeper than {GROUPS}");
+                    return Err(refused(&what, at));
                 }
                 '(' => open.push(std::vec![std::vec::Vec::new()]),
                 ')' if depth > 1 => {
@@ -73,57 +75,56 @@ impl Pattern {
 
     pub fn full_match(&self, name: &str) -> bool {
         let text: std::vec::Vec<char> = name.chars().collect();
-        let mut starts = std::vec![false; text.len() + 1];
-        starts[0] = true;
-        branches_end(&self.branches, &text, &starts)[text.len()]
+        branches_end(&self.branches, &text, &[0]).last() == Some(&text.len())
     }
 }
 
-/// Marks each position of `text` where one of `branches` ends, from a start that `at` marks.
+/// Returns, sorted and without repeats, each position of `text` where one of `branches` ends
+/// when it starts at a position of `at`, which is sorted the same way.
 fn branches_end(
     branches: &[std::vec::Vec<Node>],
     text: &[char],
-    at: &[bool],
-) -> std::vec::Vec<bool> {
-    let mut ends = std::vec![false; at.len()];
+    at: &[usize],
+) -> std::vec::Vec<usize> {
+    let mut ends = std::vec::Vec::new();
     for branch in branches {
         let mut reached = at.to_vec();
         for node in branch {
+            if reached.is_empty() {
+                break;
+            }
             reached = node_end(node, text, &reached);
         }
-        for (end, reached) in ends.iter_mut().zip(reached) {
-            *end |= reached;
-        }
+        ends.extend(reached);
     }
+    ends.sort_unstable();
+    ends.dedup();
     ends
 }
 
-fn node_end(node: &Node, text: &[char], at: &[bool]) -> std::vec::Vec<bool> {
-    let mut next = std::vec![false; at.len()];
+fn node_end(node: &Node, text: &[char], at: &[usize]) -> std::vec::Vec<usize> {
+    let step = |accepts: &dyn Fn(char) -> bool| {
+        let taken = at
+            .iter()
+            .filter(|&&i| text.get(i).is_some_and(|&c| accepts(c)));
+        taken.map(|i| i + 1).collect()
+    };
     match node {
-        Node::Char(c) => {
-            for (i, &ch) in text.iter().enumerate() {
-                next[i + 1] = at[i] && ch == *c;
-            }
-        }
-        Node::Any => {
-            for (i, &ch) in text.iter().enumerate() {
-                next[i + 1] = at[i] && ch != '\n';
-            }
-        }
+        Node::Char(c) => step(&|ch| ch == *c),
+        Node::Any => step(&|ch| ch != '\n'),
         Node::AnyRun => {
-            let mut running = false;
-            for (i, slot) in next.iter_mut().enumerate() {
-                running |= at[i];
-                *slot = running;
-                if text.get(i) == Some(&'\n') {
-                    running = false;
+            let mut next = std::vec::Vec::new();
+            for &start in at {
+                if next.last().is_some_and(|&last| last >= start) {
+                    continue;
                 }
+                let run = text[start..].iter().take_while(|&&ch| ch != '\n').count();
+                next.extend(start..=start + run);
             }
+            next
         }
-        Node::Group(branches) => next = branches_end(branches, text, at),
+        Node::Group(branches) => branches_end(branches, text, at),
     }
-    next
 }
 
 pub fn word_len(text: &str) -> usize {
@@ -172,11 +173,18 @@ pub fn read_text(
     Ok(text.replace("\r\n", "\n").replace('\r', "\n"))
 }
 
-/// Creates or truncates `path`, writes `bytes`, then calls `sync_all` if the file is regular and
-/// returns its error as the write's; the file closes afterward on drop.
-pub fn written(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut file = std::fs::File::create(path)?;
-    std::io::Write::write_all(&mut file, bytes)?;
+/// Creates or truncates `path` and runs `write` on a buffered writer of the file, then flushes
+/// the buffer and calls `sync_all` if the file is regular. `written` propagates the first error.
+/// Dropping the file closes it on both success and error.
+pub fn written(
+    path: &std::path::Path,
+    write: impl FnOnce(&mut std::io::BufWriter<std::fs::File>) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let mut out = std::io::BufWriter::new(std::fs::File::create(path)?);
+    write(&mut out)?;
+    let file = out
+        .into_inner()
+        .map_err(std::io::IntoInnerError::into_error)?;
     if file.metadata()?.is_file() {
         file.sync_all()?;
     }

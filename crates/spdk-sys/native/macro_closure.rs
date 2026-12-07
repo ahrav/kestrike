@@ -17,8 +17,10 @@
 //! a kept definition that names `__COUNTER__`, since its expansion consumes counter state that
 //! the kept definitions cannot replay.
 //!
-//! Exit 0 writes nothing to either stream. Each refusal is one line on standard error and
-//! exit 1; a refusal ahead of the write leaves the output path as it stood.
+//! Exit 0 writes nothing to either stream. Each refusal is one message on standard error,
+//! opened by `macro_closure: `, and exit 1; the message of a failed preprocessor ends with the
+//! last 2,000 characters of the preprocessor's standard error, line feeds included. A refusal
+//! ahead of the write leaves the output path as it stood.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -149,8 +151,10 @@ fn closure(args: &[OsString], limit: u64) -> Result<(), String> {
              all definitions: {only_full}"
         ));
     }
-    written(output.as_ref(), kept_lines.join("\n").as_bytes())
-        .map_err(|error| format!("cannot write {}: {error}", shown(output)))
+    written(output.as_ref(), |out| {
+        out.write_all(kept_lines.join("\n").as_bytes())
+    })
+    .map_err(|error| format!("cannot write {}: {error}", shown(output)))
 }
 
 fn expansions<'a>(
