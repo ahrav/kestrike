@@ -467,7 +467,10 @@ fn a_child_keeps_its_number_until_the_wait_behind_the_default_disposition() {
     let ended = |last: Option<char>| {
         let exits = ["-c", "exit 3"];
         let quiet = super::binding::spawn_quiet();
-        let mut child = std::process::Command::new("/bin/sh").args(exits).spawn();
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(exits)
+            .stdout(Stdio::null())
+            .spawn();
         drop(quiet);
         let child = child.as_mut().unwrap();
         let began = Instant::now();
@@ -482,6 +485,160 @@ fn a_child_keeps_its_number_until_the_wait_behind_the_default_disposition() {
     assert_eq!(children_awaited(), Ok(()));
     assert!(!ignored(libc::SIGCHLD));
     assert_eq!(ended(Some('Z')).ok(), Some(Some(3)));
+}
+
+/// `unset_outputs` reports sorted, 1-based line numbers for `.status()` and `.spawn()` calls whose own method
+/// chain sets no `.stdout(..)`, and for each `Command::status` or `Command::spawn` path call.
+fn unset_outputs(text: &str) -> Vec<usize> {
+    let tokens = crate::oracle::guard_tests::tokens(text);
+    let line = |token: &str| {
+        let at = (token.as_ptr() as usize).saturating_sub(text.as_ptr() as usize);
+        text[..at.min(text.len())].matches('\n').count() + 1
+    };
+    let mut unset = Vec::new();
+    for (at, start) in tokens.iter().enumerate() {
+        if at == 0 || !matches!(*start, "status" | "spawn") || tokens.get(at + 1) != Some(&"(") {
+            continue;
+        }
+        let set = match tokens[at - 1] {
+            "." if tokens.get(at + 2) == Some(&")") => chain_sets_stdout(&tokens[..at - 1]),
+            "::" if at >= 2 && tokens[at - 2] == "Command" => false,
+            _ => continue,
+        };
+        if !set {
+            unset.push(line(start));
+        }
+    }
+    unset.sort_unstable();
+    unset
+}
+
+fn chain_sets_stdout(before: &[&str]) -> bool {
+    let mut end = before.len();
+    loop {
+        while end > 0 && before[end - 1] == "?" {
+            end -= 1;
+        }
+        if end == 0 || before[end - 1] != ")" {
+            return false;
+        }
+        let mut depth = 0_usize;
+        let mut open = None;
+        for at in (0..end).rev() {
+            match before[at] {
+                ")" => depth += 1,
+                "(" => {
+                    depth -= 1;
+                    if depth == 0 {
+                        open = Some(at);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        match open {
+            Some(open) if open >= 2 && before[open - 2] == "." => {
+                if before[open - 1] == "stdout" {
+                    return true;
+                }
+                end = open - 2;
+            }
+            _ => return false,
+        }
+    }
+}
+
+#[test]
+fn every_process_start_of_the_cell_s_test_files_sets_its_standard_output() {
+    let cell = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/storage/device/spdk/hardware_tests/cell");
+    let mut tree = Vec::new();
+    crate::oracle::guard_tests::sources(&cell, &cell, &mut tree);
+    let tests: Vec<_> = (tree.iter())
+        .filter(|(path, _)| path.ends_with("_tests.rs"))
+        .collect();
+    assert!(tests.len() > 20, "{}", tests.len());
+    let unset: Vec<(&str, Vec<usize>)> = (tests.iter())
+        .map(|(path, text)| (path.as_str(), unset_outputs(text)))
+        .filter(|(_, lines)| !lines.is_empty())
+        .collect();
+    assert_eq!(unset, Vec::new());
+    let inherited = concat!(
+        "fn an_exit_2_of_each_entry() {\n",
+        "    let entry = |case: &str| {\n",
+        "        let mut entry = std::process::Command::new(std::env::current_exe().unwrap());\n",
+        "        entry.stdin(std::process::Stdio::null());\n",
+        "        entry\n",
+        "    };\n",
+        "    let full = std::fs::OpenOptions::new().write(true).open(\"/dev/full\");\n",
+        "    let unwritten = entry(\"measure\").stderr(full.unwrap()).status().unwrap();\n",
+        "}\n",
+        "fn spawned() {\n",
+        "    let child = std::process::Command::new(\"true\").spawn();\n",
+        "}\n",
+    );
+    assert_eq!(
+        unset_outputs(inherited),
+        [8, 11],
+        "an inherited standard output"
+    );
+    let set = inherited
+        .replace(
+            ".stderr(full.unwrap()).status()",
+            ".stderr(full.unwrap()).stdout(Stdio::null()).status()",
+        )
+        .replace(
+            "\"true\").spawn()",
+            "\"true\").stdout(Stdio::null()).spawn()",
+        );
+    assert_eq!(
+        unset_outputs(&set),
+        Vec::<usize>::new(),
+        "a null standard output"
+    );
+    let quoted =
+        "fn case() {\n    let text = \"a.spawn()\";\n    // b.status()\n    let c = '\"';\n}\n";
+    assert_eq!(
+        unset_outputs(quoted),
+        Vec::<usize>::new(),
+        "literals and comments"
+    );
+    let two = concat!(
+        "fn two() {\n",
+        "    let set = Command::new(\"true\").stdout(Stdio::null()).spawn();\n",
+        "    let unset = Command::new(\"true\").spawn();\n",
+        "    let mut command = Command::new(\"true\");\n",
+        "    command.stdout(Stdio::null());\n",
+        "    let named = command.status();\n",
+        "    let other = second.status();\n",
+        "    let suffixed = mand.status();\n",
+        "}\n",
+    );
+    assert_eq!(unset_outputs(two), [3, 6, 7, 8], "starts of one function");
+    let masked = "fn case() {\n    let a = r##\"x.spawn()\"#\"##;\n    /* b.status()\n */ let c = br\"d.spawn()\";\n}\n";
+    assert_eq!(
+        unset_outputs(masked),
+        Vec::<usize>::new(),
+        "raw strings and block comments"
+    );
+    let unseen = concat!(
+        "fn unseen() {\n",
+        "    let mut command = Command::new(\"true\");\n",
+        "    if quiet { command.stdout(Stdio::null()); }\n",
+        "    let branched = command.status();\n",
+        "    let (a, b) = (Command::new(\"x\").stdout(Stdio::null()).spawn(), Command::new(\"y\").spawn());\n",
+        "    let qualified = Command::spawn(&mut command);\n",
+        "    let spaced = Command::new(\"z\") . spawn ( );\n",
+        "    /* a /* nested */ c.spawn() */ let d = '\"'; let e = Command::new(\"w\")./* x */status();\n",
+        "    let f = Command::new(\"v\").stdout(Stdio::null())?.spawn();\n",
+        "}\n",
+    );
+    assert_eq!(
+        unset_outputs(unseen),
+        [4, 5, 6, 7, 8],
+        "a branch, a second command of a statement, a path call, spaced and commented calls"
+    );
 }
 
 fn unnamed_stage(scratch: &Scratch) -> Option<std::fs::File> {
@@ -1022,6 +1179,7 @@ fn the_wait_for_a_result_and_a_child_s_pause_each_last_their_bound() {
     let spawned = Command::new("/bin/sh")
         .args(["-c", ":"])
         .stdin(Stdio::null())
+        .stdout(Stdio::null())
         .spawn();
     drop(quiet);
     let mut child = spawned.unwrap();
@@ -1097,9 +1255,9 @@ fn a_tool_s_output_is_staged_while_the_command_s_thread_reads_its_clock() {
     };
     let child = || {
         let mut command = Command::new("/bin/sh");
-        command.args(["-c", &body]).stdin(Stdio::null()).stdout(out);
+        command.args(["-c", &body]).stdin(Stdio::null());
         let quiet = super::binding::spawn_quiet();
-        let spawned = command.spawn();
+        let spawned = command.stdout(out).spawn();
         drop(quiet);
         drop(command);
         spawned.map_err(|error| format!("{:?}", error.kind()))
