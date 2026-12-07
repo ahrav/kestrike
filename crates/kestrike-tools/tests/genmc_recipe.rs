@@ -1,22 +1,26 @@
 //! Each case starts `bash` on `verification/genmc/provision.sh` over stand-ins in a scratch
 //! directory of its own, with only the environment variables the case supplies, and reads what
 //! the stand-ins recorded. The recipe's `PATH` is the case's `bin/` alone: it holds the stand-ins
-//! and links to the host's `bash`, `dirname`, `mkdir`, `rm`, `env` and `grep`. The shell reports
-//! the command name and returns status 127 when a command lookup in that `PATH` finds no match.
+//! and links to the host's `bash`, `dirname`, `mkdir`, `rm`, `env` and `grep`. A start of a command
+//! that `PATH` lacks prints the command's name and has status 127; the recipe's `command -v` probe of
+//! a missing prerequisite prints nothing and has status 1.
 
 #![cfg(target_os = "linux")]
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder};
+use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, symlink};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::Duration;
 
-use crate::pre_push_checks::push::{fresh, top, which};
+use crate::pre_push_checks::push::{fresh, top};
+use crate::process_support::marker;
 use crate::restart::{bounded, executable};
-use crate::scratch_support::scratch_root;
+use crate::scratch_support::{executable_on, scratch_root};
 
 /// Each start of the recipe has a 60-second monotonic deadline.
 const LIMIT: Duration = Duration::from_secs(60);
@@ -37,10 +41,20 @@ const STUBS: [(&str, &str); 7] = [
 /// The host programs that the case, the recipe and the `cmake` stand-in start by name.
 const LINKED: [&str; 6] = ["bash", "dirname", "mkdir", "rm", "env", "grep"];
 
+/// `new` links each name of `LINKED` to the first match on this fixed search, which leaves the
+/// links independent of the test process's `PATH`.
+const HOST: &str = "/usr/bin:/bin";
+
+const INSTALLERS: [&str; 4] = ["sudo", "apt-get", "dnf", "rustup"];
+
+/// `grep` has status 1 where no line matches. Any other failure of `env` or `grep` makes the
+/// configure call exit 3, which ends the recipe before the build record is written.
 const CMAKE: &str = r#"#!/bin/sh
 if [ "$1" = --build ]; then printf '%s\n' "$@" > "$STUB_CMAKE_BUILD"; exit 0; fi
 printf '%s\n' "$@" > "$STUB_CMAKE_ARGV"
-env | grep -E '^(C|CXX|CPP|LD)FLAGS=|^CMAKE_' > "$STUB_CMAKE_ENV" || true
+vars=$(env) || exit 3
+printf '%s\n' "$vars" | grep -E '^(C|CXX|CPP|LD)FLAGS=|^CMAKE_' > "$STUB_CMAKE_ENV"
+[ $? -le 1 ] || exit 3
 "#;
 
 /// `base` is the resolved path of a directory the case made by an exclusive `mkdir` of mode 0700,
@@ -52,42 +66,58 @@ struct Recipe {
 }
 
 impl Recipe {
-    /// After `fresh` returns, a `Recipe` owns the directory before path resolution and stand-in
-    /// installation, so unwinding during either step removes the directory.
+    /// `new` resolves the scratch root before `fresh`, so `base` is the name `fresh` made and the
+    /// name that dropping the `Recipe` removes. `new` builds the `Recipe` before it installs the
+    /// stand-ins, so unwinding during installation removes `base`.
     fn new() -> Self {
-        let made = fresh(scratch_root(), "genmc-recipe-");
-        let mut recipe = Self {
-            bin: made.join("bin"),
-            prefix: made.join("prefix"),
-            base: made,
+        let root = fs::canonicalize(scratch_root()).expect("the scratch root resolves");
+        let base = fresh(&root, "genmc-recipe-");
+        let recipe = Self {
+            bin: base.join("bin"),
+            prefix: base.join("prefix"),
+            base,
         };
-        let base = fs::canonicalize(&recipe.base).expect("the case's directory resolves");
-        recipe.bin = base.join("bin");
-        recipe.prefix = base.join("prefix");
-        recipe.base = base;
+        let resolved = fs::canonicalize(&recipe.base).expect("the case's directory resolves");
+        assert_eq!(
+            resolved, recipe.base,
+            "the case's directory resolves to its own name"
+        );
         DirBuilder::new()
             .mode(0o700)
             .create(&recipe.bin)
             .expect("the stand-ins' directory is made");
         for (name, body) in STUBS {
-            executable(&recipe.bin.join(name), body);
+            recipe.install(name, body);
         }
         for name in LINKED {
-            symlink(which(name), recipe.bin.join(name)).expect("the link is made");
+            let host = executable_on(name, OsStr::new(HOST));
+            symlink(host, recipe.bin.join(name)).expect("the link is made");
         }
         recipe
+    }
+
+    /// A name in `LINKED` stands in `bin/` as a link to a host program, and a write by that name
+    /// would reach the program, so `install` panics on such a name before it writes.
+    fn install(&self, name: &str, body: &str) {
+        assert!(
+            !LINKED.contains(&name),
+            "{name} is a link to a host program"
+        );
+        executable(&self.bin.join(name), body);
     }
 
     /// `provision` starts `bash` of `bin/` on the recipe, with the prefix as its argument and
     /// `base` as its working directory. The child's environment is `PATH`, `NIGHTLY`, `HOME` and
     /// `vars`.
     fn provision(&self, vars: &[(&str, &OsStr)]) -> Output {
+        let path = std::env::join_paths([&self.bin]);
+        let path = path.unwrap_or_else(|error| panic!("{}: {error}", self.bin.display()));
         let mut command = Command::new("bash");
         command
             .arg(top().join("verification/genmc/provision.sh"))
             .arg(&self.prefix)
             .env_clear()
-            .env("PATH", &self.bin)
+            .env("PATH", path)
             .env("NIGHTLY", "nightly-2026-07-27")
             .env("HOME", &self.base)
             .envs(vars.iter().copied())
@@ -112,7 +142,7 @@ fn shown(ran: &Output) -> String {
 }
 
 fn read(path: &Path, ran: &Output) -> Vec<u8> {
-    let read = fs::read(path);
+    let read = marker(path);
     read.unwrap_or_else(|error| panic!("{}: {error}; {}", path.display(), shown(ran)))
 }
 
@@ -132,9 +162,18 @@ fn joined(text: &str, path: &Path) -> OsString {
     joined
 }
 
-fn exists(path: &Path) -> bool {
-    let found = path.try_exists();
-    found.unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+/// `entry` gives the type of the entry at `path` itself, a link included, and `None` where the
+/// lookup finds no entry; any other lookup error panics.
+fn entry(path: &Path) -> Option<fs::FileType> {
+    match fs::symlink_metadata(path) {
+        Ok(status) => Some(status.file_type()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => panic!("{}: {error}", path.display()),
+    }
+}
+
+fn recorder(name: &str) -> String {
+    format!("#!/bin/sh\necho {name} >> \"$STUB_CALLS\"\nexit 1\n")
 }
 
 /// `unnamed` rejects standard error that holds bash's or dash's message for a failed command
@@ -162,8 +201,8 @@ fn the_checker_is_configured_without_ambient_compiler_flags() {
     let (base, bin, prefix) = (&recipe.base, &recipe.bin, &recipe.prefix);
     let commit = "9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7";
     let git = format!("#!/bin/sh\ncase \" $* \" in *\" rev-parse \"*) echo {commit} ;; esac\n");
-    executable(&bin.join("git"), &git);
-    executable(&bin.join("cmake"), CMAKE);
+    recipe.install("git", &git);
+    recipe.install("cmake", CMAKE);
     let argv = base.join("cmake.argv");
     let env = base.join("cmake.env");
     let build = base.join("cmake.build");
@@ -212,14 +251,19 @@ fn the_checker_is_configured_without_ambient_compiler_flags() {
             "{argument:?} in {configure:?}"
         );
     }
+    // `first` and `held` hold scratch paths, which may contain a caller's value.
+    let unexpected: Vec<&OsString> = configure
+        .iter()
+        .filter(|argument| !first.contains(argument) && !held.contains(argument))
+        .collect();
     for (_, value) in ambient {
-        let carried = |argument: &OsString| {
+        let carried = |argument: &&OsString| {
             let argument = argument.as_bytes();
             argument
                 .windows(value.len())
                 .any(|part| part == value.as_bytes())
         };
-        assert!(!configure.iter().any(carried), "{value} in {configure:?}");
+        assert!(!unexpected.iter().any(carried), "{value} in {configure:?}");
     }
     let recorded = read(&env, &ran);
     assert_eq!(String::from_utf8_lossy(&recorded), "", "{}", shown(&ran));
@@ -237,9 +281,8 @@ fn the_checker_is_configured_without_ambient_compiler_flags() {
 fn wrong_prerequisite_versions_fail_before_fetching_source() {
     let recipe = Recipe::new();
     let calls = recipe.base.join("calls");
-    for name in ["git", "sudo", "apt-get", "dnf", "rustup"] {
-        let body = format!("#!/bin/sh\necho {name} >> \"$STUB_CALLS\"\nexit 1\n");
-        executable(&recipe.bin.join(name), &body);
+    for name in std::iter::once("git").chain(INSTALLERS) {
+        recipe.install(name, &recorder(name));
     }
     for (variable, value) in [
         ("STUB_LLVM", "22.1.7"),
@@ -254,7 +297,7 @@ fn wrong_prerequisite_versions_fail_before_fetching_source() {
         let ran = recipe.provision(&vars);
         refused(&ran, variable);
         assert!(
-            !exists(&calls),
+            entry(&calls).is_none(),
             "{variable}: provision changed prerequisites or fetched before checking versions"
         );
     }
@@ -265,17 +308,38 @@ fn wrong_prerequisite_versions_fail_before_fetching_source() {
 
 #[test]
 fn missing_llvm_fails_without_installing_packages() {
-    let making = "#!/bin/sh\ncase $1 in init) mkdir -p \"$3\" ;; esac\nexit 1\n";
+    let making = "#!/bin/sh\ncase \" $* \" in *\" init \"*) for last; do :; done; mkdir -p \"$last\" ;; esac\nexit 1\n";
     for (row, llvm) in [("llvm-config-22", true), ("no llvm-config-22", false)] {
         let recipe = Recipe::new();
-        executable(&recipe.bin.join("git"), making);
+        recipe.install("git", making);
+        for name in INSTALLERS {
+            recipe.install(name, &recorder(name));
+        }
         if !llvm {
             let stand_in = recipe.bin.join("llvm-config-22");
             fs::remove_file(stand_in).expect("the stand-in is removed");
         }
-        let ran = recipe.provision(&[]);
+        let calls = recipe.base.join("calls");
+        let ran = recipe.provision(&[("STUB_CALLS", calls.as_os_str())]);
         refused(&ran, row);
-        let src = exists(&recipe.prefix.join("src"));
-        assert_eq!(src, llvm, "{row}: {}", shown(&ran));
+        let src = entry(&recipe.prefix.join("src")).map(|kind| kind.is_dir());
+        assert_eq!(src, llvm.then_some(true), "{row}: {}", shown(&ran));
+        assert!(
+            entry(&calls).is_none(),
+            "{row}: an installer ran; {}",
+            shown(&ran)
+        );
     }
+}
+
+#[test]
+fn a_stand_in_named_for_a_host_link_is_refused() {
+    let recipe = Recipe::new();
+    let link = recipe.bin.join("bash");
+    let target = fs::read_link(&link).expect("the link reads");
+    let host = fs::read(&target).expect("the host program reads");
+    let written = catch_unwind(AssertUnwindSafe(|| recipe.install("bash", "#!/bin/sh\n")));
+    assert!(written.is_err(), "a stand-in named bash is written");
+    assert_eq!(fs::read_link(&link).expect("the link reads"), target);
+    assert_eq!(fs::read(&target).expect("the host program reads"), host);
 }
