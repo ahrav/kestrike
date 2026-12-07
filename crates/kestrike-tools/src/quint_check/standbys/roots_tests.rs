@@ -17,7 +17,7 @@ fn member(name: &str) -> Vec<Value> {
 }
 
 static TABLES: LazyLock<Vec<(String, Value)>> = LazyLock::new(|| {
-    member("tables")
+    let tables: Vec<(String, Value)> = member("tables")
         .iter()
         .map(|row| {
             let row = object(row);
@@ -25,7 +25,14 @@ static TABLES: LazyLock<Vec<(String, Value)>> = LazyLock::new(|| {
             let value = row.get("value").unwrap().clone();
             (text(row.get("name").unwrap()).into(), value)
         })
-        .collect()
+        .collect();
+    for (at, (name, _)) in tables.iter().enumerate() {
+        assert!(
+            tables[..at].iter().all(|(before, _)| before != name),
+            "{name} is recorded twice"
+        );
+    }
+    tables
 });
 
 fn texts_value<T: AsRef<str>>(items: &[T]) -> Value {
@@ -150,18 +157,37 @@ fn hold(first: usize, rows: usize, head: &str) {
     }
 }
 
+fn entries(value: &Value) -> Vec<(String, String)> {
+    object(value)
+        .iter()
+        .map(|(name, text_value)| (name.to_str().unwrap().into(), text(text_value).into()))
+        .collect()
+}
+
 fn same(rust: &Projection, recorded: &Value) {
     assert_eq!(object(recorded).len(), 5, "{recorded:?}");
+    let raw = object(recorded).get("settings").unwrap();
+    assert_eq!(rust.settings.settings().entries(), entries(raw));
+    assert_eq!(
+        rust.settings.bound(),
+        text(object(raw).get("BOUND").unwrap())
+    );
     assert_eq!(format!("{rust:?}"), format!("{:?}", projection(recorded)));
 }
 
 fn hold_cases(cases: &[Case], recorded: &[Value]) {
     assert_eq!(cases.len(), recorded.len());
     for (case, row) in cases.iter().zip(recorded) {
-        assert_eq!(object(row).len(), 16, "{row:?}");
+        let raw = object(row);
+        assert_eq!(raw.len(), 16, "{row:?}");
         assert_eq!(case.fields(), &fields(row));
-        let depth = count(object(row).get("depth").unwrap()).map(Depth::from);
-        assert_eq!(case.fields().depth, depth);
+        let depth = count(raw.get("depth").unwrap()).map(|depth| depth.to_string());
+        assert_eq!(
+            case.fields().depth.as_ref().map(Depth::as_str),
+            depth.as_deref()
+        );
+        let settings = entries(raw.get("settings").unwrap());
+        assert_eq!(case.fields().settings.entries(), settings);
     }
 }
 
@@ -234,8 +260,14 @@ fn each_builder_gives_the_recorded_actions_for_every_argument_list_the_family_ca
     for (builder, arity, calls) in arities {
         let rows = builders(builder);
         assert_eq!(rows.len(), calls, "{builder}");
-        for row in rows {
+        for (at, row) in rows.iter().enumerate() {
             let args = array(row.get("args").unwrap());
+            assert!(
+                rows[..at]
+                    .iter()
+                    .all(|before| before.get("args") != row.get("args")),
+                "{builder}{args:?} is recorded twice"
+            );
             assert_eq!(args.len(), arity, "{builder}{args:?}");
             let n = |at: usize| number(&args[at]);
             let actions = match builder {
@@ -260,7 +292,31 @@ fn each_builder_gives_the_recorded_actions_for_every_argument_list_the_family_ca
 #[test]
 fn a_root_takes_six_steps_no_mutants_and_no_settings_where_none_is_given() {
     let rows = builders("root");
-    assert_eq!(rows.len(), 6);
+    let options: Vec<[bool; 4]> = rows
+        .iter()
+        .map(|row| {
+            let args = object(row.get("args").unwrap());
+            let empty = array(args.get("prefix").unwrap()).is_empty();
+            ["mutants", "settings", "steps"]
+                .map(|key| args.get(key).is_some())
+                .into_iter()
+                .chain([empty])
+                .collect::<Vec<_>>()
+                .try_into()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(
+        options,
+        [
+            [false, false, false, false],
+            [true, false, false, false],
+            [false, true, false, false],
+            [false, false, true, false],
+            [true, true, true, false],
+            [true, true, false, true],
+        ]
+    );
     for row in rows {
         let args = object(row.get("args").unwrap());
         for (key, _) in args.iter() {
@@ -320,9 +376,37 @@ fn an_overlay_keeps_its_base_order_replaces_a_name_in_place_and_appends_a_new_on
         .map(|(name, value)| (name.to_str().unwrap().into(), text(value).into()))
         .collect();
     let over: Vec<(&str, &str)> = over.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
-    let made = overlay(&settings(base), &over);
+    let base = settings(base);
+    let position = |name: &str| base.entries().iter().position(|(key, _)| key == name);
+    let replaced: Vec<_> = over
+        .iter()
+        .filter_map(|(name, text)| position(name).map(|at| (at, *name, *text)))
+        .collect();
+    let appended: Vec<_> = over
+        .iter()
+        .filter(|(name, _)| position(name).is_none())
+        .collect();
+    assert!(!replaced.is_empty() && !appended.is_empty(), "{over:?}");
+    let made = overlay(&base, &over);
     assert_eq!(made, settings(rows[0].get("value").unwrap()));
     assert_eq!(made.entries().len(), 3);
+    for (at, name, text) in replaced {
+        assert_ne!(base.entries()[at].1, text, "{name}");
+        assert_eq!(made.entries()[at], (name.into(), text.into()));
+    }
+    let (name, text) = appended[0];
+    assert_eq!(
+        made.entries()[base.entries().len()],
+        ((*name).into(), (*text).into())
+    );
+    let ahead = overlay(
+        &overlay(&Settings::default(), &[("CAP", "1"), ("ROLES", "2")]),
+        &[("CAP", "3")],
+    );
+    assert_eq!(
+        ahead.entries(),
+        [("CAP".into(), "3".into()), ("ROLES".into(), "2".into())]
+    );
 }
 
 #[test]
@@ -341,4 +425,26 @@ fn the_roots_give_27_safety_74_reach_and_21_mutant_cases() {
     });
     assert_eq!(kinds, [27, 74, 21]);
     assert_eq!(cases.len(), 122);
+}
+
+/// `BOUND` is the exact decimal sum of the prefix's length and the steps,
+/// also where the sum exceeds `usize::MAX`.
+#[test]
+fn a_roots_bound_is_the_exact_sum_of_its_prefix_length_and_its_steps() {
+    let made = root(vec!["crash(0)".into()], &[], &[], None, Some(usize::MAX));
+    let exact = (u128::from(u64::MAX) + 1).to_string();
+    assert_eq!(usize::BITS, 64);
+    assert_eq!(made.settings.bound(), exact);
+    assert_eq!(
+        made.settings.settings().entries(),
+        [("BOUND".into(), exact)]
+    );
+}
+
+/// `op` panics with `capacity overflow` when the requested action list
+/// exceeds a vector's capacity.
+#[test]
+#[should_panic(expected = "capacity overflow")]
+fn an_op_with_more_requests_than_a_list_can_hold_fails_on_its_capacity() {
+    op(0, "reserve", 1, 2, usize::MAX);
 }
