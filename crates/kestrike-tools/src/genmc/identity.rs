@@ -9,7 +9,7 @@ use std::fs::{DirBuilder, File};
 use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Output};
+use std::process::{ExitStatus, Output, Stdio};
 
 use sha2::{Digest, Sha256};
 
@@ -17,12 +17,12 @@ use super::case::EXPECTED;
 use super::evidence::resolved;
 use super::refusal::{Error, lookup, member, open_file, read_json, tool_failure};
 use super::sources::{is_file, under_target, walk};
-use crate::environ::{self, Environ};
+use crate::environ::Environ;
 use crate::hit_gate::write_receipt;
 use crate::json::{self, Object, Value};
 use crate::ownership::{PathError, status};
 use crate::paths::{join, pure_os};
-use crate::process::{Interrupt, capture, refuse_ignored_sigchld};
+use crate::process::{Interrupt, captured, refuse_ignored_sigchld, spawned};
 use crate::python::{equal, hexdigest, iterated, repr, returncode, same, str_of, truthy};
 use crate::text::{Text, newlines};
 
@@ -344,9 +344,7 @@ pub fn check_installed(expected: &Value, record: &Value, environ: &Environ) -> R
 /// `rustc_identity` returns the tool failure `rustc -vV failed for <compiler>: <words>` for a child that
 /// cannot start or exits other than 0, and the errors of [`ran`].
 pub fn rustc_identity(compiler: &Path, environ: &Environ) -> Result<Value, Error> {
-    let mut command = Command::new(compiler);
-    command.arg("-vV");
-    let printed = ran(&mut command, environ)?.map_err(|words| {
+    let printed = ran(compiler.as_os_str(), OsStr::new("-vV"), environ)?.map_err(|words| {
         tool_failure(format!(
             "rustc -vV failed for {}: {words}",
             Text::from_os(compiler.as_os_str())
@@ -389,9 +387,7 @@ pub fn rustc_identity(compiler: &Path, environ: &Environ) -> Result<Value, Error
 /// nonempty target, and the errors of [`ran`] and of the target's resolution.
 pub fn loaded_llvm(binary: &Path, environ: &Environ) -> Result<PathBuf, Error> {
     let named = Text::from_os(binary.as_os_str());
-    let mut command = Command::new("ldd");
-    command.arg(binary);
-    let printed = ran(&mut command, environ)?
+    let printed = ran(OsStr::new("ldd"), binary.as_os_str(), environ)?
         .map_err(|words| tool_failure(format!("ldd cannot list what {named} loads: {words}")))?;
     for line in Text::from(printed.as_str()).splitlines() {
         let line = line.strip();
@@ -555,21 +551,32 @@ fn patches(directory: &Path) -> Result<Value, Error> {
     Ok(Value::Object(found))
 }
 
-/// `ran` starts `command` with exactly the variables of `environ`, standard input inherited, and returns
-/// its UTF-8 standard output with `\r\n` and lone `\r` normalized to `\n`. The inner `Err` describes a
-/// capture error, an interrupted wait, or an unsuccessful exit.
+/// `ran` starts `program` with the one argument `arg` through [`spawned`], which gives the child exactly
+/// the variables of `environ` and searches a bare `program` along their `PATH`, with standard input
+/// inherited, and returns its UTF-8 standard output with `\r\n` and lone `\r` normalized to `\n`. The
+/// inner `Err` describes a failed start, a capture error, an interrupted wait, or an unsuccessful exit.
 ///
 /// # Errors
 ///
-/// Before starting `command`, `ran` maps an error from [`refuse_ignored_sigchld`] to a tool failure.
+/// Before starting `program`, `ran` maps an error from [`refuse_ignored_sigchld`] to a tool failure.
 /// `ran` returns [`Error::Value`] if stdout or stderr contains invalid UTF-8, even on an unsuccessful
 /// exit.
-fn ran(command: &mut Command, environ: &Environ) -> Result<Result<String, String>, Error> {
+fn ran(program: &OsStr, arg: &OsStr, environ: &Environ) -> Result<Result<String, String>, Error> {
     refuse_ignored_sigchld().map_err(tool_failure)?;
-    command.env_clear();
-    environ::give(command, environ);
+    let started = spawned(program, environ, &mut |command| {
+        command
+            .arg(arg)
+            .stdin(Stdio::inherit())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        Ok(())
+    });
+    let child = match started {
+        Ok(child) => child,
+        Err(error) => return Ok(Err(error.to_string())),
+    };
     let interrupt = Interrupt::new();
-    let output: Output = match capture(command, &interrupt) {
+    let output: Output = match captured(child, &interrupt) {
         Ok(Ok(output)) => output,
         Ok(Err(error)) => return Ok(Err(error.to_string())),
         Err(stop) => return Ok(Err(format!("the signal {} ended the wait", stop.0))),
