@@ -506,15 +506,22 @@ no such table for a record's `target` in the merge base or in the checkout,
 cannot read the table's `path`, finds a `path` or a record's `target` that
 is no string, or finds no file at the root, every change
 under `crates/kestrike/`
-makes that plant due, and its line says that the manifest's table of the
-target cannot be read; a record with a `target` whose proof the walk reaches
-in neither tree is due for every such change too. A record with a `target`
+makes that plant due; a record with a `target` whose proof the walk reaches
+in neither tree is due for every such change too. The plant's line says that
+the manifest's table of the target cannot be read only where no changed path
+names the plant: where the change holds a file under the plant's directory,
+one its record names in `files`, its proof's file or its target's root, the
+line names those changed paths in place of that sentence. A record with a `target`
 is due by its target's walk alone, so a change of the library's root that
 leaves the target's root and files as they are makes its plant not due. The walk follows the first
-route to the proof's module and weighs no `cfg` on the way, so a change of a
-condition alone, or of another file that a `cfg_attr` names for a module,
-makes no plant due, and neither does a change to a file that supplies a test
-through `include!`. Where the
+route to the proof's module. It skips a module under `#[cfg(any())]` or
+`#[cfg(false)]` and weighs no other `cfg` on the way, so a change of a
+condition, of another file that a `cfg_attr` gives a module as its `path`,
+or of a file that supplies a test through `include!` makes a plant due by
+the rules above alone: where the changed file is the proof's file, the
+target's root or one the record names in `files`, or where the change puts
+a module on the proof's route under `#[cfg(any())]` or `#[cfg(false)]`, so
+that the walk no longer reaches the proof. Where the
 change touches that crate, the command also walks the merge base's tree:
 a removed proof file makes its plant due, and so does a changed declaration
 that moves the proof's module to another file or cuts it off. A file the
