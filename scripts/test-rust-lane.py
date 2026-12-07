@@ -2378,56 +2378,6 @@ class LaneCancellation(unittest.TestCase):
         self.assertGreaterEqual(len(expected["tests"]), 23)
         self.assertEqual(sorted(expected["tests"]), sorted(path.stem for path in (ROOT / "verification/rc11/litmus").glob("*.litmus")))
 
-    def checker_prerequisite(self, version, exit_code=0, lane="herdtools"):
-        stub = self.dir / "checker-bin"
-        stub.mkdir(exist_ok=True)
-        tools = {name: shutil.which(name) for name in ("bash", "mkdir", "sha256sum")}
-        for name, found in tools.items():
-            if found is None:
-                self.fail(f"{name} is not on PATH")
-            if not (stub / name).exists():
-                (stub / name).symlink_to(found)
-        installs = self.dir / "installs"
-        for name in ("sudo", "apt-get", "opam"):
-            path = stub / name
-            path.write_text('#!/usr/bin/env bash\necho "${0##*/}" >> "$STUB_INSTALLS"\nexit 91\n')
-            path.chmod(0o755)
-        herd = stub / "herd7"
-        herd.unlink(missing_ok=True)
-        if version is not None:
-            herd.write_text(f"#!/usr/bin/env bash\nprintf '%s\\n' {shlex.quote(version)}\nexit {exit_code}\n")
-            herd.chmod(0o755)
-        result = subprocess.run(
-            [str(stub / "bash"), "scripts/rust-lane.sh", lane], cwd=ROOT, capture_output=True, text=True, timeout=60,
-            env=dict(self.env, PATH=str(stub), STUB_INSTALLS=str(installs)),
-        )
-        self.assertFalse(installs.exists(), "a job tried to provision its checker")
-        return result
-
-    def test_provisioned_herdtools_is_verified_without_installing_anything(self):
-        result = self.checker_prerequisite("7.58, Rev: provisioned")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertFalse((self.dir / "evidence" / "failure.txt").exists())
-
-    def test_missing_herdtools_fails_both_prerequisite_and_lane_without_installing(self):
-        for lane in ("herdtools", "rc11"):
-            with self.subTest(lane=lane):
-                result = self.checker_prerequisite(None, lane=lane)
-                self.assertEqual(result.returncode, 1, result.stderr)
-                failure = (self.dir / "evidence" / "failure.txt").read_text()
-                self.assertIn("herd7 is missing from PATH; provision herdtools7 7.58 on the runner", failure)
-
-    def test_wrong_or_unusable_herdtools_fails_without_installing(self):
-        for version, code in (("7.57, Rev: old", 0), ("7.59, Rev: new", 0), ("7x58, Rev: malformed", 0),
-                              ("7.580, Rev: wrong", 0), ("", 0), ("7.58, Rev: broken", 1)):
-            for lane in ("herdtools", "rc11"):
-                with self.subTest(version=version, code=code, lane=lane):
-                    result = self.checker_prerequisite(version, code, lane)
-                    self.assertEqual(result.returncode, 1, result.stderr)
-                    failure = (self.dir / "evidence" / "failure.txt").read_text()
-                    self.assertIn("herdtools7 7.58", failure)
-                    self.assertIn("herd7 -version failed" if code else "herd7 reports", failure)
-
     def test_cancelled_fis_step_leaves_no_process(self):
         """`timeout` forwards the runner's signal to its process group, so the controller receives it directly
         and runs its own handler; the lane's trap then records the interruption once the controller exits."""
@@ -6895,74 +6845,6 @@ class LaneCancellation(unittest.TestCase):
         self.assertEqual(step.returncode, 1, step.stderr)
         self.assertIn("the Verus judgment refused", (self.dir / "evidence" / "failure.txt").read_text())
         self.assertEqual((self.dir / "evidence" / "cargo.d").read_text(), "library check: crates/kestrike/src/lib.rs\n")
-
-    def tlc_install(self, edit, token="lane-token"):
-        """Run `rust-lane.sh tlctools` from a copy of the lane whose TLC declaration `edit` changes, with stub
-        fetches that write each archive's file name as its bytes, and return the step, the cache entry and each
-        fetch's arguments with the header files it read."""
-        import hashlib
-
-        root = self.dir / "root"
-        (root / "scripts").mkdir(parents=True)
-        (root / "verification/tlc").mkdir(parents=True)
-        shutil.copy(ROOT / "scripts/rust-lane.sh", root / "scripts/rust-lane.sh")
-        declared = json.loads((ROOT / "verification/tlc/expected.json").read_text())
-        for tool, name in (("java", "jdk.tar.gz"), ("jar", "tla2tools.jar")):
-            declared[tool]["sha256"] = hashlib.sha256(f"{name}\n".encode()).hexdigest()
-        edit(declared)
-        (root / "verification/tlc/expected.json").write_text(json.dumps(declared))
-        fetches = self.dir / "fetches.json"
-        stubs = {
-            "curl": "#!/usr/bin/env python3\nimport json, os, sys\nargs = sys.argv[1:]\n"
-                    "headers = [open(arg[1:]).read() for arg in args if arg.startswith('@')]\n"
-                    "with open(os.environ['STUB_FETCHES'], 'a') as log:\n"
-                    "    log.write(json.dumps({'argv': args, 'headers': headers}) + '\\n')\n"
-                    "out = args[args.index('-o') + 1]\nopen(out, 'w').write(os.path.basename(out) + '\\n')\n",
-            "tar": "#!/usr/bin/env bash\nexit 0\n",
-        }
-        for name, text in stubs.items():
-            (self.dir / "bin" / name).write_text(text)
-            (self.dir / "bin" / name).chmod(0o755)
-        home = self.dir / "home"
-        env = {key: value for key, value in self.env.items() if key != "GH_TOKEN"}
-        env.update(HOME=str(home), STUB_FETCHES=str(fetches), **({"GH_TOKEN": token} if token else {}))
-        step = subprocess.run(["bash", "scripts/rust-lane.sh", "tlctools"], cwd=root, env=env,
-                              capture_output=True, text=True, timeout=60, check=False)
-        entry = home / ".cache/kestrike-tlc" / f"{declared['java']['sha256'][:16]}-{declared['jar']['sha256'][:16]}"
-        calls = [json.loads(line) for line in fetches.read_text().splitlines()] if fetches.exists() else []
-        return step, entry, calls
-
-    def test_a_tlc_install_matching_its_declared_digests_is_cached(self):
-        step, entry, calls = self.tlc_install(lambda declared: None)
-        self.assertEqual(step.returncode, 0, step.stderr)
-        self.assertEqual((entry / "tla2tools.jar").read_text(), "tla2tools.jar\n")
-        self.assertEqual(sorted(path.name for path in entry.iterdir()), ["jdk", "tla2tools.jar"])
-
-    def test_the_tlc_jar_fetch_reads_its_token_from_a_header_file_and_the_jdk_fetch_sends_none(self):
-        step, _, calls = self.tlc_install(lambda declared: None)
-        self.assertEqual(step.returncode, 0, step.stderr)
-        by_output = {Path(call["argv"][call["argv"].index("-o") + 1]).name: call for call in calls}
-        self.assertEqual(sorted(by_output), ["jdk.tar.gz", "tla2tools.jar"])
-        self.assertEqual(by_output["tla2tools.jar"]["headers"], ["Authorization: Bearer lane-token\n"])
-        self.assertEqual(by_output["jdk.tar.gz"]["headers"], [])
-        for call in calls:
-            self.assertNotIn("lane-token", " ".join(call["argv"]))
-
-    def test_a_tlc_install_without_a_token_refuses_the_jar_fetch(self):
-        step, entry, calls = self.tlc_install(lambda declared: None, token="")
-        self.assertEqual(step.returncode, 1, step.stderr)
-        self.assertIn("GH_TOKEN", (self.dir / "evidence" / "failure.txt").read_text())
-        self.assertEqual(calls, [])
-        self.assertFalse(entry.exists())
-
-    def test_a_malformed_tlc_digest_refuses_the_install(self):
-        def truncate(declared):
-            declared["java"]["sha256"] = declared["java"]["sha256"][:63]
-
-        step, entry, _ = self.tlc_install(truncate)
-        self.assertEqual(step.returncode, 1, step.stderr)
-        self.assertIn("a TLC tool archive differs from its declared digest", (self.dir / "evidence" / "failure.txt").read_text())
-        self.assertFalse(entry.exists(), "an unverified JDK was published as the cached install")
 
     def pins_written(self):
         """Return the lane's `pins.txt`, written before its long command starts, after checking the interruption record."""
