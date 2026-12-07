@@ -21,7 +21,7 @@ use crate::python;
 use crate::text::Text;
 
 /// The most threads that hash files at once, the calling thread among them.
-pub const HASHERS: usize = 8;
+pub(crate) const HASHERS: usize = 8;
 
 const BLOCK: usize = 1 << 16;
 
@@ -46,22 +46,24 @@ impl InstallDigest {
 #[derive(Debug)]
 pub enum DigestError {
     /// The error [`walk`] returns for the listing under the root.
-    Walk(io::Error),
+    Walk { root: PathBuf, error: io::Error },
     /// The lookup, the link read, the open or the read of the entry at `path` failed, or the entry is a
-    /// FIFO, a socket or a device, which [`hashed_file`] refuses with `ENXIO` before any open.
+    /// FIFO, a socket or a device, which `install_digest` refuses with `ENXIO` before any open.
     Entry { path: PathBuf, error: io::Error },
     /// The manifest line of the entry at `path` holds a name or a link target outside UTF-8.
-    NotUtf8 { path: PathBuf },
+    NameNotUtf8 { path: PathBuf },
 }
 
 impl fmt::Display for DigestError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Walk(error) => error.fmt(f),
+            Self::Walk { root, error } => {
+                write!(f, "{}: {error}", Text::from_os(root.as_os_str()))
+            }
             Self::Entry { path, error } => {
                 write!(f, "{}: {error}", Text::from_os(path.as_os_str()))
             }
-            Self::NotUtf8 { path } => write!(
+            Self::NameNotUtf8 { path } => write!(
                 f,
                 "the manifest line of {} is not UTF-8",
                 Text::from_os(path.as_os_str())
@@ -89,7 +91,7 @@ fn entry(path: &Path, error: io::Error) -> DigestError {
 fn utf8(path: &Path, part: &Path) -> Result<(), DigestError> {
     std::str::from_utf8(part.as_os_str().as_bytes())
         .map(drop)
-        .map_err(|_| DigestError::NotUtf8 {
+        .map_err(|_| DigestError::NameNotUtf8 {
             path: path.to_path_buf(),
         })
 }
@@ -98,7 +100,7 @@ fn utf8(path: &Path, part: &Path) -> Result<(), DigestError> {
 /// any open. It opens a regular file once with `O_NOFOLLOW`, `O_NONBLOCK` and `O_NOCTTY`, returns `ENXIO`
 /// where `fstat` of that descriptor names another kind of file, and takes the executable bit and the
 /// bytes from the same descriptor.
-fn hashed_file(path: &Path, regular: bool) -> io::Result<(bool, String)> {
+fn hashed_file(path: &Path, regular: bool, block: &mut [u8]) -> io::Result<(bool, String)> {
     let special = || io::Error::from_raw_os_error(libc::ENXIO);
     if !regular {
         return Err(special());
@@ -112,9 +114,8 @@ fn hashed_file(path: &Path, regular: bool) -> io::Result<(bool, String)> {
         return Err(special());
     }
     let mut digest = Sha256::new();
-    let mut block = vec![0; BLOCK];
     loop {
-        match file.read(&mut block) {
+        match file.read(block) {
             Ok(0) => break,
             Ok(count) => digest.update(&block[..count]),
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
@@ -133,15 +134,15 @@ fn hashed(files: &[(&Path, bool)]) -> Vec<Hashed> {
     let next = AtomicUsize::new(0);
     let work = || {
         let mut done = Vec::new();
+        let mut block = vec![0; BLOCK];
         loop {
             let at = next.fetch_add(1, Ordering::Relaxed);
             let Some(&(path, regular)) = files.get(at) else {
                 return done;
             };
-            done.push((at, hashed_file(path, regular)));
+            done.push((at, hashed_file(path, regular, &mut block)));
         }
     };
-    let mut slots: Vec<Option<Hashed>> = files.iter().map(|_| None).collect();
     thread::scope(|scope| {
         let helpers: Vec<_> = (1..HASHERS.min(files.len()))
             .filter_map(|_| thread::Builder::new().spawn_scoped(scope, work).ok())
@@ -154,14 +155,9 @@ fn hashed(files: &[(&Path, bool)]) -> Vec<Hashed> {
                     .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
             );
         }
-        for (at, result) in done {
-            slots[at] = Some(result);
-        }
-    });
-    slots
-        .into_iter()
-        .map(|slot| slot.expect("the counter hands each index to one thread"))
-        .collect()
+        done.sort_unstable_by_key(|&(at, _)| at);
+        done.into_iter().map(|(_, result)| result).collect()
+    })
 }
 
 /// `install_digest` sorts the entries [`walk`] lists under `root`, reads each link's target and each
@@ -172,10 +168,13 @@ fn hashed(files: &[(&Path, bool)]) -> Vec<Hashed> {
 ///
 /// `install_digest` returns [`DigestError::Walk`] where [`walk`] fails. It then looks up every entry and
 /// reads every link in sorted order, returning the first failure, then hashes every file and returns
-/// the first failure in sorted order, and last returns [`DigestError::NotUtf8`] for the first line
+/// the first failure in sorted order, and last returns [`DigestError::NameNotUtf8`] for the first line
 /// outside UTF-8.
 pub fn install_digest(root: &Path) -> Result<InstallDigest, DigestError> {
-    let mut paths = walk(root).map_err(DigestError::Walk)?;
+    let mut paths = walk(root).map_err(|error| DigestError::Walk {
+        root: root.to_path_buf(),
+        error,
+    })?;
     paths.sort();
     let mut entries = Vec::with_capacity(paths.len());
     for path in paths {

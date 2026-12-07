@@ -3,6 +3,7 @@
 //! for the cases of `crate::rust_text` as well. Each row's tree stands under a scratch directory of its
 //! own.
 
+use std::ffi::OsString;
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
@@ -12,23 +13,46 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::LazyLock;
 
-use super::{DigestError, install_digest};
+use sha1::Sha1;
+
+use super::{BLOCK, DigestError, hashed_file, install_digest};
+use crate::genmc::sources::WALK_DEPTH;
 use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
+use crate::red_green::tree::blob_id;
 use crate::text::Text;
 
 const RECORDED: &str = include_str!("install_digest_recorded.json");
 
+const FUNCTIONS: [(&str, usize); 5] = [
+    ("install_digest", 27),
+    ("code_text", 40),
+    ("masked_literals", 14),
+    ("utf8_text", 15),
+    ("source_text", 15),
+];
+
+fn head() -> Object {
+    match json::parse_unique(
+        RECORDED
+            .lines()
+            .next()
+            .expect("the document opens with its head"),
+    ) {
+        Ok(Value::Object(mut line)) => match line.remove("recorded") {
+            Some(Value::Object(head)) => head,
+            other => panic!("the head line holds the recording: {other:?}"),
+        },
+        other => panic!("the head line is one JSON object: {other:?}"),
+    }
+}
+
 /// The rows behind the document's head line, each a JSON object of one line.
 static ROWS: LazyLock<Vec<Object>> = LazyLock::new(|| {
-    let mut lines = RECORDED.lines();
-    let head = lines.next().expect("the document opens with its head");
-    assert!(
-        matches!(json::parse(head), Ok(Value::Object(object)) if object.get("recorded").is_some()),
-        "the head line holds the recording"
-    );
-    lines
-        .map(|line| match json::parse(line) {
+    RECORDED
+        .lines()
+        .skip(1)
+        .map(|line| match json::parse_unique(line) {
             Ok(Value::Object(row)) => row,
             other => panic!("a row is one JSON object: {other:?}"),
         })
@@ -152,7 +176,7 @@ impl Drop for Tree {
 }
 
 impl Row {
-    pub(crate) fn name(&self) -> &str {
+    pub(crate) fn name(&self) -> &'static str {
         text(self.0.get("name").expect("a row's name"))
     }
 
@@ -295,7 +319,6 @@ fn blamed(row: &Row, root: &Path, path: &Path, error: &io::Error, errno: i32, wo
 #[test]
 fn each_recorded_tree_digests_as_the_script_digests_it() {
     let rows = rows("install_digest");
-    assert!(rows.len() >= 25, "the document holds the digest's rows");
     for row in rows.iter().filter(|row| !row.skipped_as_root()) {
         let tree = row.build();
         let root = tree.root().join(row.path("root"));
@@ -319,7 +342,7 @@ fn each_recorded_tree_digests_as_the_script_digests_it() {
             ) => {
                 blamed(row, tree.root(), &path, &error, errno, &words);
             }
-            (Recorded::Raises { class, .. }, Err(DigestError::NotUtf8 { path }))
+            (Recorded::Raises { class, .. }, Err(DigestError::NameNotUtf8 { path }))
                 if class == "UnicodeEncodeError" =>
             {
                 let outside =
@@ -341,5 +364,108 @@ fn each_recorded_tree_digests_as_the_script_digests_it() {
                 row.name()
             ),
         }
+    }
+}
+
+#[test]
+fn the_document_holds_the_rows_of_the_five_functions_and_no_other() {
+    for row in ROWS.iter() {
+        let function = row.get("function").map(text);
+        assert!(
+            FUNCTIONS.iter().any(|&(name, _)| Some(name) == function),
+            "{function:?}"
+        );
+    }
+    for (function, count) in FUNCTIONS {
+        assert_eq!(rows(function).len(), count, "{function}");
+    }
+    let differing: Vec<&str> = rows("install_digest")
+        .iter()
+        .filter(|row| {
+            row.differs()
+                .is_some_and(|why| !why.starts_with("the words"))
+        })
+        .map(Row::name)
+        .collect();
+    assert_eq!(
+        differing,
+        [
+            "a name outside UTF-8",
+            "a link target outside UTF-8",
+            "a socket",
+            "a FIFO"
+        ]
+    );
+}
+
+/// The case fails where a file's Git blob id differs from the one the head names, and returns at the
+/// first file the checkout lacks.
+#[test]
+fn the_document_names_the_blobs_of_the_scripts_it_was_recorded_from() {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let head = head();
+    for (key, path) in [
+        ("script", "scripts/judge-verus.py"),
+        ("rc11", "scripts/judge-rc11.py"),
+        ("expected", "verification/verus/expected.json"),
+    ] {
+        let bytes = match fs::read(top.join(path)) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return,
+            Err(error) => panic!("{path}: {error}"),
+        };
+        assert_eq!(
+            text(head.get(key).expect("the head names the blob")),
+            blob_id::<Sha1>(&bytes),
+            "{path}"
+        );
+    }
+}
+
+/// Where the caller passes `false`, `hashed_file` returns `ENXIO` ahead of the open, for a readable
+/// regular file too; with `true`, `hashed_file` hashes the same file. Passed `true` for a FIFO,
+/// `hashed_file` returns `ENXIO` once `fstat` names the opened descriptor a FIFO.
+#[test]
+fn an_entry_lstat_names_no_regular_file_is_refused_before_its_open() {
+    let scratch = Scratch::new("install-digest");
+    let file = scratch.0.join("file");
+    fs::write(&file, "x\n").expect("the file is written");
+    let mut block = vec![0; BLOCK];
+    let refused = hashed_file(&file, false, &mut block).expect_err("the kind decides");
+    assert_eq!(refused.raw_os_error(), Some(libc::ENXIO));
+    let (executable, sha256) = hashed_file(&file, true, &mut block).expect("the file hashes");
+    assert!(!executable);
+    assert_eq!(sha256, crate::python::hexdigest(b"x\n"));
+    let fifo = scratch.0.join("fifo");
+    let made = Command::new("/usr/bin/mkfifo")
+        .arg(&fifo)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .expect("mkfifo starts");
+    assert!(made.success());
+    let opened = hashed_file(&fifo, true, &mut block).expect_err("fstat decides");
+    assert_eq!(opened.raw_os_error(), Some(libc::ENXIO));
+}
+
+#[test]
+fn directories_nested_past_the_walk_s_depth_end_the_digest_with_the_root_named() {
+    let scratch = Scratch::new("install-digest");
+    let mut deep = scratch.0.clone();
+    for _ in 0..=WALK_DEPTH {
+        deep.push("d");
+    }
+    fs::create_dir_all(&deep).expect("the nested directories are made");
+    match install_digest(&scratch.0) {
+        Err(error @ DigestError::Walk { .. }) => {
+            let shown = error.to_string();
+            let named = format!(
+                "{}: ",
+                Text::from_os(OsString::from(&scratch.0).as_os_str())
+            );
+            assert!(shown.starts_with(&named), "{shown}");
+        }
+        other => panic!("{other:?}"),
     }
 }

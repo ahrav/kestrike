@@ -227,7 +227,6 @@ fn word_and_digit_classes_are_unicode() {
 #[test]
 fn code_text_blanks_comments_and_refuses_an_unclosed_one_as_the_script_does() {
     let rows = rows("code_text");
-    assert!(rows.len() >= 30, "the document holds the comment rows");
     for row in &rows {
         let found = code_text(row.text("text"), &row.path("path"));
         match (row.expected(), found) {
@@ -245,7 +244,6 @@ fn code_text_blanks_comments_and_refuses_an_unclosed_one_as_the_script_does() {
 #[test]
 fn masked_literals_blanks_each_lexeme_behind_its_first_character_as_the_script_does() {
     let rows = rows("masked_literals");
-    assert!(rows.len() >= 10, "the document holds the masking rows");
     for row in &rows {
         let found = masked_literals(row.text("text"));
         let (Recorded::Text(expected), Recorded::Text(script)) = (row.expected(), row.script())
@@ -267,10 +265,6 @@ fn reads_as_the_script_reads(
     decode: fn(&Path, Vec<u8>) -> Result<std::string::String, crate::rust_text::NotUtf8>,
 ) {
     let rows = rows(function);
-    assert!(
-        rows.len() >= 15,
-        "the document holds the rows of {function}"
-    );
     for row in rows.iter().filter(|row| !row.skipped_as_root()) {
         let tree = row.build();
         let path = tree.root().join(row.path("path"));
@@ -283,8 +277,10 @@ fn reads_as_the_script_reads(
                 let bytes = std::fs::read(&path).expect("the file reads");
                 assert_eq!(decode(&path, bytes).ok(), Some(value), "{}", row.name());
             }
-            (Recorded::Raises { words, .. }, Err(Unreadable::NotUtf8(refusal))) => {
-                let (head, _) = words
+            (Recorded::Raises { class, words, .. }, Err(Unreadable::NotUtf8(refusal)))
+                if class == "Refusal" =>
+            {
+                let (head, words) = words
                     .split_once(" is not UTF-8: ")
                     .expect("the script's sentence");
                 let found = shown(refusal.to_string());
@@ -293,14 +289,36 @@ fn reads_as_the_script_reads(
                     "{}: {found}",
                     row.name()
                 );
+                let position: std::string::String = words
+                    .split_once("in position ")
+                    .expect("the script names the position")
+                    .1
+                    .chars()
+                    .take_while(char::is_ascii_digit)
+                    .collect();
+                assert_eq!(
+                    refusal.error().valid_up_to().to_string(),
+                    position,
+                    "{}",
+                    row.name()
+                );
             }
             (
                 Recorded::Raises {
-                    errno: Some(errno), ..
+                    errno: Some(errno),
+                    words,
+                    ..
                 },
-                Err(Unreadable::Io(error)),
+                Err(Unreadable::Io { path: named, error }),
             ) => {
                 assert_eq!(error.raw_os_error(), Some(errno), "{}: {error}", row.name());
+                assert_eq!(named, path, "{}", row.name());
+                let shown_path = shown(path.display().to_string());
+                assert!(
+                    words.ends_with(&format!(": '{shown_path}'")),
+                    "{}",
+                    row.name()
+                );
             }
             (expected, found) => panic!("{}: {expected:?} against {found:?}", row.name()),
         }
@@ -315,4 +333,73 @@ fn utf8_text_reads_a_file_whole_and_refuses_bytes_outside_utf8_as_the_script_doe
 #[test]
 fn source_text_reads_each_crlf_as_lf_and_keeps_a_lone_cr_as_the_script_does() {
     reads_as_the_script_reads("source_text", source_text, source_decoded);
+}
+
+#[test]
+fn an_unclosed_comment_names_a_path_outside_utf8_as_python_writes_it() {
+    use std::os::unix::ffi::OsStrExt;
+    let path = Path::new(std::ffi::OsStr::from_bytes(b"src/\xff.rs"));
+    let refusal = code_text("/* open\n", path).expect_err("the comment never closes");
+    assert_eq!(
+        refusal.to_string(),
+        "src/\\udcff.rs:1 opens a block comment that never closes"
+    );
+}
+
+fn spaced(text: &str, spans: &[(Lexeme, usize, usize)], skip: usize) -> std::string::String {
+    text.char_indices()
+        .map(|(at, c)| {
+            let inside = spans
+                .iter()
+                .any(|&(_, start, end)| start + skip <= at && at < end);
+            if inside && c != '\n' { ' ' } else { c }
+        })
+        .collect()
+}
+
+#[test]
+fn generated_texts_blank_inside_their_lexemes_alone() {
+    const PARTS: [char; 16] = [
+        '/',
+        '*',
+        '"',
+        '\'',
+        'r',
+        '#',
+        'b',
+        'c',
+        '\n',
+        '\r',
+        '\\',
+        ' ',
+        'x',
+        '\u{e9}',
+        '\u{870}',
+        '\u{1f600}',
+    ];
+    let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut next = |bound: usize| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        usize::try_from(state >> 33).expect("31 bits fit") % bound
+    };
+    for _ in 0..4000 {
+        let length = next(40);
+        let text: std::string::String = (0..length).map(|_| PARTS[next(PARTS.len())]).collect();
+        let spans = lexemes(&text);
+        assert_eq!(masked_literals(&text), spaced(&text, &spans, 1), "{text:?}");
+        let comments: Vec<_> = spans
+            .iter()
+            .copied()
+            .filter(|&(kind, _, _)| kind == Comment)
+            .collect();
+        match code_text(&text, Path::new("g.rs")) {
+            Ok(view) => assert_eq!(view, spaced(&text, &comments, 0), "{text:?}"),
+            Err(_) => assert!(
+                spans.iter().any(|&(kind, _, _)| kind == Unclosed),
+                "{text:?}"
+            ),
+        }
+    }
 }

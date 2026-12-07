@@ -167,7 +167,7 @@ impl fmt::Display for Unclosed {
 
 impl std::error::Error for Unclosed {}
 
-fn push_blanked(view: &mut String, span: &str) {
+fn push_spaced(view: &mut String, span: &str) {
     view.extend(span.chars().map(|c| if c == '\n' { '\n' } else { ' ' }));
 }
 
@@ -191,7 +191,7 @@ pub fn code_text(text: &str, path: &Path) -> Result<String, Unclosed> {
             }
             Lexeme::Comment => {
                 view.push_str(&text[index..start]);
-                push_blanked(&mut view, &text[start..end]);
+                push_spaced(&mut view, &text[start..end]);
                 index = end;
             }
             Lexeme::String | Lexeme::Char => {}
@@ -202,13 +202,14 @@ pub fn code_text(text: &str, path: &Path) -> Result<String, Unclosed> {
 }
 
 /// `masked_literals` blanks each lexeme of `code`, comments included, from its second character through
-/// its end. A lexeme opens with one ASCII byte, so `start + 1` is a character boundary.
+/// its end. A lexeme opens with one ASCII byte, so `start + 1` is a character boundary. A byte offset of
+/// the result matches `code`'s only up to the first blanked character outside ASCII.
 pub fn masked_literals(code: &str) -> String {
     let mut view = String::with_capacity(code.len());
     let mut index = 0;
     for (_, start, end) in lexemes(code) {
         view.push_str(&code[index..=start]);
-        push_blanked(&mut view, &code[start + 1..end]);
+        push_spaced(&mut view, &code[start + 1..end]);
         index = end;
     }
     view.push_str(&code[index..]);
@@ -250,14 +251,19 @@ impl std::error::Error for NotUtf8 {}
 #[derive(Debug)]
 pub enum Unreadable {
     /// The open or the read failed with this error of the operating system.
-    Io(io::Error),
+    Io {
+        path: PathBuf,
+        error: io::Error,
+    },
     NotUtf8(NotUtf8),
 }
 
 impl fmt::Display for Unreadable {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Io(error) => error.fmt(f),
+            Self::Io { path, error } => {
+                write!(f, "{}: {error}", Text::from_os(path.as_os_str()))
+            }
             Self::NotUtf8(refusal) => refusal.fmt(f),
         }
     }
@@ -286,14 +292,14 @@ pub fn source_decoded(path: &Path, bytes: Vec<u8>) -> Result<String, NotUtf8> {
 }
 
 /// `utf8_text` follows links and reads the entire file into memory before passing its bytes to
-/// [`utf8_decoded`].
+/// [`utf8_decoded`]. The read of a FIFO waits for a writer.
 ///
 /// # Errors
 ///
 /// `utf8_text` returns [`Unreadable::Io`] for a failed open or read and [`Unreadable::NotUtf8`] for
 /// invalid UTF-8.
 pub fn utf8_text(path: &Path) -> Result<String, Unreadable> {
-    let bytes = fs::read(path).map_err(Unreadable::Io)?;
+    let bytes = fs::read(path).map_err(|error| io_error(path, error))?;
     utf8_decoded(path, bytes).map_err(Unreadable::NotUtf8)
 }
 
@@ -304,8 +310,15 @@ pub fn utf8_text(path: &Path) -> Result<String, Unreadable> {
 /// `source_text` returns [`Unreadable::Io`] for a failed open or read and [`Unreadable::NotUtf8`] for
 /// invalid UTF-8.
 pub fn source_text(path: &Path) -> Result<String, Unreadable> {
-    let bytes = fs::read(path).map_err(Unreadable::Io)?;
+    let bytes = fs::read(path).map_err(|error| io_error(path, error))?;
     source_decoded(path, bytes).map_err(Unreadable::NotUtf8)
+}
+
+fn io_error(path: &Path, error: io::Error) -> Unreadable {
+    Unreadable::Io {
+        path: path.to_path_buf(),
+        error,
+    }
 }
 
 fn next_token(text: &str, start: usize) -> Option<(Token, usize, usize)> {
