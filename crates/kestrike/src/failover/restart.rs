@@ -440,6 +440,8 @@ pub struct Restarted {
     pub(super) lineage: bool,
     /// The number of the attach entry for which the admission's volume reads enroll the own pair.
     pub(super) attach: Option<u32>,
+    /// `fencing` and `warm` derive from the record in `read`.
+    pub(super) read: Read<ShardRecord>,
 }
 
 impl Restarted {
@@ -455,6 +457,10 @@ impl Restarted {
     #[cfg(test)]
     pub fn fencing(&self) -> &Fencing {
         &self.fencing
+    }
+
+    pub fn read(&self) -> &Read<ShardRecord> {
+        &self.read
     }
 
     /// The warm source the shard record names, present when it names a checkpoint.
@@ -484,10 +490,11 @@ impl Restarted {
     /// `record` names under `volume`'s layout.
     pub(super) fn complete<S: Store, L: WatermarkLog>(
         client: &mut Client<S, L>,
-        (record, volume): (&ShardRecord, &VolumeRecord),
+        (read, volume): (&Read<ShardRecord>, &VolumeRecord),
         (session, fenced, recorded, attach): (Session, Fenced, Vec<Pair>, Option<u32>),
         intervals: usize,
     ) -> Result<Self, FenceRefused> {
+        let record = read.value();
         let fencing = Fencing::fenced(client, record, &session, intervals, FENCE_ROUNDS)?;
         let coverage = fencing
             .coverage()
@@ -504,6 +511,7 @@ impl Restarted {
             warm,
             lineage: false,
             attach,
+            read: read.clone(),
         })
     }
 
@@ -652,6 +660,7 @@ impl Restart<'_> {
             .bump(&shard)
             .map_err(|error| Refused::at(Check::Bump(error), bump_target(&error, read)))?;
         let refuse = |check: Check| Refused::at(check, bumped_target);
+        let committed = bumped.committed().clone();
         let session = Session::activate(bumped)
             .expect("step 1 refused an exhausted generation or attempt counter");
         debug_assert_eq!(session.target(), bumped_target);
@@ -703,20 +712,21 @@ impl Restart<'_> {
         let recorded: Vec<Pair> = volume.admitted(report.entries).copied().collect();
         let fenced = Fenced::restarted(&report, own, &recorded, &self.bounds)
             .expect("admit accepted Report #2 under these admitted pairs");
-        // The self preempt names only the own key, and the bump changed `E` alone, so the step-1 read still names the
-        // shard, generation, pages and manifest. The arm's preempt named another host's key, and a takeover may have
-        // moved the record after the reread before it, so the arm reads the record again and fences from that read.
+        // The self preempt names only the own key, and the bump changed `E` alone, so the record the bump committed
+        // names the step-1 read's shard, generation, pages and manifest. The arm's preempt named another host's key,
+        // and a takeover can move the record between the earlier reread and the arm's preempt, so the arm rereads the
+        // record and fences from that read.
         let reread = arm;
         #[cfg(test)]
         let reread = reread && !tests::planted(tests::Plant::NoFinalReread);
-        let record = if reread {
+        let read = if reread {
             self.current(client, &session).map_err(refuse)?
         } else {
-            *shard.value()
+            committed
         };
         let restarted = Restarted::complete(
             client,
-            (&record, &volume),
+            (&read, &volume),
             (session, fenced, recorded, pin.1),
             self.intervals,
         )
@@ -752,7 +762,7 @@ impl Restart<'_> {
         &self,
         client: &mut Client<S, L>,
         session: &Session,
-    ) -> Result<ShardRecord, Check> {
+    ) -> Result<Read<ShardRecord>, Check> {
         named_tenure(client, self.shard, self.holder.volume, session)
             .map_err(|error| Check::Lineage(Lineage::Reread(error)))?
             .ok_or(Check::Lineage(Lineage::Superseded))
@@ -990,10 +1000,11 @@ pub(crate) fn named_tenure<S: Store, L: WatermarkLog>(
     shard: Shard,
     volume: crate::failover::records::VolumeId,
     session: &Session,
-) -> Result<Option<ShardRecord>, StoreError> {
+) -> Result<Option<Read<ShardRecord>>, StoreError> {
     let read = client.read::<ShardRecord>(Key::Shard(shard))?;
-    let record = *read.value();
-    Ok((Target::of(&record) == session.target() && record.active == volume).then_some(record))
+    let record = read.value();
+    let named = Target::of(record) == session.target() && record.active == volume;
+    Ok(named.then_some(read))
 }
 
 pub(crate) fn exhausted(shard: &ShardRecord) -> Result<(), SessionRefusal> {
@@ -1213,3 +1224,7 @@ mod lineage_tests;
 #[cfg(test)]
 #[path = "restart_tests.rs"]
 pub(crate) mod tests;
+
+#[cfg(test)]
+#[path = "restart_request_tests.rs"]
+mod request_tests;

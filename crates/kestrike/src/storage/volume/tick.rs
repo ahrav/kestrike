@@ -73,7 +73,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     /// output has two spare slots; loss halts metadata before terminals apply.
     /// Ahead of the terminals it marks the waiting reads as a tick does, so a read admitted or granted between this call and the turn's tick waits behind every read that waited while reads held every command of the share.
     pub(crate) fn poll_terminals(&mut self, now: u64, out: &Vec<ReadEvent<'a>>) {
-        if self.armed || self.table.report().admission == Admission::Lost {
+        if self.armed || self.table.lost() {
             self.lost = true;
         }
         self.armed = true;
@@ -88,6 +88,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             self.mark_waiting_at_full_share();
             let picked = self.table.poll(&mut self.scratch);
             self.report.stale += picked.stale as u64;
+            self.observe_loss();
             // Collected terminals apply after a deadline pass that follows their collection.
             if !self.scratch.is_empty() {
                 self.authority_deadlines();
@@ -122,7 +123,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         self.recovery.tick_at(now);
         self.observe_transition();
         // Stored only on its transition, so a tick on a live volume reads the flag and writes nothing to it.
-        if self.armed || self.table.report().admission == Admission::Lost {
+        if self.armed || self.table.lost() {
             self.lost = true;
         }
         self.armed = true;
@@ -141,6 +142,16 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         }
         self.observe_recovery();
         report
+    }
+
+    /// The first observed table loss latches `self.lost` and calls `halt_metadata`. Subsequent calls return `true` without querying the table.
+    #[inline]
+    pub(crate) fn observe_loss(&mut self) -> bool {
+        if !self.lost && self.table.lost() {
+            self.lost = true;
+            self.halt_metadata();
+        }
+        self.lost
     }
 
     /// `lose` records a submit refused for the device's loss and withdraws the attempt.
@@ -167,6 +178,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         if room {
             let picked = self.table.poll(&mut self.scratch);
             self.report.stale += picked.stale as u64;
+            self.observe_loss();
         }
         // Only `close` moves the table toward `Stopped`, so an open volume skips the proof.
         if self.closed && !self.quiesced {
@@ -229,6 +241,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         // Metadata submits share the burst ahead of reads, after every terminal of this tick applied.
         let reports = self.authority_reports();
         let metadata = self.metadata_step(self.tick.submit_burst - reports);
+        self.observe_loss();
         let (submitted, validated_bytes) = if spare(out) >= 2
             && self.reads.live() > 0
             && (taken || self.quiesced || metadata > 0 || self.has_step(now))

@@ -34,6 +34,7 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest, Sha256};
 
 use super::{Key, Version};
+use crate::failover::flip::cleared;
 use crate::failover::records::{
     CHECKPOINT, CodecError, NamedCheckpoint, Reader, ShardRecord, head, put_checkpoint,
 };
@@ -45,8 +46,17 @@ pub enum Regression {
     /// The record's version or value fell below or reused its mark, the record of a held mark is absent, or a
     /// create or exact-version write of the record committed at a version other than the one it names.
     Value(Key),
-    /// At the adopted checkpoint's generation, the shard record names no checkpoint, an older one, or another
-    /// checkpoint with the adopted one's `(session, capture)`.
+    /// At the adopted checkpoint's generation, `Checkpoint` flags an older checkpoint or a different checkpoint with
+    /// the adopted checkpoint's `(session, capture)`. It flags an unnamed record at that generation if the cut is
+    /// nonzero, the record has a suffix, or its `E` is at or below the capturing session's `E`. It also flags a record
+    /// at the shard's marked version and `(g, E)` whose checkpoint presence differs from the presence this client
+    /// last observed. If the last observed record named a checkpoint, `Checkpoint` flags an unnamed record of that
+    /// generation above the mark that fails [`cleared`] for that checkpoint, or whose version increase over the mark
+    /// is at most its increase in `attempts`. At the marked version and `(g, E)`, `Checkpoint` flags a record that
+    /// names another checkpoint than the one last observed. Above the mark in the last observed record's generation,
+    /// `Checkpoint` flags a checkpoint with an earlier `(session, capture)` than the one last observed, the same
+    /// `(session, capture)` with another slot or unit count, and, after an unnamed record at a nonzero `E`, a
+    /// checkpoint of a session below that record's `g·2^32 + 2E`.
     Checkpoint(Shard),
 }
 
@@ -92,11 +102,12 @@ impl Entry {
 }
 
 /// A record's highest version and value, and for a shard record the checkpoint adopted at its generation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Mark {
     version: Version,
     value: Value,
     adopted: Option<(ShardGeneration, NamedCheckpoint)>,
+    seen: Presence,
 }
 
 /// The highest store values one host observed or adopted.
@@ -104,6 +115,31 @@ struct Mark {
 pub struct Watermark {
     marks: BTreeMap<Entry, Mark>,
 }
+
+#[derive(Debug, Default)]
+struct Presence(Option<Seen>);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Seen {
+    Named(ShardGeneration, NamedCheckpoint),
+    Unnamed(ShardGeneration, u32),
+}
+
+/// A clone of `Presence` is empty, so a clone of the [`Watermark`] holds the marks alone.
+impl Clone for Presence {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+/// Every two `Presence` values are equal, so [`Watermark`] equality compares the marks alone.
+impl PartialEq for Presence {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Presence {}
 
 /// Host-local durable storage for the watermark. One client process writes a log.
 pub trait WatermarkLog {
@@ -164,13 +200,16 @@ impl Watermark {
         };
         self.check(key, at)?;
         let (version, value) = at;
-        let adopted = self.marks.get(&entry).and_then(|held| held.adopted);
+        let held = self.marks.get(&entry);
         let mark = Mark {
             version,
             value,
-            adopted,
+            adopted: held.and_then(|held| held.adopted),
+            seen: Presence(held.and_then(|held| held.seen.0)),
         };
-        Ok(self.marks.insert(entry, mark) != Some(mark))
+        let raised = held != Some(&mark);
+        self.marks.insert(entry, mark);
+        Ok(raised)
     }
 
     /// Refuses a result of `key` at `version` holding `value` that falls below the mark, or that holds the mark's
@@ -194,7 +233,7 @@ impl Watermark {
 
     /// Refuses `record` at the generation of the checkpoint adopted for its shard when it names an earlier
     /// `(session, capture)` than the adopted checkpoint, or the same `(session, capture)` with another slot or unit
-    /// count.
+    /// count. A record that [`cleared`] admits as the adopted checkpoint's clear passes.
     pub(super) fn check_checkpoint(&self, record: &ShardRecord) -> Result<(), Regression> {
         let adopted = self
             .marks
@@ -208,16 +247,109 @@ impl Watermark {
             Some((ck.session, ck.capture)),
         );
         let renamed = named == identity && record.checkpoint != Some(ck);
-        match generation == record.generation && (named < identity || renamed) {
+        let regressed = (named < identity || renamed) && !cleared(&ck, record);
+        match generation == record.generation && regressed {
             true => Err(Regression::Checkpoint(record.shard)),
             false => Ok(()),
         }
     }
 
+    pub(super) fn check_presence(
+        &self,
+        record: &ShardRecord,
+        version: Version,
+    ) -> Result<(), Regression> {
+        #[cfg(test)]
+        if crate::failover::flip::plant::planted(
+            crate::failover::flip::plant::Break::IgnoresPresence,
+        ) {
+            return Ok(());
+        }
+        let at = (version, (record.generation.get(), record.attempts));
+        let held = self.marks.get(&Entry::Shard(record.shard));
+        let marked = held.is_some_and(|held| (held.version, held.value) == at);
+        let above = held.is_some_and(|held| held.version < version && held.value <= at.1);
+        let Some(seen) = held.and_then(|held| held.seen.0) else {
+            return Ok(());
+        };
+        let named = match seen {
+            Seen::Named(_, named) => Some(named),
+            Seen::Unnamed(..) => None,
+        };
+        // One version holds one record, so a record at the marked version and `(g, E)` names the observed checkpoint.
+        let conflicts = marked && named != record.checkpoint;
+        // Within one generation, each commit increments the version once and raises `attempts` by at most one, and
+        // the commit that clears a checkpoint leaves `attempts` unchanged. The version increase from a named record
+        // to its clear therefore exceeds the increase in `attempts`.
+        let stepped = held.is_some_and(|held| {
+            let gained = record.attempts.saturating_sub(held.value.1);
+            version.get().saturating_sub(held.version.get()) > u64::from(gained)
+        });
+        // If the last observed record named a checkpoint, an unnamed record above the mark in the same generation
+        // must satisfy `cleared` for that checkpoint.
+        let erased = above
+            && record.checkpoint.is_none()
+            && matches!(seen, Seen::Named(generation, named)
+                if generation == record.generation && !(stepped && cleared(&named, record)));
+        let regressed = above
+            && record.checkpoint.is_some_and(|next| {
+                let base = record.generation.get() << 32;
+                match seen {
+                    Seen::Named(generation, last) if generation == record.generation => {
+                        let (next_id, last_id) =
+                            ((next.session, next.capture), (last.session, last.capture));
+                        next_id < last_id || (next_id == last_id && next != last)
+                    }
+                    Seen::Named(generation, _) => {
+                        generation < record.generation && next.session < base
+                    }
+                    Seen::Unnamed(generation, attempts) => {
+                        let floor =
+                            (generation.get() << 32).saturating_add(2 * u64::from(attempts));
+                        generation <= record.generation && next.session < floor.max(base)
+                    }
+                }
+            });
+        let hurried = above
+            && record.checkpoint.is_some()
+            && match seen {
+                Seen::Named(generation, last) if generation == record.generation => {
+                    record.checkpoint != Some(last) && !stepped
+                }
+                Seen::Unnamed(generation, _) if generation == record.generation => !stepped,
+                Seen::Named(generation, _) | Seen::Unnamed(generation, _) => {
+                    let gain = held.map(|held| version.get().saturating_sub(held.version.get()));
+                    generation < record.generation && gain <= Some(1)
+                }
+            };
+        match conflicts || erased || regressed || hurried {
+            true => Err(Regression::Checkpoint(record.shard)),
+            false => Ok(()),
+        }
+    }
+
+    pub(super) fn note_presence(&mut self, record: &ShardRecord) {
+        let seen = match record.checkpoint {
+            Some(named) => Seen::Named(record.generation, named),
+            None => Seen::Unnamed(record.generation, record.attempts),
+        };
+        if let Some(mark) = self.marks.get_mut(&Entry::Shard(record.shard)) {
+            mark.seen = Presence(Some(seen));
+        }
+    }
+
     /// Records the checkpoint `record` names as adopted at its generation.
     pub(super) fn adopt_checkpoint(&mut self, record: &ShardRecord) {
-        let mark = self.marks.get_mut(&Entry::Shard(record.shard));
-        if let (Some(mark), Some(named)) = (mark, record.checkpoint) {
+        let Some(mark) = self.marks.get_mut(&Entry::Shard(record.shard)) else {
+            return;
+        };
+        #[cfg(test)]
+        if crate::failover::flip::plant::planted(crate::failover::flip::plant::Break::ErasesAdopted)
+            && record.checkpoint.is_none()
+        {
+            mark.adopted = None;
+        }
+        if let Some(named) = record.checkpoint {
             mark.adopted = Some((record.generation, named));
         }
     }
@@ -385,6 +517,7 @@ fn read_slot(index: usize, bytes: &[u8; SLOT]) -> Result<Option<(Entry, Mark)>, 
         version,
         value,
         adopted,
+        seen: Presence::default(),
     };
     Ok(Some((entry, mark)))
 }

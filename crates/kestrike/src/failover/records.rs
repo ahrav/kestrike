@@ -1217,6 +1217,13 @@ impl Record for ShardRecord {
             self.generation.get() as u32,
             self.attempts.saturating_mul(2),
         );
+        // An activated record that names no checkpoint takes its first one from its current session.
+        let foreign = prior.attempts != 0
+            && prior.checkpoint.is_none()
+            && (self.checkpoint).is_some_and(|named| named.session != current);
+        let unactivated = prior.attempts == 0
+            && prior.checkpoint.is_none()
+            && (self.checkpoint).is_some_and(|named| named.session >> 32 != self.generation.get());
         first_change(&[
             (self.shard != prior.shard, SuccessorRule::Identity),
             (self.pages != prior.pages, SuccessorRule::Pages),
@@ -1224,7 +1231,7 @@ impl Record for ShardRecord {
             (self.namespace != prior.namespace, SuccessorRule::Namespace),
             (tenure, SuccessorRule::Tenure),
             (
-                (changed && !later) || self.cut < prior.cut,
+                (changed && !later) || self.cut < prior.cut || foreign || unactivated,
                 SuccessorRule::Checkpoint,
             ),
             (

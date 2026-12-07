@@ -243,6 +243,30 @@ fn a_begin_racing_a_withdrawal_always_ends_withheld() {
 }
 
 #[test]
+fn withhold_loading_moves_a_loading_word_once_and_no_other() {
+    let word = Word::default();
+    assert!(!word.withhold_loading(), "a detached word");
+    assert_eq!(word.state(), State::Detached);
+    assert_eq!(word.apply(Event::Attach), Ok(State::Loading));
+    word.set_authority(Serving::Serving, 7);
+    assert!(word.withhold_loading(), "the call moves a loading word");
+    assert_eq!(word.state(), State::Withheld);
+    assert_eq!(word.lineage(), 7, "the other fields stay");
+    assert!(!word.withhold_loading(), "a word already withheld");
+    let withdrawn = Word::default();
+    assert_eq!(withdrawn.apply(Event::Attach), Ok(State::Loading));
+    assert_eq!(withdrawn.apply(Event::Withdraw), Ok(State::Withheld));
+    assert!(!withdrawn.withhold_loading(), "a withdrawal came first");
+    let loaded = Word::default();
+    assert_eq!(loaded.apply(Event::Attach), Ok(State::Loading));
+    assert_eq!(loaded.apply(Event::LoadComplete), Ok(State::Loaded));
+    assert!(!loaded.withhold_loading(), "a loaded word");
+    assert_eq!(loaded.state(), State::Loaded);
+    assert_eq!(loaded.apply(Event::Close), Ok(State::Closed));
+    assert!(!loaded.withhold_loading(), "a closed word");
+}
+
+#[test]
 fn below_live_and_stops_metadata_hold_in_their_states_only() {
     for state in State::ALL_STATES {
         assert_eq!(
