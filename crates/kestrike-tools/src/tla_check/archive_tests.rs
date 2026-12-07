@@ -116,6 +116,10 @@ fn every_member_refused_row_is_refused() {
         );
     }
     assert_eq!(rows.len(), 14, "the count of rows of member_refused");
+    let functions: std::collections::BTreeSet<&str> =
+        ROWS.iter().map(|row| row.function.as_str()).collect();
+    assert_eq!(functions, ["member", "member_refused"].into());
+    assert_eq!(ROWS.len(), 88, "the count of rows");
 }
 
 /// The recorded archive of fixed codes cut at each length, and with each byte set to each other value,

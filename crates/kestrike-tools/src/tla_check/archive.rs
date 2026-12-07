@@ -15,7 +15,6 @@ const DIRECTORY_BOUND: usize = 16 << 20;
 
 const END_RECORD: usize = 22;
 const END_SIGNATURE: &[u8] = b"PK\x05\x06";
-/// The end record stands in the last 22 bytes, or ahead of a comment of up to 65,535 bytes.
 const SEARCHED: usize = (1 << 16) + END_RECORD;
 const LOCATOR: usize = 20;
 const LOCATOR_SIGNATURE: &[u8] = b"PK\x06\x07";
@@ -46,12 +45,13 @@ pub enum Archive {
     /// An offset before the archive's first byte: the central directory's start, or the member's
     /// local header once the directory's shift is added.
     Os(String),
-    /// A 64-bit end record or extra block, method 12 or 14, a member's name with a byte above 0x7F,
-    /// or a stated size past `MEMBER_BOUND` or `DIRECTORY_BOUND`.
+    /// A 64-bit end record locator, an extra block of id 1 on an entry that states a size or an offset
+    /// of 0xFFFFFFFF, method 12 or 14, a member's central or local name with a byte above 0x7F, a
+    /// stated directory above 16 MiB, or a member that states or inflates to more than 1 MiB.
     Refused(String),
-    /// An extract version above 63, invalid UTF-8 in a name under `UTF8_NAME`, flag bit 0, 5 or 6 of
-    /// the member, a method other than 0, 8, 12 and 14, an invalid deflate stream, or data that passes
-    /// the archive's end.
+    /// An extract version above 63, invalid UTF-8 in a central name under flag bit 11, flag bit 0, 5
+    /// or 6 of the member, a method other than 0, 8, 12 and 14, an invalid deflate stream, or data that
+    /// passes the archive's end and gives fewer bytes than the member's stated size.
     Uncaught(String),
 }
 
@@ -93,10 +93,6 @@ fn bad(line: &str) -> Archive {
     Archive::Bad(line.to_owned())
 }
 
-fn refused(line: String) -> Archive {
-    Archive::Refused(line)
-}
-
 fn uncaught(line: &str) -> Archive {
     Archive::Uncaught(line.to_owned())
 }
@@ -110,23 +106,32 @@ fn repr(bytes: &[u8]) -> String {
 /// header that the entry's offset, adjusted by the directory's shift, locates. `member` truncates the
 /// stored or inflated data to the entry's size and verifies the result against the entry's CRC-32.
 /// `member` operates entirely in memory.
+///
+/// # Errors
+///
+/// The checks run in this order, and the first that fails gives the error: the end record, the
+/// locator, the directory's bound and its start; every central entry, whichever entry holds the
+/// name, ahead of `Missing`; the member's stated sizes; the local header's offset, its 30 bytes, its
+/// signature, flag bits 5 and 6, the names' bytes outside ASCII, the names' comparison, the overlap
+/// check and flag bit 0; the method; inflation for `DEFLATED`; the truncated-data check; the CRC-32.
+/// The shift is the directory's start in the slice less the start the end record states.
 pub fn member(archive: &[u8], name: &str) -> Result<Vec<u8>, Archive> {
     let location = end_record(archive).ok_or_else(|| bad("File is not a zip file"))?;
     if location >= LOCATOR && archive[location - LOCATOR..].starts_with(LOCATOR_SIGNATURE) {
-        return Err(refused(
+        return Err(Archive::Refused(
             "the archive holds a 64-bit end record locator".to_owned(),
         ));
     }
     let record = &archive[location..];
-    let size = le32(record, 12) as usize;
-    if size > DIRECTORY_BOUND {
-        return Err(refused(format!(
-            "the central directory states {size} bytes, past the bound of {DIRECTORY_BOUND}"
+    let stated = le32(record, 12) as usize;
+    if stated > DIRECTORY_BOUND {
+        return Err(Archive::Refused(format!(
+            "the central directory states {stated} bytes, past the bound of {DIRECTORY_BOUND}"
         )));
     }
-    let Some(start) = location.checked_sub(size) else {
+    let Some(start) = location.checked_sub(stated) else {
         return Err(Archive::Os(format!(
-            "the central directory of {size} bytes starts before the archive's first byte"
+            "the central directory of {stated} bytes starts before the archive's first byte"
         )));
     };
     let shift = start as i64 - i64::from(le32(record, 16));
@@ -142,27 +147,18 @@ pub fn member(archive: &[u8], name: &str) -> Result<Vec<u8>, Archive> {
         })?;
     let entry = &entries[at];
     if entry.compressed as usize > MEMBER_BOUND || entry.size as usize > MEMBER_BOUND {
-        return Err(refused(format!(
+        return Err(Archive::Refused(format!(
             "the member states {} compressed and {} whole bytes, past the bound of {MEMBER_BOUND}",
             entry.compressed, entry.size
         )));
     }
     let data = local(archive, entry, bound(&entries, at, start))?;
-    let whole = data.len() == entry.compressed as usize;
     let size = entry.size as usize;
-    let past_end = || uncaught("the member's data passes the archive's end");
-    let mut bytes = match entry.method {
-        STORED if !whole && (data.is_empty() || data.len() < size) => return Err(past_end()),
-        STORED => data.to_vec(),
-        DEFLATED => {
-            let (bytes, ended) = inflate(data)?;
-            if !whole && !ended && (data.is_empty() || bytes.len() < size) {
-                return Err(past_end());
-            }
-            bytes
-        }
+    let (mut bytes, finished) = match entry.method {
+        STORED => (data[..data.len().min(size)].to_vec(), false),
+        DEFLATED => inflate(data)?,
         BZIP2 | LZMA => {
-            return Err(refused(format!(
+            return Err(Archive::Refused(format!(
                 "the member's method {} is left unread",
                 entry.method
             )));
@@ -173,6 +169,10 @@ pub fn member(archive: &[u8], name: &str) -> Result<Vec<u8>, Archive> {
             )));
         }
     };
+    let whole = data.len() == entry.compressed as usize;
+    if !whole && !finished && (data.is_empty() || bytes.len() < size) {
+        return Err(uncaught("the member's data passes the archive's end"));
+    }
     bytes.truncate(size);
     if crc32(&bytes) != entry.crc {
         return Err(Archive::Bad(format!(
@@ -197,7 +197,9 @@ fn end_record(archive: &[u8]) -> Option<usize> {
 }
 
 fn key(name: &[u8]) -> &[u8] {
-    name.split(|&byte| byte == 0).next().unwrap_or(name)
+    name.iter()
+        .position(|&byte| byte == 0)
+        .map_or(name, |at| &name[..at])
 }
 
 fn directory(directory: &[u8], shift: i64) -> Result<Vec<Entry<'_>>, Archive> {
@@ -254,7 +256,9 @@ fn extra_blocks(mut extra: &[u8], wide: bool) -> Result<(), Archive> {
             )));
         }
         if id == WIDE_EXTRA && wide {
-            return Err(refused("an entry holds a 64-bit extra block".to_owned()));
+            return Err(Archive::Refused(
+                "an entry holds a 64-bit extra block".to_owned(),
+            ));
         }
         extra = &extra[4 + length..];
     }
@@ -275,16 +279,17 @@ fn bound(entries: &[Entry<'_>], at: usize, start: usize) -> i64 {
 }
 
 fn local<'a>(archive: &'a [u8], entry: &Entry<'_>, bound: i64) -> Result<&'a [u8], Archive> {
-    let offset = usize::try_from(entry.offset).map_err(|_| {
-        Archive::Os(format!(
+    if entry.offset < 0 {
+        return Err(Archive::Os(format!(
             "the member's local header stands {} bytes before the archive's first byte",
             entry.offset.unsigned_abs()
-        ))
-    })?;
-    let header = offset
-        .checked_add(LOCAL)
-        .and_then(|end| archive.get(offset..end))
+        )));
+    }
+    let header = usize::try_from(entry.offset)
+        .ok()
+        .and_then(|offset| archive.get(offset..offset.checked_add(LOCAL)?))
         .ok_or_else(|| bad("Truncated file header"))?;
+    let offset = entry.offset as usize;
     if !header.starts_with(LOCAL_SIGNATURE) {
         return Err(bad("Bad magic number for file header"));
     }
@@ -300,7 +305,7 @@ fn local<'a>(archive: &'a [u8], entry: &Entry<'_>, bound: i64) -> Result<&'a [u8
         return Err(uncaught("the member holds strong encryption (flag bit 6)"));
     }
     if !entry.name.is_ascii() || !name.is_ascii() {
-        return Err(refused(format!(
+        return Err(Archive::Refused(format!(
             "the member's names {} and {} hold a byte outside ASCII",
             repr(entry.name),
             repr(name)
@@ -323,7 +328,8 @@ fn local<'a>(archive: &'a [u8], entry: &Entry<'_>, bound: i64) -> Result<&'a [u8
     if entry.flags & ENCRYPTED != 0 {
         return Err(uncaught("the member is encrypted (flag bit 0)"));
     }
-    Ok(&archive[start..(end as usize).min(archive.len())])
+    let stop = usize::try_from(end).map_or(archive.len(), |end| end.min(archive.len()));
+    Ok(&archive[start..stop])
 }
 
 const CRC_TABLE: [u32; 256] = {
@@ -375,7 +381,7 @@ fn inflate(input: &[u8]) -> Result<(Vec<u8>, bool), Archive> {
         Err(Stop::Invalid(why)) => Err(Archive::Uncaught(format!(
             "the member's deflate stream is invalid: {why}"
         ))),
-        Err(Stop::Bound) => Err(refused(format!(
+        Err(Stop::Bound) => Err(Archive::Refused(format!(
             "the member inflates past the bound of {MEMBER_BOUND} bytes"
         ))),
     }
@@ -445,18 +451,26 @@ const LENGTH_ORDER: [usize; 19] = [
     16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
 ];
 
+fn fixed_codes() -> (Code, Code) {
+    let mut literals = [8; 288];
+    literals[144..256].fill(9);
+    literals[256..280].fill(7);
+    let lengths =
+        Code::new(&literals, true).expect("the fixed literal lengths form a complete code");
+    let distances =
+        Code::new(&[5; 32], true).expect("the fixed distance lengths form a complete code");
+    (lengths, distances)
+}
+
 fn blocks(bits: &mut Bits<'_>, output: &mut Vec<u8>) -> Result<(), Stop> {
+    let mut fixed = None;
     loop {
         let last = bits.bit()? == 1;
         match bits.bits(2)? {
             0 => stored(bits, output)?,
             1 => {
-                let mut literals = [8; 288];
-                literals[144..256].fill(9);
-                literals[256..280].fill(7);
-                let lengths = Code::new(&literals, true).ok_or(Stop::Invalid("fixed codes"))?;
-                let distances = Code::new(&[5; 32], true).ok_or(Stop::Invalid("fixed codes"))?;
-                codes(bits, output, &lengths, &distances)?;
+                let (lengths, distances) = fixed.get_or_insert_with(fixed_codes);
+                codes(bits, output, lengths, distances)?;
             }
             2 => {
                 let (lengths, distances) = tables(bits)?;
@@ -585,7 +599,6 @@ impl Code {
         for &length in lengths {
             counts[usize::from(length)] += 1;
         }
-        counts[0] = 0;
         let longest = (1..16).rev().find(|&n| counts[n] != 0).unwrap_or(0);
         let mut left = 1_i32;
         for &count in &counts[1..] {
