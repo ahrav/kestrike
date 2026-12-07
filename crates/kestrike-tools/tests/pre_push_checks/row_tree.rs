@@ -356,7 +356,11 @@ fn a_line_on_a_drawn_name_that_cannot_be_written_ends_the_push_with_120_and_adds
     let (held, head) = row(&fx);
     at_row(&fx, &fx.push(&[(&head, &held)]));
     directory(&row_tree(&fx), 0o700);
-    fx.wrap_git_around(&format!("if {LISTING}; then {}; fi", signal_tool()));
+    fx.wrap_git_around(&format!(
+        "if [ \"$1\" = worktree ]; then printf '%s\\n' \"$2\" >> \"$STUB_LOG.git\"; fi\n\
+         if {LISTING}; then {}; fi",
+        signal_tool()
+    ));
     fx.clear();
     let mut command = fx.tool();
     let mut child = command
@@ -382,6 +386,7 @@ fn a_line_on_a_drawn_name_that_cannot_be_written_ends_the_push_with_120_and_adds
     fs::write(fx.logged(".signalled"), "").expect("the listing is let go on");
     let run = finished(tool);
     assert_eq!(run.code, Some(120), "{}", run.stderr);
+    assert_eq!(fx.lines(".git"), ["list"]);
     assert_eq!(fx.ran(), Vec::<String>::new());
     assert_eq!(entries(&own(&fx)), [ROW_TREE]);
     assert_eq!(fx.worktrees(), 1);

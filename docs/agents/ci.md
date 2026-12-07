@@ -2812,7 +2812,7 @@ require:
   one path, where it cannot take the path, and then its rows take the
   seconds of the table's second column. It prints one line,
   `pre-push: TIP: REASON, so this tip's checks run in a worktree of a drawn name, where a Cargo row compiles the tools crate whole`,
-  with one of five reasons. `another push holds the worktree path PATH`:
+  with one of six reasons. `another push holds the worktree path PATH`:
   the `flock` is held, as by a push whose build directory differs, which
   holds another row lock. `Git did not list its worktrees (COMMAND: ERROR)`:
   `git worktree list --porcelain -z` exited nonzero, as a Git before 2.36
@@ -2835,11 +2835,13 @@ require:
   goes on `; with no push of this checkout running, remove that entry`, and
   names no Git command, since Git would follow a link there.
   `OLDEST, the oldest entry of the new worktree, does not read as newer than NEWEST, the newest entry of the build directory`:
-  the comparison above failed or a time could not be read, as where a clock
+  the comparison above failed, as where a clock
   stepped back before or while a row built, where two pushes fall inside one
   tick of the file system's clock, or where the build directory stands on a
   file system with another clock; the tool has then removed the worktree it
-  added at the one path. A tip whose row lock is refused runs at a drawn
+  added at the one path.
+  `the file times of the new worktree TREE or of the build directory BUILD could not be read`:
+  the tool has removed that worktree too. A tip whose row lock is refused runs at a drawn
   name too, with no such line. The tool compares each path Git lists with
   the one path after it has resolved the listed path's parent, without
   regard to the case of ASCII letters, as Git compares a new worktree's
@@ -2865,10 +2867,10 @@ require:
   script, which names files of its worktree by their path, runs again
   whatever the times are, and its library and test executables build again
   behind it; the compile of the build script itself rests on file times
-  there too. At the one path Cargo builds a unit again only where a source
-  is newer than the unit's recorded time, which the comparison of the two
-  trees' file times above holds for every source before a row's `cargo`
-  starts. The lock is keyed by the build directory: two checkouts
+  there too. At the one path a unit whose command and other inputs are
+  unchanged builds again where a source is newer than the unit's recorded
+  time, which the comparison of the two trees' file times above holds for
+  every source before a row's `cargo` starts. The lock is keyed by the build directory: two checkouts
   whose `target/tools` are links to one directory take one lock. In that
   directory Cargo and the launcher make `CACHEDIR.TAG`, `.rustc_info.json`,
   `tmp`, `doc`, `package`, a profile's directory, whose name holds letters,
@@ -3659,8 +3661,8 @@ the tool prints `pre-push: could not remove worktree <tree>: <reason>`, and
 add stopped earlier can leave an entry under the repository's common
 `.git/worktrees` directory that holds only its `locked` file: Git lists no
 such worktree, the tool's removal names a tree Git does not know, and the
-entry's directory under `.git/worktrees`, told as that add's by the rule of
-the sentences below, is deleted by hand.
+entry's directory under `.git/worktrees`, where the rule of the sentences
+below tells it as that add's, is deleted by hand.
 A `git worktree add` that could not be stopped, since its SIGKILL or the
 wait behind it failed, leaves the worktree in place with the line that names
 these sentences, and Git may or may not have registered it. PATH in that

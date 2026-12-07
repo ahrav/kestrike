@@ -510,8 +510,11 @@ pub(super) enum Drawn {
     /// An entry of another kind than a directory stands at the path.
     Entry(PathBuf),
     /// [`unordered`] found the entry of the new worktree in the first field no newer than the entry
-    /// of the build directory in the second, or could not read a time.
+    /// of the build directory in the second.
     Unordered(PathBuf, PathBuf),
+    /// [`unordered`] found an empty worktree or encountered a read error while inspecting the
+    /// worktree in the first field or the build directory in the second.
+    Unread(PathBuf, PathBuf),
 }
 
 /// `claimed` takes [`ROW_TREE`] under the resolved `own` for this push, or says why the push
@@ -652,7 +655,7 @@ fn rooted(
 /// that is a directory under `build` or a descendant of one, unless the first has a later
 /// modification time than the second. After a successful walk, `unordered` returns `None` if `tree`
 /// has entries but `build` has no qualifying entry. An empty `tree` and a failed read yield
-/// `Drawn::Unordered(tree, build)`. The files directly in `build` are the row's lock, which the tool
+/// [`Drawn::Unread`]. The files directly in `build` are the row's lock, which the tool
 /// creates ahead of the claim, and files of Cargo that record no unit.
 fn unordered(tree: &Path, build: &Path) -> Option<Drawn> {
     let mut oldest: Option<(SystemTime, PathBuf)> = None;
@@ -673,7 +676,7 @@ fn unordered(tree: &Path, build: &Path) -> Option<Drawn> {
         (Ok(()), Some(_), None) => None,
         (Ok(()), Some((old, _)), Some((new, _))) if old > new => None,
         (Ok(()), Some((_, old)), Some((_, new))) => Some(Drawn::Unordered(old, new)),
-        _ => Some(Drawn::Unordered(tree.to_path_buf(), build.to_path_buf())),
+        _ => Some(Drawn::Unread(tree.to_path_buf(), build.to_path_buf())),
     }
 }
 
@@ -744,6 +747,15 @@ pub(super) fn drawn_line(why: &Drawn, tip: &Text) -> String {
                  newest entry of the build directory",
                 shown(oldest),
                 shown(newest)
+            ),
+            String::new(),
+        ),
+        Drawn::Unread(tree, build) => (
+            format!(
+                "the file times of the new worktree {} or of the build directory {} could not be \
+                 read",
+                shown(tree),
+                shown(build)
             ),
             String::new(),
         ),
