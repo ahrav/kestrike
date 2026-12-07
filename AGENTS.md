@@ -23,7 +23,7 @@ block device.
 - Prefix the `cargo check`, `cargo clippy` and `cargo test` commands of the
   rule above with
   `CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only`,
-  the profile values `scripts/rust-lane.sh` gives the `workspace` lane; debug
+  two profile values `scripts/rust-lane.sh` gives the `workspace` lane; debug
   assertions and overflow checks stay on. The library and simulation tests
   then run several times faster, and a change of the values rebuilds the
   affected artifacts. Put the values on those commands only and do not export
@@ -136,6 +136,11 @@ Apply these rules to every commit and PR.
   the repo, and benchmarks, profiling output, research notes and experiment logs stay outside it with them; `docs/DECISIONS.md`, under "What is committed", names the
   records that are none of these. A benchmark enters only as an end-to-end measure that a decision there names with the reason the project cannot do without it,
   with its harness and baseline. No microbenchmark is committed. A PR lands the selected implementation and its tests, not the candidates or the measurements that chose it.
+  The pre-push hook runs the research-artifact scan ([its classes](docs/agents/tools.md#the-research-artifact-scan)) on each commit a pushed tip reaches that
+  neither the old tip the destination reports for that ref nor, in a clone whose `origin` is this repository, `origin/main` reaches (in any other clone the
+  destination's remote-tracking refs, which can be stale, bound the range in `origin/main`'s place), and refuses a push whose range it cannot bound or that
+  holds more than 200 such commits ([the pre-push checks](docs/agents/ci.md#pre-push-checks)); `verification/end-to-end-benchmarks.json` admits an
+  end-to-end benchmark with its reason. The scan reads no research note or log; that rule stays the reviewer's.
 - Ship one implementation per mechanism. Do not add a fallback, a second
   backend, or a runtime switch between approaches without a specific reason
   recorded in `docs/DECISIONS.md` in the same change. Runtime CPU-feature

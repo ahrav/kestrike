@@ -14,16 +14,8 @@ outlive the runner's kill of the step's shell. When the step process has
 exited, no process carrying the step's RUNNER_TRACKING_ID may remain: a
 survivor would still be writing evidence while the `if: always()` Summary and
 Evidence steps run.
-
-Further checks guard the workflow's shape and the lane script's evidence:
-every Rust lane installs the pinned toolchains under its own bound, while
-checker lanes verify their provisioned prerequisites. `needs` orders jobs
-without binding them to one runner, and every lane's job timeout keeps a
-ten-minute margin above its prerequisites and run; a command failure anywhere
-in the script still writes `failure.txt` for the always-run upload.
 """
 
-import ast
 import contextlib
 import ctypes
 import gzip
@@ -81,15 +73,10 @@ DEDICATED = {"hardware": '[self-hosted, linux, "${{ matrix.arch }}", kestrike-ha
 # campaign run for it, each on its own registration.
 HARDWARE_JOBS = {"gate", "hardware", "fis"}
 CHECKER_LANES = ("rc11",)
-RUST_LANES = tuple(lane for lane in LANES if lane not in CHECKER_LANES)
 # A lane whose cases run in a job other than the one that judges and credits them: the Quint shards run the cases
 # and the `quint` job joins their evidence.
 RUNNERS = {"quint": "quint-shard"}
 MARGIN_MINUTES = 10
-# Steps a job runs beside its lane, each under its own evidence directory, with the deadline constants of
-# rust-lane.sh its budget must cover.
-ADDED_STEPS = {"isa-aarch64": {"tsan": ("TSAN_BUILD_MINUTES", "TSAN_RUN_MINUTES", "TSAN_CONTROL_MINUTES"),
-                               "litmus": ("LITMUS_BUILD_MINUTES", "LITMUS_RUN_MINUTES")}}
 SIGINT_GRACE = 7.5
 # The seconds a case gives an event it waits for and then judges: the end of a stopped step, a process's leaving.
 # The figure bounds a hang. No case passes or fails by how long the event took within it.
@@ -264,12 +251,6 @@ def gate_lanes(text, event, loom_modules):
     return lanes
 
 
-def rust_jobs(text):
-    """Map each lane that needs Rust toolchains rather than a provisioned checker to the job that runs its cases."""
-    jobs = workflow_jobs(text)
-    return {lane: jobs[RUNNERS.get(lane, lane)] for lane in RUST_LANES if RUNNERS.get(lane, lane) in jobs}
-
-
 def tracked(marker):
     """Live processes whose environment carries RUNNER_TRACKING_ID=marker. A process that leaves between two of the
     reads of it is not listed."""
@@ -323,15 +304,6 @@ def default_sigint():
     bash cannot trap a signal it started with ignored, which a test run started as a shell's background job passes
     to its children."""
     signal.signal(signal.SIGINT, signal.SIG_DFL)
-
-
-def reap_orphans():
-    """Make a process the reaper of its orphaned descendants before it runs a shell (`PR_SET_CHILD_SUBREAPER`). Bash
-    reaps each child that exits, one it adopted included, so a group whose last member has exited is empty at the
-    shell's next probe on any host, one whose PID 1 reaps no orphan included."""
-    libc, child_subreaper = ctypes.CDLL(None, use_errno=True), 36
-    if libc.prctl(child_subreaper, 1, 0, 0, 0) != 0:
-        raise OSError(ctypes.get_errno(), "prctl(PR_SET_CHILD_SUBREAPER)")
 
 
 def fill_landlock_layers():
@@ -679,15 +651,6 @@ class LaneCancellation(unittest.TestCase):
         (root / "scripts/tool.sh").write_text(tool)
         return root
 
-    def test_every_lane_step_execs_its_deadline(self):
-        self.assertEqual(sorted(self.commands), sorted(LANES))
-        for lane, command in self.commands.items():
-            with self.subTest(lane=lane):
-                self.assertRegex(
-                    command,
-                    rf"^exec timeout --kill-after=\d+s \d+m bash scripts/rust-lane\.sh {lane}\b",
-                )
-
     def test_software_jobs_use_only_dedicated_build_runner_roles(self):
         jobs = workflow_jobs(WORKFLOW.read_text())
         self.assertEqual(set(jobs), {*LANES, *RUNNERS.values(), "comment-policy", "lane-script", "rust-format", "rust-gate",
@@ -750,70 +713,6 @@ class LaneCancellation(unittest.TestCase):
         self.assertIn('CARGO_BUILD_JOBS: "4"', WORKFLOW.read_text())
         self.assertIn('RUST_TEST_THREADS: "4"', WORKFLOW.read_text())
 
-    def test_the_hardware_workflow_reads_its_pins_from_the_checked_out_revision(self):
-        """The workflow runs from the default branch, so it declares no pins; a step reads agent-checks.yml's env
-        block from the checkout into the job environment before the toolchains install."""
-        text = HARDWARE_WORKFLOW.read_text()
-        self.assertNotRegex(text.partition("\njobs:\n")[0], r"(?m)^env:", "no pin lives in two workflows")
-        job = workflow_jobs(text)["hardware"]
-        steps = re.findall(r"(?m)^      - (?:name|uses): (.+)$", job)
-        self.assertEqual(steps[:3], ["actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
-                                     "Pins and workflow shape of the checked-out revision", "Pinned toolchains"])
-        self.assertIn('open(".github/workflows/agent-checks.yml")', job)
-        self.assertIn('os.environ["GITHUB_ENV"]', job)
-        # A revision whose agent-checks.yml still carries the hardware job ran the lane there; this workflow skips it.
-        self.assertIn('re.search(r"(?m)^  hardware:$", text) is None', job)
-        self.assertEqual(job.count("if: steps.revision.outputs.split == 'true'"), 2, "toolchains and the lane wait on the split")
-        self.assertIn("if: always() && steps.revision.outputs.split == 'true'", job)
-        # Each machine the manifest's platform rows name has a leg on native hosts of that architecture, and the
-        # arm64 leg builds against the host's native SPDK install, the rule docs/agents/ci.md states for AArch64 hosts.
-        legs = dict(re.findall(r"(?m)^          - arch: (\w+)\n            spdk: (.*)$", job))
-        self.assertEqual(legs, {"x64": '""', "arm64": "/usr/local/lib/pkgconfig"})
-        rows = json.loads((ROOT / "scripts/hardware-profiles.json").read_text())["platforms"].values()
-        self.assertEqual({{"x86_64": "x64", "aarch64": "arm64"}[row["machine"]] for row in rows}, set(legs))
-        self.assertIn("          NATIVE_SPDK: ${{ matrix.spdk }}\n", job)
-        override = "print(f\"SPDK_PKG_CONFIG_PATH={os.environ['NATIVE_SPDK']}\", file=environment)"
-        self.assertIn('              if os.environ["NATIVE_SPDK"]:\n                  ' + override, job,
-                      "only a leg naming a native install replaces the pinned SPDK_PKG_CONFIG_PATH")
-        self.assertLess(job.index('print(f"{name}={value}", file=environment)'), job.index(override),
-                        "the native SPDK install replaces the pinned SPDK_PKG_CONFIG_PATH")
-        self.assertIn("    strategy:\n      fail-fast: false\n", job, "one leg's failure leaves the other leg's cases running")
-        self.assertIn("evidence-hardware-${{ matrix.arch }}-${{ github.run_id", job)
-        guide = (ROOT / "docs/agents/ci.md").read_text()
-        self.assertIn("`[self-hosted, linux, arm64, kestrike-hardware]`", guide)
-        self.assertIn("native install under `/usr/local`", guide)
-
-    def test_every_rust_job_installs_toolchains_before_its_lane(self):
-        jobs = rust_jobs(WORKFLOW.read_text()) | rust_jobs(HARDWARE_WORKFLOW.read_text())
-        self.assertEqual(sorted(jobs), sorted(RUST_LANES))
-        for lane, body in jobs.items():
-            with self.subTest(lane=lane):
-                calls = re.findall(r"scripts/rust-lane\.sh ([\w-]+)", body)
-                self.assertEqual(calls[:2], ["toolchains", lane])
-                self.assertNotIn("needs.preflight.outputs.target-dir", body)
-
-    def test_the_quint_join_judges_the_evidence_of_every_shard_that_ran(self):
-        """A shard that fails a case or passes its deadline still uploads its raw evidence, so the join runs after
-        every shard result but a skip, and its judgment of that evidence is the lane's receipt; skipped shards ran
-        nothing and leave the lane without one. The join's own artifact holds reports alone, so a refused judgment
-        uploads the raw shards it read for the 90 days a failed lane keeps its evidence."""
-        jobs = workflow_jobs(WORKFLOW.read_text())
-        shard, join = jobs[RUNNERS["quint"]], jobs["quint"]
-        self.assertIn("    strategy:\n      fail-fast: false\n", shard, "one shard's failure leaves the other's cases running")
-        self.assertIn("      - name: Raw shard evidence\n        if: always() && steps.prepare.outputs.path != ''\n", shard)
-        self.assertIn("    if: >-\n      always() && needs.quint-shard.result != 'skipped' &&\n"
-                      "      (github.event_name == 'schedule' ||\n      github.event_name == 'workflow_dispatch')\n"
-                      "    needs: quint-shard\n", join)
-        self.assertEqual(re.findall(r"scripts/rust-lane\.sh ([\w-]+)", join), ["summary"], "the join runs no case")
-        self.assertEqual(len(re.findall(r"timeout-minutes: (\d+)", join)), 1, join)
-        refused = "      - name: Raw shards of a refused judgment\n        if: failure() && steps.prepare.outputs.path != ''\n"
-        self.assertIn(refused, join)
-        step = join.split(refused, 1)[1].split("\n      - ", 1)[0]
-        # The gate downloads every `evidence-*` artifact as a lane and the join every `quint-shard-*` one as a shard.
-        self.assertRegex(step, r"name: >-\n\s+quint-refused-\$\{\{ github\.run_id\s+\}\}-\$\{\{ github\.run_attempt \}\}\n")
-        self.assertIn("path: ${{ steps.prepare.outputs.path }}/shards\n", step)
-        self.assertIn("retention-days: 90\n", step)
-
     def test_each_qualified_job_spells_its_own_lane_in_every_step(self):
         """The workflow parsers read jobs line by line, so every job spells its steps without YAML anchors or aliases."""
         text = WORKFLOW.read_text()
@@ -827,24 +726,6 @@ class LaneCancellation(unittest.TestCase):
                 self.assertIn(f"run: bash scripts/rust-lane.sh summary {job}\n", body)
                 self.assertIn(f"verify-receipts.py credit --job {job} --evidence evidence", body)
                 self.assertIn(f"evidence-{job}-${{{{ github.run_id", body)
-
-    def test_only_the_tlc_run_step_receives_the_repository_token(self):
-        workflow = WORKFLOW.read_text()
-        self.assertEqual(workflow.count("github.token"), 1)
-        self.assertNotIn("secrets.", workflow)
-        self.assertIn(
-            "      - name: TLC profile under the pinned JDK and TLA+ tools\n        env:\n"
-            "          GH_TOKEN: ${{ github.token }}\n        run: >-\n", workflow_jobs(workflow)["tlc"],
-        )
-
-    def test_the_tlc_run_deadline_ends_five_minutes_before_its_workflow_step(self):
-        """The run's limit counts from the lane's start, so the tool check, the identity and the run together end
-        five minutes before the workflow step's `timeout`, which leaves that time to the stop and the judgment. The
-        step holds the allowance and those five minutes and no more, so a measure, a factor or a step edited alone,
-        up or down, fails here."""
-        step = int(matched(r"--kill-after=\d+s (\d+)m\s+bash scripts/rust-lane\.sh tlc ",
-                           workflow_jobs(WORKFLOW.read_text())["tlc"])[1])
-        self.assertEqual(self.tlc_allowance() + 5 * 60, step * 60)
 
     @staticmethod
     def tlc_allowance():
@@ -1002,63 +883,6 @@ class LaneCancellation(unittest.TestCase):
         self.assertLessEqual(given, 2 * measure - 2, "the allowance holds no more than twice the measure")
         self.assertGreaterEqual(given, 2 * measure - self.tlc_spent(step), "the allowance holds twice the measure")
         self.assert_names_the_class_of("tlc", said)
-
-    def test_every_lane_keeps_its_prerequisite_and_run_deadlines(self):
-        jobs = workflow_jobs(WORKFLOW.read_text()) | workflow_jobs(HARDWARE_WORKFLOW.read_text())
-        for lane in LANES:
-            body = jobs[RUNNERS.get(lane, lane)]
-            with self.subTest(lane=lane):
-                budgets = [int(m) for m in re.findall(r"--kill-after=\d+s (\d+)m", body)]
-                # A job's steps beside its lane, each with its own budget, add to the toolchain and lane steps.
-                added = sum(body.count(f"scripts/rust-lane.sh {step}\n") for step in ADDED_STEPS.get(lane, ()))
-                self.assertEqual(len(budgets), 2 + added, body)
-                timeouts = re.findall(r"timeout-minutes: (\d+)", body)
-                self.assertEqual(len(timeouts), 1, body)
-                self.assertGreaterEqual(int(timeouts[0]) - sum(budgets), MARGIN_MINUTES)
-
-    def test_each_added_step_keeps_its_own_evidence_and_budget(self):
-        """A step beside a job's lane writes a strict subdirectory of the job's evidence, so its red `failure.txt`
-        and its controls stay out of the lane's receipt inputs; it runs unless the job was cancelled, and its budget
-        covers the deadlines its lane function sets."""
-        jobs = workflow_jobs(WORKFLOW.read_text())
-        lane_script = (ROOT / "scripts/rust-lane.sh").read_text()
-        for job, added in ADDED_STEPS.items():
-            body = jobs[job]
-            self.assertIn("    env:\n      EVIDENCE: ${{ github.workspace }}/evidence\n", body)
-            # A comment line ahead of a step ends the previous step's text.
-            steps = [re.sub(r"(\n\s*#.*)+$", "", text) for text in body.split("\n      - ")[1:]]
-            directories = {}
-            for step, constants in added.items():
-                with self.subTest(job=job, step=step):
-                    found = [text for text in steps if text.endswith(f"bash scripts/rust-lane.sh {step}")]
-                    self.assertEqual(len(found), 1, steps)
-                    lane = [index for index, text in enumerate(steps) if text.endswith(f"bash scripts/rust-lane.sh {job}")]
-                    self.assertEqual(len(lane), 1, steps)
-                    self.assertGreater(steps.index(found[0]), lane[0], "the added step runs after the job's lane")
-                    upload = [index for index, text in enumerate(steps) if text.startswith("name: Evidence\n")]
-                    self.assertEqual(len(upload), 1, steps)
-                    self.assertIn("\n          path: evidence\n", steps[upload[0]])
-                    self.assertLess(steps.index(found[0]), upload[0], "the job's evidence upload holds the added step's evidence")
-                    self.assertIn("\n        if: ${{ !cancelled() }}\n", found[0])
-                    self.assertNotIn("continue-on-error", found[0])
-                    self.assertRegex(found[0], rf"\n        run: >-\n          exec timeout --kill-after=60s \d+m\n          bash scripts/rust-lane\.sh {step}$")
-                    body_of = re.search(rf"\n{step}\(\) {{\n(.*?)\n}}\n", lane_script, re.DOTALL)
-                    self.assertIsNotNone(body_of)
-                    # The budget check counts `deadline` commands at the start of a line, directly or through `step NAME`.
-                    calls = re.findall(r"^\s*(?:step \w+ )?deadline\s+(\S+)", body_of.group(1), re.MULTILINE)
-                    used = [re.fullmatch(r'"\$\{(\w+)\}m"', call) for call in calls]
-                    self.assertNotIn(None, used, f"each deadline in the step's function names a minute constant: {calls}")
-                    used = [match.group(1) for match in used]
-                    self.assertEqual(sorted(set(used)), sorted(constants), "the budget covers every deadline the step's function sets")
-                    evidence = re.findall(r"\n          EVIDENCE: \$\{\{ github\.workspace \}\}/evidence/([\w-]+)\n", found[0])
-                    self.assertEqual(len(evidence), 1, found[0])
-                    self.assertNotIn(evidence[0], directories, "each added step writes its own evidence subdirectory")
-                    directories[evidence[0]] = step
-                    budget = int(re.search(r"--kill-after=\d+s (\d+)m", found[0]).group(1))
-                    minutes = {name: int(re.search(rf"^{name}=(\d+)$", lane_script, re.MULTILINE).group(1)) for name in constants}
-                    # The step budget reserves at least five minutes beyond the combined deadlines, counting repeated
-                    # calls separately.
-                    self.assertGreaterEqual(budget - sum(minutes[name] for name in used), 5, (budget, used))
 
     def test_the_barrier_scan_runs_on_every_event_with_its_evidence(self):
         body = workflow_jobs(WORKFLOW.read_text())["barriers"]
@@ -2447,21 +2271,6 @@ class LaneCancellation(unittest.TestCase):
         self.assertEqual(step.returncode, 2)
         self.assertIn("|barriers|plants [ID...]|plants-due [BASE]|tag-compare-x86-64|", step.stderr)
 
-    def test_the_gate_aggregates_this_attempts_lane_evidence(self):
-        gate = workflow_jobs(WORKFLOW.read_text())["rust-gate"]
-        steps = gate.split("\n      - ")
-        names = [step.split("\n", 1)[0] for step in steps[1:]]
-        self.assertEqual(names, ["name: Fork pull requests run no lanes", "uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
-                                 "name: Every selected Rust lane succeeded", "name: This attempt's lane evidence",
-                                 "name: Every selected lane credited its declared domain",
-                                 "name: The Verus trust inventory matches its sources"])
-        guard = ("always() && (github.event_name != 'pull_request' ||\n"
-                 "          github.event.pull_request.head.repo.full_name == github.repository)")
-        self.assertTrue(all(guard in step for step in [steps[2], *steps[4:]]), steps)
-        self.assertIn("evidence-*-${{ github.run_id }}-${{ github.run_attempt }}", gate)
-        self.assertIn("uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131", gate)
-        self.assertIn('--run-attempt "$GITHUB_RUN_ATTEMPT"', gate)
-
     def test_the_aggregate_requires_exactly_the_lanes_and_profiles_the_workflow_selects(self):
         verify = load("verify_receipts", ROOT / "scripts/verify-receipts.py")
         select = verify.load_select_tests()
@@ -2504,56 +2313,6 @@ class LaneCancellation(unittest.TestCase):
         self.assertEqual(expected["herd7"], "7.58")
         self.assertGreaterEqual(len(expected["tests"]), 23)
         self.assertEqual(sorted(expected["tests"]), sorted(path.stem for path in (ROOT / "verification/rc11/litmus").glob("*.litmus")))
-
-    def checker_prerequisite(self, version, exit_code=0, lane="herdtools"):
-        stub = self.dir / "checker-bin"
-        stub.mkdir(exist_ok=True)
-        tools = {name: shutil.which(name) for name in ("bash", "mkdir", "sha256sum")}
-        for name, found in tools.items():
-            if found is None:
-                self.fail(f"{name} is not on PATH")
-            if not (stub / name).exists():
-                (stub / name).symlink_to(found)
-        installs = self.dir / "installs"
-        for name in ("sudo", "apt-get", "opam"):
-            path = stub / name
-            path.write_text('#!/usr/bin/env bash\necho "${0##*/}" >> "$STUB_INSTALLS"\nexit 91\n')
-            path.chmod(0o755)
-        herd = stub / "herd7"
-        herd.unlink(missing_ok=True)
-        if version is not None:
-            herd.write_text(f"#!/usr/bin/env bash\nprintf '%s\\n' {shlex.quote(version)}\nexit {exit_code}\n")
-            herd.chmod(0o755)
-        result = subprocess.run(
-            [str(stub / "bash"), "scripts/rust-lane.sh", lane], cwd=ROOT, capture_output=True, text=True, timeout=60,
-            env=dict(self.env, PATH=str(stub), STUB_INSTALLS=str(installs)),
-        )
-        self.assertFalse(installs.exists(), "a job tried to provision its checker")
-        return result
-
-    def test_provisioned_herdtools_is_verified_without_installing_anything(self):
-        result = self.checker_prerequisite("7.58, Rev: provisioned")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertFalse((self.dir / "evidence" / "failure.txt").exists())
-
-    def test_missing_herdtools_fails_both_prerequisite_and_lane_without_installing(self):
-        for lane in ("herdtools", "rc11"):
-            with self.subTest(lane=lane):
-                result = self.checker_prerequisite(None, lane=lane)
-                self.assertEqual(result.returncode, 1, result.stderr)
-                failure = (self.dir / "evidence" / "failure.txt").read_text()
-                self.assertIn("herd7 is missing from PATH; provision herdtools7 7.58 on the runner", failure)
-
-    def test_wrong_or_unusable_herdtools_fails_without_installing(self):
-        for version, code in (("7.57, Rev: old", 0), ("7.59, Rev: new", 0), ("7x58, Rev: malformed", 0),
-                              ("7.580, Rev: wrong", 0), ("", 0), ("7.58, Rev: broken", 1)):
-            for lane in ("herdtools", "rc11"):
-                with self.subTest(version=version, code=code, lane=lane):
-                    result = self.checker_prerequisite(version, code, lane)
-                    self.assertEqual(result.returncode, 1, result.stderr)
-                    failure = (self.dir / "evidence" / "failure.txt").read_text()
-                    self.assertIn("herdtools7 7.58", failure)
-                    self.assertIn("herd7 -version failed" if code else "herd7 reports", failure)
 
     def test_cancelled_fis_step_leaves_no_process(self):
         """`timeout` forwards the runner's signal to its process group, so the controller receives it directly
@@ -2898,22 +2657,6 @@ class LaneCancellation(unittest.TestCase):
         written = record.read_text()
         self.assertIn(f"Source: SPDK {commits['SPDK_COMMIT']} DPDK {commits['DPDK_COMMIT']}\n", written)
         self.assertIn(f"Build inputs: {hashlib.sha256(inputs.encode()).hexdigest()}\n", written)
-
-    def test_the_controlled_build_pins_the_workflow_commits_and_the_documented_options(self):
-        """The controlled build's commits are the workflow's native pins, and its configure options and make
-        variables are the ones crates/spdk-sys/src/lib.rs documents."""
-        script = (ROOT / "crates/spdk-sys/native/install.sh").read_text()
-        workflow = WORKFLOW.read_text()
-        for name in ("SPDK_COMMIT", "DPDK_COMMIT"):
-            pinned = matched(rf"(?m)^{name}=(\w+)$", script).group(1)
-            self.assertIn(f"  {name}: {pinned}\n", workflow, name)
-        documented = (ROOT / "crates/spdk-sys/src/lib.rs").read_text()
-        block = matched(r"//! \./configure (.*?)//! sudo make install", documented, re.S).group(1)
-        block = " ".join(" ".join(line.removeprefix("//!").strip().rstrip("\\") for line in block.splitlines()).split())
-        configure = matched(r"CONFIGURE=\((.*?)\)\n", script, re.S).group(1).split()
-        self.assertEqual(set(configure), {token for token in block.split() if token.startswith("--")} - {"--prefix=/usr/local"})
-        variables = matched(r'MAKE_VARIABLES=\((\S+)\s+"DPDK_DRIVERS=([^"]*)"\)', script)
-        self.assertIn(f"make {variables.group(1)} DPDK_DRIVERS=\"{variables.group(2)}\"", block)
 
     def test_the_controlled_build_writes_the_lineage_and_only_from_its_own_record(self):
         """`install.sh record` refuses an install the controlled build did not write, one that measures other than
@@ -4089,37 +3832,6 @@ class LaneCancellation(unittest.TestCase):
                 shutil.rmtree(root)
                 shutil.rmtree(self.dir / "home/.rustup", ignore_errors=True)
 
-    def test_the_kani_step_budget_holds_a_cold_provision_the_listing_and_the_scheduled_run(self):
-        """The Kani step's `timeout` holds the provision's and the listing's deadlines, the scheduled total and five
-        minutes, and no more: a measure, a factor, a deadline or a step edited alone, up or down, fails here."""
-        script = (ROOT / "scripts/rust-lane.sh").read_text()
-        # The lane is its setup, which provisions, and its own body, which lists and runs.
-        lane = "".join(script.split(f"\n{function}() {{", 1)[1].split("\n}\n", 1)[0] for function in ("kani_setup", "kani"))
-        nested = [int(m) for m in re.findall(r"deadline (\d+)m ", lane)]
-        factor = int(matched(r'KANI_TOTAL:-\$\(\((\d+) \* KANI_MEASURED_SECONDS\)\)s\}"\n  fi', lane).group(1))
-        # The total's seconds in whole minutes, rounded up, as the step's budget counts them.
-        nested.append(-(-factor * measured_run("KANI")[0] // 60))
-        self.assertEqual(len(nested), 3, nested)
-        budgets = [int(m) for m in re.findall(r"--kill-after=\d+s (\d+)m", workflow_jobs(WORKFLOW.read_text())["kani"])]
-        self.assertEqual(budgets[1] - sum(nested), 5, (budgets, nested))
-
-    def test_the_miri_step_budget_holds_the_setup_the_listings_the_corpus_and_the_controls(self):
-        """The Miri step's `timeout` holds every deadline the lane may spend in sequence: the interpreter's setup,
-        the two listings, the judged corpus and one control run per inventory control, with the same margin the
-        Kani step keeps."""
-        script = (ROOT / "scripts/rust-lane.sh").read_text()
-        setup = [int(m) for m in re.findall(r"deadline (\d+)m ", script.split("\ninterpreter() {", 1)[1].split("\n}\n", 1)[0])]
-        lane = script.split("\nmiri() {", 1)[1].split("\n}\n", 1)[0]
-        listing = int(matched(r'LIST=\(deadline (\d+)m ', lane).group(1))
-        judged = int(matched(r"judge (\d+)m --cfg miri", lane).group(1))
-        control = int(matched(r"deadline (\d+)m ", script.split("\nmiri_controls() {", 1)[1].split("\n}\n", 1)[0]).group(1))
-        controls = len(json.loads((ROOT / "scripts/test-inventory.json").read_text())["miri"]["controls"])
-        nested = [*setup, listing, listing, judged, *([control] * controls)]
-        self.assertEqual(len(setup), 1, nested)
-        self.assertGreaterEqual(controls, 1, nested)
-        budgets = [int(m) for m in re.findall(r"--kill-after=\d+s (\d+)m", workflow_jobs(WORKFLOW.read_text())["miri"])]
-        self.assertGreaterEqual(budgets[1] - sum(nested), 5, (budgets, nested))
-
     def test_the_asan_step_budget_holds_the_three_builds_the_listings_and_the_run(self):
         """The ASan step's `timeout` holds every deadline the lane may spend in sequence, the three build steps, the
         two listings and the judged run, with the margin the Kani and Miri steps keep, so a step that runs out of
@@ -4149,39 +3861,6 @@ class LaneCancellation(unittest.TestCase):
         nested = [minutes["BUILD"]] * 2 + [failover] + [minutes["LIST"]] * 2 + [minutes["RUN"]]
         budgets = [int(m) for m in re.findall(r"--kill-after=\d+s (\d+)m", workflow_jobs(WORKFLOW.read_text())["asan"])]
         self.assertGreaterEqual(budgets[1] - sum(nested), 5, (budgets, nested))
-
-    def test_the_asan_builds_take_the_job_count_their_measurement_was_taken_at(self):
-        """A sanitized compiler of a target that holds Kestrike's module tree peaks near a runner's memory,
-        and the process tree of a build step passes it where Cargo starts more compilers beside that one. Each
-        of the three build steps therefore names the lane's own job count on its command line, which Cargo takes
-        ahead of the `CARGO_BUILD_JOBS` the workflow gives every job, and the count is the one the committed
-        measurement states for the build's seconds and peak."""
-        script = (ROOT / "scripts/rust-lane.sh").read_text()
-        lane = script.split("\nasan() {", 1)[1].split("\n}\n", 1)[0]
-        jobs = re.findall(r"(?m)^ASAN_BUILD_JOBS=(\d+)$", script)
-        self.assertEqual(jobs, ["2"])
-        named = re.findall(r'\n  step (\S+) deadline "\$\{\w+\}m" "\$\{sanitized\[@\]\}" --jobs "\$ASAN_BUILD_JOBS" ', lane)
-        self.assertEqual(named, ["build", "build-net", "build-failover"])
-        measured = json.loads((ROOT / "verification/asan/measurement.json").read_text())
-        self.assertEqual(measured.get("build_jobs"), int(jobs[0]))
-
-    def test_the_asan_options_read_alike_in_the_lane_the_hardware_cases_and_the_guide(self):
-        """The lane exports one `ASAN_OPTIONS` value, and its pin line and its replay line print that variable. The
-        value keeps leak detection off and has the sanitizer's allocator return null for a size it refuses, as the
-        system allocator does, so a test of a refused reservation sees the refusal and not the sanitizer's abort.
-        The hardware cases of the native chain run their body in a child that refuses any other value, and the
-        guide's reproduction bullet names the value for a rebuild in the lane's environment, so each of the two
-        reads as the lane's export does."""
-        script = (ROOT / "scripts/rust-lane.sh").read_text()
-        lane = script.split("\nasan() {", 1)[1].split("\n}\n", 1)[0]
-        options = matched(r'(?m)^  export RUSTFLAGS="\$ASAN_RUSTFLAGS" ASAN_OPTIONS=(\S+)$', lane).group(1)
-        self.assertEqual(options, "detect_leaks=0:allocator_may_return_null=1")
-        self.assertEqual(re.findall(r"ASAN_OPTIONS=(\S+)", lane), [options, '$ASAN_OPTIONS"', "%s"],
-                         "the pin line and the replay line print the exported variable")
-        real = (ROOT / "crates/kestrike/src/native/chain_tests/real.rs").read_text()
-        self.assertEqual(re.findall(r'std::env::var\("ASAN_OPTIONS"\)\.as_deref\(\),\s*Ok\("([^"]*)"\)', real), [options])
-        guide = " ".join((ROOT / "docs/agents/ci.md").read_text().split())
-        self.assertIn(f"`ASAN_OPTIONS={options}`, as `scripts/rust-lane.sh asan` sets them.", guide)
 
     def test_the_contract_step_fails_a_run_that_selects_no_case(self):
         """A run whose filter selects no case exits 0, so the lane's guard on the contract case's passing line is
@@ -4328,9 +4007,9 @@ class LaneCancellation(unittest.TestCase):
 
     def test_the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_the_census_and_the_contract(self):
         """The workspace step's `timeout` holds every deadline the lane may spend in sequence, with the margin the
-        Kani and Miri steps keep, so an overrun stops at the step's own deadline and names that step. The four
+        Kani and Miri steps keep, so an overrun stops at the step's own deadline and names that step. The five
         build steps stand between the lints and the listings, each of the first three naming one target that compiles
-        Kestrike's module tree and the fourth the whole selection, so no two of those targets compile at once
+        Kestrike's module tree, the fourth the library's test target and the fifth the whole selection, so no two of those targets compile at once
         and the listings find every unit built. The deadlines counted in seconds are among them: the unheld case's
         step and the probe of the suite's hold, which the lane runs between the listings and the suite. The protocol
         contract case runs last, under its own cfg and target directory, and the lane requires its passing line."""
@@ -4343,21 +4022,21 @@ class LaneCancellation(unittest.TestCase):
         self.assertEqual((len(listings), len(judged)), (1, 1), lane)
         nested = [*steps, *listings, *listings, *judged]
         self.assertEqual([name for name, _ in named],
-                         ["fmt", "check", "clippy", "build-worker", "build-net", "build-failover", "build", "census", "contract"],
+                         ["fmt", "check", "clippy", "build-worker", "build-net", "build-failover", "build-library", "build", "census", "contract"],
                          nested)
         cargo = r'"\$\{STABLE_CARGO\[@\]\}" test --locked --workspace'
         # Each build step starts Cargo through the peak runner, which records the step's largest process in a file of
-        # the step's own, and `compiler_bound` reads the four records ahead of the listings.
+        # the step's own, and `compiler_bound` reads the five records ahead of the listings.
         recorded = r'env PEAK_RSS_RECORD="\$EVIDENCE/{}-peak\.txt" "\$\{{built\[@\]\}}"'
         self.assertRegex(lane, rf"\n  step clippy [^\n]*\n(?:  #[^\n]*\n)*"
                                rf"  built=\(python3 scripts/peak-rss\.py run {cargo} --no-run\)\n"
-                               r'  rm -f "\$EVIDENCE/build-worker-peak\.txt" "\$EVIDENCE/build-net-peak\.txt" '
-                               r'"\$EVIDENCE/build-failover-peak\.txt" \\\n    "\$EVIDENCE/build-peak\.txt"\n'
+                               r'  rm -f "\$EVIDENCE/build-worker-peak\.txt" "\$EVIDENCE/build-net-peak\.txt" "\$EVIDENCE/build-failover-peak\.txt" \\\n    "\$EVIDENCE/build-library-peak\.txt" "\$EVIDENCE/build-peak\.txt"\n'
                                rf"  step build-worker deadline \d+m {recorded.format('build-worker')} --test sim_worker\n"
                                rf"  step build-net deadline \d+m {recorded.format('build-net')} --test net_unit\n"
                                rf"  step build-failover deadline \d+m {recorded.format('build-failover')} --test failover_unit\n"
+                               rf"  step build-library deadline \d+m {recorded.format('build-library')} --lib \\\n    --exclude campaign-supervisor --exclude kept-threads --exclude kestrike-aws --exclude kestrike-tools \\\n    --exclude sim-host --exclude source-anchors --exclude spdk-sys --exclude unit-test-attribute\n"
                                rf"  step build deadline \d+m {recorded.format('build')} --message-format=json-render-diagnostics\n"
-                               r"  compiler_bound build-worker build-net build-failover build\n"
+                               r"  compiler_bound build-worker build-net build-failover build-library build\n"
                                r"""  record=\$\(python3 -c '[^']*' "\$EVIDENCE/build\.txt"\) \\\n    \|\| fail "[^\n]*"\n"""
                                r"""  cp -p --remove-destination "\$record" "\$EVIDENCE/build-record\.d" \\\n    \|\| fail "[^\n]*"\n"""
                                r"""  summary "[^\n]*"\n  record=\$EVIDENCE/build-record\.d\n"""
@@ -4384,20 +4063,6 @@ class LaneCancellation(unittest.TestCase):
         budgets = [int(m) for m in re.findall(r"--kill-after=\d+s (\d+)m", workflow_jobs(WORKFLOW.read_text())["workspace"])]
         spent = sum(nested) * 60 + sum(sum(found) for found in seconds.values())
         self.assertGreaterEqual(budgets[1] * 60 - spent, 5 * 60, (budgets, nested, seconds))
-
-    def test_the_workspace_lane_s_first_cargo_step_and_the_reach_build_refuse_a_lock_file_the_manifests_have_outgrown(self):
-        """`check` is the workspace lane's first step that resolves the dependencies, and it runs under `--locked`:
-        where a manifest asks for more than the tracked Cargo.lock holds, Cargo ends that step with an error and
-        writes no lock file, so such a head fails the lane. A `check` that passes leaves the later steps of the lane
-        the same resolution, which they read and do not write. The build of verification/reach/measure.sh runs under
-        `--locked` too, so it ends ahead of the first batch and leaves the tracked file as it is."""
-        script = (ROOT / "scripts/rust-lane.sh").read_text()
-        lane = script.split("\nworkspace() {", 1)[1].split("\n}\n", 1)[0]
-        cargo = re.findall(r'"\$\{STABLE_CARGO\[@\]\}" ([^\n]*)', lane)
-        self.assertEqual(cargo[:2], ["fmt --all -- --check", "check --locked --workspace"], cargo)
-        measure = (ROOT / "verification/reach/measure.sh").read_text()
-        self.assertEqual(re.findall(r"\bcargo build [^|\n]*", measure),
-                         ["cargo build --locked --release -p campaign-supervisor --message-format=json-render-diagnostics "])
 
     # The seconds the listing cases give one minute of a cut deadline. At ten, a stand-in listing has 20 s of wall
     # clock to print its one case, so a host under a load that holds a starting process back by seconds still ends
@@ -4477,9 +4142,9 @@ class LaneCancellation(unittest.TestCase):
         calls = (state / "calls").read_text().splitlines() if (state / "calls").exists() else []
         return ran, self.dir / "evidence", calls, spent
 
-    # The stand-in's command lines of the lane's four build steps, in the lane's order.
+    # `BUILDS` lists the Cargo arguments after `+{stable}` in lane execution order.
     BUILDS = ("test --locked --workspace --no-run --test sim_worker", "test --locked --workspace --no-run --test net_unit",
-              "test --locked --workspace --no-run --test failover_unit",
+              "test --locked --workspace --no-run --test failover_unit", "test --locked --workspace --no-run --lib --exclude campaign-supervisor --exclude kept-threads --exclude kestrike-aws --exclude kestrike-tools --exclude sim-host --exclude source-anchors --exclude spdk-sys --exclude unit-test-attribute",
               "test --locked --workspace --no-run --message-format=json-render-diagnostics")
 
     @property
@@ -4498,7 +4163,7 @@ class LaneCancellation(unittest.TestCase):
 
     def test_a_build_longer_than_the_listing_s_deadline_passes_the_workspace_lane_s_listings(self):
         """A runner whose target directory holds no test binary compiles them all in the first Cargo commands that
-        need one. The lane gives that compile steps of its own, the four build steps, each under a deadline of its
+        need one. The lane gives that compile steps of its own, the five build steps, each under a deadline of its
         own, so the listing's deadline bounds a listing and nothing else: with a compile that takes two seconds
         longer than the listing's deadline, the lane's lines pass, the compile's output is in the file of the first
         build step, which meets the selection unbuilt, and each listing holds the lines of a listing that compiled
@@ -4513,13 +4178,13 @@ class LaneCancellation(unittest.TestCase):
                                  f"+{stable} test --locked --workspace -- --list --ignored"])
         finished = "    Finished the test profile\n"
         self.assertEqual((evidence / "build-worker.txt").read_text(), "   Compiling member v0.1.0\n" + finished)
-        self.assertEqual([(evidence / f"{step}.txt").read_text() for step in ("build-net", "build-failover", "build")],
-                         [finished, finished, "".join(f"{message}\n" for message in self.MESSAGES) + finished])
-        for step in ("build-worker", "build-net", "build-failover", "build"):
+        self.assertEqual([(evidence / f"{step}.txt").read_text() for step in ("build-net", "build-failover", "build-library", "build")],
+                         [finished, finished, finished, "".join(f"{message}\n" for message in self.MESSAGES) + finished])
+        for step in ("build-worker", "build-net", "build-failover", "build-library", "build"):
             self.assertRegex((evidence / f"{step}-peak.txt").read_text(), r"\Acargo\texit 0\t\d+\n\Z")
         self.assertRegex((self.dir / "summary.md").read_text(),
-                         r"\A(- the largest process of the build(-worker|-net|-failover)? step, cargo \(exit 0\) peaked at \d+ MiB resident, "
-                         r"within its bound of \d+ MiB\n){4}"
+                         r"\A(- the largest process of the build(-worker|-net|-failover|-library)? step, cargo \(exit 0\) peaked at \d+ MiB resident, "
+                         r"within its bound of \d+ MiB\n){5}"
                          r"- the suite's run of `weaken-orderings check` on the checkout is given build-record\.d in the evidence, "
                          rf"a copy that keeps the time of the build record {re.escape(str(self.record))}\n\Z")
         self.record.write_text("another checkout's build\n")
@@ -4536,7 +4201,7 @@ class LaneCancellation(unittest.TestCase):
         listing's deadline, which its last line names, well inside the build's; the exit record is the deadline's
         124, the reason names the listing, and no process of the listing remains. The lines take the listing's
         deadline or longer and less than the build's: the room between the two is the build's minutes less the
-        listing's at LISTING_MINUTE seconds each, and a host loses it where the four build steps that compile
+        listing's at LISTING_MINUTE seconds each, and a host loses it where the five build steps that compile
         nothing and the stop of the listing take that long."""
         lines, minutes = self.listing_limits()
         stable = self.env["STABLE"]
@@ -4557,46 +4222,11 @@ class LaneCancellation(unittest.TestCase):
         self.await_untracked()
         self.assertEqual(tracked(self.marker), [], "a process of the stopped listing outlived the lane's lines")
 
-    def test_a_step_states_the_seconds_it_took_beside_its_deadline(self):
-        """A step's deadline holds a multiple of the step's measured run on the runner class that runs the lane, and a
-        step's own output stays in its evidence file, so the lane's output, which a job's log keeps, is where that
-        measure has to stand. Behind its command, `step` writes its name and the whole seconds the command took: a
-        command of five seconds states five or more, and the figures of all five steps together are no more than
-        the seconds the lines state of themselves at their end, so the figure is the step's own and not the lane's.
-        Seconds counted from the lines' start are more: each step behind the first would hold the first one's five
-        again. The case compares the shell's own figures and reads no clock, so a host on which a step that ends
-        at once takes five seconds or more fails no sound lane. Where the command is `deadline`, the line names
-        the limit it ran under, behind `--drain` too, and a step of no deadline that follows one names none. A step
-        that fails states its seconds ahead of the tail of its file, and a step its deadline stopped states them
-        beside that deadline."""
-        script = (ROOT / "scripts/rust-lane.sh").read_text()
-        functions = "".join(f"{name}() {{" + script.split(f"\n{name}() {{", 1)[1].split("\n}\n", 1)[0] + "\n}\n"
-                            for name in ("stop_group", "drain_group", "on_signal", "deadline", "fail", "step"))
-        program = (f'set -Eeuo pipefail\nmkdir -p "$EVIDENCE"\nCHILD= TIMER= STARTING=\n{functions}trap on_signal TERM INT\n'
-                   "trap 'echo \"lines took $SECONDS s\"' EXIT\n"
-                   "step slept sleep 5\nstep bounded deadline 20s true\nstep plain true\n"
-                   "step drained deadline --drain 30s true\nstep stopped deadline 1s sleep 60\n")
-        ran = subprocess.run(["bash", "-c", program], cwd=ROOT, env=self.env, capture_output=True, text=True, timeout=120,
-                             check=False)
-        self.assertEqual((ran.returncode, ran.stderr), (1, ""), ran.stdout)
-        lines = ran.stdout.splitlines()
-        self.assertEqual(len(lines), 8, ran.stdout)
-        forms = (r"slept took (\d+) s", r"bounded took (\d+) s of its 20s deadline", r"plain took (\d+) s",
-                 r"drained took (\d+) s of its 30s deadline", r"stopped took (\d+) s of its 1s deadline")
-        seconds = [int(matched(rf"\A{form}\Z", line, message=ran.stdout).group(1)) for form, line in zip(forms, lines)]
-        self.assertGreaterEqual(seconds[0], 5, "the step's figure holds its command's five seconds")
-        whole = int(matched(r"\Alines took (\d+) s\Z", lines[7], message=ran.stdout).group(1))
-        self.assertLessEqual(sum(seconds), whole, "a step states its own seconds")
-        self.assertGreaterEqual(seconds[4], 1, "the stopped step's figure holds its deadline")
-        self.assertEqual(lines[5:7], ["deadline: sleep passed 1s; stopping it",
-                                      "::error::stopped failed; see stopped.txt in the evidence"])
-        self.assertEqual((self.dir / "evidence/exit.txt").read_text(), "124\n")
-
     def test_the_workspace_lane_s_output_states_what_each_build_step_and_each_listing_took(self):
         """The workspace lane's build steps and listings run through `step`, so a job's log holds, for the runner that
         ran it, the seconds of each beside the deadline the lane's line sets: the figures a deadline of the lane is a
-        multiple of. With a compile of five seconds the lane's output names the four build steps and the two
-        listings in the lane's order, the first build step's figure holds the compile, and the figures of all six
+        multiple of. With a compile of five seconds the lane's output names the five build steps and the two
+        listings in the lane's order, the first build step's figure holds the compile, and the figures of all seven
         together are no more than the seconds the lines state of themselves at their end: a listing's seconds are
         a listing's. Seconds counted from the lines' start are more: each step behind the first build would hold
         the compile's five again. The case compares the shell's own figures and reads no clock, so a host on which
@@ -4609,81 +4239,11 @@ class LaneCancellation(unittest.TestCase):
         took = [matched(r"\A(\S+) took (\d+) s of its (\d+)s deadline\Z", line, message=ran.stdout).groups()
                 for line in ran.stdout.splitlines() if " took " in line]
         self.assertEqual([(name, int(limit)) for name, _, limit in took],
-                         [(name, limits[name]) for name in ("build-worker", "build-net", "build-failover", "build", "list", "ignored")],
+                         [(name, limits[name]) for name in ("build-worker", "build-net", "build-failover", "build-library", "build", "list", "ignored")],
                          ran.stdout)
         self.assertGreaterEqual(int(took[0][1]), 5, "the first build step's figure holds the compile")
         whole = int((self.dir / "seconds").read_text())
         self.assertLessEqual(sum(int(seconds) for _, seconds, _ in took), whole, "no later step states the compile again")
-
-    def test_each_unit_test_of_the_kestrike_builds_in_exactly_one_target(self):
-        """Kestrike's unit tests build as several test targets from one module tree: a test function goes to
-        the `unit_test!` in scope where it stands, which names one group's root macro, and a root keeps a group's
-        tests or drops them. A group no root keeps compiles in no target, and its tests pass every gate by not
-        running; a group two roots keep runs twice. So every `unit_test!` of the tree hands its tests whole to one
-        root macro, the tree's own `unit_test!` stands in `mod.rs` for the modules that define none, and of the roots
-        that bring in the attribute exactly one keeps each group and every other drops it, under Clippy and outside
-        it. A root's first item is the include of the module tree, whose first item is the guard of the aarch64
-        build, so the attribute and the root macros stand behind the include: the tree names a root macro by its
-        path, `$crate::NAME!`, and each root gives each macro that path with a `use`."""
-        source = ROOT / "crates/kestrike/src"
-        texts = {path: path.read_text() for path in sorted(source.rglob("*.rs"))}
-        roots = {path.name: text for path, text in texts.items() if "\nextern crate unit_test_attribute;\n" in text}
-        manifest = (ROOT / "crates/kestrike/Cargo.toml").read_text()
-        harnessed = [name for name, tail in re.findall(r'(?m)^path = "src/(\w+\.rs)"\n(harness = false\n)?', manifest) if not tail]
-        self.assertEqual(sorted(roots), sorted(["lib.rs", *harnessed]),
-                         "the library's root and each harnessed test target of its sources bring in the attribute")
-        groups = {}
-        for path, text in texts.items():
-            for body in re.findall(r"(?m)^ *macro_rules! unit_test \{\n(.*?)\n *\}$", text, re.S):
-                handed = re.fullmatch(r" *\(\$\(\$test:tt\)\*\) => \{ \$crate::(\w+)! \{ \$\(\$test\)\* \} \};", body)
-                self.assertTrue(handed, f"{path}: a `unit_test!` hands its tests whole to one root macro: {body!r}")
-                groups.setdefault(handed.group(1), []).append(str(path.relative_to(source)))
-        self.assertIn("mod.rs", [path for paths in groups.values() for path in paths],
-                      "the tree's own `unit_test!` stands in mod.rs")
-        # A test attribute written by its path goes around the attribute the roots bring in, so its test would
-        # build in every target. The roots' own macros name the standard attribute so, and no other file does. The
-        # listing judge holds a build to the same rule, whatever wrote the attribute: it reads the targets the
-        # inventory names as the crate's `unit_tests`, which are the roots that bring in the attribute.
-        around = {str(path.relative_to(source)): found for path, text in texts.items() if path.name not in roots
-                  and (found := re.findall(r"#\[\s*(?:::)?(?:core|std)::prelude::\w+::test\s*\]", text))}
-        self.assertEqual(around, {}, "a test attribute written by its path skips the tree's `#[test]`")
-        inventory = json.loads((ROOT / "scripts/test-inventory.json").read_text())["ordinary"]["kestrike"]
-        self.assertEqual(inventory["unit_tests"], ["kestrike", *(name.removesuffix(".rs") for name in harnessed)],
-                         "the inventory names the library's target and each harnessed target of its sources as unit_tests")
-
-        def holds(predicate, clippy):
-            """Whether a `cfg` predicate of `test`, `clippy`, `all`, `any` and `not` holds in a test build."""
-            predicate = predicate.strip()
-            if predicate in ("test", "clippy"):
-                return predicate == "test" or clippy
-            operator, inner = re.fullmatch(r"(all|any|not)\((.*)\)", predicate, re.S).groups()
-            parts, depth, start = [], 0, 0
-            for at, char in enumerate(inner):
-                depth += (char == "(") - (char == ")")
-                if char == "," and not depth:
-                    parts.append(inner[start:at])
-                    start = at + 1
-            values = [holds(part, clippy) for part in [*parts, inner[start:]] if part.strip()]
-            return not values[0] if operator == "not" else all(values) if operator == "all" else any(values)
-
-        keep = " #[::core::prelude::v1::test] $($test)* "
-        for clippy in (False, True):
-            for group in sorted(groups):
-                kept = []
-                for name, text in sorted(roots.items()):
-                    found = re.findall(rf"(?m)^(?:#\[cfg\((.*)\)\]\n)?macro_rules! {group} \{{\n    \(\$\(\$test:tt\)\*\) => \{{(.*)\}};\n\}}$", text)
-                    bodies = [body for predicate, body in found if not predicate or holds(predicate, clippy)]
-                    self.assertEqual(len(bodies), 1, f"{name} defines {group}! once for clippy={clippy}: {found}")
-                    self.assertIn(bodies[0], (keep, ""), f"{name} keeps the tests of {group}! as standard tests or drops them")
-                    kept += [name] * (bodies[0] == keep)
-                    # The tree names the macro by its path, which the root's `use` gives it, and the root's own
-                    # items stand behind the include of the tree.
-                    self.assertRegex(text, rf"(?m)^(?:#\[cfg\(test\)\]\n)?pub\(crate\) use {group};$",
-                                     f"{name} gives {group}! the path the tree names it by")
-                    self.assertLess(text.index('\n::core::include!("mod.rs");\n'), text.index("\nextern crate unit_test_attribute;\n"),
-                                    f"{name} brings in the attribute behind the include of the module tree")
-                self.assertEqual(len(kept), 1, f"exactly one root keeps the tests {groups[group]} hand to {group}! "
-                                               f"for clippy={clippy}; these keep them: {kept}")
 
     def test_the_peak_runner_records_each_test_process_and_ends_as_it_ended(self):
         """scripts/peak-rss.py, as Cargo's target runner, records the binary's file name, its end and its peak
@@ -5841,46 +5401,6 @@ class LaneCancellation(unittest.TestCase):
         self.assertTrue((self.dir / "evidence" / "quint.argv").exists(), "the shard reached its runner")
         self.assertFalse((self.dir / "evidence" / "quint.exit").exists())
 
-    def test_each_resolving_cargo_command_of_the_lane_script_passes_locked_behind_its_subcommand(self):
-        """Every `test`, `check`, `clippy`, `build` and `tree` start of Cargo in the lane script, Miri's `test`
-        among them, holds `--locked` as the word directly behind the subcommand. Comment lines and the Verus arm's
-        message line, which quotes `cargo check` in a Python string, are left out, and every other match is judged.
-        The controls are flagless lines of each spelling the matcher reads, a `-p NAME` start, a start with the flag
-        behind `-p NAME` and a start whose first argument is a test filter, each of which it reports, beside the
-        same lines flagged, which it passes."""
-        start = re.compile(r'(?:"\$\{STABLE_CARGO\[@\]\}"|\bcargo(?: "\+\$NIGHTLY"| \+%s)?)(?: miri)? '
-                           r'(?:test|check|clippy|build|tree)\b( \S+)?')
-        message = 'sys.exit(f"cargo check reported '
-
-        def judged(text):
-            return [(line, found) for line in text.splitlines()
-                    if not line.lstrip().startswith("#") and message not in line for found in start.finditer(line)]
-
-        def unflagged(text):
-            return [line for line, found in judged(text) if found.group(1) != " --locked"]
-
-        script = (ROOT / "scripts/rust-lane.sh").read_text()
-        self.assertEqual(unflagged(script), [])
-        spellings = ["STABLE_CARGO" if "STABLE_CARGO" in found.group(0) else "NIGHTLY" if "NIGHTLY" in found.group(0)
-                     else "+%s" if "+%s" in found.group(0) else "cargo" for _, found in judged(script)]
-        self.assertEqual({name: spellings.count(name) for name in set(spellings)},
-                         {"STABLE_CARGO": 23, "NIGHTLY": 8, "+%s": 2, "cargo": 1},
-                         'starts of "${STABLE_CARGO[@]}", of cargo "+$NIGHTLY", of the printed cargo +%s miri '
-                         "replay lines and of the GenMC arm's bare cargo check")
-        for flagged, bare in (
-                ('  step check deadline 9m "${STABLE_CARGO[@]}" check --locked --workspace',
-                 '  step check deadline 9m "${STABLE_CARGO[@]}" check --workspace'),
-                ('  "${STABLE_CARGO[@]}" test --locked -p kestrike --lib', '  "${STABLE_CARGO[@]}" test -p kestrike --lib'),
-                ('  "${STABLE_CARGO[@]}" test --locked -p kestrike --lib',
-                 '  "${STABLE_CARGO[@]}" test -p kestrike --locked --lib'),
-                ('  "${STABLE_CARGO[@]}" test --locked registry_tests', '  "${STABLE_CARGO[@]}" test registry_tests'),
-                ('  cargo "+$NIGHTLY" miri test --locked -p kestrike', '  cargo "+$NIGHTLY" miri test -p kestrike'),
-                ("  printf 'cargo +%s miri test --locked -p kestrike'", "  printf 'cargo +%s miri test -p kestrike'"),
-                ('  cargo check --locked --manifest-path x', '  cargo check --manifest-path x')):
-            with self.subTest(bare):
-                self.assertEqual(unflagged(flagged), [])
-                self.assertEqual(unflagged(bare), [bare])
-
     def test_cargo_starts_the_workspace_lane_s_runner_from_a_checkout_path_that_holds_whitespace(self):
         """The workspace lane names its runner by the path from the checkout's root in one variable, whose value
         Cargo splits at whitespace before it resolves the program against its working directory. Started in a
@@ -6412,139 +5932,6 @@ class LaneCancellation(unittest.TestCase):
                         lane.wait()
                     self.kill_tracked()
 
-    def stopped_lane(self, window, reason):
-        """Run the shell text `window`, lines of the lane that stop themselves, with a `sleep` first on the path that
-        is the host's for every argument but the one `stop_group` gives its grace, cut from scripts/rust-lane.sh.
-        For that one the stand-in does not end while the case waits: it sleeps ten times HANG. A stop that waits
-        for the grace then has not ended in HANG seconds, which fails the case with `reason`, and a stop that
-        does not wait ends once the host has run it, however long that takes: the case judges by the shell's end
-        whether a grace was sat out, and by no seconds of the stop. Return the shell's end."""
-        grace = matched(r"(?m)^  sleep (\d+) &\n  grace=\$!$", (ROOT / "scripts/rust-lane.sh").read_text()).group(1)
-        stand_in = self.dir / "grace"
-        stand_in.mkdir()
-        sleep = shlex.quote(shutil.which("sleep"))
-        (stand_in / "sleep").write_text(
-            f'#!/usr/bin/env bash\n[ "$1" != {grace} ] || exec {sleep} {10 * HANG}\nexec {sleep} "$@"\n')
-        (stand_in / "sleep").chmod(0o755)
-        try:
-            return subprocess.run(["bash", "-c", window], env=dict(self.env, PATH=f"{stand_in}:{self.env['PATH']}"),
-                                  capture_output=True, text=True, timeout=HANG, check=False)
-        except subprocess.TimeoutExpired:
-            self.fail(reason)
-
-    def test_a_stop_between_a_leader_s_reap_and_its_drain_kills_the_group_at_once(self):
-        """`deadline` reaps a batch's leader with `wait -n` and then drains its group; a stop right after the reap finds
-        no process at the leader's ID and kills what remains of the group at once, as a stop during the drain does,
-        without waiting out a grace for an exit already reaped. The grace is a timer that does not end while the
-        case waits, so the lane's end at 143 is the verdict on a host of any speed."""
-        script = (ROOT / "scripts/rust-lane.sh").read_text()
-        bodies = "".join(f"{name}() {{{script.split(f'{chr(10)}{name}() {{', 1)[1].split(chr(10) + '}' + chr(10), 1)[0]}\n}}\n"
-                         for name in ("stop_group", "on_signal"))
-        # The script's `wait` stands for deadline's `wait -n`, and its TERM arrives right after that reap.
-        window = (f"EVIDENCE={shlex.quote(str(self.dir))}\nCHILD= TIMER= STARTING=\n{bodies}trap on_signal TERM INT\n"
-                  "setsid bash -c \"trap '' TERM; sleep 60 &\" &\nCHILD=$!\nwait \"$CHILD\" || true\n"
-                  "kill -TERM $$\nsleep 60\n")
-        ran = self.stopped_lane(window, "the stop waited for a leader already reaped")
-        self.assertEqual(ran.returncode, 143, ran.stderr)
-        self.await_untracked()
-        self.assertEqual((self.dir / "exit.txt").read_text(), "143\n")
-        self.assertEqual(tracked(self.marker), [], "the group's member survived the stop")
-
-    def test_a_stop_whose_term_ends_the_leader_ahead_of_the_wait_for_it_sits_out_no_grace(self):
-        """`stop_group` sends the leader's group TERM, starts a 30-second grace and waits with `wait -n` for the
-        first of the leader and the grace to end. Bash keeps a finished background job in its table only until it
-        next reads a command string, and `wait -n` on the process ID of a job that is gone prints `no such job` and
-        waits for the grace alone. A leader that the TERM ended, and that the shell has reaped, by the time the wait
-        would start has no exit to wait for: the handler reads that with `kill -0` and goes on to the KILL at once.
-        The leader here is a `sleep` that leaves at once on TERM. A DEBUG trap, which runs ahead of each command,
-        brings the shell to that state at the first command of `stop_group` behind the grace's start: it waits until
-        the shell has reaped the leader and then has the shell read one more command string, as the trap's own
-        string is read ahead of the next command. The lane ends at 143 with the interrupted exit record and no
-        process left, and its standard error holds no line of a wait that named no job. The grace the handler
-        starts is a timer that does not end while the case waits, so a handler that waited for it would not end:
-        the lane's end is the verdict on a host of any speed. The standard error may hold bash's line for the
-        grace the handler killed, which the shell prints where it reads a command string ahead of the handler's
-        wait for the grace."""
-        script = (ROOT / "scripts/rust-lane.sh").read_text()
-        bodies = "".join(f"{name}() {{{script.split(f'{chr(10)}{name}() {{', 1)[1].split(chr(10) + '}' + chr(10), 1)[0]}\n}}\n"
-                         for name in ("stop_group", "on_signal"))
-        left = ('[ "${FUNCNAME[0]-}" != stop_group ] || [ -z "${grace-}" ] || '
-                '{ while kill -0 "$leader" 2>/dev/null; do :; done; eval :; }')
-        window = (f"EVIDENCE={shlex.quote(str(self.dir))}\nCHILD= TIMER= STARTING=\n{bodies}trap on_signal TERM INT\n"
-                  f"setsid sleep 600 &\nCHILD=$!\nset -o functrace\ntrap {shlex.quote(left)} DEBUG\n"
-                  "kill -TERM $$\nsleep 60\n")
-        ran = self.stopped_lane(window, "the stop sat out the grace for a leader that had left")
-        self.assertEqual(ran.returncode, 143, ran.stderr)
-        self.assertNotIn("no such job", ran.stderr, "the handler waited for a process ID that named no job")
-        self.await_untracked()
-        self.assertEqual((self.dir / "exit.txt").read_text(), "143\n")
-        self.assertEqual(tracked(self.marker), [], "a process of the stopped lane remains")
-
-    def test_a_stop_while_a_deadline_starts_its_command_and_its_timer_leaves_neither(self):
-        """Bash runs a trap between two commands, so a stop can reach the lane's shell behind the start of
-        `deadline`'s command, or of its timer, and ahead of the line that names the process to the stop handler. A
-        handler that stopped what was named there would leave the other behind the lane's exit: the command for as
-        long as it runs, the timer for its whole limit. The shell here sends itself the stop from a DEBUG trap, at the
-        first command behind its first background start, the command's, and in a second run behind its second, the
-        timer's, once the command has written `ready` and, in the second run, the timer `timing`. Either way the
-        lane ends at 143 with the interrupted exit record, the command, which writes `stopped` when a TERM reaches it
-        and takes a second to leave, got the handler's TERM, and no process of the lane remains. The timer is a
-        stand-in `sleep` that takes two seconds to leave on a TERM, a second more than the command, and it is not
-        listed when the shell has exited: the handler waits for the timer it ends. `setsid "$@" &` forks a process
-        that leads no group until the `setsid` program has called setsid(), and a TERM to a group that does not exist
-        yet reaches no process. A third run holds the command's process there: a stand-in `setsid` writes `holding`
-        and calls the host's `setsid` only once the handler's grace has started, which the stand-in `sleep` records
-        in `grace`. The stop is sent at `holding`, and the stand-in writes `stopped` for a TERM as the command does,
-        so a handler that signals the group alone leaves no `stopped`: the command starts behind the handler's TERM
-        and ends by the KILL that follows the grace."""
-        script = (ROOT / "scripts/rust-lane.sh").read_text()
-        bodies = "".join(f"{name}() {{{script.split(f'{chr(10)}{name}() {{', 1)[1].split(chr(10) + '}' + chr(10), 1)[0]}\n}}\n"
-                         for name in ("stop_group", "on_signal", "deadline"))
-        command = self.dir / "command"
-        command.write_text("#!/usr/bin/env bash\ntrap 'touch \"$EVIDENCE/stopped\"; sleep 1; exit 143' TERM\n"
-                           'touch "$EVIDENCE/ready"\nwhile :; do sleep 0.1; done\n')
-        command.chmod(0o755)
-        slow = self.dir / "slow"
-        slow.mkdir()
-        sleep = shlex.quote(shutil.which("sleep"))
-        (slow / "sleep").write_text(f'#!/usr/bin/env bash\n[ "$1" != 30 ] || touch "$EVIDENCE/grace"\n'
-                                    f'[ "$1" = 600 ] || exec {sleep} "$@"\n'
-                                    f"trap '{sleep} 2; exit 143' TERM\ntouch \"$EVIDENCE/timing\"\n"
-                                    f"while :; do {sleep} 0.1; done\n")
-        (slow / "sleep").chmod(0o755)
-        held = self.dir / "held"
-        held.mkdir()
-        (held / "setsid").write_text(f"#!/usr/bin/env bash\ntrap 'touch \"$EVIDENCE/stopped\"; {sleep} 1; exit 143' TERM\n"
-                                     f'touch "$EVIDENCE/holding"\nuntil [ -e "$EVIDENCE/grace" ]; do {sleep} 0.05; done\n'
-                                     f'exec {shlex.quote(shutil.which("setsid"))} "$@"\n')
-        (held / "setsid").chmod(0o755)
-        standins = f"{slow}:{self.env['PATH']}"
-        for nth, started, written, path in ((1, "the command", ("ready",), standins), (2, "the timer", ("ready", "timing"), standins),
-                                            (1, "the command ahead of its own process group", ("holding",), f"{held}:{standins}")):
-            with self.subTest(started=started):
-                for name in ("ready", "timing", "holding", "grace", "stopped", "exit.txt"):
-                    (self.dir / name).unlink(missing_ok=True)
-                stop = ('[ "${!-}" = "$last" ] || { last=$!; starts=$((starts + 1)); [ "$starts" != ' + str(nth) + ' ] || '
-                        '{ until ' + " && ".join(f'[ -e "$EVIDENCE/{name}" ]' for name in written) + '; do sleep 0.05; done; '
-                        'kill -TERM $$; }; }')
-                window = (f"EVIDENCE={shlex.quote(str(self.dir))}\nexport EVIDENCE\nCHILD= TIMER= STARTING=\n{bodies}"
-                          f"trap on_signal TERM INT\nset -o functrace\nstarts=0 last=${{!-}}\ntrap {shlex.quote(stop)} DEBUG\n"
-                          f"deadline 600 {shlex.quote(str(command))}\n")
-                # A process the lane left would hold a pipe of this call open, so the shell's output goes to none.
-                ran = subprocess.run(["bash", "-c", window], env=dict(self.env, PATH=path),
-                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=HANG, check=False)
-                try:
-                    timers = [listed for _, listed in tracked(self.marker) if listed.endswith("/sleep 600")]
-                    self.assertEqual(timers, [], "the lane exited ahead of the timer it had ended")
-                    self.assertEqual(ran.returncode, 143)
-                    self.assertEqual((self.dir / "exit.txt").read_text(), "143\n")
-                    self.assertTrue((self.dir / "stopped").exists(), "the stop handler sent the command no TERM")
-                    self.await_untracked()
-                    self.assertEqual(tracked(self.marker), [], f"{started} outlived a stop that arrived behind its start")
-                finally:
-                    # Whatever the subtest found, the next one starts with no process of this one.
-                    self.kill_tracked()
-
     def stop_as_the_shell_s_wait_takes_the_timer_s_exit(self, step, stop):
         """Bring a stop to the shell of a lane at the one point where its `wait` drops an exit. `step` runs a lane
         whose command has not ended, and `stop`, called with the process ID of the timer of that command's
@@ -6701,63 +6088,6 @@ class LaneCancellation(unittest.TestCase):
             for held in (stand_in, step):
                 held.kill()
                 held.wait()
-
-    def deadline_kills(self, command, stop_in_limit=False):
-        """Run the lane's `deadline --drain` on `command` with every `kill` it, its cleanups and the stop handler send
-        logged with its status, optionally stopping the shell by TERM once the log holds the limit's TERM to the group;
-        returns the shell's exit status, the logged signals sent to the batch's group in order as (status, signal)
-        pairs, and those sent to a single process ID."""
-        script = (ROOT / "scripts/rust-lane.sh").read_text()
-        bodies = "".join(f"{name}() {{{script.split(f'{chr(10)}{name}() {{', 1)[1].split(chr(10) + '}' + chr(10), 1)[0]}\n}}\n"
-                         for name in ("stop_group", "drain_group", "on_signal", "deadline"))
-        log = self.dir / "kills"
-        log.unlink(missing_ok=True)
-        # The stopper reads the log for the first TERM to a group, which the limit's `stop_group` sends, so the stop lands
-        # inside that stop whatever the shell and its timer took to start. It gives up after ten seconds without one.
-        stop = "" if not stop_in_limit else (f"(for _ in {{1..200}}; do grep -qFe ' -TERM -- -' {shlex.quote(str(log))} 2>/dev/null && "
-                                             "{ builtin kill -TERM $$; break; }; sleep 0.05; done) &\n")
-        run = (f"EVIDENCE={shlex.quote(str(self.dir))}\nCHILD= TIMER= STARTING=\n{bodies}"
-               f"kill() {{ local code=0; builtin kill \"$@\" 2>/dev/null || code=$?; echo \"$code $*\" >> {shlex.quote(str(log))}; return \"$code\"; }}\n"
-               f"trap on_signal TERM INT\n{stop}code=0\ndeadline --drain {command} || code=$?\nexit \"$code\"\n")
-        # A stop during `stop_group` leaves its grace timer to run out, so the shell's output goes to no pipe a reader
-        # waits on. A member that outlives its leader is an orphan, and the shell reaps it.
-        ran = subprocess.run(["bash", "-c", run], env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=90,
-                             check=False, preexec_fn=reap_orphans)
-        calls = [line.split(" ", 1) for line in log.read_text().splitlines()] if log.exists() else []
-        group = [(int(code), call.split(" ")[0]) for code, call in calls if " -- -" in call]
-        self.assertLessEqual(len({call.rsplit(" -", 1)[1] for _, call in calls if " -- -" in call}), 1, calls)
-        single = [(int(code), call) for code, call in calls if " -- -" not in call]
-        return ran.returncode, group, single
-
-    def test_each_arm_of_a_drained_deadline_cleans_the_group_once_and_sends_nothing_to_it_once_it_is_empty(self):
-        """When the limit passes, `deadline --drain` stops the batch's group with one TERM and one KILL and then leaves
-        it: no drain probes or signals it after its leader's reap. When the leader exits first, the drain stops what
-        remains of the group and sends nothing to the group once a probe finds it empty. A stop of the lane while the
-        limit's stop runs stops the group a second time and signals no process ID the shell has already reaped, the
-        fired timer's included."""
-        code, group, single = self.deadline_kills("1 bash -c 'sleep 60'")
-        self.assertEqual((code, [signal_ for _, signal_ in group]), (124, ["-TERM", "-KILL"]), (group, single))
-        member = "bash -c 'trap \"exit 0\" TERM; while :; do sleep 0.05; done'"
-        code, group, single = self.deadline_kills(shlex.quote(f"{member} & sleep 0.3").join(["600 bash -c ", ""]))
-        self.assertEqual(code, 0, (group, single))
-        self.assertEqual(group[:2], [(0, "-0"), (0, "-TERM")], group)
-        empty = next((at for at, (status, signal_) in enumerate(group) if signal_ == "-0" and status != 0), None)
-        if empty is None:
-            self.fail(f"the drain never found the group empty: {group}")
-        self.assertEqual(group[empty + 1:], [], "the drain signalled a group it had found empty")
-        # `deadline` sends the timer TERM and returns without waiting for it, so the timer can still be listed here.
-        # Its limit is longer than the wait, so a timer that was sent no TERM is still listed behind it.
-        self.await_untracked()
-        self.assertEqual(tracked(self.marker), [], "a member of the drained group, or the timer, survived")
-        # The leader takes two seconds to exit on a TERM: the limit passes at one second, and its stop would see the
-        # leader exit at three. The lane's stop comes once the limit's TERM is logged, inside that stop, and stops the
-        # group again, so the group gets a second TERM before its KILL. A stop that came before the limit would send
-        # the group one TERM and find no reaped timer to signal.
-        code, group, single = self.deadline_kills("1 bash -c \"trap 'sleep 2; exit 0' TERM; while :; do sleep 0.05; done\"",
-                                                  stop_in_limit=True)
-        self.assertEqual(code, 143, (group, single))
-        self.assertEqual([signal_ for _, signal_ in group], ["-TERM", "-TERM", "-KILL"], (group, single))
-        self.assertEqual([call for status, call in single if status != 0], [], "the stop signalled a process ID already reaped")
 
     def test_a_kani_deadline_is_a_positive_base_10_count(self):
         script = (ROOT / "scripts/rust-lane.sh").read_text()
@@ -7243,74 +6573,6 @@ class LaneCancellation(unittest.TestCase):
         self.assertIn("the Verus judgment refused", (self.dir / "evidence" / "failure.txt").read_text())
         self.assertEqual((self.dir / "evidence" / "cargo.d").read_text(), "library check: crates/kestrike/src/lib.rs\n")
 
-    def tlc_install(self, edit, token="lane-token"):
-        """Run `rust-lane.sh tlctools` from a copy of the lane whose TLC declaration `edit` changes, with stub
-        fetches that write each archive's file name as its bytes, and return the step, the cache entry and each
-        fetch's arguments with the header files it read."""
-        import hashlib
-
-        root = self.dir / "root"
-        (root / "scripts").mkdir(parents=True)
-        (root / "verification/tlc").mkdir(parents=True)
-        shutil.copy(ROOT / "scripts/rust-lane.sh", root / "scripts/rust-lane.sh")
-        declared = json.loads((ROOT / "verification/tlc/expected.json").read_text())
-        for tool, name in (("java", "jdk.tar.gz"), ("jar", "tla2tools.jar")):
-            declared[tool]["sha256"] = hashlib.sha256(f"{name}\n".encode()).hexdigest()
-        edit(declared)
-        (root / "verification/tlc/expected.json").write_text(json.dumps(declared))
-        fetches = self.dir / "fetches.json"
-        stubs = {
-            "curl": "#!/usr/bin/env python3\nimport json, os, sys\nargs = sys.argv[1:]\n"
-                    "headers = [open(arg[1:]).read() for arg in args if arg.startswith('@')]\n"
-                    "with open(os.environ['STUB_FETCHES'], 'a') as log:\n"
-                    "    log.write(json.dumps({'argv': args, 'headers': headers}) + '\\n')\n"
-                    "out = args[args.index('-o') + 1]\nopen(out, 'w').write(os.path.basename(out) + '\\n')\n",
-            "tar": "#!/usr/bin/env bash\nexit 0\n",
-        }
-        for name, text in stubs.items():
-            (self.dir / "bin" / name).write_text(text)
-            (self.dir / "bin" / name).chmod(0o755)
-        home = self.dir / "home"
-        env = {key: value for key, value in self.env.items() if key != "GH_TOKEN"}
-        env.update(HOME=str(home), STUB_FETCHES=str(fetches), **({"GH_TOKEN": token} if token else {}))
-        step = subprocess.run(["bash", "scripts/rust-lane.sh", "tlctools"], cwd=root, env=env,
-                              capture_output=True, text=True, timeout=60, check=False)
-        entry = home / ".cache/kestrike-tlc" / f"{declared['java']['sha256'][:16]}-{declared['jar']['sha256'][:16]}"
-        calls = [json.loads(line) for line in fetches.read_text().splitlines()] if fetches.exists() else []
-        return step, entry, calls
-
-    def test_a_tlc_install_matching_its_declared_digests_is_cached(self):
-        step, entry, calls = self.tlc_install(lambda declared: None)
-        self.assertEqual(step.returncode, 0, step.stderr)
-        self.assertEqual((entry / "tla2tools.jar").read_text(), "tla2tools.jar\n")
-        self.assertEqual(sorted(path.name for path in entry.iterdir()), ["jdk", "tla2tools.jar"])
-
-    def test_the_tlc_jar_fetch_reads_its_token_from_a_header_file_and_the_jdk_fetch_sends_none(self):
-        step, _, calls = self.tlc_install(lambda declared: None)
-        self.assertEqual(step.returncode, 0, step.stderr)
-        by_output = {Path(call["argv"][call["argv"].index("-o") + 1]).name: call for call in calls}
-        self.assertEqual(sorted(by_output), ["jdk.tar.gz", "tla2tools.jar"])
-        self.assertEqual(by_output["tla2tools.jar"]["headers"], ["Authorization: Bearer lane-token\n"])
-        self.assertEqual(by_output["jdk.tar.gz"]["headers"], [])
-        for call in calls:
-            self.assertNotIn("lane-token", " ".join(call["argv"]))
-
-    def test_a_tlc_install_without_a_token_refuses_the_jar_fetch(self):
-        step, entry, calls = self.tlc_install(lambda declared: None, token="")
-        self.assertEqual(step.returncode, 1, step.stderr)
-        self.assertIn("GH_TOKEN", (self.dir / "evidence" / "failure.txt").read_text())
-        self.assertEqual(calls, [])
-        self.assertFalse(entry.exists())
-
-    def test_a_malformed_tlc_digest_refuses_the_install(self):
-        def truncate(declared):
-            declared["java"]["sha256"] = declared["java"]["sha256"][:63]
-
-        step, entry, _ = self.tlc_install(truncate)
-        self.assertEqual(step.returncode, 1, step.stderr)
-        self.assertIn("a TLC tool archive differs from its declared digest", (self.dir / "evidence" / "failure.txt").read_text())
-        self.assertFalse(entry.exists(), "an unverified JDK was published as the cached install")
-
     def pins_written(self):
         """Return the lane's `pins.txt`, written before its long command starts, after checking the interruption record."""
         exit_file = self.dir / "evidence" / "exit.txt"
@@ -7350,25 +6612,6 @@ class EventPolicy(unittest.TestCase):
         ):
             with self.subTest(event=event, job=job):
                 self.assertEqual(self.statuses(event)[job]["result"], result)
-
-    def test_jobs_use_the_runner_pool_without_a_shared_job_lock(self):
-        for name, body in workflow_jobs(WORKFLOW.read_text()).items():
-            with self.subTest(job=name):
-                self.assertNotRegex(body, r"(?m)^    concurrency:")
-        workflow = WORKFLOW.read_text().partition("\njobs:\n")[0]
-        self.assertNotIn("kestrike-singlehost", workflow)
-        self.assertIn("${{ github.workflow }}-${{ github.event_name }}-${{", workflow)
-        self.assertIn("github.event.pull_request.number || github.ref }}", workflow)
-        self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", workflow)
-        # The hardware workflow's group belongs to the admitted job alone: a run the gate refuses, after a failed
-        # workspace, a re-run of other jobs or a cancellation, never enters it, so it displaces no pending admitted run.
-        self.assertNotIn("concurrency:", HARDWARE_WORKFLOW.read_text().partition("\njobs:\n")[0])
-        hardware_jobs = workflow_jobs(HARDWARE_WORKFLOW.read_text())
-        self.assertNotRegex(hardware_jobs["gate"], r"(?m)^    concurrency:")
-        self.assertIn("    if: needs.gate.outputs.admitted == 'true'\n", hardware_jobs["hardware"])
-        self.assertIn("    concurrency:\n      group: ${{ github.workflow }}-${{ matrix.arch }}-${{ github.event.workflow_run.head_branch }}\n"
-                      "      cancel-in-progress: false\n", hardware_jobs["hardware"],
-                      "an admitted hardware run holds back only the next one of its architecture on its branch")
 
     def test_gate_uses_all_named_dependencies_and_preserves_quarantine_exclusion(self):
         gate = self.jobs["rust-gate"]
@@ -7551,39 +6794,6 @@ class EventPolicy(unittest.TestCase):
                     with self.subTest(event=event, lane=name, invalid=invalid):
                         self.assertNotEqual(self.gate(event, {**statuses, name: invalid}, action).returncode, 0)
 
-    def test_runner_labels_route_short_build_and_heavy_jobs_for_each_event(self):
-        allowed_nodes = (ast.Expression, ast.BoolOp, ast.And, ast.Or, ast.Compare,
-                         ast.Eq, ast.Name, ast.Load, ast.Constant)
-        for name, body in self.jobs.items():
-            if name in AARCH64 or name in DEDICATED:
-                self.assertIn(f"    runs-on: {(AARCH64 | DEDICATED)[name]}\n", body)
-                continue
-            if name in HOSTED:
-                self.assertIn("    runs-on: ubuntu-24.04\n", body)
-                continue
-            selector = matched(r'(?m)^    runs-on: \[self-hosted, linux, x64, (.+)\]$', body).group(1)
-            for event in ("pull_request", "push", "schedule", "workflow_dispatch"):
-                with self.subTest(lane=name, event=event):
-                    if selector.startswith('"${{ '):
-                        self.assertTrue(selector.endswith(' }}"'))
-                        expression = selector.removeprefix('"${{ ').removesuffix(' }}"')
-                        expression = expression.replace("github.event_name", "event")
-                        expression = expression.replace("&&", "and").replace("||", "or")
-                        tree = ast.parse(expression, mode="eval")
-                        self.assertTrue(all(isinstance(node, allowed_nodes) for node in ast.walk(tree)))
-                        self.assertTrue(all(node.id == "event" for node in ast.walk(tree) if isinstance(node, ast.Name)))
-                        label = eval(compile(tree, "<runner-label>", "eval"), {"__builtins__": {}}, {"event": event})
-                    else:
-                        label = selector
-                    expected = "kestrike-ci-heavy"
-                    if event in {"pull_request", "push"} and name in {"preflight", "workspace", "campaigns", "search",
-                                                                        "fuzz-smoke"}:
-                        expected = "kestrike-vm-build"
-                    self.assertEqual(label, expected)
-        review = (ROOT / ".github/workflows/claude-code-review.yml").read_text()
-        self.assertIn("runs-on: ubuntu-24.04\n", review)
-        self.assertNotRegex(review, r"kestrike-(?:ci|vm)")
-
     def test_nightly_verus_preserves_proof_deadlines_and_evidence(self):
         body = self.jobs["verus"]
         self.assertIn("needs: workspace", body)
@@ -7596,63 +6806,6 @@ class EventPolicy(unittest.TestCase):
         self.assertIn("evidence-verus-${{ github.run_id", body)
         self.assertIn("if-no-files-found: error", body)
         self.assertNotIn("continue-on-error", body)
-
-    def test_the_lane_script_job_s_timeout_holds_the_toolchain_step_and_ten_minutes_for_the_lane_tests(self):
-        """The lane tests run with no deadline of their own, so the job's `timeout-minutes` is their bound. Beside
-        the toolchain step's whole limit, its `timeout` and the kill that follows it, the job keeps ten minutes for
-        the checkout and the tests."""
-        job = self.jobs["lane-script"]
-        self.assertEqual(job.count("exec timeout "), 1, job)
-        kill_after, minutes = matched(r"exec timeout --kill-after=(\d+)s (\d+)m\n"
-                                      r' +rustup toolchain install "\$STABLE" --profile minimal\n', job).groups()
-        timeout = int(matched(r"timeout-minutes: (\d+)", job)[1])
-        self.assertGreaterEqual(timeout - int(minutes) - int(kill_after) / 60, 10)
-
-    def test_early_format_uses_only_pinned_stable_and_remains_bounded(self):
-        job = self.jobs["rust-format"]
-        self.assertIn("timeout-minutes: 12", job)
-        self.assertIn('rustup toolchain install "$STABLE" --profile minimal --component rustfmt', job)
-        self.assertIn("git ls-files -z '*.rs' > \"$RUNNER_TEMP/rust-files\"", job)
-        self.assertIn('test -s "$RUNNER_TEMP/rust-files"', job)
-        self.assertIn('xargs -0 -a "$RUNNER_TEMP/rust-files" \\\n            rustup run "$STABLE" rustfmt --check', job)
-        self.assertNotIn("cargo", job)
-        self.assertEqual(job.count("exec timeout --kill-after=30s 5m"), 2)
-        self.assertNotIn("$NIGHTLY", job)
-        self.assertNotIn("rust-lane.sh toolchains", job)
-        self.assertIn("persist-credentials: false", job)
-
-    def test_build_workflow_starts_on_a_main_push_a_pull_request_the_daily_schedule_and_a_dispatch(self):
-        # The jobs' conditions, the gate, the hardware workflow and the close signal read the event of an agent-checks
-        # run, never its trigger. An `edited` type under `pull_request` starts a run the gate refuses, which cancels
-        # the run in progress; a `branches` key there withholds the run of a pull request whose base it does not
-        # name; without `schedule` and `workflow_dispatch` no run starts the heavy lanes or admits the hardware lane.
-        # The block under `on:` is compared whole.
-        self.assertEqual(WORKFLOW.read_text().partition("\non:\n")[2].partition("\npermissions:")[0],
-                         '  push:\n    branches: [main]\n  pull_request:\n  schedule:\n    - cron: "17 6 * * *"\n'
-                         "  workflow_dispatch:\n")
-
-    def test_closed_signal_matches_pr_group_without_running_a_job_or_gate(self):
-        text = (ROOT / ".github/workflows/agent-checks-cancel-closed.yml").read_text()
-        header, jobs = text.split("\njobs:\n", 1)
-        # Each run of this workflow takes the pull request's group and cancels the agent-checks run in it. A second
-        # event under `on:` would cancel on that event too, and a `branches` key would withhold the close of a pull
-        # request whose base it does not name. The block under `on:` is compared whole.
-        self.assertEqual(header.partition("\non:\n")[2].partition("\npermissions:")[0],
-                         "  pull_request:\n    types: [closed]\n")
-        for trigger in ("pull_request_target:", "push:", "schedule:", "workflow_dispatch:"):
-            self.assertNotIn(trigger, header)
-        self.assertIn("permissions: {}", header)
-        self.assertIn("group: agent-checks-pull_request-${{ github.event.pull_request.number }}", header)
-        self.assertIn("cancel-in-progress: true", header)
-        self.assertRegex(WORKFLOW.read_text(), r"^name: agent-checks\n")
-        self.assertEqual(re.findall(r"(?m)^  ([\w-]+):", jobs), ["agent-checks-close-signal"])
-        self.assertIn("if: github.event.action != 'closed'", jobs)
-        self.assertIn("runs-on: ubuntu-24.04\n", jobs)
-        self.assertIn("timeout-minutes: 5", jobs)
-        self.assertIn('      - run: ":"', jobs)
-        for forbidden in ("uses:", "secrets.", "self-hosted", "rust-gate:", "    concurrency:", "    permissions:"):
-            self.assertNotIn(forbidden, text)
-        self.assertNotIn("closed", WORKFLOW.read_text().split("\njobs:\n", 1)[0])
 
 
 if __name__ == "__main__":

@@ -85,9 +85,11 @@ Pull requests and pushes to `main` run, in dependency order:
    those of the seven test modules that define their own `unit_test!`, the
    Quint replays and the two modules of the `isa-aarch64` lane's tests,
    which those lanes run in the library's target by name.
-   `crates/kestrike/src/lib.rs` states how, and the
-   lane-script tests refuse a group of tests that no root, or more than one,
-   keeps. A test keeps its name in the listings, the inventory and the
+   `crates/kestrike/src/lib.rs` states how, and the case
+   `rust_lane_text::each_unit_test_of_the_kestrike_builds_in_exactly_one_target`
+   of `crates/kestrike-tools/tests/rust_lane_text.rs` refuses a group of
+   tests that no root, or more than one, keeps. A test keeps its name in
+   the listings, the inventory and the
    catalog. Its frames do not: in a backtrace a test of `net_unit`, and the
    crate's own code below it, reads `net_unit::net::` where it read
    `kestrike::net::`, and a test of `failover_unit` reads
@@ -95,12 +97,15 @@ Pull requests and pushes to `main` run, in dependency order:
    test takes `net_unit::` or `failover_unit::`. Those three
    and the simulation worker's target each compile the whole tree, so the
    lane builds the worker's in `build-worker`, `net_unit` in `build-net`,
-   `failover_unit` in `build-failover` and
+   `failover_unit` in `build-failover`, the library's test target in
+   `build-library` and
    the rest of the selection in `build`, one of the four compilers at a
-   time, ahead of the listings, which then compile nothing. Each build
+   time, ahead of the listings, which then compile nothing. `build` holds
+   the tools crate's two test targets and the workspace's other units.
+   Each build
    step's Cargo starts through `scripts/peak-rss.py`, which records the
    step's largest process in `<step>-peak.txt` in the evidence, and the
-   lane's output and its summary state the four figures. On two Cargo
+   lane's output and its summary state the five figures. On two Cargo
    workers, the workflow's
    count, the lane fails a step whose figure is above `COMPILER_PEAK_MIB`
    in `scripts/rust-lane.sh` (11264 MiB) or whose record holds no row; on
@@ -120,16 +125,51 @@ Pull requests and pushes to `main` run, in dependency order:
    name to the entry, and `scripts/test-select-tests.py` fails for a name
    that is missing.
 
-   Check and clippy link no test binary, so the lane's four build steps,
+   Check and clippy link no test binary, so the lane's five build steps,
    `cargo test --locked --workspace --no-run` with `--test sim_worker`, with
-   `--test net_unit`, with `--test failover_unit` and with none, are its
+   `--test net_unit`, with `--test failover_unit`, with `--lib` and eight
+   `--exclude` options, and with none, are its
    first commands that compile
    and link the test binaries, every one of them on a runner whose
-   target directory holds none. The steps have deadlines of 8, 15, 7 and 28
+   target directory holds none. The steps have deadlines of 8, 15, 7, 22
+   and 28
    minutes and write `build-worker.txt`, `build-net.txt`,
-   `build-failover.txt` and `build.txt`
+   `build-failover.txt`, `build-library.txt` and `build.txt`
    in the evidence. The two listings behind them name
-   the same selection, so Cargo compiles no crate in them. Each listing
+   the same selection, so Cargo compiles no crate in them.
+   Cargo names a library's test target by `--lib` alone, which takes
+   every member's, and a selection of one package gives the kernel
+   library's dependencies other features than `test --workspace` does. So
+   `build-library` names `--lib` under `--workspace` and excludes each
+   member whose absence leaves every unit of the selection a unit of
+   `test --workspace`: `campaign-supervisor`, `kept-threads`,
+   `kestrike-aws`, `kestrike-tools`, `sim-host`, `source-anchors`,
+   `spdk-sys` and `unit-test-attribute`. `campaign-monitor` and
+   `kestrike-reconciler` stay in the selection, since without either the
+   units the kernel library depends on take other features and another
+   hash; the step builds their library test targets too, under 1 GiB each
+   and in its first 70 seconds. The list holds for the manifests as they
+   stand. A manifest change that makes an excluded member the only one
+   to enable a feature of a dependency the kernel library shares gives
+   the step's units other hashes, and `build` then compiles the library's
+   test target again, beside the tools crate's. On a runner with an empty
+   target directory `build.txt` shows it: the artifact message of the
+   library's test target then reads `"fresh":false`.
+   The lane exports `CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG` at the value
+   of `CARGO_PROFILE_DEV_DEBUG`. Under Cargo's default a unit that only
+   build scripts and procedural macros depend on takes the ordinary debug
+   level where the selection also holds it as an ordinary dependency, as
+   `test --workspace` holds `unicode-ident`, and level 0 elsewhere, as a
+   `--test NAME` selection does; the hashes of `proc-macro2`,
+   `serde_derive`, `serde` and each target that takes them follow, and
+   `build` compiled `sim_worker`, `net_unit` and `failover_unit` a second
+   time. With one level in every selection `build` finds them built.
+   Clippy runs on one Cargo job (`--jobs 1`): on two it checks two of the
+   kernel crate's four whole-tree targets at once, and the two checks
+   together pass a runner's memory, 12,443 MiB in a cgroup of 12,288 MiB
+   that the kernel then killed and 13,066 MiB outside one. A check
+   generates no code, so one job costs the step the seconds of checking
+   units in turn. Each listing
    still compiles the workspace's doctests: rustdoc builds them every
    time it lists them and keeps none, so no build step can do that ahead
    of a listing. In a hand run on an m8g.4xlarge aarch64 host (Neoverse
@@ -137,17 +177,19 @@ Pull requests and pushes to `main` run, in dependency order:
    doctests and 0.5 seconds without them, 5.3 seconds again pinned to
    one CPU, at a peak under 0.5 GiB resident. The listings have 2
    minutes each, 22 times that, so a listing that reaches its deadline
-   hung. Check has 6 minutes and clippy 14. In a run of the lane on such
-   a host at two Cargo jobs, from an empty target directory, in a cgroup
-   with a runner service's four-CPU quota and 12 GiB memory maximum,
-   check took 17 seconds and clippy 191. On an aarch64 host of 8 CPUs at
-   two Cargo jobs, from an empty target directory, the four build steps
-   took 219, 436, 185 and 817 seconds: each build step's deadline holds
-   twice its build. The lane's
+   hung. Check has 6 minutes and clippy 31. In a run of the lane's lints
+   and build steps on an aarch64 host of 32 CPUs at two Cargo jobs, from
+   an empty target directory, in a cgroup
+   with a runner service's four-CPU quota and 12 GiB memory maximum and
+   no swap, check took 37 seconds, clippy on its one job 451, and the
+   five build steps
+   200, 427, 200, 639 and 618 seconds: each build step's deadline holds
+   twice its build and at most three times it, and the deadlines of check
+   and clippy hold above four times theirs. The lane's
    deadlines, the
    60 seconds of the unheld case's step and the 30 seconds of the probe
-   of the suite's hold among them, sum to 163.5 minutes, and the
-   workflow's step for the lane, 170 minutes, holds them with five
+   of the suite's hold among them, sum to 202.5 minutes, and the
+   workflow's step for the lane, 210 minutes, holds them with five
    minutes of margin.
 
    The `build` step runs with `--message-format=json-render-diagnostics`,
@@ -191,22 +233,21 @@ Pull requests and pushes to `main` run, in dependency order:
 
    Each step of a lane writes one line to the lane's output behind its
    command: its name, the whole seconds the command took and the
-   deadline it ran under, as `build took 817 s of its 28m deadline`. A
+   deadline it ran under, as `build took 618 s of its 28m deadline`. A
    step's own output stays in its evidence file, so these lines are what
    a job's log holds of a step's time on the runner that ran it. In
    this lane only `step` writes the line. The suite runs from `judge`
    under its 60-minute watchdog, and the probe of the suite's hold runs
    in `suite_hold` under its 30 seconds, neither through `step`, so a
-   job's log holds no line for those 60.5 of the lane's 163.5 minutes
+   job's log holds no line for those 60.5 of the lane's 202.5 minutes
    of deadlines. The TLC run and a Kani batch are no steps either,
    since their exit statuses are the judges' to read, and their lanes
    write the same line behind each: `tlc` beside the limit the tool
    check and the identity left the run, and `kani-1`, `kani-2` and on
    beside the seconds the total left each batch, then `kani-run`, the
    seconds of all batches beside the total. Of the figures above, those
-   of check and clippy are an aarch64 host's under a runner service's
-   limits. Those of the four build steps are of an aarch64 host of 8
-   CPUs and 30 GiB under no quota and no memory maximum, and the
+   of check, clippy and the five build steps are an aarch64 host's under
+   a runner service's limits, and the
    listing's is of a hand run. Judge a step's
    deadline, and change one, against the lines of the runner class
    that runs the job: for this lane `kestrike-vm-build` on a push or a
@@ -357,11 +398,19 @@ when the step's test selection or the nightly pin changes.
   model check's seconds alone, without the tool check, the identity and
   the judgment that the TLC measure holds. A run that takes longer than the
   declared measure moves the measure, and the `timeout` of the lane's
-  workflow step and the job's `timeout-minutes` move with it. The lane
-  script's self-test holds each of the two steps to its lane's deadlines
-  and five minutes and no more, so a measure or a step that moves alone, up
-  or down, fails it; it holds a job's `timeout-minutes` to ten minutes or
-  more above the job's steps, so a job's limit raised alone passes. The lane runs
+  workflow step and the job's `timeout-minutes` move with it. The cases
+  `rust_lane_text::the_kani_step_budget_holds_a_cold_provision_the_listing_and_the_scheduled_run`
+  and `rust_lane_text::the_tlc_run_deadline_ends_five_minutes_before_its_workflow_step`
+  of `crates/kestrike-tools/tests/rust_lane_text.rs` hold each of the two
+  steps to its lane's deadlines and five minutes and no more. The TLC case
+  compares seconds, so a TLC measure or step that moves alone, up or down,
+  fails it. The Kani case counts the scheduled total in whole minutes,
+  rounded up, so a Kani step that moves alone fails it, and a Kani measure
+  fails it where the measure moves that rounded total. The case
+  `rust_lane_workflows::every_lane_keeps_its_prerequisite_and_run_deadlines`
+  of `crates/kestrike-tools/tests/rust_lane_workflows/` holds a job's
+  `timeout-minutes` to ten minutes or more above the job's steps, so a job's
+  limit raised alone passes. The lane runs
   Kani at two workers for `pr` and four for `scheduled`, or at
   `CARGO_BUILD_JOBS` where that is lower, with two malloc arenas
   (`MALLOC_ARENA_MAX=2`); `KANI_JOBS` sets another count within the bound.
@@ -691,9 +740,13 @@ when the step's test selection or the nightly pin changes.
   and every dependency in the same target directory, so the figure serves
   the step in this lane and no build of the target from an empty
   directory. The six deadlines sum to 270 minutes. The workflow's step
-  holds five minutes beyond them, 275, and the job the toolchain step and
-  ten minutes of margin beyond that, 295; the lane's self-test holds
-  both. A build step stays in the `asan` job while each deadline of the
+  holds five minutes beyond them, 275, and the lane's self-test holds it.
+  The job holds the toolchain step and ten minutes of margin beyond that,
+  295, and the case
+  `rust_lane_workflows::every_lane_keeps_its_prerequisite_and_run_deadlines`
+  of `crates/kestrike-tools/tests/rust_lane_workflows/` holds that margin at
+  ten minutes or more. A build
+  step stays in the `asan` job while each deadline of the
   lane is its factor times a figure the record holds and the job's limit
   holds their sum with those margins; `build-failover` stays by that
   rule. A build leaves the job for a job of its own only with that job's
@@ -1606,7 +1659,7 @@ no judged record: one that stood before the run, one another writer made
 during it (the message says it appeared), or this run's record whose removal
 after a failed directory sync is not known to be durable, or whose link
 returned an error behind which the tool could not compare FILE's name with the
-file it wrote, or read FILE's name as absent or as another file while that
+file it wrote, could not remove that file's temporary name, or read FILE's name as absent or as another file while that
 file's link count showed a link (in each
 the message says it may stand). These statements assume a local file system
 with POSIX file and directory sync: the look behind a link error tells files
@@ -1700,7 +1753,7 @@ line feed. The reason ends in `; no record written` except in two cases, in
 each of which this run's record may stand at FILE: the record was linked at
 FILE, the directory sync failed and the record's removal is not known to be
 durable; or the link to FILE's name returned an error and the tool could not
-compare FILE's name with the file it wrote, or read FILE's name as absent or as
+compare FILE's name with the file it wrote, could not remove that file's temporary name, or read FILE's name as absent or as
 another file while that file's link count showed a link, so the link's outcome
 is not known.
 The tool publishes the record as a new file of a random name in FILE's
@@ -1713,15 +1766,17 @@ where they are equal the link was made and the publication goes on; where
 FILE's name is absent the run ends with the error's line, which for the error
 "the name exists" is the line of an entry that appeared; where another file
 stands there it is left as it stands, and the run ends with the line of an
-entry that appeared. Ahead of either of those two ends the tool reads the link
-count of the file it wrote, which is 1 under its random name alone and 2 with
-the link made, and looks at the random name: a count above the one link that
-name accounts for (above 0 where the file no longer stands there), or a count
-or a look that cannot be read, leaves the link's
-outcome unknown, and the run ends naming the record that may stand. The look
+entry that appeared. Ahead of either of those two ends the tool removes the
+random name, which its message calls the temporary name, and then reads the link count of the file it wrote, which is 0 once
+no name holds the file: a count above 0, a removal that fails for another
+reason than a name already gone, or a count that cannot be read, leaves the link's
+outcome unknown, and the run ends naming the record that may stand. Behind a removal that fails, the file can stay in FILE's
+directory under that name, a dot, FILE's last component, a dot and 16 hexadecimal digits, and it is no judged record. The look
 tells files apart by device and inode number, so
 on a network file system whose client folds inode numbers or serves a name
-from its cache it can read another writer's file as this run's record. Three arguments serve
+from its cache it can read another writer's file as this run's record. On a file system that keeps an open file under
+another name when its last name is removed, the count stays above 0 behind the removal, and a failed link whose name
+reads absent or as another file ends naming the record that may stand. Three arguments serve
 the tools `readiness` and `readiness-admission`, each of which starts the tool for its
 rerun, and change nothing of the judgment: `--catalog CATALOG`
 and `--profiles PROFILES` name the game-day catalog and the fault-injection
@@ -2126,8 +2181,8 @@ the descriptor, with no link followed, and compares it with the device and inode
 keeps open through that read: the same file is a link that was made, and the publication goes on to the directory sync;
 an absent name ends with the error's line, which for the error "the name exists" is the line of an entry that appeared;
 another file is left as it stands, with the line of an entry that appeared; ahead of either of those two ends the judge
-reads the link count of the file it wrote, 1 under its random name alone, and looks at that name: a count above the
-one link the random name accounts for (above 0 where the file no longer stands there), or a failed read of either,
+removes its random name, the temporary name of its message, and reads the link count of the file it wrote, 0 once no name holds it: a count above 0, a
+removal that fails for another reason than a name already gone, or a failed read of the count,
 exits 2 naming the record that may stand, as a failed read of the name does. When that sync fails the record is removed
 and the directory
 synced again; when the removal or that sync fails too, the judge exits 2 naming the record that may stand, which is no
@@ -3625,6 +3680,117 @@ only at a tip that holds it; it also
 guards that tip's chaos records. A deleted ref needs no check, and a blank
 line is skipped.
 
+Behind the weakened-test scans and before the guard, the tool scans each
+commit the push sends with the research-artifact scan of
+`scan-research-artifacts`, called inside the tool with the push's environment
+and the tool's standard error for its refusal lines and its summary. A ref
+line that pushes a commit sends each commit its tip reaches that no bound
+reaches. The remote commit of the line bounds the range in every clone where
+it is the line's comparison base, which is the old tip Git gives on the line
+where this clone holds it as a commit. The other bound depends on the clone.
+In a clone where `git remote get-url origin` prints a URL of this repository,
+it is the object of `refs/remotes/origin/main` alone, for every destination:
+the project's main branch holds what that ref reaches, and the destination's
+remote-tracking refs are no bound there. `git for-each-ref` matches that name
+by prefix, so the tool lists each ref's name with its object and takes the
+object of the full name alone. In every other clone, and where `origin` has no
+URL, the other bounds are the destination's remote-tracking refs. Those refs
+are this clone's record of a fetch of each branch or of its own push, so they
+can be stale: they outlive a branch the destination deleted or rewrote until a
+fetch with pruning. The tool
+compares the URL of `origin` by host and path with the `repository` value of
+the tools
+crate's manifest, with the scheme, a user part, one trailing slash and a
+trailing `.git` set aside. A URL with a scheme names a place only under
+`https`, `http`, `ssh`, `git`, `git+ssh` or `ssh+git`, and its host ends at
+the first `/`, with no `?` or `#` ahead of it. A text without a scheme parts
+at its first colon, as `user@host:path`, and names a place only where no `/`
+stands ahead of that colon. The host holds ASCII letters, digits, `.`, `-`,
+`:`, `[` and `]` alone, so a port is part of the host. The host compares in
+any case of its ASCII letters and the path byte for byte. Every other text
+names no place, and the clone is then read as one of another repository. So is
+a clone of this repository whose URL names the host with a port or a trailing
+dot, or the path in another case: the destination's remote-tracking refs then
+bound its ranges, with the limit stated for them above, and
+`git remote set-url origin` with the manifest's spelling of the URL makes it a
+clone of this repository again. The test
+reads this clone's configuration and makes no network read, so it shows where
+this clone records `origin` to point and nothing of what that remote holds. A
+tip a bound reaches sends nothing.
+
+Where no bound names a commit, with none or with bounds that
+`git rev-list --max-count=1` answers with no commit, the tool reads the tip's
+parents with `git rev-list --max-count=1 --parents`. A tip with a parent is
+refused before any scan, with exit 2 and the line
+`pre-push: TIP: its history was not scanned: this clone knows no commit that the destination holds; REMEDY`,
+the tip's id in full. REMEDY says what gives a bound in the clone: in a clone
+of this repository, `fetch main from origin and push again`; in another clone
+that lists the destination as a remote whose name selects refs,
+`fetch the destination with pruning and push again`; and otherwise to push by
+the name of a remote whose refs the clone has fetched. A destination given by
+a URL, or by a name that selects no ref, has no remote-tracking refs: a new
+branch pushed to it is bounded by `refs/remotes/origin/main` in a clone of
+this repository, and in a clone whose `origin` is another repository it is
+refused whatever is fetched. A first push to a remote that holds no ref is
+refused the same way unless the project's
+main branch bounds it. A tip without a parent is scanned alone, by the id the
+line gives: a root commit, an annotated tag at one, or an object that is no
+commit. Where the bounds name a commit, `git rev-list --count` counts the
+range before it is listed. A push that sends more than 200 commits is refused
+before any scan: the tool counts each line's range, and behind the line's list
+the commits that no earlier line of the push sent, and refuses the line that
+takes the push past 200, with exit 2 and the line
+`pre-push: TIP: the push sends COUNT commits that the destination is not known to hold, above the bound of 200 commits; push the range in parts, or FETCH`.
+FETCH is `fetch main from origin so that it bounds the range` in a clone of
+this repository and
+`fetch the destination with pruning so that its remote-tracking refs bound the range`
+in another.
+COUNT is the line's range where that alone passes the bound, and otherwise
+the push's commits up to and with that line. A push of 200 commits is scanned:
+200 scans take about 50 s at the 0.251 s
+that one scan of this repository's `main` took on an aarch64 worker. Each
+refusal ends the push as a failed read of the plan does: the later ref lines
+of the same push are not planned, and no scan and no check starts. The
+reference hook, the script pre-push-checks.py of the repository's history at
+commit `bf8ea9e1247f7548fc778c7f113e413e5f9017a5`, is less strict in these
+five places: it took `refs/remotes/origin/main` as a bound in every clone, it
+took the destination's remote-tracking refs as bounds in a clone of this
+repository too, it took each ref below the name of `refs/remotes/origin/main`
+as a bound, it scanned the tip alone where no bound named a commit, and it set
+no bound on the count of commits.
+
+The list is Git's range output: the reads of the bounds, of the count and of
+the list name the tip's id and each bound's id with no `--` behind them, so an
+entry at the work tree's top named for one of those full ids fails the read,
+and Git can list a
+commit that a bound reaches only through commits of older committer dates,
+which the scan then reads. Each id is scanned once, in first-seen order over
+the push's lines, behind the line
+`pre-push: COMMIT: tool.sh scan-research-artifacts` with the id cut to 12
+characters. Every code of the scan other than 0, 120 for a failed write of
+its lines included, is a failed check, named
+`scripts/tool.sh scan-research-artifacts --head COMMIT` with the id in full,
+and the later scans, the guard and the worktree checks still run behind it;
+[the scan's guide](tools.md#the-research-artifact-scan) gives its codes. A
+failed write of the tool's own announcement ends the push with 120, as for
+the weakened-test scan. A Git read of the sent commits that exits nonzero ends
+the push with exit 2 and Git's words, as every read of the plan does; with
+`refs/remotes/origin/main` at an object the clone lacks, that read fails
+where the ref is a bound. A
+scan in flight runs to its end before a recorded signal ends the push with
+`128 + n`. The scan reads commits through Git alone and no
+file's content by its path; Git tests one name at the work tree's top, the
+scanned commit's full id, and an entry of that name makes the scan exit 2, a
+failed check of the push. Three further states of the clone, which
+[the scan's guide](tools.md#the-research-artifact-scan) names, bear on it: a
+work tree's top the scan cannot enter gives exit 1; `submodule.recurse` read
+as true with an active submodule whose repository lacks the commit its gitlink
+records gives exit 2; and in a partial clone the tree's listing with sizes and
+the reads of manifests can fetch objects the clone lacks, so there the scan can
+add objects to the clone's store, and it writes nothing else. No deadline
+stands over a scan: a push costs one scan for each commit it sends, at most
+200.
+
 The tool prints each failure as `pre-push: failed: FAILURE` at the end. Exit 0
 passes; 1 is a failed check or a failed step of the tool's own (reading the
 scratch directory's status, where the working directory of a relative
@@ -3667,7 +3833,7 @@ worktree's removal with exit 1 or 2 behind a written line, that exit stands
 though a line the tool writes behind it on a reap, an unlock or a group
 cannot be written; and where the line of each failed reap was written, its
 exit 1 stands though the group's line cannot be. A panic in
-the scan ends the tool with 101.
+either scan ends the tool with 101.
 
 The tool catches SIGXFSZ with a handler that does nothing, from its start. A
 write that a soft file size limit (`ulimit -f`) keeps from transferring any
@@ -3676,7 +3842,7 @@ would end the tool by that signal, which a shell on Linux reports as status
 153: on standard error it is exit 120, and on the step summary it is a
 failed scan, printed as `pre-push: failed: ` and its command with exit 1. Git
 and each check start with SIGXFSZ at its default action, whatever disposition
-the tool inherited. The scan started alone catches the signal the same way:
+the tool inherited. The weakened-test scan started alone catches the signal the same way:
 it exits 2 for a step summary it cannot append and 120 for a failed write to
 a standard stream. Where the handler cannot be installed, each of the two
 tools tries to block SIGXFSZ in its one thread and writes its diagnostic
@@ -3721,7 +3887,7 @@ prints the check's line and the worktree's path with the command that
 removes it, and exits `128 + n`. The same holds, with exit 1, where a probe
 of a check fails with no signal recorded and the stop that follows fails
 too. The read of standard input, each Git read of a plan or of
-the guard, and the scan are not interrupted; the record is acted on when each
+the guard, and the two scans are not interrupted; the record is acted on when each
 returns, also when it failed, before its result is used or a skipped scan's
 note is printed, so a tool started by hand with a
 pipe or a terminal on standard input waits for that input to end. No check
@@ -3926,8 +4092,11 @@ pull request that cites a mutation report, follow
   `.github/workflows/agent-checks.yml`; on x86-64, `SPDK_PKG_CONFIG_PATH` set
   to `/opt/spdk-v25.05.1-x86-64-v2/lib/pkgconfig`, since `build.rs` defaults
   to `/usr/local/lib/pkgconfig`; for the workspace lane,
-  `CARGO_PROFILE_DEV_OPT_LEVEL=1` and
-  `CARGO_PROFILE_DEV_DEBUG=line-tables-only`, and for its protocol contract
+  `CARGO_PROFILE_DEV_OPT_LEVEL=1`,
+  `CARGO_PROFILE_DEV_DEBUG=line-tables-only` and
+  `CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG=line-tables-only`, which the lane
+  exports and which changes no code of a test binary, and for its protocol
+  contract
   case also `CARGO_ENCODED_RUSTFLAGS` unset and
   `RUSTFLAGS="--cfg protocol_contract"`, with `CARGO_TARGET_DIR` set to the
   workspace target directory with `-contract` appended, as
@@ -3938,7 +4107,8 @@ pull request that cites a mutation report, follow
   `artifact.json`; for the ASan lane, the `NIGHTLY` pin,
   `SPDK_PKG_CONFIG_PATH=/opt/spdk-v25.05.1-asan/lib/pkgconfig`,
   `CARGO_BUILD_TARGET=x86_64-unknown-linux-gnu`,
-  `CARGO_UNSTABLE_BUILD_STD=std`, the workspace profile variables,
+  `CARGO_UNSTABLE_BUILD_STD=std`, `CARGO_PROFILE_DEV_OPT_LEVEL=1`,
+  `CARGO_PROFILE_DEV_DEBUG=line-tables-only`,
   `RUSTFLAGS="-Zsanitizer=address -Cforce-frame-pointers=yes"`, and
   `ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1`, as
   `scripts/rust-lane.sh asan` sets them.
@@ -4416,7 +4586,14 @@ four steps on 2026-12-04 on an aarch64 host (8 CPUs, 30 GiB, no swap), on two
 workers from an empty target directory, read 5228 MiB for the worker's
 target, 9029 MiB for `net_unit`, 6078 MiB for `failover_unit` and 9394 MiB
 for the library's test target, which read 10817 MiB on that host before the
-move. With
+move. With the library's test target in `build-library`, the lane's five
+steps on 2026-12-07 on an aarch64 host of 32 CPUs, on two workers from an
+empty target directory, in a cgroup with a 12 GiB memory maximum, no swap
+and a four-CPU quota, read 5781 MiB for the worker's target, 9486 MiB for
+`net_unit`, 7076 MiB for `failover_unit`, 12000 MiB for the library's test
+target and 5597 MiB for `build`, with no kill: the library's test target
+stood above the bound there, and the lane failed at that step's figure.
+With
 every unit test in the library's target no profile
 setting for debug info, codegen units, incremental state or LTO took off
 more than 0.4 GiB of that compiler's peak, because 11.2 GiB of it stand
