@@ -71,6 +71,7 @@ struct Run {
     /// `missing` is `None` if reader registration fails. Otherwise, it lists the soak key indices for which the same
     /// reader used for `resident` returned `Err(LookupError::Missing)`.
     missing: Option<Vec<u8>>,
+    write_ends: (u64, u64),
 }
 
 struct Scene<'r, 'c, 's, 'a> {
@@ -215,6 +216,8 @@ fn run_with(
         }
     };
     let record = shard_now(lock);
+    let (super::Closed::Drained(volume) | super::Closed::Retained(volume)) = &ended.closed;
+    let report = volume.report();
     let lookups = storage.register().ok().map(|mut reader| {
         (0..CONFIG.keys.get())
             .map(|n| {
@@ -250,6 +253,7 @@ fn run_with(
         attempts: (record.attempts, taken),
         resident,
         missing,
+        write_ends: (report.writes_failed, report.writes_done),
     })
 }
 
@@ -1443,13 +1447,20 @@ fn a_fill_whose_device_write_failed_ends_the_soak_fill_at_the_pause() {
 #[test]
 fn a_fill_open_when_the_pause_begins_is_aborted_and_the_soak_resumes() {
     let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    super::ABORTED.set(None);
     let (state, mut lock) = scratch("reach-pause-open-fill");
     let device = media(MEDIA);
     let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
         let live = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Live;
         assert!(scene.until(400, live));
         staged_fill(scene).expect("a staged fill's write");
+        let key = scene.soak.filling.as_ref().expect("an open fill").key;
+        let (failed, done) = write_ends(&scene.soak);
         close_by_an_unavailable_read(scene, lock);
+        let ends = write_ends(&scene.soak);
+        assert_eq!(ends, (failed + 1, done), "one refused write");
+        let ended = aborted(key, false, 0, AbortSite::Poll);
+        assert_eq!(super::ABORTED.get(), ended, "the poll ended the fill");
         assert!(scene.soak.filling.is_none(), "the pause aborted the fill");
         assert!(scene.soak.aborted_fill);
         assert_eq!(scene.soak.failure(), None);
@@ -1570,12 +1581,15 @@ fn a_store_that_refuses_the_label_commit_ends_records_short_of_live() {
 #[test]
 fn a_record_window_that_closes_inside_a_turn_aborts_the_open_fill_with_no_failure() {
     let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    super::ABORTED.set(None);
     let (state, mut lock) = scratch("reach-close-in-turn");
     let device = media(MEDIA);
     let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
         let live = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Live;
         assert!(scene.until(400, live));
         staged_fill(scene).expect("a staged fill's write");
+        let key = scene.soak.filling.as_ref().expect("an open fill").key;
+        let (failed, done) = write_ends(&scene.soak);
         let planted = NoRead::planted();
         let now = Rc::clone(&scene.now);
         super::AT_ADVANCE.with_borrow_mut(|hook| *hook = Some(Box::new(move || now.set(WINDOW))));
@@ -1584,6 +1598,10 @@ fn a_record_window_that_closes_inside_a_turn_aborts_the_open_fill_with_no_failur
             super::AT_ADVANCE.with_borrow(Option::is_none),
             "premise: the clock moved inside the turn"
         );
+        let ends = write_ends(&scene.soak);
+        assert_eq!(ends, (failed + 1, done), "one refused write");
+        let ended = aborted(key, false, 0, AbortSite::Poll);
+        assert_eq!(super::ABORTED.get(), ended, "the poll ended the fill");
         drop(planted);
         scene.step();
         assert!(
@@ -3832,15 +3850,15 @@ fn a_record_basis_close_behind_a_refused_write(site: AbortSite) {
     super::ABORTED.set(None);
     let (state, mut lock) = scratch(&format!("reach-unmarked-close-refused-{site:?}"));
     let device = media(MEDIA);
-    let mut key = None;
+    let mut open = None;
     let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
         let records = Some(&mut *scene.records);
-        key = Some(refused_write(&mut scene.soak, records, site));
+        open = Some(refused_write(&mut scene.soak, records, site));
     })
     .unwrap();
-    let key = key.expect("premise: the fill's key");
-    let published = !unpublished(&run, key);
-    aborted_unfailed(run.failure, &run.line, key, published, site);
+    let (key, ends) = open.expect("premise: the fill's key");
+    aborted_unfailed(run.failure, &run.line, key, (ends, run.write_ends), site);
+    assert!(unpublished(&run, key), "the run published: {run:?}");
     drop(lock);
     remove(&state);
 }
@@ -3861,11 +3879,13 @@ fn a_fill_whose_write_a_withdrawal_refuses_in_the_close_s_poll_is_aborted_there_
 
 fn a_report_basis_close_behind_a_refused_write(site: AbortSite) {
     super::ABORTED.set(None);
-    let mut key = None;
-    let closed = report_basis_closed(|soak, _| key = Some(refused_write(soak, None, site)));
-    let key = key.expect("premise: the fill's key");
-    let published = closed.lookup(key).is_ok();
-    aborted_unfailed(closed.failure, &closed.line, key, published, site);
+    let mut open = None;
+    let closed = report_basis_closed(|soak, _| open = Some(refused_write(soak, None, site)));
+    let (key, ends) = open.expect("premise: the fill's key");
+    let line = &closed.line;
+    aborted_unfailed(closed.failure, line, key, (ends, closed.write_ends), site);
+    let found = closed.lookup(key);
+    assert_eq!(found, Err(LookupError::Missing), "key {key}: {line}");
 }
 
 #[test]
@@ -3878,34 +3898,66 @@ fn a_report_basis_close_whose_poll_applies_a_write_a_withdrawal_refuses_aborts_w
     a_report_basis_close_behind_a_refused_write(AbortSite::Poll);
 }
 
-/// When a turn's failed shard-record read closes the record window, that turn's poll applies the open fill's write
-/// terminal as refused and aborts the fill with `failure == None`.
+/// `apply_write` stores the serving token's refusal on the write set, so `progress().failed` stays `true` while the
+/// renewed window admits the set's token again.
 #[test]
-fn a_fill_whose_terminal_a_closed_window_refused_is_aborted_by_that_turn_s_poll_with_no_failure() {
+fn a_write_set_whose_completed_write_the_token_refused_reads_failed_once_the_token_admits_again() {
     let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
-    super::ABORTED.set(None);
-    let (state, mut lock) = scratch("reach-poll-refused");
+    let (state, mut lock) = scratch("reach-write-set-latch");
     let device = media(MEDIA);
-    let mut key = None;
-    let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
-        key = Some(open_write(&mut scene.soak, Some(&mut *scene.records)));
-        let (failed, done) = write_ends(&scene.soak);
-        close_by_an_unavailable_read(scene, lock);
-        assert!(scene.soak.paused(), "premise: the window reads closed");
-        let ends = write_ends(&scene.soak);
+    run_over(&mut lock, &device, WINDOW, |scene, _| {
+        open_write(&mut scene.soak, Some(&mut *scene.records));
+        let soak = &mut scene.soak;
+        let control = soak.device.clone().unwrap();
+        let token = soak.volume.serving_token();
+        let admits = |soak: &SimSoak<'_, '_>| {
+            let fill = crate::failover::serving::Operation::Fill;
+            soak.volume.admit_authority_at_sample(fill, token).is_ok()
+        };
+        let (failed, done) = write_ends(soak);
+        scene.now.set(WINDOW);
+        for _ in 0..8 {
+            control.tick(64);
+            let now = soak.now();
+            soak.volume.poll_storage(now, &mut soak.events);
+        }
+        assert!(!admits(soak), "premise: the token is refused");
+        let ends = write_ends(soak);
         assert_eq!(ends, (failed + 1, done), "premise: one refused write");
-        assert!(
-            scene.soak.filling.is_none(),
-            "the turn's poll ended the fill"
-        );
-        scene.now.set(2 * PERIOD);
-        scene.step();
-        assert!(scene.soak.volume.record_window_open(), "premise: renewed");
+        let read = super::open::read_step(&mut soak.volume, scene.records);
+        assert_eq!(read, Ok(super::open::Step::Renewed), "premise: renewed");
+        assert_eq!(soak.volume.serving_token(), token, "premise: one token");
+        assert!(admits(soak), "premise: the token admits fills again");
+        let fill = &soak.filling.as_ref().expect("the set's fill is open").fill;
+        let progress = fill.progress(&soak.volume);
+        assert!(progress.failed, "the set's latch: {progress:?}");
+        assert_eq!(progress.outstanding_commands, 0, "{progress:?}");
+        assert!(!fill.terminal_failed(&soak.volume), "no device failure");
     })
     .unwrap();
-    let key = key.expect("premise: the fill's key");
-    let published = !unpublished(&run, key);
-    aborted_unfailed(run.failure, &run.line, key, published, AbortSite::Poll);
+    drop(lock);
+    remove(&state);
+}
+
+#[test]
+fn a_record_window_that_closes_inside_the_close_aborts_the_open_fill_with_no_failure() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    super::ABORTED.set(None);
+    let (state, mut lock) = scratch("reach-close-in-close");
+    let device = media(MEDIA);
+    let mut open = None;
+    let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
+        let key = open_write(&mut scene.soak, Some(&mut *scene.records));
+        open = Some((key, write_ends(&scene.soak)));
+        STEP_AT.set(Some((2, WINDOW)));
+    })
+    .unwrap();
+    assert_eq!(STEP_AT.take(), None, "premise: the clock stepped");
+    let (key, ends) = open.expect("premise: the fill's key");
+    let site = AbortSite::Poll;
+    aborted_unfailed(run.failure, &run.line, key, (ends, run.write_ends), site);
+    assert!(unpublished(&run, key), "the run published: {run:?}");
+    assert!(run.line.contains("\"closures\": 1}"), "{run:?}");
     drop(lock);
     remove(&state);
 }
@@ -3936,7 +3988,7 @@ fn refused_write(
     soak: &mut SimSoak<'_, '_>,
     records: Option<&mut Renewal<'_>>,
     site: AbortSite,
-) -> u8 {
+) -> (u8, (u64, u64)) {
     let control = soak.device.clone().unwrap();
     let key = open_write(soak, records);
     let event = crate::failover::serving::Event::Withdraw(Cause::Planned);
@@ -3969,14 +4021,14 @@ fn refused_write(
         "premise: the authority refuses the write and the device failed none"
     );
     assert_eq!(soak.failure(), None, "premise: no turn read the terminal");
-    key
+    (key, write_ends(soak))
 }
 
 fn aborted_unfailed(
     failure: Option<SoakFailure>,
     line: &str,
     key: u8,
-    published: bool,
+    ((failed, done), closed): ((u64, u64), (u64, u64)),
     site: AbortSite,
 ) {
     assert_eq!(failure, None, "{line}");
@@ -3986,7 +4038,9 @@ fn aborted_unfailed(
         aborted(key, false, 0, site),
         "the fill's abort, with no device failure and no write outstanding: {line}"
     );
-    assert!(!published, "the run published key {key}: {line}");
+    let refused = u64::from(site == AbortSite::Poll);
+    let ends = (failed + refused, done);
+    assert_eq!(closed, ends, "the close's write ends: {line}");
     assert!(line.contains("\"aborted_fill\": true"), "{line}");
     assert!(line.contains("\"lifecycle\": \"drained\""), "{line}");
 }
@@ -4059,6 +4113,7 @@ struct Closed {
     line: String,
     closed_in: std::time::Duration,
     lookups: Option<Vec<Result<(), LookupError>>>,
+    write_ends: (u64, u64),
 }
 
 impl Closed {
@@ -4097,6 +4152,8 @@ fn report_basis_closed(
     let begun = std::time::Instant::now();
     let ended = soak.close();
     let closed_in = begun.elapsed();
+    let (super::Closed::Drained(volume) | super::Closed::Retained(volume)) = &ended.closed;
+    let report = volume.report();
     let lookups = storage.register().ok().map(|mut reader| {
         let lookup = |n| {
             let found = reader.lookup(&super::key(n), super::TRIES, &mut super::budget());
@@ -4109,6 +4166,7 @@ fn report_basis_closed(
         line: lifecycle(&ended.receipt),
         closed_in,
         lookups,
+        write_ends: (report.writes_failed, report.writes_done),
     }
 }
 
