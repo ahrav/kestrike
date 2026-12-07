@@ -1403,7 +1403,16 @@ fn a_clean_end_over_other_text_publishes_its_failed_line_ahead_of_a_stalled_diag
             Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
         };
         super::owner_tests::put(&root.join("held"), b"").unwrap();
-        let exit = end_published_by(&base, 1, Ended::Clean, &mut planting);
+        let synced = root.join("synced");
+        let mut syncs = 0;
+        let observe = Box::new(move |step: super::binding::RecordStep| {
+            syncs += usize::from(step == super::binding::RecordStep::DirectorySync);
+            if syncs == 2 && step == super::binding::RecordStep::DirectorySync {
+                super::owner_tests::put(&synced, b"").unwrap();
+            }
+        });
+        let end = || end_published_by(&base, 1, Ended::Clean, &mut planting);
+        let (exit, _) = super::owner_tests::scripted(Vec::new(), observe, end);
         super::owner_tests::put(&root.join("ended"), format!("{exit}").as_bytes()).unwrap();
         return;
     }
@@ -1417,9 +1426,14 @@ fn a_clean_end_over_other_text_publishes_its_failed_line_ahead_of_a_stalled_diag
     let base = super::exercise_tests::base(&state);
     let failed = end_record(&base, 1, Ended::Failed);
     let name = record_name("end", 1);
-    let (text, ended) = stalled(case, (ROOT, root), || match state::read(&state, &name)? {
-        Some(held) if held == failed => Ok(()),
-        held => Err(std::io::Error::other(format!("{name} holds {held:?}"))),
+    let (text, ended) = stalled(case, (ROOT, root), || {
+        let synced = root.join("synced").exists();
+        match state::read(&state, &name)? {
+            Some(held) if held == failed && synced => Ok(()),
+            held => Err(std::io::Error::other(format!(
+                "{name} holds {held:?}, and the failed line's directory sync is reached: {synced}"
+            ))),
+        }
     });
     let told = format!(
         "cell: {name}'s confirmation: PermissionDenied; {name} held Other\ncell: {name} holds the failed record\n"
@@ -6574,9 +6588,16 @@ fn a_ready_owner_whose_open_record_does_not_read_back_is_refused_with_its_pendin
 
 fn opened_to(dir: &Path) -> usize {
     let dir = std::fs::canonicalize(dir).unwrap();
-    let fds = std::fs::read_dir("/proc/self/fd").unwrap();
+    let fds = std::fs::read_dir("/proc/thread-self/fd").unwrap();
     let links = fds.filter_map(|fd| std::fs::read_link(fd.ok()?.path()).ok());
     links.filter(|link| *link == dir).count()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Rebind {
+    Publication,
+    ReadBack,
+    Cleanup,
 }
 
 #[test]
@@ -6584,133 +6605,248 @@ fn a_ready_record_s_cleanup_behind_a_rebound_state_path_acts_in_the_held_directo
     use super::binding::{RecordStep, Scripted};
     use std::os::unix::fs::PermissionsExt;
     let (rename, sync) = (RecordStep::Rename, RecordStep::DirectorySync);
-    let cell = Cell::new(Opened::Warm).unannounced();
-    let (base, dir) = (&cell.exercise.base, cell.dir());
-    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let (held_at, second) = (
-        dir.with_file_name("state.held"),
-        dir.with_file_name("state.second"),
-    );
-    super::owner_tests::private(&second);
-    let sentinel = ready_record(base, 1, &"1".repeat(64));
-    state::publish(&second, "cell-ready.1", sentinel.as_bytes()).unwrap();
-    let another = ready_record(base, 1, &"0".repeat(64));
-    let seen = std::rc::Rc::new(std::cell::RefCell::new(None));
-    let (synced, at, to, from) = (
-        std::rc::Rc::clone(&seen),
-        dir.to_owned(),
-        held_at.clone(),
-        second,
-    );
-    let (mut renames, mut unlinked) = (0, false);
-    let observe = Box::new(move |step: RecordStep| {
-        renames += usize::from(step == rename);
-        let ready = at.join("cell-ready.1");
-        if renames == 3 && step == rename {
-            std::fs::remove_file(&ready).unwrap();
-            super::owner_tests::put(&ready, another.as_bytes()).unwrap();
-        }
-        if !unlinked && step == RecordStep::Unlink {
-            unlinked = true;
-            std::fs::rename(&at, &to).unwrap();
-            std::fs::rename(&from, &at).unwrap();
-        }
-        if unlinked && step == sync && synced.borrow().is_none() {
-            *synced.borrow_mut() = Some((opened_to(&to), opened_to(&at)));
-        }
-    });
-    let outcomes = vec![
+    let refused = vec![
         (rename, Scripted::Pass),
         (rename, Scripted::Pass),
         (rename, Scripted::Errno(libc::EIO)),
     ];
-    let announce = || announced(base, 1, &opened(Opened::Warm), &loaded_digest());
-    let (announced, reached) = super::owner_tests::scripted(outcomes, observe, announce);
-    assert!(!announced, "{reached:?}");
-    let read = |dir: &Path| state::read_bounded(dir, "cell-ready.1", state::TEXT_LIMIT).unwrap();
-    assert_eq!(
-        read(dir),
-        Some(sentinel.into_bytes()),
-        "the sentinel, byte for byte"
-    );
-    assert_eq!(
-        read(&held_at),
-        None,
-        "the other text is removed from the held directory"
-    );
-    let open = state::read(&held_at, &record_name("open", 1)).unwrap();
-    assert_eq!(open, Some(open_record(base, 1, &opened(Opened::Warm))));
-    let synced = *seen.borrow();
-    assert_eq!(
-        synced,
-        Some((2, 0)),
-        "the removal's sync opens the held directory: {reached:?}"
-    );
+    for (what, rebind, outcomes, own, serves) in [
+        (
+            "ahead of the final publication",
+            Rebind::Publication,
+            Vec::new(),
+            false,
+            true,
+        ),
+        (
+            "ahead of the read-back",
+            Rebind::ReadBack,
+            refused.clone(),
+            true,
+            false,
+        ),
+        (
+            "ahead of the cleanup",
+            Rebind::Cleanup,
+            refused.clone(),
+            false,
+            false,
+        ),
+    ] {
+        let cell = Cell::new(Opened::Warm).unannounced();
+        let (base, dir) = (&cell.exercise.base, cell.dir());
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let (held_at, second) = (
+            dir.with_file_name("state.held"),
+            dir.with_file_name("state.second"),
+        );
+        super::owner_tests::private(&second);
+        let line = ready_record(base, 1, &loaded_digest());
+        let sentinel = match own {
+            true => line.clone(),
+            false => ready_record(base, 1, &"1".repeat(64)),
+        };
+        state::publish(&second, "cell-ready.1", sentinel.as_bytes()).unwrap();
+        let another = ready_record(base, 1, &"0".repeat(64));
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let (synced, at, to, from) = (
+            std::rc::Rc::clone(&seen),
+            dir.to_owned(),
+            held_at.clone(),
+            second,
+        );
+        let (mut renames, mut stagings, mut rebound) = (0, 0, false);
+        let observe = Box::new(move |step: RecordStep| {
+            renames += usize::from(step == rename);
+            stagings += usize::from(step == RecordStep::TemporaryUnlink);
+            let ready = at.join("cell-ready.1");
+            if rebind != Rebind::Publication && renames == 3 && step == rename {
+                std::fs::remove_file(&ready).unwrap();
+                super::owner_tests::put(&ready, another.as_bytes()).unwrap();
+            }
+            let due = match rebind {
+                Rebind::Publication => stagings == 3 && step == RecordStep::TemporaryUnlink,
+                Rebind::ReadBack => renames == 3 && step == rename,
+                Rebind::Cleanup => step == RecordStep::Unlink,
+            };
+            if due && !rebound {
+                rebound = true;
+                std::fs::rename(&at, &to).unwrap();
+                std::fs::rename(&from, &at).unwrap();
+            }
+            if rebound && step == sync && synced.borrow().is_none() {
+                *synced.borrow_mut() = Some((opened_to(&to), opened_to(&at)));
+            }
+        });
+        let announce = || announced(base, 1, &opened(Opened::Warm), &loaded_digest());
+        let (announced, reached) = super::owner_tests::scripted(outcomes, observe, announce);
+        assert_eq!(announced, serves, "{what}: {reached:?}");
+        let read =
+            |dir: &Path| state::read_bounded(dir, "cell-ready.1", state::TEXT_LIMIT).unwrap();
+        assert_eq!(
+            read(dir),
+            Some(sentinel.into_bytes()),
+            "{what}: the sentinel, byte for byte"
+        );
+        assert_eq!(
+            read(&held_at),
+            serves.then(|| line.into_bytes()),
+            "{what}: the held directory holds the owner's final line or no ready record"
+        );
+        let open = state::read(&held_at, &record_name("open", 1)).unwrap();
+        assert_eq!(open, Some(open_record(base, 1, &opened(Opened::Warm))));
+        let synced = *seen.borrow();
+        assert_eq!(
+            synced,
+            Some((2, 0)),
+            "{what}: the first sync behind the rebind opens the held directory: {reached:?}"
+        );
+    }
 }
 
 #[test]
 fn a_clean_end_s_failed_line_behind_a_rebound_state_path_lands_in_the_held_directory_and_syncs_it()
 {
     use super::binding::RecordStep;
+    for (what, rebind, sentinel, stands, ends) in [
+        (
+            "ahead of the final publication",
+            Rebind::Publication,
+            Ended::Failed,
+            Ended::Clean,
+            (0, 2),
+        ),
+        (
+            "ahead of the read-back",
+            Rebind::ReadBack,
+            Ended::Clean,
+            Ended::Failed,
+            (1, 3),
+        ),
+        (
+            "ahead of the cleanup",
+            Rebind::Cleanup,
+            Ended::Clean,
+            Ended::Failed,
+            (1, 3),
+        ),
+    ] {
+        let scratch = Scratch::new();
+        let root = scratch.path();
+        let (dir, held_at, second) = (
+            root.join("state"),
+            root.join("state.held"),
+            root.join("state.second"),
+        );
+        for made in [&dir, &second] {
+            super::owner_tests::private(made);
+        }
+        let base = super::exercise_tests::base(&dir);
+        let name = record_name("end", 1);
+        let sentinel = end_record(&base, 1, sentinel);
+        state::publish(&second, &name, sentinel.as_bytes()).unwrap();
+        let (at, to) = (dir.clone(), held_at.clone());
+        let mut calls = 0;
+        let mut rebinding = |dir: &Path, name: &str, bytes: &[u8]| {
+            calls += 1;
+            let rebound = || {
+                std::fs::rename(&at, &to).unwrap();
+                std::fs::rename(&second, &at).unwrap();
+            };
+            match (calls, rebind) {
+                (2, Rebind::Publication) | (3, Rebind::Cleanup) => rebound(),
+                (2, _) => {
+                    std::fs::remove_file(dir.join(name)).unwrap();
+                    super::owner_tests::put(&dir.join(name), b"1\n").unwrap();
+                    if rebind == Rebind::ReadBack {
+                        rebound();
+                    }
+                    return Err(std::io::Error::other("the clean line"));
+                }
+                _ => {}
+            }
+            state::publish(dir, name, bytes)
+        };
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let (synced, held, rebound, mut syncs) =
+            (std::rc::Rc::clone(&seen), held_at.clone(), dir.clone(), 0);
+        let observe = Box::new(move |step: RecordStep| {
+            syncs += usize::from(step == RecordStep::DirectorySync);
+            if syncs == 2 && step == RecordStep::DirectorySync {
+                *synced.borrow_mut() = Some((opened_to(&held), opened_to(&rebound)));
+            }
+        });
+        let end = || end_published_by(&base, 1, Ended::Clean, &mut rebinding);
+        let (ended, reached) = super::owner_tests::scripted(Vec::new(), observe, end);
+        assert_eq!((ended, calls), ends, "{what}: {reached:?}");
+        let read = |dir: &Path| state::read_bounded(dir, &name, state::TEXT_LIMIT).unwrap();
+        assert_eq!(
+            read(&dir),
+            Some(sentinel.into_bytes()),
+            "{what}: the sentinel, byte for byte"
+        );
+        let stands = end_record(&base, 1, stands);
+        assert_eq!(
+            read(&held_at),
+            Some(stands.into_bytes()),
+            "{what}: the held directory holds the owner's line"
+        );
+        let synced = *seen.borrow();
+        assert_eq!(
+            synced,
+            Some((2, 0)),
+            "{what}: the second sync opens the held directory: {reached:?}"
+        );
+    }
+}
+
+#[test]
+fn a_clean_end_on_a_thread_with_a_descriptor_table_of_its_own_acts_in_the_directory_it_holds() {
+    use std::os::fd::AsRawFd;
     let scratch = Scratch::new();
-    let root = scratch.path();
-    let (dir, held_at, second) = (
-        root.join("state"),
-        root.join("state.held"),
-        root.join("state.second"),
-    );
-    for made in [&dir, &second] {
+    let (dir, other) = (scratch.path().join("state"), scratch.path().join("other"));
+    for made in [&dir, &other] {
         super::owner_tests::private(made);
     }
     let base = super::exercise_tests::base(&dir);
     let name = record_name("end", 1);
-    let sentinel = end_record(&base, 1, Ended::Clean);
-    state::publish(&second, &name, sentinel.as_bytes()).unwrap();
-    let (at, to) = (dir.clone(), held_at.clone());
-    let mut calls = 0;
-    let mut rebinding = |dir: &Path, name: &str, bytes: &[u8]| {
-        calls += 1;
-        if calls == 2 {
-            std::fs::remove_file(dir.join(name)).unwrap();
-            super::owner_tests::put(&dir.join(name), b"1\n").unwrap();
-            return Err(std::io::Error::other("the clean line"));
+    let pending = pending_end_record(&base, 1);
+    state::publish(&other, &name, pending.as_bytes()).unwrap();
+    let witness = std::fs::File::open(&other).unwrap();
+    let (number, at) = (witness.as_raw_fd(), base.clone());
+    let unshared = move || {
+        let _quiet = super::binding::spawn_quiet();
+        // SAFETY: A successful `unshare(CLONE_FILES)` gives the calling thread a private file descriptor table.
+        if unsafe { libc::unshare(libc::CLONE_FILES) } != 0 {
+            return None;
         }
-        if calls == 3 {
-            std::fs::rename(&at, &to).unwrap();
-            std::fs::rename(&second, &at).unwrap();
+        // SAFETY: `witness` owns the descriptor in the spawning thread's table; the closure assumes ownership of the copy at `number` in its private table.
+        assert_eq!(unsafe { libc::close(number) }, 0);
+        let mut lower = Vec::new();
+        loop {
+            let free = std::fs::File::open("/dev/null").unwrap();
+            if free.as_raw_fd() == number {
+                break;
+            }
+            assert!(free.as_raw_fd() < number, "the lowest free descriptor");
+            lower.push(free);
         }
-        state::publish(dir, name, bytes)
+        Some(end_published(&at, 1, Ended::Clean))
     };
-    let seen = std::rc::Rc::new(std::cell::RefCell::new(None));
-    let (synced, held, rebound, mut syncs) =
-        (std::rc::Rc::clone(&seen), held_at.clone(), dir.clone(), 0);
-    let observe = Box::new(move |step: RecordStep| {
-        syncs += usize::from(step == RecordStep::DirectorySync);
-        if syncs == 2 && step == RecordStep::DirectorySync {
-            *synced.borrow_mut() = Some((opened_to(&held), opened_to(&rebound)));
+    match std::thread::spawn(unshared).join().unwrap() {
+        None => eprintln!("not run: this host refuses `unshare(CLONE_FILES)`"),
+        Some(ended) => {
+            let read = |dir: &Path| state::read(dir, &name).unwrap();
+            assert_eq!(
+                read(&other),
+                Some(pending),
+                "the directory open at the same number in the leader's table keeps its record"
+            );
+            let clean = end_record(&base, 1, Ended::Clean);
+            assert_eq!((ended, read(&dir)), (0, Some(clean)));
         }
-    });
-    let end = || end_published_by(&base, 1, Ended::Clean, &mut rebinding);
-    let (ended, reached) = super::owner_tests::scripted(Vec::new(), observe, end);
-    assert_eq!(ended, 1, "{reached:?}");
-    let read = |dir: &Path| state::read_bounded(dir, &name, state::TEXT_LIMIT).unwrap();
-    assert_eq!(
-        read(&dir),
-        Some(sentinel.into_bytes()),
-        "the sentinel, byte for byte"
-    );
-    let failed = end_record(&base, 1, Ended::Failed);
-    assert_eq!(
-        read(&held_at),
-        Some(failed.into_bytes()),
-        "the held directory holds the failed line"
-    );
-    let synced = *seen.borrow();
-    assert_eq!(
-        synced,
-        Some((2, 0)),
-        "the failed line's sync opens the held directory: {reached:?}"
-    );
+    }
+    drop(witness);
 }
 
 #[test]
@@ -6731,16 +6867,19 @@ fn a_ready_record_s_removal_behind_a_failed_publish_precedes_a_stalled_diagnosti
     let rows = [
         (
             "the final confirmation over a ready record of another workload",
+            false,
             refused,
             format!("{confirmation}cell: cell-ready.1 is removed\n"),
         ),
         (
             "its removal's directory sync fails",
+            false,
             unsynced,
             format!("{confirmation}cell: cell-ready.1's cleanup: StorageFull\n"),
         ),
         (
             "the pending record's directory sync fails",
+            true,
             vec![(sync, pass), (sync, fail)],
             "cell: the ready record: InputOutputError\n".to_owned(),
         ),
@@ -6748,18 +6887,17 @@ fn a_ready_record_s_removal_behind_a_failed_publish_precedes_a_stalled_diagnosti
     if let Some(root) = std::env::var_os(ROOT) {
         let (root, dir) = (Path::new(&root), Path::new(&root).join("state"));
         let row = state::read(root, "row").unwrap().unwrap();
-        let (pending, base) = (row == "2", super::exercise_tests::base(&dir));
+        let (_, pending, outcomes, _) = rows[row.parse::<usize>().unwrap()].clone();
+        let base = super::exercise_tests::base(&dir);
         let another = ready_record(&base, 1, &"0".repeat(64));
-        let (outcomes, marker) = (
-            rows[row.parse::<usize>().unwrap()].1.clone(),
-            root.join("held"),
-        );
-        let (mut renames, mut syncs) = (0, 0);
+        let (marker, synced) = (root.join("held"), root.join("synced"));
+        let (mut renames, mut syncs, mut unlinked) = (0, 0, false);
         let observe = Box::new(move |step: RecordStep| {
             (renames, syncs) = (
                 renames + usize::from(step == rename),
                 syncs + usize::from(step == sync),
             );
+            unlinked |= step == RecordStep::Unlink;
             let ready = dir.join("cell-ready.1");
             if !pending && renames == 3 && step == rename {
                 std::fs::remove_file(&ready).unwrap();
@@ -6769,6 +6907,9 @@ fn a_ready_record_s_removal_behind_a_failed_publish_precedes_a_stalled_diagnosti
                 || (!pending && renames == 3 && step == rename);
             if occupied {
                 super::owner_tests::put(&marker, b"").unwrap();
+            }
+            if unlinked && step == sync {
+                super::owner_tests::put(&synced, b"").unwrap();
             }
         });
         let announce = || announced(&base, 1, &opened(Opened::Warm), &loaded_digest());
@@ -6780,17 +6921,18 @@ fn a_ready_record_s_removal_behind_a_failed_publish_precedes_a_stalled_diagnosti
         "storage::device::spdk::hardware_tests::cell::commands_tests::",
         "a_ready_record_s_removal_behind_a_failed_publish_precedes_a_stalled_diagnostic",
     );
-    for (row, (what, _, told)) in rows.iter().enumerate() {
+    for (row, (what, _, _, told)) in rows.iter().enumerate() {
         let scratch = Scratch::new();
         let (root, state) = (scratch.path(), scratch.path().join("state"));
         std::fs::create_dir(&state).unwrap();
         super::owner_tests::put(&root.join("row"), row.to_string().as_bytes()).unwrap();
         let base = super::exercise_tests::base(&state);
         let (text, ended) = stalled(case, (ROOT, root), || {
+            let synced = root.join("synced").exists();
             match state::read(&state, "cell-ready.1")? {
-                None => Ok(()),
-                Some(held) => Err(std::io::Error::other(format!(
-                    "cell-ready.1 holds {held:?}"
+                None if synced => Ok(()),
+                held => Err(std::io::Error::other(format!(
+                    "cell-ready.1 holds {held:?}, and the removal's directory sync is reached: {synced}"
                 ))),
             }
         });

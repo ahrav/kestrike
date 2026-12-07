@@ -42,8 +42,8 @@ Required variables:
                              and no white space;
                              its path with /owner.sock fits a Unix socket address, 107 bytes at most;
                              for start, on a file system that gives an unnamed file (O_TMPFILE), with
-                             /proc mounted: start links the identity record from such a file and takes
-                             its lifecycle lock through /proc/self/fd;
+                             /proc mounted: start links the identity record from such a file through
+                             /proc/self/fd and takes its lifecycle lock through /proc/thread-self/fd;
                              a scan of its records counts each of its entries but its two lock files,
                              cell-lifecycle.lock and bind.lock, and refuses past 16384:
                              start, fill and check then exit 2, and stop exits 1 behind the unit's end

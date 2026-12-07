@@ -1439,7 +1439,7 @@ pub(crate) fn state_held(dir: &Path, owner: u32) -> Result<std::fs::File, String
 
 pub(crate) fn within(held: &std::fs::File) -> std::path::PathBuf {
     use std::os::fd::AsRawFd;
-    Path::new("/proc/self/fd").join(held.as_raw_fd().to_string())
+    Path::new("/proc/thread-self/fd").join(held.as_raw_fd().to_string())
 }
 
 pub(crate) fn held_beside(dir: &Path, (name, line): (&str, &str)) -> Result<std::fs::File, String> {

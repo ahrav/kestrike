@@ -1357,7 +1357,7 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         assert!(unwrapped.contains(sentence), "{sentence}");
     }
     let words = USAGE.split_whitespace().collect::<Vec<_>>().join(" ");
-    let unnamed = "107 bytes at most; for start, on a file system that gives an unnamed file (O_TMPFILE), with /proc mounted: start links the identity record from such a file and takes its lifecycle lock through /proc/self/fd; a scan of its records";
+    let unnamed = "107 bytes at most; for start, on a file system that gives an unnamed file (O_TMPFILE), with /proc mounted: start links the identity record from such a file through /proc/self/fd and takes its lifecycle lock through /proc/thread-self/fd; a scan of its records";
     assert!(words.contains(unnamed), "{unnamed}");
     let scan = format!(
         "a scan of its records counts each of its entries but its two lock files, cell-lifecycle.lock and bind.lock, and refuses past {}: start, fill and check then exit 2, and stop exits 1 behind the unit's end and the release, a refused release included",
