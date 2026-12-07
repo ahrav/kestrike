@@ -19,7 +19,9 @@ impl<C: Clocks> Lane<'_, C> {
     /// After a supervision stop or withheld kill, a declared close gets SIGTERM and its grace
     /// on the lane clock if `entry` contains `ready`, including null. A clean exit with an empty
     /// group completes the close; the other paths use [`Lane::contain_or_hold`]. The caller owns
-    /// the stop reason and supplies the case and entry used for supervision.
+    /// the stop reason, supplies the checked case and entry used for supervision, and calls
+    /// [`Lane::end`] even after a failed attempt. The handle admits one close or containment
+    /// attempt for its case ID; the caller supplies that declaration's grace and restoration.
     ///
     /// # Errors
     /// `close` returns an error if the handle is ineligible or a group signal, census, clock read,
@@ -41,6 +43,7 @@ impl<C: Clocks> Lane<'_, C> {
                 "close requires a supervision stop or a withheld kill",
             )));
         }
+        supervised.claim_close(case, entry)?;
         let mut exit = None;
         let grace = if !case.closes_on_sigterm {
             "not requested: the case does not close on SIGTERM"
@@ -65,7 +68,7 @@ impl<C: Clocks> Lane<'_, C> {
         if exit == Some(0) && !self.survivors(child, entry)? {
             return Ok(());
         }
-        self.contain_or_hold(case, entry, supervised, controller, seconds)
+        self.contain_group(case, entry, child, controller, seconds)
     }
 
     /// Stops the group after a supervision stop, withheld kill, or exit with survivors. The stop
@@ -102,6 +105,19 @@ impl<C: Clocks> Lane<'_, C> {
                 "containment requires a supervision stop, a withheld kill or an exit with survivors",
             )));
         }
+        supervised.claim_close(case, entry)?;
+        self.contain_group(case, entry, child, controller, seconds)
+    }
+
+    fn contain_group(
+        &mut self,
+        case: &Case,
+        entry: &mut Object,
+        child: &std::process::Child,
+        controller: Option<&Text>,
+        seconds: f64,
+    ) -> Result<(), Error> {
+        status(child.id())?;
         let leader = Leader::new(child).map_err(Error::Custody)?;
         send(&leader, libc::SIGSTOP).map_err(Error::Custody)?;
         let running = stopped(

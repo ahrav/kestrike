@@ -12,8 +12,9 @@
 //! process may signal the child and every member of its group, and ignores `SIGXFSZ`, so that a
 //! write of the observer log past the soft file size limit fails as an observer failure.
 //!
-//! The lane takes its clocks and pauses from its [`Clocks`](crate::hardware_host::Clocks) value,
-//! and every wait of the lane reads that clock. The lane's sleeps and the observer's lock waits use
+//! The case waits, including grace, stop proof and the wait after SIGKILL, use the lane's
+//! [`Clocks`](crate::hardware_host::Clocks). The controller's reply and cleanup in [`ask`] use
+//! the process's monotonic clock. The case sleeps and the observer's lock waits use
 //! a disarmed signal record, and the lane checks its own [`Interrupt`](crate::process::Interrupt)
 //! between steps.
 //!

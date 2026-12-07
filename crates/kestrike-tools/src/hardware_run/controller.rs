@@ -78,61 +78,96 @@ pub fn ask(controller: Text, seconds: f64, verb: Text, request: Object) -> (Opti
         Err(error) => return unavailable(error.to_string()),
     };
     let start = Instant::now();
-    let answer = collect(&mut child, start, seconds);
-    let stopped = match held(child.id()) {
-        Ok(Held::Gone) => {
-            return unavailable(io::Error::from_raw_os_error(libc::ECHILD).to_string());
-        }
-        Err(error) => return unavailable(error.to_string()),
-        Ok(_) => Leader::new(&child).and_then(|leader| send(&leader, libc::SIGKILL)),
-    };
-    if let Err(error) = stopped {
-        return match child.try_wait() {
-            Ok(_) => unavailable(error.to_string()),
-            Err(wait) => unavailable(format!("{error}; wait: {wait}")),
-        };
-    }
-    match process::exited_within(&mut child, REAP, None) {
-        Ok(Some(_)) => {}
-        Ok(None) => {
-            return unavailable(format!(
-                "controller {} still runs after SIGKILL",
-                child.id()
-            ));
-        }
-        Err(error) => return unavailable(error.to_string()),
+    let answer = collect(&mut child, || seconds - start.elapsed().as_secs_f64(), held);
+    let observed = held(child.id());
+    let cleaned = cleanup(&mut child, observed, kill_controller, |child, limit| {
+        process::exited_within(child, limit, None).map(|status| status.is_some())
+    });
+    reply(answer, cleaned, seconds)
+}
+
+pub(super) fn reply(
+    answer: io::Result<Option<(i32, Vec<u8>)>>,
+    cleaned: Result<(), String>,
+    seconds: f64,
+) -> (Option<i32>, String) {
+    if let Err(reason) = cleaned {
+        return (None, format!("unavailable: {reason}"));
     }
     match answer {
         Ok(Some((status, bytes))) => (Some(status), String::from_utf8_lossy(&bytes).into_owned()),
         Ok(None) => (None, format!("no answer within {} s", repr_float(seconds))),
-        Err(error) => unavailable(error.to_string()),
+        Err(error) => (None, format!("unavailable: {error}")),
     }
 }
 
-fn collect(child: &mut Child, start: Instant, seconds: f64) -> io::Result<Option<(i32, Vec<u8>)>> {
+pub(super) fn kill_controller(child: &Child) -> Result<(), String> {
+    Leader::new(child)
+        .and_then(|leader| send(&leader, libc::SIGKILL))
+        .map_err(|error| error.to_string())
+}
+
+pub(super) fn cleanup(
+    child: &mut Child,
+    observed: io::Result<Held>,
+    stop: impl FnOnce(&Child) -> Result<(), String>,
+    wait: impl FnOnce(&mut Child, Duration) -> io::Result<bool>,
+) -> Result<(), String> {
+    if matches!(observed, Ok(Held::Gone))
+        || observed
+            .as_ref()
+            .is_err_and(|e| e.raw_os_error() == Some(libc::ECHILD))
+    {
+        return Err(io::Error::from_raw_os_error(libc::ECHILD).to_string());
+    }
+    let mut errors = Vec::new();
+    if let Err(error) = observed {
+        errors.push(error.to_string());
+    }
+    let limit = match stop(child) {
+        Ok(()) => REAP,
+        Err(reason) => {
+            errors.push(reason);
+            Duration::ZERO
+        }
+    };
+    match wait(child, limit) {
+        Ok(true) => {}
+        Ok(false) if limit == REAP => errors.push(format!(
+            "controller {} still runs after SIGKILL",
+            child.id()
+        )),
+        Ok(false) => errors.push(format!("controller {} is still unreaped", child.id())),
+        Err(error) => errors.push(format!("wait: {error}")),
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("; "))
+    }
+}
+
+pub(super) fn collect(
+    child: &mut Child,
+    left: impl Fn() -> f64,
+    mut status: impl FnMut(u32) -> io::Result<Held>,
+) -> io::Result<Option<(i32, Vec<u8>)>> {
     let stdout = OwnedFd::from(child.stdout.take().expect("controller stdout was piped"));
     let stderr = OwnedFd::from(child.stderr.take().expect("controller stderr was piped"));
     let mut pipes = [Some(File::from(stdout)), Some(File::from(stderr))];
-    for reader in pipes.iter().flatten() {
-        let enabled: libc::c_int = 1;
-        // SAFETY: FIONBIO takes a pointer to an initialized integer and borrows the open descriptor.
-        if unsafe { libc::ioctl(reader.as_raw_fd(), libc::FIONBIO, &enabled) } == -1 {
-            return Err(io::Error::last_os_error());
-        }
-    }
     let mut output = Vec::new();
     let mut buf = [0; 8192];
     loop {
         let drained = pipes.iter().all(Option::is_none);
         if drained {
-            match held(child.id())? {
+            match status(child.id())? {
                 Held::Ended(code) => return Ok(Some((code, output))),
                 Held::Gone => return Err(io::Error::from_raw_os_error(libc::ECHILD)),
                 Held::Running => {}
             }
         }
-        let left = seconds - start.elapsed().as_secs_f64();
-        if left <= 0.0 {
+        let remaining = left();
+        if remaining <= 0.0 {
             return Ok(None);
         }
         let mut fds = pipes.each_ref().map(|pipe| libc::pollfd {
@@ -140,7 +175,7 @@ fn collect(child: &mut Child, start: Instant, seconds: f64) -> io::Result<Option
             events: libc::POLLIN,
             revents: 0,
         });
-        let millis = if drained { 1 } else { poll_millis(left)? };
+        let millis = if drained { 1 } else { poll_millis(remaining)? };
         // SAFETY: both poll entries are initialized and writable until the call returns.
         if unsafe { libc::poll(fds.as_mut_ptr(), 2, millis) } < 0 {
             let error = io::Error::last_os_error();
@@ -149,23 +184,19 @@ fn collect(child: &mut Child, start: Instant, seconds: f64) -> io::Result<Option
             }
             return Err(error);
         }
-        if !drained && start.elapsed().as_secs_f64() >= seconds {
-            return Ok(None);
-        }
         for (index, fd) in fds.iter().enumerate() {
             if fd.revents == 0 {
                 continue;
+            }
+            if left() <= 0.0 {
+                return Ok(None);
             }
             let reader = pipes[index].as_mut().expect("poll ignores closed entries");
             match reader.read(&mut buf) {
                 Ok(0) => pipes[index] = None,
                 Ok(n) if index == 0 => output.extend_from_slice(&buf[..n]),
                 Ok(_) => {}
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
-                    ) => {}
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(error) => return Err(error),
             }
         }

@@ -60,6 +60,8 @@ pub enum Ended {
 #[derive(Debug)]
 pub struct Supervised {
     child: Child,
+    case_id: Text,
+    close_started: std::cell::Cell<bool>,
     started: Option<u64>,
     ended: Result<Ended, Error>,
     ending: Ending,
@@ -85,6 +87,22 @@ impl Supervised {
             return Err(Error::Process(io::Error::from_raw_os_error(libc::ECHILD)));
         }
         Ok(&self.child)
+    }
+
+    pub(super) fn claim_close(&self, case: &Case, entry: &Object) -> Result<(), Error> {
+        if self.case_id != case.id
+            || !matches!(entry.get("id"), Some(Value::String(id)) if *id == self.case_id)
+        {
+            return Err(Error::refused(Text::from(
+                "the case or entry belongs to another supervision",
+            )));
+        }
+        if self.close_started.replace(true) {
+            return Err(Error::refused(Text::from(
+                "the case already had a close or containment attempt",
+            )));
+        }
+        Ok(())
     }
 
     pub fn pid(&self) -> u32 {
@@ -187,6 +205,8 @@ impl<C: Clocks> Lane<'_, C> {
         let ended = after.unwrap_or_else(|payload| Err(panicked(payload)));
         Ok(Supervised {
             child,
+            case_id: case.id.clone(),
+            close_started: std::cell::Cell::new(false),
             started,
             ended,
             ending: Ending::Open,
