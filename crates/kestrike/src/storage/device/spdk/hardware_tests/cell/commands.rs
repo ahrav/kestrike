@@ -1015,7 +1015,7 @@ pub(crate) fn published(
     if publish(dir, name, spare.as_bytes()).is_err()
         && let Err(kept) = state::remove(dir, name)
     {
-        told(format_args!("{name} stays: {:?}", kept.kind()));
+        told(format_args!("{name}'s cleanup: {:?}", kept.kind()));
     }
     Err(error)
 }

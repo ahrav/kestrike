@@ -4196,9 +4196,9 @@ fn stalled<L>(
     };
     let began = Instant::now();
     while !root.join("held").exists() {
-        running(&mut child, "ahead of its lock");
+        running(&mut child, "ahead of its held marker");
         let waited = began.elapsed() < Duration::from_secs(CHILD_LIMIT_S);
-        assert!(waited, "{case}: the child took no lock");
+        assert!(waited, "{case}: the child wrote no held marker");
         std::thread::sleep(Duration::from_millis(5));
     }
     let began = Instant::now();
@@ -4207,15 +4207,14 @@ fn stalled<L>(
             Ok(lock) => break lock,
             Err(error) => assert!(
                 began.elapsed() < STALL_LIMIT,
-                "{case}: the awaited state stays unreached while the diagnostic's write is blocked: {:?}",
-                error.kind()
+                "{case}: the awaited state stays unreached while the diagnostic's write is blocked: {error}"
             ),
         }
         std::thread::sleep(Duration::from_millis(5));
     };
     running(
         &mut child,
-        "with its lock free and its diagnostic unwritten",
+        "with the awaited state reached and its diagnostic unwritten",
     );
     let returned = root.join("ended").exists();
     assert!(!returned, "{case}: the refusal returned past a full pipe");
