@@ -564,11 +564,11 @@ fn drained_pipes_leave_one_status_sample_at_expiry() {
             |_| assert!(!awake.replace(true)),
         )
         .unwrap();
-        for samples in [1, 2] {
+        for samples in [0, 1] {
             let credit = Cell::new(samples);
             let left = || f64::from(credit.replace(credit.get() - 1));
             let batch = collect(&mut child, left, held, |_| unreachable!()).unwrap();
-            assert_eq!(batch, (samples == 2).then(|| (0, vec![])));
+            assert_eq!(batch, (samples == 1).then(|| (0, vec![])));
         }
         for errno in [libc::ECHILD, libc::EIO] {
             let read = |_| {

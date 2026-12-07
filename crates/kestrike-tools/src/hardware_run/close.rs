@@ -51,12 +51,12 @@ impl<C: Clocks> Lane<'_, C> {
             "not requested: the case had not reported the readiness its close handler prints"
         } else {
             let now = self.clocks.monotonic_ns().map_err(Error::Clock)?;
+            status(child.id())?;
+            let leader = Leader::new(child).map_err(Error::Custody)?;
             entry.insert(
                 "close_requested",
                 Value::Float(crate::fis_controller::seconds(now)),
             );
-            status(child.id())?;
-            let leader = Leader::new(child).map_err(Error::Custody)?;
             send(&leader, libc::SIGTERM).map_err(Error::Custody)?;
             exit = wait(&mut self.clocks, case.grace, || status(child.id()))?;
             if exit.is_some() {
@@ -103,7 +103,7 @@ impl<C: Clocks> Lane<'_, C> {
             })
         ) {
             return Err(Error::refused(Text::from(
-                "direct containment requires an exit with survivors",
+                "direct containment requires an exit with survivors; use close for a stop or withheld kill",
             )));
         }
         supervised.claim_close(case, entry)?;

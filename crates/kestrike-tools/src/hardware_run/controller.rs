@@ -192,7 +192,7 @@ pub(super) fn collect(
     let mut buf = [0; 8192];
     while fds.iter().any(|fd| fd.fd >= 0) {
         let remaining = left();
-        if remaining <= 0.0 {
+        if remaining < 0.0 {
             return Ok(None);
         }
         let millis = poll_millis(remaining)?;
@@ -204,7 +204,7 @@ pub(super) fn collect(
             }
             return Err(error);
         }
-        if left() <= 0.0 {
+        if left() < 0.0 {
             return Ok(None);
         }
         for (index, fd) in fds.iter_mut().enumerate() {
