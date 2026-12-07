@@ -12,12 +12,14 @@ use crate::args::{
     Commands, Kind, Opt, Parsed, Prefixes, Reader, Reads, Values, Word, any, integer,
     integer_check, unrecognized,
 };
-use crate::json;
+use crate::json::{self, Value};
 use crate::text::{Text, escaped};
 
 const TOOL: &str = "qualified-envelope";
 const TOP: &str = "usage: qualified-envelope [-h] {asan,qemu,minutes}";
 const STREAM_FAILED: u8 = 120;
+/// The minutes measurement counts one nesting level for each enclosing object or array.
+const NESTING_BOUND: usize = 256;
 const HELP: Opt = Opt {
     names: &["-h", "--help"],
     kind: Kind::Help,
@@ -129,12 +131,11 @@ fn arguments(domain: Domain, values: Values) -> Args {
 }
 
 fn measurement(top: &Path, lane: Domain) -> Text {
-    Text::from_os(
-        top.join("verification")
-            .join(lane.name())
-            .join("measurement.json")
-            .as_os_str(),
-    )
+    let path = top
+        .join("verification")
+        .join(lane.name())
+        .join("measurement.json");
+    Text::from_os(path.as_os_str())
 }
 
 fn usage(word: &str, options: &[Opt]) -> String {
@@ -209,21 +210,36 @@ fn minutes(
     }
 }
 
+fn within_bound(value: &Value) -> bool {
+    let mut stack: Vec<Box<dyn Iterator<Item = &Value>>> = vec![Box::new(std::iter::once(value))];
+    while let Some(items) = stack.last_mut() {
+        let child: Box<dyn Iterator<Item = &Value>> = match items.next() {
+            None => {
+                stack.pop();
+                continue;
+            }
+            Some(Value::Array(a)) => Box::new(a.iter()),
+            Some(Value::Object(o)) => Box::new(o.iter().map(|(_, v)| v)),
+            _ => continue,
+        };
+        if stack.len() > NESTING_BOUND {
+            return false;
+        }
+        stack.push(child);
+    }
+    true
+}
+
 fn execute(argv: &[OsString], top: &Path, run: &Run) -> Parsed<Result<String, Refusal>> {
     let top_help = format!("{TOP}\n\nWrite an enveloped domain's envelope.\n");
-    let reader = Reader::new(TOOL, TOP, &top_help, Prefixes::Select, &[HELP]);
+    let select = |name, usage, help, opts| Reader::new(name, usage, help, Prefixes::Select, opts);
+    let reader = select(TOOL, TOP, &top_help, &[HELP]);
     let mut lanes: Vec<_> = STEPS.iter().map(|row| row.0.name()).collect();
     lanes.sort_unstable();
     lanes.dedup();
     let min = format!("usage: {TOOL} minutes [-h] {{{}}} STEP", lanes.join(","));
     let min_help = format!("{min}\n");
-    let sub = Reader::new(
-        "qualified-envelope minutes",
-        &min,
-        &min_help,
-        Prefixes::Select,
-        &[HELP],
-    );
+    let sub = select("qualified-envelope minutes", &min, &min_help, &[HELP]);
     if let Some(at) = argv
         .iter()
         .position(|arg| reader.reads(arg) != Ok(Reads::Unknown))
@@ -233,6 +249,11 @@ fn execute(argv: &[OsString], top: &Path, run: &Run) -> Parsed<Result<String, Re
             |(domain, step)| {
                 let path = measurement(top, domain);
                 let value = read_json(&path, "measurement")?;
+                if !within_bound(&value) {
+                    return Err(Refusal::Sentence(Text::from(format!(
+                        "unreadable measurement {path}: JSON nesting exceeds {NESTING_BOUND} levels"
+                    ))));
+                }
                 let basis = Basis::at(&value, domain, &path)?;
                 step_minutes(basis, &step).map(|bound| bound.to_string())
             },
@@ -243,23 +264,11 @@ fn execute(argv: &[OsString], top: &Path, run: &Run) -> Parsed<Result<String, Re
     let words = [
         Word {
             word: "asan",
-            reader: Reader::new(
-                "qualified-envelope asan",
-                &asan,
-                &a_help,
-                Prefixes::Select,
-                ASAN,
-            ),
+            reader: select("qualified-envelope asan", &asan, &a_help, ASAN),
         },
         Word {
             word: "qemu",
-            reader: Reader::new(
-                "qualified-envelope qemu",
-                &qemu,
-                &q_help,
-                Prefixes::Select,
-                QEMU,
-            ),
+            reader: select("qualified-envelope qemu", &qemu, &q_help, QEMU),
         },
         Word {
             word: "minutes",

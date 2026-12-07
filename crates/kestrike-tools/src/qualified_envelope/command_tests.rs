@@ -331,7 +331,7 @@ fn the_command_writes_json_or_reports_its_refusal() {
 #[test]
 fn the_minutes_command_prints_the_committed_record_s_figure_times_its_factor_or_names_the_missing_figure()
  {
-    group("minutes", 12);
+    group("minutes", 13);
     let top = checkout();
     let measure =
         json::parse(&fs::read_to_string(top.join("verification/asan/measurement.json")).unwrap())
