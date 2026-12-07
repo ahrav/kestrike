@@ -6,9 +6,12 @@
 
 mod case;
 mod dispatch;
+pub(crate) mod extent;
 pub mod forms;
+pub(crate) mod pool;
 mod projection;
 mod settings;
+pub(crate) mod visit;
 
 #[cfg(test)]
 mod case_tests;

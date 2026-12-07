@@ -5060,7 +5060,7 @@ refinement mapping to the implementation is claimed.
 
 ### Replay of the visit model
 
-`python3 quint/visit_check.py --quint QUINT --output DIR` writes eight
+`bash scripts/tool.sh visit_fixtures --quint QUINT --output DIR` writes eight
 traces with `quint run --mbt`, with `BOUND` set to each trace's length: four
 directed recipes (`three_extents`, `right_held`, `beside`, `direct`) and four
 traces of sixteen steps of the model's own `step` under pinned seeds. They
