@@ -1,30 +1,53 @@
 #!/usr/bin/env python3
-"""Check that each action of an enrolled TLA+ model names its code site or a declared abstraction.
+"""Check that each action of an enrolled TLA+ or Quint model names its code site or a declared abstraction.
 
 Usage:
   model-links.py check [--root DIR]
 
 The registry is `verification/models/links.json` under the tree root, which defaults to this repository. Its `models`
-list enrolls each model by repository path with the row kinds it enrolls; `action` is the one kind. Its `rows` list
-maps one item of one enrolled model per row, keyed by `model`, `kind` and `name`. A row holds either `anchors`, a
-non-empty list of `{path, quote, digest?}`, or `abstraction`, the stated reason the action has no code site, and a
-`note` with the reviewer's reasoning.
+list enrolls each model by repository path with the row kinds it enrolls; `action` is the one kind. A model is a TLA+
+module, enrolled as `tla/<file>`, or a Quint model, enrolled as `quint/<file>.qnt`, and the rules below hold the rows
+of each alike. Its `rows` list maps one item of one enrolled model per row, keyed by `model`, `kind` and `name`. A row
+holds either `anchors`, a non-empty list of `{path, quote, digest?}`, or `abstraction`, the stated reason the action
+has no code site, and a `note` with the reviewer's reasoning.
 
 `check` refuses, with exit 2 and one line per breach naming the row or the action:
-- an enrolled model whose path is other than `tla/<file>`, the directory `tla/check.py` reads its models from, or
-  that resolves outside the tree root, and a model that defines no `Next`;
-- an action set that differs from the union of `Case.coverage` over the cases of `tla/check.py` whose `target` is
-  the model and that are expected to complete. The action set is every name the model defines at column 0 with `==`,
-  read by the runner's `definitions`, that the body of `Next` names once comments, string literals and the bound
-  part of each `\\E` or `\\A` quantifier are removed, `Next` itself excluded. A bound runs from the quantifier
-  through the first `:` outside `()`, `[]`, `{}` and `<<>>`, and a bound that reaches the end of `Next` first is
-  refused;
+- an enrolled model whose path is other than `tla/<file>` or `quint/<file>.qnt`, the directories `tla/check.py`
+  and `quint/check.py` read their models from, or that resolves outside the tree root, and a TLA+ model that
+  defines no `Next`;
+- for a TLA+ model, an action set that differs from the union of `Case.coverage` over the cases of `tla/check.py`
+  whose `target` is the model and that are expected to complete. The action set is every name the model defines at
+  column 0 with `==`, read by the runner's `definitions`, that the body of `Next` names once comments, string literals
+  and the bound part of each `\\E` or `\\A` quantifier are removed, `Next` itself excluded. A bound runs from the
+  quantifier through the first `:` outside `()`, `[]`, `{}` and `<<>>`, and a bound that reaches the end of `Next`
+  first is refused;
 - a disjunct of that body, a piece between two disjunction operators (`\\/`, `\\lor` or `∨`), that holds more than
   brackets and either names no definition or takes a step of its own with a prime or `UNCHANGED`. A `\\/` inside a
   guard also splits, so such a guard belongs in a named definition. A disjunct that names a definition and takes
   no step of its own passes whatever its branches, so a definition named only as a guard enters the action set;
   the TLC lane's coverage rule (`uncovered` in `tla/check.py`) then fails its completing cases, which report no
   step of that name;
+- for a Quint model, a `step` the check cannot read: the model's text, with comments removed and each string
+  literal emptied, holds `action step =` other than once, or `step` is neither `any { ... }` nor one block that
+  holds `nondet` bindings, each to the end of its line, then one `any { ... }` and nothing else, or a bracket of
+  it never closes, or `step` goes on behind the closing brace of that `any` or block: what follows there is other
+  than the model's end, a closing brace or the word that opens a definition (`action`, `val`, `def`, `pure`,
+  `run`, `temporal`, `const`, `var`, `assume`, `import`, `export`, `type` or `module`), as `or` with another
+  action is. The check reads text and no Quint syntax: a later closing brace of the file, as the module's, closes
+  a block `step` left open;
+- a choice of that `any`, a piece between two commas outside brackets, that is no one named action: with each
+  `nondet` binding removed, from `nondet` to the end of its line, it is other than a name alone or a name with
+  one argument list. A nested block or `any`, an operator between two calls and a binding that shares its line
+  with the call are refused so. The action set of a Quint model is the names of its choices;
+- for a Quint model, an action set that differs from the actions its committed traces take. The traces are those
+  that a replay case of `quint/check.py` declares for the model's file (`replay_traces`), and a model with none is
+  refused. The runner's `verify_fixtures` first holds every trace of the declaring directory to its declaration
+  and to the SHA-256 of the model it is declared for, and a trace it refuses, as one that records the digest of
+  another text of the model, leaves the model without a reached set: the check prints the runner's reason and
+  still holds the rows to the model's choices. The digest a trace records is a field it carries, `model_sha256`
+  under `#meta`, as its producer wrote it: the runner compares that field, and the check cannot tell a trace that
+  was regenerated from one whose field alone was rewritten. The actions a trace takes are the `mbt::actionTaken`
+  of each state after the first, which `init` made;
 - an action without a row, a row for a name that is no action, a model that is not enrolled or a kind the model does
   not enroll, two rows for one name, and a row with both or neither of an anchor list and an abstraction text;
 - an anchor whose path is other than a tree-relative path spelled without `.`, `..` or empty parts, or is no file of
@@ -57,18 +80,29 @@ non-empty list of `{path, quote, digest?}`, or `abstraction`, the stated reason 
   or `+` ends the span at that block; and an enum variant quote followed by a struct variant spans into it.
 These end the check with exit 2 and one line: a registry that cannot be read or does not match this shape; a registry
 that does not enroll `tla/Lifecycle.tla` for action rows; a model or an anchor's file that cannot be read, or not as
-UTF-8; a Rust file with a block comment that never closes; a failed load of the runner or the judge; and a runner or
-judge whose functions raise or exit. Model and anchor paths must resolve inside the tree root. The registry,
-`tla/check.py` and `scripts/judge-verus.py` are trusted inputs, read and executed at their fixed paths under the
-root, and the judge loads `scripts/judge-rc11.py` beside its own resolved file. The check uses no network, tool,
-evidence directory or clock.
+UTF-8; a committed trace of a Quint model that passed the runner's `verify_fixtures` and then resolves outside the
+tree root, cannot be read or holds a state after the first without the text of its action; a Rust file with a block
+comment that never closes; a failed load of a runner or the judge; and a runner or judge whose functions raise or
+exit, the `ValueError` with which `verify_fixtures` refuses a trace aside. Model and anchor paths must resolve inside
+the tree root, and so must each trace the check reads for a Quint model; the runner's `verify_fixtures` reads the
+directory it names as it finds it. The registry, `tla/check.py` and `scripts/judge-verus.py` are trusted inputs, read
+and executed at their fixed paths under the root, and the judge loads `scripts/judge-rc11.py` beside its own resolved
+file. `quint/check.py` is a trusted input of the same kind, with the family files it loads beside itself, where an
+enrolled Quint model passes the path rule and can be read; a registry with no such model leaves it unread. The check
+uses no network, tool, evidence directory or clock.
 
 A pass shows that at the checked tree every action of every enrolled model has one row, every quote names one place,
-every digest equals the one recorded in its row and each action set equals the runner's coverage. That is a reviewed
-mapping only when the person who recorded each digest read the item and the row. A digest can be pasted without
-reading the item, and no check enforces the reading. Whether a pairing is right and whether a model matches or
-refines the code stay outside the check, which validates no trace. No performance threshold applies beyond the
-time limit of the job that runs the check.
+every digest equals the one recorded in its row and each action set equals what its runner holds for the model: for a
+TLA+ model the coverage of the runner's completing cases, for a Quint model the actions of the committed traces the
+runner declares for it, each trace recording the digest of the model's current text. That is a reviewed mapping only
+when the person who recorded each digest read the item and the row. A digest can be pasted without reading the item,
+and no check enforces the reading. The digest a trace records can likewise be rewritten with the trace's states left
+as they were: a pass shows the field, and that the states are what the model's current text produces is the word of
+the runner's replay case, which regenerates the traces and requires them to equal the committed ones. Whether a
+pairing is right and whether a model matches or refines the code stay outside the check, which validates no trace:
+it reads which actions the committed traces of a Quint model take and replays none, so whether those traces replay
+against the code is the word of the test that replays them. No performance threshold applies beyond the time limit
+of the job that runs the check.
 """
 
 import argparse
@@ -82,11 +116,22 @@ from pathlib import Path, PurePosixPath
 REGISTRY = "verification/models/links.json"
 KINDS = ("action",)
 REQUIRED = ("tla/Lifecycle.tla",)
+# Each family of models by the directory its models stand in: the ending of a model's file name and the runner
+# that is loaded for it.
+FAMILIES = {"tla": ("", "tla/check.py"), "quint": (".qnt", "quint/check.py")}
 QUANTIFIER = re.compile(r"\\[EA]\b")
 DISJUNCT = re.compile(r"\\/|\\lor\b|∨")
 STEP = re.compile(r"'|\bUNCHANGED\b")
 STRUCTURE = " \t\n()[]"
 STRING = re.compile(r'"(?:\\.|[^"\\])*"')
+QUINT_STRING_OR_COMMENT = re.compile(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*.*?\*/', re.S)
+QUINT_STEP = re.compile(r"\baction\s+step\b\s*=\s*")
+QUINT_NONDET = re.compile(r"\bnondet\s+\w+\s*=[^\n]*")
+QUINT_CHOICE = re.compile(r"(\w+)\s*(\(.*\))?", re.S)
+# What may follow the closing brace of `step`: the model's end, the brace that closes the module, or the word that
+# opens the next definition.
+QUINT_STEP_END = re.compile(
+    r"\s*(?:\Z|\}|(?:pure\s+)?(?:val|def)\b|(?:action|run|temporal|const|var|assume|import|export|type|module)\b)")
 DEPTH = {"(": 1, "[": 1, ")": -1, "]": -1}
 BRACES = {"{": 1, "}": -1}
 
@@ -231,6 +276,108 @@ def coverage(runner, name):
         raise Refusal(f"tla/check.py cannot list its cases: {error}") from error
 
 
+def enclosed(text, at):
+    """The text between the opening bracket at offset `at` of `text` and the bracket that closes it, with the offset
+    after that bracket; None when it never closes. `(`, `[` and `{` nest alike."""
+    depth = 0
+    for end in range(at, len(text)):
+        depth += DEPTH.get(text[end], 0) + BRACES.get(text[end], 0)
+        if depth == 0:
+            return text[at + 1:end], end + 1
+    return None
+
+
+def choices(text):
+    """The names the Quint model's `step` chooses among with the choices that are no one named action, or None and
+    the reason `step` cannot be read. Comments are removed and each string literal is emptied first. `step` is
+    `any { ... }`, alone or as the one expression of a block behind that block's `nondet` bindings, each of which
+    runs to the end of its line, and its choices part at the commas outside brackets. A binding inside the `any`
+    belongs to its choice. Behind the closing brace of `step` stands the end of its definition: an expression
+    that goes on there, as an `or` with another action, is refused. A choice is one named action when, with its
+    `nondet` bindings removed, each from `nondet` to the end of its line, it is a name alone or a name with one
+    argument list."""
+    plain = QUINT_STRING_OR_COMMENT.sub(lambda found: '""' if found[0].startswith('"') else " ", text)
+    steps = list(QUINT_STEP.finditer(plain))
+    if len(steps) != 1:
+        return None, f"the model defines {len(steps)} actions named step, and the check reads one"
+    body = plain[steps[0].end():]
+    block = body.startswith("{")
+    if block:
+        outer = enclosed(body, 0)
+        if outer is None:
+            return None, "the block of step never closes"
+        body, behind = outer[0].lstrip(), body[outer[1]:]
+        while (binding := QUINT_NONDET.match(body)):
+            body = body[binding.end():].lstrip()
+    opened = re.match(r"any\s*\{", body)
+    if not opened:
+        return None, "step is no `any { ... }`, alone or behind the nondet bindings of one block"
+    inner = enclosed(body, opened.end() - 1)
+    if inner is None:
+        return None, "the choices of step never close"
+    if block and body[inner[1]:].strip():
+        return None, "the block of step holds more than nondet bindings and one `any { ... }`"
+    if not QUINT_STEP_END.match(behind if block else body[inner[1]:]):
+        return None, "step goes on behind its `any { ... }` or its block"
+    pieces, depth, start = [], 0, 0
+    for at, char in enumerate(inner[0]):
+        depth += DEPTH.get(char, 0) + BRACES.get(char, 0)
+        if char == "," and depth == 0:
+            pieces.append(inner[0][start:at])
+            start = at + 1
+    pieces.append(inner[0][start:])
+    names, unnamed = set(), []
+    for piece in pieces:
+        if not piece.strip():
+            continue
+        found = QUINT_CHOICE.fullmatch(QUINT_NONDET.sub(" ", piece).strip())
+        if found and (found[2] is None or enclosed(found[2], 0) == (found[2][1:-1], len(found[2]))):
+            names.add(found[1])
+        else:
+            unnamed.append(" ".join(piece.split()))
+    return (names, unnamed), None
+
+
+def reached(runner, root, model):
+    """The actions the committed traces of the Quint model `model` take after their first state, or None and the
+    reason the traces give no such set. The traces are those the runner's replay cases declare for the model's
+    file, each under the directory its case names, once the runner's `verify_fixtures` held that directory's
+    traces to their declaration and to the current digest of each model they are declared for."""
+    name, declared = Path(model).name, {}
+    try:
+        for case in runner.cases():
+            traces = runner.replay_traces(case)
+            if traces is not None and any(file == name for file, _ in traces[2].values()):
+                declared[traces[0]] = traces
+    except (Exception, SystemExit) as error:
+        raise Refusal(f"quint/check.py cannot list its replay cases: {error}") from error
+    if not declared:
+        return None, "no replay case of quint/check.py declares committed traces of the model"
+    taken = set()
+    for directory, key, declaration in declared.values():
+        try:
+            runner.verify_fixtures(root / directory, root / "quint", key, declaration)
+        except ValueError as error:
+            return None, f"quint/check.py refuses the committed traces of {directory}: {error}"
+        except (Exception, SystemExit) as error:
+            raise Refusal(f"the fixture check of quint/check.py stops on {directory}: {error}") from error
+        for trace, (file, _) in declaration.items():
+            if file != name:
+                continue
+            path = f"{directory}/{trace}.itf.json"
+            try:
+                if not (root / path).resolve().is_relative_to(root):
+                    raise ValueError("the path leaves the tree")
+                states = json.loads((root / path).read_text(encoding="utf-8"))["states"][1:]
+                actions = [state["mbt::actionTaken"] for state in states]
+                if not all(isinstance(action, str) for action in actions):
+                    raise TypeError("a state names its action as no text")
+            except (OSError, ValueError, KeyError, TypeError, RuntimeError) as error:
+                raise Refusal(f"{path} cannot be read as a trace of {model}: {error!r}") from error
+            taken.update(actions)
+    return taken, None
+
+
 def item(code, masked, start, end):
     """The item text from offset `start` of comment-blanked `code` through the brace that closes the first `{` at or
     after offset `end`, where the quote ends, or the reason it has no body of its own. `masked` is `code` with its
@@ -320,42 +467,78 @@ def check_anchor(root, judge, where, anchor, refusals):
                         f"its current digest {current}")
 
 
+def tla_actions(runner, model, text, refusals):
+    """The action set of the TLA+ model `model`, whose text is `text`, with a refusal for each breach of the rules
+    on `Next` and on the runner's coverage; None when the model gives no action set."""
+    read = actions(runner, text)
+    if read is None:
+        refusals.append(f"{model}: the model defines no Next")
+        return None
+    split = disjuncts(*read)
+    if split is None:
+        refusals.append(f"{model}: a quantifier bound in Next reaches the end of Next without its ':'")
+        return None
+    defined, unnamed = split
+    for piece in unnamed:
+        refusals.append(f"{model}: the disjunct {piece!r} of Next names no definition or takes a step of its own")
+    covered = coverage(runner, Path(model).name)
+    for name in sorted(defined - covered):
+        refusals.append(f"{model}: action {name} of Next is in no completing case's coverage in tla/check.py")
+    for name in sorted(covered - defined):
+        refusals.append(f"{model}: coverage name {name} in tla/check.py is no action of Next")
+    return defined
+
+
+def quint_actions(runner, root, model, text, refusals):
+    """The action set of the Quint model `model`, whose text is `text`, with a refusal for each breach of the rules
+    on `step` and on the committed traces; None when the model gives no action set."""
+    read, reason = choices(text)
+    if read is None:
+        refusals.append(f"{model}: {reason}")
+        return None
+    defined, unnamed = read
+    for piece in unnamed:
+        refusals.append(f"{model}: the choice {piece!r} of step is no one named action")
+    covered, reason = reached(runner, root, model)
+    if covered is None:
+        refusals.append(f"{model}: {reason}")
+        return defined
+    for name in sorted(defined - covered):
+        refusals.append(f"{model}: action {name} of step is taken by no committed trace of the model")
+    for name in sorted(covered - defined):
+        refusals.append(f"{model}: the committed traces take {name}, which is no choice of step")
+    return defined
+
+
 def check(root):
     """Every refusal of the tree at `root`, in registry order; an empty list is a pass."""
     models, rows = registry(root)
-    runner = load(root, "tla/check.py", "model_links_runner")
+    runners = {"tla": load(root, FAMILIES["tla"][1], "model_links_runner")}
     judge = load(root, "scripts/judge-verus.py", "model_links_judge")
     refusals, named = [], {}
     for model in models:
+        family, _, name = model.partition("/")
         try:
-            inside = model == f"tla/{Path(model).name}" and (root / model).resolve().is_relative_to(root)
+            inside = (family in FAMILIES and name == Path(model).name and name.endswith(FAMILIES[family][0])
+                      and (root / model).resolve().is_relative_to(root))
         except (OSError, ValueError, RuntimeError):
             inside = False
         if not inside:
-            refusals.append(f"{model}: an enrolled model must be named tla/<file> and lie in tla/ of the tree, where "
-                            "tla/check.py reads its models")
+            refusals.append(f"{model}: an enrolled model must be named tla/<file> or quint/<file>.qnt and lie in "
+                            "that directory of the tree, where its runner reads its models")
             continue
         try:
             text = (root / model).read_text(encoding="utf-8")
         except (OSError, ValueError) as error:
             raise Refusal(f"{model} cannot be read: {error}") from error
-        read = actions(runner, text)
-        if read is None:
-            refusals.append(f"{model}: the model defines no Next")
-            continue
-        split = disjuncts(*read)
-        if split is None:
-            refusals.append(f"{model}: a quantifier bound in Next reaches the end of Next without its ':'")
-            continue
-        defined, unnamed = split
-        for piece in unnamed:
-            refusals.append(f"{model}: the disjunct {piece!r} of Next names no definition or takes a step of its own")
-        covered = coverage(runner, Path(model).name)
-        for name in sorted(defined - covered):
-            refusals.append(f"{model}: action {name} of Next is in no completing case's coverage in tla/check.py")
-        for name in sorted(covered - defined):
-            refusals.append(f"{model}: coverage name {name} in tla/check.py is no action of Next")
-        named[model] = {"action": defined}
+        if family not in runners:
+            runners[family] = load(root, FAMILIES[family][1], f"model_links_{family}_runner")
+        if family == "tla":
+            defined = tla_actions(runners[family], model, text, refusals)
+        else:
+            defined = quint_actions(runners[family], root, model, text, refusals)
+        if defined is not None:
+            named[model] = {"action": defined}
     seen = {}
     for row in rows:
         where = f"{row['model']} {row['kind']} {row['name']}"

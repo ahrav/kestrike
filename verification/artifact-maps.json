@@ -72,7 +72,8 @@
      "judges": ["GenMC kernel", "GenMC case list", "RC11 litmus list", "statement ledger"]},
     {"kind": "GenMC checker recipe", "files": ["verification/genmc/provision.sh", "verification/genmc/patches/*.patch"],
      "judges": ["GenMC kernel"]},
-    {"kind": "model links check", "files": ["scripts/model-links.py"], "judges": ["model links", "TLA+ module"]},
+    {"kind": "model links check", "files": ["scripts/model-links.py"],
+     "judges": ["model links", "TLA+ module", "Quint model", "model trace"]},
     {"kind": "decision fold check", "files": ["scripts/fold-decisions.py"], "judges": []},
     {"kind": "subject list check", "files": ["scripts/subject-lists.py"],
      "judges": ["Kani subjects", "Loom subjects"]},
@@ -100,6 +101,7 @@
     {"kind": "push check driver", "files": ["scripts/pre-push-checks.py"],
      "judges": [
        "statement ledger", "Verus inventory", "Verus proof", "Verus contract", "Verus proof list",
-       "model links", "TLA+ module", "atomics census", "test inventory", "verification record"]}
+       "model links", "TLA+ module", "Quint model", "model trace", "atomics census", "test inventory",
+       "verification record"]}
   ]
 }

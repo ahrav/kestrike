@@ -21,9 +21,14 @@ worktree of the tip:
 - `verification/verus/` or a source its inventory names:
   `scripts/judge-verus.py reconcile`;
 - at a tip that holds `verification/models/links.json`: the registry, a model
-  it enrolls, a file one of its rows cites, the TLC runner, the Verus or RC11
-  judge, or the links check or its self-test: `scripts/model-links.py check`,
-  and for a change to one of those scripts also `scripts/test-model-links.py`.
+  it enrolls, a file one of its rows cites, the TLC or Quint runner, the Verus
+  or RC11 judge, or the links check or its self-test:
+  `scripts/model-links.py check`, and for a change to one of those scripts
+  also `scripts/test-model-links.py`. Where the registry enrolls a model
+  under `quint/`, every path under `quint/`, where the Quint runner loads its
+  family files, and every model trace (`*.itf.json`) runs the check too: the
+  check reads the traces the runner declares for the model, and the hook does
+  not load the runner to learn which they are.
   A push that removes the registry from a tip that keeps the links check runs
   the check, which refuses the tree;
 - `chaos` itself or a path under `chaos/`: the chaos contract check,
@@ -216,9 +221,13 @@ ADMIT = SELECTION[1]
 RECONCILE = (("python3", "scripts/judge-verus.py", "reconcile"),)
 LINKS = "verification/models/links.json"
 LINKS_SCRIPTS = (
-    "scripts/model-links.py", "scripts/test-model-links.py", "tla/check.py",
+    "scripts/model-links.py", "scripts/test-model-links.py", "tla/check.py", "quint/check.py",
     "scripts/judge-verus.py", "scripts/judge-rc11.py",
 )
+# The directory of the Quint models and of the files their runner loads, which stands among the links inputs of a
+# tip whose registry enrolls a model under it, and the ending of a model trace's path.
+LINKS_QUINT = "quint/"
+LINKS_TRACE = ".itf.json"
 LINKS_CHECK = (("python3", "scripts/model-links.py", "check"),)
 LINKS_SELFTEST = (("python3", "scripts/test-model-links.py"),)
 CONTRACT = "chaos/ledger.json"
@@ -394,7 +403,9 @@ def link_inputs(commit):
     """Return the paths whose change needs the model links check at commit.
 
     They are the registry, each model it enrolls, each file a row cites and
-    the scripts the check loads. A commit that holds the check without the
+    the scripts the check loads, and `LINKS_QUINT` itself where the registry
+    enrolls a model under it: `links_input` then takes every path under that
+    directory and every model trace. A commit that holds the check without the
     registry returns the registry path alone: the check refuses that tree, so
     a push that removes the registry runs it. A commit with neither has none.
     An unreadable registry returns None, and the caller runs the check, which
@@ -405,12 +416,20 @@ def link_inputs(commit):
         return {LINKS} if holds(commit, LINKS_CHECK[0][1]) else set()
     try:
         data = json.loads(found.stdout.decode())
+        models = [model["path"] for model in data["models"]]
         return {
-            LINKS, *LINKS_SCRIPTS, *(model["path"] for model in data["models"]),
+            LINKS, *LINKS_SCRIPTS, *models,
             *(anchor["path"] for row in data["rows"] for anchor in row.get("anchors", ())),
+            *((LINKS_QUINT,) if any(model.startswith(LINKS_QUINT) for model in models) else ()),
         }
     except (ValueError, AttributeError, TypeError, KeyError):
         return None
+
+
+def links_input(path, links):
+    """Whether a change of `path` needs the model links check under `links`, the paths `link_inputs` returns: a
+    path among them, or, where they hold `LINKS_QUINT`, a path under that directory or a model trace."""
+    return path in links or LINKS_QUINT in links and (path.startswith(LINKS_QUINT) or path.endswith(LINKS_TRACE))
 
 
 def blob_texts(specs, errors="replace", absent: "str | None" = ""):
@@ -498,7 +517,7 @@ def checks_for(paths, sources, links, ignore_changed=False, *, judges_held=True,
         p.startswith("verification/verus/") or p in (sources or ()) for p in paths
     ):
         commands += RECONCILE
-    if paths and links is None or any(p in (links or ()) for p in paths):
+    if paths and links is None or any(links_input(p, links or ()) for p in paths):
         commands += LINKS_CHECK
         if any(p in LINKS_SCRIPTS for p in paths):
             commands += LINKS_SELFTEST

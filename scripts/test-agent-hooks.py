@@ -108,6 +108,8 @@ SCAN_DECLARATIONS = ("verification/barriers/expected.json", "verification/tag-co
 # - the suite script and the lane driver run the workspace suite, which holds every replay test of the committed
 #   model traces;
 # - the push hook starts `judge-verus.py reconcile` and `model-links.py check`;
+# - `model-links.py` loads `quint/check.py` for an enrolled Quint model and holds the model's committed traces to
+#   their declaration and their model with its `verify_fixtures`;
 # - `weaken-orderings.py` judges each GenMC case with `judge_case` of `judge-genmc.py`.
 # Three uses have no row, since the started tool's other kinds would be untrue of the starter. One command of another
 # tool: the push hook starts `verify-receipts.py admit` and the suite script `select-tests.py run --cfg ordinary`, and
@@ -133,6 +135,7 @@ ARTIFACT_MAP_STARTS = {
     "Quint judge": ("Quint runner",),
     "selection suite driver": ("model trace replay",),
     "push check driver": ("Verus judge", "model links check"),
+    "model links check": ("Quint runner",),
     "ordering catalog check": ("GenMC judge",),
 }
 
@@ -667,8 +670,37 @@ class PrePushChecks(unittest.TestCase):
             ("scripts/model-links.py", both),
             ("scripts/test-model-links.py", both),
             ("tla/check.py", [*selection, *both]),
+            ("quint/check.py", [*selection, *both]),
+            ("quint/family_check.py", []),
+            ("crates/traces/a.itf.json", []),
             ("scripts/judge-verus.py", [*selection, *both]),
             ("scripts/judge-rc11.py", [*selection, *both]),
+        ):
+            with self.subTest(path=path):
+                self.log.unlink(missing_ok=True)
+                self.git("checkout", "-q", "--detach", base)
+                text = (self.repo / path).read_text() if (self.repo / path).exists() else ""
+                head = self.commit({path: text + "\n"})
+                self.assertEqual(self.push(head, base).returncode, 0)
+                self.assertEqual(self.ran(), expected)
+
+    def test_an_enrolled_quint_model_makes_its_directory_and_every_trace_links_inputs(self):
+        """The check reads the traces the Quint runner declares for an enrolled Quint model, and the runner loads
+        its family files from `quint/`; a registry of TLA+ models alone leaves those paths out, as the case above
+        shows."""
+        check = ["model-links.py check"]
+        self.links()
+        registry = json.loads((self.repo / "verification/models/links.json").read_text())
+        registry["models"].append({"path": "quint/m.qnt", "kinds": ["action"]})
+        base = self.commit({"verification/models/links.json": json.dumps(registry), "quint/m.qnt": "m\n"})
+        for path, expected in (
+            ("quint/m.qnt", check),
+            ("quint/family_check.py", check),
+            ("crates/traces/a.itf.json", check),
+            ("crates/traces/a.json", []),
+            ("docs/quint/family_check.py", []),
+            ("tla/Other.tla", []),
+            ("crates/plain.rs", []),
         ):
             with self.subTest(path=path):
                 self.log.unlink(missing_ok=True)

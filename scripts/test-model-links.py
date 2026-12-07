@@ -17,6 +17,10 @@ CHECK = ROOT / "scripts/model-links.py"
 REGISTRY = "verification/models/links.json"
 MODEL = "tla/Lifecycle.tla"
 PLANTED = "crates/planted/item.rs"
+# The Quint model the made registries enroll, the directory of its committed traces, and the choices of its `step`.
+QUINT = "quint/endbind.qnt"
+TRACES = "crates/kestrike/src/failover/endbind_replay_fixtures"
+CHOICES = ("begin", "request", "unknown", "deliver", "bind")
 # The digest's span must end at the brace that closes `fn braces`, skipping the braces of its comment and literals,
 # and the quote count must skip the doc comment that repeats its header. `BRACES` is that span with comments blanked
 # and white space collapsed.
@@ -53,13 +57,15 @@ class ModelLinks(unittest.TestCase):
     def setUp(self):
         self.sandbox()
 
-    def sandbox(self):
-        """Copy the files the check reads into a new tree root: the registry, the runner, the enrolled models, the
-        cited files and both judges, since `scripts/judge-verus.py` loads `scripts/judge-rc11.py` beside it."""
+    def sandbox(self, source=ROOT):
+        """Copy the files the check reads from the tree `source` into a new tree root: the registry, the TLC runner,
+        the enrolled models, the cited files and both judges, since `scripts/judge-verus.py` loads
+        `scripts/judge-rc11.py` beside it; and, where the registry enrolls a model under `quint/`, the Quint runner
+        with the files of `quint/` it loads and reads its models from, and every directory of committed traces."""
         self.root = Path(tempfile.mkdtemp(prefix="model-links-"))
         self.addCleanup(shutil.rmtree, self.root)
         try:
-            registry = json.loads((ROOT / REGISTRY).read_text())
+            registry = json.loads((source / REGISTRY).read_text())
         except (OSError, ValueError) as error:
             self.fail(f"the committed {REGISTRY} cannot be read: {error}")
         paths = {REGISTRY, "tla/check.py", "scripts/judge-verus.py", "scripts/judge-rc11.py"}
@@ -69,7 +75,20 @@ class ModelLinks(unittest.TestCase):
             if not (self.root / path).resolve().is_relative_to(self.root.resolve()):
                 self.fail(f"{REGISTRY} names {path}, which leaves the sandbox")
             (self.root / path).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(ROOT / path, self.root / path)
+            shutil.copy2(source / path, self.root / path)
+        if any(model["path"].startswith("quint/") for model in registry["models"]):
+            traces = {path.parent.relative_to(source).as_posix() for path in (source / "crates").rglob("*.itf.json")}
+            self.copy_quint(source, sorted(traces))
+
+    def copy_quint(self, source, traces):
+        """Copy the Quint runner, the files it loads beside itself and the models of the tree `source` into the
+        sandbox with the trace directories `traces`, over what the sandbox holds of them."""
+        (self.root / "quint").mkdir(exist_ok=True)
+        for path in (source / "quint").iterdir():
+            if path.suffix in (".py", ".qnt"):
+                shutil.copy2(path, self.root / "quint" / path.name)
+        for directory in traces:
+            shutil.copytree(source / directory, self.root / directory, dirs_exist_ok=True)
 
     def run_check(self, root=None):
         return run(root or self.root)
@@ -123,8 +142,289 @@ class ModelLinks(unittest.TestCase):
         self.write_registry(data)
         return f"{MODEL} action CAbandon anchor {len(anchors) - 1}"
 
+    def without_quint(self):
+        """The sandbox registry with each model under `quint/` and its rows left out."""
+        data = self.registry()
+        data["models"] = [model for model in data["models"] if not model["path"].startswith("quint/")]
+        data["rows"] = [row for row in data["rows"] if not row["model"].startswith("quint/")]
+        return data
+
+    def enroll_quint(self, model=QUINT):
+        """Copy the Quint runner, the files it loads beside itself, the models and the committed traces of
+        `quint/endbind.qnt` into the sandbox, and enroll `model` as the registry's one Quint model, in place of
+        any the tree's registry enrolls, with one row a choice of that model's `step`: `bind` anchored at the
+        planted item under its digest, every other choice an abstraction."""
+        self.copy_quint(ROOT, [TRACES])
+        (self.root / PLANTED).parent.mkdir(parents=True, exist_ok=True)
+        (self.root / PLANTED).write_text(ITEM)
+        data = self.without_quint()
+        data["models"].append({"path": model, "kinds": ["action"]})
+        for name in CHOICES:
+            row = {"model": model, "kind": "action", "name": name, "note": "made"}
+            if name == "bind":
+                row["anchors"] = [{"path": PLANTED, "quote": "fn braces(", "digest": sha256(BRACES)}]
+            else:
+                row["abstraction"] = "the made registry maps no code site"
+            data["rows"].append(row)
+        self.write_registry(data)
+
+    def edit_quint(self, old, new):
+        """Edit the sandbox's Quint model and record its new digest in each committed trace, as a regeneration
+        that took the same steps would."""
+        self.edit(QUINT, old, new)
+        digest = hashlib.sha256((self.root / QUINT).read_bytes()).hexdigest()
+        for path in (self.root / TRACES).glob("*.itf.json"):
+            data = json.loads(path.read_text())
+            data["#meta"]["endbind"]["model_sha256"] = digest
+            path.write_text(json.dumps(data))
+
+    def change_trace(self, change):
+        """Apply `change` to the second state of one committed trace of the sandbox and return the trace's path."""
+        path = min((self.root / TRACES).glob("*.itf.json"))
+        data = json.loads(path.read_text())
+        change(data["states"][1])
+        path.write_text(json.dumps(data))
+        return f"{TRACES}/{path.name}"
+
     def test_sandbox_passes(self):
         self.passes()
+
+    def test_sandbox_of_a_tree_whose_registry_enrolls_a_quint_model(self):
+        """The sandbox of a tree whose registry enrolls a Quint model holds what the check reads for that model,
+        the made enrollment takes the place of the tree's own, and the registry without its Quint model passes
+        beside a runner that cannot load."""
+        self.enroll_quint()
+        self.sandbox(self.root)
+        self.passes()
+        self.enroll_quint()
+        self.assertEqual([model["path"] for model in self.registry()["models"]].count(QUINT), 1)
+        self.passes()
+        self.write_registry(self.without_quint())
+        (self.root / "quint/check.py").write_text("def cases(:\n")
+        self.passes()
+
+    def test_quint_model_is_held_to_its_rows_and_a_changed_item_is_reported(self):
+        """A model enrolled outside `tla/` passes with one row a `step` choice, a change of the item a row cites
+        is the one refusal, and the row passes again under the digest that refusal prints."""
+        self.enroll_quint()
+        self.passes()
+        self.edit(PLANTED, "if x > 0 {", "if x > 1 {")
+        current = sha256(BRACES.replace("if x > 0 {", "if x > 1 {"))
+        self.refused(f"{QUINT} action bind anchor 0: the item at {PLANTED} 'fn braces(' changed; read it and the "
+                     f"row, then record its current digest {current}")
+        data = self.registry()
+        next(row for row in data["rows"] if row["model"] == QUINT and row["name"] == "bind")["anchors"][0][
+            "digest"] = current
+        self.write_registry(data)
+        self.passes()
+
+    def test_quint_step_choice_without_a_row_and_row_for_no_choice(self):
+        self.enroll_quint()
+        data = self.registry()
+        row = next(row for row in data["rows"] if row["model"] == QUINT and row["name"] == "deliver")
+        row["name"] = "ghost"
+        self.write_registry(data)
+        self.refused(f"{QUINT} action ghost: the row names no action of {QUINT}",
+                     f"{QUINT} action deliver: the action has no row")
+
+    def test_quint_step_choice_that_no_committed_trace_takes(self):
+        self.enroll_quint()
+        self.edit_quint("    deliver,\n", "    deliver,\n    spare,\n")
+        data = self.registry()
+        data["rows"].append({"model": QUINT, "kind": "action", "name": "spare", "note": "made",
+                             "abstraction": "the made registry maps no code site"})
+        self.write_registry(data)
+        self.refused(f"{QUINT}: action spare of step is taken by no committed trace of the model")
+
+    def test_quint_trace_action_that_is_no_step_choice(self):
+        self.enroll_quint()
+        self.edit_quint("    deliver,\n", "")
+        self.refused(f"{QUINT}: the committed traces take deliver, which is no choice of step",
+                     f"{QUINT} action deliver: the row names no action of {QUINT}")
+
+    def test_quint_first_state_of_a_trace_takes_no_step_choice(self):
+        """Each trace opens with the state `init` made, which no choice of `step` takes; a later state that names
+        `init` is held to the choices."""
+        self.enroll_quint()
+        self.change_trace(lambda state: state.update({"mbt::actionTaken": "init"}))
+        self.refused(f"{QUINT}: the committed traces take init, which is no choice of step")
+
+    def test_quint_traces_of_another_model_text_are_refused_and_the_rows_stay_held(self):
+        """A model edited under its committed traces has no reached set, and its rows are still matched to its
+        choices and their items."""
+        self.enroll_quint()
+        self.edit(QUINT, "    deliver,\n", "    deliver, // edited\n")
+        self.edit(PLANTED, "if x > 0 {", "if x > 1 {")
+        data = self.registry()
+        data["rows"].append({"model": QUINT, "kind": "action", "name": "ghost", "note": "made",
+                             "abstraction": "the made registry maps no code site"})
+        self.write_registry(data)
+        code, lines = self.run_check()
+        self.assertEqual((code, len(lines)), (2, 3), lines)
+        self.assertTrue(lines[0].startswith(f"{QUINT}: quint/check.py refuses the committed traces of {TRACES}: "),
+                        lines[0])
+        self.assertTrue(lines[0].endswith(": fixture model, recipe or bounds drifted"), lines[0])
+        self.assertTrue(lines[1].startswith(f"{QUINT} action bind anchor 0: the item at {PLANTED} 'fn braces(' "
+                                            "changed;"), lines[1])
+        self.assertEqual(lines[2], f"{QUINT} action ghost: the row names no action of {QUINT}")
+
+    def test_quint_trace_declared_for_another_model_is_not_this_models(self):
+        """A directory may hold the traces of two models; the reached set of one reads its own alone."""
+        self.enroll_quint()
+        self.edit("quint/check.py", '"endbind", endbind_fixtures.fixtures()',
+                  '"endbind", {**endbind_fixtures.fixtures(), "other": ("put.qnt", {"steps": 1})}')
+        digest = hashlib.sha256((self.root / "quint/put.qnt").read_bytes()).hexdigest()
+        (self.root / TRACES / "other.itf.json").write_text(json.dumps({
+            "#meta": {"endbind": {"model_sha256": digest, "steps": 1}},
+            "states": [{"mbt::actionTaken": "init"}, {"mbt::actionTaken": "foreign"}]}))
+        self.passes()
+
+    def test_quint_trace_that_leaves_the_tree(self):
+        self.enroll_quint()
+        outside = Path(tempfile.mkdtemp(prefix="model-links-outside-"))
+        self.addCleanup(shutil.rmtree, outside)
+        trace = min((self.root / TRACES).glob("*.itf.json"))
+        trace.rename(outside / trace.name)
+        trace.symlink_to(outside / trace.name)
+        code, lines = self.run_check()
+        self.assertEqual((code, len(lines)), (2, 1), lines)
+        self.assertTrue(lines[0].startswith(f"{TRACES}/{trace.name} cannot be read as a trace of {QUINT}: "
+                                            "ValueError('the path leaves the tree')"), lines[0])
+
+    def test_quint_model_without_declared_traces(self):
+        self.enroll_quint()
+        self.edit("quint/check.py", '    if family is endbind_checks:\n        return endbind_fixtures.FIXTURES, '
+                  '"endbind", endbind_fixtures.fixtures()\n', "")
+        self.refused(f"{QUINT}: no replay case of quint/check.py declares committed traces of the model")
+
+    def test_quint_step_forms_the_check_reads(self):
+        """`step` as one block of `nondet` bindings and an `any`, a `step` with comments that hold names, commas
+        and brackets, one with such a string and one with definitions behind it give the same choices."""
+        block = (("  action step = any {\n", "  action step = {\n    nondet spare = PROCS.oneOf()\n    any {\n"),
+                 ("    bind(e, kind, inst),\n  }\n}", "    bind(e, kind, inst),\n  }\n  }\n}"))
+        comment = (("    deliver,\n", '    deliver, // then spare, { or ghost(\n    /* gone, } */\n'),)
+        string = (("    request(p),\n", '    request(if ("a, {" == "") p else p),\n'),)
+        followed = (("    bind(e, kind, inst),\n  }\n}", "    bind(e, kind, inst),\n  }\n  pure def after(x) = x\n"
+                     "  action later = any { deliver }\n  val Last = true\n}"),)
+        for name, edits in (("block", block), ("comment", comment), ("string", string), ("followed", followed)):
+            with self.subTest(form=name):
+                self.sandbox()
+                self.enroll_quint()
+                for old, new in edits:
+                    self.edit_quint(old, new)
+                self.passes()
+
+    def test_quint_step_choice_that_is_no_one_named_action(self):
+        """Each choice is refused in a `step` that is an `any` alone and in one that is a block: a binding that
+        shares its line with a call or stands alone is a choice of the block's `any` as it is of the other."""
+        absent = (f"{QUINT}: the committed traces take deliver, which is no choice of step",
+                  f"{QUINT} action deliver: the row names no action of {QUINT}")
+        block = (("  action step = any {\n", "  action step = {\n    nondet first = PROCS.oneOf()\n    any {\n"),
+                 ("    bind(e, kind, inst),\n  }\n}", "    bind(e, kind, inst),\n  }\n  }\n}"))
+        for choice in ("{ deliver }", "all { deliver, deliver }", "deliver(1).and(deliver)", "deliver or deliver",
+                       "nondet spare = PROCS.oneOf() deliver", "nondet spare = PROCS.oneOf()"):
+            for form, edits in (("any", ()), ("block", block)):
+                with self.subTest(choice=choice, form=form):
+                    self.sandbox()
+                    self.enroll_quint()
+                    for old, new in edits:
+                        self.edit_quint(old, new)
+                    self.edit_quint("    deliver,\n", f"    {choice},\n")
+                    self.refused(f"{QUINT}: the choice {choice!r} of step is no one named action", *absent)
+        self.sandbox()
+        self.enroll_quint()
+        for old, new in block:
+            self.edit_quint(old, new)
+        self.edit_quint("    deliver,\n", "    deliver,\n    nondet q = PROCS.oneOf() spare(q),\n")
+        self.refused(f"{QUINT}: the choice 'nondet q = PROCS.oneOf() spare(q)' of step is no one named action")
+        self.sandbox()
+        self.enroll_quint()
+        self.edit_quint("  action step = any {\n", "  action step = {\n    nondet first = PROCS.oneOf() any {\n")
+        self.edit_quint("    bind(e, kind, inst),\n  }\n}", "    bind(e, kind, inst),\n  }\n  }\n}")
+        self.refused(f"{QUINT}: step is no `any {{ ... }}`, alone or behind the nondet bindings of one block")
+
+    def test_quint_step_that_goes_on_behind_its_any(self):
+        """An expression behind the `any { ... }` of `step`, or behind its block, can take an action that is no
+        choice: the check reads `step` up to that closing brace and refuses what goes on behind it."""
+        opening, tail = "  action step = any {\n", "    bind(e, kind, inst),\n  }\n}"
+        for behind in (" or ghost", ".or(ghost)", " or any { ghost, }", "\n  or ghost", " == ghost"):
+            with self.subTest(behind=behind):
+                self.sandbox()
+                self.enroll_quint()
+                self.edit_quint(tail, f"    bind(e, kind, inst),\n  }}{behind}\n}}")
+                self.refused(f"{QUINT}: step goes on behind its `any {{ ... }}` or its block")
+        self.sandbox()
+        self.enroll_quint()
+        self.edit_quint(opening, "  action step = {\n    any {\n")
+        self.edit_quint(tail, "    bind(e, kind, inst),\n  }\n  } or ghost\n}")
+        self.refused(f"{QUINT}: step goes on behind its `any {{ ... }}` or its block")
+
+    def test_quint_step_the_check_cannot_read(self):
+        """The block that never closes ends the file inside it: the module's closing brace would close it."""
+        opening, tail = "  action step = any {\n", "    bind(e, kind, inst),\n  }\n}"
+        for reason, *edits in (
+            ("the model defines 0 actions named step, and the check reads one",
+             (opening, "  action stepped = any {\n")),
+            ("the model defines 2 actions named step, and the check reads one",
+             (tail, tail + "\nmodule again {\n  action step = any { deliver }\n}")),
+            ("step is no `any { ... }`, alone or behind the nondet bindings of one block",
+             (opening, "  action step = all {\n")),
+            ("step is no `any { ... }`, alone or behind the nondet bindings of one block",
+             (opening, "  action step = {\n    deliver\n    any {\n")),
+            ("the choices of step never close", (tail, "    bind(e, kind, inst),\n")),
+            ("the block of step never closes",
+             (opening, "  action step = {\n    any {\n"), (tail, "    bind(e, kind, inst),\n  }\n")),
+            ("the block of step holds more than nondet bindings and one `any { ... }`",
+             (opening, "  action step = {\n    any { deliver }\n    any {\n")),
+        ):
+            with self.subTest(reason=reason):
+                self.sandbox()
+                self.enroll_quint()
+                for old, new in edits:
+                    self.edit_quint(old, new)
+                self.refused(f"{QUINT}: {reason}")
+
+    def test_registry_of_tla_models_alone_loads_no_quint_runner(self):
+        self.write_registry(self.without_quint())
+        (self.root / "quint").mkdir(exist_ok=True)
+        (self.root / "quint/check.py").write_text("def cases(:\n")
+        self.passes()
+
+    def test_quint_fails_closed(self):
+        def planted(header, error):
+            self.edit("quint/check.py", f"def {header}", f"def {header}    raise {error}\n")
+
+        cases = (
+            (lambda: (self.root / QUINT).write_bytes(b"\xff\xfe"), f"{QUINT} cannot be read"),
+            (lambda: (self.root / QUINT).unlink(), f"{QUINT} cannot be read"),
+            (lambda: (self.root / "quint/check.py").write_text("def cases(:\n"), "quint/check.py cannot be loaded"),
+            (lambda: (self.root / "quint/check.py").unlink(), "quint/check.py cannot be loaded"),
+            (lambda: (self.root / "quint/endbind_check.py").unlink(), "quint/check.py cannot be loaded"),
+            (lambda: planted("cases():\n", "RuntimeError('planted')"),
+             "quint/check.py cannot list its replay cases: planted"),
+            (lambda: planted("cases():\n", "SystemExit(0)"), "quint/check.py cannot list its replay cases: 0"),
+            (lambda: planted("replay_traces(case):\n", "RuntimeError('planted')"),
+             "quint/check.py cannot list its replay cases: planted"),
+            (lambda: self.edit("quint/check.py", '"endbind", endbind_fixtures.fixtures()', '"endbind", 5'),
+             "quint/check.py cannot list its replay cases: 'int' object has no attribute 'values'"),
+            (lambda: planted("verify_fixtures(directory, source, key, declared):\n", "RuntimeError('planted')"),
+             f"the fixture check of quint/check.py stops on {TRACES}: planted"),
+            (lambda: planted("verify_fixtures(directory, source, key, declared):\n", "SystemExit(0)"),
+             f"the fixture check of quint/check.py stops on {TRACES}: 0"),
+            (lambda: self.change_trace(lambda state: state.pop("mbt::actionTaken")), "a trace without its action"),
+            (lambda: self.change_trace(lambda state: state.update({"mbt::actionTaken": ["deliver"]})),
+             "a trace with a list for its action"),
+        )
+        for plant, refusal in cases:
+            with self.subTest(refusal=refusal):
+                self.sandbox()
+                self.enroll_quint()
+                trace = plant()
+                if isinstance(trace, str):
+                    refusal = f"{trace} cannot be read as a trace of {QUINT}: "
+                code, lines = self.run_check()
+                self.assertEqual((code, len(lines)), (2, 1), lines)
+                self.assertTrue(lines[0].startswith(refusal), lines[0])
 
     def test_new_next_disjunct_without_a_row(self):
         self.edit(MODEL, "    \\/ Done\n\nSpec ==", "    \\/ Done \\/ Fresh\n\nSpec ==")
@@ -208,21 +508,32 @@ class ModelLinks(unittest.TestCase):
         self.change_row("Done", lambda data, row: data["rows"].append({**row, "kind": "no-such-kind", "name": "c"}))
         self.refused(f"{MODEL} no-such-kind c: {MODEL} does not enroll no-such-kind rows")
 
-    def test_model_outside_tla(self):
+    def test_model_outside_its_family_directory(self):
+        """A model is enrolled as `tla/<file>` or `quint/<file>.qnt` inside the tree: a symbolic link that leaves
+        the tree, another directory, another spelling of the path and a Quint name without `.qnt` are refused."""
+        def refusal(model):
+            return (f"{model}: an enrolled model must be named tla/<file> or quint/<file>.qnt and lie in that "
+                    "directory of the tree, where its runner reads its models")
+
         outside = Path(tempfile.mkdtemp(prefix="model-links-outside-"))
         self.addCleanup(shutil.rmtree, outside)
         (outside / "Lifecycle.tla").write_text((self.root / MODEL).read_text())
         (self.root / MODEL).unlink()
         (self.root / MODEL).symlink_to(outside / "Lifecycle.tla")
-        self.refused(f"{MODEL}: an enrolled model must be named tla/<file> and lie in tla/ of the tree, where "
-                     "tla/check.py reads its models")
-        for model in ("docs/X.tla", "./tla/Lifecycle.tla", "tla//Lifecycle.tla", "tla/../tla/Lifecycle.tla"):
+        self.refused(refusal(MODEL))
+        self.sandbox()
+        self.enroll_quint()
+        (self.root / QUINT).rename(outside / "endbind.qnt")
+        (self.root / QUINT).symlink_to(outside / "endbind.qnt")
+        self.refused(refusal(QUINT))
+        for model in ("docs/X.tla", "./tla/Lifecycle.tla", "tla//Lifecycle.tla", "tla/../tla/Lifecycle.tla",
+                      "docs/endbind.qnt", "./quint/endbind.qnt", "quint//endbind.qnt", "quint/../quint/endbind.qnt",
+                      "quint/sub/endbind.qnt", "quint/endbind.qnt.txt", "tla/../quint/endbind.qnt"):
             with self.subTest(model=model):
                 self.sandbox()
                 self.change_row("Done", lambda data, row, model=model: data["models"].append(
                     {"path": model, "kinds": ["action"]}))
-                self.refused(f"{model}: an enrolled model must be named tla/<file> and lie in tla/ of the tree, where "
-                             "tla/check.py reads its models")
+                self.refused(refusal(model))
 
     def test_runner_coverage_that_omits_an_action(self):
         self.edit("tla/check.py", '"CSend", "CNicReturn",', '"CSend",')

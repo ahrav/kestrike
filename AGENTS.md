@@ -166,9 +166,12 @@ next. List every behavior change, including small ones.
   each of them on the pushed tips that need it; no CI job runs them. See
   [the pre-push checks](docs/agents/ci.md#pre-push-checks).
 - Before pushing a change to `verification/models/links.json`, a model it
-  enrolls, a file one of its rows names, `tla/check.py`,
+  enrolls, a file one of its rows names, `tla/check.py`, `quint/check.py`,
   `scripts/judge-verus.py`, `scripts/judge-rc11.py`, `scripts/model-links.py`
   or `scripts/test-model-links.py`, run `python3 scripts/model-links.py check`.
+  Where the registry enrolls a model under `quint/`, run it too before pushing
+  a change to a file under `quint/` or to a model trace (`*.itf.json`): the
+  check holds the model's `step` to the traces the Quint runner declares for it.
   After a change to a script in that list, also run
   `python3 scripts/test-model-links.py`. The pre-push hook runs both on the
   pushed commits; in a clone without the hook, run them yourself. When the
