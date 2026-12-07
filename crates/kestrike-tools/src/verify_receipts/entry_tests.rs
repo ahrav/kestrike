@@ -20,11 +20,21 @@ fn a_base_with_another_command_is_an_argument_error() {
 #[test]
 fn admit_receipt_credit_and_aggregate_are_invalid_gate_commands() {
     for word in ["admit", "receipt", "credit", "aggregate"] {
-        let (code, _, err) = execute(&[word], Some(b"{}"));
-        assert_eq!(code, 2);
-        assert!(err.ends_with(&format!(
-            "error: argument command: invalid choice: '{word}' (choose from 'gate')\n"
-        )));
+        for line in [
+            &[word][..],
+            &["--event", "push", word],
+            &["--read-only", word, "--help"],
+            &["--event", "push", "--", word],
+        ] {
+            let (code, out, err) = execute(line, Some(b"{}"));
+            assert_eq!((code, out.as_str()), (2, ""), "{line:?}");
+            assert!(
+                err.ends_with(&format!(
+                    "error: argument command: invalid choice: '{word}' (choose from 'gate')\n"
+                )),
+                "{err}"
+            );
+        }
     }
 }
 
@@ -134,15 +144,95 @@ fn a_deep_constant_counts_only_as_a_complete_value_at_the_reader_position() {
 fn the_nesting_limit_precedes_a_later_reservation() {
     let tail = format!("\"{}\"", "a".repeat(1 << 20));
     for (depth, diagnostic) in [
-        (993, "more bytes do not fit in memory"),
+        (993, "1048576 more bytes do not fit in memory"),
         (994, "nesting reaches 994 at byte 993"),
     ] {
         let raw = format!("{}{tail}{}", "[".repeat(depth), "]".repeat(depth));
-        let (code, out, err) = limited(256 << 10, || {
+        let (code, out, err) = limited(512 << 10, || {
             execute(&["gate", "--event", "push"], Some(raw.as_bytes()))
         });
         assert_eq!((code, out), (1, String::new()));
         assert!(err.contains(diagnostic), "{err}");
+    }
+}
+
+#[test]
+fn validation_precedes_the_depth_refusal() {
+    for mut bytes in [
+        "[".repeat(994).into_bytes(),
+        ("[".repeat(993) + "NaN").into_bytes(),
+    ] {
+        let at = bytes.len();
+        bytes.push(0xff);
+        let (code, out, err) = execute(&["gate", "--event", "push"], Some(&bytes));
+        assert_eq!((code, err.as_str()), (2, ""));
+        assert!(out.contains(&format!(
+            "UnicodeDecodeError: invalid utf-8 sequence of 1 bytes from index {at}"
+        )));
+    }
+    for (raw, why) in [
+        (
+            format!("{}-1{}", "[".repeat(993), "]".repeat(993)),
+            "AttributeError: 'list' object has no attribute 'items'",
+        ),
+        (
+            "[".repeat(992) + "{[",
+            "JSONDecodeError: expected a key at byte 993",
+        ),
+    ] {
+        let (code, out, err) = execute(&["gate", "--event", "push"], Some(raw.as_bytes()));
+        assert_eq!((code, err.as_str()), (2, ""));
+        assert!(out.contains(why), "{out}");
+    }
+    let raw = format!("[\"{}\",{}", "a".repeat(1 << 20), "[".repeat(993));
+    let (code, out, err) = limited(512 << 10, || {
+        execute(&["gate", "--event", "push"], Some(raw.as_bytes()))
+    });
+    assert_eq!((code, out.as_str()), (1, ""));
+    assert!(
+        err.contains("1048576 more bytes do not fit in memory"),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_forbidden_constant_precedes_growing_its_parent() {
+    use crate::json::{Text, Value};
+    let count = 16384;
+    for (prefix, limit) in [
+        (
+            "[".repeat(993) + &"0,".repeat(count),
+            count * size_of::<Value>(),
+        ),
+        (
+            format!(
+                "{}{{{}\"next\":",
+                "[".repeat(992),
+                (0..count)
+                    .map(|n| format!("\"{n}\":0,"))
+                    .collect::<String>()
+            ),
+            2 * count * size_of::<(Text, Value)>() - 1,
+        ),
+    ] {
+        for token in ["0", "NaN", "Infinity", "-Infinity"] {
+            let raw = format!("{prefix}{token}");
+            let (code, out, err) = limited(limit, || {
+                execute(&["gate", "--event", "push"], Some(raw.as_bytes()))
+            });
+            assert_eq!((code, out.as_str()), (1, ""));
+            if token == "0" {
+                assert!(err.contains("more bytes do not fit in memory"), "{err}");
+            } else {
+                assert_eq!(
+                    err,
+                    format!(
+                        "verify-receipts: nesting reaches 994 at byte {}\n",
+                        prefix.len()
+                    )
+                );
+            }
+        }
     }
 }
 

@@ -3,10 +3,10 @@
 
 use std::fmt::{Display, Write as _};
 
+use crate::json::{self, Object, Text, Value};
+
 pub(super) const TOOL: &str = "verify-receipts";
 const CRASH: u8 = 2;
-
-use crate::json::{self, Object, Text, Value};
 
 pub(super) struct Output {
     pub code: u8,

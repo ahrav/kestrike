@@ -47,6 +47,8 @@ const OPTIONS: &[Opt] = &[
     value(&["--base"]),
 ];
 
+/// Finding the command before a later refusal can take one parse per argument.
+/// Classifying each growing prefix costs quadratic work in the supplied argument count.
 pub(super) fn parse(args: &[OsString]) -> Parsed<Values> {
     let reader = Reader::new(TOOL, USAGE, HELP, Prefixes::Select, OPTIONS);
     for arg in args {

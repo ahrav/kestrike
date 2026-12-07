@@ -1,4 +1,5 @@
-//! A second top-level definition makes the table comparison ambiguous.
+//! A policy table has one top-level literal. Unclassified module statements that mention
+//! the name make its binding ambiguous; function and class bodies have local scope.
 
 use super::policy::{ADVISORY_JOBS, EVENT_HEAVY, FAST_JOBS, HEAVY_JOBS, PENDING_JOBS};
 use crate::json::{self, Object, Value};
@@ -7,6 +8,8 @@ const SOURCE: &str = include_str!("../../../../scripts/verify-receipts.py");
 const PAIR: &str =
     "scripts/verify-receipts.py and crates/kestrike-tools/src/verify_receipts/policy.rs";
 
+/// Masked offsets index the original source. A literal retains a nonblank first byte
+/// so a leading string still establishes the indentation of its statement.
 fn masked(src: &str) -> Option<String> {
     let bytes = src.as_bytes();
     let mut mask = bytes.to_vec();
@@ -51,8 +54,32 @@ fn outer(c: char, depth: &mut usize) -> bool {
     false
 }
 
+fn simple_read(tokens: &[&str], name: &str) -> bool {
+    if tokens.iter().filter(|&&t| t == name).count() != 1 {
+        return false;
+    }
+    let head = tokens.split(|&t| t == ":").next().unwrap_or_default();
+    match head {
+        ["if", read]
+        | ["if", read, "==", _]
+        | ["for", _, "in", read]
+        | ["def", _, "(", _, "=", read, ")"] => *read == name,
+        [_, "(", keyword, "=", _, ")"] => *keyword == name,
+        [_, "[", index, "]", "=", _] => *index == name,
+        _ => false,
+    }
+}
+
+/// Only an unindented assignment supplies literal bytes. Grouped lines form one statement;
+/// a global declaration makes a local body's writes relevant to the module binding.
 fn definition<'a>(src: &'a str, name: &str) -> Option<&'a str> {
+    use std::sync::LazyLock;
+    static TOKENS: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"[a-zA-Z0-9_]+|==|[^\s]").unwrap());
     let mask = masked(src)?;
+    if !mask.is_ascii() {
+        return None;
+    }
     let (mut offset, mut depth, mut local, mut rhs) = (0, 0, None, None);
     let mut continuation = false;
     for line in mask.split_inclusive(|c| {
@@ -66,81 +93,48 @@ fn definition<'a>(src: &'a str, name: &str) -> Option<&'a str> {
         if stmt.is_empty() {
             continue;
         }
-        let indent = line[..line.len() - stmt.len()]
-            .bytes()
-            .fold(0, |n, c| if c == b'\t' { n + 8 - n % 8 } else { n + 1 });
-        if stmt.split([';', ':']).any(|part| {
-            let mut words = part
-                .trim()
-                .split(|c: char| !unicode_ident::is_xid_continue(c))
-                .filter(|s| !s.is_empty());
-            words.next() == Some("global") && words.any(|word| word == name)
-        }) {
+        let indent = line.len() - stmt.len();
+        if line[..indent].contains('\t') {
+            return None;
+        }
+        let tokens: Vec<_> = TOKENS.find_iter(stmt).map(|m| m.as_str()).collect();
+        let mentions = tokens.contains(&name);
+        if mentions && tokens.contains(&"global") {
             return None;
         }
         if local.is_some_and(|n| indent > n) {
             continue;
         }
-        let mut words = stmt.split_whitespace();
-        local = match words.next() {
-            Some("def" | "class") => Some(indent),
-            Some("async") if words.next() == Some("def") => Some(indent),
-            _ => None,
-        };
-        if local.is_some() {
+        local = matches!(
+            tokens.as_slice(),
+            ["def" | "class", ..] | ["async", "def", ..]
+        )
+        .then_some(indent);
+        if !mentions || simple_read(&tokens, name) {
             continue;
         }
-        let mut suite = matches!(
-            stmt.split(|c: char| !unicode_ident::is_xid_continue(c))
-                .next(),
-            Some(
-                "if" | "elif"
-                    | "else"
-                    | "while"
-                    | "for"
-                    | "try"
-                    | "except"
-                    | "finally"
-                    | "with"
-                    | "match"
-                    | "case"
-            )
-        );
-        let (mut target, mut grouped) = (0, 0);
-        for (at, c) in line.char_indices() {
-            if !outer(c, &mut grouped) {
-                continue;
-            }
-            if c == ';' || (suite && c == ':' && !line[at + 1..].starts_with('=')) {
-                target = at + 1;
-                suite = false;
-            }
-            if c != '='
-                || line[at + 1..].starts_with('=')
-                || line[..at].ends_with(['!', '='])
-                || (line[..at].ends_with(['<', '>'])
-                    && !(line[..at].ends_with("<<") || line[..at].ends_with(">>")))
-            {
-                continue;
-            }
-            let left = &line[target..at];
-            if left
-                .split(|c: char| !unicode_ident::is_xid_continue(c))
-                .any(|word| word == name)
-            {
-                if rhs.is_some() || target != 0 || left.trim_end() != name {
-                    return None;
-                }
-                rhs = Some(src[start + at + 1..].trim_start_matches([' ', '\t']));
-            }
-            target = at + 1;
+        let left = line.strip_prefix(name)?.trim_start_matches(' ');
+        let value = left.strip_prefix('=')?;
+        if rhs.is_some() {
+            return None;
         }
+        rhs = Some(src[start + line.len() - value.len()..].trim_start_matches([' ', '\t']));
     }
     rhs
 }
 
+fn trivia(mut src: &str) -> &str {
+    loop {
+        src = src.trim_start();
+        if !src.starts_with('#') {
+            return src;
+        }
+        src = src.split_once('\n').map_or("", |(_, tail)| tail);
+    }
+}
+
 fn take(src: &mut &str, token: char) -> bool {
-    if let Some(rest) = src.trim_start().strip_prefix(token) {
+    if let Some(rest) = trivia(src).strip_prefix(token) {
         *src = rest;
         true
     } else {
@@ -148,7 +142,7 @@ fn take(src: &mut &str, token: char) -> bool {
     }
 }
 fn literal_text(src: &mut &str) -> Option<String> {
-    let text = src.trim_start();
+    let text = trivia(src);
     let quote = text.chars().next().filter(|c| "\"'".contains(*c))?;
     let (s, rest) = text[1..].split_once(quote)?;
     if s.contains(['\\', '\n', '\r']) {
@@ -173,10 +167,10 @@ fn literal(mut src: &str) -> Option<Value> {
             if fields.get(&key).is_some() || !take(&mut src, ':') {
                 return None;
             }
-            let value = if let Some(rest) = src.trim_start().strip_prefix("True") {
+            let value = if let Some(rest) = trivia(src).strip_prefix("True") {
                 src = rest;
                 Value::Bool(true)
-            } else if let Some(rest) = src.trim_start().strip_prefix("False") {
+            } else if let Some(rest) = trivia(src).strip_prefix("False") {
                 src = rest;
                 Value::Bool(false)
             } else {
@@ -249,8 +243,39 @@ fn absent_redefined_and_computed_tables_name_both_sources() {
     )
     .unwrap();
     compare("JOBS = ('x',)\nif JOBS: enabled = True", "JOBS", &expected).unwrap();
+    for read in [
+        "for job in JOBS: pass",
+        "seen[JOBS] = True",
+        "def f(a=JOBS): pass",
+        "async def local():\n    JOBS = ()",
+    ] {
+        compare(&format!("JOBS = ('x',)\n{read}"), "JOBS", &expected).unwrap();
+    }
+    compare("JOBS = (# comment\n'x', # end\n)", "JOBS", &expected).unwrap();
+    compare(
+        "JOBS = {# key\n'x#y': # value\nTrue, # next key\n'z':False}",
+        "JOBS",
+        &json::parse(r#"{"x#y":true,"z":false}"#).unwrap(),
+    )
+    .unwrap();
     for src in [
         "",
+        "JOBS = ('x',)\n(JOBS := ())",
+        "JOBS = ('x',)\nfor JOBS in ((),): pass",
+        "JOBS = ('x',)\nwith f() as JOBS: pass",
+        "JOBS = ('x',)\nimport os as JOBS",
+        "JOBS = ('x',)\nfrom m import JOBS",
+        "JOBS = ('x',)\ndef JOBS(): pass",
+        "JOBS = ('x',)\nclass JOBS: pass",
+        "JOBS = ('x',)\ndef f(a=(JOBS := ())): pass",
+        "JOBS = ('x',)\ndel JOBS",
+        "JOBS = ('x',)\nif flag: JOBS = ()",
+        "JOBS = ('x',)\nJOBS.update({})",
+        "JOBS = ('x',)\nＪOBS = ()",
+        "JOBS = ('x',)\ndef f():\n    global ＪOBS",
+        "JOBS = ('x',)\ndef f(): pass\n'x'; JOBS = ()",
+        "JOBS = ('x',)\nif True:\n\tJOBS = ()",
+        "flag = \\\nJOBS = ('x',)",
         "JOBS = ('x',)\nflag=0; JOBS = ()",
         "JOBS = ('x',)\nflag = JOBS = ()",
         "JOBS = ('x',)\n(\nJOBS\n) = ()",

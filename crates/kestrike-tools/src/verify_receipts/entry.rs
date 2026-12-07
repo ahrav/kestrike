@@ -3,6 +3,9 @@
 use std::ffi::OsString;
 use std::io::{self, Write};
 
+use super::{arguments, gate, report::Output};
+use crate::args::Parsed;
+
 const STREAM_FAILED: u8 = 120;
 
 fn deliver(stream: &mut dyn Write, bytes: &[u8]) -> io::Result<()> {
@@ -12,9 +15,6 @@ fn deliver(stream: &mut dyn Write, bytes: &[u8]) -> io::Result<()> {
     stream.write_all(bytes)?;
     stream.flush()
 }
-
-use super::{arguments, gate, report::Output};
-use crate::args::Parsed;
 
 /// Stdout takes the help or JSON document; stderr takes usage errors and refusal reasons.
 /// Help and admission return 0. A refusal returns 1. A container result for a policy job,

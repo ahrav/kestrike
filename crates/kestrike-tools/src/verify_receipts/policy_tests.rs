@@ -1,6 +1,6 @@
 //! The tests vary one lane at a time while all other lanes retain results that the event policy accepts.
 
-use super::test_support::{ascii_or_utf8, event_jobs, execute, field};
+use super::test_support::{ascii_or_utf8, event_jobs, execute, field, items, object};
 use crate::json::{self, Object, Value};
 
 const EVENTS: [(&str, &str); 4] = [
@@ -33,13 +33,24 @@ fn lane(
     } else {
         jobs.remove(name).unwrap();
     }
+    let observed = jobs.get(name).map(|v| match v {
+        Value::Object(o) => o.get("result").cloned().unwrap_or(Value::Null),
+        _ => Value::Null,
+    });
     let (code, out, err) = verdict(event, action, jobs);
-    if pass {
-        let doc = json::parse(&out).unwrap();
-        assert_eq!(field(&doc, "credited"), &Value::Bool(true));
-        for (key, repr) in [("actual", actual), ("expected", expected)] {
-            assert_eq!(crate::python::repr(field(field(&doc, key), name)), repr);
-        }
+    let doc = json::parse(&out).unwrap();
+    assert_eq!(field(&doc, "credited"), &Value::Bool(pass));
+    assert_eq!(object(field(&doc, "actual")).get(name), observed.as_ref());
+    let wanted = expected
+        .strip_prefix('\'')
+        .and_then(|s| s.strip_suffix('\''))
+        .map(|s| Value::String(s.into()));
+    assert_eq!(object(field(&doc, "expected")).get(name), wanted.as_ref());
+    if !pass {
+        let [row] = items(field(&doc, "refusals")) else {
+            panic!("one refused lane")
+        };
+        assert_eq!(field(row, "record"), &Value::String(name.into()));
     }
     assert_eq!(
         code,

@@ -11,6 +11,25 @@ fn byte(v: &Value) -> u8 {
     n.to_string().parse().unwrap()
 }
 
+fn observation(v: &Value) -> Option<(u8, &str, &str)> {
+    let obj = object(v);
+    Some((
+        byte(obj.get("code")?),
+        ascii_or_utf8(obj.get("stdout")?),
+        ascii_or_utf8(obj.get("stderr")?),
+    ))
+}
+
+#[test]
+fn an_observation_requires_both_streams_and_ignores_member_order() {
+    let parse = |s| crate::json::parse(s).unwrap();
+    let complete = parse(r#"{"code":1,"stdout":"out","stderr":"err"}"#);
+    let reordered = parse(r#"{"stderr":"err","code":1,"stdout":"out"}"#);
+    assert_eq!(observation(&complete), Some((1, "out", "err")));
+    assert_eq!(observation(&complete), observation(&reordered));
+    assert_eq!(observation(&parse(r#"{"code":1,"stdout":"out"}"#)), None);
+}
+
 #[test]
 fn every_recorded_command_has_its_exit_and_streams() {
     let mut names = BTreeSet::new();
@@ -24,33 +43,26 @@ fn every_recorded_command_has_its_exit_and_streams() {
             text => Some(ascii_or_utf8(text).as_bytes().to_vec()),
         };
         let (code, out, err) = execute(&words, raw.as_deref());
-        let reference = field(r, "script");
+        let reference = observation(field(r, "script")).expect("incomplete script observation");
         let expected = match (object(r).get("difference"), object(r).get("tool")) {
             (None, None) => reference,
             (Some(reason), Some(tool)) => {
                 assert!(!ascii_or_utf8(reason).is_empty(), "{name}");
+                let tool = observation(tool).expect("incomplete tool observation");
                 assert_ne!(tool, reference, "{name}");
                 assert!(
-                    byte(field(reference, "code")) == 0 || byte(field(tool, "code")) != 0,
+                    reference.0 == 0 || tool.0 != 0,
                     "{name} changes a refusal to a pass"
                 );
                 tool
             }
             _ => panic!("incomplete difference in {name}"),
         };
-        assert_eq!(code, byte(field(expected, "code")), "{name}");
-        assert_eq!(
-            out,
-            ascii_or_utf8(field(expected, "stdout")),
-            "{name}: stdout"
-        );
-        assert_eq!(
-            err,
-            ascii_or_utf8(field(expected, "stderr")),
-            "{name}: stderr"
-        );
+        assert_eq!(code, expected.0, "{name}");
+        assert_eq!(out, expected.1, "{name}: stdout");
+        assert_eq!(err, expected.2, "{name}: stderr");
     }
-    assert_eq!(names.len(), 106);
+    assert_eq!(names.len(), 133);
 }
 
 #[test]
