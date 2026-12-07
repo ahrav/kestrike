@@ -909,18 +909,14 @@ fn awaited_ends_on_a_confirmed_ready_record_of_another_digest_than_start_s_snaps
         live: vec![unit_name(&base, 1)],
         ..Fake::default()
     };
+    let wait = |units: &mut Fake| awaited((dir, &base, 1), SNAPSHOT, units, (&mut clock(), 3));
     let other = "cd".repeat(32);
     publish(dir, "ready", 1, &ready_record(&base, 1, &other));
     let loaded = "KESTRIKE_CELL_WORKLOAD: the owner of start 1 loaded another workload";
     for open in [Opened::Warm, Opened::Cold, Opened::Refused] {
         publish(dir, "open", 1, &open_record(&base, 1, &record(open)));
         for (mut units, unit) in [(live(), "a live unit"), (Fake::default(), "an ended unit")] {
-            let waited = awaited(
-                (dir, &base, 1),
-                SNAPSHOT,
-                &mut units,
-                (&mut clock(), u64::MAX),
-            );
+            let waited = wait(&mut units);
             assert_eq!(waited, Err(loaded.to_owned()), "{open:?}: {unit}");
             assert!(units.stopped.is_empty(), "{unit}: the wait stops no unit");
         }
@@ -937,12 +933,7 @@ fn awaited_ends_on_a_confirmed_ready_record_of_another_digest_than_start_s_snaps
     publish(dir, "open", 1, &warm);
     publish(dir, "ready", 1, &ready_record(&base, 1, SNAPSHOT));
     for (mut units, unit) in [(live(), "a live unit"), (Fake::default(), "an ended unit")] {
-        let waited = awaited(
-            (dir, &base, 1),
-            SNAPSHOT,
-            &mut units,
-            (&mut clock(), u64::MAX),
-        );
+        let waited = wait(&mut units);
         assert_eq!(
             waited,
             Ok(Some((
