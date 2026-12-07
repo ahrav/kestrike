@@ -17,11 +17,16 @@ use std::iter;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use kestrike_tools::gameday::{FILE_LIMIT, FleetBounds, decode};
 use kestrike_tools::json::{Object, Text, Value, text};
+
+use crate::restart::{Start, started_again};
+use crate::scratch_support::prepared;
 
 /// The run's start on the wall clock, the first reading of the cases' clock.
 pub(crate) const START: f64 = 104.0;
@@ -594,6 +599,76 @@ impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+/// `CANDIDATE` names the environment variable that gives the child process its start directory.
+const CANDIDATE: &str = "KESTRIKE_TOOLS_HOST_STOP_CANDIDATE";
+
+const CANDIDATES: &str = "cargo_s_directory_is_prepared_only_behind_a_skipped_temporary_directory";
+
+/// The parent part of the candidate case prints this line once both children have passed.
+const BOTH: &str = "both candidate children passed";
+
+/// Each child calls `Scratch::new` with an uninitialized process-local cache, so the search uses
+/// that child's `TMPDIR`. In the child `serving`, `TMPDIR` names a subdirectory of the parent's
+/// scratch directory, on the file system that accepted `O_DIRECT`. In the child `skipped` it names
+/// the test executable, a regular file: that child checks that the search reaches `scratch_root()`
+/// even if `Scratch::new` panics. The start directory's name tells each child its arm, which the
+/// child compares with the `TMPDIR` it got.
+#[test]
+fn cargo_s_directory_is_prepared_only_behind_a_skipped_temporary_directory() {
+    if let Some(place) = started_again(CANDIDATE) {
+        let first = std::env::temp_dir();
+        let serving = place.ends_with("serving");
+        assert_eq!(first.is_dir(), serving, "TMPDIR {first:?} in {place:?}");
+        let made =
+            std::panic::catch_unwind(|| Scratch::new("candidate").0.parent().map(PathBuf::from));
+        if serving {
+            let resolved = first.canonicalize().expect("the directory resolves");
+            assert_eq!(made.ok().flatten(), Some(resolved));
+            assert!(
+                !prepared(),
+                "Cargo's directory was prepared while {first:?} served"
+            );
+        } else {
+            assert!(
+                prepared(),
+                "the search reached Cargo's directory behind {first:?}"
+            );
+        }
+        return;
+    }
+    let scratch = Scratch::new("candidates");
+    let serving = scratch.0.join("serving");
+    fs::create_dir(&serving).expect("the directory is made");
+    let executable = std::env::current_exe().expect("the test executable");
+    for (arm, first) in [("serving", &serving), ("skipped", &executable)] {
+        let mut command = Command::new(&executable);
+        let id = crate::case_id(module_path!(), CANDIDATES);
+        command
+            .args(["--exact", &id, "--nocapture", "--test-threads", "1"])
+            .env("TMPDIR", first);
+        let start = Start::named(&mut command, CANDIDATE, arm);
+        let output = crate::restart::bounded(command, Duration::from_secs(300));
+        assert!(
+            output.status.success() && start.taken(),
+            "TMPDIR {first:?}: {output:?}"
+        );
+    }
+    println!("{BOTH}");
+}
+
+/// The directory [`CANDIDATE`] names holds no token here, so the started process runs the parent
+/// part, which alone prints [`BOTH`], and leaves that directory empty.
+#[test]
+fn the_candidate_variable_over_a_directory_without_a_token_still_starts_both_children() {
+    let case = crate::case_id(module_path!(), CANDIDATES);
+    let ran = crate::restart::without_token(&case, &[CANDIDATE]);
+    assert!(
+        ran.passed().lines().any(|line| line.ends_with(BOTH)),
+        "{}",
+        ran.shown
+    );
 }
 
 /// Rewrites the lines of the snapshot file `path` with `change` applied to their values.

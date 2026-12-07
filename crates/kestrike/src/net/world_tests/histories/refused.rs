@@ -71,11 +71,11 @@ use super::super::{OWNER, WAIT_US};
 use super::*;
 
 /// The rule both histories judge.
-const ADMITTED: &str = "a settled GET's row held an admitted request";
+pub(super) const ADMITTED: &str = "a settled GET's row held an admitted request";
 
 /// An unset `slot.watermark` or one below the refused GET's generation marks its wire identity as
 /// unsettled.
-const UNSETTLED: &str = "a refused GET's wire identity stayed unsettled";
+pub(super) const UNSETTLED: &str = "a refused GET's wire identity stayed unsettled";
 
 const HELD: &str = "reads held";
 const DELAYED: &str = "a GET past the share issued, its refusal and START delayed";
@@ -86,7 +86,7 @@ const RETIRED: &str = "the client retired the settled request";
 const REPLAYED: &str = "the owner replayed the refusal after the share had room";
 const RESENT: &str = "the client retransmitted before the refusal reached it";
 const ONCE: &str = "the refusal reached the client before any retransmission";
-const UNBOUND: &str = "the settled GET's slot binds no request";
+pub(super) const UNBOUND: &str = "the settled GET's slot binds no request";
 
 /// The client that reads, and its link.
 const READER: usize = 1;
@@ -243,12 +243,12 @@ fn third_refused_promptly(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     third_refused(world, now, false)
 }
 
-fn quiet(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
+pub(super) fn quiet(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
     now > world.history.deadline
 }
 
 /// The owner's record of one wire slot.
-type Slot = WireSlot<served::Outcome>;
+pub(super) type Slot = WireSlot<served::Outcome>;
 
 /// Returns the refused GET's wire identity and owner slot. The history must name the request, and the
 /// client must have retired it.
@@ -274,7 +274,12 @@ fn settled_slot(world: &mut Mixed<'_, '_, '_>) -> Option<(RequestId, Slot)> {
 /// The judgment: `slot`, the owner's wire slot of the refused identity `wire`, binds no request at the
 /// refused generation, and its watermark has reached that generation. With `resent`, the `REPLAYED`
 /// premise requires the count of ERROR captures delayed by `ERROR_TURNS` to exceed its `ROOM` baseline.
-fn judge_row(world: &mut Mixed<'_, '_, '_>, wire: RequestId, slot: &Slot, resent: bool) -> u64 {
+pub(super) fn judge_row(
+    world: &mut Mixed<'_, '_, '_>,
+    wire: RequestId,
+    slot: &Slot,
+    resent: bool,
+) -> u64 {
     if slot.watermark == Some(wire.generation()) && slot.active.is_some() {
         return fail(world, Obligation::Resources, ADMITTED);
     }
