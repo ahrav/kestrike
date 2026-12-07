@@ -149,7 +149,10 @@ lower-case, upper-case or integer attribute or a name reference that the caller'
 them changes no value the block stores, and a read-only one ends the block at that line. With them it removes
 a name reference, and no ordinary variable, from `GIT_NO_REPLACE_OBJECTS`, `KESTRIKE_MEASURE_INSTALL_RUN` and
 the five names it sets as a command's prefix: an assignment or an export through a name reference sets the
-variable it refers to, and the command gets no variable of the name the block wrote. A
+variable it refers to, and the command gets no variable of the name the block wrote. Behind its refusal of
+the names that `git rev-parse --local-env-vars` lists and ahead of its export, it unsets
+`GIT_NO_REPLACE_OBJECTS` as a variable: bash exports no array, and the refusal reads an inherited empty
+array of that name as unset, so the export of that array would reach no Git command. A
 block that ends at a failed command while a staged file of its own stands in `$kind` removes that file as
 it ends.
 
@@ -180,6 +183,7 @@ test -n "$names"
 for name in $names; do
   test -z "${!name+set}" || { printf 'the environment sets %s\n' "$name" >&2; false; }
 done
+unset -v GIT_NO_REPLACE_OBJECTS
 export GIT_NO_REPLACE_OBJECTS=1
 test "$(git rev-parse --show-toplevel)" = "$(pwd -P)"
 case "$(pwd -P)" in *[{}]*) echo "the checkout's path holds a brace" >&2; false ;; esac
@@ -455,6 +459,7 @@ test -n "$names"
 for name in $names; do
   test -z "${!name+set}" || { printf 'the environment sets %s\n' "$name" >&2; false; }
 done
+unset -v GIT_NO_REPLACE_OBJECTS
 export GIT_NO_REPLACE_OBJECTS=1
 test "$(git rev-parse --show-toplevel)" = "$(pwd -P)"
 case "$(pwd -P)" in *[{}]*) echo "the checkout's path holds a brace" >&2; false ;; esac

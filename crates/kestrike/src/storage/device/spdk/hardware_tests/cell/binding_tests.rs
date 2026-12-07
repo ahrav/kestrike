@@ -1210,6 +1210,7 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         "for name in $names; do",
         r#"  test -z "${!name+set}" || { printf 'the environment sets %s\n' "$name" >&2; false; }"#,
         "done",
+        "unset -v GIT_NO_REPLACE_OBJECTS",
         "export GIT_NO_REPLACE_OBJECTS=1",
         r#"test "$(git rev-parse --show-toplevel)" = "$(pwd -P)""#,
         r#"case "$(pwd -P)" in *[{}]*) echo "the checkout's path holds a brace" >&2; false ;; esac"#,
@@ -1461,6 +1462,7 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         ),
         ("for name in $names; do", "for name in; do", key),
         ("export GIT_NO_REPLACE_OBJECTS=1\n", "", key),
+        ("unset -v GIT_NO_REPLACE_OBJECTS\n", "", key),
         (toplevel, "", key),
         ("in *[{}]*) echo", "in *[}]*) echo", key),
         (BUILT, profiled, key),
@@ -3797,6 +3799,14 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
             (ended, output.as_str()),
             (Some(0), "real\n"),
             "{form}, a name reference on GIT_NO_REPLACE_OBJECTS"
+        );
+        let exported = "env | grep -x 'GIT_NO_REPLACE_OBJECTS=1'\n";
+        let arrayed = format!("declare -a GIT_NO_REPLACE_OBJECTS=()\n{script}{exported}");
+        let (ended, output) = ran(&repo, &arrayed, &[]);
+        assert_eq!(
+            (ended, output.as_str()),
+            (Some(0), "real\nGIT_NO_REPLACE_OBJECTS=1\n"),
+            "{form}, an inherited empty array of the name GIT_NO_REPLACE_OBJECTS"
         );
         let split = format!("IFS=$'_\\n'\n{script}");
         let set = [
