@@ -1,5 +1,11 @@
+use std::path::Path;
+
 use crate::classes::{is_digit, is_word};
-use crate::rust_text::{FUNCTION, IGNORE, Lexeme, blank, code, lexemes};
+use crate::install_digest::tests::{Recorded, rows};
+use crate::rust_text::{
+    FUNCTION, IGNORE, Lexeme, Unreadable, blank, code, code_text, lexemes, masked_literals,
+    source_decoded, source_text, utf8_decoded, utf8_text,
+};
 
 use Lexeme::{Char, Comment, String, Unclosed};
 
@@ -216,4 +222,97 @@ fn word_and_digit_classes_are_unicode() {
             && !is_digit('\u{2460}')
             && !is_digit('\u{b2}')
     );
+}
+
+#[test]
+fn code_text_blanks_comments_and_refuses_an_unclosed_one_as_the_script_does() {
+    let rows = rows("code_text");
+    assert!(rows.len() >= 30, "the document holds the comment rows");
+    for row in &rows {
+        let found = code_text(row.text("text"), &row.path("path"));
+        match (row.expected(), found) {
+            (Recorded::Text(value), Ok(text)) => assert_eq!(text, value, "{}", row.name()),
+            (Recorded::Raises { class, words, .. }, Err(refusal)) if class == "Refusal" => {
+                assert_eq!(refusal.to_string(), words, "{}", row.name());
+            }
+            (expected, found) => panic!("{}: {expected:?} against {found:?}", row.name()),
+        }
+    }
+}
+
+/// Where the lexers read a letter assigned after Unicode 13.0 otherwise, the row carries the
+/// function's value and the case asserts that it differs from the script's.
+#[test]
+fn masked_literals_blanks_each_lexeme_behind_its_first_character_as_the_script_does() {
+    let rows = rows("masked_literals");
+    assert!(rows.len() >= 10, "the document holds the masking rows");
+    for row in &rows {
+        let found = masked_literals(row.text("text"));
+        let (Recorded::Text(expected), Recorded::Text(script)) = (row.expected(), row.script())
+        else {
+            panic!("{}: the masking returns a text", row.name());
+        };
+        assert_eq!(found, expected, "{}", row.name());
+        assert_eq!(found == script, row.differs().is_none(), "{}", row.name());
+    }
+}
+
+/// `reads_as_the_script_reads` passes over the rows `needs_permissions` names where the real user is
+/// root. It checks `read` on each other row of `function`, and `decode` on the bytes of each row that
+/// reads as a text. A refusal of bytes outside UTF-8 agrees through `is not UTF-8: `, and an error of
+/// the operating system carries the script's errno.
+fn reads_as_the_script_reads(
+    function: &str,
+    read: fn(&Path) -> Result<std::string::String, Unreadable>,
+    decode: fn(&Path, Vec<u8>) -> Result<std::string::String, crate::rust_text::NotUtf8>,
+) {
+    let rows = rows(function);
+    assert!(
+        rows.len() >= 15,
+        "the document holds the rows of {function}"
+    );
+    for row in rows.iter().filter(|row| !row.skipped_as_root()) {
+        let tree = row.build();
+        let path = tree.root().join(row.path("path"));
+        let shown = |words: std::string::String| {
+            words.replace(&tree.root().display().to_string(), "<root>")
+        };
+        match (row.expected(), read(&path)) {
+            (Recorded::Text(value), Ok(text)) => {
+                assert_eq!(text, value, "{}", row.name());
+                let bytes = std::fs::read(&path).expect("the file reads");
+                assert_eq!(decode(&path, bytes).ok(), Some(value), "{}", row.name());
+            }
+            (Recorded::Raises { words, .. }, Err(Unreadable::NotUtf8(refusal))) => {
+                let (head, _) = words
+                    .split_once(" is not UTF-8: ")
+                    .expect("the script's sentence");
+                let found = shown(refusal.to_string());
+                assert!(
+                    found.starts_with(&format!("{head} is not UTF-8: ")),
+                    "{}: {found}",
+                    row.name()
+                );
+            }
+            (
+                Recorded::Raises {
+                    errno: Some(errno), ..
+                },
+                Err(Unreadable::Io(error)),
+            ) => {
+                assert_eq!(error.raw_os_error(), Some(errno), "{}: {error}", row.name());
+            }
+            (expected, found) => panic!("{}: {expected:?} against {found:?}", row.name()),
+        }
+    }
+}
+
+#[test]
+fn utf8_text_reads_a_file_whole_and_refuses_bytes_outside_utf8_as_the_script_does() {
+    reads_as_the_script_reads("utf8_text", utf8_text, utf8_decoded);
+}
+
+#[test]
+fn source_text_reads_each_crlf_as_lf_and_keeps_a_lone_cr_as_the_script_does() {
+    reads_as_the_script_reads("source_text", source_text, source_decoded);
 }

@@ -2,6 +2,7 @@
  "harnesses": {
   "crates/kestrike-tools/src/rust_text_tests.rs": [
    "crates/kestrike-tools/src/classes.rs",
+   "crates/kestrike-tools/src/install_digest.rs",
    "crates/kestrike-tools/src/rust_text.rs"
   ],
   "crates/kestrike/src/failover/arbiter_kani.rs": [
