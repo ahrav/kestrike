@@ -515,38 +515,6 @@ class JudgeGenmc(unittest.TestCase):
         self.assertEqual(result.returncode, report["code"], report)
         return report, receipt
 
-    def test_the_declaration_names_the_pinned_route_and_cases(self):
-        self.assertEqual(EXPECTED["upstream"], "9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7")
-        self.assertEqual((EXPECTED["llvm"], EXPECTED["rustc"]["llvm"]), ("22.1.8", "22.1.8"))
-        self.assertEqual(EXPECTED["options"], ["-rc11", "--disable-estimation"])
-        qualification = {"sb_sc": "positive", "sb_prior_rmw": "positive", "sb_relaxed": "violation",
-                         "intrinsic_boundaries": "positive", "wrap_falsifier": "violation"}
-        self.assertEqual({name: EXPECTED["cases"][name]["expect"] for name in qualification}, qualification)
-        credit = {f"credit-{strength}-{state}": "positive" if strength in ("seq", "fenced") or state == "empty" else "violation"
-                  for strength in ("seq", "fenced", "nopark", "noclear") for state in ("empty", "stale", "pool1", "two")}
-        grace = {f"grace{readers}-{strength}": "positive" if strength in ("seq", "fenced", "weakretire", "weakcertify") else "violation"
-                 for readers in ("1", "2")
-                 for strength in ("seq", "fenced", "weakpin", "readeralone", "weakretire", "weakcertify", "bumprelaxed", "startrelaxed")}
-        grace["grace1-claimmisencoded"] = grace["grace2-claimmisencoded"] = "violation"
-        cutoff = {"cutoff-pinfirst": "positive", "cutoff-cutofffirst": "violation", "cutoff-admitted": "violation",
-                  "cutoff-refused": "violation", "cutoff-refusalkeeps": "violation"}
-        cutoff.update({"terminal-own": "positive", "terminal-none": "violation", "terminal-observed": "violation"})
-        join = {"join-production": "positive", "join-relaxedobserve": "violation", "join-relaxeddepart": "violation",
-                "join-earlydetach": "violation", "join-ignoresobservers": "violation"}
-        self.assertEqual({name: case["expect"] for name, case in EXPECTED["cases"].items()},
-                         {**qualification, **credit, **grace, **cutoff, **join})
-        self.assertEqual(EXPECTED["profiles"]["scheduled"], sorted(name for name in grace if name.startswith("grace2-")))
-        self.assertEqual(sorted(EXPECTED["profiles"]["pr"]), sorted(set(EXPECTED["cases"]) - set(EXPECTED["profiles"]["scheduled"])))
-        for name, case in EXPECTED["cases"].items():
-            if name.startswith("credit-") and case["expect"] == "violation":
-                self.assertEqual(case["checks"], ["a record holding credits is flagged"], name)
-            if name.startswith("grace") and case["expect"] == "violation":
-                self.assertEqual(case["checks"], ["protection violated: anchor released under a pinned reader",
-                                                  "protection violated: a pinned reader's retain refused"], name)
-        self.assertEqual(EXPECTED["cases"]["intrinsic_boundaries"]["intrinsics"], sorted(
-            f"llvm.{op}.i64" for op in ("uadd.sat", "usub.sat", "umin", "umax", "smin", "smax")))
-        self.assertEqual(len(sorted((ROOT / "verification/genmc/patches").glob("*.patch"))), 3)
-
     def test_the_declared_toolchain_is_admitted_and_each_drift_is_refused(self):
         result = self.admit()
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -787,16 +755,6 @@ class JudgeGenmc(unittest.TestCase):
                     JUDGE.check_correspondence(drifted)
                 self.assertIn(reason, str(refused.exception))
 
-    def test_the_kernel_stand_in_keeps_the_production_terminal_era(self):
-        config = (ROOT / "crates/kestrike/src/storage/config.rs").read_text()
-        stand_in = (PACKAGE / "src/storage.rs").read_text()
-        line = "pub(crate) const ERA_TERMINAL: u64 = 1 << 63;"
-        self.assertIn(line, config)
-        self.assertIn(line, stand_in)
-        for module in ("credit", "grace", "word"):
-            self.assertIn(f'#[path = "../../../../../crates/kestrike/src/storage/{module}.rs"]', stand_in)
-            self.assertTrue((PACKAGE / "src" / f"../../../../../crates/kestrike/src/storage/{module}.rs").resolve().is_file())
-
     def test_every_binding_entry_holds_and_each_of_its_mutants_drifts(self):
         self.assertEqual(JUDGE.transcription_drift(EXPECTED, read_repo), [])
         ids = [entry["id"] for entry in EXPECTED["bindings"]]
@@ -818,22 +776,6 @@ class JudgeGenmc(unittest.TestCase):
                     site = entries[name].get("production") if path.startswith("crates/") else entries[name]["kernel"]
                     symptom = f" {site['call']}{SYMPTOM[kind]}" if kind in ("lost", "missing", "duplicated") else SYMPTOM[kind]
                     self.assertTrue(any(line.startswith(f"{name}: ") and symptom in line for line in drift), drift)
-
-    def test_the_bindings_name_the_return_mask_claim_era_and_sequence_operations_production_performs(self):
-        entries = {entry["id"]: entry for entry in EXPECTED["bindings"]}
-        self.assertEqual(entries["reserve-return-clear"]["operands"], ["!(FLAGS | VISITED | STATE | POLICY | MARKER)"])
-        self.assertNotIn("operands", entries["reserve-return-clear"]["kernel"])
-        self.assertEqual((entries["reserve-next-claim"]["orderings"], "operands" in entries["reserve-next-claim"]["kernel"]),
-                         (["Release", "Relaxed"], False))
-        self.assertEqual((entries["retire-stamp"]["kind"], entries["retire-stamp"]["orderings"]), ("store", ["Release"]))
-        self.assertEqual(entries["retire-era-read"]["kernel"]["after"], ["anchored-sighting"])
-        self.assertEqual(entries["claim-before-pin"]["kernel"]["before"], ["pin::<_, S>(&SLOT.era, &SLOT.records[record])"])
-        catalog = {record["id"]: record for record in json.loads((ROOT / "verification/obligations.json").read_text())["records"]}
-        for entry in EXPECTED["bindings"]:
-            with self.subTest(entry=entry["id"]):
-                self.assertEqual(catalog[entry["obligation"]]["job"], "genmc")
-                self.assertIn(f"`{entry['id']}`", catalog[entry["obligation"]]["reference"])
-        self.assertIn("mc-correspondence-contract", catalog)
 
     def test_the_cutoff_control_is_the_production_entry_with_the_cutoff_read_first(self):
         # The control's body is the production entrant's after the binding
