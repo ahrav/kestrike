@@ -13,6 +13,8 @@ use crate::acceptance::{
 };
 use crate::hit_gate::{Kind, Refusal};
 use crate::json::{self, Object, Value};
+use crate::measurement_frame::edits_support::string as text;
+use crate::measurement_frame::test_support::{items as list, members as object};
 use crate::text::Text;
 
 static DOCUMENT: LazyLock<Value> = LazyLock::new(|| {
@@ -62,39 +64,15 @@ fn rows() -> &'static [Value] {
 }
 
 fn field<'a>(value: &'a Value, key: &str) -> &'a Value {
-    match value {
-        Value::Object(object) => object
-            .get(key)
-            .unwrap_or_else(|| panic!("{key} is absent from {value:?}")),
-        other => panic!("{other:?} is no object"),
-    }
+    object(value)
+        .get(key)
+        .unwrap_or_else(|| panic!("{key} is absent from {value:?}"))
 }
 
 fn name(row: &Value) -> &str {
     text(field(row, "name"))
         .to_str()
         .expect("a row's name is UTF-8")
-}
-
-fn text(value: &Value) -> &Text {
-    match value {
-        Value::String(text) => text,
-        other => panic!("{other:?} is no text"),
-    }
-}
-
-fn list(value: &Value) -> &[Value] {
-    match value {
-        Value::Array(items) => items,
-        other => panic!("{other:?} is no array"),
-    }
-}
-
-fn object(value: &Value) -> &Object {
-    match value {
-        Value::Object(object) => object,
-        other => panic!("{other:?} is no object"),
-    }
 }
 
 fn lanes(value: &Value) -> Vec<LaneEntry> {
@@ -507,6 +485,30 @@ fn a_fault_names_the_member_and_its_holder() {
         (
             "lane_verdict/blocked-numbers-then-text",
             "the record's blocked holds 1 and w without an order",
+        ),
+        (
+            "comparison_read/receipt-array",
+            "the receipt of the comparison entry is no object: ['columns']",
+        ),
+        (
+            "comparison_read/hardware-array",
+            "the hardware of the receipt's columns is no object: ['label']",
+        ),
+        (
+            "comparison_read/ranking-array",
+            "the ranking of the comparison receipt is no object: ['withheld']",
+        ),
+        (
+            "lane_verdict/blocked-text-holding",
+            "the lane's blocked is no object: xr1",
+        ),
+        (
+            "lane_verdict/blocked-bool",
+            "the lane's blocked cannot hold an id: False",
+        ),
+        (
+            "lane_verdict/blocked-is-null",
+            "the lane's blocked cannot hold an id: None",
         ),
     ] {
         let refusal = read(row_named(row)).expect_err(row);

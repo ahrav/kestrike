@@ -113,6 +113,14 @@ pub(crate) fn deliver(authority: &mut super::ServingAuthority, event: Event) -> 
     authority.machine.step(event)
 }
 
+pub(crate) fn token_pair(authority: &super::ServingAuthority) -> Option<Pair> {
+    let token = authority.machine.token()?;
+    Some(Pair {
+        exhid: token.exhid,
+        key: token.key,
+    })
+}
+
 pub(crate) struct ZeroClock;
 
 impl super::super::ServingClock for ZeroClock {

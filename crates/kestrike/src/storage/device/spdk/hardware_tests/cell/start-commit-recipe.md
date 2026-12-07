@@ -36,6 +36,7 @@ commit lacks, and the rigs' other files call each of them through it. The two fo
 | --- | --- | --- |
 | `Draw`, `draw`, `Draw::take` | the soak's draw of a tenancy under the owner lock | a tenancy of `soak::tenure_authority`'s fixture authority, with no store handle |
 | `Tenancy` | the soak's tenancy: an authority and the store handle of a single-reach tenure | an authority and an empty handle |
+| `authority_pair` | the pair of the token an authority's machine holds, read through the gate fixture | the fixture pair, which the token of the start form's one authority holds |
 | `Records` | the soak's store handle | a type with no value, so no start-form rig holds a handle |
 | `Reach` | the shard record's reach | a type with no value |
 | `read_step` | the soak's read step, run where the rig holds a handle | never called, since no handle exists |
