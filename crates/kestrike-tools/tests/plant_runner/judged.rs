@@ -467,6 +467,17 @@ fn the_judge_appends_its_summary_and_makes_no_judgment_where_it_cannot_write_it(
         )
     );
 
+    let full = OsString::from("--summary=/dev/full");
+    let judged = judge_into(&fx, &["p-catch", "p-miss"], "0", work.clone(), full);
+    assert_eq!(
+        (judged.code, judged.stdout.as_str(), judged.stderr.as_str()),
+        (
+            2,
+            "",
+            "plant-runner judge: the summary /dev/full cannot be written: No space left on device\n"
+        )
+    );
+
     let dashed = OsString::from("--summary=-report.md");
     let judged = judge_into(&fx, &["p-catch", "p-miss"], "0", work, dashed);
     assert_eq!(judged.code, 0, "{}{}", judged.stdout, judged.stderr);
