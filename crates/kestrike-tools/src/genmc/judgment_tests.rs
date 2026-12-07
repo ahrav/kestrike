@@ -1550,16 +1550,10 @@ fn an_entry_that_a_later_case_leads_to_stays_held_across_the_cases_between() {
 
 /// `fifo_at` makes a FIFO of mode 0600 at `path`.
 fn fifo_at(path: &Path) {
-    let made = Command::new("/usr/bin/mkfifo")
-        .arg("-m")
-        .arg("600")
-        .arg(path)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .output()
-        .expect("mkfifo starts");
-    assert!(made.status.success(), "{made:?}");
+    let name = std::ffi::CString::new(path.as_os_str().as_bytes()).expect("the path holds no NUL");
+    // SAFETY: `name` is a NUL-terminated path that lives across the call, which reads it alone.
+    let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
+    assert_eq!(made, 0, "mkfifo: {}", std::io::Error::last_os_error());
 }
 
 /// `Fed` writes its bytes into a FIFO once, on a thread that opens the FIFO for writing.
@@ -1610,7 +1604,10 @@ fn release_drops_the_bytes_of_a_fifo_and_a_later_read_is_refused() {
     assert_eq!(read.expect("the FIFO reads"), b"once\n");
     found.release("genmc-a.txt");
     assert_eq!(bytes_state(&found, "genmc-a.txt"), "released");
-    match found.with_bytes("genmc-a.txt", <[u8]>::to_vec) {
+    let again = Fed::new(&fifo, b"again\n".to_vec());
+    let read = found.with_bytes("genmc-a.txt", <[u8]>::to_vec);
+    again.ended();
+    match read {
         Err(Error::Refusal(refusal)) => assert_eq!(
             refusal.reason(),
             "genmc-a.txt was read after the judgment released its bytes"
