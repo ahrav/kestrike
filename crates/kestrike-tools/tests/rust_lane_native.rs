@@ -133,8 +133,8 @@ fn stub_record(krate: &Path, machine: &str) -> PathBuf {
 }
 
 /// `measured` runs `bash <script> measure` over `lane.path("install")` into `lane.dir()`, in the
-/// test process's environment with `env` and `TMPDIR` naming `lane.path("tmp")` laid over it, under
-/// [`LIMIT`].
+/// test process's environment without `BASH_ENV`, with `env` and `TMPDIR` naming
+/// `lane.path("tmp")` laid over it, under [`LIMIT`].
 fn measured(lane: &Lane, script: &Path, env: &[(&str, &str)]) -> Run {
     let install = lane.path("install");
     let mut command = Command::new("bash");
@@ -144,6 +144,7 @@ fn measured(lane: &Lane, script: &Path, env: &[(&str, &str)]) -> Run {
         .arg(install.join("lib"))
         .arg(install.join("include"))
         .arg(lane.dir())
+        .env_remove("BASH_ENV")
         .envs(env.iter().copied())
         .env("TMPDIR", lane.path("tmp"));
     let output = bounded(command, LIMIT);
