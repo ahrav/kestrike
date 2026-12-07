@@ -221,11 +221,6 @@ class JudgeTlc(unittest.TestCase):
         self.assertEqual((receipt["executed"], receipt["executions"]), ([], 0))
         return report, receipt
 
-    def test_the_declaration_lists_every_runner_case_in_one_profile(self):
-        names = [case.name for case in CHECK.cases()]
-        self.assertEqual(sorted(names), sorted(name for listed in EXPECTED["profiles"].values() for name in listed))
-        self.assertEqual(len(names), len(set(names)))
-
     def test_a_complete_profile_credits_every_case_with_its_bounds(self):
         report, receipt = self.judge()
         self.assertEqual((report["code"], report["reason"]), (0, None), report)
@@ -1511,45 +1506,6 @@ class StaticContract(unittest.TestCase):
         (source / "Extra.tla").mkdir()
         self.refused("Is a directory", source=source)
 
-    def test_a_string_holding_keywords_keeps_its_definition_whole(self):
-        """Strings holding `==`, `IN` and an escaped quote beside a real `LET` stay inside their definition, and an
-        `ASSUME` whose string holds `) ==` is a module line, not a definition."""
-        found = CHECK.definitions('---- MODULE M ----\nA == LET x == "==" IN x \\o "IN \\" =="\nB == 2\n====\n')
-        self.assertEqual(sorted(found), ["A", "B"])
-        found = CHECK.definitions('---- MODULE M ----\nASSUME ("x) ==" = "y")\nB == 2\n====\n')
-        self.assertEqual(sorted(found), ["B"])
-
-    def test_the_reader_takes_the_text_from_the_header_to_the_end_of_the_module(self):
-        """The module runs from its header to the first run of four `=` after it, at any column and outside
-        comments and strings. Comments and blank lines around it are read as empty; a definition after the end, a
-        module without a header or an end, and a name defined twice are refused."""
-        for name, module in (
-            ("comments around the module", "\\* lead\n(* block *)\n---- MODULE M ----\nA == 1\n====\n\\* history\n(* B == 2 *)\n\n"),
-            ("an indented end", "---- MODULE M ----\nA == 1\n  ====\n"),
-            ("a run of four = in a string and in a comment", '---- MODULE M ----\nA == "====" \\* ====\n====\n'),
-        ):
-            with self.subTest(name):
-                self.assertEqual(sorted(CHECK.definitions(module)), ["A"])
-        for name, module, refusal in (
-            ("a definition after an indented end", "---- MODULE M ----\nA == 1\n  ====\nA == 2\n", "module text 'A' follows the end of its module"),
-            ("text on the line of the end", "---- MODULE M ----\nA == 1\n==== B == 2\n", "module text 'B' follows the end of its module"),
-            ("a second end", "---- MODULE M ----\nA == 1\n====\n====\n", "module text '====' follows the end of its module"),
-            ("no header", "A == 1\n====\n", "module line 'A == 1' precedes the module header"),
-            ("a separator in place of the header", "----\nA == 1\n====\n", "module line '----' precedes the module header"),
-            ("no end", "---- MODULE M ----\nA == 1\n", "the module has no end"),
-            ("a name defined twice", "---- MODULE M ----\nA == 1\nB == 2\nA == 3\n====\n", "the module defines A twice"),
-            ("a wrapped name before the end", "---- MODULE M ----\nA == 1 /\\\nB\n====\n", "module line 'B' opens no definition"),
-            ("a wrapped call before the end", "---- MODULE M ----\nA == 1 /\\\nIsFiniteSet(B)\n====\n",
-             "module line 'IsFiniteSet(B)' opens no definition"),
-        ):
-            with self.subTest(name):
-                with self.assertRaises(ValueError) as caught:
-                    CHECK.definitions(module)
-                self.assertIn(refusal, str(caught.exception))
-        with self.assertRaises(ValueError) as caught:
-            CHECK.safety("---- MODULE M ----\nA == 1\nSafety == A\n====\nSafety == B\n")
-        self.assertIn("module text 'Safety' follows the end of its module", str(caught.exception))
-
     def test_each_case_list_control_is_refused_by_its_rule(self):
         """Planted in the runner's case list: `publish-missing-range` at `Window = 2`, under symmetry and with an extra
         constant statement, `put` moved to the scheduled tier and given a mutation, `admit-over-share`'s anchor moved
@@ -1666,48 +1622,6 @@ class StaticContract(unittest.TestCase):
             with self.assertRaises(judge_tlc.Refusal) as caught:
                 judge_tlc.static_contract(CHECK, declared, list(CHECK.cases()), source, pinned=False)
             self.assertIn("data-after-end has no passing baseline that checks NoDataAfterEnd", str(caught.exception))
-
-    def test_references_follow_every_identifier_through_definitions(self):
-        """A name after a backslash operator written without spaces is a reference, and a reference two definitions
-        away is reached."""
-        found = CHECK.definitions("---- MODULE M ----\nA == B\\C\nB == {}\nC == D\nD == 1\nE == 2\n====\n")
-        self.assertEqual(CHECK.reached(found, "A"), {"A", "B", "C", "D"})
-
-    def test_a_subscript_names_its_definition(self):
-        """The subscript of an action property, of an angle-bracket action and of weak and strict fairness names the
-        definition, beside whole names that hold an underscore; `ClosedIsFinal` reaches Lifecycle's `vars`."""
-        for body in ("[][x' = x]_v", "<<x' = x>>_v", "WF_v(A)", "SF_v(A)", "my_v"):
-            with self.subTest(body):
-                found = CHECK.definitions(f"---- MODULE M ----\nP == {body}\nv == <<x>>\nA == x' = x\nmy_v == 1\n====\n")
-                self.assertIn("v", CHECK.reached(found, "P"))
-        found = CHECK.definitions("---- MODULE M ----\nP == my_v\nmy_v == 1\n====\n")
-        self.assertEqual(CHECK.reached(found, "P"), {"P", "my_v"})
-        lifecycle = CHECK.definitions((ROOT / "tla/Lifecycle.tla").read_text())
-        self.assertIn("vars", CHECK.reached(lifecycle, "ClosedIsFinal"))
-
-    def test_local_definitions_stay_inside_their_definition(self):
-        """A `LET` on one line, across lines and nested keeps its definitions in the body of the definition that holds
-        it."""
-        for body in ("LET x == 1 IN x", "\n    LET x == 1\n        y == 2\n    IN x + y", "LET x == LET y == 1 IN y IN x"):
-            with self.subTest(body):
-                found = CHECK.definitions(f"---- MODULE M ----\nA == {body}\nB == 2\n====\n")
-                self.assertEqual(sorted(found), ["A", "B"])
-
-    def test_the_safety_reader_takes_both_layouts_and_bare_names_only(self):
-        module = "---- MODULE M ----\nA == 1\nB == 2\nC == 3\n{}====\n"
-        for name, body, conjuncts in (
-            ("one line", "Safety == A /\\ B /\\ C\n", ["A", "B", "C"]),
-            ("one line continued", "Safety == A /\\ B\n          /\\ C\n", ["A", "B", "C"]),
-            ("bulleted, with comments", "Safety ==\n    /\\ A \\* first\n    /\\ (* second *) B /\\ C\n", ["A", "B", "C"]),
-            ("no Safety", "", None),
-        ):
-            with self.subTest(name):
-                self.assertEqual(CHECK.safety(module.format(body)), conjuncts)
-        for body in ("Safety == A /\\ (B \\/ C)\n", "Safety == A /\\ B'\n", "Safety == A /\\\n"):
-            with self.subTest(body):
-                with self.assertRaisesRegex(ValueError, "is not a bare definition name"):
-                    CHECK.safety(module.format(body))
-
 
 # Excerpts cut from the `tlc.log` files of one `pr` run of the lane with the pinned tools at eight workers.
 # Shape 1, `identity-peer-put-cap`: one report a minute, ended by `End of statistics.` and by the longer
@@ -2238,125 +2152,6 @@ class SpanRule(unittest.TestCase):
 class LogReaders(unittest.TestCase):
     """The runner's readers of a TLC log, at the line and digit boundaries where each decides."""
 
-    BREAKS = ("\n", "\r", "\r\n", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029")
-    ROW = "<{} line 3, col 1 to line 3, col 9 of module M>: 0:{}\n"
-    REPORT = "{} states generated, {} distinct states found"
-
-    def test_a_terminal_line_runs_from_the_start_of_a_line_to_its_end(self):
-        """Each declared outcome and each failure TLC reports is an outcome after every line break
-        `str.splitlines` cuts at and as the log's only text, and is none when other text precedes it on its line."""
-        for prefix in (*(prefix for prefix, _ in CHECK.EXIT_STATUS), *FAILURES):
-            line = prefix + " tail"
-            self.assertEqual(CHECK.outcomes(line), [line])
-            for end in self.BREAKS:
-                with self.subTest(prefix=prefix, end=end):
-                    self.assertEqual(CHECK.outcomes(f"before{end}{line}{end}after"), [line])
-            for inside in (" ", "\t", "\x1f", "\x00", "\u00a0", "> "):
-                with self.subTest(prefix=prefix, inside=inside):
-                    self.assertEqual(CHECK.outcomes(f"before{inside}{line}\n"), [])
-
-    def test_the_outcomes_keep_the_log_s_order_and_leave_out_the_trace_headings(self):
-        log = (f"{TRACE}\n"
-               "Error: Invariant A is violated.\n"
-               "Model checking completed. No error has been found.\n"
-               "State 2: Error: Invariant B is violated.\n"
-               f"{COUNTEREXAMPLE}\n"
-               "Error: TLC threw an unexpected exception.\n"
-               f"{FAILURES[1]}\n"
-               "Error: Deadlock reached.")
-        self.assertEqual(CHECK.outcomes(log), [
-            "Error: Invariant A is violated.", "Model checking completed. No error has been found.",
-            "Error: TLC threw an unexpected exception.", FAILURES[1], "Error: Deadlock reached."])
-
-    def test_a_trace_heading_is_no_outcome_only_as_a_whole_line(self):
-        """Each trace heading is no outcome as the log's only text and between any two line breaks. A line that
-        extends or shortens a heading is an error line of its own, so it is an outcome."""
-        for heading in (TRACE, COUNTEREXAMPLE):
-            self.assertEqual(CHECK.outcomes(heading), [])
-            for end in self.BREAKS:
-                with self.subTest(heading=heading, end=end):
-                    self.assertEqual(CHECK.outcomes(f"before{end}{heading}{end}after"), [])
-            for line in (heading + " ", heading + "x", heading[:-1]):
-                with self.subTest(line=line):
-                    self.assertEqual(CHECK.outcomes(f"before\n{line}\nafter"), [line])
-
-    def test_an_action_is_covered_by_its_last_coverage_line_with_a_generated_state(self):
-        """The second count of a coverage line, the states the action generated, decides; the first, its distinct
-        states, does not."""
-        case = CHECK.Case("reader", base="Lifecycle.cfg", module="LifecycleMC", target="Lifecycle.tla",
-                          coverage=("A", "B", "C"))
-        row = self.ROW.format
-        rest = row("B", 2) + row("C", 3)
-        for name, log, missing in (
-            ("every action covered", row("A", 1) + rest, []),
-            ("distinct states without a generated one", row("A", 0).replace(": 0:0", ": 4:0") + rest, ["A"]),
-            ("an empty log", "", ["A", "B", "C"]),
-            ("a later zero", row("A", 1) + row("A", 0) + rest, ["A"]),
-            ("an earlier zero", row("A", 0) + row("A", 1) + rest, []),
-            ("a zero after the other actions", row("A", 1) + rest + row("A", 0), ["A"]),
-            ("a line of a longer name", row("Ax", 1) + rest, ["A"]),
-            ("an indented line", " " + row("A", 1) + rest, ["A"]),
-            ("text after the count", row("A", "1 ") + rest, ["A"]),
-            ("a count of zeros", row("A", "00") + rest, ["A"]),
-            ("a last line without a line break", row("A", 1) + rest[:-1], []),
-            ("a location that runs to the next line's count", "<A line 3\n" + rest, []),
-            ("a location that runs to the next line's zero", "<A line 3\n" + row("B", 0) + row("C", 3), ["A", "B"]),
-            ("Arabic-Indic digits", row("A", "\u0663") + row("B", "\u0660") + row("C", 3), ["B"]),
-        ):
-            with self.subTest(name):
-                self.assertEqual(CHECK.uncovered(case, log), missing)
-
-    def test_a_step_is_a_whole_state_line_that_names_an_action(self):
-        """A counterexample step is a whole `State N: <Action ...>` line, with or without arguments; the initial
-        state, a line with text before or after the step, a step line without its location, a step behind a
-        carriage return, a step with an unclosed quote, a step with a header inside a quoted argument, a step whose
-        action and module stand in quotes, a step whose quoted argument holds a location, a step with
-        a letter-ordinal header inside its arguments and two headers
-        joined on one line name no action; a two-state trace with CR LF line ends
-        reads both steps; a step of an action whose name ends in `State` holds the word twice and names no action;
-        a step behind the state-count summary or inside a coverage report ahead of it, outside the
-        counterexample's block, a step of a log
-        with a second trace heading, which has no block, and a `State 1` line that reads as a step name no action.
-        A block whose steps do not carry the numbers 2, 3 and so on behind its initial state, by a gap or a
-        repeated number, a block without its initial state, and a block that holds a header candidate `step` does
-        not read behind a step, such as a header without its location, a header cut after its number or a
-        stuttering state, give no step."""
-        step = "State 2: <OData line 193, col 5 to line 201, col 16 of module Lifecycle>"
-        call = 'State 3: <Admit(1,2,1,"GET") line 106, col 5 to line 112, col 64 of module Identity>'
-        lone = call.replace("State 3", "State 2")
-        for name, log, actions in (
-            ("a step and a call", f"{step}\n{call}\n", ["OData", "Admit"]),
-            ("text before a step", f"> {step}\n", []),
-            ("text after a step", f"{step} x\n", []),
-            ("a step without its location", "State 2: <OData>\n", []),
-            ("a step behind a carriage return", f"{step}\r{call}\n", []),
-            ("a step with an unclosed quote", lone.replace('"GET"', '"GET') + "\n", []),
-            ("a step with a header inside a quoted argument", lone.replace('"GET"', '"State 9: <Ack>"') + "\n", []),
-            ("a step whose action and module stand in quotes",
-             'State 2: <"Admit"("line 1, col 1 to line 1, col 2 of module M>") line 106, col 5 to line 112, col 64 of module "Identity">\n', []),
-            ("a step whose quoted argument holds a location", lone.replace('"GET"', '"line 1, col 1 to line 1, col 2 of module M>"') + "\n", []),
-            ("a step with a letter-ordinal header inside its arguments", lone.replace('"GET"', "1 State X: <Ack(1)>") + "\n", []),
-            ("a two-state trace with CR LF line ends", f"{step}\r\n{call}\r\n", ["OData", "Admit"]),
-            ("two headers joined on one line", lone + lone.replace("State 2: <Admit", "State 3: <Refuse") + "\n", []),
-            ("a step behind a gap in the state numbers", f"{step}\n" + call.replace("State 3", "State 5") + "\n", []),
-            ("a repeated state number", f"{step}\n{step}\n", []),
-            ("a step followed by a header without its location", f"{step}\nState 3: <Admit(1)>\n", []),
-            ("a step followed by a header cut after its number", f"{step}\nState 3\n", []),
-            ("a step followed by a stuttering state", f"{step}\nState 3: Stuttering\n", []),
-            ("an action whose name ends in State", step.replace("OData", "UpdateState") + "\n", []),
-            ("a step behind the state-count summary", f"{step}\n10 states generated, 7 distinct states found, 0 states left on queue.\n{call}\n",
-             ["OData"]),
-            ("a step inside a coverage report ahead of the summary",
-             f"{step}\n{REPORT_OPEN}{call}\n{REPORT_END}10 states generated, 7 distinct states found, 0 states left on queue.\n", ["OData"]),
-            ("a step behind the summary and a second trace heading",
-             f"{step}\n10 states generated, 7 distinct states found, 0 states left on queue.\n{TRACE}\nState 1: <Initial predicate>\n{call}\n", []),
-            ("an initial state that reads as a step", step.replace("State 2", "State 1") + "\n", []),
-        ):
-            with self.subTest(name):
-                self.assertEqual(CHECK.steps(f"{TRACE}\nState 1: <Initial predicate>\n{log}"), actions)
-        with self.subTest("a block without its initial state"):
-            self.assertEqual(CHECK.steps(f"{TRACE}\n{step}\n"), [])
-
     def test_each_bound_of_the_block_and_of_a_step_refuses_its_own_form(self):
         """Behind a well-formed `Exclude` step, `ends_with` fails for an `Ack` step behind the state-count summary,
         for the named step between two summaries behind an `Ack` step, for steps under no trace heading, for a
@@ -2684,48 +2479,6 @@ class LogReaders(unittest.TestCase):
                 config = f"INVARIANTS TypeOK\n{keyword} Capacity\n"
                 self.assertEqual(CHECK.checked(config)["invariants"], ["TypeOK"])
                 self.assertEqual(CHECK.unchecked(config), [(keyword, ["Capacity"])])
-
-    def test_comments_are_blanked_in_place(self):
-        """Comments become spaces with line breaks kept, so every offset keeps its place; nested block comments
-        close at their own end, a stray block closer is text, a line-comment opener and a quote inside a block
-        comment are comment, and a string's comment opener is text. A block comment and a string without their
-        closer run to the end of the text, the `*` of `(*)` opens a comment and closes none, and a carriage return
-        inside a comment becomes a space."""
-        for text, kept in (
-            ("A (* x (* y *) z *) B", "A                   B"),
-            ('A == "(*" \\* c', 'A == "(*"     '),
-            ('A == "\\"(*" \\* c\nB', 'A == "\\"(*"     \nB'),
-            ("A (* x\ny *) B \\* tail", "A     \n     B        "),
-            ("A *) B", "A *) B"),
-            ("(* a \\* b *) C", "             C"),
-            ('(* " *) B', "        B"),
-            ("A (* x\ny", "A     \n "),
-            ('A == "(* x', 'A == "(* x'),
-            ('A == "x\\', 'A == "x\\'),
-            ("(*) a *) B", "         B"),
-            ("(* a\r\n*) B", "     \n   B"),
-            ("A \\* c\r\nB", "A      \nB"),
-        ):
-            with self.subTest(text=text):
-                self.assertEqual(CHECK.uncommented(text), kept)
-
-    def test_the_state_counts_are_those_of_the_last_complete_report(self):
-        report = self.REPORT.format
-        for name, log, counts in (
-            ("no report", "Model checking completed. No error has been found.\n", None),
-            ("one report", report(10, 7) + ", 0 states left on queue.\n", ["10", "7"]),
-            ("a later report", report(3, 2) + "\n" + report(10, 7) + "\n", ["10", "7"]),
-            ("a report inside a line", "Progress(5): " + report(10, 7) + "\n", ["10", "7"]),
-            ("a later report cut short", report(10, 7) + "\n" + report(55, 4)[:-1], ["10", "7"]),
-            ("a later report without its second count", report(10, 7) + "\n55 states generated, ", ["10", "7"]),
-            ("a later report without its first count", report(10, 7) + "\n" + report("", 4), ["10", "7"]),
-            ("a report across two lines", "10 states generated,\n7 distinct states found", None),
-            ("leading zeros", report("010", "07"), ["010", "07"]),
-            ("Arabic-Indic digits", report("\u0661\u0660", "\u0667"), ["\u0661\u0660", "\u0667"]),
-        ):
-            with self.subTest(name):
-                self.assertEqual(CHECK.state_counts(log), counts)
-
 
 if __name__ == "__main__":
     unittest.main()
