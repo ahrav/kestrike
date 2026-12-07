@@ -23,6 +23,7 @@ printf '%s\n' "$$" > "$state/pid"
 for word in "$@"; do printf '%s\n' "$word"; done > "$state/words"
 case "$mode" in
 never) exec /usr/bin/sleep 30 ;;
+signal) exec /usr/bin/flock --no-fork --timeout 600 "$state/watchdog" /usr/bin/true ;;
 early) printf '{}\n'; exit 0 ;;
 held | held-fail | held-never)
   while [ ! -e "$state/open" ]; do /usr/bin/sleep 0.01; done
@@ -178,9 +179,13 @@ impl Bench {
     }
 
     fn asleep(&self) {
+        self.until_command(Duration::from_secs(20), sleeps_30);
+    }
+
+    fn until_command(&self, limit: Duration, waiting: impl Fn(&[u8]) -> bool) {
         let cmdline = format!("/proc/{}/cmdline", self.pid());
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while !fs::read(&cmdline).is_ok_and(|words| sleeps_30(&words)) {
+        let deadline = Instant::now() + limit;
+        while !fs::read(&cmdline).is_ok_and(|words| waiting(&words)) {
             assert!(
                 Instant::now() < deadline,
                 "the stand-in reached its last sleep"
@@ -421,19 +426,20 @@ fn the_limit_kills_and_reaps_a_child_that_never_reads_with_the_write_unended() {
             let (done, returned) = std::sync::mpsc::channel::<()>();
             let bench = &bench;
             let monitor = scope.spawn(move || {
-                loop {
+                let pid = loop {
                     if let Some(pid) = bench.published_pid() {
-                        break match File::open(format!("/proc/{pid}/stat")) {
-                            Ok(stat) => Some(stat),
-                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-                            Err(error) => panic!("the child's status: {error}"),
-                        };
+                        break Some(pid);
                     }
                     if returned.recv_timeout(Duration::from_millis(5))
                         != Err(std::sync::mpsc::RecvTimeoutError::Timeout)
                     {
-                        break None;
+                        break bench.published_pid();
                     }
+                }?;
+                match File::open(format!("/proc/{pid}/stat")) {
+                    Ok(stat) => Some(stat),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                    Err(error) => panic!("the child's status: {error}"),
                 }
             });
             let judged = judge(&mut record, &bench.judgment(b"{}", limit)).expect("no signal");
@@ -472,30 +478,43 @@ fn an_answer_from_a_child_that_left_the_profiles_unread_is_no_credit() {
 
 #[test]
 fn a_signal_while_the_child_runs_ends_the_judge_with_the_child_killed_and_reaped() {
-    let bench = Bench::new("judge-signal", "never", "[]");
+    let bench = Bench::new("judge-signal", "signal", "{}\n");
+    let lock = File::create_new(bench.path("watchdog")).expect("a private watchdog lock");
+    lock.lock().expect("the watchdog holds the lock");
     let store = delivered();
     let mut record = Record::new(store);
     record.arm();
-    let begun = Instant::now();
-    let (ended, elapsed, stat) = thread::scope(|scope| {
+    let (ended, within_watchdog, stat) = thread::scope(|scope| {
+        let (done, returned) = std::sync::mpsc::channel::<()>();
+        let watchdog = scope.spawn(move || {
+            let outcome = returned.recv_timeout(Duration::from_secs(120));
+            drop(lock);
+            outcome == Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+        });
         let monitor = scope.spawn(|| {
-            bench.asleep();
+            bench.until_command(Duration::from_secs(120), |words| {
+                words.starts_with(b"/usr/bin/flock\0--no-fork\0--timeout\x00600\0")
+            });
             let stat = bench.stat();
             store.deliver(Signal::Terminate);
             stat
         });
-        let ended = judge(&mut record, &bench.judgment(b"{}", Duration::from_secs(25)));
+        let ended = judge(
+            &mut record,
+            &bench.judgment(b"{}", Duration::from_secs(300)),
+        );
+        drop(done);
         (
             ended,
-            begun.elapsed(),
+            watchdog.join().expect("the watchdog ends"),
             monitor.join().expect("the child was running"),
         )
     });
-    assert_eq!(ended, Err(Interrupted(Signal::Terminate)));
     assert!(
-        elapsed < Duration::from_secs(20),
-        "the signal beats the child deadline: {elapsed:?}"
+        within_watchdog,
+        "the signal did not end the child before the 120 second watchdog"
     );
+    assert_eq!(ended, Err(Interrupted(Signal::Terminate)));
     assert!(reaped(&stat));
 
     for armed in [true, false] {
