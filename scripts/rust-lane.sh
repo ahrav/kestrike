@@ -2582,7 +2582,7 @@ store = {}
 for path in sorted(root.glob("*/plant.json")):
     try:
         record = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         continue
     if isinstance(record, dict) and isinstance(record.get("files"), list) and isinstance(record.get("proof"), str):
         store[path.parent.name] = record
@@ -2596,12 +2596,12 @@ def place(plant, tree):
     """The proof's file in `tree`, and for a record with a `target` its root in `tree` and its `[[test]]` table's lines."""
     target, manifest, root, table, held = plant.get("target"), tree / library / "Cargo.toml", None, None, None
     try:
-        text = manifest.read_text(encoding="utf-8", errors="replace") if target is not None and manifest.is_file() else ""
+        text = manifest.read_text(encoding="utf-8", errors="replace") if isinstance(target, str) and manifest.is_file() else ""
         tables = ([line.strip() for line in block.splitlines() if line.strip() and not line.lstrip().startswith("#")]
                   for block in re.split(r"^[ \t]*\[", text, flags=re.M) if block.startswith("[test]]"))
         table = next((lines for lines in tables if f"name = {json.dumps(target)}" in lines), None)
         paths = [line.partition("=")[2].strip() for line in table or () if re.match(r"""["']?path["']?\s*=""", line)]
-        named = [json.loads(paths[0])] if paths else [f"tests/{target}.rs", f"tests/{target}/main.rs"]
+        named = [found for found in [json.loads(paths[0])] if isinstance(found, str)] if paths else [f"tests/{target}.rs", f"tests/{target}/main.rs"]
         roots = [path for found in named if (tree / (path := os.path.normpath(f"{library}/{found}"))).is_file()]
         root = roots[0] if table and len(paths) < 2 and len(roots) == 1 else None
         held = next((walked for source in ([tree / root] if root else receipts.target_roots(tree / library))

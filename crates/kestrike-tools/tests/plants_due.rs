@@ -537,6 +537,76 @@ fn a_target_whose_root_or_proof_resolves_in_neither_tree_is_due_for_every_change
 }
 
 #[test]
+fn a_path_that_is_no_string_leaves_its_target_undecided() {
+    let manifest = MANIFEST.replace("path = \"src/failover_unit.rs\"", "path = 0");
+    assert_ne!(manifest, MANIFEST);
+    let files = [("crates/kestrike/0", "mod a;\n")];
+    let checkout = Checkout::holding(&manifest, "failover_unit", &files);
+    let proof = checkout.due(|checkout| checkout.append(TARGET_PROOF, ITEM));
+    assert_eq!(
+        proof,
+        due_plant("p-target", TARGET_PROOF),
+        "the proof's file"
+    );
+    let library = checkout.due(|checkout| checkout.append("crates/kestrike/src/lib.rs", ITEM));
+    let unread = "the manifest's table of the test target failover_unit cannot be read";
+    assert_eq!(
+        library,
+        due_plant("p-target", unread),
+        "a change of the library's root"
+    );
+}
+
+#[test]
+fn a_target_that_is_no_string_is_an_undecided_target() {
+    let manifest = manifest_with("[[test]]\nname = 7\n");
+    let files = [
+        (
+            "crates/kestrike/tests/7.rs",
+            "#[path = \"../src/b/mod.rs\"]\nmod a;\n",
+        ),
+        ("crates/kestrike/src/b/mod.rs", "mod unit_tests;\n"),
+        (
+            "crates/kestrike/src/b/unit_tests.rs",
+            "#[test]\nfn two() {}\n",
+        ),
+    ];
+    let checkout = Checkout::holding(&manifest, "failover_unit", &files);
+    checkout.git(&["checkout", "--quiet", "base"]);
+    let record = record("p-target", "a::unit_tests::two", None).replace('}', r#", "target": 7}"#);
+    write(
+        &checkout.path("verification/plants/p-target/plant.json"),
+        record,
+    );
+    checkout.commit();
+    let proof = checkout.due(|checkout| checkout.append(TARGET_PROOF, ITEM));
+    assert_eq!(
+        proof,
+        due_plant("p-target", TARGET_PROOF),
+        "the proof's file"
+    );
+    let library = checkout.due(|checkout| checkout.append("crates/kestrike/src/lib.rs", ITEM));
+    let unread = "the manifest's table of the test target 7 cannot be read";
+    assert_eq!(
+        library,
+        due_plant("p-target", unread),
+        "a change of the library's root"
+    );
+}
+
+#[test]
+fn a_record_nested_past_the_reader_s_depth_makes_the_whole_store_due() {
+    let checkout = Checkout::new(MANIFEST, "failover_unit");
+    let record = "verification/plants/p-target/plant.json";
+    let edited = checkout.due(|checkout| write(&checkout.path(record), "[".repeat(100_000)));
+    let lines = [
+        format!("due, the whole store: {record}"),
+        String::from("run: bash scripts/rust-lane.sh plants"),
+    ];
+    assert_eq!(edited, lines);
+}
+
+#[test]
 fn a_link_in_the_merge_base_and_a_path_nested_past_the_reader_s_depth_end_no_run() {
     let link = "crates/kestrike/tests/elsewhere";
     let checkout = Checkout::new(MANIFEST, "failover_unit");
