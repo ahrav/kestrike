@@ -32,6 +32,8 @@ use crate::storage::store_tests::{
 
 #[path = "creation_replay_tests.rs"]
 pub(in crate::failover) mod creation_replay;
+#[path = "endbind_replay_tests.rs"]
+mod endbind_replay;
 #[path = "loss_replay_tests.rs"]
 mod loss_replay;
 #[path = "reconcile_reach_tests.rs"]
