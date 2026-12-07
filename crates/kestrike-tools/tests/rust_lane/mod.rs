@@ -31,12 +31,12 @@ use crate::pre_push_checks::push::{Run, fresh};
 use crate::restart::{bounded, executable};
 use crate::scratch_support::scratch_root;
 
-/// [`Lane::run`] measures this timeout on the monotonic clock.
+/// [`Lane::run`] and the stop path of the lock cases measure this timeout on the monotonic clock.
 pub(crate) const LIMIT: Duration = Duration::from_secs(60);
 
 /// The `bin/cargo` stand-in. A call that no arm of its `case` answers exits with `STUB_EXIT` when
 /// that value is nonempty; otherwise the stand-in appends its PID to `STUB_PIDS` and runs until a
-/// signal ends it.
+/// signal ends it. A `TERM` there appends its PID to `STUB_PIDS.stopped` and ends it with 143.
 pub(crate) const STUB_CARGO: &str = r#"#!/usr/bin/env bash
 [ -z "${STUB_ENV_DUMP:-}" ] || env > "$STUB_ENV_DUMP"
 
@@ -97,6 +97,7 @@ const PINS: [(&str, &str); 11] = [
 pub(crate) struct Lane {
     dir: PathBuf,
     env: Vec<(OsString, OsString)>,
+    marker: String,
 }
 
 impl Lane {
@@ -111,6 +112,7 @@ impl Lane {
         let mut lane = Self {
             dir: fresh(scratch_root(), "rust-lane-"),
             env: Vec::new(),
+            marker: String::new(),
         };
         let dir = lane.dir.clone();
         let bin = lane.bin();
@@ -126,9 +128,15 @@ impl Lane {
             ("STUB_PIDS", "pids"),
         ];
         env.extend(inside.map(|(name, file)| (name.into(), dir.join(file).into())));
-        env.push(("RUNNER_TRACKING_ID".into(), marker().into()));
         lane.env = env;
+        lane.marker = marker();
         lane
+    }
+
+    /// `marker` is the `RUNNER_TRACKING_ID` of every command of this `Lane`: `lane-test-` and the
+    /// lowercase hexadecimal digits encoding the 16 bytes [`Lane::new`] reads from `/dev/urandom`.
+    pub(crate) fn marker(&self) -> &str {
+        &self.marker
     }
 
     pub(crate) fn dir(&self) -> &Path {
@@ -159,6 +167,7 @@ impl Lane {
         let mut command = Command::new(program);
         command
             .envs(self.env.iter().map(|(name, value)| (name, value)))
+            .env("RUNNER_TRACKING_ID", self.marker())
             .env_remove("WEAKEN_BUILD_RECORD")
             .env_remove("BASH_ENV")
             .env_remove("PYTHONPYCACHEPREFIX");
@@ -176,14 +185,19 @@ impl Lane {
         command
     }
 
-    /// `run` waits for `command` under [`LIMIT`] and returns its exit and both streams.
+    pub(crate) fn run(&self, command: Command) -> Run {
+        self.run_within(command, LIMIT)
+    }
+
+    /// `run_within` waits for `command` under `limit`, counted from a monotonic clock reading
+    /// taken before the start, and returns its exit and both streams.
     ///
     /// # Panics
     ///
-    /// `run` panics where [`bounded`] does, past the limit among them, and where a stream holds no
-    /// UTF-8 text.
-    pub(crate) fn run(&self, command: Command) -> Run {
-        let output = bounded(command, LIMIT);
+    /// `run_within` panics where [`bounded`] does, past the limit among them, and where a stream
+    /// contains invalid UTF-8.
+    pub(crate) fn run_within(&self, command: Command, limit: Duration) -> Run {
+        let output = bounded(command, limit);
         let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("the lane's stream is UTF-8");
         Run {
             code: output.status.code(),
