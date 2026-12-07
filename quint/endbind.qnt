@@ -1,0 +1,246 @@
+/// The end of a live attach, the detach judge and the gone mark over one volume record whose entries bind
+/// instances, one store request per step: two processes run `Reconciler::end_attach_bound`, with the instance the
+/// caller's directory lists for the host or none, and `Reconciler::detachable` followed by
+/// `Reconciler::release_attach`, with the request order of `failover/reconcile.rs`. An exact-version write commits
+/// only at the version its operation read; a write's reply may be lost with or without its commit, and one write
+/// may be held and delivered later. Any other writer proposes an instance for an entry (`bind`), and that write
+/// commits only where the volume record's successor rule admits it (`VolumeRecord::succeeds`). The shard record is
+/// fixed: host 1 owns the shard at `E = 1` and no host stands by.
+module endbind {
+  const BOUND: int
+  /// The record the model starts on: 1 `stuck`, 2 `free`, 3 `stored`, 4 `ended` (`start`).
+  const ROOT: int
+  /// An entry of the volume record: its host, its kind (`attach`, `detach`, `ended` or `gone`) and the instance it
+  /// binds, 0 for none. An entry's number is its place in the record.
+  type Entry = {host: int, kind: str, inst: int}
+  /// A process: its operation, the host and the directory's instance for it (0 for no row), its next request, the
+  /// volume version it read, the entry its write names with the kind and instance the write gives it, the
+  /// instance its detach witness names, and its last result.
+  type Proc = {op: str, h: int, lookup: int, pc: int, ver: int, seq: int, kind: str, inst: int, wit: int, res: str}
+  /// A held write: its operation, the version it conditions on, and the entry, kind and instance it writes.
+  type Held = {on: bool, op: str, expect: int, seq: int, kind: str, inst: int}
+  type Event = {act: str, proc: int, op: str, h: int, lookup: int, key: str, res: str, seq: int, kind: str, inst: int}
+  /// The store's volume record and its version, the entries before the last step, the processes, the held write
+  /// and the last step's event.
+  type State = {entries: List[Entry], ver: int, was: List[Entry], procs: int -> Proc, held: Held, ev: Event}
+  var st: State
+  var turn: int
+  pure val PROCS = Set(0, 1)
+  pure val OPS = Set("end", "gone")
+  pure val HOSTS = Set(1, 2, 3)
+  pure val LOOKUPS = Set(0, 1, 2, 3)
+  pure val KINDS = Set("attach", "ended", "gone")
+  pure val FAULTS = Set("commit", "lost", "hold")
+  pure val OWNER = 1
+  pure val IDLE: Proc = {op: "idle", h: 0, lookup: 0, pc: 0, ver: 0, seq: 0, kind: "", inst: 0, wit: 0, res: ""}
+  pure val NOTHING: Held = {on: false, op: "", expect: 0, seq: 0, kind: "", inst: 0}
+  pure def entry(host: int, kind: str, inst: int): Entry = {host: host, kind: kind, inst: inst}
+  /// The record of each root. `stuck`: the owner's attach and host 2's bind their instances and host 3's binds
+  /// none. `free`: host 2's gone entry binds instance 2 behind its later attach, which binds none, as host 3's
+  /// does. `stored`, a record no end leaves: host 2's ended entry binds none, and host 3 holds an attach that
+  /// binds none behind its own detach and a later attach that binds none. `ended`: `stuck` once host 2's entry
+  /// ended as it stood.
+  pure def start(root: int): List[Entry] =
+    if (root == 1) List(entry(1, "attach", 1), entry(2, "attach", 2), entry(3, "attach", 0))
+    else if (root == 2) List(entry(1, "attach", 1), entry(2, "gone", 2), entry(2, "attach", 0), entry(3, "attach", 0))
+    else if (root == 3) List(entry(1, "attach", 1), entry(2, "ended", 0), entry(3, "attach", 0), entry(3, "detach", 0),
+      entry(3, "attach", 0))
+    else List(entry(1, "attach", 1), entry(2, "ended", 2), entry(3, "attach", 0))
+  pure def ended(p: Proc, res: str): Proc = {...p, op: "idle", res: res}
+  /// The number of the host's latest entry, -1 for a host with none.
+  pure def latest(es: List[Entry], h: int): int =
+    es.indices().filter(e => es[e].host == h).fold(-1, (last, e) => if (e > last) e else last)
+  /// The number of the host's live attach: its latest entry where that entry is an attach, else -1.
+  pure def live(es: List[Entry], h: int): int = {
+    val last = latest(es, h)
+    if (last >= 0 and es[last].kind == "attach") last else -1
+  }
+  /// Whether an attach or ended entry binds the instance. A gone entry's instance is free.
+  pure def taken(es: List[Entry], inst: int): bool =
+    es.indices().exists(e => es[e].inst == inst and (es[e].kind == "attach" or es[e].kind == "ended"))
+  /// The number of the host's latest entry where a detach may take it, else -1: an ended entry that names an
+  /// instance no other attach binds. No entry of the model holds a recorded pair.
+  pure def detachable(es: List[Entry], h: int): int = {
+    val last = latest(es, h)
+    if (last < 0) -1
+    else if (es[last].kind != "ended" or es[last].inst == 0) -1
+    else if (es.indices().exists(e => e != last and es[e].inst == es[last].inst and es[e].kind == "attach")) -1
+    else last
+  }
+  /// Whether the host's live attach binds no instance.
+  pure def unbound(es: List[Entry], h: int): bool = if (live(es, h) < 0) false else es[live(es, h)].inst == 0
+  /// The successor rule's one move: an entry takes its first instance while it is its host's live attach.
+  pure def first(es: List[Entry], e: int): bool = es[e].inst == 0 and live(es, es[e].host) == e
+  /// Whether an entry of kind `was` may hold `kind` in the next record: its kind stays, or moves from attach to
+  /// ended or from ended to gone.
+  pure def forward(was: str, kind: str): bool =
+    was == kind or (was == "attach" and kind == "ended") or (was == "ended" and kind == "gone")
+  /// The successor rule's instance clause over one entry's change: its instance stays or is the first instance of
+  /// its host's live attach.
+  pure def follows(es: List[Entry], e: int, inst: int): bool = es[e].inst == inst or first(es, e)
+  /// The record the process's next request names. An end reads the shard record (0), reads the volume record (1),
+  /// writes it (2) and reads the shard record again (3). A gone mark reads the volume record for the detach
+  /// witness (0), reads it again (1) and writes it (2).
+  pure def key(p: Proc): str = if (p.op == "end" and (p.pc == 0 or p.pc == 3)) "shard" else "volume"
+  /// Whether the process's next request is a write.
+  pure def writes(p: Proc): bool = p.pc == 2
+  /// The write the process issues at its program counter.
+  pure def write(p: Proc): Held = {on: true, op: p.op, expect: p.ver, seq: p.seq, kind: p.kind, inst: p.inst}
+  /// Whether the store admits the write: an exact write at its version.
+  pure def lands(s: State, w: Held): bool = s.ver == w.expect
+  /// The store after the write commits.
+  pure def committed(s: State, w: Held): State =
+    {...s, entries: s.entries.replaceAt(w.seq, {...s.entries[w.seq], kind: w.kind, inst: w.inst}), ver: s.ver + 1}
+  /// The end after its volume read. It refuses a host whose latest entry is neither an attach nor ended
+  /// (`nolive`), the owner's live attach (`named`), a live attach that binds none where the directory lists no row
+  /// for its host (`norow`) and where an attach or ended entry binds the instance it lists (`taken`). It goes to
+  /// the shard reread over an ended entry, and to its write otherwise: the entry ends as it stands where it binds
+  /// an instance, and ends bound to the directory's instance where it binds none.
+  pure def endReads(s: State, p: Proc): Proc = {
+    val es = s.entries
+    val last = latest(es, p.h)
+    if (last < 0 or (es[last].kind != "attach" and es[last].kind != "ended")) ended(p, "nolive")
+    else if (es[last].kind == "ended") {...p, pc: 3}
+    else if (p.h == OWNER) ended(p, "named")
+    else if (es[last].inst != 0) {...p, pc: 2, ver: s.ver, seq: last, kind: "ended", inst: es[last].inst}
+    else if (p.lookup == 0) ended(p, "norow")
+    else if (taken(es, p.lookup)) ended(p, "taken")
+    else {...p, pc: 2, ver: s.ver, seq: last, kind: "ended", inst: p.lookup}
+  }
+  /// The gone mark after a volume read. The first read gives the detach witness or refuses (`nowitness`). The
+  /// second returns over the witnessed entry gone (`found`), refuses where the entry no longer takes a detach or
+  /// names another instance than the witness (`moved`), and goes to the write otherwise.
+  pure def goneReads(s: State, p: Proc): Proc = {
+    val es = s.entries
+    val ready = detachable(es, p.h)
+    if (p.pc == 0) (if (ready < 0) ended(p, "nowitness") else {...p, pc: 1, seq: ready, wit: es[ready].inst})
+    else if (es[p.seq].kind == "gone" and es[p.seq].inst == p.wit) ended(p, "found")
+    else if (ready != p.seq) ended(p, "moved")
+    else if (es[ready].inst != p.wit) ended(p, "moved")
+    else {...p, pc: 2, ver: s.ver, kind: "gone", inst: es[ready].inst}
+  }
+  /// The process after its next read returns the record the store holds. An end's shard reread returns `ended`
+  /// after its write and `found` over an entry it found ended.
+  pure def reads(s: State, p: Proc): Proc =
+    if (p.op == "gone") goneReads(s, p)
+    else if (p.pc == 0) {...p, pc: 1}
+    else if (p.pc == 1) endReads(s, p)
+    else ended(p, if (p.kind == "ended") "ended" else "found")
+  /// The process after its acknowledged write.
+  pure def acknowledged(p: Proc): Proc = if (p.op == "end") {...p, pc: 3} else ended(p, "gone")
+  pure def event(act: str, proc: int, p: Proc, name: str, res: str): Event =
+    {act: act, proc: proc, op: p.op, h: p.h, lookup: p.lookup, key: name, res: res, seq: 0, kind: "", inst: 0}
+  action init = all {
+    st' = {entries: start(ROOT), ver: 1, was: start(ROOT), procs: PROCS.mapBy(_ => IDLE), held: NOTHING,
+      ev: event("init", 0, IDLE, "", "")},
+    turn' = 0
+  }
+  action count = all {turn < BOUND, turn' = turn + 1}
+  /// A caller starts an operation on an idle process: the end of host `h`'s latest entry with the instance
+  /// `lookup` its directory lists for the host, 0 for no row, or the gone mark of host `h`'s latest entry.
+  action begin(p: int, op: str, h: int, lookup: int): bool = {
+    val started = {...IDLE, op: op, h: h, lookup: if (op == "end") lookup else 0}
+    all {count, st.procs.get(p).op == "idle",
+      st' = {...st, was: st.entries, procs: st.procs.set(p, started), ev: event("begin", p, started, "", "")}
+    }
+  }
+  /// The process's next request reaches the store and its reply returns.
+  action request(p: int): bool = {
+    val proc = st.procs.get(p)
+    val w = write(proc)
+    val after = if (not(writes(proc))) reads(st, proc)
+      else if (lands(st, w)) acknowledged(proc)
+      else ended(proc, "condition")
+    val stored = if (writes(proc) and lands(st, w)) committed(st, w) else st
+    all {count, proc.op != "idle",
+      st' = {...stored, was: st.entries, procs: st.procs.set(p, after),
+        ev: event(if (writes(proc)) "write" else "read", p, proc, key(proc), if (after.op == "idle") after.res else "")}
+    }
+  }
+  /// The process's next write gets no reply: it commits, is lost, or is held; the operation ends unknown.
+  action unknown(p: int, fault: str): bool = {
+    val proc = st.procs.get(p)
+    val w = write(proc)
+    val stored = if (fault == "commit" and lands(st, w)) committed(st, w)
+      else if (fault == "hold") {...st, held: w}
+      else st
+    all {count, proc.op != "idle", writes(proc), fault == "hold" implies not(st.held.on),
+      st' = {...stored, was: st.entries, procs: st.procs.set(p, ended(proc, "unknown")),
+        ev: event(fault, p, proc, key(proc), "unknown")}
+    }
+  }
+  /// The held write reaches the store.
+  action deliver = all {count, st.held.on,
+    st' = {...(if (lands(st, st.held)) committed(st, st.held) else st), was: st.entries, held: NOTHING,
+      ev: {...event("deliver", 0, IDLE, "volume", if (lands(st, st.held)) "committed" else "refused"), op: st.held.op}}
+  }
+  /// A writer other than the end and the gone mark proposes the instance `inst` for entry `e`, in a write that
+  /// keeps the entry's kind or moves it forward to `kind`. The write commits where the successor rule admits it.
+  action bind(e: int, kind: str, inst: int): bool = {
+    val admitted = follows(st.entries, e, inst)
+    val w = {on: true, op: "bind", expect: st.ver, seq: e, kind: kind, inst: inst}
+    val stored = if (admitted) committed(st, w) else st
+    all {count, st.entries.indices().contains(e), st.entries[e].inst != inst, forward(st.entries[e].kind, kind),
+      st' = {...stored, was: st.entries,
+        ev: {act: "bind", proc: 0, op: "bind", h: st.entries[e].host, lookup: 0, key: "volume",
+          res: if (admitted) "admitted" else "refused", seq: e, kind: kind, inst: inst}}
+    }
+  }
+  /// END-BINDS: every entry an end leaves ended names an instance. The entries the root holds ended are a stored
+  /// record's, which no end left.
+  val EndBinds = st.entries.indices().forall(e =>
+    (st.entries[e].kind == "ended" and start(ROOT)[e].kind != "ended") implies st.entries[e].inst != 0)
+  /// An end gives an entry an instance only in the write that ends it.
+  val BindsInTheEndingWrite = st.ev.op == "end" implies st.entries.indices().forall(e =>
+    st.entries[e].inst != st.was[e].inst implies (st.was[e].kind == "attach" and st.entries[e].kind == "ended"))
+  /// The instance an end binds is bound by no other attach or ended entry of the record its write lands on.
+  val EndBindsAFreeInstance = st.ev.op == "end" implies st.entries.indices().forall(e =>
+    st.entries[e].inst != st.was[e].inst implies not(st.entries.indices().exists(o => and {
+      o != e, st.entries[o].inst == st.entries[e].inst, st.entries[o].kind == "attach" or st.entries[o].kind == "ended"
+    })))
+  /// The volume read of an end of a host other than the owner whose live attach binds no instance.
+  val unboundRead = and {
+    st.ev.act == "read", st.ev.op == "end", st.ev.key == "volume", st.ev.h != OWNER, unbound(st.was, st.ev.h)
+  }
+  /// The operation of the last step ended there and the record stands as it was.
+  val refusedThere = st.procs.get(st.ev.proc).op == "idle" and st.entries == st.was
+  /// With no row for the host, the end of an entry that binds none refuses and writes nothing.
+  val NoRowRefuses = (unboundRead and st.ev.lookup == 0) implies refusedThere
+  /// Where an attach or ended entry binds the instance the directory lists, the end of an entry that binds none
+  /// refuses and writes nothing.
+  val TakenRefuses = (unboundRead and st.ev.lookup != 0 and taken(st.was, st.ev.lookup)) implies refusedThere
+  /// An entry the record holds ended or gone keeps the instance it holds, none included.
+  val EndedTakesNone = st.entries.indices().forall(e =>
+    (st.was[e].kind == "ended" or st.was[e].kind == "gone") implies st.entries[e].inst == st.was[e].inst)
+  /// An attach that is not its host's live attach takes no instance.
+  val NoLiveAttachTakesNone = st.entries.indices().forall(e =>
+    (st.was[e].kind == "attach" and live(st.was, st.was[e].host) != e) implies st.entries[e].inst == st.was[e].inst)
+  /// An entry that binds an instance keeps it.
+  val BoundTakesNoSecond = st.entries.indices().forall(e =>
+    st.was[e].inst != 0 implies st.entries[e].inst == st.was[e].inst)
+  /// Every gone mark is written on an entry that names an instance. The entries the root holds gone are a stored
+  /// record's.
+  val GoneNamesItsInstance = st.entries.indices().forall(e =>
+    (st.entries[e].kind == "gone" and start(ROOT)[e].kind != "gone") implies st.entries[e].inst != 0)
+  val safety = and {
+    EndBinds, BindsInTheEndingWrite, EndBindsAFreeInstance, NoRowRefuses, TakenRefuses, EndedTakesNone,
+    NoLiveAttachTakesNone, BoundTakesNoSecond, GoneNamesItsInstance
+  }
+  action step = any {
+    nondet p = PROCS.oneOf()
+    nondet op = OPS.oneOf()
+    nondet h = HOSTS.oneOf()
+    nondet lookup = LOOKUPS.oneOf()
+    begin(p, op, h, lookup),
+    nondet p = PROCS.oneOf()
+    request(p),
+    nondet p = PROCS.oneOf()
+    nondet fault = FAULTS.oneOf()
+    unknown(p, fault),
+    deliver,
+    nondet e = st.entries.indices().oneOf()
+    nondet kind = KINDS.oneOf()
+    nondet inst = LOOKUPS.oneOf()
+    bind(e, kind, inst),
+  }
+}
