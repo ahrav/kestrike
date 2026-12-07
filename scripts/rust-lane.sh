@@ -2606,9 +2606,11 @@ def place(plant, tree):
         named = [found for found in [json.loads(paths[0])] if isinstance(found, str)] if paths else [f"tests/{target}.rs", f"tests/{target}/main.rs"]
         roots = [path for found in named if (tree / (path := os.path.normpath(f"{library}/{found}"))).is_file()]
         root = roots[0] if table and len(paths) < 2 and len(roots) == 1 else None
+    except (receipts.Unreadable, OSError, ValueError, RecursionError): pass
+    try:
         held = next((walked for source in ([tree / root] if root else receipts.target_roots(tree / library))
                      if (walked := receipts.module_walk(source, plant["proof"].split("::")[:-1], tree / library))), None)
-    except (receipts.Unreadable, OSError, ValueError, RecursionError): pass
+    except receipts.Unreadable: pass
     return held and held[0].relative_to(tree).as_posix(), root, table
 
 

@@ -152,6 +152,14 @@ impl Checkout {
     /// `due` creates or resets branch `change` at `base`, commits the callback's edits, and returns
     /// the lines the rule prints for the change from `base` to that commit.
     fn due(&self, change: impl FnOnce(&Self)) -> Vec<String> {
+        let (code, out, err) = self.ran(change);
+        assert_eq!((code, err.as_str()), (Some(0), ""), "{out}");
+        out.lines().map(str::to_owned).collect()
+    }
+
+    /// `ran` does what [`Checkout::due`] does for a run of any exit, and returns the rule's exit
+    /// code, standard output and standard error.
+    fn ran(&self, change: impl FnOnce(&Self)) -> (Option<i32>, String, String) {
         self.git(&["checkout", "--quiet", "-B", "change", "base"]);
         change(self);
         self.commit();
@@ -162,12 +170,11 @@ impl Checkout {
             .envs(self.env.iter().cloned())
             .output()
             .expect("bash starts");
-        let (out, err) = (
+        (
+            done.status.code(),
             String::from_utf8_lossy(&done.stdout).into_owned(),
             String::from_utf8_lossy(&done.stderr).into_owned(),
-        );
-        assert_eq!((done.status.code(), err.as_str()), (Some(0), ""), "{out}");
-        out.lines().map(str::to_owned).collect()
+        )
     }
 
     fn append(&self, relative: &str, text: &str) {
@@ -337,30 +344,26 @@ fn a_target_whose_table_the_rule_cannot_read_makes_its_plant_due_for_every_chang
         assert_ne!(changed, MANIFEST);
     }
     let by_file = due_plant("p-target", TARGET_PROOF);
-    for (name, manifest, target, proof_line) in [
+    for (name, manifest, target) in [
         (
             "a target the manifest does not hold",
             MANIFEST,
             "absent_unit",
-            by_file.clone(),
         ),
         (
             "a name written as a literal string",
             literal_name.as_str(),
             "failover_unit",
-            by_file.clone(),
         ),
         (
             "a name with a trailing comment",
             commented.as_str(),
             "failover_unit",
-            by_file,
         ),
         (
             "a path written as a literal string",
             literal_path.as_str(),
             "failover_unit",
-            unread("failover_unit"),
         ),
     ] {
         let checkout = Checkout::new(manifest, target);
@@ -372,7 +375,7 @@ fn a_target_whose_table_the_rule_cannot_read_makes_its_plant_due_for_every_chang
             "{name}: a change of the library's root"
         );
         let proof = checkout.due(|checkout| checkout.append(TARGET_PROOF, ITEM));
-        assert_eq!(proof, proof_line, "{name}: the proof's file");
+        assert_eq!(proof, by_file, "{name}: the proof's file");
         let outside = checkout.due(|checkout| write(&checkout.path("docs/note.md"), "a note\n"));
         assert_eq!(outside, [NOT_DUE], "{name}: a change outside the crate");
     }
@@ -640,4 +643,34 @@ fn a_link_in_the_merge_base_and_a_path_nested_past_the_reader_s_depth_end_no_run
         due_plant("p-target", unread),
         "a path nested past the reader's depth"
     );
+}
+
+#[test]
+fn a_fault_of_the_walk_ends_the_run_with_the_lane_s_error_line_and_no_verdict() {
+    let test = "#[test]\nfn more() {}\n";
+    let checkout = Checkout::new(MANIFEST, "failover_unit");
+    let (code, out, _) = checkout.ran(|checkout| {
+        fs::remove_file(checkout.path("scripts/judge-rc11.py")).expect("the lexer's file goes");
+        checkout.append(LIBRARY_PROOF, test);
+        checkout.append(TARGET_PROOF, test);
+    });
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(code, Some(1), "{out}");
+    assert!(
+        matches!(lines[..], [line] if line.starts_with("::error::rust-lane.sh failed at line ")),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_root_whose_lookup_fails_leaves_its_target_undecided_and_ends_no_run() {
+    let long = format!("path = \"src/{}.rs\"", "a".repeat(300));
+    let manifest = MANIFEST.replace("path = \"src/failover_unit.rs\"", &long);
+    assert_ne!(manifest, MANIFEST);
+    let checkout = Checkout::new(&manifest, "failover_unit");
+    // The root's name is longer than a file name may be. An interpreter reports that as an error of
+    // the root's lookup or as a file that is absent, and the rule reads an unread root either way.
+    let edited = checkout.due(|checkout| checkout.append("crates/kestrike/src/lib.rs", ITEM));
+    let unread = "the manifest's table of the test target failover_unit cannot be read";
+    assert_eq!(edited, due_plant("p-target", unread));
 }
