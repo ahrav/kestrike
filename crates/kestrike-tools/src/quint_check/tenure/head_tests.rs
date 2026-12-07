@@ -213,6 +213,7 @@ fn the_51_mutants_are_the_recorded_rows_in_order() {
     });
     assert_eq!(shapes, [44, 6, 1]);
 }
+
 #[test]
 fn the_schedule_tables_are_the_recorded_tables() {
     assert_eq!(texts(table("RESTART_ONLY")), owned(&RESTART_ONLY));
