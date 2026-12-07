@@ -78,7 +78,9 @@ judge reads the score whole, as the file of the run it judges. The lane
 directory whose path holds a line feed or bytes outside UTF-8 reaches the
 judge altered: the judge reads no record there and the run is not credited.
 The judge's call of the launcher stands outside the runner's deadline in the
-lane and waits only on Cargo's locks: a build that another process holds in
+lane: it runs the launcher's probe of the pinned compiler and, where the
+binary is stale, its build. Beyond its own work it waits only on Cargo's
+locks: a build that another process holds in
 the same checkout, or the package cache lock, which a process in any checkout
 can hold. The
 judge runs on Linux alone.

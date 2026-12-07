@@ -555,7 +555,10 @@ the lines of a test table with the target's name, which the command takes
 for the target's table. Where a table names no `path` and both default
 roots stand, one of them a link, the command leaves the link out and the
 other root decides; Cargo refuses that manifest, since it cannot choose
-between the two files.
+between the two files. A target whose one root is a link is due for every
+change under the crate and for no other: where the table's `path` names a
+link outside `crates/kestrike/`, a change that points that link at another
+file and touches nothing under the crate does not name the plant.
 
 Before you add a plant, show that its `proof` exits 0 on the head and 1 on the
 plant, with a Cargo target directory of each tree's own:
