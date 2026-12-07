@@ -34,6 +34,10 @@
 //! Bounds: loom `0.7.2`, preemption bound 3. Run with
 //! `RUSTFLAGS="--cfg loom" CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo test -p kestrike --lib --release escrow_model`.
 
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
+}
+
 use std::sync::atomic::Ordering;
 
 use loom::sync::atomic::AtomicU64;

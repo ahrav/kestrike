@@ -11,6 +11,10 @@
 //! Run with
 //! `RUSTFLAGS="--cfg loom" CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo test -p kestrike --lib --release durable_prefix_model`.
 
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
+}
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize as StdUsize, Ordering as StdOrdering};
 

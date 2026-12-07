@@ -3,6 +3,10 @@
 //! zeroed, hugepage-aligned heap memory; the ignored native tests need a host
 //! with reserved hugepages and run only with `--ignored hugepage`.
 
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
+}
+
 use super::super::init::{InitError, InitPhase};
 use super::super::ledger::{EngineBudget, EngineBudgetExceeded};
 use super::super::mapping::{Region, RetainedMapping};

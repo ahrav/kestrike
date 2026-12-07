@@ -42,6 +42,10 @@
 //! volume's second 64 KiB. Its schedule runs by default over the scripted
 //! driver, with its failed-stop and early-drain controls.
 
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
+}
+
 mod cell;
 mod warm_cycle;
 

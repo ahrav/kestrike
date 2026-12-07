@@ -1638,6 +1638,10 @@ mod tests {
     //! another writer; the kernel below counts every lost attempt but cannot
     //! force one, so the refusal itself is unexercised.
 
+    macro_rules! unit_test {
+        ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
+    }
+
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Barrier, OnceLock};
 

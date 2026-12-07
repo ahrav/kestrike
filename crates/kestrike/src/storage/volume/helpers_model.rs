@@ -2,6 +2,10 @@
 //!
 //! Properties at the end of every execution: a terminal of a cancelled attempt is adopted by no poll, a terminal of the current attempt is adopted exactly once, and the pool holds no live job and no charge once every terminal reached the owner; dropping the pool joins the thread.
 
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
+}
+
 use super::helpers::{Charge, Helpers, RecoveryLimits};
 use super::helpers_tests::job;
 

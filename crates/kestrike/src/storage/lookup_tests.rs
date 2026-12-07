@@ -8,6 +8,10 @@
 //! records and from the ledgers the lookup does not write, never from a
 //! lookup result recycled as its own oracle.
 
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
+}
+
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Barrier, Mutex};
 

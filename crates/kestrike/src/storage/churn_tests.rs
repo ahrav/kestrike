@@ -22,6 +22,10 @@
 //! recovery oracle. Lifetime-word races are the policy and grace Loom
 //! models' kernels. All evidence is simulated-device evidence.
 
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
+}
+
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};

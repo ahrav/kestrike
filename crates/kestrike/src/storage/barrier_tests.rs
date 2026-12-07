@@ -17,6 +17,12 @@
 //! because `remove_exact` also holds the bracket's fence and a
 //! function-level scan of it would pass with the terminal fence deleted.
 
+// `scripts/scan-barriers.py` reads this module's callers in the library's
+// test executable.
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
+}
+
 use std::hint::black_box;
 use std::sync::atomic::{AtomicU64, Ordering};
 

@@ -1,5 +1,9 @@
 //! Tests derive expected state from protocol rules; byte checks read the simulated device and compare against records the test builds.
 
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
+}
+
 use std::cell::Cell;
 use std::sync::atomic::Ordering;
 use std::time::Duration;

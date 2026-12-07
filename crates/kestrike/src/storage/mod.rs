@@ -495,6 +495,12 @@
 //! production gates, by subject, are listed in the `net` module's
 //! documentation.
 
+// Descendant modules inherit `unit_test!` unless they define their own.
+#[cfg(test)]
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::storage_unit_test! { $($test)* } };
+}
+
 mod block_order;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod blocked_reading_tests;

@@ -1,5 +1,9 @@
 //! Completion staging driven through the native callbacks with fabricated completions.
 
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
+}
+
 use std::collections::VecDeque;
 
 use spdk_sys as sys;
