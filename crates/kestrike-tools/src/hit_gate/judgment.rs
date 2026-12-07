@@ -835,6 +835,9 @@ fn roles_of(q: &Object) -> Result<std::borrow::Cow<'_, [Value]>, Refusal> {
         .ok_or_else(|| found("qualification.interface.roles cannot be iterated", roles))
 }
 
+/// `bind` inserts each nonempty text of the role's `instance` and `volumes` into `bound`, skips
+/// falsy values and faults on any other. For a manifest that `check` took, the entry `bind` finds
+/// for a role is the hardware `admit` wrote for that role's receipts.
 fn bind(
     entry: &Admitted,
     role: &Value,

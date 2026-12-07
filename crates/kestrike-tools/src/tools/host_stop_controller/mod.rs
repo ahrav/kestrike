@@ -45,7 +45,7 @@ pub fn run(top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
         let _ = io::stderr().write_all(line.as_bytes());
         return 2;
     }
-    if let Err(error) = ignore_file_size_signal() {
+    if let Err(error) = crate::process::ignore_file_size_signal() {
         let line = format!("{NAME}: SIGXFSZ is not ignored: {error}; nothing written\n");
         let _ = io::stderr().write_all(line.as_bytes());
         return 2;
@@ -87,25 +87,6 @@ pub fn run(top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
     let _ = out.flush();
     let _ = err.flush();
     code
-}
-
-/// Sets the disposition of `SIGXFSZ` to ignore it.
-#[cfg(target_os = "linux")]
-fn ignore_file_size_signal() -> std::io::Result<()> {
-    // SAFETY: all-zero bytes are a valid `sigaction`; with `SIG_IGN` as its handler and an empty mask
-    // it installs no code of this process, and `sigaction` reads `action`, which outlives the call,
-    // and writes no old action, since that pointer is null.
-    let status = unsafe {
-        let mut action: libc::sigaction = std::mem::zeroed();
-        action.sa_sigaction = libc::SIG_IGN;
-        libc::sigemptyset(&mut action.sa_mask);
-        libc::sigaction(libc::SIGXFSZ, &action, std::ptr::null_mut())
-    };
-    if status == 0 {
-        Ok(())
-    } else {
-        Err(std::io::Error::last_os_error())
-    }
 }
 
 /// On a target other than Linux, `run` writes the Linux requirement to standard error and returns 2.

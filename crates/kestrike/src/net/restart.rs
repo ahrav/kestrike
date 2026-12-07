@@ -405,6 +405,31 @@ impl<'s, 'm> Lifecycle<'s, 'm> {
         Ok(())
     }
 
+    /// [`release`](Self::release) for an owner that restarts under a living
+    /// client: dead bundle `at`'s custody drops and its slot is freed, and
+    /// its client 0 comes back with the handle of that client's link, for
+    /// the caller to seat beside the next incarnation. The client keeps the
+    /// session, the requests and the route it held; its link's state is
+    /// the dead incarnation's, which the caller replaces.
+    ///
+    /// # Errors
+    ///
+    /// As [`release`](Self::release).
+    pub(crate) fn release_keeping(
+        &mut self,
+        at: usize,
+    ) -> Result<(Client<'m, LinkEnd<'m>>, Rc<RefCell<Net<'m>>>), Refused> {
+        if !self.dead[at].frees() {
+            return Err(Refused::Withheld);
+        }
+        let Dead {
+            clients: [kept, _],
+            nets: [net, _],
+            ..
+        } = self.dead.remove(at);
+        Ok((kept, net))
+    }
+
     /// Whether a relaunch would be admitted now.
     ///
     /// # Errors
