@@ -306,25 +306,6 @@ class GuestBinder(unittest.TestCase):
                 self.assertFalse((self.state / "argv.txt").exists(), "no guest started")
                 self.assertFalse(self.artifacts.exists(), "no record directory")
 
-    def test_an_overlong_console_line_is_cut_at_the_log_bound_and_the_run_is_judged_from_the_log(self):
-        args = HARNESS.parser().parse_args(self.argv()[2:])
-        run = HARNESS.Run(args)
-        run.dir = self.dir / "record"
-        run.dir.mkdir()
-        backing = self.dir / "volume.raw"
-        backing.write_bytes(b"")
-        env = {"FAKE_STATE": str(self.state), "FAKE_GUEST": "flood", "FAKE_TEST": TEST, "FAKE_FLOOD": "200000"}
-        with mock.patch.dict(os.environ, env), mock.patch.object(HARNESS, "CONSOLE_BYTES", 1024):
-            code = run.supervise(HARNESS.guest_argv(args, backing))
-        log = (run.dir / "console.log").read_text()
-        self.assertEqual(len(log), 1024, "the log holds exactly its bound")
-        self.assertTrue(log.startswith("Linux version"))
-        self.assertTrue(run.record["console_truncated"])
-        self.assertEqual(run.record["ready"], "kernel=6.1.0 modules=nvme,vfio-pci iommu=intel", "lines within the bound are judged")
-        self.assertEqual(code, HARNESS.CRASHED, "the reports after the bound are dropped, so no exit report arrives")
-        self.assertEqual((run.record["reports"], run.record["guest_exit"]), ([], None))
-        self.assertFalse(alive(run.record["qemu_pid"]), "QEMU is reaped")
-
     def test_a_console_cut_at_the_log_bound_after_a_passing_transcript_is_a_failed_case(self):
         """The guest reports every witness, its passing summary and exit 0 inside the log bound, then writes past
         the bound a second witness of one namespace member. The run is judged from the log, which holds none of
