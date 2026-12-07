@@ -3459,12 +3459,12 @@ inventory, the registry and the catalog that judge loads. Its cases start the
 tool's binary and the stand-ins they write, so the lists end there, and they
 take their scratch root from `crates/kestrike-tools/tests/scratch_support.rs`,
 which no row names. The row of the TLC runner's library module runs with
-`--lib` and names the module's directory and the six files its cases read
+`--lib` and names the module's directory and the files its cases read
 from the tree; its cases start no test executable again, so it names neither
 directory of that helper. A case of
 `crates/kestrike-tools/tests/pre_push_checks/functions.rs` reads the script
 and the inputs each recorded document names and the base of each declared
-case, and fails where one of them does not select the row; it holds the six
+case, and fails where one of them does not select the row; it holds the
 files as a list of its own too, so a new file is added to that list and to
 the row's. A library
 module outside those lists that the cases compile against (`text`, `json`,
