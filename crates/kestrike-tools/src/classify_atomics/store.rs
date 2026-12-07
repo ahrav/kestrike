@@ -88,7 +88,11 @@ fn read(top: &Path, name: &Text) -> Result<Option<Source>, End> {
     let Ok(file) = File::open(top.join(OsStr::from_bytes(&path))) else {
         return Ok(None);
     };
-    read_source(file, crate::fixtures::close)
+    #[cfg(test)]
+    use super::store_tests::close_source;
+    #[cfg(not(test))]
+    use crate::fixtures::close as close_source;
+    read_source(file, close_source)
 }
 
 pub(super) fn read_source(

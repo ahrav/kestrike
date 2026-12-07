@@ -93,7 +93,8 @@ fn selectors(entry: &Text) -> Result<Vec<Selector>, End> {
 
 fn step(
     selector: &Selector,
-    next: &fs::DirEntry,
+    path: &Path,
+    kind: io::Result<Option<fs::FileType>>,
     name: &Text,
     i: usize,
     last: bool,
@@ -103,11 +104,11 @@ fn step(
     {
         return Ok(pat.matches(name).then_some(i + 1));
     }
-    let Some(kind) = status(next.file_type())? else {
+    let Some(kind) = kind? else {
         return Ok(None);
     };
     let dir = if kind.is_symlink() {
-        status(fs::metadata(next.path()))?.is_some_and(|m| m.is_dir())
+        status(fs::metadata(path))?.is_some_and(|m| m.is_dir())
     } else {
         kind.is_dir()
     };
@@ -118,24 +119,54 @@ fn step(
     })
 }
 
+struct Listed {
+    path: PathBuf,
+    kind: io::Result<Option<fs::FileType>>,
+}
+
+/// Pending siblings retain names and type results so descent releases the parent listing's descriptor.
+fn listing(dir: &Path, probe_type: bool) -> io::Result<std::vec::IntoIter<Listed>> {
+    let entries = fs::read_dir(dir)?
+        .map(|entry| {
+            let entry = entry?;
+            Ok(Listed {
+                path: entry.path(),
+                kind: if probe_type {
+                    status(entry.file_type())
+                } else {
+                    Ok(None)
+                },
+            })
+        })
+        .collect::<io::Result<Vec<_>>>()?;
+    Ok(entries.into_iter())
+}
+
 enum Work {
     Select(Vec<Text>, PathBuf, usize),
     Open(Vec<Text>, PathBuf, usize),
-    Entries(Vec<Text>, usize, std::vec::IntoIter<fs::DirEntry>),
+    Entries(Vec<Text>, usize, std::vec::IntoIter<Listed>),
 }
 
 fn next_entry(
-    entries: &mut std::vec::IntoIter<fs::DirEntry>,
+    entries: &mut std::vec::IntoIter<Listed>,
     selectors: &[Selector],
     i: usize,
 ) -> Result<Option<(Text, PathBuf, usize)>, End> {
-    for next in entries {
-        let name = Text::from_os(&next.file_name());
-        match step(&selectors[i], &next, &name, i, i + 1 == selectors.len()) {
-            Ok(Some(index)) => return Ok(Some((name, next.path(), index))),
+    for Listed { path, kind } in entries {
+        let name = Text::from_os(path.file_name().expect("a directory entry has a basename"));
+        match step(
+            &selectors[i],
+            &path,
+            kind,
+            &name,
+            i,
+            i + 1 == selectors.len(),
+        ) {
+            Ok(Some(index)) => return Ok(Some((name, path, index))),
             Ok(None) => (),
             Err(e) if e.kind() == io::ErrorKind::PermissionDenied => break,
-            Err(e) => return Err(io_end(&next.path(), e)),
+            Err(e) => return Err(io_end(&path, e)),
         }
     }
     Ok(None)
@@ -162,8 +193,10 @@ fn expand(top: &Path, entry: &Text) -> Result<Vec<Text>, End> {
         let (rel, dir, i) = match work {
             Work::Select(rel, dir, i) => (rel, dir, i),
             Work::Open(rel, dir, i) => {
-                match fs::read_dir(&dir).and_then(|d| d.collect::<io::Result<Vec<_>>>()) {
-                    Ok(entries) => pending.push(Work::Entries(rel, i, entries.into_iter())),
+                let probe_type =
+                    i + 1 < selectors.len() || matches!(selectors[i], Selector::Recursive);
+                match listing(&dir, probe_type) {
+                    Ok(entries) => pending.push(Work::Entries(rel, i, entries)),
                     Err(e) if e.kind() == io::ErrorKind::PermissionDenied => (),
                     Err(e) => return Err(io_end(&dir, e)),
                 }

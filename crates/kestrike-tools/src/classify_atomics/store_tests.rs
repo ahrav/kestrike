@@ -4,13 +4,119 @@ use super::{
     Store,
     test_support::{top, val},
 };
-use crate::{paths::tests::Scratch, text::Text};
+use crate::{
+    json::{Object, Value},
+    paths::tests::Scratch,
+    text::Text,
+};
 use std::fs::{self, File};
 use std::io::Write;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 
 thread_local! {
     pub(super) static OPENS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static FAIL_CLOSE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(super) fn close_source(file: File) -> std::io::Result<()> {
+    crate::fixtures::close(file)?;
+    if FAIL_CLOSE.replace(false) {
+        Err(std::io::Error::other("source close"))
+    } else {
+        Ok(())
+    }
+}
+
+fn static_word(path: &str, name: &str) -> Value {
+    let mut word = Object::new();
+    word.insert("path", val(path));
+    word.insert("static", val(name));
+    Value::Object(word)
+}
+
+#[test]
+fn a_failed_close_caches_an_unreadable_source_and_refuses_its_word() {
+    let dir = Scratch::new("census-close");
+    File::create_new(dir.0.join("src.rs"))
+        .unwrap()
+        .write_all(b"static X: AtomicU8 = 0;")
+        .unwrap();
+    let mut store = Store::new(&dir.0);
+    FAIL_CLOSE.set(true);
+    assert!(store.load(&val("src.rs")).unwrap().is_none());
+    let mut refs = Vec::new();
+    let read = store
+        .atomics(
+            &[static_word("src.rs", "X"), static_word("./src.rs", "X")],
+            |code, reason| refs.push((code, reason)),
+        )
+        .unwrap();
+    assert_eq!(
+        refs,
+        [(
+            "missing-source",
+            Text::from(
+                "words entry {'path': 'src.rs', 'static': 'X'} names no readable declaration"
+            )
+        )]
+    );
+    assert_eq!(read, [(Text::from("X"), vec![Text::from("./src.rs")])]);
+}
+
+#[test]
+fn a_long_static_keeps_its_complete_name_and_visible_path() {
+    let dir = Scratch::new("census-static");
+    let name = super::test_support::long_name();
+    writeln!(
+        File::create_new(dir.0.join("src.rs")).unwrap(),
+        "static {name}: AtomicU8 = 0;"
+    )
+    .unwrap();
+    let fields = Store::new(&dir.0)
+        .atomics(&[static_word("src.rs", &name)], |code, _| {
+            panic!("unexpected {code}")
+        })
+        .unwrap();
+    assert_eq!(fields.len(), 1);
+    assert!(fields[0].0.to_str() == Some(name.as_str()));
+    assert_eq!(fields[0].1, [Text::from("src.rs")]);
+}
+
+#[test]
+fn a_root_status_error_leaves_the_glob_available_for_a_retry() {
+    let dir = Scratch::new("census-retry");
+    let blocked = dir.0.join("blocked");
+    let top = blocked.join("inner");
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&top)
+        .unwrap();
+    File::create_new(top.join("leaf.rs")).unwrap();
+    fs::set_permissions(&blocked, fs::Permissions::from_mode(0o000)).unwrap();
+    let denied = top
+        .metadata()
+        .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied);
+    let mut store = Store::new(&top);
+    let args = [val("*.rs")];
+    let first = store.globbed(&args);
+    fs::set_permissions(&blocked, fs::Permissions::from_mode(0o700)).unwrap();
+    if denied {
+        assert!(matches!(
+            first,
+            Err(super::End::GlobIo {
+                kind: std::io::ErrorKind::PermissionDenied,
+                ..
+            })
+        ));
+    } else {
+        assert_eq!(first.unwrap().as_ref(), [Text::from("leaf.rs")]);
+    }
+    assert_eq!(
+        store.globbed(&args).unwrap().as_ref(),
+        [Text::from("leaf.rs")]
+    );
 }
 
 #[test]
@@ -59,6 +165,39 @@ fn analyses_and_spans_share_the_first_read_of_each_spelling() {
     assert_eq!(store.spans(&alias).unwrap().as_ptr(), first);
     assert_eq!(OPENS.get(), 2);
     assert_eq!(PARSES.get(), 1);
+}
+
+#[test]
+fn a_deep_glob_reaches_the_leaf_with_pending_siblings_at_each_level() {
+    let dir = Scratch::new("census-siblings");
+    let mut dirs = Vec::new();
+    let mut parent = dir.0.clone();
+    for _ in 0..64 {
+        for name in ["a", "b"] {
+            let child = parent.join(name);
+            fs::DirBuilder::new().mode(0o700).create(&child).unwrap();
+            dirs.push(child);
+        }
+        parent = fs::read_dir(parent)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+    }
+    let leaf = parent.join("leaf.rs");
+    File::create_new(&leaf).unwrap();
+    let result = Store::new(&dir.0).globbed(&[val("**/*.rs")]);
+    fs::remove_file(&leaf).unwrap();
+    for child in dirs.iter().rev() {
+        fs::remove_dir(child).unwrap();
+    }
+    assert_eq!(
+        result.unwrap().as_ref(),
+        [Text::from_os(
+            leaf.strip_prefix(&dir.0).unwrap().as_os_str()
+        )]
+    );
 }
 
 #[test]
