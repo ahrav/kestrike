@@ -519,7 +519,7 @@ fn entered(row: &Object, parent: Option<&Path>) -> Option<Run> {
 }
 
 /// `separable` holds where `path` can stand as one entry of a `PATH`.
-fn separable(path: &Path) -> bool {
+pub(crate) fn separable(path: &Path) -> bool {
     !path.as_os_str().as_bytes().contains(&b':')
 }
 
@@ -600,7 +600,7 @@ pub(crate) fn ended(outcome: &Object, places: &Places) -> Ended {
 }
 
 /// `edited` applies the recorded edits, which rename the program in the recorded usage text.
-pub(crate) fn edited(text: &[u8]) -> Vec<u8> {
+fn edited(text: &[u8]) -> Vec<u8> {
     let mut text = String::from_utf8(text.to_vec()).expect("a usage text is UTF-8");
     for edit in items(at(members(at(&RECORDED, "recorded")), "edits")) {
         let pair = items(edit);
@@ -984,7 +984,7 @@ fn a_top_with_a_colon_is_refused_and_one_without_is_taken() {
 /// # Panics
 ///
 /// `panic_words` panics when `caught` is `Ok(_)`.
-fn panic_words<T>(caught: std::thread::Result<T>) -> String {
+pub(crate) fn panic_words<T>(caught: std::thread::Result<T>) -> String {
     let Err(payload) = caught else {
         panic!("the call panics");
     };
