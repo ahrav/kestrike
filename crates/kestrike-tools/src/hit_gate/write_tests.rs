@@ -18,6 +18,7 @@ use super::{staged, write_receipt};
 use crate::fixtures::fits;
 use crate::hit_gate::Refusal;
 use crate::hit_gate::run_support::as_object as object;
+use crate::hit_gate::test_support::plain;
 use crate::json::{self, Object, Value};
 use crate::paths::tests::{Scratch, names_in};
 use crate::plants::umask;
@@ -216,10 +217,7 @@ struct Called {
 /// `printable` returns `top` as a text once each of its bytes is printable ASCII other than a quote
 /// and a backslash, so the text between quotes is its `repr`.
 fn printable(top: &Path) -> &str {
-    let found = top.to_str().filter(|top| {
-        top.bytes()
-            .all(|byte| (b' '..=b'~').contains(&byte) && !b"'\"\\".contains(&byte))
-    });
+    let found = top.to_str().filter(|top| plain(top));
     found.unwrap_or_else(|| {
         panic!(
             "the scratch root {} writes as itself between quotes",

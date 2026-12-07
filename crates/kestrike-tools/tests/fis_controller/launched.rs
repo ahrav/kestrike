@@ -5,8 +5,9 @@ use std::path::Path;
 use kestrike_tools::hardware_host::{BOOT_ID, boot_id, held_custody};
 use kestrike_tools::json::{self, Value};
 
+use crate::fis_support::episode::multi_attach;
 use crate::fis_support::owner::one_owner_case;
-use crate::fis_support::process::{Fixture, PLATFORM, Ran, Run, volume};
+use crate::fis_support::process::{Fixture, PLATFORM, Ran, Run};
 use crate::fis_support::role_aws::{get, object, string};
 use crate::fis_support::takeover::takeover_free;
 use crate::fis_support::{VOLUME, member, member_mut};
@@ -27,12 +28,11 @@ fn answered_by_the_stand_in(fixture: &Fixture, ran: &Ran) {
 }
 
 fn on_multi_attach(fixture: &Fixture) {
-    let multi_attach = volume(&[
-        ("VolumeType", string("io2")),
-        ("MultiAttachEnabled", Value::Bool(true)),
-    ]);
     fixture.plan(
-        Some(object(vec![("volumes", Value::Array(vec![multi_attach]))])),
+        Some(object(vec![(
+            "volumes",
+            Value::Array(vec![multi_attach(&[])]),
+        )])),
         Some(observe(&["timeout", "restored"])),
     );
 }

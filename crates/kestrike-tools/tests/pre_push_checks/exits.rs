@@ -202,9 +202,19 @@ fn refused_inside(
     served_on_the_way(mounts, scratch)
 }
 
-/// `served_on_the_way` names the first mount of `mounts`, the bytes of the mount listing, that is a
-/// FUSE mount or an ID-mapped one at a directory on the way to one of `scratch`.
 fn served_on_the_way(mounts: &[u8], scratch: &[&Path]) -> Option<String> {
+    served_by(mounts, scratch, |path| fs::canonicalize(path))
+}
+
+/// `served_by` names the first mount of `mounts`, the bytes of the mount listing, that is a FUSE
+/// mount or an ID-mapped one at a directory on the way to one of `scratch`, as given or as `resolve`
+/// returns it. It calls `resolve` once for each path of `scratch`, ahead of the listing's first
+/// line, and judges a path whose resolution fails as given.
+fn served_by(
+    mounts: &[u8],
+    scratch: &[&Path],
+    resolve: impl Fn(&Path) -> std::io::Result<std::path::PathBuf>,
+) -> Option<String> {
     use std::os::unix::ffi::OsStrExt;
 
     let unescaped = |field: &[u8]| {
@@ -229,14 +239,17 @@ fn served_on_the_way(mounts: &[u8], scratch: &[&Path]) -> Option<String> {
         }
         bytes
     };
+    let resolved: Vec<_> = scratch
+        .iter()
+        .filter_map(|path| resolve(path).ok())
+        .collect();
     let on_the_way = |point: &[u8]| {
-        scratch.iter().any(|path| {
-            let resolved = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-            [path.to_path_buf(), resolved]
-                .iter()
-                .flat_map(|path| path.ancestors())
-                .any(|at| at.as_os_str().as_bytes() == point)
-        })
+        let ways = scratch
+            .iter()
+            .copied()
+            .chain(resolved.iter().map(|path| path.as_path()));
+        ways.flat_map(Path::ancestors)
+            .any(|at| at.as_os_str().as_bytes() == point)
     };
     for line in mounts.split(|byte| *byte == b'\n') {
         let mut fields = line.split(|byte| *byte == b' ');
@@ -306,6 +319,32 @@ fn a_layout_the_tool_refuses_inside_a_user_namespace_is_named() {
         ),
         Some(format!("{} is a mount of the type fuse", spaced.display())),
         "a mount point with a space is read whole"
+    );
+    let (real, link) = (fx.temp.join("deep/real"), fx.temp.join("link"));
+    directory(&real, 0o700);
+    symlink("deep/real", &link).expect("the link is made");
+    let resolved = fs::canonicalize(&real).expect("the directory resolves");
+    let above = resolved.parent().expect("the directory stands in one");
+    let found = |point: &Path| Some(format!("{} is a mount of the type fuse", point.display()));
+    for point in [resolved.as_path(), above, &link] {
+        let listed = line(point.to_str().expect("UTF-8"), "fuse");
+        assert_eq!(
+            refused_inside(Some(b"65534\n"), Some(listed.as_bytes()), 1000, &[&link]),
+            found(point),
+            "a linked scratch path is judged as given and, with each directory above it, as resolved"
+        );
+    }
+    let calls = std::cell::Cell::new(0);
+    let counted = |path: &Path| {
+        calls.set(calls.get() + 1);
+        fs::canonicalize(path)
+    };
+    let elsewhere = line("/mnt/elsewhere", "fuse");
+    let listed = [elsewhere, line(resolved.to_str().expect("UTF-8"), "fuse")].concat();
+    assert_eq!(
+        (served_by(listed.as_bytes(), &[&link], counted), calls.get()),
+        (found(&resolved), 1),
+        "a scratch path is resolved once for a listing of two lines"
     );
     let read = |overflow: Option<&str>, mounts: Option<&str>, me: u32| {
         let (overflow, mounts) = (overflow.map(str::as_bytes), mounts.map(str::as_bytes));

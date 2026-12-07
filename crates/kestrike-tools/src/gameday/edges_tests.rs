@@ -8,12 +8,13 @@ use crate::gameday::evidence::read_evidence_with;
 use crate::gameday::test_support::{
     Edit, Fixture, Judging, OUTSIDE_REASONS, Plant, Stale, aborted, at, blocked_catalog,
     clock_error, collected, control, detail, entry, field, field_mut, flood, gd2, guardrail, held,
-    int, list_mut, names, origin_rows, planted, profiles, receipt, restored, result, results,
-    reviewed, strings, text, tree, unenrolled, update, value, within_deadline, witness_rows,
+    int, list_mut, names, object, origin_rows, planted, profiles, receipt, restored, result,
+    results, reviewed, strings, text, tree, unenrolled, update, value, within_deadline,
+    witness_rows,
 };
 use crate::gameday::{
     Decimal, Evidence, FleetBounds, ReadError, Refusal, VERSION_FIELDS, decode, exact, finite,
-    judge, load_evidence, read_evidence, read_file,
+    judge, load_evidence, must_be_sealed, read_evidence, read_file,
 };
 use crate::json::{Integer, Object, Value};
 use crate::paths::tests::Scratch;
@@ -423,7 +424,12 @@ fn an_unsealed_restoration_stands_from_the_run_windows_end_plus_the_clock_error(
         let (erred, dated) = (clock_error(value(error)), restored(value(time)));
         let mut plants: Vec<Plant<'_>> = vec![&erred];
         plants.extend_from_slice(marks);
-        let unsealed = restored_after_the_seal(value(time), &plants);
+        let mut unsealed = restored_after_the_seal(value(time), &plants);
+        assert_eq!(
+            must_be_sealed(object(unsealed.package()), &value(time)),
+            !stands_unsealed,
+            "the seal's condition for a clock error of {error} and the time {time}"
+        );
         plants.push(&dated);
         let named_by_the_seal = planted(&plants);
         found.push((

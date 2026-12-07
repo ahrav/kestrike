@@ -2,8 +2,9 @@
 //! the bounds of a cell and of a read, and the two patterns of a samples line and a digest.
 //!
 //! Each pattern matches a whole text. In [`SAMPLES`], `\d` matches the decimal digits of Unicode 13.0
-//! (category `Nd`), the class [`python::DIGIT`](crate::python::DIGIT) holds, so `٣` is a digit, and `²`
-//! and U+16AC0, which Unicode assigned after 13.0, are not.
+//! (category `Nd`), the class [`python::DIGIT`](crate::python::DIGIT) holds, so `٣` is a digit. `²`
+//! (U+00B2) has category `No`, and Unicode 13.0 leaves U+16AC0 unassigned (`Cn`); Unicode 14.0
+//! assigned it as a digit. [`SAMPLES`] rejects both characters in its decimal fields.
 
 use std::sync::LazyLock;
 
