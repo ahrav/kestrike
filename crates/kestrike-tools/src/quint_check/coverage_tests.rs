@@ -10,9 +10,11 @@ use std::sync::LazyLock;
 use super::super::case_tests::{array, fields, object, text};
 use super::super::dispatch::Family;
 use super::super::{Case, DISPATCH, InputTexts, Refusal, recorded_tests};
-use super::FAMILY;
+use super::super::{CaseFields, Command, forms};
+use super::{FAMILY, read, read_closing};
 use crate::json::{self, Value};
-use crate::measure::sha256::hex;
+use crate::paths::tests::Scratch;
+use crate::python::hexdigest as hex;
 use crate::red_green::tree::blob_id;
 use crate::text::Text;
 
@@ -20,13 +22,14 @@ pub(in crate::quint_check) struct Recorded {
     pub(in crate::quint_check) cases: Vec<Value>,
     pub(in crate::quint_check) refusals: Vec<Value>,
     pub(in crate::quint_check) held: BTreeSet<String>,
+    pub(in crate::quint_check) passed: Vec<String>,
 }
 
 pub(in crate::quint_check) fn source() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../quint")
 }
 
-pub(in crate::quint_check) fn recorded(document: &str, module: &[u8]) -> Recorded {
+pub(in crate::quint_check) fn recorded(document: &str, module: &[u8], models: &[&str]) -> Recorded {
     let runner = blob_id::<sha1::Sha1>(include_bytes!("../../../../quint/check.py"));
     let rows = |member| recorded_tests::rows(document, &runner, member).unwrap();
     let Value::Object(doc) = json::parse_unique(document).unwrap() else {
@@ -38,24 +41,30 @@ pub(in crate::quint_check) fn recorded(document: &str, module: &[u8]) -> Recorde
         blob_id::<sha1::Sha1>(module),
         "the recording names another blob of the family's module"
     );
+    let pins = rows("models");
+    let names: Vec<&str> = pins
+        .iter()
+        .map(|model| match array(model) {
+            [name, Value::String(_)] => text(name),
+            _ => panic!("a model row is a name and a digest: {model:?}"),
+        })
+        .collect();
+    assert_eq!(names, models, "the recording pins other models");
     let mut held = BTreeSet::new();
-    for model in rows("models") {
-        let [name, digest] = array(&model) else {
-            panic!("a model row is a name and a digest: {model:?}")
-        };
-        let name = text(name);
-        if hex(&std::fs::read(source().join(name)).unwrap()) == text(digest) {
+    let mut passed = Vec::new();
+    for (name, model) in names.into_iter().zip(&pins) {
+        let digest = text(&array(model)[1]);
+        if hex(&std::fs::read(source().join(name)).unwrap()) == digest {
             held.insert(name.to_owned());
         } else {
-            println!(
-                "{name}: the tree's digest differs from the recording; its copies' digests are passed over"
-            );
+            passed.push(name.to_owned());
         }
     }
     Recorded {
         cases: rows("cases"),
         refusals: rows("refusals"),
         held,
+        passed,
     }
 }
 
@@ -114,6 +123,11 @@ pub(in crate::quint_check) fn holds_recording(
     recorded: &Recorded,
     holds: impl Fn(&str) -> bool + Copy,
 ) {
+    for name in &recorded.passed {
+        println!(
+            "{name}: the tree's digest differs from the recording; its copies' digests are passed over"
+        );
+    }
     let source = source();
     let evidence = Path::new("/evidence");
     let quint = OsStr::new("quint");
@@ -144,6 +158,25 @@ pub(in crate::quint_check) fn holds_recording(
     };
     argv.push(Value::String(Text::from("--changed")));
     assert!(through(&changed).unwrap_err().contains("argv"));
+    let mut changed = recorded.cases.clone();
+    let Some(Value::Object(row)) = changed.last_mut() else {
+        panic!("the recording holds a case row")
+    };
+    let Some(Value::Array(texts)) = row.get_mut("texts") else {
+        panic!("a case row holds its texts")
+    };
+    let Some(Value::Array(pair)) = texts.iter_mut().find(|pair| holds(text(&array(pair)[0])))
+    else {
+        println!("no text of the last row is held; the digest control is passed over");
+        return;
+    };
+    let file = text(&pair[0]).to_owned();
+    pair[1] = Value::String(Text::from("0".repeat(64).as_str()));
+    assert!(
+        through(&changed)
+            .unwrap_err()
+            .contains(&format!("text {file}"))
+    );
 }
 
 pub(in crate::quint_check) fn recorded_commands_give_the_scripts_argv_or_refuse(
@@ -165,8 +198,8 @@ pub(in crate::quint_check) fn recorded_commands_give_the_scripts_argv_or_refuse(
             None,
         );
         let script = array(row.get("result").unwrap());
-        if script.contains(&Value::Null) {
-            let missing = if declared.invariant.is_none() {
+        if script.contains(&Value::Null) || script.contains(&Value::String(Text::from(""))) {
+            let missing = if declared.invariant.as_deref().unwrap_or_default().is_empty() {
                 "invariant"
             } else {
                 "step"
@@ -188,6 +221,7 @@ static RECORDED: LazyLock<Recorded> = LazyLock::new(|| {
     recorded(
         include_str!("coverage_recorded.json"),
         include_bytes!("../../../../quint/coverage_check.py"),
+        &["coverage.qnt"],
     )
 });
 
@@ -206,5 +240,135 @@ fn a_command_without_its_invariant_refuses_where_the_script_leaves_a_hole() {
     assert_eq!(
         recorded_commands_give_the_scripts_argv_or_refuse(&RECORDED),
         7
+    );
+}
+
+fn stray(f: CaseFields) -> Case {
+    Case::try_from(CaseFields {
+        family: "coverage".into(),
+        ..CaseFields {
+            name: "stray".into(),
+            ..f
+        }
+    })
+    .unwrap()
+}
+
+#[test]
+fn the_registered_coverage_line_refuses_unknown_and_inapplicable_settings_and_binds_no_traces() {
+    let mut unknown = CaseFields::new("stray");
+    unknown.invariant = Some("safety".into());
+    unknown.settings.insert("BOUNDS".into(), "9".into());
+    assert_eq!(
+        DISPATCH
+            .inputs(&stray(unknown), &source())
+            .unwrap_err()
+            .to_string(),
+        "stray: settings ['BOUNDS'] name no coverage constant"
+    );
+    let mut typecheck = CaseFields::new("stray");
+    typecheck.command = Command::Typecheck;
+    typecheck.settings.insert("BOUND".into(), "9".into());
+    assert_eq!(
+        DISPATCH
+            .inputs(&stray(typecheck), &source())
+            .unwrap_err()
+            .to_string(),
+        "stray: a typecheck applies no settings"
+    );
+    let mut replay = CaseFields::new("stray");
+    replay.command = Command::Replay;
+    let texts = DISPATCH.inputs(&stray(replay), &source()).unwrap();
+    let names: Vec<&str> = texts.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["coverage.qnt", "case.qnt"]);
+    let constants = DISPATCH
+        .constants(&forms::safety("coverage").unwrap())
+        .unwrap();
+    assert_eq!(
+        constants.entries(),
+        &[
+            ("BOUND".into(), "9".into()),
+            ("TENURES".into(), "2".into()),
+            ("FENCED_FIRST".into(), "true".into())
+        ]
+    );
+}
+
+#[test]
+fn an_empty_invariant_refuses_as_an_unset_one_and_a_named_one_gives_the_verify_argv() {
+    let argv = |invariant: Option<&str>, step: Option<&str>| {
+        let mut f = CaseFields::new("stray");
+        f.invariant = invariant.map(Into::into);
+        f.temporal = Some("live".into());
+        if invariant.is_some_and(|p| !p.is_empty()) {
+            f.temporal = None;
+        }
+        f.step = step.map(Into::into);
+        DISPATCH.command(
+            &stray(f),
+            OsStr::new("quint"),
+            Path::new("/e"),
+            Some(1),
+            None,
+        )
+    };
+    for invariant in [None, Some("")] {
+        for step in [None, Some("next")] {
+            assert_eq!(
+                argv(invariant, step).unwrap_err().to_string(),
+                "stray: the coverage command names no invariant"
+            );
+        }
+    }
+    let named = argv(Some("safety"), None).unwrap();
+    assert_eq!(
+        strings(&named[named.len() - 2..]),
+        ["--invariant", "safety"]
+    );
+}
+
+#[test]
+fn read_refuses_a_missing_or_undecodable_model_and_a_failed_close_and_mutates_the_normalized_text()
+{
+    let root = Scratch::new("coverage-read");
+    let missing = read(&root.0, "coverage.qnt").unwrap_err().to_string();
+    assert!(missing.starts_with(&format!("{}: ", root.0.join("coverage.qnt").display())));
+    std::fs::write(root.0.join("coverage.qnt"), [b'a', 0xff]).unwrap();
+    let undecodable = read(&root.0, "coverage.qnt").unwrap_err().to_string();
+    assert!(undecodable.contains("valid UTF-8"), "{undecodable}");
+    let closed = read_closing(&root.0, "coverage.qnt", |file| {
+        crate::fixtures::close(file)?;
+        Err(std::io::Error::other("close failed"))
+    });
+    assert_eq!(
+        closed.unwrap_err().to_string(),
+        format!("{}: close failed", root.0.join("coverage.qnt").display())
+    );
+    std::fs::write(root.0.join("coverage.qnt"), "one\r\ntwo\rthree\n").unwrap();
+    let mut f = CaseFields::new("stray");
+    f.invariant = Some("safety".into());
+    f.mutations = vec![("one\ntwo\nthree".into(), "joined".into())];
+    let texts = DISPATCH.inputs(&stray(f.clone()), &root.0).unwrap();
+    assert_eq!(texts[0], ("coverage.qnt".into(), "joined\n".into()));
+    f.mutations = vec![("one\r\ntwo".into(), "x".into())];
+    assert_eq!(
+        DISPATCH.inputs(&stray(f), &root.0).unwrap_err().to_string(),
+        "stray: mutation target is not unique"
+    );
+}
+
+#[test]
+#[should_panic(expected = "the recording pins other models")]
+fn a_recording_that_pins_no_model_fails_the_family() {
+    let document = include_str!("coverage_recorded.json");
+    let pin = document
+        .lines()
+        .find(|line| line.starts_with("[\"coverage.qnt\""))
+        .unwrap();
+    let emptied = document.replacen(pin, "],", 1);
+    recorded(
+        &emptied,
+        include_bytes!("../../../../quint/coverage_check.py"),
+        &["coverage.qnt"],
     );
 }
