@@ -1,4 +1,4 @@
-//! The TLC runner's library returns every failure as [`Error`].
+//! The TLC runner's case record, configuration readers and log readers return each failure as [`Error`].
 
 use std::fmt;
 use std::io;
