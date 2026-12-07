@@ -746,7 +746,7 @@ fn counts_of_reads_each_item_s_count_or_none() {
             at(entry, "name")
         );
     }
-    assert_eq!(rows("counts_of").len(), 19);
+    assert_eq!(rows("counts_of").len(), 20);
 }
 
 #[test]

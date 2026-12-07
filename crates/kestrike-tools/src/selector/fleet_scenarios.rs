@@ -67,13 +67,13 @@ pub(super) fn closing_line<'a>(
 
 /// `counts_of` drops as many code points from the front of `line` as `prefix` holds, splits the rest at
 /// each `, ` and returns each item's count. It returns `None` where an item is other than a name of
-/// `[a-z0-9-]` characters, a blank and one to nine ASCII digits, and where `line` holds a lone surrogate.
+/// `[a-z0-9-]` characters, a blank and one to nine ASCII digits.
 pub(super) fn counts_of(line: &Text, prefix: &str) -> Option<Vec<u32>> {
     let rest: String = line
-        .to_str()?
-        .chars()
+        .code_points()
         .skip(prefix.chars().count())
-        .collect();
+        .map(char::from_u32)
+        .collect::<Option<String>>()?;
     rest.split(", ")
         .map(|item| COUNT_ITEM.captures(item).map(|found| digits(&found[1])))
         .collect()
@@ -103,7 +103,7 @@ fn digits(group: &str) -> u32 {
 /// where the count line reads it; and a hostile entry other than an object or null, or without a member
 /// its line reads.
 pub fn judge_fleet_scenarios(row: &Value, lines: &[Text]) -> Result<Vec<Text>, Error> {
-    let mut read = Vec::with_capacity(lines.len());
+    let mut read = Vec::new();
     for (at, line) in lines.iter().enumerate() {
         read.push(line.to_str().ok_or_else(|| {
             Error::Fault(Text::from(format!(
