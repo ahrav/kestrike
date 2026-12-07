@@ -117,6 +117,8 @@ pub(super) fn bounded(
 static WITNESS: LazyLock<Regex> =
     LazyLock::new(|| classes::compiled(&format!(r"(?m)^  val (witness{}+) =", *python::WORD)));
 
+/// `witnesses` returns the names of matching declarations in model order; `groups` creates one reach
+/// case per name. `witnesses` refuses a `None` model, and an empty model yields an empty list.
 pub(super) fn witnesses<'m>(family: &str, model: Option<&'m str>) -> Result<Vec<&'m str>, Refusal> {
     let model = model
         .ok_or_else(|| Refusal(format!("{family}: the cases need the witness model's text")))?;
