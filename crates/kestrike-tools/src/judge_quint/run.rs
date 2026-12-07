@@ -155,12 +155,23 @@ pub fn minted(name: &Text) -> Option<i64> {
     };
     let (year, month, day) = (field(0..4), field(4..6), field(6..8));
     let (hour, minute, second) = (field(9..11), field(11..13), field(13..15));
-    if !civil(year, month, day) || hour > 23 || minute > 59 || second > 59 {
-        return None;
-    }
-    let stated = days_from_civil(year, month, day) * DAY + hour * 3600 + minute * 60 + second;
+    let stated = calendar_second(year, month, day, hour, minute, second)?;
     let (earliest, latest) = window(stated);
     (earliest >= FIRST_SECOND && latest <= LAST_SECOND).then_some(stated)
+}
+
+/// `calendar_second` returns the Unix second of a valid date of years 1 to 9999 when
+/// `hour <= 23`, `minute <= 59` and `second <= 59`, or `None`. Callers supply nonnegative fields.
+fn calendar_second(
+    year: i64,
+    month: i64,
+    day: i64,
+    hour: i64,
+    minute: i64,
+    second: i64,
+) -> Option<i64> {
+    (civil(year, month, day) && hour <= 23 && minute <= 59 && second <= 59)
+        .then(|| days_from_civil(year, month, day) * DAY + hour * 3600 + minute * 60 + second)
 }
 
 /// The earliest and the latest start, in seconds, that a host run whose name states `stated`
@@ -240,8 +251,10 @@ pub fn named_run(record: &Object) -> Value {
     let absent = members(None, None, None);
     let mut named = Object::new();
     for (member, nothing) in absent.iter() {
-        let member = member.to_str().expect("the members are ASCII");
-        named.insert(member, record.get(member).unwrap_or(nothing).clone());
+        named.insert(
+            member.clone(),
+            record.get_text(member).unwrap_or(nothing).clone(),
+        );
     }
     Value::Object(named)
 }
@@ -306,7 +319,7 @@ pub fn producer_path(value: &Value) -> Result<Text, Refusal> {
 /// included. `check_start` compares instants at microsecond precision.
 ///
 /// `date` is the results record's member, or a null where the record lacks it. A `date` that is
-/// no text, or that [`started`] cannot parse as a time with a UTC offset, yields a refusal that
+/// no text, or that `started` cannot parse as a time with a UTC offset, yields a refusal that
 /// holds the value's `repr`.
 pub fn check_start(shard: usize, date: &Value, run: &HostRun) -> Result<(), Refusal> {
     let start = match date {
@@ -356,43 +369,36 @@ fn started(text: &Text) -> Option<i64> {
     let bytes = clean.as_bytes();
     let mut at = 0;
     let year = digits(bytes, &mut at, 4)?;
-    (byte_at(bytes, at) == b'-').then_some(())?;
-    at += 1;
+    hyphen(bytes, &mut at)?;
     let month = digits(bytes, &mut at, 2)?;
-    (byte_at(bytes, at) == b'-').then_some(())?;
-    at += 1;
+    hyphen(bytes, &mut at)?;
     let day = digits(bytes, &mut at, 2)?;
-    let width = match *bytes.get(10)? {
+    let width = match *bytes.get(at)? {
         0..=0x7f => 1,
         0xe0..=0xef => 3,
         0xf0..=0xff => 4,
         _ => 2,
     };
-    let ([hour, minute, second], micro, offset) = time(bytes, 10 + width)?;
-    if !civil(year, month, day) || hour > 23 || minute > 59 || second > 59 {
-        return None;
-    }
-    let local = days_from_civil(year, month, day) * DAY + hour * 3600 + minute * 60 + second;
-    Some(local * MICROS + micro - offset)
+    let ([hour, minute, second], micro, offset) = time(bytes, at + width)?;
+    Some(calendar_second(year, month, day, hour, minute, second)? * MICROS + micro - offset)
+}
+
+fn hyphen(bytes: &[u8], at: &mut usize) -> Option<()> {
+    (byte_at(bytes, *at) == b'-').then(|| *at += 1)
 }
 
 /// `time` returns `[hour, minute, second]`, the fraction in microseconds and the signed offset in
 /// microseconds for a time that starts at byte `start` of `bytes` and carries an offset.
 fn time(bytes: &[u8], start: usize) -> Option<([i64; 3], i64, i64)> {
     let end = bytes.len();
-    if start >= end {
-        return None;
-    }
     let sign = (start..end)
         .find(|&at| matches!(bytes[at], b'+' | b'-'))
         .unwrap_or(end);
-    let (fields, micro, _) = clock(bytes, start, sign)?;
+    let (fields, micro) = clock(bytes, start, sign)?;
     if !matches!(end - sign, 6 | 9 | 16) {
         return None;
     }
-    let ([hours, minutes, seconds], fraction, false) = clock(bytes, sign + 1, end)? else {
-        return None;
-    };
+    let ([hours, minutes, seconds], fraction) = clock(bytes, sign + 1, end)?;
     let whole = hours * 3600 + minutes * 60 + seconds;
     let offset = if whole == 0 {
         0
@@ -403,10 +409,10 @@ fn time(bytes: &[u8], start: usize) -> Option<([i64; 3], i64, i64)> {
     (offset.abs() < DAY * MICROS).then_some((fields, micro, offset))
 }
 
-/// `clock` returns `[hour, minute, second]`, the fraction in microseconds, and a flag. The flag is
-/// true when the byte read after a two-digit field is nonzero and consuming it reaches or passes
-/// `end`. A byte past the end of `bytes` reads as a NUL.
-fn clock(bytes: &[u8], start: usize, end: usize) -> Option<([i64; 3], i64, bool)> {
+/// `clock` returns `[hour, minute, second]` and the fraction in microseconds of the bytes from
+/// `start` to `end`. `clock` skips the one byte behind a two-digit field when that byte lies at
+/// `end - 1` or at `end`, and a byte past the end of `bytes` reads as a NUL.
+fn clock(bytes: &[u8], start: usize, end: usize) -> Option<([i64; 3], i64)> {
     let mut fields = [0; 3];
     let mut at = start;
     for index in 0..3 {
@@ -414,7 +420,7 @@ fn clock(bytes: &[u8], start: usize, end: usize) -> Option<([i64; 3], i64, bool)
         let byte = byte_at(bytes, at);
         at += 1;
         if at >= end {
-            return Some((fields, 0, byte != 0));
+            return Some((fields, 0));
         }
         match byte {
             b':' => {}
@@ -434,7 +440,6 @@ fn clock(bytes: &[u8], start: usize, end: usize) -> Option<([i64; 3], i64, bool)
         } else {
             fraction
         },
-        false,
     ))
 }
 

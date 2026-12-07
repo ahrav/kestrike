@@ -2,8 +2,7 @@
 //! returned value or the refusal the script gave, and hold the library's function to every row. A
 //! row's `difference` names the one way the library's result may differ from the script's.
 
-use std::fs::{self, File};
-use std::io::Read as _;
+use std::fs;
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -141,10 +140,9 @@ fn seconds(second: Option<i64>) -> Value {
     })
 }
 
-/// Returns the library result for the row's function and arguments. Checks that each host run
-/// holds the second [`minted`] reads from its name, that [`python::equal`] of [`named_run`]'s result
-/// and the row's run record is the row's `equal`, and that [`minted`] of each minted name is the
-/// row's `minted`.
+/// Returns the library result for the row's function and arguments. Checks that
+/// [`python::equal`] of [`named_run`]'s result and the row's run record is the row's `equal`, and
+/// that [`minted`] of each minted name is the row's `minted`.
 fn replay(row: &Object) -> Result<Value, Refusal> {
     let arguments = object(get(row, "arguments"));
     let argument = |key| get(arguments, key);
@@ -157,9 +155,6 @@ fn replay(row: &Object) -> Result<Value, Refusal> {
                 value("GITHUB_RUN_ATTEMPT"),
                 value(HOST_RUN),
             )?;
-            if let Some(host) = run.host() {
-                assert_eq!(Some(host.second()), minted(&host.name().into()), "{host:?}");
-            }
             Ok(run_value(&run))
         }
         "minted" => Ok(seconds(minted(text(argument("name"))))),
@@ -222,7 +217,12 @@ fn held(row: &Object) {
         (Ok(found), Value::Null) => {
             let returned = get(row, "returned");
             if difference == Some("unpadded-year") {
-                assert!(matches!(returned, Value::String(_)), "{label}");
+                let name = text(returned);
+                assert!(
+                    name.len() < "host-YYYYMMDDTHHMMSSZ-XXXXXXXX".len(),
+                    "{label}"
+                );
+                assert_eq!(minted(name), None, "{label}");
                 assert_eq!(found, Value::Null, "{label}");
             } else {
                 assert_eq!(difference, None, "{label}");
@@ -249,7 +249,10 @@ fn held(row: &Object) {
                     .expect("a sentence of scalar values")
                     .to_owned(),
                 Some("unassigned") => string(get(raised, "sentence")).replace("\\u0378", "\u{378}"),
-                Some("surrogate") => sentence.to_string(),
+                Some("surrogate") => {
+                    assert!(refusal.reason().contains("04\\ud80018:24"), "{label}");
+                    sentence.to_string()
+                }
                 Some(other) => panic!("no difference {other}: {label}"),
             };
             assert_eq!(refusal.reason(), expected, "{label}");
@@ -323,34 +326,45 @@ fn a_host_runs_name_is_minted_from_its_second_and_four_random_bytes() {
 /// case, and each function has a row.
 #[test]
 fn every_row_names_a_rule_and_a_function_the_cases_hold() {
+    let mut rules = Vec::new();
     let mut functions = Vec::new();
     for row in rows() {
         let label = json::line(&Value::Object(row.clone()));
-        assert!(RULES.contains(&string(get(row, "rule"))), "{label}");
+        let rule = string(get(row, "rule"));
+        assert!(RULES.contains(&rule), "{label}");
+        rules.push(rule);
         let function = string(get(row, "function"));
         assert!(FUNCTIONS.contains(&function), "{label}");
         functions.push(function);
     }
-    functions.sort_unstable();
-    functions.dedup();
+    for named in [&mut rules, &mut functions] {
+        named.sort_unstable();
+        named.dedup();
+    }
+    assert_eq!(rules, RULES);
     assert_eq!(functions, FUNCTIONS);
+}
+
+/// A second of year 10000, which no clock the script reads can give, names no host run.
+#[test]
+fn a_second_past_the_calendar_names_no_host_run() {
+    let first_of_10000 = 253_402_300_800;
+    assert!(host_run_name(first_of_10000 - 1, [0; 4]).is_some());
+    assert_eq!(host_run_name(first_of_10000, [0; 4]), None);
 }
 
 /// Each `*_recorded.json` file names the script's blob in `recorded.blobs`. When
 /// `scripts/judge-quint.py` exists, the test fails if its blob ID differs from a recorded ID.
 #[test]
 fn every_recorded_document_names_the_blob_of_the_script() {
-    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let mut script = Vec::new();
-    match File::open(top.join("scripts/judge-quint.py")) {
-        Ok(mut file) => file
-            .read_to_end(&mut script)
-            .expect("scripts/judge-quint.py reads"),
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let script = match fs::read(manifest.join("../../scripts/judge-quint.py")) {
+        Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
         Err(error) => panic!("scripts/judge-quint.py: {error}"),
     };
     let blob = blob_id::<Sha1>(&script);
-    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/judge_quint");
+    let directory = manifest.join("src/judge_quint");
     let mut names: Vec<String> = fs::read_dir(&directory)
         .expect("the module's directory lists")
         .map(|entry| entry.expect("the module's directory lists").file_name())

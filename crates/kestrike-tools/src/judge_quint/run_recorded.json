@@ -1,6 +1,6 @@
 {
  "recorded": {
-  "commit": "d0e039800202ea052a8eb6d062d7429bc222924a",
+  "commit": "5a0b67002fb6fd45362d5ee4d08e02dca0102959",
   "python": "3.9.25",
   "command": "python3 -I -B record.py > crates/kestrike-tools/src/judge_quint/run_recorded.json, run in the top level of a checkout at member commit, with record.py the recorder the pull request's body gives",
   "method": "each row calls the script's function directly; shard_run under an environment replaced by the row's three values, an absent value unset; host_run_name rows run main(['host-run']) with the module's clock giving the row's second and microsecond and os.urandom giving the row's four bytes; minted returns the second the name states counted from 1970-01-01T00:00:00 UTC; the producer path of the self-test's layout case is fixed at /work/producer/quint and the draws of its minting case at 0000002a and 9f2c61ab",
@@ -1161,6 +1161,24 @@
    }
   },
   {
+   "function": "shard_run",
+   "case": "composed",
+   "rule": "name",
+   "arguments": {
+    "GITHUB_RUN_ID": null,
+    "GITHUB_RUN_ATTEMPT": null,
+    "QUINT_HOST_RUN": "host-20261204T116007Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "QUINT_HOST_RUN holds 'host-20261204T116007Z-9f2c61ab', which is no host run's name"
+   }
+  },
+  {
    "function": "minted",
    "case": "composed",
    "rule": "calendar",
@@ -1169,8 +1187,7 @@
    },
    "difference": null,
    "returned": 1709164800,
-   "raised": null,
-   "isoformat": "2024-02-29T00:00:00+00:00"
+   "raised": null
   },
   {
    "function": "minted",
@@ -1181,8 +1198,7 @@
    },
    "difference": null,
    "returned": null,
-   "raised": null,
-   "isoformat": null
+   "raised": null
   },
   {
    "function": "minted",
@@ -1193,8 +1209,7 @@
    },
    "difference": null,
    "returned": 951825600,
-   "raised": null,
-   "isoformat": "2000-02-29T12:00:00+00:00"
+   "raised": null
   },
   {
    "function": "minted",
@@ -1205,8 +1220,7 @@
    },
    "difference": null,
    "returned": null,
-   "raised": null,
-   "isoformat": null
+   "raised": null
   },
   {
    "function": "minted",
@@ -1217,8 +1231,7 @@
    },
    "difference": null,
    "returned": null,
-   "raised": null,
-   "isoformat": null
+   "raised": null
   },
   {
    "function": "minted",
@@ -1229,8 +1242,29 @@
    },
    "difference": null,
    "returned": 1796383439,
-   "raised": null,
-   "isoformat": "2026-12-04T11:23:59+00:00"
+   "raised": null
+  },
+  {
+   "function": "minted",
+   "case": "composed",
+   "rule": "calendar",
+   "arguments": {
+    "name": "host-20261204T116007Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "minted",
+   "case": "composed",
+   "rule": "calendar",
+   "arguments": {
+    "name": "host-20261204T115907Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": 1796385547,
+   "raised": null
   },
   {
    "function": "minted",
@@ -1241,8 +1275,7 @@
    },
    "difference": null,
    "returned": null,
-   "raised": null,
-   "isoformat": null
+   "raised": null
   },
   {
    "function": "minted",
@@ -1253,8 +1286,7 @@
    },
    "difference": null,
    "returned": null,
-   "raised": null,
-   "isoformat": null
+   "raised": null
   },
   {
    "function": "minted",
@@ -1265,8 +1297,7 @@
    },
    "difference": null,
    "returned": null,
-   "raised": null,
-   "isoformat": null
+   "raised": null
   },
   {
    "function": "minted",
@@ -1277,8 +1308,7 @@
    },
    "difference": null,
    "returned": 1798761599,
-   "raised": null,
-   "isoformat": "2026-12-31T23:59:59+00:00"
+   "raised": null
   },
   {
    "function": "minted",
@@ -1289,8 +1319,7 @@
    },
    "difference": null,
    "returned": -30610224000,
-   "raised": null,
-   "isoformat": "1000-01-01T00:00:00+00:00"
+   "raised": null
   },
   {
    "function": "minted",
@@ -1301,8 +1330,7 @@
    },
    "difference": null,
    "returned": 1796383387,
-   "raised": null,
-   "isoformat": "2026-12-04T11:23:07+00:00"
+   "raised": null
   },
   {
    "function": "minted",
@@ -1313,8 +1341,7 @@
    },
    "difference": null,
    "returned": null,
-   "raised": null,
-   "isoformat": null
+   "raised": null
   },
   {
    "function": "minted",
@@ -1325,8 +1352,7 @@
    },
    "difference": null,
    "returned": null,
-   "raised": null,
-   "isoformat": null
+   "raised": null
   },
   {
    "function": "minted",
@@ -1337,8 +1363,7 @@
    },
    "difference": null,
    "returned": null,
-   "raised": null,
-   "isoformat": null
+   "raised": null
   },
   {
    "function": "minted",
@@ -1349,8 +1374,7 @@
    },
    "difference": null,
    "returned": -62135596500,
-   "raised": null,
-   "isoformat": "0001-01-01T00:05:00+00:00"
+   "raised": null
   },
   {
    "function": "minted",
@@ -1361,8 +1385,7 @@
    },
    "difference": null,
    "returned": null,
-   "raised": null,
-   "isoformat": null
+   "raised": null
   },
   {
    "function": "minted",
@@ -1373,8 +1396,7 @@
    },
    "difference": null,
    "returned": 253402278899,
-   "raised": null,
-   "isoformat": "9999-12-31T17:54:59+00:00"
+   "raised": null
   },
   {
    "function": "minted",
@@ -1385,8 +1407,7 @@
    },
    "difference": null,
    "returned": null,
-   "raised": null,
-   "isoformat": null
+   "raised": null
   },
   {
    "function": "minted",
@@ -1397,8 +1418,7 @@
    },
    "difference": null,
    "returned": null,
-   "raised": null,
-   "isoformat": null
+   "raised": null
   },
   {
    "function": "minted",
@@ -1409,8 +1429,7 @@
    },
    "difference": null,
    "returned": null,
-   "raised": null,
-   "isoformat": null
+   "raised": null
   },
   {
    "function": "check_start",
@@ -2885,6 +2904,122 @@
     "code": 2,
     "completion": "tool failure",
     "sentence": "Quint shard 1's results record the start '2026-12-04T11:24:07\\u0378', no time with a UTC offset"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T11:18:07+00:00:00.000001",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T17:28:06-00:00:01.000001",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's runner started at 2026-12-04T17:28:06-00:00:01.000001, outside the 360 minutes behind the second its run's name host-20261204T112307Z-9f2c61ab states and the 5-minute clock slack"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T11:18:08.001+00:00:01.000500",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T17:28:08.001+00:00:01.000001",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's runner started at 2026-12-04T17:28:08.001+00:00:01.000001, outside the 360 minutes behind the second its run's name host-20261204T112307Z-9f2c61ab states and the 5-minute clock slack"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T17:28:07.001-00:00:00.000999",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's runner started at 2026-12-04T17:28:07.001-00:00:00.000999, outside the 360 minutes behind the second its run's name host-20261204T112307Z-9f2c61ab states and the 5-minute clock slack"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 0,
+    "date": "2026-12-04T18:24:07+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 0's runner started at 2026-12-04T18:24:07+00:00, outside the 360 minutes behind the second its run's name host-20261204T112307Z-9f2c61ab states and the 5-minute clock slack"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "offset",
+   "arguments": {
+    "shard": 0,
+    "date": "yesterday",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 0's results record the start 'yesterday', no time with a UTC offset"
    }
   },
   {
