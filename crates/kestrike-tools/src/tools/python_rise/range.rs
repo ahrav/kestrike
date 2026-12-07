@@ -363,11 +363,11 @@ fn unnamed(path: &[u8]) -> String {
 /// `judged` returns the faults of `commit` against `parent` among the `changed` records, each
 /// with its path. If the initial [`fault`] check of a Python file finds a fault, `judged`
 /// checks the row for a path in `named` and appends `unnamed(path)` for an unlisted path. For
-/// each surviving non-Python path whose blob or regular-file status changes, except the row
-/// file of a Python path in `named`, `judged` reads the blob at the commit and the blob at the
-/// first parent, each where the entry is a regular file and one path at a time. `judged`
-/// applies [`raised`] to row files for unlisted Python paths and [`faults`] to the remaining
-/// files under review. `judged` requires a regular file when the commit sets [`EXCEPTIONS`].
+/// each surviving non-Python path whose blob or regular-file status changes, `judged` reads
+/// the blob at the commit and the blob at the first parent, each where the entry is a regular
+/// file and one path at a time. `judged` applies [`raised`] to row files for unlisted Python
+/// paths and [`faults`] to every other file under review, the row file of a Python path in
+/// `named` among them. `judged` requires a regular file when the commit sets [`EXCEPTIONS`].
 fn judged(
     environ: &Environ,
     named: &BTreeSet<Vec<u8>>,
@@ -413,8 +413,7 @@ fn judged(
     }
     let rest = rest
         .into_iter()
-        .filter(|(_, entry)| entry.old != entry.new || entry.was != entry.regular)
-        .filter(|(path, _)| !rowed(path).is_some_and(|python| named.contains(python)));
+        .filter(|(_, entry)| entry.old != entry.new || entry.was != entry.regular);
     for (path, entry) in rest {
         let added = entry.status == b'A';
         let mut ids = Vec::new();
@@ -430,7 +429,7 @@ fn judged(
         };
         let (held, before) = (blob(entry.regular)?, blob(entry.was && !added)?);
         let (held, before) = (held.as_deref(), before.as_deref());
-        let (subject, reasons) = match rowed(path) {
+        let (subject, reasons) = match rowed(path).filter(|python| !named.contains(*python)) {
             Some(python) => (python, raised(added, held, before).into_iter().collect()),
             None => {
                 let old = if added {
@@ -458,12 +457,12 @@ fn judged(
 /// `read` judges the commits on the first-parent line from `base`, excluded, to `head`,
 /// included, each against its first parent, with every Git child started in `environ`, under
 /// the paths that the exceptions file names in the tree of `base`. It counts the lines of a
-/// commit only where the commit adds or changes a path ending in `.py`, and reads the row file
-/// of a named Python path only where that path's change fails without it. `read` also judges a
-/// changed row file with [`raised`] when the base exceptions omit its Python path, and every
-/// remaining non-row path whose bytes the commit sets with [`faults`]. For each such path,
-/// `read` reads the whole blob at each revision where the entry is a regular file. Each child
-/// gets an empty
+/// commit only where the commit adds or changes a path ending in `.py`, and reads the count in
+/// the row file of a named Python path only where that path's change fails without it. `read`
+/// also judges a changed row file with [`raised`] when the base exceptions omit its Python
+/// path, and every remaining path whose bytes the commit sets with [`faults`]. For each such
+/// path, `read` reads the whole blob at each revision where the entry is a regular file. Each
+/// child gets an empty
 /// `GIT_GRAFT_FILE` and an empty `GIT_SHALLOW_FILE`, each a path that names no file, so Git
 /// reads each commit's stored parents in a repository with grafts and in a shallow one, and
 /// `--` behind the revisions of each listing keeps a file named as a commit's id out of them.

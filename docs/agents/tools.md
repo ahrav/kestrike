@@ -888,6 +888,9 @@ file into a link or back, fails in three cases: it adds the row
 file; it raises the count, both the commit and its first parent holding the row file as a regular file
 with a count; or one of the two holds no count there, as an entry that is no regular file holds none,
 so no count shows that the commit leaves the count unraised. A commit that lowers the count, keeps it or deletes the row file passes.
+An entry names the Python file and not its row file: where the base's exceptions file names `<path>`,
+the tool reads a changed row file under the next heading, as a path that the exceptions file does
+not name.
 
 ### Shell files and lines that start Python
 

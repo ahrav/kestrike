@@ -6,7 +6,7 @@ use kestrike_tools::tools::python_rise::{
 };
 
 use super::exceptions::unnamed;
-use super::history::{excepting, faults, judged};
+use super::history::{excepting, faults, judged, row};
 use crate::scan_research_artifacts::Repo;
 
 const FLOW: &str = ".github/workflows/checks.yml";
@@ -310,26 +310,61 @@ fn a_line_that_starts_python_passes_where_the_base_names_the_file() {
 #[test]
 fn a_first_line_that_names_a_python_interpreter_fails_under_every_exception() {
     let repo = Repo::new("first-line");
+    let held = row("tools/held.py");
     let base = repo.commit(&[
         ("tools/old", "#!/usr/bin/env python3\nprint(1)\n".to_owned()),
         ("tools/text", "print(1)\n".to_owned()),
-        (EXCEPTIONS, excepting(&["tools/named", "tools/text"])),
+        ("tools/held.py", "print(1)\n".to_owned()),
+        (held.as_str(), "1\n".to_owned()),
+        (
+            EXCEPTIONS,
+            excepting(&["tools/named", "tools/text", "tools/held.py"]),
+        ),
     ]);
     let added = repo.commit(&[
         ("tools/run", "#!/usr/bin/env python3\nprint(1)\n"),
         ("tools/named", "#!/usr/bin/python3\n"),
     ]);
     let turned = repo.commit(&[("tools/text", "#!/usr/bin/env python3\nprint(1)\n")]);
-    let grown = repo.commit(&[("tools/old", "#!/usr/bin/env python3\nprint(1)\nprint(2)\n")]);
+    repo.commit(&[("tools/old", "#!/usr/bin/env python3\nprint(1)\nprint(2)\n")]);
+    repo.commit(&[(held.as_str(), "0\n")]);
+    let rowed = repo.commit(&[(held.as_str(), "#!/usr/bin/env python3\nprint(1)\n")]);
     let line = |commit: &str, path: &str| format!("{commit} {path}: {NAMES_PYTHON}");
     assert_eq!(
-        faults(&repo, &base, &grown),
+        faults(&repo, &base, &rowed),
         [
             line(&added, "tools/named"),
             line(&added, "tools/run"),
             line(&turned, "tools/text"),
+            line(&rowed, &held),
         ],
-        "the file whose first line named Python at the first parent changes freely"
+        "the file whose first line named Python at the first parent changes freely, and so \
+         does the count in the row file of a named path"
+    );
+}
+
+#[test]
+fn an_entry_for_a_python_file_lifts_no_fault_of_its_row_file_as_a_shell_file() {
+    let repo = Repo::new("row-shell");
+    let held = row("tools/held.py");
+    let base = repo.commit(&[
+        ("tools/held.py", "print(1)\n".to_owned()),
+        (held.as_str(), "1\n".to_owned()),
+        (EXCEPTIONS, excepting(&["tools/held.py"])),
+    ]);
+    let kept = repo.commit(&[(held.as_str(), "0\n")]);
+    let turned = repo.commit(&[(held.as_str(), "#!/bin/sh\npython3 tools/held.py\n")]);
+    assert_eq!(faults(&repo, &base, &kept), [] as [String; 0]);
+    assert_eq!(
+        faults(&repo, &base, &turned),
+        [
+            format!(
+                "{turned} {held}: the commit adds a shell file{}",
+                unnamed(&held)
+            ),
+            format!("{turned} {held}: {}{}", rise(0, 1), unnamed(&held)),
+        ],
+        "the entry names the Python file, and its row file is a path the base does not name"
     );
 }
 
