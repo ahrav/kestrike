@@ -27,7 +27,7 @@ pub(super) fn identified(doc: &crate_json::Object) -> bool {
         ("start", "python3 -I -B"),
         (
             "sha256",
-            "c2d6caaa97864fec71b7971f9c70a193b386347a86c6eeb9865bb7a79ea8d25b",
+            "e2a545ea558bccf91704c266dc7f79eec3992ad069935699e94d0f8fec1a841c",
         ),
     ];
     *first == "recorded"

@@ -21,6 +21,7 @@ fn atom(node: &Ast, name: &str) -> bool {
     match node {
         Ast::Literal(lit) => lit.kind == LiteralKind::Verbatim,
         Ast::ClassBracketed(class) => {
+            // A leading '-' or ']' parses as a literal but falls outside the admitted class syntax.
             !class.negated
                 && !name[class.span.start.offset + 1..].starts_with(['-', ']'])
                 && matches!(&class.kind, ClassSet::Item(set) if item(set))
@@ -46,12 +47,13 @@ fn term(node: &Ast, name: &str) -> bool {
 }
 
 pub(super) fn compile(word: &OsStr) -> Result<Regex, String> {
-    let refused = |part: &str| {
+    let diagnostic = |kind: &str, part: &str| {
         format!(
-            "peak-rss: unsupported NAME {}: {part}",
+            "peak-rss: {kind} NAME {}: {part}",
             Text::from_os(word).repr()
         )
     };
+    let refused = |part: &str| diagnostic("unsupported", part);
     let name = word.to_str().ok_or_else(|| refused("not UTF-8"))?;
     let tree = Parser::new()
         .parse(name)
@@ -67,13 +69,8 @@ pub(super) fn compile(word: &OsStr) -> Result<Regex, String> {
         ));
     }
     RegexBuilder::new(&format!(r"\A(?:{name})\z"))
+        // A valid NAME may require an automaton larger than the builder's default budget.
         .size_limit(usize::MAX)
         .build()
-        .map_err(|e| {
-            format!(
-                "peak-rss: cannot compile NAME {}: {}",
-                Text::from_os(word).repr(),
-                e.to_string().replace('\n', " ")
-            )
-        })
+        .map_err(|e| diagnostic("cannot compile", &e.to_string().replace('\n', " ")))
 }

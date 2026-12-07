@@ -8,12 +8,21 @@ use std::{
     time::Instant,
 };
 
-struct Owned(Child, Option<bool>);
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Target {
+    Reaped,
+    Child,
+    Group,
+}
+
+struct Owned(Child, Target);
 
 fn group_signal(leader: &Owned, sig: i32) -> std::io::Result<()> {
     let id = i32::try_from(leader.0.id()).unwrap();
-    assert!(leader.1 == Some(true) && id > 1);
-    // SAFETY: this thread alone waits for the leader. Its PID reserves the group number until reap.
+    if leader.1 != Target::Group || id <= 1 {
+        return Err(std::io::Error::other("expected an unreaped group leader"));
+    }
+    // SAFETY: the leader's unreaped PID reserves the group number in the case's private session.
     if unsafe { libc::kill(-id, sig) } != 0 {
         return Err(std::io::Error::last_os_error());
     }
@@ -22,41 +31,76 @@ fn group_signal(leader: &Owned, sig: i32) -> std::io::Result<()> {
 
 impl Drop for Owned {
     fn drop(&mut self) {
-        let Some(group) = self.1 else { return };
-        if group {
-            let result = group_signal(self, libc::SIGKILL);
-            assert!(result.is_ok() || result.unwrap_err().raw_os_error() == Some(libc::ESRCH));
+        if self.1 == Target::Reaped {
+            return;
         }
-        self.0.kill().unwrap();
-        ended(self, Instant::now() + Duration::from_secs(10));
+        let group = (self.1 == Target::Group).then(|| group_signal(self, libc::SIGKILL));
+        let direct = self.0.kill();
+        let status = ended(self, Instant::now() + Duration::from_secs(5));
+        if !thread::panicking() {
+            if let Some(Err(e)) = group {
+                assert_eq!(e.raw_os_error(), Some(libc::ESRCH));
+            }
+            direct.unwrap();
+            status.unwrap();
+        }
     }
 }
 
-fn start(cmd: &mut Command, owns_group: bool) -> Owned {
+fn stop_with_parent(cmd: &mut Command) {
+    let parent = i32::try_from(std::process::id()).unwrap();
+    // SAFETY: PR_SET_PDEATHSIG receives SIGKILL and three zeros as c_ulong operands.
+    // The parent check detects death before the signal was armed.
+    unsafe {
+        cmd.pre_exec(move || {
+            let zero = 0 as libc::c_ulong;
+            if libc::prctl(
+                libc::PR_SET_PDEATHSIG,
+                libc::SIGKILL as libc::c_ulong,
+                zero,
+                zero,
+                zero,
+            ) < 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            if libc::getppid() != parent {
+                return Err(std::io::ErrorKind::NotConnected.into());
+            }
+            Ok(())
+        });
+    }
+}
+
+fn start(cmd: &mut Command, target: Target) -> Owned {
+    stop_with_parent(cmd);
     Owned(
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .unwrap(),
-        Some(owns_group),
+        target,
     )
 }
 
-fn ended(child: &mut Owned, deadline: Instant) -> ExitStatus {
+fn ended(child: &mut Owned, deadline: Instant) -> std::io::Result<ExitStatus> {
     loop {
         match child.0.try_wait() {
             Ok(Some(status)) => {
-                child.1 = None;
-                return status;
+                child.1 = Target::Reaped;
+                return Ok(status);
             }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => (),
             Err(e) => {
-                child.1 = None;
-                panic!("child wait: {e}")
+                child.1 = Target::Reaped;
+                return Err(e);
             }
             Ok(None) => (),
         }
-        assert!(Instant::now() < deadline, "child did not exit");
+        if Instant::now() >= deadline {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
         thread::sleep(Duration::from_millis(5));
     }
 }
@@ -69,9 +113,9 @@ pub(super) fn session(dir: &Path, cmd: &mut Command) -> Output {
         .stdout(fs::File::create_new(&out).unwrap())
         .stderr(fs::File::create_new(&err).unwrap());
     let deadline = Instant::now() + LIMIT;
-    let mut runner = Owned(cmd.spawn().unwrap(), Some(true));
+    let mut runner = Owned(cmd.spawn().unwrap(), Target::Group);
     Output {
-        status: ended(&mut runner, deadline),
+        status: ended(&mut runner, deadline).unwrap(),
         stdout: fs::read(out).unwrap(),
         stderr: fs::read(err).unwrap(),
     }
@@ -80,8 +124,9 @@ pub(super) fn session(dir: &Path, cmd: &mut Command) -> Output {
 #[test]
 fn the_peak_runner_records_a_binary_that_a_stop_of_cargo_s_group_ends() {
     let dir = files();
-    let mut cmd = Command::new("/usr/bin/setsid");
-    cmd.arg(env::current_exe().unwrap())
+    let mut cmd = Command::new("/usr/bin/env");
+    cmd.args(["--default-signal=TERM", "/usr/bin/setsid"])
+        .arg(env::current_exe().unwrap())
         .args(["--exact", "peak_rss::group::group_role"])
         .env("PEAK_GROUP_CASE", &dir.0);
     crate::restart::expect_child(&dir.0);
@@ -107,53 +152,94 @@ fn group_role() {
         i32::try_from(std::process::id()).unwrap()
     );
     crate::restart::waitable().unwrap();
-    let deadline = Instant::now() + LIMIT;
-    let mut leader = start(Command::new("/bin/cat").process_group(0), true);
+    let deadline = Instant::now() + LIMIT / 3;
+    let mut leader = start(Command::new("/bin/cat").process_group(0), Target::Group);
     let group = i32::try_from(leader.0.id()).unwrap();
     assert!(group > 1);
     let mut cmd = command(&dir, &["run", "kestrike-0123abcd", "wait"]);
-    let mut runner = start(cmd.process_group(group), false);
+    let mut runner = start(cmd.process_group(group), Target::Child);
     let pid = i32::try_from(runner.0.id()).unwrap();
-    loop {
+    until(deadline, || {
         // SAFETY: the runner's PID remains reserved while its child handle is unreaped.
-        if dir.join("ready").exists() && unsafe { libc::getpgid(pid) } == pid {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "runner did not leave the binary's group"
-        );
-        thread::sleep(Duration::from_millis(5));
-    }
-    let mut peer_cmd = Command::new("/usr/bin/env");
+        dir.join("ready").exists() && unsafe { libc::getpgid(pid) } == pid
+    });
+    let mut peer_cmd = Command::new("/bin/sh");
     peer_cmd
         .current_dir(&dir)
         .args([
-            "--default-signal=TERM",
-            "/bin/sh",
             "-c",
             "printf ready > peer-ready; read msg && printf '%s' \"$msg\" > peer-reply",
         ])
         .process_group(pid);
-    let mut peer = start(&mut peer_cmd, false);
-    while !dir.join("peer-ready").exists() {
-        assert!(Instant::now() < deadline);
-        thread::sleep(Duration::from_millis(5));
-    }
+    let mut peer = start(&mut peer_cmd, Target::Child);
+    until(deadline, || dir.join("peer-ready").exists());
     group_signal(&leader, libc::SIGTERM).unwrap();
-    assert_eq!(ended(&mut runner, deadline).signal(), Some(libc::SIGTERM));
-    assert_eq!(ended(&mut leader, deadline).signal(), Some(libc::SIGTERM));
+    for child in [&mut runner, &mut leader] {
+        assert_eq!(
+            ended(child, deadline).unwrap().signal(),
+            Some(libc::SIGTERM)
+        );
+    }
     use std::io::Write;
-    peer.0
-        .stdin
-        .as_mut()
-        .unwrap()
-        .write_all(b"after\n")
-        .unwrap();
-    assert!(ended(&mut peer, deadline).success());
+    let mut input = peer.0.stdin.take().unwrap();
+    input.write_all(b"after\n").unwrap();
+    assert!(ended(&mut peer, deadline).unwrap().success());
     assert_eq!(fs::read(dir.join("peer-reply")).unwrap(), b"after");
     for same_group in [true, false] {
         cleanup_probe(&dir, same_group);
+    }
+    for ignored in [false, true] {
+        runner_signal(ignored, deadline);
+    }
+}
+
+fn until(deadline: Instant, mut ready: impl FnMut() -> bool) {
+    while !ready() {
+        assert!(Instant::now() < deadline, "fixture did not become ready");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn runner_signal(ignored: bool, deadline: Instant) {
+    use std::io::Write;
+    let dir = files();
+    let mut cmd = launcher(&dir.0, "/usr/bin/env");
+    let term = if ignored {
+        "--ignore-signal=TERM"
+    } else {
+        "--default-signal=TERM"
+    };
+    cmd.args([
+        term,
+        "./runner",
+        "run",
+        "/bin/sh",
+        "-c",
+        "printf 1 >ready; read msg && printf '%s' \"$msg\" >reply",
+    ]);
+    let mut child = start(&mut cmd, Target::Child);
+    let mut input = child.0.stdin.take().unwrap();
+    until(deadline, || dir.0.join("ready").exists());
+    let pid = i32::try_from(child.0.id()).unwrap();
+    assert!(pid > 1);
+    // SAFETY: child remains unreaped, and this case is its sole waiter.
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
+    if !ignored {
+        assert_eq!(
+            ended(&mut child, deadline).unwrap().signal(),
+            Some(libc::SIGTERM)
+        );
+    }
+    input.write_all(b"alive\n").unwrap();
+    drop(input);
+    until(deadline, || {
+        fs::read(dir.0.join("reply")).is_ok_and(|s| s == b"alive")
+    });
+    if ignored {
+        assert!(ended(&mut child, deadline).unwrap().success());
+        assert_eq!(record(&dir.0)[0].1, "exit 0");
+    } else {
+        assert!(!dir.0.join("peak-rss.txt").exists());
     }
 }
 
@@ -161,7 +247,8 @@ fn cleanup_probe(dir: &Path, same_group: bool) {
     use std::{io::Read, os::fd::AsRawFd};
     let (input, _gate) = std::io::pipe().unwrap();
     let (mut output, writer) = std::io::pipe().unwrap();
-    let leader = (!same_group).then(|| start(Command::new("/bin/cat").process_group(0), true));
+    let leader =
+        (!same_group).then(|| start(Command::new("/bin/cat").process_group(0), Target::Group));
     let mut cmd = if let Some(held) = &leader {
         let mut cmd = command(dir, &[]);
         cmd.process_group(i32::try_from(held.0.id()).unwrap());
@@ -175,7 +262,13 @@ fn cleanup_probe(dir: &Path, same_group: bool) {
         .stdin(input)
         .stdout(writer)
         .stderr(Stdio::null());
-    let runner = Owned(cmd.spawn().unwrap(), Some(same_group));
+    let target = if same_group {
+        Target::Group
+    } else {
+        Target::Child
+    };
+    stop_with_parent(&mut cmd);
+    let runner = Owned(cmd.spawn().unwrap(), target);
     drop(cmd);
     let next = |output: &mut std::io::PipeReader| {
         let mut poll = libc::pollfd {

@@ -17,15 +17,20 @@ use crate::{
 fn fields(line: &str) -> Option<(u64, &str, &str)> {
     let (binary, rest) = line.split_once('\t')?;
     let (end, digits) = rest.split_once('\t')?;
+    // A nonnegative c_long peak has at most 19 decimal digits.
     if !(1..=19).contains(&digits.len()) || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
     Some((digits.parse().ok()?, binary, end))
 }
 
-/// `record` supplies a basename for diagnostics. A refused pattern takes precedence (2).
-/// A valid match whose peak rounds up to at most `bound` MiB gives 0; other judgments give 1.
-/// `Some("")` preserves an empty label. The caller supplies the line terminator.
+/// `record` supplies a basename for diagnostics. NAME admits literal characters and positive
+/// classes, each optionally followed by `?`, `*` or `+`. A refused NAME takes precedence (2).
+/// Callers accepting an external pattern must bound its size before compilation.
+/// Every row must be valid. Among whole-name matches the greatest (peak KiB, basename, end)
+/// decides: its peak rounded up to MiB at or below `bound` gives 0. Other judgments give 1.
+/// An absent label means "the library's test process"; an empty label stays empty.
+/// The caller supplies the line terminator.
 pub fn verdict(
     data: &[u8],
     record: &OsStr,
@@ -114,6 +119,9 @@ pub(super) fn check(
     what: Option<&OsString>,
 ) -> Result<u8, String> {
     let bound = args::integer(&Text::from_os(bound))?;
+    // SAFETY: F_GETFD queries a descriptor number, including an unoccupied slot.
+    let stdout_error = (unsafe { libc::fcntl(libc::STDOUT_FILENO, libc::F_GETFD) } < 0)
+        .then(io::Error::last_os_error);
     let path = paths::pure_bytes(record.as_bytes());
     let (code, mut line) = match fs::read(OsStr::from_bytes(&path)) {
         Ok(bytes) => verdict(
@@ -133,6 +141,13 @@ pub(super) fn check(
             ),
         ),
     };
+    if let Some(error) = stdout_error {
+        return Ok(if error.raw_os_error() == Some(libc::EBADF) {
+            code
+        } else {
+            120
+        });
+    }
     line.push_str("\n");
     let bytes = line
         .to_os()

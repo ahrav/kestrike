@@ -9,7 +9,7 @@ mod fixture;
 #[test]
 fn every_record_has_its_observed_code_and_line() {
     let rows = fixture::rows();
-    assert_eq!(rows.len(), 122);
+    assert_eq!(rows.len(), 124);
     for r in rows {
         let (code, line) = verdict(
             &r.data,
@@ -50,8 +50,10 @@ fn a_recording_identifies_its_source_interpreter_and_recorder() {
 
 #[test]
 fn the_wait_retries_interruptions_and_only_a_terminal_status_supplies_an_end() {
-    use super::run::{collected, terminal};
+    use super::run::{collected, terminal, waited};
     use std::io;
+    let this = i32::try_from(std::process::id()).unwrap();
+    assert_eq!(waited(this).unwrap_err().raw_os_error(), Some(libc::ECHILD));
     for (raw, end) in [(7 << 8, 7), (libc::SIGTERM, -libc::SIGTERM)] {
         assert_eq!(terminal(raw).unwrap(), end);
     }
@@ -96,20 +98,24 @@ fn the_wait_retries_interruptions_and_only_a_terminal_status_supplies_an_end() {
 #[test]
 fn the_append_submits_the_complete_row_once_even_on_a_short_write() {
     use std::io::{self, Write};
-    struct Sink(Vec<Vec<u8>>, usize);
+    struct Sink(Vec<Vec<u8>>, usize, Vec<u8>);
     impl Write for Sink {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
             self.0.push(bytes.to_vec());
-            Ok(bytes.len().min(self.1))
+            let accepted = bytes.len().min(self.1);
+            self.2.extend_from_slice(&bytes[..accepted]);
+            Ok(accepted)
         }
         fn flush(&mut self) -> io::Result<()> {
             Ok(())
         }
     }
     for limit in [3, usize::MAX] {
-        let mut sink = Sink(Vec::new(), limit);
+        let mut sink = Sink(Vec::new(), limit, Vec::new());
         let result = super::run::append(&mut sink, b"bin", (-15, 123));
-        assert_eq!(sink.0, [b"bin\tsignal 15\t123\n"]);
+        let full = b"bin\tsignal 15\t123\n";
+        assert_eq!(sink.0, [full]);
+        assert_eq!(sink.2, full[..limit.min(full.len())]);
         assert_eq!(
             result.map_err(|e| e.kind()),
             if limit == 3 {
@@ -119,6 +125,16 @@ fn the_append_submits_the_complete_row_once_even_on_a_short_write() {
             }
         );
     }
+}
+
+#[test]
+fn records_open_in_append_mode() {
+    use std::os::fd::AsRawFd;
+    let dir = crate::paths::tests::Scratch::new("peak-append");
+    let file = super::run::open_record(dir.0.join("record").as_os_str()).unwrap();
+    // SAFETY: file owns the queried descriptor throughout F_GETFL.
+    let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+    assert!(flags >= 0 && flags & libc::O_APPEND != 0);
 }
 
 #[test]

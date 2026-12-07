@@ -1,7 +1,6 @@
 //! The child's terminal wait supplies its exit status and peak resident memory together.
 
 use std::ffi::{OsStr, OsString};
-use std::mem::MaybeUninit;
 use std::os::unix::{
     ffi::OsStrExt,
     process::{CommandExt, ExitStatusExt},
@@ -18,19 +17,22 @@ use crate::{paths, plants::files::strerror, process, text::Text};
 fn start(binary: &OsStr, args: &[OsString]) -> io::Result<Child> {
     let mut command = Command::new(binary);
     crate::environ::give(command.env_clear(), &env::vars_os().collect::<Vec<_>>());
+    // The record destination and hold request configure only the runner.
     command
         .args(args)
         .env_remove("PEAK_RSS_RECORD")
         .env_remove("PEAK_RSS_HOLD");
-    // SAFETY: the post-fork hook takes no lock and allocates nothing. Marking the exec-error pipe
-    // close-on-exec leaves it available to report a failed exec.
+    // SAFETY: syscall receives six native words. CLOEXEC keeps the error pipe open until exec.
     unsafe {
         command.pre_exec(|| {
             if libc::syscall(
                 libc::SYS_close_range,
-                3_u32,
-                u32::MAX,
-                libc::CLOSE_RANGE_CLOEXEC,
+                3 as libc::c_long,
+                u32::MAX as libc::c_long,
+                libc::CLOSE_RANGE_CLOEXEC as libc::c_long,
+                0 as libc::c_long,
+                0 as libc::c_long,
+                0 as libc::c_long,
             ) != 0
             {
                 return Err(io::Error::last_os_error());
@@ -45,6 +47,7 @@ fn start(binary: &OsStr, args: &[OsString]) -> io::Result<Child> {
 fn leave_group() -> io::Result<()> {
     // SAFETY: `getsid(0)` queries the caller's session. `setpgid(0, 0)` sets the caller's group ID to its PID.
     unsafe {
+        // Linux requires a session leader to keep its process group.
         let session = libc::getsid(0);
         if session < 0 || (session != libc::getpid() && libc::setpgid(0, 0) < 0) {
             return Err(io::Error::last_os_error());
@@ -61,18 +64,20 @@ pub(super) fn terminal(status: i32) -> io::Result<i32> {
     }
 }
 
-fn waited(pid: libc::pid_t) -> io::Result<(i32, libc::c_long)> {
-    let mut usage = MaybeUninit::<libc::rusage>::uninit();
+pub(super) fn waited(pid: libc::pid_t) -> io::Result<(i32, libc::c_long)> {
+    // SAFETY: zero initializes the integer counters and timeval fields of rusage.
+    let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+    usage.ru_maxrss = -1;
     let mut status = 0;
     // SAFETY: the status and usage buffers remain writable throughout wait4.
-    if unsafe { libc::wait4(pid, &raw mut status, 0, usage.as_mut_ptr()) } != pid {
+    if unsafe { libc::wait4(pid, &raw mut status, 0, &raw mut usage) } != pid {
         return Err(io::Error::last_os_error());
     }
     let end = terminal(status)?;
-    // SAFETY: a terminal wait initializes ru_maxrss; the other rusage fields stay unread.
-    Ok((end, unsafe {
-        (&raw const (*usage.as_ptr()).ru_maxrss).read()
-    }))
+    if usage.ru_maxrss < 0 {
+        return Err(io::Error::other("missing peak resident memory"));
+    }
+    Ok((end, usage.ru_maxrss))
 }
 
 pub(super) fn collected<T>(
@@ -89,6 +94,12 @@ pub(super) fn collected<T>(
     result.map_err(|e| format!("wait4: {}", strerror(&e)))
 }
 
+pub(super) fn open_record(record: &OsStr) -> io::Result<std::fs::File> {
+    OpenOptions::new().create(true).append(true).open(record)
+}
+
+/// A positive short write leaves the row prefix in the record without its final line feed.
+/// The caller reports the append error and propagates the child's end.
 pub(super) fn append(
     file: &mut impl Write,
     name: &[u8],
@@ -114,6 +125,7 @@ fn finish(end: i32) -> io::Result<u8> {
     let sig = -end;
     // SAFETY: `sig` comes from the child's wait status. The target of the signal is this process.
     unsafe {
+        // Only signals with a mutable disposition need a reset before delivery.
         if !matches!(sig, libc::SIGKILL | libc::SIGSTOP)
             && libc::signal(sig, libc::SIG_DFL) == libc::SIG_ERR
         {
@@ -147,11 +159,9 @@ pub(super) fn run(binary: &OsStr, args: &[OsString]) -> Result<u8, String> {
         .map_err(|e| format!("{}: {}", Text::from_os(binary).repr(), strerror(&e)))?;
     // The binary inherits the original group. The runner owns its wait even if the move fails.
     let pid = libc::pid_t::try_from(child.id()).expect("a child PID fits pid_t");
+    drop(child);
     let ended = collected(leave_group(), || waited(pid))?;
-    if let Err(e) = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(record.as_deref().unwrap_or_default())
+    if let Err(e) = open_record(record.as_deref().unwrap_or_default())
         .and_then(|mut file| append(&mut file, name, ended))
     {
         let label = record

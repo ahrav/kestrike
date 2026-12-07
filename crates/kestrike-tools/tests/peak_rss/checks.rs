@@ -9,12 +9,12 @@ fn recorded(group: &str, count: usize) {
         .filter(|r| r.group == group)
         .collect();
     assert_eq!(rows.len(), count);
+    let dir = files();
+    fs::create_dir(dir.0.join("evidence")).unwrap();
+    let path = "evidence/peak-rss.txt";
     for row in rows {
         use std::io::Write;
         assert_eq!(row.record, "peak-rss.txt");
-        let dir = files();
-        fs::create_dir(dir.0.join("evidence")).unwrap();
-        let path = "evidence/peak-rss.txt";
         fs::File::create_new(dir.0.join(path))
             .unwrap()
             .write_all(&row.data)
@@ -27,6 +27,7 @@ fn recorded(group: &str, count: usize) {
             cmd.arg(what);
         }
         let out = run(cmd);
+        fs::remove_file(dir.0.join(path)).unwrap();
         assert_eq!(out.status.code(), Some(i32::from(row.code)), "{out:?}");
         assert_eq!(out.stderr, b"");
         fixture::assert_line(
@@ -83,10 +84,14 @@ fn counts_file_errors_and_pattern_errors_have_distinct_exits() {
     }
     let out = run(command(&dir.0, &["check", "r", ".", "bad"]));
     assert_eq!(out.status.code(), Some(1));
-    assert!(out.stderr.starts_with(b"peak-rss: invalid int value"));
+    assert_eq!(out.stdout, b"");
+    assert_eq!(out.stderr, b"peak-rss: invalid int value: 'bad'\n");
     let out = run(command(&dir.0, &["check", "r", ".", "0"]));
-    assert_eq!(out.status.code(), Some(1));
-    assert!(out.stdout.starts_with(b"no peak resident memory recorded:"));
+    outcome(
+        &out,
+        1,
+        b"no peak resident memory recorded: No such file or directory: 'r'\n",
+    );
     fs::write(dir.0.join("r"), b"\xff").unwrap();
     for (name, expected) in [
         (OsStr::new("x(a)"), "'x(a)': '(a)'"),

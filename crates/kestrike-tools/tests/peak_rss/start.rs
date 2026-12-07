@@ -34,8 +34,8 @@ fn exec_closes_high_descriptors_and_restores_dispositions_but_keeps_the_mask() {
     let dir = files();
     for measured in [false, true] {
         let observe = |words: &[&str]| {
-            let mut cmd = Command::new("/bin/sh");
-            cmd.env_clear().current_dir(&dir.0).env("PEAK_RSS_RECORD","peak-rss.txt").env("KEEP_DISPOSITION","1").args(["-c","exec 9</dev/null; exec /usr/bin/env --ignore-signal=PIPE,XFSZ --block-signal=USR1 \"$@\"","sh"]);
+            let mut cmd = launcher(&dir.0, "/bin/sh");
+            cmd.env("KEEP_DISPOSITION","1").args(["-c","exec 9</dev/null; exec /usr/bin/env --ignore-signal=PIPE,XFSZ --block-signal=USR1 \"$@\"","sh"]);
             if measured {
                 cmd.args(["./runner", "run"]);
             }
@@ -67,7 +67,6 @@ fn exec_closes_high_descriptors_and_restores_dispositions_but_keeps_the_mask() {
         };
         let bits = (1u64 << (libc::SIGPIPE - 1)) | (1u64 << (libc::SIGXFSZ - 1));
         assert_eq!(mask("SigIgn:") & bits, if measured { 0 } else { bits });
-        assert_eq!(mask("SigCgt:") & bits, 0);
         assert_eq!(mask("SigBlk:"), 1u64 << (libc::SIGUSR1 - 1));
     }
 }

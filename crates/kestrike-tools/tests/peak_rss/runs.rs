@@ -32,11 +32,8 @@ fn the_peak_runner_that_leads_its_session_records_the_largest_process_its_binary
         &dir.0.join("cargo"),
         "#!/bin/sh\n/usr/bin/awk -v p=\"$PPID\" '$6 != p {exit 1}' /proc/self/stat || exit 7\n./memory length && exit 5\n",
     );
-    let mut cmd = Command::new("/usr/bin/setsid");
-    cmd.env_clear()
-        .env("PEAK_RSS_RECORD", "peak-rss.txt")
-        .current_dir(&dir.0)
-        .args(["./runner", "run", "./cargo"]);
+    let mut cmd = launcher(&dir.0, "/usr/bin/setsid");
+    cmd.args(["./runner", "run", "./cargo"]);
     outcome(&group::session(&dir.0, &mut cmd), 5, b"67108864\n");
     let rows = record(&dir.0);
     assert_eq!(rows.len(), 1);
@@ -51,13 +48,16 @@ fn the_runner_defaults_a_fatal_signal_and_returns_its_number_plus_128_when_block
         ("--block-signal=TERM", Some(143), None),
     ] {
         let dir = files();
-        let mut cmd = Command::new("/usr/bin/env");
-        cmd.current_dir(&dir.0)
-            .env_clear()
-            .env("PEAK_RSS_RECORD", "peak-rss.txt")
-            .args([mode, "./runner", "run"])
-            .args(["/usr/bin/env", "--default-signal=TERM"])
-            .args(["/bin/sh", "-c", "kill -TERM $$"]);
+        let mut cmd = launcher(&dir.0, "/usr/bin/env");
+        cmd.args([
+            "--default-signal=TERM",
+            "/usr/bin/env",
+            mode,
+            "./runner",
+            "run",
+        ])
+        .args(["/usr/bin/env", "--default-signal=TERM"])
+        .args(["/bin/sh", "-c", "kill -TERM $$"]);
         let out = run(cmd);
         assert_eq!(
             (out.status.code(), out.status.signal()),
@@ -72,9 +72,21 @@ fn the_runner_defaults_a_fatal_signal_and_returns_its_number_plus_128_when_block
 fn the_child_uses_all_three_streams_and_new_records_use_the_callers_umask() {
     for (mask, mode) in [("000", 0o666), ("027", 0o640)] {
         let dir = files();
+        use std::os::fd::AsRawFd;
+        let parent = fs::File::open(&dir.0).unwrap();
+        // SAFETY: the open directory owns the descriptor and the attribute name is NUL-terminated.
+        if unsafe { libc::fremovexattr(parent.as_raw_fd(), c"system.posix_acl_default".as_ptr()) }
+            != 0
+        {
+            let error = std::io::Error::last_os_error();
+            assert!(
+                matches!(error.raw_os_error(), Some(libc::ENODATA | libc::ENOTSUP)),
+                "{error}"
+            );
+        }
         fs::write(dir.0.join("input"), b"payload\n").unwrap();
-        let mut cmd = Command::new("/bin/sh");
-        cmd.current_dir(&dir.0).env_clear().env("PEAK_RSS_RECORD", "peak-rss.txt").args(["-c", "umask \"$1\"; exec ./runner run /bin/sh -c 'read line && printf \"out %s\\n\" \"$line\" && printf \"err %s\\n\" \"$line\" >&2; exit 7' <input", "sh", mask]);
+        let mut cmd = launcher(&dir.0, "/bin/sh");
+        cmd.args(["-c", "umask \"$1\"; exec ./runner run /bin/sh -c 'read line && printf \"out %s\\n\" \"$line\" && printf \"err %s\\n\" \"$line\" >&2; exit 7' <input", "sh", mask]);
         let out = run(cmd);
         assert_eq!(out.status.code(), Some(7));
         assert_eq!(out.stdout, b"out payload\n");

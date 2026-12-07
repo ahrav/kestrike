@@ -33,11 +33,8 @@ fn a_positive_short_append_keeps_the_childs_exit_and_the_written_prefix() {
     let dir = files();
     let path = dir.0.join("peak-rss.txt");
     fs::write(&path, [b'x'; 8189]).unwrap();
-    let mut cmd = Command::new("/usr/bin/prlimit");
-    cmd.current_dir(&dir.0)
-        .env_clear()
-        .env("PEAK_RSS_RECORD", "peak-rss.txt")
-        .args(["--fsize=8192", "--", "./runner"])
+    let mut cmd = launcher(&dir.0, "/usr/bin/prlimit");
+    cmd.args(["--fsize=8192", "--", "./runner"])
         .args(["run", "/bin/sh", "-c", "exit 7"]);
     let out = run(cmd);
     assert_eq!(out.status.code(), Some(7));
@@ -70,6 +67,29 @@ fn a_start_failure_is_distinct_from_a_binary_that_exits_one() {
     }
     outcome(&run(command(&dir.0, &["run", "/bin/false"])), 1, b"");
     assert_eq!(record(&dir.0)[0].1, "exit 1");
+}
+
+#[test]
+fn a_bare_name_stops_at_a_loop_before_a_runnable_candidate() {
+    let dir = files();
+    fs::create_dir(dir.0.join("later")).unwrap();
+    symlink("probe", dir.0.join("probe")).unwrap();
+    symlink("/bin/true", dir.0.join("later/probe")).unwrap();
+    let invoke = || {
+        let mut cmd = command(&dir.0, &["run", "probe"]);
+        cmd.env("PATH", ".:later");
+        run(cmd)
+    };
+    let failed = invoke();
+    assert_eq!(failed.status.code(), Some(1));
+    assert_eq!(
+        failed.stderr,
+        b"peak-rss: 'probe': Too many levels of symbolic links\n"
+    );
+    assert!(!dir.0.join("peak-rss.txt").exists());
+    fs::remove_file(dir.0.join("probe")).unwrap();
+    outcome(&invoke(), 0, b"");
+    assert_eq!(record(&dir.0)[0].0, "probe");
 }
 
 #[test]
@@ -117,18 +137,30 @@ fn a_non_utf8_basename_reaches_the_row_as_bytes() {
 fn an_unwritable_verdict_stream_returns_120() {
     let dir = files();
     fs::write(dir.0.join("record"), b"a\texit 0\t1024\n").unwrap();
-    for redirect in [">/dev/full", "1</dev/null"] {
-        let mut cmd = Command::new("/bin/sh");
-        cmd.env_clear()
-            .current_dir(&dir.0)
-            .arg("-c")
-            .arg(format!("exec ./runner check record a 1 {redirect}"));
-        outcome(&run(cmd), 120, b"");
+    for (bound, verdict) in [("1", 0), ("0", 1)] {
+        for redirect in [">/dev/full", "1</dev/null"] {
+            let mut cmd = launcher(&dir.0, "/bin/sh");
+            cmd.arg("-c")
+                .arg(format!("exec ./runner check record a {bound} {redirect}"));
+            outcome(&run(cmd), 120, b"");
+        }
+        for (condition, code) in [("CHECK_BROKEN_PIPE", 120), ("CHECK_CLOSED_STDOUT", verdict)] {
+            let mut cmd = command(&dir.0, &["check", "record", "a", bound]);
+            cmd.env(condition, "yes");
+            outcome(&run(cmd), code, b"");
+        }
     }
-    for (condition, code) in [("CHECK_BROKEN_PIPE", 120), ("CHECK_CLOSED_STDOUT", 0)] {
-        let mut cmd = command(&dir.0, &["check", "record", "a", "1"]);
-        cmd.env(condition, "yes");
-        outcome(&run(cmd), code, b"");
-    }
+    let output = dir.0.join("limited");
+    fs::write(&output, [0; 8188]).unwrap();
+    let mut cmd = launcher(&dir.0, "/usr/bin/prlimit");
+    cmd.args([
+        "--fsize=8192",
+        "--",
+        "/bin/sh",
+        "-c",
+        "exec ./runner check record a 1 >>limited",
+    ]);
+    outcome(&run(cmd), 120, b"");
+    assert_eq!(&fs::read(output).unwrap()[8188..], b"the ");
     outcome(&run(command(&dir.0, &["check", "record", "a", "1"])), 0, b"the library's test process a (exit 0) peaked at 1 MiB resident, within its bound of 1 MiB\n");
 }

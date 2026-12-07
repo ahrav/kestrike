@@ -27,31 +27,30 @@ fn arguments(role: &str) -> Option<(PathBuf, Vec<OsString>)> {
     Some((place, args))
 }
 
+fn child_reaping(mode: &str) {
+    if mode == "auto" {
+        crate::fis_support::window::nocldwait();
+    } else {
+        let action = match mode {
+            "default" => libc::SIG_DFL,
+            "ignore" => libc::SIG_IGN,
+            _ => panic!("unknown child mode"),
+        };
+        // SAFETY: the dedicated runner sets its own disposition before starting its child.
+        assert_ne!(
+            unsafe { libc::signal(libc::SIGCHLD, action) },
+            libc::SIG_ERR
+        );
+    }
+}
+
 #[test]
 fn runner() {
     let Some((place, words)) = arguments("runner") else {
         return;
     };
     if let Ok(mode) = env::var("CHILD_REAP_MODE") {
-        // SAFETY: the runner owns its signal dispositions. Zero initializes the unused action fields.
-        unsafe {
-            let mut action: libc::sigaction = std::mem::zeroed();
-            action.sa_sigaction = if mode == "ignore" {
-                libc::SIG_IGN
-            } else {
-                libc::SIG_DFL
-            };
-            action.sa_flags = if mode == "auto" {
-                libc::SA_NOCLDWAIT
-            } else {
-                0
-            };
-            assert_eq!(libc::sigemptyset(&mut action.sa_mask), 0);
-            assert_eq!(
-                libc::sigaction(libc::SIGCHLD, &action, std::ptr::null_mut()),
-                0
-            );
-        }
+        child_reaping(&mode);
     }
     if env::var_os("CHECK_CLOSED_STDOUT").is_some() {
         // SAFETY: descriptor 1 belongs to this dedicated runner. The case observes its exit through wait.
@@ -73,36 +72,38 @@ fn runner() {
     if env::var_os("KEEP_DISPOSITION").is_none() {
         kestrike_tools::stream::catch_file_size_signal().unwrap();
     }
-    let sibling = env::var_os("PEAK_CASE_SIBLING").map(|_| {
-        use process::{Command, Stdio};
-        let start = |path| {
-            let mut cmd = Command::new(path);
-            cmd.stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            cmd
-        };
-        assert!(start(place.join("memory")).status().unwrap().success());
-        let child = start(PathBuf::from("/bin/false")).spawn().unwrap();
-        // SAFETY: a null info pointer is accepted on Linux. WNOWAIT leaves the child's status for its owner.
-        assert_eq!(
-            unsafe {
-                libc::waitid(
-                    libc::P_PID,
-                    child.id(),
-                    std::ptr::null_mut(),
-                    libc::WEXITED | libc::WNOWAIT,
-                )
-            },
-            0
-        );
-        child
-    });
+    let sibling = env::var_os("PEAK_CASE_SIBLING").map(|_| waitable_sibling(&place));
     let code = kestrike_tools::peak_rss::entry(&words);
     if let Some(mut child) = sibling {
         assert_eq!(child.wait().unwrap().code(), Some(1));
     }
     process::exit(i32::from(code));
+}
+
+fn waitable_sibling(place: &std::path::Path) -> process::Child {
+    use process::{Command, Stdio};
+    let start = |path| {
+        let mut cmd = Command::new(path);
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        cmd
+    };
+    assert!(start(place.join("memory")).status().unwrap().success());
+    let child = start(PathBuf::from("/bin/false")).spawn().unwrap();
+    // SAFETY: a null info pointer is accepted on Linux. WNOWAIT leaves the child's status for its owner.
+    assert_eq!(
+        unsafe {
+            libc::waitid(
+                libc::P_PID,
+                child.id(),
+                std::ptr::null_mut(),
+                libc::WEXITED | libc::WNOWAIT,
+            )
+        },
+        0
+    );
+    child
 }
 
 #[test]

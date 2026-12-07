@@ -42,13 +42,17 @@ fn files() -> Scratch {
     root
 }
 
-fn command(dir: &Path, args: &[&str]) -> Command {
-    let mut cmd = Command::new(dir.join("runner"));
+fn launcher(dir: &Path, program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut cmd = Command::new(program);
     cmd.current_dir(dir)
         .env_clear()
-        .env("PATH", dir)
-        .env("PEAK_RSS_RECORD", "peak-rss.txt")
-        .args(args);
+        .env("PEAK_RSS_RECORD", "peak-rss.txt");
+    cmd
+}
+
+fn command(dir: &Path, args: &[&str]) -> Command {
+    let mut cmd = launcher(dir, dir.join("runner"));
+    cmd.env("PATH", dir).args(args);
     cmd
 }
 

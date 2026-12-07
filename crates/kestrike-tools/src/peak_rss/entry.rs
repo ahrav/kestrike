@@ -5,25 +5,31 @@ use std::{
     io::{self, Write},
 };
 
-/// Call in a dedicated process with the file-size signal handler installed and SIGPIPE ignored,
-/// so a failed verdict write returns 120. Usage and refused patterns return 2; check failures return 1.
-/// `run` changes the runner's process group. After recording a signal death it signals itself
-/// and returns 128 plus the signal number if execution continues. Callers relying on signal
-/// termination should use a single thread with the signal unblocked.
+const USAGE: &str =
+    "usage: peak-rss run BINARY [ARGS...] | check RECORD NAME BOUND_MIB [WHAT] | holds DIRECTORY";
+
+/// Call in a dedicated process with stable standard descriptors, SIGPIPE ignored and the
+/// file-size signal handler installed. A failed verdict write returns 120. Usage and refused
+/// patterns return 2; other check failures return 1.
+///
+/// The runner must be the child's sole waiter from spawn through the terminal wait, including
+/// during a failed exec. Ignored SIGCHLD and automatic reaping cause a refusal before spawn.
+/// A session leader keeps its group; other runners leave the inherited group after spawn.
+/// An exit returns BINARY's code; a start or wait refusal returns 1. After a signal death,
+/// even if the append failed, the runner signals itself and returns 128 plus the signal number
+/// if execution continues. For signal termination, use a single thread with the signal unblocked.
 pub fn entry(words: &[OsString]) -> u8 {
-    match words {
+    let result = match words {
         [cmd, binary, args @ ..] if cmd == "run" => super::run::run(binary, args),
         [cmd, record, name, bound, what @ ..] if cmd == "check" && what.len() <= 1 => {
             super::check::check(record, name, bound, what.first())
         }
         _ => {
-            let _ = writeln!(
-                io::stderr().lock(),
-                "usage: peak-rss run BINARY [ARGS...] | check RECORD NAME BOUND_MIB [WHAT] | holds DIRECTORY"
-            );
+            let _ = writeln!(io::stderr().lock(), "{USAGE}");
             return 2;
         }
-    }.unwrap_or_else(|reason| {
+    };
+    result.unwrap_or_else(|reason| {
         let _ = writeln!(io::stderr().lock(), "peak-rss: {reason}");
         1
     })
