@@ -85,7 +85,7 @@ pub struct Family {
 /// Registration names must be unique and strictly ascending for binary lookup.
 pub struct Dispatch(pub(super) &'static [(&'static str, &'static Family)]);
 
-pub const DISPATCH: Dispatch = Dispatch(&[]);
+pub const DISPATCH: Dispatch = Dispatch(&[("mint", &super::mint::FAMILY)]);
 
 impl Dispatch {
     fn registered(&self, name: &str) -> Option<&Family> {

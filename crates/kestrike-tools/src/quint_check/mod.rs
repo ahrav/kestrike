@@ -7,6 +7,7 @@
 mod case;
 mod dispatch;
 pub mod forms;
+mod mint;
 mod projection;
 mod settings;
 
