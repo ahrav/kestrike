@@ -10,7 +10,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::decode::{decoded, unescape, unquote, unseen};
+use super::decode::{decoded, referenced, unescape, unquote, unseen};
 use super::marks::{
     DESTINATION, bare, inset, joined_tagged, spans, tagged, unled, unlinked, unspanned,
     unspanned_beside,
@@ -360,6 +360,45 @@ pub fn linked_source(target: &str, folder: &str) -> Result<Option<String>, Refus
     Ok(Some(
         String::from_utf8(joined).expect("a normalized UTF-8 path is UTF-8"),
     ))
+}
+
+/// `rendered` processes the escapes of `target` in one pass from left to right, as [`spelled`] does.
+/// A backslash ahead of one ASCII punctuation character consumes both and emits the punctuation; a
+/// character reference emits what [`referenced`] decodes it to, and stays as written where
+/// [`referenced`] returns `None`.
+fn rendered(target: &str) -> Cow<'_, str> {
+    if !target.contains(['\\', '&']) {
+        return Cow::Borrowed(target);
+    }
+    let (mut read, mut from) = (String::with_capacity(target.len()), 0);
+    for found in SPELLED.captures_iter(target) {
+        let whole = found.get_match();
+        read.push_str(&target[from..whole.start()]);
+        if found.get(1).is_some() {
+            read.push_str(&whole.as_str()[1..]);
+        } else {
+            match referenced(whole.as_str()) {
+                Some(text) => read.push_str(&text),
+                None => read.push_str(whole.as_str()),
+            }
+        }
+        from = whole.end();
+    }
+    read.push_str(&target[from..]);
+    Cow::Owned(read)
+}
+
+/// `rendered_source` returns what [`linked_source`] returns for `target` with its escapes read as
+/// [`rendered`] reads them. It writes each `&` and each backslash of the rendered text as a percent
+/// escape, which [`spelled`] passes over and [`unquote`] turns back into the character of the path.
+///
+/// # Errors
+///
+/// `rendered_source` always returns `Ok`: percent-encoding both escape introducers makes [`spelled`]
+/// take its borrowed-input path.
+fn rendered_source(target: &str, folder: &str) -> Result<Option<String>, Refusal> {
+    let read = rendered(target).replace('&', "%26").replace('\\', "%5C");
+    linked_source(&read, folder)
 }
 
 /// `named` returns `true` where [`EXTENSION`] matches `text` as written, or, where `text` holds `<`,
@@ -806,7 +845,8 @@ fn suffixed(listed: &[Text], normal: &str, rest: &[&str], ats: Range<usize>) -> 
 /// [`source_citations`] collects citations for one text. `found` maps each citation that names one
 /// production source to that file's repository path and the zero-based line numbers that hold it,
 /// sorted. `shared` holds the citations that name more than one production source, `unread` the
-/// one-based numbers of lines that name a source file outside plain text, `unplaced` the refusal
+/// one-based numbers of lines that name a source file outside plain text or hold a link whose
+/// destination [`rendered_source`] resolves otherwise than [`linked_source`], `unplaced` the refusal
 /// messages from [`production`], and `links` the local link paths that name no tracked file. Each
 /// list is sorted.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -926,43 +966,55 @@ fn hidden(content: &str, coded: &[usize], unread: &mut BTreeSet<usize>) -> Resul
 /// outside code spans and whose destinations [`linked_source`] resolves. `linked` visits the matches
 /// from right to left, collects the destination ranges to remove, and builds the copy once from the
 /// ranges between them. `linked` appends paths in `listing` to `held` and inserts the rest into
-/// `links`. Each bucket of `listing` is sorted, as [`source_files`] returns it.
+/// `links`. Each bucket of `listing` is sorted, as [`source_files`] returns it. `linked` returns
+/// `None`, with `held` and `links` as it found them, where a match outside the code spans has a
+/// destination that [`rendered_source`] resolves otherwise than [`linked_source`]: to another path,
+/// or to a path where the other resolves none.
 fn linked(
     line: &str,
     folder: &str,
     listing: &BTreeMap<Text, Vec<Text>>,
     held: &mut Vec<String>,
     links: &mut BTreeSet<String>,
-) -> Result<String, Refusal> {
+) -> Result<Option<String>, Refusal> {
     let spans = spans(line);
     let found: Vec<_> = LOCAL.captures_iter(line).collect();
     let (mut cuts, mut span) = (Vec::new(), spans.len());
+    let (mut tracked, mut untracked) = (Vec::new(), BTreeSet::new());
     for link in found.iter().rev() {
         let start = link.get_match().start();
         let part = link
             .get(1)
             .or_else(|| link.get(2))
             .expect("a match of LOCAL holds one of its two groups");
-        let Some(path) = linked_source(part.as_str(), folder)? else {
-            continue;
-        };
+        let read = linked_source(part.as_str(), folder)?;
+        let escapes = part.as_str().contains(['\\', '&']);
+        let differs = escapes && rendered_source(part.as_str(), folder)? != read;
         while span > 0 && spans[span - 1].start > start {
             span -= 1;
         }
         if span > 0 && start < spans[span - 1].end {
             continue;
         }
+        if differs {
+            return Ok(None);
+        }
+        let Some(path) = read else {
+            continue;
+        };
         cuts.push(part.range());
         let name = path.rsplit('/').next().expect("a split yields one part");
-        let tracked = listing
+        let listed = listing
             .get(&Text::from(name))
             .is_some_and(|paths| paths.binary_search(&Text::from(path.as_str())).is_ok());
-        if tracked {
-            held.push(path);
+        if listed {
+            tracked.push(path);
         } else {
-            links.insert(path);
+            untracked.insert(path);
         }
     }
+    held.extend(tracked);
+    links.extend(untracked);
     let mut cut = String::with_capacity(line.len());
     let mut from = 0;
     for range in cuts.into_iter().rev() {
@@ -970,7 +1022,7 @@ fn linked(
         from = range.end;
     }
     cut.push_str(&line[from..]);
-    Ok(cut)
+    Ok(Some(cut))
 }
 
 fn built(
@@ -990,9 +1042,10 @@ fn built(
 /// `source_citations` resolves local links in `content` relative to `folder`, the document's
 /// directory. A citation found in text is a match of [`SOURCE`]: a path of two or more components that
 /// ends in `.rs` or `.py`. A local link that [`linked`] resolves gives the normalized path it names.
-/// [`named_sources`] treats a tracked link's path like a citation found in text, so a component `...`
-/// in it matches as a wildcard and the link can name several files or none; an untracked path goes to
-/// `links`.
+/// [`linked`] appends a tracked link's normalized path to `held` and inserts an untracked link's
+/// normalized path into `links`. `reading` passes each entry of `held` to [`named_sources`]. A line
+/// with a link whose destination [`rendered_source`] resolves otherwise than [`linked_source`]
+/// gives no citation and no link, and its one-based number goes to `unread`.
 /// A fence run enables fence handling; `<!--` or an inset fence run disables it. On a visible line
 /// containing `<`, fence handling requires [`tagged`] to accept the text left after removing code
 /// spans. `source_citations` checks both the written and decoded forms of fenced lines. Every other
@@ -1170,7 +1223,11 @@ fn reading<'a>(
                 None => !(stripped.contains("]:") || unopened(line)),
             }
         {
-            let cut = linked(line, folder, &listing, &mut held, &mut links)?;
+            // A destination that the two readings resolve differently leaves its line unread.
+            let Some(cut) = linked(line, folder, &listing, &mut held, &mut links)? else {
+                unread.insert(at + 1);
+                continue;
+            };
             let whole = if decodable(&cut) {
                 Cow::Owned(decoded(&cut, true)?)
             } else {
