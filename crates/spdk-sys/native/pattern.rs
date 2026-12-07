@@ -18,7 +18,15 @@ enum Node {
 /// A pattern of literals, `.` alone and under `*`, `|` and groups, with an optional leading `^`
 /// and trailing `$`. Every match spans the whole name, regardless of the anchors.
 pub struct Pattern {
-    branches: std::vec::Vec<std::vec::Vec<Node>>,
+    states: std::vec::Vec<State>,
+    start: usize,
+}
+
+enum State {
+    Char(char, usize),
+    Any(usize),
+    Split(std::vec::Vec<usize>),
+    Match,
 }
 
 impl Pattern {
@@ -70,67 +78,87 @@ impl Pattern {
             return Err(refused("a group that is not closed", end));
         }
         let branches = open.pop().expect("the outermost group stays open");
-        Ok(Pattern { branches })
+        let mut states = std::vec![State::Match];
+        let start = linked(&branches, 0, &mut states);
+        Ok(Pattern { states, start })
     }
 
     pub fn full_match(&self, name: &str) -> bool {
-        let text: std::vec::Vec<char> = name.chars().collect();
-        branches_end(&self.branches, &text, &[0]).last() == Some(&text.len())
-    }
-}
-
-/// Returns, sorted and without repeats, each position of `text` where one of `branches` ends
-/// when it starts at a position of `at`, which is sorted the same way.
-fn branches_end(
-    branches: &[std::vec::Vec<Node>],
-    text: &[char],
-    at: &[usize],
-) -> std::vec::Vec<usize> {
-    let mut ends = std::vec::Vec::new();
-    for branch in branches {
-        let mut reached = at.to_vec();
-        for node in branch {
-            if reached.is_empty() {
-                break;
+        let (mut live, mut next) = (std::vec::Vec::new(), std::vec::Vec::new());
+        let mut seen = std::vec![false; self.states.len()];
+        self.reach(self.start, &mut seen, &mut live);
+        for c in name.chars() {
+            seen.fill(false);
+            next.clear();
+            for &state in &live {
+                match self.states[state] {
+                    State::Char(want, to) if want == c => self.reach(to, &mut seen, &mut next),
+                    State::Any(to) if c != '\n' => self.reach(to, &mut seen, &mut next),
+                    _ => {}
+                }
             }
-            reached = node_end(node, text, &reached);
+            std::mem::swap(&mut live, &mut next);
         }
-        ends.extend(reached);
+        live.iter()
+            .any(|&state| matches!(self.states[state], State::Match))
     }
-    ends.sort_unstable();
-    ends.dedup();
-    ends
+
+    fn reach(&self, from: usize, seen: &mut [bool], live: &mut std::vec::Vec<usize>) {
+        let mut pending = std::vec![from];
+        while let Some(state) = pending.pop() {
+            if !std::mem::replace(&mut seen[state], true) {
+                match &self.states[state] {
+                    State::Split(targets) => pending.extend(targets),
+                    _ => live.push(state),
+                }
+            }
+        }
+    }
 }
 
-fn node_end(node: &Node, text: &[char], at: &[usize]) -> std::vec::Vec<usize> {
-    let step = |accepts: &dyn Fn(char) -> bool| {
-        let taken = at
-            .iter()
-            .filter(|&&i| text.get(i).is_some_and(|&c| accepts(c)));
-        taken.map(|i| i + 1).collect()
-    };
-    match node {
-        Node::Char(c) => step(&|ch| ch == *c),
-        Node::Any => step(&|ch| ch != '\n'),
-        Node::AnyRun => {
-            let mut next = std::vec::Vec::new();
-            for &start in at {
-                if next.last().is_some_and(|&last| last >= start) {
+fn linked(
+    branches: &[std::vec::Vec<Node>],
+    next: usize,
+    states: &mut std::vec::Vec<State>,
+) -> usize {
+    let mut starts = std::vec::Vec::new();
+    for branch in branches {
+        let mut at = next;
+        for node in branch.iter().rev() {
+            let state = match node {
+                Node::Char(c) => State::Char(*c, at),
+                Node::Any => State::Any(at),
+                Node::AnyRun => {
+                    states.push(State::Any(states.len() + 1));
+                    State::Split(std::vec![states.len() - 1, at])
+                }
+                Node::Group(inner) => {
+                    at = linked(inner, at, states);
                     continue;
                 }
-                let run = text[start..].iter().take_while(|&&ch| ch != '\n').count();
-                next.extend(start..=start + run);
-            }
-            next
+            };
+            states.push(state);
+            at = states.len() - 1;
         }
-        Node::Group(branches) => branches_end(branches, text, at),
+        starts.push(at);
     }
+    states.push(State::Split(starts));
+    states.len() - 1
 }
 
 pub fn word_len(text: &str) -> usize {
     text.bytes()
         .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
         .count()
+}
+
+pub fn outside(text: &str) -> bool {
+    text.starts_with(|c: char| !c.is_ascii() && !is_space(c))
+}
+
+pub fn continued(file: &std::ffi::OsStr, index: usize) -> std::string::String {
+    let (file, line) = (shown(file), index + 1);
+    std::format!("{file}: line {line}: a name or a number continues outside ASCII")
 }
 
 /// Returns true for the 29 characters Python's `str.isspace` classifies as white space.

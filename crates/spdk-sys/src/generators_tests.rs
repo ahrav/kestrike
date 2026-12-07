@@ -8,6 +8,7 @@
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::string::{String, ToString};
@@ -164,8 +165,6 @@ fn row_problems(row: &Path, binary: Option<&Path>) -> Vec<String> {
         problems.push(format!(
             "left {listed:?}, where the row records {want_left:?}"
         ));
-        fs::remove_dir_all(&dir).unwrap();
-        return problems;
     }
     let script_out = !row.join("program/left").exists();
     for name in &left {
@@ -174,7 +173,10 @@ fn row_problems(row: &Path, binary: Option<&Path>) -> Vec<String> {
             script_out.then(|| row.join("out").join(name)),
             Some(inputs.join(name)),
         ];
-        let recorded = recorded.into_iter().flatten().find(|path| path.exists());
+        let recorded = recorded
+            .into_iter()
+            .flatten()
+            .find(|path| path.try_exists().unwrap());
         let want = recorded.map(fs::read);
         match (fs::read(dir.join(name)), want) {
             (Ok(bytes), Some(Ok(want))) if bytes == want => {}
@@ -195,7 +197,7 @@ fn every_recorded_row_of_both_scripts_holds_for_its_program() {
         .filter(|path| path.is_dir())
         .collect();
     rows.sort();
-    assert_eq!(rows.len(), 107);
+    assert_eq!(rows.len(), 109);
     let mut problems = Vec::new();
     for row in &rows {
         if row.join("program").exists() && !row.join("program/difference").is_file() {
@@ -339,6 +341,8 @@ fn a_long_name_against_deeply_nested_groups_is_answered_from_the_reachable_posit
     assert!(!Pattern::compile(&nested("WANT")).unwrap().full_match(&name));
     assert!(Pattern::compile(&nested("x.*")).unwrap().full_match(&name));
     assert!(!Pattern::compile(&nested("x.*y")).unwrap().full_match(&name));
+    let runs = format!("{}x", ".*|".repeat(4));
+    assert!(Pattern::compile(&nested(&runs)).unwrap().full_match(&name));
 }
 
 #[test]
@@ -762,7 +766,9 @@ fn both_programs_compile_as_regenerate_sh_compiles_them_and_hold_a_recorded_row_
             .unwrap();
         let size = |name: &str| fs::metadata(run.join(name)).map(|file| file.len()).ok();
         let result = (
-            ran.status.code(),
+            ran.status
+                .code()
+                .or(ran.status.signal().map(|signal| -signal)),
             String::from_utf8(ran.stderr).unwrap(),
             size("c"),
             size("rust"),
@@ -784,7 +790,7 @@ fn both_programs_compile_as_regenerate_sh_compiles_them_and_hold_a_recorded_row_
     assert_eq!((code, stderr.as_str()), (Some(1), too_large));
     assert!(rust.is_some_and(|len| len > 0 && len < full), "{rust:?}");
     let (code, stderr, c, rust) = run("ulimit -f 1", "c", "rust");
-    assert_eq!((code, stderr.as_str(), rust), (None, "", None));
+    assert_eq!((code, stderr.as_str(), rust), (Some(-25), "", None));
     assert!(
         c.is_some_and(|len| len > 0 && len < full),
         "{c:?} of {full}"
@@ -804,7 +810,8 @@ fn both_programs_compile_as_regenerate_sh_compiles_them_and_hold_a_recorded_row_
             .arg(dir.join("macro_closure"))
             .output()
             .unwrap();
-        let kept = fs::remove_file(run.join("kept.h")).is_ok();
+        let kept = run.join("kept.h").exists();
+        let _ = fs::remove_file(run.join("kept.h"));
         (
             ran.status.code(),
             String::from_utf8(ran.stderr).unwrap(),

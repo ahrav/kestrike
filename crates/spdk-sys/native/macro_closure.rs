@@ -73,6 +73,9 @@ fn closure(args: &[OsString], limit: u64) -> Result<(), String> {
         .and_then(|file| read_text(file, limit))
         .map_err(|reason| format!("cannot read {}: {reason}", shown(header)))?;
     let lines: Vec<&str> = text.split('\n').collect();
+    if let Some(index) = lines.iter().position(|line| continues_outside(line)) {
+        return Err(continued(header, index));
+    }
     let mut bodies: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     let mut supplied = BTreeSet::new();
     let mut origin = None;
@@ -274,6 +277,16 @@ fn quoted(text: &str) -> String {
     }
     out.push('\'');
     out
+}
+
+fn continues_outside(line: &str) -> bool {
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let numbered = line.strip_prefix("# ").is_some_and(|rest| {
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        outside(&rest[digits..])
+    });
+    let named = |(at, c): (usize, char)| word(c) && outside(&line[at + 1..]);
+    line.starts_with('#') && (numbered || line.char_indices().any(named))
 }
 
 fn marker(line: &str) -> Option<&str> {

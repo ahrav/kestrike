@@ -84,6 +84,9 @@ fn tables(args: &[OsString], limit: u64) -> Result<(), String> {
         .map_err(|error| error.to_string())
         .and_then(|file| read_text(file, limit))
         .map_err(|reason| format!("cannot read {}: {reason}", shown(bindings)))?;
+    if let Some(index) = text.split('\n').position(continues_outside) {
+        return Err(continued(bindings, index));
+    }
     let (bodies, index) = structures(&text);
     let mut entries: Vec<Entry> = Vec::new();
     for (at, body) in bodies.iter().enumerate() {
@@ -156,6 +159,16 @@ fn tables(args: &[OsString], limit: u64) -> Result<(), String> {
     written(c_out.as_ref(), |out| c_table(out))
         .and_then(|()| written(rust_out.as_ref(), |out| rust_table(out)))
         .map_err(|error| format!("cannot write the layout tables: {error}"))
+}
+
+fn continues_outside(line: &str) -> bool {
+    let named = |rest: &str| outside(&rest[word_len(rest)..]);
+    let item = |item: &&str| {
+        let mut found = line.match_indices(*item);
+        found.any(|(at, _)| named(&line[at + item.len()..]))
+    };
+    line.strip_prefix("    pub ").is_some_and(named)
+        || ["pub struct ", "pub union ", "pub type "].iter().any(item)
 }
 
 fn structures(text: &str) -> (Vec<Body<'_>>, BTreeMap<&str, usize>) {
