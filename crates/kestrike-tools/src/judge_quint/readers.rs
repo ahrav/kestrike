@@ -83,22 +83,21 @@ pub(super) fn read_bounded(directory: &Path, below: &Path, bound: u64) -> Result
         .split_last()
         .expect("plain_names returns one name or more");
     for name in above {
-        let entered =
-            opened_at(held.as_fd(), name, libc::O_PATH | libc::O_NOFOLLOW).map_err(Error::Os)?;
-        let kind = File::from(entered.try_clone().map_err(Error::Os)?)
-            .metadata()
-            .map_err(Error::Os)?
-            .file_type();
+        let entered = File::from(
+            retried(|| opened_at(held.as_fd(), name, libc::O_PATH | libc::O_NOFOLLOW))
+                .map_err(Error::Os)?,
+        );
+        let kind = entered.metadata().map_err(Error::Os)?.file_type();
         if kind.is_symlink() {
             return Err(refused("is a symbolic link"));
         }
         if !kind.is_dir() {
             return Err(Error::Os(io::Error::from_raw_os_error(libc::ENOTDIR)));
         }
-        held = entered;
+        held = entered.into();
     }
-    let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK;
-    let mut file = match opened_at(held.as_fd(), last, flags) {
+    let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY;
+    let mut file = match retried(|| opened_at(held.as_fd(), last, flags)) {
         Ok(opened) => File::from(opened),
         Err(error) if error.raw_os_error() == Some(libc::ELOOP) => {
             return Err(refused("is a symbolic link"));
@@ -125,13 +124,32 @@ pub(super) fn read_bounded(directory: &Path, below: &Path, bound: u64) -> Result
     Ok(Read { bytes, digest })
 }
 
+/// `retried` runs `open` again while it fails with `EINTR`, as the interpreter retries an
+/// interrupted open.
+fn retried(open: impl Fn() -> io::Result<OwnedFd>) -> io::Result<OwnedFd> {
+    loop {
+        match open() {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            outcome => return outcome,
+        }
+    }
+}
+
+/// `nul_free` returns the bytes of `path`, or [`Error::Value`] `embedded null byte` where they hold a
+/// NUL.
+fn nul_free(path: &Path) -> Result<&[u8], Error> {
+    let bytes = path.as_os_str().as_bytes();
+    if bytes.contains(&0) {
+        return Err(Error::Value(NUL.to_owned()));
+    }
+    Ok(bytes)
+}
+
 /// `plain_names` returns the components of `below` as C strings for `openat`. It rejects empty, `.`
 /// and `..` components and NUL bytes in either path.
 fn plain_names(directory: &Path, below: &Path, spelled: &Text) -> Result<Vec<CString>, Error> {
-    let bytes = below.as_os_str().as_bytes();
-    if bytes.contains(&0) || directory.as_os_str().as_bytes().contains(&0) {
-        return Err(Error::Value(NUL.to_owned()));
-    }
+    nul_free(directory)?;
+    let bytes = nul_free(below)?;
     let names: Vec<&[u8]> = bytes.split(|&byte| byte == b'/').collect();
     if names.iter().any(|name| matches!(*name, b"" | b"." | b"..")) {
         return Err(Error::Value(format!(
@@ -156,8 +174,10 @@ fn plain_names(directory: &Path, below: &Path, spelled: &Text) -> Result<Vec<CSt
 /// of [`read_below`], bytes that are no UTF-8 and text that is no JSON, nesting past
 /// [`json::MAX_DEPTH`] included.
 pub fn read_json(directory: &Path, below: &Path) -> Result<(Object, String), Error> {
-    let mut joined = directory.as_os_str().as_bytes().to_vec();
-    if !joined.is_empty() {
+    let mut joined = pure_bytes(directory.as_os_str().as_bytes());
+    if joined == b"." {
+        joined.clear();
+    } else if !joined.ends_with(b"/") {
         joined.push(b'/');
     }
     joined.extend_from_slice(below.as_os_str().as_bytes());
@@ -203,13 +223,10 @@ fn repeated(keys: &[(Text, usize)]) -> String {
 /// `resolved` returns [`Error::Value`] `embedded null byte` for a path that holds a NUL, and
 /// [`Error::Os`] where the working directory of a relative path is missing. Every other failure of
 /// the walk or the lookup, a link loop and a path through a regular file among them, is the tool
-/// failure `<path> cannot be resolved: <words>`, with `<path>` the pure form of `path`.
+/// failure `<path> cannot be resolved: <words>`, with `<path>` spelled as `path` is; a caller that
+/// holds a path as pathlib does passes its pure form.
 pub fn resolved(path: &Path) -> Result<PathBuf, Error> {
-    let bytes = path.as_os_str().as_bytes();
-    if bytes.contains(&0) {
-        return Err(Error::Value(NUL.to_owned()));
-    }
-    let spelled = Text::from_os(OsStr::from_bytes(&pure_bytes(bytes)));
+    let spelled = Text::from_os(OsStr::from_bytes(nul_free(path)?));
     let unresolved =
         |error: io::Error| tool_failure(format!("{spelled} cannot be resolved: {error}"));
     let target = match resolve(path) {
@@ -223,16 +240,17 @@ pub fn resolved(path: &Path) -> Result<PathBuf, Error> {
     }
 }
 
-static FINITE: LazyLock<(Integer, Integer)> = LazyLock::new(|| {
-    let integer = |digits: &str| Integer::from_digits(false, digits).expect("309 digits or fewer");
-    (integer("0"), integer(&format!("{:.0}", f64::MAX)))
-});
+static ZERO: LazyLock<Integer> =
+    LazyLock::new(|| Integer::from_digits(false, "0").expect("one digit"));
+
+static LARGEST_FLOAT: LazyLock<Integer> =
+    LazyLock::new(|| Integer::from_digits(false, &format!("{:.0}", f64::MAX)).expect("309 digits"));
 
 /// `finite` returns `true` exactly for an integer or a float in the inclusive range from zero through
 /// [`f64::MAX`]. It compares an integer with that bound exactly.
 pub fn finite(value: &Value) -> bool {
     match value {
-        Value::Integer(integer) => (&FINITE.0..=&FINITE.1).contains(&integer),
+        Value::Integer(integer) => (&*ZERO..=&*LARGEST_FLOAT).contains(&integer),
         Value::Float(number) => (0.0..=f64::MAX).contains(number),
         _ => false,
     }
@@ -240,20 +258,21 @@ pub fn finite(value: &Value) -> bool {
 
 /// # Errors
 ///
-/// `write_output` returns [`Error::Value`] `embedded null byte` for a path that holds a NUL, before
-/// it calls [`write_receipt`] on the pure form of `path`. A refusal of [`Kind::Refused`] is the tool
-/// failure that holds the writer's sentence, and a [`Kind::Fault`] is [`Error::Os`] that holds it.
+/// `write_output` calls [`write_receipt`] on the pure form of `path`. A refusal of [`Kind::Refused`]
+/// is the tool failure that holds the writer's sentence. A [`Kind::Fault`] is [`Error::Value`]
+/// `embedded null byte` for a path that holds a NUL, which passes the writer's `..` and link checks
+/// and fails its status, and [`Error::Os`] that holds the writer's sentence otherwise.
 pub fn write_output(path: &Path, text: &str) -> Result<(), Error> {
     let bytes = path.as_os_str().as_bytes();
-    if bytes.contains(&0) {
-        return Err(Error::Value(NUL.to_owned()));
-    }
     let pure = PathBuf::from(OsStr::from_bytes(&pure_bytes(bytes)));
     write_receipt(&pure, text).map_err(|refusal| {
         let sentence = refusal.sentence().to_string();
         match refusal.kind() {
             Kind::Refused => tool_failure(sentence),
-            Kind::Fault => Error::Os(io::Error::other(sentence)),
+            Kind::Fault => match nul_free(path) {
+                Ok(_) => Error::Os(io::Error::other(sentence)),
+                Err(error) => error,
+            },
         }
     })
 }

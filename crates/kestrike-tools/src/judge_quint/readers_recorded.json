@@ -6,7 +6,7 @@
   "blobs": {
    "scripts/judge-quint.py": "7997036c0b6744b36bc84054f818203bc8f183a7",
    "scripts/hit-gate.py": "073e238128145665bdb8525794311a68aa962d65",
-   "scripts/test-judge-quint.py": "16337ab9dd45caed50c692d706f593aef2355c86"
+   "scripts/test-judge-quint.py": "e528d3efa53f613f9c5c2fd0a0b96e12db5d4983"
   }
  },
  "rows": [
@@ -457,6 +457,42 @@
     "code": 2,
     "completion": "tool failure",
     "sentence": "unreadable <scratch>/input.json: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   }
+  },
+  {
+   "function": "read_json",
+   "case": "composed",
+   "rule": "nul",
+   "files": [],
+   "arguments": {
+    "directory": "<scratch>",
+    "below": "a\u0000b"
+   },
+   "difference": null,
+   "library": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "unreadable <scratch>/a\u0000b: embedded null byte"
+   }
+  },
+  {
+   "function": "read_json",
+   "case": "composed",
+   "rule": "unreadable",
+   "files": [],
+   "arguments": {
+    "directory": "<scratch>/",
+    "below": "missing.json"
+   },
+   "difference": "words",
+   "library": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "unreadable <scratch>/missing.json: [Errno 2] No such file or directory: '<scratch>/missing.json'"
    }
   },
   {
@@ -1033,6 +1069,104 @@
    ],
    "arguments": {
     "directory": "<scratch>",
+    "below": "l/f"
+   },
+   "difference": "read",
+   "library": {
+    "raised": {
+     "class": "Refusal",
+     "code": 2,
+     "completion": "tool failure",
+     "sentence": "l/f is a symbolic link"
+    }
+   },
+   "raised": {
+    "class": "FileNotFoundError",
+    "sentence": "[Errno 2] No such file or directory: '<scratch>/l/f'",
+    "errno": 2
+   }
+  },
+  {
+   "function": "read_below",
+   "case": "composed",
+   "rule": "link",
+   "files": [
+    {
+     "path": "l",
+     "kind": "link",
+     "target": "l"
+    }
+   ],
+   "arguments": {
+    "directory": "<scratch>",
+    "below": "l/f"
+   },
+   "difference": "read",
+   "library": {
+    "raised": {
+     "class": "Refusal",
+     "code": 2,
+     "completion": "tool failure",
+     "sentence": "l/f is a symbolic link"
+    }
+   },
+   "raised": {
+    "class": "OSError",
+    "sentence": "[Errno 40] Too many levels of symbolic links: '<scratch>/l/f'",
+    "errno": 40
+   }
+  },
+  {
+   "function": "read_below",
+   "case": "composed",
+   "rule": "kind",
+   "files": [],
+   "arguments": {
+    "directory": "/dev",
+    "below": "null"
+   },
+   "difference": "read",
+   "library": {
+    "raised": {
+     "class": "Refusal",
+     "code": 2,
+     "completion": "tool failure",
+     "sentence": "null is no regular file"
+    }
+   },
+   "returned": {
+    "digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+   }
+  },
+  {
+   "function": "read_below",
+   "case": "composed",
+   "rule": "nul",
+   "files": [],
+   "arguments": {
+    "directory": "<scratch>",
+    "below": "a\u0000b"
+   },
+   "difference": null,
+   "library": null,
+   "raised": {
+    "class": "ValueError",
+    "sentence": "embedded null byte"
+   }
+  },
+  {
+   "function": "read_below",
+   "case": "composed",
+   "rule": "link",
+   "files": [
+    {
+     "path": "l",
+     "kind": "link",
+     "target": "nowhere"
+    }
+   ],
+   "arguments": {
+    "directory": "<scratch>",
     "below": "l"
    },
    "difference": "read",
@@ -1308,6 +1442,29 @@
    }
   },
   {
+   "function": "resolved",
+   "case": "composed",
+   "rule": "unresolvable",
+   "files": [
+    {
+     "path": "f",
+     "kind": "file",
+     "text": ""
+    }
+   ],
+   "arguments": {
+    "path": "<scratch>//f/./x"
+   },
+   "difference": "words",
+   "library": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "<scratch>//f/./x cannot be resolved: [Errno 20] Not a directory: '<scratch>/f/x'"
+   }
+  },
+  {
    "function": "finite",
    "case": "a_recorded_time_other_than_a_finite_count_of_seconds_is_a_tool_failure",
    "rule": "finite",
@@ -1536,7 +1693,9 @@
    "arguments": {
     "path": "<scratch>/report.json",
     "text": "{}\n",
-    "after": "report.json"
+    "after": [
+     "report.json"
+    ]
    },
    "difference": "writer",
    "library": {
@@ -1553,9 +1712,11 @@
     "completion": "tool failure",
     "sentence": "--output PosixPath('<scratch>/report.json') names an existing entry that is not a regular file"
    },
-   "after": {
-    "kind": "directory"
-   }
+   "after": [
+    {
+     "kind": "directory"
+    }
+   ]
   },
   {
    "function": "write_output",
@@ -1570,7 +1731,10 @@
    "arguments": {
     "path": "<scratch>/d/../report.json",
     "text": "{}\n",
-    "after": "report.json"
+    "after": [
+     "report.json",
+     "d/report.json"
+    ]
    },
    "difference": "writer",
    "library": {
@@ -1587,9 +1751,14 @@
     "completion": "tool failure",
     "sentence": "--output PosixPath('<scratch>/d/../report.json') holds a `..` step; name the path without one"
    },
-   "after": {
-    "kind": "absent"
-   }
+   "after": [
+    {
+     "kind": "absent"
+    },
+    {
+     "kind": "absent"
+    }
+   ]
   },
   {
    "function": "write_output",
@@ -1609,7 +1778,9 @@
    "arguments": {
     "path": "<scratch>/l/report.json",
     "text": "{}\n",
-    "after": "real/report.json"
+    "after": [
+     "real/report.json"
+    ]
    },
    "difference": "writer",
    "library": {
@@ -1626,9 +1797,54 @@
     "completion": "tool failure",
     "sentence": "--output PosixPath('<scratch>/l/report.json') lies in '<scratch>/l', a symbolic link"
    },
-   "after": {
-    "kind": "absent"
-   }
+   "after": [
+    {
+     "kind": "absent"
+    }
+   ]
+  },
+  {
+   "function": "write_output",
+   "case": "composed",
+   "rule": "writer",
+   "files": [
+    {
+     "path": "real",
+     "kind": "directory"
+    },
+    {
+     "path": "l",
+     "kind": "link",
+     "target": "real"
+    }
+   ],
+   "arguments": {
+    "path": "<scratch>//l/./report.json",
+    "text": "{}\n",
+    "after": [
+     "real/report.json"
+    ]
+   },
+   "difference": "writer",
+   "library": {
+    "raised": {
+     "class": "Refusal",
+     "code": 2,
+     "completion": "tool failure",
+     "sentence": "--output '<scratch>/l/report.json' lies in '<scratch>/l', a symbolic link"
+    }
+   },
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "--output PosixPath('<scratch>/l/report.json') lies in '<scratch>/l', a symbolic link"
+   },
+   "after": [
+    {
+     "kind": "absent"
+    }
+   ]
   },
   {
    "function": "write_output",
@@ -1649,7 +1865,10 @@
    "arguments": {
     "path": "<scratch>/report.json",
     "text": "{}\n",
-    "after": "report.json"
+    "after": [
+     "report.json",
+     "target"
+    ]
    },
    "difference": "writer",
    "library": {
@@ -1666,28 +1885,97 @@
     "completion": "tool failure",
     "sentence": "--output PosixPath('<scratch>/report.json') names an existing entry that is not a regular file"
    },
-   "after": {
-    "kind": "link",
-    "target": "target"
-   }
+   "after": [
+    {
+     "kind": "link",
+     "target": "target"
+    },
+    {
+     "kind": "file",
+     "text": "kept\n"
+    }
+   ]
   },
   {
    "function": "write_output",
    "case": "composed",
-   "rule": "write",
+   "rule": "fault",
    "files": [],
    "arguments": {
-    "path": "<scratch>/report.json",
-    "text": "{\"code\": 0}\n",
-    "after": "report.json"
+    "path": "<scratch>/missing/report.json",
+    "text": "{}\n",
+    "after": [
+     "missing"
+    ]
+   },
+   "difference": "fault",
+   "library": {
+    "raised": {
+     "class": "OSError",
+     "sentence": "--output '<scratch>/missing/report.json' is not written: the sibling's create: No such file or directory",
+     "errno": null
+    }
+   },
+   "raised": {
+    "class": "FileNotFoundError",
+    "sentence": "[Errno 2] No such file or directory: '<scratch>/missing/.report.json.b8di3y28'",
+    "errno": 2
+   },
+   "after": [
+    {
+     "kind": "absent"
+    }
+   ]
+  },
+  {
+   "function": "write_output",
+   "case": "composed",
+   "rule": "nul",
+   "files": [],
+   "arguments": {
+    "path": "<scratch>/a\u0000b",
+    "text": "{}\n",
+    "after": []
    },
    "difference": null,
    "library": null,
-   "returned": null,
-   "after": {
-    "kind": "file",
-    "text": "{\"code\": 0}\n"
-   }
+   "raised": {
+    "class": "ValueError",
+    "sentence": "embedded null byte"
+   },
+   "after": []
+  },
+  {
+   "function": "write_output",
+   "case": "composed",
+   "rule": "writer",
+   "files": [
+    {
+     "path": "d",
+     "kind": "directory"
+    }
+   ],
+   "arguments": {
+    "path": "<scratch>/d/../a\u0000b",
+    "text": "{}\n",
+    "after": []
+   },
+   "difference": "writer",
+   "library": {
+    "raised": {
+     "class": "Refusal",
+     "code": 2,
+     "completion": "tool failure",
+     "sentence": "--output '<scratch>/d/../a\\x00b' holds a `..` step; name the path without one"
+    }
+   },
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "--output PosixPath('<scratch>/d/../a\\x00b') holds a `..` step; name the path without one"
+   },
+   "after": []
   },
   {
    "function": "write_output",
@@ -1705,9 +1993,9 @@
     }
    ],
    "arguments": {
-    "path": "<scratch>//l/./report.json",
+    "path": "<scratch>/l/a\u0000b",
     "text": "{}\n",
-    "after": "real/report.json"
+    "after": []
    },
    "difference": "writer",
    "library": {
@@ -1715,38 +2003,38 @@
      "class": "Refusal",
      "code": 2,
      "completion": "tool failure",
-     "sentence": "--output '<scratch>/l/report.json' lies in '<scratch>/l', a symbolic link"
+     "sentence": "--output '<scratch>/l/a\\x00b' lies in '<scratch>/l', a symbolic link"
     }
    },
    "raised": {
     "class": "Refusal",
     "code": 2,
     "completion": "tool failure",
-    "sentence": "--output PosixPath('<scratch>/l/report.json') lies in '<scratch>/l', a symbolic link"
+    "sentence": "--output PosixPath('<scratch>/l/a\\x00b') lies in '<scratch>/l', a symbolic link"
    },
-   "after": {
-    "kind": "absent"
-   }
+   "after": []
   },
   {
    "function": "write_output",
    "case": "composed",
-   "rule": "nul",
+   "rule": "write",
    "files": [],
    "arguments": {
-    "path": "<scratch>/a\u0000b",
-    "text": "{}\n",
-    "after": "report.json"
+    "path": "<scratch>/report.json",
+    "text": "{\"code\": 0}\n",
+    "after": [
+     "report.json"
+    ]
    },
    "difference": null,
    "library": null,
-   "raised": {
-    "class": "ValueError",
-    "sentence": "embedded null byte"
-   },
-   "after": {
-    "kind": "absent"
-   }
+   "returned": null,
+   "after": [
+    {
+     "kind": "file",
+     "text": "{\"code\": 0}\n"
+    }
+   ]
   },
   {
    "function": "write_output",
@@ -1762,15 +2050,19 @@
    "arguments": {
     "path": "<scratch>/report.json",
     "text": "new\n",
-    "after": "report.json"
+    "after": [
+     "report.json"
+    ]
    },
    "difference": null,
    "library": null,
    "returned": null,
-   "after": {
-    "kind": "file",
-    "text": "new\n"
-   }
+   "after": [
+    {
+     "kind": "file",
+     "text": "new\n"
+    }
+   ]
   }
  ]
 }

@@ -19,10 +19,11 @@ use crate::text::Text;
 
 const RECORDED: &str = include_str!("readers_recorded.json");
 
-const RULES: [&str; 17] = [
+const RULES: [&str; 18] = [
     "absent",
     "bound",
     "depth",
+    "fault",
     "finite",
     "kind",
     "link",
@@ -311,6 +312,22 @@ fn replay(row: &Object) {
     );
     let words = matches!(row.get("difference"), Some(Value::String(said)) if said.to_str() == Some("words"));
     let library = !matches!(row.get("library"), None | Some(Value::Null));
+    let difference = match row.get("difference") {
+        Some(Value::String(said)) => said.to_str(),
+        _ => None,
+    };
+    assert!(
+        !library || difference.is_some(),
+        "{label}: a library result stands as a stated difference"
+    );
+    assert!(
+        library
+            || !matches!(
+                difference,
+                Some("read" | "verdict" | "writer" | "repr" | "fault")
+            ),
+        "{label}: a difference of this kind records the library's result"
+    );
     match (raised_of(&found), raised_of(&wanted)) {
         _ if library => assert_eq!(found, wanted, "{label}"),
         (Some(found), Some(wanted)) if wanted.get("errno").is_some() => {
@@ -335,13 +352,12 @@ fn replay(row: &Object) {
         _ => assert_eq!(found, wanted, "{label}"),
     }
     if string(get(row, "function")) == "write_output" {
-        let after = string(get(object(get(row, "arguments")), "after"));
+        let found: Vec<Value> = array(get(object(get(row, "arguments")), "after"))
+            .iter()
+            .map(|after| state(&scratch.0.join(string(after))))
+            .collect();
         let recorded = filled_value(get(row, "after"), &scratch.0);
-        assert_eq!(
-            state(&scratch.0.join(after)),
-            recorded,
-            "{label}: what stands after"
-        );
+        assert_eq!(Value::Array(found), recorded, "{label}: what stands after");
     }
 }
 
@@ -441,7 +457,19 @@ fn write_output_creates_or_replaces_the_file() {
 }
 
 #[test]
-fn every_rule_of_the_rows_has_its_case() {
+fn a_writers_fault_is_an_operating_system_error() {
+    replayed("fault");
+}
+
+#[test]
+fn every_row_replays_as_recorded() {
+    for rule in RULES {
+        replayed(rule);
+    }
+}
+
+#[test]
+fn the_rows_hold_exactly_the_listed_rules() {
     let mut found: Vec<&str> = rows().map(|row| string(get(row, "rule"))).collect();
     found.sort_unstable();
     found.dedup();
@@ -454,6 +482,11 @@ fn top() -> PathBuf {
 
 #[test]
 fn every_recorded_document_names_the_blob_of_the_script() {
+    assert!(
+        top().join("crates/kestrike-tools/Cargo.toml").is_file(),
+        "{} is the checkout's top",
+        top().display()
+    );
     let script = match fs::read(top().join("scripts/judge-quint.py")) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return,
@@ -604,4 +637,33 @@ fn a_below_other_than_plain_names_is_a_value_error() {
     }
     let read = read_below(&scratch.0, Path::new("f")).expect("a plain name reads");
     assert_eq!(read.into_bytes(), b"f");
+}
+
+#[test]
+fn a_file_whose_read_passes_the_bound_its_status_reports_is_refused() {
+    let found = read_bounded(Path::new("/proc/self"), Path::new("status"), 4);
+    assert!(
+        refused_with(&found, "status is larger than 4 bytes"),
+        "{found:?}"
+    );
+    let read = read_bounded(Path::new("/proc/self"), Path::new("status"), 1 << 20)
+        .expect("the status reads under a larger bound");
+    assert!(read.bytes().len() > 4);
+}
+
+#[test]
+fn a_fifo_with_no_writer_is_refused_without_waiting() {
+    let scratch = Scratch::new("judge-quint-readers");
+    fifo(&scratch.0.join("p"));
+    let directory = scratch.0.clone();
+    let (sent, received) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let found = read_below(&directory, Path::new("p"));
+        sent.send(refused_with(&found, "p is no regular file"))
+            .expect("the case waits for the result");
+    });
+    let refused = received
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .expect("read_below returns within 30 seconds");
+    assert!(refused);
 }
