@@ -552,10 +552,13 @@ The ends:
   integer reader refuses): the crate's usage refusal on standard error, exit 2, no start.
 - A clean end: the leader exited, both streams reached their end, standard output holds at most
   `--bytes` bytes, standard error is empty or one line of at most 4,096 bytes with its line feed (a last
-  line without a line feed passes as it stands), and the leader exited ahead of the limit. The
-  supervisor reads the leader's state at most 20 ms apart and once more when the clock reads the
-  limit, so an end that a reading sees complete is clean whatever the clock reads then: the limit
-  is no upper bound on the tool's run by up to the scheduler's delay. The supervisor writes that
+  line without a line feed passes as it stands), and a reading of the leader's state saw that end
+  complete. The supervisor reads the leader's state at most 20 ms apart and once more when the
+  clock reads the limit, so an end that a reading sees complete is clean whatever the clock reads
+  then. The tool can run past the limit by the wait's own pauses, about 2 ms (the poll's timeout is
+  rounded up to whole milliseconds, so a remainder under a millisecond waits one, and a pause of up
+  to 1 ms between two readings can pass the limit), by the scheduler's delay, and by the time a
+  watch takes to read a large capture ahead of the clock's reading. The supervisor writes that
   line to its standard error, then the tool's standard output whole to its own, and exits with the
   tool's exit code, whatever it is.
 - Every other end behind a start writes nothing to standard output and one line
@@ -577,7 +580,9 @@ The ends:
   `isize::MAX` or more, which no capture holds; a tool
   named `bounded-start`; a capture buffer that cannot be reserved; a signal the supervisor took
   ahead of the start (`took signal <n>`); a host that refuses `pidfd_open` on the supervisor's own
-  id, where the group stop could signal nothing; a start that failed, as for a
+  id, where the group stop could signal nothing (where the host answers that probe with a lack of
+  descriptors or of memory, the start goes on and the stop signals the leader by its id); a start
+  that failed, as for a
   program path that names no file; a standard input that polls readable ahead of the start, as the
   null device, a
   pipe at its end, a pipe that holds a byte and a closed descriptor 0, which the Rust runtime opens on
@@ -588,7 +593,9 @@ both pipes and its standard input, reads each pipe as its bytes arrive, up to 32
 between two looks at its standard input and its signal record, and returns to the leader at once
 when a pipe reaches its end or the clock reads the limit. Behind the leader's exit, a pipe whose
 read end does not report `POLLHUP` still has a writer, which ends the start as a held stream; a pipe
-that reports it is read to its end. The limit, the requester's end and a signal take effect once
+that reports it is read to its end, and a read of it that returns `WouldBlock` while it is open and
+empty shows a writer that reopened it, which ends the start as a held stream too. The limit, the
+requester's end and a signal take effect once
 the spawn has returned: the time the kernel takes to start the program counts toward the limit and
 is watched by nothing.
 
@@ -609,10 +616,12 @@ with that prefix beside its own exit 125 reads as the supervisor's.
 
 Behind the stop the supervisor sets each of SIGHUP, SIGINT and SIGTERM whose handler it installed
 back to its default action and then writes its report; a signal ignored at its start stays
-ignored. A signal its handlers recorded up to that reset turns a clean end into the
-line `took signal <n>` with exit 125, and so does a reset that fails. One of the three at its
+ignored. A signal its handlers recorded up to that reset turns a clean end into the line
+`bounded-start: took signal <n>` with exit 125, and a reset that fails turns it into the line
+`bounded-start: the signal handlers cannot be reset: <error>` with exit 125. One of the three at its
 default action that arrives during the writes ends the supervisor by that signal, with what it had
-written; the stop of the tool's group has returned by then.
+written, unless the supervisor is the first process of a PID namespace, whose kernel drops a signal
+at its default action; the stop of the tool's group has returned by then.
 
 The requester's contract. The requester holds the write end of the supervisor's standard input alone,
 makes it behind any fork of its own and closes it only behind its read, and writes nothing to it: a

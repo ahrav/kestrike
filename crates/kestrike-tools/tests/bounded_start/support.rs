@@ -320,13 +320,15 @@ fn pidfd_refused() {
         )
     };
     assert_eq!(private, 0, "{}", io::Error::last_os_error());
-    // SAFETY: `program` points at `filter`, four initialized statements that outlive the call,
-    // which the kernel copies.
+    let address = (&raw const program).expose_provenance() as libc::c_ulong;
+    // SAFETY: `prctl` reads four `c_ulong` words. The second is the address of `program`, which
+    // points at `filter`, four initialized statements that outlive the call, which the kernel
+    // copies.
     let filtered = unsafe {
         libc::prctl(
             libc::PR_SET_SECCOMP,
             libc::c_ulong::from(libc::SECCOMP_MODE_FILTER),
-            &raw const program,
+            address,
             ZERO,
             ZERO,
         )

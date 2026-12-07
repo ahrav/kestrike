@@ -10,6 +10,10 @@
 //! [`REAP`]. The stop reaches the group members that this process may signal. A descendant that
 //! moved to a group or a session of its own, or that took other credentials as a set-user-ID
 //! program does, can survive the group stop; reaping the leader confirms only the leader's exit.
+//!
+//! After the leader exits, [`start`] returns the held-stream end for a stream when its pipe
+//! reports no `POLLHUP` or a read of it returns `WouldBlock`. The read detects a writer that
+//! reopened the empty pipe.
 
 use std::cell::RefCell;
 use std::collections::TryReserveError;
@@ -59,8 +63,9 @@ const ELSEWHERE: &str = "another waiter reaped the leader";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Ended {
-    /// The leader exited by itself inside the limit, both streams reached their end inside their
-    /// bounds, and the stop reaped the leader.
+    /// The leader exited by itself, both streams reached their end inside their bounds, and the
+    /// stop reaped the leader. An end that a reading of the wait sees complete is clean whatever
+    /// the clock reads then, the reading at the limit included.
     Clean {
         code: u8,
         stdout: Vec<u8>,
@@ -407,6 +412,10 @@ pub(crate) fn taken(signal: i32) -> String {
     format!("took signal {signal}")
 }
 
+fn held(name: &str) -> String {
+    format!("the tool exited and a process it started holds its {name} open")
+}
+
 /// `finished` stops the leader's group through [`process::stop_group`], whose grace of zero sends
 /// the group SIGKILL immediately after SIGTERM. A clean `outcome` is [`Ended::Clean`] only where
 /// the reap gives an exit code and `interrupt` holds no signal behind the stop.
@@ -454,8 +463,9 @@ fn reaped(status: ExitStatus, outcome: Result<(Vec<u8>, Vec<u8>), String>) -> En
 }
 
 /// Each of `pipes` is `None` ahead of the spawn and again once a read reached its end. `cut`
-/// retains the first [`Cut`] that stops the capture. `tries` is [`TRIES`] and `window` is
-/// [`WINDOW`] behind [`Capture::reserved`].
+/// retains the first [`Cut`] that stops the capture. `blocked` records each pipe whose read
+/// returned `WouldBlock` since [`Capture::emptied`] cleared it. `tries` is [`TRIES`] and `window`
+/// is [`WINDOW`] behind [`Capture::reserved`].
 struct Capture<'a> {
     pipes: [Option<File>; 2],
     read: [Vec<u8>; 2],
@@ -463,6 +473,7 @@ struct Capture<'a> {
     bytes: u64,
     requester: BorrowedFd<'a>,
     cut: Option<Cut>,
+    blocked: [bool; 2],
     tries: usize,
     window: Duration,
 }
@@ -483,6 +494,7 @@ impl<'a> Capture<'a> {
             bytes,
             requester,
             cut: None,
+            blocked: [false; 2],
             tries: TRIES,
             window: WINDOW,
         })
@@ -570,8 +582,7 @@ impl<'a> Capture<'a> {
     /// where [`polled`] fails, reports `POLLERR` or `POLLNVAL`, or reports no `POLLHUP`: a read end
     /// reports `POLLHUP` when the last writer closes, so a clear `POLLHUP` means a writer remains,
     /// which `drained` attributes to a process the leader started. Behind `POLLHUP` on every open
-    /// pipe, `drained` reads the pipes to their end unless `watch` records a cut or `interrupt`
-    /// reports a signal.
+    /// pipe, `drained` returns the result of [`Capture::emptied`].
     fn drained(&mut self, interrupt: &Interrupt) -> Result<(), String> {
         for (pipe, name) in self.pipes.iter().zip(NAMES) {
             let Some(pipe) = pipe else {
@@ -581,16 +592,23 @@ impl<'a> Capture<'a> {
                 Ok(events) if events & (libc::POLLERR | libc::POLLNVAL) != 0 => {
                     return Err(format!("a poll of the tool's {name} reported an error"));
                 }
-                Ok(events) if events & libc::POLLHUP == 0 => {
-                    return Err(format!(
-                        "the tool exited and a process it started holds its {name} open"
-                    ));
-                }
+                Ok(events) if events & libc::POLLHUP == 0 => return Err(held(name)),
                 Ok(_) => {}
                 Err(error) => return Err(format!("a poll of the tool's {name} failed: {error}")),
             }
         }
+        self.emptied(interrupt)
+    }
+
+    /// `emptied` reads the pipes to their end unless `watch` records a cut or `interrupt` reports a
+    /// signal. A pipe with no writer answers a read with bytes or its end, so a read that returns
+    /// `WouldBlock` shows a writer, and `emptied` returns that stream's held-stream reason.
+    fn emptied(&mut self, interrupt: &Interrupt) -> Result<(), String> {
+        self.blocked = [false; 2];
         while !self.watch() && interrupt.recorded().is_none() {
+            if let Some(at) = self.blocked.iter().position(|&blocked| blocked) {
+                return Err(held(NAMES[at]));
+            }
             if self.pipes.iter().all(Option::is_none) {
                 break;
             }
@@ -598,10 +616,10 @@ impl<'a> Capture<'a> {
         Ok(())
     }
 
-    /// `took` returns `false` for a closed pipe or `WouldBlock`; `true` tells `watch` to recheck
-    /// the pipe and `cut`. [`kept`] cuts at the first byte past a stream's bound, so `read[at]`
-    /// holds at most the bound here, the read asks for one byte or more, and a read of zero bytes
-    /// is the pipe's end.
+    /// `took` returns `false` for a closed pipe or `WouldBlock`, which it records in `blocked`;
+    /// `true` tells `watch` to recheck the pipe and `cut`. [`kept`] cuts at the first byte past a
+    /// stream's bound, so `read[at]` holds at most the bound here, the read asks for one byte or
+    /// more, and a read of zero bytes is the pipe's end.
     ///
     /// [`kept`]: Capture::kept
     fn took(&mut self, at: usize) -> bool {
@@ -612,7 +630,10 @@ impl<'a> Capture<'a> {
         match pipe.read(&mut self.chunk[..room.min(CHUNK)]) {
             Ok(0) => self.pipes[at] = None,
             Ok(count) => self.cut = self.kept(at, count),
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => return false,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                self.blocked[at] = true;
+                return false;
+            }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) => self.cut = Some(Cut::Read(error)),
         }

@@ -33,7 +33,8 @@ fn hung_up(fd: BorrowedFd<'_>) {
 }
 
 /// `packets` makes a pipe in packet mode whose read end holds `count` packets of one byte each and
-/// reports `POLLHUP`.
+/// reports `POLLHUP`. The write end is nonblocking, so a pipe with fewer slots than `count` fails
+/// the case at the first packet past them.
 fn packets(count: usize) -> File {
     let mut fds = [-1; 2];
     // SAFETY: `fds` has room for the two descriptors that `pipe2` writes.
@@ -41,9 +42,12 @@ fn packets(count: usize) -> File {
     assert_eq!(made, 0, "{}", io::Error::last_os_error());
     // SAFETY: `pipe2` returned both descriptors, and each `OwnedFd` alone owns its descriptor.
     let (reader, writer) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+    nonblocking(writer.as_fd()).expect("the write end is made nonblocking");
     let mut writer = File::from(writer);
-    for _ in 0..count {
-        writer.write_all(b"p").expect("a packet is written");
+    for packet in 1..=count {
+        if let Err(error) = writer.write_all(b"p") {
+            panic!("packet {packet} of {count} does not fit the pipe: {error}");
+        }
     }
     drop(writer);
     nonblocking(reader.as_fd()).expect("the read end is made nonblocking");
@@ -190,6 +194,10 @@ fn a_pipe_whose_writers_are_gone_is_read_to_its_end_past_one_watch() {
         bounds(2, 64),
     );
     assert_eq!(decided, Some(Ok(())));
+    assert!(
+        capture.pipes[0].is_none(),
+        "the drain reached the pipe's end"
+    );
     assert_eq!(capture.streams().0, vec![b'p'; count]);
 }
 
@@ -294,4 +302,47 @@ fn a_turn_reads_bytes_as_they_arrive_until_the_pipe_s_end() {
     sender.join().expect("the writer ends");
     assert!(capture.pipes[0].is_none(), "the turn read the pipe's end");
     assert_eq!(capture.read[0], b"abc");
+}
+
+/// Each row's pipe is empty with its write end open, the state a writer that reopened the pipe
+/// behind the poll leaves. A thread holds the write end and closes it once the drain returned or 5
+/// seconds passed, so a drain that reads on while the pipe is open returns at that close.
+#[test]
+fn a_read_that_blocks_on_an_open_pipe_behind_the_exit_is_the_held_stream_end() {
+    for (at, name) in NAMES.into_iter().enumerate() {
+        let (requester, _held) = io::pipe().expect("the requester's pipe is made");
+        let (reader, writer) = io::pipe().expect("the tool's pipe is made");
+        let (returned, closes) = std::sync::mpsc::channel::<()>();
+        let holder = std::thread::spawn(move || {
+            let _ = closes.recv_timeout(Duration::from_secs(5));
+            drop(writer);
+        });
+        let mut capture = Capture::reserved(16, requester.as_fd()).expect("the capture reserves");
+        capture.pipes[at] = Some(read_end(reader));
+        let decided = capture.emptied(&Interrupt::new());
+        let _ = returned.send(());
+        holder.join().expect("the holder ends");
+        let reason = format!("the tool exited and a process it started holds its {name} open");
+        assert_eq!(decided, Err(reason), "{name}");
+    }
+}
+
+/// Both pipes reached their end during the wait, so the drain's watch polls the requester alone
+/// and sees its end.
+#[test]
+fn an_exit_behind_both_streams_ends_is_refused_where_the_requester_reached_its_end() {
+    let (requester, sender) = io::pipe().expect("the requester's pipe is made");
+    drop(sender);
+    hung_up(requester.as_fd());
+    let mut capture = Capture::reserved(16, requester.as_fd()).expect("the capture reserves");
+    let interrupt = Interrupt::new();
+    let decided = concluded(
+        Ok(Leader::Exited),
+        never,
+        &mut capture,
+        &interrupt,
+        bounds(2, 16),
+    );
+    let reason = "the requester's end of standard input closed or sent a byte";
+    assert_eq!(decided, Some(Err(reason.to_owned())));
 }

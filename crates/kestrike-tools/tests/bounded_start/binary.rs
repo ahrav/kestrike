@@ -399,10 +399,9 @@ fn caught(pid: u32) -> bool {
         .any(|signal| mask & (1 << (signal - 1)) != 0)
 }
 
-fn waited_for(what: &str, mut holds: impl FnMut() -> bool) {
-    let begun = Instant::now();
+fn waited_for(what: &str, deadline: Instant, mut holds: impl FnMut() -> bool) {
     while !holds() {
-        assert!(begun.elapsed() < Duration::from_secs(60), "{what}");
+        assert!(Instant::now() < deadline, "{what}");
         thread::sleep(Duration::from_millis(1));
     }
 }
@@ -433,11 +432,13 @@ fn a_signal_behind_the_reset_ends_a_supervisor_that_waits_in_its_report() {
     writer
         .write_all(&vec![b'f'; capacity])
         .expect("the pipe is filled");
-    let mut command = supervisor(&scratch, &DEFAULTS, &BOUNDED);
+    let args = ["--seconds", "90", "--bytes", "4096", "--", SCAN];
+    let mut command = supervisor(&scratch, &DEFAULTS, &args);
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(writer);
+    let deadline = Instant::now() + Duration::from_secs(60);
     let mut child = command.spawn().expect("the supervisor starts");
     drop(command);
     let input = child.stdin.take();
@@ -445,9 +446,11 @@ fn a_signal_behind_the_reset_ends_a_supervisor_that_waits_in_its_report() {
     assert!(holders.started(), "the stand-in runs");
     assert!(caught(child.id()), "the supervisor's handlers stand");
     drop(release);
-    waited_for("the supervisor resets its handlers", || !caught(child.id()));
+    waited_for("the supervisor resets its handlers", deadline, || {
+        !caught(child.id())
+    });
     assert!(pinned.signal(libc::SIGTERM).expect("SIGTERM is sent"));
-    waited_for("the supervisor ends", || pinned.ended());
+    waited_for("the supervisor ends", deadline, || pinned.ended());
     pinned.released();
     let status = child.wait().expect("the supervisor is reaped");
     drop((input, reader));

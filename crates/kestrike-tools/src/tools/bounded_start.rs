@@ -20,9 +20,12 @@ const HELP: &str = concat!(
     "\n\n",
     "Start a tool of this binary in a session of its own under a limit in seconds and a bound on\n",
     "its standard output in bytes. The supervisor reads the tool's output as it arrives, and the\n",
-    "tool's state at most 20 ms apart and once more at the limit: a tool that the reading at the\n",
-    "limit finds ended with both of its streams at their end has a clean end, so the limit bounds\n",
-    "the tool's run to within the scheduler's delay.\n\n",
+    "tool's state at most 20 ms apart and once more at the limit: a tool that a reading finds\n",
+    "ended with both of its streams at their end has a clean end, whatever the clock reads then.\n",
+    "So the tool can run past the limit by the wait's own pauses, about 2 ms (the poll's timeout\n",
+    "is rounded up to whole milliseconds, and a pause of up to 1 ms between two readings can pass\n",
+    "the limit), by the scheduler's delay, and by the time a watch takes to read a large capture\n",
+    "ahead of the clock's reading.\n\n",
     "optional arguments:\n",
     "  -h, --help         show this help message and exit\n",
     "  --seconds SECONDS\n",
@@ -43,8 +46,9 @@ const SELF_IMAGE: &str = "/proc/self/exe";
 /// attempts to block SIGXFSZ in the calling thread before reporting the refusal.
 ///
 /// Behind the start, `run` sets each of the three signals whose handler it installed back to its
-/// default action, so any of them terminates a supervisor blocked writing the report; `start` has
-/// returned by then. A signal ignored at the start stays ignored. A signal the handlers
+/// default action, so any of them terminates a supervisor blocked writing the report, unless the
+/// supervisor is the first process of a PID namespace, whose kernel drops a signal at its default
+/// action. A signal ignored at the start stays ignored. A signal the handlers
 /// recorded ahead of that reset, or a reset that fails, turns a clean end into a refusal, and every
 /// other end keeps its own reason. The reset holds for the rest of the process, which runs one tool
 /// and exits with its code.
