@@ -5160,18 +5160,22 @@ fn start_fill_and_check_keep_their_reserve_of_the_scan_budget_and_write_nothing_
     let (scratch, admitted) = launchable_in(private_scratch());
     let state = scratch.path().join("state");
     filled_to(&state, SCAN_ENTRIES - START_RESERVE);
+    let read = SNAPSHOTS.get();
     assert_eq!(
         started_as(&admitted, &host, Counted(0)),
         (7, 1, 1),
         "start at the budget less its reserve"
     );
+    assert_eq!(SNAPSHOTS.get() - read, 1, "start at its reserve reads once");
     filled_to(&state, SCAN_ENTRIES - START_RESERVE + 1);
     let before = listed(&state);
+    let read = SNAPSHOTS.get();
     assert_eq!(
         started_as(&admitted, &host, Counted(0)),
         (2, 0, 0),
         "start one entry past its reserve"
     );
+    assert_eq!(SNAPSHOTS.get() - read, 0, "start refuses before reading");
     assert_eq!(listed(&state), before, "start writes nothing");
     let reason = super::exercise::reserved(&state, "start", START_RESERVE);
     assert_eq!(reason, Err(refusal("start", START_RESERVE)));
@@ -6961,22 +6965,28 @@ fn start_refuses_each_input_ahead_of_its_units_and_launches_behind_an_idle_cycle
     std::fs::set_permissions(inputs.join("shared"), Permissions::from_mode(0o660)).unwrap();
     let path = |path: std::path::PathBuf| path.to_str().unwrap().to_owned();
     let rows = [
-        ("WORKLOAD", path(state.join("workload.json"))),
-        ("WC_MANIFEST", path(state.join("wc"))),
-        ("WC_MANIFEST", path(inputs.join("shared"))),
-        ("WC_MANIFEST", path(inputs.join("absent"))),
-        ("BYTES", "2147483648".to_owned()),
-        ("LIMIT_S", "159".to_owned()),
-        ("WORKLOAD", path(root.join("alias/workload.json"))),
+        ("WORKLOAD", path(state.join("workload.json")), 0),
+        ("WC_MANIFEST", path(state.join("wc")), 0),
+        ("WC_MANIFEST", path(inputs.join("shared")), 1),
+        ("WC_MANIFEST", path(inputs.join("absent")), 1),
+        ("BYTES", "2147483648".to_owned(), 1),
+        ("LIMIT_S", "159".to_owned(), 0),
+        ("WORKLOAD", path(root.join("alias/workload.json")), 0),
     ];
     std::os::unix::fs::symlink(&inputs, state.join("cell-start.1.tmp")).unwrap();
     std::os::unix::fs::symlink(state.join("cell-start.1.tmp"), root.join("alias")).unwrap();
     let before = tree(root);
-    for (short, value) in rows {
+    for (short, value, reads) in rows {
         let mut vars = admitted.clone();
         vars.insert(format!("KESTRIKE_CELL_{short}"), value.clone());
+        let read = SNAPSHOTS.get();
         let refused = started_as(&vars, &host, Counted(0));
         assert_eq!(refused, (2, 0, 0), "{short}={value}");
+        assert_eq!(
+            SNAPSHOTS.get() - read,
+            reads,
+            "workload reads: {short}={value}"
+        );
     }
     let live = Fake {
         live: vec![UNIT.to_owned()],
@@ -7273,6 +7283,8 @@ fn start_makes_its_binder_ahead_of_any_write_and_hands_its_admitted_record_to_th
         made.find(text).unwrap()
     };
     let ahead = [
+        "outside_state(&exercise.base.state,&given)?;",
+        "reserved(&exercise.base.state,\"\",START_RESERVE)?;",
         "let(word,workload_sha256)=worded(&exercise)?;",
         "letbinder=kind(binder(&exercise.base),Some(&word))?;",
         "Err(reason)=>returnusage(&reason),",
