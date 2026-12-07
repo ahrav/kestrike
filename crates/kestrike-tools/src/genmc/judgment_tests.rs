@@ -151,12 +151,15 @@ fn entered(row: &Object) -> Option<Run> {
             stderr,
         }
     };
-    let ended = if row.get("cwd").is_some() {
+    let ended = if let Some(cwd) = row.get("cwd") {
+        let cwd = PathBuf::from(OsString::from_vec(
+            places.expand(utf8(cwd).as_bytes(), false),
+        ));
         let inside = || {
             // SAFETY: `unshare(CLONE_FS)` takes no pointer; on success the calling thread holds its
             // own working directory.
             assert_eq!(unsafe { libc::unshare(libc::CLONE_FS) }, 0);
-            std::env::set_current_dir(&top).expect("the thread enters the top");
+            std::env::set_current_dir(&cwd).expect("the thread enters its directory");
             run()
         };
         std::thread::scope(|scope| scope.spawn(inside).join().expect("the command returns"))
