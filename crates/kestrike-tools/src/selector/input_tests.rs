@@ -90,7 +90,11 @@ const RULES: [(&str, &[&str]); 8] = [
     ),
     (
         "open",
-        &["an absent path", "a component that is no directory"],
+        &[
+            "an absent path",
+            "a component that is no directory",
+            "a path with a NUL byte",
+        ],
     ),
 ];
 
@@ -254,8 +258,19 @@ fn os_words(code: i32) -> String {
 
 /// `holds_stated` expects the library's words in each place where the script's refusal holds the
 /// interpreter's: an operating-system error's text for an error the script writes as `[Errno N]`, the
-/// decoder's error for bytes that are no UTF-8, and `not a regular file` for a directory.
+/// decoder's error for bytes that are no UTF-8, and `not a regular file` for a directory. For a path with a
+/// NUL byte, where the script raises `ValueError` past `read`, it expects the standard library's error.
 fn holds_stated(row: &Value, path: &Path, found: &Result<Text, Error>) {
+    if let Some(raised) = member(at(row, "script"), "raised") {
+        assert_eq!(str_of(raised), "ValueError");
+        assert_eq!(
+            str_of(at(at(row, "script"), "message")),
+            "embedded null byte"
+        );
+        let words = "file name contained an unexpected NUL byte";
+        assert_eq!(written(found), refusal_at(path, words));
+        return;
+    }
     let script = script_words(row);
     let stated = str_of(at(row, "stated"));
     let words = if stated.contains("operating-system") {
