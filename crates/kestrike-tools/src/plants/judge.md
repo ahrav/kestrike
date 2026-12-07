@@ -72,7 +72,10 @@ of a miss's `miss_cause`), which the summary's UTF-8 cannot hold, or a summary
 that cannot be written; standard error gives the reason, for a lone surrogate
 as `the score holds a lone surrogate in` and the member, such as
 `plants[0].reason`, standard output nothing, and the summary stays as it was
-unless its own write failed. The
+unless its own write failed. The judge reads a score nested up to 1,000
+levels and gives no judgment for a deeper one; the Python text this judge
+replaced ended near 995 levels under Python 3.9, so a score with a member
+nested between the two is judged here. The
 judge reads the score whole, as the file of the run it judges. The lane
 `plants` takes `--work` from the text of the run's `work: ` line, so a work
 directory whose path holds a line feed or bytes outside UTF-8 reaches the
