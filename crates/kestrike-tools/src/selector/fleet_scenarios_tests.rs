@@ -5,14 +5,16 @@
 //! under `lines`, which an empty list leaves as they are, and may edit the row under `row`; it holds the
 //! script's reasons or the class of the exception it raised.
 
+use std::panic::AssertUnwindSafe;
 use std::path::Path;
 use std::sync::LazyLock;
-use std::{fs, io};
+use std::{fs, io, slice};
 
 use sha1::Sha1;
 
 use super::{closing_line, counts_of, judge_fleet_scenarios};
 use crate::json::{self, Integer, Object, Value};
+use crate::python;
 use crate::red_green::tree::blob_id;
 use crate::selector::Error;
 use crate::text::Text;
@@ -42,14 +44,6 @@ fn has(value: &Value, key: &str) -> bool {
     matches!(value, Value::Object(object) if object.get(key).is_some())
 }
 
-fn at_or_null<'a>(value: &'a Value, key: &str) -> &'a Value {
-    if has(value, key) {
-        at(value, key)
-    } else {
-        &Value::Null
-    }
-}
-
 fn text_of(value: &Value) -> &Text {
     let Value::String(text) = value else {
         panic!("a text, not {value:?}");
@@ -75,31 +69,47 @@ fn row(table: &str, name: &str) -> &'static Value {
         .unwrap_or_else(|| panic!("the recorded document holds the row {name} of {table}"))
 }
 
-/// `piece` reads a string, or a list of strings and `[unit, times]` pairs joined in order.
+/// `MAX_PIECE_BYTES` bounds the encoded length of one piece; it holds the run line of 40,000 credits.
+const MAX_PIECE_BYTES: usize = 512 * 1024;
+
 fn piece(value: &Value) -> Text {
-    match value {
-        Value::String(text) => text.clone(),
-        parts => {
-            let mut joined = Text::new();
-            for part in array(parts) {
-                match part {
-                    Value::String(text) => joined.push_text(text),
-                    repeat => {
-                        let [unit, Value::Integer(times)] = array(repeat) else {
-                            panic!("a unit and a count, not {repeat:?}");
-                        };
-                        let times: usize =
-                            times.to_string().parse().expect("a count fits in usize");
-                        assert!(times <= 100_000, "a repeat of {times} units");
-                        for _ in 0..times {
-                            joined.push_text(text_of(unit));
-                        }
-                    }
-                }
+    piece_within(value, MAX_PIECE_BYTES)
+}
+
+/// `piece_within` reads a string, or a list of strings and `[unit, times]` pairs joined in order, and
+/// panics before it copies a part that takes the piece's encoded length past `budget` bytes.
+fn piece_within(value: &Value, budget: usize) -> Text {
+    let parts = match value {
+        Value::String(_) => std::slice::from_ref(value),
+        parts => array(parts),
+    };
+    let (mut joined, mut size) = (Text::new(), 0usize);
+    for part in parts {
+        let (unit, times) = match part {
+            Value::String(text) => (text, 1),
+            repeat => {
+                let [unit, Value::Integer(times)] = array(repeat) else {
+                    panic!("a unit and a count, not {repeat:?}");
+                };
+                let times: usize = times.to_string().parse().expect("a count fits in usize");
+                assert!(times <= 100_000, "a repeat of {times} units");
+                (text_of(unit), times)
             }
-            joined
+        };
+        size = unit
+            .as_bytes()
+            .len()
+            .checked_mul(times)
+            .and_then(|bytes| bytes.checked_add(size))
+            .filter(|&size| size <= budget)
+            .unwrap_or_else(|| panic!("a piece past {budget} bytes"));
+        if !unit.is_empty() {
+            for _ in 0..times {
+                joined.push_text(unit);
+            }
         }
     }
+    joined
 }
 
 fn find(haystack: &[u32], needle: &[u32]) -> Option<usize> {
@@ -149,8 +159,14 @@ fn applied(ops: &[Value], lines: &[Text]) -> Vec<Text> {
             });
         } else if has(op, "replace") {
             let (old, new) = (piece(at(op, "replace")), piece(at(op, "with")));
+            assert!(!old.is_empty(), "the edit {op:?} replaces a text");
+            let all = match object(op).get("all") {
+                None | Some(Value::Bool(false)) => false,
+                Some(Value::Bool(true)) => true,
+                Some(other) => panic!("`all` of the edit {op:?} is {other:?}"),
+            };
             for line in lines.iter_mut().filter(|line| line.contains(&place)) {
-                *line = if matches!(at_or_null(op, "all"), Value::Bool(true)) {
+                *line = if all {
                     line.replace(&old, &new)
                 } else {
                     replaced_once(line, &old, &new)
@@ -244,7 +260,7 @@ fn edited_row(entry: &Value) -> Value {
             let mut changed = object(&group).clone();
             let kept = array(at(&group, "scenarios"))
                 .iter()
-                .filter(|name| *name != unnamed)
+                .filter(|name| !python::equal(name, unnamed))
                 .cloned();
             changed.insert("scenarios", Value::Array(kept.collect()));
             Value::Object(changed)
@@ -283,7 +299,10 @@ fn lines_of(entry: &Value) -> Vec<Text> {
 }
 
 fn judged(name: &str) -> Judged {
-    let entry = judge_row(name);
+    judged_entry(judge_row(name))
+}
+
+fn judged_entry(entry: &Value) -> Judged {
     judge_fleet_scenarios(&edited_row(entry), &lines_of(entry))
 }
 
@@ -292,7 +311,11 @@ fn texts(values: &[Value]) -> Vec<Text> {
 }
 
 fn script_reasons(name: &str) -> Vec<Text> {
-    texts(array(at(at(judge_row(name), "script"), "reasons")))
+    entry_reasons(judge_row(name))
+}
+
+fn entry_reasons(entry: &Value) -> Vec<Text> {
+    texts(array(at(at(entry, "script"), "reasons")))
 }
 
 fn stated(entry: &Value) -> Option<&Text> {
@@ -321,12 +344,27 @@ fn holds(blocked: &[&str], sentence: &str, credited: &[&str]) {
 
 #[test]
 fn each_recorded_row_gives_the_script_s_reasons() {
+    let mut names: Vec<&Text> = rows("judge_fleet_scenarios")
+        .iter()
+        .map(|entry| text_of(at(entry, "name")))
+        .collect();
+    names.sort();
+    names.dedup();
+    assert_eq!(
+        names.len(),
+        rows("judge_fleet_scenarios").len(),
+        "each row's name is its own"
+    );
     let mut compared = 0;
     for entry in rows("judge_fleet_scenarios") {
         let name = text_of(at(entry, "name"))
             .to_str()
             .expect("a name of scalar values");
-        if has(at(entry, "script"), "raised") {
+        let script = object(at(entry, "script"));
+        let raised = script.get("raised");
+        assert_eq!(script.len(), 1, "the row {name}");
+        if let Some(class) = raised {
+            assert!(!text_of(class).is_empty(), "the row {name}");
             assert_eq!(
                 stated(entry).map(Text::to_str),
                 Some(Some("fault")),
@@ -336,42 +374,74 @@ fn each_recorded_row_gives_the_script_s_reasons() {
         if stated(entry).is_some() {
             continue;
         }
-        assert_eq!(judged(name), Ok(script_reasons(name)), "the row {name}");
+        assert_eq!(
+            judged_entry(entry),
+            Ok(entry_reasons(entry)),
+            "the row {name}"
+        );
         compared += 1;
     }
-    assert_eq!(rows("judge_fleet_scenarios").len(), 169);
-    assert_eq!(compared, 169 - 3 - 23);
+    assert_eq!(rows("judge_fleet_scenarios").len(), 186);
+    assert_eq!(compared, 186 - 3 - 26);
 }
+
+/// `LOADED` holds each file the recorder loaded at commit `4798111d36` with its blob, in the order of the
+/// recorded head.
+const LOADED: [(&str, &str); 7] = [
+    (
+        "scripts/test-select-tests.py",
+        "90f8d3d03a5f3b6c3329306b9ad2fe54a11a14ab",
+    ),
+    (
+        "scripts/select-tests.py",
+        "84629a5c5fe63e1706d18a49f043febe83d628e3",
+    ),
+    (
+        "scripts/verify-receipts.py",
+        "8fff930e2d2b78ac0d9b951514e846dfb4b4e927",
+    ),
+    (
+        "scripts/test-inventory.json",
+        "1f2cbda455125d9f6ae4ee1ec1dea054e6effdb6",
+    ),
+    (
+        "scripts/rust-lane.sh",
+        "03f305a445f1439798f896cec43edd0c4b0200f5",
+    ),
+    (
+        "scripts/test-registry.json",
+        "ebb4c627ebae623cd59336bcc70fc7532ed17f5a",
+    ),
+    (
+        "verification/obligations.json",
+        "ed65450863e9f17837dd5171281cbec33f544023",
+    ),
+];
 
 #[test]
 fn the_tree_s_script_is_the_blob_the_rows_were_recorded_from() {
     let head = at(&RECORDED, "recorded");
-    let loaded = object(at(head, "loaded"));
-    let script = loaded
-        .get("scripts/select-tests.py")
-        .expect("the head names the script's blob");
+    let loaded: Vec<(&Text, &Text)> = object(at(head, "loaded"))
+        .iter()
+        .map(|(path, blob)| (path, text_of(blob)))
+        .collect();
+    let pinned: Vec<(Text, Text)> = LOADED
+        .iter()
+        .map(|(path, blob)| (Text::from(*path), Text::from(*blob)))
+        .collect();
+    assert_eq!(
+        loaded,
+        pinned
+            .iter()
+            .map(|(path, blob)| (path, blob))
+            .collect::<Vec<_>>()
+    );
     assert_eq!(
         *text_of(at(head, "commit")),
         "4798111d36066368b860132e8888a044171b79b2"
     );
     assert_eq!(*text_of(at(head, "python")), "3.9.25");
     assert_eq!(*text_of(at(head, "machine")), "aarch64");
-    let paths: Vec<&Text> = loaded.iter().map(|(path, _)| path).collect();
-    assert_eq!(
-        paths,
-        [
-            "scripts/test-select-tests.py",
-            "scripts/select-tests.py",
-            "scripts/verify-receipts.py",
-            "scripts/test-inventory.json",
-            "scripts/rust-lane.sh",
-            "scripts/test-registry.json",
-            "verification/obligations.json",
-        ]
-        .map(Text::from)
-        .iter()
-        .collect::<Vec<_>>()
-    );
     assert!(text_of(at(head, "command")).starts_with(&Text::from("python3 -I -B -c ")));
     let tree =
         fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/select-tests.py"));
@@ -380,7 +450,7 @@ fn the_tree_s_script_is_the_blob_the_rows_were_recorded_from() {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return,
         Err(error) => panic!("the script reads: {error}"),
     };
-    assert_eq!(*text_of(script), tree.as_str());
+    assert_eq!(tree.as_str(), LOADED[1].1);
 }
 
 #[test]
@@ -442,6 +512,7 @@ fn a_legal_run_names_its_group_s_verdicts_in_order_and_requires_its_count() {
             "a legal run that requires more than its group",
             "a legal run that judges and reaches short of its count",
             "a legal root with a leading zero and a verdict removed",
+            "a legal verdict with a word behind its pass",
         ],
         " situations, the row ",
         &[
@@ -474,6 +545,8 @@ fn a_hostile_run_ends_under_its_entry_s_profile_in_its_credit() {
             "a hostile entry under another profile and without its situations",
             "a hostile run with a wrong credit and a wrong count",
             "an undeclared hostile run that reaches short of its count",
+            "a hostile run under its entry's profile in another credit, beside an entry without its situations",
+            "a legal run under a longer profile that starts with legal",
         ],
         ", not its required outcome",
         &[],
@@ -517,6 +590,7 @@ fn a_hostile_run_names_its_entry_s_verdicts_each_with_its_word() {
             "a hostile unrun word without its bracket",
             "a hostile failure word without its bracket",
             "a hostile run with wrong names and a failure its credit does not name",
+            "a hostile verdict name that holds a digit",
         ],
         " judges ",
         &["a hostile root written with a leading zero"],
@@ -533,7 +607,11 @@ fn a_hostile_run_s_first_failed_verdict_reads_its_credit() {
             "a foreign run that fails its verdict at another place than its credit",
         ],
         " fails a verdict by ",
-        &["a foreign run that fails a later verdict beside its credit"],
+        &[
+            "a foreign run that fails a later verdict beside its credit",
+            "a hostile unrun verdict that holds a failure inside its bracket",
+            "a hostile credit that holds a failure inside its bracket",
+        ],
     );
     holds(
         &["a foreign run that keeps its volume"],
@@ -555,6 +633,7 @@ fn each_run_reaches_the_situations_it_requires() {
             "an undeclared hostile run that reaches short of its count",
             "a legal run that reaches more than it requires",
             "a hostile reason ahead of a legal reason",
+            "a legal reason ahead of a hostile reason",
         ],
         " reached ",
         &[],
@@ -599,6 +678,9 @@ fn a_scenario_line_outside_the_run_line_s_form_is_counted() {
             "a legal root of ten digits",
             "a hostile root of ten digits",
             "a required count of ten digits",
+            "an identity of 17 digits",
+            "an identity that holds a letter past f",
+            "a scenario name in upper case",
         ],
         " scenario lines are outside the run line's form",
         &[],
@@ -620,6 +702,7 @@ fn the_count_line_counts_the_legal_and_hostile_run_lines() {
             "a second line for a legal member, under another credit, with the situations line raised to agree",
             "a hostile table that is a list, with a count line",
             "a run line behind other text",
+            "a short legal count with another tail",
         ],
         "the count line names ",
         &[
@@ -632,6 +715,8 @@ fn the_count_line_counts_the_legal_and_hostile_run_lines() {
             "a count line's last root of ten digits",
             "a count line outside its form that counts wrong",
             "a row without its hostile table beside a count line outside its form",
+            "a short legal count whose last root has no comma behind it",
+            "a short legal count whose hostile words differ",
         ],
     );
 }
@@ -690,6 +775,7 @@ fn a_closing_line_that_stands_twice_is_read_by_neither_reader() {
             "a well-formed first count line and situations line ahead of the witness's",
             "a run reason, a line outside the form and a second count line",
             "a count line's reason beside a second situations line",
+            "a count line's two reasons beside a second situations line",
         ],
         " lines start with ",
         &[],
@@ -724,7 +810,7 @@ fn closing_line_returns_the_one_line_of_its_start_and_names_several() {
             at(entry, "name")
         );
     }
-    assert_eq!(rows("closing_line").len(), 9);
+    assert_eq!(rows("closing_line").len(), 10);
 }
 
 #[test]
@@ -748,7 +834,7 @@ fn counts_of_reads_each_item_s_count_or_none() {
             at(entry, "name")
         );
     }
-    assert_eq!(rows("counts_of").len(), 20);
+    assert_eq!(rows("counts_of").len(), 22);
 }
 
 #[test]
@@ -756,95 +842,133 @@ fn a_row_member_the_script_raises_on_is_a_fault_that_names_it() {
     let sentences = [
         (
             "a row that is a list",
+            "TypeError",
             "the judge cannot read the row: it is of type list",
         ),
         (
             "a row without its judged table",
+            "KeyError",
             "the judge cannot read `judged` of the row: it is absent",
         ),
         (
             "a row without its judged table and no line",
+            "KeyError",
             "the judge cannot read `judged` of the row: it is absent",
         ),
         (
             "a row without its judged and hostile tables beside a hostile line",
+            "KeyError",
             "the judge cannot read `judged` of the row: it is absent",
         ),
         (
             "a judged table that is a number",
+            "TypeError",
             "the judge cannot read the row's `judged`: it is of type int",
         ),
         (
             "a judged table that is an object",
+            "TypeError",
             "the judge cannot read the row's `judged`: it is of type dict",
         ),
         (
             "a judged table that is a list of strings",
+            "TypeError",
             "the judge cannot read a group of `judged`: it is of type str",
         ),
         (
             "a group without its scenarios",
+            "KeyError",
             "the judge cannot read `scenarios` of a group of `judged`: it is absent",
         ),
         (
             "a group whose scenarios are a number",
+            "TypeError",
             "the judge cannot read the `scenarios` of a group: it is of type int",
         ),
         (
             "a group that names an object",
+            "TypeError",
             "the judge cannot read a scenario of a group: it is of type dict",
         ),
         (
             "a group that names a list",
+            "TypeError",
             "the judge cannot read a scenario of a group: it is of type list",
         ),
         (
             "a group without its verdicts",
+            "KeyError",
             "the judge cannot read `verdicts` of a group of `judged`: it is absent",
         ),
         (
             "a group without its situations",
+            "KeyError",
             "the judge cannot read `situations` of a group of `judged`: it is absent",
         ),
         (
             "a row without its hostile table, with a hostile line",
+            "KeyError",
             "the judge cannot read `hostile` of the row: it is absent",
         ),
         (
             "a row without its hostile table, with a count line",
+            "KeyError",
             "the judge cannot read `hostile` of the row: it is absent",
         ),
         (
             "a hostile table that is a list, with a hostile line",
+            "AttributeError",
             "the judge cannot read the row's `hostile`: it is of type list",
         ),
         (
             "a hostile table that is a number, with a count line",
+            "TypeError",
             "the judge cannot read the row's `hostile`: it is of type int",
         ),
         (
             "a hostile entry that is a list",
+            "TypeError",
             "the judge cannot read the hostile entry page-regressed: it is of type list",
         ),
         (
             "a hostile entry that is a string",
+            "TypeError",
             "the judge cannot read the hostile entry page-regressed: it is of type str",
         ),
         (
             "a hostile entry without its profile",
+            "KeyError",
             "the judge cannot read `profile` of the hostile entry page-regressed: it is absent",
         ),
         (
             "a hostile entry without its credit",
+            "KeyError",
             "the judge cannot read `credit` of the hostile entry page-regressed: it is absent",
         ),
         (
             "a hostile entry without its situations",
+            "KeyError",
             "the judge cannot read `situations` of the hostile entry page-regressed: it is absent",
         ),
         (
             "a hostile entry without its verdicts",
+            "KeyError",
             "the judge cannot read `verdicts` of the hostile entry page-regressed: it is absent",
+        ),
+        (
+            "a group that names a number alone and lacks its verdicts",
+            "KeyError",
+            "the judge cannot read `verdicts` of a group of `judged`: it is absent",
+        ),
+        (
+            "a group that names a number alone and lacks its situations",
+            "KeyError",
+            "the judge cannot read `situations` of a group of `judged`: it is absent",
+        ),
+        (
+            "a judged table that is a string",
+            "TypeError",
+            "the judge cannot read the row's `judged`: it is of type str",
         ),
     ];
     let faults: Vec<&Value> = rows("judge_fleet_scenarios")
@@ -856,13 +980,18 @@ fn a_row_member_the_script_raises_on_is_a_fault_that_names_it() {
         let name = text_of(at(entry, "name"))
             .to_str()
             .expect("a name of scalar values");
-        assert!(has(at(entry, "script"), "raised"), "the row {name}");
-        let (_, sentence) = sentences
-            .iter()
-            .find(|(row, _)| *row == name)
+        let mut found = sentences.iter().filter(|(row, ..)| *row == name);
+        let (_, class, sentence) = found
+            .next()
             .unwrap_or_else(|| panic!("a sentence for the row {name}"));
+        assert!(found.next().is_none(), "one sentence for the row {name}");
         assert_eq!(
-            judged(name),
+            *text_of(at(at(entry, "script"), "raised")),
+            *class,
+            "the row {name}"
+        );
+        assert_eq!(
+            judged_entry(entry),
             Err(Error::Fault(Text::from(*sentence))),
             "the row {name}"
         );
@@ -877,24 +1006,135 @@ fn a_line_that_holds_a_lone_surrogate_is_a_fault_that_names_its_number() {
         Some(Some("surrogate"))
     );
     assert_eq!(script_reasons(name).len(), 2);
-    let lines = lines_of(judge_row(name));
-    let at = lines
-        .iter()
-        .position(|line| line.to_str().is_none())
-        .expect("a line of a lone surrogate");
-    let sentence = format!(
-        "the judge cannot read line {}: it holds a lone surrogate",
-        at + 1
-    );
-    assert_eq!(judged(name), Err(Error::Fault(Text::from(sentence))));
-    let row = Value::Array(Vec::new());
-    assert_eq!(
-        judge_fleet_scenarios(&row, &lines),
+    let fault = |line: usize| {
         Err(Error::Fault(Text::from(format!(
-            "the judge cannot read line {}: it holds a lone surrogate",
-            at + 1
+            "the judge cannot read line {line}: it holds a lone surrogate"
         ))))
+    };
+    assert_eq!(judged(name), fault(419));
+    let lines = lines_of(judge_row(name));
+    assert_eq!(
+        judge_fleet_scenarios(&Value::Array(Vec::new()), &lines),
+        fault(419)
     );
+    let ended = |line: &str, code: u32| {
+        Text::from_code_points(line.chars().map(u32::from).chain([code])).expect("code points")
+    };
+    let count = "fleet: scenarios: 1 legal runs passed and 0 hostile runs ended in their required outcome on roots 1 to 1, ";
+    let hostile = PASSING[548].to_str().expect("a line of scalar values");
+    let row = at(&RECORDED, "row");
+    for second in [count, hostile] {
+        let lines = [Text::from("other \u{fffd}"), ended(second, 0xd800)];
+        assert_eq!(judge_fleet_scenarios(row, &lines), fault(2), "{second}");
+        let lines = [Text::from("other \u{fffd}"), ended(second, 0xfffd)];
+        assert!(judge_fleet_scenarios(row, &lines).is_ok(), "{second}");
+    }
+    let lines = [Text::from("other"), ended(count, 0xfffd)];
+    assert_eq!(
+        judge_fleet_scenarios(row, &lines),
+        Ok(vec![
+            Text::from("the count line names 1 legal and 0 hostile runs, the lines 0 and 0"),
+            Text::from(
+                "0 hostile runs, [] among those repeated or outside roots 1 to 1, where the row's hostile scenarios need 5"
+            ),
+        ])
+    );
+}
+
+#[test]
+fn a_long_member_or_many_lines_ahead_of_a_fault_ask_no_memory_for_each_item() {
+    let long = Value::String(Text::from("s".repeat(1 << 20)));
+    let mut keys = Object::new();
+    for at in 0..1 << 14 {
+        keys.insert(format!("s{at}"), Value::Null);
+    }
+    let keys = Value::Object(keys);
+    let base = object(at(&RECORDED, "row"));
+    let with = |judged: Value| {
+        let mut row = base.clone();
+        row.insert("judged", judged);
+        Value::Object(row)
+    };
+    let group = |scenarios: &Value| {
+        let mut group = Object::new();
+        group.insert("scenarios", scenarios.clone());
+        Value::Array(vec![Value::Object(group)])
+    };
+    let unread = "the judge cannot read `verdicts` of a group of `judged`: it is absent";
+    let without = Value::Object(without(base, &[Value::String(Text::from("judged"))]));
+    let many = vec![Text::new(); 1 << 14];
+    let cases = [
+        (
+            with(long.clone()),
+            &[][..],
+            "the judge cannot read the row's `judged`: it is of type str",
+        ),
+        (
+            with(keys.clone()),
+            &[][..],
+            "the judge cannot read the row's `judged`: it is of type dict",
+        ),
+        (with(group(&long)), &[][..], unread),
+        (with(group(&keys)), &[][..], unread),
+        (
+            without,
+            &many[..],
+            "the judge cannot read `judged` of the row: it is absent",
+        ),
+    ];
+    for (row, lines, sentence) in &cases {
+        let (found, bytes) = crate::heap::asked(|| judge_fleet_scenarios(row, lines));
+        assert_eq!(found, Err(Error::Fault(Text::from(*sentence))));
+        assert!(bytes < 4096, "{sentence}: {bytes} bytes");
+    }
+}
+
+#[test]
+fn a_piece_past_its_budget_or_with_a_unit_other_than_a_text_is_refused() {
+    let parsed = |text: &str| json::parse_unique(text).expect("JSON");
+    let refused = |value: &Value| {
+        std::panic::catch_unwind(AssertUnwindSafe(|| piece_within(value, 5))).is_err()
+    };
+    assert_eq!(
+        piece_within(&parsed(r#"["ab", ["c", 3], ["d", 0]]"#), 5),
+        Text::from("abccc")
+    );
+    for refusal in [
+        r#"[["ab", 3]]"#,
+        r#"["abc", "def"]"#,
+        r#"[[1, 0]]"#,
+        r#""abcdef""#,
+    ] {
+        assert!(refused(&parsed(refusal)), "{refusal}");
+    }
+}
+
+#[test]
+fn a_replacement_takes_the_first_old_text_or_with_all_every_one() {
+    let lines = [Text::from("a x x")];
+    let parsed = |text: &str| json::parse_unique(text).expect("JSON");
+    for (op, line) in [
+        (r#"{"replace": "x", "with": "y"}"#, "a y x"),
+        (r#"{"replace": "x", "with": "y", "all": false}"#, "a y x"),
+        (r#"{"replace": "x", "with": "y", "all": true}"#, "a y y"),
+    ] {
+        let op = parsed(op);
+        assert_eq!(
+            applied(slice::from_ref(&op), &lines),
+            [Text::from(line)],
+            "{op:?}"
+        );
+    }
+    for op in [
+        r#"{"replace": "x", "with": "y", "all": 1}"#,
+        r#"{"replace": "", "with": "y"}"#,
+        r#"{"drop": "x", "unless": null}"#,
+    ] {
+        let op = parsed(op);
+        let replayed =
+            std::panic::catch_unwind(AssertUnwindSafe(|| applied(slice::from_ref(&op), &lines)));
+        assert!(replayed.is_err(), "{op:?}");
+    }
 }
 
 #[test]
