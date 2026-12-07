@@ -29,8 +29,11 @@ store backing-bytes.txt "$size"
 say() { printf '%s\n' "$1"; }
 report() { say "guest-binder: $1"; }
 flood() {
-    local n=$FAKE_FLOOD
-    [[ $n =~ ^[[:space:]]*([+-]?)([0-9](_?[0-9])*)[[:space:]]*$ ]] || exit 1
+    local LC_ALL=C.UTF-8 n=$FAKE_FLOOD
+    local space
+    printf -v space '%b' ' \t\n\r\v\f\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000'
+    local pattern="^[$space]*([+-]?)([0-9](_?[0-9])*)[$space]*$"
+    [[ $n =~ $pattern ]] || exit 1
     local sign=${BASH_REMATCH[1]} digits=${BASH_REMATCH[2]//_/} max=9223372036854775807
     (( ${#digits} <= 4300 )) || exit 1
     digits=${digits#"${digits%%[!0]*}"}
@@ -43,8 +46,11 @@ flood() {
     say ''
 }
 pause_guest() {
-    exec {timer}<> <(:)
-    wait "$!" 2>/dev/null || [[ $? == 127 ]]
+    exec {seed}<<<''
+    [[ -p /proc/self/fd/$seed ]] || exit 1
+    exec {timer}<>"/proc/self/fd/$seed"
+    builtin read -r -u "$seed"
+    exec {seed}<&-
     read -r -t 600 -u "$timer" || [[ $? -gt 128 ]]
     exec {timer}>&-
 }

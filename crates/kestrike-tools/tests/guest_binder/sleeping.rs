@@ -275,24 +275,32 @@ pub(super) fn capture(mut command: Command, state: &Path, row: &Value, console: 
             }
         }
     }));
-    let remaining = catch_unwind(|| children(pid));
     let failure = signal(libc::SIGKILL).err();
-    let mut descendants = remaining.as_ref().ok().cloned().unwrap_or_default();
-    descendants.extend(observed_child);
-    descendants.sort_unstable();
-    descendants.dedup();
     while Stat::read(pid).unwrap().unwrap().state != b'Z' {
         assert!(start.elapsed() < LIMIT, "{name}: group stop: {failure:?}");
         thread::sleep(TICK);
     }
+    let incomplete = observed.is_err();
     let reaped = catch_unwind(|| {
-        for id in descendants {
+        if let Some(id) = observed_child {
             reap_adopted(pid, id, start);
+        }
+        if incomplete {
+            for task in fs::read_dir("/proc/self/task").unwrap() {
+                let names = match fs::read_to_string(task.unwrap().path().join("children")) {
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                    result => result.unwrap(),
+                };
+                for id in names.split_whitespace().map(|s| s.parse::<i32>().unwrap()) {
+                    if id != pid {
+                        reap_adopted(pid, id, start);
+                    }
+                }
+            }
         }
     });
     let status = child.wait().expect("wait for zombie leader");
     reaped.expect("reap adopted guests");
-    remaining.expect("read guest children before group stop");
     assert!(failure.is_none(), "group stop: {failure:?}");
     if let Err(panic) = observed {
         let why = panic
@@ -333,14 +341,23 @@ fn the_final_group_stop_collects_a_term_ignoring_pipe_writer_after_the_leader_ex
         r#"
         set -eu
         trap 'exit 0' TERM
-        (trap '' TERM; exec /usr/bin/sleep 600) &
+        (trap '' TERM; builtin read -r stat < "/proc/$BASHPID/stat"; printf '%s' "$stat" > ../writer.stat; exec /usr/bin/sleep 600) &
         printf %s "$!" > grandchild.pid
-        exec {timer}<> <(:)
-        wait "$!" 2>/dev/null || [[ $? == 127 ]]
+        exec {seed}<<<''
+        exec {timer}<>"/proc/self/fd/$seed"
+        builtin read -r -u "$seed"
+        exec {seed}<&-
         read -r -t 600 -u "$timer"
     "#,
     ]);
     let output = capture(cmd, &state, &row, "");
     assert_eq!(output.status.code(), Some(0));
     assert!(output.stdout.is_empty() && output.stderr.is_empty());
+    let writer = Stat::parsed(&fs::read(scratch.path().join("writer.stat")).unwrap()).unwrap();
+    assert!(
+        Stat::read(writer.pid)
+            .unwrap()
+            .is_none_or(|s| (s.group, s.start) != (writer.group, writer.start)),
+        "writer remains after cleanup: {writer:?}"
+    );
 }

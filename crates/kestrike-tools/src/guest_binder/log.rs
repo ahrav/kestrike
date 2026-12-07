@@ -9,7 +9,7 @@ use super::decoding::decode_console;
 /// any line feed, after its flush. Reads continue at the limit. Returns whether any piece was cut
 /// and the result of draining the stream. A write extending a file past its soft file-size limit
 /// can raise SIGXFSZ. Its unblocked default action terminates the process; a caller that needs
-/// the EFBIG result can install [`crate::stream::catch_file_size_signal`] before writing.
+/// the EFBIG result can ignore SIGXFSZ or install [`crate::stream::catch_file_size_signal`].
 ///
 /// # Errors
 ///

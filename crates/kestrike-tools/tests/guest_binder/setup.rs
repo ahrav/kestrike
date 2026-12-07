@@ -77,7 +77,9 @@ fn a_flood_rejects_repeat_overflow_and_accepts_the_signed_minimum() {
             ("9223372036854775808", 1, None),
             ("-9223372036854775809", 1, None),
             ("1__2", 1, None),
-            ("\u{a0}2\u{a0}", 1, None),
+            ("\u{a0}2\u{a0}", 0, Some("xx")),
+            ("\u{85}2\u{202f}", 0, Some("xx")),
+            ("1\u{a0}2", 1, None),
             ("-9223372036854775808", 0, Some("")),
             (" +0_2 ", 0, Some("xx")),
         ] {
