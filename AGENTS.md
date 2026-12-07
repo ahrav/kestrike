@@ -299,8 +299,8 @@ plant's record names, to a file under `crates/kestrike/src/`, to
 `Cargo.lock`, or to `scripts/plant-runner.py`, a script it loads or one of
 its self-tests, run
 `bash scripts/rust-lane.sh plants-due` and then the lane command it prints, as
-[the guide](docs/agents/simulation.md#score-the-planted-defects) states. No
-CI job runs that lane.
+[the guide](docs/agents/simulation.md#score-the-planted-defects) states. CI
+runs that lane at night and on dispatch alone.
 
 Before you prepare, run or change a simulation host, the publisher, the
 watch host or the fuzz host, or change `crates/sim-host`, read

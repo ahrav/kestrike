@@ -402,7 +402,13 @@ its `miss_cause` alone. The header of `scripts/plant-runner.py` gives each
 result, the score's fields and the exit codes. The runner takes its Git and
 shared-directory refusals from `scripts/red-green.py`. Run its self-test,
 `python3 scripts/test-plant-runner.py`, before you push a change to either
-plant script or to `scripts/red-green.py`.
+plant script or to `scripts/red-green.py`. The job `plant-runner` of
+`.github/workflows/agent-checks.yml` runs that self-test on the schedule and
+on dispatch, outside the gate, and no job runs it on a pull request or on a
+push: its time on a runner is unmeasured, which makes it a long test by
+[the lane admission rule](ci.md#lane-admission). So the run before a push is
+yours, for a change of the runner, a script it loads or copies, or one of
+its self-tests, the files of `PLANTS_RUNNER_FILES` in `scripts/rust-lane.sh`.
 
 The lane `plants` of `scripts/rust-lane.sh` makes that run and judges its
 score. From the top of a checkout of the head, with `STABLE` set to the
@@ -433,8 +439,14 @@ caught, 9 missed with their declared cause`.
 the runner's 28, and `PLANTS_WORK` names the runner's work directory. The
 lane credits no record of `verification/obligations.json`.
 
-No workflow job runs this lane, on a pull request, on a push or at night,
-and no hook does: on a worker of 8 processors the run of the nine plants
+The job `plants` of `.github/workflows/agent-checks.yml` runs this lane over
+the whole store on the schedule and on dispatch, outside the gate. The
+runner's work directory there lies in the runner's temporary directory, which
+goes with the job: a failed run uploads the output and error files its
+reasons name, and the proofs' artifact directories, as the artifact
+`plants-work-<run>-<attempt>`, without the archives and the roots. No job
+runs it on a pull request or on a push, and no hook does: on a worker of 8
+processors the run of the nine plants
 took 52 minutes, 16 of them the proofs' reruns. The check that keeps a
 stored patch applying reads no proof, so this lane's run is the one place
 where a proof shows red on its plant. Run it by hand for each change that

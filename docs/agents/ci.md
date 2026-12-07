@@ -380,7 +380,10 @@ The daily 06:17 UTC schedule and manual runs add, after the workspace: the
 long-run gate, the nightly ServeCore searches, Verus, Loom, Miri, the
 weak-memory sweep, fuzz, GenMC, Kani, TLC, Quint, the address-sanitized
 library tests, the QEMU guest binder, and the architecture qualification
-lanes that have their prerequisites. They run the shallow lanes too.
+lanes that have their prerequisites. They run the shallow lanes too. The
+plant store's lane, `plants`, and the plant runner's self-test run on the
+same schedule in jobs outside the gate, which the list below names beside
+the quarantine job.
 
 The native AArch64 barrier and ISA lanes are deferred until a dedicated Linux
 runner is provisioned. Their workflow jobs stay disabled and `PENDING_JOBS`
@@ -924,9 +927,19 @@ when the step's test selection or the nightly pin changes.
   Activation replaces each `if:` with the heavy jobs' condition and moves both
   to `HEAVY_JOBS`; their summaries also report no coverage credit while pending.
 - Quarantine runs after preflight, independent of the workspace, as a
-  diagnostic outside the gate. The FIS controller suite,
-  `scripts/test-fis-controller.py`, runs in its own job outside the gate; a
-  pull request's author runs it locally.
+  diagnostic outside the gate. The plant store's lane, `plants`, runs after
+  preflight and the workspace on the schedule and on dispatch, in a job of
+  its own outside the gate, as a diagnostic: a job of up to 240 minutes on a
+  `kestrike-ci-heavy` registration, whose `Plant store` step names two Cargo
+  jobs as the workspace step does. A failed run uploads the runner's logs
+  from its work directory as `plants-work-<run>-<attempt>`, kept 90 days,
+  since that directory lies in the runner's temporary directory.
+  [The simulation guide](simulation.md#score-the-planted-defects) states
+  what the lane runs and judges. The FIS controller suite,
+  `scripts/test-fis-controller.py`, and the plant runner's self-test,
+  `scripts/test-plant-runner.py`, each run after the workspace in a job of
+  their own outside the gate, `fis-controller` and `plant-runner`; a pull
+  request's author runs each locally.
 
 The Rust gate requires every selected lane except the advisory ASan lane to
 succeed and checks that unselected heavy lanes are skipped on pull requests and
@@ -2915,7 +2928,8 @@ Each Linux VM has eight vCPUs, 32 GiB RAM, and a 256 GiB disk. Each of its two
 runner services uses a separate non-admin account and work directory, a
 four-CPU quota, and a 12 GiB memory maximum, with autostart enabled. Each job
 uses four Cargo workers and four Rust test threads, except the workspace
-lane's step, which the workflow gives two Cargo workers, the ASan lane's three
+lane's step and the `plants` job's `Plant store` step, which the workflow
+gives two Cargo workers, the ASan lane's three
 build steps, which name two Cargo jobs (`ASAN_BUILD_JOBS`) on their command
 lines, and the qualified lanes
 of a libtest target, which `rust-lane.sh` runs on one test thread so libtest

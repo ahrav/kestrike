@@ -1216,6 +1216,86 @@ jobs:
           retention-days: ${{ job.status == 'success' && 14 || 90 }}
           if-no-files-found: error
 
+  # The plant store's run reruns each plant's proof and builds and sweeps an archive a plant, a long test by the
+  # lane admission rule, so it runs on the schedule and on dispatch after the workspace, in a job no lane needs and
+  # the gate leaves outside, as the quarantine lane is: a red run names a plant that no longer applies, a proof that
+  # no longer fails on its plant or a miss without its cause, and holds back no other lane.
+  plants:
+    if: >-
+      github.event_name == 'schedule' ||
+      github.event_name == 'workflow_dispatch'
+    needs: [preflight, workspace]
+    runs-on: [self-hosted, linux, x64, kestrike-ci-heavy]
+    timeout-minutes: 240
+    env:
+      EVIDENCE: ${{ github.workspace }}/evidence
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Pinned toolchains
+        run: >-
+          exec timeout --kill-after=60s 10m
+          bash scripts/rust-lane.sh toolchains
+      - name: Plant store
+        env:
+          CARGO_BUILD_JOBS: "2"
+          PLANTS_WORK: ${{ runner.temp }}/plants-${{ github.run_id }}-${{ github.run_attempt }}
+        run: >-
+          exec timeout --kill-after=60s 220m
+          bash scripts/rust-lane.sh plants
+      - name: Evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: >-
+            evidence-plants-${{ github.run_id
+            }}-${{ github.run_attempt }}
+          path: evidence
+          retention-days: ${{ job.status == 'success' && 14 || 90 }}
+          if-no-files-found: error
+      # The runner's reasons name logs in its work directory, which lies in the runner's temporary directory and goes
+      # when the job ends. A failed run keeps them: each command's output and error files and the proofs' artifact
+      # directories, without the archives, the sweep roots and the worktrees, under a name the gate does not download.
+      - name: Plant runner logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: >-
+            plants-work-${{ github.run_id
+            }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/plants-${{ github.run_id }}-${{ github.run_attempt }}/proof/*.out
+            ${{ runner.temp }}/plants-${{ github.run_id }}-${{ github.run_attempt }}/proof/*.err
+            ${{ runner.temp }}/plants-${{ github.run_id }}-${{ github.run_attempt }}/proof/artifacts/
+            ${{ runner.temp }}/plants-${{ github.run_id }}-${{ github.run_attempt }}/plants/*/*.out
+            ${{ runner.temp }}/plants-${{ github.run_id }}-${{ github.run_attempt }}/plants/*/*.err
+            ${{ runner.temp }}/plants-${{ github.run_id }}-${{ github.run_attempt }}/plants/*/seeds/*/*/run.out
+            ${{ runner.temp }}/plants-${{ github.run_id }}-${{ github.run_attempt }}/plants/*/seeds/*/*/run.err
+            ${{ runner.temp }}/plants-${{ github.run_id }}-${{ github.run_attempt }}/base/*.out
+            ${{ runner.temp }}/plants-${{ github.run_id }}-${{ github.run_attempt }}/base/*.err
+          retention-days: 90
+          if-no-files-found: ignore
+
+  # The plant runner's self-test runs each case over a Git fixture with worktrees, and its time on a runner is
+  # unmeasured: a long test by the lane admission rule, so it runs on the schedule and on dispatch after the
+  # workspace, in a job of its own that no lane needs and the gate leaves outside, as the FIS controller suite
+  # does: a failure here is diagnostic and holds back no other lane. A pull request's author runs the suite
+  # locally for a change of the runner, a script it loads or copies, or one of its self-tests.
+  plant-runner:
+    if: >-
+      github.event_name == 'schedule' ||
+      github.event_name == 'workflow_dispatch'
+    needs: workspace
+    runs-on: [self-hosted, linux, x64, kestrike-ci-heavy]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Plant runner self-test
+        run: python3 scripts/test-plant-runner.py
+
   # The FIS controller suite runs its fakes for about seven minutes, a long test by the lane admission rule, so it
   # runs on the schedule and on dispatch after the workspace, in a job of its own that no lane needs and the gate
   # leaves outside, as the quarantine lane is: a failure here is diagnostic and holds back no other lane. A pull
