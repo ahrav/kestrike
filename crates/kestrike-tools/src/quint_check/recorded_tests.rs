@@ -69,15 +69,21 @@ pub(super) fn blobs(document: &str) -> Result<Vec<(String, String)>, String> {
 #[test]
 fn blobs_give_each_named_path_with_its_object_id_or_none_without_the_member() {
     const ID: &str = "0123456789abcdef0123456789abcdef01234567";
+    const OTHER: &str = "76543210fedcba9876543210fedcba9876543210";
     let make = |blobs: &str| {
         format!(
             r#"{{"recorded":{{"commit":"{ID}","blob":"{ID}",{blobs}"python":"3.9.25","command":"record"}},"rows":[]}}"#
         )
     };
     assert_eq!(blobs(&make("")).unwrap(), []);
-    let two = make(&format!(r#""blobs":{{"b.py":"{ID}","a.py":"{ID}"}},"#));
+    let two = make(&format!(r#""blobs":{{"b.py":"{ID}","a.py":"{OTHER}"}},"#));
     assert_eq!(
         blobs(&two).unwrap(),
+        [("b.py".into(), ID.into()), ("a.py".into(), OTHER.into())]
+    );
+    let same = make(&format!(r#""blobs":{{"b.py":"{ID}","a.py":"{ID}"}},"#));
+    assert_eq!(
+        blobs(&same).unwrap(),
         [("b.py".into(), ID.into()), ("a.py".into(), ID.into())]
     );
     assert_eq!(rows(&two, ID, "rows").unwrap(), []);
@@ -92,6 +98,7 @@ fn blobs_give_each_named_path_with_its_object_id_or_none_without_the_member() {
     );
     for invalid in [
         format!("\"{}\"", "1".repeat(39)),
+        format!("\"{}\"", "1".repeat(64)),
         format!("\"{}\"", "A".repeat(40)),
         "null".into(),
     ] {
