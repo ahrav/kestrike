@@ -796,8 +796,8 @@ fn a_nul_in_a_recorded_path_counts_where_the_resolution_looks_its_name_up() {
             &command.argv,
             &command.env,
             evidence,
- Site::Lane,
-) {
+            Site::Lane,
+        ) {
             Ok(_) => None,
             Err(Error::Value(reason)) => Some(reason),
             other => panic!("the declared command or a value error, not {other:?}"),

@@ -227,7 +227,12 @@ fn blanked(stdout: &[u8], kept: &str) -> Option<Vec<u8>> {
     if stdout.is_empty() {
         return Some(Vec::new());
     }
-    let mut pair = json::parse(std::str::from_utf8(stdout).ok()?).ok()?;
+    let mut pair = json::parse_unique(std::str::from_utf8(stdout).ok()?).ok()?;
+    let mut written = json::line_sorted(&pair).into_bytes();
+    written.push(b'\n');
+    if written != stdout {
+        return None;
+    }
     let Value::Object(halves) = &mut pair else {
         return None;
     };
@@ -296,10 +301,16 @@ fn holds(row: &Object, run: &Run) -> bool {
             let line = format!("judge-genmc: {kept}");
             let streams = |ended: &Ended| {
                 let stderr = ended.stderr.is_empty() || one_line(&ended.stderr, line.as_bytes());
-                stderr.then(|| (ended.exit, blanked(&ended.stdout, &kept)))
+                stderr.then(|| {
+                    (
+                        ended.exit,
+                        ended.stderr.is_empty(),
+                        blanked(&ended.stdout, &kept),
+                    )
+                })
             };
             let one = streams(entry);
-            one.as_ref().is_some_and(|(_, stdout)| stdout.is_some()) && one == streams(&recorded)
+            one.as_ref().is_some_and(|(_, _, stdout)| stdout.is_some()) && one == streams(&recorded)
         }
         Some("o") => {
             let kept = kept();
@@ -399,6 +410,7 @@ fn a_judgment_away_from_the_host_starts_no_child_where_the_host_judgment_starts_
     let host =
         entered(row, &judge, &mut stdout, &mut stderr).expect("the row places no planted mode");
     assert!(host.probed, "the host's judgment starts the stand-in");
+    assert!(!host.kept, "the host's judgment writes its report");
     assert_eq!(host.ended.exit, 2);
     assert_eq!(
         String::from_utf8_lossy(&stderr),
@@ -406,7 +418,9 @@ fn a_judgment_away_from_the_host_starts_no_child_where_the_host_judgment_starts_
     );
 }
 
-/// `Closed` refuses every write; `Stalled` takes no byte of a write.
+/// `Closed::write` returns an error and `Stalled::write` returns `Ok(0)`. While its buffer is empty,
+/// `Half` stores the first `bytes.len() / 2` bytes; once its buffer holds a byte, `Half::write` returns
+/// `Ok(0)`.
 struct Closed;
 
 impl Write for Closed {
@@ -431,6 +445,23 @@ impl Write for Stalled {
     }
 }
 
+struct Half(Vec<u8>);
+
+impl Write for Half {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if !self.0.is_empty() {
+            return Ok(0);
+        }
+        let taken = bytes.len() / 2;
+        self.0.extend_from_slice(&bytes[..taken]);
+        Ok(taken)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 /// A failed or short write of the derived pair, the largest document the entry prints, ends `derive` with
 /// 120 and one line naming standard output.
 #[test]
@@ -440,6 +471,10 @@ fn a_failed_or_short_write_of_the_pair_ends_derive_with_120() {
         (&mut Closed as &mut dyn Write, "the stream is closed"),
         (
             &mut Stalled as &mut dyn Write,
+            "failed to write whole buffer",
+        ),
+        (
+            &mut Half(Vec::new()) as &mut dyn Write,
             "failed to write whole buffer",
         ),
     ] {
@@ -454,7 +489,7 @@ fn a_failed_or_short_write_of_the_pair_ends_derive_with_120() {
 }
 
 /// `CENSUS` gives the count of rows of each stated difference; `-` counts the rows with none.
-const CENSUS: [(&str, usize); 6] = [("-", 28), ("d", 5), ("l", 1), ("n", 1), ("o", 3), ("w", 3)];
+const CENSUS: [(&str, usize); 6] = [("-", 35), ("d", 5), ("l", 1), ("n", 1), ("o", 3), ("w", 3)];
 
 #[test]
 fn the_document_names_its_recording_and_each_row_its_case_and_defect() {
@@ -538,7 +573,10 @@ fn each_python_case_of_the_document_has_its_rust_case() {
 fn each_derived_pair_is_one_object_of_two_keys_and_one_line_feed() {
     let mut pairs = 0;
     for row in rows().filter(|row| utf8(at(members(at(row, "call")), "function")) == "derive") {
-        let stdout = utf8(at(row, "stdout"));
+        let run = streamed(row).expect("the row places no planted mode");
+        let Ok(stdout) = std::str::from_utf8(&run.ended.stdout) else {
+            panic!("{}: the pair is UTF-8", utf8(at(row, "name")));
+        };
         if stdout.is_empty() {
             continue;
         }
@@ -556,5 +594,5 @@ fn each_derived_pair_is_one_object_of_two_keys_and_one_line_feed() {
         assert_eq!(keys, ["receipt", "report"]);
         pairs += 1;
     }
-    assert_eq!(pairs, 20);
+    assert_eq!(pairs, 27);
 }

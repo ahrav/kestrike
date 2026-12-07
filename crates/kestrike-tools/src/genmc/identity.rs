@@ -127,9 +127,9 @@ pub(super) fn write(path: &Path, text: &str) -> Result<(), Error> {
 /// `check_identity` refuses `record` if it disagrees with `expected`, has an invalid file entry, or
 /// identifies a file on `host` that has changed since the recipe recorded it. The checks run in this order:
 /// the upstream commit, the LLVM version, the declared `rustc` members, a rustup name and toolchain for
-/// `rustc`, the four recorded files, on [`Host::Lane`] the record against the provisioned one and
-/// [`check_installed`], a C++ compiler, the committed patches by name and digest under `top`, and the
-/// recipe's digest.
+/// `rustc`, the four recorded files, on [`Host::Lane`] alone the record against the provisioned one
+/// and [`check_installed`], then a C++ compiler, the committed patches by name and digest under `top`,
+/// and the recipe's digest.
 ///
 /// # Errors
 ///

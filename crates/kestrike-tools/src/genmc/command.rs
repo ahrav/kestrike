@@ -18,14 +18,18 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use super::case::EXPECTED;
-use super::evidence::{Site, check_config};
+#[cfg(target_os = "linux")]
+use super::evidence::Site;
+use super::evidence::check_config;
 #[cfg(target_os = "linux")]
 use super::identity::identity;
 use super::profile::profile_cases;
 use super::refusal::{Error, member, read_json, texts};
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Reads, any, unrecognized};
 use crate::environ::Environ;
-use crate::json::{self, Object, Value};
+use crate::json::Value;
+#[cfg(target_os = "linux")]
+use crate::json::{self, Object};
 use crate::paths::pure_bytes;
 use crate::python::truthy;
 use crate::stream::Unbuffered;
@@ -103,6 +107,8 @@ fn usage(help: &str) -> &str {
 /// otherwise it refuses `judge` with `judge needs --evidence` if `--evidence` is missing, empty or
 /// `--`. On Linux, `judge` writes `report.json` and `receipt.json` in the `--evidence` directory,
 /// takes the receipt's `ci` member from the environment and returns the report's code, 0 to 3.
+/// [`parse`] refuses `derive` with `derive needs --profile, --evidence and --revision` if one of the
+/// three is missing, empty or `--`.
 ///
 /// A write of a standard stream past the soft file size limit returns `EFBIG` where the process
 /// catches SIGXFSZ with the handler of [`crate::stream::catch_file_size_signal`], and `run` returns
@@ -129,6 +135,8 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
 /// `identity` and `judge` start their children with `environ`. `judge` returns the report's code with
 /// the report's line on `out` and, where the report holds a reason, `judge-genmc: <reason>` on `err`. A
 /// failed write to `out` puts its error on `err`, and a failed write to either stream returns 120.
+/// `derive` returns 0 with its pair on `out` whatever the report's code, and `declared-sources` 0 with
+/// its array on `out`.
 pub(crate) fn command(
     top: &Path,
     args: &[OsString],
@@ -237,6 +245,10 @@ fn judge(
 /// `derive` judges `evidence` under [`Site::Away`] and returns `{"receipt": ..., "report": ...}` as one
 /// line with sorted keys, as Python's `json.dumps(value, sort_keys=True)` writes it, and one line feed.
 /// The receipt's revision is `revision` and its `ci` the three run variables of `environ`.
+///
+/// # Errors
+///
+/// `derive` returns the errors of [`super::judgment::derived`].
 #[cfg(target_os = "linux")]
 fn derive(
     top: &Path,
