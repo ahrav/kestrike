@@ -552,7 +552,7 @@ fn resolved(custody: &Path) -> io::Result<PathBuf> {
     }
 }
 
-fn seconds_of(value: &Value) -> Option<f64> {
+pub(super) fn seconds_of(value: &Value) -> Option<f64> {
     let seconds = match value {
         Value::Integer(integer) => integer.to_string().parse().ok()?,
         Value::Float(float) => *float,
