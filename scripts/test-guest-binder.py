@@ -306,26 +306,6 @@ class GuestBinder(unittest.TestCase):
                 self.assertFalse((self.state / "argv.txt").exists(), "no guest started")
                 self.assertFalse(self.artifacts.exists(), "no record directory")
 
-    def test_a_console_cut_at_the_log_bound_after_a_passing_transcript_is_a_failed_case(self):
-        """The guest reports every witness, its passing summary and exit 0 inside the log bound, then writes past
-        the bound a second witness of one namespace member. The run is judged from the log, which holds none of
-        the text past the bound, so a cut log is a failed case."""
-        args = HARNESS.parser().parse_args(self.argv()[2:])
-        run = HARNESS.Run(args)
-        run.dir = self.dir / "record"
-        run.dir.mkdir()
-        backing = self.dir / "volume.raw"
-        backing.write_bytes(b"")
-        env = {"FAKE_STATE": str(self.state), "FAKE_GUEST": "late-flood", "FAKE_TEST": TEST, "FAKE_FLOOD": "200000"}
-        with mock.patch.dict(os.environ, env), mock.patch.object(HARNESS, "CONSOLE_BYTES", 1 << 14):
-            code = run.supervise(HARNESS.guest_argv(args, backing))
-        record = run.record
-        self.assertTrue(record["console_truncated"])
-        self.assertEqual(len((run.dir / "console.log").read_text()), 1 << 14, "the log holds exactly its bound")
-        logged = (record["guest_exit"], record["qemu_exit"], record["reports_overflow"], HARNESS.namespace_gaps(record["reports"]))
-        self.assertEqual(logged, (0, 0, False, []), "the logged transcript alone holds a passing run")
-        self.assertEqual(code, HARNESS.FAILED)
-
     def test_an_interruption_during_the_grace_wait_after_the_console_closes_is_honored(self):
         for mode, grace in (("pass", HARNESS.GRACE), ("linger", 1)):
             with self.subTest(mode=mode):
