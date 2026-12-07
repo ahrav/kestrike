@@ -127,6 +127,8 @@ its release builds. A later block refuses that third name, which would override 
 refusal reads the environment. The tree's own configuration is the commit's `.cargo/config.toml` under the
 reads of the checkout: a later block holds that file to the commit's blob at both reads and refuses an entry
 `.cargo/config` at the checkout's root, which Cargo reads ahead of that file and an ignore rule hides from the
+status. It also refuses a `.cargo/config.toml` that holds a line whose first word is `include`, behind spaces,
+brackets or a quote: Cargo loads the files that key names, and an ignore rule hides such a file from the
 status. A Cargo configuration file outside the tree, in a parent directory or in Cargo's home, is the
 operator's to keep empty.
 
@@ -551,6 +553,8 @@ configured() {
     && blob="$(git rev-parse --verify "$head:.cargo/config.toml")" \
     && test "$(git hash-object --no-filters .cargo/config.toml)" = "$blob" || {
     printf 'clean: %s reads\n.cargo/config.toml, not the blob of %s\n' "$root" "$head" >&2; return 1; }
+  awk '/^[[[:space:]"\047]*include([^A-Za-z0-9_-]|$)/ { held = 1 } END { exit held }' .cargo/config.toml || {
+    printf 'clean: %s reads\n.cargo/config.toml, which holds the key include\n' "$root" >&2; return 1; }
 }
 root="$(pwd -P)"
 export CARGO_TARGET_DIR="$root/target" CARGO_BUILD_BUILD_DIR="$root/target" \
@@ -761,8 +765,9 @@ as no pair.
   index marks an entry assume-unchanged or skip-worktree, or where a command of the read fails; a read that
   finds a listed file or a marked entry prints what it read. Beside each read of a later build the function
   `configured` ends the block, through the read's message, where an entry `.cargo/config` stands at the
-  checkout's root, a file, a directory or a link, and where `.cargo/config.toml` is no regular file, is a link
-  or holds other bytes, taken without filters, than the commit's blob. The first block ends at its first read
+  checkout's root, a file, a directory or a link, where `.cargo/config.toml` is no regular file, is a link
+  or holds other bytes, taken without filters, than the commit's blob, and where that file holds the key
+  `include` as the first word of a line or cannot be read for it. The first block ends at its first read
   on the conditions of a later build's read of the status, the index and `HEAD` for the checkout it started in.
   At its second read it ends where that checkout, read by its
   path, fails the same read, or where the start tree reads another `HEAD` than the start commit or fails the

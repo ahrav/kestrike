@@ -1990,10 +1990,12 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
             "    && blob=\"$(git rev-parse --verify \"$head:.cargo/config.toml\")\" \\",
             "    && test \"$(git hash-object --no-filters .cargo/config.toml)\" = \"$blob\" || {",
             r#"    printf 'clean: %s reads\n.cargo/config.toml, not the blob of %s\n' "$root" "$head" >&2; return 1; }"#,
+            "  awk '/^[[[:space:]\"\\047]*include([^A-Za-z0-9_-]|$)/ { held = 1 } END { exit held }' .cargo/config.toml || {",
+            r#"    printf 'clean: %s reads\n.cargo/config.toml, which holds the key include\n' "$root" >&2; return 1; }"#,
             "}",
         ],
     );
-    assert_eq!(function(later, "configured").lines().count(), 9);
+    assert_eq!(function(later, "configured").lines().count(), 11);
     assert_eq!(first.matches("configured").count(), 0);
     checks(
         first,
@@ -4299,6 +4301,23 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         assert!(named, "{row}: {output}");
         assert_eq!(ran(&repo, restore, &[]).0, Some(0), "{row}");
     }
+    let included = concat!(
+        "set -e\nprintf 'include = [\"extra.toml\"]\\n[build]\\n' > .cargo/config.toml\n",
+        "mkdir -p .git/info\nprintf '.cargo/extra.toml\\n' >> .git/info/exclude\n",
+        "printf '[build]\\nincremental = true\\n' > .cargo/extra.toml\n",
+        "git -c user.name=n -c user.email=e@e -c commit.gpgsign=false commit -q -a -m included\n",
+        "test -z \"$(git status --porcelain --untracked-files=all -- .cargo)\"\n",
+    );
+    let script = [included, &configured, "configured\n"].concat();
+    let (code, output) = ran(&repo, &script, &[]);
+    let row = "a tracked .cargo/config.toml that includes an ignored file that stands";
+    let told = " reads\n.cargo/config.toml, which holds the key include\n";
+    assert_eq!(code, Some(1), "{row}: {output}");
+    assert!(
+        output.contains("clean: ") && output.contains(told),
+        "{row}: {output}"
+    );
+    assert!(repo.join(".cargo/extra.toml").is_file(), "{row}");
 }
 
 #[test]
