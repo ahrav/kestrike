@@ -164,7 +164,9 @@ fn stopped(child: &mut Child, settings: &Settings, record: &mut Record) -> Resul
 impl Supervision<'_> {
     /// The caller gives this run sole wait rights to its child and keeps SIGCHLD at a disposition
     /// that preserves wait status. A caller that needs file-size errors to return catches or
-    /// ignores SIGXFSZ. `dir` is the trusted directory of a fresh `record`.
+    /// ignores SIGXFSZ. QEMU starts with SIGINT, SIGTERM and SIGHUP unblocked. For each of these,
+    /// a caught signal takes its default disposition in QEMU and an ignored signal stays ignored.
+    /// `dir` is the trusted directory of a fresh `record`.
     ///
     /// # Errors
     ///
