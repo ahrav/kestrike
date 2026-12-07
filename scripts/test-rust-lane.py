@@ -1182,7 +1182,12 @@ class LaneCancellation(unittest.TestCase):
         import argparse, json, os, sys, time
         from pathlib import Path
         plan = json.loads(Path(os.environ["STUB_PLAN"]).read_text())
+        if sys.argv[1:2] == ["judge"]:
+            Path(os.environ["STUB_ARGV"]).with_name("judge.json").write_text(json.dumps(sys.argv[2:]))
+            sys.stdout.write(plan["reason"] and plan["reason"] + "\\n")
+            sys.exit(1 if plan["reason"] else plan["judge_exit"])
         Path(os.environ["STUB_ARGV"]).write_text(json.dumps([sys.argv[1:], os.environ.get("RUSTUP_TOOLCHAIN")]))
+        print("launcher: a line ahead of the runner's\\nwork: /work/made", file=sys.stderr)
         parser = argparse.ArgumentParser()
         for name in ("--campaign", "--workers", "--work"):
             parser.add_argument(name)
@@ -1251,9 +1256,10 @@ class LaneCancellation(unittest.TestCase):
                 "settings": {"campaign_sha256": "ab" * 32, "plants": selected}}
 
     def plants_lane(self, root, score, code=0, ids=(), cut=False, build_exit=0, sleep=0, again=None, rebuilt=None,
-                    stop=None, **settings):
+                    stop=None, reason="", judge_exit=0, **settings):
         """Run `rust-lane.sh plants ID...` in `root` with a runner that writes `score` as the checkout's score,
-        or none for None, and exits `code`, behind a Cargo whose build of `campaign` exits `build_exit`; `settings`
+        or none for None, and exits `code`, behind a Cargo whose build of `campaign` exits `build_exit`, and with
+        a judge that prints `reason` and exits 1 where it is not empty and `judge_exit` where it is; `settings`
         join the lane's environment, and one that is None leaves its variable unset. With `cut`, the runner's deadline is one second. `again` names the
         directory of an earlier run, whose evidence this run then writes into. The runner writes the text of the
         `campaign` it was handed into `campaign-ran` beside its arguments; with `rebuilt`, it first writes that
@@ -1273,7 +1279,8 @@ class LaneCancellation(unittest.TestCase):
         (root / "scripts/tool.sh").write_text('#!/usr/bin/env bash\n[ "$1" = plant-runner ] || exit 64\nshift\n'
                                               f'exec python3 {shlex.quote(str(run_dir / "plant-runner.py"))} "$@"\n')
         (run_dir / "plant-runner.py").write_text(self.PLANT_RUNNER_STUB)
-        (run_dir / "plan.json").write_text(json.dumps({"score": score, "exit": code, "sleep": sleep, "rebuilt": rebuilt}))
+        (run_dir / "plan.json").write_text(json.dumps({"score": score, "exit": code, "sleep": sleep, "rebuilt": rebuilt,
+                                                       "reason": reason, "judge_exit": judge_exit}))
         bin_dir = run_dir / "bin"
         bin_dir.mkdir(exist_ok=True)
         (bin_dir / "cargo").write_text(textwrap.dedent(f"""\
@@ -1315,9 +1322,9 @@ class LaneCancellation(unittest.TestCase):
 
     def test_the_plants_lane_runs_the_store_with_the_head_s_campaign_and_credits_its_score(self):
         """The lane builds `campaign` under the pinned stable in its own target cache, hands the runner that
-        binary, one worker a processor up to 28, and the store whole, and credits the score the runner wrote at
-        the checkout's HEAD: the evidence holds that score and the runner's exit, and the summary one line a
-        plant."""
+        binary, one worker a processor up to 28, and the store whole, and hands the tool's judge the evidence's
+        score, the work directory the runner named, the summary, the runner's exit and the workers: the lane is
+        green where that judge exits 0, and the evidence holds the score and the runner's exit."""
         root, head = self.plants_root()
         score = self.plants_score(head)
         step, evidence, (argv, toolchain), calls = self.plants_lane(root, score)
@@ -1332,13 +1339,9 @@ class LaneCancellation(unittest.TestCase):
         self.assertEqual((evidence / "runner.txt").read_text(), f"1 of 2 plants at commit {head}\n")
         self.assertIn("- plant runner: 28 workers, deadline 210 minutes\n", (evidence / "pins.txt").read_text())
         self.assertFalse((evidence / "failure.txt").exists())
-        self.assertEqual((evidence.parent / "summary.md").read_text(), "".join(f"{line}\n" for line in (
-            "- this lane credits no obligation record; a miss is one sample of one archive's seeds, and its cause is the store's own",
-            "### Plants: credited, 1 of 2 caught, 1 missed with their declared cause (runner exit 0)",
-            f"- 1 of 2 plants at commit {head}; selected: the whole store; 28 workers; campaign sha256 {'ab' * 32}",
-            "- `r01-caught`: caught (a confirmed violation in upload); proof exits {'head': 0, 'plant': 1}",
-            "- `r02-missed`: missed (no expected profile; no sweep ran); proof exits {'head': 0, 'plant': 1}; "
-            "declared cause `environment`")))
+        self.assertEqual(json.loads((evidence.parent / "judge.json").read_text()), [
+            f"--score={evidence / 'score.json'}", "--work=/work/made", f"--summary={evidence.parent / 'summary.md'}",
+            "--runner-exit=0", "--workers=28"])
 
     def test_the_plants_lane_hands_the_runner_a_copy_of_the_campaign_it_built_in_a_directory_of_the_run_s_own(self):
         """The target cache is one a user and a host for every plants lane, so a second lane's build replaces
@@ -1359,7 +1362,7 @@ class LaneCancellation(unittest.TestCase):
                     places[place] = str(run_dir / place)
                 step, evidence, (argv, _), calls = self.plants_lane(
                     root, self.plants_score(head), code=code, cut=cut, sleep=5 if cut else 0, again=run_dir,
-                    rebuilt="another head's build\n", **places)
+                    rebuilt="another head's build\n", reason=f"the plant runner exited {code}" if code else "", **places)
                 self.assertEqual(step.returncode, 1 if code or cut else 0, step.stdout + step.stderr)
                 cache = Path(matched(r" \| target=(.+-plants)$", calls, re.MULTILINE).group(1))
                 self.assertEqual((run_dir / "campaign-ran").read_text(), "#!/bin/sh\n")
@@ -1408,38 +1411,15 @@ class LaneCancellation(unittest.TestCase):
 
     def test_the_plants_lane_passes_its_settings_and_the_named_plants_to_the_runner(self):
         """PLANTS_WORKERS replaces the lane's worker count, PLANTS_WORK names the runner's work directory, and
-        each plant named to the lane is selected by `--plant=ID`; the lane then credits a score of those plants
-        alone, and refuses the whole store's score for them."""
+        each plant named to the lane is selected by `--plant=ID`, for the runner and for the judge."""
         root, head = self.plants_root()
         ids = ("r02-missed",)
         step, evidence, (argv, _), _ = self.plants_lane(root, self.plants_score(head, selected=ids), ids=ids,
                                                         PLANTS_WORKERS="5", PLANTS_WORK="/work/run")
         self.assertEqual(step.returncode, 0, step.stdout + step.stderr)
         self.assertEqual(argv[2:], ["--workers", "5", "--work", "/work/run", "--plant=r02-missed"])
-        self.assertIn("; selected: r02-missed; 5 workers; ", (evidence.parent / "summary.md").read_text())
-        step, evidence, _, _ = self.plants_lane(root, self.plants_score(head), ids=ids)
-        self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
-        self.assertEqual((evidence / "failure.txt").read_text(), "the plant score is not credited: the score holds the "
-                         "plants r01-caught, r02-missed, and the run selected r02-missed\n")
-
-    def test_the_plants_lane_takes_a_plant_named_twice_as_one_selected_plant(self):
-        """The runner writes one record a plant, however often `--plant` names it, so the lane reads its
-        selection as a set: a run that names one plant twice is credited on the score of that one plant, and its
-        summary names the plant once. A plant named twice stands for no other: the same selection refuses the
-        whole store's score, and a selection of two plants with one doubled refuses the score of one."""
-        root, head = self.plants_root()
-        twice = ("r02-missed", "r02-missed")
-        step, evidence, _, _ = self.plants_lane(root, self.plants_score(head, selected=twice[:1]), ids=twice)
-        self.assertEqual(step.returncode, 0, step.stdout + step.stderr)
-        self.assertIn("; selected: r02-missed; 28 workers; ", (evidence.parent / "summary.md").read_text())
-        step, evidence, _, _ = self.plants_lane(root, self.plants_score(head), ids=twice)
-        self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
-        self.assertEqual((evidence / "failure.txt").read_text(), "the plant score is not credited: the score holds the "
-                         "plants r01-caught, r02-missed, and the run selected r02-missed\n")
-        step, evidence, _, _ = self.plants_lane(root, self.plants_score(head, selected=twice[:1]), ids=("r01-caught", *twice))
-        self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
-        self.assertEqual((evidence / "failure.txt").read_text(), "the plant score is not credited: the score holds the "
-                         "plants r02-missed, and the run selected r01-caught, r02-missed\n")
+        self.assertEqual(json.loads((evidence.parent / "judge.json").read_text())[3:],
+                         ["--runner-exit=0", "--workers=5", "--plant=r02-missed"])
 
     def test_the_plants_lane_selects_a_plant_whose_name_opens_with_a_dash(self):
         """A plant's name that opens with `-` reaches the runner as the value of `--plant`, in one word with the
@@ -1450,7 +1430,7 @@ class LaneCancellation(unittest.TestCase):
         step, evidence, (argv, _), _ = self.plants_lane(root, self.plants_score(head, store, selected=(odd,)), ids=(odd,))
         self.assertEqual(step.returncode, 0, step.stdout + step.stderr)
         self.assertEqual(argv[4:], ["--plant=-odd"])
-        self.assertIn("; selected: -odd; 28 workers; ", (evidence.parent / "summary.md").read_text())
+        self.assertEqual(json.loads((evidence.parent / "judge.json").read_text())[-1], "--plant=-odd")
 
     def test_the_plants_lane_credits_a_score_where_its_evidence_is_the_score_s_directory(self):
         """Where `EVIDENCE` names the checkout's `target/plants`, here through a link, the score the runner
@@ -1465,64 +1445,21 @@ class LaneCancellation(unittest.TestCase):
         self.assertEqual(json.loads((root / "target/plants/score.json").read_text()), score)
         self.assertFalse((evidence / "failure.txt").exists())
 
-    def test_the_plants_lane_is_red_on_each_score_it_does_not_credit(self):
-        """Each clause of the lane's judgment refuses a score that breaks it alone: the commit, the set of
-        plants, a proof's two exits, a miss's cause against the store's record, a result that is neither a catch
-        nor a miss, and the runner's exit."""
-        bare = dict(self.PLANT_STORE, **{"r02-missed": dict(self.PLANT_STORE["r02-missed"], miss_cause=None)})
-
-        def plant(number, **members):
-            def change(score):
-                score["plants"][number].update(members)
-            return change
-
-        for name, store, change, code, reason in (
-                ("another commit", None, lambda score: score.update(commit="0" * 40), 0,
-                 "the score names the commit {zero}, and the checkout's HEAD is {head}"),
-                ("a plant the score lacks", None, lambda score: score["plants"].pop(), 0,
-                 "the score holds the plants r01-caught, and the run selected r01-caught, r02-missed"),
-                ("no plant", None, lambda score: score["plants"].clear(), 0,
-                 "the score holds the plants none, and the run selected r01-caught, r02-missed"),
-                ("a proof that passes on its plant", None, plant(1, proof_exits={"head": 0, "plant": 0}), 0,
-                 "r02-missed: the proof's exits are {{'head': 0, 'plant': 0}}, not 0 on the head and 1 on the plant"),
-                ("a miss with another cause than its record's", None,
-                 plant(1, miss_cause={"cause": "workload", "evidence": "no profile runs the file"}), 0,
-                 "r02-missed: the miss carries the cause {{'cause': 'workload', 'evidence': 'no profile runs the file'}}, "
-                 "and the plant's record declares {{'cause': 'environment', 'evidence': 'no profile runs the file'}}"),
-                ("a miss whose record declares no cause", bare, lambda score: None, 0,
-                 "r02-missed: the miss carries the cause None, and the plant's record declares None"),
-                ("a plant with no verdict", None, plant(0, result="no verdict", reason="the sweep exited 2"), 0,
-                 "r01-caught: no verdict (the sweep exited 2)"),
-                ("a runner that exits 3", None, lambda score: None, 3, "the plant runner exited 3"),
-                ("a runner that exits 1", None, lambda score: None, 1, "the plant runner exited 1")):
+    def test_the_plants_lane_is_red_where_the_judge_credits_no_score(self):
+        """The lane is red with the judge's words where the judge exits 1 and prints them, and says that the judge
+        read no score it could judge where the judge exits nonzero and prints nothing; the runner's exit stays
+        on record beside either."""
+        for name, settings, reason in (
+                ("a score the judge refuses", dict(code=3, reason="r02-missed: the proof's record is missing"),
+                 "r02-missed: the proof's record is missing"),
+                ("a score the judge cannot read", dict(judge_exit=2), "the judge read no score it could judge; see score.json")):
             with self.subTest(case=name):
-                root, head = self.plants_root(store)
-                score = self.plants_score(head, store)
-                change(score)
-                step, evidence, _, _ = self.plants_lane(root, score, code=code)
+                root, head = self.plants_root()
+                step, evidence, _, _ = self.plants_lane(root, self.plants_score(head), **settings)
                 self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
-                self.assertEqual((evidence / "failure.txt").read_text(),
-                                 f"the plant score is not credited: {reason.format(zero='0' * 40, head=head)}\n")
-                self.assertEqual((evidence / "exit.txt").read_text(), f"{code}\n")
-                self.assertIn(f"### Plants: red (runner exit {code})\n", (evidence.parent / "summary.md").read_text())
-
-    def test_the_plants_lane_is_red_on_a_score_its_judge_cannot_read(self):
-        """A score that lacks a member the judgment reads, or holds another kind there, credits nothing: the
-        lane is red and says that its judge read no score it could judge, though the runner exited 0."""
-        root, head = self.plants_root()
-        whole = self.plants_score(head)
-        for name, score in (("no plant list", {name: value for name, value in whole.items() if name != "plants"}),
-                            ("a plant without its proof's exits",
-                             dict(whole, plants=[{"id": "r01-caught", "result": "caught", "reason": "a violation"},
-                                                 whole["plants"][1]])),
-                            ("a plant list that holds no record", dict(whole, plants="none"))):
-            with self.subTest(case=name):
-                step, evidence, _, _ = self.plants_lane(root, score)
-                self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
-                self.assertEqual((evidence / "failure.txt").read_text(), "the plant score is not credited: the judge read "
-                                 "no score it could judge; see score.json\n")
-                self.assertEqual((evidence / "exit.txt").read_text(), "0\n")
-                self.assertNotIn("### Plants", (evidence.parent / "summary.md").read_text())
+                self.assertEqual((evidence / "failure.txt").read_text(), f"the plant score is not credited: {reason}\n")
+                self.assertEqual((evidence / "exit.txt").read_text(), f"{settings.get('code', 0)}\n")
+                self.assertIn(f"--runner-exit={settings.get('code', 0)}", json.loads((evidence.parent / "judge.json").read_text()))
 
     def test_the_plants_lane_judges_no_score_of_an_earlier_run(self):
         """A run whose runner writes no score is red on the runner's exit, whatever score an earlier run left in
@@ -1563,7 +1500,6 @@ class LaneCancellation(unittest.TestCase):
         root, head = self.plants_root()
         step, evidence, _, _ = self.plants_lane(root, self.plants_score(head), GITHUB_STEP_SUMMARY=None)
         self.assertEqual(step.returncode, 0, step.stdout + step.stderr)
-        self.assertIn("### Plants: credited, ", (evidence / "summary.md").read_text())
         step, evidence, _, _ = self.plants_lane(root, self.plants_score(head), build_exit=101, again=evidence.parent,
                                                 GITHUB_STEP_SUMMARY=None)
         self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
