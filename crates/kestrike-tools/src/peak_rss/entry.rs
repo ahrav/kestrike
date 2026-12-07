@@ -22,6 +22,10 @@ const USAGE: &str =
 /// An exit returns BINARY's code; a start or wait refusal returns 1. After a signal death,
 /// even if the append failed, the runner signals itself and returns 128 plus the signal number
 /// if execution continues. For signal termination, use a single thread with the signal unblocked.
+///
+/// `holds DIRECTORY` reads `TMPDIR` and `HOME`, builds the hold, forks this process and returns 0
+/// if the hold denies the child permission to create a file in DIRECTORY, else 1. The parent kills
+/// the child if the child is still running 10 seconds after the fork.
 pub fn entry(words: &[OsString]) -> u8 {
     let result = match words {
         [cmd, binary, args @ ..] if cmd == "run" => super::run::run(binary, args),

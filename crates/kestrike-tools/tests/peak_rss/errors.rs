@@ -103,7 +103,11 @@ fn an_unwaitable_child_has_no_row() {
         ("ignore", "SIGCHLD is ignored"),
         ("auto", "SIGCHLD carries SA_NOCLDWAIT"),
     ] {
-        for args in [&["run", "/bin/echo", "started"][..], &["run", "./missing"]] {
+        for args in [
+            &["run", "/bin/echo", "started"][..],
+            &["run", "./missing"],
+            &["holds", "."],
+        ] {
             let mut cmd = command(&dir.0, args);
             cmd.env("CHILD_REAP_MODE", mode);
             let out = run(cmd);

@@ -2,9 +2,13 @@
 //! domain belongs to a process of its own.
 
 use super::*;
+use kestrike_tools::peak_rss::{Tried, try_create};
 use std::{
-    ffi::OsStr,
-    os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt},
+    ffi::{CString, OsStr},
+    os::unix::{
+        ffi::OsStringExt,
+        fs::{DirBuilderExt, MetadataExt, PermissionsExt},
+    },
     time::Instant,
 };
 
@@ -12,7 +16,17 @@ use std::{
 /// names the ABI or the error of the version query.
 fn landlock_refusal() -> Option<String> {
     // SAFETY: a null attribute with size 0 and flag 1 asks the kernel for its Landlock ABI version.
-    let abi = unsafe { libc::syscall(libc::SYS_landlock_create_ruleset, 0usize, 0usize, 1u32) };
+    let abi = unsafe {
+        libc::syscall(
+            libc::SYS_landlock_create_ruleset,
+            0 as libc::c_long,
+            0 as libc::c_long,
+            1 as libc::c_long,
+            0 as libc::c_long,
+            0 as libc::c_long,
+            0 as libc::c_long,
+        )
+    };
     match abi {
         3.. => None,
         0.. => Some(format!("Landlock ABI {abi} handles no truncation")),
@@ -31,7 +45,23 @@ macro_rules! domain_or_skip {
             );
             return;
         }
+        if let Some(above) = unlisted_ancestor() {
+            eprintln!(
+                "skipped: the hold lists {}, which this user cannot list",
+                above.display()
+            );
+            return;
+        }
     };
+}
+
+/// `unlisted_ancestor` searches from the physical scratch root upward, returning the first directory
+/// that `read_dir` refuses; each case's hold lists those directories.
+fn unlisted_ancestor() -> Option<std::path::PathBuf> {
+    let root = fs::canonicalize(crate::scratch_support::scratch_root()).unwrap();
+    root.ancestors()
+        .find(|above| fs::read_dir(above).is_err())
+        .map(Path::to_path_buf)
 }
 
 /// `roles` stands beside `base`, which holds `evidence` to hold, `tmp` for `TMPDIR` and `linked`,
@@ -266,8 +296,34 @@ fn a_trying_step_that_does_not_end_is_killed_at_its_bound() {
     line.extend_from_slice(b" held did not end in 1 seconds\n");
     ended(&out, 1, &line);
     assert!(spent >= Duration::from_secs(1), "{spent:?}");
-    assert!(spent < Duration::from_secs(20), "{spent:?}");
+    // The 9 s limit leaves the role's start and the hold's build 8 s, and fails a probe that
+    // waits its 10 s default.
+    assert!(spent < Duration::from_secs(9), "{spent:?}");
     assert_eq!(t.entries(), Vec::<std::ffi::OsString>::new());
+}
+
+/// A step that made its file ends the probe with exit 1 and the line that names the held directory;
+/// a step that exits 7 and one that SIGKILL ends give exit 1 and no line. In the test's own process,
+/// with no domain, `try_create` makes and removes a file at a fresh name and fails with `EEXIST` at
+/// a taken one.
+#[test]
+fn a_step_that_makes_its_file_or_ends_otherwise_answers_1() {
+    domain_or_skip!();
+    let t = tree();
+    let mut line = b"peak-rss: a process started with ".to_vec();
+    line.extend_from_slice(t.evidence.as_os_str().as_bytes());
+    line.extend_from_slice(b" held made a file in it\n");
+    for (step, stderr) in [("made", line), ("code", Vec::new()), ("killed", Vec::new())] {
+        let args = [os(&t.evidence), "10".as_ref(), step.as_ref()];
+        ended(&t.started("prober", &args, &[]), 1, &stderr);
+        assert_eq!(t.entries(), Vec::<std::ffi::OsString>::new());
+    }
+    let fresh = CString::new(t.beside.join("fresh").into_os_string().into_vec()).unwrap();
+    assert_eq!(try_create(&fresh), Tried::Made);
+    assert!(!t.beside.join("fresh").exists());
+    fs::write(t.beside.join("taken"), b"").unwrap();
+    let taken = CString::new(t.beside.join("taken").into_os_string().into_vec()).unwrap();
+    assert_eq!(try_create(&taken), Tried::Failed(libc::EEXIST));
 }
 
 /// `landlock_restrict_self` rejects a seventeenth domain with `Argument list too long`, and the
@@ -301,8 +357,9 @@ fn sixteen_stacked_domains_refuse_the_hold_before_the_binary_starts() {
     }
 }
 
-/// The hold denies a new file, an open for writing, a truncation and a rename inside the held
-/// directory, and the held binary creates a file beside it. The unheld control performs all five.
+/// Inside the held directory the hold denies a new file, an open for writing, a truncation, a hard
+/// link, a rename, an unlink, a new directory, the removal of an empty one and a symbolic link, and
+/// it denies the rename of the held directory itself.
 #[test]
 fn a_held_binary_changes_nothing_under_the_directory_and_makes_a_file_beside_it() {
     domain_or_skip!();
@@ -310,9 +367,22 @@ fn a_held_binary_changes_nothing_under_the_directory_and_makes_a_file_beside_it(
         let t = tree();
         let kept = t.evidence.join("kept");
         fs::write(&kept, b"kept\n").unwrap();
+        fs::write(t.evidence.join("gone"), b"").unwrap();
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(t.evidence.join("empty"))
+            .unwrap();
+        let standing = t.base.join("standing");
+        fs::write(&standing, b"standing\n").unwrap();
         let hold = if held { os(&t.evidence) } else { "".as_ref() };
         let changer = t.roles.0.join("changer");
-        let args = ["run".as_ref(), os(&changer), os(&t.evidence), os(&t.beside)];
+        let args = [
+            "run".as_ref(),
+            os(&changer),
+            os(&t.evidence),
+            os(&t.beside),
+            os(&standing),
+        ];
         let out = t.started("runner", &args, &[("PEAK_RSS_HOLD", hold)]);
         assert_eq!(
             (out.status.code(), &*out.stderr),
@@ -320,28 +390,41 @@ fn a_held_binary_changes_nothing_under_the_directory_and_makes_a_file_beside_it(
             "{out:?}"
         );
         let answer = if held { "permission denied" } else { "ok" };
-        let expected: String = ["create", "write", "truncate", "rename"]
+        let inside = [
+            "create",
+            "write",
+            "truncate",
+            "link",
+            "rename",
+            "unlink",
+            "mkdir",
+            "rmdir",
+            "symlink",
+            "rename held",
+        ];
+        let expected: String = inside
             .iter()
             .map(|change| format!("{change}: {answer}\n"))
-            .chain(["beside: ok\n".to_owned()])
+            .chain(["beside", "write standing", "truncate standing"].map(|c| format!("{c}: ok\n")))
             .collect();
         assert_eq!(String::from_utf8(out.stdout).unwrap(), expected);
         let left = if held {
-            ["kept"].as_slice()
+            ["empty", "gone", "kept"].as_slice()
         } else {
-            &["moved", "new"]
+            &["dir", "hard", "link", "moved", "new"]
         };
         assert_eq!(t.entries(), left);
         if held {
             assert_eq!(fs::read(&kept).unwrap(), b"kept\n");
         }
         assert!(t.beside.join("made").is_file());
+        assert_eq!(fs::read(&standing).unwrap(), b"");
     }
 }
 
 /// A held binary starts with descriptors 0, 1 and 2 alone and with `NoNewPrivs` set. The control
 /// arm's shell opens descriptor 9 and lists it in `/proc/$$/fd`, and the unheld binary starts with
-/// `NoNewPrivs` clear.
+/// the `NoNewPrivs` of the test's own thread.
 #[test]
 fn a_held_binary_holds_no_descriptor_of_the_hold_and_starts_with_no_new_privs() {
     domain_or_skip!();
@@ -368,7 +451,7 @@ fn a_held_binary_holds_no_descriptor_of_the_hold_and_starts_with_no_new_privs() 
             .lines()
             .any(|fd| fd == "9")
     );
-    let own = fs::read_to_string("/proc/self/status").unwrap();
+    let own = fs::read_to_string("/proc/thread-self/status").unwrap();
     let own = own
         .lines()
         .find_map(|line| line.strip_prefix("NoNewPrivs:"))
@@ -387,8 +470,11 @@ fn a_held_binary_holds_no_descriptor_of_the_hold_and_starts_with_no_new_privs() 
 /// `holds` rejects a relative or empty path, a trailing slash and a `..` component, each spelled
 /// apart from its physical path, and `/`, which holds `TMPDIR`. For a missing directory or a regular
 /// file, `holds` exits 1 and gives the OS error and the path it tried on one standard error line. It
-/// reads an unset or empty `TMPDIR` as `/tmp` and holds the directory under an empty `HOME`. For a
-/// user other than root it names an ancestor that user cannot list.
+/// reads an unset or empty `TMPDIR` as `/tmp`, so it refuses a directory directly below `/tmp`, and
+/// holds the directory under an empty `HOME`. It reads `TMPDIR` and `HOME` through their physical
+/// paths. It holds a directory whose name holds the byte 0xFF and writes that byte in a refusal of
+/// it. For a user other than root it names an ancestor that user cannot list, and an entry beside the
+/// path that it cannot open.
 #[test]
 fn each_state_of_the_directory_and_its_variables_has_its_answer() {
     domain_or_skip!();
@@ -456,6 +542,54 @@ fn each_state_of_the_directory_and_its_variables_has_its_answer() {
         &slash_tmp,
     );
     ended(&t.holds(os(evidence), &[("HOME", "".as_ref())]), 0, b"");
+    let absent = tmp.join(format!("peak-rss-absent-{}", std::process::id()));
+    assert!(!absent.exists());
+    let under_tmp = format!(
+        "the temporary directory {} is above it, where a held process makes no entry",
+        tmp.display()
+    );
+    let mut unset = launcher(&t.roles.0, t.roles.0.join("runner"));
+    unset.arg("holds").arg(&absent);
+    ended(&run(unset), 1, &refused(&absent, &under_tmp));
+    let empty = [("TMPDIR", "".as_ref())];
+    ended(
+        &t.holds(os(&absent), &empty),
+        1,
+        &refused(&absent, &under_tmp),
+    );
+    let linked_base = base.join("linked");
+    let base_above = format!(
+        "the temporary directory {} is above it, where a held process makes no entry",
+        base.display()
+    );
+    let through = [("TMPDIR", os(&linked_base))];
+    ended(
+        &t.holds(os(evidence), &through),
+        1,
+        &refused(evidence, &base_above),
+    );
+    let home_in = format!(
+        "the home directory {} is in it, where a held process makes no entry",
+        evidence.display()
+    );
+    let home = [("HOME", os(&t.linked))];
+    ended(
+        &t.holds(os(evidence), &home),
+        1,
+        &refused(evidence, &home_in),
+    );
+    let odd = base.join(OsStr::from_bytes(b"odd\xff"));
+    fs::DirBuilder::new().mode(0o700).create(&odd).unwrap();
+    ended(&t.holds(os(&odd), &[]), 0, b"");
+    let mut odd_in = b"the temporary directory ".to_vec();
+    odd_in.extend_from_slice(odd.as_os_str().as_bytes());
+    odd_in.extend_from_slice(b" is in it, where a held process makes no entry");
+    let mut odd_line = b"peak-rss: no Landlock domain holds ".to_vec();
+    odd_line.extend_from_slice(odd.as_os_str().as_bytes());
+    odd_line.extend_from_slice(b": ");
+    odd_line.extend_from_slice(&odd_in);
+    odd_line.push(b'\n');
+    ended(&t.holds(os(&odd), &[("TMPDIR", os(&odd))]), 1, &odd_line);
     // SAFETY: `geteuid` takes no argument and always succeeds.
     if unsafe { libc::geteuid() } != 0 {
         let locked = base.join("locked");
@@ -469,6 +603,22 @@ fn each_state_of_the_directory_and_its_variables_has_its_answer() {
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
         let reason = format!("Permission denied: '{}'", locked.display());
         ended(&out, 1, &refused(&locked.join("evidence"), &reason));
+        let shut = base.join("shut");
+        fs::DirBuilder::new().mode(0o700).create(&shut).unwrap();
+        for name in ["evidence", "other"] {
+            fs::DirBuilder::new()
+                .mode(0o700)
+                .create(shut.join(name))
+                .unwrap();
+        }
+        fs::set_permissions(&shut, fs::Permissions::from_mode(0o600)).unwrap();
+        let out = t.holds(os(&shut.join("evidence")), &[]);
+        fs::set_permissions(&shut, fs::Permissions::from_mode(0o700)).unwrap();
+        ended(
+            &out,
+            1,
+            &refused(&shut.join("evidence"), "Permission denied: 'other'"),
+        );
     }
     assert_eq!(t.entries(), Vec::<std::ffi::OsString>::new());
 }

@@ -5,7 +5,9 @@
 //! along its path and for a new entry directly in a directory above it; reads keep the user's
 //! permissions. The kernel checks a write or a truncation at the open, so a descriptor opened before
 //! the domain keeps its access, the standard streams among them. The held process keeps its user, its
-//! groups and its mounts, and starts with `no_new_privs` set.
+//! groups and its mounts, and starts with `no_new_privs` set. The domain handles file rights alone:
+//! a held process writes the user's files outside the held directory and its path, signals the
+//! user's processes, and changes a second mount of the held directory.
 //!
 //! A hold requires Linux 6.2 with Landlock among its security modules. It refuses a directory that
 //! differs from its physical path, one equal to the temporary directory or one of its ancestors, one
@@ -19,15 +21,18 @@ use std::{
     fs,
     io::{self, PipeReader, PipeWriter, Read, Write},
     os::{
-        fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
-        unix::ffi::{OsStrExt, OsStringExt},
+        fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd},
+        unix::{
+            ffi::{OsStrExt, OsStringExt},
+            fs::OpenOptionsExt,
+        },
     },
     path::Path,
     thread,
     time::{Duration, Instant},
 };
 
-use crate::{paths, plants::files::strerror, process, text::Text};
+use crate::{chaos_replay::opened_at, paths, plants::files::strerror, process, python, text::Text};
 
 /// The seconds [`holds`] gives the process that tries the hold.
 pub(super) const PROBE_SECONDS: u64 = 10;
@@ -40,11 +45,14 @@ const CHANGES: u64 = 1 << 1 | 0x1FF << 4 | 1 << 13 | 1 << 14;
 const FILE_CHANGES: u64 = 1 << 1 | 1 << 14;
 /// LANDLOCK_RULE_PATH_BENEATH.
 const PATH_BENEATH: libc::c_int = 1;
+const NO_NEW_PRIVS: u32 = 0;
+const RESTRICT: u32 = 1;
 /// The calls a held child reports, by index.
 const CALLS: [&str; 2] = ["prctl(PR_SET_NO_NEW_PRIVS)", "landlock_restrict_self"];
 /// The report index of a trying step's error.
-const TRIED: u32 = 2;
+const TRIED: u32 = CALLS.len() as u32;
 const PROBE_NAME: &[u8] = b"peak-rss.holds.";
+const _: () = assert!(CHANGES == 0x7FF2 && FILE_CHANGES == 0x4002);
 
 /// The layout of `struct landlock_ruleset_attr`.
 #[repr(C)]
@@ -63,9 +71,11 @@ pub(super) struct Hold {
     ruleset: OwnedFd,
     reader: PipeReader,
     writer: PipeWriter,
+    directory: Vec<u8>,
 }
 
-/// Descriptor numbers of a [`Hold`], copied into the closure that runs in the forked child.
+/// Descriptor numbers of a [`Hold`], copied into the closure that runs in the forked child. They
+/// name the hold's ruleset and report pipe while the [`Hold`] that made them stays open.
 #[derive(Clone, Copy)]
 pub(super) struct Held {
     ruleset: RawFd,
@@ -104,14 +114,13 @@ fn at(error: &io::Error, path: &OsStr) -> Vec<u8> {
     format!("{}: {}", strerror(error), Text::from_os(path).repr()).into_bytes()
 }
 
-fn parents(path: &[u8]) -> Vec<Vec<u8>> {
+/// `parents` pairs each directory above the absolute `path`, nearest first, with the name of the
+/// entry in it that lies on `path`.
+fn parents(path: &[u8]) -> Vec<(Vec<u8>, &[u8])> {
     let (root, names) = paths::parts_os(path);
     (0..names.len())
         .rev()
-        .map(|kept| match joined(&[root, &names[..kept].join(&b'/')]) {
-            empty if empty.is_empty() => b".".to_vec(),
-            parent => parent,
-        })
+        .map(|kept| (joined(&[root, &names[..kept].join(&b'/')]), names[kept]))
         .collect()
 }
 
@@ -130,6 +139,8 @@ fn grounds(
     temporary: Option<&OsStr>,
     home: Option<&OsStr>,
 ) -> Result<(), Vec<u8>> {
+    // `rules` walks the names of `directory`'s path, so a link on that path would leave the
+    // physical directory below an entry that gets a rule.
     let resolved = real(directory)?;
     if resolved != directory {
         return Err(joined(&[
@@ -150,10 +161,11 @@ fn grounds(
             b" it, where a held process makes no entry",
         ])
     };
-    if above.contains(&temporary) {
+    if above.iter().any(|(parent, _)| *parent == temporary) {
         return Err(place(b"temporary", &temporary, b"above"));
     }
-    let within = |path: &[u8]| path == directory || parents(path).iter().any(|p| p == directory);
+    let within =
+        |path: &[u8]| path == directory || parents(path).iter().any(|(p, _)| p == directory);
     if within(&temporary) {
         return Err(place(b"temporary", &temporary, b"in"));
     }
@@ -189,7 +201,7 @@ fn ruleset() -> io::Result<OwnedFd> {
     }
 }
 
-fn add_rule(ruleset: &OwnedFd, file: &OwnedFd, allowed: u64) -> io::Result<()> {
+fn add_rule(ruleset: &OwnedFd, file: &fs::File, allowed: u64) -> io::Result<()> {
     let attr = PathBeneathAttr {
         allowed_access: allowed,
         parent_fd: file.as_raw_fd(),
@@ -211,34 +223,6 @@ fn add_rule(ruleset: &OwnedFd, file: &OwnedFd, allowed: u64) -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     Ok(())
-}
-
-fn opened(directory: Option<&OwnedFd>, path: &CStr, flags: libc::c_int) -> io::Result<OwnedFd> {
-    let base = directory.map_or(libc::AT_FDCWD, AsRawFd::as_raw_fd);
-    // SAFETY: `path` is a NUL-terminated string that outlives the call and `base` is open or
-    // `AT_FDCWD`. A nonnegative result is a new descriptor that this function alone owns.
-    unsafe {
-        let made = libc::openat(
-            base,
-            path.as_ptr(),
-            flags | libc::O_CLOEXEC,
-            0 as libc::c_uint,
-        );
-        if made < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(OwnedFd::from_raw_fd(made))
-    }
-}
-
-fn is_directory(file: &OwnedFd) -> io::Result<bool> {
-    // SAFETY: zero is a valid bit pattern of every field of `stat`.
-    let mut status: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: the descriptor is open and `status` is writable for the call's length.
-    if unsafe { libc::fstat(file.as_raw_fd(), &raw mut status) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(status.st_mode & libc::S_IFMT == libc::S_IFDIR)
 }
 
 fn nonblocking(reader: &PipeReader) -> io::Result<()> {
@@ -268,26 +252,26 @@ fn c_path(path: &[u8]) -> Result<CString, Vec<u8>> {
 /// each on the entry itself, opened with `O_NOFOLLOW`. An entry that leaves between the listing and
 /// its open gets no rule. One entry's descriptor is open at a time.
 fn rules(ruleset: &OwnedFd, directory: &[u8]) -> Result<(), Vec<u8>> {
-    let mut below = directory.to_vec();
-    for above in parents(directory) {
-        let name = paths::parts_os(&below).1.last().map(|name| name.to_vec());
+    for (above, name) in parents(directory) {
         let shown = OsStr::from_bytes(&above);
         let names = listed(shown).map_err(|error| at(&error, shown))?;
-        let parent = opened(None, &c_path(&above)?, libc::O_PATH | libc::O_DIRECTORY)
+        let parent = fs::File::options()
+            .read(true)
+            .custom_flags(libc::O_PATH | libc::O_DIRECTORY)
+            .open(shown)
             .map_err(|error| at(&error, shown))?;
-        for entry in names {
-            if name.as_deref() == Some(entry.as_bytes()) {
-                continue;
-            }
-            let file = match opened(
-                Some(&parent),
-                &c_path(entry.as_bytes())?,
-                libc::O_PATH | libc::O_NOFOLLOW,
-            ) {
+        for entry in names.iter().filter(|entry| entry.as_bytes() != name) {
+            // With `O_NOFOLLOW` a link's rule stands on the link, so a link to the held directory
+            // grants nothing beneath it.
+            let flags = libc::O_PATH | libc::O_NOFOLLOW;
+            let file = match opened_at(parent.as_fd(), &c_path(entry.as_bytes())?, flags) {
                 Err(error) if error.raw_os_error() == Some(libc::ENOENT) => continue,
-                opened => opened.map_err(|error| at(&error, &entry))?,
+                opened => fs::File::from(opened.map_err(|error| at(&error, entry))?),
             };
-            let allowed = if is_directory(&file).map_err(|error| strerror(&error).into_bytes())? {
+            let metadata = file
+                .metadata()
+                .map_err(|error| strerror(&error).into_bytes())?;
+            let allowed = if metadata.is_dir() {
                 CHANGES
             } else {
                 FILE_CHANGES
@@ -295,7 +279,6 @@ fn rules(ruleset: &OwnedFd, directory: &[u8]) -> Result<(), Vec<u8>> {
             add_rule(ruleset, &file, allowed)
                 .map_err(|error| system("landlock_add_rule", &error))?;
         }
-        below = above;
     }
     Ok(())
 }
@@ -322,6 +305,7 @@ impl Hold {
             ruleset,
             reader,
             writer,
+            directory: directory.to_vec(),
         })
     }
 
@@ -356,7 +340,12 @@ impl Held {
     /// # Errors
     ///
     /// `restrict` returns the OS error of the first failed call.
-    pub(super) fn restrict(self) -> io::Result<()> {
+    ///
+    /// # Safety
+    ///
+    /// The [`Hold`] that made `self` is open in the calling process, so both numbers name its
+    /// ruleset and its report pipe.
+    pub(super) unsafe fn restrict(self) -> io::Result<()> {
         let zero: libc::c_ulong = 0;
         // SAFETY: `prctl` takes its option and four integer arguments by value. `syscall` passes the
         // ruleset's descriptor number and a zero flag, both by value.
@@ -369,7 +358,7 @@ impl Held {
                 zero,
             ) != 0
             {
-                Some(0)
+                Some(NO_NEW_PRIVS)
             } else if libc::syscall(
                 libc::SYS_landlock_restrict_self,
                 self.ruleset as libc::c_long,
@@ -380,7 +369,7 @@ impl Held {
                 0 as libc::c_long,
             ) != 0
             {
-                Some(1)
+                Some(RESTRICT)
             } else {
                 None
             }
@@ -439,8 +428,8 @@ fn refusal(directory: &[u8], reason: &[u8]) -> Vec<u8> {
 
 /// `refused` returns `false` for an empty report. For any other report or a failed read it writes
 /// the refusal of `directory` to standard error and returns `true`.
-fn refused(reader: PipeReader, directory: &[u8]) -> bool {
-    let Some(reason) = reason(reported(reader)) else {
+fn refused(directory: &[u8], report: io::Result<Reported>) -> bool {
+    let Some(reason) = reason(report) else {
         return false;
     };
     say(&refusal(directory, &reason));
@@ -473,11 +462,12 @@ pub(super) fn hold(directory: &[u8]) -> Option<Hold> {
     .ok()
 }
 
-/// `start_refused` writes a refusal of `directory` to standard error where the report of a start
-/// under `hold` is nonempty or its read fails, and returns whether it wrote one. The caller calls it
-/// once the start has returned.
-pub(super) fn start_refused(hold: Hold, directory: &[u8]) -> bool {
-    refused(hold.started(), directory)
+/// `start_refused` writes a refusal of the held directory to standard error where the report of a
+/// start under `hold` is nonempty or its read fails, and returns whether it wrote one. The caller
+/// calls it once the start has returned.
+pub(super) fn start_refused(mut hold: Hold) -> bool {
+    let directory = std::mem::take(&mut hold.directory);
+    refused(&directory, reported(hold.started()))
 }
 
 fn token() -> io::Result<[u8; 16]> {
@@ -503,13 +493,8 @@ fn token() -> io::Result<[u8; 16]> {
 /// `probe_path` joins `PROBE_NAME` and 32 hexadecimal digits of the system's random source to
 /// `directory`.
 fn probe_path(directory: &[u8]) -> io::Result<Vec<u8>> {
-    let digits: String = token()?.iter().map(|byte| format!("{byte:02x}")).collect();
-    let name = joined(&[PROBE_NAME, digits.as_bytes()]);
-    Ok(match directory {
-        [] => name,
-        [.., b'/'] => joined(&[directory, &name]),
-        _ => joined(&[directory, b"/", &name]),
-    })
+    let name = joined(&[PROBE_NAME, python::hex(&token()?).as_bytes()]);
+    Ok(paths::join(directory, &name))
 }
 
 /// `try_create` is the trying step of [`holds`]: it creates `path` exclusively and removes the file
@@ -538,7 +523,8 @@ pub fn try_create(path: &CStr) -> Tried {
 /// `tried` runs in the child of [`probe`]'s fork and ends it: 1 where the restriction or the trying
 /// step fails, each reported on the pipe, else 0 for [`Tried::Refused`] and 3 for [`Tried::Made`].
 fn tried(held: Held, path: &CStr, step: Step) -> ! {
-    if held.restrict().is_ok() {
+    // SAFETY: the child is a copy of `probe`'s process, in which the hold that made `held` is open.
+    if unsafe { held.restrict() }.is_ok() {
         match step(path) {
             // SAFETY: `_exit` ends the process at once and runs no handler of the parent's.
             Tried::Refused => unsafe { libc::_exit(0) },
@@ -551,12 +537,14 @@ fn tried(held: Held, path: &CStr, step: Step) -> ! {
     unsafe { libc::_exit(1) }
 }
 
-/// `ended` returns the status of `pid` as `waitpid` gives it, polling with each sleep capped at
-/// [`process::POLL`] and checking for the child's exit before reading the clock. Where `waitpid`
+/// `ended` returns the raw `waitpid` status of `pid`. Its polling delay starts at
+/// [`process::FIRST_PAUSE`] and doubles up to [`process::POLL`]; each sleep takes the lesser of that
+/// delay and the time left to `bound`. `ended` checks for the child's exit before reading the clock.
+/// Where `waitpid`
 /// returns 0 and `bound` has elapsed since `forked`, it sends one `SIGKILL`, waits for the child with
 /// no bound and returns `None`.
 fn ended(pid: libc::pid_t, forked: Instant, bound: Duration) -> io::Result<Option<i32>> {
-    let mut status = 0;
+    let (mut status, mut pause) = (0, process::FIRST_PAUSE);
     loop {
         // SAFETY: `status` is writable, and `pid` is this process's child, unreaped until this call
         // returns it.
@@ -576,7 +564,8 @@ fn ended(pid: libc::pid_t, forked: Instant, bound: Duration) -> io::Result<Optio
         if left.is_zero() {
             break;
         }
-        thread::sleep(left.min(process::POLL));
+        thread::sleep(left.min(pause));
+        pause = (pause * 2).min(process::POLL);
     }
     // SAFETY: the unreaped child retains `pid`, so `kill` targets that child.
     if unsafe { libc::kill(pid, libc::SIGKILL) } != 0 {
@@ -601,16 +590,15 @@ fn ended_status(status: i32) -> bool {
     libc::WIFEXITED(status) || libc::WIFSIGNALED(status)
 }
 
-fn answer(
-    directory: &[u8],
-    path: &[u8],
-    bound: Duration,
-    ended: Option<i32>,
-    report: PipeReader,
-) -> u8 {
+fn failed(call: &str, error: &io::Error) -> u8 {
+    say(&joined(&[b"peak-rss: ", &system(call, error), b"\n"]));
+    1
+}
+
+fn answer(directory: &[u8], path: &[u8], bound: u64, ended: Option<i32>, report: PipeReader) -> u8 {
     let held = b"peak-rss: a process started with ";
     let Some(status) = ended else {
-        let seconds = format!(" held did not end in {} seconds\n", bound.as_secs());
+        let seconds = format!(" held did not end in {bound} seconds\n");
         say(&joined(&[held, directory, seconds.as_bytes()]));
         return 1;
     };
@@ -631,9 +619,7 @@ fn answer(
                     ]));
                 }
                 other => {
-                    if let Some(reason) = reason(other) {
-                        say(&refusal(directory, &reason));
-                    }
+                    refused(directory, other);
                 }
             }
             1
@@ -646,8 +632,9 @@ fn answer(
 /// builds the hold, forks, and the child restricts itself and runs `step` on a path of `directory`
 /// named `peak-rss.holds.` and 32 hexadecimal digits. It returns 0 where the step answers
 /// [`Tried::Refused`]. Otherwise it returns 1, with one line on standard error for a refusal of the
-/// start, a file the step made, the step's error, and a child that has not ended `bound` after the
-/// fork, which it kills and reaps; a child that ends by a signal or with another code gives no line.
+/// start, a file the step made, the step's error, and a child whose poll shows no exit when the
+/// deadline expires `bound` seconds after the fork, which it kills and reaps; a child that ends by a
+/// signal or with another code gives no line.
 ///
 /// # Safety
 ///
@@ -655,7 +642,7 @@ fn answer(
 /// async-signal-safe functions, allocates nothing, takes no lock, runs no destructor and does not
 /// panic. From the call to its return, the caller keeps SIGCHLD waitable and makes no other wait
 /// that can reap the forked child, so the id `probe` signals stays that child's.
-pub unsafe fn probe(directory: &OsStr, bound: Duration, step: Step) -> u8 {
+pub unsafe fn probe(directory: &OsStr, bound: u64, step: Step) -> u8 {
     let directory = directory.as_bytes();
     if let Err(reason) = process::refuse_ignored_sigchld() {
         say(format!("peak-rss: {reason}\n").as_bytes());
@@ -663,14 +650,7 @@ pub unsafe fn probe(directory: &OsStr, bound: Duration, step: Step) -> u8 {
     }
     let path = match probe_path(directory) {
         Ok(path) => path,
-        Err(error) => {
-            say(&joined(&[
-                b"peak-rss: ",
-                &system("getrandom", &error),
-                b"\n",
-            ]));
-            return 1;
-        }
+        Err(error) => return failed("getrandom", &error),
     };
     let Some(hold) = hold(directory) else {
         return 1;
@@ -692,21 +672,16 @@ pub unsafe fn probe(directory: &OsStr, bound: Duration, step: Step) -> u8 {
     }
     let forked = Instant::now();
     if pid < 0 {
-        let error = io::Error::last_os_error();
-        say(&joined(&[b"peak-rss: ", &system("fork", &error), b"\n"]));
-        return 1;
+        return failed("fork", &io::Error::last_os_error());
     }
     let report = hold.started();
-    match ended(pid, forked, bound) {
+    match ended(pid, forked, Duration::from_secs(bound)) {
         Ok(ended) => answer(directory, &path, bound, ended, report),
-        Err(error) => {
-            say(&joined(&[b"peak-rss: ", &system("waitpid", &error), b"\n"]));
-            1
-        }
+        Err(error) => failed("waitpid", &error),
     }
 }
 
 pub(super) fn holds(directory: &OsStr) -> u8 {
     // SAFETY: `try_create` calls `open` and `unlink`, both async-signal-safe, and allocates nothing.
-    unsafe { probe(directory, Duration::from_secs(PROBE_SECONDS), try_create) }
+    unsafe { probe(directory, PROBE_SECONDS, try_create) }
 }

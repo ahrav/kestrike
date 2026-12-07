@@ -26,7 +26,8 @@ fn start(binary: &OsStr, args: &[OsString], held: Option<Held>) -> io::Result<Ch
         .env_remove("PEAK_RSS_HOLD");
     // SAFETY: libc::syscall receives the number and six c_long arguments. CLOSE_RANGE_CLOEXEC
     // keeps the error pipe open until exec. signal takes constant operands and is async-signal-safe.
-    // Held::restrict calls prctl, syscall and write without allocating.
+    // Held::restrict calls prctl, syscall and write without allocating, and the hold that made
+    // `held` stays open in `run` until the start returns.
     unsafe {
         command.pre_exec(move || {
             if libc::syscall(
@@ -45,7 +46,7 @@ fn start(binary: &OsStr, args: &[OsString], held: Option<Held>) -> io::Result<Ch
                 return Err(io::Error::last_os_error());
             }
             process::file_size_signal_default()?;
-            held.map_or(Ok(()), Held::restrict)
+            held.map_or(Ok(()), |held| held.restrict())
         });
     }
     process::exec_last(&mut command, process::Environment::Cleared)?;
@@ -174,17 +175,22 @@ pub(super) fn run(binary: &OsStr, args: &[OsString]) -> Result<u8, String> {
         None => None,
     };
     let started = start(binary, args, hold.as_ref().map(hold::Hold::held));
-    if let (Some(hold), Some(directory)) = (hold, &directory)
-        && hold::start_refused(hold, directory.as_bytes())
-    {
-        return Ok(1);
-    }
-    let child =
-        started.map_err(|e| format!("{}: {}", Text::from_os(binary).repr(), strerror(&e)))?;
+    let refused = hold.is_some_and(hold::start_refused);
+    let child = match started {
+        Err(_) if refused => return Ok(1),
+        started => {
+            started.map_err(|e| format!("{}: {}", Text::from_os(binary).repr(), strerror(&e)))?
+        }
+    };
     // The binary inherits the original group. The runner owns its wait even if the move fails.
     let pid = libc::pid_t::try_from(child.id()).expect("a child PID fits pid_t");
     drop(child);
     let ended = collected(leave_group(), || waited(pid))?;
+    if refused {
+        return Ok(1);
+    }
+    // If opening the record fails, the runner skips the UTF-8 check of `name`, reports the
+    // recording error, and preserves the child's exit status.
     let opened = open_record(record.as_deref().unwrap_or_default());
     let appended = match opened {
         Ok(file) if str::from_utf8(name).is_err() => match crate::fixtures::close(file) {

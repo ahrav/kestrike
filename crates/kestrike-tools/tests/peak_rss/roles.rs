@@ -10,7 +10,6 @@ use std::{
     os::unix::ffi::{OsStrExt, OsStringExt},
     path::PathBuf,
     process,
-    time::Duration,
 };
 
 fn arguments(role: &str) -> Option<(PathBuf, Vec<OsString>)> {
@@ -186,15 +185,26 @@ fn fill_landlock_layers() {
         let ruleset = unsafe {
             libc::syscall(
                 libc::SYS_landlock_create_ruleset,
-                &raw const make_block,
-                8usize,
-                0u32,
+                (&raw const make_block) as libc::c_long,
+                8 as libc::c_long,
+                0 as libc::c_long,
+                0 as libc::c_long,
+                0 as libc::c_long,
+                0 as libc::c_long,
             )
         };
         assert!(ruleset >= 0, "{}", std::io::Error::last_os_error());
         // SAFETY: `ruleset` is the descriptor made above, closed once behind its use.
         unsafe {
-            let restricted = libc::syscall(libc::SYS_landlock_restrict_self, ruleset, 0u32);
+            let restricted = libc::syscall(
+                libc::SYS_landlock_restrict_self,
+                ruleset,
+                0 as libc::c_long,
+                0 as libc::c_long,
+                0 as libc::c_long,
+                0 as libc::c_long,
+                0 as libc::c_long,
+            );
             let error = std::io::Error::last_os_error();
             assert_eq!(libc::close(ruleset as libc::c_int), 0);
             if restricted != 0 {
@@ -224,6 +234,21 @@ fn record(path: &CStr) -> Tried {
     try_create(path)
 }
 
+fn made(_: &CStr) -> Tried {
+    Tried::Made
+}
+
+fn code(_: &CStr) -> Tried {
+    // SAFETY: `_exit` takes its code by value and ends this forked child at once.
+    unsafe { libc::_exit(7) }
+}
+
+fn killed(_: &CStr) -> Tried {
+    // SAFETY: `raise` signals the calling process, this forked child, which SIGKILL ends.
+    unsafe { libc::raise(libc::SIGKILL) };
+    Tried::Refused
+}
+
 #[test]
 fn prober() {
     let Some((_, args)) = arguments("prober") else {
@@ -247,12 +272,23 @@ fn prober() {
     let step: Step = match step.to_str() {
         Some("pause") => pause,
         Some("record") => record,
+        Some("made") => made,
+        Some("code") => code,
+        Some("killed") => killed,
         _ => panic!("unknown step {step:?}"),
     };
-    let seconds = seconds.to_str().unwrap().parse().unwrap();
-    // SAFETY: `pause` calls `pause`, and `record` calls `write`, `open` and `unlink`, each
-    // async-signal-safe, and neither allocates.
-    let code = unsafe { peak_rss::probe(directory, Duration::from_secs(seconds), step) };
+    let seconds: u64 = seconds.to_str().unwrap().parse().unwrap();
+    // SAFETY: `pause` calls `pause`, `record` calls `write`, `open` and `unlink`, `code` calls
+    // `_exit` and `killed` calls `raise`, each async-signal-safe, and none allocates.
+    let code = unsafe { peak_rss::probe(directory, seconds, step) };
+    // SAFETY: `waitpid` accepts a null status pointer and returns immediately with `WNOHANG`.
+    let left = unsafe { libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG) };
+    let error = std::io::Error::last_os_error();
+    assert_eq!(
+        (left, error.raw_os_error()),
+        (-1, Some(libc::ECHILD)),
+        "the probe reaps its child"
+    );
     process::exit(i32::from(code));
 }
 
@@ -261,21 +297,34 @@ fn changer() {
     let Some((_, args)) = arguments("changer") else {
         return;
     };
-    let [held, beside] = args.as_slice() else {
-        panic!("changer takes two directories: {args:?}")
+    let [held, beside, standing] = args.as_slice() else {
+        panic!("changer takes two directories and a file: {args:?}")
     };
     let path = |dir: &OsString, name: &str| PathBuf::from(dir).join(name);
     let (kept, moved) = (path(held, "kept"), path(held, "moved"));
     let made = |at: PathBuf| fs::File::create_new(at).map(drop);
+    let written = |at: &std::path::Path| fs::OpenOptions::new().write(true).open(at).map(drop);
+    let renamed = PathBuf::from(held).with_file_name("renamed");
     let results = [
         ("create", made(path(held, "new"))),
-        (
-            "write",
-            fs::OpenOptions::new().write(true).open(&kept).map(drop),
-        ),
+        ("write", written(&kept)),
         ("truncate", truncated(&kept)),
+        ("link", fs::hard_link(&kept, path(held, "hard"))),
         ("rename", fs::rename(&kept, &moved)),
+        ("unlink", fs::remove_file(path(held, "gone"))),
+        ("mkdir", fs::create_dir(path(held, "dir"))),
+        ("rmdir", fs::remove_dir(path(held, "empty"))),
+        (
+            "symlink",
+            std::os::unix::fs::symlink("kept", path(held, "link")),
+        ),
+        (
+            "rename held",
+            fs::rename(held, &renamed).and_then(|()| fs::rename(&renamed, held)),
+        ),
         ("beside", made(path(beside, "made"))),
+        ("write standing", written(standing.as_ref())),
+        ("truncate standing", truncated(standing.as_ref())),
     ];
     for (change, result) in results {
         match result {

@@ -66,25 +66,15 @@ fn exec_closes_high_descriptors_and_restores_dispositions_but_keeps_the_mask() {
 
 #[test]
 fn ambiguous_names_are_refused_before_the_binary_starts() {
-    for (name, hold, reason) in [
-        (
-            "a\tb",
-            "",
-            "'a\\tb': binary name contains a record separator",
-        ),
-        (
-            "a\nb",
-            "",
-            "'a\\nb': binary name contains a record separator",
-        ),
+    for (name, reason) in [
+        ("a\tb", "'a\\tb': binary name contains a record separator"),
+        ("a\nb", "'a\\nb': binary name contains a record separator"),
     ] {
         let dir = files();
         executable(&dir.0.join("probe"), "#!/bin/sh\nprintf started > marker\n");
-        if name != "probe" {
-            symlink("probe", dir.0.join(name)).unwrap();
-        }
+        symlink("probe", dir.0.join(name)).unwrap();
         let mut cmd = command(&dir.0, &["run", name]);
-        cmd.env("PEAK_RSS_HOLD", hold);
+        cmd.env("PEAK_RSS_HOLD", "");
         let out = run(cmd);
         assert_eq!(out.status.code(), Some(1));
         assert_eq!(out.stderr, format!("peak-rss: {reason}\n").as_bytes());
