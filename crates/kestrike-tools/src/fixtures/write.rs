@@ -119,7 +119,15 @@ impl Trace {
     }
 
     /// `max_steps` bounds the run; `steps` specifies the trace length.
+    ///
+    /// # Panics
+    ///
+    /// `declared` panics if `max_steps` is below `steps`.
     pub fn declared(mut self, max_steps: usize) -> Self {
+        assert!(
+            max_steps >= self.steps,
+            "a run's bound is below its trace's steps"
+        );
         self.declared = Some(max_steps);
         self
     }

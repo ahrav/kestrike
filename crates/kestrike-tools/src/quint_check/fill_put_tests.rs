@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::super::case_tests::{array, fields as recorded_fields, object, text};
-use super::super::{Case, DISPATCH, forms, recorded_tests};
+use super::super::{Case, CaseFields, Command, DISPATCH, Depth, forms, recorded_tests};
 use crate::json::Value;
 use crate::paths::tests::Scratch;
 use crate::python;
@@ -76,9 +76,17 @@ fn each_family_gives_the_recorded_cases_in_order_with_their_texts_and_argv() {
         let r = object(row);
         let get = |key| r.get(key).unwrap();
         let name = &case.fields().name;
+        let expected = recorded_fields(get("fields"));
+        assert_eq!(object(get("fields")).len(), 16, "{name}");
+        assert_eq!(case.fields(), &expected, "{name}");
         assert_eq!(
-            case,
-            &Case::try_from(recorded_fields(get("fields"))).unwrap(),
+            case.fields().settings.entries(),
+            expected.settings.entries(),
+            "{name}"
+        );
+        assert_eq!(
+            case.fields().depth.as_ref().map(Depth::as_str),
+            expected.depth.as_ref().map(Depth::as_str),
             "{name}"
         );
         let inputs = DISPATCH.inputs(case, &source).unwrap();
@@ -99,6 +107,38 @@ fn each_family_gives_the_recorded_cases_in_order_with_their_texts_and_argv() {
             .unwrap();
         let expected: Vec<OsString> = texts(get("argv")).into_iter().map(Into::into).collect();
         assert_eq!(argv, expected, "{name}");
+    }
+}
+
+/// An unset `BOUND` defaults to `8` for `fill` and `10` for `put`, and a replay case gets the inputs of the
+/// same case under TLC.
+#[test]
+fn each_family_gives_its_bound_and_the_inputs_of_a_replay() {
+    let source = top().join("quint");
+    for (family, bound) in [("fill", "8"), ("put", "10")] {
+        let constants = DISPATCH.constants(&forms::safety(family).unwrap()).unwrap();
+        assert_eq!(
+            constants.entries(),
+            [("BOUND".to_owned(), bound.to_owned())],
+            "{family}"
+        );
+        let made = |command| {
+            Case::try_from(CaseFields {
+                family: family.into(),
+                command,
+                invariant: Some("safety".into()),
+                ..CaseFields::new("stray")
+            })
+            .unwrap()
+        };
+        let replay = DISPATCH.inputs(&made(Command::Replay), &source).unwrap();
+        let names: Vec<_> = replay.iter().map(|(file, _)| file.as_str()).collect();
+        assert_eq!(names, [format!("{family}.qnt").as_str(), "case.qnt"]);
+        assert_eq!(
+            replay,
+            DISPATCH.inputs(&made(Command::Tlc), &source).unwrap(),
+            "{family}"
+        );
     }
 }
 

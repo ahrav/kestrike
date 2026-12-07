@@ -1084,9 +1084,7 @@ fn a_long_trace_exits_1_naming_the_trace() {
 }
 
 fn resized(trace: &Committed, count: usize) -> String {
-    let Ok(Value::Object(mut data)) = json::parse(&reply(trace)) else {
-        panic!("a reply parses as an object");
-    };
+    let mut data = parsed(&reply(trace));
     let Some(Value::Array(states)) = data.get_mut("states") else {
         panic!("a reply holds states");
     };
@@ -1152,6 +1150,11 @@ fn a_put_trace_of_another_count_than_its_declared_one_exits_1_with_both_counts()
         stderr(&result),
         "fill_fixtures: step_a: the trace stopped before its final action\n"
     );
+    assert_eq!(
+        fs::read(output.join("step_a.itf.json")).expect("Quint's trace stays"),
+        fs::read(scratch.0.join("replies/step_a.reply")).expect("the reply reads")
+    );
+    assert!(!output.join("step_b").exists());
 }
 
 /// On JSON or UTF-8 decoding failure, the put writer exits with status 1 and reports the trace name and
@@ -1181,6 +1184,84 @@ fn a_put_reply_that_the_reader_refuses_exits_1_naming_the_trace_and_the_readers_
                 format!("{}: {}: {words}\n", writer.tool, file.display())
             };
             assert_eq!(stderr(&result), expected);
+            let left = fs::read(output.join(format!("{first}.itf.json"))).expect("the reply stays");
+            assert!(left == bytes, "{}: Quint's bytes stand", writer.tool);
+            assert!(!output.join(writer.recipes[1]).exists(), "{}", writer.tool);
+        }
+    }
+}
+
+/// When Quint writes `[]`, the put and the fill writer each exit 1 and name the trace's file.
+#[test]
+fn a_reply_of_an_array_exits_1_naming_the_traces_file() {
+    for writer in [&WRITERS[11], &WRITERS[10]] {
+        let scratch = Scratch::new();
+        let output = scratch.0.join("out");
+        let quint = stand_in(&scratch.0, writer, &output, reply);
+        let first = writer.recipes[0];
+        fs::write(scratch.0.join(format!("replies/{first}.reply")), "[]")
+            .expect("the reply is written");
+        let result = write_traces(writer, &quint, &output);
+        let file = output.join(format!("{first}.itf.json"));
+        assert_eq!(result.status.code(), Some(1), "{}", writer.tool);
+        assert_eq!(
+            stderr(&result),
+            format!(
+                "{}: {}: the trace is a JSON value other than an object\n",
+                writer.tool,
+                file.display()
+            )
+        );
+    }
+}
+
+/// With SIGCHLD ignored the kernel reaps Quint, so the writer cannot read its status: the run exits 1 at
+/// the first trace and leaves Quint's bytes there. With `SIG_DFL` the writer reaches the second recipe and
+/// exits 0.
+#[test]
+fn an_ignored_sigchld_ends_the_run_at_the_first_trace() {
+    for writer in [&WRITERS[10], &WRITERS[11]] {
+        for disposition in [libc::SIG_IGN, libc::SIG_DFL] {
+            let scratch = Scratch::new();
+            let output = scratch.0.join("out");
+            let quint = stand_in(&scratch.0, writer, &output, reply);
+            let mut command = Command::new(BINARY);
+            command.arg(top()).arg(writer.tool).args([
+                "--quint".as_ref(),
+                quint.as_os_str(),
+                "--output".as_ref(),
+                output.as_os_str(),
+            ]);
+            // SAFETY: the `pre_exec` closure calls only the async-signal-safe `libc::signal` and captures
+            // `disposition` by value.
+            unsafe {
+                command.pre_exec(move || {
+                    libc::signal(libc::SIGCHLD, disposition);
+                    Ok(())
+                });
+            }
+            let result = command.output().expect("the binary starts");
+            let first = writer.recipes[0];
+            if disposition == libc::SIG_DFL {
+                assert_eq!(result.status.code(), Some(0), "{}", stderr(&result));
+                assert!(output.join(writer.recipes[1]).exists(), "{}", writer.tool);
+                continue;
+            }
+            assert_eq!(result.status.code(), Some(1), "{}", writer.tool);
+            assert_eq!(
+                stderr(&result),
+                format!(
+                    "{}: {first}: waiting for Quint failed: {}\n",
+                    writer.tool,
+                    io::Error::from_raw_os_error(libc::ECHILD)
+                )
+            );
+            assert_eq!(
+                fs::read(output.join(format!("{first}.itf.json"))).expect("Quint's trace stays"),
+                fs::read(scratch.0.join(format!("replies/{first}.reply")))
+                    .expect("the reply reads")
+            );
+            assert!(!output.join(writer.recipes[1]).exists(), "{}", writer.tool);
         }
     }
 }

@@ -15,21 +15,15 @@ const WITNESSES: [&str; 16] = [
     "witnessLateTerminalAfterSuccessor", "witnessSuccessorFailed", "witnessRevokedBehindBase",
 ];
 
-/// `READY` leaves both ranges submitted.
-pub const READY: [&str; 4] = ["begin", "prepare", "data(0)", "data(1)"];
-
 macro_rules! ready {
     ($($action:expr),* $(,)?) => {
-        &[
-            $crate::quint_check::put::READY[0],
-            $crate::quint_check::put::READY[1],
-            $crate::quint_check::put::READY[2],
-            $crate::quint_check::put::READY[3],
-            $($action),*
-        ]
+        &["begin", "prepare", "data(0)", "data(1)", $($action),*]
     };
 }
 pub(crate) use ready;
+
+/// `READY` leaves both ranges submitted.
+pub const READY: &[&str] = ready![];
 
 #[rustfmt::skip]
 pub const SUCCESSOR: &[&str] = ready!["invalidate", "sbegin", "sterminal(true)", "terminal(1, true)", "terminal(0, true)"];
@@ -49,7 +43,7 @@ const RUNS: [(&str, &[&str], &str); 3] = [
 /// event.
 #[rustfmt::skip]
 const BESIDE: [(&str, &[&str], &str); 2] = [
-    ("witnessDuplicate", &READY, concat!(
+    ("witnessDuplicate", READY, concat!(
         r#"st.ev.act == "data" and st.ev.arg == 1 and st.ev.base == 2 and not(st.repeated) and "#,
         r#"RANGES.forall(w => st.ws.get(w) == "submitted")"#,
     )),
@@ -78,7 +72,7 @@ const MUTANTS: [(&str, &str, &[&str], Mutation); 7] = [
         r#"st' = {...st, conflict: true, stage: ending(st.ws), ev: event("differ", i, true, "ConflictingData", 0)}"#,
         r#"st' = {...st, data: st.data.set(i, 2), ev: event("differ", i, true, "ACK", 0)}"#,
     )),
-    ("HeaderLast", "HeaderLast", &READY, ("order: List(1, 0), ev", "order: List(0, 1), ev")),
+    ("HeaderLast", "HeaderLast", READY, ("order: List(1, 0), ev", "order: List(0, 1), ev")),
     ("WriteCustody", "WriteCustody", ready!["cancel"], (
         r#"st' = {...st, stage: ending(st.ws), cancelled: st.stage, ev: event("cancel", 0, true, "Cancelled", 0)}"#,
         r#"st' = {...st, stage: "ended", cancelled: st.stage, ev: event("cancel", 0, true, "Cancelled", 0)}"#,

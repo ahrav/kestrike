@@ -303,6 +303,24 @@ fn a_trace_name_that_is_not_one_plain_component_is_refused() {
     }
 }
 
+/// `declared` accepts bounds at or above the trace's step count and panics on smaller bounds; a directed
+/// trace's count is its recipe's length whatever `steps` it was given.
+#[test]
+fn a_declared_bound_below_the_traces_steps_is_refused() {
+    let directed = || Trace::new("d".into(), 1, Some(&["a", "b"]), 0, case::gate, Vec::new());
+    for (made, bound, refused) in [
+        (seeded("s", 5), 4, true),
+        (seeded("s", 5), 5, false),
+        (seeded("s", 5), 10, false),
+        (seeded("s", 0), 0, false),
+        (directed(), 1, true),
+        (directed(), 2, false),
+    ] {
+        let result = std::panic::catch_unwind(|| made.declared(bound));
+        assert_eq!(result.is_err(), refused, "a bound of {bound}");
+    }
+}
+
 /// A model file that the first trace's Quint run replaces leaves both traces with a copy of the bytes read
 /// before the first trace, `\r\n` and a lone `\r` included, and those bytes' digest in `model_sha256`.
 #[test]
