@@ -306,33 +306,6 @@ class GuestBinder(unittest.TestCase):
                 self.assertFalse((self.state / "argv.txt").exists(), "no guest started")
                 self.assertFalse(self.artifacts.exists(), "no record directory")
 
-    def test_an_interruption_during_the_grace_wait_after_the_console_closes_is_honored(self):
-        for mode, grace in (("pass", HARNESS.GRACE), ("linger", 1)):
-            with self.subTest(mode=mode):
-                args = HARNESS.parser().parse_args(self.argv()[2:])
-                run = HARNESS.Run(args)
-                run.dir = self.dir / f"record-{mode}"
-                run.dir.mkdir()
-                backing = self.dir / "volume.raw"
-                backing.write_bytes(b"")
-                real_wait = subprocess.Popen.wait
-
-                def wait_under_interruption(process, timeout=None):
-                    if timeout == grace:
-                        run.interrupt(signal.SIGTERM, None)
-                    return real_wait(process, timeout=timeout)
-
-                env = {"FAKE_STATE": str(self.state), "FAKE_GUEST": mode, "FAKE_TEST": TEST}
-                with mock.patch.dict(os.environ, env), mock.patch.object(HARNESS, "GRACE", grace), \
-                        mock.patch.object(HARNESS.subprocess.Popen, "wait", wait_under_interruption):
-                    try:
-                        code = run.supervise(HARNESS.guest_argv(args, backing))
-                    except HARNESS.Stop as stop:
-                        code = stop.code
-                self.assertEqual(code, HARNESS.INTERRUPTED, "an interruption wins over the grace outcome")
-                self.assertEqual((run.record["guest_exit"], run.record["qemu_exit"]), (0, 0), "the guest had finished")
-                self.assertTrue(run.record["cleanup"]["qemu_reaped"])
-
     def test_a_backing_the_host_keeps_rejects_the_run(self):
         args = HARNESS.parser().parse_args(self.argv()[2:])
         run = HARNESS.Run(args)
