@@ -995,7 +995,7 @@ fn built(
 /// directory. A citation found in text is a match of [`SOURCE`]: a path of two or more components that
 /// ends in `.rs` or `.py`. A local link that [`linked`] resolves gives the normalized path it names.
 /// [`linked`] appends a tracked link's normalized path to `held` and inserts an untracked link's
-/// normalized path into `links`.
+/// normalized path into `links`. `reading` passes each entry of `held` to [`named_sources`].
 /// A fence run enables fence handling; `<!--` or an inset fence run disables it. On a visible line
 /// containing `<`, fence handling requires [`tagged`] to accept the text left after removing code
 /// spans. `source_citations` checks both the written and decoded forms of fenced lines. Every other
