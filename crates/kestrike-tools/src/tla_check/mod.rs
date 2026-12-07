@@ -1,11 +1,11 @@
-//! This module holds the TLC runner's case record with the rules that read a case's declared outcome,
-//! the readers of a TLC configuration with the configuration a case generates from its base file, and
-//! the readers of a run's logs. The three share one failure type, [`Error`]. The family modules
+//! TLC case records, configuration generation, module definitions and log readers share one
+//! failure type, [`Error`]. The family modules
 //! `lifecycle`, `identity`, `recovery` and `device` are private, so callers access each family's cases
 //! only through [`cases`].
 
 mod case;
 mod configuration;
+mod definitions;
 mod device;
 mod error;
 mod identity;
@@ -23,6 +23,9 @@ pub use case::{
 pub use configuration::{
     CHECKED, CONFIG_KEYWORDS, Checked, PRUNING, Statement, checked, configuration, statements,
     unchecked, uncommented, words,
+};
+pub use definitions::{
+    Definition, Definitions, definitions, identifiers, names, reached, safety, unquoted,
 };
 pub use error::Error;
 pub use log::{

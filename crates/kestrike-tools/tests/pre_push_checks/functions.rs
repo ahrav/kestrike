@@ -306,8 +306,7 @@ fn a_suite_tool_input_runs_its_cases_at_a_tip_that_holds_them() {
 /// judge module's documents name, the base configuration of each declared case, and the checker's
 /// declaration, which the case adds to the paths the documents name. The case pins those files as a literal list as well, so a document or a case
 /// that names a new file fails here until both that list and the row's list hold it; a document that
-/// names only files of the list changes nothing here. The models, the runner's guide, the Quint runner
-/// and a library module the cases compile against never run the row.
+/// names only files of the list changes nothing here.
 #[test]
 fn a_tlc_library_input_runs_its_cases_at_a_tip_that_holds_them() {
     assert_eq!(
@@ -356,9 +355,17 @@ fn a_tlc_library_input_runs_its_cases_at_a_tip_that_holds_them() {
         [
             "scripts/judge-tlc.py",
             "tla/Device.cfg",
+            "tla/Device.tla",
+            "tla/DeviceMC.tla",
             "tla/Identity.cfg",
+            "tla/Identity.tla",
+            "tla/IdentityMC.tla",
             "tla/Lifecycle.cfg",
+            "tla/Lifecycle.tla",
+            "tla/LifecycleMC.tla",
             "tla/Recovery.cfg",
+            "tla/Recovery.tla",
+            "tla/RecoveryMC.tla",
             "tla/check.py",
             "verification/tlc/expected.json",
         ]
@@ -390,8 +397,8 @@ fn a_tlc_library_input_runs_its_cases_at_a_tip_that_holds_them() {
         [Check::SelectTests, Check::Admit, Check::TlaCheck]
     );
     for path in [
-        "tla/Lifecycle.tla",
-        "tla/LifecycleMC.tla",
+        "tla/Lifecycle.tla.orig",
+        "tla/OtherMC.tla",
         "tla/README.md",
         "tla/check.py.orig",
         "tla/Lifecycle.cfg.orig",

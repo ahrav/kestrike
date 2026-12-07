@@ -400,15 +400,23 @@ const TLA_CHECK_OWN: [&str; 2] = [
 
 /// The files of the tree the cases of both modules read: the judge script and the runner script, whose
 /// blob ids the recorded documents name and the cases compare with the tree's, the four base
-/// configurations that the generated configurations start from, and the checker's declaration of its
-/// cases.
-const TLA_CHECK_READS: [&str; 7] = [
+/// configurations, the eight models named by the definitions recording, and the checker's declaration
+/// of its cases.
+const TLA_CHECK_READS: [&str; 15] = [
     "scripts/judge-tlc.py",
     "tla/check.py",
     "tla/Device.cfg",
+    "tla/Device.tla",
+    "tla/DeviceMC.tla",
     "tla/Identity.cfg",
+    "tla/Identity.tla",
+    "tla/IdentityMC.tla",
     "tla/Lifecycle.cfg",
+    "tla/Lifecycle.tla",
+    "tla/LifecycleMC.tla",
     "tla/Recovery.cfg",
+    "tla/Recovery.tla",
+    "tla/RecoveryMC.tla",
     "verification/tlc/expected.json",
 ];
 
