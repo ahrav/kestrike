@@ -85,8 +85,6 @@ fn logged(log: &Path, lines: &str) -> String {
     }
 }
 
-/// The SIGHUP control shows that each recorder logs a signal it takes, so its unchanged log behind
-/// the three starts shows that no signal reached it.
 #[test]
 fn a_start_signals_no_process_outside_the_leader_s_group() {
     let scratch = Scratch::new();
@@ -143,12 +141,12 @@ fn a_start_signals_no_process_outside_the_leader_s_group() {
         assert!(
             recorder
                 .pinned()
-                .signal(libc::SIGHUP)
-                .expect("SIGHUP is sent")
+                .signal(libc::SIGUSR1)
+                .expect("SIGUSR1 is sent")
         );
         assert_eq!(
-            logged(log, "ready\nHUP\n"),
-            "ready\nHUP\n",
+            logged(log, "ready\nUSR1\n"),
+            "ready\nUSR1\n",
             "the control's signal"
         );
     }

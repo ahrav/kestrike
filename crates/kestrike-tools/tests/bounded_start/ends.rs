@@ -1,15 +1,12 @@
 //! The tests run stand-ins through the library while the test case holds the requester pipe.
 
-use std::ffi::OsString;
 use std::io::{self, Read, Write};
 use std::os::fd::AsFd;
 use std::process::{Command, Stdio};
-use std::thread;
 
-use kestrike_tools::bounded_start::{Ended, LINE, REFUSED, report, start};
-use kestrike_tools::process::Interrupt;
+use kestrike_tools::bounded_start::{Ended, LINE, REFUSED, report};
 
-use super::support::{Scratch, bounds, started};
+use super::support::{Isolated, Scratch, started};
 
 /// A stand-in that holds the FIFO its first argument names, with a descendant that holds it too, and
 /// stalls.
@@ -100,21 +97,17 @@ fn the_requester_s_close_or_byte_ends_a_stalled_tool_and_its_descendant() {
         let scratch = Scratch::new();
         let (mut holders, fifo) = scratch.holders("holders");
         let tool = scratch.stand_in("tool", STALLS);
-        let args = [OsString::from(&fifo)];
-        let (reader, writer) = io::pipe().expect("the requester's pipe is made");
-        let mut writer = Some(writer);
-        let interrupt = Interrupt::new();
-        let bounds = bounds(limit, 4096);
-        let ended = thread::scope(|scope| {
-            let start = scope.spawn(|| start(&tool, &args, &bounds, reader.as_fd(), &interrupt));
-            assert!(holders.started(), "the stand-in runs");
-            match (sends, writer.as_mut()) {
-                (Some(true), Some(writer)) => writer.write_all(b"x").expect("the byte is sent"),
-                (Some(false), _) => drop(writer.take()),
-                _ => {}
-            }
-            start.join().expect("the start returns")
-        });
+        let fifo = fifo.to_str().expect("a UTF-8 path");
+        let mut isolated = Isolated::new(&tool, &[fifo], limit, 4096, Stdio::piped());
+        let mut input = isolated.input();
+        assert!(holders.started(), "the stand-in runs");
+        match (sends, input.as_mut()) {
+            (Some(true), Some(input)) => input.write_all(b"x").expect("the byte is sent"),
+            (Some(false), _) => drop(input.take()),
+            _ => {}
+        }
+        let ended = isolated.ended();
+        drop(input);
         assert_eq!(ended, stopped(reason), "{sends:?}");
         assert!(holders.ended(), "the stand-in and its descendant are gone");
     }
@@ -127,7 +120,6 @@ fn a_requester_killed_by_its_id_ends_a_stalled_tool_and_its_descendant() {
     let scratch = Scratch::new();
     let (mut holders, fifo) = scratch.holders("holders");
     let tool = scratch.stand_in("tool", STALLS);
-    let args = [OsString::from(&fifo)];
     let (reader, writer) = io::pipe().expect("the requester's pipe is made");
     let mut requesting = {
         let mut command = Command::new("/bin/sleep");
@@ -138,15 +130,12 @@ fn a_requester_killed_by_its_id_ends_a_stalled_tool_and_its_descendant() {
             .stderr(Stdio::null());
         command.spawn().expect("the requesting process starts")
     };
-    let interrupt = Interrupt::new();
-    let bounds = bounds(60, 4096);
-    let ended = thread::scope(|scope| {
-        let start = scope.spawn(|| start(&tool, &args, &bounds, reader.as_fd(), &interrupt));
-        assert!(holders.started(), "the stand-in runs");
-        requesting.kill().expect("the requesting process is killed");
-        requesting.wait().expect("the requesting process is reaped");
-        start.join().expect("the start returns")
-    });
+    let fifo = fifo.to_str().expect("a UTF-8 path");
+    let isolated = Isolated::new(&tool, &[fifo], 60, 4096, Stdio::from(reader));
+    assert!(holders.started(), "the stand-in runs");
+    requesting.kill().expect("the requesting process is killed");
+    requesting.wait().expect("the requesting process is reaped");
+    let ended = isolated.ended();
     let reason = "the requester's end of standard input closed or sent a byte";
     assert_eq!(ended, stopped(reason));
     assert!(holders.ended(), "the stand-in and its descendant are gone");
@@ -243,13 +232,13 @@ fn a_tool_that_ends_by_itself_passes_its_exit_its_output_and_its_line_on() {
     }
 }
 
-/// The stand-in sends SIGTERM to its own id, which the session hook leaves at its default action.
+/// The stand-in sends SIGKILL to its own id, which no disposition it inherits can catch or ignore.
 #[test]
 fn a_tool_ended_by_a_signal_ends_the_start_with_exit_125() {
     let scratch = Scratch::new();
-    let tool = scratch.stand_in("tool", "printf out\nkill -TERM $$\n/bin/sleep 5\n");
+    let tool = scratch.stand_in("tool", "printf out\nkill -KILL $$\n/bin/sleep 5\n");
     let ended = started(&tool, &[], 30, 4096);
-    assert_eq!(ended, stopped("the tool was ended by signal 15"));
+    assert_eq!(ended, stopped("the tool was ended by signal 9"));
     assert_eq!(reported(ended).0, REFUSED);
 }
 

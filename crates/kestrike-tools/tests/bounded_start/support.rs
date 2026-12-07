@@ -5,11 +5,11 @@
 
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -17,6 +17,8 @@ use kestrike_tools::bounded_start::{Bounds, Ended, start};
 use kestrike_tools::json::Integer;
 use kestrike_tools::process::Interrupt;
 use kestrike_tools::temp_dir::make_temp_dir;
+
+use crate::restart::{Start, started_again};
 
 pub(super) const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 
@@ -134,21 +136,130 @@ pub(super) fn bounds(seconds: u64, bytes: u64) -> Bounds {
     Bounds::new(&Integer::from(seconds), &Integer::from(bytes)).expect("the bounds hold")
 }
 
-/// `started` runs [`start`] on `program` with `args` under a requester pipe whose write end this
-/// thread holds for the whole start, and with an interrupt record of its own.
+/// The variable that names the directory of a started role, which holds its request and its end.
+const PLACE: &str = "BOUNDED_START_PLACE";
+
+const ROLE: &str = "bounded_start::support::a_started_role_supervises_the_start_its_request_names";
+
+/// The supervisor runs [`start`] in a separate test process, so only the supervisor's descendants
+/// inherit the start's pipes.
+pub(super) struct Isolated {
+    child: Child,
+    start: Start,
+}
+
+impl Isolated {
+    /// `new` starts the role on `program` with `args` under `seconds` and `bytes`, with `input` as
+    /// the role's standard input, which [`start`] watches as the requester's descriptor.
+    pub(super) fn new(
+        program: &Path,
+        args: &[&str],
+        seconds: u64,
+        bytes: u64,
+        input: Stdio,
+    ) -> Self {
+        let mut command = Command::new(std::env::current_exe().expect("the test executable"));
+        command
+            .args(["--exact", ROLE, "--test-threads", "1"])
+            .stdin(input)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let start = Start::of(&mut command, PLACE);
+        let mut request = format!("{seconds}\n{bytes}\n{}\n", program.display());
+        for arg in args {
+            request.push_str(arg);
+            request.push('\n');
+        }
+        written(&start.place().join("request"), request.as_bytes());
+        let child = command.spawn().expect("the role starts");
+        Self { child, start }
+    }
+
+    pub(super) fn input(&mut self) -> Option<ChildStdin> {
+        self.child.stdin.take()
+    }
+
+    /// `ended` waits for the role through [`finished`] and reads the end it wrote.
+    pub(super) fn ended(self) -> Ended {
+        let ran = finished(self.child);
+        let shown = format!("{ran:?}");
+        assert!(ran.status.success(), "the role ran: {shown}");
+        let place = self.start.place();
+        let read = |name: &str| {
+            fs::read(place.join(name)).unwrap_or_else(|error| panic!("{name}: {error}: {shown}"))
+        };
+        let text = |name: &str| String::from_utf8(read(name)).expect("the role writes UTF-8");
+        let kind = text("kind");
+        match kind.split_once(' ') {
+            Some(("clean", code)) => Ended::Clean {
+                code: code.parse().expect("an exit code"),
+                stdout: read("stdout"),
+                stderr: read("stderr"),
+            },
+            _ if kind == "refused" => Ended::Refused(text("reason")),
+            _ if kind == "stopped" => Ended::Stopped(text("reason")),
+            _ => panic!("the role wrote the end {kind:?}"),
+        }
+    }
+}
+
+fn written(path: &Path, bytes: &[u8]) {
+    File::create_new(path)
+        .and_then(|mut file| file.write_all(bytes))
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+}
+
+/// `started` runs [`start`] in a role on `program` with `args` under a requester pipe whose write
+/// end this thread holds for the whole start.
 pub(super) fn started(program: &Path, args: &[&str], seconds: u64, bytes: u64) -> Ended {
-    let (reader, writer) = io::pipe().expect("the requester's pipe is made");
-    let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+    let mut isolated = Isolated::new(program, args, seconds, bytes, Stdio::piped());
+    let input = isolated.input();
+    let ended = isolated.ended();
+    drop(input);
+    ended
+}
+
+/// In a process started by [`Isolated::new`], the role reads its request, runs [`start`] with
+/// its own standard input as the requester's descriptor and writes the end; in every other process
+/// it returns at once.
+#[test]
+fn a_started_role_supervises_the_start_its_request_names() {
+    let Some(place) = started_again(PLACE) else {
+        return;
+    };
+    let request = fs::read_to_string(place.join("request")).expect("the request reads");
+    let mut lines = request.lines();
+    let mut number = || {
+        lines
+            .next()
+            .and_then(|line| line.parse().ok())
+            .expect("a number")
+    };
+    let (seconds, bytes) = (number(), number());
+    let program = PathBuf::from(lines.next().expect("a program"));
+    let args: Vec<OsString> = lines.map(OsString::from).collect();
     let interrupt = Interrupt::new();
+    let stdin = io::stdin();
     let ended = start(
-        program,
+        &program,
         &args,
         &bounds(seconds, bytes),
-        reader.as_fd(),
+        stdin.as_fd(),
         &interrupt,
     );
-    drop(writer);
-    ended
+    let (kind, reason, stdout, stderr) = match ended {
+        Ended::Clean {
+            code,
+            stdout,
+            stderr,
+        } => (format!("clean {code}"), String::new(), stdout, stderr),
+        Ended::Refused(reason) => ("refused".to_owned(), reason, Vec::new(), Vec::new()),
+        Ended::Stopped(reason) => ("stopped".to_owned(), reason, Vec::new(), Vec::new()),
+    };
+    written(&place.join("stdout"), &stdout);
+    written(&place.join("stderr"), &stderr);
+    written(&place.join("reason"), reason.as_bytes());
+    written(&place.join("kind"), kind.as_bytes());
 }
 
 #[derive(Debug)]
