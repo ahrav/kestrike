@@ -5,7 +5,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::super::case_tests::{array, fields as recorded_fields, object, text};
+use super::super::case_tests::{array, fields as recorded_fields, object, text, texts};
 use super::super::recorded_tests;
 use super::super::{Case, DISPATCH, InputTexts, forms};
 use crate::json::{Object, Value};
@@ -18,15 +18,13 @@ fn top() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-fn source() -> PathBuf {
+pub(in super::super) fn source() -> PathBuf {
     top().join("quint")
 }
 
 pub(in super::super) fn member(family: &str, document: &str, name: &str) -> Vec<Value> {
     let read = |path: &str| fs::read(top().join(path)).unwrap_or_else(|e| panic!("{path}: {e}"));
-    let pairs = recorded_tests::blobs(document)
-        .unwrap()
-        .expect("the recording names its blobs");
+    let pairs = recorded_tests::blobs(document).unwrap();
     let paths: Vec<&str> = pairs.iter().map(|(path, _)| path.as_str()).collect();
     assert_eq!(paths, ["quint/check.py", &format!("quint/{family}.qnt")]);
     for (path, id) in &pairs {
@@ -36,8 +34,10 @@ pub(in super::super) fn member(family: &str, document: &str, name: &str) -> Vec<
     recorded_tests::rows(document, &module, name).unwrap()
 }
 
-fn strings(value: &Value) -> Vec<String> {
-    array(value).iter().map(|v| text(v).to_owned()).collect()
+fn words(argv: Vec<std::ffi::OsString>) -> Vec<String> {
+    argv.into_iter()
+        .map(|word| word.into_string().expect("an argv of UTF-8 words"))
+        .collect()
 }
 
 fn get<'a>(row: &'a Object, key: &str) -> &'a Value {
@@ -66,7 +66,7 @@ fn same_texts(found: &InputTexts, row: &Object) {
     );
 }
 
-pub(in super::super) fn cases_follow(family: &str, document: &str, count: usize) {
+pub(in super::super) fn cases_follow(family: &str, document: &str, count: usize, bound: &str) {
     let rows = member(family, document, "cases");
     let generated: Vec<Case> = DISPATCH
         .cases(&source())
@@ -79,25 +79,35 @@ pub(in super::super) fn cases_follow(family: &str, document: &str, count: usize)
         let row = object(row);
         let declared = Case::try_from(recorded_fields(get(row, "fields"))).unwrap();
         assert_eq!(case, &declared);
+        let constants = DISPATCH.constants(case).unwrap();
+        let settings = case.fields().settings.entries();
+        let set = settings.iter().find(|(key, _)| key == "BOUND");
+        let wanted = set.map_or(bound, |(_, value)| value);
+        assert_eq!(
+            constants.entries(),
+            [("BOUND".to_owned(), wanted.to_owned())]
+        );
         same_texts(&DISPATCH.inputs(case, &source()).unwrap(), row);
         let quint = OsStr::new("quint");
         let argv = DISPATCH.command(case, quint, Path::new("/evidence"), Some(9999), None);
-        let argv: Vec<String> = argv
-            .unwrap()
-            .iter()
-            .map(|a| a.to_str().unwrap().into())
-            .collect();
-        assert_eq!(argv, strings(get(row, "argv")), "{}", case.fields().name);
+        assert_eq!(
+            words(argv.unwrap()),
+            texts(get(row, "argv")),
+            "{}",
+            case.fields().name
+        );
     }
 }
 
 pub(in super::super) fn refusals_follow(family: &str, document: &str) {
     let rows = member(family, document, "refusals");
-    assert_eq!(rows.len(), 13);
+    assert_eq!(rows.len(), 15);
     let model = format!("{family}.qnt");
     let missing = Scratch::new("family-missing-model");
     let undecoded = Scratch::new("family-undecoded-model");
     fs::write(undecoded.0.join(&model), [0xff]).unwrap();
+    let returns = Scratch::new("family-carriage-returns");
+    fs::write(returns.0.join(&model), "first\r\nsecond\rthird\n").unwrap();
     for row in &rows {
         let row = object(row);
         let mut fields = recorded_fields(get(row, "fields"));
@@ -108,10 +118,11 @@ pub(in super::super) fn refusals_follow(family: &str, document: &str) {
         let source = match difference {
             Some("missing model") => missing.0.clone(),
             Some("model not UTF-8") => undecoded.0.clone(),
+            Some("line ends") => returns.0.clone(),
             _ => source(),
         };
         match (text(get(row, "op")), difference) {
-            ("inputs", Some(_)) => {
+            ("inputs", Some("missing model" | "model not UTF-8")) => {
                 let refusal = DISPATCH.inputs(&case, &source).unwrap_err().to_string();
                 let cause = match result {
                     "FileNotFoundError" => "No such file or directory",
@@ -125,7 +136,7 @@ pub(in super::super) fn refusals_follow(family: &str, document: &str) {
                     "{refusal}"
                 );
             }
-            (op @ ("inputs" | "module inputs"), None) => {
+            (op @ ("inputs" | "module inputs"), None | Some("line ends")) => {
                 let found = if op == "inputs" {
                     DISPATCH.inputs(&case, &source)
                 } else {
@@ -149,12 +160,7 @@ pub(in super::super) fn refusals_follow(family: &str, document: &str) {
                         format!("stray: the {family} command names no invariant")
                     );
                 } else {
-                    let argv: Vec<String> = argv
-                        .unwrap()
-                        .iter()
-                        .map(|a| a.to_str().unwrap().into())
-                        .collect();
-                    assert_eq!(argv, strings(get(row, "argv")));
+                    assert_eq!(words(argv.unwrap()), texts(get(row, "argv")));
                 }
             }
             other => panic!("unexpected row {other:?}"),
@@ -166,6 +172,10 @@ pub(in super::super) fn witnesses_follow(family: &str, document: &str) {
     let rows = member(family, document, "witnesses");
     assert_eq!(rows.len(), 3);
     let any = forms::safety(family).unwrap();
+    assert_eq!(
+        DISPATCH.family_cases(&any, None).unwrap_err().to_string(),
+        format!("{family}: the cases need the witness model's text")
+    );
     for row in &rows {
         let row = object(row);
         let model = Some(text(get(row, "model")));
@@ -175,13 +185,13 @@ pub(in super::super) fn witnesses_follow(family: &str, document: &str) {
             .into_iter()
             .map(|case| case.fields().name.clone())
             .collect();
-        assert_eq!(names, strings(get(row, "names")));
+        assert_eq!(names, texts(get(row, "names")));
     }
 }
 
 #[test]
 fn the_extent_cases_texts_and_commands_are_the_recorded_rows() {
-    cases_follow("extent", DOCUMENT, 29);
+    cases_follow("extent", DOCUMENT, 29, "15");
 }
 
 #[test]

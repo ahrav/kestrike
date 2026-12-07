@@ -69,7 +69,7 @@ pub(crate) fn recipes() -> Vec<(&'static str, &'static [&'static str])> {
 }
 
 fn cases(model: Option<&str>) -> Result<Vec<Case>, Refusal> {
-    let mut cases = groups("pool", &witnesses(model.unwrap_or_default()), &RUNS)?;
+    let mut cases = groups("pool", &witnesses("pool", model)?, &RUNS)?;
     for (name, invariant, recipe, mutation) in MUTANTS {
         cases.push(mutant("pool", name, invariant, recipe, &[], mutation)?);
     }

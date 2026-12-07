@@ -30,13 +30,16 @@ const WITNESSES: [&str; 15] = [
 ];
 
 #[rustfmt::skip]
+const THREE_EXTENTS: &[&str] =
+    &["publish(0, 3, false)", "invalidate(0)", "visit", "certify", "visit", "visit", "visit", "visit"];
+#[rustfmt::skip]
+const RIGHT_HELD: &[&str] =
+    &["publish(0, 2, true)", "invalidate(0)", "certify", "visit", "read", "release", "visit", "visit"];
+
+#[rustfmt::skip]
 pub(crate) const RUNS: [Run; 2] = [
-    ("visit-run-three-extents",
-     &["publish(0, 3, false)", "invalidate(0)", "visit", "certify", "visit", "visit", "visit", "visit"],
-     "st.ev.res == \"Idle\" and st.ret.ver == 0 and st.charge == 0"),
-    ("visit-run-right-held",
-     &["publish(0, 2, true)", "invalidate(0)", "certify", "visit", "read", "release", "visit", "visit"],
-     "st.ev.res == \"Returned\" and st.charge == 0"),
+    ("visit-run-three-extents", THREE_EXTENTS, "st.ev.res == \"Idle\" and st.ret.ver == 0 and st.charge == 0"),
+    ("visit-run-right-held", RIGHT_HELD, "st.ev.res == \"Returned\" and st.charge == 0"),
 ];
 
 #[rustfmt::skip]
@@ -75,7 +78,7 @@ const DIRECT: &[&str] = &[
 
 #[rustfmt::skip]
 pub(crate) fn recipes() -> Vec<(&'static str, &'static [&'static str])> {
-    vec![("three_extents", RUNS[0].1), ("right_held", RUNS[1].1), ("beside", BESIDE), ("direct", DIRECT)]
+    vec![("three_extents", THREE_EXTENTS), ("right_held", RIGHT_HELD), ("beside", BESIDE), ("direct", DIRECT)]
 }
 
 fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {

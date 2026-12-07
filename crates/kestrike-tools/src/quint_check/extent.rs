@@ -94,9 +94,8 @@ pub(crate) fn recipes() -> Vec<(&'static str, &'static [&'static str])> {
         .collect()
 }
 
-/// When the model text is `Some`, `cases` generates one reach case per declared witness.
 fn cases(model: Option<&str>) -> Result<Vec<Case>, Refusal> {
-    let mut cases = groups("extent", &witnesses(model.unwrap_or_default()), &RUNS)?;
+    let mut cases = groups("extent", &witnesses("extent", model)?, &RUNS)?;
     for (name, invariant, recipe, mutation) in MUTANTS {
         cases.push(mutant("extent", name, invariant, recipe, &[], mutation)?);
     }
@@ -118,12 +117,13 @@ pub(super) fn bounded(
 static WITNESS: LazyLock<Regex> =
     LazyLock::new(|| classes::compiled(&format!(r"(?m)^  val (witness{}+) =", *python::WORD)));
 
-/// `witnesses` returns the witness names `model` declares, in text order.
-pub(super) fn witnesses(model: &str) -> Vec<&str> {
-    WITNESS
-        .captures_iter(model)
+pub(super) fn witnesses<'m>(family: &str, model: Option<&'m str>) -> Result<Vec<&'m str>, Refusal> {
+    let model = model
+        .ok_or_else(|| Refusal(format!("{family}: the cases need the witness model's text")))?;
+    let names = WITNESS.captures_iter(model);
+    Ok(names
         .map(|found| found.get(1).expect("the pattern holds one group").as_str())
-        .collect()
+        .collect())
 }
 
 /// `groups` returns the family's typecheck and `safety`, one reach case per witness in order, and the

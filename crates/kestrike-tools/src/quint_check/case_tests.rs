@@ -29,7 +29,7 @@ pub(super) fn text(v: &Value) -> &str {
     };
     t.to_str().unwrap()
 }
-fn texts(v: &Value) -> Vec<String> {
+pub(super) fn texts(v: &Value) -> Vec<String> {
     array(v).iter().map(|v| text(v).into()).collect()
 }
 fn pairs(v: &Value) -> Vec<(String, String)> {

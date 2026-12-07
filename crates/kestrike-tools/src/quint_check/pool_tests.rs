@@ -4,7 +4,7 @@ const DOCUMENT: &str = include_str!("pool_recorded.json");
 
 #[test]
 fn the_pool_cases_texts_and_commands_are_the_recorded_rows() {
-    cases_follow("pool", DOCUMENT, 42);
+    cases_follow("pool", DOCUMENT, 42, "11");
 }
 
 #[test]
