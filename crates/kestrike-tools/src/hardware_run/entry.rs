@@ -252,7 +252,7 @@ fn written(stream: &mut dyn Write, bytes: &[u8], code: u8) -> io::Result<u8> {
 /// Pass the words after `run`. Help returns 0 on `out`; usage faults return 2 on `err`.
 /// Artifact resolution requires a calling stack large enough for [`paths::DEPTH`] nested links.
 /// A resolver loop or nesting fault returns 1 on `err`. Other preparation errors attempt an `end`
-/// with status 2 before writing the refusal to `out`.
+/// with status 2. An encodable refusal then returns 2 on `out`; an unencodable one returns 1 on `err`.
 /// The manifest, role file and existing observer log must fit in memory. The caller trusts their
 /// directories and ignores `SIGXFSZ` for observer writes. The observer timeout bounds the lock wait.
 /// A successful preparation ends with a refusal before the run directory opens.

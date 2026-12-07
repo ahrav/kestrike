@@ -644,6 +644,10 @@ fn runtime_refusals_pin_the_stream_exit_and_end_event() {
                 assert!(p.log().is_none());
                 fs::remove_file(p.at("loop")).unwrap();
                 std::os::unix::fs::symlink("artifacts", p.at("loop")).unwrap();
+                let opts = given(&p.arguments(&args, true));
+                let ambient = Vec::new();
+                prepare(&opts, &Interrupt::new(), || &ambient)
+                    .expect("repair reaches the prepared role");
                 assert_eq!(p.call(&args).0, 2);
                 p.end("spdk-volume", "owner");
             }
