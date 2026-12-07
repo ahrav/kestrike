@@ -2011,7 +2011,7 @@ class VerifyReceipts(unittest.TestCase):
         stub.chmod(0o755)
         self.genmc_env = dict(os.environ, PATH=f"{stub.parent}:{os.environ['PATH']}", STUB_LDD_LIBLLVM=str(library))
         subprocess.run(
-            [sys.executable, str(ROOT / "scripts/judge-genmc.py"), "judge", "--profile", profile, "--toolchain", str(self.dir),
+            ["bash", str(ROOT / "scripts/tool.sh"), "judge-genmc", "judge", "--profile", profile, "--toolchain", str(self.dir),
              "--evidence", str(evidence), "--revision", REVISION],
             capture_output=True, text=True, check=False, env=self.genmc_env,
         )
@@ -3471,8 +3471,8 @@ class CheckerRejudge(unittest.TestCase):
                     evidence.mkdir()
                     target.write_text("kept\n")
                     (evidence / name).symlink_to(target)
-                    result = subprocess.run([sys.executable, str(ROOT / f"scripts/{script}.py"), "judge", "--evidence",
-                                             str(evidence), "--revision", "0" * 40, *flags.get(script, ())],
+                    launched = ("bash", str(ROOT / "scripts/tool.sh"), script) if script == "judge-genmc" else (sys.executable, str(ROOT / f"scripts/{script}.py"))
+                    result = subprocess.run([*launched, "judge", "--evidence", str(evidence), "--revision", "0" * 40, *flags.get(script, ())],
                                             capture_output=True, text=True, check=False)
                     self.assertNotEqual(result.returncode, 0, result.stderr)
                     self.assertRegex(result.stderr, "not a regular file|a symbolic link")

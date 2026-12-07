@@ -696,6 +696,30 @@ when the step's test selection or the nightly pin changes.
   comparison: the change records the new release or size in `COMPARED` and
   the declaration, runs both arms, and keeps the record only when `compare`
   accepts every compared harness.
+- The `genmc` lane's judge is the tool `judge-genmc`, which the lane starts
+  as `bash scripts/tool.sh judge-genmc <command>` with the options
+  `--profile`, `--toolchain`, `--evidence` and `--revision`, each with one
+  value. `options` prints the `options` of `verification/genmc/expected.json`
+  and `cases --profile PROFILE` the cases of the `pr` profile with those of
+  `PROFILE`, each once and sorted, one to a line; both exit 0.
+  `identity --toolchain PREFIX --evidence DIR` reads `PREFIX/identity.json`,
+  which `verification/genmc/provision.sh` writes, checks it against the
+  declaration and the installed files on the lane's host, makes `DIR` with
+  its parents, writes `identity.json` and `pins.txt` there, prints
+  `{"identity": "DIR/identity.json"}` and exits 0. `config --evidence DIR`
+  reads `DIR/cargo-config.json`, refuses an entry that shapes the build, and
+  exits 0 with nothing printed where it admits the file.
+  `judge --profile PROFILE --toolchain PREFIX --evidence DIR [--revision SHA]`
+  judges the profile's case runs in `DIR`, writes `report.json` and then
+  `receipt.json` there, prints the report as one line, writes
+  `judge-genmc: <reason>` on standard error where the report holds a reason,
+  and exits with the report's code: 0 credited, 1 outcome mismatch, 2 tool
+  failure, 3 incomplete. Without `--revision` the receipt names the
+  revision Git gives for `HEAD`. A usage fault exits 2 behind the usage
+  text; a refusal, a failed read or a missing key exits 2 with one line
+  `judge-genmc: <words>`; another error exits 1 with one such line; a
+  failed write of a standard stream exits 120; and the launcher's own
+  failures exit 127. `identity` and `judge` are served on Linux alone.
 - The ASan lane (`scripts/rust-lane.sh asan`) is advisory: the gate waits for
   it and accepts failure or cancellation, so a registration without the
   sanitized install at `/opt/spdk-v25.05.1-asan` leaves the gate to the other

@@ -1602,12 +1602,12 @@ genmc() {
     | sha256sum | cut -c1-16)
   prefix="$HOME/.cache/kestrike-genmc/$key"
   [ -f "$prefix/identity.json" ] || step provision deadline 40m bash verification/genmc/provision.sh "$prefix"
-  step identity python3 scripts/judge-genmc.py identity --toolchain "$prefix" --evidence "$EVIDENCE"
+  step identity bash scripts/tool.sh judge-genmc identity --toolchain "$prefix" --evidence "$EVIDENCE"
   std=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["genmc_std"]["path"])' "$EVIDENCE/identity.json")
   toolchain=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["rustc"]["toolchain"])' "$EVIDENCE/identity.json")
   ln -sfn "$std" "$package/genmc-std"
-  mapfile -t options < <(python3 scripts/judge-genmc.py options)
-  mapfile -t cases < <(python3 scripts/judge-genmc.py cases --profile "$profile")
+  mapfile -t options < <(bash scripts/tool.sh judge-genmc options)
+  mapfile -t cases < <(bash scripts/tool.sh judge-genmc cases --profile "$profile")
   [ "${#cases[@]}" -gt 0 ] || fail "the $profile profile names no GenMC case"
   for case in "$@"; do
     member=0
@@ -1638,7 +1638,7 @@ genmc() {
     | { grep -vxF -e "RUSTC=$RUSTC" -e RUSTC_WRAPPER= -e RUSTC_WORKSPACE_WRAPPER= || true; } | cut -d= -f1 | sort | tr '\n' ' ')
   [ -z "$survived" ] || fail "ambient compiler, flag, target or profile overrides survived clearing: $survived"
   (cd "$package/kernels" && cargo -Zunstable-options config get --format json) > "$EVIDENCE/cargo-config.json"
-  step config python3 scripts/judge-genmc.py config --evidence "$EVIDENCE"
+  step config bash scripts/tool.sh judge-genmc config --evidence "$EVIDENCE"
   # Every case output goes, a wider profile's included, so the judge sees
   # this profile's runs alone.
   rm -f "$EVIDENCE"/genmc-*
@@ -1664,7 +1664,7 @@ genmc() {
   [ "$#" -eq 0 ] || return 0
   lock_check
   code=0
-  python3 scripts/judge-genmc.py judge --profile "$profile" --toolchain "$prefix" --evidence "$EVIDENCE" > /dev/null || code=$?
+  bash scripts/tool.sh judge-genmc judge --profile "$profile" --toolchain "$prefix" --evidence "$EVIDENCE" > /dev/null || code=$?
   printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
   [ "$code" -eq 0 ] || fail "the GenMC judgment refused: $(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["reason"])' "$EVIDENCE/report.json")"
 }

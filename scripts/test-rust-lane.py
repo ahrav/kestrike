@@ -3169,9 +3169,9 @@ class LaneCancellation(unittest.TestCase):
             "binary": {"path": str(binary), "sha256": digest(binary)}, "genmc_std": {"path": str(std), "tree": tree},
             "libllvm": {"path": str(library), "sha256": digest(library)},
         }))
-        self.env["HOME"] = str(home)
-        self.env["GENMC_PROFILE"] = "pr"
-        self.env["STUB_LDD_LIBLLVM"] = str(library)
+        self.env.update(HOME=str(home), GENMC_PROFILE="pr", STUB_LDD_LIBLLVM=str(library),
+                        RUSTUP_HOME=os.environ.get("RUSTUP_HOME", str(Path.home() / ".rustup")), CARGO_HOME=os.environ.get("CARGO_HOME", str(Path.home() / ".cargo")))
+        subprocess.run(["bash", "scripts/tool.sh", "judge-genmc", "options"], cwd=ROOT, env=self.env, capture_output=True, check=True)
         self.rustc = rustc
         return expected, binary, digest
 
@@ -5642,7 +5642,7 @@ class LaneCancellation(unittest.TestCase):
         with self.genmc_std_link():
             subprocess.run(["bash", "scripts/rust-lane.sh", "genmc", "pr"], cwd=ROOT, env=dict(env, EVIDENCE=str(full)), capture_output=True,
                            text=True, timeout=120, check=False)
-        profile = subprocess.run([sys.executable, "scripts/judge-genmc.py", "cases", "--profile", "pr"], cwd=ROOT, capture_output=True,
+        profile = subprocess.run(["bash", "scripts/tool.sh", "judge-genmc", "cases", "--profile", "pr"], cwd=ROOT, capture_output=True,
                                  text=True, check=True).stdout.split()
         self.assertEqual(sorted(path.name.removesuffix(".argv").removeprefix("genmc-") for path in full.glob("genmc-*.argv")), sorted(profile))
         self.assertTrue((full / "receipt.json").is_file(), "a full-profile run writes its receipt")
