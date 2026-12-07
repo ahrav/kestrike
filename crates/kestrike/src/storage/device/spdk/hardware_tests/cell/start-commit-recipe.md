@@ -706,8 +706,9 @@ unset -n "${@:5}"
 unset -v "${@:5}"
 test -z "$(declare -p "${@:5}" 2>/dev/null)" || { echo "a calling scope declares a name this block sets" >&2; false; }
 kind="$1" trees="$2" into="$3" receipt="$4"
-test -n "$kind"; test -n "$trees"; test -n "$into"; test -n "$receipt"
-[[ "$trees" =~ ^[0-9a-f]{40}([0-9a-f]{24})?-[0-9a-f]{40}([0-9a-f]{24})?$ ]] || { echo "trees is not two object ids joined by -" >&2; false; }
+test -n "$kind"; test -n "$into"; test -n "$receipt"
+[[ "$trees" =~ ^[0123456789abcdef]{40}([0123456789abcdef]{24})?-[0123456789abcdef]{40}([0123456789abcdef]{24})?$ ]] || {
+  echo "trees is not two object ids joined by -" >&2; false; }
 case "$into" in /*) ;; *) into="./$into" ;; esac
 test ! -L "$into"
 into="$(cd -P -- "$into" && pwd -P && echo x)"; into="${into%$'\n'x}"
@@ -730,7 +731,7 @@ rows="$(head -c 4096 -- "$kind/$pair" | tr '\0' '\001' && printf x)"
 test "$(printf '%s' "$rows" | wc -c)" -le 4096 || { printf '%s reaches the bound of 4096 bytes\n' "$kind/$pair" >&2; false; }
 case "$rows" in *$'\001'*) printf '%s holds a NUL or a byte of value 1\n' "$kind/$pair" >&2; false ;; esac
 rows="$(printf '%s' "${rows%x}")"
-test "$(sed -e 's/^[0-9a-f]\{64\}  //' <<<"$rows")" = "$measure"$'\n'"$binder"
+test "$(sed -e 's/^[0123456789abcdef]\{64\}  //' <<<"$rows")" = "$measure"$'\n'"$binder"
 given="$(head -c 4096 -- "$receipt" | tr '\0' '\001' && printf x)"
 test "$given" = "trees $trees"$'\n'"$rows"$'\n'"${rows%% *}  codegen-units=1"$'\n'x || {
   printf '%s is not the receipt of %s\n' "$receipt" "$kind/$pair" >&2; false; }
@@ -776,7 +777,9 @@ rename left from another build ends there, and a pair that stands with no count 
 print fails it removes both copies and ends; it ignores SIGPIPE and SIGXFSZ from its first line, so a print
 to a pipe whose reader has gone, or to a file past a file-size limit, is such a failure. It takes `trees`
 as two object ids, each of 40 or 64 lowercase hexadecimal digits, joined by `-`, and ends with a message,
-ahead of any name it makes from the value, where `trees` has another form. A relative `into` names a
+ahead of any name it makes from the value, where `trees` has another form, the empty value included. Its
+pattern, and the pattern that takes a digest off a row of the pair file, spell the sixteen digits out, so
+they admit the same characters under every locale. A relative `into` names a
 directory under the block's working directory: the block puts `./` ahead of it, so `cd` searches no `CDPATH`.
 It ends where that name is a symbolic link, and then resolves it once, with `cd -P` and `pwd -P`, to its
 physical path. Its checks, its copy, its `cd` for the digests and its cleanup name that one path, so a value

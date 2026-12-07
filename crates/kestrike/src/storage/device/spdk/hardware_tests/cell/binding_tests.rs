@@ -2269,8 +2269,9 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         r#"unset -v "${@:5}""#,
         r#"test -z "$(declare -p "${@:5}" 2>/dev/null)" || { echo "a calling scope declares a name this block sets" >&2; false; }"#,
         r#"kind="$1" trees="$2" into="$3" receipt="$4""#,
-        r#"test -n "$kind"; test -n "$trees"; test -n "$into"; test -n "$receipt""#,
-        r#"[[ "$trees" =~ ^[0-9a-f]{40}([0-9a-f]{24})?-[0-9a-f]{40}([0-9a-f]{24})?$ ]] || { echo "trees is not two object ids joined by -" >&2; false; }"#,
+        r#"test -n "$kind"; test -n "$into"; test -n "$receipt""#,
+        r#"[[ "$trees" =~ ^[0123456789abcdef]{40}([0123456789abcdef]{24})?-[0123456789abcdef]{40}([0123456789abcdef]{24})?$ ]] || {"#,
+        r#"  echo "trees is not two object ids joined by -" >&2; false; }"#,
         r#"case "$into" in /*) ;; *) into="./$into" ;; esac"#,
         r#"test ! -L "$into""#,
         "into=\"$(cd -P -- \"$into\" && pwd -P && echo x)\"; into=\"${into%$'\\n'x}\"",
@@ -2293,7 +2294,7 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         r#"test "$(printf '%s' "$rows" | wc -c)" -le 4096 || { printf '%s reaches the bound of 4096 bytes\n' "$kind/$pair" >&2; false; }"#,
         r#"case "$rows" in *$'\001'*) printf '%s holds a NUL or a byte of value 1\n' "$kind/$pair" >&2; false ;; esac"#,
         r#"rows="$(printf '%s' "${rows%x}")""#,
-        "test \"$(sed -e 's/^[0-9a-f]\\{64\\}  //' <<<\"$rows\")\" = \"$measure\"$'\\n'\"$binder\"",
+        "test \"$(sed -e 's/^[0123456789abcdef]\\{64\\}  //' <<<\"$rows\")\" = \"$measure\"$'\\n'\"$binder\"",
         r#"given="$(head -c 4096 -- "$receipt" | tr '\0' '\001' && printf x)""#,
         "test \"$given\" = \"trees $trees\"$'\\n'\"$rows\"$'\\n'\"${rows%% *}  codegen-units=1\"$'\\n'x || {",
         r#"  printf '%s is not the receipt of %s\n' "$receipt" "$kind/$pair" >&2; false; }"#,
@@ -3547,11 +3548,8 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     let _ = std::fs::remove_dir_all(&into);
     std::fs::create_dir(&into).unwrap();
     let filled = dir.join("filled");
-    let set = set
-        .map(|pair| pair)
-        .into_iter()
-        .chain([("OUT", filled.as_os_str())]);
-    let set: Vec<(&str, &std::ffi::OsStr)> = set.collect();
+    let mut set = set.to_vec();
+    set.push(("OUT", filled.as_os_str()));
     let limited =
         "ulimit -f 1\nhead -c 1024 /dev/zero > \"$OUT\"\nbash -c \"$READER\" >> \"$OUT\"\n";
     let (ended, output) = ran(&renames, limited, &set);
@@ -3992,6 +3990,24 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         let (code, output) = ran(&renames, &[reader(), "\n"].concat(), &set);
         let found = (code, held_by(&into), output.as_str());
         assert_eq!(found, (Some(1), Vec::new(), malformed), "{row}");
+    }
+    let listed = ran(dir, "locale -a\n", &[]).1;
+    let ranged = ["en_US.utf8", "en_GB.utf8", "de_DE.utf8", "fr_FR.utf8"];
+    let other = (ranged.into_iter()).find(|name| listed.lines().any(|line| line == *name));
+    if let Some(locale) = other {
+        let _ = std::fs::remove_dir_all(&into);
+        std::fs::create_dir(&into).unwrap();
+        let accented = format!("\u{e9}{}", &TREES[1..]);
+        let mut set = set.to_vec();
+        set.retain(|(name, _)| *name != "trees");
+        set.extend([("trees", os(&accented)), ("LC_ALL", os(locale))]);
+        let (code, output) = ran(&renames, &[reader(), "\n"].concat(), &set);
+        let found = (code, held_by(&into), output.as_str());
+        assert_eq!(
+            found,
+            (Some(1), Vec::new(), malformed),
+            "an accented letter in place of a digit, under the locale {locale}"
+        );
     }
     for unset in ["kind", "trees", "into", "receipt"] {
         let _ = std::fs::remove_dir_all(&into);
