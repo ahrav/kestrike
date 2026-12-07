@@ -4,6 +4,8 @@ use std::os::unix::fs::PermissionsExt;
 
 use kestrike_tools::json::{self, Value};
 
+use super::case_support::{held, verdict};
+use crate::fis_support::episode::multi_attach;
 use crate::fis_support::process::{Fixture, Ran, Run, volume};
 use crate::fis_support::role_aws::{object, string};
 use crate::fis_support::{VOLUME, value};
@@ -28,18 +30,6 @@ fn rejected(fixture: &Fixture, ran: &Ran, part: &str) {
         Vec::<String>::new(),
         "nothing was described or injected"
     );
-}
-
-fn verdict(ran: &Ran) -> (Option<i32>, String) {
-    let verdict = match ran.get("verdict") {
-        Some(Value::String(text)) => text.to_string(),
-        other => format!("{other:?}"),
-    };
-    (ran.code, verdict)
-}
-
-fn held() -> (Option<i32>, String) {
-    (Some(0), "HELD".to_owned())
 }
 
 fn profiles_with(change: impl FnOnce(&mut Value)) -> Value {
@@ -715,18 +705,11 @@ fn a_manifest_profile_with_an_unknown_attachment_mode_is_rejected_before_any_cal
     assert!(ran.out().contains("attachment"), "{}", ran.out());
 }
 
-fn multi_attach() -> Value {
-    volume(&[
-        ("VolumeType", string("io2")),
-        ("MultiAttachEnabled", Value::Bool(true)),
-    ])
-}
-
 #[ignore = "a process case of the FIS controller: it starts the controller and its stand-ins as processes under time limits a loaded gate runner can exceed, so the job fis-controller runs it on the schedule and on dispatch, with --ignored"]
 #[test]
 fn a_multi_attach_contract_declares_one_instance_and_a_campaign_serves_one_mode() {
     let mut fixture = Fixture::new("multi-attach");
-    fixture.plan(Some(volumes(vec![multi_attach()])), None);
+    fixture.plan(Some(volumes(vec![multi_attach(&[])])), None);
     let declared: [Vec<Value>; 2] = [Vec::new(), vec![string("i-1"), string("i-2")]];
     for instances in declared {
         set_operator(

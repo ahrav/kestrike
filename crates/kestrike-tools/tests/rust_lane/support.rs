@@ -125,3 +125,11 @@ fn led_by_refuses_a_directory_whose_name_holds_a_colon() {
     let refused = std::panic::catch_unwind(|| led_by(Path::new("/scratch:bin")));
     assert!(refused.is_err());
 }
+
+#[test]
+fn scanned_refuses_an_empty_marker_and_lists_no_process_for_an_unused_one() {
+    let empty = scanned("").expect_err("an empty marker is refused");
+    assert_eq!(empty.kind(), std::io::ErrorKind::InvalidInput);
+    let lane = Lane::new();
+    assert_eq!(scanned(lane.marker()).expect("/proc lists"), Vec::new());
+}

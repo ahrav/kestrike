@@ -4,7 +4,8 @@
 //! it to `bash` with a script, its words and a starting directory. [`Lane::run`] starts the
 //! command as the leader of a process group of its own and sends that group `SIGKILL` past
 //! [`LIMIT`] from a clock reading taken before the start; [`Lane::start`] returns it running, and
-//! the limit a case passes to its `wait` counts from that call.
+//! the stop path of the lock cases passes its `wait` what remains of [`LIMIT`] from a reading
+//! taken before the lane's start.
 //!
 //! The lane's environment is the test process's own, with `PATH` led by `bin/`, the twelve pins,
 //! `EVIDENCE`, `GITHUB_STEP_SUMMARY` and `STUB_PIDS` inside the scratch directory, a
@@ -34,7 +35,8 @@ use crate::process_support::{Pinned, Stat};
 use crate::restart::{bounded, executable};
 use crate::scratch_support::scratch_root;
 
-/// [`Lane::run`] and the stop path of the lock cases measure this timeout on the monotonic clock.
+/// [`Lane::run`] and the stop path of the lock cases measure this timeout on the monotonic clock,
+/// each from a reading taken before the lane's start.
 pub(crate) const LIMIT: Duration = Duration::from_secs(60);
 
 /// The longest wait of [`Lane`]'s drop for the processes of its marker to end, on the monotonic
@@ -280,7 +282,7 @@ impl Drop for Lane {
 
 /// `scanned` scans `/proc` once and returns the id of each process whose `environ` holds the entry
 /// `RUNNER_TRACKING_ID=<marker>` and whose `stat` state is no `Z`. `scanned` skips processes with
-/// unreadable `environ` or `stat` records.
+/// unreadable `environ`, `stat` or `cmdline` records.
 ///
 /// # Errors
 ///
@@ -314,7 +316,7 @@ pub(crate) fn scanned(marker: &str) -> io::Result<Vec<libc::pid_t>> {
         let Ok(Some(stat)) = Stat::read(pid) else {
             continue;
         };
-        if stat.state == b'Z' {
+        if stat.state == b'Z' || fs::read(entry.path().join("cmdline")).is_err() {
             continue;
         }
         found.push(pid);

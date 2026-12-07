@@ -4,7 +4,12 @@
 //! directory: it opens a file there that has no name (`O_TMPFILE`, mode 0644), writes every byte, syncs
 //! the file, links it to the name, then syncs the file and directory. A failure or process kill before
 //! the link leaves the destination unchanged; an entry already at the name fails the link and keeps
-//! its bytes. If a sync fails after the link, the function tries to remove the name. If removal
+//! its bytes. When the link returns an error, `publish` compares the entry at the name with the
+//! device and inode numbers of the unnamed file, which it holds open: the unnamed file at the name is
+//! a link that was made, and the write goes on to the syncs; an absent name or another file, beside
+//! a link count of 0 on the unnamed file, ends the write as a failed link; a read that fails, or a
+//! link count above 0 beside such a name, ends it as a mark that may stand. If a sync fails
+//! after the link, the function tries to remove the name. If removal
 //! succeeds, the function syncs the directory. The result says whether that sync returned success,
 //! returned an error, or the removal failed with the mark standing.
 
@@ -13,6 +18,7 @@ use std::io;
 use std::path::Path;
 
 use super::files::{Files, Links, proc_path};
+use crate::gameday::{Standing, link_outcome};
 use crate::plants::files::strerror;
 use crate::text::Text;
 
@@ -35,10 +41,18 @@ pub enum Step {
 #[derive(Debug)]
 pub enum Unwritten {
     /// A failure through the link step leaves the destination unchanged: an absent name stays absent,
-    /// and an existing entry keeps its bytes.
+    /// and an existing entry keeps its bytes. For [`Step::Link`], [`link_outcome`] read the name
+    /// as absent or as another file than the one this write made, and the unnamed file's link
+    /// count as 0.
     Failed { step: Step, error: io::Error },
     /// A write returned `0` before the link, leaving the destination unchanged.
     Stalled,
+    /// The link returned `error`, and [`link_outcome`] returned `look`: a failed read of the unnamed
+    /// file's numbers, of the name or of the link count, or a link count above 0 beside a name that
+    /// reads absent or as another file. The name holds the mark whole or is as the write found it.
+    /// `publish` ends at that read, ahead of the file's second sync and the directory's sync, so
+    /// the durability of an entry the link made is unknown.
+    MayStand { error: io::Error, look: io::Error },
     /// After a post-link sync fails with `error`, `publish` removes the name and successfully syncs
     /// the directory. If the directory sync returned `error`, `publish` syncs the same descriptor after
     /// removal.
@@ -58,7 +72,8 @@ pub enum Unwritten {
 }
 
 impl Unwritten {
-    /// Whether the mark was linked to its name before the failure.
+    /// Whether the link's return or the look behind its error showed the mark linked to its name
+    /// before the failure. [`Unwritten::MayStand`] gives `false`.
     pub fn linked(&self) -> bool {
         matches!(
             self,
@@ -66,13 +81,16 @@ impl Unwritten {
         )
     }
 
-    /// Whether the mark stands at its name.
+    /// Whether the write's own steps show the mark standing at its name. [`Unwritten::MayStand`]
+    /// gives `false`.
     pub fn stands(&self) -> bool {
         matches!(self, Self::Stands { .. })
     }
 
     /// The sentence that names this failure of the mark at `path`: the system's text of the error for
-    /// a failed step, and for a failure after the link what stands and whether a crash may change it.
+    /// a failed step, for a link of unknown outcome that the mark may stand, with the link's error
+    /// and the reading that left it unknown, and for a failure after the link what stands and
+    /// whether a crash may change it.
     pub fn sentence(&self, path: &Path) -> Text {
         let mut sentence = Text::new();
         let shown = Text::from_os(path.as_os_str());
@@ -82,6 +100,15 @@ impl Unwritten {
                 sentence.push_str("a write of ");
                 sentence.push_text(&Text::from_os(path.file_name().unwrap_or(path.as_os_str())));
                 sentence.push_str(" made no progress");
+            }
+            Self::MayStand { error, look } => {
+                sentence.push_text(&shown);
+                sentence.push_str(&format!(
+                    " may stand: the link to its name failed ({}) and its name cannot be compared \
+                     with the file this write made ({}), so the link's outcome is not known",
+                    strerror(error),
+                    strerror(look)
+                ));
             }
             Self::Removed { error } => {
                 sentence.push_text(&shown);
@@ -115,7 +142,15 @@ impl Unwritten {
 ///
 /// # Errors
 ///
-/// [`Unwritten`] names the step that failed and what this write left at the name.
+/// [`Unwritten`] reports what `publish` could establish about the destination. After a link
+/// error the result rests on [`link_outcome`] with the unnamed file, whose link count is 0 until a
+/// link names it. On a local file system the unnamed file's device
+/// and inode numbers name that file alone while `publish` holds it open, so the unnamed file at the
+/// name is a link that was made, and an absent name or another file beside a link count of 0 is
+/// [`Unwritten::Failed`] with the link's error. A file system that folds inode numbers or serves a
+/// cached name can give the look another answer. A failed read of the unnamed file's numbers, of
+/// the name or of the link count, and a link count above 0 beside a name that reads absent or as
+/// another file, is [`Unwritten::MayStand`].
 pub fn publish(
     files: &impl Files,
     directory: &Path,
@@ -151,9 +186,15 @@ pub fn publish(
         rest = rest.get(written..).unwrap_or_default();
     }
     files.fsync(&unnamed).map_err(failed(Step::Sync))?;
-    files
-        .link(&unnamed, &held, name)
-        .map_err(failed(Step::Link))?;
+    if let Err(error) = files.link(&unnamed, &held, name) {
+        // `link` can create the entry and still return an error. `unnamed` stays open through the
+        // look, so the file system keeps its inode number allocated to the file this write made.
+        match link_outcome(files, &held, &unnamed, files.file_id(&unnamed), name, None) {
+            Ok(Standing::Linked) => {}
+            Ok(Standing::Absent | Standing::Other) => return Err(failed(Step::Link)(error)),
+            Err(look) => return Err(Unwritten::MayStand { error, look }),
+        }
+    }
     if let Err(error) = files
         .fsync(&unnamed)
         .and_then(|()| files.fsync_directory(&held))

@@ -3743,17 +3743,33 @@ impl Entries for Named<'_> {
 
 /// The walk's links can lead to a recorded mount's path of the kernel's path limit or more, which the
 /// kernel refuses as one name: the control is a status read of that path. The mount's id is then read
-/// name by name from `/`, and equals the id read through the directory's own descriptor.
+/// name by name from `/`, and equals the id read through the directory's own descriptor. The file
+/// `leaf` stands in the deepest directory alone, so a read that passed over a name above it fails,
+/// as does one that asks for a directory at the last name. A name that no entry has ends the read
+/// with `ENOENT`, which a read that stopped at the directory would answer with its mount. A long
+/// spelling of `/proc` through `..` ends on another mount than the name before it, where the host
+/// gives the two different ids.
 #[cfg(target_os = "linux")]
 #[test]
 fn the_mount_of_a_path_at_the_kernel_s_path_limit_is_read_name_by_name() {
     use std::os::fd::{AsFd, AsRawFd};
 
     let scratch = crate::paths::tests::Scratch::new("long-mount-path");
-    let name = "d".repeat(200);
-    let entry = std::ffi::CString::new(name.as_str()).expect("the name holds no NUL");
     let mut path = scratch.0.clone();
     let mut held = std::fs::File::open(&scratch.0).expect("the directory opens");
+    // SAFETY: all-zero bytes are a valid `statvfs`, a local that `fstatvfs` fills for the
+    // descriptor `held` keeps open.
+    let limit = unsafe {
+        let mut found: libc::statvfs = std::mem::zeroed();
+        (libc::fstatvfs(held.as_raw_fd(), &raw mut found) == 0).then_some(found.f_namemax)
+    };
+    let shorter = limit.and_then(|limit| usize::try_from(limit).ok());
+    let name = "d".repeat(
+        shorter
+            .filter(|limit| (1..200).contains(limit))
+            .unwrap_or(200),
+    );
+    let entry = std::ffi::CString::new(name.as_str()).expect("the name holds no NUL");
     while path.as_os_str().len() < super::PATH_LIMIT + 200 {
         // SAFETY: `entry` is a NUL-terminated name that outlives the call, and `held` is open.
         assert_eq!(
@@ -3764,10 +3780,9 @@ fn the_mount_of_a_path_at_the_kernel_s_path_limit_is_read_name_by_name() {
         held = std::fs::File::from(below.expect("the directory opens"));
         path.push(&name);
     }
-    let Some(through) = super::mount_id(held.as_fd()).expect("the mount reads") else {
-        eprintln!("skipped: this kernel reports no mount id, so no mount's path is read again");
-        return;
-    };
+    let through = super::mount_id(held.as_fd()).expect("the mount reads");
+    let leaf = format!("/proc/self/fd/{}/leaf", held.as_raw_fd());
+    std::fs::File::create_new(leaf).expect("the file is made in the deepest directory");
     assert_eq!(
         std::fs::symlink_metadata(&path)
             .err()
@@ -3775,11 +3790,36 @@ fn the_mount_of_a_path_at_the_kernel_s_path_limit_is_read_name_by_name() {
         Some(libc::ENAMETOOLONG),
         "the kernel refuses the path as one name"
     );
-    assert_eq!(Kernel.mount_at(&path).ok(), Some(Some(through)));
+    let read = |path: &std::path::Path| {
+        let found = Kernel.mount_at(path);
+        found.map_err(|error| error.raw_os_error())
+    };
+    assert_eq!(read(&path), Ok(through));
     assert_eq!(
-        Kernel.mount_at(&scratch.0).ok(),
-        Some(mount_of(&scratch.0)),
+        read(&path.join("leaf")),
+        Ok(through),
+        "the read opens every name, the last one as the file it is"
+    );
+    assert_eq!(
+        read(&path.join("absent")),
+        Err(Some(libc::ENOENT)),
+        "the read opens the path's last name"
+    );
+    assert_eq!(
+        read(&scratch.0),
+        Ok(mount_of(&scratch.0)),
         "a path below the limit is read as one name"
+    );
+    let spelled = format!("/{}proc", "proc/../".repeat(super::PATH_LIMIT / 8 + 1));
+    let [last, above] = ["/proc", "/"].map(|entry| mount_of(std::path::Path::new(entry)));
+    if last == above {
+        eprintln!("skipped: /proc and / report one mount id, so no last name stands on its own");
+        return;
+    }
+    assert_eq!(
+        read(std::path::Path::new(&spelled)),
+        Ok(last),
+        "the id is that of the last name's own mount"
     );
 }
 

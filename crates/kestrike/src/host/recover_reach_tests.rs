@@ -104,33 +104,40 @@ fn local_for(role: Role, store: &Shared, log: &fresh_tests::Log) -> fresh_tests:
 
 pub(crate) fn recovered<'a>(
     store: &Shared,
-    (device, stated): (&Media, bool),
+    device: (&Media, bool),
     arena: &'a BufferArena<TestPlatform>,
 ) -> (Recovery<'a, TestPlatform, SimDisk>, SimControl) {
-    let holder: Holder = *inputs().holder();
-    let (role, _, record) = survey(&mut client(store), shard(), &holder).unwrap();
+    let log = fresh_tests::Log::default();
+    recovered_as(
+        store,
+        device,
+        arena,
+        (&inputs(), |role| local_for(role, store, &log)),
+    )
+}
+
+pub(crate) fn recovered_as<'a, R>(
+    store: &Shared,
+    (device, stated): (&Media, bool),
+    arena: &'a BufferArena<TestPlatform>,
+    (inputs, local): (&super::Inputs, impl FnOnce(Role) -> R),
+) -> (Recovery<'a, TestPlatform, SimDisk>, SimControl)
+where
+    R: crate::failover::single_reach::HoldSource + crate::failover::single_reach::HoldRecords,
+{
+    let (role, _, record) = survey(&mut client(store), shard(), inputs.holder()).unwrap();
     let own = role_pair(role, store);
     let (disk, control) = disk_over(device, stated.then_some(record.reach), own);
     let connect = super::fencer::Admitted(move |_| Ok((disk, own, compared())));
-    let recovery = recovered_through(store, (role, record), connect, arena);
+    let mut local = local(role);
+    let recovery = recovered_over(store, (role, record), (inputs, &mut local), connect, arena);
     (recovery, control)
-}
-
-fn recovered_through<'a, C: super::fencer::Connect<SimDisk>>(
-    store: &Shared,
-    (role, record): (Role, ShardRecord),
-    connect: C,
-    arena: &'a BufferArena<TestPlatform>,
-) -> Recovery<'a, TestPlatform, SimDisk> {
-    let log = fresh_tests::Log::default();
-    let mut local = local_for(role, store, &log);
-    recovered_over(store, (role, record), &mut local, connect, arena)
 }
 
 fn recovered_over<'a, C, R>(
     store: &Shared,
     (role, record): (Role, ShardRecord),
-    local: &mut R,
+    (inputs, local): (&super::Inputs, &mut R),
     connect: C,
     arena: &'a BufferArena<TestPlatform>,
 ) -> Recovery<'a, TestPlatform, SimDisk>
@@ -149,7 +156,7 @@ where
     recover(
         &gate,
         (role, Reached::of(&record, execution_bytes())),
-        (&inputs(), &[]),
+        (inputs, &[]),
         Sources {
             client: &mut client(store),
             local,
@@ -310,7 +317,7 @@ fn restart_recovery_under_the_carried_hold(reach: crate::failover::records::Reac
             reached.set(true);
             Ok((disk, own, compared()))
         });
-        let recovery = recovered_over(&store, (role, record), local, connect, &arena);
+        let recovery = recovered_over(&store, (role, record), (&inputs(), local), connect, &arena);
         (role, recovery, control, connected)
     };
 
