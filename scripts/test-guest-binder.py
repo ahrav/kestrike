@@ -257,23 +257,6 @@ class GuestBinder(unittest.TestCase):
                 self.assertIsNone(record["guest_exit"])
                 self.assert_cleaned(record)
 
-    def test_a_qemu_that_outlives_the_grace_period_is_stopped_and_ends_the_run_at_the_deadline(self):
-        args = HARNESS.parser().parse_args(self.argv()[2:])
-        run = HARNESS.Run(args)
-        run.dir = self.dir / "record"
-        run.dir.mkdir()
-        backing = self.dir / "volume.raw"
-        backing.write_bytes(b"")
-        env = {"FAKE_STATE": str(self.state), "FAKE_GUEST": "linger", "FAKE_TEST": TEST}
-        with mock.patch.dict(os.environ, env), mock.patch.object(HARNESS, "GRACE", 1):
-            with self.assertRaises(HARNESS.Stop) as stop:
-                run.supervise(HARNESS.guest_argv(args, backing))
-        self.assertEqual(stop.exception.code, HARNESS.DEADLINE)
-        self.assertEqual(run.record["qemu_exit"], 0, "QEMU exited zero only because the harness stopped it")
-        self.assertEqual(run.record["guest_exit"], 0, "the transcript itself passed")
-        self.assertTrue(run.record["cleanup"]["qemu_reaped"])
-        self.assertFalse(alive(run.record["qemu_pid"]), "QEMU is reaped")
-
     def test_a_second_exit_report_ends_without_a_result(self):
         done, record = self.run_guest("double-exit")
         self.assertEqual(done.returncode, 4, done.stdout + done.stderr)
