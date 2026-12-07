@@ -49,7 +49,8 @@ red (runner exit CODE)`, the score's sentence with the selection, the workers
 and the `campaign` digest, and one line a plant. In a summary line and in the
 line of reasons, a line break or another unprintable character of a value the
 score or a record holds is written as its escape, so each stays one line; the
-line of reasons writes a lone surrogate as `\udXXXX`.
+line of reasons writes a lone surrogate as `\udXXX`, `\u` and its four
+hexadecimal digits.
 
 Exit 0: the score is credited; nothing is printed. Exit 1: it is not; one line
 on standard output gives every reason, joined by `; `. A plant whose record in
@@ -77,6 +78,7 @@ judge reads the score whole, as the file of the run it judges. The lane
 directory whose path holds a line feed or bytes outside UTF-8 reaches the
 judge altered: the judge reads no record there and the run is not credited.
 The judge's call of the launcher stands outside the runner's deadline in the
-lane and waits only on a build that another process holds in the same
-checkout. The
+lane and waits only on Cargo's locks: a build that another process holds in
+the same checkout, or the package cache lock, which a process in any checkout
+can hold. The
 judge runs on Linux alone.

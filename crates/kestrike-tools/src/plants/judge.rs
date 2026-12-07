@@ -203,7 +203,7 @@ fn decoded(bytes: &[u8]) -> Result<Value, String> {
 }
 
 /// `shown` is `line` as the judge writes it to its output and to the summary: a lone surrogate as
-/// `\udXXXX`, and a line break or another code point that Python's `str.isprintable` excludes as
+/// `\u` and four hex digits, and a line break or another code point `str.isprintable` excludes as
 /// [`Text::repr`] escapes it, so a value of the score or of a record that holds a line break stays
 /// on the judge's one line.
 fn shown(line: &Text) -> String {
