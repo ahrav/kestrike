@@ -7,6 +7,7 @@
 //! that has none, and [`read`] then refuses the device as `not a regular file`. Path resolution follows
 //! symlinks in directory components, so [`read`] trusts those directories. On the open descriptor,
 //! [`read`] takes its status, refuses `not a regular file`, refuses `over <bound> bytes` before reading,
+//! faults on a status block size in [`REFUSED_BLOCKS`] before it asks for a buffer,
 //! reads through [`in_blocks`], and refuses `it grew while it was read` if more than `size` bytes arrive.
 //! If the file ends early, [`read`] keeps the bytes it received. [`read`] then closes the descriptor, and a
 //! close error takes precedence over the result of the checks and the read. On success, [`read`] decodes
@@ -21,6 +22,7 @@ use std::alloc::{self, Layout};
 use std::fmt::Display;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
+use std::ops::RangeInclusive;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
@@ -34,13 +36,18 @@ pub const READ_BYTES: u64 = 256 << 20;
 /// The block size of [`in_blocks`] for a file whose status gives a block size of 1 byte or less.
 const DEFAULT_BLOCK: usize = 8192;
 
+/// The status block sizes that [`read`] refuses, each negative as a 32-bit signed count; `REFUSED_BLOCKS`
+/// of `hit_gate::read` holds the same range.
+const REFUSED_BLOCKS: RangeInclusive<i64> = 1 << 31..=(1 << 32) - 1;
+
 /// # Errors
 ///
 /// [`Error::Refused`] with [`TOOL_FAILURE`]: `unreadable input <path>: ` and the error of the open, the
 /// status, the read, the close or the decoding, or `not a regular file`, `over 268435456 bytes` or `it grew
 /// while it was read`. For a path that holds a NUL byte, the error of the open is the standard library's.
 /// [`Error::Fault`]: `unreadable input <path>: a buffer of <bytes> bytes does not fit in memory` where the
-/// allocator refuses one of the two buffers.
+/// allocator refuses one of the two buffers, and `unreadable input <path>: a block size of <block> bytes is
+/// no length of a buffer` for a status block size from 2147483648 to 4294967295.
 pub fn read(path: &Path) -> Result<Text, Error> {
     read_within(path, READ_BYTES)
 }
@@ -150,7 +157,7 @@ fn bytes_of(
     if status.size > bound {
         return Err(refused(path, &format!("over {bound} bytes")));
     }
-    let block = block_of(status.block);
+    let block = block_of(path, status.block)?;
     let wanted =
         usize::try_from(status.size.saturating_add(1)).map_err(|error| unreadable(path, error))?;
     let mut bytes = zeroed(wanted).ok_or_else(|| unfit(path, wanted))?;
@@ -184,12 +191,18 @@ fn compacted(bytes: Vec<u8>) -> Vec<u8> {
 }
 
 /// `block_of` gives the block size of [`in_blocks`] for the `reported` block size of a file's status, a
-/// signed count that reaches it with its sign extended: [`DEFAULT_BLOCK`] for a count of 1 or less, and
-/// otherwise the count, at most [`READ_BYTES`].
-fn block_of(reported: u64) -> usize {
+/// signed count that reaches it with its sign extended: [`DEFAULT_BLOCK`] for a count of 1 or less, a
+/// fault for a count in [`REFUSED_BLOCKS`], and otherwise the count, at most [`READ_BYTES`].
+fn block_of(path: &Path, reported: u64) -> Result<usize, Error> {
     match reported.cast_signed() {
-        ..=1 => DEFAULT_BLOCK,
-        _ => usize::try_from(reported.min(READ_BYTES)).unwrap_or(DEFAULT_BLOCK),
+        ..=1 => Ok(DEFAULT_BLOCK),
+        block if REFUSED_BLOCKS.contains(&block) => Err(Error::Fault(text!(
+            "unreadable input ",
+            path,
+            ": ",
+            format!("a block size of {reported} bytes is no length of a buffer").as_str(),
+        ))),
+        _ => Ok(usize::try_from(reported.min(READ_BYTES)).unwrap_or(DEFAULT_BLOCK)),
     }
 }
 

@@ -539,6 +539,7 @@ fn records(buffer: &mut [u8]) -> io::Result<usize> {
 
 #[test]
 fn a_block_size_of_1_byte_or_less_takes_8192_and_one_past_the_bound_takes_the_bound() {
+    let path = Path::new("input");
     for (reported, block) in [
         (0, 8192),
         (1, 8192),
@@ -546,11 +547,32 @@ fn a_block_size_of_1_byte_or_less_takes_8192_and_one_past_the_bound_takes_the_bo
         (4096, 4096),
         (268_435_456, 268_435_456),
         (268_435_457, 268_435_456),
+        (2_147_483_647, 268_435_456),
+        (4_294_967_296, 268_435_456),
         (u64::MAX >> 1, 268_435_456),
         (0xffff_ffff_8000_0000, 8192),
         (u64::MAX, 8192),
     ] {
-        assert_eq!(block_of(reported), block, "{reported:#x}");
+        assert_eq!(block_of(path, reported), Ok(block), "{reported:#x}");
+    }
+    for reported in [2_147_483_648_u64, 4_294_967_295] {
+        let sentence = format!(
+            "unreadable input input: a block size of {reported} bytes is no length of a buffer"
+        );
+        assert_eq!(
+            block_of(path, reported),
+            Err(Error::Fault(Text::from(sentence.as_str())))
+        );
+        let mut reads = 0;
+        let (found, asked) = heap::asked(|| {
+            bytes_of(path, &regular(100_000, reported), READ_BYTES, |_| {
+                reads += 1;
+                Ok(0)
+            })
+        });
+        assert_eq!(found, Err(Error::Fault(Text::from(sentence.as_str()))));
+        assert_eq!(reads, 0);
+        assert!(asked < 100_001, "{asked}");
     }
 }
 
@@ -561,10 +583,12 @@ fn an_empty_file_whose_reads_come_in_records_is_refused_as_grown() {
     let path = scratch.0.join("empty");
     fs::write(&path, b"").expect("the file is made");
     let block = block_of(
+        &path,
         fs::metadata(&path)
             .expect("the file has a status")
             .blksize(),
-    );
+    )
+    .expect("a block size the read takes");
     let mut asked = Vec::new();
     let found = read_through(
         &path,
