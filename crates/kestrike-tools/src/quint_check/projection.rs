@@ -1,0 +1,110 @@
+//! Projection declarations share a root prefix. Depth counts the initial state as well as each action.
+
+use std::collections::HashSet;
+use std::fmt::Write as _;
+
+use super::{Case, CaseFields, Depth, Expected, ProjectionSettings, Refusal};
+use crate::json::{Integer, Value};
+use crate::python;
+
+/// A mutant's identity is its property and its ordered replacements, independent of its trigger.
+#[derive(Clone, Debug)]
+pub struct Mutant {
+    pub name: String,
+    pub property: String,
+    pub witness: String,
+    pub mutations: Vec<(String, String)>,
+}
+
+/// Witnesses and mutants appear in declaration order; each mutant name denotes one entry.
+#[derive(Clone, Debug)]
+pub struct Projection {
+    pub settings: ProjectionSettings,
+    pub prefix: Vec<String>,
+    pub step: String,
+    pub witnesses: Vec<String>,
+    pub mutants: Vec<Mutant>,
+}
+
+/// Returns the safety case, then each witness and mutant. A refusal anywhere discards the whole list.
+///
+/// # Errors
+///
+/// The bound must be a decimal integer larger than the prefix length. Mutant identities must be
+/// distinct, each trigger must name a declared witness, and every resulting case must be valid.
+pub fn projection_cases(family: &str, name: &str, p: &Projection) -> Result<Vec<Case>, Refusal> {
+    let base = format!("{family}-{name}");
+    let bound = python::int(&Value::String(
+        python::ascii_digits(p.settings.bound()).into(),
+    ))
+    .map_err(|_| {
+        Refusal(format!(
+            "{base}: BOUND is not a decimal integer within the digit limit"
+        ))
+    })?;
+    let len = p.prefix.len();
+    if bound <= Integer::from(len) {
+        return Err(Refusal(format!(
+            "{base}: BOUND {bound} leaves no step after its prefix"
+        )));
+    }
+    let mut extra = String::new();
+    let mut step = p.step.as_str();
+    if len > 0 {
+        extra.push_str("  action component = any {\n");
+        for (at, action) in p.prefix.iter().enumerate() {
+            writeln!(extra, "    all {{ turn == {at}, {action} }},").expect("writing a string");
+        }
+        writeln!(extra, "    all {{ turn >= {len}, {step} }},\n  }}").expect("writing a string");
+        step = "component";
+    }
+    let mut identities = HashSet::new();
+    for m in &p.mutants {
+        if !identities.insert((&m.property, &m.mutations)) {
+            return Err(Refusal(format!(
+                "{base}: two mutants check one property under one mutation list"
+            )));
+        }
+    }
+    let fields = CaseFields {
+        family: family.into(),
+        settings: p.settings.settings().clone(),
+        step: Some(step.into()),
+        extra,
+        ..CaseFields::new(format!("{base}-safety"))
+    };
+    let mut cases = vec![Case::try_from(CaseFields {
+        invariant: Some("safety".into()),
+        depth: Some(Depth::after(&bound)),
+        ..fields.clone()
+    })?];
+    let violation = CaseFields {
+        expected: Expected::Violation,
+        after: Some((len + 1).into()),
+        ..fields
+    };
+    for witness in &p.witnesses {
+        cases.push(Case::try_from(CaseFields {
+            name: format!("{base}-reach-{witness}"),
+            invariant: Some("unreached".into()),
+            extra: format!("{}  val unreached = not({witness})\n", violation.extra),
+            ..violation.clone()
+        })?);
+    }
+    for m in &p.mutants {
+        let name = format!("{base}-mutant-{}", m.name);
+        if !p.witnesses.contains(&m.witness) {
+            return Err(Refusal(format!(
+                "{name}: its trigger {} is not a witness of the projection",
+                m.witness
+            )));
+        }
+        cases.push(Case::try_from(CaseFields {
+            name,
+            invariant: Some(m.property.clone()),
+            mutations: m.mutations.clone(),
+            ..violation.clone()
+        })?);
+    }
+    Ok(cases)
+}
