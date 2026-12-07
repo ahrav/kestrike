@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 16 |
+| Revision | 17 |
 | Status | DRAFT |
 | Outcome | Every condition of activation that no code enforces is confirmed and recorded before the change that opens the production gate, that ships or enables an owner process or its supervisor under a gate an earlier change opened, that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened, that ships or enables a production build that seals a host report under a gate an earlier change opened, or that gives an ungated pairing write a caller outside the zone loop's actuation (step 8), ships; or the gate stays closed and no such owner process, supervisor, service, transport, report-sealing build or caller ships, or is wired or enabled. Behind step 13's signature, a change of an input that step 12's retake rule names ships once step 12 is taken again and step 13 is signed again, or no owner process starts, restarts or takes over a shard warm on a host it bears on. |
 | Applies to / excludes | A change that gives one of `HostGate`, `StandbyGate` and `OperatorRelease` a production constructor, ships an owner process or its supervisor, or lets the reconciler service actuate, alone or with the others; a change that ships or enables an owner process or its supervisor under a gate an earlier change opened; a change that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened; a change that ships or enables a production build that seals a host report under a gate an earlier change opened; and a change that gives an ungated pairing write a caller outside the zone loop's actuation, an operator's retire command among them. Behind step 13's signature it applies also to a change of an input that step 12's retake rule names, on a host that runs an owner process or on which a supervisor can start one; such a change enters at step 12 where no clause ahead of this sentence admits it, and a change that one of them admits runs from step 1. The ungated pairing writes are the four that take no gate and take a volume and a shard from their caller as separate inputs: `Reconciler::retire`, `Reconciler::retire_spare`, `Reconciler::add_spare` and `Reconciler::create_shard` (step 8). Excludes the readiness gates of `verification/readiness/failover.json`, which `bash scripts/tool.sh readiness judge` judges through `judge` of `crates/kestrike-tools/src/readiness/receipt.rs`. |
@@ -44,7 +44,7 @@ and approvals.
 - **Action:** confirm that the supervisor reruns an ended owner incarnation after a backoff between incarnations
   and never gives up. A parked or waiting process whose store client withdrew ends `Rerun::Records` so that the
   next incarnation reopens a client from the durable watermark (`host/exit.rs`, #268); a hold that no takeover or
-  fresh-host attach ends ends at the caller's rerun (`failover/restart.rs`, DEVICE-FAILURE-HOLD). The
+  fresh-host attach ends ends at the caller's rerun (`failover/restart.rs`, DEVICE-FAILURE-HOLD). A warm load refused with a cause the cold fallback covers reopens cold at the next incarnation ([RB-blocker](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load)): the refusing tenure clears the named checkpoint and the next restart's record names none; [step 9](#step-9-serving-duties-hold-a-capture-policy-a-roll-cap-and-the-request-intake) holds the conditions of a composition that drops. The
   supervisor's rate is the only bound on those reruns. Confirm two more rules that the code states for the
   supervisor and does not enforce:
   - STARTING-ORDER, an invariant of the host module: the supervisor runs one incarnation of a volume at a time,
@@ -328,7 +328,7 @@ and approvals.
   process or a supervisor that an earlier change shipped.
 - **Target proof:** each place that builds an owner process's serving duties in the code the deployment the
   change leaves runs, in this change or in the earlier change that shipped it (`Duties::new`,
-  `host/duties.rs`), with the builder calls behind it.
+  `host/duties.rs`), with the builder calls behind it, and each place of that code that calls the cold fallback.
 - **Action:** confirm that every such place builds the duties through `Duties::capturing`, `Duties::rolling`,
   `Duties::requesting` and `Duties::linked` (`host/duties_status.rs`), and ends the tenure before it serves when
   `Duties::capturing` refuses the policy (`Uncaptured`, `host/duties_capture.rs`). Every deployed owner publishes
@@ -359,14 +359,33 @@ and approvals.
     gate's restart and a transfer start nothing, and no peer read time reaches the owner's authority. The host's
     agent receives no status of the serving tenure, and reads the process silent once its last status is older
     than `RESTART_GRACE_US` (HOST-HEALTH, step 1).
-- **Expected invariant:** every tenure of a deployed owner serves under duties built through all four builders.
+
+  Where a place of the change calls the cold fallback behind a held bring-up (`fall_back`, `host/fallback.rs`;
+  [RB-blocker](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load)), the owner's composition drops a
+  named checkpoint. Confirm four conditions of such a composition that no code enforces:
+  - The order of builds: every store client that can hold a checkpoint as adopted (owners, standbys, former
+    owners that restart from their logs, the reconciler) and the retained rollback artifact run a build whose
+    watermark admits the cleared record before any composition drops ([RB-rollback](RB-rollback.md)).
+  - A store client keeps the checkpoint presence it last observed across its own restart. On this tree the
+    watermark holds that presence in the process alone (`Presence`, `storage/store/watermark.rs`), and a client
+    that opens takes its first observation of each shard record as given: `TBD - BLOCKS EXECUTION`.
+  - On a kind whose metadata area is admitted as sealed blocks, each root read of the bootstrap ends by a
+    deadline. On this tree the bootstrap's root reads carry none (`storage/volume/metadata.rs`), so a read of the
+    root gate that never completes holds the warm open of a healthy device, and a cold root read behind a
+    refused load that never completes holds that refusal's end: `TBD - BLOCKS EXECUTION`.
+  - The caller hands the fallback the checkpoint its load refused as a value of its own. On this tree
+    `fall_back_owner` takes the refused checkpoint from the read the drop conditions on, so the comparison of
+    the two holds by construction: `TBD - BLOCKS EXECUTION`.
+- **Expected invariant:** every tenure of a deployed owner serves under duties built through all four builders,
+  and a composition that drops meets the four conditions.
 - **Timeout:** none.
 - **Deviation:** a place builds serving duties without one of the four builders, or lets a tenure serve after
-  `Duties::capturing` refused its policy: the gate stays closed.
+  `Duties::capturing` refused its policy: the gate stays closed. A place calls the cold fallback with one of the
+  four conditions unmet: the gate stays closed.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** each place that builds serving duties, with its four builder calls and what it does with
-  `Uncaptured`.
+  `Uncaptured`; each place that calls the cold fallback, with the evidence of each of the four conditions.
 
 ### Step 10: A change of the report schema has a stated rollout
 

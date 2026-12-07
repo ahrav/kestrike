@@ -121,6 +121,33 @@ impl super::super::ServingClock for ZeroClock {
     }
 }
 
+pub(crate) struct Latching {
+    pub(crate) inner: Box<dyn super::super::ServingClock>,
+    pub(crate) control: super::super::device::sim::SimControl,
+    pub(crate) armed: Rc<Cell<Option<(usize, usize)>>>,
+    pub(crate) readings: Rc<Cell<usize>>,
+}
+
+impl super::super::ServingClock for Latching {
+    fn now_us(&self) -> Option<u64> {
+        let read = super::super::device::Operation::Read;
+        if let Some((delivered, at)) = self.armed.get()
+            && self.control.delivered(read) >= delivered
+        {
+            let reading = self.readings.get() + 1;
+            self.readings.set(reading);
+            if reading == at {
+                self.control.set_gone();
+            }
+        }
+        self.inner.now_us()
+    }
+
+    fn clear_suspend(&mut self) {
+        self.inner.clear_suspend();
+    }
+}
+
 /// How an [`OwnerClock`] reads the true elapsed microseconds `t` of its tenure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Strategy {
@@ -313,6 +340,14 @@ pub(crate) struct Registry {
     /// While set, the identity check returns this error. For a successful Report, `reservation_report` then withholds
     /// the bytes and the crate's `refused_report` exposes them.
     pub(crate) report_check: Option<super::super::device::ReportError>,
+    /// The next accepted reservation submit consumes `gone_at_submit` and calls `control.set_gone()`.
+    pub(crate) gone_at_submit: Option<super::super::device::sim::SimControl>,
+    pub(crate) gone_at_pick: Option<(super::super::device::sim::SimControl, bool)>,
+    pub(crate) gone_at_service: Option<super::super::device::sim::SimControl>,
+    pub(crate) gone_at_refusal: Option<super::super::device::sim::SimControl>,
+    pub(crate) refusals: usize,
+    pub(crate) lost_unwinds: bool,
+    pub(crate) held: usize,
 }
 
 /// The test's handle on a [`Reserving`] driver's registry.
@@ -368,6 +403,13 @@ impl Default for Registry {
             reach_at_report: None,
             medium: 0,
             report_check: None,
+            gone_at_submit: None,
+            gone_at_pick: None,
+            gone_at_service: None,
+            gone_at_refusal: None,
+            refusals: 0,
+            lost_unwinds: false,
+            held: 0,
         }
     }
 }
@@ -573,6 +615,15 @@ unsafe impl Disk for Reserving {
         self.inner.single_reach()
     }
 
+    fn lost(&self) -> bool {
+        let unwinds = (self.registry.try_borrow_mut())
+            .is_ok_and(|mut registry| std::mem::take(&mut registry.lost_unwinds));
+        if unwinds {
+            std::panic::panic_any("the loss query unwinds");
+        }
+        self.inner.lost()
+    }
+
     fn check_reservation_report(
         &self,
         bytes: &[u8],
@@ -597,6 +648,10 @@ unsafe impl Disk for Reserving {
         }
         let mut registry = self.registry.borrow_mut();
         if let Some(reason) = registry.refuse {
+            registry.refusals += 1;
+            if let Some(control) = registry.gone_at_refusal.take() {
+                control.set_gone();
+            }
             return Err(SubmitRefusal { reason, code: None });
         }
         if registry.unwind {
@@ -623,10 +678,21 @@ unsafe impl Disk for Reserving {
             registry.issuers.push(own);
             self.pending.push_back((token, command, memory));
         });
+        if let Some(control) = registry.gone_at_submit.take() {
+            control.set_gone();
+        }
         Ok(())
     }
 
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
+        let latch = self.registry.borrow_mut().gone_at_pick.take();
+        if let Some((control, fails)) = latch {
+            control.set_gone();
+            if fails {
+                self.registry.borrow_mut().held = self.pending.len();
+                return;
+            }
+        }
         self.inner.pick_completions(sink);
         let mut registry = self.registry.borrow_mut();
         crate::instrument::unmeasured(|| {
@@ -670,7 +736,14 @@ unsafe impl Disk for Reserving {
     }
 
     fn service(&mut self) {
-        self.registry.borrow_mut().services += 1;
+        let latch = {
+            let mut registry = self.registry.borrow_mut();
+            registry.services += 1;
+            registry.gone_at_service.take()
+        };
+        if let Some(control) = latch {
+            control.set_gone();
+        }
         self.inner.service();
     }
 

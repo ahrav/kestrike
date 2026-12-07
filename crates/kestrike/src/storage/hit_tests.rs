@@ -1110,7 +1110,10 @@ fn a_lost_volume_refuses_receive_and_read_without_taking_a_token() {
         let slot = lease.id().slot_index();
         let mut fill = reserve(&storage, &key(2), 0, 100).unwrap();
         if gone {
-            dev.control.set_gone();
+            dev.control.refuse_next(crate::storage::SubmitRefusal {
+                reason: crate::storage::RefusalReason::DeviceGone,
+                code: None,
+            });
             // The call that takes the last payload byte keeps its refused segment staged.
             assert_eq!(
                 fill.receive(&mut dev.volume, &bytes(100, 2), &mut ample_io()),
@@ -1736,7 +1739,10 @@ fn a_lost_volume_refuses_a_ready_fills_publication() {
         // Reserved before the loss, which withdraws readiness for later reservations.
         let mut other = reserve(&storage, &key(3), 0, 100).unwrap();
         if gone {
-            dev.control.set_gone();
+            dev.control.refuse_next(crate::storage::SubmitRefusal {
+                reason: crate::storage::RefusalReason::DeviceGone,
+                code: None,
+            });
             assert_eq!(
                 other.receive(&mut dev.volume, &bytes(100, 3), &mut ample_io()),
                 Ok(100)

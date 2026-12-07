@@ -258,9 +258,9 @@
         {"path": "crates/kestrike/src/net/put.rs", "quote": "fn receive_status(&mut self, error: ReceiveError) -> Status", "digest": "0085c105ca654f398287f6e8ef789689a191d31b8e33dcc206fccb476d2f2ac5"},
         {"path": "crates/kestrike/src/net/put.rs", "quote": "fn receive_status(error: ReceiveError) -> Status", "digest": "8e4a05fa1e6881be711540895e1db5e3b6853693842a2c5746db50772982d15d"},
         {"path": "crates/kestrike/src/storage/volume/tick.rs", "quote": "fn lose(&mut self)", "digest": "71c1674b13232953e705139ba43214e0d64f2218e387cd546debdb803d50276b"},
-        {"path": "crates/kestrike/src/storage/volume/attach.rs", "quote": "pub fn is_lost(&self) -> bool", "digest": "14e643b851182a06cbbc385bed6237545f0f6ccd8d1944e5adb6a35b4f03a79a"}
+        {"path": "crates/kestrike/src/storage/volume/attach.rs", "quote": "pub fn is_lost(&self) -> bool", "digest": "7a728c4547d703ed2f6ee2a626d245fbbb5529b9414fc800a529ac55096f96b1"}
       ],
-      "note": "`Volume::is_lost` reports the volume lost once the command table's admission is `Lost`, which the table sets when the device is gone or a submit unwinds, or once a tick or a `close` unwound; `lose` latches the same state when a read submit is refused for the device's loss. A later receive returns `ReceiveError::Lost`, which `receive_status` records as a loss and maps to `OwnerUnavailable`, and publication refuses `Lost`. The model loses the volume only while a write of the fill is outstanding."
+      "note": "`Volume::is_lost` reports the volume lost once the command table's admission is `Lost`, which the table sets when the device is gone or a submit unwinds, once the table's open driver reports device loss, or once a tick or a `close` unwound; `lose` latches the same state when a read submit is refused for the device's loss. A later receive returns `ReceiveError::Lost`, which `receive_status` records as a loss and maps to `OwnerUnavailable`, and publication refuses `Lost`. The model loses the volume only while a write of the fill is outstanding."
     },
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "DTerminal",
@@ -273,8 +273,8 @@
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "DStop",
       "anchors": [
-        {"path": "crates/kestrike/src/storage/device/table.rs", "quote": "pub fn quiesce(&mut self, out: &mut Vec<Terminal<'a>>) -> QuiesceProgress", "digest": "ba6ee91cce73980d35ac9de3bc4759729f84828d7c06acaad8e23c7d78f1ae90"},
-        {"path": "crates/kestrike/src/storage/volume/attach.rs", "quote": "pub fn close(&mut self) -> QuiesceProgress", "digest": "40c7e70a0c17e0e2c3874df983763a69d4cc52fa67a754f440421cc434b9ac9a"}
+        {"path": "crates/kestrike/src/storage/device/table.rs", "quote": "pub fn quiesce(&mut self, out: &mut Vec<Terminal<'a>>) -> QuiesceProgress", "digest": "6c79e98524648028474ac5470350567d12d59ec89e33feb23539f032412b7ead"},
+        {"path": "crates/kestrike/src/storage/volume/attach.rs", "quote": "pub fn close(&mut self) -> QuiesceProgress", "digest": "32a2cdbb8a39d1547c4666f3f0a383cd0b2fd5035ed3333601f817c12cc15d13"}
       ],
       "note": "`Volume::close` drives `CommandTable::quiesce`, which the caller repeats until it reports `Quiesced`. Once the driver's quiesce reports `Stopped`, `quiesce` delivers one terminal for each outstanding command: `Abandoned` for a cancelled data command, whose quarantined buffer the table frees, `Reservation` with no status for a reservation command and `Quiesced` with its buffer for every other command. It delivers them in batches bounded by the output's spare room, reporting `Delivering` until none remain, and later `poll_storage` ticks apply them, failing each write set and ending each read; the model's proven stop folds the proof, the delivery and the application into one step. A driver quiesce that reports `Failed` returns `Unproven` and keeps every buffer owned, and a later `close` may still prove the stop; the model's unproven stop stands for a stop that stays unproven."
     },
@@ -560,7 +560,7 @@
         {"path": "crates/kestrike/src/storage/attempt.rs", "quote": "pub fn begin_fill(", "digest": "0092ecfbef3b3f3a9772fcd530c74db5394990efea40d0191794ffe0d5d21aeb"},
         {"path": "crates/kestrike/src/storage/attempt.rs", "quote": "fn grant<'v, P: Platform>(", "digest": "7b5c5b0261bb1eec9d66ff8a15cd2648773213cf8011dbf58da08f9ed11e9506"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn receive_piece<D: Disk>(", "digest": "4b2d6012510685f75137b4cad300b99cb3a986f29fcc3b831272f0cef4e893c2"},
-        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(crate) fn write_at(", "digest": "daf6ac0b56cdbae2dab190e00b5f547e6fb198e01ff9b756c7546c6c3b4a147e"}
+        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(crate) fn write_at(", "digest": "a94fb77c1f5ad7b9c36611a3fd11cac42de992ace931afd35a3470f0002b622d"}
       ],
       "note": "Abstraction: the issuer's durable write is atomic with issue. `Storage::begin_fill` grants the attempt its serial under the gate (`grant`, which refuses past the last serial and advances the next one), `WritableFill::receive_piece`, which `receive` and `receive_verified` enter, submits the record's segments and `Volume::write_at` submits each write under the tenure's session, the model's queued write of a new generation. The code's serial is volatile and restarts with each storage; uniqueness across a death comes from the session, persisted once per tenure by the restart, so a record's identity is its allocation, session and version, which the model's persisted last generation stands for."
     },
@@ -575,7 +575,7 @@
         {"path": "crates/kestrike/src/sim/cut/identity.rs", "quote": "Self::MediaEffect => \"permitted-media-effect\","},
         {"path": "crates/kestrike/src/sim/cut/identity.rs", "quote": "Self::Completion => \"completion-posting-and-delivery\","},
         {"path": "crates/kestrike/src/storage/device/table.rs", "quote": "pub fn submit_write(", "digest": "ffd45daa5bc1f36eba428a915d877fdcce40a9737f3e734426fd733880cdf88e"},
-        {"path": "crates/kestrike/src/storage/device/table.rs", "quote": "fn submit_command(", "digest": "47e78d2055be9f890fa30323219dc19b778bb2f6330dc53795defca6d4eb1bdb"},
+        {"path": "crates/kestrike/src/storage/device/table.rs", "quote": "fn submit_command(", "digest": "d556638e58989ce1226d2ab7dddb1fd585879df6691495c325a9153c90c7a49c"},
         {"path": "crates/kestrike/src/storage/volume/tick.rs", "quote": "pub(super) fn apply(&mut self, terminal: Terminal<'a>, now: u64)", "digest": "5332cde2d297b7636e0c7a4c1341625f1a68c0e79bae972c1e251b3bf7d3158e"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(super) fn apply_write(", "digest": "0708b5787275f6af5ea520a7be8ac5aa8443a3aa4a396feb0d40b8e7d8ee8b4e"}
       ],
@@ -585,7 +585,7 @@
       "model": "tla/Recovery.tla", "kind": "action", "name": "PersistFence",
       "anchors": [
         {"path": "crates/kestrike/src/sim/cut/identity.rs", "quote": "Self::Persistence => \"qualified-persistence\","},
-        {"path": "crates/kestrike/src/storage/volume/metadata.rs", "quote": "pub(super) fn apply_metadata(&mut self, cell: u32, terminal: Terminal<'a>)", "digest": "a286a8a4c7fe493c3917c79100acd4c6258c1c284d494097561684571c58a572"},
+        {"path": "crates/kestrike/src/storage/volume/metadata.rs", "quote": "pub(super) fn apply_metadata(&mut self, cell: u32, terminal: Terminal<'a>)", "digest": "55ccc9129377c8bae03498da5a238480f688d50c0f95521e184946e9f72c5f0d"},
         {"path": "crates/kestrike/src/storage/device/profile.rs", "quote": "pub fn completion_is_durable(", "digest": "dd391de01715c51688123422f0157a31b5d3ce9f224ff7114b3db5ed899c1238"},
         {"path": "crates/kestrike/src/storage/recovery/persisted.rs", "quote": "pub(crate) fn of(terminal: &Terminal<'_>, recorded: &Recorded, area: &Area) -> Option<Self>", "digest": "728f0fe232599403585b8baae15efd0198d1802f58dac4b43f6a8464d8182af2"}
       ],

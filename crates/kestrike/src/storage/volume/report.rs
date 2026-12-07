@@ -107,6 +107,7 @@ pub struct WarmReport {
     /// The class of the refusal that ended the load. `None` when the load has no refusal or the refusing check has
     /// no class.
     pub cause: Option<LoadCause>,
+    pub cold_root: bool,
 }
 
 impl RecoveryReport {
@@ -162,6 +163,7 @@ struct Record {
     suffix_missed: u64,
     suffix_overlong: u64,
     cause: Option<LoadCause>,
+    cold_root: bool,
     warm: WarmRecord,
 }
 
@@ -254,6 +256,16 @@ impl Recorder {
         self.report.suffix_overlong = load.suffix.overlong;
     }
 
+    pub(super) fn warm_rooted(&mut self, cold: bool) {
+        self.report.cold_root = cold;
+    }
+
+    pub(super) fn warm_droppable(&self) -> bool {
+        let report = &self.report;
+        let caused = matches!(report.cause, Some(LoadCause::Saved | LoadCause::Limit));
+        caused && report.warm.unread_units == 0 && report.suffix_missed == 0
+    }
+
     pub(super) fn warm_converted(&mut self, omitted: u64) {
         self.report.warm.omitted = omitted;
     }
@@ -287,6 +299,7 @@ impl Recorder {
             suffix_missed,
             suffix_overlong,
             cause,
+            cold_root,
             warm,
         } = self.report;
         RecoveryReport {
@@ -313,6 +326,7 @@ impl Recorder {
                 omitted: warm.omitted,
                 installed: warm.installed,
                 cause,
+                cold_root,
             },
         }
     }

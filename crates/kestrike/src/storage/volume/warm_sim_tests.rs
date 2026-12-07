@@ -122,6 +122,17 @@ pub(crate) fn storage(commands: u32) -> Storage<TestPlatform> {
     storage_with(commands, None)
 }
 
+pub(crate) fn storage_sampled(sample: u64) -> Storage<TestPlatform> {
+    let storage = storage(1);
+    storage.platform.ticks(&[Some(sample)]);
+    storage
+}
+
+pub(crate) fn insertion_steps_left(storage: &Storage<TestPlatform>, left: u64) {
+    let step = &storage.pool().insert_step;
+    step.store(u64::MAX - left, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// [`storage`] with maintenance under `maintenance`'s watermarks.
 pub(super) fn storage_with(
     commands: u32,
@@ -462,6 +473,70 @@ pub(crate) fn live_only_insert(record: &SuffixRecord) -> SuffixRecord {
         }),
         other => panic!("{other:?}"),
     }
+}
+
+pub(crate) fn past_limits(
+    record: SuffixRecord,
+    replaced: &[CaptureEntry],
+    several_extents: bool,
+) -> SuffixRecord {
+    use super::super::super::recovery::delta::Record;
+    let Record::Replace {
+        old,
+        cause,
+        mut new,
+    } = record
+    else {
+        panic!("{record:?}");
+    };
+    if several_extents {
+        let replaced = replaced.iter().find(|entry| entry.key == new.key);
+        new.extents
+            .extend(&replaced.expect("the replaced entry").extents);
+    } else {
+        new.allocation |= 1 << 60;
+    }
+    Record::Replace { old, cause, new }
+}
+
+pub(crate) fn clock_and_limit(
+    record: SuffixRecord,
+    captured: &[CaptureEntry],
+    clock_on_kept: bool,
+) -> Vec<SuffixRecord> {
+    use super::super::super::recovery::delta::{Cause, Record, identity_of};
+    let Record::Replace { old, cause, new } = record else {
+        panic!("{record:?}");
+    };
+    let of = |n: u8| captured.iter().find(|entry| entry.key == key(n));
+    let kept = of(3).expect("the checkpoint holds object 3");
+    let replaced = of(2).expect("the checkpoint holds object 2");
+    let withheld = |entry: &CaptureEntry| CaptureEntry {
+        deadline_ns: u64::MAX / 2,
+        lifetime_ms: 1,
+        ..entry.clone()
+    };
+    let several = |entry: &CaptureEntry| {
+        let mut entry = entry.clone();
+        entry.extents.extend(&replaced.extents);
+        entry
+    };
+    let rewritten = CaptureEntry {
+        version: kept.version + 1,
+        ..kept.clone()
+    };
+    let (rewritten, new) = match clock_on_kept {
+        true => (withheld(&rewritten), several(&new)),
+        false => (several(&rewritten), withheld(&new)),
+    };
+    vec![
+        Record::Replace {
+            old: identity_of(kept),
+            cause: Cause::Evict,
+            new: rewritten,
+        },
+        Record::Replace { old, cause, new },
+    ]
 }
 
 /// The device unit of the payload a replacement record's new entry names.
@@ -1609,7 +1684,7 @@ fn owner_and_standby_loss_and_a_successor_crash_before_preempt_keep_the_volume_a
 }
 
 /// One second in nanoseconds.
-const SECOND: u64 = 1_000_000_000;
+pub(crate) const SECOND: u64 = 1_000_000_000;
 /// True time at the cold tenure's monotonic zero, in nanoseconds after `TEST_EARLIEST`.
 const START: u64 = 2000 * SECOND;
 /// The fill's deadline on the cold tenure's monotonic clock: its tenth whole second.
@@ -1621,7 +1696,7 @@ const OTHER: [u8; 40] = [0xa5; 40];
 
 /// A trusted physical clock on the smeared scale whose every reading holds the true instant `truth`, in nanoseconds
 /// after `TEST_EARLIEST`: its earliest bound lies `below` under it and its latest bound `above` over it.
-fn wall(truth: u64, (below, above): (u64, u64)) -> Box<dyn PhysicalClock> {
+pub(crate) fn wall(truth: u64, (below, above): (u64, u64)) -> Box<dyn PhysicalClock> {
     let (clock, script) = ScriptedClock::with_script();
     let at = TEST_EARLIEST + truth;
     script.trusted(at - below, at + above);
@@ -1735,7 +1810,7 @@ fn serves_exact_bytes<'s>(
 /// record and the media.
 /// The third tuple element is key 5's persisted portable deadline in nanoseconds after `TEST_EARLIEST`, the origin
 /// of [`wall`]'s `truth`.
-fn cold_tenure() -> (Shared, Media, u64) {
+pub(crate) fn cold_tenure() -> (Shared, Media, u64) {
     let storage = storage(1);
     storage.platform.ticks(&[Some(1)]);
     let buffers = arena_with(4, 9);
