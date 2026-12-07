@@ -257,6 +257,21 @@ fn an_unset_port_is_an_endpoint_and_an_unset_simulation_invariant_refuses() {
 }
 
 #[test]
+fn tlc_config_argument_uses_the_lexical_directory() {
+    let case = session_case("safety");
+    for (directory, expected) in [
+        ("a/./b", "a/b/tlc.json"),
+        ("a//b", "a/b/tlc.json"),
+        ("//a/b", "//a/b/tlc.json"),
+    ] {
+        let argv = DISPATCH
+            .command(&case, OsStr::new("quint"), Path::new(directory), None, None)
+            .unwrap();
+        assert_eq!(&argv[9..11], ["--tlc-config", expected], "{directory}");
+    }
+}
+
+#[test]
 fn a_different_recorded_row_or_script_blob_fails_the_comparison() {
     let mut expected = rows("cases");
     let model = newlines(fs::read_to_string(source().join("session.qnt")).unwrap());
@@ -308,10 +323,12 @@ fn simulation_uses_the_generation_text_while_inputs_read_the_current_copy() {
             .unwrap()
             .ends_with(&["--witnesses", "witness²", "witnessα", "witness²"].map(OsString::from))
     );
-    assert!(
+    assert_eq!(
         DISPATCH
-            .command(sim, OsStr::new("quint"), Path::new("."), None, None)
-            .is_err()
+            .command(sim, OsStr::new("quint"), Path::new("/evidence"), None, None)
+            .unwrap_err()
+            .to_string(),
+        "session.qnt: witness model is required"
     );
 }
 
