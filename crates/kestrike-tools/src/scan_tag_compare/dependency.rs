@@ -26,17 +26,21 @@ pub fn union(values: &[Dependency]) -> Dependency {
     Dependency(values.iter().fold(0, |bits, value| bits | value.0))
 }
 
-/// Signed immediates sign-extend beyond byte 15; assembled vector patterns zero-extend.
+/// `Immediate` sign-extends from 128 bits. `Pattern` supplies bytes least significant first and zero-extends beyond the slice.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Mask {
+pub enum Mask<'a> {
     Immediate(i128),
-    Pattern(u128),
+    Pattern(&'a [u8]),
 }
 
-pub fn masked(values: &[Dependency], constant: Mask, fixed: u8) -> Vec<Dependency> {
+pub fn masked(values: &[Dependency], constant: Mask<'_>, fixed: u8) -> Vec<Dependency> {
+    let immediate;
     let (bytes, extension) = match constant {
-        Mask::Immediate(n) => (n.to_le_bytes(), if n < 0 { 0xff } else { 0 }),
-        Mask::Pattern(n) => (n.to_le_bytes(), 0),
+        Mask::Immediate(n) => {
+            immediate = n.to_le_bytes();
+            (immediate.as_slice(), if n < 0 { 0xff } else { 0 })
+        }
+        Mask::Pattern(bytes) => (bytes, 0),
     };
     values
         .iter()

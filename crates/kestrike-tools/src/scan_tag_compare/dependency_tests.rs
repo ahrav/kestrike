@@ -8,16 +8,22 @@ fn pairs(v: &Value) -> Vec<(usize, usize)> {
     let pairs: Vec<_> = array(v)
         .iter()
         .map(|p| {
-            let a = array(p);
+            let [input, byte] = tuple(p);
             (
-                num(&a[0]).try_into().unwrap(),
-                num(&a[1]).try_into().unwrap(),
+                num(input).try_into().unwrap(),
+                num(byte).try_into().unwrap(),
             )
         })
         .collect();
     assert!(pairs.windows(2).all(|p| p[0] < p[1]));
     pairs
 }
+#[test]
+#[should_panic(expected = "wrong recorded tuple arity")]
+fn a_pair_has_exactly_two_coordinates() {
+    pairs(&crate::json::parse("[[0,15,99]]").unwrap());
+}
+
 fn dep(v: &Value) -> Dependency {
     union(
         &pairs(v)
@@ -39,33 +45,33 @@ fn union_keeps_each_contributing_byte() {
         [(1, 15)]
     );
     for r in rows("union", 5) {
-        let a = array(r);
+        let [values, expected] = tuple(r);
         assert_eq!(
-            union(&deps(&a[0])).pairs().collect::<Vec<_>>(),
-            pairs(&a[1])
+            union(&deps(values)).pairs().collect::<Vec<_>>(),
+            pairs(expected)
         );
     }
 }
 
 #[test]
 fn fixed_mask_bytes_end_the_dependency() {
-    for r in rows("masked", 20) {
-        let a = array(r);
-        let Value::Integer(n) = &a[1] else {
-            panic!("mask must be an integer")
+    for r in rows("masked", 26) {
+        let [values, constant, fixed, expected] = tuple(r);
+        let bytes: Vec<u8>;
+        let mask = match constant {
+            Value::Array(a) => {
+                bytes = a.iter().map(|v| u8::try_from(num(v)).unwrap()).collect();
+                Mask::Pattern(&bytes)
+            }
+            _ => Mask::Immediate(num(constant)),
         };
-        let n = n.to_string();
-        let mask = n
-            .parse()
-            .map(Mask::Immediate)
-            .unwrap_or_else(|_| Mask::Pattern(n.parse().unwrap()));
-        let result = masked(&deps(&a[0]), mask, num(&a[2]).try_into().unwrap());
+        let result = masked(&deps(values), mask, num(fixed).try_into().unwrap());
         assert_eq!(
             result
                 .iter()
                 .map(|v| v.pairs().collect::<Vec<_>>())
                 .collect::<Vec<_>>(),
-            array(&a[3]).iter().map(pairs).collect::<Vec<_>>(),
+            array(expected).iter().map(pairs).collect::<Vec<_>>(),
             "{r:?}"
         );
     }
@@ -74,8 +80,8 @@ fn fixed_mask_bytes_end_the_dependency() {
 #[test]
 fn descriptions_group_consecutive_bytes_per_input() {
     for r in rows("describe", 7) {
-        let a = array(r);
-        assert_eq!(describe(dep(&a[0])), string(&a[1]));
+        let [value, expected] = tuple(r);
+        assert_eq!(describe(dep(value)), string(expected));
     }
 }
 
@@ -128,10 +134,10 @@ fn machines_register_tables_and_input_bytes() {
     let aliases = object(field(t, "X86_ALIASES"));
     assert_eq!(X86_ALIASES.len(), aliases.len());
     for (key, v) in aliases.iter() {
-        let a = array(v);
+        let [name, width] = tuple(v);
         assert_eq!(
             X86_ALIASES[key.to_str().unwrap()],
-            (string(&a[0]).into(), num(&a[1]))
+            (string(name).into(), num(width))
         );
     }
 }

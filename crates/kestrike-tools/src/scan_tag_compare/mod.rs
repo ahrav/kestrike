@@ -15,6 +15,8 @@ mod dependency_tests;
 mod readers_tests;
 #[cfg(test)]
 mod recorded_support;
+#[cfg(test)]
+mod witness_support;
 
 pub use abi::*;
 pub use dependency::{Dependency, FULL, INPUTS, Mask, NONE, TAG_LEN, describe, masked, union};

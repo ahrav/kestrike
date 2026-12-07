@@ -23,9 +23,14 @@ fn lane_byte_ranges() {
         outcome(
             lane(s),
             field(r, "lane"),
-            |v| optional(v, |v| (num(&array(v)[0]), num(&array(v)[1]))),
+            |v| {
+                optional(v, |v| {
+                    let [offset, size] = tuple(v);
+                    (num(offset), num(size))
+                })
+            },
             s,
-            None,
+            Reader::Lane,
         );
     }
 }
@@ -36,10 +41,15 @@ fn register_names_and_widths() {
         for (i, arch) in ["x86-64", "aarch64"].iter().enumerate() {
             outcome(
                 register(arch, s),
-                &array(field(r, "register"))[i],
-                |v| optional(v, |v| (string(&array(v)[0]).into(), num(&array(v)[1]))),
+                &tuple::<2>(field(r, "register"))[i],
+                |v| {
+                    optional(v, |v| {
+                        let [name, size] = tuple(v);
+                        (string(name).into(), num(size))
+                    })
+                },
                 s,
-                None,
+                Reader::Register(arch),
             );
         }
     }
@@ -59,8 +69,8 @@ fn operand_list_boundaries() {
     }
     let lists = rows("lists", 342);
     for row in lists {
-        let a = array(row);
-        check(text(&a[0]), &a[1]);
+        let [input, expected] = tuple(row);
+        check(text(input), expected);
     }
 }
 
@@ -72,7 +82,7 @@ fn immediate_values() {
             field(r, "immediate"),
             |v| optional(v, num),
             s,
-            None,
+            Reader::Immediate,
         );
     }
 }
@@ -83,10 +93,10 @@ fn signed_values_and_refusals() {
         for (i, negative) in [false, true].into_iter().enumerate() {
             outcome(
                 signed(s, negative),
-                &array(field(r, "signed"))[i],
+                &tuple::<2>(field(r, "signed"))[i],
                 num,
                 s,
-                negative.then(|| field(r, "immediate")),
+                Reader::Signed(field(r, "immediate"), negative),
             );
         }
     }
@@ -95,15 +105,15 @@ fn signed_values_and_refusals() {
 #[test]
 fn unrecognized_architecture_uses_each_readers_default() {
     for r in rows("arch_fallback", 1) {
-        let a = array(r);
-        let arch = string(&a[0]);
-        let operand = text(&a[1]);
-        let expected = array(&a[2]);
+        let [arch, operand, expected, mem] = tuple(r);
+        let arch = string(arch);
+        let operand = text(operand);
+        let [name, width] = tuple(expected);
         assert_eq!(
             register(arch, operand),
-            Ok(Some((string(&expected[0]).into(), num(&expected[1]))))
+            Ok(Some((string(name).into(), num(width))))
         );
-        assert_eq!(Value::Bool(memory(arch, operand)), a[3]);
+        assert_eq!(Value::Bool(memory(arch, operand)), *mem);
     }
 }
 
@@ -113,7 +123,7 @@ fn memory_operands() {
         for (i, arch) in ["x86-64", "aarch64"].iter().enumerate() {
             assert_eq!(
                 Value::Bool(memory(arch, s)),
-                array(field(r, "memory"))[i],
+                tuple::<2>(field(r, "memory"))[i],
                 "{arch}: {s:?}"
             );
         }
@@ -121,23 +131,26 @@ fn memory_operands() {
 }
 
 fn location(v: &Value) -> Option<Location> {
-    optional(v, |v| {
-        let a = array(v);
-        match string(&a[0]) {
-            "arg" => Location::Argument {
-                input: {
-                    let i = usize::try_from(num(&a[1])).unwrap();
-                    assert!(i < INPUTS.len());
-                    i
-                },
-                offset: num(&a[2]),
-            },
-            "stack" => Location::Stack(num(&a[1])),
-            "const" => Location::Const,
-            "selected" => Location::Selected,
-            kind => panic!("unknown location: {kind}"),
+    optional(v, |v| match array(v) {
+        [kind, i, offset] if string(kind) == "arg" => {
+            let input = usize::try_from(num(i)).unwrap();
+            assert!(input < INPUTS.len());
+            Location::Argument {
+                input,
+                offset: num(offset),
+            }
         }
+        [kind, n] if string(kind) == "stack" => Location::Stack(num(n)),
+        [kind] if string(kind) == "const" => Location::Const,
+        [kind] if string(kind) == "selected" => Location::Selected,
+        _ => panic!("invalid location: {v:?}"),
     })
+}
+
+#[test]
+#[should_panic(expected = "invalid location")]
+fn a_stack_location_has_only_its_offset() {
+    location(&crate::json::parse(r#"["stack",-6,99]"#).unwrap());
 }
 
 #[test]
@@ -146,18 +159,18 @@ fn location_offsets() {
     assert_eq!(
         places
             .iter()
-            .filter(|r| matches!(&array(r)[2], Value::Object(_)))
+            .filter(|r| matches!(&tuple::<3>(r)[2], Value::Object(_)))
             .count(),
         2
     );
     for row in places {
-        let a = array(row);
+        let [ptr, disp, expected] = tuple(row);
         outcome(
-            locate(location(&a[0]), num(&a[1])),
-            &a[2],
+            locate(location(ptr), num(disp)),
+            expected,
             location,
             &Text::from(format!("{row:?}")),
-            None,
+            Reader::Location(ptr, disp),
         );
     }
 }
