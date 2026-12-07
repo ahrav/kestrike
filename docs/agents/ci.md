@@ -3420,7 +3420,7 @@ require:
   `configuration_recorded.json` and `kill_recorded.json`, whose `inputs` name
   the bases; `verification/tlc/expected.json` stands in no document, and the
   cases compare it with the declared cases. A change confined to one of the
-  eight models requires a new recording of `definitions_recorded.json`; for a
+  eight models requires a new recording of `definitions_recorded.json` and `kill_recorded.json`; for a
   registered model, its `Safety` conjuncts must match the ordered list under
   `models` in `verification/tlc/expected.json`. The row
   prints the same sentence for a failure with another cause, as a case that
