@@ -113,10 +113,10 @@ input naming the deployment owner's abrupt-death evidence file, without
 which every case of the profile is reported unrun. A role with one case
 may declare `kill`, a finite number of seconds after its readiness at
 which the lane sends SIGKILL to its group, only in a profile that declares
-`evidence`; the case is credited only when the lane killed it then and
-every member of its group ended within the case's grace, and a group still
-alive after the grace stays held. A deadline or lane signal that arrives by
-the kill point takes the close path instead.
+`evidence` and kills no other role; the case is credited only when the lane
+killed it then and every member of its group ended within the case's grace,
+and a group still alive after the grace stays held. A deadline or lane signal
+that arrives by the kill point takes the close path instead.
 
 `run` exits 0 when the role is
 credited, 1 when it is not, 2 for rejected input, an unusable tool, a failed
@@ -199,7 +199,11 @@ the host awaits the deployment owner's containment before it serves again: the
 role writes a `killed-<episode>.json` marker with no group under `--custody`
 before its SIGKILL, which holds the next sweep and the FIS campaign off the
 host until an operator removes it or a reboot, which ends the process hazard,
-clears it.
+clears it. A profile declares `kill` on one role at most: the marker's name
+holds the episode and no role, and every role of a sweep gets the same
+episode and custody directory, so a second kill role would write the same
+file, and a kill withheld in one role would remove the marker that guards the
+host the other role killed.
 """
 
 import argparse
@@ -325,6 +329,11 @@ def check_manifest(document):
         need(str(profile.get("evidence", "KESTRIKE_")).startswith("KESTRIKE_"), f"profile {name} evidence")
         need("evidence" in profile or not any("kill" in role for role in profile["roles"].values()),
              f"profile {name} kills a role without an evidence gate")
+        # A kill marker is named by the episode alone, and the roles of a sweep share the episode and the custody
+        # directory, so a second kill role would write and remove the marker that guards the first one's host.
+        killers = [role_name for role_name, role in profile["roles"].items() if "kill" in role]
+        need(len(killers) <= 1,
+             f"profile {name} kills the roles {killers}, which would share the episode's one kill marker")
         for role_name, role in profile["roles"].items():
             need(set(role) <= ROLE_KEYS and role.get("cases"), f"role {name}/{role_name}")
             env = role.get("env", {})

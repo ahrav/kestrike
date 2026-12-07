@@ -3422,6 +3422,29 @@ class Lane(unittest.TestCase):
         self.assertEqual(code, 2, "judge applies the registry check before reading any receipt: " + out)
         self.assertIn("hardware-privileged registry rows differ", out)
 
+    def test_a_profile_that_kills_two_roles_is_rejected_since_they_would_share_the_episode_s_one_kill_marker(self):
+        """A kill role names its host marker by the episode alone, and every role of a sweep gets one episode and one
+        custody directory. Two kill roles of a profile would write and remove one file, so a kill withheld in one
+        would take the marker that guards the host the other killed. The check refuses the profile and names both
+        roles, for `run` and for `sweep`, which starts no role and makes no custody directory. A profile that kills
+        one role, whichever it is, passes the check."""
+        name = "host-pair-two-owners-sigkill"
+        roles, lane = self.manifest["profiles"][name]["roles"], lane_module()
+        lane.check_manifest(self.manifest)
+        roles["owner-b"]["kill"] = roles["owner-a"]["kill"]
+        refusal = (f"malformed hardware manifest: profile {name} kills the roles ['owner-a', 'owner-b'], "
+                   "which would share the episode's one kill marker")
+        code, out, _ = self.lane("run", "--profile", "spdk-volume", "--role", "owner")
+        self.assertEqual(code, 2, out)
+        self.assertIn(refusal, out)
+        self.env["KESTRIKE_HARDWARE_ROLES"] = f"{name}/owner-a {name}/owner-b"
+        code, out, _ = self.lane("sweep")
+        self.assertEqual(code, 2, out)
+        self.assertIn(refusal, out)
+        self.assertFalse((self.state / "custody").exists(), "the sweep stopped at the check, ahead of any role")
+        del roles["owner-a"]["kill"]
+        lane.check_manifest(self.manifest)
+
     def test_the_sweep_lists_every_unprovisioned_role_as_unrun_and_credits_nothing(self):
         """A host provisioned for no role fails the sweep, so a misrouted job is red; a provisioned host lists the
         roles it lacks as unrun and credits none."""
