@@ -652,13 +652,19 @@ fn the_rows_hold_each_reason_state_and_fault_with_its_control() {
     );
     let unrun = recorded_outcome(row_named("judge_class/cold-no-evidence")).expect("an object");
     assert_eq!(word(field(unrun, "verdict")), "unrun");
-    let qualification = field(&world(&[]).ctx.document, "qualification").clone();
-    let handoff = field(field(&qualification, "preservation"), "handoff");
-    for (row, part, verdict) in [
-        ("unpreserved-retention-failed", "structural", "fail"),
-        ("package-failed-unpreserved", "structural", "fail"),
-        ("unpreserved-member-failed", "quantitative", "fail"),
-        ("all-unrun-unpreserved", "structural", "unrun"),
+    let world = world(&[]);
+    let qualification = field(&world.ctx.document, "qualification");
+    let handoff = field(field(qualification, "preservation"), "handoff");
+    for (row, part, verdict, failed) in [
+        ("unpreserved-retention-failed", "structural", "fail", None),
+        ("package-failed-unpreserved", "structural", "fail", None),
+        (
+            "unpreserved-member-failed",
+            "quantitative",
+            "fail",
+            Some("origin_demand"),
+        ),
+        ("all-unrun-unpreserved", "structural", "unrun", None),
     ] {
         let found = outcome(row_named(&format!("judge_class/{row}"))).expect("an object");
         let judged = field(field(field(&found, "columns"), "retention"), part);
@@ -666,8 +672,8 @@ fn the_rows_hold_each_reason_state_and_fault_with_its_control() {
         let reasons = list(field(judged, "reasons"));
         assert_eq!(reasons, std::slice::from_ref(handoff), "{row}");
         assert_eq!(word(field(&found, "verdict")), verdict, "{row}");
-        if part == "quantitative" {
-            let member = field(field(judged, "members"), "origin_demand");
+        if let Some(failed) = failed {
+            let member = field(field(judged, "members"), failed);
             assert_eq!(word(field(member, "verdict")), "fail", "{row}");
         }
     }
