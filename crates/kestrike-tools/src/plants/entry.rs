@@ -9,7 +9,7 @@
 use std::path::Path;
 
 use super::output::Pins;
-use super::record::Plant;
+use super::record::{Plant, TARGET};
 use super::verdict::{NoVerdict, Verdict};
 use crate::json::{Integer, Object, Value};
 use crate::text::{Text, text};
@@ -39,6 +39,9 @@ impl Entry {
                 .get(name)
                 .unwrap_or_else(|| panic!("a checked record holds {name}"));
             members.insert(name, value.clone());
+        }
+        if let Some(target) = plant.record().get(TARGET) {
+            members.insert(TARGET, target.clone());
         }
         let campaign = text!("plant-", plant.id());
         let profiles: Vec<Text> = plant.expected().into_iter().cloned().collect();

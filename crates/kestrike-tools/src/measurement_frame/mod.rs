@@ -137,9 +137,13 @@
 //! found no placement, though a build can compile that file.
 //! The sizing worksheet's check requires the resolved file name of a `const` item's source to end
 //! in `.rs`. The worksheet's scan of a crate refuses an entry whose name ends in `.rs` and that is
-//! a symbolic link to a regular file, tracked or untracked. The scan stays out of a directory that
-//! is a link, so the worksheet's check leaves a source below one uncounted and reports nothing
-//! for it.
+//! a symbolic link to a regular file, tracked or untracked, and an entry that is a symbolic link
+//! to a directory, whatever stands below that directory. The scan passes over a link whose target
+//! is missing. A denied status lookup of a link ends the descent of the link's directory: the scan
+//! skips descent into later sibling directories and still refuses a link to a directory listed
+//! there. The scan still tests each `.rs` name for a regular file and propagates an error of that
+//! test as a fault. A denied kind query ends the kind queries in that directory: the scan stops
+//! queuing later sibling directories and marking later links there.
 //!
 //! Resolving a Rust source builds `crates/source-anchors` for the host (`cargo build --quiet
 //! --release --message-format=json-render-diagnostics --package source-anchors --target
@@ -216,8 +220,8 @@
 //! - `hit_gate`, optional `{path, sha256}`: the hit gate's campaign file, which
 //!   [`crate::hit_gate::judge`] judges under the manifest. The receipt's `hit_gate` reads
 //!   inconclusive, or `handoff` when the gate hands off preservation, because every control
-//!   leaves a reason. The binding adds a reason for another candidate, for an instance of a role
-//!   other than `toolchain` and `dependencies` that names no admitted host, for an untrusted client
+//!   leaves a reason. The binding adds a reason for another candidate, for a role's instance that
+//!   no admitted host names, for an untrusted client
 //!   clock and for samples that two runs carry; the report adds one where the registration or the
 //!   campaign id is unestablished and otherwise one for the header and the controls, and one more
 //!   for a patch where the campaign names a hit-gate file. A revision contrast's bound verdict
@@ -225,7 +229,7 @@
 //!   since the contrast's validity faults withhold a decision and an underived control withholds
 //!   PASS alone. Gate samples bind cells only when the gate's candidate is the campaign's commit,
 //!   the registration and the campaign id stand, the campaign is unpatched and every role of their
-//!   gate cell other than `toolchain` and `dependencies` ran on an admitted host: the gate's lane
+//!   gate cell ran on an admitted host: the gate's lane
 //!   credits a run only from an unmodified tree of its revision.
 //! - `cells`, `[{class, field, stratum, evidence, host, samples?: {path, sha256}, header?}]`:
 //!   `header` overrides campaign header keys that apply to the cell's evidence kind. A cell whose
