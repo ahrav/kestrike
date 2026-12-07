@@ -1689,6 +1689,22 @@ fn hard_links_and_inner_links_share_one_read_and_a_name_keeps_its_first_entry() 
         found.digest("genmc-b.link").expect("the digest"),
         hexdigest(b"first\n")
     );
+    let unread = private_directory(&scratch, "unread");
+    file_at(&unread.join("genmc-b1"), b"first\n", 0o600);
+    file_at(&unread.join("genmc-b2"), b"second\n", 0o600);
+    std::os::unix::fs::symlink("genmc-b1", unread.join("genmc-b.link")).expect("the link is made");
+    let found = Evidence::new(unread.as_os_str()).expect("the evidence lists");
+    assert_eq!(found.strict("genmc-b1").expect("the file reads"), "first\n");
+    fs::remove_file(unread.join("genmc-b.link")).expect("the link is removed");
+    std::os::unix::fs::symlink("genmc-b2", unread.join("genmc-b.link")).expect("the link is made");
+    assert_eq!(
+        found.strict("genmc-b.link").expect("the link reads"),
+        "first\n"
+    );
+    assert_eq!(
+        found.digest("genmc-b.link").expect("the digest"),
+        hexdigest(b"first\n")
+    );
 }
 
 #[test]
