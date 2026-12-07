@@ -15,7 +15,7 @@
 //! actions, and reads the held lock file as its standard input.
 
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, File, OpenOptions, TryLockError};
+use std::fs::{File, OpenOptions, TryLockError};
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
@@ -30,7 +30,7 @@ use super::reasons;
 use super::record::Leg;
 use super::run::{
     Checked, Done, Facts, Halt, TEMP_PREFIX, TOOL, could_not_run, git_step, git_whole,
-    lock_problem, os, short, warn, words, write_new,
+    lock_problem, os, short, warn, words,
 };
 use super::runner;
 use super::tree::{self, Entries};
@@ -42,6 +42,9 @@ use crate::text::{Text, text};
 /// The arguments that lead each Git step that builds a leg tree.
 const HOOKLESS: [&str; 2] = ["-c", "core.hooksPath=/dev/null"];
 
+/// The tool each leg starts in the program of [`Facts`].
+const TEST_RUN: &str = crate::test_run::TOOL;
+
 /// A thread that reads one of the runner's pipes to its end.
 type Reader = JoinHandle<io::Result<Vec<u8>>>;
 
@@ -52,7 +55,6 @@ pub(super) struct Run<'a> {
     env: &'a Environ,
     checked: &'a Checked,
     directory: &'a Path,
-    sources: &'a [(&'static str, Vec<u8>)],
     temp: Option<PathBuf>,
     worktrees: Vec<PathBuf>,
     lock: Option<File>,
@@ -67,14 +69,12 @@ impl<'a> Run<'a> {
         env: &'a Environ,
         checked: &'a Checked,
         directory: &'a Path,
-        sources: &'a [(&'static str, Vec<u8>)],
     ) -> Self {
         Self {
             facts,
             env,
             checked,
             directory,
-            sources,
             temp: None,
             worktrees: Vec::new(),
             lock: None,
@@ -229,34 +229,6 @@ impl<'a> Run<'a> {
         Ok(tree)
     }
 
-    /// `write_runner` writes the runner and selector bytes read at startup into `temp/scripts/`, each as a
-    /// new file in the place of any entry there, and returns the runner's path. An existing `scripts`
-    /// directory, the one the base leg's copy made, takes the head leg's copy; a link or a read-only file
-    /// at a copy's name is replaced, and a copy whose write or close fails refuses the leg.
-    fn write_runner(&self, temp: &Path) -> Result<PathBuf, Halt> {
-        let scripts = temp.join("scripts");
-        let failed = |path: &Path, error: io::Error| {
-            could_not_run(&crate::ownership::PathError::new(path, error))
-        };
-        match fs::create_dir(&scripts) {
-            Err(error) if error.kind() != io::ErrorKind::AlreadyExists || !scripts.is_dir() => {
-                return Err(failed(&scripts, error));
-            }
-            _ => {}
-        }
-        for (name, data) in self.sources {
-            let path = scripts.join(name);
-            match fs::remove_file(&path) {
-                Err(error) if error.kind() != io::ErrorKind::NotFound => {
-                    return Err(failed(&path, error));
-                }
-                _ => {}
-            }
-            write_new(&path, data, crate::fixtures::close).map_err(|error| failed(&path, error))?;
-        }
-        Ok(scripts.join(self.sources[0].0))
-    }
-
     /// `compare_tree` refuses a leg whose worktree differs from the entries `named` gives.
     fn compare_tree(&self, leg: &str, tree: &Path, named: &Entries) -> Result<(), Halt> {
         self.check()?;
@@ -268,10 +240,11 @@ impl<'a> Run<'a> {
         }
     }
 
-    /// `run_leg` runs the runner in `tree` as leg `name` and returns its entry once the runner has exited
-    /// and both its pipes have ended. From then on it reads no signal, so a signal waits for the judgment;
-    /// one that lands after the runner's exit while a pipe is still open ends the run.
-    fn run_leg(&mut self, name: &'static str, tree: &Path, runner: &Path) -> Result<Leg, Halt> {
+    /// `run_leg` starts `<program> <tree> reproduce-test` in `tree` as leg `name` and returns its entry
+    /// once the runner has exited and both its pipes have ended. Signal checks end there, so a signal
+    /// waits for the judgment; one that lands after the runner's exit while a pipe is still open ends
+    /// the run.
+    fn run_leg(&mut self, name: &'static str, tree: &Path) -> Result<Leg, Halt> {
         let options = &self.checked.options;
         let flag = |name: &str, value: &OsStr| {
             let mut joined = OsString::from(format!("--{name}="));
@@ -281,7 +254,8 @@ impl<'a> Run<'a> {
         let watchdog = python::repr_float(options.watchdog);
         let run_id = self.directory.file_name().unwrap_or_default();
         let mut argv = vec![
-            runner.as_os_str().to_os_string(),
+            tree.as_os_str().to_os_string(),
+            OsString::from(TEST_RUN),
             flag("package", &os(&options.package)),
             flag("target", &os(&options.target)),
             flag("test", &os(&options.test)),
@@ -309,7 +283,7 @@ impl<'a> Run<'a> {
             .expect("the lock is held before any leg")
             .try_clone()
             .map_err(|error| could_not_run(&error))?;
-        let mut command = std::process::Command::new("python3");
+        let mut command = std::process::Command::new(self.facts.program);
         command
             .args(&argv)
             .current_dir(tree)
@@ -418,11 +392,6 @@ impl<'a> Run<'a> {
         let head_files = self.commit_entries(&checked.head);
         let head_files = self.checked(head_files)?;
         let base_tree = self.add_worktree("base", &checked.base)?;
-        let temp = self
-            .temp
-            .clone()
-            .expect("the first worktree made the temporary directory");
-        let runner = self.checked(self.write_runner(&temp))?;
         let mut overlay: Vec<OsString> = ["--literal-pathspecs", "checkout"]
             .map(OsString::from)
             .to_vec();
@@ -434,7 +403,7 @@ impl<'a> Run<'a> {
         let named = tree::base_entries(&base_files, &head_files, &checked.options.carry)
             .map_err(|path| Halt::Failed(text!("the head names no carried path ", path.repr())))?;
         self.compare_tree("base", &base_tree, &named)?;
-        let mut base = self.run_leg("base", &base_tree, &runner)?;
+        let mut base = self.run_leg("base", &base_tree)?;
         let reason = reasons::base_reason(&mut base, &checked.options);
         self.legs.push(("base", base));
         if reason.is_some() {
@@ -442,9 +411,8 @@ impl<'a> Run<'a> {
         }
         self.check()?;
         let head_tree = self.add_worktree("head", &checked.head)?;
-        let runner = self.checked(self.write_runner(&temp))?;
         self.compare_tree("head", &head_tree, &head_files)?;
-        let head = self.run_leg("head", &head_tree, &runner)?;
+        let head = self.run_leg("head", &head_tree)?;
         let reason = reasons::head_reason(&head);
         self.legs.push(("head", head));
         Ok(reason)

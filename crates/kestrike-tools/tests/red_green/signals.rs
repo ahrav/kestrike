@@ -1,6 +1,6 @@
 //! These tests cover build-lock lifetime and signal handling.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
 use std::os::unix::process::ExitStatusExt;
@@ -10,30 +10,23 @@ use std::time::{Duration, Instant};
 
 use super::standins::{recorder, stub_runner};
 use super::support::{
-    Call, Done, Fixture, HOOKLESS, MADE, MAKE_TEMP, Place, SPAWN, SPAWNED, assert_alive,
-    assert_gone, at, keys, pid_in, private_dir, read, root, state_of, text, wait_for, write,
+    Call, Done, Fixture, HOOKLESS, MADE, MAKE_TEMP, PROGRAM, Place, SPAWN, SPAWNED, assert_alive,
+    assert_gone, at, keys, pid_in, read, state_of, text, wait_for, write,
 };
 use crate::process_support::{Pinned, Stat};
 
 const ENDS: Duration = Duration::from_secs(30);
 
-pub fn stub_top(fx: &Fixture) -> PathBuf {
-    let top = fx.root.join("top");
-    let scripts = top.join("scripts");
-    if !scripts.exists() {
-        private_dir(&top);
-        private_dir(&scripts);
-        fs::copy(
-            root().join("scripts/select-tests.py"),
-            scripts.join("select-tests.py"),
-        )
-        .expect("the selector is copied");
-        write(
-            &scripts.join("reproduce-test.py"),
-            stub_runner(&root().join("scripts/reproduce-test.py")),
-        );
+/// `stub_env` writes the stub runner into the fixture's root once and returns the fixture's
+/// environment with `extra` set and [`PROGRAM`] naming the stub, which the role's legs then start.
+pub fn stub_env(fx: &Fixture, extra: &[(&str, &OsStr)]) -> Vec<(OsString, OsString)> {
+    let stub = fx.root.join("stub-runner");
+    if !stub.exists() {
+        stub_runner(&stub, &fx.root.join("stub-starts"));
     }
-    top
+    let mut vars = extra.to_vec();
+    vars.push((PROGRAM, stub.as_os_str()));
+    fx.with_env(&vars)
 }
 
 /// A signal-stopped run exits with status `128 + signal`, leaves stdout empty, writes no receipt and
@@ -457,8 +450,8 @@ fn a_signal_waits_once_the_runner_has_exited() {
     let fx = Fixture::new();
     fx.plan(r#"{"base": {"stub": "fifo"}}"#);
     let place = fx.place("base-fed");
-    let running = fx.spawn_tool(&Call {
-        top: Some(stub_top(&fx)),
+    let running = fx.spawn(&Call {
+        env: Some(stub_env(&fx, &[])),
         ..Call::default()
     });
     running.signal_at(&place, libc::SIGTERM);
@@ -500,8 +493,8 @@ fn a_signal_after_the_head_runner_exits_lets_the_run_finish() {
         let fx = Fixture::new();
         fx.plan(plan);
         let place = fx.place(&format!("{last}-fed"));
-        let running = fx.spawn_tool(&Call {
-            top: Some(stub_top(&fx)),
+        let running = fx.spawn(&Call {
+            env: Some(stub_env(&fx, &[])),
             ..Call::default()
         });
         running.signal_at(&place, libc::SIGTERM);

@@ -1,20 +1,20 @@
 use std::fs;
 use std::os::unix::fs::symlink;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
 use kestrike_tools::json::{self, Value};
 use kestrike_tools::text::Text;
 
-use super::signals::{stopped, stub_top};
+use super::signals::{stopped, stub_env};
 use super::support::{
-    Call, Fixture, Running, SPAWN, assert_alive, at, executable, pid_in, private_dir, real_git,
-    state_of, text, wait_for, write,
+    BINARY, Call, Fixture, PROGRAM, Running, SPAWN, assert_alive, at, executable, pid_in,
+    private_dir, real_git, state_of, text, wait_for, write,
 };
 use crate::pre_push_checks::file_size::started;
 use crate::scratch_support::{
-    FILE_SIZE, MARK, delegating, executable_on, ignored_masks, ignoring_file_size, mask_record,
+    FILE_SIZE, MARK, delegating, ignored_masks, ignoring_file_size, mask_record,
 };
 
 fn quoted(path: &Path) -> String {
@@ -32,31 +32,6 @@ fn ignored_of(path: &Path) -> Vec<u64> {
         .lines()
         .map(|line| u64::from_str_radix(line.trim(), 16).expect("a SigIgn mask is hexadecimal"))
         .collect()
-}
-
-/// A runner copy hits the shell's file size limit before the build starts.
-#[test]
-fn a_file_size_limit_refuses_the_leg_and_the_worktrees_go() {
-    let fx = Fixture::new();
-    let done = fx
-        .spawn_tool_after(&Call::default(), "trap - XFSZ; ulimit -f 40 || exit 99")
-        .finish();
-    assert_eq!(done.code, 1, "{}", done.shown());
-    let line = done.line();
-    assert!(
-        line.starts_with("red-green refused: a leg could not run: ")
-            && line.contains("/scripts/")
-            && line.contains("(os error 27)"),
-        "{line}"
-    );
-    let (_, receipt) = fx.receipt(&done);
-    assert!(text(at(&receipt, "result")).starts_with("refused: a leg could not run: "));
-    assert_eq!(fx.build_legs(), Vec::<String>::new());
-    fx.assert_checkout_unchanged();
-    let done = fx
-        .spawn_tool_after(&Call::default(), "trap - XFSZ")
-        .finish();
-    assert_eq!(done.code, 0, "{}", done.shown());
 }
 
 #[test]
@@ -253,8 +228,8 @@ fn a_runner_that_exits_while_a_descendant_holds_its_pipe() {
     for signalled in [true, false] {
         let fx = Fixture::new();
         fx.plan(r#"{"base": {"stub": "holder"}, "head": {"stub": "real"}}"#);
-        let running = fx.spawn_tool(&Call {
-            top: Some(stub_top(&fx)),
+        let running = fx.spawn(&Call {
+            env: Some(stub_env(&fx, &[])),
             ..Call::default()
         });
         let holder_file = fx.state.join("holder.pid");
@@ -298,9 +273,8 @@ fn a_runner_that_exits_while_a_descendant_holds_its_pipe() {
 fn a_signal_after_the_runner_exits_skips_the_held_pipe() {
     let fx = Fixture::new();
     fx.plan(r#"{"base": {"stub": "holder"}, "head": {"stub": "real"}}"#);
-    let env = fx.with_env(&[(SPAWN, std::ffi::OsStr::new("reaped"))]);
+    let env = stub_env(&fx, &[(SPAWN, std::ffi::OsStr::new("reaped"))]);
     let running = Running::start(fx.start(&Call {
-        top: Some(stub_top(&fx)),
         env: Some(env),
         ..Call::default()
     }));
@@ -372,33 +346,32 @@ fn an_unset_or_empty_temporary_directory_is_tmp() {
     }
 }
 
-/// A top whose `scripts/` lacks the runner, and a `PATH` that holds no `git`, each end with exit 1 and
-/// one line `red-green: MESSAGE` on standard error.
+/// A program that cannot start refuses the base leg with exit 1, and a `PATH` that holds no `git`
+/// ends with exit 1 and one line `red-green: MESSAGE` on standard error.
 #[test]
 fn a_missing_runner_or_git_is_one_line_with_exit_1() {
     let fx = Fixture::new();
-    let top = fx.root.join("empty-top");
-    private_dir(&top);
-    private_dir(&top.join("scripts"));
+    let missing = fx.root.join("no-runner");
+    let done = fx.red_green(&Call {
+        env: Some(fx.with_env(&[(PROGRAM, missing.as_os_str())])),
+        ..Call::default()
+    });
+    assert_eq!(done.code, 1, "{}", done.shown());
+    assert_eq!(
+        done.stdout,
+        "red-green refused: a leg could not run: No such file or directory (os error 2)\n",
+        "{}",
+        done.shown()
+    );
     let binaries = fx.root.join("no-git");
     private_dir(&binaries);
-    symlink("/usr/bin/python3", binaries.join("python3")).expect("python3 is linked");
-    for (call, named) in [
-        (
-            Call {
-                top: Some(top),
-                ..Call::default()
-            },
-            "/scripts/reproduce-test.py: ",
-        ),
-        (
-            Call {
-                env: Some(fx.with_env(&[("PATH", binaries.as_os_str())])),
-                ..Call::default()
-            },
-            "red-green: git: ",
-        ),
-    ] {
+    for (call, named) in [(
+        Call {
+            env: Some(fx.with_env(&[("PATH", binaries.as_os_str())])),
+            ..Call::default()
+        },
+        "red-green: git: ",
+    )] {
         let done = fx.tool(&call);
         assert_eq!(done.code, 1, "{}", done.shown());
         assert_eq!(done.stdout, "", "{}", done.shown());
@@ -412,32 +385,20 @@ fn a_missing_runner_or_git_is_one_line_with_exit_1() {
     }
 }
 
-/// The stub runner's text names the real runner as a Python string literal, so a path that holds an
-/// apostrophe, a double quote and a backslash still imports it.
+/// The stub runner's wrapper names the test executable and its starts directory as shell words, so a
+/// directory that holds an apostrophe, a double quote and a backslash still starts the stub.
 #[test]
 fn the_stub_runner_names_a_path_with_quotes_and_a_backslash() {
     let fx = Fixture::new();
     let odd = fx.root.join("it's \"a\" \\ dir");
     private_dir(&odd);
-    let real = odd.join("reproduce-test.py");
-    fs::copy(
-        super::support::root().join("scripts/reproduce-test.py"),
-        &real,
-    )
-    .expect("copied");
-    fs::copy(
-        super::support::root().join("scripts/select-tests.py"),
-        odd.join("select-tests.py"),
-    )
-    .expect("copied");
-    let stub = odd.join("stub.py");
-    write(&stub, super::standins::stub_runner(&real));
-    let ran = Command::new("python3")
-        .arg(&stub)
+    let stub = odd.join("stub-runner");
+    super::standins::stub_runner(&stub, &odd.join("starts"));
+    let ran = Command::new(&stub)
         .current_dir(&fx.repo)
         .env("FAKE_STATE", &fx.state)
         .output()
-        .expect("python3 runs");
+        .expect("the stub runs");
     assert_eq!(
         String::from_utf8_lossy(&ran.stdout),
         "Traceback (most recent call last): the runner stopped\n",
@@ -513,8 +474,6 @@ fn a_git_without_an_interpreter_line_fails_its_start_and_no_shell_runs_it() {
 /// ignores SIGXFSZ records the signal in its set.
 #[test]
 fn every_git_child_and_runner_starts_with_sigxfsz_at_its_default() {
-    let path = std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into());
-    let python = executable_on("python3", &path);
     for disposition in [libc::SIG_DFL, libc::SIG_IGN] {
         let fx = Fixture::new();
         let first = fx.root.join("first");
@@ -522,7 +481,7 @@ fn every_git_child_and_runner_starts_with_sigxfsz_at_its_default() {
         let mut env = fx.path_env(&first);
         for (program, delegate, real) in [
             ("git", "REAL_GIT", real_git()),
-            ("python3", "REAL_PYTHON3", python.clone()),
+            ("runner", "REAL_RUNNER", PathBuf::from(BINARY)),
         ] {
             executable(
                 &first.join(program),
@@ -530,17 +489,18 @@ fn every_git_child_and_runner_starts_with_sigxfsz_at_its_default() {
             );
             env.push((delegate.into(), real.into_os_string()));
         }
+        env.push((PROGRAM.into(), first.join("runner").into_os_string()));
         let call = Call {
             env: Some(env),
             ..Call::default()
         };
-        let mut command = fx.start_tool(&call);
+        let mut command = fx.start(&call);
         started(&mut command, disposition, None);
         let done = Running::start(command).finish();
         assert_eq!(done.code, 0, "{disposition:?}: {}", done.shown());
         let (gits, runners) = (
             ignored_masks(&first, "git"),
-            ignored_masks(&first, "python3"),
+            ignored_masks(&first, "runner"),
         );
         assert!(gits.len() >= 4, "{disposition:?}: {gits:x?}");
         assert!(runners.len() >= 2, "{disposition:?}: {runners:x?}");
@@ -558,33 +518,31 @@ fn every_git_child_and_runner_starts_with_sigxfsz_at_its_default() {
     }
 }
 
-/// A `python3` first on `PATH` without an interpreter line fails the runner's start with the
-/// kernel's `ENOEXEC` (os error 8), and its text never runs. The same text under an interpreter line
-/// runs, writes the marker and lets the run prove the fix; each leg's runner, the start whose first
-/// argument is the runner's script, leads its session and holds no pathspec mode of the tool's
-/// environment.
+/// A leg program without an interpreter line fails the runner's start with the kernel's `ENOEXEC`
+/// (os error 8), and its text never runs. The same text under an interpreter line runs, writes the
+/// marker and lets the run exit 0; each leg's runner, whose second argument is `reproduce-test`,
+/// leads its session and starts with `GIT_NOGLOB_PATHSPECS` unset.
 #[test]
 fn a_python3_without_an_interpreter_line_fails_the_runner_s_start_and_no_shell_runs_it() {
-    let path = std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into());
-    let python = executable_on("python3", &path);
     for interpreter in [false, true] {
         let fx = Fixture::new();
         let first = fx.root.join("first");
         private_dir(&first);
         let record = format!(
-            "{MARK}\ncase \"$1\" in */reproduce-test.py)\n\
+            "{MARK}\ncase \"$2\" in reproduce-test)\n\
              read -r _ _ _ _ _ session _ < /proc/$$/stat\n\
              if [ \"$session\" = \"$$\" ]; then led=leads; else led=follows; fi\n\
              echo \"$led ${{GIT_NOGLOB_PATHSPECS-unset}}\" >> \"${{0%/*}}/runners\" ;;\nesac"
         );
         executable(
-            &first.join("python3"),
-            &delegating(interpreter, &record, "REAL_PYTHON3"),
+            &first.join("runner"),
+            &delegating(interpreter, &record, "REAL_RUNNER"),
         );
         let mut env = fx.path_env(&first);
-        env.push(("REAL_PYTHON3".into(), python.clone().into_os_string()));
+        env.push(("REAL_RUNNER".into(), BINARY.into()));
+        env.push((PROGRAM.into(), first.join("runner").into_os_string()));
         env.push(("GIT_NOGLOB_PATHSPECS".into(), "1".into()));
-        let done = fx.tool(&Call {
+        let done = fx.red_green(&Call {
             env: Some(env),
             ..Call::default()
         });
