@@ -8096,17 +8096,19 @@ fn plant_unbound(records: &mut ShardRecords, third: u64) -> (VolumeId, u32) {
     (active.volume, seq)
 }
 
-/// `Plan::refused` names the stuck entries whose end has no instance to bind in shard order across a shard whose
-/// records the plan does not hold, and names no entry of that shard. Each of three shards holds a live entry of a
-/// host outside its record's roles that binds no instance. The directory lists none of the three hosts, so no end
-/// has an instance to bind, and the context names the three entries stuck. With every shard's records read the
-/// list names the three entries in shard order. The second shard then reads in each way that leaves the plan
-/// without its records: a failed read, an absent record under a census slot of the shard, and an absent record
-/// with no slot. In each the list names the first shard's entry and then the third's, each under its own shard,
-/// and the plan holds no `End` step.
+/// `Plan::refused` names the stuck entries whose end has no instance to bind by rising shard number, whatever the
+/// order of the view's shards, across a shard whose records the plan does not hold, and names no entry of that
+/// shard. Each of three shards holds a live entry of a host outside its record's roles that binds no instance, and
+/// the hosts' numbers fall as the shards' rise. The directory lists none of the three hosts, so no end has an
+/// instance to bind, and the context names the three entries stuck. The view lists its shards in falling order, so
+/// a list in the view's order, and one in host order, would name the third shard's entry first. With every shard's
+/// records read the list names the three entries by rising shard. The second shard, which keeps its place in the
+/// reversed view, then reads in each way that leaves the plan without its records: a failed read, an absent record
+/// under a census slot of the shard, and an absent record with no slot. In each the list names the first shard's
+/// entry and then the third's, each under its own shard, and the plan holds no `End` step.
 #[test]
 fn the_plans_refused_ends_keep_their_order_across_a_shard_whose_records_it_does_not_hold() {
-    const THIRDS: [u64; 3] = [13, 14, 15];
+    const THIRDS: [u64; 3] = [15, 14, 13];
     let mut scene = Scene::standby_needs(3);
     let mut stuck = BTreeSet::new();
     for (records, third) in scene.shards.iter_mut().zip(THIRDS) {
@@ -8134,13 +8136,14 @@ fn the_plans_refused_ends_keep_their_order_across_a_shard_whose_records_it_does_
     for (records, census, state) in ways {
         scene.census = census;
         let mut observation = scene.observation();
+        observation.zone.as_mut().unwrap().shards.reverse();
         let read = plan_stuck_of(&observation, &bounds, &stuck);
-        let every = [end(1, 13), end(2, 14), end(3, 15)];
+        let every = [end(1, 15), end(2, 14), end(3, 13)];
         assert_eq!(read.refused, every, "{state:?}");
         observation.zone.as_mut().unwrap().shards[1].records = records;
         let plan = plan_stuck_of(&observation, &bounds, &stuck);
         assert_eq!(state_of(&plan, 2), state);
-        assert_eq!(plan.refused, [end(1, 13), end(3, 15)], "{state:?}");
+        assert_eq!(plan.refused, [end(1, 15), end(3, 13)], "{state:?}");
         assert_eq!(ends(&plan), [] as [u64; 0], "{state:?}");
     }
 }

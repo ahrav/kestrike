@@ -665,8 +665,8 @@ struct Zone<'a> {
     units: &'a [(Shard, Host, Target)],
     withheld: &'a BTreeSet<Shard>,
     /// END-BINDS: an `End` of each stuck entry `Zone::ends` has left out so far because its end has no instance
-    /// to bind, in the order it met them: by shard in the view's order and by attach in entry order, since
-    /// `plan` calls `Zone::ends` once for each shard it read, in that order. `Zone::ends_stuck` is the one place
+    /// to bind, in the order it met them: by rising shard number and by attach in entry order, since `plan`
+    /// calls `Zone::ends` once for each shard it read, ascending by shard. `Zone::ends_stuck` is the one place
     /// that adds to it, and `plan` takes it for `Plan::refused` behind the last call of `Zone::ends`. `plan`
     /// takes it and leaves the `Zone` whole, so the `Zone` is dropped by its one drop and not field by field
     /// inside `plan`.
@@ -1389,7 +1389,7 @@ impl<'a> Zone<'a> {
     /// `Zone::crowded` read the shard as they do with the entry live. A lost or retiring host's entry that
     /// binds none and is not stuck takes no end here (DRAIN-YIELDS).
     ///
-    /// `plan` calls this once for each shard it read, in the view's order, which is the order of
+    /// `plan` calls this once for each shard it read, ascending by shard, which is the order of
     /// `Plan::refused`.
     fn ends(&mut self, records: &ShardRecords) -> Vec<Host> {
         (records.active.live_attaches())
