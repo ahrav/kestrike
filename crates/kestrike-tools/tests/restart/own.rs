@@ -67,6 +67,13 @@ impl Own {
     /// `place`. `taken_at` checks the held directory for the token first, so a directory that
     /// takes the path between the two lookups reads as no claim.
     pub(crate) fn taken_at(&self, place: &Path) -> bool {
-        !self.holds_token() && self.stands_at(place)
+        self.taken_behind(place, &|| {})
+    }
+
+    /// `taken_behind` is [`Own::taken_at`] with `between` run between its two lookups.
+    pub(crate) fn taken_behind(&self, place: &Path, between: &dyn Fn()) -> bool {
+        let held = self.holds_token();
+        between();
+        !held && self.stands_at(place)
     }
 }

@@ -975,6 +975,11 @@ impl Config {
         Self::repair(root, Scenario::SlotMoved)
     }
 
+    /// The operator's flip across the loop's attach record of a standby ([`Scenario::StandbyAcrossFlip`]).
+    pub(crate) fn standby_across_flip(root: u64) -> Self {
+        Self::repair(root, Scenario::StandbyAcrossFlip)
+    }
+
     pub(crate) fn standby_loss(root: u64) -> Self {
         Self::repair(root, Scenario::StandbyLoss)
     }
@@ -1467,7 +1472,7 @@ pub(crate) fn standby_extra_index(reader: usize, read: usize) -> u32 {
 pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
-pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v103-capture-lands-ahead-of-its-publish";
+pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v104-a-report-holds-the-flip-across-a-standby";
 
 /// One tenure that started, loaded from the source it carried and opened its client session: warm from the
 /// checkpoint its shard record named, or cold where the record named none, as on a replacement volume.
@@ -3513,6 +3518,8 @@ struct Fleet<'c> {
     raced: reconcile::Raced,
     /// The slot-moved case's witness, which the census read hook of loop 0 writes once its move committed.
     moved: std::rc::Rc<std::cell::RefCell<Option<(u32, u64, u64)>>>,
+    /// What the write hook of the standby-across-flip case released, until `Fleet::crossed_back` takes it.
+    crossing: reconcile::Released,
     /// Reconciler 1's survey of the round, queued for the race inside reconciler 0's census read, and the steps of
     /// the survey the race took.
     race_queue: Option<crate::failover::zone_loop::plan::Survey>,
@@ -3821,6 +3828,7 @@ impl<'c> Fleet<'c> {
             watching: None,
             raced: Default::default(),
             moved: Default::default(),
+            crossing: Default::default(),
             race_queue: None,
             race_steps: None,
             volumes: Default::default(),

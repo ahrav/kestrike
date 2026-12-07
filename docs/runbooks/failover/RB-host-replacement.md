@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 33 |
+| Revision | 34 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md)) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
@@ -271,11 +271,18 @@ For the shard of each role, the named host:
    listing has shown its instance for `enroll_stuck_us` (300 s); an entry with no request time counts
    `attach_stuck_us` from its first sighting, which is the first survey that finds the provider's listing showing
    its instance, the attach `Closed`, or the shard's census entry naming another host or none. An unlisted entry
-   of the census entry's own host that is not `Closed` gets no sighting; while that host displaces a live named
-   standby, its entry counts `attach_stuck_us` from the first survey of that displacement
-   (`ZoneLoop::stuck` in `failover/zone_loop/actuate.rs`). `{config}` can set both times, and these are the
-   defaults. No status field shows that set: do not count a host whose attach of the volume is live and
-   unenrolled;
+   of the census entry's own host that is not `Closed` gets no sighting, and a survey that reads it so in a
+   readable listing, with the census entry at the shard record's target and a volume record the attach step
+   sends a request for, ends the sighting it had, so the entry then counts from its first attach request; a
+   survey that reads it so while the volume's listing cannot tell, whatever a single row of it shows, keeps the
+   sighting and leaves the entry out of the set for that survey; with the census entry at an earlier target,
+   which an owner bump leaves, or a volume record the attach step refuses (the record accepts no census
+   reservation, the entry binds no instance or another one than the directory lists for the host, or another
+   entry of the record binds none or a second entry binds the same instance), the sighting it had stands and
+   counts on; while that host displaces a live named standby, its entry
+   counts `attach_stuck_us` from the first survey of that displacement (`ZoneLoop::stuck` in
+   `failover/zone_loop/actuate.rs`). `{config}` can set both times, and these are the defaults. No status field
+   shows that set: do not count a host whose attach of the volume is live and unenrolled;
 4. sits in another partition and another color than the owner in `{directory_file}`;
 5. holds no device-failure hold for the shard's active volume in its last accepted report (`device_hold` in
    `failover/zone_loop/plan.rs`): no entry for that shard and volume reads `entries.phase` `held`, other than a

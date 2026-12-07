@@ -39,12 +39,12 @@ use super::*;
 /// Stops the owner under an `AllReturned` quiesce, which reports the stop
 /// pending while the device goes on executing, so the commands the stop
 /// retains complete once their holds end.
-fn pending_stop(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+pub(super) fn pending_stop(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     world.scene.control.set_quiesce(QuiesceMode::AllReturned);
     stop(world, now)
 }
 
-fn relaunchable(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
+pub(super) fn relaunchable(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
     world.relaunchable()
 }
 

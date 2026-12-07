@@ -110,6 +110,8 @@
 //!   A record reads unused while a shard names its volume spare, and from the flip that activates it until a
 //!   later flip displaces it, so the unused check alone does not show another shard's naming:
 //!   NAME-UNDER-NAMED-SHARD shows it for every record that names a shard.
+//!   [`Reconciler::supersede`] requires its read to find the successor volume record absent and the successor name
+//!   to differ from the active volume's name. It preserves the superseded volume's record.
 //! - SHARD-FROM-RECORDS: the shard a volume record names is one its writing step read from a record. The create
 //!   under a replacement receipt ([`Reconciler::create_replacement`], [`Reconciler::create_attempt`]) names the
 //!   shard its receipt names on the volume record it creates, and its retry names that shard on a stored record
@@ -207,14 +209,15 @@ use crate::failover::evidence::Pair;
 use crate::failover::flip::flipped;
 use crate::failover::identity::Key as ReservationKey;
 use crate::failover::loss::{
-    CreateError, Decision, Health, Phase, Provider, Receipt, Request, decide,
+    CreateError, Decision, Evidence, Health, Phase, Provider, Receipt, Request, decide,
+    single_reach,
 };
 use crate::failover::poll::Holder;
 use crate::failover::record::LocalRecord;
 use crate::failover::records::{
     AttachmentEvent, CoveragePage, CreationSource, Enrollment, EventKind, Host, Layout,
-    LayoutRefusal, Lineage, MAX_EVENTS, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
-    attachment_key,
+    LayoutRefusal, Lineage, MAX_EVENTS, MIN_ERA, Reach, ShardRecord, VolumeId, VolumeRecord,
+    VolumeState, attachment_key, delta_blocks,
 };
 use crate::failover::report::HostReport;
 use crate::failover::retire::{Retirement, Role, Target};
@@ -222,7 +225,7 @@ use crate::failover::standbys::{
     ActiveVolume, Attach, Census, Entry, Population, Refusal as PopulationRefusal, Slot, Zone,
     own_entry_closed, standby_ended,
 };
-use crate::net::ownership::Shard;
+use crate::net::ownership::{Shard, ShardGeneration};
 use crate::storage::Session;
 use crate::storage::store::{
     Alarm, Client, Flipped, Key, Read, Refusal, Store, StoreError, Tally, Tracked, WatermarkLog,
@@ -629,6 +632,53 @@ pub enum Flip {
     Past,
 }
 
+/// [`Reconciler::supersede`] starts or resumes the designated tenure of a single-reach shard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Successor {
+    pub generation: ShardGeneration,
+    pub volume: VolumeId,
+    pub host: Host,
+    pub layout: Layout,
+    pub era: u32,
+}
+
+impl Successor {
+    /// `started` recognizes the designated tenure by its identity and initial record state.
+    fn started(&self, record: &ShardRecord) -> bool {
+        let written = (2..u64::from(u32::MAX)).contains(&self.generation.get());
+        let named = self.names(record) && record.attempts == 0;
+        let cleared = record.label.is_none()
+            && record.binding.is_none()
+            && record.checkpoint.is_none()
+            && record.cut == 0
+            && record.ancestry.as_slice().is_empty();
+        record.reach != Reach::Shared && written && named && cleared
+    }
+
+    fn names(&self, record: &ShardRecord) -> bool {
+        (record.generation, record.active, record.owner)
+            == (self.generation, self.volume, self.host)
+    }
+
+    fn check(&self) -> Result<(), ReconcileError> {
+        self.layout.check_floor().map_err(ReconcileError::Layout)?;
+        let placed = self.layout.units <= crate::storage::PREFIX_UNIT_MAX;
+        let logged = delta_blocks(&self.layout) > 0;
+        (placed && logged && self.era >= MIN_ERA)
+            .then_some(())
+            .ok_or(ReconcileError::Conflict)
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Supersession {
+    /// The rule retains the tenure the shard record names.
+    Retained,
+    /// [`Reconciler::supersede`] has recorded the successor's volume and attach event, and the shard record named
+    /// the successor's generation, volume and owner on a read behind the attach event.
+    Started(AttachRecorded),
+}
+
 /// The reconciler's record writes over one store client, whose principal the caller chooses: the shard-provisioning
 /// principal for [`Reconciler::create_shard`] and the long-running reconciler principal for every other step.
 /// Each step takes the shard and the volume it acts on as separate inputs and judges the volume against that shard's
@@ -800,13 +850,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         era: u32,
     ) -> Result<AttachRecorded, ReconcileError> {
         let read = self.client.read::<VolumeRecord>(Key::Volume(volume))?;
-        let attach = AttachmentEvent {
-            seq: 0,
-            kind: EventKind::Attach,
-            host,
-            era,
-            instance: None,
-        };
+        let attach = first_attach(host, era);
         let held = read.value();
         match (held.state, held.events.as_slice()) {
             (VolumeState::Fresh, [event]) if *event == attach && provisioned(held) => {
@@ -1799,6 +1843,145 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         self.flip_of(shard, target, Some(spare))
     }
 
+    /// SINGLE-REACH-SUCCESSOR: the successor write commits only over a read that [`single_reach`] provisions, and the
+    /// successor volume's record and attach event follow its acknowledgment. After a crash between the write and
+    /// volume creation, a rerun resumes creation if `single_reach` returns `Decision::Retain` on its first read and
+    /// `successor.started(read.value())` holds.
+    ///
+    /// # Errors
+    ///
+    /// [`ReconcileError::Conflict`] when `successor.host` differs from the host the evidence names. On
+    /// `Decision::Provision`, an existing record at `Key::Volume(successor.volume)` yields
+    /// [`ReconcileError::Conflict`]. `Decision::Hold` yields [`ReconcileError::Exhausted`].
+    /// `successor.check()` returns [`ReconcileError::Layout`] or [`ReconcileError::Conflict`] before the successor
+    /// write and before a resumed creation. `create_successor` returns [`ReconcileError::Stale`] when its shard read
+    /// after the attach event names another generation, volume or owner.
+    /// Other errors come from the store client, [`Reconciler::provision`] and [`Reconciler::record_attach`].
+    ///
+    /// The caller must keep `successor.volume` exclusive to this shard: between the step's read of
+    /// `Key::Volume(successor.volume)` and the creation, two shards' steps or a concurrent create can name one volume.
+    pub fn supersede(
+        &mut self,
+        shard: Shard,
+        evidence: Evidence,
+        successor: Successor,
+    ) -> Result<Supersession, ReconcileError> {
+        if evidence.owner().is_some_and(|host| host != successor.host) {
+            return Err(ReconcileError::Conflict);
+        }
+        let read = self.client.read::<ShardRecord>(Key::Shard(shard))?;
+        match single_reach(read.value(), &evidence) {
+            Decision::Provision(request) if request.generation == successor.generation => {
+                successor.check()?;
+            }
+            Decision::Provision(_) => return Err(ReconcileError::Stale),
+            Decision::Hold(_) => return Err(ReconcileError::Exhausted),
+            Decision::Retain if successor.started(read.value()) => {
+                successor.check()?;
+                return self.create_successor(shard, successor);
+            }
+            Decision::Retain => return Ok(Supersession::Retained),
+        }
+        match self
+            .client
+            .read::<VolumeRecord>(Key::Volume(successor.volume))
+        {
+            Err(StoreError::Absent) => {}
+            Ok(_) => return Err(ReconcileError::Conflict),
+            Err(error) => return Err(error.into()),
+        }
+        match self
+            .client
+            .supersede(&read, successor.volume, successor.host)
+        {
+            Ok(_) => self.create_successor(shard, successor),
+            Err(StoreError::Refused(Refusal::Condition)) => {
+                let moved = self.client.read::<ShardRecord>(Key::Shard(shard))?;
+                outrun(moved.value(), &evidence)
+            }
+            Err(StoreError::Unknown) => self.settle_successor(&read, &evidence, successor),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// The successor write's reply is unknown. An acknowledged replace of `read`'s value at `read`'s version moves
+    /// the record past the version the successor write is conditioned on, so that write refuses at a later release.
+    /// After a rejected or denied replace the successor write can still commit at `read`'s version.
+    fn settle_successor(
+        &mut self,
+        read: &Read<ShardRecord>,
+        evidence: &Evidence,
+        successor: Successor,
+    ) -> Result<Supersession, ReconcileError> {
+        let shard = read.value().shard;
+        match self.client.replace(read, *read.value()) {
+            Ok(_) => Err(ReconcileError::Retry),
+            Err(StoreError::Refused(Refusal::Condition)) => {
+                let moved = self.client.read::<ShardRecord>(Key::Shard(shard)).map_err(
+                    |error| match error {
+                        StoreError::Unavailable => StoreError::Unknown,
+                        other => other,
+                    },
+                )?;
+                match successor.started(moved.value()) {
+                    true => self.create_successor(shard, successor),
+                    false => outrun(moved.value(), evidence),
+                }
+            }
+            Err(StoreError::Refused(_)) => Err(StoreError::Unknown.into()),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn create_successor(
+        &mut self,
+        shard: Shard,
+        successor: Successor,
+    ) -> Result<Supersession, ReconcileError> {
+        match self.provision(successor.volume, successor.layout) {
+            Ok(_) => {}
+            Err(ReconcileError::Conflict) => {
+                let key = Key::Volume(successor.volume);
+                let held = self.client.read::<VolumeRecord>(key)?;
+                if held.value().layout != successor.layout || foreign(held.value(), shard) {
+                    return Err(ReconcileError::Conflict);
+                }
+            }
+            Err(error) => return Err(error),
+        }
+        let attached = match self.record_attach(successor.volume, successor.host, successor.era) {
+            Err(ReconcileError::Conflict) => self.pair_enrolled(shard, successor)?,
+            attached => attached?,
+        };
+        let now = self.client.read::<ShardRecord>(Key::Shard(shard))?;
+        match successor.names(now.value()) {
+            true => Ok(Supersession::Started(attached)),
+            false => Err(ReconcileError::Stale),
+        }
+    }
+
+    fn pair_enrolled(
+        &mut self,
+        shard: Shard,
+        successor: Successor,
+    ) -> Result<AttachRecorded, ReconcileError> {
+        let read = self
+            .client
+            .read::<VolumeRecord>(Key::Volume(successor.volume))?;
+        let held = read.value();
+        let attach = first_attach(successor.host, successor.era);
+        let keyed = attachment_key(attach.seq);
+        let own = matches!(held.pairs.as_slice(), [enrolled] if Some(enrolled.pair.key) == keyed);
+        let attached = held.state == VolumeState::Fresh && held.events.as_slice() == [attach];
+        let own = own && !foreign(held, shard);
+        (attached && own && unfenced(held) && held.layout == successor.layout)
+            .then_some(AttachRecorded {
+                volume: successor.volume,
+                host: successor.host,
+            })
+            .ok_or(ReconcileError::Conflict)
+    }
+
     fn flip_of(
         &mut self,
         shard: Shard,
@@ -2111,7 +2294,34 @@ fn created(
 /// Whether `held` keeps the state the cache's provisioning path wrote, lineage and modification included, with its
 /// whole attachment history, no recorded pair, a zero fence and a layout [`Layout::check_floor`] admits.
 fn provisioned(held: &VolumeRecord) -> bool {
-    held.uncompacted() && held.pairs.is_empty() && held.fence == 0 && origin_intact(held)
+    unfenced(held) && held.pairs.is_empty()
+}
+
+fn unfenced(held: &VolumeRecord) -> bool {
+    held.uncompacted() && held.fence == 0 && origin_intact(held)
+}
+
+fn first_attach(host: Host, era: u32) -> AttachmentEvent {
+    AttachmentEvent {
+        seq: 0,
+        kind: EventKind::Attach,
+        host,
+        era,
+        instance: None,
+    }
+}
+
+/// The caller rereads `moved` after attempting the successor write.
+fn outrun(moved: &ShardRecord, evidence: &Evidence) -> Result<Supersession, ReconcileError> {
+    match single_reach(moved, evidence) {
+        Decision::Retain => Ok(Supersession::Retained),
+        Decision::Provision(_) => Err(ReconcileError::Retry),
+        Decision::Hold(_) => Err(ReconcileError::Exhausted),
+    }
+}
+
+fn foreign(held: &VolumeRecord, shard: Shard) -> bool {
+    held.shard.is_some_and(|named| named != shard)
 }
 
 /// The volume record [`Reconciler::reserve`] reserves a census slot on: fresh or active, and with its origin intact.
@@ -2252,16 +2462,19 @@ pub(crate) fn bindings_hold(held: &VolumeRecord) -> bool {
         held.event(seq)
             .is_some_and(|event| event.instance.is_some())
     });
-    let mut instances: Vec<InstanceId> = held
-        .events
-        .iter()
-        .filter(|event| matches!(event.kind, EventKind::Attach | EventKind::Ended))
-        .filter_map(|event| event.instance)
-        .collect();
-    let count = instances.len();
-    instances.sort_unstable_by(|a, b| a.as_str().cmp(b.as_str()));
-    instances.dedup();
-    live_bound && instances.len() == count
+    // A record holds at most `MAX_EVENTS` entries, so each binding is compared with the bindings behind it and the
+    // check allocates nothing: the zone loop's survey asks it of a waiting entry's record on every tick.
+    let bound = |at: usize| {
+        let event = &held.events[at];
+        let binds = matches!(event.kind, EventKind::Attach | EventKind::Ended);
+        event.instance.filter(|_| binds)
+    };
+    let entries = held.events.len();
+    let unique = (0..entries).all(|at| {
+        bound(at)
+            .is_none_or(|instance| (at + 1..entries).all(|later| bound(later) != Some(instance)))
+    });
+    live_bound && unique
 }
 
 /// What the shard record `tenure` and the volume record `held` decide of [`enroll_standby`]'s precondition for

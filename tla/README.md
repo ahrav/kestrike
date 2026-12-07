@@ -850,7 +850,7 @@ property outside `Safety`: the label commits only in a step that starts with
 both roots of the owner's device carrying the pending ID. The positive case
 checks it and, by name, the four named parts of the invariants.
 
-The model abstracts five things. A decider reads at any time, so a
+The model abstracts six things. A decider reads at any time, so a
 successor write can follow any moment, one where the old tenure still
 writes through `OldFormat` and `OldSave` included. The invariants are
 claimed with `PredecessorEnded` true; which evidence permits a successor is outside what the model
@@ -862,7 +862,14 @@ read version, has no step, and a decider whose read precedes an attach may
 still commit. A root slot changes only by an enrollment's RESET root: a slot
 that turns invalid or unreadable beside a valid one and an operator who clears
 the root slots have no step, so a device enrolls at most once. A process that
-resumes with no open is left out: every tenure starts at `Attach`.
+resumes with no open is left out: every tenure starts at `Attach`. The
+step's write-back behind a successor write whose reply is unknown
+(`settle_successor` in `failover/reconcile.rs`) has no step: it writes the
+read record back at the read's version, which raises the store's version
+and changes no field, and each step of the model that raises the version
+(`Draw`, `Commit` and `Succeed`) also changes the label or the generation, so
+the model check covers no interleaving of that write with a decider, an
+owner's label write or a parked successor write.
 
 The invariants are over served state, apart from `EnrollsOneDevice` and
 `RecordNotBelowEnrolled`, which read the record and `home` and can fail
@@ -874,9 +881,18 @@ device with valid roots would serve nothing of a lower generation: with
 witnesses reach it, one under no label, one under a pending label, one
 under a committed label and one on a device that holds saved state of a
 lower generation, and a witness shows that a refusal is reachable,
-not that every such open refuses. The model
-is not enrolled in [the model links registry](../verification/models/links.json),
-so its pairing with code is unchecked. The
+not that every such open refuses. Each action of `Next` maps to the code
+that performs it, or to a declared abstraction, in one row of
+[the model links registry](../verification/models/links.json), under
+`bash scripts/tool.sh model-links check`, which
+[the Lifecycle section](#put-fill-and-read-lifecycle) describes with the limit
+of what a pass shows. Nine actions are anchored: `Draw`, `Resume`, `Admit`,
+`RefuseOther` and `RefuseBlank` to the label compare of the cold decision
+(`decide_under`), the last three also to the compare ahead of a warm load
+(`warm_gate_under`); `Draw` and `Commit` to the two label writers; and
+`Decide`, `Succeed` and `Lose` to the successor step, its rule and its
+writer. The other eleven are abstractions, each with its reason in its row.
+The
 [unreached span report](#unreached-spans) reads three models and leaves this
 one out.
 
