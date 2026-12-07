@@ -6826,20 +6826,36 @@ fn fill_and_check_as_the_successor_of_a_former_peer_write_and_read_above_its_ver
     assert_eq!(tagged(&out, "RESULT").unwrap()["reason_code"], "check:6");
 }
 
+fn private_scratch_fits(root: &Path) -> bool {
+    super::binding::private_state_dir(root, euid()).is_ok()
+        && std::os::unix::net::SocketAddr::from_pathname(root.join("state").join(SOCKET)).is_ok()
+}
+
 fn private_scratch() -> Scratch {
-    let private =
-        |scratch: &Scratch| super::binding::private_state_dir(scratch.path(), euid()).is_ok();
     let scratch = Scratch::new();
-    if private(&scratch) {
+    if private_scratch_fits(scratch.path()) {
         return scratch;
     }
     let executable = std::env::current_exe().unwrap();
     let scratch = Scratch::under(executable.parent().unwrap());
     assert!(
-        private(&scratch),
-        "no private scratch directory under the temporary directory or beside the test executable"
+        private_scratch_fits(scratch.path()),
+        "no private scratch directory with room for the owner socket under the temporary directory or beside the test executable"
     );
     scratch
+}
+
+#[test]
+fn private_scratch_rejects_a_state_path_too_long_for_the_owner_socket() {
+    let short = private_scratch();
+    assert!(private_scratch_fits(short.path()));
+    let long = short.path().join("x".repeat(128));
+    super::owner_tests::private(&long);
+    assert!(super::binding::private_state_dir(&long, euid()).is_ok());
+    assert!(
+        !private_scratch_fits(&long),
+        "a private directory must also have room for state/owner.sock"
+    );
 }
 
 fn launchable() -> (Scratch, HashMap<String, String>) {
