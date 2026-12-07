@@ -7,9 +7,11 @@ use std::fmt::Write;
 /// `escrow` emits one branch per distinct action in first-appearance order; each branch matches every turn
 /// assigned to that action.
 pub fn escrow(bound: usize, volume: &str, recipe: Option<&[&str]>) -> String {
-    format!(
-        "module escrowCase {{\n  import escrow(BOUND = {bound}, VOLUME = {volume}).* from \"./escrow\"\n{}}}\n",
-        grouped(recipe)
+    module(
+        "escrowCase",
+        "escrow",
+        &format!("BOUND = {bound}, VOLUME = {volume}"),
+        &grouped(recipe),
     )
 }
 
@@ -20,27 +22,39 @@ pub fn gate(bound: usize, recipe: Option<&[&str]>) -> String {
 /// `bounded` writes the module `<model>Case`, which imports `<model>` with `BOUND` alone, and adds the recipe
 /// as [`escrow`] does.
 pub fn bounded(model: &str, bound: usize, recipe: Option<&[&str]>) -> String {
-    module(model, bound, &grouped(recipe))
+    module(
+        &format!("{model}Case"),
+        model,
+        &format!("BOUND = {bound}"),
+        &grouped(recipe),
+    )
 }
 
 /// `marklog` and [`settle`] write the module as [`bounded`] does, with one recipe branch for each turn in
 /// recipe order, `all { turn == <turn>, <action> }`.
 pub fn marklog(bound: usize, recipe: Option<&[&str]>) -> String {
-    module("marklog", bound, &turned(recipe))
-}
-
-pub fn settle(bound: usize, recipe: Option<&[&str]>) -> String {
-    module("settle", bound, &turned(recipe))
-}
-
-/// `module` writes the module `<model>Case`, which imports `<model>` with `BOUND` alone, followed by `extra`.
-fn module(model: &str, bound: usize, extra: &str) -> String {
-    format!(
-        "module {model}Case {{\n  import {model}(BOUND = {bound}).* from \"./{model}\"\n{extra}}}\n"
+    module(
+        "marklogCase",
+        "marklog",
+        &format!("BOUND = {bound}"),
+        &turned(recipe),
     )
 }
 
-fn turned(recipe: Option<&[&str]>) -> String {
+pub fn settle(bound: usize, recipe: Option<&[&str]>) -> String {
+    module(
+        "settleCase",
+        "settle",
+        &format!("BOUND = {bound}"),
+        &turned(recipe),
+    )
+}
+
+pub(crate) fn module(main: &str, model: &str, bindings: &str, extra: &str) -> String {
+    format!("module {main} {{\n  import {model}({bindings}).* from \"./{model}\"\n{extra}}}\n")
+}
+
+pub(crate) fn turned(recipe: Option<&[&str]>) -> String {
     let Some(recipe) = recipe.filter(|recipe| !recipe.is_empty()) else {
         return String::new();
     };
@@ -53,7 +67,7 @@ fn turned(recipe: Option<&[&str]>) -> String {
     extra
 }
 
-fn grouped(recipe: Option<&[&str]>) -> String {
+pub(crate) fn grouped(recipe: Option<&[&str]>) -> String {
     let Some(recipe) = recipe.filter(|recipe| !recipe.is_empty()) else {
         return String::new();
     };
