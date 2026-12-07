@@ -818,15 +818,17 @@ def module_file(test, crate="*"):
 
 def crate_roots(source):
     """Return each crate root of the package whose sources are `source`, `lib.rs` then `main.rs`: the root file's
-    text with each `include!` of a sibling file in its code replaced by that file's text, beside the directory its
-    modules resolve under. An `include!` line inside a comment or a literal stays as written, and so does the line
+    text, as `scope_file` reads it, with each `include!` of a sibling file in its code replaced by that file's
+    text, beside the directory its modules resolve under. An `include!` line inside a comment or a literal stays
+    as written, and so does a call under a `cfg` that no build meets, as `under_unbuilt` reads it for the walk's
+    `included`: rustc takes the call out of every build, and each item of the file with it. So does the line
     of a file that cannot be read: rustc refuses a build that compiles such a call, so a tree that builds holds it
     behind a condition. The file is read by `crate_source`, the reader of the shared walk, which passes over the
     same call, so what cannot be read is one thing in both: a file that is absent, no regular file of the crate,
     no UTF-8, over the byte bound or cut inside a block comment, which would take each item behind the call
     with it. A package with a library and a binary has both roots, and a directory with neither has none."""
     def spliced(found, code):
-        if code[found.end() - 1] != ";":
+        if code[found.end() - 1] != ";" or under_unbuilt(code, code, (0, len(code)), found.start()):
             return found[0]
         try:
             return crate_source(source / found[1], source.parent)[1]
@@ -837,7 +839,7 @@ def crate_roots(source):
     for name in ("lib.rs", "main.rs"):
         path = source / name
         if path.is_file():
-            text = path.read_text(encoding="utf-8")
+            text = scope_file(path)
             code = masked(text)
             include = r'^[ \t]*(?:::)?(?:core::|std::)?include!\("([^"/]+)"\);'
             text = re.sub(include, lambda found, code=code: spliced(found, code), text, flags=re.M)
@@ -845,12 +847,17 @@ def crate_roots(source):
     return roots
 
 
+def scope_file(path):
+    """Return the text of the Rust file `path` as the resolver reads it: without a byte-order mark at its first
+    character, which rustc takes off ahead of its lexer and `crate_source` takes off for the shared walk. So an
+    inner attribute behind the mark opens the file, and an item behind it stands at a line's start."""
+    return path.read_text(encoding="utf-8").removeprefix("\ufeff")
+
+
 # The attributes before a `mod` declaration in masked code, each of which may wrap across lines and nest brackets
 # one level deep.
 ATTRIBUTES = r"(?:#\[(?:[^\[\]]|\[[^\[\]]*\])*\]\s*)*"
 PATH_ATTRIBUTE = r'#\[\s*path\s*=\s*(?:r#*)?"([^"]+)"#*\s*\]'
-# `#[cfg(any())]` holds for no build, so rustc compiles nothing under a declaration that carries it.
-NEVER_COMPILED = r"#\[\s*cfg\s*\(\s*any\s*\(\s*\)\s*\)\s*\]"
 
 
 def module_texts(text, directory, names, file_dir=None, inline=False):
@@ -866,11 +873,14 @@ def module_texts(text, directory, names, file_dir=None, inline=False):
     from its code, each across the lines it wraps over, so an attribute inside a comment is none. A declaration
     whose path override this reader cannot parse, as under `cfg_attr`, leads to a scope it cannot read, returned as
     an empty text with no names left. A declaration whose file is missing, whose block has no closing brace, or
-    which carries `#[cfg(any())]` leads nowhere; a name with no declaration that leads somewhere ends the walk with
-    the names left."""
+    which carries a `cfg` that no build meets, as `UNBUILT` reads it, leads nowhere; a name with no declaration
+    that leads somewhere ends the walk with the names left. A scope that opens with an inner `cfg` that no build
+    meets, as `opens_unbuilt` reads it, is the scope of no module: at the end of the names it returns nothing,
+    and on the way `module_declarations` gives it no declaration. A file's text is read by `scope_file`, so
+    such a `cfg` behind a byte-order mark opens its file."""
     file_dir = directory if file_dir is None else file_dir
     if not names:
-        return [(text, ())]
+        return [] if opens_unbuilt(text) else [(text, ())]
     found = []
     for kind, path in module_declarations(text, names[0]):
         if kind == "unreadable":
@@ -884,12 +894,20 @@ def module_texts(text, directory, names, file_dir=None, inline=False):
         elif path:
             target = base / path
             if target.is_file():
-                found += module_texts(target.read_text(encoding="utf-8"), target.parent, names[1:], target.parent)
+                found += module_texts(scope_file(target), target.parent, names[1:], target.parent)
         else:
             files = [file for file in (directory / f"{names[0]}.rs", directory / names[0] / "mod.rs") if file.is_file()]
             if files:
-                found += module_texts(files[0].read_text(encoding="utf-8"), directory / names[0], names[1:], files[0].parent)
+                found += module_texts(scope_file(files[0]), directory / names[0], names[1:], files[0].parent)
     return found or [(text, names)]
+
+
+@cache
+def opens_unbuilt(text):
+    """Whether the scope `text`, a file or the inside of an inline `mod` block, opens with an inner `cfg` that no
+    build meets, as `unbuilt_scope` reads it for the shared walk. The answer depends on the text alone."""
+    code = masked(text)
+    return unbuilt_scope(code, (0, len(code)))
 
 
 @cache
@@ -898,10 +916,15 @@ def module_declarations(text, name):
     `(kind, path)`, for `module_texts` to follow: kind `"unreadable"` for a path override this reader cannot parse,
     the `(opened, closed)` brace span of an inline block, or `"file"` for a declaration ending in `;`, beside the
     `#[path]` value it carries or None. A declaration inside a comment, a literal or an inline `mod` block with a
-    matched closing brace is left out, and so is one under `#[cfg(any())]`. The unreadable-override check comes
+    matched closing brace is left out, and so is one under a `cfg` that no build meets, which `UNBUILT` reads
+    here as on a `mod` item of the shared walk: rustc compiles nothing under it. So is one inside a group, a
+    macro call's braces, parentheses or square brackets, under such a `cfg`, as `unbuilt_group` reads it. A
+    scope that opens with such a `cfg`, as `unbuilt_scope` reads it, declares nothing. The unreadable-override check comes
     before the closing-brace check, so an unreadable override is listed even on a block with no closing brace,
     and a readable block with no closing brace is left out. The answer depends on the text alone."""
     code = masked(text)
+    if unbuilt_scope(code, (0, len(code))):
+        return ()
     header = pattern(r"^[ \t]*(" + ATTRIBUTES + r")(?:pub(?:\([^)]*\))?\s+)?mod\s+" + re.escape(name) + r"\s*(;|\{)",
                      re.MULTILINE)
     modules = module_spans(text)
@@ -909,7 +932,7 @@ def module_declarations(text, name):
     for declared in header.finditer(code):
         if any(opened < declared.start() < closed for opened, closed in modules):
             continue
-        if re.search(NEVER_COMPILED, declared.group(1)):
+        if UNBUILT.search(declared.group(1)) or unbuilt_group(code, code, (0, len(code)), declared.start()):
             continue
         attributes = text[declared.start(1):declared.end(1)]
         path = next((found for found in re.finditer(PATH_ATTRIBUTE, attributes)
@@ -1044,11 +1067,14 @@ def module_spans(scope):
 
 @cache
 def direct_items(scope, name):
-    """Return the text of each fn `name` that `scope` declares directly, outside any inline `mod` block it holds;
-    the answer depends on the two texts alone."""
-    modules = module_spans(scope)
+    """Return the text of each fn `name` that `scope` declares directly, outside any inline `mod` block it holds,
+    and under no `cfg` that no build meets, as `under_unbuilt` reads it: rustc compiles no fn under one, as the
+    shared walk reads an item, so such a fn is no test and takes no part in a control's text. The answer depends
+    on the two texts alone."""
+    modules, code, prefix = module_spans(scope), masked(scope), pattern(FN_PREFIX, re.M)
     return tuple(scope[start:end] for start, end in fn_spans(scope, name)
-                 if not any(opened < start < closed for opened, closed in modules))
+                 if not any(opened < start < closed for opened, closed in modules)
+                 and not under_unbuilt(code, code, (0, len(code)), prefix.match(code, start).end(1)))
 
 
 def direct_tests(scope, name):
@@ -1094,7 +1120,9 @@ def control_text(test, job=None, crate="*"):
     fn, while definitions that differ, as under exclusive `cfg`
     predicates, a reached scope with no direct fn of that name, and a
     declaration whose path override the reader cannot parse supply no
-    text. The reader evaluates no `cfg` predicate and expands no macro
+    text. The reader evaluates no `cfg` predicate but the one that no
+    build meets, under which `direct_items` takes no fn, so the fn that a
+    build compiles beside such a fn supplies the text. It expands no macro
     and, outside a crate root, no `include!`. A fn that one of those
     supplies in the same scope as a visible fn of the name is not seen,
     and the visible fn supplies the text; review of the committed
@@ -1429,6 +1457,30 @@ def unbuilt_scope(masked, scope):
     return any(UNBUILT_INNER.fullmatch(found[1]) for found in scope_opening(masked, scope))
 
 
+@cache
+def unbuilt_gates(masked):
+    """Return the end of each outer attribute of masked code that states a `cfg` that no build meets, as `UNBUILT`
+    reads it, in order."""
+    return tuple(gate.end() for gate in UNBUILT.finditer(masked))
+
+
+def unbuilt_group(code, masked, scope, at):
+    """Whether a group of the scope `(start, end)` of masked code that stands open at `at` is under a `cfg` that
+    no build meets, as `block_conditions` reads the groups of `code`: a macro call's braces, parentheses or
+    square brackets. rustc takes such a call out of every build with all that its group holds. A reader with no
+    code beside its masked code gives the masked code twice: that predicate holds no string."""
+    return any(UNBUILT_PREDICATE.fullmatch(predicate) for predicate in block_conditions(code, masked, scope, at))
+
+
+def under_unbuilt(code, masked, scope, at):
+    """Whether what stands at `at` in the scope `(start, end)` of masked code, an item's signature or a macro
+    call, is under an outer `cfg` that no build meets: one of the attributes above it, with blank and its other
+    attributes alone between the two, or one ahead of a group around it, as `unbuilt_group` reads it. rustc
+    takes such an item or call out of every build."""
+    return any(ATTRIBUTES_BELOW.fullmatch(masked, end, at) for end in unbuilt_gates(masked)) \
+        or unbuilt_group(code, masked, scope, at)
+
+
 def scope_opening(masked, scope):
     """Yield the match of each inner attribute that opens the scope `(start, end)` of masked code, in order."""
     at = scope[0] + masked.startswith("{", scope[0])
@@ -1742,9 +1794,7 @@ def included(state, under, depth=0):
     for start, end in include_sites(masked):
         if not scope[0] <= start < scope[1] or any(scope[0] <= opened < start < closed for opened, closed in modules):
             continue
-        if any(ATTRIBUTES_BELOW.fullmatch(masked, gate.end(), start) for gate in UNBUILT.finditer(masked, 0, start)):
-            continue
-        if any(UNBUILT_PREDICATE.fullmatch(predicate) for predicate in block_conditions(code, masked, scope, start)):
+        if under_unbuilt(code, masked, scope, start):
             continue
         named = re.compile(r'"([^"]+)"\s*\)\s*;').match(code, end)
         if named and depth < 4:

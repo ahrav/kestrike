@@ -778,6 +778,147 @@ class VerifyReceipts(unittest.TestCase):
             self.assertIn(test, refusal["reason"])
             self.assertIn("sources", refusal["reason"])
 
+    def made_tree(self, files):
+        """Writes the crate `tree` with `files` under a scratch root, which is the repository's root until the
+        test ends."""
+        for name, text in {"Cargo.toml": '[package]\nname = "tree"\n', **files}.items():
+            (self.dir / "crates/tree" / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.dir / "crates/tree" / name).write_text(text, encoding="utf-8")
+        patched = mock.patch.object(verify, "ROOT", self.dir)
+        patched.start()
+        self.addCleanup(patched.stop)
+        for cached in (verify.module_scopes, verify.declares_test, verify.control_text, verify.crate_source,
+                       verify.bounded_text):
+            cached.cache_clear()
+            self.addCleanup(cached.cache_clear)
+
+    def derived_refusals(self, tests, controls=()):
+        """Returns what `admit` refuses of a catalog whose one record names `tests` and `controls` in the
+        workspace job, each a test that the inventory derives for the crate `tree`."""
+        record = {"id": "made", "property": "a property", "transition": "a transition", "invariant": "an invariant",
+                  "job": "workspace", "tests": list(tests), "controls": list(controls), "reference": "a reference"}
+        catalog = {"baseline": INVENTORY["baseline"], "records": [record]}
+        inventory = {"baseline": INVENTORY["baseline"], "ordinary": {"tree": {"ignored": {}, "required": {"tree": {
+            "catalog": "workspace", "tests": [*tests, *(control["test"] for control in controls)]}}}}}
+        return verify.admit(catalog, inventory, {name: JOBS[name] for name in ("workspace", verify.GATE, *verify.ENVELOPED)})
+
+    def both_readers(self, files, held):
+        """Asserts for each test of `files`, test IDs to their files under `src/`, that the walk of a regression's
+        test and the catalog's resolver hold it where `held` names it, and neither where it does not."""
+        for name, file in files.items():
+            with self.subTest(test=name):
+                gap = verify.regression_gap(verify.regression_target(f"crates/tree/src/{file}"), name)
+                self.assertEqual(gap is None, name in held, gap)
+                self.assertEqual(verify.declares_test(name, "tree"), name in held)
+
+    def test_a_catalog_test_behind_a_mod_item_that_no_build_compiles_is_refused(self):
+        """A catalog test that the inventory derives is admitted only where some build holds it. The resolver
+        follows no `mod` item under a `cfg` that no build meets, in each spelling that the walk reads as one,
+        and it follows the second item of a name that stands beside such an item."""
+        test = "#[test]\nfn t() {}\n"
+        unbuilt = {"m": "cfg(r#any())", "plain": "cfg(any())", "constant": "cfg(false)", "attribute": "r#cfg(any())",
+                   "comma": "cfg(any(),)"}
+        built = {"kept": "cfg(not(r#any()))", "option": "cfg(r#false)"}
+        self.made_tree({
+            "src/lib.rs": "".join(f"#[{gate}]\nmod {name};\n" for name, gate in {**unbuilt, **built}.items())
+                          + '#[cfg(r#any())]\n#[path = "old.rs"]\nmod twin;\nmod twin;\n',
+            "src/old.rs": "#[test]\nfn old() {}\n",
+            "src/twin.rs": '#[test]\nfn t() {\n    panic!("the built twin");\n}\n',
+            **{f"src/{name}.rs": test for name in (*unbuilt, *built)}})
+        # rustc 1.99.0 lists `kept::t` and `twin::t` of this crate, and `option::t` with them in a build with
+        # `--cfg r#false`: `r#any()` is `any()`, and `r#false` names an option. The test of `twin.rs` is the
+        # one that it lists, so `old.rs`, which the item under `cfg(r#any())` names, holds no test of a build.
+        held = [f"{name}::t" for name in (*built, "twin")]
+        lost = [*(f"{name}::t" for name in unbuilt), "twin::old"]
+        self.both_readers({**{name: f"{name.split('::')[0]}.rs" for name in (*lost, *held)}, "twin::old": "old.rs"}, held)
+        # The control's text is that of the one fn that a build compiles: the item under `cfg(r#any())` leads to
+        # no scope, so the file without a fn `t` that it names takes no text from the control.
+        self.assertEqual(self.derived_refusals([*lost, *held[:-1]], [{"test": "twin::t", "violation": "the built twin"}]), [
+            {"code": "nonexistent-test", "record": "made",
+             "reason": f"{name} is no #[test] fn under its module path in the tree sources"} for name in lost])
+
+    def test_a_catalog_test_in_a_scope_that_no_build_compiles_is_refused(self):
+        """The resolver takes no scope that opens with an inner `cfg` that no build meets, a file or an inline
+        block, as the walk takes none: such a scope holds no test of a build and leads to no module."""
+        test = "#[test]\nfn t() {}\n"
+        self.made_tree({
+            "src/lib.rs": "mod head;\nmod second;\nmod deep;\nmod open;\nmod option;\nmod mark;\nmod marked;\n"
+                          '#[path = "far.rs"]\nmod named;\n'
+                          "mod inline {\n    #![cfg(any())]\n    #[test]\n    fn t() {}\n}\n"
+                          "mod block {\n    #![cfg(not(any()))]\n    #[test]\n    fn t() {}\n}\n",
+            "src/head.rs": "#![cfg(r#any())]\n" + test, "src/second.rs": "#![allow(unused)]\n#![r#cfg(false,)]\n" + test,
+            "src/deep.rs": "#![cfg(false)]\nmod below;\n", "src/deep/below.rs": test,
+            "src/open.rs": "#![cfg(not(r#any()))]\n" + test, "src/option.rs": "#![cfg(r#false)]\n" + test,
+            "src/mark.rs": "\ufeff#![cfg(false)]\n" + test, "src/marked.rs": "\ufeff" + test,
+            "src/far.rs": "\ufeff#![cfg(any())]\n" + test})
+        # rustc 1.99.0 lists `block::t`, `open::t` and `marked::t` of this crate, and `option::t` with them in a
+        # build with `--cfg r#false`. It lists no test of a file or a block that opens with `cfg(any())` or
+        # `cfg(false)` in one of their spellings, alone or behind another inner attribute, and none of a module
+        # below one. It takes a byte-order mark off a file's head, so the attribute behind the mark opens
+        # `mark.rs` and `far.rs`, and the test behind the mark of `marked.rs` is one.
+        held = ["block::t", "open::t", "option::t", "marked::t"]
+        lost = {"head::t": "head.rs", "second::t": "second.rs", "deep::below::t": "deep/below.rs", "inline::t": "lib.rs",
+                "mark::t": "mark.rs", "named::t": "far.rs"}
+        self.both_readers({**lost, "block::t": "lib.rs", "open::t": "open.rs", "option::t": "option.rs",
+                           "marked::t": "marked.rs"}, held)
+        self.assertEqual(self.derived_refusals([*lost, *held]), [
+            {"code": "nonexistent-test", "record": "made",
+             "reason": f"{name} is no #[test] fn under its module path in the tree sources"} for name in lost])
+        # A crate root behind the mark opens the same way: no build compiles a module of it.
+        self.made_tree({"src/lib.rs": "\ufeff#![cfg(false)]\nmod open;\n"})
+        self.both_readers({"open::t": "open.rs"}, [])
+
+    def test_a_catalog_test_under_a_cfg_that_no_build_meets_is_refused_on_a_fn_and_behind_an_include(self):
+        """The resolver takes no fn under a `cfg` that no build meets and splices no `include!` call of a crate
+        root under one, as the walk takes neither, and it takes a control's text from the fn that a build
+        compiles where such a fn of its name stands beside it."""
+        test = "#[test]\nfn t() {}\n"
+        self.made_tree({
+            "src/lib.rs": "mod own;\nmod apart;\nmod kept;\nmod twin;\n"
+                          '#[cfg(false)]\ninclude!("off.rs");\n#[cfg(not(any()))]\ninclude!("on.rs");\n',
+            "src/own.rs": "#[cfg(r#any())]\n" + test,
+            "src/apart.rs": "#[cfg(false)]\n\n// A line between the two attributes.\n#[allow(unused)]\n" + test,
+            "src/kept.rs": "#[cfg(not(false))]\n" + test,
+            "src/twin.rs": '#[cfg(false)]\n#[test]\nfn t() {\n    panic!("the unbuilt twin");\n}\n'
+                           '#[test]\nfn t() {\n    panic!("the built twin");\n}\n',
+            "src/off.rs": "mod first;\nmod second;\n", "src/on.rs": "mod third;\nmod fourth;\n",
+            **{f"src/{name}.rs": test for name in ("first", "second", "third", "fourth")}})
+        # rustc 1.99.0 lists `kept::t`, `twin::t`, `third::t` and `fourth::t` of this crate. The attribute above
+        # an `include!` call takes the call out, and each item of the file with it, the second as the first.
+        held = ["kept::t", "third::t", "fourth::t", "twin::t"]
+        lost = ["own::t", "apart::t", "first::t", "second::t"]
+        self.both_readers({name: f"{name.split('::')[0]}.rs" for name in (*lost, *held)}, held)
+        self.assertEqual(verify.control_text("twin::t", crate="tree"), '#[test]\nfn t() {\n    panic!("the built twin");\n}')
+        self.assertEqual(self.derived_refusals([*lost, *held[:-1]], [{"test": "twin::t", "violation": "the built twin"}]), [
+            {"code": "nonexistent-test", "record": "made",
+             "reason": f"{name} is no #[test] fn under its module path in the tree sources"} for name in lost])
+
+    def test_a_catalog_test_in_a_group_under_a_cfg_that_no_build_meets_is_refused(self):
+        """The resolver takes no fn, no `mod` item and no `include!` call of a crate root inside a group, a macro
+        call's braces or parentheses, that stands under a `cfg` that no build meets, as the walk takes none."""
+        test = "#[test]\nfn t() {}\n"
+        wrapped = "wrap! {\n    #[test]\n    fn t() {}\n}\n"
+        self.made_tree({
+            "src/lib.rs": "mod grouped;\nmod live;\nmod pair;\n"
+                          '#[cfg(false)]\nwrap! {\n    include!("off.rs");\n}\n'
+                          '#[cfg(not(false))]\nwrap! {\n    include!("on.rs");\n}\n'
+                          "#[cfg(r#any())]\nwrap!(\n    mod second;\n);\n#[cfg(not(any()))]\nwrap!(\n    mod fourth;\n);\n",
+            "src/grouped.rs": "#[cfg(any())]\n" + wrapped, "src/live.rs": "#[cfg(not(any()))]\n" + wrapped,
+            "src/pair.rs": '#[cfg(false)]\nwrap! {\n    #[test]\n    fn t() {\n        panic!("the unbuilt twin");\n    }\n}\n'
+                           '#[test]\nfn t() {\n    panic!("the built twin");\n}\n',
+            "src/off.rs": "mod first;\n", "src/on.rs": "mod third;\n",
+            **{f"src/{name}.rs": test for name in ("first", "second", "third", "fourth")}})
+        # With `wrap!` a macro that gives back its tokens, rustc 1.99.0 lists `live::t`, `pair::t`, `third::t`
+        # and `fourth::t` of this crate: it takes a macro call under a `cfg` that is false out of the build
+        # with all that its group holds.
+        held = ["live::t", "third::t", "fourth::t", "pair::t"]
+        lost = ["grouped::t", "first::t", "second::t"]
+        self.both_readers({name: f"{name.split('::')[0]}.rs" for name in (*lost, *held)}, held)
+        self.assertEqual(verify.control_text("pair::t", crate="tree"), '#[test]\nfn t() {\n    panic!("the built twin");\n}')
+        self.assertEqual(self.derived_refusals([*lost, *held[:-1]], [{"test": "pair::t", "violation": "the built twin"}]), [
+            {"code": "nonexistent-test", "record": "made",
+             "reason": f"{name} is no #[test] fn under its module path in the tree sources"} for name in lost])
+
     def test_a_registry_ignored_required_test_is_refused(self):
         """A catalog that cites a registry-ignored test is refused by name through the inventory declared from
         that same catalog, the path the `admit` command takes."""
