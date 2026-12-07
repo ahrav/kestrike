@@ -525,9 +525,10 @@ fn proof_line(plant: &Plant, entry: &Entry, exits: Option<(u8, u8)>) -> Text {
 impl Run<'_> {
     /// `run_store` runs the selected plants in the two phases and returns their entries in store order.
     /// In the first phase a plant writes `ID: RESULT` to `err` when its apply check settles it, and
-    /// `ID: proof RESULT` or `ID: proof {'head': H, 'plant': P}` once its proof reruns end, with a line
-    /// `ID: the record of the proof's rerun on the SIDE cannot be named: CAUSE` behind it for each
-    /// counted rerun whose record the run cannot name; in the second
+    /// `ID: proof RESULT` or `ID: proof {'head': H, 'plant': P}` once its proof reruns end. For a
+    /// plant whose two reruns both count, a line
+    /// `ID: the record of the proof's rerun on the SIDE cannot be named: CAUSE` follows the proof
+    /// line for each side whose record the run cannot name; in the second
     /// every plant writes `ID: RESULT`. The run reads the signal record after each step, and while a
     /// line waits for room in `err`.
     ///

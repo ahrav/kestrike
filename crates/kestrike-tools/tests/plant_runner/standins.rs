@@ -1092,8 +1092,8 @@ fn listed(name: &str, test: &str) -> bool {
 pub const NO_RECORD: &str = "STANDIN_NO_RECORD";
 
 /// `leave_record` writes the rerun's `artifact.json` under `stand-in-<pid>-1-local` in the
-/// `--artifacts` directory, as the head's helper does: the exit, the verdict line, the test and the
-/// target. It stores the trimmed contents of the worktree's `HEAD` in `revision` and
+/// `--artifacts` directory, as the head's helper does: the exit, the verdict line, the package, the
+/// test and the target. It stores the trimmed contents of the worktree's `HEAD` in `revision` and
 /// `stand-in-<pid>` in `run_id`. A mode that [`NO_RECORD`] lists writes none.
 fn leave_record(args: &[String], mode: &str, code: i32, line: &str) {
     if listed(NO_RECORD, mode) {
@@ -1110,6 +1110,7 @@ fn leave_record(args: &[String], mode: &str, code: i32, line: &str) {
         Value::Integer(Integer::from(u64::try_from(code).unwrap_or(255))),
     );
     fields.insert("artifacts", string(option(args, "--artifacts")));
+    fields.insert("package", string(option(args, "--package")));
     fields.insert("result", string(line));
     fields.insert(
         "revision",

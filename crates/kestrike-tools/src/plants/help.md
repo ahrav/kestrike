@@ -211,7 +211,8 @@ work directory, `proof/artifacts/<label>/<run>/artifact.json` with the label
 `head-<n>` or `plant-<id>`, and the `sha256` of its bytes, taken from the
 run's one read of the file; a side is null where the run cannot list the
 rerun's directory as one entry or cannot read a regular file of at most
-16 MiB there. A record the run cannot read changes no result; the run then
+16 MiB there. A record the run cannot read changes no result; for a plant
+whose two reruns both count, the run then
 writes `ID: the record of the proof's rerun on the SIDE cannot be named:
 CAUSE` to standard error behind the plant's proof line.
 

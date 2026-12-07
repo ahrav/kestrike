@@ -36,7 +36,7 @@ use super::verdict::{Kind, NoVerdict};
 use crate::text::{Text, text};
 
 /// The package of every proof rerun; the rerun's `--target` follows it.
-const PACKAGE: [&str; 2] = ["--package", "kestrike"];
+pub(super) const PACKAGE: [&str; 2] = ["--package", "kestrike"];
 /// The arguments of every proof rerun between its target and `--test`.
 const ATTEMPTS: [&str; 2] = ["--attempts", "1"];
 /// The head's helper and the selector it loads, copied out of the proof's worktree.

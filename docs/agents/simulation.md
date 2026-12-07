@@ -441,7 +441,7 @@ each proof's two exits from the record that the head's
 `artifact.json`: the score names that file and the SHA-256 of its bytes in
 `proof_logs`, and the lane is red where a named record is missing, has other
 bytes, states another exit than the score's `proof_exits`, or is the record of
-another test, target or revision than the plant's proof at the score's
+another package, test, target or revision than the plant's proof at the score's
 commit. The runner writes those names and digests itself, so the lane
 catches a run that sums its reruns up wrongly and credits a run that writes
 false records; `bash scripts/tool.sh plant-runner judge --help` states the

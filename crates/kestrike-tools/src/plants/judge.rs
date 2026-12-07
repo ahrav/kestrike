@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 
 use super::files::strerror;
 use super::prepare::checkout;
+use super::proof::PACKAGE;
 use super::proof_log::{self, HEAD_LABEL, PLANT_LABEL, RECORD};
 use super::stop::Stop;
 use super::store::load_plants;
@@ -298,6 +299,15 @@ fn bound(
             proof,
             " in the target ",
             target
+        ));
+    }
+    if !matches!(held("package"), Value::String(found) if *found == PACKAGE[1]) {
+        return Err(text!(
+            of,
+            " is of the package ",
+            python::str_of(held("package")),
+            ", and the runner reruns in ",
+            PACKAGE[1]
         ));
     }
     if !is(held("revision"), commit) {

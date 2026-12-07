@@ -22,7 +22,7 @@ fn logged(work: &Path, label: &str, exit: u64, (_, target, test): (&str, &str, &
     let place = work.join("proof/artifacts").join(label).join("run-1-local");
     fs::create_dir_all(&place).expect("the rerun's directory is made");
     let record = format!(
-        r#"{{"exit": {exit}, "revision": "{HEAD}", "target": "{target}", "test_id": "{test}"}}"#
+        r#"{{"exit": {exit}, "package": "kestrike", "revision": "{HEAD}", "target": "{target}", "test_id": "{test}"}}"#
     );
     fs::write(place.join("artifact.json"), &record).expect("the record is written");
     format!(
@@ -437,7 +437,7 @@ const OTHER_REVISION: &str = "2222222222222222222222222222222222222222";
 
 #[test]
 fn each_rerun_s_record_is_held_to_the_name_the_digest_and_the_members_the_score_gives() {
-    let rows: [(&str, Change, Reasons); 18] = [
+    let rows: [(&str, Change, Reasons); 19] = [
         (
             "a path that goes on behind the record's name",
             |score, _| {
@@ -481,7 +481,7 @@ fn each_rerun_s_record_is_held_to_the_name_the_digest_and_the_members_the_score_
             "the record of another run of the same test",
             |_, work| {
                 let record = format!(
-                    r#"{{"exit": 0, "revision": "{HEAD}", "run_id": "another", "target": "lib", "test_id": "a::serve_tests::one"}}"#
+                    r#"{{"exit": 0, "package": "kestrike", "revision": "{HEAD}", "run_id": "another", "target": "lib", "test_id": "a::serve_tests::one"}}"#
                 );
                 fs::write(work.join(record_of("head-0")), record).expect("written");
             },
@@ -506,7 +506,7 @@ fn each_rerun_s_record_is_held_to_the_name_the_digest_and_the_members_the_score_
             "a record whose exit is no integer",
             |score, work| {
                 let record = format!(
-                    r#"{{"exit": 0.0, "revision": "{HEAD}", "target": "lib", "test_id": "a::serve_tests::one"}}"#
+                    r#"{{"exit": 0.0, "package": "kestrike", "revision": "{HEAD}", "target": "lib", "test_id": "a::serve_tests::one"}}"#
                 );
                 rewritten(score, work, 0, "head", "head-0", record.as_bytes());
             },
@@ -543,10 +543,23 @@ fn each_rerun_s_record_is_held_to_the_name_the_digest_and_the_members_the_score_
             },
         ),
         (
+            "a record of another package",
+            |score, work| {
+                let record = format!(
+                    r#"{{"exit": 0, "package": "kestrike-tools", "revision": "{HEAD}", "target": "lib", "test_id": "a::serve_tests::one"}}"#
+                );
+                rewritten(score, work, 0, "head", "head-0", record.as_bytes());
+            },
+            |_, _| {
+                let rest = "is of the package kestrike-tools, and the runner reruns in kestrike";
+                of_head("r01-caught", "head-0", rest)
+            },
+        ),
+        (
             "a record of another revision",
             |score, work| {
                 let record = format!(
-                    r#"{{"exit": 0, "revision": "{OTHER_REVISION}", "target": "lib", "test_id": "a::serve_tests::one"}}"#
+                    r#"{{"exit": 0, "package": "kestrike", "revision": "{OTHER_REVISION}", "target": "lib", "test_id": "a::serve_tests::one"}}"#
                 );
                 rewritten(score, work, 0, "head", "head-0", record.as_bytes());
             },

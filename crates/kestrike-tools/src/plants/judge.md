@@ -29,7 +29,8 @@ A score is credited when:
   whose bytes have that SHA-256; and those bytes are a JSON object with no
   repeated member whose `exit` is the side's exit in `proof_exits`, whose
   `test_id` and `target` are the proof and the test target of the plant's
-  record in the store (`lib` for a record without a target), and whose
+  record in the store (`lib` for a record without a target), whose `package`
+  is `kestrike`, the package the run reruns every proof in, and whose
   `revision` is the score's commit;
 - each plant is `caught`, or `missed` with the `miss_cause` its record in the
   store declares;
