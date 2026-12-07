@@ -2485,6 +2485,18 @@ fn each_block_counts_the_measure_build_s_codegen_units_and_refuses_ambient_flags
             Some(refusal(1, 0, 1)),
         ),
         (
+            "one unit then a sixteen behind the long form and a space",
+            format!("{test} -C codegen-units=1 --codegen codegen-units=16`\n{executable}"),
+            false,
+            Some(refusal(1, 0, 1)),
+        ),
+        (
+            "one unit then a sixteen behind a grouped short form and a space",
+            format!("{test} -C codegen-units=1 -gC codegen-units=16`\n{executable}"),
+            false,
+            Some(refusal(1, 0, 1)),
+        ),
+        (
             "one unit then an underscore sixteen",
             format!("{test} -C codegen-units=1 --codegen codegen_units=16`\n{executable}"),
             false,
@@ -2530,24 +2542,24 @@ fn each_block_counts_the_measure_build_s_codegen_units_and_refuses_ambient_flags
             None,
         ),
         (
-            "a compiler program path that holds the option's text and no such argument",
+            "a compiler program path that holds the option at one unit, ahead of an argument at sixteen",
             format!(
                 "{}{executable}",
                 test.replacen("`rustc ", "`/opt/a -C codegen-units=1 b/rustc ", 1)
-                    + " -C opt-level=3`\n"
+                    + " -C codegen-units=16`\n"
             ),
             false,
             Some(refusal(1, 0, 1)),
         ),
         (
-            "a compiler program path that holds the crate's name and the option's text",
+            "a compiler program path that holds the crate's name and the option at sixteen, ahead of an argument at one unit",
             format!(
                 "{}{executable}",
                 test.replacen(
                     "`rustc ",
-                    "`/opt/a --crate-name kestrike -C codegen-units=1 b/rustc ",
+                    "`/opt/a --crate-name kestrike -C codegen-units=16 b/rustc ",
                     1
-                ) + " -C opt-level=3`\n"
+                ) + " -C codegen-units=1`\n"
             ),
             false,
             Some(refusal(1, 0, 1)),
