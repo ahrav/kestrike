@@ -113,7 +113,8 @@ type Unread<'a> = (
 /// Each row plans a tip over its parent in a clone that lacks one object the tip's tree names, and the
 /// tip changes a file that selects the row's checks only through the file Git cannot read. The plan
 /// ends as [`Failure::Git`] with the read the row names, the listing or the `git cat-file blob` command,
-/// and the error Git prints for that command in the row's repository. A worktree entry named
+/// and the error Git prints for that command in the row's repository. The last row's Rust file has a
+/// name that starts with a colon, which Git reads as a path. A worktree entry named
 /// `<tip>:<path>` stands beside each read, and no read takes it for the tip's file. The control puts
 /// the object back, and the same line plans the row's checks, with the admission's base where the
 /// script takes one.
@@ -128,7 +129,7 @@ fn a_file_git_cannot_read_at_a_tip_ends_the_plan_with_git_s_error() {
     );
     let script = taught();
     let admitted = [Check::SelectTests, Check::Admit];
-    let rows: [Unread<'_>; 5] = [
+    let rows: [Unread<'_>; 6] = [
         (
             "row",
             JUDGES,
@@ -174,6 +175,15 @@ fn a_file_git_cannot_read_at_a_tip_ends_the_plan_with_git_s_error() {
             false,
             &admitted,
         ),
+        (
+            "colon",
+            ":t.rs",
+            &[],
+            ["./:t.rs", "#[test]\nfn t() {}\n", IGNORED],
+            ":t.rs",
+            false,
+            &admitted,
+        ),
     ];
     for (name, file, kept, [changed, before, after], object, listed, checks) in rows {
         let (repository, main) = fixture(&format!("unread-{name}"));
@@ -209,7 +219,7 @@ fn a_file_git_cannot_read_at_a_tip_ends_the_plan_with_git_s_error() {
 /// the registry's path reads as a tip without a registry, with a comparison base and without one: an
 /// unrelated change plans nothing over its parent, and the same tip as a new branch with no
 /// `origin/main` plans the checks of every such tip and the judges' test its tree holds, without the
-/// links check.
+/// links check. A tree at the registry's path plans the links check for an unrelated change.
 #[test]
 fn the_entry_at_a_path_and_not_its_bytes_decides_what_a_tip_holds() {
     if child().is_some() {
@@ -233,6 +243,9 @@ fn the_entry_at_a_path_and_not_its_bytes_decides_what_a_tip_holds() {
     let link = repository.commit(&[(SOURCE, "e\n")]);
     let registered = gitlink(REGISTRY);
     let unrelated = repository.commit(&[("crates/plain.rs", "edited\n")]);
+    repository.git(&["rm", "-q", "--cached", "--", REGISTRY]);
+    let directory = repository.commit(&[(&format!("{REGISTRY}/inner"), "x\n")]);
+    let under = repository.commit(&[("crates/plain.rs", "again\n")]);
     repository.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
     lost(
         &repository.top,
@@ -250,6 +263,7 @@ fn the_entry_at_a_path_and_not_its_bytes_decides_what_a_tip_holds() {
         (&tree, judges, None),
         (&link, judges, None),
         (&unrelated, every, None),
+        (&under, &[Check::Links], None),
     ];
     plans(
         &repository,
@@ -264,6 +278,7 @@ fn the_entry_at_a_path_and_not_its_bytes_decides_what_a_tip_holds() {
             (&link, &pointed),
             (&unrelated, &registered),
             (&unrelated, ZERO),
+            (&under, &directory),
         ],
         &format!("{expected:?}"),
     );
