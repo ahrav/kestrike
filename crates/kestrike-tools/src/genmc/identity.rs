@@ -4,14 +4,18 @@
 //! digest check hashes the bytes of one pass through one open descriptor. The children `rustc -vV` and
 //! `ldd` start with the environment the caller hands in and run with no deadline.
 //!
-//! `identity` trusts the directories named by `--toolchain` and `--evidence`, their ancestors, and the
-//! record it reads there: it hashes, starts, lists and writes files by name, so a writer of one of those
-//! directories can change what a later step finds, the compiler the record names among them.
+//! `identity` trusts, with their ancestors, the directories named by `--toolchain` and `--evidence`, the
+//! directories of each file the record there names (the compiler under `rustc.toolchain`, which may lie
+//! outside the toolchain directory, the `genmc` binary, the libLLVM file and the `genmc-std` tree), the
+//! checkout's `verification/genmc` under `top`, each entry of the `PATH` it searches for `ldd`, and the
+//! working directory for a relative name. It hashes, starts, lists and writes files by name, and starts
+//! the compiler by its path once its digest matches, so a writer of one of those directories can change
+//! what a later step finds.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{DirBuilder, File};
 use std::io::{self, Read};
-use std::os::unix::ffi::OsStrExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Output, Stdio};
 
@@ -25,13 +29,15 @@ use crate::environ::Environ;
 use crate::hit_gate::write_receipt;
 use crate::json::{self, Object, Value};
 use crate::ownership::{PathError, is_dir};
-use crate::paths::{join, pure_os, resolve_spelled_text};
+use crate::paths::{join, pure_os, resolve_spelled_text, root};
 use crate::process::{Interrupt, captured, refuse_ignored_sigchld, spawned};
 use crate::python::{equal, iterated, repr, returncode, same, str_of, truthy};
-use crate::text::{Text, newlines, text};
+use crate::text::{Text, text};
 
 pub(super) const RECIPE: &str = "verification/genmc/provision.sh";
 pub(super) const PATCHES: &str = "verification/genmc/patches";
+/// The bytes of one read of a hashed file.
+const BLOCK: usize = 1 << 16;
 
 /// Each member of the record that names a file, with the member that holds its digest.
 const RECORDED: [(&str, &str); 4] = [
@@ -56,8 +62,10 @@ pub enum Host<'a> {
 /// lane's host, makes the directory `evidence` with its parents, writes the record there as
 /// `identity.json` and its pin lines as `pins.txt`, and returns the line that names the written record.
 /// `identity` reads the record once and uses it as the provisioned record. An error ahead of the
-/// directory's creation leaves the evidence as it stood; an error of [`pin_lines`], the lone-surrogate
-/// error and a refusal of the `pins.txt` write come behind the write of `identity.json`, which stays.
+/// directory's creation leaves the evidence as it stood. An error of [`pin_lines`], the lone-surrogate
+/// error and a refusal of the `pins.txt` write come behind the write of `identity.json`: the new
+/// `identity.json` stays, and `pins.txt` stays as it stood, absent, a refused link, or an earlier run's
+/// lines.
 ///
 /// # Errors
 ///
@@ -149,9 +157,9 @@ pub fn check_identity(
         ));
     }
     declared_rustc(record, member(expected, "rustc")?)?;
-    let rustc = member(record, "rustc")?;
+    let rustc = object(member(record, "rustc")?)?;
     for key in ["name", "toolchain"] {
-        if !matches!(object(rustc)?.get(key), Some(Value::String(_))) {
+        if !matches!(rustc.get(key), Some(Value::String(_))) {
             return refuse("the toolchain's rustc names no rustup toolchain".to_owned());
         }
     }
@@ -182,7 +190,8 @@ pub fn check_identity(
         );
     }
     let recipe = lookup(record, "recipe")?;
-    let digest = Value::String(streamed(File::open(top.join(RECIPE)).map_err(Error::Os)?)?.into());
+    let file = File::open(top.join(RECIPE)).map_err(Error::Os)?;
+    let digest = Value::String(streamed(file, &mut vec![0; BLOCK])?.into());
     if !equals(recipe, &digest) {
         return refuse("the toolchain was built by another revision of provision.sh".to_owned());
     }
@@ -200,6 +209,19 @@ pub fn check_identity(
 /// or object.
 fn declared_rustc(record: &Value, declared: &Value) -> Result<(), Error> {
     let found = lookup(record, "rustc")?.filter(|rustc| truthy(rustc));
+    if let Value::Object(wanted) = declared {
+        let members = match found {
+            Some(rustc) if !wanted.is_empty() => Some(object(rustc)?),
+            _ => None,
+        };
+        let held = wanted.iter().all(|(key, value)| {
+            let found = members.and_then(|rustc| rustc.get_text(key));
+            same(found.unwrap_or(&Value::Null), value)
+        });
+        if held {
+            return Ok(());
+        }
+    }
     let keys = iterated(declared).ok_or_else(|| {
         Error::Type(format!(
             "the declared rustc {} is not iterable",
@@ -227,21 +249,6 @@ fn declared_rustc(record: &Value, declared: &Value) -> Result<(), Error> {
             Some((_, slot)) => *slot = value,
             None => pairs.push((key.clone(), value)),
         }
-    }
-    let held = match declared {
-        Value::Object(_) => {
-            let mut built = Object::new();
-            for (key, value) in &pairs {
-                if let Value::String(name) = key {
-                    built.insert(name.clone(), value.clone());
-                }
-            }
-            equal(&Value::Object(built), declared)
-        }
-        _ => false,
-    };
-    if held {
-        return Ok(());
     }
     let shown: Vec<String> = pairs
         .iter()
@@ -289,25 +296,32 @@ pub fn recorded_gap(
 /// identity that binary reports to `-vV` against `expected["rustc"]`, the recorded digests of the
 /// `genmc` binary and the libLLVM file, the libLLVM path that `ldd` reports for the binary against the
 /// recorded one, both resolved and compared as texts, and the recorded [`tree`] of the `genmc-std`
-/// directory. File checks and digest reads use `pathlib` path spelling; `ldd` and diagnostics that
-/// quote a recorded path use the record's text. The caller has passed `record` through
-/// [`check_identity`]: `rustc` pairs `toolchain` with the SHA-256 of `bin/rustc`; `binary` and `libllvm`
-/// pair `path` with `sha256`; `genmc_std` pairs its directory `path` with `tree`.
+/// directory. File checks and digest reads use the `pathlib` spelling of each recorded path.
+/// `check_installed` runs the compiler at the `pathlib` join of `rustc.toolchain` and `bin/rustc`, which
+/// drops empty and `.` components, keeps a `/` or `//` root and keeps the record's code points, and a
+/// `rustc -vV` failure quotes that path; `ldd` takes `binary.path` as written, and its refusals and the
+/// libLLVM refusal quote `binary.path` and `libllvm.path` as written. The caller of `check_installed`
+/// has checked the four recorded members with [`recorded_gap`]: `rustc` pairs `toolchain` with the
+/// SHA-256 of `bin/rustc`; `binary` and `libllvm` pair `path` with `sha256`; `genmc_std` pairs its
+/// directory `path` with `tree`.
 ///
 /// # Errors
 ///
-/// `check_installed` returns a tool failure for each refusal and for a child that fails. It propagates
-/// [`Error::Key`] from [`member`], [`Error::Os`] from a failed read, and the errors of [`rustc_identity`],
-/// [`loaded_llvm`], [`tree`] and the resolution of the recorded libLLVM path.
+/// `check_installed` returns a tool failure for each refusal and for a child that cannot start or exits
+/// other than 0 with output that decodes. It propagates [`Error::Key`] from [`member`], [`Error::Os`]
+/// from a failed read, and the errors of [`rustc_identity`], [`loaded_llvm`], [`tree`] and the
+/// resolution of the recorded libLLVM path.
 pub fn check_installed(expected: &Value, record: &Value, environ: &Environ) -> Result<(), Error> {
     let rustc = object(member(record, "rustc")?)?;
-    let compiler = path_of(rustc.get("toolchain"))
-        .map(|toolchain| joined(toolchain.as_os_str().as_bytes(), "bin/rustc"));
-    let Some(compiler) = recorded_digest(compiler, rustc.get("sha256"))? else {
+    let held = match text_at(rustc, "toolchain").map(|toolchain| spelled(toolchain, "bin/rustc")) {
+        Some(named) => recorded_digest(named.to_os().map(PathBuf::from), rustc.get("sha256"))?
+            .map(|compiler| (named, compiler)),
+        None => None,
+    };
+    let Some((named, compiler)) = held else {
         return refuse("the rustc binary changed since the recipe recorded it".to_owned());
     };
-    let toolchain = rustc.get("toolchain").and_then(text_of).unwrap_or_default();
-    let reported = rustc_identity(&compiler, &spelled(&toolchain, "bin/rustc"), environ)?;
+    let reported = rustc_identity(&compiler, &named, environ)?;
     let declared = member(expected, "rustc")?;
     if !equal(&reported, declared) {
         return refuse(format!(
@@ -317,26 +331,38 @@ pub fn check_installed(expected: &Value, record: &Value, environ: &Environ) -> R
         ));
     }
     let binary = object(member(record, "binary")?)?;
-    let binary_path = path_of(binary.get("path"));
-    let hashed = recorded_digest(binary_path.as_deref().map(pure), binary.get("sha256"))?;
-    let (Some(binary_path), Some(_)) = (binary_path, hashed) else {
+    let held = match text_at(binary, "path") {
+        Some(named) => {
+            let path = named.to_os().map(PathBuf::from);
+            recorded_digest(path.as_deref().map(pure), binary.get("sha256"))?
+                .and(path)
+                .map(|path| (named, path))
+        }
+        None => None,
+    };
+    let Some((binary_named, binary_path)) = held else {
         return refuse("the genmc binary changed since the recipe built it".to_owned());
     };
     let library = object(member(record, "libllvm")?)?;
-    let library_path = path_of(library.get("path")).map(|path| pure(&path));
-    if recorded_digest(library_path, library.get("sha256"))?.is_none() {
-        return refuse("the libLLVM genmc loads changed since the recipe built it".to_owned());
-    }
-    let named = binary.get("path").and_then(text_of).unwrap_or_default();
-    let loaded = Text::from_os(loaded_llvm(&binary_path, &named, environ)?.as_os_str());
-    let Some(Value::String(named)) = library.get("path") else {
-        return Err(Error::Key(Text::from("path").repr()));
+    let held = match text_at(library, "path") {
+        Some(named) => {
+            let path = named.to_os().map(|path| pure(Path::new(&path)));
+            recorded_digest(path, library.get("sha256"))?.map(|_| named)
+        }
+        None => None,
     };
-    if loaded != resolve_spelled_text(named).map_err(lookup_error)? {
-        return refuse(format!("genmc now loads {loaded}, recorded {named}"));
+    let Some(library_named) = held else {
+        return refuse("the libLLVM genmc loads changed since the recipe built it".to_owned());
+    };
+    let loaded = Text::from_os(loaded_llvm(&binary_path, binary_named, environ)?.as_os_str());
+    if loaded != resolve_spelled_text(library_named).map_err(lookup_error)? {
+        return refuse(format!(
+            "genmc now loads {loaded}, recorded {library_named}"
+        ));
     }
     let std = object(member(record, "genmc_std")?)?;
-    let held = match path_of(std.get("path")).map(|path| pure(&path)) {
+    let root = text_at(std, "path").and_then(Text::to_os);
+    let held = match root.map(|root| pure(Path::new(&root))) {
         Some(root) if is_directory(&root)? => {
             equals(std.get("tree"), &Value::String(tree(&root)?.into()))
         }
@@ -355,8 +381,9 @@ pub fn check_installed(expected: &Value, record: &Value, environ: &Environ) -> R
 /// # Errors
 ///
 /// `rustc_identity` returns the tool failure `rustc -vV failed for <named>: <words>` for a child that
-/// cannot start or exits other than 0, and the errors of [`ran`]; `named` is the compiler's path as the
-/// record spells it.
+/// cannot start, or that exits other than 0 with both streams in UTF-8, and the errors of [`ran`], whose
+/// [`Error::Value`] for a stream outside UTF-8 comes ahead of the exit; `named` is the compiler's path in
+/// the spelling [`check_installed`] gives it.
 pub fn rustc_identity(compiler: &Path, named: &Text, environ: &Environ) -> Result<Value, Error> {
     let printed = ran(compiler.as_os_str(), OsStr::new("-vV"), environ)?
         .map_err(|words| tool_failure(format!("rustc -vV failed for {named}: {words}")))?;
@@ -384,9 +411,10 @@ pub fn rustc_identity(compiler: &Path, named: &Text, environ: &Environ) -> Resul
 /// # Errors
 ///
 /// `loaded_llvm` returns the tool failure `ldd cannot list what <named> loads: <words>` for a child that
-/// cannot start or exits with a nonzero status, `<named> loads no libLLVM` when no `libLLVM` line has a
-/// nonempty target, and the errors of [`ran`] and of the target's resolution; `named` is the record's
-/// text of `binary`.
+/// cannot start, or that exits with a nonzero status with both streams in UTF-8, `<named> loads no
+/// libLLVM` when no `libLLVM` line has a nonempty target, and the errors of [`ran`], whose
+/// [`Error::Value`] for a stream outside UTF-8 comes ahead of the exit, and of the target's resolution;
+/// `named` holds the path spelling from `record["binary"]["path"]`.
 pub fn loaded_llvm(binary: &Path, named: &Text, environ: &Environ) -> Result<PathBuf, Error> {
     let printed = ran(OsStr::new("ldd"), binary.as_os_str(), environ)?
         .map_err(|words| tool_failure(format!("ldd cannot list what {named} loads: {words}")))?;
@@ -417,15 +445,21 @@ pub fn loaded_llvm(binary: &Path, named: &Text, environ: &Environ) -> Result<Pat
 /// [`crate::genmc::WALK_DEPTH`], and [`Error::Value`] when an included file's path relative to `root`
 /// contains invalid UTF-8.
 pub fn tree(root: &Path) -> Result<String, Error> {
-    let mut files = Vec::new();
+    let mut files: Vec<(Vec<Text>, PathBuf)> = Vec::new();
     for path in walk(root).map_err(lookup_error)? {
         if is_file(&path).map_err(Error::Os)? && !under_target(&path, root) {
-            files.push(path);
+            let below = path.strip_prefix(root).unwrap_or(&path);
+            let key = below
+                .components()
+                .map(|part| Text::from_os(part.as_os_str()))
+                .collect();
+            files.push((key, path));
         }
     }
-    files.sort_unstable();
+    files.sort_unstable_by(|left, right| left.0.cmp(&right.0));
     let mut digest = Sha256::new();
-    for path in files {
+    let mut block = vec![0; BLOCK];
+    for (_, path) in files {
         let below = path.strip_prefix(root).unwrap_or(&path);
         let parts: Vec<&[u8]> = below
             .components()
@@ -438,7 +472,7 @@ pub fn tree(root: &Path) -> Result<String, Error> {
                 Text::from_os(OsStr::from_bytes(&below)).repr()
             ))
         })?;
-        let file = digest_of(&path)?.ok_or_else(|| {
+        let file = digest_of(&path, &mut block)?.ok_or_else(|| {
             Error::Os(io::Error::new(
                 io::ErrorKind::NotFound,
                 format!("{} is no regular file", Text::from_os(path.as_os_str())),
@@ -457,7 +491,9 @@ pub fn tree(root: &Path) -> Result<String, Error> {
 /// in the record's order, the LLVM version with the libLLVM path, its digest and the clang version, and
 /// the `rustc` release, commit and LLVM version. `pin_lines` formats nontext values like Python's `str`.
 /// The patch lines follow the record's order, where `identity.json` sorts the keys, so the two files can
-/// list the patches in different orders.
+/// list the patches in different orders. A text that holds a line boundary of Python's `str.splitlines`,
+/// in `cxx`, `clang` or another pinned member, stands in `pins.txt` as it is, so that file then holds
+/// more lines than `pin_lines` returns.
 ///
 /// # Errors
 ///
@@ -531,9 +567,11 @@ fn patches(directory: &Path) -> Result<Value, Error> {
         Err(error) => return Err(Error::Os(error)),
     };
     names.retain(|name| name.as_bytes().ends_with(b".patch"));
-    names.sort_unstable();
+    names.sort_by_cached_key(|name| Text::from_os(name));
+    let mut block = vec![0; BLOCK];
     for name in names {
-        let digest = streamed(File::open(directory.join(&name)).map_err(Error::Os)?)?;
+        let file = File::open(directory.join(&name)).map_err(Error::Os)?;
+        let digest = streamed(file, &mut block)?;
         found.insert(Text::from_os(&name), Value::String(digest.into()));
     }
     Ok(Value::Object(found))
@@ -541,7 +579,7 @@ fn patches(directory: &Path) -> Result<Value, Error> {
 
 /// `ran` starts `program` with the one argument `arg` through [`spawned`], which gives the child exactly
 /// the variables of `environ` and searches a bare `program` along their `PATH`, with standard input
-/// inherited, and returns its UTF-8 standard output with `\r\n` and lone `\r` normalized to `\n`. The
+/// inherited, and returns its UTF-8 standard output. The
 /// inner `Err` describes a failed start, a capture error, or an unsuccessful exit; the capture's
 /// `Interrupt` belongs to the call and stays unset.
 ///
@@ -572,7 +610,6 @@ fn ran(program: &OsStr, arg: &OsStr, environ: &Environ) -> Result<Result<String,
     };
     let decoded = |bytes: Vec<u8>, stream: &str| {
         String::from_utf8(bytes)
-            .map(newlines)
             .map_err(|error| Error::Value(format!("the child's {stream} is no UTF-8: {error}")))
     };
     let printed = decoded(output.stdout, "standard output")?;
@@ -597,7 +634,7 @@ fn ended(status: ExitStatus) -> String {
 ///
 /// # Errors
 ///
-/// `recorded_digest` returns [`Error::Os`] for a failed lookup, open or read.
+/// `recorded_digest` returns [`Error::Os`] where [`digest_of`] does.
 fn recorded_digest(
     path: Option<PathBuf>,
     recorded: Option<&Value>,
@@ -605,7 +642,7 @@ fn recorded_digest(
     let Some(path) = path else {
         return Ok(None);
     };
-    let digest = digest_of(&path)?;
+    let digest = digest_of(&path, &mut vec![0; BLOCK])?;
     let held = digest.is_some_and(|digest| equals(recorded, &Value::String(digest.into())));
     Ok(held.then_some(path))
 }
@@ -615,12 +652,13 @@ fn recorded_digest(
 ///
 /// # Errors
 ///
-/// `digest_of` returns [`Error::Os`] for a failed lookup, open or read.
-fn digest_of(path: &Path) -> Result<Option<String>, Error> {
+/// `digest_of` returns [`Error::Os`] for lookup errors that `open_file` propagates and for any open or
+/// read error.
+fn digest_of(path: &Path, block: &mut [u8]) -> Result<Option<String>, Error> {
     let Some(file): Option<File> = open_file(path).map_err(Error::Os)? else {
         return Ok(None);
     };
-    streamed(file).map(Some)
+    streamed(file, block).map(Some)
 }
 
 /// `is_directory` follows symlinks and returns `true` when `path` names a directory; a path that is
@@ -634,20 +672,17 @@ fn is_directory(path: &Path) -> Result<bool, Error> {
     is_dir(path).map_err(|error| Error::Os(PathError::into_error(error)))
 }
 
-/// `path_of` is the path a member names: the bytes of a text, or `None` for a missing member, a member
-/// that is no text, and a text with a surrogate that no byte stands for.
-fn path_of(value: Option<&Value>) -> Option<PathBuf> {
-    match value {
-        Some(Value::String(text)) => text.to_os().map(PathBuf::from),
+fn text_at<'a>(members: &'a Object, key: &str) -> Option<&'a Text> {
+    match members.get(key) {
+        Some(Value::String(text)) => Some(text),
         _ => None,
     }
 }
 
-fn streamed(mut file: File) -> Result<String, Error> {
+fn streamed(mut file: File, block: &mut [u8]) -> Result<String, Error> {
     let mut digest = Sha256::new();
-    let mut block = vec![0; 1 << 16];
     loop {
-        match file.read(&mut block) {
+        match file.read(block) {
             Ok(0) => break,
             Ok(read) => digest.update(&block[..read]),
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
@@ -657,48 +692,48 @@ fn streamed(mut file: File) -> Result<String, Error> {
     Ok(crate::python::hex(&digest.finalize()))
 }
 
-fn text_of(value: &Value) -> Option<Text> {
-    match value {
-        Value::String(text) => Some(text.clone()),
-        _ => None,
-    }
-}
-
 /// `spelled` joins `name` to the path `text`, preserves each retained component's text, skips empty and
 /// `.` components, and keeps the root of `text`: `//` where `text` starts with exactly two slashes, `/`
 /// where it starts with one or three or more.
 fn spelled(text: &Text, name: &str) -> Text {
-    let root = if text.starts_with(&"//".into()) && !text.starts_with(&"///".into()) {
-        "//"
-    } else if text.starts_with(&"/".into()) {
-        "/"
-    } else {
-        ""
-    };
-    let mut whole = text.clone();
-    whole.push_str("/");
-    whole.push_str(name);
-    let mut parts: Vec<Text> = Vec::new();
-    let mut rest = whole;
-    loop {
-        let (part, after) = rest.partition(b'/');
-        if !part.is_empty() && part != "." {
-            parts.push(part);
+    let bytes = text.as_bytes();
+    let mut spelled = Text::from(root(bytes));
+    let mut kept = false;
+    let mut start = 0;
+    let ends = bytes
+        .iter()
+        .enumerate()
+        .filter(|(_, byte)| **byte == b'/')
+        .map(|(at, _)| at)
+        .chain([bytes.len()]);
+    for end in ends {
+        let part = &bytes[start..end];
+        if !part.is_empty() && part != b"." {
+            if kept {
+                spelled.push_str("/");
+            }
+            spelled.push_range(text, start..end);
+            kept = true;
         }
-        if after.is_empty() {
-            break;
-        }
-        rest = after;
+        start = end + 1;
     }
-    let mut spelled = Text::from(root);
-    spelled.push_text(&Text::join("/", &parts));
+    for part in name
+        .split('/')
+        .filter(|part| !part.is_empty() && *part != ".")
+    {
+        if kept {
+            spelled.push_str("/");
+        }
+        spelled.push_str(part);
+        kept = true;
+    }
     spelled
 }
 
 /// `pure` is `path` in the form a `pathlib` path takes: empty and `.` components and a trailing slash
 /// dropped, `..` kept, so a file check and a read see the path the record's text names.
 fn pure(path: &Path) -> PathBuf {
-    joined(path.as_os_str().as_bytes(), "")
+    PathBuf::from(OsString::from_vec(pure_os(path.as_os_str().as_bytes())))
 }
 
 fn object(value: &Value) -> Result<&Object, Error> {

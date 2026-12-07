@@ -6,7 +6,9 @@
 //! returns an error or makes no progress returns 120.
 //!
 //! `config` trusts the directory `--evidence` names, which [`check_config`] reads by name: it asks for
-//! the type of `cargo-config.json` there and then opens that name again.
+//! the type of `cargo-config.json` there and then opens that name again. `identity` trusts the directory
+//! `--toolchain` names and the paths its record gives, which it reads, hashes and starts by name, and the
+//! directory `--evidence` names, which it makes and writes.
 
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
@@ -82,7 +84,10 @@ fn usage(help: &str) -> &str {
 /// names in the form [`pure_bytes`] gives it. When `truthy` returns false for the stored `--evidence`
 /// value, as for `--evidence=--`, [`parse`] refuses `config` with `config needs --evidence` and
 /// `identity` with `identity needs --evidence`, and it refuses `identity` likewise for `--toolchain`. On
-/// Linux, `identity` reads, starts and writes by the pure POSIX form of `--toolchain` and `--evidence`.
+/// Linux, `identity` reads `<toolchain>/identity.json` and makes and writes the evidence directory by the
+/// pure POSIX form of `--toolchain` and `--evidence`, starts `bin/rustc` under the record's
+/// `rustc.toolchain`, and starts the first `ldd` on the `PATH` of the environment with the record's
+/// `binary.path` as written.
 /// A `-h=` reached as an option is the usage fault `argument -h/--help: ignored explicit argument ''`
 /// with exit 2, where the parser of Python 3.9.25 ends with a traceback and exit 1. [`parse`] refuses
 /// `judge` with `judge needs --profile and --toolchain` if either option is missing, empty or `--`;
@@ -109,7 +114,8 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
 }
 
 /// `command` returns 0 with the help or the command's output on `out`, the reader's code with a usage
-/// fault on `err`, 2 with the message of a refusal, a failed read or a missing key on `err`, and 1 with
+/// fault on `err`, 2 with the message of a refusal, a missing key or an operating-system error (a failed
+/// lookup, listing, open, read or directory creation) on `err`, and 1 with
 /// one message on `err` for an [`Error`] of another variant, each message ending in one line feed.
 /// `identity` and `judge` start their children with `environ`. `judge` returns the report's code with
 /// the report's line on `out` and, where the report holds a reason, `judge-genmc: <reason>` on `err`. A
