@@ -1,8 +1,12 @@
 //! The identity of a provisioned GenMC toolchain. The provisioning recipe writes `identity.json` inside the
 //! toolchain directory; [`check_identity`] holds that record to the declaration and to the files of the
 //! lane's host, and [`identity`] writes the record and its pin lines into the evidence directory. Each
-//! digest check hashes the bytes of one read through one open descriptor. The children `rustc -vV` and
+//! digest check hashes the bytes of one pass through one open descriptor. The children `rustc -vV` and
 //! `ldd` start with the environment the caller hands in and run with no deadline.
+//!
+//! `identity` trusts the directories named by `--toolchain` and `--evidence`, their ancestors, and the
+//! record it reads there: it hashes, starts, lists and writes files by name, so a writer of one of those
+//! directories can change what a later step finds, the compiler the record names among them.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{DirBuilder, File};
@@ -21,10 +25,10 @@ use crate::environ::Environ;
 use crate::hit_gate::write_receipt;
 use crate::json::{self, Object, Value};
 use crate::ownership::{PathError, is_dir};
-use crate::paths::{join, pure_os};
+use crate::paths::{join, pure_os, resolve_spelled_text};
 use crate::process::{Interrupt, captured, refuse_ignored_sigchld, spawned};
 use crate::python::{equal, hexdigest, iterated, repr, returncode, same, str_of, truthy};
-use crate::text::{Text, newlines};
+use crate::text::{Text, newlines, text};
 
 const RECIPE: &str = "verification/genmc/provision.sh";
 const PATCHES: &str = "verification/genmc/patches";
@@ -51,7 +55,9 @@ pub enum Host<'a> {
 /// `identity` reads the declaration under `top` and `<toolchain>/identity.json`, checks the record on the
 /// lane's host, makes the directory `evidence` with its parents, writes the record there as
 /// `identity.json` and its pin lines as `pins.txt`, and returns the line that names the written record.
-/// `identity` reads the record once and uses it as the provisioned record.
+/// `identity` reads the record once and uses it as the provisioned record. An error ahead of the
+/// directory's creation leaves the evidence as it stood; an error of [`pin_lines`], the lone-surrogate
+/// error and a refusal of the `pins.txt` write come behind the write of `identity.json`, which stays.
 ///
 /// # Errors
 ///
@@ -72,7 +78,7 @@ pub fn identity(
         environ,
     };
     check_identity(top, &expected, &record, &lane)?;
-    let directory = joined(evidence.as_bytes(), "");
+    let directory = pure(Path::new(evidence));
     DirBuilder::new()
         .recursive(true)
         .create(&directory)
@@ -126,7 +132,7 @@ pub fn check_identity(
 ) -> Result<(), Error> {
     let upstream = lookup(record, "upstream")?;
     let declared = member(expected, "upstream")?;
-    if !matches(upstream, declared) {
+    if !equals(upstream, declared) {
         return refuse(format!(
             "the toolchain builds GenMC {}, declared {}",
             shown(upstream),
@@ -135,7 +141,7 @@ pub fn check_identity(
     }
     let llvm = lookup(record, "llvm")?;
     let declared = member(expected, "llvm")?;
-    if !matches(llvm, declared) {
+    if !equals(llvm, declared) {
         return refuse(format!(
             "the toolchain links LLVM {}, declared {}",
             shown(llvm),
@@ -160,7 +166,7 @@ pub fn check_identity(
         provisioned,
         environ,
     } = host;
-    if !equal(record, provisioned) {
+    if !std::ptr::eq(record, *provisioned) && !equal(record, provisioned) {
         return refuse(format!(
             "the toolchain record differs from the identity provisioned at {toolchain}"
         ));
@@ -170,7 +176,7 @@ pub fn check_identity(
         return refuse("the toolchain records no C++ compiler".to_owned());
     }
     let committed = patches(&top.join(PATCHES))?;
-    if !matches(lookup(record, "patches")?, &committed) {
+    if !equals(lookup(record, "patches")?, &committed) {
         return refuse(
             "the toolchain was built with patches other than the committed ones".to_owned(),
         );
@@ -178,7 +184,7 @@ pub fn check_identity(
     let recipe = lookup(record, "recipe")?;
     let digest =
         Value::String(hexdigest(&std::fs::read(top.join(RECIPE)).map_err(Error::Os)?).into());
-    if !matches(recipe, &digest) {
+    if !equals(recipe, &digest) {
         return refuse("the toolchain was built by another revision of provision.sh".to_owned());
     }
     Ok(())
@@ -201,19 +207,14 @@ fn declared_rustc(record: &Value, declared: &Value) -> Result<(), Error> {
             repr(declared)
         ))
     })?;
+    let members = match found {
+        Some(rustc) if !keys.is_empty() => Some(object(rustc)?),
+        _ => None,
+    };
     let mut pairs: Vec<(Value, Value)> = Vec::new();
     for key in keys.iter() {
         let value = match key {
-            _ if found.is_some_and(|rustc| !matches!(rustc, Value::Object(_))) => {
-                return Err(Error::Type(format!(
-                    "the toolchain's rustc {} holds no members",
-                    repr(found.unwrap_or(&Value::Null))
-                )));
-            }
-            Value::String(name) => found
-                .and_then(|rustc| object(rustc).ok())
-                .and_then(|rustc| rustc.get_text(name))
-                .cloned(),
+            Value::String(name) => members.and_then(|rustc| rustc.get_text(name)).cloned(),
             Value::Array(_) | Value::Object(_) => {
                 return Err(Error::Type(format!(
                     "the declared rustc key {} is unhashable",
@@ -288,7 +289,11 @@ pub fn recorded_gap(
 /// `check_installed` checks, in order: the recorded digest of `<rustc.toolchain>/bin/rustc`, the
 /// identity that binary reports to `-vV` against `expected["rustc"]`, the recorded digests of the
 /// `genmc` binary and the libLLVM file, the libLLVM path that `ldd` reports for the binary against the
-/// recorded one, both resolved, and the recorded [`tree`] of the `genmc-std` directory.
+/// recorded one, both resolved and compared as texts, and the recorded [`tree`] of the `genmc-std`
+/// directory. File checks and digest reads use `pathlib` path spelling; `ldd` and diagnostics that
+/// quote a recorded path use the record's text. The caller has passed `record` through
+/// [`check_identity`]: `rustc` pairs `toolchain` with the SHA-256 of `bin/rustc`; `binary` and `libllvm`
+/// pair `path` with `sha256`; `genmc_std` pairs its directory `path` with `tree`.
 ///
 /// # Errors
 ///
@@ -319,21 +324,20 @@ pub fn check_installed(expected: &Value, record: &Value, environ: &Environ) -> R
     };
     let library = object(member(record, "libllvm")?)?;
     let library_path = path_of(library.get("path")).map(|path| pure(&path));
-    let Some(library_path) = recorded_digest(library_path, library.get("sha256"))? else {
+    if recorded_digest(library_path, library.get("sha256"))?.is_none() {
         return refuse("the libLLVM genmc loads changed since the recipe built it".to_owned());
+    }
+    let loaded = Text::from_os(loaded_llvm(&binary_path, environ)?.as_os_str());
+    let Some(Value::String(named)) = library.get("path") else {
+        return Err(Error::Key(Text::from("path").repr()));
     };
-    let loaded = loaded_llvm(&binary_path, environ)?;
-    if loaded != resolved(&library_path)? {
-        return refuse(format!(
-            "genmc now loads {}, recorded {}",
-            Text::from_os(loaded.as_os_str()),
-            shown(library.get("path"))
-        ));
+    if loaded != resolve_spelled_text(named).map_err(lookup_error)? {
+        return refuse(format!("genmc now loads {loaded}, recorded {named}"));
     }
     let std = object(member(record, "genmc_std")?)?;
     let held = match path_of(std.get("path")).map(|path| pure(&path)) {
         Some(root) if is_directory(&root)? => {
-            matches(std.get("tree"), &Value::String(tree(&root)?.into()))
+            equals(std.get("tree"), &Value::String(tree(&root)?.into()))
         }
         _ => false,
     };
@@ -358,35 +362,26 @@ pub fn rustc_identity(compiler: &Path, environ: &Environ) -> Result<Value, Error
             Text::from_os(compiler.as_os_str())
         ))
     })?;
-    let mut fields: Vec<(&str, &str)> = Vec::new();
     let lines = Text::from(printed.as_str()).splitlines();
-    for line in &lines {
-        let line = line.to_str().expect("a line of UTF-8 text is UTF-8");
-        if let Some((name, value)) = line.split_once(": ") {
-            match fields.iter_mut().find(|(kept, _)| *kept == name) {
-                Some((_, slot)) => *slot = value,
-                None => fields.push((name, value)),
-            }
-        }
-    }
-    let mut reported = Object::new();
-    for (member, field) in [
-        ("release", "release"),
-        ("commit", "commit-hash"),
-        ("llvm", "LLVM version"),
-    ] {
-        let value = fields
+    let field = |wanted: &str| {
+        lines
             .iter()
-            .find(|(name, _)| *name == field)
-            .map_or(Value::Null, |(_, value)| Value::String((*value).into()));
-        reported.insert(member, value);
-    }
+            .rev()
+            .filter_map(|line| line.to_str()?.split_once(": "))
+            .find(|(name, _)| *name == wanted)
+            .map_or(Value::Null, |(_, value)| Value::String(value.into()))
+    };
+    let mut reported = Object::new();
+    reported.insert("release", field("release"));
+    reported.insert("commit", field("commit-hash"));
+    reported.insert("llvm", field("LLVM version"));
     Ok(Value::Object(reported))
 }
 
 /// `loaded_llvm` starts `ldd <binary>`, the first `ldd` on the `PATH` of `environ`, and returns the
 /// resolved target of the first line whose name, behind leading white space, starts with `libLLVM` and
-/// whose target after ` => ` remains nonempty after trimming any suffix beginning at the last ` (`.
+/// whose target after ` => ` remains nonempty after trimming any suffix beginning at the last ` (`. A
+/// target such as `not found` resolves as a path below the working directory.
 ///
 /// # Errors
 ///
@@ -414,13 +409,15 @@ pub fn loaded_llvm(binary: &Path, environ: &Environ) -> Result<PathBuf, Error> {
 /// `tree` is the SHA-256, in hex, over one line for each regular file under `root`, links to one
 /// included, whose path below `root` holds no component named `target`: the path below `root`, a NUL
 /// byte, the file's SHA-256 in hex, and a line feed. The lines stand in the order of the paths'
-/// components, the order of Python's sort of `pathlib` paths.
+/// components, the order of Python's sort of `pathlib` paths. A directory reached through a link below
+/// `root`, and a subdirectory whose listing is refused permission, add no line.
 ///
 /// # Errors
 ///
-/// `tree` returns [`Error::Os`] for a failed lookup, listing or read, [`Error::Runtime`] for directories
-/// nested past [`crate::genmc::WALK_DEPTH`], and [`Error::Value`] when an included file's path relative
-/// to `root` contains invalid UTF-8.
+/// `tree` returns [`Error::Os`] for a failed lookup or read and for a listing that fails for a reason
+/// other than a refused permission, [`Error::Runtime`] for directories nested past
+/// [`crate::genmc::WALK_DEPTH`], and [`Error::Value`] when an included file's path relative to `root`
+/// contains invalid UTF-8.
 pub fn tree(root: &Path) -> Result<String, Error> {
     let mut files = Vec::new();
     for path in walk(root).map_err(lookup_error)? {
@@ -461,6 +458,8 @@ pub fn tree(root: &Path) -> Result<String, Error> {
 /// and the C++ compiler, the recipe's digest with the `genmc-std` tree, one line for each recorded patch
 /// in the record's order, the LLVM version with the libLLVM path, its digest and the clang version, and
 /// the `rustc` release, commit and LLVM version. `pin_lines` formats nontext values like Python's `str`.
+/// The patch lines follow the record's order, where `identity.json` sorts the keys, so the two files can
+/// list the patches in different orders.
 ///
 /// # Errors
 ///
@@ -471,53 +470,44 @@ pub fn pin_lines(record: &Value) -> Result<Vec<Text>, Error> {
     let library = member(record, "libllvm")?;
     let std = member(record, "genmc_std")?;
     let at = |value: &Value, key: &str| member(value, key).map(str_of);
-    let mut lines = vec![pieces(&[
-        "- GenMC ".into(),
+    let mut lines = vec![text!(
+        "- GenMC ",
         at(record, "upstream")?,
-        "; genmc sha256 ".into(),
+        "; genmc sha256 ",
         at(binary, "sha256")?,
-        "; built by ".into(),
-        at(record, "cxx")?,
-    ])];
-    lines.push(pieces(&[
-        "- recipe sha256 ".into(),
+        "; built by ",
+        at(record, "cxx")?
+    )];
+    lines.push(text!(
+        "- recipe sha256 ",
         at(record, "recipe")?,
-        "; genmc-std tree ".into(),
-        at(std, "tree")?,
-    ]));
+        "; genmc-std tree ",
+        at(std, "tree")?
+    ));
     for (name, digest) in object(member(record, "patches")?)?.iter() {
-        lines.push(pieces(&[
-            "- patch ".into(),
-            name.clone(),
-            " sha256 ".into(),
-            str_of(digest),
-        ]));
+        lines.push(text!("- patch ", name, " sha256 ", str_of(digest)));
     }
-    lines.push(pieces(&[
-        "- LLVM ".into(),
+    lines.push(text!(
+        "- LLVM ",
         at(record, "llvm")?,
-        "; ".into(),
+        "; ",
         at(library, "path")?,
-        " sha256 ".into(),
+        " sha256 ",
         at(library, "sha256")?,
-        "; ".into(),
-        at(record, "clang")?,
-    ]));
+        "; ",
+        at(record, "clang")?
+    ));
     let rustc = member(record, "rustc")?;
-    lines.push(pieces(&[
-        "- rustc ".into(),
+    lines.push(text!(
+        "- rustc ",
         at(rustc, "release")?,
-        " ".into(),
+        " ",
         at(rustc, "commit")?,
-        " (LLVM ".into(),
+        " (LLVM ",
         at(rustc, "llvm")?,
-        ")".into(),
-    ]));
+        ")"
+    ));
     Ok(lines)
-}
-
-fn pieces(parts: &[Text]) -> Text {
-    Text::join("", parts)
 }
 
 /// `patches` maps each `.patch` entry name in `directory` to the SHA-256 digest of its bytes. If
@@ -557,7 +547,8 @@ fn patches(directory: &Path) -> Result<Value, Error> {
 /// `ran` starts `program` with the one argument `arg` through [`spawned`], which gives the child exactly
 /// the variables of `environ` and searches a bare `program` along their `PATH`, with standard input
 /// inherited, and returns its UTF-8 standard output with `\r\n` and lone `\r` normalized to `\n`. The
-/// inner `Err` describes a failed start, a capture error, an interrupted wait, or an unsuccessful exit.
+/// inner `Err` describes a failed start, a capture error, or an unsuccessful exit; the capture's
+/// `Interrupt` belongs to the call and stays unset.
 ///
 /// # Errors
 ///
@@ -620,7 +611,7 @@ fn recorded_digest(
         return Ok(None);
     };
     let digest = digest_of(&path)?;
-    let held = digest.is_some_and(|digest| matches(recorded, &Value::String(digest.into())));
+    let held = digest.is_some_and(|digest| equals(recorded, &Value::String(digest.into())));
     Ok(held.then_some(path))
 }
 
@@ -634,12 +625,21 @@ fn digest_of(path: &Path) -> Result<Option<String>, Error> {
     let Some(mut file): Option<File> = open_file(path).map_err(Error::Os)? else {
         return Ok(None);
     };
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).map_err(Error::Os)?;
-    Ok(Some(hexdigest(&bytes)))
+    let mut digest = Sha256::new();
+    let mut block = vec![0; 1 << 16];
+    loop {
+        match file.read(&mut block) {
+            Ok(0) => break,
+            Ok(read) => digest.update(&block[..read]),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(Error::Os(error)),
+        }
+    }
+    Ok(Some(crate::python::hex(&digest.finalize())))
 }
 
-/// `is_directory` follows symlinks and returns `true` when `path` names a directory; a missing path
+/// `is_directory` follows symlinks and returns `true` when `path` names a directory; a path that is
+/// missing, that crosses a component that is no directory or a link loop, or that holds a NUL byte
 /// yields `false`.
 ///
 /// # Errors
@@ -674,8 +674,8 @@ fn object(value: &Value) -> Result<&Object, Error> {
     }
 }
 
-/// `matches` is Python's `found == declared`, a missing member reading as `None`.
-fn matches(found: Option<&Value>, declared: &Value) -> bool {
+/// `equals` is Python's `found == declared`, a missing member reading as `None`.
+fn equals(found: Option<&Value>, declared: &Value) -> bool {
     equal(found.unwrap_or(&Value::Null), declared)
 }
 

@@ -74,8 +74,10 @@ fn usage(help: &str) -> &str {
 /// `run` parses `args`, the arguments behind the program's name, and runs the command with the
 /// process's environment, standard output and standard error. The declaration is
 /// `verification/genmc/expected.json` under `top`, and `config` reads the directory that `--evidence`
-/// names as spelled; [`parse`] refuses a `config` whose `--evidence` is `--`, the value `--evidence=--`
-/// gives. `run` returns the command's exit.
+/// names as spelled; [`parse`] refuses a `config` or an `identity` whose `--evidence` is `--`, the value
+/// `--evidence=--` gives, and an `identity` whose `--toolchain` is `--`. On Linux, `identity` reads,
+/// starts and writes by the pure POSIX form of `--toolchain` and `--evidence`. `run` returns the
+/// command's exit.
 ///
 /// A write of a standard stream past the soft file size limit returns `EFBIG` where the process
 /// catches SIGXFSZ with the handler of [`crate::stream::catch_file_size_signal`], and `run` returns
