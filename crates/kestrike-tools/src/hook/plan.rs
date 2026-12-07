@@ -192,7 +192,7 @@ impl Plan {
     /// `line` adds one ref line, as the hook's caller decoded it from its input. A line with no comparison
     /// base gives `note` its [`Skipped`] note once the base and the links registry are read, before the
     /// line's later reads. Only a line whose own checks hold `Check::Admit` reads the admission's base,
-    /// in up to three Git reads, before its pushed commits. `line` reads the commits it sends last, in
+    /// before its pushed commits. `line` reads the commits it sends last, in
     /// up to five Git reads. If any of these reads fails or refuses the line, `line` leaves the plan
     /// unchanged.
     ///
@@ -202,7 +202,11 @@ impl Plan {
     /// starts, a failed read is its error, and a probe that reports `Err` once a read returns is
     /// [`Failure::Cancelled`]. An answer of `git merge-base` for `refs/remotes/origin/main`, a commit or
     /// no shared history, where the listing of refs under that name held no line equal to it, is
-    /// [`Failure::Form`]. A line whose tip has a parent while no bound of its sent commits names a
+    /// [`Failure::Form`]. A `git ls-tree` listing of the entries at asked paths that exits 0 and holds a
+    /// record of another form than a blob's, a tree's or a submodule's at one of those paths or below
+    /// one, or two
+    /// records for one asked path, is [`Failure::Form`] too. A line whose tip has a parent while no bound of its
+    /// sent commits names a
     /// commit, and a line that takes the push's sent commits past [`super::SENT_LIMIT`], each commit
     /// counted once, is [`Failure::Refused`].
     pub fn line(&mut self, line: &OsStr, note: impl FnOnce(Skipped)) -> Result<(), Failure> {
