@@ -216,7 +216,8 @@ fn a_file_git_cannot_read_at_a_tip_ends_the_plan_with_git_s_error() {
 /// judges' test reads plans the test at a tip with a blob at the test's path whose bytes the clone
 /// lacks, with a tree there and with a symbolic link there. It plans no check at a tip with a
 /// submodule's entry there, though the clone holds the commit the entry names. A submodule's entry at
-/// the registry's path reads as a tip without a registry, with a comparison base and without one: an
+/// the registry's path that names the fixture's first commit, which Git can print whole, reads as
+/// a tip without a registry, with a comparison base and without one: an
 /// unrelated change plans nothing over its parent, and the same tip as a new branch with no
 /// `origin/main` plans the checks of every such tip and the judges' test its tree holds, without the
 /// links check. A tree at the registry's path plans the links check for an unrelated change.
@@ -225,23 +226,23 @@ fn the_entry_at_a_path_and_not_its_bytes_decides_what_a_tip_holds() {
     if child().is_some() {
         return outcome();
     }
-    let (repository, _) = fixture("unread-entries");
+    let (repository, main) = fixture("unread-entries");
     let held = repository.commit(&[(JUDGES, STUB), (SOURCE, "a\n")]);
     let blob = repository.commit(&[(SOURCE, "b\n")]);
-    let gitlink = |path: &str| {
-        let entry = format!("160000,{held},{path}");
+    let gitlink = |path: &str, commit: &str| {
+        let entry = format!("160000,{commit},{path}");
         repository.git(&["update-index", "--add", "--cacheinfo", &entry]);
         repository.commit(&[])
     };
     repository.git(&["rm", "-q", "--", JUDGES]);
-    let linked = gitlink(JUDGES);
+    let linked = gitlink(JUDGES, &held);
     let submodule = repository.commit(&[(SOURCE, "c\n")]);
     repository.git(&["rm", "-q", "--cached", "--", JUDGES]);
     let treed = repository.commit(&[(&format!("{JUDGES}/inner"), "x\n")]);
     let tree = repository.commit(&[(SOURCE, "d\n")]);
     let pointed = repository.link(JUDGES, "inner");
     let link = repository.commit(&[(SOURCE, "e\n")]);
-    let registered = gitlink(REGISTRY);
+    let registered = gitlink(REGISTRY, &main);
     let unrelated = repository.commit(&[("crates/plain.rs", "edited\n")]);
     repository.git(&["rm", "-q", "--cached", "--", REGISTRY]);
     let directory = repository.commit(&[(&format!("{REGISTRY}/inner"), "x\n")]);
