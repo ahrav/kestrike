@@ -851,7 +851,7 @@ is no object, that lacks a member, holds another one, or holds one that is no te
 another form or of a day the Gregorian calendar lacks. The tool compares no date with the day of its run, and an
 entry may name a path that no commit holds yet. The case
 `python_rise::exceptions::the_checkout_s_exceptions_file_is_one_the_tool_reads_and_names_entries_of_the_decisions`
-holds the checkout's file to a regular file of that form, and each `decision` to the opening words of
+holds the checkout's file to a regular file of that form in the work tree and in Git's index, and each `decision` to the opening words of
 exactly one entry of `docs/DECISIONS.md`, ended ahead of a character that is no letter and no digit. A
 match says which entry is cited; whether that entry grants the exception is the reviewer's to read. A commit that adds or changes an entry
 passes the tool, and [the review policy](../../REVIEW.md#tests-and-evidence) has the reviewer report it.

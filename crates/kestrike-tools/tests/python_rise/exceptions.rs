@@ -426,6 +426,16 @@ fn the_checkout_s_exceptions_file_is_one_the_tool_reads_and_names_entries_of_the
     let file = top.join(EXCEPTIONS);
     let kind = std::fs::symlink_metadata(&file).expect("the exceptions file stands");
     assert!(kind.is_file(), "the exceptions file is a regular file");
+    let staged = std::process::Command::new("git")
+        .args(["ls-files", "--stage", "--full-name", "--", EXCEPTIONS])
+        .current_dir(&top)
+        .output()
+        .expect("git starts");
+    let staged = String::from_utf8(staged.stdout).expect("git writes UTF-8");
+    assert!(
+        staged.starts_with("100644 ") && staged.ends_with(&format!(" 0\t{EXCEPTIONS}\n")),
+        "the index holds the exceptions file as one regular file: {staged:?}"
+    );
     let held = std::fs::read(file).expect("the exceptions file is read");
     assert_eq!(
         named(&held).map(|_| ()),
