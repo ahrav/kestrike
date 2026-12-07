@@ -1595,8 +1595,6 @@ fn launched(
 /// `submitted` launches the owner of start `ordinal` as one unit with the kind's variables and waits for its open
 /// record. It returns 0 when [`opened_by`] accepts the record and writes its `OPEN` line. Otherwise `submitted` passes
 /// [`unwound`] a callback that releases the volume against `admitted`, and `submitted` returns 1.
-/// The caller supplies `workload_sha256` as the [`sha256_of`] digest of the workload snapshot whose kind word selected
-/// `binder`.
 pub(crate) fn submitted(
     var: Var<'_>,
     binder: &dyn Owner,
