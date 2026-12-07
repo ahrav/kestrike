@@ -121,7 +121,7 @@ impl<'a> Declaration<'a> {
                 .collect::<Result<_, _>>()
                 .map(Self::Names),
             Some(other) => Err(Error::Type(format!(
-                "the declaration's tests are a {}, not a list of names",
+                "the declaration's tests are of type {}, not a list of names",
                 python::type_name(other)
             ))),
         }
