@@ -1,10 +1,12 @@
-//! The TLC judge reads the registry and the committed models and checks the registry's `cases` map.
+//! On Linux, the TLC judge reads JSON, the registry and the committed models, and checks the registry's
+//! `cases` map. Each function reports a failure as a [`crate::genmc::refusal::Error`], and the judge's
+//! own refusals are tool failures.
 
 #[cfg(target_os = "linux")]
 mod registry;
 
 #[cfg(target_os = "linux")]
 pub use registry::{
-    Kind, Model, READ_BOUND, REGISTRY, check_entries, entry, model_digests, model_files, read_json,
-    registry, section,
+    Kind, Model, NESTING_BOUND, READ_BOUND, REGISTRY, check_entries, entry, model_digests,
+    model_files, read_json, registry, section,
 };

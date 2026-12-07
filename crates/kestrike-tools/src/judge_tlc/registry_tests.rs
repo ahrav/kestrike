@@ -1,25 +1,29 @@
 //! Each case replays the rows of `registry_recorded.json` for one self-test case or one function. A row
 //! holds its function's arguments: a tree of files below a scratch top, or changes to the committed
 //! registry, to the runner's case list or to the four `.cfg` files that the document's head holds. It
-//! holds what the script returned or the class it raised with its sentence, and `stated` marks a row on
-//! which the library's outcome differs from the script's.
+//! holds what the script returned or the class it raised with its sentence. `stated` marks a row on
+//! which the library's outcome differs from the script's, and `library` on that row holds the library's
+//! outcome. A row's `top` names the entry below the scratch directory that its function takes as the
+//! top.
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;
-use std::fs::{self, DirBuilder, OpenOptions, Permissions};
+use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
 use sha1::Sha1;
+use sha2::{Digest, Sha256};
 
 use super::{
-    Kind, NESTING_BOUND, READ_BOUND, REGISTRY, check_entries, digests, entry, model_files,
-    read_bounded, registry, section,
+    Kind, NESTING_BOUND, READ_BOUND, REGISTRY, bounded, check_entries, digests, entry,
+    model_digests, model_files, read_bounded, read_json, registry, section,
 };
-use crate::genmc::refusal::{Code, Error};
+use crate::genmc::case::tests::in_time;
+use crate::genmc::refusal::Error;
 use crate::json::{self, Integer, Object, Value};
 use crate::paths::tests::Scratch;
 use crate::red_green::tree::blob_id;
@@ -86,9 +90,34 @@ fn text(value: &str) -> Value {
     Value::String(Text::from(value))
 }
 
+/// `below` is `top` joined to the recorded relative path `path`, which holds names alone, so every entry
+/// a row writes lies below `top`.
+fn below(top: &Path, path: &str) -> PathBuf {
+    let relative = Path::new(path);
+    assert!(
+        !path.is_empty()
+            && relative
+                .components()
+                .all(|part| matches!(part, Component::Normal(_))),
+        "{path:?} is no path below the top"
+    );
+    top.join(relative)
+}
+
+/// `build` creates the entries of `tree` that name a directory, a link or contents, then applies the
+/// modes in reverse tree order. It panics where an entry's path equals or descends from the path of an
+/// earlier link of `tree`.
 fn build(top: &Path, tree: &[Value]) {
+    let mut links: Vec<&str> = Vec::new();
     for item in tree.iter().map(object) {
-        let path = top.join(string(get(item, "path")));
+        let name = string(get(item, "path"));
+        assert!(
+            !links
+                .iter()
+                .any(|link| Path::new(name).starts_with(Path::new(link))),
+            "{name:?} lies at or below a link of the tree"
+        );
+        let path = below(top, name);
         if item.iter().all(|(key, _)| *key == "path" || *key == "mode") {
             continue;
         }
@@ -105,6 +134,7 @@ fn build(top: &Path, tree: &[Value]) {
                 .expect("the directory is made");
         } else if let Some(target) = item.get("link") {
             symlink(string(target), &path).expect("the link is made");
+            links.push(name);
         } else {
             let bytes = contents(item);
             let mut file = OpenOptions::new()
@@ -120,7 +150,7 @@ fn build(top: &Path, tree: &[Value]) {
         if let Some(Value::Integer(mode)) = item.get("mode") {
             let mode: u32 = mode.to_string().parse().expect("a mode fits 32 bits");
             fs::set_permissions(
-                top.join(string(get(item, "path"))),
+                below(top, string(get(item, "path"))),
                 Permissions::from_mode(mode),
             )
             .expect("the mode is set");
@@ -168,13 +198,27 @@ fn modes_cleared(top: &Path, tree: &[Value]) {
     for item in tree.iter().map(object) {
         if item.get("mode").is_some() {
             fs::set_permissions(
-                top.join(string(get(item, "path"))),
+                below(top, string(get(item, "path"))),
                 Permissions::from_mode(0o700),
             )
             .expect("the mode is cleared");
         }
     }
 }
+
+/// `MODES_BIND` is true when `File::open` fails on a newly created file of mode 0. Rows that set a mode
+/// require it for their recorded results to apply.
+static MODES_BIND: LazyLock<bool> = LazyLock::new(|| {
+    let scratch = Scratch::new("judge-tlc");
+    let path = scratch.0.join("closed");
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o000)
+        .open(&path)
+        .expect("the file of mode 0 is made");
+    File::open(&path).is_err()
+});
 
 /// `changed` is the head's registry with each change applied in order: a member set, a member removed,
 /// or a list reversed, cleared, extended by an item or cut by its first equal item.
@@ -273,7 +317,7 @@ fn source(folder: &Path, changes: &[Value]) {
             .write(true)
             .create_new(true)
             .mode(0o600)
-            .open(folder.join(name))
+            .open(configuration_path(folder, &name))
             .expect("the configuration is made");
         file.write_all(text.as_bytes())
             .expect("the configuration is written");
@@ -282,10 +326,15 @@ fn source(folder: &Path, changes: &[Value]) {
         if change.get("directory").is_some() {
             DirBuilder::new()
                 .mode(0o700)
-                .create(folder.join(string(get(change, "file"))))
+                .create(configuration_path(folder, string(get(change, "file"))))
                 .expect("the directory is made");
         }
     }
+}
+
+fn configuration_path(folder: &Path, name: &str) -> PathBuf {
+    assert_eq!(Path::new(name).components().count(), 1, "{name:?}");
+    below(folder, name)
 }
 
 fn function(row: &Object) -> &str {
@@ -304,22 +353,43 @@ fn list<'v>(arguments: &'v Object, key: &str) -> &'v [Value] {
     arguments.get(key).map_or(&[], array)
 }
 
-/// `call` builds the row's tree below `top`, then dispatches on the row's `function`. It checks the
-/// `read_json` digest against a fresh read and each `model_digests` digest against `model.bytes`; for
-/// `section`, it checks that the result points to the named member of `declared`.
-fn call(row: &Object, top: &Path) -> Result<Value, Error> {
+/// `topped` is the top the row's function takes: `scratch`, or the entry below it that the row's `top`
+/// argument names.
+fn topped(row: &Object, scratch: &Path) -> PathBuf {
+    match object(get(row, "arguments")).get("top") {
+        Some(name) => below(scratch, string(name)),
+        None => scratch.to_path_buf(),
+    }
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// `call` builds the row's tree below `scratch`, then dispatches on the row's `function`. It checks the
+/// digest `read_json` and `registry` return against the SHA-256 of the file read again, and each
+/// `model_digests` digest against `model.bytes`; for `section`, it checks that the result points to the
+/// named member of `declared`.
+fn call(row: &Object, scratch: &Path, top: &Path) -> Result<Value, Error> {
     let arguments = object(get(row, "arguments"));
-    build(top, tree(row));
+    build(scratch, tree(row));
+    let read_again =
+        |below: &Path| sha256(&fs::read(top.join(below)).expect("the file reads again"));
     match function(row) {
         "read_json" => {
             let below = Path::new(string(get(arguments, "path")));
-            read_bounded(top, below, READ_BOUND).map(|(value, digest)| {
-                let bytes = fs::read(top.join(below)).expect("the read file reads again");
-                assert_eq!(digest, crate::python::hexdigest(&bytes));
+            read_json(top, below).map(|(value, digest)| {
+                assert_eq!(digest, read_again(below));
                 value
             })
         }
-        "registry" => registry(top).map(|(declared, _)| Value::Object(declared)),
+        "registry" => registry(top).map(|(declared, digest)| {
+            assert_eq!(digest, read_again(Path::new(REGISTRY)));
+            Value::Object(declared)
+        }),
         "model_files" => model_files(top).map(|paths| {
             Value::Array(
                 paths
@@ -331,10 +401,10 @@ fn call(row: &Object, top: &Path) -> Result<Value, Error> {
                     .collect(),
             )
         }),
-        "model_digests" => digests(top, READ_BOUND).map(|models| {
+        "model_digests" => model_digests(top).map(|models| {
             let mut found = Object::new();
             for model in models {
-                assert_eq!(model.digest, crate::python::hexdigest(&model.bytes));
+                assert_eq!(model.digest, sha256(&model.bytes));
                 found.insert(model.name, text(&model.digest));
             }
             Value::Object(found)
@@ -382,8 +452,8 @@ fn call(row: &Object, top: &Path) -> Result<Value, Error> {
 
 /// `outcome` stores a successful value under `returned` and an error class under `raised`. For
 /// `Error::Refusal` it also stores the exit code, the completion and the reason under `code`,
-/// `completion` and `sentence`; it maps `Error::Runtime` to `Runtime`, and gives `Error::Os` the class
-/// alone.
+/// `completion` and `sentence`; it maps `Error::Runtime` to `Runtime` and `Error::Os` to `OSError`, each
+/// with its text as the sentence.
 fn outcome(result: Result<Value, Error>) -> Object {
     let mut found = Object::new();
     let (class, sentence) = match result {
@@ -401,7 +471,7 @@ fn outcome(result: Result<Value, Error>) -> Object {
             found.insert("sentence", text(refusal.reason()));
             return found;
         }
-        Err(Error::Os(_)) => ("OSError", None),
+        Err(Error::Os(error)) => ("OSError", Some(error.to_string())),
         Err(Error::Key(words)) => ("KeyError", Some(words)),
         Err(Error::Value(words)) => ("ValueError", Some(words)),
         Err(Error::Type(words)) => ("TypeError", Some(words)),
@@ -415,96 +485,103 @@ fn outcome(result: Result<Value, Error>) -> Object {
     found
 }
 
-/// `recorded` copies the row's `returned`, `raised`, `code`, `completion` and `sentence` members when
-/// present, with each `<top>` of the sentence written as `top`.
-fn recorded(row: &Object, top: &Path) -> Object {
-    let top = Text::from_os(top.as_os_str()).to_string();
-    let mut result = Object::new();
-    for (key, value) in row.iter() {
+/// `recorded` copies the `returned`, `raised`, `code`, `completion` and `sentence` members of `result`
+/// that are present; [`placed`] expands `<top>` in `sentence`.
+fn recorded(result: &Object, top: &Path) -> Object {
+    let mut copied = Object::new();
+    for (key, value) in result.iter() {
         match key.to_str() {
             Some("returned" | "raised" | "code" | "completion") => {
-                result.insert(key.clone(), value.clone())
+                copied.insert(key.clone(), value.clone())
             }
-            Some("sentence") => {
-                result.insert(key.clone(), text(&string(value).replace("<top>", &top)))
-            }
+            Some("sentence") => copied.insert(key.clone(), text(&placed(string(value), top))),
             _ => {}
         }
     }
-    result
+    copied
+}
+
+/// `placed` writes each `'<top><rest>'` of `sentence` as `repr` writes the text of `top` followed by
+/// `<rest>`, the form of a quoted file name, and then each other `<top>` as the text of `top`.
+fn placed(sentence: &str, top: &Path) -> String {
+    let shown = Text::from_os(top.as_os_str());
+    let mut written = String::new();
+    let mut rest = sentence;
+    while let Some(at) = rest.find("'<top>") {
+        written.push_str(&rest[..at]);
+        let after = &rest[at + "'<top>".len()..];
+        let end = after.find('\'').expect("a quoted name closes");
+        let mut name = shown.clone();
+        name.push_str(&after[..end]);
+        written.push_str(&name.repr());
+        rest = &after[end + 1..];
+    }
+    written.push_str(rest);
+    written.replace("<top>", &shown.to_string())
 }
 
 fn sentence(result: &Object) -> &str {
     string(get(result, "sentence"))
 }
 
-/// `holds` requires `found` to equal `recorded(row, top)` for an unmarked row. `words` requires the
-/// recorded class, and for a class other than `OSError` the recorded sentence's prefix through its first
-/// `: ` and a nonempty rest. `class` requires `Runtime` where the script raised `StopIteration` or
-/// `error`. For `link`, the sentence is `a committed model is unreadable: <path> is a symbolic link` for
-/// `model_digests` and `unreadable <top>/<REGISTRY>: <path> is a symbolic link` otherwise, `<path>` from
-/// the first tree item with a `link` member. A `bound` row of nested arrays requires the refusal at
-/// [`NESTING_BOUND`]; another `bound` row requires the recorded value, read at [`READ_BOUND`].
+fn raised(result: &Object) -> Option<&str> {
+    result.get("raised").map(string)
+}
+
+fn lead(sentence: &str) -> &str {
+    sentence
+        .find(": ")
+        .map_or(sentence, |at| &sentence[..at + 2])
+}
+
+/// `holds` requires `found` to equal `recorded(row, top)` on an unmarked row. On a marked row `found`
+/// equals the row's `library` result, which differs from the script's, and a refusal of both keeps the
+/// script's code and completion. The mark names the difference: `words` keeps the class and the lead
+/// through the first `: `; `link` is a refusal that ends in ` is a symbolic link`; the script returns a
+/// value on a `bound` row and on a `pattern` row, which the library refuses as `Runtime`; `class` is a
+/// `StopIteration` or a pattern engine's `error` of the script that the library gives as `Runtime`; and
+/// `repr` is a refusal of both.
 fn holds(row: &Object, top: &Path, found: &Object) {
-    let expected = recorded(row, top);
     let label = format!(
         "{} of {}, {}",
         function(row),
         test(row),
         string(get(row, "input"))
     );
-    let stated = row.get("stated").map(string);
-    match stated {
-        None => assert_eq!(found, &expected, "{label}"),
-        Some("bound") if object(&tree(row)[0]).get("nested").is_none() => {
-            assert_eq!(found, &expected, "{label}");
-        }
-        Some("bound") => {
-            assert!(expected.get("returned").is_some(), "{label}");
-            assert_eq!(sentence(found), nesting_refusal(top), "{label}");
-        }
-        Some("words") => {
-            assert_eq!(get(found, "raised"), get(&expected, "raised"), "{label}");
-            if string(get(&expected, "raised")) != "OSError" {
-                let lead =
-                    &sentence(&expected)[..=sentence(&expected).find(": ").expect("a lead") + 1];
-                assert!(
-                    sentence(found).starts_with(lead),
-                    "{label}: {}",
-                    sentence(found)
-                );
-                assert!(sentence(found).len() > lead.len(), "{label}");
-            }
-        }
-        Some("class") => {
-            let raised = string(get(&expected, "raised"));
-            assert!(
-                matches!(raised, "StopIteration" | "error"),
-                "{label}: {raised}"
-            );
-            assert_eq!(string(get(found, "raised")), "Runtime", "{label}");
-        }
-        Some("link") => {
-            let link = tree(row)
-                .iter()
-                .map(object)
-                .find(|item| item.get("link").is_some())
-                .map(|item| string(get(item, "path")))
-                .expect("a link row holds a link");
-            let lead = if function(row) == "model_digests" {
-                "a committed model is unreadable: ".to_owned()
-            } else {
-                format!("unreadable {}: ", top.join(REGISTRY).display())
-            };
-            assert_eq!(string(get(found, "raised")), "Refusal", "{label}");
-            assert_eq!(
-                sentence(found),
-                format!("{lead}{link} is a symbolic link"),
-                "{label}"
-            );
-        }
-        Some(other) => panic!("{label}: no difference is named {other}"),
+    let script = recorded(row, top);
+    let Some(mark) = row.get("stated").map(string) else {
+        assert_eq!(found, &script, "{label}");
+        return;
+    };
+    let library = recorded(object(get(row, "library")), top);
+    assert_eq!(found, &library, "{label}");
+    assert_ne!(script, library, "{label}");
+    if raised(&script) == Some("Refusal") && raised(&library) == Some("Refusal") {
+        assert_eq!(
+            (script.get("code"), script.get("completion")),
+            (library.get("code"), library.get("completion")),
+            "{label}"
+        );
     }
+    let held = match mark {
+        "words" => {
+            raised(&script) == raised(&library)
+                && lead(sentence(&script)) == lead(sentence(&library))
+        }
+        "link" => {
+            raised(&library) == Some("Refusal")
+                && sentence(&library).ends_with(" is a symbolic link")
+        }
+        "bound" => script.get("returned").is_some(),
+        "class" => {
+            matches!(raised(&script), Some("StopIteration" | "error"))
+                && raised(&library) == Some("Runtime")
+        }
+        "pattern" => script.get("returned").is_some() && raised(&library) == Some("Runtime"),
+        "repr" => raised(&script) == Some("Refusal") && raised(&library) == Some("Refusal"),
+        other => panic!("{label}: no difference is named {other}"),
+    };
+    assert!(held, "{label}: {mark}");
 }
 
 fn nesting_refusal(top: &Path) -> String {
@@ -516,14 +593,27 @@ fn nesting_refusal(top: &Path) -> String {
 }
 
 /// `replayed` calls each selected row's function in a scratch directory of its own, checks the result
-/// with [`holds`], and returns the count of rows.
+/// with [`holds`] where [`MODES_BIND`] holds or the row's tree sets no mode, and returns the count of
+/// rows called.
 fn replayed(select: impl Fn(&Object) -> bool) -> usize {
     let mut count = 0;
     for row in RECORDED.rows.iter().filter(|row| select(row)) {
         let scratch = Scratch::new("judge-tlc");
-        let found = outcome(call(row, &scratch.0));
+        let top = topped(row, &scratch.0);
+        let found = outcome(call(row, &scratch.0, &top));
         modes_cleared(&scratch.0, tree(row));
-        holds(row, &scratch.0, &found);
+        let moded = tree(row)
+            .iter()
+            .any(|item| object(item).get("mode").is_some());
+        if *MODES_BIND || !moded {
+            holds(row, &top, &found);
+        } else {
+            eprintln!(
+                "{} of {}: this process opens a file of mode 0, so the row's modes deny nothing",
+                function(row),
+                string(get(row, "input"))
+            );
+        }
         count += 1;
     }
     count
@@ -549,7 +639,7 @@ const TESTS: [(&str, usize); 9] = [
         "test_an_unreadable_receipt_input_is_a_tool_failure_with_a_report",
         2,
     ),
-    ("test_each_registry_control_is_refused_by_its_rule", 220),
+    ("test_each_registry_control_is_refused_by_its_rule", 47),
     ("test_each_source_control_is_refused_by_its_rule", 24),
     (
         "test_pins_leaves_out_only_the_comparisons_with_the_cases_map",
@@ -656,7 +746,7 @@ fn pins_prints_the_committed_entry_of_each_case_of_the_run() {
 
 #[test]
 fn read_json_holds_its_composed_rows() {
-    assert_eq!(replayed(composed(&["read_json"])), 26);
+    assert_eq!(replayed(composed(&["read_json"])), 31);
 }
 
 #[test]
@@ -666,17 +756,17 @@ fn registry_holds_its_composed_rows() {
 
 #[test]
 fn the_models_list_and_digests_hold_their_composed_rows() {
-    assert_eq!(replayed(composed(&["model_files", "model_digests"])), 24);
+    assert_eq!(replayed(composed(&["model_files", "model_digests"])), 26);
 }
 
 #[test]
 fn section_and_check_entries_hold_their_composed_rows() {
-    assert_eq!(replayed(composed(&["section", "check_entries"])), 17);
+    assert_eq!(replayed(composed(&["section", "check_entries"])), 20);
 }
 
 #[test]
 fn entry_holds_its_composed_rows() {
-    assert_eq!(replayed(composed(&["entry"])), 5);
+    assert_eq!(replayed(composed(&["entry"])), 4);
 }
 
 /// Every row names one of the seven functions and a self-test case of [`TESTS`] or `composed`, so the
@@ -692,7 +782,7 @@ fn every_row_is_replayed_by_a_case() {
         );
     }
     let listed: usize = TESTS.iter().map(|(_, count)| count).sum();
-    assert_eq!(listed + 26 + 10 + 24 + 17 + 5, RECORDED.rows.len());
+    assert_eq!(listed + 31 + 10 + 26 + 20 + 4, RECORDED.rows.len());
 }
 
 fn row_named(function_name: &str, input: &str) -> &'static Object {
@@ -717,14 +807,13 @@ fn a_read_refuses_a_file_one_byte_past_its_bound() {
         outcome(read_bounded(&scratch.0, Path::new(REGISTRY), bound).map(|(value, _)| value))
     };
     assert_eq!(read(size), recorded(row, &scratch.0));
-    let refused = read(size - 1);
     assert_eq!(
-        sentence(&refused),
-        format!(
+        read(size - 1),
+        refusal(format!(
             "unreadable {}: larger than {} bytes",
             scratch.0.join(REGISTRY).display(),
             size - 1
-        )
+        ))
     );
     let models = Scratch::new("judge-tlc");
     build(
@@ -732,20 +821,26 @@ fn a_read_refuses_a_file_one_byte_past_its_bound() {
         &[json::parse(r#"{"path": "tla/check.py", "text": "c\n"}"#).expect("an entry")],
     );
     assert_eq!(digests(&models.0, 2).map(|found| found.len()).ok(), Some(1));
-    match digests(&models.0, 1) {
-        Err(Error::Refusal(refusal)) => {
-            assert_eq!(refusal.code(), Code::ToolFailure);
-            assert_eq!(
-                refusal.reason(),
-                "a committed model is unreadable: larger than 1 bytes"
-            );
-        }
-        other => panic!("{other:?}"),
-    }
+    assert_eq!(
+        outcome(digests(&models.0, 1).map(|_| Value::Null)),
+        refusal("a committed model is unreadable: larger than 1 bytes".to_owned())
+    );
+}
+
+#[test]
+fn a_read_stops_one_byte_past_its_bound() {
+    let endless = File::open("/dev/zero").expect("the endless source opens");
+    assert_eq!(bounded(&endless, 4).expect("the source reads"), None);
+    let empty = File::open("/dev/null").expect("the empty source opens");
+    assert_eq!(
+        bounded(&empty, 4).expect("the source reads"),
+        Some(Vec::new())
+    );
 }
 
 /// The script reads 256 and 257 levels of nested arrays and refuses 994; `read_json` reads 256 levels
-/// and refuses 257 and 994.
+/// and refuses 257 and 994. `read_json` accepts objects nested 256 levels deep and refuses those nested
+/// 257 levels deep.
 #[test]
 fn a_read_refuses_json_nested_past_the_module_s_bound() {
     let cases = [
@@ -769,36 +864,92 @@ fn a_read_refuses_json_nested_past_the_module_s_bound() {
         if depth <= NESTING_BOUND {
             assert_eq!(found, recorded(row, &scratch.0), "{input}");
         } else {
-            assert_eq!(sentence(&found), nesting_refusal(&scratch.0), "{input}");
+            assert_eq!(found, refusal(nesting_refusal(&scratch.0)), "{input}");
+        }
+    }
+    for depth in [NESTING_BOUND, NESTING_BOUND + 1] {
+        let scratch = Scratch::new("judge-tlc");
+        let nested = format!("{}0{}", r#"{"a": "#.repeat(depth), "}".repeat(depth));
+        let mut item = Object::new();
+        item.insert("path", text(REGISTRY));
+        item.insert("text", text(&nested));
+        build(&scratch.0, &[Value::Object(item)]);
+        let found = read_json(&scratch.0, Path::new(REGISTRY)).map(|(value, _)| value);
+        if depth == NESTING_BOUND {
+            assert_eq!(found.ok(), json::parse(&nested).ok(), "{depth}");
+        } else {
+            assert_eq!(
+                outcome(found),
+                refusal(nesting_refusal(&scratch.0)),
+                "{depth}"
+            );
         }
     }
 }
 
-/// A writerless FIFO at the registry's path yields end of file at once, so `read_json` refuses the
-/// empty input as invalid JSON.
-#[test]
-fn a_fifo_with_no_writer_at_the_registry_is_unreadable() {
-    let scratch = Scratch::new("judge-tlc");
-    let folder = scratch.0.join("verification/tlc");
-    DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&folder)
-        .expect("the folder is made");
+fn fifo(path: &Path) {
     let made = std::process::Command::new("/usr/bin/mkfifo")
         .args(["-m", "600"])
-        .arg(folder.join("expected.json"))
+        .arg(path)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status()
         .expect("mkfifo starts");
-    assert!(made.success());
-    let found =
-        outcome(read_bounded(&scratch.0, Path::new(REGISTRY), READ_BOUND).map(|(value, _)| value));
-    assert_eq!(string(get(&found, "raised")), "Refusal");
-    let lead = format!("unreadable {}: ", scratch.0.join(REGISTRY).display());
-    assert!(sentence(&found).starts_with(&lead), "{}", sentence(&found));
+    assert!(made.success(), "{}", path.display());
+}
+
+/// `read_json` and `model_digests` each reject a writerless FIFO at the path they read as `no regular
+/// file`, within the ten seconds `in_time` allows, a bound that an open waiting for a writer passes.
+#[test]
+fn a_fifo_with_no_writer_is_refused_as_no_regular_file() {
+    let scratch = Scratch::new("judge-tlc");
+    build(
+        &scratch.0,
+        &[
+            json::parse(r#"{"path": "verification/tlc", "directory": true}"#).expect("an entry"),
+            json::parse(r#"{"path": "tla/check.py", "text": "c\n"}"#).expect("an entry"),
+        ],
+    );
+    fifo(&scratch.0.join(REGISTRY));
+    fifo(&scratch.0.join("tla/A.tla"));
+    let top = scratch.0.clone();
+    let (registry_read, models_read) = in_time(move || {
+        (
+            json::line(&Value::Object(outcome(
+                read_json(&top, Path::new(REGISTRY)).map(|(value, _)| value),
+            ))),
+            json::line(&Value::Object(outcome(model_digests(&top).map(|models| {
+                Value::Array(
+                    models
+                        .into_iter()
+                        .map(|model| Value::String(model.name))
+                        .collect(),
+                )
+            })))),
+        )
+    });
+    assert_eq!(
+        (registry_read, models_read),
+        (
+            json::line(&Value::Object(refusal(format!(
+                "unreadable {}: {REGISTRY} is no regular file",
+                scratch.0.join(REGISTRY).display()
+            )))),
+            json::line(&Value::Object(refusal(
+                "a committed model is unreadable: tla/A.tla is no regular file".to_owned()
+            ))),
+        )
+    );
+}
+
+fn refusal(sentence: String) -> Object {
+    let mut found = Object::new();
+    found.insert("raised", text("Refusal"));
+    found.insert("code", Value::Integer(Integer::from(2u64)));
+    found.insert("completion", text("tool failure"));
+    found.insert("sentence", text(&sentence));
+    found
 }
 
 /// `entry` reads a case's base through `tla_check::configuration`, by its path under the source
@@ -863,4 +1014,136 @@ fn every_recorded_document_names_the_blob_of_the_script() {
             );
         }
     }
+}
+
+/// The head's blobs name its embedded registry and `.cfg` texts, and its `command` is the recorder's
+/// text.
+#[test]
+fn the_head_names_the_blobs_of_its_texts() {
+    let head = &RECORDED.head;
+    let blobs = object(get(head, "blobs"));
+    assert_eq!(
+        string(get(blobs, REGISTRY)),
+        blob_id::<Sha1>(string(get(head, "registry")).as_bytes())
+    );
+    let configurations = object(get(head, "configurations"));
+    assert_eq!(configurations.len(), 4);
+    for (name, configuration) in configurations.iter() {
+        assert_eq!(
+            string(get(blobs, &format!("tla/{name}"))),
+            blob_id::<Sha1>(string(configuration).as_bytes()),
+            "{name}"
+        );
+    }
+    let command = string(get(head, "command"));
+    assert!(
+        command.starts_with("\"\"\"Record the registry rows of scripts/judge-tlc.py.")
+            && command.contains("\nrows = []\n"),
+        "{}",
+        &command[..command.len().min(80)]
+    );
+}
+
+/// `MARKED` lists each marked row as `(function, input, mark)` in document order.
+const MARKED: [(&str, &str, &str); 23] = [
+    ("read_json", "deep nesting", "words"),
+    ("read_json", "bytes that are no UTF-8", "words"),
+    ("read_json", "a text that is no JSON", "words"),
+    ("read_json", "a byte order mark", "words"),
+    ("read_json", "trailing text", "words"),
+    (
+        "read_json",
+        "CR LF line ends in a text that is no JSON",
+        "words",
+    ),
+    (
+        "read_json",
+        "a repeated name that Unicode 13.0 leaves unassigned",
+        "repr",
+    ),
+    ("read_json", "nesting at the interpreter's limit", "words"),
+    (
+        "read_json",
+        "nesting one level past the module's bound",
+        "bound",
+    ),
+    ("read_json", "nesting one level past the reader's", "words"),
+    ("read_json", "a link at verification", "link"),
+    ("read_json", "a link at tlc", "link"),
+    ("read_json", "a link at the file's own name", "link"),
+    ("registry", "a link at verification", "link"),
+    ("registry", "a link at the file's own name", "link"),
+    ("model_digests", "a link among the models", "link"),
+    ("model_digests", "a check.py that is a link", "link"),
+    ("model_digests", "a tla that is a link", "link"),
+    ("check_entries", "an outcome with no exit status", "class"),
+    (
+        "check_entries",
+        "a setting's name that is pattern text",
+        "class",
+    ),
+    ("entry", "a setting's name that is pattern text", "class"),
+    (
+        "check_entries",
+        "a setting's name that is a pattern of another name",
+        "pattern",
+    ),
+    (
+        "entry",
+        "a setting's name that is a pattern of another name",
+        "pattern",
+    ),
+];
+
+/// A mark added to another row or taken from one changes the rows [`holds`] compares with the
+/// library's result, and fails here.
+#[test]
+fn the_marked_rows_are_the_stated_differences() {
+    let marked: Vec<(&str, &str, &str)> = RECORDED
+        .rows
+        .iter()
+        .filter_map(|row| {
+            row.get("stated")
+                .map(|mark| (function(row), string(get(row, "input")), string(mark)))
+        })
+        .collect();
+    assert_eq!(marked, MARKED);
+}
+
+#[test]
+fn a_path_below_the_top_holds_names_alone() {
+    let scratch = Scratch::new("judge-tlc");
+    build(
+        &scratch.0,
+        &[
+            json::parse(r#"{"path": "outside.json", "text": "[]"}"#).expect("an entry"),
+            json::parse(r#"{"path": "top/verification/tlc/expected.json", "text": "{}"}"#)
+                .expect("an entry"),
+        ],
+    );
+    let top = scratch.0.join("top");
+    let outside = scratch.0.join("outside.json");
+    let refused = [
+        "",
+        "..",
+        "../outside.json",
+        "verification/../../outside.json",
+        "./verification/tlc/expected.json",
+        outside.to_str().expect("the scratch path is UTF-8"),
+    ];
+    for below in refused {
+        assert_eq!(
+            outcome(read_json(&top, Path::new(below)).map(|(value, _)| value)),
+            outcome(Err(Error::Value(format!(
+                "{below} is no path below the top"
+            )))),
+            "{below:?}"
+        );
+    }
+    assert_eq!(
+        read_json(&top, Path::new(REGISTRY))
+            .map(|(value, _)| value)
+            .ok(),
+        Some(Value::Object(Object::new()))
+    );
 }

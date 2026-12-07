@@ -1,16 +1,22 @@
 //! The TLC judge reads JSON files, the registry [`REGISTRY`] and the committed models under `tla/`. It
 //! checks the registry's `cases` map against the runner's cases.
 //!
-//! Each read opens its file once below the caller's top. The top follows a link; every component below
-//! it opens with `O_NOFOLLOW`, so a link there refuses the read. The read takes at most [`READ_BOUND`]
-//! bytes through that one descriptor, and the digest, the text and the value come from those bytes.
+//! [`read_json`], [`registry`] and [`model_digests`] open each file once below the caller's top. The top
+//! follows a link; every component below it opens with `O_NOFOLLOW`, so a link there refuses the read.
+//! The readers require a regular file and read through the same descriptor up to [`READ_BOUND`] bytes,
+//! and the digest, the text and the value come from those bytes. [`model_files`] lists `tla` by its
+//! path and follows a link there. [`entry`] and [`check_entries`] read each case's base through
+//! [`tla_check::configuration`], whose open follows a link. A setting name or a nonempty invariant
+//! outside `[A-Za-z_][A-Za-z0-9_]*` causes [`entry`] and [`check_entries`] to return
+//! [`Error::Runtime`].
+//!
 //! The judge's own refusals are tool failures, and a missing entry of the `cases` map is
 //! [`Error::Key`]. An error of the runner's library keeps its class: a refusal is [`Error::Value`], a
 //! failed read [`Error::Os`], a case of another shape [`Error::Type`], and an outcome with no exit
 //! status or a setting name that is an invalid pattern [`Error::Runtime`].
 
 use std::collections::BTreeMap;
-use std::ffi::{CString, OsStr};
+use std::ffi::{CString, OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
 use std::os::fd::{AsFd, OwnedFd};
@@ -25,7 +31,7 @@ use crate::json::{self, Integer, Object, UniqueError, Value};
 use crate::paths::pure_os;
 use crate::python;
 use crate::text::{self, Text};
-use crate::tla_check::{self, Case};
+use crate::tla_check::{self, Case, Checked};
 
 /// A read refuses a file larger than 1 GiB.
 pub const READ_BOUND: u64 = 1 << 30;
@@ -57,24 +63,6 @@ pub struct Model {
     pub bytes: Vec<u8>,
 }
 
-enum Unread {
-    /// The entry at this path below the top is a symbolic link.
-    Link(PathBuf),
-    /// The file holds more than this many bytes.
-    Bound(u64),
-    System(SystemError),
-}
-
-impl Unread {
-    fn words(&self) -> String {
-        match self {
-            Self::Link(path) => format!("{} is a symbolic link", Text::from_os(path.as_os_str())),
-            Self::Bound(bound) => format!("larger than {bound} bytes"),
-            Self::System(error) => error.to_string(),
-        }
-    }
-}
-
 /// Sentences name a file by the pure form of `top.join(below)`.
 fn shown(top: &Path, below: &Path) -> PathBuf {
     PathBuf::from(OsStr::from_bytes(&pure_os(
@@ -82,57 +70,76 @@ fn shown(top: &Path, below: &Path) -> PathBuf {
     )))
 }
 
-/// `read_below` opens `top` as a directory, then each component of `below` on the descriptor of the one
-/// above it with `O_NOFOLLOW`: a middle component as a path descriptor, the last for reading with
-/// `O_NONBLOCK`. It reads through the last descriptor. A middle component that is a link, or a last one
-/// whose open fails with `ELOOP`, gives [`Unread::Link`] with the path up to it, and a file of more than
-/// `bound` bytes gives [`Unread::Bound`].
-fn read_below(top: &Path, below: &Path, bound: u64) -> Result<Vec<u8>, Unread> {
+/// `read_below` opens the pure form of `top` as a directory, then each folder of `below` as a path
+/// descriptor on the one above it with `O_NOFOLLOW`, then the file with `O_NOFOLLOW | O_NONBLOCK`. It
+/// returns the bytes of a regular file of at most `bound` bytes, read through the file's descriptor. Its
+/// error is the words of the refusal: a link below the top, an entry that is no regular file, a file of
+/// more than `bound` bytes, or the system's error, which names the file for a failed open or status and
+/// names no file for a failed read.
+fn read_below(top: &Path, below: &Path, bound: u64) -> Result<Vec<u8>, String> {
     let whole = shown(top, below);
-    let system = |error: &io::Error| Unread::System(SystemError::of(error, &[&whole]));
+    let system = |error: &io::Error| SystemError::of(error, &[&whole]).to_string();
+    let link =
+        |reached: &Path| format!("{} is a symbolic link", Text::from_os(reached.as_os_str()));
+    let parts: Vec<&OsStr> = below.iter().collect();
+    let Some((file, folders)) = parts.split_last() else {
+        return Err(system(&io::Error::from_raw_os_error(libc::EINVAL)));
+    };
     let mut folder: OwnedFd = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_PATH | libc::O_DIRECTORY)
-        .open(top)
+        .open(shown(top, Path::new("")))
         .map_err(|error| system(&error))?
         .into();
-    let parts: Vec<&OsStr> = below.iter().collect();
     let mut reached = PathBuf::new();
-    for (at, part) in parts.iter().enumerate() {
+    for part in folders {
         reached.push(part);
-        let name = CString::new(part.as_bytes()).map_err(|error| system(&error.into()))?;
-        let last = at + 1 == parts.len();
-        let flags = if last {
-            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY
-        } else {
-            libc::O_PATH | libc::O_NOFOLLOW
-        };
-        let opened = match retried(|| opened_at(folder.as_fd(), &name, flags)) {
-            Err(error) if last && error.raw_os_error() == Some(libc::ELOOP) => {
-                return Err(Unread::Link(reached));
-            }
-            Err(error) => return Err(system(&error)),
-            Ok(opened) => File::from(opened),
-        };
-        if !last {
-            let kind = opened
-                .metadata()
-                .map_err(|error| system(&error))?
-                .file_type();
-            if kind.is_symlink() {
-                return Err(Unread::Link(reached));
-            }
-            if !kind.is_dir() {
-                return Err(system(&io::Error::from_raw_os_error(libc::ENOTDIR)));
-            }
+        let flags = libc::O_PATH | libc::O_NOFOLLOW;
+        let opened = retried(|| opened_at(folder.as_fd(), &named(part)?, flags))
+            .map(File::from)
+            .map_err(|error| system(&error))?;
+        let kind = opened
+            .metadata()
+            .map_err(|error| system(&error))?
+            .file_type();
+        if kind.is_symlink() {
+            return Err(link(&reached));
+        }
+        if !kind.is_dir() {
+            return Err(system(&io::Error::from_raw_os_error(libc::ENOTDIR)));
         }
         folder = opened.into();
     }
-    match bounded(&File::from(folder), bound) {
-        Ok(Some(bytes)) => Ok(bytes),
-        Ok(None) => Err(Unread::Bound(bound)),
-        Err(error) => Err(system(&error)),
+    reached.push(file);
+    let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY;
+    let opened = match retried(|| opened_at(folder.as_fd(), &named(file)?, flags)) {
+        Err(error) if error.raw_os_error() == Some(libc::ELOOP) => return Err(link(&reached)),
+        Err(error) => return Err(system(&error)),
+        Ok(opened) => File::from(opened),
+    };
+    let status = opened.metadata().map_err(|error| system(&error))?;
+    if status.is_dir() {
+        return Err(system(&io::Error::from_raw_os_error(libc::EISDIR)));
     }
+    if !status.is_file() {
+        return Err(format!(
+            "{} is no regular file",
+            Text::from_os(reached.as_os_str())
+        ));
+    }
+    let larger = format!("larger than {bound} bytes");
+    if status.len() > bound {
+        return Err(larger);
+    }
+    match bounded(&opened, bound) {
+        Ok(Some(bytes)) => Ok(bytes),
+        Ok(None) => Err(larger),
+        Err(error) => Err(SystemError::of(&error, &[]).to_string()),
+    }
+}
+
+fn named(part: &OsStr) -> io::Result<CString> {
+    CString::new(part.as_bytes()).map_err(io::Error::from)
 }
 
 fn retried(open: impl Fn() -> io::Result<OwnedFd>) -> io::Result<OwnedFd> {
@@ -144,16 +151,9 @@ fn retried(open: impl Fn() -> io::Result<OwnedFd>) -> io::Result<OwnedFd> {
     }
 }
 
-/// `bounded` returns the bytes of `file`, or `None` for a file of more than `bound` bytes. Linux opens a
-/// directory for reading, and `bounded` returns `EISDIR` for one.
+/// `bounded` returns `None` where more than `bound` bytes remain from the file's offset, and otherwise
+/// the remaining bytes.
 fn bounded(file: &File, bound: u64) -> io::Result<Option<Vec<u8>>> {
-    let status = file.metadata()?;
-    if status.is_dir() {
-        return Err(io::Error::from_raw_os_error(libc::EISDIR));
-    }
-    if status.is_file() && status.len() > bound {
-        return Ok(None);
-    }
     let mut bytes = Vec::new();
     file.take(bound.saturating_add(1)).read_to_end(&mut bytes)?;
     Ok((bytes.len() as u64 <= bound).then_some(bytes))
@@ -168,9 +168,13 @@ fn bounded(file: &File, bound: u64) -> io::Result<Option<Vec<u8>>> {
 /// `read_json` reports `unreadable <path>: <words>`, with the path from `shown(top, below)`. For a
 /// repeated member the words are `the object repeats [<names>]`, the repeated names of the first object
 /// to close that repeats one, sorted and each written as `repr` writes a text; for a link below the top
-/// `<path below the top> is a symbolic link`; for a file past [`READ_BOUND`] `larger than <bound>
-/// bytes`; for another failed read the system's error as `[Errno N] <text>: '<path>'`. `read_json`
-/// returns [`Error::Value`] when `below` is empty or holds a component other than a name.
+/// `<path below the top> is a symbolic link`; for an entry that is neither a regular file nor a directory
+/// `<path below the top> is no regular file`; for a file past [`READ_BOUND`] `larger than <bound>
+/// bytes`; for a document that nests arrays and objects deeper than [`NESTING_BOUND`] `nesting deeper
+/// than the reader takes, 256 levels`; for a failed open the system's error as `[Errno N] <text>:
+/// '<path>'`, and for a failed read as `[Errno N] <text>`. Bytes that are no UTF-8 give `the bytes are not
+/// UTF-8 from byte <offset>`, and a text that [`json::parse_unique`] refuses gives that reader's words.
+/// `read_json` returns [`Error::Value`] when `below` is empty or holds a component other than a name.
 pub fn read_json(top: &Path, below: &Path) -> Result<(Value, String), Error> {
     read_bounded(top, below, READ_BOUND)
 }
@@ -188,21 +192,21 @@ fn read_bounded(top: &Path, below: &Path, bound: u64) -> Result<(Value, String),
     }
     let path = Text::from_os(shown(top, below).as_os_str());
     let unreadable = |words: String| tool_failure(format!("unreadable {path}: {words}"));
-    let bytes = read_below(top, below, bound).map_err(|unread| unreadable(unread.words()))?;
+    let bytes = read_below(top, below, bound).map_err(unreadable)?;
     let digest = python::hexdigest(&bytes);
-    let decoded = std::str::from_utf8(&bytes).map_err(|error| {
+    let decoded = String::from_utf8(bytes).map_err(|error| {
         unreadable(format!(
             "the bytes are not UTF-8 from byte {}",
-            error.valid_up_to()
+            error.utf8_error().valid_up_to()
         ))
     })?;
-    let value = json::parse_unique(&text::newlines(decoded.to_owned())).map_err(|error| {
+    let value = json::parse_unique(&text::newlines(decoded)).map_err(|error| {
         unreadable(match error {
             UniqueError::Syntax(error) => error.to_string(),
             UniqueError::Repeated(_, keys) => format!("the object repeats {}", repeated(&keys)),
         })
     })?;
-    if depth(&value) > NESTING_BOUND {
+    if deeper_than(&value, NESTING_BOUND) {
         return Err(unreadable(format!(
             "{}, {NESTING_BOUND} levels",
             json::DEPTH_REASON
@@ -211,20 +215,63 @@ fn read_bounded(top: &Path, below: &Path, bound: u64) -> Result<(Value, String),
     Ok((value, digest))
 }
 
-/// `depth` counts the levels of arrays and objects in `value`: `[]` is one level, a scalar none.
-fn depth(value: &Value) -> usize {
-    let mut deepest = 0;
-    let mut open = vec![(value, 1)];
-    while let Some((value, level)) = open.pop() {
-        let members: Box<dyn Iterator<Item = &Value>> = match value {
-            Value::Array(items) => Box::new(items.iter()),
-            Value::Object(object) => Box::new(object.iter().map(|(_, member)| member)),
-            _ => continue,
-        };
-        deepest = deepest.max(level);
-        open.extend(members.map(|member| (member, level + 1)));
+/// `deeper_than` tells whether `value` nests arrays and objects more than `bound` levels, `[]` being one
+/// level. `open` holds one iterator over the members of each container entered and not yet left, so its
+/// length is the level of the innermost one.
+fn deeper_than(value: &Value, bound: usize) -> bool {
+    let Some(first) = members(value) else {
+        return false;
+    };
+    if bound == 0 {
+        return true;
     }
-    deepest
+    let mut open = vec![first];
+    while let Some(innermost) = open.last_mut() {
+        match innermost.next() {
+            None => {
+                open.pop();
+            }
+            Some(member) => {
+                if let Some(inner) = members(member) {
+                    if open.len() == bound {
+                        return true;
+                    }
+                    open.push(inner);
+                }
+            }
+        }
+    }
+    false
+}
+
+enum Members<Items, Pairs> {
+    Array(Items),
+    Object(Pairs),
+}
+
+impl<'v, Items, Pairs> Iterator for Members<Items, Pairs>
+where
+    Items: Iterator<Item = &'v Value>,
+    Pairs: Iterator<Item = &'v Value>,
+{
+    type Item = &'v Value;
+
+    fn next(&mut self) -> Option<&'v Value> {
+        match self {
+            Self::Array(items) => items.next(),
+            Self::Object(pairs) => pairs.next(),
+        }
+    }
+}
+
+fn members(
+    value: &Value,
+) -> Option<Members<std::slice::Iter<'_, Value>, impl Iterator<Item = &Value>>> {
+    match value {
+        Value::Array(items) => Some(Members::Array(items.iter())),
+        Value::Object(object) => Some(Members::Object(object.iter().map(|(_, member)| member))),
+        _ => None,
+    }
 }
 
 /// `repeated` returns the names whose counts in `keys` sum to more than one, sorted by code point, as
@@ -276,11 +323,27 @@ pub fn registry(top: &Path) -> Result<(Object, String), Error> {
 ///
 /// `model_files` returns [`Error::Os`] when the metadata lookup for `tla` fails with an error other than
 /// `ENOENT`, `ENOTDIR`, `EBADF` or `ELOOP`, or its listing fails with an error other than `EACCES` or
-/// `EPERM`.
+/// `EPERM`; its text is `[Errno N] <text>: '<top>/tla'`.
 pub fn model_files(top: &Path) -> Result<Vec<PathBuf>, Error> {
     let folder = top.join(MODELS);
-    let mut names = match fs::metadata(&folder) {
-        Ok(status) if status.is_dir() => listed(&folder).map_err(Error::Os)?,
+    let names =
+        model_names(&folder).map_err(|error| os_error(&error, &shown(top, Path::new(MODELS))))?;
+    Ok(names.into_iter().map(|name| folder.join(name)).collect())
+}
+
+/// `os_error` is an [`Error::Os`] of the kind of `error` whose text is Python's `str` of the `OSError`
+/// of a call on `path`, `[Errno N] <text>: '<path>'`.
+fn os_error(error: &io::Error, path: &Path) -> Error {
+    Error::Os(io::Error::new(
+        error.kind(),
+        SystemError::of(error, &[path]).to_string(),
+    ))
+}
+
+/// `model_names` returns the names that [`model_files`] joins to `folder`, sorted.
+fn model_names(folder: &Path) -> io::Result<Vec<OsString>> {
+    let mut names = match fs::metadata(folder) {
+        Ok(status) if status.is_dir() => listed(folder)?,
         Ok(_) => Vec::new(),
         Err(error)
             if matches!(
@@ -290,16 +353,16 @@ pub fn model_files(top: &Path) -> Result<Vec<PathBuf>, Error> {
         {
             Vec::new()
         }
-        Err(error) => return Err(Error::Os(error)),
+        Err(error) => return Err(error),
     };
     names.push(OsStr::new(RUNNER).to_owned());
     names.sort_by_key(|name| Text::from_os(name));
-    Ok(names.into_iter().map(|name| folder.join(name)).collect())
+    Ok(names)
 }
 
 /// `listed` returns the names in `folder` that end in `.tla` or `.cfg`, and none where the listing is
 /// denied at its start or at an entry.
-fn listed(folder: &Path) -> io::Result<Vec<std::ffi::OsString>> {
+fn listed(folder: &Path) -> io::Result<Vec<OsString>> {
     let denied = |error: &io::Error| error.kind() == io::ErrorKind::PermissionDenied;
     let entries = match fs::read_dir(folder) {
         Ok(entries) => entries,
@@ -321,13 +384,15 @@ fn listed(folder: &Path) -> io::Result<Vec<std::ffi::OsString>> {
 }
 
 /// `model_digests` reads each file [`model_files`] lists, in that order, once through the walk of
-/// [`read_json`], and returns a [`Model`] for each file with its name, SHA-256 digest and bytes.
+/// [`read_json`], and returns a [`Model`] for each file with its name, SHA-256 digest and bytes. It
+/// refuses a `tla` that is a symbolic link before it lists the folder.
 ///
 /// # Errors
 ///
-/// `model_digests` reports `a committed model is unreadable: <words>`. `<words>` gives the same reason
-/// as [`read_json`] for a failed read, a link or a file past [`READ_BOUND`], and the system's error
-/// naming `<top>/tla` for an [`Error::Os`] of [`model_files`].
+/// `model_digests` reports `a committed model is unreadable: <words>`. `<words>` is `tla is a symbolic
+/// link` for a link at `tla`, the same reason as [`read_json`] for a failed read, a link, an entry that
+/// is no regular file or a file past [`READ_BOUND`], and the system's error naming `<top>/tla` for an
+/// [`Error::Os`] of [`model_files`].
 pub fn model_digests(top: &Path) -> Result<Vec<Model>, Error> {
     digests(top, READ_BOUND)
 }
@@ -335,18 +400,18 @@ pub fn model_digests(top: &Path) -> Result<Vec<Model>, Error> {
 fn digests(top: &Path, bound: u64) -> Result<Vec<Model>, Error> {
     let unreadable =
         |words: String| tool_failure(format!("a committed model is unreadable: {words}"));
-    let files = model_files(top).map_err(|error| match error {
-        Error::Os(error) => {
-            unreadable(SystemError::of(&error, &[&shown(top, Path::new(MODELS))]).to_string())
-        }
-        other => other,
+    let folder = top.join(MODELS);
+    if fs::symlink_metadata(&folder).is_ok_and(|status| status.file_type().is_symlink()) {
+        return Err(unreadable(format!("{MODELS} is a symbolic link")));
+    }
+    let names = model_names(&folder).map_err(|error| {
+        unreadable(SystemError::of(&error, &[&shown(top, Path::new(MODELS))]).to_string())
     })?;
-    files
+    names
         .iter()
-        .map(|path| {
-            let name = path.file_name().unwrap_or_default();
-            let bytes = read_below(top, &Path::new(MODELS).join(name), bound)
-                .map_err(|unread| unreadable(unread.words()))?;
+        .map(|name| {
+            let bytes =
+                read_below(top, &Path::new(MODELS).join(name), bound).map_err(unreadable)?;
             Ok(Model {
                 name: Text::from_os(name),
                 digest: python::hexdigest(&bytes),
@@ -388,9 +453,16 @@ pub fn section<'r>(registry: &'r Object, name: &str, kind: Kind) -> Result<&'r V
 /// `entry` maps errors from [`tla_check::configuration`] and [`tla_check::checked`] through `runner`.
 /// [`tla_check::configuration`] reads the base by its path under `source`.
 pub fn entry(case: &Case, source: &Path, distinct: Option<Integer>) -> Result<Object, Error> {
-    let names = tla_check::configuration(case, source)
+    Ok(entry_of(case, &generated(case, source)?, distinct))
+}
+
+fn generated(case: &Case, source: &Path) -> Result<Checked, Error> {
+    tla_check::configuration(case, source)
         .and_then(|config| tla_check::checked(&config))
-        .map_err(runner)?;
+        .map_err(runner)
+}
+
+fn entry_of(case: &Case, names: &Checked, distinct: Option<Integer>) -> Object {
     let mut entry = Object::new();
     entry.insert("outcome", text_value(&case.expected));
     entry.insert("invariants", texts(&names.invariants));
@@ -400,7 +472,7 @@ pub fn entry(case: &Case, source: &Path, distinct: Option<Integer>) -> Result<Ob
     if let Some(count) = distinct {
         entry.insert("distinct", Value::Integer(count));
     }
-    Ok(entry)
+    entry
 }
 
 fn text_value(text: &str) -> Value {
@@ -411,10 +483,12 @@ fn texts(items: &[String]) -> Value {
     Value::Array(items.iter().map(|item| text_value(item)).collect())
 }
 
+/// `runner` maps `Refused` to [`Error::Value`], `Type` to [`Error::Type`], and `NoStatus` and `Pattern`
+/// to [`Error::Runtime`], and a failed read of `path` through [`os_error`].
 fn runner(error: tla_check::Error) -> Error {
     match error {
         tla_check::Error::Refused(sentence) => Error::Value(sentence.to_string()),
-        tla_check::Error::Os { error, .. } => Error::Os(error),
+        tla_check::Error::Os { path, error } => os_error(&error, &path),
         tla_check::Error::Type(sentence) => Error::Type(sentence.to_string()),
         other @ (tla_check::Error::NoStatus(_) | tla_check::Error::Pattern(_)) => {
             Error::Runtime(other.to_string())
@@ -438,98 +512,116 @@ fn runner(error: tla_check::Error) -> Error {
 /// registry's entry holds the members <names>, the generated configuration's <names>`, each list of
 /// names sorted.
 pub fn check_entries(declared: &Object, cases: &[Case], source: &Path) -> Result<(), Error> {
-    let drift = |case: &Case, words: String| tool_failure(format!("{}: {words}", case.name));
-    let zero = Integer::from(0u64);
-    let mut pins = Vec::with_capacity(cases.len());
-    for case in cases {
-        let pin = declared
-            .get(&case.name)
-            .ok_or_else(|| Error::Key(Text::from(case.name.as_str()).repr()))?;
-        let Value::Object(pin) = pin else {
-            return Err(drift(
-                case,
-                format!(
-                    "the registry's entry {} is no JSON object",
-                    python::repr(pin)
-                ),
-            ));
-        };
-        let outcome = pin.get("outcome").unwrap_or(&Value::Null);
-        if !python::equal(outcome, &text_value(&case.expected)) {
-            return Err(drift(
-                case,
-                format!(
-                    "the registry declares outcome {}, the runner {}",
-                    python::repr(outcome),
-                    Text::from(case.expected.as_str()).repr()
-                ),
-            ));
-        }
-        let count = pin.get("distinct");
-        if count.is_some() != tla_check::completes(case).map_err(runner)? {
-            return Err(drift(
-                case,
-                format!(
-                    "the registry pins {}",
-                    if count.is_some() {
-                        "a count on a violation"
-                    } else {
-                        "no count on a case that completes"
-                    }
-                ),
-            ));
-        }
-        if let Some(count) = count
-            && !matches!(count, Value::Integer(whole) if *whole > zero)
-        {
-            return Err(drift(
-                case,
-                format!(
-                    "the registry pins the count {}, not a positive integer",
-                    python::repr(count)
-                ),
-            ));
-        }
-        pins.push(pin);
-    }
-    let empty = Value::Array(Vec::new());
+    let pins = cases
+        .iter()
+        .map(|case| pinned(declared, case))
+        .collect::<Result<Vec<_>, _>>()?;
     for (case, pin) in cases.iter().zip(pins) {
-        let derived = entry(case, source, None)?;
-        let invariants = pin.get("invariants").unwrap_or(&Value::Null);
-        let properties = pin.get("properties").unwrap_or(&empty);
-        let generated = derived.get("invariants").unwrap_or(&empty);
-        let generated_properties = derived.get("properties").unwrap_or(&empty);
-        if !(python::equal(invariants, generated)
-            && python::equal(properties, generated_properties))
-        {
-            return Err(drift(
-                case,
-                format!(
-                    "the registry's lists {} and {} differ from the generated configuration's {} and {}",
-                    python::str_of(invariants),
-                    python::str_of(properties),
-                    python::repr(generated),
-                    python::repr(generated_properties)
-                ),
-            ));
-        }
-        let mut listed = pin.clone();
-        listed.remove("distinct");
-        let (held, generated) = (member_names(&listed), member_names(&derived));
-        if !python::equal(&Value::Object(listed), &Value::Object(derived)) {
-            return Err(drift(
-                case,
-                format!(
-                    "the registry's entry holds the members {held}, the generated configuration's {generated}"
-                ),
-            ));
-        }
+        matches_generated(case, pin, source)?;
     }
     Ok(())
 }
 
-fn member_names(object: &Object) -> String {
-    sorted_names(object.iter().map(|(name, _)| name.clone()))
+fn drift(case: &Case, words: String) -> Error {
+    tool_failure(format!("{}: {words}", case.name))
+}
+
+/// `pinned` returns the entry of `case` in `declared` where its type, outcome and count pass, the first
+/// pass of [`check_entries`].
+fn pinned<'d>(declared: &'d Object, case: &Case) -> Result<&'d Object, Error> {
+    let pin = declared
+        .get(&case.name)
+        .ok_or_else(|| Error::Key(Text::from(case.name.as_str()).repr()))?;
+    let Value::Object(pin) = pin else {
+        return Err(drift(
+            case,
+            format!(
+                "the registry's entry {} is no JSON object",
+                python::repr(pin)
+            ),
+        ));
+    };
+    let outcome = pin.get("outcome").unwrap_or(&Value::Null);
+    if !python::equal(outcome, &text_value(&case.expected)) {
+        return Err(drift(
+            case,
+            format!(
+                "the registry declares outcome {}, the runner {}",
+                python::repr(outcome),
+                Text::from(case.expected.as_str()).repr()
+            ),
+        ));
+    }
+    let count = pin.get("distinct");
+    if count.is_some() != tla_check::completes(case).map_err(runner)? {
+        return Err(drift(
+            case,
+            format!(
+                "the registry pins {}",
+                if count.is_some() {
+                    "a count on a violation"
+                } else {
+                    "no count on a case that completes"
+                }
+            ),
+        ));
+    }
+    if let Some(count) = count
+        && !matches!(count, Value::Integer(whole) if *whole > Integer::from(0u64))
+    {
+        return Err(drift(
+            case,
+            format!(
+                "the registry pins the count {}, not a positive integer",
+                python::repr(count)
+            ),
+        ));
+    }
+    Ok(pin)
+}
+
+/// `matches_generated` compares the lists of `pin`, then its members other than `distinct`, with the
+/// entry the runner generates for `case`, the second pass of [`check_entries`].
+fn matches_generated(case: &Case, pin: &Object, source: &Path) -> Result<(), Error> {
+    let names = generated(case, source)?;
+    let empty = Value::Array(Vec::new());
+    let invariants = pin.get("invariants").unwrap_or(&Value::Null);
+    let properties = pin.get("properties").unwrap_or(&empty);
+    let (generated_invariants, generated_properties) =
+        (texts(&names.invariants), texts(&names.properties));
+    if !(python::equal(invariants, &generated_invariants)
+        && python::equal(properties, &generated_properties))
+    {
+        return Err(drift(
+            case,
+            format!(
+                "the registry's lists {} and {} differ from the generated configuration's {} and {}",
+                python::str_of(invariants),
+                python::str_of(properties),
+                python::repr(&generated_invariants),
+                python::repr(&generated_properties)
+            ),
+        ));
+    }
+    let derived = entry_of(case, &names, None);
+    let held = || pin.iter().filter(|(name, _)| *name != "distinct");
+    let alike = held().count() == derived.len()
+        && held().all(|(name, value)| {
+            name.to_str()
+                .and_then(|name| derived.get(name))
+                .is_some_and(|made| python::same(value, made))
+        });
+    if !alike {
+        return Err(drift(
+            case,
+            format!(
+                "the registry's entry holds the members {}, the generated configuration's {}",
+                sorted_names(held().map(|(name, _)| name.clone())),
+                sorted_names(derived.iter().map(|(name, _)| name.clone()))
+            ),
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
