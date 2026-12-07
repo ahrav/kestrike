@@ -14,8 +14,10 @@
 //! of [`without_ansi`] in one pass.
 //!
 //! The read holds a buffer of `size` and one byte and, where the file's bytes end short of a whole block,
-//! a buffer of one block of at most [`READ_BYTES`].
+//! a buffer of one block of at most [`READ_BYTES`]. A read that keeps fewer than half of its buffer's bytes
+//! copies them into a buffer of their own length.
 
+use std::alloc::{self, Layout};
 use std::fmt::Display;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
@@ -236,12 +238,22 @@ fn in_blocks(
     Ok(filled)
 }
 
-/// `zeroed` returns `length` zero bytes from `vec!`, or `None` where the allocator refuses a reservation
-/// of `length` bytes. `zeroed` releases that reservation before `vec!` asks for the bytes, so an allocator
-/// that refuses the second request ends the process.
+/// `zeroed` returns `length` zero bytes from one zeroed request of the global allocator, or `None` where the
+/// layout of `length` bytes cannot be built or the allocator refuses it. A `length` of 0 gives an empty
+/// vector with no request.
 fn zeroed(length: usize) -> Option<Vec<u8>> {
-    Vec::<u8>::new().try_reserve_exact(length).ok()?;
-    Some(vec![0; length])
+    if length == 0 {
+        return Some(Vec::new());
+    }
+    let layout = Layout::array::<u8>(length).ok()?;
+    // SAFETY: a `length` of 0 returns above, so `layout` has a nonzero size. A non-null `block` comes from
+    // the global allocator under `layout`, `length` bytes of alignment 1, and `alloc_zeroed` initializes
+    // every byte of it to zero. The vector's capacity is `length`, the size `layout` was made with, so its
+    // drop frees `block` under `layout`.
+    unsafe {
+        let block = alloc::alloc_zeroed(layout);
+        (!block.is_null()).then(|| Vec::from_raw_parts(block, length, length))
+    }
 }
 
 fn retried(mut read: impl FnMut() -> io::Result<usize>) -> io::Result<usize> {

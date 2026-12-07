@@ -58,7 +58,7 @@ pub fn parse_listing(text: &Text, source: &str) -> Result<Vec<(String, Vec<Strin
                 " holds a lone surrogate in ",
                 current,
                 ": ",
-                line_at(text, range).repr()
+                line_at(text.code_points(), range).repr()
             )));
         };
         if line.len() > LISTED.len()
@@ -96,13 +96,12 @@ fn refused(code: i32, reason: Text) -> Error {
     Error::Refused(Refusal::new(code, reason))
 }
 
-/// `line_at` builds the line of `text` at the byte `range` from its code points, each counted by the
-/// length that [`Text`] encodes it in: a scalar value's UTF-8 length and 3 bytes for a surrogate. The walk
-/// ends at the first code point whose byte offset is at least `range.end`, or at the end of `text`.
-fn line_at(text: &Text, range: Range<usize>) -> Text {
+/// `line_at` builds the line at the byte `range` from `codes`, the code points of a text, each counted by
+/// the length that [`Text`] encodes it in: a scalar value's UTF-8 length and 3 bytes for a surrogate. The
+/// walk ends at the first code point whose byte offset is at least `range.end`, or at the end of `codes`.
+fn line_at(codes: impl Iterator<Item = u32>, range: Range<usize>) -> Text {
     let mut at = 0;
-    let codes = text
-        .code_points()
+    let codes = codes
         .map(move |code| {
             let start = at;
             at += char::from_u32(code).map_or(3, char::len_utf8);

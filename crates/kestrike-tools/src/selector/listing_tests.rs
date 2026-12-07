@@ -12,7 +12,7 @@ use std::sync::LazyLock;
 
 use sha1::Sha1;
 
-use super::parse_listing;
+use super::{line_at, parse_listing};
 use crate::heap;
 use crate::json::{self, Integer, Object, Value};
 use crate::red_green::tree::blob_id;
@@ -518,4 +518,15 @@ fn four_mib_behind_an_early_refusal_ask_at_most_a_slack_and_behind_a_fault_nothi
             assert_eq!(asked_short, asked_long);
         }
     }
+}
+
+#[test]
+fn line_at_reads_no_code_point_past_its_line() {
+    let codes = "ab\u{e9}\n"
+        .chars()
+        .map(u32::from)
+        .chain(std::iter::from_fn(|| {
+            panic!("line_at reads a code point past the line")
+        }));
+    assert_eq!(line_at(codes, 0..4), Text::from("ab\u{e9}"));
 }

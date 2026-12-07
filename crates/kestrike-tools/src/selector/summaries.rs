@@ -108,6 +108,8 @@ impl fmt::Display for Refusal {
 
 impl std::error::Error for Refusal {}
 
+/// `Refused` carries a refusal: the code its caller exits with and the reason it writes. `Fault` is a
+/// failure whose message names a value the rules cannot judge or a buffer the allocator refuses.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
     Refused(Refusal),

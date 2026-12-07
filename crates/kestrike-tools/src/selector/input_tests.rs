@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use super::{
     DEFAULT_BLOCK, READ_BYTES, Status, block_of, bytes_of, in_blocks, read, read_through,
-    read_within, status_of, without_ansi,
+    read_within, status_of, without_ansi, zeroed,
 };
 use crate::classes::compiled;
 use crate::fixtures::close;
@@ -883,6 +883,53 @@ fn a_refused_buffer_is_a_fault_before_any_read() {
     assert_eq!(asked, [4096]);
 }
 
+#[test]
+fn a_refused_or_unbuildable_buffer_is_one_request_or_none_and_a_fault() {
+    let path = Path::new("input");
+    let (refused, asked) = heap::asked(|| heap::limited(1000, || zeroed(1001)));
+    assert_eq!((refused, asked), (None, 1001));
+    let (found, asked) = heap::asked(|| {
+        heap::limited(1000, || {
+            bytes_of(path, &regular(1000, 4096), READ_BYTES, |_| Ok(0))
+        })
+    });
+    assert_eq!(kept(found), fault_at("input", 1001));
+    assert!((1001..2002).contains(&asked), "{asked}");
+    assert_eq!(heap::asked(|| zeroed(usize::MAX)), (None, 0));
+    let past = 1u64 << 63;
+    let found = bytes_of(path, &regular(past, 4096), u64::MAX, |_| Ok(0));
+    let wanted = usize::try_from(past + 1).expect("a 64-bit length");
+    assert_eq!(kept(found), fault_at("input", wanted));
+    assert_eq!(heap::asked(|| zeroed(0)), (Some(Vec::new()), 0));
+}
+
+/// `mincore` reports the pages of the granted buffer that are resident: `zeroed` takes 64 MiB, past the
+/// largest size the system allocator serves from its heap, so the buffer is a fresh mapping whose pages
+/// stay out of memory until a byte of them is touched.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_granted_buffer_of_many_pages_reads_as_zero_with_its_pages_untouched() {
+    let length = 64 << 20;
+    let (bytes, asked) = heap::asked(|| zeroed(length));
+    let bytes = bytes.expect("the buffer is granted");
+    assert_eq!(asked, length);
+    let page = 4096;
+    let start = (bytes.as_ptr() as usize).next_multiple_of(page);
+    let span = (bytes.as_ptr() as usize + length - start) / page * page;
+    let mut resident = vec![0u8; span / page];
+    // SAFETY: `start` is page-aligned and `start..start + span` lies inside the live allocation of
+    // `bytes`; `resident` has room for the `span / page` status bytes that `mincore` writes.
+    let status = unsafe { libc::mincore(start as *mut libc::c_void, span, resident.as_mut_ptr()) };
+    assert_eq!(status, 0, "{}", io::Error::last_os_error());
+    let touched = resident.iter().filter(|&&page| page & 1 == 1).count();
+    assert!(
+        touched * 2 < resident.len(),
+        "{touched} of {} pages",
+        resident.len()
+    );
+    assert!(bytes.iter().all(|&byte| byte == 0));
+}
+
 /// The alphabet holds `ESC`, `[`, the members `0`, `9`, `;` and `?` of the first class, `:`, which lies
 /// between them and outside the classes, the edges ` ` and `/` of the second class, the edges `@` and `~`
 /// of the third, and `\x7f` past them, so each way a sequence can start, run on, end or break off stands in
@@ -942,6 +989,15 @@ impl Read for Recording {
 fn in_blocks_asks_for_whole_blocks_and_keeps_at_most_the_bytes_wanted() {
     for (wanted, block, length, most, interrupt, asked, kept) in [
         (1, 1024, 50, usize::MAX, false, &[1024][..], 1),
+        (
+            2500,
+            1000,
+            3000,
+            700,
+            false,
+            &[2000, 1000, 1000, 1000],
+            2500,
+        ),
         (2500, 1024, 3000, usize::MAX, false, &[2048, 1024], 2500),
         (300, 1024, 1000, 100, false, &[1024, 924, 824], 300),
         (2500, 1024, 10, usize::MAX, false, &[2048, 2048], 10),
