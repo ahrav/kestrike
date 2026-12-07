@@ -4,4 +4,4 @@ kept.h
 ^(WANT_.)$
 sh
 -c
-f=$(mktemp); cat >$f; if grep -q 'define DROP' $f; then cat $f >&2; rm $f; exit 1; fi; rm $f; printf '"WANT_A" 1\n"WANT_B" 2\n'
+f=$(mktemp) || exit 2; trap 'rm -f -- "$f"' EXIT; cat >"$f"; if grep -q 'define DROP' "$f"; then cat "$f" >&2; exit 1; fi; printf '"WANT_A" 1\n"WANT_B" 2\n'

@@ -22,6 +22,10 @@ pub struct Pattern {
     start: usize,
 }
 
+/// A compiled state; a `usize` is an index into [`Pattern`]'s `states`. State 0 is `Match`.
+/// `linked` pushes the states of a branch from its last node to its first, so each state's
+/// target stands below it, except the `Any` of a `.*`, whose target is the `Split` pushed
+/// directly above it.
 enum State {
     Char(char, usize),
     Any(usize),
@@ -39,6 +43,7 @@ impl Pattern {
             end -= 1;
         }
         let refused = |what: &str, at: usize| {
+            let text = one_line(text);
             std::format!("cannot read the pattern {text}: {what} at character {at}")
         };
         // The open groups, outermost first; a group's last branch is the one that grows.
@@ -84,16 +89,25 @@ impl Pattern {
     }
 
     pub fn full_match(&self, name: &str) -> bool {
-        let (mut live, mut next) = (std::vec::Vec::new(), std::vec::Vec::new());
-        let mut seen = std::vec![false; self.states.len()];
-        self.reach(self.start, &mut seen, &mut live);
-        for c in name.chars() {
-            seen.fill(false);
+        let (mut live, mut next, mut pending) = (
+            std::vec::Vec::new(),
+            std::vec::Vec::new(),
+            std::vec::Vec::new(),
+        );
+        // `seen[state]` holds the last step that reached `state`: step 1 is the start, and step
+        // `i + 2` is the character at index `i`, so each step tests only the states it reaches.
+        let mut seen = std::vec![0; self.states.len()];
+        self.reach(self.start, 1, &mut seen, &mut pending, &mut live);
+        for (step, c) in (2..).zip(name.chars()) {
             next.clear();
             for &state in &live {
                 match self.states[state] {
-                    State::Char(want, to) if want == c => self.reach(to, &mut seen, &mut next),
-                    State::Any(to) if c != '\n' => self.reach(to, &mut seen, &mut next),
+                    State::Char(want, to) if want == c => {
+                        self.reach(to, step, &mut seen, &mut pending, &mut next);
+                    }
+                    State::Any(to) if c != '\n' => {
+                        self.reach(to, step, &mut seen, &mut pending, &mut next);
+                    }
                     _ => {}
                 }
             }
@@ -106,10 +120,19 @@ impl Pattern {
             .any(|&state| matches!(self.states[state], State::Match))
     }
 
-    fn reach(&self, from: usize, seen: &mut [bool], live: &mut std::vec::Vec<usize>) {
-        let mut pending = std::vec![from];
+    /// Adds to `live` each state other than a split that `from` reaches through splits and that
+    /// `step` has not reached yet. `pending` is empty on entry and on return.
+    fn reach(
+        &self,
+        from: usize,
+        step: usize,
+        seen: &mut [usize],
+        pending: &mut std::vec::Vec<usize>,
+        live: &mut std::vec::Vec<usize>,
+    ) {
+        pending.push(from);
         while let Some(state) = pending.pop() {
-            if !std::mem::replace(&mut seen[state], true) {
+            if std::mem::replace(&mut seen[state], step) != step {
                 match &self.states[state] {
                     State::Split(targets) => pending.extend(targets),
                     _ => live.push(state),
@@ -119,6 +142,8 @@ impl Pattern {
     }
 }
 
+/// Pushes the states of `branches`, each ending at state `next`, and returns the index of the
+/// `Split` that starts them.
 fn linked(
     branches: &[std::vec::Vec<Node>],
     next: usize,
@@ -160,8 +185,14 @@ pub fn outside(text: &str) -> bool {
 }
 
 pub fn continued(file: &std::ffi::OsStr, index: usize) -> std::string::String {
-    let (file, line) = (shown(file), index + 1);
+    let (file, line) = (one_line(&shown(file)), index + 1);
     std::format!("{file}: line {line}: a name or a number continues outside ASCII")
+}
+
+/// Writes each line feed of `text` as `\n` and each carriage return as `\r`, so a message that
+/// shows an argument stays on one line.
+pub fn one_line(text: &str) -> std::string::String {
+    text.replace('\n', "\\n").replace('\r', "\\r")
 }
 
 /// Returns true for the 29 characters Python's `str.isspace` classifies as white space.
@@ -203,30 +234,40 @@ pub fn read_text(
     Ok(text.replace("\r\n", "\n").replace('\r', "\n"))
 }
 
-/// Creates or truncates `path` and runs `write` on a buffered writer of the file, then flushes
-/// the buffer and calls `sync_all` if the file is regular. `written` propagates the first error,
-/// except a `sync_all` error of the kinds `InvalidInput` and `Unsupported`, which a file
-/// without a sync operation returns. Dropping the file closes it on both success and error.
+/// Creates or truncates `path`, runs `write` on a buffered writer of the file, flushes the buffer
+/// and closes the file with [`closed`]. `written` returns the first error, and drops the buffered
+/// bytes unwritten after it.
 pub fn written(
     path: &std::path::Path,
     write: impl FnOnce(&mut std::io::BufWriter<std::fs::File>) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
     let mut out = std::io::BufWriter::new(std::fs::File::create(path)?);
-    write(&mut out)?;
-    let file = out
-        .into_inner()
-        .map_err(std::io::IntoInnerError::into_error)?;
-    if file.metadata()?.is_file() {
-        let no_sync = [
-            std::io::ErrorKind::InvalidInput,
-            std::io::ErrorKind::Unsupported,
-        ];
-        match file.sync_all() {
-            Err(error) if !no_sync.contains(&error.kind()) => return Err(error),
-            _ => {}
-        }
+    if let Err(error) = write(&mut out) {
+        drop(out.into_parts());
+        return Err(error);
     }
-    Ok(())
+    let file = out.into_inner().map_err(|error| {
+        let (error, out) = error.into_parts();
+        drop(out.into_parts());
+        error
+    })?;
+    closed(file)
+}
+
+/// `closed` calls `close` once and returns any error it reports. Linux releases the descriptor
+/// even when `close` reports `EINTR`.
+pub fn closed(file: std::fs::File) -> std::io::Result<()> {
+    unsafe extern "C" {
+        fn close(fd: std::ffi::c_int) -> std::ffi::c_int;
+    }
+    let fd = std::os::fd::IntoRawFd::into_raw_fd(file);
+    // SAFETY: `into_raw_fd` gave up ownership of the open descriptor `fd`, so no `File` or
+    // other owner closes it again, and `close` runs on it once.
+    if unsafe { close(fd) } == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
 }
 
 /// Keeps valid UTF-8 and formats each invalid byte as `\udcXX` in lowercase hex, the form Python

@@ -4,4 +4,4 @@ kept.h
 ^(WANT)$
 sh
 -c
-i=0; while [ $i -lt 7000 ]; do printf '         \n'; i=$((i+1)); done; cat >/dev/null; printf '"WANT" 1\n'
+head -c 1200000 /dev/zero | tr '\000' ' '; printf '\n'; cat >/dev/null; printf '"WANT" 1\n'

@@ -15,7 +15,9 @@
 //! expansion at line 1 of a file named `probe`. A pasted name can reach a definition that no
 //! kept definition names, so the two results must agree line for line. `macro_closure` rejects
 //! a kept definition that names `__COUNTER__`, since its expansion consumes counter state that
-//! the kept definitions cannot replay.
+//! the kept definitions cannot replay. If a line that opens with `#` holds a name or a number
+//! that continues outside ASCII, `macro_closure` reports
+//! `<file>: line <n>: a name or a number continues outside ASCII` ahead of the preprocessor.
 //!
 //! Exit 0 writes nothing to either stream. Each refusal is one message on standard error,
 //! opened by `macro_closure: `, and exit 1; the message of a failed preprocessor ends with the
@@ -115,13 +117,13 @@ fn closure(args: &[OsString], limit: u64) -> Result<(), String> {
             pending.extend(reached.filter(|name| !kept.contains(name)));
         }
     }
-    let counted = |name: &&&str| {
-        let names_counter = |body: &&str| identifiers(body).any(|name| name == "__COUNTER__");
+    let counted = |name: &&str| {
+        let names_counter = |body: &&str| identifiers(body).any(|word| word == "__COUNTER__");
         bodies
-            .get(*name)
-            .is_some_and(|bodies| bodies.iter().any(names_counter))
+            .get(name)
+            .is_some_and(|definitions| definitions.iter().any(names_counter))
     };
-    if let Some(name) = kept.iter().find(counted) {
+    if let Some(name) = kept.iter().copied().find(counted) {
         return Err(format!(
             "{name} names __COUNTER__, whose state the kept definitions cannot replay"
         ));
@@ -152,8 +154,8 @@ fn closure(args: &[OsString], limit: u64) -> Result<(), String> {
             reduced.iter().map(String::as_str).collect(),
             full.iter().map(String::as_str).collect(),
         );
-        let only_kept = listed(reduced.difference(&full).take(10));
-        let only_full = listed(full.difference(&reduced).take(10));
+        let only_kept = listed(reduced.difference(&full).copied().take(10));
+        let only_full = listed(full.difference(&reduced).copied().take(10));
         return Err(format!(
             "the kept definitions change these expansions; kept definitions: {only_kept}; \
              all definitions: {only_full}"
@@ -165,6 +167,10 @@ fn closure(args: &[OsString], limit: u64) -> Result<(), String> {
     .map_err(|error| format!("cannot write {}: {error}", shown(output)))
 }
 
+/// Runs the preprocessor on `definitions` followed by one probe for each kept name, and returns
+/// the rows of its output. Each probe opens with `#line 1 "probe"`, so a probe's expansion holds
+/// the same source position whatever definitions precede it. The rows' labels must equal the
+/// double-quoted names in `kept` iteration order.
 fn expansions<'a>(
     cpp: &[OsString],
     definitions: impl Iterator<Item = &'a str>,
@@ -207,7 +213,10 @@ fn preprocessed(cpp: &[OsString], input: &[u8], limit: u64) -> Result<String, St
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|error| format!("cannot start the preprocessor {}: {error}", shown(program)))?;
+        .map_err(|error| {
+            let program = one_line(&shown(program));
+            format!("cannot start the preprocessor {program}: {error}")
+        })?;
     let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
     // `feed` writes on its own thread while two threads read `stdout` and `stderr`, so a
     // child that fills one pipe before it drains another makes progress. Each closure owns
@@ -242,7 +251,9 @@ fn joined<T>(
     thread.join().unwrap_or_else(panicked)
 }
 
-fn feed(stdin: Option<impl Write>, input: &[u8]) -> Result<(), String> {
+/// `feed` returns `Ok(())` on `BrokenPipe`, so `preprocessed` can check `stdout`, `stderr`, and
+/// the child's exit status.
+pub fn feed(stdin: Option<impl Write>, input: &[u8]) -> Result<(), String> {
     let mut stdin = stdin.ok_or("cannot write to the preprocessor: its input is no pipe")?;
     match stdin.write_all(input) {
         Err(error) if error.kind() != io::ErrorKind::BrokenPipe => {
@@ -253,14 +264,23 @@ fn feed(stdin: Option<impl Write>, input: &[u8]) -> Result<(), String> {
 }
 
 fn stream(pipe: Option<impl Read>, name: &str, limit: u64) -> Result<String, String> {
-    pipe.ok_or_else(|| "it is no pipe".to_string())
-        .and_then(|pipe| read_text(pipe, limit))
-        .map_err(|reason| format!("cannot read the preprocessor's {name}: {reason}"))
+    let text = pipe
+        .ok_or_else(|| "it is no pipe".to_string())
+        .and_then(|mut pipe| {
+            let text = read_text(&mut pipe, limit);
+            if text.is_err() {
+                let _ = io::copy(&mut pipe, &mut io::sink());
+            }
+            text
+        });
+    text.map_err(|reason| format!("cannot read the preprocessor's {name}: {reason}"))
 }
 
-/// Formats `items` as a Python list of strings and leaves each non-ASCII character as it stands.
-fn listed<'a>(items: impl Iterator<Item = &'a &'a str>) -> String {
-    let items: Vec<String> = items.map(|item| quoted(item)).collect();
+/// `listed` encloses each item in single quotes, escapes `\`, tab, `'` and the other ASCII control
+/// characters, and keeps each non-ASCII character as it is. Each row from `expansions` has a
+/// double-quoted label as its first token.
+fn listed<'a>(items: impl Iterator<Item = &'a str>) -> String {
+    let items: Vec<String> = items.map(quoted).collect();
     format!("[{}]", items.join(", "))
 }
 

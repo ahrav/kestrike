@@ -1,6 +1,6 @@
 macro_closure
 all.h
-/proc/self/comm
+/proc/thread-self/comm
 ^(WANT_SUM)$
 cc
 -E

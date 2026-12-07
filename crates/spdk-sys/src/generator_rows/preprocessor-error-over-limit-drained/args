@@ -1,0 +1,7 @@
+macro_closure
+all.h
+kept.h
+^(WANT)$
+sh
+-c
+trap '' PIPE; cat >/dev/null; head -c 300000 /dev/zero | tr '\000' w >&2 || while :; do sleep 1; done; printf '"WANT" 1\n'
