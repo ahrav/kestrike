@@ -833,21 +833,56 @@ fn a_stop_without_a_status_refuses_even_when_the_leader_has_exited() {
 }
 
 fn missing_status(dir: &Path, args: &Args, sup: &Supervision<'_>) {
-    for elsewhere in [false, true] {
+    fn outside(child: &Child) {
+        let status = polled(child.id().try_into().unwrap())
+            .unwrap()
+            .expect("an exited leader");
+        assert!(libc::WIFEXITED(status));
+        assert_eq!(libc::WEXITSTATUS(status), 7);
+    }
+    for (lost, elsewhere) in [(false, false), (true, true), (true, false)] {
         let mut record = Record::new(args);
         let mut settings = NORMAL;
         let reason = if elsewhere {
-            settings.stop = |_, _| Ok(GroupStopped::ReapedElsewhere);
-            "QEMU was reaped elsewhere"
+            settings.stop = |child, _| {
+                outside(child);
+                Ok(GroupStopped::ReapedElsewhere)
+            };
+            "QEMU was reaped elsewhere".to_owned()
+        } else if lost {
+            settings.stop = |child, _| {
+                outside(child);
+                Err(io::Error::other("status lost"))
+            };
+            format!(
+                "status lost; settling QEMU: {}",
+                io::Error::from_raw_os_error(libc::ECHILD)
+            )
         } else {
-            settings.stop = |_, _| Ok(GroupStopped::Running);
-            "QEMU is still running"
+            settings.stop = |_, _| Err(io::Error::other("failed group stop"));
+            "failed group stop".to_owned()
         };
         let result = sup.run(&shell("exit 7"), dir, &mut record, &settings);
         assert_eq!(result, Err(Stop::resource(&reason)));
-        assert_eq!(record.qemu_exit, Some(7));
-        assert_eq!(record.qemu_reaped, Some(true));
+        assert_eq!(record.qemu_exit, (!lost).then_some(7));
+        assert_eq!(record.qemu_reaped, Some(!lost));
+        assert!(record.seconds.is_some());
     }
+    let mut record = Record::new(args);
+    let settings = Settings {
+        grace: Duration::ZERO,
+        stop: |_, _| Ok(GroupStopped::Running),
+        ..NORMAL
+    };
+    let result = sup.run(
+        &shell("exec >&- 2>&-; exec /usr/bin/sleep 30"),
+        dir,
+        &mut record,
+        &settings,
+    );
+    assert_eq!(result, Err(Stop::resource(&"QEMU is still running")));
+    assert_eq!(record.qemu_exit, Some(-libc::SIGKILL));
+    assert_eq!(record.qemu_reaped, Some(true));
 }
 
 fn group_member(dir: &Path, args: &Args, sup: &Supervision<'_>) {

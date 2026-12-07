@@ -144,7 +144,10 @@ fn stopped(child: &mut Child, settings: &Settings, record: &mut Record) -> Resul
             return Ok(());
         }
         Ok(GroupStopped::Running) => io::Error::other("QEMU is still running"),
-        Ok(GroupStopped::ReapedElsewhere) => io::Error::other("QEMU was reaped elsewhere"),
+        Ok(GroupStopped::ReapedElsewhere) => {
+            record.qemu_reaped = Some(false);
+            return Err(Stop::resource(&"QEMU was reaped elsewhere"));
+        }
         Err(error) => error,
     };
     let status = child.try_wait().and_then(|status| match status {
