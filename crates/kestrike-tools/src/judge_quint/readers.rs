@@ -211,20 +211,26 @@ fn plain_names(directory: &Path, below: &Path, spelled: &Text) -> Result<Vec<CSt
         .collect())
 }
 
+/// `joined` is the text of `directory / below` as pathlib spells the join, the path that
+/// [`read_json`] names in its refusals.
+pub fn joined(directory: &Path, below: &Path) -> Text {
+    Text::from_os(OsStr::from_bytes(&pathlib_joined(directory, below)))
+}
+
 /// `read_json` parses the bytes [`read_below`] reads at `directory/below` as UTF-8 text holding one
 /// JSON object, through [`json::parse_unique`], and returns the object with the digest of those bytes.
 ///
 /// # Errors
 ///
 /// Every failure but a failed reservation is the tool failure `unreadable <path>: <words>`, with
-/// `<path>` the join of `directory` and `below` as pathlib spells it. `<words>` is `the object repeats
+/// `<path>` the text [`joined`] returns for `directory` and `below`. `<words>` is `the object repeats
 /// [<names>]` for the first object to close that holds a name twice, its repeated names sorted by
 /// code point and written as a list of Python strings; `the JSON root is not an object` for another
 /// root; and the error's own text for a refusal of [`read_below`], bytes that are no UTF-8 and text
 /// that is no JSON, nesting past [`json::MAX_DEPTH`] included. A failed reservation of the read or
 /// the parse is [`Error::Os`] of kind [`io::ErrorKind::OutOfMemory`].
 pub fn read_json(directory: &Path, below: &Path) -> Result<(Object, String), Error> {
-    let path = Text::from_os(OsStr::from_bytes(&pathlib_joined(directory, below)));
+    let path = joined(directory, below);
     let unreadable = |words: &dyn fmt::Display| tool_failure(format!("unreadable {path}: {words}"));
     let read = read_below(directory, below).map_err(|error| match error {
         Error::Os(error) if error.kind() == io::ErrorKind::OutOfMemory => Error::Os(error),
@@ -264,7 +270,9 @@ fn repeated(keys: &[(Text, usize)]) -> String {
 }
 
 /// `resolved` returns `path` with its links resolved by [`resolve`], once a lookup of the result that
-/// follows links finds an entry or finds none.
+/// follows links finds an entry or finds none. [`resolve`] walks the links on the caller's stack, so
+/// a chain of [`DEPTH`](crate::paths::DEPTH) nested links needs a thread whose stack is the size of
+/// the main thread's.
 ///
 /// # Errors
 ///

@@ -7,4 +7,4 @@ mod readers;
 mod readers_tests;
 
 #[cfg(target_os = "linux")]
-pub use readers::{Read, finite, read_below, read_json, resolved, write_output};
+pub use readers::{Read, finite, joined, read_below, read_json, resolved, write_output};

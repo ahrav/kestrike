@@ -10,8 +10,8 @@ use std::sync::LazyLock;
 use sha1::Sha1;
 
 use super::readers::{
-    finite, read_below, read_bounded, read_json, read_sized, resolved, resolved_by, retried,
-    write_output,
+    finite, joined, read_below, read_bounded, read_json, read_sized, resolved, resolved_by,
+    retried, write_output,
 };
 use crate::genmc::refusal::{Code, Error};
 use crate::hit_gate::READ_LIMIT;
@@ -863,6 +863,26 @@ fn read_json_names_the_path_as_pathlib_joins_it() {
         unreadable("/evidence", "/input.json"),
         "unreadable /input.json: /input.json is no relative path of plain names"
     );
+}
+
+#[test]
+fn joined_spells_the_join_as_pathlib_does_and_read_json_names_it() {
+    let name = "kestrike-judge-quint-readers-no-such-entry";
+    for (directory, below, spelled) in [
+        ("/", "x", "/x"),
+        ("//", "x", "//x"),
+        ("/./", "x", "/x"),
+        (".", "x", "x"),
+        ("", "x", "x"),
+        ("/evidence", "/input.json", "/input.json"),
+        ("a//b/.", "c", "a/b/c"),
+        ("a/b/", "c/./d", "a/b/c/d"),
+    ] {
+        let text = joined(Path::new(directory), Path::new(below));
+        assert_eq!(text.to_string(), spelled, "{directory:?} {below:?}");
+    }
+    let text = joined(Path::new("//"), Path::new(name));
+    assert!(unreadable("//", name).starts_with(&format!("unreadable {text}: ")));
 }
 
 #[test]
