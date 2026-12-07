@@ -39,12 +39,23 @@ const STARTS: &str = "TEST_RUN_ATTEMPTS_STARTS";
 pub(super) const STATE: &str = "TEST_RUN_ATTEMPTS_STATE";
 pub(super) const GRANDCHILD: &str = "TEST_RUN_ATTEMPTS_GRANDCHILD";
 const NAME: &str = "TEST_RUN_ATTEMPTS_NAME";
-/// The longest sleep of a role that hangs and of its grandchild.
+/// The longest sleep of a role that hangs.
 const HANG: Duration = Duration::from_secs(60);
 /// The bound of each wait of a case for a marker or for a process's end.
 const LIMIT: Duration = Duration::from_secs(120);
 /// The first grace of the group's stop, which a leader that outlives SIGTERM waits out before SIGKILL.
 const GRACE: Duration = Duration::from_secs(10);
+/// The role's exit where its arguments differ from the recorded call in `id.expected`'s word alone.
+const ID_EXPECTED: i32 = 3;
+/// The role's exit on every other list of arguments while `id.expected` stands.
+const ID_OTHER: i32 = 4;
+/// The longest sleep of a hanging role's grandchild. It passes the steps ahead of a case's poll of
+/// the grandchild's end (the two waits for the published ids, the role's [`HANG`] and the stop's two
+/// graces) and that poll's [`LIMIT`], so a grandchild that the stop never reached outlives the poll.
+const LIFE: Duration = Duration::from_secs(600);
+const _: () = assert!(
+    LIFE.as_secs() > 2 * LIMIT.as_secs() + HANG.as_secs() + 2 * GRACE.as_secs() + LIMIT.as_secs()
+);
 
 static DOCUMENT: LazyLock<Object> = LazyLock::new(|| {
     match json::parse(include_str!("attempts_recorded.json")).expect("the document is JSON") {
@@ -135,6 +146,14 @@ fn role() {
         .map(|word| marked(&string(Some(word)), &state))
         .collect();
     let (program, wanted) = wanted.split_first().expect("a call names its program");
+    if let Ok(expected) = fs::read_to_string(state.join("id.expected")) {
+        let differing: Vec<usize> = (0..args.len())
+            .filter(|&at| wanted.get(at) != args.get(at))
+            .collect();
+        let alone = args.len() == wanted.len()
+            && matches!(differing.as_slice(), [at] if args[*at] == expected);
+        std::process::exit(if alone { ID_EXPECTED } else { ID_OTHER });
+    }
     assert_eq!(args, wanted, "the executable gets the call's arguments");
     let name = std::env::var(NAME).expect("the wrapper names the executable");
     assert!(
@@ -186,16 +205,26 @@ fn hung(state: &Path, kind: &str) {
         signal_hook::flag::register(libc::SIGTERM, Arc::clone(&termed))
             .expect("the role takes SIGTERM");
     }
+    if !stubborn {
+        // The handler takes SIGTERM's default action, whatever disposition the role's parent left it.
+        signal_hook::flag::register_conditional_default(
+            libc::SIGTERM,
+            Arc::new(AtomicBool::new(true)),
+        )
+        .expect("the role takes SIGTERM's default");
+    }
     let then = if stubborn { "" } else { "; exit 0" };
     let trap = format!("trap '/usr/bin/touch \"${GRANDCHILD}/grandchild.term\"{then}' TERM; ");
-    let mut started = Command::new("/bin/sh")
+    let mut started = Command::new("/usr/bin/env")
         .args([
+            "--default-signal=TERM",
+            "/bin/sh",
             "-c",
             &format!(
                 "{trap}echo $$ > \"${GRANDCHILD}/grandchild.staged\" && /usr/bin/mv \"${GRANDCHILD}/grandchild.staged\" \
                  \"${GRANDCHILD}/grandchild.pid\" && i=0 && while [ $i -lt {} ]; do /usr/bin/sleep 1; \
                  i=$((i + 1)); done",
-                HANG.as_secs()
+                LIFE.as_secs()
             ),
         ])
         .env(GRANDCHILD, state)
@@ -757,8 +786,8 @@ fn a_stubborn_attempt_past_its_watchdog_is_stopped_by_sigkill() {
     );
     let waited = replayed.finished - replayed.attempted.expect("the row attempts");
     assert!(
-        waited >= Duration::from_secs_f64(watchdog) + GRACE && waited < LIMIT,
-        "SIGKILL follows the watchdog and the grace: {waited:?}"
+        waited >= Duration::from_secs_f64(watchdog) + GRACE && waited < HANG,
+        "SIGKILL follows the watchdog and the grace, ahead of the role's own end: {waited:?}"
     );
 }
 
@@ -928,11 +957,13 @@ fn an_unencodable_id_or_an_attempts_member_that_is_no_list_is_a_fault() {
 }
 
 /// U+DCC3 U+DCA9 escape the bytes C3 A9, so the child gets `é` where the request holds the two
-/// surrogates. The role compares its arguments with the recorded ID and exits 101 on the difference.
+/// surrogates. The role reads `id.expected` and exits [`ID_EXPECTED`] where its arguments differ from
+/// the recorded call in one word alone and that word is `é`, and [`ID_OTHER`] on every other list.
 #[test]
 fn the_record_and_the_refusal_name_the_requested_id() {
     let escaped = Text::from_code_points([0xdcc3, 0xdca9]).expect("both are code points");
     let (state, mut run) = opened(row_named(GENUINE_ROW), Some(escaped.clone()));
+    fs::write(state.path.join("id.expected"), "é").expect("the expected word is written");
     run.resolve().expect("the run resolves");
     let executable = state.path.join("kestrike");
     let words = [
@@ -940,7 +971,7 @@ fn the_record_and_the_refusal_name_the_requested_id() {
         Text::from("--list"),
         Text::from("--exact"),
         escaped.clone(),
-        Text::from("exited 101"),
+        Text::from(format!("exited {ID_EXPECTED}")),
     ];
     let wanted = Stop::Refused {
         code: kestrike_tools::test_run::REJECTED,

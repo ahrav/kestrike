@@ -1020,7 +1020,12 @@ fn a_timed_wait_that_reaches_its_limit_expires_and_reaps_the_leader() {
     let outcome = timed_in(
         &scratch,
         &Interrupt::new(),
-        &words(&["/usr/bin/sleep", "60"]),
+        &words(&[
+            "/usr/bin/env",
+            "--default-signal=TERM",
+            "/usr/bin/sleep",
+            "60",
+        ]),
         Some(Duration::from_millis(200)),
         &mut |child| pinned = Some(Pinned::child(child)),
     );
@@ -1104,7 +1109,8 @@ fn reread_in(scratch: &Scratch, reads_again: bool) -> Result<super::Timed, Stop>
         &words(&[
             "/bin/sh",
             "-c",
-            "until [ -e go ]; do /usr/bin/sleep 0.01; done; exit 7",
+            "end=$(($(/usr/bin/date +%s) + 60)); until [ -e go ]; do \
+             [ \"$(/usr/bin/date +%s)\" -lt \"$end\" ] || exit 9; /usr/bin/sleep 0.01; done; exit 7",
         ]),
         &scratch.0.join("out"),
         &scratch.0.join("err"),
@@ -1133,10 +1139,11 @@ fn reread_in(scratch: &Scratch, reads_again: bool) -> Result<super::Timed, Stop>
 
 /// The zero limit ends the wait at its first read, while the leader still waits for the file `go`.
 /// The further read creates `go` and waits for the leader's exit before it reads the state, so the
-/// exit falls between the two reads. The control arm waits for the same exit and returns
-/// `Leader::Running` in place of the further read.
+/// exit falls behind the cutoff and between the two reads. The control arm waits for the same exit
+/// and returns `Leader::Running` in place of the further read. A leader that finds no `go` within
+/// 60 s exits 9, so a wait that loses its limit ends the case with that status.
 #[test]
-fn a_leader_that_exits_between_the_last_sample_and_the_cutoff_gives_its_exit() {
+fn a_leader_that_exits_behind_the_last_sample_gives_its_exit() {
     let read = reread_in(&Scratch::new("test-run-reread"), true);
     assert!(
         matches!(read, Ok(super::Timed::Within(Supervised::Exited(7)))),
