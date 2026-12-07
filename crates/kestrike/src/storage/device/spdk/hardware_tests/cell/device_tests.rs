@@ -1691,6 +1691,11 @@ fn the_measure_rig_and_the_fixture_owner_s_rig_attach_under_the_fixture_pair() {
     assert_eq!(admitted.matches("pair").count(), 5, "{admitted}");
     let handed = "letdisk=self.start_under(&authority,ArenaRegistration::register,attach)?;";
     assert_eq!(tried.matches(handed).count(), 1, "{tried}");
+    let first = tried.split_once('{').map(|(_, statements)| statements);
+    assert!(
+        first.is_some_and(|statements| statements.starts_with(handed)),
+        "{tried}"
+    );
     assert_eq!(tried.matches("pair").count(), 0, "{tried}");
     let admitting = "{letpair=self.admitted(authority)?;self.start_by(pair,register,bind)";
     assert!(under.ends_with(admitting), "{under}");
@@ -1734,7 +1739,7 @@ fn the_measure_rig_and_the_fixture_owner_s_rig_attach_under_the_fixture_pair() {
 fn registration_refused(retained: bool) -> crate::native::RegistrationError {
     crate::native::RegistrationError {
         step: crate::native::RegistrationStep::SpdkRegister,
-        code: Some(-12),
+        code: Some(libc::ENOMEM),
         page: None,
         retained,
     }
@@ -1848,12 +1853,55 @@ fn handoff<'a, 'l>(rig: &mut Spdk<'a, 'l>, accepted: Pair) -> (Option<Pair>, Opt
     let refused = rig.start_by(
         accepted,
         |env, arena, _| Ok(crate::native::registration_tests::registered(env, arena)),
-        |_, _, _, _, pair, _| {
-            handed.set(Some(pair));
+        |_, _, _, _, pair, reserved| {
+            handed.set(Some((pair, reserved)));
             Err(crate::storage::SpdkAttachError::Config)
         },
     );
-    (handed.get(), refused.err().map(|refused| refused.code))
+    let (pair, reserved) = handed.get().unzip();
+    assert_eq!(reserved, limits().ok(), "the bind step's limits");
+    (pair, refused.err().map(|refused| refused.code))
+}
+
+#[test]
+fn an_admitted_authority_s_pair_and_the_device_limits_reach_the_bind_step_through_start_under() {
+    let (plan, scratch) = (plan(), BuildScratch::new());
+    let lock = OwnerLock::acquire(scratch.path()).unwrap();
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let env = crate::native::Environment::detached();
+    let own = crate::storage::gate_fixture::own();
+    let session = crate::storage::recovery::session_at(3, 0);
+    let authority = ServingAuthority::fixture_pair_under(limits().unwrap(), session, own);
+    let mut rig = rig_under(&lock, &env, &arena, &plan, own, VecDeque::new());
+    let admitted = rig.admitted(&authority);
+    assert_eq!(admitted, Ok(own));
+    let (registers, handed) = (Cell::new(0), Cell::new(None));
+    let refused = rig.start_under(
+        &authority,
+        |env, arena, _| {
+            registers.set(registers.get() + 1);
+            Ok(crate::native::registration_tests::registered(env, arena))
+        },
+        |_, _, _, _, pair, reserved| {
+            handed.set(Some((pair, reserved)));
+            Err(crate::storage::SpdkAttachError::Config)
+        },
+    );
+    assert_eq!(registers.get(), 1);
+    let (pair, reserved) = handed.get().unzip();
+    assert_eq!(
+        pair.ok_or(Refused::new("pair")),
+        admitted,
+        "the bind step's pair, against the pair the admission returns"
+    );
+    assert_eq!(reserved, limits().ok(), "the bind step's limits");
+    let refused = refused.err().map(|refused| refused.code);
+    assert_eq!(refused.as_deref(), Some("Config"));
+    assert!(rig.registration.is_none() && rig.io.is_none() && !rig.unstopped);
+    assert!(rig.started.is_empty());
+    drop(rig);
+    let released = arena.release().map_err(|blocked| blocked.registrations);
+    assert!(released.is_ok(), "{released:?}");
 }
 
 #[test]
@@ -1887,7 +1935,7 @@ fn the_binding_receives_the_pair_the_admission_accepted_when_the_rig_s_field_cha
 #[test]
 fn the_binding_receives_the_foreign_pair_the_admission_accepted_when_the_rig_s_field_changes_to_the_own_pair()
  {
-    let (plan, scratch) = (plan(), Scratch::new());
+    let (plan, scratch) = (plan(), BuildScratch::new());
     let lock = OwnerLock::acquire(scratch.path()).unwrap();
     let arena = plan.shape.arena(TestPlatform::heap(4096));
     let env = crate::native::Environment::detached();
@@ -1923,7 +1971,7 @@ fn the_binding_receives_the_foreign_pair_the_admission_accepted_when_the_rig_s_f
 #[test]
 fn a_retained_registration_error_latches_the_rig_s_unstopped_state_and_an_unretained_one_keeps_the_latch_as_it_stood()
  {
-    let (plan, scratch) = (plan(), Scratch::new());
+    let (plan, scratch) = (plan(), BuildScratch::new());
     let lock = OwnerLock::acquire(scratch.path()).unwrap();
     let arena = plan.shape.arena(TestPlatform::heap(4096));
     let env = crate::native::Environment::detached();
@@ -1932,6 +1980,7 @@ fn a_retained_registration_error_latches_the_rig_s_unstopped_state_and_an_unreta
     let authority = ServingAuthority::fixture_pair_under(limits().unwrap(), session, own);
     for (retained, latched, unstopped) in [
         (true, false, true),
+        (true, true, true),
         (false, false, false),
         (false, true, true),
     ] {
@@ -1956,8 +2005,6 @@ fn a_retained_registration_error_latches_the_rig_s_unstopped_state_and_an_unreta
         );
         assert_eq!(rig.unstopped, unstopped, "the rig's unstopped state, {row}");
     }
-    let released = arena.release().map_err(|blocked| blocked.registrations);
-    assert!(released.is_ok(), "{released:?}");
 }
 
 /// `guard_tests::tokens` drops comments and string literals before `rig_spellings` matches tokens. In a source that
