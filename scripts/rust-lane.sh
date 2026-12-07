@@ -2554,8 +2554,8 @@ plants() {
 # A changed root file of a
 # record's `target` makes its plant due, and so does a table of that target whose stripped lines, full-line
 # comments and blank lines apart, differ between the merge base's manifest and the checkout's. Where the rule
-# finds no such table in the merge base or in the checkout, cannot read the table's `path`, or finds no file at
-# the root, every change under the crate makes that plant due, and the line says that the
+# finds no such table in the merge base or in the checkout, cannot read the table's `path`, or finds no regular file at
+# the root, a link there counting as none, every change under the crate makes that plant due, and the line says that the
 # table cannot be read. If the walk cannot resolve the proof in a tree, `place` returns `None` for that tree's
 # proof file. A record with a `target` whose proof the walk resolves in neither tree is due for every change
 # under the crate. Changes to `files`, the plant directory, the target root, or the target table can still make the
@@ -2604,7 +2604,7 @@ def place(plant, tree):
         table = next((lines for lines in tables if f"name = {json.dumps(target)}" in lines), None)
         paths = [line.partition("=")[2].strip() for line in table or () if re.match(r"""["']?path["']?\s*=""", line)]
         named = [found for found in [json.loads(paths[0])] if isinstance(found, str)] if paths else [f"tests/{target}.rs", f"tests/{target}/main.rs"]
-        roots = [path for found in named if (tree / (path := os.path.normpath(f"{library}/{found}"))).is_file()]
+        roots = [path for found in named if (tree / (path := os.path.normpath(f"{library}/{found}"))).is_file() and not (tree / path).is_symlink()]
         root = roots[0] if table and len(paths) < 2 and len(roots) == 1 else None
     except (receipts.Unreadable, OSError, ValueError, RecursionError): pass
     try:

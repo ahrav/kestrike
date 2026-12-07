@@ -510,7 +510,11 @@ cannot read the table's `path`, finds a `path` or a record's `target` that
 is no string, or finds no file at the root, every change
 under `crates/kestrike/`
 makes that plant due; a record with a `target` whose proof the walk reaches
-in neither tree is due for every such change too. The plant's line says that
+in neither tree is due for every such change too. A target whose root is a
+link, in the merge base or in the checkout, is undecided in the same way,
+since the rule compares the root's own spelling with the changed paths and
+a link's file changes under another: every change under `crates/kestrike/`
+makes its plant due. The plant's line says that
 the manifest's table of the target cannot be read only where no changed path
 names the plant: where the change holds a file under the plant's directory,
 one its record names in `files`, its proof's file or its target's root, the

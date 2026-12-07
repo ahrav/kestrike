@@ -674,3 +674,56 @@ fn a_root_whose_lookup_fails_leaves_its_target_undecided_and_ends_no_run() {
     let unread = "the manifest's table of the test target failover_unit cannot be read";
     assert_eq!(edited, due_plant("p-target", unread));
 }
+
+#[test]
+fn a_target_whose_root_is_a_link_is_due_for_every_change_of_the_crate() {
+    let linked = Checkout::new(MANIFEST, "failover_unit");
+    linked.git(&["checkout", "--quiet", "base"]);
+    fs::remove_file(linked.path(TARGET_ROOT)).expect("the root's file goes");
+    std::os::unix::fs::symlink("unit.rs", linked.path(TARGET_ROOT)).expect("the link is made");
+    linked.commit();
+    let behind = linked.due(|checkout| checkout.append("crates/kestrike/src/unit.rs", ITEM));
+    let unread = "the manifest's table of the test target failover_unit cannot be read";
+    assert_eq!(
+        behind,
+        due_plant("p-target", unread),
+        "a change of the file the root's link leads to"
+    );
+    let outside = linked.due(|checkout| write(&checkout.path("notes.txt"), "a note\n"));
+    assert_eq!(outside, [NOT_DUE], "a change outside the crate");
+
+    let files = [(TARGET_ROOT, "mod a;\n")];
+    let plain = Checkout::holding(MANIFEST, "failover_unit", &files);
+    let root = plain.due(|checkout| checkout.append(TARGET_ROOT, ITEM));
+    assert_eq!(
+        root,
+        due_plant("p-target", TARGET_ROOT),
+        "a change of a root that is a regular file"
+    );
+}
+
+#[test]
+fn a_root_that_links_to_the_proof_s_file_of_the_library_s_walk_names_that_file() {
+    let module = "#[test]\nfn proof() {}\n";
+    let shared = format!("{module}\n#[path = \"support/a.rs\"]\nmod a;\n");
+    let checkout = Checkout::new(MANIFEST, "failover_unit");
+    checkout.git(&["checkout", "--quiet", "base"]);
+    let source = checkout.path("crates/kestrike/src");
+    fs::remove_dir_all(source.join("a")).expect("the module's directory goes");
+    fs::remove_file(checkout.path(TARGET_ROOT)).expect("the root's file goes");
+    write(&source.join("lib.rs"), "mod a;\n");
+    write(&source.join("a.rs"), shared);
+    write(&source.join("support/a.rs"), module);
+    std::os::unix::fs::symlink("a.rs", checkout.path(TARGET_ROOT)).expect("the link is made");
+    write(
+        &checkout.path("verification/plants/p-target/plant.json"),
+        record("p-target", "a::proof", Some("failover_unit")),
+    );
+    checkout.commit();
+    let behind = checkout.due(|checkout| checkout.append("crates/kestrike/src/a.rs", ITEM));
+    assert_eq!(
+        behind,
+        due_plant("p-target", "crates/kestrike/src/a.rs"),
+        "a change of the file the root's link leads to"
+    );
+}
