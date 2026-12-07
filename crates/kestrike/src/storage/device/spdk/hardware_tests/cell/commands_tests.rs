@@ -1286,39 +1286,62 @@ fn a_clean_end_whose_confirmation_fails_over_other_text_attempts_its_failed_line
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Unrecorded {
+    Arrives,
+    Installs,
+    Refused,
+}
+
 #[test]
 fn a_clean_end_whose_confirmation_finds_no_record_attempts_its_failed_line() {
-    for (what, spare) in [
-        ("its failed line publishes", true),
-        ("its failed line is refused", false),
+    let other = Err("cell-end.1 is no record of this run, cycle and ordinal".to_owned());
+    for (what, row, status) in [
+        (
+            "another entry arrives behind the read and stays",
+            Unrecorded::Arrives,
+            other,
+        ),
+        (
+            "its failed line is installed",
+            Unrecorded::Installs,
+            Ok(Some(1)),
+        ),
+        ("its install is refused", Unrecorded::Refused, Ok(None)),
     ] {
         let cell = Cell::new(Opened::Warm);
         let (base, dir) = (&cell.exercise.base, cell.dir());
+        let name = record_name("end", 1);
         let mut calls = 0;
         let mut removing = |dir: &Path, name: &str, bytes: &[u8]| {
             calls += 1;
-            match calls {
-                2 => std::fs::remove_file(dir.join(name)).unwrap(),
-                3 if !spare => return Err(std::io::Error::other("the failed line")),
-                _ => return state::publish(dir, name, bytes),
+            if calls != 2 {
+                return state::publish(dir, name, bytes);
+            }
+            std::fs::remove_file(dir.join(name)).unwrap();
+            if row == Unrecorded::Refused {
+                std::fs::create_dir(dir.join(format!("{name}.tmp"))).unwrap();
             }
             Err(std::io::Error::other("the clean line"))
         };
+        if row == Unrecorded::Arrives {
+            let arrival = dir.join(&name);
+            let arrive = move || super::owner_tests::put(&arrival, b"1\n").unwrap();
+            super::commands::PLACING.set(Some(Box::new(arrive)));
+        }
         let ended = end_published_by(base, 1, Ended::Clean, &mut removing);
-        assert_eq!((ended, calls), (1, 3), "{what}");
-        let held = state::read(dir, &record_name("end", 1)).unwrap();
-        let failed = end_record(base, 1, Ended::Failed);
-        assert_eq!(
-            held,
-            spare.then_some(failed),
-            "{what}: the name behind the owner"
-        );
-        let status = end_status(dir, 1, base);
-        assert_eq!(
-            status,
-            Ok(spare.then_some(1)),
-            "{what}: the end record's reader"
-        );
+        let unplaced = super::commands::PLACING.take().is_some();
+        assert!(!unplaced, "{what}: the step ahead of the install ran");
+        let held = state::read(dir, &name).unwrap();
+        let stands = match row {
+            Unrecorded::Arrives => Some("1\n".to_owned()),
+            Unrecorded::Installs => Some(end_record(base, 1, Ended::Failed)),
+            Unrecorded::Refused => None,
+        };
+        assert_eq!(held, stands, "{what}: the name behind the owner");
+        assert_eq!((ended, calls), (1, 2), "{what}");
+        let read = end_status(dir, 1, base);
+        assert_eq!(read, status, "{what}: the end record's reader");
         let mut units = Fake {
             live: Vec::new(),
             stopped: Vec::new(),
@@ -1389,8 +1412,25 @@ fn a_clean_end_whose_pending_record_does_not_read_back_is_refused_ahead_of_its_c
 #[test]
 fn a_clean_end_over_other_text_publishes_its_failed_line_ahead_of_a_stalled_diagnostic() {
     const ROOT: &str = "KESTRIKE_CELL_CASE_STALLED_CONFIRMATION";
+    let name = record_name("end", 1);
+    let rows = [
+        (
+            "other text at the name",
+            false,
+            "Other",
+            "holds the failed record",
+        ),
+        (
+            "an entry that arrives behind an absent read",
+            true,
+            "Absent",
+            "holds an entry that arrived behind the read, which stays",
+        ),
+    ];
     if let Some(root) = std::env::var_os(ROOT) {
         let (root, dir) = (Path::new(&root), Path::new(&root).join("state"));
+        let row = state::read(root, "row").unwrap().unwrap();
+        let (_, arrives, ..) = rows[row.parse::<usize>().unwrap()];
         let base = super::exercise_tests::base(&dir);
         let mut calls = 0;
         let mut planting = |dir: &Path, name: &str, bytes: &[u8]| {
@@ -1399,9 +1439,16 @@ fn a_clean_end_over_other_text_publishes_its_failed_line_ahead_of_a_stalled_diag
                 return state::publish(dir, name, bytes);
             }
             std::fs::remove_file(dir.join(name)).unwrap();
-            super::owner_tests::put(&dir.join(name), b"1\n").unwrap();
+            if !arrives {
+                super::owner_tests::put(&dir.join(name), b"1\n").unwrap();
+            }
             Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
         };
+        if arrives {
+            let arrival = dir.join(&name);
+            let arrive = move || super::owner_tests::put(&arrival, b"1\n").unwrap();
+            super::commands::PLACING.set(Some(Box::new(arrive)));
+        }
         super::owner_tests::put(&root.join("held"), b"").unwrap();
         let synced = root.join("synced");
         let mut syncs = 0;
@@ -1420,31 +1467,44 @@ fn a_clean_end_over_other_text_publishes_its_failed_line_ahead_of_a_stalled_diag
         "storage::device::spdk::hardware_tests::cell::commands_tests::",
         "a_clean_end_over_other_text_publishes_its_failed_line_ahead_of_a_stalled_diagnostic",
     );
-    let scratch = Scratch::new();
-    let (root, state) = (scratch.path(), scratch.path().join("state"));
-    std::fs::create_dir(&state).unwrap();
-    let base = super::exercise_tests::base(&state);
-    let failed = end_record(&base, 1, Ended::Failed);
-    let name = record_name("end", 1);
-    let (text, ended) = stalled(case, (ROOT, root), || {
-        let synced = root.join("synced").exists();
-        match state::read(&state, &name)? {
-            Some(held) if held == failed && synced => Ok(()),
-            held => Err(std::io::Error::other(format!(
-                "{name} holds {held:?}, and the failed line's directory sync is reached: {synced}"
-            ))),
-        }
-    });
-    let told = format!(
-        "cell: {name}'s confirmation: PermissionDenied; {name} held Other\ncell: {name} holds the failed record\n"
-    );
-    assert_eq!(text, told);
-    let code = state::read(root, "ended").unwrap();
-    assert_eq!(code.as_deref(), Some("1"), "the child's end: {ended}");
-    assert!(ended.success(), "{ended}");
-    assert_eq!(end_status(&state, 1, &base), Ok(Some(1)));
+    for (row, (what, arrives, reading, words)) in rows.iter().enumerate() {
+        let scratch = Scratch::new();
+        let (root, state) = (scratch.path(), scratch.path().join("state"));
+        std::fs::create_dir(&state).unwrap();
+        super::owner_tests::put(&root.join("row"), row.to_string().as_bytes()).unwrap();
+        let base = super::exercise_tests::base(&state);
+        let (stands, status) = match arrives {
+            true => (
+                "1\n".to_owned(),
+                Err(format!(
+                    "{name} is no record of this run, cycle and ordinal"
+                )),
+            ),
+            false => (end_record(&base, 1, Ended::Failed), Ok(Some(1))),
+        };
+        let (text, ended) = stalled(case, (ROOT, root), || {
+            let synced = root.join("synced").exists();
+            match state::read(&state, &name)? {
+                Some(held) if held == stands && synced => Ok(()),
+                held => Err(std::io::Error::other(format!(
+                    "{name} holds {held:?}, and the second directory sync is reached: {synced}"
+                ))),
+            }
+        });
+        let told = format!(
+            "cell: {name}'s confirmation: PermissionDenied; {name} held {reading}\ncell: {name} {words}\n"
+        );
+        assert_eq!(text, told, "{what}");
+        let code = state::read(root, "ended").unwrap();
+        assert_eq!(
+            code.as_deref(),
+            Some("1"),
+            "{what}: the child's end: {ended}"
+        );
+        assert!(ended.success(), "{what}: {ended}");
+        assert_eq!(end_status(&state, 1, &base), status, "{what}");
+    }
 }
-
 #[test]
 fn a_failed_took_publication_clears_the_mark_its_own_call_wrote() {
     let scratch = Scratch::new();

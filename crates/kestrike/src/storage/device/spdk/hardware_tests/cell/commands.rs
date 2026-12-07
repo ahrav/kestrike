@@ -976,6 +976,43 @@ fn held(dir: &Path, name: &str, (pending, line): (&str, &str)) -> Held {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static PLACING: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// `lodged` returns `true` where `dir/name` holds the synced file it wrote. An entry that stands at `dir/name` when
+/// `lodged` links its file there stays in place, and `lodged` returns `false`.
+fn lodged(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<bool> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let (target, staged) = (dir.join(name), dir.join(format!("{name}.tmp")));
+    let _ = std::fs::remove_file(&staged);
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&staged)?;
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    #[cfg(test)]
+    if let Some(between) = PLACING.take() {
+        between();
+    }
+    let linked = written.and_then(|()| std::fs::hard_link(&staged, &target));
+    let unstaged = std::fs::remove_file(&staged);
+    let own = match linked {
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => false,
+        linked => linked.map(|()| true)?,
+    };
+    unstaged?;
+    state::sync_directory(dir)?;
+    match own {
+        true => state::installed(&target, &file).map(|()| true),
+        false => Ok(false),
+    }
+}
+
 fn confirmed(
     dir: &Path,
     name: &str,
@@ -987,8 +1024,14 @@ fn confirmed(
     };
     let read = held(dir, name, (pending, line));
     let cleared = match (&read, over) {
-        (Held::Other | Held::Absent, Some(text)) => {
+        (Held::Other, Some(text)) => {
             Some(publish(dir, name, text.as_bytes()).map(|()| "holds the failed record"))
+        }
+        (Held::Absent, Some(text)) => {
+            Some(lodged(dir, name, text.as_bytes()).map(|own| match own {
+                true => "holds the failed record",
+                false => "holds an entry that arrived behind the read, which stays",
+            }))
         }
         (Held::Other, None) => Some(state::remove(dir, name).map(|()| "is removed")),
         _ => None,
