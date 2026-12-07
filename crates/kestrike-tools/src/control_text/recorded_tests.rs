@@ -8,7 +8,7 @@
 use std::fs::{self, File};
 use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{PermissionsExt, symlink};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::json::{self, Object, Value};
 use crate::ownership::PathError;
@@ -183,6 +183,7 @@ fn expected<'a>(top: &Path, same: &'a Value, diff: &'a [Value]) -> &'a Value {
                 "literal crate name"
                     | "Unicode letter added after Python 3.9"
                     | "module depth limit"
+                    | "entry kind asked by an overlong path"
             ) =>
         {
             value
@@ -191,10 +192,28 @@ fn expected<'a>(top: &Path, same: &'a Value, diff: &'a [Value]) -> &'a Value {
     }
 }
 
+/// `padded` makes a directory under `base` and returns it beside a spelling of the same directory
+/// that is `length` bytes long: `./` components fill the spelling ahead of the directory's name.
+pub(super) fn padded(base: &Path, length: usize) -> (PathBuf, PathBuf) {
+    let base = base.to_str().unwrap();
+    let rest = length - base.len() - 1;
+    let name = if rest % 2 == 1 { "t" } else { "tt" };
+    let real = Path::new(base).join(name);
+    fs::create_dir(&real).unwrap();
+    let fill = "./".repeat((rest - name.len()) / 2);
+    let spelled = PathBuf::from(format!("{base}/{fill}{name}"));
+    assert_eq!(spelled.as_os_str().len(), length);
+    (real, spelled)
+}
+
 fn check(tree: &Value, trees: &[Value]) {
     let scratch = Scratch::new("module-scopes");
-    let top = &scratch.0;
-    let tree = if plant(top, tree) {
+    let (planted, top) = match object(tree).get("top") {
+        Some(length) => padded(&scratch.0, usize::try_from(number(length)).unwrap()),
+        None => (scratch.0.clone(), scratch.0.clone()),
+    };
+    let top = &top;
+    let tree = if plant(&planted, tree) {
         trees
             .iter()
             .find(|t| string(field(t, "tree")) == "modes-readable")
@@ -388,7 +407,7 @@ fn a_crate_root_keeps_the_line_of_an_include_whose_file_cannot_be_read() {
 fn file_layout_attributes_and_faults_select_the_recorded_scopes() {
     let doc = recorded();
     let trees = array(field(&doc, "trees"));
-    assert_eq!(trees.len(), 22);
+    assert_eq!(trees.len(), 25);
     for tree in trees {
         if !matches!(string(field(tree, "tree")), "declarations" | "includes") {
             check(tree, trees);

@@ -3,10 +3,12 @@
 use std::fs::{self, File, Permissions};
 use std::io::ErrorKind;
 use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 
 use crate::paths::tests::Scratch;
 
 use super::module_scopes;
+use super::recorded_tests::padded;
 
 #[test]
 fn selectors_distinguish_invalid_names_from_absent_packages() {
@@ -44,7 +46,6 @@ fn discovery_classifies_before_sorting_and_stops_at_a_denied_package() {
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::symlink;
-    use std::path::Path;
 
     use super::walk::select_packages;
 
@@ -127,23 +128,46 @@ fn a_denied_package_listing_contributes_no_scopes() {
 }
 
 #[test]
-fn a_listed_regular_entry_needs_no_path_status_to_skip_it() {
+fn a_literal_package_under_an_unsearchable_top_contributes_no_scopes() {
+    let scratch = Scratch::new("denied-crates");
+    let top = scratch.0.join("top");
+    let src = top.join("crates/ok/src");
+    fs::create_dir_all(&src).unwrap();
+    File::create_new(src.join("lib.rs")).unwrap();
+    let named = || module_scopes(&top, "test", "ok".as_ref());
+    let full = named().unwrap();
+    assert_eq!(full.len(), 1);
+    fs::set_permissions(&top, Permissions::from_mode(0o000)).unwrap();
+    let probe = fs::metadata(top.join("crates"));
+    let seen = named();
+    fs::set_permissions(&top, Permissions::from_mode(0o700)).unwrap();
+    match probe {
+        Err(e) => {
+            assert_eq!(e.kind(), ErrorKind::PermissionDenied);
+            assert!(seen.unwrap().is_empty());
+        }
+        Ok(_) => assert_eq!(seen.unwrap(), full),
+    }
+}
+
+#[test]
+fn a_listed_entry_is_asked_by_name_once_its_joined_path_passes_the_longest_path() {
     let scratch = Scratch::new("entry-kind");
-    let top = scratch.0.join("checkout");
-    let crates = top.join("crates");
-    let valid = crates.join("ok/src");
+    let long = "z".repeat(240);
+    let joined = |top: &Path| top.join("crates").join(&long);
+    let limit = libc::PATH_MAX as usize - 1;
+    let (real, at) = padded(&scratch.0, limit - "/crates/".len() - long.len());
+    let valid = real.join("crates/ok/src");
     fs::create_dir_all(&valid).unwrap();
     File::create_new(valid.join("lib.rs")).unwrap();
-    let long = "z".repeat(240);
-    File::create_new(crates.join(&long)).unwrap();
-    let padding = (libc::PATH_MAX as usize - top.as_os_str().len() - 100) / 2;
-    let top = scratch.0.join(format!("{}checkout", "./".repeat(padding)));
-    let long = top.join("crates").join(long);
-    assert_eq!(
-        fs::metadata(long).unwrap_err().raw_os_error(),
-        Some(libc::ENAMETOOLONG)
-    );
-    let scopes = module_scopes(&top, "test", "*".as_ref()).unwrap();
+    File::create_new(joined(&real)).unwrap();
+    assert_eq!(joined(&at).as_os_str().len(), limit);
+    let scopes = module_scopes(&at, "test", "*".as_ref()).unwrap();
     assert_eq!(scopes.len(), 1);
     assert_eq!(scopes[0].crate_name, "ok");
+    let past = PathBuf::from(at.to_str().unwrap().replacen("/./", "//./", 1));
+    assert_eq!(joined(&past).as_os_str().len(), limit + 1);
+    let error = module_scopes(&past, "test", "*".as_ref()).unwrap_err();
+    assert_eq!(error.path().as_os_str(), joined(&past).as_os_str());
+    assert_eq!(error.error().raw_os_error(), Some(libc::ENAMETOOLONG));
 }
