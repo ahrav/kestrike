@@ -150,7 +150,9 @@ fn again(error: &io::Error) -> io::Error {
 }
 
 /// With `Some(base)`, `looked` checks [`escapes`] against the canonical evidence directory before it
-/// calls [`status`]; with `None`, it calls `status` directly.
+/// calls [`status`]; with `None`, it calls `status` directly. A regular file is keyed by its device and
+/// inode, so two names of one file share one read, and every other entry by its path, so that each
+/// name of a FIFO, a socket or a device is opened on its own.
 fn looked(path: &Path, base: Option<&Path>) -> (Key, Found) {
     let own = || Key::Path(path.to_owned());
     if base.is_some_and(|base| escapes(base, path)) {
@@ -159,17 +161,12 @@ fn looked(path: &Path, base: Option<&Path>) -> (Key, Found) {
     match status(path) {
         Err(error) => (own(), Found::Unknown(error.into_error())),
         Ok(None) => (own(), Found::Absent),
-        Ok(Some(found)) => {
-            let key = Key::Inode(found.dev(), found.ino());
-            let found = if found.is_dir() {
-                Found::Directory
-            } else if found.is_file() {
-                Found::File(found.len(), Bytes::Unread)
-            } else {
-                Found::Special(Bytes::Unread)
-            };
-            (key, found)
-        }
+        Ok(Some(found)) if found.is_file() => (
+            Key::Inode(found.dev(), found.ino()),
+            Found::File(found.len(), Bytes::Unread),
+        ),
+        Ok(Some(found)) if found.is_dir() => (own(), Found::Directory),
+        Ok(Some(_)) => (own(), Found::Special(Bytes::Unread)),
     }
 }
 
@@ -472,12 +469,16 @@ impl Evidence {
         }
     }
 
-    /// `provisioned` parses the bytes of the looked-up entry that has the device and inode of `path`,
-    /// a regular file, a FIFO, a socket or a device, as [`read_json`] parses a file; `None` where no
-    /// looked-up entry has them.
+    /// `provisioned` matches regular files by device and inode and special files by path, and parses
+    /// the text of a matching looked-up entry as [`read_json`] parses a file. It returns `None` where
+    /// the metadata lookup fails, no looked-up file or special entry matches, or no name leads to it.
     fn provisioned(&self, path: &Path) -> Option<Result<Value, Error>> {
         let found = fs::metadata(path).ok()?;
-        let key = Key::Inode(found.dev(), found.ino());
+        let key = if found.is_file() {
+            Key::Inode(found.dev(), found.ino())
+        } else {
+            Key::Path(path.to_owned())
+        };
         if !matches!(
             self.found.borrow().get(&key),
             Some(Found::File(..) | Found::Special(_))
@@ -664,9 +665,8 @@ fn result(judged: &Judged) -> Value {
 
 /// `identified` checks `record` on the lane's host, first against `Value::Null` as the provisioned
 /// record. Only a refusal whose reason equals `differs` leads to a second check: `identified` reads
-/// the provisioned record once, through [`Evidence::provisioned`] where `<toolchain>/identity.json`
-/// matches a looked-up regular file by device and inode and through [`read_json`] otherwise, and
-/// checks `record` against it.
+/// the provisioned record once, through [`Evidence::provisioned`] where it returns a read and through
+/// [`read_json`] otherwise, and checks `record` against it.
 fn identified(
     lane: &Lane<'_>,
     evidence: &Evidence,

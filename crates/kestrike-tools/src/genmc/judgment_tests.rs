@@ -1746,6 +1746,33 @@ fn a_provisioned_record_at_a_fifo_of_the_evidence_shares_its_one_read() {
 }
 
 #[test]
+fn two_names_of_one_fifo_are_each_read_on_their_own() {
+    let scratch = Scratch::new("genmc-judgment-fifo-names");
+    let evidence = private_directory(&scratch, "evidence");
+    fifo_at(&evidence.join("genmc-a.exit"));
+    fs::hard_link(evidence.join("genmc-a.exit"), evidence.join("genmc-b.exit"))
+        .expect("the hard link is made");
+    let found = Evidence::new(evidence.as_os_str()).expect("the evidence lists");
+    let mut read = Vec::new();
+    for (name, bytes) in [("genmc-a.exit", "0\n"), ("genmc-b.exit", "42\n")] {
+        let writer = Fed::new(&evidence.join(name), bytes.as_bytes().to_vec());
+        read.push(found.strict(name));
+        writer.ended();
+    }
+    let read: Vec<String> = read
+        .into_iter()
+        .map(|read| read.expect("the FIFO reads"))
+        .collect();
+    assert_eq!(read, ["0\n", "42\n"]);
+    for name in ["genmc-a.exit", "genmc-b.exit"] {
+        assert!(
+            !found.is_file(name).expect("the entry is looked up"),
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn a_listing_refused_permission_gives_no_names_and_another_failure_its_error() {
     let scratch = Scratch::new("genmc-judgment-listing");
     let listable = private_directory(&scratch, "listable");
