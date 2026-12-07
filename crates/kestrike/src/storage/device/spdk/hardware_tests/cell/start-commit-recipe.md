@@ -146,7 +146,10 @@ included, so the later block needs nothing of the first block's shell. Its subsh
 the shell it is pasted into with their attributes, so each block first unsets `IFS` and every name that it
 assigns or exports outside a command's prefix, first as a name reference and then as a variable: a
 lower-case, upper-case or integer attribute or a name reference that the caller's shell declared on one of
-them changes no value the block stores, and a read-only one ends the block at that line. A
+them changes no value the block stores, and a read-only one ends the block at that line. With them it removes
+a name reference, and no ordinary variable, from `GIT_NO_REPLACE_OBJECTS`, `KESTRIKE_MEASURE_INSTALL_RUN` and
+the five names it sets as a command's prefix: an assignment or an export through a name reference sets the
+variable it refers to, and the command gets no variable of the name the block wrote. A
 block that ends at a failed command while a staged file of its own stands in `$kind` removes that file as
 it ends.
 
@@ -157,7 +160,8 @@ set -- IFS name exported names start head cell measure volume parent overlay pro
   listed whole lane held release measured copy kept pair staged paired earlier summed counted digest binder \
   second sums counts CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR CARGO_RESOLVER_LOCKFILE_PATH CARGO_TERM_COLOR \
   CARGO_TERM_QUIET CARGO_TERM_VERBOSE
-unset -n "$@"
+unset -n "$@" GIT_NO_REPLACE_OBJECTS KESTRIKE_MEASURE_INSTALL_RUN CARGO_PROFILE_DEV_OPT_LEVEL \
+  CARGO_PROFILE_DEV_DEBUG CARGO_PROFILE_RELEASE_CODEGEN_UNITS LC_ALL ROOT
 unset -v "$@"
 test -z "${KESTRIKE_MEASURE_INSTALL_RUN+set}"
 for name in RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS; do
@@ -431,7 +435,8 @@ set -- IFS name exported names start head cell measure volume parent overlay pro
   listed whole lane held release measured copy kept pair staged paired earlier summed counted digest binder \
   second sums counts CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR CARGO_RESOLVER_LOCKFILE_PATH CARGO_TERM_COLOR \
   CARGO_TERM_QUIET CARGO_TERM_VERBOSE
-unset -n "$@"
+unset -n "$@" GIT_NO_REPLACE_OBJECTS KESTRIKE_MEASURE_INSTALL_RUN CARGO_PROFILE_DEV_OPT_LEVEL \
+  CARGO_PROFILE_DEV_DEBUG CARGO_PROFILE_RELEASE_CODEGEN_UNITS LC_ALL ROOT
 unset -v "$@"
 test -z "${KESTRIKE_MEASURE_INSTALL_RUN+set}"
 for name in RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS; do
@@ -655,8 +660,9 @@ for name in "$pair" "$measure" "$binder"; do
 done
 test -f "$kind/$measure.units" && test ! -L "$kind/$measure.units" || {
   printf '%s does not hold the digest of %s and the count 1\n' "$kind/$measure.units" "$into/$measure" >&2; false; }
-rows="$(head -c 4096 -- "$kind/$pair" && printf x)"
+rows="$(head -c 4096 -- "$kind/$pair" | tr '\0' '\001' && printf x)"
 test "$(printf '%s' "$rows" | wc -c)" -le 4096 || { printf '%s reaches the bound of 4096 bytes\n' "$kind/$pair" >&2; false; }
+case "$rows" in *$'\001'*) printf '%s holds a NUL or a byte of value 1\n' "$kind/$pair" >&2; false ;; esac
 rows="$(printf '%s' "${rows%x}")"
 test "$(sed -e 's/^[0-9a-f]\{64\}  //' <<<"$rows")" = "$measure"$'\n'"$binder"
 cp "$kind/$measure" "$kind/$binder" "$into/" && chmod 0755 "$into/$measure" "$into/$binder" \
@@ -665,7 +671,7 @@ cp "$kind/$measure" "$kind/$binder" "$into/" && chmod 0755 "$into/$measure" "$in
 cmp -s -- "$kind/$measure.units" - <<<"${rows%% *}  codegen-units=1" || {
   rm -f -- "$into/$measure" "$into/$binder"
   printf '%s does not hold the digest of %s and the count 1\n' "$kind/$measure.units" "$into/$measure" >&2; false; }
-printf '%s  codegen-units=1\n' "${rows%% *}"
+printf '%s  codegen-units=1\n' "${rows%% *}" || { rm -f -- "$into/$measure" "$into/$binder"; false; }
 )
 ```
 
@@ -676,8 +682,10 @@ lock, and a publishing block ends while a reader holds it. Two readers do not re
 lock and ahead of its first read it ends, with a message that names the entry, where the pair file or
 either copy in the kind's directory is missing, is no regular file or is a symbolic link, and, with the
 count's message, where the count file is; no copy stands in `$into` then. It reads the pair file once,
-through `head -c 4096`, and ends, with a message, where that read took 4,096 bytes. It ends where the lock
-file is missing, and where the pair file holds anything but two rows, the measure copy's final name and then
+through `head -c 4096`, and ends, with a message, where that read took 4,096 bytes. Ahead of the shell's
+substitution, which drops a NUL, `tr` turns each NUL of the read into a byte of value 1, so the count is the
+read's own, and the block ends, with a message, where the read holds a NUL or a byte of value 1. It ends
+where the lock file is missing, and where the pair file holds anything but two rows, the measure copy's final name and then
 the binder's, each behind a SHA-256 value and two spaces; empty lines behind the second row end nothing
 below that bound. It copies both files into
 `$into` and takes the SHA-256 of each copy there: it ends, with both copies removed, where a copy fails or
@@ -685,7 +693,8 @@ either digest is not the value the pair file names. Behind that check and under 
 count file `$kind/measure-<T>-<H>.units` with one line, the digest the check verified for the measure copy and
 `codegen-units=1`: it ends, with both copies removed and then a message, where the count file's bytes are not
 that line, so a message that cannot be written leaves no copy. A pair beside a count file that a failed
-rename left from another build ends there, and a pair that stands with no count file ends ahead of the copy. On a pass it prints that line, last. It takes `trees`
+rename left from another build ends there, and a pair that stands with no count file ends ahead of the copy. On a pass it prints that line, last, and where that
+print fails it removes both copies and ends. It takes `trees`
 as two object ids, each of 40 or 64 lowercase hexadecimal digits, joined by `-`, and ends with a message,
 ahead of any name it makes from the value, where `trees` has another form. It takes `into` as
 given: a relative value names a directory under the block's working directory, and the block puts `./` ahead

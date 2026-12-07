@@ -994,12 +994,13 @@ const BUILT: &str = "  cargo test --locked -p kestrike --lib --no-run 2>&1 | bui
 const UNITS: &str = "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 ";
 const RUN_TAIL: &str = "  storage::device::spdk::hardware_tests::cell::";
 const MEASURED_TAIL: &str = "  2>&1 | units)\"";
-const CLEARED: [&str; 6] = [
+const CLEARED: [&str; 7] = [
     "set -- IFS name exported names start head cell measure volume parent overlay probe root tree kind seeded closure \\",
     "  listed whole lane held release measured copy kept pair staged paired earlier summed counted digest binder \\",
     "  second sums counts CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR CARGO_RESOLVER_LOCKFILE_PATH CARGO_TERM_COLOR \\",
     "  CARGO_TERM_QUIET CARGO_TERM_VERBOSE",
-    r#"unset -n "$@""#,
+    r#"unset -n "$@" GIT_NO_REPLACE_OBJECTS KESTRIKE_MEASURE_INSTALL_RUN CARGO_PROFILE_DEV_OPT_LEVEL \"#,
+    "  CARGO_PROFILE_DEV_DEBUG CARGO_PROFILE_RELEASE_CODEGEN_UNITS LC_ALL ROOT",
     r#"unset -v "$@""#,
 ];
 const AMBIENT: &str = "for name in RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS; do";
@@ -1381,7 +1382,7 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
     if !first && (compared.iter()).any(|(line, before)| prior(line) != Some(*before)) {
         return Err("a command stands between a filter and the compare".to_owned());
     }
-    if block.matches(VARIABLE).count() != 2 {
+    if block.matches(VARIABLE).count() != 3 {
         return Err("the variable stands in another place".to_owned());
     }
     if block.matches("grep -v").count() != 2 * usize::from(!first) {
@@ -1559,7 +1560,22 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         ),
         ("cargo test -v --locked", "cargo test --locked", key),
         (AMBIENT, "for name in RUSTFLAGS; do", key),
-        ("unset -n \"$@\"\n", "", key),
+        ("unset -n \"$@\" GIT_NO_REPLACE_OBJECTS ", "unset -n ", key),
+        (
+            "unset -n \"$@\" GIT_NO_REPLACE_OBJECTS ",
+            "unset -n \"$@\" ",
+            key,
+        ),
+        (
+            "unset -n \"$@\" GIT_NO_REPLACE_OBJECTS ",
+            "unset \"$@\" GIT_NO_REPLACE_OBJECTS ",
+            key,
+        ),
+        (
+            " CARGO_PROFILE_RELEASE_CODEGEN_UNITS LC_ALL ROOT\n",
+            " LC_ALL ROOT\n",
+            key,
+        ),
         ("unset -v \"$@\"\n", "", key),
         ("unset -v \"$@\"\n", "unset \"$@\"\n", key),
         ("set -- IFS name exported names ", "set -- IFS names ", key),
@@ -2061,8 +2077,9 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         "done",
         r#"test -f "$kind/$measure.units" && test ! -L "$kind/$measure.units" || {"#,
         r#"  printf '%s does not hold the digest of %s and the count 1\n' "$kind/$measure.units" "$into/$measure" >&2; false; }"#,
-        r#"rows="$(head -c 4096 -- "$kind/$pair" && printf x)""#,
+        r#"rows="$(head -c 4096 -- "$kind/$pair" | tr '\0' '\001' && printf x)""#,
         r#"test "$(printf '%s' "$rows" | wc -c)" -le 4096 || { printf '%s reaches the bound of 4096 bytes\n' "$kind/$pair" >&2; false; }"#,
+        r#"case "$rows" in *$'\001'*) printf '%s holds a NUL or a byte of value 1\n' "$kind/$pair" >&2; false ;; esac"#,
         r#"rows="$(printf '%s' "${rows%x}")""#,
         "test \"$(sed -e 's/^[0-9a-f]\\{64\\}  //' <<<\"$rows\")\" = \"$measure\"$'\\n'\"$binder\"",
         "cp \"$kind/$measure\" \"$kind/$binder\" \"$into/\" && chmod 0755 \"$into/$measure\" \"$into/$binder\" \\",
@@ -2071,7 +2088,7 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         r#"cmp -s -- "$kind/$measure.units" - <<<"${rows%% *}  codegen-units=1" || {"#,
         r#"  rm -f -- "$into/$measure" "$into/$binder""#,
         r#"  printf '%s does not hold the digest of %s and the count 1\n' "$kind/$measure.units" "$into/$measure" >&2; false; }"#,
-        r#"printf '%s  codegen-units=1\n' "${rows%% *}""#,
+        r#"printf '%s  codegen-units=1\n' "${rows%% *}" || { rm -f -- "$into/$measure" "$into/$binder"; false; }"#,
         ")",
     ];
     assert_eq!(read, wanted);
@@ -2479,6 +2496,25 @@ fn each_block_counts_the_measure_build_s_codegen_units_and_refuses_ambient_flags
                 let found = ran(dir, &inherited, &[(planted, os("1"))]);
                 assert_eq!(found, refused, "{held}, {planted}, the first block: {own}");
             }
+        }
+        for prefix in [
+            "KESTRIKE_MEASURE_INSTALL_RUN",
+            "CARGO_PROFILE_DEV_OPT_LEVEL",
+            "CARGO_PROFILE_DEV_DEBUG",
+            "CARGO_PROFILE_RELEASE_CODEGEN_UNITS",
+            "LC_ALL",
+            "ROOT",
+        ] {
+            let given = format!("{prefix}=word env | grep -x '{prefix}=word'\n");
+            let started = script.replacen("echo passed\n", &given, 1);
+            assert_ne!(started, script, "{prefix}");
+            let inherited = format!("declare -n {prefix}=other\n{started}");
+            let reached = (Some(0), format!("{prefix}=word\n"));
+            assert_eq!(
+                ran(dir, &inherited, &[]),
+                reached,
+                "a name reference on {prefix}, the first block: {own}"
+            );
         }
         for held in [
             "readonly name",
@@ -3091,20 +3127,44 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         trees!(),
         ".sha256 reaches the bound of 4096 bytes\n"
     );
-    for (row, size, admitted) in [
-        ("a pair file one byte under the bound", 4095, true),
-        ("a pair file at the bound", 4096, false),
+    let zeroed = concat!(
+        "pair-",
+        trees!(),
+        ".sha256 holds a NUL or a byte of value 1\n"
+    );
+    for (row, size, filler, told) in [
+        ("a pair file one byte under the bound", 4095, "\n", None),
+        ("a pair file at the bound", 4096, "\n", Some(reached)),
+        (
+            "a pair file at the bound that holds one NUL",
+            4096,
+            "\0",
+            Some(reached),
+        ),
+        (
+            "a pair file one byte under the bound that holds one NUL",
+            4095,
+            "\0",
+            Some(zeroed),
+        ),
+        (
+            "a pair file under the bound with a byte of value 1 behind its rows",
+            400,
+            "\u{1}",
+            Some(zeroed),
+        ),
     ] {
-        let padded = format!("{rows}{}", "\n".repeat(size - rows.len()));
+        let padded = format!("{rows}{filler}{}", "\n".repeat(size - rows.len() - 1));
+        assert_eq!(padded.len(), size, "{row}");
         std::fs::write(kind.join(PAIR), padded).unwrap();
         let (code, taken_files, output) = bounded(row);
-        let wanted = match admitted {
-            true => (Some(0), taken("twelfth"), false),
-            false => (Some(1), Vec::new(), true),
+        let wanted = match told {
+            None => (Some(0), taken("twelfth"), true),
+            Some(_) => (Some(1), Vec::new(), true),
         };
-        let found = (code, taken_files, output.contains(reached));
-        assert_eq!(found, wanted, "{row}: {output}");
-        assert_eq!(quiet(&output), !admitted, "{row}: {output}");
+        let named = told.is_none_or(|told| output.contains(told));
+        assert_eq!((code, taken_files, named), wanted, "{row}: {output}");
+        assert_eq!(quiet(&output), told.is_some(), "{row}: {output}");
     }
     std::fs::write(kind.join(PAIR), &rows).unwrap();
     std::fs::write(&count_file, count_line("tenth")).unwrap();
@@ -3136,6 +3196,36 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     std::fs::write(&count_file, &own).unwrap();
     let (code, taken_files, output) = read();
     assert_eq!((code, taken_files), (Some(0), taken("twelfth")), "{output}");
+    let checked = "sha256sum() { command sha256sum \"$@\" >&2; }\n";
+    for (row, target, code, left) in [
+        (
+            "the last print on a full device",
+            "/dev/full",
+            Some(1),
+            Vec::new(),
+        ),
+        (
+            "the last print on the null device",
+            "/dev/null",
+            Some(0),
+            taken("twelfth"),
+        ),
+    ] {
+        let _ = std::fs::remove_dir_all(&into);
+        std::fs::create_dir(&into).unwrap();
+        let text = [checked, reader(), "\n"].concat();
+        let set = [
+            ("kind", kind.as_os_str()),
+            ("trees", os(TREES)),
+            ("into", into.as_os_str()),
+            ("READER", os(&text)),
+        ];
+        let script = format!("bash -c \"$READER\" > {target}\n");
+        let (ended, output) = ran(&renames, &script, &set);
+        assert_eq!((ended, held_by(&into)), (code, left), "{row}: {output}");
+        let verified = output.contains(concat!("measure-", trees!(), ": OK"));
+        assert!(verified && quiet(&output), "{row}: {output}");
+    }
     std::fs::write(into.join(MEASURE), "the reader's own\n").unwrap();
     let set = [
         ("kind", kind.as_os_str()),
@@ -3618,6 +3708,13 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     }
 
     for (form, script) in &scripts {
+        let referred = format!("declare -n GIT_NO_REPLACE_OBJECTS=other\n{script}");
+        let (ended, output) = ran(&repo, &referred, &[]);
+        assert_eq!(
+            (ended, output.as_str()),
+            (Some(0), "real\n"),
+            "{form}, a name reference on GIT_NO_REPLACE_OBJECTS"
+        );
         let split = format!("IFS=$'_\\n'\n{script}");
         let set = [
             ("GIT_DIR", git_dir.as_os_str()),
