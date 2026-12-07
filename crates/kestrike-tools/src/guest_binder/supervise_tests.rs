@@ -622,6 +622,30 @@ fn write_error(dir: &Path, args: &Args, sup: &Supervision<'_>, settings: &mut Se
 }
 
 #[test]
+fn the_drain_result_is_available_as_soon_as_the_line_channel_closes() {
+    use std::io::Write;
+    let (input, mut output) = io::pipe().unwrap();
+    output.write_all(b"error\n").unwrap();
+    drop(output);
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+    let reader = (NORMAL.reader)(input.into(), file.into(), 200).unwrap();
+    assert_eq!(
+        reader.lines.recv_timeout(Duration::from_secs(5)),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    );
+    let (cut, result, log) = reader
+        .end
+        .try_recv()
+        .expect("the terminal result precedes EOF");
+    assert!(!cut);
+    assert_eq!(result.unwrap_err().raw_os_error(), Some(libc::ENOSPC));
+    crate::fixtures::close(Arc::into_inner(log).unwrap()).unwrap();
+}
+
+#[test]
 fn terminal_reader_results_take_precedence_only_over_normal_loop_outcomes() {
     for mode in ["pass", "full", "lost"] {
         launch("terminal", mode);

@@ -37,7 +37,7 @@ pub struct Supervision<'a> {
 
 pub(super) struct Reader {
     pub(super) lines: Receiver<String>,
-    pub(super) end: Receiver<(bool, io::Result<()>)>,
+    pub(super) end: Receiver<(bool, io::Result<()>, Arc<File>)>,
 }
 
 pub(super) struct Settings {
@@ -104,8 +104,8 @@ fn read_console(input: Arc<PipeReader>, log: Arc<File>, limit: usize) -> io::Res
                 following = send.send(part.trim_end_matches('\n').to_owned()).is_ok();
             }
         });
-        drop(log);
-        let _ = done.send(result);
+        let (cut, read) = result;
+        let _ = done.send((cut, read, log));
         drop(send);
     })?;
     Ok(Reader { lines, end })
@@ -268,29 +268,33 @@ impl Supervision<'_> {
         record.qemu_pid = Some(child.id());
         let pipe = Arc::new(pipe);
         let log = Arc::new(log);
-        let (outcome, end) = match (settings.reader)(pipe.clone(), log.clone(), settings.limit) {
-            Err(error) => (
-                Err(Stop::rejected(format!(
-                    "the host refused the console reader: {error}"
-                ))),
-                None,
-            ),
-            Ok(Reader { lines, end }) => {
-                let code = self.follow(&lines, began, record);
-                drop(lines);
-                let outcome = match code {
-                    Some(code) => Ok(Some(code)),
-                    None => self.closed(child.id(), settings).map(|()| None),
-                };
-                (outcome, Some(end))
-            }
-        };
+        let (outcome, end, mut completed_log) =
+            match (settings.reader)(pipe.clone(), log.clone(), settings.limit) {
+                Err(error) => (
+                    Err(Stop::rejected(format!(
+                        "the host refused the console reader: {error}"
+                    ))),
+                    None,
+                    Some(log),
+                ),
+                Ok(Reader { lines, end }) => {
+                    drop(log);
+                    let code = self.follow(&lines, began, record);
+                    drop(lines);
+                    let outcome = match code {
+                        Some(code) => Ok(Some(code)),
+                        None => self.closed(child.id(), settings).map(|()| None),
+                    };
+                    (outcome, Some(end), None)
+                }
+            };
         let stop = stopped(&mut child, settings, record);
         drop(pipe);
         let mut delivery = Ok(());
         if let Some(end) = end {
             match end.recv_timeout(READER_WAIT) {
-                Ok((cut, result)) => {
+                Ok((cut, result, log)) => {
+                    completed_log = Some(log);
                     record.console_truncated = cut;
                     record.console_error = result.err().map(|error| error.to_string());
                 }
@@ -305,7 +309,9 @@ impl Supervision<'_> {
             unreachable!("rounding a float gives a float")
         };
         record.seconds = Some(seconds);
-        let close = Arc::try_unwrap(log).map_or(Ok(()), crate::fixtures::close);
+        let close = completed_log
+            .and_then(Arc::into_inner)
+            .map_or(Ok(()), crate::fixtures::close);
         stop?;
         self.finish(close, outcome, delivery, record)
     }
