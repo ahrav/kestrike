@@ -207,3 +207,37 @@ fn a_blob_git_does_not_read_and_a_git_child_that_fails_are_refused() {
         );
     }
 }
+
+/// The read of a changed path outside the `.py` files asks Git for that path's blobs in a child
+/// of its own. The base holds no exceptions file, so the first `cat-file` child reads the first
+/// path, and the stand-in answers the second child that the blob both paths share is missing.
+#[test]
+fn a_changed_file_s_blob_git_does_not_give_is_refused_and_each_path_is_read_by_its_own_child() {
+    let repo = Repo::new("rest");
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    let head = repo.commit(&[
+        ("tools/one", "#!/usr/bin/env ruby\n"),
+        ("tools/two", "#!/usr/bin/env ruby\n"),
+    ]);
+    let read = judged(&repo, &base, &head).expect("the range has a verdict");
+    assert_eq!((read.commits, read.faults.len()), (1, 0));
+    let id = repo.git(&["rev-parse", &format!("{head}:tools/one")]);
+    let refusal = Err("git cat-file --batch: a changed entry is no blob Git reads".to_owned());
+    for reply in [format!("{id} missing\n"), format!("{id} tree 0\n\n")] {
+        let environ = stood_in(&repo, "cat-file", reply.as_bytes(), "", 0);
+        assert_eq!(read_in(&environ, &base, &head), refusal, "{reply:?}");
+        let environ = stood_in_behind(&repo, "cat-file", reply.as_bytes(), "", 0, true);
+        assert_eq!(
+            read_in(&environ, &base, &head),
+            refusal,
+            "the second path's blob is asked of a second child: {reply:?}"
+        );
+    }
+    let blob = format!("{id} blob 20\n#!/usr/bin/env ruby\n\n");
+    let environ = stood_in(&repo, "cat-file", blob.as_bytes(), "", 0);
+    assert_eq!(
+        read_in(&environ, &base, &head).map(|read| read.faults.len()),
+        Ok(0),
+        "a reply of one blob answers each child, which asks for one path's blob"
+    );
+}

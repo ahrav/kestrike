@@ -329,51 +329,51 @@ fn an_exceptions_file_of_another_form_is_refused() {
         ),
         (
             with("leaves", "\"2027-1-31\""),
-            "entry 0 holds a date of another form than YYYY-MM-DD",
+            "entry 0 holds no day of the calendar as YYYY-MM-DD in its member leaves",
         ),
         (
             with("leaves", "\"31-01-2027\""),
-            "entry 0 holds a date of another form than YYYY-MM-DD",
+            "entry 0 holds no day of the calendar as YYYY-MM-DD in its member leaves",
         ),
         (
             with("leaves", "\"2028-02-30\""),
-            "entry 0 holds a date of another form than YYYY-MM-DD",
+            "entry 0 holds no day of the calendar as YYYY-MM-DD in its member leaves",
         ),
         (
             with("leaves", "\"2027-01-31 \""),
-            "entry 0 holds a date of another form than YYYY-MM-DD",
+            "entry 0 holds no day of the calendar as YYYY-MM-DD in its member leaves",
         ),
         (
             with("leaves", "\"2027-02-29\""),
-            "entry 0 holds a date of another form than YYYY-MM-DD",
+            "entry 0 holds no day of the calendar as YYYY-MM-DD in its member leaves",
         ),
         (
             with("leaves", "\"2027-13-01\""),
-            "entry 0 holds a date of another form than YYYY-MM-DD",
+            "entry 0 holds no day of the calendar as YYYY-MM-DD in its member leaves",
         ),
         (
             with("leaves", "\"2027-00-10\""),
-            "entry 0 holds a date of another form than YYYY-MM-DD",
+            "entry 0 holds no day of the calendar as YYYY-MM-DD in its member leaves",
         ),
         (
             with("leaves", "\"2027-04-31\""),
-            "entry 0 holds a date of another form than YYYY-MM-DD",
+            "entry 0 holds no day of the calendar as YYYY-MM-DD in its member leaves",
         ),
         (
             with("leaves", "\"2027-01-00\""),
-            "entry 0 holds a date of another form than YYYY-MM-DD",
+            "entry 0 holds no day of the calendar as YYYY-MM-DD in its member leaves",
         ),
         (
             with("leaves", "\"2100-02-29\""),
-            "entry 0 holds a date of another form than YYYY-MM-DD",
+            "entry 0 holds no day of the calendar as YYYY-MM-DD in its member leaves",
         ),
         (
             with("leaves", "\"2027/01/31\""),
-            "entry 0 holds a date of another form than YYYY-MM-DD",
+            "entry 0 holds no day of the calendar as YYYY-MM-DD in its member leaves",
         ),
         (
             with("leaves", "\"20270131--\""),
-            "entry 0 holds a date of another form than YYYY-MM-DD",
+            "entry 0 holds no day of the calendar as YYYY-MM-DD in its member leaves",
         ),
         (twice, "entry 1 names the path of an earlier entry"),
     ] {
@@ -386,11 +386,47 @@ fn an_exceptions_file_of_another_form_is_refused() {
     );
 }
 
+/// `cited` counts the entries of the decisions' text `decisions` whose bold heading opens with
+/// `decision` and goes on with a character that is no letter and no digit.
+fn cited(decisions: &str, decision: &str) -> usize {
+    let opening = format!("- **{decision}");
+    let ends = |line: &&str| {
+        let next = line.strip_prefix(opening.as_str());
+        next.is_some_and(|rest| !rest.starts_with(char::is_alphanumeric))
+    };
+    decisions.lines().filter(ends).count()
+}
+
+#[test]
+fn a_decision_cites_the_one_entry_whose_heading_it_opens() {
+    let decisions = "# Decisions\n\n- **2026-12-07. No change adds a Python file: the case \
+                     holds.** Reason.\n- **2026-12-07. No change adds a shell file.** Reason.\n\
+                     text 2026-12-07. No change adds a Python file\n";
+    for (decision, count) in [
+        ("2026-12-07. No change adds a Python file", 1),
+        (
+            "2026-12-07. No change adds a Python file: the case holds.",
+            1,
+        ),
+        ("2026-12-07. No change adds a shell file", 1),
+        ("2026-12-07.", 2),
+        ("2026-12-07. No change adds a", 2),
+        ("2026-12-07. No change adds a Py", 0),
+        ("2026-12-07. No change adds a Python files", 0),
+        ("No change adds a Python file", 0),
+    ] {
+        assert_eq!(cited(decisions, decision), count, "{decision:?}");
+    }
+}
+
 #[test]
 fn the_checkout_s_exceptions_file_is_one_the_tool_reads_and_names_entries_of_the_decisions() {
     use kestrike_tools::json::{Value, parse};
     let top = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let held = std::fs::read(top.join(EXCEPTIONS)).expect("the exceptions file is read");
+    let file = top.join(EXCEPTIONS);
+    let kind = std::fs::symlink_metadata(&file).expect("the exceptions file stands");
+    assert!(kind.is_file(), "the exceptions file is a regular file");
+    let held = std::fs::read(file).expect("the exceptions file is read");
     assert_eq!(
         named(&held).map(|_| ()),
         Ok(()),
@@ -409,10 +445,116 @@ fn the_checkout_s_exceptions_file_is_one_the_tool_reads_and_names_entries_of_the
         let Some(Value::String(decision)) = members.get("decision") else {
             panic!("the tool read each decision as a text");
         };
-        let heading = format!("\n- **{decision}");
-        assert!(
-            decisions.contains(&heading),
-            "{heading:?} opens no entry of docs/DECISIONS.md"
+        let decision = decision
+            .to_str()
+            .expect("the tool read the decision as UTF-8");
+        assert_eq!(
+            cited(&decisions, decision),
+            1,
+            "{decision:?} opens exactly one entry of docs/DECISIONS.md"
         );
     }
+}
+
+/// The step's text in `.github/workflows/agent-checks.yml`: its range on a pull request is the
+/// test merge against its first parent, and on a push the commits behind the commit before it.
+const RISE_STEP: &str = "      - name: Python rise\n        if: github.event_name == \
+                         'pull_request' || github.event_name == 'push'\n        env:\n          \
+                         RISE_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || \
+                         github.event.before }}\n          RUSTUP_TOOLCHAIN: ${{ env.STABLE \
+                         }}\n        run: bash scripts/tool.sh python-rise --base \
+                         \"$RISE_BASE\"\n";
+
+#[test]
+fn the_workflow_runs_the_tool_once_in_the_job_whose_checkout_holds_the_history() {
+    let top = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let workflow = std::fs::read_to_string(top.join(".github/workflows/agent-checks.yml"))
+        .expect("the workflow is read");
+    assert_eq!(workflow.matches("python-rise").count(), 1);
+    let (ahead, behind) = workflow
+        .split_once(RISE_STEP)
+        .expect("the workflow holds the step's text");
+    let job = ahead
+        .rsplit_once("\n  comment-policy:\n")
+        .expect("the step stands behind the opening of the job comment-policy")
+        .1;
+    assert!(
+        !job.lines()
+            .any(|line| line.starts_with("  ") && !line.starts_with("   ")),
+        "no other job opens between the job's opening and the step"
+    );
+    assert!(
+        job.contains("\n          fetch-depth: 0\n"),
+        "the job's checkout fetches the history that HEAD^1 and the commit before a push need"
+    );
+    assert!(
+        behind.starts_with("\n  lane-script:\n"),
+        "the step is the job's last: {:?}",
+        &behind[..behind.len().min(40)]
+    );
+}
+
+/// A row file that a commit turns into a link over the same blob holds no count at the commit.
+#[test]
+fn a_row_file_that_becomes_a_link_over_the_same_blob_fails_as_uncounted() {
+    const FILE: &str = "scripts/a.py";
+    let repo = Repo::new("row-link");
+    let base = repo.commit(&[(FILE, "one\n"), (row(FILE).as_str(), "1\n")]);
+    let count = repo.blob(b"1\n");
+    repo.stage("120000", &count, row(FILE).as_bytes());
+    let head = repo.commit(&[] as &[(&str, &str)]);
+    assert_eq!(
+        faults(&repo, &base, &head),
+        [format!(
+            "{head} {}: no count shows that the commit leaves the row file's count unraised{}",
+            row(FILE),
+            unnamed(FILE)
+        )]
+    );
+}
+
+/// A link at the exceptions file's path fails in the commit that stages it, and a base that
+/// holds it is refused by its mode, whatever the link's target holds.
+#[test]
+fn an_exceptions_file_that_is_a_link_fails_at_its_commit_and_is_refused_as_a_base() {
+    let repo = Repo::new("exceptions-link");
+    let base = repo.commit(&[("verification/list.json", excepting(&[NEW]))]);
+    let target = repo.blob(b"list.json");
+    repo.stage("120000", &target, EXCEPTIONS.as_bytes());
+    let linked = repo.commit(&[] as &[(&str, &str)]);
+    assert_eq!(
+        faults(&repo, &base, &linked),
+        [format!(
+            "{linked} {EXCEPTIONS}: the commit leaves the exceptions file as no regular file"
+        )]
+    );
+    let head = repo.commit(&rowed());
+    assert_eq!(
+        judged(&repo, &linked, &head).map(|read| read.commits),
+        Err(format!(
+            "{EXCEPTIONS} at the base {linked} is no regular file"
+        ))
+    );
+    let json = repo.blob(b"[]\n");
+    repo.stage("120000", &json, EXCEPTIONS.as_bytes());
+    let valid = repo.commit(&[] as &[(&str, &str)]);
+    let after = repo.commit(&[("notes.txt", "x\n")]);
+    assert_eq!(
+        judged(&repo, &valid, &after).map(|read| read.commits),
+        Err(format!(
+            "{EXCEPTIONS} at the base {valid} is no regular file"
+        )),
+        "a link whose stored target reads as a list is no exceptions file"
+    );
+    repo.git(&["rm", "-q", "--cached", "--", EXCEPTIONS]);
+    repo.commit(&[("verification/python-exceptions.json/inner", "[]\n")]);
+    let tree = repo.git(&["rev-parse", "HEAD"]);
+    let last = repo.commit(&[("notes.txt", "y\n")]);
+    assert_eq!(
+        judged(&repo, &tree, &last).map(|read| read.commits),
+        Err(format!(
+            "{EXCEPTIONS} at the base {tree} is no regular file"
+        )),
+        "a directory at the path"
+    );
 }

@@ -117,6 +117,39 @@ fn a_file_s_kind_is_read_from_its_path_and_its_first_line() {
         ("tools/run", "#!/usr/bin/env python3\n", python),
         ("tools/run", "#!/usr/bin/env python\n", python),
         ("tools/run", "#!/usr/bin/env -S python3.12 -u\n", python),
+        (
+            "tools/run",
+            "#!/usr/bin/env -S -u PYTHONPATH python3\n",
+            python,
+        ),
+        (
+            "tools/run",
+            "#!/usr/bin/env -u PYTHONPATH python3\n",
+            python,
+        ),
+        ("tools/run", "#!/usr/bin/env -C /tmp python3\n", python),
+        (
+            "tools/run",
+            "#!/usr/bin/env --unset PYTHONPATH python3\n",
+            python,
+        ),
+        ("tools/run", "#!/usr/bin/env --chdir /tmp python3\n", python),
+        ("tools/run", "#!/usr/bin/env -P /usr/bin python3\n", python),
+        (
+            "tools/run",
+            "#!/usr/bin/env -uPYTHONPATH --unset=HOME python3\n",
+            python,
+        ),
+        ("tools/run", "#!/usr/bin/env -Spython3 -u\n", python),
+        ("tools/run", "#!/usr/bin/env -S/usr/bin/python3\n", python),
+        ("tools/run", "#!/usr/bin/env -S -C /tmp bash\n", shell),
+        ("tools/run", "#!/usr/bin/env -u ENV sh\n", shell),
+        ("tools/run", "#!/usr/bin/env --chdir /tmp dash\n", shell),
+        ("tools/run", "#!/usr/bin/env -Sbash -e\n", shell),
+        ("tools/run", "#!/usr/bin/env -u python3 ruby\n", none),
+        ("tools/run", "#!/usr/bin/env -C sh perl\n", none),
+        ("tools/run", "#!/usr/bin/env -u\n", none),
+        ("tools/run", "#!/usr/bin/env -S\n", none),
         ("tools/run", "#!/opt/python3/bin/python3.12", python),
         (
             "tools/run",
@@ -329,5 +362,43 @@ fn a_new_shell_file_fails_and_a_shell_file_of_the_first_parent_changes_freely() 
         ],
         "a link under a shell name, a file that gains a shell's first line and a renamed shell \
          file are new shell files"
+    );
+}
+
+/// Git reports a link that becomes a regular file over the same blob as a type change with
+/// equal object ids. The link is read by its path and the regular file by its bytes.
+#[test]
+fn a_link_that_becomes_a_regular_file_over_the_same_blob_is_judged() {
+    let repo = Repo::new("retyped");
+    let python = repo.blob(b"#!/usr/bin/env python3\nprint(1)\n");
+    let shell = repo.blob(b"#!/bin/sh\npython3 a.py\n");
+    let plain = repo.blob(b"echo one\n");
+    repo.stage("120000", &python, b"tools/py");
+    repo.stage("120000", &python, b"tools/named");
+    repo.stage("120000", &shell, b"tools/sh");
+    repo.stage("100644", &plain, b"tools/plain");
+    let base = repo.commit(&[(EXCEPTIONS, excepting(&["tools/named"]))]);
+    repo.stage("100755", &python, b"tools/py");
+    repo.stage("100755", &python, b"tools/named");
+    repo.stage("100644", &shell, b"tools/sh");
+    repo.stage("100755", &plain, b"tools/plain");
+    let head = repo.commit(&[] as &[(&str, &str)]);
+    assert_eq!(
+        repo.git(&["diff-tree", "-r", "--name-status", &base, &head]),
+        "T\ttools/named\nM\ttools/plain\nT\ttools/py\nT\ttools/sh",
+        "Git lists each path, three as a change of type"
+    );
+    assert_eq!(
+        faults(&repo, &base, &head),
+        [
+            format!("{head} tools/named: {NAMES_PYTHON}"),
+            format!("{head} tools/py: {NAMES_PYTHON}"),
+            format!(
+                "{head} tools/sh: the commit adds a shell file{}",
+                unnamed("tools/sh")
+            ),
+            format!("{head} tools/sh: {}{}", rise(0, 1), unnamed("tools/sh")),
+        ],
+        "the file whose mode alone changes between two regular modes holds no fault"
     );
 }

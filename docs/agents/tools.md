@@ -351,9 +351,9 @@ Beside the case, the tool `python-rise` fails a range of commits in which a comm
 adds more lines to one than it removes, adds a row file or raises a row file's count, unless
 `verification/python-exceptions.json` names the Python file in the tree of the range's base and, for the
 Python file's rise, the commit sets the row file to the file's count.
-The hosted job `comment-policy` of `.github/workflows/agent-checks.yml` runs it on every pull request and
-on every push to `main`. [The Python rise check](#the-python-rise-check)
-states its rule.
+The hosted job `comment-policy` of `.github/workflows/agent-checks.yml` runs it on a pull request of this
+repository and on a push to `main`. [The Python rise check](#the-python-rise-check)
+states its rule and the two kinds of change that get no run.
 `scripts/hit-gate.py` and its
 self-test stay, cut to the items that standing scripts load, until those scripts are ported; the rows
 of its removed rules leave with the cut, and the rows of the staying items stay until the file leaves.
@@ -835,15 +835,18 @@ entry of `docs/DECISIONS.md` that rules it; `issue`, the issue that tracks the f
 `leaves`, the date by which the file leaves, as `YYYY-MM-DD`. The tool reads the file from the tree of
 `BASE` and from no other commit, so a change of the file inside the range grants nothing in that range:
 an entry lands on `main` in an earlier pull request than the change that uses it. A base whose tree
-holds no blob at that path names no path. A file there of another form is refused with exit 2: bytes
+holds no entry at that path names no path. An entry there that is no regular file, as a link or a
+directory is, is refused with exit 2, and a commit of the range that leaves the path as such an entry
+fails, whatever the exceptions name. A file there of another form is refused with exit 2: bytes
 that are no UTF-8 or no JSON, an object that repeats a key, a document that is no array, an entry that
 is no object, that lacks a member, holds another one, or holds one that is no text or a blank text, a
 `path` with an empty, `.` or `..` component, a `path` that an earlier entry names, and a `leaves` of
-another form or of a day the calendar lacks. The tool compares no date with the day of its run, and an
+another form or of a day the Gregorian calendar lacks. The tool compares no date with the day of its run, and an
 entry may name a path that no commit holds yet. The case
 `python_rise::exceptions::the_checkout_s_exceptions_file_is_one_the_tool_reads_and_names_entries_of_the_decisions`
-holds the checkout's file to that form and each `decision` to the opening words of an entry of
-`docs/DECISIONS.md`. A commit that adds or changes an entry
+holds the checkout's file to a regular file of that form, and each `decision` to the opening words of
+exactly one entry of `docs/DECISIONS.md`, ended ahead of a character that is no letter and no digit. A
+match says which entry is cited; whether that entry grants the exception is the reviewer's to read. A commit that adds or changes an entry
 passes the tool, and [the review policy](../../REVIEW.md#tests-and-evidence) has the reviewer report it.
 
 ### Python files and their row files
@@ -880,11 +883,17 @@ count unraised. A commit that lowers the count, keeps it or deletes the row file
 
 ### Shell files and lines that start Python
 
-The tool reads each other path whose bytes a commit sets, the blob at the commit and the blob at the
-first parent, each where the entry is a regular file. A first line starts a program where it opens
+The tool reads each other path whose blob a commit changes, or whose entry the commit turns from a
+regular file into a link or a gitlink or back: the blob at the commit and the blob at the first
+parent, each where the entry is a regular file, and an entry that is none by its path alone. It asks
+Git for one path's blobs at a time and holds them whole, so its memory follows the largest changed
+file and its count of Git children the count of changed paths. A change of a regular file's mode
+alone is not read. A first line starts a program where it opens
 with `#!` and a word follows that does not open with `[`, so the first line `#![...]` of a Rust file
-starts none. The program's name is the last component of that word, and behind `env` the last
-component of the next word that does not open with `-` and holds no `=`.
+starts none. The program's name is the last component of that word. Behind `env` it is the last
+component of the first later word that is no option, no operand of `-u`, `-C`, `-P`, `--unset` or
+`--chdir`, which each take the next word, and no assignment, a word that holds `=`; a text joined to
+`-S`, as in `-Spython3`, is the program. The tool reads no other syntax of `env`, and no quoting.
 
 - **A new shell file.** A shell file is a path whose name ends in `.sh`, or a regular file whose first
   line starts `sh`, `bash`, `dash`, `ash`, `zsh`, `ksh`, `mksh`, `csh`, `tcsh` or `fish`. A commit fails
@@ -932,7 +941,12 @@ row files' place, their form and the line count once, and the case reads the che
 The job `comment-policy` of `.github/workflows/agent-checks.yml` runs the tool in its step
 `Python rise`: on a pull request with `HEAD^1` as the base, the first parent of the test merge, so the
 range is that one merge and holds the pull request's net change; on a push to `main` with the commit
-before the push as the base, so each commit the push adds to the first-parent line is judged.
+before the push as the base, so each commit the push adds to the first-parent line is judged. Two
+kinds of change get no run of the step: a pull request from a fork, which the job's condition leaves
+out, and a push to `main` whose run GitHub replaces while it waits behind a running one of the
+workflow's concurrency group, since the run of the later push starts at its own base. A pull request
+that lands through the merge rule was judged as its test merge. The tool's lines reach the job's log
+as the tool writes them, with no suspension of the runner's workflow commands around them.
 
 ## The readiness word tables
 

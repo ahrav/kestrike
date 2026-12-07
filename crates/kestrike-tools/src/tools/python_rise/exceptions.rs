@@ -82,7 +82,7 @@ pub fn named(held: &[u8]) -> Result<BTreeSet<Vec<u8>>, String> {
             return refused("names no path from the top of the tree");
         }
         if !date(leaves) {
-            return refused("holds a date of another form than YYYY-MM-DD");
+            return refused("holds no day of the calendar as YYYY-MM-DD in its member leaves");
         }
         if !paths.insert(path.as_bytes().to_vec()) {
             return refused("names the path of an earlier entry");

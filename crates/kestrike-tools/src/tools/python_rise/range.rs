@@ -331,15 +331,28 @@ fn row(
     })
 }
 
-/// `excepted` returns the paths that [`EXCEPTIONS`] names in the tree of the commit `base`, and no
-/// path where that tree holds no blob there.
+/// `excepted` returns the paths that [`EXCEPTIONS`] names in the tree of the commit `base`. When
+/// `base` lacks [`EXCEPTIONS`], `excepted` returns an empty set. `excepted` returns
+/// `Refusal::Input` if the [`EXCEPTIONS`] entry has a Git mode other than `100644` or `100755`.
 fn excepted(environ: &Environ, base: &str) -> Result<BTreeSet<Vec<u8>>, Refusal> {
-    let blob = blob_bytes(environ, &[format!("{base}:{EXCEPTIONS}")])?;
-    let Some(held) = blob.into_iter().next().flatten() else {
+    let refused =
+        |reason: &str| Refusal::Input(format!("{EXCEPTIONS} at the base {base} {reason}"));
+    let args = ["ls-tree", "-z", "--full-tree", base, "--", EXCEPTIONS];
+    let listed = stdout(environ, &args)?;
+    if listed.is_empty() {
         return Ok(BTreeSet::new());
-    };
-    named(&held)
-        .map_err(|reason| Refusal::Input(format!("{EXCEPTIONS} at the base {base} {reason}")))
+    }
+    let entry = listed.strip_suffix(format!("\t{EXCEPTIONS}\0").as_bytes());
+    let entry = entry.and_then(|entry| std::str::from_utf8(entry).ok());
+    let file = entry.and_then(|entry| {
+        let modes = ["100644 blob ", "100755 blob "];
+        modes.iter().find_map(|mode| entry.strip_prefix(mode))
+    });
+    let id = file.filter(|id| is_object_id(id));
+    let id = id.ok_or_else(|| refused("is no regular file"))?;
+    let held = blob_bytes(environ, &[id.to_owned()])?.pop().flatten();
+    let held = held.ok_or_else(|| refused("is a blob Git does not give"))?;
+    named(&held).map_err(|reason| refused(&reason))
 }
 
 /// `unnamed` closes the fault of a path that the base's exceptions do not name.
@@ -348,11 +361,13 @@ fn unnamed(path: &[u8]) -> String {
 }
 
 /// `judged` returns the faults of `commit` against `parent` among the `changed` records, each
-/// with its path. A Python file that `named` holds is judged with its row file, and one that
-/// `named` lacks without it. Of each other path whose bytes the commit sets, `judged` reads the
-/// blob at the commit and the blob at the first parent, each where the entry is a regular file,
-/// and judges the row file of a Python file that `named` lacks by [`raised`] and every file
-/// that is no row file by [`faults`].
+/// with its path. If the initial [`fault`] check of a Python file finds a fault, `judged`
+/// checks the row for a path in `named` and appends `unnamed(path)` for an unlisted path. For
+/// each surviving non-Python path whose blob or regular-file status changes, except the row
+/// file of a Python path in `named`, `judged` reads the blob at the commit and the blob at the
+/// first parent, each where the entry is a regular file and one path at a time. `judged`
+/// applies [`raised`] to row files for unlisted Python paths and [`faults`] to the remaining
+/// files under review. `judged` requires a regular file when the commit sets [`EXCEPTIONS`].
 fn judged(
     environ: &Environ,
     named: &BTreeSet<Vec<u8>>,
@@ -389,29 +404,36 @@ fn judged(
         };
         found.extend(text.map(|text| (path.clone(), text)));
     }
-    let rest: Vec<_> = rest
+    let rest = rest
         .into_iter()
-        .filter(|(_, entry)| entry.old != entry.new)
-        .filter(|(path, _)| !rowed(path).is_some_and(|python| named.contains(python)))
-        .collect();
-    let was = |entry: &Entry| entry.was && entry.status != b'A';
-    let mut ids = Vec::new();
-    for (_, entry) in &rest {
-        ids.extend(entry.regular.then(|| entry.new.clone()));
-        ids.extend(was(entry).then(|| entry.old.clone()));
-    }
-    let mut blobs = blob_bytes(environ, &ids)?.into_iter();
-    let mut blob = |held: bool| match held.then(|| blobs.next().flatten()) {
-        Some(None) => Err(Refusal::Input(
-            "git cat-file --batch: a changed entry is no blob Git reads".to_owned(),
-        )),
-        Some(read) => Ok(read),
-        None => Ok(None),
-    };
+        .filter(|(_, entry)| entry.old != entry.new || entry.was != entry.regular)
+        .filter(|(path, _)| !rowed(path).is_some_and(|python| named.contains(python)));
     for (path, entry) in rest {
-        let (held, before) = (blob(entry.regular)?, blob(was(entry))?);
-        let (held, before) = (held.as_deref(), before.as_deref());
+        if path == EXCEPTIONS.as_bytes() && !entry.regular {
+            let text =
+                format!("{EXCEPTIONS}: the commit leaves the exceptions file as no regular file");
+            found.push((path.clone(), text));
+        }
         let added = entry.status == b'A';
+        let ids = [
+            (entry.regular, &entry.new),
+            (entry.was && !added, &entry.old),
+        ];
+        let ids: Vec<String> = ids
+            .iter()
+            .filter(|(held, _)| *held)
+            .map(|(_, id)| (*id).clone())
+            .collect();
+        let mut blobs = blob_bytes(environ, &ids)?.into_iter();
+        let mut blob = |held: bool| match held.then(|| blobs.next().flatten()) {
+            Some(None) => Err(Refusal::Input(
+                "git cat-file --batch: a changed entry is no blob Git reads".to_owned(),
+            )),
+            Some(read) => Ok(read),
+            None => Ok(None),
+        };
+        let (held, before) = (blob(entry.regular)?, blob(entry.was && !added)?);
+        let (held, before) = (held.as_deref(), before.as_deref());
         let (subject, reasons) = match rowed(path) {
             Some(python) => (python, raised(added, held, before).into_iter().collect()),
             None => {

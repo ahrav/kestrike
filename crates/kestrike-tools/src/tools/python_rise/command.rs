@@ -58,16 +58,20 @@ fn help() -> String {
          the commit makes it a shell file, one whose name ends in .sh or whose first line opens\n\
          with #! and names a shell, and where the commit raises its count of lines that start a\n\
          Python interpreter, counted in a file whose name ends in .sh, in a .yml or .yaml file\n\
-         under .github/ and in a file whose first line opens with #!. Such a line is no comment\n\
+         under .github/ and in a file whose first line opens with #! and starts a program. Such\n\
+         a line is no comment line\n\
          and holds python, alone or followed by digits and dots, as a whole word. A path that\n\
          does not end in .py fails under every exception where the commit gives it a first line\n\
-         that opens with #! and names a Python interpreter.\n\n\
+         that opens with #! and names a Python interpreter. A commit that leaves the exceptions\n\
+         file as a link or another entry that is no regular file fails.\n\n\
          Exit 0 with one line on standard output: the base, the head, the count of commits read\n\
          and the count of Python files they add, change or delete. Exit 1 with one line on\n\
-         standard error for each failing file of each commit: the commit, the path, the lines\n\
-         added and removed, and the fault. Exit 2 with one line on standard error where BASE or\n\
-         HEAD names no single commit, where BASE is off the first-parent line of HEAD, where the\n\
-         exceptions file of BASE has another form than the tool reads, where Git fails, and where a reply of Git has another form than the tool reads.\n\n\
+         standard error for each fault of each commit, several where one path holds several:\n\
+         the commit, the path and the fault, with the lines Git counts as added and removed for\n\
+         a Python file whose lines it counts. Exit 2 with one line on standard error where BASE\n\
+         or HEAD names no single commit, where BASE is off the first-parent line of HEAD, where\n\
+         the exceptions file of BASE is no regular file or has another form than the tool\n\
+         reads, where Git fails, and where a reply of Git has another form than the tool reads.\n\n\
          optional arguments:\n  \
          -h, --help   show this help message and exit\n  \
          --base BASE  the commit ahead of the first commit read\n  \
