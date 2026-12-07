@@ -18,13 +18,20 @@ pub(super) fn rows(member: &str) -> Vec<Value> {
 
 static NAMES: LazyLock<Vec<(String, String)>> = LazyLock::new(|| {
     let rows = rows("names");
-    assert_eq!(rows.len(), 2607, "incomplete name recording");
+    assert_eq!(
+        rows.len(),
+        2607,
+        "recorded name count differs from the reviewed count"
+    );
+    let mut seen = BTreeSet::new();
     rows.iter()
         .map(|v| {
             let [family, name] = array(v) else {
                 panic!("expected family and name")
             };
-            (text(family).into(), text(name).into())
+            let name = text(name);
+            assert!(seen.insert(name), "duplicate recorded name {name}");
+            (text(family).into(), name.into())
         })
         .collect()
 });
@@ -36,9 +43,7 @@ fn source() -> std::path::PathBuf {
 #[test]
 fn module_order_and_registered_cases_follow_recorded_names() {
     let mut modules = Vec::new();
-    let mut seen = BTreeSet::new();
-    for (family, name) in &*NAMES {
-        assert!(seen.insert(name), "duplicate recorded name {name}");
+    for (family, _) in &*NAMES {
         let module = if family == "route" { "detect" } else { family };
         modules.push(module);
     }
