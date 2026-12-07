@@ -412,7 +412,8 @@ configured "$tree" "$start"
 cmp Cargo.lock "$kind/start-form.lock"
 sums="$(sha256sum "$kind/start-form.lock" Cargo.lock "$kind/closure.txt")"
 if regular "$copy" "$kept" "$pair"; then
-  (cd "$kind" && sha256sum -c "${pair##*/}") || echo "the earlier pair fails its check" >&2
+  (cd "$kind" && sha256sum -- "${copy##*/}" "${kept##*/}" | cmp -s -- - "${pair##*/}") \
+    && echo "the earlier pair passes its check" >&2 || echo "the earlier pair fails its check" >&2
 fi
 plain "$copy" "$kept" "$pair" "$copy.units"
 summed="$(mktemp "$kind/pair.XXXXXX")"
@@ -636,7 +637,8 @@ configured "$root" "$head"
 regular "$kind/start-form.lock" "$kind/closure.txt"
 sums="$(sha256sum "$kind/start-form.lock" Cargo.lock "$kind/closure.txt")"
 if regular "$copy" "$kept" "$pair"; then
-  (cd "$kind" && sha256sum -c "${pair##*/}") || echo "the earlier pair fails its check" >&2
+  (cd "$kind" && sha256sum -- "${copy##*/}" "${kept##*/}" | cmp -s -- - "${pair##*/}") \
+    && echo "the earlier pair passes its check" >&2 || echo "the earlier pair fails its check" >&2
 fi
 plain "$copy" "$kept" "$pair" "$copy.units"
 summed="$(mktemp "$kind/pair.XXXXXX")"
@@ -987,8 +989,10 @@ as no pair.
   equal the earlier copy's; the count file then stands as the earlier run or this one left it, and the block
   prints the count only after both renames succeed. The block of "Reading a pair" ends at a count file that
   is not the line of its measure copy's digest, so a count file left from another build's bytes passes no
-  reader. Where the two final names and the pair file stand at a block's tail, the block runs `sha256sum -c`
-  on it, prints what it finds and goes on, since its renames replace the pair.
+  reader. Where the two final names and the pair file stand at a block's tail, the block takes the SHA-256
+  of the two copies by their own names, compares that text with the pair file, says whether the earlier pair
+  passes its check and goes on, since its renames replace the pair. It opens no name that a row of that file
+  holds.
 - A signal outside that list that ends the shell between the first rename and the pair file's rename can
   leave the final names with copies of two builds, without the earlier measure copy, or beside the pair
   file of an earlier pair. What each signal does was observed in one run a signal, on one aarch64 Linux

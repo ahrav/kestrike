@@ -1321,7 +1321,8 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
     keys.extend([
         r#"sums="$(sha256sum "$kind/start-form.lock" Cargo.lock "$kind/closure.txt")""#,
         r#"if regular "$copy" "$kept" "$pair"; then"#,
-        r#"  (cd "$kind" && sha256sum -c "${pair##*/}") || echo "the earlier pair fails its check" >&2"#,
+        "  (cd \"$kind\" && sha256sum -- \"${copy##*/}\" \"${kept##*/}\" | cmp -s -- - \"${pair##*/}\") \\",
+        r#"    && echo "the earlier pair passes its check" >&2 || echo "the earlier pair fails its check" >&2"#,
         "fi",
     ]);
     let counts = COUNTS
@@ -1560,8 +1561,13 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         ),
         (" \"$pair\" \"$copy.units\"\n", " \"$pair\"\n", key),
         (
-            "  (cd \"$kind\" && sha256sum -c",
-            "  (cd \"$kind\" && sha256sum",
+            " | cmp -s -- - \"${pair##*/}\")",
+            " | cmp -s -- - \"${copy##*/}\")",
+            key,
+        ),
+        (
+            "sha256sum -- \"${copy##*/}\" \"${kept##*/}\" | cmp -s -- - \"${pair##*/}\")",
+            "sha256sum -c \"${pair##*/}\")",
             key,
         ),
         (
@@ -2978,16 +2984,14 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     let (code, output) = published("first", ":", segment);
     assert_eq!((code, copies(&kind)), (Some(0), pair("first")), "{output}");
     assert!(counted("first"), "{output}");
+    let earlier = "the earlier pair passes its check\n";
     assert!(
-        verifies(&kind) && !output.contains(concat!("measure-", trees!(), ": OK")),
+        verifies(&kind) && !output.contains("the earlier pair "),
         "{output}"
     );
     let (code, output) = published("second", ":", segment);
     assert_eq!((code, copies(&kind)), (Some(0), pair("second")), "{output}");
-    assert!(
-        verifies(&kind) && output.contains(concat!("measure-", trees!(), ": OK")),
-        "{output}"
-    );
+    assert!(verifies(&kind) && output.contains(earlier), "{output}");
     let (code, output) = published("third", failing, segment);
     assert_eq!((code, copies(&kind)), (Some(1), pair("second")), "{output}");
     assert!(verifies(&kind));
@@ -3040,6 +3044,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         verifies(&kind) && output.contains("the earlier pair fails its check"),
         "{output}"
     );
+    assert!(!output.contains(earlier), "{output}");
     let (code, taken_files, output) = read();
     let unkept = "receipt is not the receipt of ";
     let found = (code, taken_files, output.contains(unkept));
@@ -3824,6 +3829,43 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         assert!(
             quiet(&output),
             "{build}: a count line behind a refusal: {output}"
+        );
+    }
+
+    for (build, tail) in [("hung-first", tails[0]), ("hung-later", tails[1])] {
+        fresh();
+        let (code, output) = published("old", ":", tail);
+        assert_eq!((code, copies(&kind)), (Some(0), pair("old")), "{output}");
+        let named = std::fs::read_to_string(kind.join(PAIR)).unwrap();
+        std::fs::write(kind.join(PAIR), named.replacen(MEASURE, "hung", 1)).unwrap();
+        let script = [
+            strict,
+            &helpers,
+            locking,
+            staging,
+            "mkfifo \"$kind/hung\"\n",
+            tail,
+            "\n",
+        ]
+        .concat();
+        let set = [("BUILD", os(build)), ("INNER", os(&script))];
+        let (code, output) = ran(&renames, "timeout -k 5 20 bash -c \"$INNER\"\n", &set);
+        let row = "an earlier pair file with a row that names a FIFO";
+        assert_ne!(
+            code,
+            Some(124),
+            "{build}, {row}: the block outlived its limit of 20 seconds: {output}"
+        );
+        let installed = (pair(build).0, pair(build).1, 8);
+        assert_eq!(
+            (code, copies(&kind)),
+            (Some(0), installed),
+            "{build}, {row}: {output}"
+        );
+        let failed = output.contains("the earlier pair fails its check\n");
+        assert!(
+            failed && !output.contains(earlier) && verifies(&kind),
+            "{build}, {row}: {output}"
         );
     }
 
