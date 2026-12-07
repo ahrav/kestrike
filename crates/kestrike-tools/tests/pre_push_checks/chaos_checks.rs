@@ -313,6 +313,7 @@ fn a_runner_script_push_runs_the_library_s_cases_and_their_failure_names_the_rec
         fx.clear();
         if remote == ZERO {
             fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+            tracks_an_unrelated_root(|args| fx.git(args));
         }
         let run = fx.push_with(&[(&tip, remote)], &[("cargo", 1)]);
         assert_eq!(run.code, Some(1), "{}", run.stderr);
