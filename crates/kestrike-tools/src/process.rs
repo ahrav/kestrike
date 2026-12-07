@@ -2058,17 +2058,17 @@ fn collected(child: &mut Child, when: Asked, ask: Ask<'_>) -> Result<GroupStoppe
 /// included. Behind an answer of running or ended the leader held its id across the read, so the
 /// record identifies the leader: `Leader::Reaped` yields `Fault::Unvouched`, any other recorded
 /// state stands, and `Ok(None)` uses the identity's answer. Where the read failed with `EMFILE` or
-/// `ENFILE`, which [`scarce`] tells, as when the stop's own descriptor took the last free one, the
-/// answer
-/// gives the state once [`leads`] has confirmed by the id, directly behind that answer, that the
-/// leader leads the group of its id, the check the record gives.
+/// `ENFILE`, which [`lacked_descriptor`] tells, as when the stop's own descriptor took the last
+/// free one, `leader_through` calls `leads(pid)` and asks the identity again. [`Held::Gone`]
+/// yields [`Leader::Reaped`] regardless of the `leads` result. Otherwise, a successful `leads`
+/// check yields the state from the second answer, and a failed check yields `Fault::Cleanup`.
 ///
 /// # Errors
 ///
 /// [`Fault::Unvouched`] for a failed question, and for a record that names another parent while
 /// the identity reads the leader as running or ended, with the kind `InvalidData`.
-/// [`Fault::Cleanup`] for a [`record`] error when [`scarce`] returns false, or for any [`leads`]
-/// error, while the identity reads the leader as running or ended.
+/// [`Fault::Cleanup`] for a [`record`] error when [`lacked_descriptor`] returns false, or for any
+/// [`leads`] error, while the identity reads the leader as running or ended.
 fn leader_through(root: &Path, pid: u32, ask: Ask<'_>) -> Result<Leader, Fault> {
     let read = record(root, pid, std::process::id());
     let held = match ask(Asked::Now)? {
@@ -2086,7 +2086,7 @@ fn leader_through(root: &Path, pid: u32, ask: Ask<'_>) -> Result<Leader, Fault> 
         (Ok(Some(Leader::Reaped)), _) => Err(unvouched("its wait finds the child running")),
         (Ok(Some(state)), _) => Ok(state),
         (Ok(None), held) => Ok(kept(held)),
-        (Err(error), _) if scarce(&error) => {
+        (Err(error), _) if lacked_descriptor(&error) => {
             let led = leads(pid);
             match ask(Asked::Now)? {
                 Held::Gone => Ok(Leader::Reaped),
@@ -2097,8 +2097,9 @@ fn leader_through(root: &Path, pid: u32, ask: Ask<'_>) -> Result<Leader, Fault> 
     }
 }
 
-/// `scarce` holds for an error of [`at`] whose failed call returned `EMFILE` or `ENFILE`.
-fn scarce(error: &io::Error) -> bool {
+/// `lacked_descriptor` holds for an error of [`at`] whose failed call returned `EMFILE` or
+/// `ENFILE`.
+fn lacked_descriptor(error: &io::Error) -> bool {
     let read = error
         .get_ref()
         .and_then(|inner| inner.downcast_ref::<Unread>());

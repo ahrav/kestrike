@@ -4759,9 +4759,9 @@ fn a_stop_whose_open_is_refused_ends_before_any_signal() {
     }
 }
 
-/// `at` keeps the failed call's error code beside its sentence, and `scarce` holds for `EMFILE`
-/// and `ENFILE` alone: an error of another code, and one that `at` did not make, reads as a failed
-/// read.
+/// `at` keeps the failed call's error code beside its sentence, and `lacked_descriptor` holds for
+/// `EMFILE` and `ENFILE` alone: an error of another code, and one that `at` did not make, reads as
+/// a failed read.
 #[test]
 fn a_read_that_found_no_descriptor_is_told_by_its_error_code() {
     let path = Path::new("/proc/7/stat");
@@ -4779,10 +4779,10 @@ fn a_read_that_found_no_descriptor_is_told_by_its_error_code() {
             (cause.kind(), format!("/proc/7/stat: {cause}")),
             "{code}"
         );
-        assert_eq!(super::scarce(&told), lacks, "{code}");
+        assert_eq!(super::lacked_descriptor(&told), lacks, "{code}");
     }
     assert!(
-        !super::scarce(&refusal(libc::EMFILE)),
+        !super::lacked_descriptor(&refusal(libc::EMFILE)),
         "an error of no file"
     );
     let root = hiding("unread-record");
