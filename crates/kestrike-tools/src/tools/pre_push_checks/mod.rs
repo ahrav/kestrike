@@ -27,8 +27,12 @@
 //! and a `git worktree add` that exits nonzero, which exits 1
 //! where Git cannot start for the removal; 2 is also signal handlers that cannot be installed and a
 //! checkout's top that cannot be made absolute, each named by a `pre-push-checks: ` line.
-//! A presence read, and a read of the inventory or the registry, whose Git
-//! command exits nonzero reads as an absent file, and a removal that Git refuses is a warning. The tool
+//! The presence test of a line's remote commit that exits nonzero reads as a commit this clone lacks.
+//! Where `git show` of the inventory or the registry exits nonzero, the tool lists the file's entry in
+//! the tip's tree with `git ls-tree`: a listing with no blob or tree there reads as an absent file, a
+//! listed one is the refusal with the `git show` command, and a listing that exits nonzero is the
+//! refusal with its own command, as it is where the tool asks whether a tip holds a row's file. A
+//! removal that Git refuses is a warning. The tool
 //! asks for the merge base of `refs/remotes/origin/main` and a tip where `git for-each-ref` lists a ref
 //! under that name, which matches by prefix, and names the remote-tracking ref in full, so a local
 //! branch or tag named `origin/main` decides nothing. Where the listing holds a line equal to the full

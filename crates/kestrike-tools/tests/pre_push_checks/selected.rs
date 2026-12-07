@@ -121,22 +121,18 @@ fn a_tip_without_a_base_asks_git_once_whether_it_holds_the_registry() {
     let asked = |verb: &str| {
         fx.lines(".git")
             .iter()
-            .filter(|line| line.starts_with(verb) && line.ends_with(&format!(":{REGISTRY}")))
+            .filter(|line| line.starts_with(verb) && line.ends_with(REGISTRY))
             .count()
     };
     let run = fx.push(&[(&head, &base)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
-    assert_eq!(
-        (asked("show "), asked("cat-file -e ")),
-        (1, 0),
-        "with a base"
-    );
+    assert_eq!((asked("show "), asked("ls-tree ")), (1, 0), "with a base");
     fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
     fx.clear();
     let run = fx.push(&[(&head, ZERO)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     assert_eq!(
-        (asked("show "), asked("cat-file -e ")),
+        (asked("show "), asked("ls-tree ")),
         (0, 1),
         "without a base"
     );

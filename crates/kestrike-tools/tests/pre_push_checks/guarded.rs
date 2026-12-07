@@ -440,7 +440,7 @@ fn a_failed_guard_read_ends_the_push_after_the_scan_and_before_any_check() {
     let (existing, head) = weakened_with_a_record(&fx);
     fx.wrap_git_around(
         "printf '%s\\n' \"$1\" >> \"$STUB_LOG.git\"\n\
-         if [ \"$1\" = ls-tree ]; then echo 'fatal: refused by the stand-in' >&2; exit 128; fi",
+         if [ \"$1 $2\" = 'ls-tree -r' ]; then echo 'fatal: refused by the stand-in' >&2; exit 128; fi",
     );
     let run = fx.push(&[(&head, &existing)]);
     assert_eq!(run.code, Some(2), "{}", run.stderr);
@@ -461,7 +461,7 @@ fn a_failed_guard_read_ends_the_push_after_the_scan_and_before_any_check() {
     let invoked = fs::read_to_string(fx.logged(".git")).expect("the wrapper logs each Git command");
     let invoked: Vec<&str> = invoked.lines().collect();
     let scanned = invoked.iter().position(|name| *name == "-c");
-    let guarded = invoked.iter().position(|name| *name == "ls-tree");
+    let guarded = invoked.iter().rposition(|name| *name == "ls-tree");
     assert!(
         scanned.is_some() && scanned < guarded,
         "the scan reads Git before the guard: {invoked:?}"

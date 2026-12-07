@@ -358,7 +358,7 @@ fn a_runner_script_push_runs_the_library_s_cases_and_their_failure_names_the_rec
 }
 
 /// `root_reads` pushes `tip` over `base` under a Git trace and returns the count of the trace's
-/// `cat-file` lines that name the module's root, with the lines the stand-in `cargo` logged. The trace
+/// `ls-tree` lines that name the module's root, with the lines the stand-in `cargo` logged. The trace
 /// holds the tool's other lookups, which the helper asserts.
 #[cfg(target_os = "linux")]
 fn root_reads(fx: &mut Fixture, tip: &str, base: &str) -> (usize, Vec<String>) {
@@ -371,7 +371,7 @@ fn root_reads(fx: &mut Fixture, tip: &str, base: &str) -> (usize, Vec<String>) {
     let text = fs::read_to_string(&trace).expect("the trace reads");
     let lookups: Vec<&str> = text
         .lines()
-        .filter(|line| line.contains("cat-file"))
+        .filter(|line| line.contains("ls-tree"))
         .collect();
     assert!(
         !lookups.is_empty(),
@@ -454,7 +454,7 @@ fn an_unrelated_push_asks_git_nothing_about_the_host_stop_self_test() {
     let text = fs::read_to_string(&trace).expect("the trace reads");
     let lookups: Vec<&str> = text
         .lines()
-        .filter(|line| line.contains("cat-file"))
+        .filter(|line| line.contains("ls-tree"))
         .collect();
     assert!(
         !lookups.is_empty(),
@@ -473,7 +473,7 @@ fn an_unrelated_push_asks_git_nothing_about_the_host_stop_self_test() {
     let text = fs::read_to_string(&trace).expect("the trace reads");
     assert!(
         text.lines()
-            .any(|line| line.contains("cat-file") && line.contains(HOST_STOP_CASES)),
+            .any(|line| line.contains("ls-tree") && line.contains(HOST_STOP_CASES)),
         "a push that changes a file the cases read asks Git for the cases' module: {text}"
     );
     assert!(fx.ran().iter().any(|line| line.starts_with("cargo")));

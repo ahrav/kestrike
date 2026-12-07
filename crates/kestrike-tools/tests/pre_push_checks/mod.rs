@@ -25,5 +25,6 @@ mod scanned;
 mod selected;
 mod selection;
 mod starts;
+mod unread;
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 mod validated;

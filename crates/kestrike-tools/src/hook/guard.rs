@@ -59,7 +59,7 @@ pub struct Record {
 }
 
 /// `form` is the refusal of a Git line of a form its manual does not give.
-fn form(command: &str, commit: &Text, line: &str) -> Failure {
+pub(super) fn form(command: &str, commit: &Text, line: &str) -> Failure {
     Failure::Form(format!(
         "git {command} at {}: the record {} has another form",
         short(commit),

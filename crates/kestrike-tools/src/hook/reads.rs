@@ -9,6 +9,7 @@ use crate::git::{self as library, GitError};
 use crate::rust_text::{FUNCTION, IGNORE};
 use crate::text::Text;
 
+use super::guard::form;
 use super::members::{Members, link_inputs, verus_sources};
 use super::table::LINKS_REGISTRY;
 use super::{Check, Failure, argument};
@@ -64,16 +65,36 @@ fn revision(commit: &Text, suffix: &str) -> OsString {
     revision
 }
 
-/// `holds` holds when `git cat-file -e` of `path` at `commit` passes; a lookup that runs and exits
-/// nonzero, for an object the clone lacks among other reasons, reads as `path` absent, and Git that cannot
-/// start or a recorded signal ends the plan.
+/// `holds` lists the entry of `path` in the tree of `commit` with `git ls-tree`, which reads the trees on
+/// the way to `path`. It returns `true` for a listed blob or tree, whether or not this clone holds the
+/// blob's bytes, and `false` for an empty listing and for a submodule's entry, whose object belongs to
+/// another repository.
+///
+/// # Errors
+///
+/// A listing that exits nonzero, as it does where this clone lacks `commit` or a tree on the way to
+/// `path`, is [`Failure::Git`] with the command, which names `commit` and `path`, and Git's error. A
+/// listing of another form is [`Failure::Form`]. Git that cannot start or a recorded signal ends the plan.
 pub(super) fn holds(reads: Reads<'_>, commit: &Text, path: &str) -> Result<bool, Failure> {
-    let spec = revision(commit, &format!(":{path}"));
-    Ok(
-        output(reads, &[OsString::from("cat-file"), "-e".into(), spec])?
-            .status
-            .success(),
-    )
+    let args = [
+        OsString::from("ls-tree"),
+        "-z".into(),
+        "--full-tree".into(),
+        argument(commit),
+        "--".into(),
+        path.into(),
+    ];
+    let listed = git(reads, &args)?;
+    if listed.is_empty() {
+        return Ok(false);
+    }
+    let entry = listed
+        .strip_suffix('\0')
+        .and_then(|entry| entry.split_once('\t'));
+    match entry {
+        Some((meta, name)) if name == path => Ok(!meta.starts_with("160000 ")),
+        _ => Err(form("ls-tree", commit, &listed)),
+    }
 }
 
 /// `holds_check` holds when the tree of `commit` holds the file `check` asks for.
@@ -173,23 +194,29 @@ pub(super) fn admission_base(reads: Reads<'_>, tip: &Text) -> Result<Option<Text
     main_base(reads, tip)
 }
 
-/// `shown_file` returns the bytes `git show <commit>:<path>` prints, and `None` when it runs and exits
-/// nonzero, for an object the clone lacks among other reasons; the callers read `None` as an absent file.
-/// Git that cannot start or a recorded signal ends the plan.
+/// `shown_file` returns the bytes `git show <commit>:<path>` prints. Where that command exits nonzero,
+/// it asks [`holds`] for `path` at `commit`: `false` gives `None`, and `true` gives [`Failure::Git`] with
+/// the `git show` command and Git's error. A failed read of the tree is the failure of [`holds`]. Git
+/// that cannot start or a recorded signal ends the plan.
 fn shown_file(reads: Reads<'_>, commit: &Text, path: &str) -> Result<Option<Vec<u8>>, Failure> {
-    let shown = output(
-        reads,
-        &[
-            OsString::from("show"),
-            revision(commit, &format!(":{path}")),
-        ],
-    )?;
-    Ok(shown.status.success().then_some(shown.stdout))
+    let args = [
+        OsString::from("show"),
+        revision(commit, &format!(":{path}")),
+    ];
+    let shown = output(reads, &args)?;
+    if shown.status.success() {
+        return Ok(Some(shown.stdout));
+    }
+    if holds(reads, commit, path)? {
+        return Err(library::failed(&args, &shown.stderr).into());
+    }
+    Ok(None)
 }
 
-/// `sources` returns the paths the Verus inventory at `commit` names: none for an inventory `git show`
-/// cannot print, which reads as absent, and `None` for bytes [`verus_sources`] cannot iterate, on which
-/// reconciliation runs and reports the defect.
+/// `sources` returns the paths the Verus inventory at `commit` names: an empty set where [`shown_file`]
+/// returns `None`, and `None` for bytes [`verus_sources`] cannot iterate, on which reconciliation runs
+/// and reports the defect. An inventory the tree holds and Git fails to print is the failure of
+/// [`shown_file`].
 pub(super) fn sources(reads: Reads<'_>, commit: &Text) -> Result<Option<Members>, Failure> {
     Ok(
         match shown_file(reads, commit, "verification/verus/inventory.json")? {
@@ -201,8 +228,9 @@ pub(super) fn sources(reads: Reads<'_>, commit: &Text) -> Result<Option<Members>
 
 /// `links` returns the paths whose change needs the links check at `commit`. A commit without the registry
 /// returns the registry alone, so removing or renaming the registry at a tip selects the links check,
-/// which refuses that tree. A registry `git show` cannot print reads as absent, and bytes [`link_inputs`]
-/// cannot iterate return `None`, on which the check runs and reports the defect.
+/// which refuses that tree. A registry the tree holds and Git fails to print is the failure of
+/// [`shown_file`], and bytes [`link_inputs`] cannot iterate return `None`, on which the check runs and
+/// reports the defect.
 pub(super) fn links(reads: Reads<'_>, commit: &Text) -> Result<Option<Members>, Failure> {
     let Some(bytes) = shown_file(reads, commit, LINKS_REGISTRY)? else {
         return Ok(Some([LINKS_REGISTRY].into_iter().collect()));
