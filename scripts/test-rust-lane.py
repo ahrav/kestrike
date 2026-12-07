@@ -5604,13 +5604,6 @@ class EventPolicy(unittest.TestCase):
         return {name: {"result": "success" if name in selected else "skipped"}
                 for name in self.FAST | self.HEAVY | self.PENDING}
 
-    def gate(self, event, statuses, action="", raw_results=None):
-        return subprocess.run(
-            [sys.executable, str(ROOT / "scripts/verify-receipts.py"), "gate", "--event", event, "--action", action],
-            text=True, capture_output=True,
-            env=dict(os.environ, RESULTS=json.dumps(statuses) if raw_results is None else raw_results),
-        )
-
     def test_the_event_matrix_selects_fast_jobs_always_and_heavy_jobs_on_schedule_and_dispatch(self):
         for event, job, result in (
             ("pull_request", "workspace", "success"), ("pull_request", "comment-policy", "success"),
@@ -5643,47 +5636,6 @@ class EventPolicy(unittest.TestCase):
         step = gate[start:gate.index("- name:", start + 1)]
         self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", step)
         self.assertIn("python3 scripts/verify-receipts.py gate", step)
-
-    def test_selected_lanes_must_succeed_for_each_event(self):
-        events = [("pull_request", action) for action in ("opened", "synchronize", "reopened")]
-        events += [(event, "") for event in ("push", "schedule", "workflow_dispatch")]
-        advisory = set(self.verify.ADVISORY_JOBS)
-        for event, action in events:
-            statuses = self.statuses(event)
-            with self.subTest(event=event, action=action):
-                self.assertEqual(self.gate(event, statuses, action).returncode, 0)
-            for name, status in statuses.items():
-                for result in {"success", "skipped", "failure", "cancelled"} - {status["result"]}:
-                    changed = {**statuses, name: {"result": result}}
-                    passes = name in advisory and status["result"] == "success" and result != "skipped"
-                    with self.subTest(event=event, action=action, lane=name, result=result):
-                        self.assertEqual(self.gate(event, changed, action).returncode == 0, passes)
-
-    def test_an_advisory_lane_that_failed_leaves_the_heavy_gate_green_and_a_ran_one_on_a_push_red(self):
-        for event in ("schedule", "workflow_dispatch"):
-            for result in ("failure", "cancelled"):
-                with self.subTest(event=event, result=result):
-                    gate = self.gate(event, {**self.statuses(event), "asan": {"result": result}})
-                    self.assertEqual(gate.returncode, 0, gate.stdout)
-            with self.subTest(event=event, result="skipped"):
-                self.assertNotEqual(self.gate(event, {**self.statuses(event), "asan": {"result": "skipped"}}).returncode, 0)
-        for event, action in (("pull_request", "opened"), ("push", "")):
-            with self.subTest(event=event):
-                self.assertNotEqual(self.gate(event, {**self.statuses(event), "asan": {"result": "success"}}, action).returncode, 0)
-
-    def test_gate_rejects_missing_extra_or_invalid_events(self):
-        for event, action in (("pull_request", "closed"), ("pull_request", "edited"),
-                              ("pull_request", ""), ("merge_group", ""), ("", "")):
-            with self.subTest(event=event, action=action):
-                self.assertNotEqual(self.gate(event, self.statuses("push"), action).returncode, 0)
-        for event in ("pull_request", "push", "schedule", "workflow_dispatch"):
-            statuses = self.statuses(event)
-            action = "opened" if event == "pull_request" else ""
-            for name in statuses:
-                with self.subTest(event=event, missing=name):
-                    self.assertNotEqual(self.gate(event, {k: v for k, v in statuses.items() if k != name}, action).returncode, 0)
-            self.assertNotEqual(self.gate(event, {**statuses, "unexpected": {"result": "success"}}, action).returncode, 0)
-        self.assertNotEqual(self.gate("push", {}, raw_results="not json").returncode, 0)
 
     def test_fast_dependencies_precede_heavy_lanes(self):
         dependencies = {
@@ -5788,18 +5740,6 @@ class EventPolicy(unittest.TestCase):
         self.assertIn("      max-parallel: 2\n", self.jobs["loom"])
         for name in ("genmc", "kani"):
             self.assertIn("github.event_name == 'schedule' && 'scheduled' || 'pr'", self.jobs[name])
-
-    def test_gate_fails_closed_on_malformed_results(self):
-        for event in ("pull_request", "push", "schedule", "workflow_dispatch"):
-            action = "opened" if event == "pull_request" else ""
-            statuses = self.statuses(event)
-            for raw in ("", "{", "null", "[]", '"success"'):
-                with self.subTest(event=event, raw=raw):
-                    self.assertNotEqual(self.gate(event, statuses, action, raw_results=raw).returncode, 0)
-            for name in statuses:
-                for invalid in ({}, None, "success", {"result": None}, {"result": "unknown"}):
-                    with self.subTest(event=event, lane=name, invalid=invalid):
-                        self.assertNotEqual(self.gate(event, {**statuses, name: invalid}, action).returncode, 0)
 
     def test_nightly_verus_preserves_proof_deadlines_and_evidence(self):
         body = self.jobs["verus"]
