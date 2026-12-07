@@ -1023,8 +1023,8 @@ fn rows_replay_under_a_top_whose_path_needs_quoting() {
     }
 }
 
-/// A name outside UTF-8 and the name U+E000 sort as Python sorts their decoded texts: the escape of the
-/// byte FF, U+DCFF, ahead of U+E000, so the name outside UTF-8 fails first.
+/// Python decodes the byte FF of a name as U+DCFF and sorts it ahead of U+E000, so `tree` reaches the
+/// name outside UTF-8 first and refuses it before it opens the unreadable file named U+E000.
 #[test]
 fn tree_orders_names_by_their_decoded_code_points() {
     let scratch = Scratch::new("genmc-identity-tree");
