@@ -420,6 +420,37 @@ fn a_decision_cites_the_one_entry_whose_heading_it_opens() {
 }
 
 #[test]
+fn a_change_of_type_at_a_python_path_is_judged_as_a_file_added() {
+    let repo = Repo::new("retyped-python");
+    let held = repo.blob(b"pass");
+    for path in ["a.py", "c.py", "d.py"] {
+        repo.stage("120000", &held, path.as_bytes());
+    }
+    repo.stage("100644", &held, b"b.py");
+    let base = repo.commit(&[(EXCEPTIONS, excepting(&["c.py", "d.py"]))]);
+    for path in ["a.py", "c.py", "d.py"] {
+        repo.stage("100644", &held, path.as_bytes());
+    }
+    repo.stage("120000", &held, b"b.py");
+    let head = repo.commit(&[(row("c.py").as_str(), "0\n")]);
+    assert_eq!(
+        repo.git(&["diff-tree", "-r", "--numstat", &base, &head, "--", "a.py"]),
+        "0\t0\ta.py",
+        "Git counts no line for a link that becomes a regular file of the same bytes"
+    );
+    let added = |path: &str| format!("{head} {path}: +0 -0 lines: the commit adds the file");
+    assert_eq!(
+        faults(&repo, &base, &head),
+        [
+            added("a.py") + &unnamed("a.py"),
+            added("b.py") + &unnamed("b.py"),
+            added("d.py"),
+        ],
+        "the named path whose row file the commit adds at the file's count passes"
+    );
+}
+
+#[test]
 fn the_checkout_s_exceptions_file_is_one_the_tool_reads_and_names_entries_of_the_decisions() {
     use kestrike_tools::json::{Value, parse};
     let top = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");

@@ -45,7 +45,7 @@ pub enum Row {
 pub struct Change {
     /// The path's bytes, from the top of the tree.
     pub path: Vec<u8>,
-    /// Whether the first parent holds no entry at the path.
+    /// Whether the caller judges the path as a file the commit adds.
     pub added: bool,
     pub counts: Counts,
     pub row: Row,

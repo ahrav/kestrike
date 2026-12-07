@@ -361,7 +361,8 @@ fn unnamed(path: &[u8]) -> String {
 }
 
 /// `judged` returns the faults of `commit` against `parent` among the `changed` records, each
-/// with its path. If the initial [`fault`] check of a Python file finds a fault, `judged`
+/// with its path. A Python path counts as added where the commit adds it or changes its type.
+/// If the initial [`fault`] check of a Python file finds a fault, `judged`
 /// checks the row for a path in `named` and appends `unnamed(path)` for an unlisted path. For
 /// each surviving non-Python path whose blob or regular-file status changes, `judged` reads
 /// the blob at the commit and the blob at the first parent, each where the entry is a regular
@@ -397,7 +398,7 @@ fn judged(
         };
         let change = Change {
             path: path.clone(),
-            added: entry.status == b'A',
+            added: matches!(entry.status, b'A' | b'T'),
             counts: *counts,
             row: Row::Kept,
         };
