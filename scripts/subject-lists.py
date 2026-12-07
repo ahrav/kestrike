@@ -40,15 +40,17 @@ read there:
 - An item under `#[cfg(any())]` or `#[cfg(false)]`, which no build compiles, names no file, and neither
   does an item in a block under one, nor any item of a block or a file that opens with the inner form,
   `#![cfg(any())]` or `#![cfg(false)]`. A file opens with it behind a shebang line too, which rustc passes
-  over. The attribute is one of these itself: the same words inside a `cfg_attr` are attributes only where
-  its condition holds, which is not weighed, so the item below them names its file.
+  over. The attribute is one of these itself, under the raw identifier `r#cfg` and with a comma behind its
+  predicate as well: the same words inside a `cfg_attr` are attributes only where its condition holds,
+  which is not weighed, so the item below them names its file.
 - Where two or more items of one name stand in one place, as one under `#[cfg(kani)]` with a `path` value
   beside one under `#[cfg(not(kani))]` without, each names its files, and the module is all of them.
 - An item of a file that another includes with `include!("file")`, at a line's start, is an item of the
   place that includes it. The included file owns its directory: `mod x;` in a file included as
   `"inc/parts.rs"` names `inc/x.rs`, and a `path` value there is relative to `inc/`. An included file that
   the shared walk cannot read adds no item, and the file that includes it keeps its own. A call under
-  `#[cfg(any())]` or `#[cfg(false)]` is in no build, and its file adds no item either.
+  `#[cfg(any())]` or `#[cfg(false)]`, or inside a group of a macro call under one, is in no build, and its
+  file adds no item either.
 - A file that the shared walk cannot read, one that is no UTF-8 or one with a block comment that its end
   cuts, declares nothing.
 

@@ -6260,23 +6260,27 @@ class Intake(unittest.TestCase):
                       '#[path = "pool"]\nmod pond {\n    mod fish;\n}\n'
                       '#[cfg_attr(loom, path = "alt")]\nmod shelf {\n    mod item;\n}\n'
                       '#[cfg(kani)]\n#[path = "clock_stub.rs"]\nmod clock;\n#[cfg(not(kani))]\nmod clock;\n'
-                      '#[doc = "path = \\"decoy.rs\\""]\nmod noted;\n',
+                      '#[doc = "path = \\"decoy.rs\\""]\nmod noted;\n'
+                      '#[r#path = "word.rs"]\nmod spelled;\n#[r#path = "tank"]\nmod bowl {\n    mod fish;\n}\n',
             **{name: test for name in (
                 "raw.rs", "plain.rs", "marked.rs", "mark.rs", "sync.rs", "sync_loom.rs", "unix.rs", "pool/fish.rs",
-                "pond/fish.rs", "alt/item.rs", "shelf/item.rs", "clock.rs", "clock_stub.rs", "noted.rs", "decoy.rs")}})
+                "pond/fish.rs", "alt/item.rs", "shelf/item.rs", "clock.rs", "clock_stub.rs", "noted.rs", "decoy.rs",
+                "word.rs", "spelled.rs", "tank/fish.rs", "bowl/fish.rs")}})
         # A raw string names its file as a string does, and the file at the item's default place is then no
-        # module. A value inside `cfg_attr` holds in some builds, so its file and the default file are both the
+        # module; the raw identifier `r#path` names the attribute as the word does, on an item and on a block,
+        # as rustc 1.99.0 reads it. A value inside `cfg_attr` holds in some builds, so its file and the default file are both the
         # module; of two such values each file that exists is. A value on a block names the directory of the
         # block's items, and a block whose value stands inside `cfg_attr` has both directories. Two items of one
         # name under two conditions each name their file. The words of a value inside a string are none.
         for path, name in (("raw.rs", "plain::t"), ("marked.rs", "mark::t"), ("sync.rs", "sync::t"),
                            ("sync_loom.rs", "sync::t"), ("unix.rs", "platform::t"), ("pool/fish.rs", "pond::fish::t"),
                            ("alt/item.rs", "shelf::item::t"), ("shelf/item.rs", "shelf::item::t"),
-                           ("clock_stub.rs", "clock::t"), ("clock.rs", "clock::t"), ("noted.rs", "noted::t")):
+                           ("clock_stub.rs", "clock::t"), ("clock.rs", "clock::t"), ("noted.rs", "noted::t"),
+                           ("word.rs", "spelled::t"), ("tank/fish.rs", "bowl::fish::t")):
             with self.subTest(named=path):
                 self.assertIsNone(gap(path, name))
         for path, name in (("plain.rs", "plain::t"), ("mark.rs", "mark::t"), ("pond/fish.rs", "pond::fish::t"),
-                           ("decoy.rs", "noted::t")):
+                           ("decoy.rs", "noted::t"), ("spelled.rs", "spelled::t"), ("bowl/fish.rs", "bowl::fish::t")):
             with self.subTest(unnamed=path):
                 self.assertEqual(gap(path, name), f"fix.regression 'crates/demo/src/{path}' declares no #[test] fn {name!r}")
         # `module_walk` returns the first of the walks, the first item's file.
@@ -6337,8 +6341,9 @@ class Intake(unittest.TestCase):
                 self.assertIn(f"fix.regression test {name!r} stands under conditions that no build meets together: cfg(",
                               gap(path, name) or "credited")
         # Conditions that a build meets: the test under its own item's condition, two features, a condition that
-        # the item's implies, and two values of a key that holds several. The words inside `cfg_attr` are not
-        # weighed. A condition that does not parse is refused by its text.
+        # the item's implies, and two values of a key that holds several. A `cfg` inside a `cfg_attr` holds only
+        # where the predicate of the `cfg_attr` does, so a build without the feature meets it. A condition that
+        # does not parse is refused by its text.
         for path, name in (("two.rs", "twin::t"), ("met.rs", "met::t"), ("both.rs", "both::t"), ("atomic.rs", "atomic::t"),
                            ("under.rs", "under::t")):
             with self.subTest(met=name):
@@ -6419,6 +6424,334 @@ class Intake(unittest.TestCase):
             with self.subTest(refused=name):
                 self.assertEqual(gap(f"{name}.rs", f"{name}::t") or "credited", f"fix.regression test '{name}::t' stands "
                                  f"under conditions that cannot be weighed: cfg({predicate}) does not parse")
+
+    def test_the_raw_identifier_of_cfg_names_the_attribute_as_the_word_does(self):
+        test = "#[test]\nfn t() {}\n"
+        gap, _ = self.walked({
+            "lib.rs": '#[r#cfg(feature = "a")]\nmod named;\nmod inner;\n#[r#cfg(any())]\ninclude!("off.rs");\nmod own;\n',
+            "named.rs": '#[cfg(not(feature = "a"))]\n' + test, "inner.rs": "#![r#cfg(any())]\n" + test,
+            "off.rs": "mod x;\n", "x.rs": test,
+            "own.rs": "#[r#cfg(any())]\n" + test + "#[r#cfg(test)]\n#[test]\nfn kept() {}\n"})
+        # rustc 1.99.0 reads `r#cfg` as the attribute `cfg` and lists `own::kept` alone of this crate, with the
+        # feature and without it. A predicate under that spelling is a condition on the way, whole.
+        with self.subTest(unmet="named"):
+            self.assertEqual(gap("named.rs", "named::t") or "credited", "fix.regression test 'named::t' stands under "
+                             'conditions that no build meets together: cfg(feature = "a"), cfg(not(feature = "a"))')
+        self.assertIsNone(gap("own.rs", "own::kept"))
+        # An item, an `include!` call and a scope under that spelling of `cfg(any())` are compiled by no build,
+        # so each declares nothing: the test below the attribute, the module of the included file, and the test
+        # of the file that opens with the inner attribute.
+        for name in ("own", "x", "inner"):
+            with self.subTest(unbuilt=name):
+                self.assertEqual(gap(f"{name}.rs", f"{name}::t"),
+                                 f"fix.regression 'crates/demo/src/{name}.rs' declares no #[test] fn '{name}::t'")
+
+    def test_a_raw_string_between_more_than_255_marks_is_no_value_of_a_predicate(self):
+        test, marks = "#[test]\nfn t() {}\n", "#" * 256
+        gap, _ = self.walked({
+            "lib.rs": f'#[cfg(feature = r{marks}"a"{marks})]\nmod long;\n'
+                      f'#[cfg(feature = r{marks[1:]}"a"{marks[1:]})]\nmod most;\nmod behind;\n',
+            "long.rs": test, "most.rs": '#[cfg(not(feature = "a"))]\n' + test,
+            "behind.rs": f'#[cfg(any())]\n#[cfg(feature = r{marks}"a"{marks})]\n' + test + test})
+        # rustc 1.99.0 refuses a raw string between 256 `#` as a fault of its lexer, so it compiles neither the
+        # file that holds one above `mod long;` nor the one that holds it behind `#[cfg(any())]`, and the
+        # predicate is one that does not parse.
+        for name in ("long", "behind"):
+            with self.subTest(refused=name):
+                self.assertEqual(gap(f"{name}.rs", f"{name}::t") or "credited", f"fix.regression test '{name}::t' stands "
+                                 f'under conditions that cannot be weighed: cfg(feature = r{marks}"a"{marks}) does not parse')
+        # Between 255 `#` the raw string is a value, the one that a plain string spells, as rustc reads it.
+        self.assertEqual(gap("most.rs", "most::t") or "credited", "fix.regression test 'most::t' stands under conditions "
+                         f'that no build meets together: cfg(feature = r{marks[1:]}"a"{marks[1:]}), cfg(not(feature = "a"))')
+
+    def test_a_test_inside_a_block_that_is_no_module_stands_under_the_conditions_ahead_of_the_block(self):
+        def wrapped(name, opened="{", closed="}"):
+            return f"wrap!{' ' * (opened == '{')}{opened}\n    #[test]\n    fn {name}() {{}}\n{closed}\n"
+
+        gap, _ = self.walked({
+            "lib.rs": "macro_rules! wrap {\n    ($($body:tt)*) => { $($body)* };\n}\n"
+                      "macro_rules! pick {\n    ($skip:tt { $($body:tt)* }) => { $($body)* };\n}\n"
+                      '#[cfg(feature = "a")]\n' + wrapped("gated") + "#[cfg(any())]\n" + wrapped("never")
+                      + "#[cfg(any())]\n" + wrapped("paren", "(", ");") + "#[cfg(any())]\n" + wrapped("bracket", "[", "];")
+                      + "# [cfg(any())]\n" + wrapped("spaced")
+                      + '#[cfg(feature = "a")]\nwrap! {\n    #[cfg(not(feature = "a"))]\n    #[test]\n    fn clash() {}\n}\n'
+                        '#[cfg(feature = "a")]\nwrap! {\n    wrap! {\n        #[cfg(not(feature = "a"))]\n        #[test]\n'
+                        "        fn outer() {}\n    }\n}\n"
+                      + "#[cfg(any())]\nuse std::fmt;\n" + wrapped("after_use") + "#[cfg(any())]\nmod gone {}\n"
+                      + wrapped("after_block") + "pick!([cfg(any())] {\n    #[test]\n    fn plain() {}\n});\n"
+                        "pick!((#[cfg(any())]) {\n    #[test]\n    fn deep() {}\n});\nmod below;\n"
+                        "wrap! {\n    #[cfg(any())]\n    wrap! {\n        #[test]\n        fn inner() {}\n    }\n}\n"
+                        '#[cfg(feature = "a")]\nmod inline {\n    #[cfg(not(feature = "a"))]\n    wrap! {\n        #[test]\n'
+                        "        fn t() {}\n    }\n}\n"
+                        '#[cfg(feature = "a")]\nmod first {\n    mod second {\n        #[cfg(not(feature = "a"))]\n'
+                        "        wrap! {\n            #[test]\n            fn t() {}\n        }\n    }\n}\n"
+                        '#[cfg(feature = "a")]\nwrap! {\n    #[cfg(not(feature = "a"))]\n    wrap! {\n        #[test]\n'
+                        "        fn twice() {}\n    }\n}\n",
+            "below.rs": "#[cfg(any())]\n" + wrapped("t")})
+        # rustc 1.99.0 lists `after_use`, `after_block`, `plain` and `deep` of this crate, and `gated` as well
+        # with the feature `a`: it takes a macro call under a `cfg` that is false out of the build with the test
+        # its block holds. A test stands under the conditions ahead of each block around it and its own.
+        for name in ("gated", "after_use", "after_block", "plain", "deep"):
+            with self.subTest(met=name):
+                self.assertIsNone(gap("lib.rs", name))
+        # No build compiles a test inside a block under `cfg(any())`: a block of braces, of parentheses and of
+        # square brackets, one whose attribute holds a blank behind its `#`, the inner of two blocks, and one in
+        # a module's file.
+        for path, name in (("lib.rs", "never"), ("lib.rs", "paren"), ("lib.rs", "bracket"), ("lib.rs", "spaced"),
+                           ("lib.rs", "inner"), ("below.rs", "below::t")):
+            with self.subTest(unbuilt=name):
+                self.assertEqual(gap(path, name) or "credited", f"fix.regression test {name!r} stands under conditions "
+                                 "that no build meets together: cfg(any())")
+        # No build meets the condition of a block and its negation on the test, next to it or one block deeper,
+        # nor the condition of a block and its negation on the block inside it, the outer first, nor the
+        # condition of an inline module and its negation on a block of that module or of a module inside it,
+        # each read once.
+        for name in ("clash", "outer", "twice", "inline::t", "first::second::t"):
+            with self.subTest(unmet=name):
+                self.assertEqual(gap("lib.rs", name) or "credited", f"fix.regression test {name!r} stands under conditions "
+                                 'that no build meets together: cfg(feature = "a"), cfg(not(feature = "a"))')
+        # The groups of a file that stand under a `cfg`, and no other: each with its span, to the code's end where
+        # it does not close, and the predicates ahead of it. The bracket of an attribute between the `cfg` and
+        # its group is none, and an attribute that does not close ends no reading.
+        text = "wrap! {\n}\n#[cfg(a)]\n# [inline]\nwrap! {\n}\n#[cfg(b)]\nwrap! {\nwrap! (\n"
+        second, third = text.index("{", 8), text.rindex("{")
+        self.assertEqual(verify.gated_groups(text, text),
+                         ((second, text.index("}", second) + 1, ("a",)), (third, len(text), ("b",))))
+        self.assertEqual(verify.gated_groups("#[cfg(a", "#[cfg(a"), ())
+        # A closing mark that opens nothing ends no reading: rustc refuses such a file, and the conditions of the
+        # block behind the mark are read as without it.
+        stray = ")\n#[cfg(any())]\nwrap! {\n#[test]\nfn t() {}\n}\n"
+        self.assertEqual(verify.block_conditions(stray, stray, (0, len(stray)), stray.index("#[test]")), ["any()"])
+
+    def test_a_mod_item_inside_a_group_that_is_no_module_stands_under_the_conditions_ahead_of_the_group(self):
+        def wrapped(item, opened="(", closed=");"):
+            return f"wrap!{' ' * (opened == '{')}{opened}\n    {item}\n{closed}\n"
+
+        test = "#[test]\nfn t() {}\n"
+        gap, _ = self.walked({
+            "lib.rs": "macro_rules! wrap {\n    ($($body:tt)*) => { $($body)* };\n}\n"
+                      "#[cfg(any())]\n" + wrapped("mod never {\n        #[test]\n        fn t() {}\n    }")
+                      + "#[cfg(any())]\n" + wrapped("mod gone;") + "#[cfg(any())]\n" + wrapped("mod square;", "[", "];")
+                      + "#[cfg_attr(test, cfg(any()))]\n" + wrapped("mod yielded;")
+                      + '#[cfg(feature = "a")]\n' + wrapped("mod gated;")
+                      + '#[cfg(feature = "a")]\n' + wrapped('#[cfg(not(feature = "a"))]\n    mod clash;')
+                      + '#[cfg(feature = "a")]\n' + wrapped('wrap!(\n        #[cfg(not(feature = "a"))]\n        mod outer;\n    );')
+                      + wrapped("mod plain;") + "#[cfg(any())]\nuse std::fmt;\n" + wrapped("mod after_use;")
+                      + "mod inline {\n    #[cfg(any())]\n    wrap!(\n        mod deep {\n            #[test]\n"
+                        "            fn t() {}\n        }\n    );\n}\n"
+                        '#[cfg(feature = "a")]\nmod first {\n    #[cfg(not(feature = "a"))]\n    wrap!(\n'
+                        "        mod second {\n            #[test]\n            fn t() {}\n        }\n    );\n}\n"
+                      + "#[cfg(any())]\n" + wrapped('include!("more.rs");', "{", "}")
+                      + "#[cfg( false )]\n" + wrapped('include!("less.rs");', "(", ");")
+                      + wrapped('#[cfg(any ( ))]\n    wrap! {\n        include!("inner.rs");\n    }', "{", "}")
+                      + '#[cfg(feature = "a")]\n' + wrapped('include!("some.rs");', "{", "}")
+                      + wrapped('include!("kept.rs");', "{", "}"),
+            "more.rs": "mod included;\n", "less.rs": "mod excluded;\n", "inner.rs": "mod nested;\n",
+            "some.rs": "mod chosen;\n", "kept.rs": "mod held;\n",
+            **{f"{name}.rs": test for name in ("gone", "square", "yielded", "gated", "clash", "outer", "plain", "after_use",
+                                              "included", "excluded", "nested", "chosen", "held")}})
+        # rustc 1.99.0 lists `plain::t`, `after_use::t` and `held::t` of this crate, and `gated::t` and
+        # `chosen::t` as well with the feature `a`: it takes a macro call under a `cfg` that is false out of the
+        # build with the `mod` item that its group holds. A `mod` item outside every block of braces stays one
+        # of its scope, so it stands under the conditions ahead of each group around it and its own.
+        for name in ("gated", "plain", "after_use", "chosen", "held"):
+            with self.subTest(met=name):
+                self.assertIsNone(gap(f"{name}.rs", f"{name}::t"))
+        # No build compiles a module inside a group under `cfg(any())`: an inline module and a module's file
+        # in a group of parentheses, a file in a group of square brackets, and an inline module in a group of
+        # an inline module.
+        for path, name in (("lib.rs", "never::t"), ("gone.rs", "gone::t"), ("square.rs", "square::t"),
+                           ("lib.rs", "inline::deep::t")):
+            with self.subTest(unbuilt=name):
+                self.assertEqual(gap(path, name) or "credited", f"fix.regression test {name!r} stands under conditions "
+                                 "that no build meets together: cfg(any())")
+        # Nor one inside a group under a `cfg` that a `cfg_attr` yields in every test build.
+        with self.subTest(unbuilt="yielded::t"):
+            self.assertEqual(gap("yielded.rs", "yielded::t") or "credited", "fix.regression test 'yielded::t' stands under "
+                             "conditions that no build meets together: cfg(not(all(test, not(any()))))")
+        # No build meets the condition of a group and its negation on the `mod` item, next to it or one group
+        # deeper, nor the condition of an inline module and its negation on a group of that module, each read
+        # once and the outer first.
+        for path, name in (("clash.rs", "clash::t"), ("outer.rs", "outer::t"), ("lib.rs", "first::second::t")):
+            with self.subTest(unmet=name):
+                self.assertEqual(gap(path, name) or "credited", f"fix.regression test {name!r} stands under conditions "
+                                 'that no build meets together: cfg(feature = "a"), cfg(not(feature = "a"))')
+        # An `include!` call inside a group under `cfg(any())` or `cfg(false)` is expanded in no build, as one
+        # with such an attribute above it: in a group of braces, of parentheses, and in the inner of two
+        # groups, the predicate with blanks around it and inside it too. The module that its file declares is
+        # then no module of the crate.
+        for name in ("included", "excluded", "nested"):
+            with self.subTest(unbuilt=name):
+                self.assertEqual(gap(f"{name}.rs", f"{name}::t") or "credited",
+                                 f"fix.regression 'crates/demo/src/{name}.rs' declares no #[test] fn '{name}::t'")
+
+    def test_a_comma_behind_the_predicate_that_no_build_meets_leaves_it_that_predicate(self):
+        test = "#[test]\nfn t() {}\n"
+        gap, _ = self.walked({
+            "lib.rs": "macro_rules! wrap {\n    ($($body:tt)*) => { $($body)* };\n}\n"
+                      '#[cfg(false,)]\nwrap! {\n    include!("more.rs");\n}\n#[cfg(any(),)]\ninclude!("call.rs");\n'
+                      '#[r#cfg( any ( ) , )]\ninclude!("spaced.rs");\n#[cfg(any() ,)]\nmod item;\nmod head;\n'
+                      "#[cfg(false, )]\n#[test]\nfn own() {}\nmod plain;\n",
+            "more.rs": "mod grouped;\n", "call.rs": "mod called;\n", "spaced.rs": "mod apart;\n",
+            "head.rs": "#![cfg(false ,)]\n" + test,
+            **{f"{name}.rs": test for name in ("grouped", "called", "apart", "item", "plain")}})
+        # rustc 1.99.0 lists `plain::t` alone of this crate: a comma may end the list of a `cfg`, so
+        # `cfg(any(),)` and `cfg(false,)` are the predicates that no build meets, with blanks around the comma
+        # too. The walk reads each spelling as the attribute without the comma: ahead of a group around an
+        # `include!` call, on the call, on a `mod` item, at a file's head and on a test.
+        self.assertIsNone(gap("plain.rs", "plain::t"))
+        for path, name in (("grouped.rs", "grouped::t"), ("called.rs", "called::t"), ("apart.rs", "apart::t"),
+                           ("item.rs", "item::t"), ("head.rs", "head::t"), ("lib.rs", "own")):
+            with self.subTest(unbuilt=name):
+                self.assertEqual(gap(path, name) or "credited",
+                                 f"fix.regression 'crates/demo/src/{path}' declares no #[test] fn {name!r}")
+
+    def test_a_cfg_that_a_cfg_attr_yields_is_the_condition_that_its_predicate_fails_or_the_cfg_holds(self):
+        def gated(name, attribute):
+            return f"#[{attribute}]\n#[test]\nfn {name}() {{}}\n"
+
+        test = "#[test]\nfn t() {}\n"
+        gap, _ = self.walked({
+            "lib.rs": gated("under_test", "cfg_attr(test, cfg(any()))")
+                      + gated("nested", "cfg_attr(test, cfg_attr(all(), cfg(any())))")
+                      + gated("raw_attr", "r#cfg_attr(test, cfg(any()))") + gated("raw_inner", "cfg_attr(test, r#cfg(any()))")
+                      + gated("listed", "cfg_attr(any(test, a), cfg(any()))") + gated("comma", "cfg_attr(test, cfg(any()),)")
+                      + gated("two", 'cfg_attr(test, allow(unused), cfg(feature = "a"), cfg(not(feature = "a")))')
+                      + gated("either", "cfg_attr(a, cfg(not(a)))") + gated("bracketed", "cfg_attr(a, foo[x, cfg(any())])")
+                      + gated("braced", "cfg_attr(a, foo{x, cfg(any())})") + gated("words", "cfg_attr(a, foo(x, cfg(any())))")
+                      + gated("longer", "cfg_attr(a, cfg_attrs(b, cfg(any())))") + gated("pair", "cfg_attr(a, cfg(b, c))")
+                      + gated("blanks", "cfg_attr (test, cfg (any()) ) ")
+                      + "#[cfg_attr(test, cfg(any()))]\nmod gone;\nmod inner;\n",
+            "gone.rs": test, "inner.rs": "#![cfg_attr(test, cfg(any()))]\n" + test})
+        # rustc 1.99.0 lists `either`, `bracketed`, `braced`, `words`, `longer` and `pair` of this crate without the
+        # option `a`: a `cfg_attr` whose predicate holds stands for the attributes of its list, so a `cfg` among them
+        # is the condition that the predicate fails or the `cfg` holds, written `not(all(P, not(Q)))`. No test
+        # build meets it where the predicate is `test` and the `cfg` is `any()`: on a test, through a second
+        # `cfg_attr`, under the raw identifier of either name, behind a predicate that holds a comma, ahead of a
+        # comma that ends the list, with blanks around each list, on a `mod` item and as the inner attribute of
+        # a file.
+        unmet = {"under_test": "test", "raw_attr": "test", "raw_inner": "test", "comma": "test", "blanks": "test",
+                 "gone::t": "test", "inner::t": "test", "listed": "any(test, a)"}
+        for name, predicate in unmet.items():
+            with self.subTest(unmet=name):
+                self.assertEqual(gap(f"{name[:-3]}.rs" if "::" in name else "lib.rs", name) or "credited",
+                                 f"fix.regression test {name!r} stands under conditions that no build meets "
+                                 f"together: cfg(not(all({predicate}, not(any()))))")
+        with self.subTest(unmet="nested"):
+            self.assertEqual(gap("lib.rs", "nested") or "credited", "fix.regression test 'nested' stands under conditions "
+                             "that no build meets together: cfg(not(all(test, not(not(all(all(), not(any())))))))")
+        # Each `cfg` of the list is a condition, behind another attribute of the list too.
+        with self.subTest(unmet="two"):
+            self.assertEqual(gap("lib.rs", "two") or "credited", "fix.regression test 'two' stands under conditions that "
+                             'no build meets together: cfg(not(all(test, not(feature = "a")))), '
+                             'cfg(not(all(test, not(not(feature = "a")))))')
+        # A build without the option meets the condition. The words of a `cfg` inside another attribute of the
+        # list, behind a comma in its square brackets, its braces or its parentheses, are none, and neither are
+        # those inside an attribute whose name opens with `cfg_attr`.
+        for name in ("either", "bracketed", "braced", "words", "longer"):
+            with self.subTest(met=name):
+                self.assertIsNone(gap("lib.rs", name))
+        # The `cfg` of a list holds one predicate, as a `cfg` of its own does. rustc reads the predicate only in
+        # a build that holds `a`, where it refuses it, and the walk refuses the ID by its own reader.
+        with self.subTest(refused="pair"):
+            self.assertEqual(gap("lib.rs", "pair") or "credited", "fix.regression test 'pair' stands under conditions "
+                             "that cannot be weighed: cfg(not(all(a, not(b, c)))) does not parse")
+        # rustc refuses a `cfg_attr` whose list stands between other marks than parentheses, and it gives the
+        # empty text, which no parser reads, as a `cfg` without parentheses does.
+        square = "#[cfg_attr[test, cfg(any())]]"
+        self.assertEqual(verify.cfg_predicates(square, square, [(1, len(square))]), [""])
+
+    def test_a_cfg_attr_that_rustc_refuses_for_its_predicate_or_for_a_list_without_a_comma_refuses_the_id(self):
+        def gated(name, attribute):
+            return f"#[{attribute}]\n#[test]\nfn {name}() {{}}\n"
+
+        test = "#[test]\nfn t() {}\n"
+        bare = {"alone": "cfg_attr(test)", "empty": "cfg_attr()", "never": "cfg_attr(any())", "raw": "r#cfg_attr(test)",
+                "blank": "cfg_attr(, inline)"}
+        torn = {"two": "not(a, b)", "keyword": "fn", "words": "a b", "valued": "feature = 1"}
+        inner = {"inner_alone": ("cfg_attr(test, cfg_attr(test))", "not(all(test, not()))"),
+                 "inner_two": ("cfg_attr(test, cfg_attr(not(a, b), inline))", "not(all(test, not(not(a, b))))"),
+                 "behind": ("cfg_attr(any(), cfg_attr(test))", "not(all(any(), not()))")}
+        met = {"plain": "cfg_attr(a, inline)", "ended": "cfg_attr(test,)", "ended_never": "cfg_attr(any(),)",
+               "listed": "cfg_attr(any(a, b), inline)", "both": "cfg_attr(a, inline, cfg(not(a)))"}
+        deep = "not(" * (verify.CFG_DEPTH + 1) + "a" + ")" * (verify.CFG_DEPTH + 1)
+        gap, _ = self.walked({
+            "lib.rs": "".join(gated(name, attribute) for name, attribute in bare.items())
+                      + "".join(gated(name, f"cfg_attr({predicate}, inline)") for name, predicate in torn.items())
+                      + "".join(gated(name, attribute) for name, (attribute, _) in inner.items())
+                      + "".join(gated(name, attribute) for name, attribute in met.items())
+                      + gated("deep", f"cfg_attr({deep}, inline)")
+                      + "#[cfg_attr(test)]\nmod gone;\nmod opened;\n#[cfg_attr(not(a, b), inline)]\nmod named;\n",
+            "gone.rs": test, "opened.rs": "#![cfg_attr(test)]\n" + test, "named.rs": test})
+        # rustc 1.99.0 refuses a crate that holds one of these on an item it compiles, with the option `a` and
+        # without: a `cfg_attr` reads a predicate, a comma and then its attributes, so one with no comma behind
+        # its predicate is malformed, whether the predicate holds or not, and so is one with nothing ahead of
+        # the comma. Each gives the empty text, which no parser reads, as a `cfg_attr` without a list does: on a
+        # test, under the raw identifier, on a `mod` item and as the inner attribute of a file.
+        for name in (*bare, "gone::t", "opened::t"):
+            with self.subTest(refused=name):
+                self.assertEqual(gap(f"{name[:-3]}.rs" if "::" in name else "lib.rs", name) or "credited",
+                                 f"fix.regression test {name!r} stands under conditions that cannot be weighed: "
+                                 "cfg() does not parse")
+        # rustc evaluates the predicate of a `cfg_attr` whatever its list holds, so one that does not parse
+        # refuses the crate also where the list yields no `cfg`. The walk reads it as the one condition then.
+        for name, predicate in {**torn, "named::t": "not(a, b)"}.items():
+            with self.subTest(refused=name):
+                self.assertEqual(gap(f"{name[:-3]}.rs" if "::" in name else "lib.rs", name) or "credited",
+                                 f"fix.regression test {name!r} stands under conditions that cannot be weighed: "
+                                 f"cfg({predicate}) does not parse")
+        # A `cfg_attr` of a list is read the same way. rustc reads it only where the predicate ahead of it
+        # holds, so it compiles `behind`, and the walk refuses that ID by its own reader.
+        for name, (_, predicate) in inner.items():
+            with self.subTest(refused=name):
+                self.assertEqual(gap("lib.rs", name) or "credited", f"fix.regression test {name!r} stands under "
+                                 f"conditions that cannot be weighed: cfg({predicate}) does not parse")
+        # rustc lists each of these without the option `a`: a predicate that parses ahead of a list that yields
+        # no `cfg` is no condition, a comma may end the list behind the predicate, and a predicate that parses
+        # ahead of a `cfg` stands in the condition the `cfg` yields and in no second one.
+        for name in met:
+            with self.subTest(met=name):
+                self.assertIsNone(gap("lib.rs", name))
+        # rustc lists `deep` as well. The walk refuses a predicate that nests deeper than its bound by its text,
+        # ahead of a list that yields no `cfg` as on a `cfg` of its own.
+        with self.subTest(refused="deep"):
+            self.assertEqual(gap("lib.rs", "deep") or "credited", "fix.regression test 'deep' stands under conditions "
+                             f"that cannot be weighed: cfg({deep}) nests deeper than {verify.CFG_DEPTH} parentheses")
+        for attribute, predicates in (("cfg_attr(a, inline)", []), ("cfg_attr(a, inline, cfg(b))", ["not(all(a, not(b)))"]),
+                                      ("cfg_attr(a)", [""]), ("cfg_attr(a b, inline)", ["a b"])):
+            with self.subTest(read=attribute):
+                self.assertEqual(verify.cfg_predicates(f"#[{attribute}]", f"#[{attribute}]", [(1, len(attribute) + 3)]),
+                                 predicates)
+
+    def test_a_cfg_attr_inside_more_than_the_bound_of_others_gives_the_empty_text(self):
+        def nested(depth, inner="inline"):
+            return "cfg_attr(a, " * depth + inner + ")" * depth
+
+        def composed(depth, inner=""):
+            return "not(all(a, not(" * depth + inner + ")))" * depth
+
+        bound = verify.CFG_ATTR_DEPTH
+        gap, _ = self.walked({
+            "lib.rs": "".join(f"#[{attribute}]\n#[test]\nfn {name}() {{}}\n" for name, attribute in (
+                ("full", nested(bound)), ("over", nested(bound + 1)), ("deep", nested(3000)),
+                ("gone", nested(3000, "cfg(any())"))))})
+        # rustc 1.99.0 lists each test of this crate without the option `a`, and all but `gone` with it: it
+        # reads a test under 3000 `cfg_attr`, one in the next. The walk follows a `cfg_attr` of a list down to
+        # the bound and reads the next one as the empty text, where its own recursion would end the program
+        # instead, so the ID is refused by the text that the `cfg_attr` around it compose, which nests deeper
+        # than the reader's parentheses.
+        self.assertIsNone(gap("lib.rs", "full"))
+        for name in ("over", "deep", "gone"):
+            with self.subTest(refused=name):
+                self.assertEqual(gap("lib.rs", name) or "credited", f"fix.regression test {name!r} stands under conditions "
+                                 f"that cannot be weighed: cfg({composed(bound)}) nests deeper than {verify.CFG_DEPTH} "
+                                 "parentheses")
+        # A `cfg_attr` at the bound is read, and a `cfg` of its list is one below it.
+        for attribute, predicates in ((nested(bound), []), (nested(bound, "cfg(b)"), [composed(bound, "b")]),
+                                      (nested(bound + 1), [composed(bound)]), (nested(bound + 1, "cfg(b)"), [composed(bound)])):
+            with self.subTest(read=attribute):
+                self.assertEqual(verify.cfg_predicates(f"#[{attribute}]", f"#[{attribute}]", [(1, len(attribute) + 3)]),
+                                 predicates)
 
     def test_a_test_fn_counts_only_under_conditions_that_a_test_build_meets(self):
         test = "#[test]\nfn t() {}\n"
@@ -6594,15 +6927,18 @@ class Intake(unittest.TestCase):
         self.assertIsNone(gap("off.rs", "off::t"))
 
     def test_a_predicate_that_the_walk_s_reader_refuses_behind_a_false_cfg_refuses_the_test_by_the_walk_s_own_rule(self):
+        """The refusal stays though it is stricter than the compiler: it can refuse an ID that a build lists and
+        can credit none that no build lists, and without it the reader would have to tell a fault of rustc's
+        lexer, which rustc refuses wherever it stands, from a predicate that rustc leaves unread."""
         test, pair = "#[test]\nfn t() {}\n", "#[cfg(not(a, b))]\n"
         gap, _ = self.walked({
             "lib.rs": "#[cfg(any())]\n" + pair + "mod x;\nmod x;\nmod own;\n" + pair + "#[cfg(any())]\nmod ahead;\nmod ahead;\n",
             "own.rs": "#[cfg(false)]\n" + pair + test + test, **{name: test for name in ("x.rs", "ahead.rs")}})
         # `not(a, b)` has matched delimiters, so it is no fault of rustc's lexer, and rustc evaluates an item's
         # `cfg` attributes in source order and reads none behind the first false one: rustc 1.99.0 compiles
-        # `x::t` and `own::t` here and lists them. The walk refuses each ID all the same, since the predicate
-        # fails its own reader. That refusal is the walk's own rule, stricter than the compiler, and this case
-        # pins it: on a `mod` item and on a declaration of the test.
+        # `x::t` and `own::t` of this crate without its two items `ahead` and lists them. The walk refuses each ID
+        # all the same, since the predicate fails its own reader. That refusal is the walk's own rule, stricter
+        # than the compiler, and this case pins it: on a `mod` item and on a declaration of the test.
         for name in ("x", "own"):
             with self.subTest(stricter=name):
                 self.assertEqual(gap(f"{name}.rs", f"{name}::t") or "credited", f"fix.regression test '{name}::t' stands "

@@ -2641,8 +2641,10 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
   that file, and its last name is a `#[test]` fn there outside comments.
   Some test build meets every `cfg` on one way to the test together: the
   inner attributes that open each module from the root on, the attributes
-  of each `mod` item passed and the test's own, weighed over a free choice
-  of the options and key-value pairs they name, with `test` set and one
+  of each `mod` item passed, those ahead of each block around such an item
+  or around the test that is no module, as a macro call's, and the test's
+  own, weighed over a free
+  choice of the options and key-value pairs they name, with `test` set and one
   value at most of `panic`, `target_abi`, `target_arch`, `target_endian`,
   `target_env`, `target_os`, `target_pointer_width` and `target_vendor`. A
   way starts at any root of the target. `admit` refuses an ID where a
@@ -2655,12 +2657,22 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
   evaluates; behind a `cfg` that is false it reads no predicate, so there
   the refusal is `admit`'s own rule and stricter than the compiler. A
   predicate elsewhere in a file is left to the build. It
-  refuses a predicate that nests deeper than 64 parentheses and a way with
-  more than 16 names to choose among where no build meets another way. It
-  weighs no `cfg` inside a `cfg_attr`, no `cfg` other than `cfg(any())` and
-  `cfg(false)` on an `include!` call, no feature against a manifest, no
-  option against a target and no macro that drops a test, so review checks
-  those.
+  refuses a predicate that nests deeper than 64 parentheses, a `cfg_attr`
+  inside more than 32 others and a way with more than 16 names to choose
+  among where no build meets another way. A
+  `cfg` that a `cfg_attr` yields, itself or through a `cfg_attr` of its
+  list, counts as the condition that the predicate of the `cfg_attr` fails
+  or the `cfg` holds. A `cfg_attr` with no comma behind its predicate, or
+  with a predicate that fails the reader, refuses the ID as a `cfg` with
+  such a predicate does, whatever its list holds; the other attributes of
+  its list are left to the build. It weighs no `cfg` other than
+  `cfg(any())` and `cfg(false)`, each with the comma that may end its list
+  or without, on an `include!` call or ahead of a block around one, no
+  feature against a manifest, no option against a target and no macro that
+  drops a test, so review checks those. It expands no macro: a `cfg`
+  attribute among the tokens of a macro call counts for the block behind
+  it, also where the macro drops the attribute, so `admit` refuses a test
+  that only such a macro keeps in the build.
   `admit` reads the sources and runs no test. It takes a crate's roots from
   its files (`src/lib.rs`, `src/main.rs` and the roots under `tests/`) and
   reads nothing of the manifest beyond its presence, so review checks that
