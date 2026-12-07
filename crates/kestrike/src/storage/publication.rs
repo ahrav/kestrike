@@ -1,4 +1,4 @@
-//! Every outcome consumes the fill. Before binding the record or taking the shard gate, publication refuses in this order: `ForeignVolume` for another storage's volume, `Lost` for a lost volume, `Closed` when the volume's serving token is absent or of another lineage than the fill's, or refuses fills at the owner's latest deadline sample, and `Incomplete` for a record not ready on the volume, with a write outstanding, failed or never submitted. A lost volume therefore returns `Lost` for a ready record and for an unready one. These four refusals leave the index unchanged; consuming the fill then disposes of its extent, which can try the pool gate. A serving window or cutoff that closes after the precheck refuses `Closed` inside the visibility bracket, under the shard gate. Completion binds the block's resident record, separating allocator residency from index visibility.
+//! Every outcome consumes the fill. Before binding the record or taking the shard gate, publication refuses in this order: `ForeignVolume` for another storage's volume, `Lost` for a lost volume, `Closed` when the volume's serving token is absent or of another lineage than the fill's, or refuses fills at the owner's latest deadline sample, and `Incomplete` for a record not ready on the volume, with a write outstanding, failed or never submitted. A lost volume therefore returns `Lost` for a ready record and for an unready one. These four refusals leave the index unchanged; consuming the fill then disposes of its extent, which can try the pool gate. A serving window or cutoff that closes after the precheck, or a device loss the volume first reads after it, refuses `Closed` inside the visibility bracket, under the shard gate. Completion binds the block's resident record, separating allocator residency from index visibility.
 //! Publication spends the claims its reservation took: the index place its record's place word names and the two `Shared` lease credits the fill transfers, the publisher's and its terminal read right's.
 //! The observer count of the record's row, read under the shard hold that joins also take, decides whether the row retains a right: with a follower joined, the anchor's install counts the row's right beside the publisher's and the terminal credit stays with the row; with none, the terminal credit returns once custody names the claims.
 //! Every outcome except an expiry or a supersession records the producer's terminal in the row before the record departs: the published deadline and whether the right was retained, or the typed failure a refusal names; those two leave the upload-granted terminal, which followers report as missing.
@@ -60,7 +60,7 @@ pub enum FillPublishError {
     /// The budget could not pay for the completion, the hash pass, a gate try, the walk or a record visit.
     BudgetExhausted,
     /// Closure or a stale serving token refuses admission before publication,
-    /// or the serving window or cutoff closes inside the visibility bracket.
+    /// or the serving window or cutoff closes, or the volume reads a device loss, inside the visibility bracket.
     Closed,
     /// The shard's tables are malformed; the gate is poisoned.
     Corrupt,
@@ -294,7 +294,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
     ///
     /// # Errors
     ///
-    /// [`FillPublishError`]; every variant consumes the fill and returns or parks its extent for service, which can try the pool gate. Four refusals come before the record is bound and the shard gate taken, and leave the index unchanged: `ForeignVolume`, checked first; `Lost`, checked next; `Closed` when the volume's serving token is absent or of another lineage than the fill's, or refuses fills at the owner's latest deadline sample; and `Incomplete`, checked last of the four. A serving window or cutoff that closes after that precheck refuses `Closed` inside the visibility bracket, under the shard gate.
+    /// [`FillPublishError`]; every variant consumes the fill and returns or parks its extent for service, which can try the pool gate. Four refusals come before the record is bound and the shard gate taken, and leave the index unchanged: `ForeignVolume`, checked first; `Lost`, checked next; `Closed` when the volume's serving token is absent or of another lineage than the fill's, or refuses fills at the owner's latest deadline sample; and `Incomplete`, checked last of the four. A serving window or cutoff that closes after that precheck refuses `Closed` inside the visibility bracket, under the shard gate, and so does a device loss the bracket's own loss read observes.
     pub fn publish<D: Disk>(
         self,
         volume: &mut Volume<'s, 'a, P, D>,
@@ -364,6 +364,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
             volume
                 .admit_authority(crate::failover::serving::Operation::Fill, authority)
                 .is_ok()
+                && !volume.is_lost()
         })
     }
 }
