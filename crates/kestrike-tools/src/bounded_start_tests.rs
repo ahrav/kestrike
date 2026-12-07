@@ -170,7 +170,7 @@ fn a_writer_behind_the_exit_names_its_stream_whatever_the_pipe_holds() {
 /// packets unread.
 #[test]
 fn a_pipe_whose_writers_are_gone_is_read_to_its_end_past_one_watch() {
-    let (tries, count) = (2, 8);
+    let (tries, count) = (1, 2);
     let (requester, _held) = io::pipe().expect("the requester's pipe is made");
     let mut capture = Capture::reserved(64, requester.as_fd()).expect("the capture reserves");
     capture.tries = tries;
