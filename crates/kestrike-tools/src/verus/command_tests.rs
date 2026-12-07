@@ -7,10 +7,13 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, symlink};
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
+use sha1::Sha1;
+
 use super::{EXPECTED, WORDS, command};
 use crate::environ::Environ;
 use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
+use crate::red_green::tree::blob_id;
 use crate::text::Text;
 use crate::verus::source_names;
 
@@ -77,15 +80,23 @@ fn row(name: &str) -> &'static Object {
 ///
 /// # Panics
 ///
-/// `bytes` requires each part to be a `[text, count]` pair, and panics where a part breaks that form or
-/// the expanded parts exceed [`PARTS_BUDGET`] bytes.
+/// `bytes` requires `hex` to be an even count of lowercase hexadecimal digits and each part to be a
+/// `[text, count]` pair, and panics where a spec breaks that form or the expanded parts exceed
+/// [`PARTS_BUDGET`] bytes.
 fn bytes(spec: &Value) -> Vec<u8> {
     match spec {
         Value::String(_) => utf8(spec).as_bytes().to_vec(),
         Value::Object(spec) => {
             if let Some(hex) = spec.get("hex") {
                 let hex = utf8(hex).as_bytes();
-                hex.chunks(2)
+                assert!(
+                    hex.len() % 2 == 0
+                        && hex
+                            .iter()
+                            .all(|digit| matches!(digit, b'0'..=b'9' | b'a'..=b'f')),
+                    "a hex spec is pairs of lowercase hex digits, not {hex:?}"
+                );
+                hex.chunks_exact(2)
                     .map(|pair| {
                         let pair = std::str::from_utf8(pair).expect("hex digits are ASCII");
                         u8::from_str_radix(pair, 16).expect("a pair of hex digits")
@@ -168,35 +179,55 @@ fn listed(words: &[&str], braced: bool) -> String {
 }
 
 /// `edited` applies the recorded edits, which rename the program, to `text`, and puts the entry's
-/// [`WORDS`] in place of the script's recorded choices in each list of them.
+/// [`WORDS`] in place of the script's recorded choices between braces.
 fn edited(text: &[u8]) -> Vec<u8> {
     let head = members(at(&RECORDED, "recorded"));
     let mut text = String::from_utf8(text.to_vec()).expect("a usage text is UTF-8");
     for edit in items(at(head, "edits")) {
-        let pair = items(edit);
-        text = text.replace(utf8(&pair[0]), utf8(&pair[1]));
+        let [from, to] = items(edit) else {
+            panic!("an edit is a pair of texts, not {edit:?}");
+        };
+        text = text.replace(utf8(from), utf8(to));
     }
-    let choices: Vec<&str> = items(at(head, "choices")).iter().map(utf8).collect();
-    for braced in [true, false] {
-        text = text.replace(&listed(&choices, braced), &listed(&WORDS, braced));
-    }
-    text.into_bytes()
+    text.replace(&listed(&recorded_choices(), true), &listed(&WORDS, true))
+        .into_bytes()
 }
 
-/// `usage_edited` applies [`edited`] to the usage block of `stderr`, the bytes ahead of the first
-/// `judge-verus.py: error: ` prefix that follows a line feed, replaces that prefix with
-/// `judge-verus: error: `, and puts the entry's words in place of a recorded list of choices behind it.
-fn usage_edited(stderr: &[u8]) -> Vec<u8> {
+fn recorded_choices() -> Vec<&'static str> {
+    let head = members(at(&RECORDED, "recorded"));
+    items(at(head, "choices")).iter().map(utf8).collect()
+}
+
+const CHOICE_FAULT: &[u8] = b"argument command: invalid choice: ";
+
+/// `usage_fault` splits `stderr` at the first `judge-verus.py: error: ` prefix that follows a line
+/// feed into the usage block ahead of the prefix and the reason behind it.
+fn usage_fault(stderr: &[u8]) -> (&[u8], &[u8]) {
     let prefix = b"\njudge-verus.py: error: ";
     let at = stderr
         .windows(prefix.len())
         .position(|window| window == prefix)
-        .expect("a usage fault holds the program's error prefix")
-        + 1;
-    let (block, last) = stderr.split_at(at);
+        .expect("a usage fault holds the program's error prefix");
+    (&stderr[..=at], &stderr[at + prefix.len()..])
+}
+
+/// `usage_edited` applies [`edited`] to the usage block of `stderr`, writes `judge-verus: error: ` in
+/// place of the script's prefix, and copies the reason behind it. Where the reason starts with
+/// [`CHOICE_FAULT`] and ends with the recorded choices in parentheses and a line feed, `usage_edited`
+/// writes the entry's [`WORDS`] in place of those choices; every other byte of the reason is copied as
+/// it stands.
+fn usage_edited(stderr: &[u8]) -> Vec<u8> {
+    let (block, reason) = usage_fault(stderr);
     let mut out = edited(block);
     out.extend_from_slice(b"judge-verus: error: ");
-    out.extend_from_slice(&edited(&last[prefix.len() - 1..]));
+    let recorded = format!("{}\n", listed(&recorded_choices(), false));
+    match reason.strip_suffix(recorded.as_bytes()) {
+        Some(word) if reason.starts_with(CHOICE_FAULT) => {
+            out.extend_from_slice(word);
+            out.extend_from_slice(format!("{}\n", listed(&WORDS, false)).as_bytes());
+        }
+        _ => out.extend_from_slice(reason),
+    }
     out
 }
 
@@ -227,7 +258,7 @@ fn arguments(row: &Object, top: &Path) -> Vec<OsString> {
 /// one under that top.
 fn entered(row: &Object) -> (Ended, Ended, PathBuf, Scratch) {
     let scratch = Scratch::new("verus-command");
-    let top = fs::canonicalize(&scratch.0).expect("the scratch directory resolves");
+    let top = scratch.0.clone();
     let directory = top.join(EXPECTED).parent().expect("a parent").to_owned();
     if let Some(beside) = row.get("beside") {
         for (file, spec) in members(beside).iter() {
@@ -266,12 +297,21 @@ fn stated(row: &Object, top: &Path) -> Ended {
 }
 
 /// `mismatch` returns the row's name and the entry's result where the entry departs from the recorded
-/// result beyond the row's stated difference, and `None` where the row holds.
+/// result beyond the row's stated difference, or where the recorded result is not of the kind the
+/// row's letter states, and `None` where the row holds.
 fn mismatch(row: &Object) -> Option<String> {
     let name = utf8(at(row, "name"));
     let (entry, recorded, top, _scratch) = entered(row);
     let line = || with_top(utf8(at(row, "line")).as_bytes(), &top);
-    let choices = |stderr: &[u8]| stderr.windows(13).any(|window| window == b"(choose from ");
+    let choices = |stderr: &[u8]| usage_fault(stderr).1.starts_with(CHOICE_FAULT);
+    let traceback = |ended: &Ended, last: &[u8]| {
+        ended.exit == 1
+            && ended.stdout.is_empty()
+            && ended
+                .stderr
+                .starts_with(b"Traceback (most recent call last):\n")
+            && ended.stderr.ends_with(last)
+    };
     let held = match row.get("differs").map(utf8) {
         None => entry == recorded,
         Some(letter @ ("u" | "c")) => {
@@ -306,7 +346,63 @@ fn mismatch(row: &Object) -> Option<String> {
                 && entry.stderr.starts_with(&kept)
                 && entry.stderr == line()
         }
-        Some("s" | "v") => entry == stated(row, &top) && entry != recorded,
+        Some("s") => {
+            let reason = match name {
+                "arguments-word-identity" => b"identity needs --evidence\n".to_vec(),
+                "arguments-word-judge" => b"judge needs --evidence\n".to_vec(),
+                "arguments-word-reconcile" => with_top(
+                    b"judge-verus: unreadable {top}/verification/verus/inventory.json: ",
+                    &top,
+                ),
+                other => panic!("{other} is no word the script runs and the entry refuses"),
+            };
+            let shown = if name == "arguments-word-reconcile" {
+                recorded.stderr.starts_with(&reason)
+            } else {
+                usage_fault(&recorded.stderr).1 == reason
+            };
+            let word = name.trim_start_matches("arguments-word-");
+            let refusal = format!(
+                "judge-verus: error: argument command: invalid choice: '{word}' {}\n",
+                listed(&WORDS, false)
+            );
+            recorded.exit == 2
+                && recorded.stdout.is_empty()
+                && shown
+                && entry == stated(row, &top)
+                && entry.stderr.ends_with(refusal.as_bytes())
+        }
+        Some("v") => {
+            let admitted = bytes(at(self::row("declaration-admitted"), "stdout"));
+            traceback(
+                &recorded,
+                b"RecursionError: maximum recursion depth exceeded while decoding a JSON array from a \
+                  unicode string\n",
+            ) && entry == stated(row, &top)
+                && entry
+                    == Ended {
+                        exit: 0,
+                        stdout: admitted,
+                        stderr: Vec::new(),
+                    }
+        }
+        Some("p") => {
+            traceback(&recorded, b"IndexError: string index out of range\n")
+                && entry == stated(row, &top)
+                && entry.exit == 2
+                && entry.stdout.is_empty()
+        }
+        Some("r") => {
+            let escaped = |stderr: &[u8]| stderr.windows(6).any(|window| window == b"\\u0378");
+            let verbatim = |stderr: &[u8]| {
+                String::from_utf8_lossy(stderr).contains('\u{378}') && !escaped(stderr)
+            };
+            recorded.exit == 2
+                && escaped(&recorded.stderr)
+                && entry == stated(row, &top)
+                && entry.exit == 2
+                && verbatim(&entry.stderr)
+        }
         Some(other) => panic!("a stated difference of letter {other}"),
     };
     (!held).then(|| format!("{name}: {entry:?}"))
@@ -338,10 +434,74 @@ fn refused_alike(names: &[&str]) {
                 .iter()
                 .filter(|&&byte| byte == b'\n')
                 .count(),
-            1
+            1,
+            "{name}"
         );
         assert_eq!(entry, recorded, "{name}");
     }
+}
+
+fn held(names: &[&str]) {
+    let failed: Vec<String> = names
+        .iter()
+        .filter_map(|name| mismatch(row(name)))
+        .collect();
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+#[test]
+fn the_word_help_and_the_faults_end_the_parse_in_the_order_given() {
+    held(&[
+        "arguments-unknown-word-ahead-of-a-fault",
+        "arguments-unknown-word-ahead-of-help",
+        "arguments-help-ahead-of-an-unknown-word",
+        "arguments-ambiguous-option-behind-an-unknown-word",
+        "arguments-help-prefix-ahead-of-two-values",
+        "arguments-short-help-ahead-of-two-values",
+        "arguments-option-taking-an-option-ahead-of-an-unknown-word",
+        "arguments-unknown-option-ahead-of-an-unknown-word-and-help",
+        "arguments-attached-value-ahead-of-an-unknown-word-and-help",
+        "arguments-value-ahead-of-an-unknown-word-and-help",
+        "arguments-extra-word-naming-the-program",
+        "arguments-extra-word-naming-the-choices",
+        "arguments-unknown-word-naming-the-program",
+    ]);
+}
+
+/// Each row's top is empty, so a read of `verification/verus/expected.json` ahead of the parse turns
+/// its help, usage fault or unknown word into the refusal of an absent file.
+#[test]
+fn the_arguments_are_parsed_ahead_of_the_read() {
+    let names = [
+        "arguments-help-without-a-declaration",
+        "arguments-no-word-without-a-declaration",
+        "arguments-unknown-word-without-a-declaration",
+        "arguments-unknown-option-without-a-declaration",
+    ];
+    for name in names {
+        assert!(row(name).get("expected").is_none(), "{name}");
+    }
+    held(&names);
+}
+
+/// The script ends `-h=` with a traceback and exit 1, where the entry refuses it as a usage fault with
+/// exit 2. The script's refusals write U+0378, which Unicode 13.0 leaves unassigned, as `\u0378`, and
+/// the entry writes that code point as it is.
+#[test]
+fn the_parser_and_the_unassigned_code_point_differ_as_stated() {
+    let rows = [
+        ("arguments-help-with-an-empty-attached-value", "p"),
+        (
+            "arguments-help-with-an-empty-attached-value-behind-word",
+            "p",
+        ),
+        ("arguments-unassigned-word", "r"),
+        ("declaration-command-runs-an-unassigned-code-point", "r"),
+    ];
+    for (name, letter) in rows {
+        assert_eq!(row(name).get("differs").map(utf8), Some(letter), "{name}");
+    }
+    held(&rows.map(|(name, _)| name));
 }
 
 #[test]
@@ -352,9 +512,21 @@ fn a_declaration_that_is_no_object_is_refused() {
     ]);
 }
 
+/// The last row breaks the pins and the command, and its refusal names the pins.
 #[test]
 fn the_pins_must_be_strings() {
-    refused_alike(&["declaration-verus-null", "declaration-verus-pin-null"]);
+    refused_alike(&[
+        "declaration-verus-null",
+        "declaration-verus-pin-null",
+        "declaration-verus-pin-version-null",
+        "declaration-verus-pin-commit-null",
+        "declaration-verus-pin-toolchain-null",
+        "declaration-verus-pin-platform-null",
+        "declaration-verus-pin-z3-null",
+        "declaration-verus-pin-absent",
+        "declaration-verus-pin-a-number",
+        "declaration-pins-ahead-of-the-command",
+    ]);
 }
 
 #[test]
@@ -364,6 +536,7 @@ fn the_command_must_be_a_list_of_strings_that_holds_no_cheating() {
         "declaration-command-a-text",
         "declaration-command-a-number-member",
         "declaration-command-without-no-cheating",
+        "declaration-no-cheating-ahead-of-the-first-argument",
     ]);
 }
 
@@ -373,11 +546,12 @@ fn the_command_must_run_verus() {
         "declaration-command-runs-empty",
         "declaration-command-runs-a-path",
         "declaration-command-runs-an-assignment",
+        "declaration-first-argument-ahead-of-a-nul",
     ]);
 }
 
-/// The last row's command holds an argument outside UTF-8 ahead of one that holds a NUL, so its reason
-/// names the first: the two rules run on each argument in turn.
+/// `declaration-utf8-fault-ahead-of-a-nul` holds an argument outside UTF-8 ahead of one that holds a
+/// NUL, so its reason names the first: the two rules run on each argument in turn.
 #[test]
 fn each_argument_must_hold_no_nul_or_line_break_and_then_be_utf8() {
     refused_alike(&[
@@ -390,6 +564,8 @@ fn each_argument_must_hold_no_nul_or_line_break_and_then_be_utf8() {
         "declaration-command-argument-lone-high-surrogate",
         "declaration-command-argument-lone-low-surrogate",
         "declaration-utf8-fault-ahead-of-a-nul",
+        "declaration-nul-ahead-of-utf8-in-one-argument",
+        "declaration-unlisted-option-ahead-of-a-nul",
     ]);
 }
 
@@ -412,6 +588,7 @@ fn each_option_must_be_listed_and_take_its_value() {
         "declaration-command-flag-with-value",
         "declaration-command-double-dash",
         "declaration-command-short-option",
+        "declaration-unlisted-option-ahead-of-the-operand",
     ]);
 }
 
@@ -421,12 +598,19 @@ fn the_one_operand_must_be_the_package_root() {
         "declaration-command-operand-main",
         "declaration-command-second-operand",
         "declaration-command-extra-operand",
+        "declaration-command-no-operand",
+        "declaration-command-root-twice",
+        "declaration-operand-ahead-of-the-tests",
     ]);
 }
 
 #[test]
 fn the_tests_must_be_an_object() {
-    refused_alike(&["declaration-tests-null", "declaration-tests-a-list"]);
+    refused_alike(&[
+        "declaration-tests-null",
+        "declaration-tests-a-list",
+        "declaration-tests-ahead-of-the-sources",
+    ]);
 }
 
 #[test]
@@ -435,6 +619,7 @@ fn the_sources_must_be_a_list_of_paths() {
         "declaration-sources-null",
         "declaration-sources-a-number-member",
         "declaration-sources-name-with-nul",
+        "declaration-sources-ahead-of-the-count",
     ]);
 }
 
@@ -462,6 +647,8 @@ fn an_admitted_declaration_prints_its_command_one_argument_to_a_line() {
         "declaration-repeated-key-last-admitted",
         "declaration-a-link",
         "arguments-unread-options",
+        "declaration-verified-one",
+        "declaration-minimal-admitted",
     ] {
         let row = row(name);
         assert!(row.get("differs").is_none(), "{name}");
@@ -594,9 +781,22 @@ impl Write for Prefix {
     }
 }
 
+/// `Unflushed` takes every byte it is given and refuses the flush.
+struct Unflushed;
+
+impl Write for Unflushed {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Err(io::Error::other("the flush fails"))
+    }
+}
+
 fn declared() -> (Scratch, PathBuf) {
     let scratch = Scratch::new("verus-command");
-    let top = fs::canonicalize(&scratch.0).expect("the scratch directory resolves");
+    let top = scratch.0.clone();
     place(
         &top.join(EXPECTED),
         at(row("declaration-admitted"), "expected"),
@@ -636,6 +836,15 @@ fn a_failed_or_short_write_to_standard_output_ends_with_120() {
             120
         );
         assert_eq!(prefix.0.len(), 3, "{args:?}");
+        let mut stderr = Vec::new();
+        assert_eq!(
+            command(&top, &args, &environ, &mut Unflushed, &mut stderr),
+            120
+        );
+        assert_eq!(
+            stderr, b"judge-verus: standard output: the flush fails\n",
+            "{args:?}"
+        );
     }
     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
     assert_eq!(
@@ -657,20 +866,34 @@ fn a_failed_write_of_a_refusal_ends_with_120() {
     let (_scratch, top) = declared();
     let environ = Environ::new();
     let nested = Scratch::new("verus-command");
-    let deep = fs::canonicalize(&nested.0).expect("the scratch directory resolves");
+    let deep = nested.0.clone();
     place(
         &deep.join(EXPECTED),
         at(row("declaration-nested-past-limits"), "expected"),
     );
+    let listed = Scratch::new("verus-command");
+    let refused = listed.0.clone();
+    place(
+        &refused.join(EXPECTED),
+        &json::parse(r#""[]\n""#).expect("a JSON text"),
+    );
     for (top, args, exit) in [
         (&top, &["listing"][..], 2),
         (&top, &["command", "--verbose"], 2),
+        (&refused, &["command"], 2),
         (&deep, &["command"], 1),
     ] {
         let args = words(args);
         let mut stdout = Vec::new();
         assert_eq!(
             command(top, &args, &environ, &mut stdout, &mut Refusing),
+            120,
+            "{args:?}"
+        );
+        assert!(stdout.is_empty(), "{args:?}");
+        let mut stdout = Vec::new();
+        assert_eq!(
+            command(top, &args, &environ, &mut stdout, &mut Unflushed),
             120,
             "{args:?}"
         );
@@ -695,6 +918,17 @@ fn the_document_names_its_recording_and_each_stated_difference() {
         assert_eq!(utf8(at(scripts, script)).len(), 40, "{script}");
     }
     assert!(utf8(at(head, "command")).contains("--no-replace-objects"));
+    let edits: Vec<Vec<&str>> = items(at(head, "edits"))
+        .iter()
+        .map(|edit| items(edit).iter().map(utf8).collect())
+        .collect();
+    assert_eq!(
+        edits,
+        [
+            vec!["\n                      ", "\n                   "],
+            vec!["judge-verus.py", "judge-verus"]
+        ]
+    );
     let differs = members(at(head, "differs"));
     let mut names: Vec<&str> = Vec::new();
     let mut letters = BTreeMap::new();
@@ -712,18 +946,35 @@ fn the_document_names_its_recording_and_each_stated_difference() {
     assert_eq!(
         (count, letters),
         (
-            98,
+            136,
             vec![
-                ("-", 65),
-                ("c", 6),
-                ("h", 3),
+                ("-", 85),
+                ("c", 11),
+                ("h", 6),
+                ("p", 2),
+                ("r", 2),
                 ("s", 3),
                 ("t", 2),
-                ("u", 5),
+                ("u", 11),
                 ("v", 7),
                 ("w", 7)
             ]
         ),
         "the rows and their stated differences are the reviewed set"
     );
+}
+
+#[test]
+fn each_recorded_script_is_the_checkout_s_script() {
+    let head = members(at(&RECORDED, "recorded"));
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for (script, blob) in members(at(head, "scripts")).iter() {
+        let script = script.to_str().expect("a script's name is UTF-8");
+        let content = match fs::read(top.join(script)) {
+            Ok(content) => content,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => panic!("{script}: {error}"),
+        };
+        assert_eq!(blob_id::<Sha1>(&content), utf8(blob), "{script}");
+    }
 }
