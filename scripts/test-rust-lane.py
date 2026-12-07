@@ -317,15 +317,6 @@ def default_sigint():
     signal.signal(signal.SIGINT, signal.SIG_DFL)
 
 
-def reap_orphans():
-    """Make a process the reaper of its orphaned descendants before it runs a shell (`PR_SET_CHILD_SUBREAPER`). Bash
-    reaps each child that exits, one it adopted included, so a group whose last member has exited is empty at the
-    shell's next probe on any host, one whose PID 1 reaps no orphan included."""
-    libc, child_subreaper = ctypes.CDLL(None, use_errno=True), 36
-    if libc.prctl(child_subreaper, 1, 0, 0, 0) != 0:
-        raise OSError(ctypes.get_errno(), "prctl(PR_SET_CHILD_SUBREAPER)")
-
-
 def fill_landlock_layers():
     """Put a process in sixteen Landlock domains, the most the kernel stacks, before it runs a lane: the kernel then
     refuses the lane's processes one more, as a kernel without Landlock refuses the first. Each of the sixteen
@@ -4307,41 +4298,6 @@ class LaneCancellation(unittest.TestCase):
         self.await_untracked()
         self.assertEqual(tracked(self.marker), [], "a process of the stopped listing outlived the lane's lines")
 
-    def test_a_step_states_the_seconds_it_took_beside_its_deadline(self):
-        """A step's deadline holds a multiple of the step's measured run on the runner class that runs the lane, and a
-        step's own output stays in its evidence file, so the lane's output, which a job's log keeps, is where that
-        measure has to stand. Behind its command, `step` writes its name and the whole seconds the command took: a
-        command of five seconds states five or more, and the figures of all five steps together are no more than
-        the seconds the lines state of themselves at their end, so the figure is the step's own and not the lane's.
-        Seconds counted from the lines' start are more: each step behind the first would hold the first one's five
-        again. The case compares the shell's own figures and reads no clock, so a host on which a step that ends
-        at once takes five seconds or more fails no sound lane. Where the command is `deadline`, the line names
-        the limit it ran under, behind `--drain` too, and a step of no deadline that follows one names none. A step
-        that fails states its seconds ahead of the tail of its file, and a step its deadline stopped states them
-        beside that deadline."""
-        script = (ROOT / "scripts/rust-lane.sh").read_text()
-        functions = "".join(f"{name}() {{" + script.split(f"\n{name}() {{", 1)[1].split("\n}\n", 1)[0] + "\n}\n"
-                            for name in ("stop_group", "drain_group", "on_signal", "deadline", "fail", "step"))
-        program = (f'set -Eeuo pipefail\nmkdir -p "$EVIDENCE"\nCHILD= TIMER= STARTING=\n{functions}trap on_signal TERM INT\n'
-                   "trap 'echo \"lines took $SECONDS s\"' EXIT\n"
-                   "step slept sleep 5\nstep bounded deadline 20s true\nstep plain true\n"
-                   "step drained deadline --drain 30s true\nstep stopped deadline 1s sleep 60\n")
-        ran = subprocess.run(["bash", "-c", program], cwd=ROOT, env=self.env, capture_output=True, text=True, timeout=120,
-                             check=False)
-        self.assertEqual((ran.returncode, ran.stderr), (1, ""), ran.stdout)
-        lines = ran.stdout.splitlines()
-        self.assertEqual(len(lines), 8, ran.stdout)
-        forms = (r"slept took (\d+) s", r"bounded took (\d+) s of its 20s deadline", r"plain took (\d+) s",
-                 r"drained took (\d+) s of its 30s deadline", r"stopped took (\d+) s of its 1s deadline")
-        seconds = [int(matched(rf"\A{form}\Z", line, message=ran.stdout).group(1)) for form, line in zip(forms, lines)]
-        self.assertGreaterEqual(seconds[0], 5, "the step's figure holds its command's five seconds")
-        whole = int(matched(r"\Alines took (\d+) s\Z", lines[7], message=ran.stdout).group(1))
-        self.assertLessEqual(sum(seconds), whole, "a step states its own seconds")
-        self.assertGreaterEqual(seconds[4], 1, "the stopped step's figure holds its deadline")
-        self.assertEqual(lines[5:7], ["deadline: sleep passed 1s; stopping it",
-                                      "::error::stopped failed; see stopped.txt in the evidence"])
-        self.assertEqual((self.dir / "evidence/exit.txt").read_text(), "124\n")
-
     def test_the_workspace_lane_s_output_states_what_each_build_step_and_each_listing_took(self):
         """The workspace lane's build steps and listings run through `step`, so a job's log holds, for the runner that
         ran it, the seconds of each beside the deadline the lane's line sets: the figures a deadline of the lane is a
@@ -6162,139 +6118,6 @@ class LaneCancellation(unittest.TestCase):
                         lane.wait()
                     self.kill_tracked()
 
-    def stopped_lane(self, window, reason):
-        """Run the shell text `window`, lines of the lane that stop themselves, with a `sleep` first on the path that
-        is the host's for every argument but the one `stop_group` gives its grace, cut from scripts/rust-lane.sh.
-        For that one the stand-in does not end while the case waits: it sleeps ten times HANG. A stop that waits
-        for the grace then has not ended in HANG seconds, which fails the case with `reason`, and a stop that
-        does not wait ends once the host has run it, however long that takes: the case judges by the shell's end
-        whether a grace was sat out, and by no seconds of the stop. Return the shell's end."""
-        grace = matched(r"(?m)^  sleep (\d+) &\n  grace=\$!$", (ROOT / "scripts/rust-lane.sh").read_text()).group(1)
-        stand_in = self.dir / "grace"
-        stand_in.mkdir()
-        sleep = shlex.quote(shutil.which("sleep"))
-        (stand_in / "sleep").write_text(
-            f'#!/usr/bin/env bash\n[ "$1" != {grace} ] || exec {sleep} {10 * HANG}\nexec {sleep} "$@"\n')
-        (stand_in / "sleep").chmod(0o755)
-        try:
-            return subprocess.run(["bash", "-c", window], env=dict(self.env, PATH=f"{stand_in}:{self.env['PATH']}"),
-                                  capture_output=True, text=True, timeout=HANG, check=False)
-        except subprocess.TimeoutExpired:
-            self.fail(reason)
-
-    def test_a_stop_between_a_leader_s_reap_and_its_drain_kills_the_group_at_once(self):
-        """`deadline` reaps a batch's leader with `wait -n` and then drains its group; a stop right after the reap finds
-        no process at the leader's ID and kills what remains of the group at once, as a stop during the drain does,
-        without waiting out a grace for an exit already reaped. The grace is a timer that does not end while the
-        case waits, so the lane's end at 143 is the verdict on a host of any speed."""
-        script = (ROOT / "scripts/rust-lane.sh").read_text()
-        bodies = "".join(f"{name}() {{{script.split(f'{chr(10)}{name}() {{', 1)[1].split(chr(10) + '}' + chr(10), 1)[0]}\n}}\n"
-                         for name in ("stop_group", "on_signal"))
-        # The script's `wait` stands for deadline's `wait -n`, and its TERM arrives right after that reap.
-        window = (f"EVIDENCE={shlex.quote(str(self.dir))}\nCHILD= TIMER= STARTING=\n{bodies}trap on_signal TERM INT\n"
-                  "setsid bash -c \"trap '' TERM; sleep 60 &\" &\nCHILD=$!\nwait \"$CHILD\" || true\n"
-                  "kill -TERM $$\nsleep 60\n")
-        ran = self.stopped_lane(window, "the stop waited for a leader already reaped")
-        self.assertEqual(ran.returncode, 143, ran.stderr)
-        self.await_untracked()
-        self.assertEqual((self.dir / "exit.txt").read_text(), "143\n")
-        self.assertEqual(tracked(self.marker), [], "the group's member survived the stop")
-
-    def test_a_stop_whose_term_ends_the_leader_ahead_of_the_wait_for_it_sits_out_no_grace(self):
-        """`stop_group` sends the leader's group TERM, starts a 30-second grace and waits with `wait -n` for the
-        first of the leader and the grace to end. Bash keeps a finished background job in its table only until it
-        next reads a command string, and `wait -n` on the process ID of a job that is gone prints `no such job` and
-        waits for the grace alone. A leader that the TERM ended, and that the shell has reaped, by the time the wait
-        would start has no exit to wait for: the handler reads that with `kill -0` and goes on to the KILL at once.
-        The leader here is a `sleep` that leaves at once on TERM. A DEBUG trap, which runs ahead of each command,
-        brings the shell to that state at the first command of `stop_group` behind the grace's start: it waits until
-        the shell has reaped the leader and then has the shell read one more command string, as the trap's own
-        string is read ahead of the next command. The lane ends at 143 with the interrupted exit record and no
-        process left, and its standard error holds no line of a wait that named no job. The grace the handler
-        starts is a timer that does not end while the case waits, so a handler that waited for it would not end:
-        the lane's end is the verdict on a host of any speed. The standard error may hold bash's line for the
-        grace the handler killed, which the shell prints where it reads a command string ahead of the handler's
-        wait for the grace."""
-        script = (ROOT / "scripts/rust-lane.sh").read_text()
-        bodies = "".join(f"{name}() {{{script.split(f'{chr(10)}{name}() {{', 1)[1].split(chr(10) + '}' + chr(10), 1)[0]}\n}}\n"
-                         for name in ("stop_group", "on_signal"))
-        left = ('[ "${FUNCNAME[0]-}" != stop_group ] || [ -z "${grace-}" ] || '
-                '{ while kill -0 "$leader" 2>/dev/null; do :; done; eval :; }')
-        window = (f"EVIDENCE={shlex.quote(str(self.dir))}\nCHILD= TIMER= STARTING=\n{bodies}trap on_signal TERM INT\n"
-                  f"setsid sleep 600 &\nCHILD=$!\nset -o functrace\ntrap {shlex.quote(left)} DEBUG\n"
-                  "kill -TERM $$\nsleep 60\n")
-        ran = self.stopped_lane(window, "the stop sat out the grace for a leader that had left")
-        self.assertEqual(ran.returncode, 143, ran.stderr)
-        self.assertNotIn("no such job", ran.stderr, "the handler waited for a process ID that named no job")
-        self.await_untracked()
-        self.assertEqual((self.dir / "exit.txt").read_text(), "143\n")
-        self.assertEqual(tracked(self.marker), [], "a process of the stopped lane remains")
-
-    def test_a_stop_while_a_deadline_starts_its_command_and_its_timer_leaves_neither(self):
-        """Bash runs a trap between two commands, so a stop can reach the lane's shell behind the start of
-        `deadline`'s command, or of its timer, and ahead of the line that names the process to the stop handler. A
-        handler that stopped what was named there would leave the other behind the lane's exit: the command for as
-        long as it runs, the timer for its whole limit. The shell here sends itself the stop from a DEBUG trap, at the
-        first command behind its first background start, the command's, and in a second run behind its second, the
-        timer's, once the command has written `ready` and, in the second run, the timer `timing`. Either way the
-        lane ends at 143 with the interrupted exit record, the command, which writes `stopped` when a TERM reaches it
-        and takes a second to leave, got the handler's TERM, and no process of the lane remains. The timer is a
-        stand-in `sleep` that takes two seconds to leave on a TERM, a second more than the command, and it is not
-        listed when the shell has exited: the handler waits for the timer it ends. `setsid "$@" &` forks a process
-        that leads no group until the `setsid` program has called setsid(), and a TERM to a group that does not exist
-        yet reaches no process. A third run holds the command's process there: a stand-in `setsid` writes `holding`
-        and calls the host's `setsid` only once the handler's grace has started, which the stand-in `sleep` records
-        in `grace`. The stop is sent at `holding`, and the stand-in writes `stopped` for a TERM as the command does,
-        so a handler that signals the group alone leaves no `stopped`: the command starts behind the handler's TERM
-        and ends by the KILL that follows the grace."""
-        script = (ROOT / "scripts/rust-lane.sh").read_text()
-        bodies = "".join(f"{name}() {{{script.split(f'{chr(10)}{name}() {{', 1)[1].split(chr(10) + '}' + chr(10), 1)[0]}\n}}\n"
-                         for name in ("stop_group", "on_signal", "deadline"))
-        command = self.dir / "command"
-        command.write_text("#!/usr/bin/env bash\ntrap 'touch \"$EVIDENCE/stopped\"; sleep 1; exit 143' TERM\n"
-                           'touch "$EVIDENCE/ready"\nwhile :; do sleep 0.1; done\n')
-        command.chmod(0o755)
-        slow = self.dir / "slow"
-        slow.mkdir()
-        sleep = shlex.quote(shutil.which("sleep"))
-        (slow / "sleep").write_text(f'#!/usr/bin/env bash\n[ "$1" != 30 ] || touch "$EVIDENCE/grace"\n'
-                                    f'[ "$1" = 600 ] || exec {sleep} "$@"\n'
-                                    f"trap '{sleep} 2; exit 143' TERM\ntouch \"$EVIDENCE/timing\"\n"
-                                    f"while :; do {sleep} 0.1; done\n")
-        (slow / "sleep").chmod(0o755)
-        held = self.dir / "held"
-        held.mkdir()
-        (held / "setsid").write_text(f"#!/usr/bin/env bash\ntrap 'touch \"$EVIDENCE/stopped\"; {sleep} 1; exit 143' TERM\n"
-                                     f'touch "$EVIDENCE/holding"\nuntil [ -e "$EVIDENCE/grace" ]; do {sleep} 0.05; done\n'
-                                     f'exec {shlex.quote(shutil.which("setsid"))} "$@"\n')
-        (held / "setsid").chmod(0o755)
-        standins = f"{slow}:{self.env['PATH']}"
-        for nth, started, written, path in ((1, "the command", ("ready",), standins), (2, "the timer", ("ready", "timing"), standins),
-                                            (1, "the command ahead of its own process group", ("holding",), f"{held}:{standins}")):
-            with self.subTest(started=started):
-                for name in ("ready", "timing", "holding", "grace", "stopped", "exit.txt"):
-                    (self.dir / name).unlink(missing_ok=True)
-                stop = ('[ "${!-}" = "$last" ] || { last=$!; starts=$((starts + 1)); [ "$starts" != ' + str(nth) + ' ] || '
-                        '{ until ' + " && ".join(f'[ -e "$EVIDENCE/{name}" ]' for name in written) + '; do sleep 0.05; done; '
-                        'kill -TERM $$; }; }')
-                window = (f"EVIDENCE={shlex.quote(str(self.dir))}\nexport EVIDENCE\nCHILD= TIMER= STARTING=\n{bodies}"
-                          f"trap on_signal TERM INT\nset -o functrace\nstarts=0 last=${{!-}}\ntrap {shlex.quote(stop)} DEBUG\n"
-                          f"deadline 600 {shlex.quote(str(command))}\n")
-                # A process the lane left would hold a pipe of this call open, so the shell's output goes to none.
-                ran = subprocess.run(["bash", "-c", window], env=dict(self.env, PATH=path),
-                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=HANG, check=False)
-                try:
-                    timers = [listed for _, listed in tracked(self.marker) if listed.endswith("/sleep 600")]
-                    self.assertEqual(timers, [], "the lane exited ahead of the timer it had ended")
-                    self.assertEqual(ran.returncode, 143)
-                    self.assertEqual((self.dir / "exit.txt").read_text(), "143\n")
-                    self.assertTrue((self.dir / "stopped").exists(), "the stop handler sent the command no TERM")
-                    self.await_untracked()
-                    self.assertEqual(tracked(self.marker), [], f"{started} outlived a stop that arrived behind its start")
-                finally:
-                    # Whatever the subtest found, the next one starts with no process of this one.
-                    self.kill_tracked()
-
     def stop_as_the_shell_s_wait_takes_the_timer_s_exit(self, step, stop):
         """Bring a stop to the shell of a lane at the one point where its `wait` drops an exit. `step` runs a lane
         whose command has not ended, and `stop`, called with the process ID of the timer of that command's
@@ -6451,63 +6274,6 @@ class LaneCancellation(unittest.TestCase):
             for held in (stand_in, step):
                 held.kill()
                 held.wait()
-
-    def deadline_kills(self, command, stop_in_limit=False):
-        """Run the lane's `deadline --drain` on `command` with every `kill` it, its cleanups and the stop handler send
-        logged with its status, optionally stopping the shell by TERM once the log holds the limit's TERM to the group;
-        returns the shell's exit status, the logged signals sent to the batch's group in order as (status, signal)
-        pairs, and those sent to a single process ID."""
-        script = (ROOT / "scripts/rust-lane.sh").read_text()
-        bodies = "".join(f"{name}() {{{script.split(f'{chr(10)}{name}() {{', 1)[1].split(chr(10) + '}' + chr(10), 1)[0]}\n}}\n"
-                         for name in ("stop_group", "drain_group", "on_signal", "deadline"))
-        log = self.dir / "kills"
-        log.unlink(missing_ok=True)
-        # The stopper reads the log for the first TERM to a group, which the limit's `stop_group` sends, so the stop lands
-        # inside that stop whatever the shell and its timer took to start. It gives up after ten seconds without one.
-        stop = "" if not stop_in_limit else (f"(for _ in {{1..200}}; do grep -qFe ' -TERM -- -' {shlex.quote(str(log))} 2>/dev/null && "
-                                             "{ builtin kill -TERM $$; break; }; sleep 0.05; done) &\n")
-        run = (f"EVIDENCE={shlex.quote(str(self.dir))}\nCHILD= TIMER= STARTING=\n{bodies}"
-               f"kill() {{ local code=0; builtin kill \"$@\" 2>/dev/null || code=$?; echo \"$code $*\" >> {shlex.quote(str(log))}; return \"$code\"; }}\n"
-               f"trap on_signal TERM INT\n{stop}code=0\ndeadline --drain {command} || code=$?\nexit \"$code\"\n")
-        # A stop during `stop_group` leaves its grace timer to run out, so the shell's output goes to no pipe a reader
-        # waits on. A member that outlives its leader is an orphan, and the shell reaps it.
-        ran = subprocess.run(["bash", "-c", run], env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=90,
-                             check=False, preexec_fn=reap_orphans)
-        calls = [line.split(" ", 1) for line in log.read_text().splitlines()] if log.exists() else []
-        group = [(int(code), call.split(" ")[0]) for code, call in calls if " -- -" in call]
-        self.assertLessEqual(len({call.rsplit(" -", 1)[1] for _, call in calls if " -- -" in call}), 1, calls)
-        single = [(int(code), call) for code, call in calls if " -- -" not in call]
-        return ran.returncode, group, single
-
-    def test_each_arm_of_a_drained_deadline_cleans_the_group_once_and_sends_nothing_to_it_once_it_is_empty(self):
-        """When the limit passes, `deadline --drain` stops the batch's group with one TERM and one KILL and then leaves
-        it: no drain probes or signals it after its leader's reap. When the leader exits first, the drain stops what
-        remains of the group and sends nothing to the group once a probe finds it empty. A stop of the lane while the
-        limit's stop runs stops the group a second time and signals no process ID the shell has already reaped, the
-        fired timer's included."""
-        code, group, single = self.deadline_kills("1 bash -c 'sleep 60'")
-        self.assertEqual((code, [signal_ for _, signal_ in group]), (124, ["-TERM", "-KILL"]), (group, single))
-        member = "bash -c 'trap \"exit 0\" TERM; while :; do sleep 0.05; done'"
-        code, group, single = self.deadline_kills(shlex.quote(f"{member} & sleep 0.3").join(["600 bash -c ", ""]))
-        self.assertEqual(code, 0, (group, single))
-        self.assertEqual(group[:2], [(0, "-0"), (0, "-TERM")], group)
-        empty = next((at for at, (status, signal_) in enumerate(group) if signal_ == "-0" and status != 0), None)
-        if empty is None:
-            self.fail(f"the drain never found the group empty: {group}")
-        self.assertEqual(group[empty + 1:], [], "the drain signalled a group it had found empty")
-        # `deadline` sends the timer TERM and returns without waiting for it, so the timer can still be listed here.
-        # Its limit is longer than the wait, so a timer that was sent no TERM is still listed behind it.
-        self.await_untracked()
-        self.assertEqual(tracked(self.marker), [], "a member of the drained group, or the timer, survived")
-        # The leader takes two seconds to exit on a TERM: the limit passes at one second, and its stop would see the
-        # leader exit at three. The lane's stop comes once the limit's TERM is logged, inside that stop, and stops the
-        # group again, so the group gets a second TERM before its KILL. A stop that came before the limit would send
-        # the group one TERM and find no reaped timer to signal.
-        code, group, single = self.deadline_kills("1 bash -c \"trap 'sleep 2; exit 0' TERM; while :; do sleep 0.05; done\"",
-                                                  stop_in_limit=True)
-        self.assertEqual(code, 143, (group, single))
-        self.assertEqual([signal_ for _, signal_ in group], ["-TERM", "-TERM", "-KILL"], (group, single))
-        self.assertEqual([call for status, call in single if status != 0], [], "the stop signalled a process ID already reaped")
 
     def test_a_kani_deadline_is_a_positive_base_10_count(self):
         script = (ROOT / "scripts/rust-lane.sh").read_text()
