@@ -464,7 +464,7 @@ pub(crate) fn claim_kind(
 }
 
 pub(crate) fn claimed(state: &Path, line: &str) -> Result<bool, Unclaimed> {
-    claimed_by(state, line, super::ledger::linked)
+    claimed_by(state, line, super::ledger::linked, state::sync_directory)
 }
 
 /// A claim stands where the directory sync succeeded and the identity's name then holds the written file.
@@ -472,6 +472,7 @@ pub(crate) fn claimed_by(
     state: &Path,
     line: &str,
     link: impl FnOnce(&File, &Path) -> io::Result<()>,
+    mut sync: impl FnMut(&Path) -> io::Result<()>,
 ) -> Result<bool, Unclaimed> {
     let mut file = OpenOptions::new()
         .write(true)
@@ -485,27 +486,26 @@ pub(crate) fn claimed_by(
         .and_then(|()| file.sync_all())
         .and_then(|()| link(&file, &named));
     let installed = || state::installed(&named, &file);
-    if linked.is_ok()
-        && let Err(error) = installed()
-    {
+    let unread = |error: io::Error| {
         let absent = error.kind() == io::ErrorKind::NotFound;
-        return Err(match state::replaced(&error) || absent {
+        match state::replaced(&error) || absent {
             true => Unclaimed::Refused(error.to_string()),
             false => Unclaimed::Left(format!(
                 "{} was linked, and the entry at its name is unread: {error}",
                 super::record::IDENTITY
             )),
-        });
+        }
+    };
+    if linked.is_ok() {
+        installed().map_err(unread)?;
     }
     let claimed = claim_kind(
         linked,
-        || state::sync_directory(state),
+        || sync(state),
         || installed().and_then(|()| fs::remove_file(&named)),
     )?;
     match claimed {
-        true => installed()
-            .map(|()| true)
-            .map_err(|error| Unclaimed::Refused(error.to_string())),
+        true => installed().map(|()| true).map_err(unread),
         false => Ok(false),
     }
 }
