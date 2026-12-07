@@ -536,7 +536,17 @@ change touches that crate, the command also walks the merge base's tree:
 a removed proof file makes its plant due, and so does a changed declaration
 that moves the proof's module to another file or cuts it off. A file the
 proof draws on beside its own, such as a fixture another module holds, is
-selected only where `files` names it.
+selected only where `files` names it. The command reads the manifest's test
+tables by a rule of its own and not by Cargo, so on three manifests that
+Cargo takes it can read `not due` where the proof, as its target builds it,
+changed: a root whose path passes through a directory that is a tracked
+link, where a change of the file under the directory's own name is not seen;
+a string that runs over lines, in a table above the target's, that holds the
+lines of a test table with the target's name, which the command takes for
+the target's table; and a comment of the target's table that holds a
+character at which Python ends a line and TOML does not, U+0085, U+2028 and
+U+2029 among them, ahead of text that reads as a key, which the command
+takes for a line of the table.
 
 Before you add a plant, show that its `proof` exits 0 on the head and 1 on the
 plant, with a Cargo target directory of each tree's own:
