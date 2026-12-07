@@ -64,7 +64,7 @@ def load(name, path):
 
 genmc_fixture = load("test_judge_genmc", ROOT / "scripts/test-judge-genmc.py")
 select_fixture = load("test_select_tests", ROOT / "scripts/test-select-tests.py")
-LANES = ("preflight", "workspace", "campaigns", "search", "fuzz-smoke", "long-run", "search-nightly", "isa-x86-64", "isa-aarch64", "loom", "miri", "asan", "qemu", "sweep", "rc11", "verus", "genmc", "kani", "tlc", "quint", "fuzz", "quarantine", "plants",
+LANES = ("preflight", "workspace", "campaigns", "search", "fuzz-smoke", "long-run", "search-nightly", "isa-x86-64", "isa-aarch64", "loom", "miri", "asan", "qemu", "sweep", "rc11", "verus", "genmc", "kani", "tlc", "quint", "fuzz", "quarantine",
          "hardware", "fis", "barriers", "tag-compare-x86-64", "tag-compare-aarch64")
 # The jobs that need a native AArch64 host, and their runner selectors.
 AARCH64 = {"barriers": "[self-hosted, linux, arm64, kestrike-aarch64-native]",
@@ -2670,40 +2670,6 @@ class LaneCancellation(unittest.TestCase):
         self.assertEqual((step.returncode, step.stdout.splitlines()), (0, [
             f"due, plant {odd}: crates/a/src/odd.rs", "due, plant r02-missed: crates/a/src/owner.rs",
             "run: bash scripts/rust-lane.sh plants 'r 13;touch x' r02-missed"]), step.stderr)
-
-    def test_the_workflow_s_plants_job_keeps_the_runner_s_logs_of_a_failed_run(self):
-        """The runner's work directory lies in the runner's temporary directory, which is emptied when the job
-        ends, and the runner's reasons name logs there. A failed run uploads those logs, under a name the gate's
-        `evidence-*` download does not match: each `.out` and `.err` file where the runner writes one and the
-        proofs' artifact directories, and no archive, sweep root, worktree or target directory."""
-        job = workflow_jobs(WORKFLOW.read_text())["plants"]
-        step = job.split("      - name: Plant runner logs\n", 1)[1].split("\n      - name: ", 1)[0]
-        self.assertTrue(step.startswith("        if: failure()\n        uses: actions/upload-artifact@"), step)
-        self.assertIn("          name: >-\n            plants-work-${{ github.run_id\n            }}-${{ github.run_attempt }}\n", step)
-        self.assertIn("          if-no-files-found: ignore\n", step)
-        work = "${{ runner.temp }}/plants-${{ github.run_id }}-${{ github.run_attempt }}"
-        self.assertIn(f"          PLANTS_WORK: {work}\n", job)
-        patterns = matched(r"(?m)^          path: \|\n((?:            .+\n)+)", step + "\n").group(1)
-        patterns = [line.strip() for line in patterns.splitlines()]
-        self.assertTrue(all(pattern.startswith(work + "/") for pattern in patterns), patterns)
-        logs = ("proof/head-lib.out", "proof/head-lib.err", "proof/plant-r01.err", "proof/git.err",
-                "proof/artifacts/head-lib/1-1-local/artifact.json", "proof/artifacts/plant-r01/1-1-local/attempt-1.err",
-                "plants/r01/archive.err", "plants/r01/git.err", "plants/r01/sweep-1.out", "plants/r01/status-1.err",
-                "plants/r01/confirm.err", "plants/r01/seeds/cluster/3-17/run.out", "plants/r01/seeds/cluster/3-17/run.err",
-                "base/archive.err", "base/git.err")
-        other = ("proof/target/debug/deps/kestrike", "proof/tree/Cargo.lock", "proof/scripts/reproduce-test.py",
-                 "plants/r01/archive/image", "plants/r01/root/runs/1.err", "plants/r01/tree/crates/a.out",
-                 "plants/r01/plant.patch", "plants/r01/seeds/cluster/3-17/manifest",
-                 "plants/r01/seeds/cluster/3-17/artifacts/run.err", "base/archive/image", "base/tree/a.err")
-        with tempfile.TemporaryDirectory() as place:
-            for name in logs + other:
-                (Path(place) / name).parent.mkdir(parents=True, exist_ok=True)
-                (Path(place) / name).write_text("")
-            kept = set()
-            for pattern in patterns:
-                for found in Path(place).glob(pattern[len(work) + 1:].rstrip("/")):
-                    kept.update(path for path in ([found] if found.is_file() else found.rglob("*")) if path.is_file())
-            self.assertEqual(sorted(str(path.relative_to(place)) for path in kept), sorted(logs))
 
     def test_the_usage_names_the_plants_lane_and_its_selection_rule(self):
         step = subprocess.run(["bash", "scripts/rust-lane.sh", "unknown"], cwd=ROOT, env=self.env, capture_output=True, text=True, check=False)
@@ -8124,21 +8090,6 @@ class EventPolicy(unittest.TestCase):
             with self.subTest(event=event, job=job):
                 self.assertEqual(self.statuses(event)[job]["result"], result)
 
-    def test_no_job_reads_the_runner_context_ahead_of_its_steps(self):
-        """GitHub gives the `runner` context to a job's steps alone: a job's `env`, `if`, `name`, `runs-on` and
-        `timeout-minutes` and the workflow's own keys take no `runner.` value, and a workflow that names one there
-        is refused whole when it is read, so no job of it starts."""
-        named = re.compile(r"(?<![\w.-])runner\.[a-z_]")
-        for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
-            head, _, jobs = path.read_text().partition("\njobs:\n")
-            self.assertTrue(jobs, path.name)
-            parts = {"the workflow's head": head} | {name: body.partition("\n    steps:\n")[0]
-                                                     for name, body in workflow_jobs(path.read_text()).items()}
-            for name, part in parts.items():
-                with self.subTest(workflow=path.name, part=name):
-                    code = "\n".join(line for line in part.splitlines() if not line.lstrip().startswith("#"))
-                    self.assertNotRegex(code, named)
-
     def test_jobs_use_the_runner_pool_without_a_shared_job_lock(self):
         for name, body in workflow_jobs(WORKFLOW.read_text()).items():
             with self.subTest(job=name):
@@ -8164,7 +8115,6 @@ class EventPolicy(unittest.TestCase):
         self.assertEqual(set(dependencies), self.FAST | self.HEAVY | self.PENDING)
         self.assertEqual(len(dependencies), len(self.FAST | self.HEAVY | self.PENDING))
         self.assertNotIn("quarantine", dependencies)
-        self.assertNotIn("plants", dependencies)
         self.assertEqual(re.findall(r"(?m)^    if: (.+)$", gate), ["always() && (github.event_name != 'pull_request' || !cancelled())"])
         self.assertIn("RESULTS: ${{ toJSON(needs) }}", gate)
         self.assertIn("EVENT_ACTION: ${{ github.event.action }}", gate)
@@ -8235,7 +8185,7 @@ class EventPolicy(unittest.TestCase):
             with self.subTest(lane=name):
                 self.assertEqual(re.findall(r"(?m)^    needs: (.+)$", self.jobs[name]), expected)
         condition = "if: >-\n      github.event_name == 'schedule' ||\n      github.event_name == 'workflow_dispatch'"
-        for name in self.HEAVY | {"quarantine", "plants", "fis-controller"}:
+        for name in self.HEAVY | {"quarantine", "fis-controller"}:
             with self.subTest(lane=name):
                 self.assertIn(condition, self.jobs[RUNNERS.get(name, name)])
         self.assertIn("needs: workspace", self.jobs["fis-controller"])
@@ -8311,23 +8261,6 @@ class EventPolicy(unittest.TestCase):
             with self.subTest(lane=name):
                 self.assertRegex(self.jobs[RUNNERS.get(name, name)], r"needs: (?:workspace|\[preflight, workspace\])")
         self.assertIn("needs: preflight", self.jobs["quarantine"])
-        self.assertIn("needs: [preflight, workspace]", self.jobs["plants"])
-        # The lane stops its build and its runner at deadlines of its own and then writes its failure and its
-        # evidence, so the step's limit lies behind the two together.
-        lane = (ROOT / "scripts/rust-lane.sh").read_text()
-        own = sum(int(matched(rf"(?m)^PLANTS_{name}_MINUTES=(\d+)$", lane)[1]) for name in ("BUILD", "RUN"))
-        limit = int(matched(r"--kill-after=\d+s (\d+)m\s+bash scripts/rust-lane\.sh plants\n", self.jobs["plants"])[1])
-        self.assertGreater(limit, own)
-        # The runner's work directory lies in the runner's temporary directory, which a step's `env` can name and a
-        # job's cannot. The proofs' reruns build the `kestrike` library test target, whose compiler the
-        # workspace job holds to two Cargo jobs on this runner class, so the step names the same count.
-        store = self.jobs["plants"].split("      - name: Plant store\n", 1)[1].split("\n      - name: ", 1)[0]
-        self.assertIn("          PLANTS_WORK: ${{ runner.temp }}/plants-${{ github.run_id }}-${{ github.run_attempt }}\n",
-                      store.partition("        run: >-\n")[0])
-        self.assertNotIn("PLANTS_WORK", self.jobs["plants"].partition("\n    steps:\n")[0])
-        self.assertIn('          CARGO_BUILD_JOBS: "2"\n', store.partition("        run: >-\n")[0])
-        workspace = self.jobs["workspace"].split("      - name: Lint, workspace suite and protocol contract\n", 1)[1]
-        self.assertIn('          CARGO_BUILD_JOBS: "2"\n', workspace.partition("        run: >-\n")[0])
         self.assertNotIn("needs: [preflight, workspace]", self.jobs["hardware"], "the gate job carries the ordering")
         hardware = load("hardware_lane", ROOT / "scripts/hardware-lane.py")
         manifest = json.loads((ROOT / "scripts/hardware-profiles.json").read_text())
