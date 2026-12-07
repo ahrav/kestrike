@@ -9,20 +9,22 @@
 //! process ID. Its planter starts a bystander at the number a reaped leader left, under a second
 //! [`Lane`]'s marker, and the test holds the bystander by a [`Pinned`] and requests a reply after
 //! the stop. On a host that refuses the namespace, these tests print `not run` with the host's
-//! refusal and pass.
+//! refusal and pass. The `workspace` lane's hold refuses `mount`, so a held run of the suite
+//! passes these five without their bodies; the tests whose programs run in the host's namespace
+//! read the script's log of its kills under the hold too.
 //!
 //! The three functions have six limits when identifying a process group by number:
 //!
 //! - The kernel can reuse a number between a read of the process table and the `kill` behind it.
 //! - A group at the number whose own leader has already ended, formed between the reap and the
-//!   function's reading of the clock, passes the function's age check: the kernel must reuse the
-//!   number inside that gap.
+//!   fork that takes the function's cutoff, passes the function's age check: the kernel must reuse
+//!   the number inside that gap.
 //! - A start tick is 10 ms wide, and the comparison is "at or before": a member started in the
-//!   reading's own tick counts, which a stop right behind a reap needs, and so does such a group
+//!   cutoff's own tick counts, which a stop right behind a reap needs, and so does such a group
 //!   started in that tick.
 //! - A later child of the lane's own shell that took the reaped leader's number reads as the
 //!   leader by its parent ID, and a `TERM` by its process ID can reach it.
-//! - A process that joined the leader's group after the reading and outlives every earlier member
+//! - A process that joined the leader's group after the cutoff and outlives every earlier member
 //!   gets no signal.
 //! - A member that is a zombie whose parent has not reaped it counts as holding the number.
 
@@ -127,9 +129,10 @@ struct Kills {
     single: Vec<(i32, String)>,
 }
 
-/// `kills` reads `evidence/kills` of `lane`. A call whose arguments hold ` -- -` goes to a group,
-/// which the suffix after the first ` -- -` names. `kills` panics if a status is missing or
-/// invalid, or if two groups are named.
+/// `kills` reads `evidence/kills` of `lane`. Each call has the form `[SIGNAL [--]] TARGET`.
+/// `kills` treats `-` followed by ASCII digits as a group target. Between an explicit signal and
+/// its target, `kills` accepts only ` ` or ` -- `. It panics if a status is missing or invalid,
+/// if a call has another form, or if two groups are named.
 fn kills(lane: &Lane) -> Kills {
     let path = lane.path("evidence/kills");
     let text = match fs::read_to_string(&path) {
@@ -142,6 +145,7 @@ fn kills(lane: &Lane) -> Kills {
         number: None,
         single: Vec::new(),
     };
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
     for line in text.lines() {
         let (code, call) = line
             .split_once(' ')
@@ -149,13 +153,20 @@ fn kills(lane: &Lane) -> Kills {
         let code: i32 = code
             .parse()
             .unwrap_or_else(|error| panic!("{line:?}: {error}"));
-        let Some((signal, number)) = call.split_once(" -- -") else {
-            read.single.push((code, call.to_owned()));
-            continue;
+        let (signal, target) = match call.split(' ').collect::<Vec<_>>()[..] {
+            [target] => ("-TERM", target),
+            [signal, target] | [signal, "--", target] => (signal, target),
+            _ => panic!("{line:?} is no call of one signal to one target"),
         };
-        let named = read.number.get_or_insert_with(|| number.to_owned());
-        assert_eq!(named, number, "the log names two groups: {text}");
-        read.group.push((code, signal.to_owned()));
+        match target.strip_prefix('-') {
+            Some(number) if digits(number) => {
+                let named = read.number.get_or_insert_with(|| number.to_owned());
+                assert_eq!(named, number, "the log names two groups: {text}");
+                read.group.push((code, signal.to_owned()));
+            }
+            None if digits(target) => read.single.push((code, call.to_owned())),
+            _ => panic!("{line:?} names no process and no group"),
+        }
     }
     read
 }
@@ -164,14 +175,27 @@ fn signals(group: &[(i32, String)]) -> Vec<&str> {
     group.iter().map(|(_, signal)| signal.as_str()).collect()
 }
 
-/// `untracked` looks every [`LOOK`] until [`scanned`] finds no process with `lane`'s marker or
-/// [`HANG`] has passed from its first look, and returns the last scan. A process sent `KILL` can
-/// stand in `/proc` until the host has run it once.
+/// `sent_to` is each logged call to the single ID `number`, a probe included.
+fn sent_to<'a>(log: &'a Kills, number: &str) -> Vec<&'a String> {
+    let named = |call: &String| call.rsplit(' ').next() == Some(number);
+    log.single
+        .iter()
+        .map(|(_, call)| call)
+        .filter(|call| named(call))
+        .collect()
+}
+
+/// `untracked` looks every [`LOOK`] until two scans in a row find no process with `lane`'s
+/// marker or [`HANG`] has passed from its first look, and returns the last scan. A process sent
+/// `KILL` can stand in `/proc` until the host has run it once, and a process inside `execve`
+/// shows one scan an empty environment.
 fn untracked(lane: &Lane) -> Vec<libc::pid_t> {
     let begun = Instant::now();
+    let mut clear = 0;
     loop {
         let found = scanned(lane.marker()).expect("/proc lists");
-        if found.is_empty() || begun.elapsed() >= HANG {
+        clear = if found.is_empty() { clear + 1 } else { 0 };
+        if clear == 2 || begun.elapsed() >= HANG {
             return found;
         }
         thread::sleep(LOOK);
@@ -203,7 +227,8 @@ fn a_group_that_emptied_at_its_leader_s_reap_gets_no_signal_by_its_number() {
         ),
         (
             "on_signal",
-            "setsid true &\nCHILD=$!\nwait \"$CHILD\" || true\nkill -TERM $$\nsleep 600\n",
+            "setsid true &\nCHILD=$!\necho \"$CHILD\" > \"$EVIDENCE/leader\"\nwait \"$CHILD\" || true\n\
+             kill -TERM $$\nsleep 600\n",
             143,
             Vec::new(),
         ),
@@ -219,110 +244,77 @@ fn a_group_that_emptied_at_its_leader_s_reap_gets_no_signal_by_its_number() {
             "{function}: {:?}",
             log.group
         );
+        let written = fs::read_to_string(lane.path("evidence/leader")).ok();
+        let leader = log.number.clone().or(written);
+        if let Some(leader) = leader {
+            assert_eq!(
+                sent_to(&log, leader.trim()),
+                Vec::<&String>::new(),
+                "{function}: a call to the leader's own ID"
+            );
+        }
         assert_eq!(untracked(&lane), [], "{function}: a process remains");
     }
 }
 
-/// `drained` runs `deadline --drain` on `command` in a shell of `lane`. With `stop_in_limit`, a
-/// background loop of the shell reads the log up to 200 times, 50 ms apart, and sends the shell
-/// `TERM` once the log holds a `TERM` to a group. That loop is a member of the shell's own group,
-/// which [`Lane::run_within`] makes the shell lead, so the shell's ID stays the shell's while the
-/// loop can still send to it.
-fn drained(lane: &Lane, command: &str, stop_in_limit: bool) -> (Option<i32>, Kills) {
-    let log = lane.path("evidence/kills");
-    match fs::remove_file(&log) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => {
-            panic!("{}: {error}", log.display())
-        }
-        _ => {}
-    }
-    let stop = if stop_in_limit {
-        "(for _ in {1..200}; do grep -qFe ' -TERM -- -' \"$EVIDENCE/kills\" 2>/dev/null && \
-         { builtin kill -TERM $$; break; }; sleep 0.05; done) &\n"
-    } else {
-        ""
-    };
-    let body = format!("{stop}code=0\ndeadline --drain {command} || code=$?\nexit \"$code\"\n");
-    let step = ran(lane, &program(&body));
-    (step.code, kills(lane))
-}
+/// To count drain waits, a `sleep` call directly from `drain_group` with `BASHPID == $$` appends
+/// its argument to `evidence/sleeps` and returns at once, and a background call replaces its
+/// subshell with the host's `sleep`.
+const COUNTED: &str = concat!(
+    "sleep() { if [ \"$BASHPID\" != \"$$\" ]; then exec sleep \"$@\"; ",
+    "elif [ \"${FUNCNAME[1]-}\" = drain_group ]; then echo \"$1\" >> \"$EVIDENCE/sleeps\"; ",
+    "else command sleep \"$@\"; fi; }\n",
+);
 
-/// At the limit, `deadline --drain` sends the batch's group one `TERM` while the leader is alive;
-/// the leader is the group's only member, and `log.group` contains only that `TERM`. When the
-/// leader exits first and leaves a member that exits on `TERM`, the drain sends the group one
-/// `TERM`, and `log.group` contains only that call. If the lane stops during the limit's stop
-/// while the leader takes two seconds to exit, the group receives a second `TERM`. The leader
-/// exits once the `sleep 2` of its trap has ended, which leaves the group empty, and `log.group`
-/// records exactly two `TERM` calls. Every call to a single ID succeeds.
-#[test]
-fn each_arm_of_a_drained_deadline_cleans_the_group_once_and_sends_nothing_to_it_once_it_is_empty() {
-    let lane = Lane::new();
-    let (code, log) = drained(&lane, "1 bash -c 'sleep 60'", false);
-    assert_eq!(
-        (code, signals(&log.group)),
-        (Some(124), vec!["-TERM"]),
-        "{:?} {:?}",
-        log.group,
-        log.single
-    );
-    let member = r#"bash -c 'trap \"exit 0\" TERM; while :; do sleep 0.05; done'"#;
-    let leader = format!("600 bash -c \"{member} & sleep 0.3\"");
-    let (code, log) = drained(&lane, &leader, false);
-    assert_eq!(code, Some(0), "{:?} {:?}", log.group, log.single);
-    assert_eq!(
-        log.group,
-        [(0, "-TERM".to_owned())],
-        "the drain sends the group one TERM and nothing once it is empty"
-    );
-    assert_eq!(
-        untracked(&lane),
-        [],
-        "a member of the drained group, or the timer, survived"
-    );
-    let slow = "1 bash -c \"trap 'sleep 2; exit 0' TERM; while :; do sleep 0.05; done\"";
-    let (code, log) = drained(&lane, slow, true);
-    assert_eq!(code, Some(143), "{:?} {:?}", log.group, log.single);
-    assert_eq!(
-        signals(&log.group),
-        ["-TERM", "-TERM"],
-        "{:?} {:?}",
-        log.group,
-        log.single
-    );
-    let failed: Vec<&String> = log
-        .single
-        .iter()
-        .filter(|(status, _)| *status != 0)
-        .map(|(_, call)| call)
-        .collect();
-    assert_eq!(
-        failed,
-        Vec::<&String>::new(),
-        "the stop signalled a process ID already reaped"
-    );
-}
-
-/// The member is a `sleep` that ignores `TERM`, started before the shell reaps its leader, so a
-/// `KILL` to the group is the one signal that ends it.
+/// The member is a `sleep` that its leader starts while the leader ignores `TERM`, so it ignores
+/// `TERM` from its start, and it stands before the shell reaps the leader: a `KILL` to the group
+/// is the one signal that ends it. The third row's drain makes its 300 waits through
+/// [`COUNTED`], so its `KILL` follows the last of them. The fourth row's stop follows a drain of
+/// an earlier leader in the same shell by more than a clock tick, so a cutoff kept from that
+/// drain would leave the member out. The fifth row runs the leader and the member through a link
+/// to `sleep` whose name holds a line feed, which their `stat` records carry.
 #[test]
 fn a_member_left_behind_a_reaped_leader_is_still_ended() {
-    let member = "(trap '' TERM; exec sleep 600) > /dev/null 2>&1 &";
+    let member = "trap '' TERM; sleep 600 > /dev/null 2>&1 &";
+    let stop = format!(
+        "setsid bash -c \"{member}\" &\nCHILD=$!\nwait \"$CHILD\" || true\n\
+         kill -TERM $$\nsleep 600\n"
+    );
     let rows = [
+        ("a stop behind the reap", stop.clone(), 143, vec!["-KILL"]),
         (
-            "a stop behind the reap",
+            "the limit's stop",
             format!(
-                "setsid bash -c \"{member}\" &\nCHILD=$!\nwait \"$CHILD\" || true\n\
-                 kill -TERM $$\nsleep 600\n"
+                "code=0\ndeadline 1 bash -c \"{member} trap - TERM; while :; do sleep 0.05; done\" \
+                 || code=$?\nexit \"$code\"\n"
             ),
+            124,
+            vec!["-TERM", "-KILL"],
+        ),
+        (
+            "the drain's limit",
+            format!(
+                "{COUNTED}code=0\ndeadline --drain 600 bash -c \"{member}\" || code=$?\n\
+                 exit \"$code\"\n"
+            ),
+            0,
+            vec!["-TERM", "-KILL"],
+        ),
+        (
+            "a stop behind an earlier leader's drain",
+            format!("deadline --drain 600 true\nsleep 0.05\n{stop}"),
             143,
             vec!["-KILL"],
         ),
         (
-            "the limit's stop",
-            format!(
-                "code=0\ndeadline 1 bash -c \"{member} while :; do sleep 0.05; done\" || code=$?\n\
-                 exit \"$code\"\n"
-            ),
+            "a leader and a member whose names hold a line feed",
+            concat!(
+                "link=\"$EVIDENCE/two\"$'\\n'\"lines\"\nexport link\n",
+                "ln -s \"$(command -v sleep)\" \"$link\"\ncode=0\n",
+                "deadline 1 bash -c 'trap \"\" TERM; \"$link\" 600 > /dev/null 2>&1 & ",
+                "trap - TERM; exec \"$link\" 600' || code=$?\nexit \"$code\"\n",
+            )
+            .to_owned(),
             124,
             vec!["-TERM", "-KILL"],
         ),
@@ -333,6 +325,15 @@ fn a_member_left_behind_a_reaped_leader_is_still_ended() {
         let log = kills(&lane);
         assert_eq!(step.code, Some(code), "{row}: {}", out(&lane));
         assert_eq!(signals(&log.group), sent, "{row}: {:?}", log.group);
+        assert!(
+            log.group.iter().all(|(status, _)| *status == 0),
+            "{row}: {:?}",
+            log.group
+        );
+        if row == "the drain's limit" {
+            let waits = lane.read("evidence/sleeps");
+            assert_eq!(waits, "0.1\n".repeat(300), "{row}: the drain's waits");
+        }
         assert_eq!(untracked(&lane), [], "{row}: the member survived");
     }
 }
@@ -363,8 +364,12 @@ const MEMBER: &str = concat!(
 /// empty `MEMBER`, the bystander is the session leader at the number. When `MEMBER` is nonempty,
 /// the process at the number leads a session, starts the bystander in it and exits. The planter
 /// makes `planted`, waits for `pinned`, opens `go`, and writes the shell's exit to `ended`. It
-/// exits 70 to 74 where a step fails, and leaves once `released` is made.
-const PLANTER: &str = r#"mkdir -p "$EVIDENCE" && mkfifo "$EVIDENCE/go" "$EVIDENCE/ask" || exit 70
+/// exits 70 to 74 where a step fails, and leaves once `released` is made. A background subshell
+/// sleeps for 150 seconds, then sends the planter `TERM` once, and the planter's trap exits 75;
+/// the exit of a namespace's first process ends every process of the namespace.
+const PLANTER: &str = r#"trap 'exit 75' TERM
+(sleep 150; kill -TERM $$) > /dev/null 2>&1 &
+mkdir -p "$EVIDENCE" && mkfifo "$EVIDENCE/go" "$EVIDENCE/ask" || exit 70
 emptied() {
   local record fields
   [ ! -e "/proc/$1" ] || return 1
@@ -498,15 +503,17 @@ fn namespaced(pid: libc::pid_t, key: &str) -> String {
 /// line on standard error, when the namespace probe exits without status 0.
 fn planted(body: &str, environment: &[(&str, &str)]) -> Option<Planted> {
     let lane = Lane::new();
-    let bystanders = Lane::new();
     if let Some(refusal) = refusal(&lane) {
         eprintln!(
             "not run: this host refuses a PID namespace whose next ID the test sets: {refusal}"
         );
         return None;
     }
+    let bystanders = Lane::new();
     let mut command = unshared(&lane, PLANTER);
     command
+        .env_remove("MEMBER")
+        .env_remove("STOP")
         .env("PROGRAM", program(body))
         .env("ANSWERER", ANSWERER)
         .env("BYSTANDER", bystanders.marker())
@@ -608,9 +615,9 @@ sleep 600
 
 /// The batch's leader starts [`MEMBER`] and exits once the member's trap stands, so the drain's
 /// `TERM` reaches a member that runs on. Once the planter has made `pause`, `held` holds the shell
-/// at a `kill` of `drain_group` or at its read of the clock into `now`, which precedes the next
-/// scan's listing of `/proc`, so that scan lists the bystander. With `STOP` nonempty `held` sends
-/// the shell `TERM` after the bystander starts.
+/// at a `kill` of `drain_group` or at its `sleep` between two scans, so the next scan lists the
+/// bystander. A background `sleep` replaces its subshell with the host's `sleep`. With `STOP`
+/// nonempty `held` sends the shell `TERM` after the bystander starts.
 const IN_THE_DRAIN: &str = r#"held() {
   [ "${FUNCNAME[2]-}" != drain_group ] || [ ! -e "$EVIDENCE/pause" ] || [ -e "$EVIDENCE/freed" ] || {
     echo "$leader" > "$EVIDENCE/freed"
@@ -618,7 +625,7 @@ const IN_THE_DRAIN: &str = r#"held() {
     [ -z "${STOP-}" ] || builtin kill -TERM $$
   }
 }
-read() { [ "${2-}" != now ] || held; builtin read "$@"; }
+sleep() { if [ "$BASHPID" != "$$" ]; then exec sleep "$@"; fi; held; command sleep "$@"; }
 code=0
 deadline --drain 600 bash -c 'bash -c "$MEMBER" > /dev/null 2>&1 & until [ -e "$EVIDENCE/ready" ]; do sleep 0.01; done' || code=$?
 exit "$code"
@@ -639,6 +646,11 @@ fn unsignalled(planted: &Planted, code: &str, sent: &[&str]) {
         planted.log.group, planted.log.single, planted.out
     );
     assert_eq!(signals(&planted.log.group), sent, "{:?}", planted.log.group);
+    assert_eq!(
+        sent_to(&planted.log, &planted.number),
+        Vec::<&String>::new(),
+        "a call to the leader's own ID behind its reap"
+    );
     assert!(
         planted.log.group.iter().all(|(status, _)| *status == 0),
         "{:?}",
@@ -685,4 +697,101 @@ fn a_bystander_group_formed_during_a_drain_gets_no_signal_from_on_signal() {
     if let Some(planted) = planted(IN_THE_DRAIN, &[("MEMBER", MEMBER), ("STOP", "1")]) {
         unsignalled(&planted, "143", &["-TERM"]);
     }
+}
+
+/// The grace timer of the limit's stop is a subshell that writes its ID to `evidence/grace` and
+/// exits at once, so `wait -n` reaps it while the leader, which ignores `TERM`, runs on. The
+/// group gets its `TERM` and its `KILL`, and the log holds no call to the timer's ID.
+#[test]
+fn a_grace_timer_the_shell_has_reaped_gets_no_signal_by_its_number() {
+    let lane = Lane::new();
+    let body = concat!(
+        "sleep() { if [ \"$BASHPID\" = \"$$\" ]; then command sleep \"$@\"; ",
+        "elif [ \"$1\" = 30 ]; then echo \"$BASHPID\" > \"$EVIDENCE/grace\"; exit 0; ",
+        "else exec sleep \"$@\"; fi; }\ncode=0\n",
+        "deadline 1 bash -c \"trap '' TERM; while :; do sleep 0.05; done\" || code=$?\n",
+        "exit \"$code\"\n",
+    );
+    let step = ran(&lane, &program(body));
+    let log = kills(&lane);
+    assert_eq!(step.code, Some(124), "{}", out(&lane));
+    assert_eq!(signals(&log.group), ["-TERM", "-KILL"], "{:?}", log.group);
+    assert_eq!(
+        sent_to(&log, lane.read("evidence/grace").trim()),
+        Vec::<&String>::new(),
+        "a call to the reaped timer's ID"
+    );
+    assert_eq!(untracked(&lane), [], "a process remains");
+}
+
+/// The shell is the first process of its namespace. Its first batch drains with no member left,
+/// which leaves REAPED naming that leader's number; the shell then sets the namespace's last
+/// process ID so that the next leader takes the same number, more than a clock tick later. The
+/// limit's `TERM` ends the second leader and leaves a member that ignores it, and the log holds
+/// the `KILL` for that member: the first leader's cutoff would leave the member out. On a host
+/// that refuses the namespace the test prints `not run` and passes.
+#[test]
+fn a_later_leader_at_an_earlier_leader_s_number_is_judged_by_its_own_cutoff() {
+    let lane = Lane::new();
+    if let Some(refusal) = refusal(&lane) {
+        eprintln!(
+            "not run: this host refuses a PID namespace whose next ID the test sets: {refusal}"
+        );
+        return;
+    }
+    let body = concat!(
+        "deadline --drain 600 true\nfirst=${REAPED%%:*}\necho \"$first\" > \"$EVIDENCE/first\"\n",
+        "sleep 0.05\necho \"$((first - 1))\" > /proc/sys/kernel/ns_last_pid\ncode=0\n",
+        "deadline 1 bash -c \"trap '' TERM; sleep 600 > /dev/null 2>&1 & trap - TERM; ",
+        "while :; do sleep 0.05; done\" || code=$?\nexit \"$code\"\n",
+    );
+    let step = lane.run_within(unshared(&lane, &program(body)), HANG);
+    let log = kills(&lane);
+    assert_eq!(step.code, Some(124), "{}", out(&lane));
+    assert_eq!(
+        log.number.as_deref(),
+        Some(lane.read("evidence/first").trim()),
+        "the second leader took the first leader's number"
+    );
+    assert_eq!(signals(&log.group), ["-TERM", "-KILL"], "{:?}", log.group);
+    assert!(
+        log.group.iter().all(|(status, _)| *status == 0),
+        "{:?}",
+        log.group
+    );
+}
+
+/// The shell is the first process of a PID namespace that keeps the host's `/proc`, so
+/// `/proc/self/stat` shows it under its host number and `$BASHPID` is 1. The limit's stop prints
+/// the PID-mismatch diagnostic and leaves `log.group` empty; the leader ends with the namespace.
+/// On a host that refuses the namespace the test prints `not run` and passes.
+#[test]
+fn a_proc_of_another_pid_namespace_gets_a_line_and_no_signal() {
+    let lane = Lane::new();
+    let start = "exec unshare --user --map-root-user --pid --fork \
+                 env --default-signal=TERM,INT bash -c \"$1\"";
+    let foreign = |text: &str| {
+        let mut command = lane.command("bash");
+        command.args(["-c", start, "bash", text]);
+        lane.run_within(command, HANG)
+    };
+    let probe = foreign("[ \"$BASHPID\" = 1 ]");
+    if probe.code != Some(0) {
+        eprintln!(
+            "not run: this host refuses a PID namespace: exit {:?}: {}",
+            probe.code,
+            probe.stderr.trim()
+        );
+        return;
+    }
+    let body = "code=0\ndeadline 1 sleep 600 || code=$?\nexit \"$code\"\n";
+    let step = foreign(&program(body));
+    let (log, printed) = (kills(&lane), out(&lane));
+    assert_eq!(step.code, Some(124), "{printed}");
+    assert!(
+        printed.contains("stop_group: /proc does not show this shell as 1; the group of "),
+        "{printed}"
+    );
+    assert_eq!(log.group, [], "{:?}", log.single);
+    assert_eq!(untracked(&lane), [], "a process remains");
 }

@@ -796,11 +796,7 @@ fn each_arm_of_a_drained_deadline_cleans_the_group_once_and_sends_nothing_to_it_
     let slow = "1 bash -c \"trap 'sleep 2; exit 0' TERM; while :; do sleep 0.05; done\"";
     let (code, group, single) = deadline_kills(&lane, slow, true);
     assert_eq!(code, Some(143), "{group:?} {single:?}");
-    assert_eq!(
-        signals(&group),
-        ["-TERM", "-TERM"],
-        "{group:?} {single:?}"
-    );
+    assert_eq!(signals(&group), ["-TERM", "-TERM"], "{group:?} {single:?}");
     let failed: Vec<&String> = single
         .iter()
         .filter(|(status, _)| *status != 0)
