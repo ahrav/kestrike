@@ -12,7 +12,9 @@ const USAGE: &str =
 const HELP: &str = concat!(
     "usage: bounded-start [-h] --seconds SECONDS --bytes BYTES -- TOOL [ARGUMENT ...]\n\n",
     "Start a tool of this binary in a session of its own under a limit in seconds and a bound on\n",
-    "its standard output in bytes.\n\n",
+    "its standard output in bytes. The limit is compared at polls of the tool at most 20 ms apart:\n",
+    "it bounds the tool's run to within one poll and the scheduler's delay, and a tool that a\n",
+    "poll finds ended with both of its streams at their end has a clean end.\n\n",
     "optional arguments:\n",
     "  -h, --help         show this help message and exit\n",
     "  --seconds SECONDS\n",

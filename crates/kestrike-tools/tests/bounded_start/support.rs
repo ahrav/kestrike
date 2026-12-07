@@ -19,6 +19,7 @@ use kestrike_tools::process::Interrupt;
 use kestrike_tools::temp_dir::make_temp_dir;
 
 use crate::pre_push_checks::push::{BINARY, Tool, finished};
+use crate::process_support::Pinned;
 use crate::restart::{Start, started_again};
 
 /// The longest wait of a case for a process it watches.
@@ -188,6 +189,10 @@ impl Isolated {
 
     pub(super) fn input(&mut self) -> Option<ChildStdin> {
         self.child.stdin.take()
+    }
+
+    pub(super) fn pinned(&self) -> Pinned {
+        Pinned::child(&self.child)
     }
 
     /// `ended` waits for the role through [`finished`] and reads the end it wrote.
