@@ -143,8 +143,14 @@ EXECUTABLE = textwrap.dedent('''\
     if outcome in ("hang", "stubborn", "leave") or case.get("leave"):
         if outcome == "stubborn":
             signal.signal(signal.SIGTERM, signal.SIG_IGN)
-        child = subprocess.Popen([sys.executable, "-c",
-            "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(600)"])
+        helper = "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(600)"
+        if case.get("helper_main_ends"):
+            # The helper's main thread ends by the exit system call and another of its threads lives on, so the
+            # kernel reports the helper's own stat as a zombie's while the helper holds its memory.
+            helper = ("import ctypes, os, signal, threading, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+                      "threading.Thread(target=time.sleep, args=(600,)).start(); "
+                      "ctypes.CDLL(None).syscall({'aarch64': 93, 'x86_64': 60}[os.uname().machine], 0)")
+        child = subprocess.Popen([sys.executable, "-c", helper])
         # The helper is recorded once the kernel reports that it ignores SIGTERM, and the record appears whole, so
         # whoever reads the record finds a helper that a SIGTERM to the group leaves alive.
         ignored = lambda: int(Path(f"/proc/{child.pid}/status").read_text().split("SigIgn:")[1].split()[0], 16)
@@ -162,9 +168,25 @@ EXECUTABLE = textwrap.dedent('''\
         if libc.prctl(4, 0, 0, 0, 0) != 0:
             raise OSError(ctypes.get_errno(), "prctl(PR_SET_DUMPABLE, 0) failed")
         (state / f"{test}.dumpable").write_text(str(libc.prctl(3, 0, 0, 0, 0)))
+        if "dies_once" in case:
+            # The stand-in of a leader whose core the kernel dumps: it has left its process ID behind, a SIGTERM
+            # does not end it, and it dies of the signal once the file the plan names stands.
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            record = state / f"{test}.recording"
+            record.write_text(str(os.getpid()))
+            record.replace(state / f"{test}.dumping")
+            while not (state / case["dies_once"]).exists():
+                time.sleep(0.01)
         os.kill(os.getpid(), signal.SIGSEGV)
     if outcome == "close":
         signal.signal(signal.SIGTERM, lambda *_: (print("close requested by SIGTERM\\n" + passed), sys.exit(0)))
+        if case.get("dies_closing"):
+            # The close handler dies of a signal, undumpable as `abort` is, so its end waits on no dump helper.
+            def die(*_):
+                if ctypes.CDLL(None, use_errno=True).prctl(4, 0, 0, 0, 0) != 0:
+                    raise OSError(ctypes.get_errno(), "prctl(PR_SET_DUMPABLE, 0) failed")
+                os.kill(os.getpid(), signal.SIGSEGV)
+            signal.signal(signal.SIGTERM, die)
         ready = state / f"{test}.starting"
         ready.write_text(str(os.getpid()))
         ready.replace(state / f"{test}.ready")
@@ -272,6 +294,16 @@ def alive(pid):
     return status != "Z"
 
 
+def holds_memory(pid):
+    """Whether any task of the process is neither a zombie nor gone. The process's own stat reports its main
+    thread, which may have ended ahead of its other tasks."""
+    try:
+        tasks = os.listdir(f"/proc/{pid}/task")
+    except OSError:
+        return False
+    return any(state(f"{pid}/task/{task}") not in (None, "Z", "X") for task in tasks)
+
+
 def ended(pid):
     """Whether the process ended within `HANG` seconds of the call. A process that took SIGKILL ends once the kernel
     runs it again, at a span behind the signal that the host's load sets, so one reading right behind the signal can
@@ -280,6 +312,17 @@ def ended(pid):
     while alive(pid) and time.monotonic() < limit:
         time.sleep(0.05)
     return not alive(pid)
+
+
+class Clock:
+    """The lane's `time`, with a monotonic clock the test moves ahead."""
+    moved = 0
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+    def monotonic(self):
+        return time.monotonic() + self.moved
 
 
 def open_files(pid):
@@ -586,6 +629,69 @@ class StopProof(unittest.TestCase):
             self.assertEqual(lane.group_running(300, proc), [301], "a stopped leader with a running test thread still runs")
             self.assertEqual(lane.group_running(400, proc), [400])
             self.assertEqual(lane.group_running(500, proc), [])
+
+    def test_a_dumping_process_reads_as_the_signal_it_died_by(self):
+        """`dumping` judges the whole process by the `CoreDumping` line of its status, since the kernel's flag of a
+        dumping task stands on whichever thread took the signal. The signal is the low seven bits of field 52 of
+        its stat, which holds a wait status: the signal during the dump and the signal with the core flag behind
+        it. A stopped group reads its stop signal in that field and dumps nothing, and a status with no such
+        line, as a process has while the kernel tears its address space down, names no dump."""
+        lane = lane_module()
+        with tempfile.TemporaryDirectory(prefix="proc-") as root:
+            proc = Path(root)
+
+            def process(pid, dumping, stat):
+                (proc / str(pid)).mkdir()
+                line = "" if dumping is None else f"CoreDumping:\t{dumping}\n"
+                (proc / str(pid) / "status").write_text(f"Name:\tkestrike\nState:\tS (sleeping)\n{line}"
+                                                        f"SigQ:\t1/30446\n")
+                if stat is not None:
+                    (proc / str(pid) / "stat").write_text(f"{pid} (kestrike) S 1 {pid} {pid} 0 -1 4194312 {stat}\n")
+
+            process(300, 1, "0 " * 42 + "11")
+            process(301, 1, "0 " * 42 + "139")
+            process(302, 0, "0 " * 42 + "19")
+            process(303, None, "0 " * 42 + "11")
+            process(304, 1, "0 0 0")
+            process(305, 1, None)
+            self.assertEqual(lane.dumping(300, proc), signal.SIGSEGV)
+            self.assertEqual(lane.dumping(301, proc), signal.SIGSEGV, "the core flag of a wait status is no signal")
+            self.assertIsNone(lane.dumping(302, proc), "a stopped group reads its stop signal and dumps no core")
+            self.assertIsNone(lane.dumping(303, proc), "a status without the line names no dump")
+            self.assertEqual(lane.dumping(304, proc), 0, "a stat without field 52 names no signal")
+            self.assertEqual(lane.dumping(305, proc), 0, "a stat that is gone names no signal")
+            self.assertIsNone(lane.dumping(306, proc), "a process that is gone dumps nothing")
+        self.assertIsNone(lane.dumping(os.getpid()), "the kernel reports no dump of this process, which runs")
+
+    def test_a_process_whose_main_thread_has_ended_is_a_member_while_another_task_lives(self):
+        """The stat of a process reports its main thread. Under a SIGKILL that thread ends first, and it reads as a
+        zombie until the last other task of the process has ended; meanwhile the process holds its memory and its
+        descriptors. So a member of a group is a process with any task that is neither a zombie nor dead, for the
+        group's members, for the members a marker recorded and for the group a sweep finds held.
+
+        The process here is the kernel's own: its main thread ends by the exit system call while a second thread
+        sleeps. `HANG` bounds the wait for the main thread's end and for the end of the last task behind the
+        SIGKILL, so no span of time decides the case."""
+        lane = lane_module()
+        process = subprocess.Popen([sys.executable, "-c", (
+            "import ctypes, os, threading, time; threading.Thread(target=time.sleep, args=(600,)).start(); "
+            "ctypes.CDLL(None).syscall({'aarch64': 93, 'x86_64': 60}[os.uname().machine], 0)")], start_new_session=True)
+        self.addCleanup(lambda: (process.kill(), process.wait()))
+        limit = time.monotonic() + HANG
+        while state(process.pid) != "Z" and time.monotonic() < limit:
+            time.sleep(0.01)
+        self.assertEqual((state(process.pid), process.poll(), holds_memory(process.pid)), ("Z", None, True),
+                         "the main thread has ended, the process is unreaped and another task lives")
+        members = lane.group_members(process.pid)
+        self.assertEqual(list(members), [process.pid], "a process with a live task is a member of its group")
+        self.assertTrue(lane.members_hold_memory(members), "a recorded member with a live task holds its memory")
+        self.assertTrue(lane.group_still_held(process.pid, members))
+        process.kill()
+        limit = time.monotonic() + HANG
+        while holds_memory(process.pid) and time.monotonic() < limit:
+            time.sleep(0.01)
+        self.assertEqual((state(process.pid), lane.group_members(process.pid), lane.members_hold_memory(members)),
+                         ("Z", {}, False), "a process whose every task has ended is a zombie and no member")
 
 
 class Lane(unittest.TestCase):
@@ -1663,8 +1769,9 @@ class Lane(unittest.TestCase):
         self.assertIn("exited -11", section["first_failure"])
         self.assertEqual([case["id"] for case in section["cases"]], [CONTRACT])
         self.assertEqual(len((self.state / "runs.txt").read_text().splitlines()), 1, "the later case never ran")
-        for key in ("containment", "custody", "stop"):
+        for key in ("containment", "custody", "stop", "reaped"):
             self.assertNotIn(key, section["cases"][0])
+        self.assertEqual(section["cases"][0]["exit"], -signal.SIGSEGV, "a case the lane did not stop records its exit")
 
     def test_a_fake_case_that_dies_by_a_signal_dumps_no_core(self):
         """On a host that pipes core dumps to a helper, the kernel reaps a dumping case only once the helper has
@@ -1683,6 +1790,458 @@ class Lane(unittest.TestCase):
         self.assertEqual((ended.si_code, ended.si_status), (os.CLD_KILLED, signal.SIGSEGV),
                          f"a dump reads {os.CLD_DUMPED}, a kill {os.CLD_KILLED}")
         self.assertEqual((self.state / f"{CONTRACT}.dumpable").read_text(), "0", "PR_GET_DUMPABLE ahead of the signal")
+
+    def test_a_case_the_kernel_still_dumps_reads_as_the_signal_it_died_by(self):
+        """On a host that pipes a core to a helper, the kernel holds a leader that died by a core-dumping signal
+        until the helper has ended. The leader is unreaped and no zombie for that span, a SIGTERM and a SIGSTOP to
+        it are dropped, and a SIGKILL ends the dump and takes the signal's place in the wait status. The kernel
+        reports the span in two places: `/proc/<pid>/status` reads `CoreDumping: 1`, and field 52 of
+        `/proc/<pid>/stat` holds the signal.
+
+        The fake stands in for that leader. It leaves its process ID behind, ignores SIGTERM and lives until the
+        test lets it go, and then it dies by SIGSEGV with no dump. From the fake's record to that moment the test
+        gives the lane, for the fake's process ID alone, the two reports the kernel gives of a dumping leader. The
+        lane's `os` drops a SIGSTOP to the fake's group for the fake while it lives, as the kernel drops it for a
+        leader it dumps, and gives it to each other member.
+
+        The test makes the order of events. It holds the lane's first read of the case's output until the fake
+        stands so. Behind that it moves the lane's clock past the deadline or sends the lane SIGTERM; the role's
+        kill point, 0 s behind the readiness that this read finds, needs neither.
+
+        Where the kernel lets the leader go inside the grace, which the test does once the lane waits for the
+        leader, the record is that of a case that died ahead of the deadline, the signal or the kill point: its
+        exit is the signal, the lane asked nothing of it, and its marker is gone with it. Where the dump outlasts
+        the grace, the group is held with its marker and the stop names the signal, or a core-dumping signal where
+        the kernel's stat ends ahead of field 52. A lane that judged the leader as a running case would record a
+        deadline or a lane signal as its stop, or its own SIGKILL as its exit. The role declares a kill, and the
+        lane sends none in any of these ends, so the role's failure never speaks of a SIGKILL its group outlived.
+
+        The lane stops the group ahead of its wait for the kernel, in every end. In three ends the fake has a helper
+        in its group, which holds what the leader held. The helper reads as stopped once the lane waits, where a
+        lane that waited first would leave it at work for the grace. Behind the reap the helper is a descendant left
+        in the group, so the group is held with its marker, and the case's exit is the signal all the same.
+
+        `HANG` bounds the wait for the fake's record, the grace of a leader the kernel lets go and the wait for a
+        stopped helper to read so. A dump that outlasts the grace has a grace of 1 s and a fake that no event ends.
+        The stop proof of its hold never reads the dumping leader as stopped, so the test moves the lane's clock
+        past the proof's window at the proof's first read. No span of time decides a case."""
+        evidence = self.state / "evidence.json"
+        evidence.write_text("{}")
+        self.env["KESTRIKE_ABRUPT_DEATH_EVIDENCE"] = str(evidence)
+        owner = self.manifest["profiles"]["host-pair-two-owners-sigkill"]["roles"]["owner-a"]
+        record, release, custody = self.state / f"{OWNER}.dumping", self.state / "let-go", self.state / "custody"
+        helper = self.state / f"{OWNER}.grandchild"
+        arrivals = {"its deadline": 1, "a lane signal": 5, "its kill point": 1}
+        ends = [(arrival, lets_go, True, False) for arrival in arrivals for lets_go in (True, False)]
+        ends.append(("its deadline", False, False, False))
+        ends += [(arrival, True, True, True) for arrival in arrivals]
+        for number, (arrival, lets_go, named, helped) in enumerate(ends):
+            with self.subTest(arrival=arrival, lets_go=lets_go, named=named, helped=helped):
+                self.plan({OWNER: {"outcome": "abort", "dies_once": release.name, "leave": helped}})
+                record.unlink(missing_ok=True)
+                release.unlink(missing_ok=True)
+                helper.unlink(missing_ok=True)
+                shutil.rmtree(custody, ignore_errors=True)
+                owner["kill"] = 0 if arrival == "its kill point" else 2 * HANG
+                owner["cases"][0].update(deadline=2 * HANG, grace=HANG if lets_go else 1)
+                lane, order, leader, stops, states = lane_module(), [], [], [], []
+                read, stat_fields, group_running = lane.read, lane.stat_fields, lane.group_running
+                lane.time = Clock()
+
+                def dumps(path, name):
+                    """Whether `path` is the `/proc` file `name` of the fake while it stands as a dumping leader."""
+                    return bool(leader) and not release.exists() and Path(path) == Path("/proc", leader[0], name)
+
+                def arrive():
+                    limit = time.monotonic() + HANG
+                    while not record.exists() and time.monotonic() < limit:
+                        time.sleep(0.01)
+                    leader.append(record.read_text())
+                    order.append("the fake stands as a dumping leader")
+                    if arrival == "its deadline":
+                        lane.time.moved = 2 * HANG
+                    elif arrival == "a lane signal":
+                        os.kill(os.getpid(), signal.SIGTERM)
+                    order.append(arrival)
+
+                def read_of_a_dumping_leader(path):
+                    if Path(path).name == f"{lane.artifact_name(OWNER)}.stdout" and not order:
+                        arrive()
+                    text = read(path)
+                    if text is None or not dumps(path, "status"):
+                        return text
+                    if "the lane read the leader as dumping" not in order:
+                        order.append("the lane read the leader as dumping")
+                    return "\n".join([line for line in text.splitlines() if not line.startswith("CoreDumping:")]
+                                     + ["CoreDumping:\t1"])
+
+                def stat_of_a_dumping_leader(path):
+                    fields = stat_fields(path)
+                    if fields is None or not dumps(path, "stat"):
+                        return fields
+                    if not named:
+                        return fields[:49]
+                    fields[49] = str(int(signal.SIGSEGV))
+                    return fields
+
+                def stop_group(pgid, signum):
+                    """The kernel's `killpg`, but for a SIGSTOP to the group of the fake while it lives: the kernel
+                    drops that signal for a leader it dumps, so each other member takes it and the fake does not."""
+                    if signum != signal.SIGSTOP or not leader or pgid != int(leader[0]) or not alive(pgid):
+                        return os.killpg(pgid, signum)
+                    if not stops:
+                        stops.append("the lane stopped the group")
+                    for member in lane.group_members(pgid):
+                        if member != pgid:
+                            os.kill(member, signal.SIGSTOP)
+                    return None
+
+                def running_beside_a_dumping_leader(pgid):
+                    """The lane's read of the group for a stop proof. A leader the kernel dumps never reads as
+                    stopped, so the test moves the lane's clock past the proof's window."""
+                    found = group_running(pgid)
+                    if dumps(Path("/proc", str(pgid), "stat"), "stat") and pgid in found:
+                        lane.time.moved += lane.STOP_SECONDS
+                    return found
+
+                class Kernel:
+                    """The lane's `os`, with `stop_group` as its `killpg`."""
+                    killpg = staticmethod(stop_group)
+
+                    def __getattr__(self, name):
+                        return getattr(os, name)
+
+                class Waited(subprocess.Popen):
+                    """The lane's `Popen`. The first wait for the fake while it stands as a dumping leader is the
+                    lane's wait for the kernel: the test reads the helper there, and lets the leader go."""
+
+                    def wait(self, timeout=None):
+                        if dumps(Path("/proc", str(self.pid), "stat"), "stat") and \
+                                "the lane waits for the kernel" not in stops:
+                            stopped = bool(stops)
+                            stops.append("the lane waits for the kernel")
+                            if helped:
+                                member, limit = int(helper.read_text()), time.monotonic() + HANG
+                                # A SIGSTOP is queued for the member, so one the lane sent may not show yet.
+                                while stopped and state(member) != "T" and time.monotonic() < limit:
+                                    time.sleep(0.01)
+                                states.append(state(member))
+                            if lets_go:
+                                release.touch()
+                                order.append("the kernel let the leader go")
+                        return super().wait(timeout=timeout)
+
+                class Subprocess:
+                    """The lane's `subprocess`, with `Waited` as its `Popen`."""
+                    Popen = Waited
+
+                    def __getattr__(self, name):
+                        return getattr(subprocess, name)
+
+                lane.read, lane.stat_fields = read_of_a_dumping_leader, stat_of_a_dumping_leader
+                lane.group_running, lane.os, lane.subprocess = running_beside_a_dumping_leader, Kernel(), Subprocess()
+                code, out, err = self.run_in_process(lane, lambda: None, f"dumping-{number}",
+                                                     profile="host-pair-two-owners-sigkill", role="owner-a")
+                markers = sorted(path.name for path in custody.glob("*.json"))
+                self.kill_held()
+                section, _ = self.receipt(err)
+                case = section["cases"][0]
+                asked = sorted({"close_requested", "containment", "custody", "killed"} & set(case))
+                found = (code, case["exit"], asked, markers)
+                if helped:
+                    self.assertEqual((*found, case.get("stop")),
+                                     (4, -signal.SIGSEGV, ["containment", "custody"], [f"{leader[0]}.json"], None),
+                                     out + err + json.dumps(case))
+                    self.assertEqual(states, ["T"], "a member beside the dumping leader is stopped while the lane waits")
+                elif lets_go:
+                    self.assertEqual((*found, case.get("stop")), (arrivals[arrival], -signal.SIGSEGV, [], [], None),
+                                     out + err + json.dumps(case))
+                    self.assertIn("was not killed at its declared point; exit -11", section["first_failure"])
+                else:
+                    self.assertEqual(found, (4, None, ["custody"], [f"{leader[0]}.json"]), out + err + json.dumps(case))
+                    died = "signal 11" if named else "a core-dumping signal"
+                    self.assertEqual(case["stop"], f"{died}; the kernel still dumped the case's core after its grace "
+                                                   f"of 1 s")
+                    self.assertIn("was not killed at its declared point; exit None", section["first_failure"],
+                                  "the lane sent this group no SIGKILL")
+                self.assertFalse(section["credited"])
+                self.assertEqual(stops, ["the lane stopped the group", "the lane waits for the kernel"],
+                                 "the lane stops the group ahead of its wait for the kernel")
+                self.assertEqual(order, ["the fake stands as a dumping leader", arrival,
+                                         "the lane read the leader as dumping", "the kernel let the leader go"][:3 + lets_go],
+                                 "the test made the order of the death, the arrival, the lane's read and the reap")
+
+    def test_a_killed_member_that_still_lives_keeps_the_group_s_marker(self):
+        """A SIGKILL to a group is queued for each member, and a member ends once the kernel runs it again: one in
+        an uninterruptible wait, or one a loaded host has not scheduled, lives on behind the signal with the
+        memory and the descriptors it holds. The marker of a case's group stands for those, so it goes only
+        behind a read that found no member, and a member that outlives the seconds of the kill, `KILL_SECONDS`,
+        leaves the group with its marker. The lane asks no stop of that group, since a killed process takes none,
+        and its record names the members and the SIGKILL in the `stopped` line and in the custody line.
+
+        The case hangs past its deadline with a helper in its group, the controller acknowledges its containment,
+        and the lane kills the group. The lane's `os` is the kernel's with one difference, which stands in for that
+        member: the SIGKILL to the case's group ends the leader, and the helper lives until the test ends it by
+        its own process ID. The helper is the fake's child in the session the lane made for the case, which the
+        test reads of the kernel before the signal.
+
+        The test makes the order of events. It holds the lane's first read of the case's output until the fake has
+        recorded its helper, and then moves the lane's clock past the deadline. Once the lane has read the member
+        alive behind the kill, the test ends the member, and the marker goes behind its end; or it moves the
+        lane's clock past the window, and the group is left with its marker. A lane that took its SIGKILL
+        for the group's end would remove the marker while the helper lives. The read that found the member
+        alive is behind the lane when the member ends, so the lane sleeps one poll more and leaves its wait at
+        the next read. Behind the window it reads the group for its marker and no further: 50 reads bound a lane
+        that would wait on, and the test then ends the member and records the reads.
+
+        In a third end the helper's main thread has ended by the exit system call while another of its threads
+        lives, as the main thread of a killed process ends ahead of a thread in an uninterruptible wait. The
+        kernel reports that helper's stat as a zombie's, and the helper holds its memory, so it is a member and
+        the marker stays. A lane that judged a member by its stat would read no member and remove the marker.
+
+        `HANG` bounds the wait for the helper's record, for its main thread's end and for the helper's end, so
+        no span of time decides a case."""
+        controller = self.state / "controller-ack"
+        controller.write_text(f'#!/bin/sh\necho "contained {OUTCOME}"\n')
+        controller.chmod(0o755)
+        # The lane reads the output of a role that declares a readiness line.
+        self.manifest["profiles"]["spdk-volume"]["roles"]["owner"].update(ready="owner serving until")
+        declared = self.manifest["profiles"]["spdk-volume"]["roles"]["owner"]["cases"][0]
+        helper, custody = self.state / f"{OUTCOME}.grandchild", self.state / "custody"
+        for number, (ends, threaded) in enumerate(((True, False), (False, False), (False, True))):
+            with self.subTest(("the member ends inside the window" if ends else "the member outlives the window")
+                              + (", its main thread ended" if threaded else "")):
+                self.plan({OUTCOME: {"outcome": "hang", "helper_main_ends": threaded}})
+                helper.unlink(missing_ok=True)
+                shutil.rmtree(custody, ignore_errors=True)
+                declared.update(deadline=2 * HANG, closes_on_sigterm=False)
+                lane, order, member, behind, slept = lane_module(), [], [], [], []
+                read, group_members, unmark = lane.read, lane.group_members, lane.Lane.unmark_custody
+
+                class Slept(Clock):
+                    """The moved clock, with a record of each sleep the lane takes behind the member's end."""
+
+                    def sleep(self, seconds):
+                        if "the kernel ended the member" in order:
+                            slept.append(seconds)
+                        time.sleep(seconds)
+
+                lane.time = Slept()
+
+                def fields(pid):
+                    return Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()
+
+                def read_behind_the_helper(path):
+                    if Path(path).name == f"{lane.artifact_name(OUTCOME)}.stdout" and not member:
+                        limit = time.monotonic() + HANG
+                        while not helper.exists() and time.monotonic() < limit:
+                            time.sleep(0.01)
+                        member.append(int(helper.read_text()))
+                        while threaded and state(member[0]) != "Z" and time.monotonic() < limit:
+                            time.sleep(0.01)
+                        lane.time.moved = 2 * HANG
+                    return read(path)
+
+                def kill_group(pgid, signum):
+                    """The kernel's `killpg`, but for a SIGKILL to the group of the helper while it stands in for a
+                    member the kernel has not run: that SIGKILL ends the leader alone."""
+                    if signum == signal.SIGSTOP and "the lane killed the group" in order:
+                        order.append("the lane stopped the killed group")
+                    if signum != signal.SIGKILL or not member or "the kernel ended the member" in order or \
+                            fields(member[0])[2:4] != [str(pgid), str(pgid)]:
+                        return os.killpg(pgid, signum)
+                    if "the lane killed the group" not in order:
+                        # The leader is the child the lane started in this process, and the helper is its child.
+                        self.assertGreater(pgid, 1)
+                        self.assertEqual((fields(pgid)[1], fields(member[0])[1]), (str(os.getpid()), str(pgid)))
+                        os.kill(pgid, signal.SIGKILL)
+                        order.append("the lane killed the group")
+                    return None
+
+                def end_the_member(pgid):
+                    self.assertGreater(member[0], 1)
+                    self.assertEqual(fields(member[0])[2:4], [str(pgid), str(pgid)])
+                    os.kill(member[0], signal.SIGKILL)
+                    self.assertTrue(ended(member[0]))
+
+                def members_behind_the_kill(pgid, *proc):
+                    found = group_members(pgid, *proc)
+                    if "the lane killed the group" not in order or member[0] not in found:
+                        return found
+                    if "the lane read the member alive" not in order:
+                        order.append("the lane read the member alive")
+                        if ends:
+                            end_the_member(pgid)
+                            order.append("the kernel ended the member")
+                        else:
+                            lane.time.moved += 2 * HANG
+                            order.append("the window passed")
+                        return found
+                    behind.append(pgid)
+                    if len(behind) == 50:
+                        end_the_member(pgid)
+                        order.append("the lane read the group 50 times behind its window")
+                    return found
+
+                def unmark_custody(supervisor, pgid):
+                    order.append(("the marker goes", holds_memory(member[0])))
+                    return unmark(supervisor, pgid)
+
+                class Kernel:
+                    """The lane's `os`, with `kill_group` as its `killpg`."""
+                    killpg = staticmethod(kill_group)
+
+                    def __getattr__(self, name):
+                        return getattr(os, name)
+
+                lane.read, lane.group_members, lane.Lane.unmark_custody = \
+                    read_behind_the_helper, members_behind_the_kill, unmark_custody
+                lane.os = lane.reproducer.os = Kernel()
+                code, out, err = self.run_in_process(lane, lambda: None, f"member-{number}", "spdk-volume", "owner",
+                                                     "--controller", str(controller))
+                markers, lives = sorted(path.name for path in custody.glob("*.json")), holds_memory(member[0])
+                main = state(member[0])
+                self.kill_held()
+                section, _ = self.receipt(err)
+                case = section["cases"][0]
+                self.assertTrue(case["containment"]["acknowledged"], out + err + json.dumps(case))
+                if threaded:
+                    self.assertEqual(main, "Z", "the stat of the living helper reads as a zombie's")
+                if ends:
+                    self.assertEqual(order, ["the lane killed the group", "the lane read the member alive",
+                                             "the kernel ended the member", ("the marker goes", False)],
+                                     "the marker goes behind the member's end")
+                    self.assertEqual((code, markers, "custody" in case), (1, [], False), out + err + json.dumps(case))
+                    self.assertEqual(slept, [lane.POLL], "the lane left its wait at the first read that found no member")
+                else:
+                    self.assertEqual(order, ["the lane killed the group", "the lane read the member alive",
+                                             "the window passed"], "the marker stays while the member lives")
+                    self.assertEqual((code, len(markers), lives), (4, 1, True), out + err + json.dumps(case))
+                    left = (f"members [{member[0]}] of process group {Path(markers[0]).stem} alive {lane.KILL_SECONDS} s "
+                            f"after the SIGKILL of their acknowledged containment")
+                    self.assertEqual(case["custody"], f"unknown: {left}; the group is left for an operator")
+                    self.assertEqual(case["stopped"], f"every member stopped before the controller was asked; {left}")
+                self.assertEqual((case["exit"], case["stop"]), (None, "deadline"))
+
+    def test_a_kill_behind_an_acknowledged_containment_stays_inside_the_seconds_its_bounds_charge(self):
+        """Behind the controller's answer the bounds of a close charge the kill of a contained group 20 s, the two
+        waits of `stop_group`: the pin of the hardware job's kill-after in `scripts/test-rust-lane.py` sums the
+        grace, the stop window, the controller window and those two waits. The lane's wait for the killed members
+        to end draws on those seconds and nothing follows it, so the path is no longer where a killed member
+        lives on.
+
+        The case hangs past its deadline with a helper in its group, the controller acknowledges its containment,
+        and the lane kills the group. The lane's `os` stands in for a member the kernel has not run again, in two
+        ends. In the first no member takes the SIGKILL, and the leader outlives both waits of `stop_group`: the
+        lane has no second left, reads the group once and leaves it with its marker. In the second the leader ends
+        at once and the helper lives: the lane waits the 20 s for it. A lane that gave the members a window of
+        their own behind `stop_group`, or took a stop proof behind their wait, would pass the 20 s in the first
+        end.
+
+        The test makes the order of events and reads the seconds of the lane's clock. It holds the lane's first
+        read of the case's output until the fake has recorded its helper, and then moves the lane's clock past the
+        deadline. Behind the kill each sleep of the lane, and each wait of `stop_group` for a leader that lives,
+        moves the lane's clock by its seconds and takes none. The seconds are those from the kill to the first
+        write of the group's marker behind it. A wait may pass its end by one poll, so the bound is the 20 s and
+        one poll.
+
+        `HANG` bounds the wait for the helper's record, so no span of time decides a case."""
+        controller = self.state / "controller-ack"
+        controller.write_text(f'#!/bin/sh\necho "contained {OUTCOME}"\n')
+        controller.chmod(0o755)
+        # The lane reads the output of a role that declares a readiness line.
+        self.manifest["profiles"]["spdk-volume"]["roles"]["owner"].update(ready="owner serving until")
+        declared = self.manifest["profiles"]["spdk-volume"]["roles"]["owner"]["cases"][0]
+        helper, custody = self.state / f"{OUTCOME}.grandchild", self.state / "custody"
+        self.plan({OUTCOME: {"outcome": "hang"}})
+        for number, reaped in enumerate((False, True)):
+            with self.subTest("the leader ends at once and the helper lives" if reaped
+                              else "the leader outlives both waits of stop_group"):
+                helper.unlink(missing_ok=True)
+                shutil.rmtree(custody, ignore_errors=True)
+                declared.update(deadline=2 * HANG, closes_on_sigterm=False)
+                lane, member, killed, held = lane_module(), [], [], []
+                read, mark, stop_group = lane.read, lane.Lane.mark_custody, lane.reproducer.stop_group
+
+                class Counted(Clock):
+                    """The moved clock, on which a sleep behind the kill takes its seconds and no time."""
+
+                    def sleep(self, seconds):
+                        if killed:
+                            self.moved += seconds
+                        else:
+                            time.sleep(seconds)
+
+                lane.time = Counted()
+
+                def fields(pid):
+                    return Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()
+
+                def read_behind_the_helper(path):
+                    if Path(path).name == f"{lane.artifact_name(OUTCOME)}.stdout" and not member:
+                        limit = time.monotonic() + HANG
+                        while not helper.exists() and time.monotonic() < limit:
+                            time.sleep(0.01)
+                        member.append(int(helper.read_text()))
+                        lane.time.moved = 2 * HANG
+                    return read(path)
+
+                def kill_group(pgid, signum):
+                    """The kernel's `killpg`, but for a SIGKILL to the group of the helper: no member the kernel has
+                    not run again takes it, which is every member, or every member but the leader."""
+                    if signum != signal.SIGKILL or not member or fields(member[0])[2:4] != [str(pgid), str(pgid)]:
+                        return os.killpg(pgid, signum)
+                    if not killed:
+                        # The leader is the child the lane started in this process, and the helper is its child.
+                        self.assertGreater(pgid, 1)
+                        self.assertEqual((fields(pgid)[1], fields(member[0])[1]), (str(os.getpid()), str(pgid)))
+                        if reaped:
+                            os.kill(pgid, signal.SIGKILL)
+                        killed.append(lane.time.moved)
+                    return None
+
+                class Unreaped:
+                    """The case's leader as `stop_group` waits for it: a wait takes its whole timeout of the lane's
+                    clock and finds the leader alive."""
+
+                    def __init__(self, process):
+                        self.process = process
+
+                    def __getattr__(self, name):
+                        return getattr(self.process, name)
+
+                    def wait(self, timeout):
+                        lane.time.moved += timeout
+                        raise subprocess.TimeoutExpired(self.process.args, timeout)
+
+                def mark_custody(supervisor, pgid, entry, *custody):
+                    if killed and not held:
+                        held.append(lane.time.moved - killed[0])
+                    return mark(supervisor, pgid, entry, *custody)
+
+                class Kernel:
+                    """The lane's `os`, with `kill_group` as its `killpg`."""
+                    killpg = staticmethod(kill_group)
+
+                    def __getattr__(self, name):
+                        return getattr(os, name)
+
+                lane.read, lane.Lane.mark_custody = read_behind_the_helper, mark_custody
+                lane.os = lane.reproducer.os = Kernel()
+                lane.reproducer.stop_group = lambda process: stop_group(process if reaped else Unreaped(process))
+                code, out, err = self.run_in_process(lane, lambda: None, f"charged-{number}", "spdk-volume", "owner",
+                                                     "--controller", str(controller))
+                markers, lives = sorted(path.name for path in custody.glob("*.json")), alive(member[0])
+                self.kill_held()
+                section, _ = self.receipt(err)
+                case = section["cases"][0]
+                self.assertTrue(case["containment"]["acknowledged"], out + err + json.dumps(case))
+                self.assertEqual((code, len(markers), lives), (4, 1, True), out + err + json.dumps(case))
+                self.assertIn("after the SIGKILL of their acknowledged containment", case["custody"])
+                self.assertEqual(len(held), 1, "the lane left the group with its marker behind its kill")
+                self.assertLessEqual(held[0], 20 + lane.POLL, "the kill and the wait behind it take the two waits of "
+                                                              "stop_group that the bounds of a close charge")
+                self.assertEqual((case["exit"], case["stop"]), (None, "deadline"))
 
     def test_a_held_group_ends_the_role_before_its_next_case(self):
         """The role's first case is stopped at its deadline and held, so the role runs no further case. The deadline
@@ -1896,9 +2455,10 @@ class Lane(unittest.TestCase):
         self.assertIn("custody held: process group", out)
         self.kill_held()
 
-    def run_in_process(self, lane, on_end, episode, profile="spdk-volume-stop", role="owner"):
-        """Runs `role` of `profile` through `lane.main` in this process with `Observer.append` calling `on_end`
-        before recording an `end` event; returns the exit code and the captured output."""
+    def run_in_process(self, lane, on_end, episode, profile="spdk-volume-stop", role="owner", *arguments):
+        """Runs `role` of `profile` through `lane.main` in this process, with `arguments` behind the fixture's own
+        and with `Observer.append` calling `on_end` before recording an `end` event; returns the exit code and the
+        captured output."""
         recorded = lane.Observer.append
 
         def append(observer, kind, **fields):
@@ -1916,7 +2476,7 @@ class Lane(unittest.TestCase):
                 code = lane.main(["run", "--profile", profile, "--role", role, "--episode", episode,
                                   "--observer", str(self.state / "observer"), "--manifest", str(self.write_manifest()),
                                   "--cargo", str(self.state / "cargo"), "--artifacts", str(self.state / "artifacts"),
-                                  "--custody", str(self.state / "custody")])
+                                  "--custody", str(self.state / "custody"), *arguments])
         finally:
             lane.Observer.append = recorded
             os.chdir(cwd)
@@ -2346,13 +2906,22 @@ class Lane(unittest.TestCase):
         so the case rests on no read the lane makes behind its look at the signal. That read closes the window
         between a poll's read of the output and its look at the deadline and the signal, and the case beside the
         kill-point case holds it. No fixed sleep orders the signal behind the two records: the wait looks for them
-        every 0.05 s and fails once `HANG` seconds pass without both."""
+        every 0.05 s and fails once `HANG` seconds pass without both.
+
+        A case the lane stopped records no exit. Its `reaped` holds the wait status the lane read of its leader, so
+        the record names how the leader ended under the stop: 0 for a close, the signal of a close handler that
+        died by one, the lane's SIGTERM for a leader that no handler guards. A leader that ignores SIGTERM stays
+        stopped and held, the lane reaps none, and the record holds no `reaped`."""
         self.manifest["profiles"]["spdk-volume"]["roles"]["owner"].update(ready="owner serving until", closing="close requested by SIGTERM")
         self.manifest["profiles"]["spdk-volume"]["roles"]["owner"]["cases"][0]["closes_on_sigterm"] = True
-        for outcome, grace, record in (("close", "exited within grace", "ready"),
-                                       ("hang", "exited within grace", "grandchild")):
+        closed, cut = "exited within grace", "alive after grace"
+        ends = {"close": ({"outcome": "close"}, closed, "ready", 5, False, 0),
+                "close-dies": ({"outcome": "close", "dies_closing": True}, closed, "ready", 5, True, -signal.SIGSEGV),
+                "hang": ({"outcome": "hang"}, closed, "grandchild", 4, True, -signal.SIGTERM),
+                "stubborn": ({"outcome": "stubborn"}, cut, "grandchild", 4, True, None)}
+        for outcome, (plan, grace, record, status, contained, reaped) in ends.items():
             with self.subTest(outcome):
-                self.plan({OUTCOME: {"outcome": outcome}})
+                self.plan({OUTCOME: plan})
                 reached = self.state / f"{OUTCOME}.{record}"
                 reached.unlink(missing_ok=True)
                 observer = self.state / "observer"
@@ -2366,15 +2935,17 @@ class Lane(unittest.TestCase):
                     time.sleep(0.05)
                 process.send_signal(signal.SIGTERM)
                 out, err = process.communicate(timeout=60)
-                self.assertEqual(process.returncode, 4 if outcome == "hang" else 5, out + err)
+                self.assertEqual(process.returncode, status, out + err)
                 section, _ = self.receipt(err)
                 case = section["cases"][0]
                 self.assertEqual((case["stop"], case["grace"]), ("lane signal 15", grace))
                 self.assertIn("close_requested", case)
-                self.assertEqual("containment" in case, outcome == "hang", "only an unfinished case asks for containment")
+                self.assertEqual("containment" in case, contained, "only an unfinished case asks for containment")
                 self.assertIn("cut off", section["first_failure"])
                 self.assertFalse(section["credited"])
-                if outcome == "hang":
+                self.assertEqual((case["exit"], case.get("reaped", "none")), (None, "none" if reaped is None else reaped),
+                                 json.dumps(case))
+                if status == 4:
                     grandchild = int((self.state / f"{OUTCOME}.grandchild").read_text())
                     self.assertEqual(state(grandchild), "T", "an uncontained descendant stays stopped, not freed")
                     self.kill_held()
@@ -3093,16 +3664,6 @@ class Lane(unittest.TestCase):
                 release.unlink(missing_ok=True)
                 lane, order = lane_module(), []
                 read, handle, append = lane.read, lane.Lane.on_signal, lane.Observer.append
-
-                class Clock:
-                    """The lane's `time`, with a monotonic clock the test moves ahead."""
-                    moved = 0
-
-                    def __getattr__(self, name):
-                        return getattr(time, name)
-
-                    def monotonic(self):
-                        return time.monotonic() + self.moved
 
                 def on_signal(supervisor, signum, frame):
                     handle(supervisor, signum, frame)

@@ -31,8 +31,12 @@ installed close handler, so it proves SIGTERM has a handler. Any
 other case may still hold device custody, and SIGTERM's default action would
 end it and release its memory, so the lane stops its group with SIGSTOP
 first. Then the lane asks the containment controller to contain the stopped
-group: on an acknowledgement the lane kills the group, and otherwise it leaves
-the group stopped, with its memory, for the operator, and writes the group's
+group: on an acknowledgement the lane kills the group and waits for every
+member to end, inside the 20 s that the kill's two waits for the leader
+hold. Without one it leaves
+the group stopped, with its memory, for the operator. A killed member that
+still lives behind that wait takes no stop, so the lane leaves that group
+as it is and its record names the kill. Either way it writes the group's
 marker under `--custody` (`/var/tmp/kestrike-hardware-custody` by default),
 which quarantines the host: the next `sweep` exits 4 before any role while
 the group lives, and removes the marker once the group is gone. The marker
@@ -45,7 +49,21 @@ failure while a case runs takes the same path, and so does a descendant left
 running in the group after the case exited, which inherited the case's device
 descriptors. Any other lane error that
 leaves the case running stops its group with SIGSTOP and holds it for the
-operator; the receipt records `stop: lane error`. A case
+operator; the receipt records `stop: lane error`. A case that died
+by a core-dumping signal, and whose core the kernel still dumps, is neither
+closed nor killed. On a host that pipes a core to a helper the kernel holds
+the dead leader, unreaped and with its memory, until the helper has ended,
+so the deadline, a lane signal or the role's kill point can come meanwhile.
+The lane then stops the group, which the kernel drops for the leader it
+dumps and gives to each other member, waits the case's grace for the
+kernel and records the signal
+as the case's exit, as it does for a leader reaped ahead of them. A dump
+that outlasts the grace leaves the group held with its marker, and the
+receipt's `stop` names the signal. The lane sets no core limit: a crashed
+case's core is the host's to keep. A case the lane stopped records no exit;
+once the lane has reaped its leader, the case's `reaped` holds the leader's
+wait status, so a leader that died by a signal of its own under the stop
+reads as that signal. A case
 starts after its `after` role's readiness event in the same profile of the
 episode's observer log, waiting every case deadline, and each of those cases'
 observer lock waits, of every role in its `after` chain, since every role of a
@@ -248,6 +266,8 @@ PACKAGE, TARGET, CRATE = "kestrike", "lib", "kestrike"
 POLL = 0.05
 CONTROLLER_SECONDS = 30.0
 STOP_SECONDS = 10.0
+# The two waits of `reproducer.stop_group` for a killed leader, which the bounds of a close charge its kill.
+KILL_SECONDS = 20.0
 OBSERVER_SECONDS = 5.0
 # Where a held group's marker outlives the job, so the next sweep on this host refuses to start beside it.
 CUSTODY_DIR = "/var/tmp/kestrike-hardware-custody"
@@ -509,8 +529,25 @@ def stat_fields(path):
         return None
 
 
+def holds_memory(entry, fields):
+    """Whether the process of the `/proc` entry `entry`, whose stat holds `fields`, has a task that is neither a
+    zombie nor dead.
+
+    A process's stat reports its main thread. Under a SIGKILL that thread ends first and reads as a zombie until
+    the process's last other task has ended, and the process keeps its memory and its descriptors meanwhile, so
+    every task under `/proc/<pid>/task` counts.
+    """
+    if fields[0] not in "ZX":
+        return True
+    try:
+        tasks = [stat_fields(task / "stat") for task in (entry / "task").iterdir()]
+    except OSError:
+        return False
+    return any(task and task[0] not in "ZX" for task in tasks)
+
+
 def group_members(pgid, proc=Path("/proc")):
-    """Each process of the group `pgid` other than a zombie, by pid, with the start time `/proc` reports for it.
+    """Each process of the group `pgid` that holds memory, by pid, with the start time `/proc` reports for it.
 
     The start time (field 22 of `/proc/<pid>/stat`, index 19 after the command) names one process for the life of
     the host, so a later process that reused the pid is told apart from the member recorded at hold time.
@@ -520,17 +557,18 @@ def group_members(pgid, proc=Path("/proc")):
         if not entry.name.isdigit():
             continue
         fields = stat_fields(entry / "stat")
-        if fields is not None and len(fields) >= 20 and int(fields[2]) == pgid and fields[0] not in "ZX":
+        if fields is not None and len(fields) >= 20 and int(fields[2]) == pgid and holds_memory(entry, fields):
             members[int(entry.name)] = int(fields[19])
     return members
 
 
 def members_hold_memory(recorded):
-    """Whether any recorded member, a pid with the start time it had at hold time, still exists other than as a
-    zombie; a stopped or running member keeps its memory, and a pid reused by another process is no member."""
+    """Whether any recorded member, a pid with the start time it had at hold time, still holds memory; a stopped
+    or running member keeps its memory, a zombie holds none, and a pid reused by another process is no member."""
     for pid, started in recorded.items():
-        fields = stat_fields(Path("/proc") / str(pid) / "stat")
-        if fields is not None and len(fields) >= 20 and fields[0] not in "ZX" and int(fields[19]) == started:
+        entry = Path("/proc") / str(pid)
+        fields = stat_fields(entry / "stat")
+        if fields is not None and len(fields) >= 20 and int(fields[19]) == started and holds_memory(entry, fields):
             return True
     return False
 
@@ -569,6 +607,25 @@ def stopped(pgid, limit):
         if not running or time.monotonic() >= deadline:
             return running
         time.sleep(POLL)
+
+
+def dumping(pid, proc=Path("/proc")):
+    """The signal the process `pid` died by while the kernel still dumps its core: None for a process that is not
+    dumping, and 0 where the kernel names no signal.
+
+    The kernel holds a process that died by a core-dumping signal until its core is written, and on a host that
+    pipes a core to a helper until the helper has ended. For that span the process is unreaped and none of its
+    tasks is a zombie, the kernel drops every signal to it but SIGKILL, and a SIGKILL ends the dump and takes the
+    signal's place in the wait status.
+    `/proc/<pid>/status` reads `CoreDumping: 1` for the whole process meanwhile, whichever thread took the signal,
+    and field 52 of `/proc/<pid>/stat` (index 49 after the command) holds the wait status the reap will give,
+    whose low seven bits are the signal.
+    """
+    status = read(proc / str(pid) / "status") or ""
+    if all(line.split() != ["CoreDumping:", "1"] for line in status.splitlines()):
+        return None
+    fields = stat_fields(proc / str(pid) / "stat")
+    return int(fields[49]) & 0x7F if fields is not None and len(fields) >= 50 else 0
 
 
 # The platform owner's approved envelope of a platform row. The first group the receipt's host facts must
@@ -1050,6 +1107,26 @@ class Lane:
                     if not note_ready() or not note_observations():
                         return self.close(case, entry, process)
                     late = time.monotonic() - started > case["deadline"]
+                    due = "kill" in self.role and ready_at is not None and \
+                        time.monotonic() - ready_at >= self.role["kill"]
+                    if (late or self.terminated is not None or due) and (signum := dumping(process.pid)) is not None:
+                        # The case died by a signal ahead of the deadline, the lane signal or the kill point, so none
+                        # of them closes or kills it: no close reaches a dumping leader, and the lane's SIGKILL would
+                        # stand in the wait status for the signal the case died by. The kernel gets the case's grace
+                        # to end the dump. A leader it still holds then keeps its memory, so its group is held. The
+                        # group's other members are stopped ahead of that wait, as each path behind it stops them:
+                        # the kernel drops the SIGSTOP for the leader it dumps, so the leader's wait status stands.
+                        with contextlib.suppress(ProcessLookupError):
+                            os.killpg(process.pid, signal.SIGSTOP)
+                        try:
+                            process.wait(timeout=case["grace"])
+                        except subprocess.TimeoutExpired:
+                            died = f"signal {signum}" if signum else "a core-dumping signal"
+                            entry["stop"] = f"{died}; the kernel still dumped the case's core after its grace of " \
+                                            f"{case['grace']} s"
+                            self.hold(entry, process)
+                            return None
+                        break
                     if late or self.terminated is not None:
                         entry["stop"] = "deadline" if late else f"lane signal {self.terminated}"
                         # The deadline or the signal may have come behind this poll's read of the output. A readiness
@@ -1057,8 +1134,7 @@ class Lane:
                         # made behind them.
                         note_ready()
                         return self.close(case, entry, process)
-                    if "kill" in self.role and ready_at is not None and \
-                            time.monotonic() - ready_at >= self.role["kill"]:
+                    if due:
                         return self.kill(case, entry, process, relayed)
                     time.sleep(POLL)
                 # A case that printed its readiness line or an observation and exited within one poll still reports it.
@@ -1075,6 +1151,10 @@ class Lane:
                         self.hold(entry, process)
                     else:
                         reproducer.stop_group(process)
+                # A case the lane stopped records no exit. The wait status the lane read of its leader names how
+                # the leader ended under the stop, by a signal of its own as by the lane's.
+                if "stop" in entry and process.returncode is not None:
+                    entry["reaped"] = process.returncode
                 self.run.child, self.case = None, None
 
     def kill(self, case, entry, process, relayed):
@@ -1188,7 +1268,9 @@ class Lane:
 
     def contain_or_hold(self, case, entry, process):
         """Stops the group, asks the controller to contain it once every member reports stopped, and kills it
-        only on an acknowledgement. A member still running past the stop window leaves the group held unasked."""
+        only on an acknowledgement. A member still running past the stop window leaves the group held unasked,
+        and a member still alive behind the kill leaves the group with its marker, as it is: a killed process
+        takes no stop. The kill and the wait for its members share `KILL_SECONDS`."""
         with contextlib.suppress(ProcessLookupError):
             os.killpg(process.pid, signal.SIGSTOP)
         running = stopped(process.pid, STOP_SECONDS)
@@ -1202,9 +1284,24 @@ class Lane:
         entry["containment"] = self.contain(case, process)
         if entry["containment"]["acknowledged"]:
             # SIGKILL ends stopped processes; stop_group's SIGTERM stays pending until they resume.
+            ends = time.monotonic() + KILL_SECONDS
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(process.pid, signal.SIGKILL)
             reproducer.stop_group(process)
+            # SIGKILL is queued for each member, and `stop_group` waits for the leader alone. A member the kernel
+            # has not run again lives on with its memory, so the group's marker goes only once no member is left.
+            # The bounds of a close charge the kill `stop_group`'s two waits and no more, so the members get what
+            # the leader's reap left of those seconds. A member alive then is killed and takes no SIGSTOP, so no
+            # stop proof follows: the group is left as it is with its marker, and the record names the kill.
+            while (members := group_members(process.pid)) and time.monotonic() < ends:
+                time.sleep(POLL)
+            if members:
+                left = (f"members {sorted(members)} of process group {process.pid} alive {KILL_SECONDS} s after "
+                        f"the SIGKILL of their acknowledged containment")
+                entry["stopped"] += f"; {left}"
+                entry["custody"] = f"unknown: {left}; the group is left for an operator"
+                self.mark_custody(process.pid, entry)
+                self.held.append((process.pid, entry["custody"]))
         else:
             self.hold(entry, process)
 
@@ -1337,7 +1434,8 @@ class Lane:
         closing = self.role.get("closing")
         entry["closed"] = closing if closing and closing in output else None
         if "kill" in self.role:
-            if "custody" in entry:
+            # A group held ahead of its kill, by a deadline, a lane signal or a dump, took no SIGKILL to outlive.
+            if "custody" in entry and "killed" in entry:
                 return self.fail(f"{case['id']}'s process group outlived its scheduled SIGKILL")
             if "killed" not in entry or status != -signal.SIGKILL:
                 return self.fail(f"{case['id']} was not killed at its declared point; exit {status}")
