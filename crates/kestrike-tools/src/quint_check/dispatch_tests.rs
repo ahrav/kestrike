@@ -47,8 +47,9 @@ const MADE_ROWS: Dispatch = Dispatch(&[
                 Ok(vec![
                     q.into(),
                     dir.into(),
-                    port.unwrap().to_string().into(),
-                    model.unwrap().into(),
+                    port.map_or_else(|| "absent".to_string(), |p| p.to_string())
+                        .into(),
+                    model.unwrap_or("absent").into(),
                 ])
             },
             binds_traces: true,
@@ -203,6 +204,17 @@ fn constants_overlay_in_place_and_inputs_reach_the_selected_family() {
             ("NEW".into(), "2".into())
         ]
     );
+    for command in [Command::Tlc, Command::Simulate] {
+        let mut f = fields("allowance");
+        f.command = command;
+        f.settings.insert("BOUND".into(), "9".into());
+        assert_eq!(
+            MADE_ROWS
+                .inputs(&Case::try_from(f).unwrap(), Path::new("models"))
+                .unwrap(),
+            [("case.qnt".into(), "stray:models".into())]
+        );
+    }
     f = fields("creation");
     let c = Case::try_from(f).unwrap();
     assert_eq!(
@@ -213,6 +225,12 @@ fn constants_overlay_in_place_and_inputs_reach_the_selected_family() {
     assert_eq!(
         MADE_ROWS.inputs(&c, dir).unwrap(),
         [("creation.qnt".into(), "missing evidence".into())]
+    );
+    assert_eq!(
+        MADE_ROWS
+            .command(&c, OsStr::new("chosen quint"), dir, None, None)
+            .unwrap(),
+        ["chosen quint", "missing evidence", "absent", "absent"]
     );
     for model in ["first witness", "other witness", "first witness"] {
         assert_eq!(
@@ -285,7 +303,8 @@ fn recorded_inputs_commands_and_mutations_give_the_first_refusal() {
     assert!(Case::try_from(recorded_fields(&no_property)).is_err());
     let rows = rows("refusals");
     assert_eq!(rows.len(), 21);
-    for row in &rows {
+    for (i, row) in rows.iter().enumerate() {
+        assert!(!rows[..i].contains(row), "duplicate refusal row: {row:?}");
         let r = object(row);
         let get = |k| r.get(k).unwrap();
         let args = get("fields");
@@ -351,6 +370,7 @@ fn all_model_reads_precede_generation_and_join_starts_with_typecheck() {
                 module: &Module {
                     witness_model: Some("last.qnt"),
                     cases: |model| {
+                        CALLS.update(|n| n + 1);
                         assert_eq!(model, Some("last"));
                         Ok(vec![forms::safety("join")?])
                     },
@@ -379,7 +399,7 @@ fn all_model_reads_precede_generation_and_join_starts_with_typecheck() {
     let failed_close = || {
         let mut closed = 0;
         let error = READS
-            .cases_closing(&root.0, |file| {
+            .load_closing(&root.0, |file| {
                 crate::fixtures::close(file)?;
                 closed += 1;
                 if closed == 2 {
@@ -388,7 +408,8 @@ fn all_model_reads_precede_generation_and_join_starts_with_typecheck() {
                     Ok(())
                 }
             })
-            .unwrap_err();
+            .err()
+            .unwrap();
         assert_eq!(closed, 2);
         assert_eq!(
             error.to_string(),
@@ -396,9 +417,22 @@ fn all_model_reads_precede_generation_and_join_starts_with_typecheck() {
         );
         assert_eq!(CALLS.get(), 0);
     };
-    std::fs::write(root.0.join("last.qnt"), [0xff]).unwrap();
+    let path = root.0.join("last.qnt");
+    std::fs::create_dir(&path).unwrap();
+    let error = std::fs::read_to_string(&path).unwrap_err();
+    assert_eq!(
+        READS.cases(&root.0).unwrap_err().to_string(),
+        format!("{}: {error}", path.display())
+    );
+    assert_eq!(CALLS.get(), 0);
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::write(&path, [0xff]).unwrap();
     failed_close();
-    assert!(READS.cases(&root.0).is_err());
+    let expected = std::fs::read_to_string(&path).unwrap_err();
+    assert_eq!(
+        READS.cases(&root.0).unwrap_err().to_string(),
+        format!("{}: {expected}", path.display())
+    );
     assert_eq!(CALLS.get(), 0);
     std::fs::write(root.0.join("last.qnt"), "last").unwrap();
     failed_close();
@@ -410,7 +444,7 @@ fn all_model_reads_precede_generation_and_join_starts_with_typecheck() {
             forms::safety("join").unwrap()
         ]
     );
-    assert_eq!(CALLS.get(), 1);
+    assert_eq!(CALLS.get(), 2);
     assert_eq!(
         READS
             .family_cases(&forms::safety("join").unwrap(), Some("last"))
@@ -455,6 +489,133 @@ fn generated_cases_follow_module_order_and_keep_registered_owners() {
             .family_cases(&forms::safety("board").unwrap(), None)
             .unwrap(),
         [forms::safety("board").unwrap()]
+    );
+    assert_eq!(
+        TABLE
+            .family_cases(&forms::safety("allowance").unwrap(), None)
+            .unwrap(),
+        [forms::safety("allowance").unwrap()]
+    );
+}
+
+#[test]
+fn a_generated_unknown_owner_survives_listing_until_dispatch() {
+    const BOARD: Dispatch = Dispatch(&[(
+        "board",
+        &Family {
+            module: &Module {
+                witness_model: None,
+                cases: |_| Ok(vec![forms::safety("board")?, forms::safety("baord")?]),
+            },
+            ..MADE
+        },
+    )]);
+    let listed = BOARD.cases(Path::new(".")).unwrap();
+    assert_eq!(
+        listed,
+        [
+            forms::safety("board").unwrap(),
+            forms::safety("baord").unwrap()
+        ]
+    );
+    check_dispatchers(&BOARD, &listed[1], "baord-safety: unknown family baord");
+}
+
+#[test]
+fn simulation_arguments_use_the_witnesses_of_their_listing() {
+    const TABLE: Dispatch = Dispatch(&[(
+        "session",
+        &Family {
+            module: &Module {
+                witness_model: Some("model.qnt"),
+                cases: |model| {
+                    let mut cases = vec![Case::try_from(CaseFields {
+                        command: Command::Simulate,
+                        ..fields("session")
+                    })?];
+                    for name in model.unwrap().split('\n') {
+                        cases.push(forms::reach("session", name)?);
+                    }
+                    Ok(cases)
+                },
+            },
+            argv: |_, _, _, _, model| {
+                Ok(std::iter::once("--witnesses")
+                    .chain(model.unwrap_or_default().split('\n'))
+                    .map(Into::into)
+                    .collect())
+            },
+            ..MADE
+        },
+    )]);
+    let root = Scratch::new("witness-listings");
+    let path = root.0.join("model.qnt");
+    std::fs::write(&path, "witnessZ\r\nwitnessA").unwrap();
+    let first = TABLE.load_cases(&root.0).unwrap();
+    std::fs::write(&path, "witnessB\rwitnessX").unwrap();
+    let second = TABLE.load_cases(&root.0).unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(first.cases()[0], second.cases()[0]);
+    for (listing, a, b) in [
+        (&first, "witnessZ", "witnessA"),
+        (&second, "witnessB", "witnessX"),
+        (&first, "witnessZ", "witnessA"),
+    ] {
+        assert_eq!(
+            &listing.cases()[1..],
+            [
+                forms::reach("session", a).unwrap(),
+                forms::reach("session", b).unwrap()
+            ]
+        );
+        assert_eq!(
+            listing
+                .command(
+                    &listing.cases()[0],
+                    OsStr::new("quint"),
+                    &root.0.join("absent"),
+                    None
+                )
+                .unwrap(),
+            ["--witnesses", a, b]
+        );
+    }
+}
+
+#[test]
+fn callback_refusals_reach_the_caller_including_join_generation() {
+    const TABLE: Dispatch = Dispatch(&[(
+        "join",
+        &Family {
+            module: &Module {
+                witness_model: None,
+                cases: |_| Err(Refusal("generation failed".into())),
+            },
+            inputs: |_, _| Err(Refusal("inputs failed".into())),
+            argv: |_, _, _, _, _| Err(Refusal("argv failed".into())),
+            ..MADE
+        },
+    )]);
+    let c = forms::safety("join").unwrap();
+    let dir = Path::new(".");
+    assert_eq!(
+        TABLE.cases(dir).unwrap_err().to_string(),
+        "generation failed"
+    );
+    assert_eq!(
+        TABLE.family_cases(&c, None).unwrap_err().to_string(),
+        "generation failed"
+    );
+    assert_eq!(
+        TABLE.inputs(&c, dir).unwrap_err().to_string(),
+        "inputs failed"
+    );
+    assert_eq!(
+        TABLE
+            .command(&c, OsStr::new("q"), dir, None, None)
+            .unwrap_err()
+            .to_string(),
+        "argv failed"
     );
 }
 

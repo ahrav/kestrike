@@ -1,4 +1,4 @@
-//! A directed run checks safety before reachability. Both cases bind the action count to the recipe length.
+//! Shared family declarations, model mutations and arguments. Directed cases bind the action count to the recipe length.
 
 use super::{Case, CaseFields, Command, Expected, Refusal};
 use crate::paths;
@@ -73,7 +73,8 @@ pub fn typecheck_argv(quint: &OsStr, model_file: &str) -> Vec<OsString> {
     vec![quint.into(), "typecheck".into(), model_file.into()]
 }
 
-/// An absent port still contributes an endpoint argument: `127.0.0.1:None`.
+/// The config path omits `.` components and preserves an initial double slash. An absent port
+/// still contributes an endpoint argument: `127.0.0.1:None`.
 pub fn verify_argv(
     quint: &OsStr,
     directory: &Path,
