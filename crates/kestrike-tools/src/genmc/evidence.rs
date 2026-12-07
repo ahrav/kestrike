@@ -155,7 +155,7 @@ pub fn check_config(evidence: &Path) -> Result<(), Error> {
 /// the resolved path, so a NUL there counts unless a later `..` cancels its component. The walk's steps
 /// and its lookups are those of `Path.resolve()` of Python 3.9.23 and of each later release of Python
 /// 3.9, and the NUL is refused where that method's lookups raise for it.
-fn resolved(path: &Path) -> Result<PathBuf, Error> {
+pub(super) fn resolved(path: &Path) -> Result<PathBuf, Error> {
     let failed = |error: io::Error| {
         if error.kind() == io::ErrorKind::Other {
             Error::Runtime(error.to_string())

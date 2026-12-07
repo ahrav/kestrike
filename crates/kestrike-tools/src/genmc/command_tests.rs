@@ -195,7 +195,7 @@ fn entered(row: &Object) -> (Ended, Ended, PathBuf) {
         .map(|arg| OsString::from_vec(with_top(utf8(arg).as_bytes(), &top)))
         .collect();
     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
-    let exit = command(&top, &args, &mut stdout, &mut stderr);
+    let exit = command(&top, &args, &Vec::new(), &mut stdout, &mut stderr);
     let recorded = ended(at(row, "exit"), at(row, "stdout"), at(row, "stderr"), &top);
     (
         Ended {
@@ -334,7 +334,13 @@ fn a_failed_or_short_write_to_standard_output_ends_with_120() {
     let (_scratch, top) = declared();
     for words in [&["options"][..], &["cases", "--profile", "pr"], &["-h"]] {
         let mut stderr = Vec::new();
-        let exit = command(&top, &arguments(words), &mut Refusing, &mut stderr);
+        let exit = command(
+            &top,
+            &arguments(words),
+            &Vec::new(),
+            &mut Refusing,
+            &mut stderr,
+        );
         assert_eq!(exit, 120, "{words:?}");
         assert_eq!(
             stderr, b"judge-genmc: standard output: the stream is closed\n",
@@ -342,7 +348,13 @@ fn a_failed_or_short_write_to_standard_output_ends_with_120() {
         );
         let mut stderr = Vec::new();
         assert_eq!(
-            command(&top, &arguments(words), &mut Short, &mut stderr),
+            command(
+                &top,
+                &arguments(words),
+                &Vec::new(),
+                &mut Short,
+                &mut stderr
+            ),
             120
         );
         assert!(
@@ -352,7 +364,13 @@ fn a_failed_or_short_write_to_standard_output_ends_with_120() {
     }
     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
     assert_eq!(
-        command(&top, &arguments(&["options"]), &mut stdout, &mut stderr),
+        command(
+            &top,
+            &arguments(&["options"]),
+            &Vec::new(),
+            &mut stdout,
+            &mut stderr
+        ),
         0
     );
     assert!(stderr.is_empty());
@@ -369,14 +387,26 @@ fn a_failed_write_of_a_refusal_ends_with_120() {
     ] {
         let mut stdout = Vec::new();
         assert_eq!(
-            command(&top, &arguments(words), &mut stdout, &mut Refusing),
+            command(
+                &top,
+                &arguments(words),
+                &Vec::new(),
+                &mut stdout,
+                &mut Refusing
+            ),
             120,
             "{words:?}"
         );
         assert!(stdout.is_empty(), "{words:?}");
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
         assert_eq!(
-            command(&top, &arguments(words), &mut stdout, &mut stderr),
+            command(
+                &top,
+                &arguments(words),
+                &Vec::new(),
+                &mut stdout,
+                &mut stderr
+            ),
             2,
             "{words:?}"
         );
@@ -385,22 +415,26 @@ fn a_failed_write_of_a_refusal_ends_with_120() {
 }
 
 #[test]
-fn identity_and_judge_are_parsed_and_not_served() {
+fn judge_is_parsed_and_not_served() {
     let (_scratch, top) = declared();
-    for word in ["identity", "judge"] {
-        for words in [
-            vec![word],
-            vec![word, "--evidence", "/nowhere", "--toolchain", "/nowhere"],
-        ] {
-            let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
-            assert_eq!(
-                command(&top, &arguments(&words), &mut stdout, &mut stderr),
-                2
-            );
-            assert!(stdout.is_empty());
-            let line = format!("judge-genmc: the command {word} is not served yet\n");
-            assert_eq!(String::from_utf8(stderr).expect("UTF-8"), line);
-        }
+    for words in [
+        vec!["judge"],
+        vec!["judge", "--evidence", "/nowhere", "--toolchain", "/nowhere"],
+    ] {
+        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+        assert_eq!(
+            command(
+                &top,
+                &arguments(&words),
+                &Vec::new(),
+                &mut stdout,
+                &mut stderr
+            ),
+            2
+        );
+        assert!(stdout.is_empty());
+        let line = "judge-genmc: the command judge is not served yet\n";
+        assert_eq!(String::from_utf8(stderr).expect("UTF-8"), line);
     }
 }
 
@@ -409,7 +443,13 @@ fn the_help_is_the_text_the_usage_opens_with() {
     let (_scratch, top) = declared();
     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
     assert_eq!(
-        command(&top, &arguments(&["--help"]), &mut stdout, &mut stderr),
+        command(
+            &top,
+            &arguments(&["--help"]),
+            &Vec::new(),
+            &mut stdout,
+            &mut stderr
+        ),
         0
     );
     assert_eq!(stdout, HELP.as_bytes());

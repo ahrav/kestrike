@@ -11,15 +11,18 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use super::evidence::check_config;
+#[cfg(target_os = "linux")]
+use super::identity::identity;
 use super::profile::profile_cases;
 use super::refusal::{Error, member, read_json, texts};
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Reads, any, unrecognized};
+use crate::environ::Environ;
 use crate::stream::Unbuffered;
 use crate::text::Text;
 
 const TOOL: &str = "judge-genmc";
 const STREAM_FAILED: u8 = 120;
-const EXPECTED: &str = "verification/genmc/expected.json";
+pub(super) const EXPECTED: &str = "verification/genmc/expected.json";
 const WORDS: [&str; 5] = ["options", "cases", "identity", "config", "judge"];
 
 const HELP: &str = concat!(
@@ -67,14 +70,16 @@ fn usage(help: &str) -> &str {
 }
 
 /// `run` parses `args`, the arguments behind the program's name, and runs the command with the
-/// process's standard output and standard error. The declaration is `verification/genmc/expected.json`
-/// under `top`, and `config` reads the directory that `--evidence` names as spelled. `run` returns the
-/// command's exit.
+/// process's environment, standard output and standard error. The declaration is
+/// `verification/genmc/expected.json` under `top`, and `config` reads the directory that `--evidence`
+/// names as spelled. `run` returns the command's exit.
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
     let (stdout, stderr) = (io::stdout(), io::stderr());
+    let environ: Environ = std::env::vars_os().collect();
     command(
         top,
         args,
+        &environ,
         &mut Unbuffered(stdout.as_fd()),
         &mut Unbuffered(stderr.as_fd()),
     )
@@ -82,12 +87,14 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
 
 /// `command` returns 0 with the help or the command's output on `out`, the reader's code with a usage
 /// fault on `err`, 2 with the line of a refusal, a failed read or a missing key on `err`, and 1 with
-/// one line on `err` for an [`Error`] of another variant. The words `identity` and `judge` return 2
-/// with the line `judge-genmc: the command <word> is not served yet`. A failed write to `out` puts its
-/// error on `err`, and a failed write to either stream returns 120.
+/// one line on `err` for an [`Error`] of another variant. `identity` starts its children with
+/// `environ`. The word `judge` returns 2 with the line `judge-genmc: the command judge is not served
+/// yet`. A failed write to `out` puts its error on `err`, and a failed write to either stream returns
+/// 120.
 pub(crate) fn command(
     top: &Path,
     args: &[OsString],
+    environ: &Environ,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> u8 {
@@ -106,6 +113,13 @@ pub(crate) fn command(
         b"config" => {
             check_config(Path::new(values.get("--evidence").unwrap_or_default())).map(|()| None)
         }
+        b"identity" => identity(
+            top,
+            values.get("--toolchain").unwrap_or_default(),
+            values.get("--evidence").unwrap_or_default(),
+            environ,
+        )
+        .map(Some),
         _ => {
             let words = format!("the command {} is not served yet", Text::from_os(word));
             return refused(err, 2, &words);
@@ -122,7 +136,8 @@ pub(crate) fn command(
 }
 
 /// `parse` checks, in order, for an unknown command found by [`word_at`], a reader fault, an unknown
-/// parsed command, leftover arguments, and a missing or empty `--evidence` for `config`.
+/// parsed command, leftover arguments, a missing or empty `--evidence` for `config` and `identity`, and
+/// a missing or empty `--toolchain` for `identity`.
 fn parse(reader: &Reader, args: &[OsString]) -> Parsed {
     if let Some(word) = word_at(reader, args).filter(|word| !known(word)) {
         return reader.refuse(choice(word));
@@ -139,8 +154,13 @@ fn parse(reader: &Reader, args: &[OsString]) -> Parsed {
     if !extras.is_empty() {
         return reader.refuse(unrecognized(&extras));
     }
-    if word == "config" && values.get("--evidence").is_none_or(OsStr::is_empty) {
-        return reader.refuse("config needs --evidence".to_owned());
+    if (word == "config" || word == "identity")
+        && values.get("--evidence").is_none_or(OsStr::is_empty)
+    {
+        return reader.refuse(format!("{} needs --evidence", Text::from_os(word)));
+    }
+    if word == "identity" && values.get("--toolchain").is_none_or(OsStr::is_empty) {
+        return reader.refuse("identity needs --toolchain".to_owned());
     }
     Parsed::Run(values)
 }
@@ -191,6 +211,15 @@ fn cases(top: &Path, profile: Option<&OsStr>) -> Result<Vec<u8>, Error> {
     let expected = read_json(&top.join(EXPECTED))?;
     let profile = profile.map(Text::from_os);
     listing(&profile_cases(&expected, profile.as_ref())?)
+}
+
+/// `identity` on a host other than Linux refuses the command, whose children and writes rest on Linux's
+/// process and file interfaces.
+#[cfg(not(target_os = "linux"))]
+fn identity(_: &Path, _: &OsStr, _: &OsStr, _: &Environ) -> Result<Vec<u8>, Error> {
+    Err(super::refusal::tool_failure(
+        "the command identity is served on Linux alone".to_owned(),
+    ))
 }
 
 /// `listing` returns the UTF-8 bytes of `names`, one to a line, each line ending in a line feed, and a

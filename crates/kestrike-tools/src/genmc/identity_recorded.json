@@ -1,0 +1,2134 @@
+{
+ "recorded": {
+  "commit": "154d4f2de92ced0fe1f941f4e75d1246fe5ca899",
+  "release": "3.9.25",
+  "locale": "en_US.UTF-8",
+  "scripts": {
+   "scripts/judge-genmc.py": "73aa6e1bcc6fd38f194ab46b798737695c099707",
+   "scripts/judge-rc11.py": "760007728e15658de02779c576dee08de4b85a9a",
+   "scripts/hit-gate.py": "073e238128145665bdb8525794311a68aa962d65"
+  },
+  "command": "import hashlib, json, os, re, shutil, subprocess, sys, tempfile\n\n# The recorder runs at the checkout's top on the commit it names. It takes `scripts/judge-genmc.py`,\n# `scripts/judge-rc11.py` and `scripts/hit-gate.py` from that commit's blobs through\n# `git --no-replace-objects`, writes them under a fresh top of each row, and starts the script there with\n# `-I -B` and a bytecode prefix that it checks is still empty after each run. Each row's top stands in a\n# scratch root of mode 0700, and the recorder writes `{top}` in place of the top's path.\nos.umask(0o022)\nROOT = os.path.realpath(\".\")\nLOCALE = \"en_US.UTF-8\"\nSCRIPTS = (\"scripts/judge-genmc.py\", \"scripts/judge-rc11.py\", \"scripts/hit-gate.py\")\n\n\ndef git(*args):\n    env = {key: value for key, value in os.environ.items() if not key.startswith(\"GIT_\")}\n    return subprocess.run([\"git\", \"--no-replace-objects\", \"-C\", ROOT, *args], env=env, capture_output=True,\n                          check=True).stdout\n\n\nCOMMIT = git(\"rev-parse\", \"HEAD\").decode().strip()\nBLOBS = {name: git(\"rev-parse\", f\"{COMMIT}:{name}\").decode().strip() for name in SCRIPTS}\nTEXTS = {name: git(\"cat-file\", \"blob\", BLOBS[name]) for name in SCRIPTS}\nSCRATCH = os.path.realpath(tempfile.mkdtemp(prefix=\"judge-genmc-identity-recorder-\"))\nPYCACHE = tempfile.mkdtemp(prefix=\"pycache-\", dir=SCRATCH)\n\n\ndef content(spec, top):\n    \"\"\"The bytes of a file spec under `top`: a text with `{top}` replaced, `{\"hex\": ...}`, or the text of\n    `{\"mode\": n, \"text\": ...}`.\"\"\"\n    if isinstance(spec, str):\n        return spec.replace(\"{top}\", top).encode(\"utf-8\", \"surrogatepass\")\n    if \"hex\" in spec:\n        return bytes.fromhex(spec[\"hex\"])\n    return content(spec[\"text\"], top)\n\n\ndef place(path, spec, top):\n    \"\"\"Writes the file spec at `path`: bytes, a link (`{\"link\": name}`, `{top}` replaced), a directory\n    (`{\"directory\": true}`), or bytes with a mode (`{\"mode\": n, \"text\": ...}`).\"\"\"\n    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)\n    if isinstance(spec, dict) and \"link\" in spec:\n        os.symlink(spec[\"link\"].replace(\"{top}\", top), path)\n    elif isinstance(spec, dict) and \"directory\" in spec:\n        os.mkdir(path, 0o700)\n    else:\n        with open(path, \"xb\") as file:\n            file.write(content(spec, top))\n        if isinstance(spec, dict) and \"mode\" in spec:\n            os.chmod(path, spec[\"mode\"])\n\n\ndef text(data, top):\n    data = data.replace(top.encode(), b\"{top}\")\n    try:\n        return data.decode(\"utf-8\")\n    except UnicodeDecodeError:\n        return {\"hex\": data.hex()}\n\n\ndef listing(path, top):\n    \"\"\"What stands at `path` after a run: null for nothing, a file's text, a link's target, or a directory's\n    entries by name, links to a directory followed at `path` itself.\"\"\"\n    if not os.path.lexists(path):\n        return None\n    if os.path.isdir(path):\n        return {name: entry(os.path.join(path, name), top) for name in sorted(os.listdir(path))}\n    with open(path, \"rb\") as file:\n        return text(file.read(), top)\n\n\ndef entry(path, top):\n    if os.path.islink(path):\n        return {\"link\": os.readlink(path).replace(top, \"{top}\")}\n    if os.path.isdir(path):\n        return {\"directory\": {name: entry(os.path.join(path, name), top) for name in sorted(os.listdir(path))}}\n    with open(path, \"rb\") as file:\n        return text(file.read(), top)\n\n\ndef sha(data):\n    return hashlib.sha256(data).hexdigest()\n\n\ndef tree(root):\n    \"\"\"The digest of the script's `tree` over the directory `root`.\"\"\"\n    digest = hashlib.sha256()\n    from pathlib import Path\n    for path in sorted(p for p in Path(root).rglob(\"*\") if p.is_file() and \"target\" not in p.relative_to(root).parts):\n        digest.update(str(path.relative_to(root)).encode() + b\"\\0\" + sha(path.read_bytes()).encode() + b\"\\n\")\n    return digest.hexdigest()\n\n\nDECLARED = {\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\",\n            \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\"}}\nRUSTC_VV = (\"rustc {release} ({short} 2026-07-26)\\nbinary: rustc\\ncommit-hash: {commit}\\ncommit-date: 2026-07-26\\n\"\n            \"host: aarch64-unknown-linux-gnu\\nrelease: {release}\\nLLVM version: {llvm}\\n\")\n\n\ndef rustc_stub(**fields):\n    fields = dict(DECLARED[\"rustc\"], **fields)\n    return {\"mode\": 0o755, \"text\": \"#!/bin/sh\\ncat <<'VV'\\n\" + RUSTC_VV.format(short=fields[\"commit\"][:9], **fields) + \"VV\\n\"}\n\n\nLDD = {\"mode\": 0o755, \"text\": \"#!/bin/sh\\nprintf '\\\\tlinux-vdso.so.1 (0x00007fff)\\\\n\\\\tlibLLVM.so.22.1 => %s (0x00007f00)\\\\n' \"\n                              \"\\\"$STUB_LDD_LIBLLVM\\\"\\n\"}\nLIBRARY = \"lib64/libLLVM.so.22.1\"\nCOMPILER = \"rust/sysroot/bin/rustc\"\nBUILT = {\n    \"verification/genmc/expected.json\": json.dumps(DECLARED) + \"\\n\",\n    \"verification/genmc/patches/0001-first.patch\": \"--- a/one\\n+++ b/one\\n\",\n    \"verification/genmc/patches/0002-second.patch\": \"--- a/two\\n+++ b/two\\n\",\n    \"verification/genmc/provision.sh\": \"#!/usr/bin/env bash\\necho provision\\n\",\n    \"toolchain/build/bin/genmc\": \"genmc\\n\",\n    \"toolchain/genmc-std/src/lib.rs\": \"pub use std::*;\\n\",\n    LIBRARY: \"libLLVM 22.1.8-1131\\n\",\n    \"bin/ldd\": LDD,\n    COMPILER: rustc_stub(),\n}\nENV = {\"PATH\": \"{top}/bin:/usr/bin:/bin\", \"LC_ALL\": LOCALE, \"STUB_LDD_LIBLLVM\": \"{top}/\" + LIBRARY}\nARGS = [\"identity\", \"--toolchain\", \"{top}/toolchain\", \"--evidence\", \"{top}/evidence\"]\n\n\ndef record_of(files):\n    \"\"\"The record the recipe writes for `files`, with `{top}` in its paths.\"\"\"\n    build = tempfile.mkdtemp(prefix=\"build-\", dir=SCRATCH)\n    for name in sorted(files):\n        place(os.path.join(build, name), files[name], build)\n\n    def digest(name):\n        with open(os.path.join(build, name), \"rb\") as file:\n            return sha(file.read())\n\n    record = {\n        \"upstream\": DECLARED[\"upstream\"], \"llvm\": DECLARED[\"llvm\"], \"clang\": \"clang version 22.1.8\",\n        \"cxx\": \"g++ (GCC) 14.2.1 20250110\",\n        \"rustc\": dict(DECLARED[\"rustc\"], name=\"nightly-2026-07-27\", toolchain=\"{top}/rust/sysroot\", sha256=digest(COMPILER)),\n        \"patches\": {name.rsplit(\"/\", 1)[1]: digest(name) for name in sorted(files)\n                    if name.startswith(\"verification/genmc/patches/\")},\n        \"recipe\": digest(\"verification/genmc/provision.sh\"),\n        \"binary\": {\"path\": \"{top}/toolchain/build/bin/genmc\", \"sha256\": digest(\"toolchain/build/bin/genmc\")},\n        \"libllvm\": {\"path\": \"{top}/\" + LIBRARY, \"sha256\": digest(LIBRARY)},\n        \"genmc_std\": {\"path\": \"{top}/toolchain/genmc-std\", \"tree\": tree(os.path.join(build, \"toolchain/genmc-std\"))},\n    }\n    shutil.rmtree(build)\n    return record\n\n\ndef merged(files, changes):\n    out = dict(files)\n    for name, spec in changes.items():\n        if spec is None:\n            out.pop(name, None)\n        else:\n            out[name] = spec\n    return out\n\n\ndef make(name, case, defect, built=(), edit=None, after=(), identity=True, evidence=None, place_at=\"evidence\",\n         args=ARGS, env=()):\n    \"\"\"A row: the files built and recorded, the record's `edit`, the files changed `after` the record, and what\n    stands in the evidence.\"\"\"\n    files = merged(BUILT, dict(built))\n    record = record_of(files)\n    if edit is not None:\n        edit(record)\n    files = merged(files, dict(after))\n    if identity is True:\n        files[\"toolchain/identity.json\"] = json.dumps(record)\n    elif identity is not None:\n        files[\"toolchain/identity.json\"] = identity\n    files = merged(files, {\"evidence\": {\"directory\": True}} if evidence is None else evidence)\n    return {\"name\": name, \"case\": case, \"defect\": defect, \"files\": files, \"args\": list(args),\n            \"env\": dict(ENV, **dict(env)), \"evidence\": place_at}\n\n\nADMIT = \"test_the_declared_toolchain_is_admitted_and_each_drift_is_refused\"\nREPLACED = \"test_a_shared_llvm_replaced_after_the_build_is_refused\"\nREPORTS = \"test_a_rustc_that_reports_another_identity_is_refused\"\nBOUND = \"test_a_libllvm_bound_elsewhere_at_run_time_is_refused\"\nCOMPOSED = \"composed\"\nFIRST = \"0001-first.patch\"\n\n\ndef edits(**members):\n    def edit(record):\n        for path, value in members.items():\n            *outer, last = path.split(\"__\")\n            holder = record\n            for name in outer:\n                holder = holder[name]\n            if value is POP:\n                holder.pop(last)\n            else:\n                holder[last] = value\n    return edit\n\n\nPOP = object()\nKEPT = {\"kept.txt\": \"kept\\n\"}\nROWS = [\n    make(\"admitted\", ADMIT, \"pin-line-left-out\"),\n    make(\"drift-upstream\", ADMIT, \"upstream-unchecked\", edit=edits(upstream=\"0\" * 40)),\n    make(\"drift-llvm\", ADMIT, \"llvm-unchecked\", edit=edits(llvm=\"23.1.0\")),\n    make(\"drift-rustc-commit\", ADMIT, \"declared-rustc-unchecked\", edit=edits(rustc__commit=\"f\" * 40)),\n    make(\"drift-patch-missing\", ADMIT, \"patches-by-name\", edit=edits(**{\"patches__\" + FIRST: POP})),\n    make(\"drift-patch-digest\", ADMIT, \"patches-by-name\", edit=edits(**{\"patches__\" + FIRST: \"e\" * 64})),\n    make(\"drift-recipe\", ADMIT, \"recipe-unchecked\", edit=edits(recipe=\"d\" * 64)),\n    make(\"drift-binary-digest\", ADMIT, \"installed-left-out\", edit=edits(binary__sha256=\"c\" * 64)),\n    make(\"drift-std-tree\", ADMIT, \"installed-left-out\", edit=edits(genmc_std__tree=\"b\" * 64)),\n    make(\"drift-libllvm-missing\", ADMIT, \"recorded-gap-left-out\", edit=edits(libllvm=POP)),\n    make(\"drift-libllvm-digest\", ADMIT, \"installed-left-out\", edit=edits(libllvm__sha256=\"a\" * 64)),\n    make(\"drift-rustc-digest\", ADMIT, \"installed-left-out\", edit=edits(rustc__sha256=\"9\" * 64)),\n    make(\"drift-rustc-no-digest\", ADMIT, \"recorded-gap-digest-unchecked\", edit=edits(rustc__sha256=POP)),\n    make(\"drift-rustc-elsewhere\", ADMIT, \"installed-left-out\", edit=edits(rustc__toolchain=\"{top}/rust/sysroot/elsewhere\")),\n    make(\"libllvm-replaced\", REPLACED, \"installed-left-out\", after={LIBRARY: \"libLLVM 22.1.9-1200\\n\"}),\n    make(\"rustc-reports-commit\", REPORTS, \"rustc-commit-from-commit-date\", built={COMPILER: rustc_stub(commit=\"f\" * 40)}),\n    make(\"rustc-reports-llvm\", REPORTS, \"installed-left-out\", built={COMPILER: rustc_stub(llvm=\"23.1.0\")}),\n    make(\"rustc-reports-release\", REPORTS, \"installed-left-out\", built={COMPILER: rustc_stub(release=\"1.98.0\")}),\n    make(\"rustc-exits-1\", REPORTS, \"rustc-exit-unchecked\", built={COMPILER: {\"mode\": 0o755, \"text\": \"#!/bin/sh\\nexit 1\\n\"}}),\n    make(\"ldd-elsewhere\", BOUND, \"loaded-unchecked\", after={\"elsewhere/libLLVM.so.22.1\": \"libLLVM 22.1.8-1131\\n\"},\n         env={\"STUB_LDD_LIBLLVM\": \"{top}/elsewhere/libLLVM.so.22.1\"}),\n    make(\"ldd-none\", BOUND, \"empty-target-taken\", env={\"STUB_LDD_LIBLLVM\": \"\"}),\n    make(\"usage-neither\", COMPOSED, \"evidence-fault-left-out\", args=[\"identity\"]),\n    make(\"usage-no-evidence\", COMPOSED, \"evidence-fault-left-out\", args=[\"identity\", \"--toolchain\", \"{top}/toolchain\"]),\n    make(\"usage-empty-evidence\", COMPOSED, \"evidence-fault-left-out\",\n         args=[\"identity\", \"--evidence\", \"\", \"--toolchain\", \"{top}/toolchain\"]),\n    make(\"usage-no-toolchain\", COMPOSED, \"toolchain-fault-left-out\", args=[\"identity\", \"--evidence\", \"{top}/evidence\"]),\n    make(\"usage-empty-toolchain\", COMPOSED, \"toolchain-fault-left-out\",\n         args=[\"identity\", \"--evidence\", \"{top}/evidence\", \"--toolchain\", \"\"]),\n    make(\"evidence-absent-with-parent\", COMPOSED, \"evidence-made-without-parents\", evidence={}, place_at=\"deep/evidence\",\n         args=[\"identity\", \"--toolchain\", \"{top}/toolchain\", \"--evidence\", \"{top}/deep/evidence\"]),\n    make(\"evidence-files-replaced\", COMPOSED, \"write-by-truncation\",\n         evidence={\"evidence\": {\"directory\": True}, \"evidence/identity.json\": \"old\\n\", \"evidence/pins.txt\": \"old\\n\"}),\n    make(\"evidence-link-at-identity\", COMPOSED, \"write-by-truncation\",\n         evidence={\"evidence\": {\"directory\": True}, \"evidence/kept.txt\": \"kept\\n\", \"evidence/identity.json\": {\"link\": \"kept.txt\"}}),\n    make(\"evidence-link-at-pins\", COMPOSED, \"write-by-truncation\",\n         evidence={\"evidence\": {\"directory\": True}, \"evidence/kept.txt\": \"kept\\n\", \"evidence/pins.txt\": {\"link\": \"kept.txt\"}}),\n    make(\"evidence-a-file\", COMPOSED, \"evidence-error-ignored\", evidence={\"evidence\": \"a file\\n\"}),\n    make(\"evidence-a-linked-directory\", COMPOSED, \"write-by-truncation\",\n         evidence={\"real\": {\"directory\": True}, \"evidence\": {\"link\": \"{top}/real\"}}),\n    make(\"evidence-a-dotdot-step\", COMPOSED, \"write-by-truncation\", evidence={}, place_at=\"evidence\",\n         args=[\"identity\", \"--toolchain\", \"{top}/toolchain\", \"--evidence\", \"{top}/up/../evidence\"]),\n    make(\"provisioned-absent\", COMPOSED, \"unreadable-record-empty\", identity=None),\n    make(\"provisioned-no-json\", COMPOSED, \"unreadable-record-empty\", identity=\"not json\\n\"),\n    make(\"provisioned-no-object\", COMPOSED, \"unreadable-record-empty\", identity=\"[1]\\n\"),\n    make(\"provisioned-unreadable\", COMPOSED, \"unreadable-record-empty\",\n         identity={\"mode\": 0, \"text\": json.dumps(record_of(BUILT))}),\n    make(\"declaration-absent\", COMPOSED, \"declaration-from-toolchain\", built={\"verification/genmc/expected.json\": None}),\n    make(\"std-a-target-file\", COMPOSED, \"tree-without-target-rule\", after={\"toolchain/genmc-std/target/debug/out.rs\": \"built\\n\"}),\n    make(\"std-a-linked-directory\", COMPOSED, \"tree-entering-links\",\n         built={\"outside/a.rs\": \"outside\\n\", \"toolchain/genmc-std/linked\": {\"link\": \"{top}/outside\"},\n                \"toolchain/genmc-std/src/alias.rs\": {\"link\": \"lib.rs\"}}),\n    make(\"std-component-order\", COMPOSED, \"tree-sorted-as-text\",\n         built={\"toolchain/genmc-std/a.b\": \"dotted\\n\", \"toolchain/genmc-std/a/b\": \"nested\\n\"}),\n    make(\"record-nan-clang\", COMPOSED, \"record-refuses-nonfinite\", edit=edits(clang=float(\"nan\"))),\n    make(\"record-no-clang\", COMPOSED, \"pins-written-first\", edit=edits(clang=POP)),\n    make(\"record-no-cxx\", COMPOSED, \"cxx-unchecked\", edit=edits(cxx=POP)),\n    make(\"record-no-rustup-name\", COMPOSED, \"rustup-name-unchecked\", edit=edits(rustc__name=POP)),\n    make(\"rustc-cannot-start\", COMPOSED, \"failed-start-as-output\", built={COMPILER: dict(rustc_stub(), mode=0o644)}),\n    make(\"ldd-exits-1\", COMPOSED, \"ldd-exit-unchecked\", after={\"bin/ldd\": {\"mode\": 0o755, \"text\": \"#!/bin/sh\\nexit 1\\n\"}}),\n]\n\n\ndef record(row):\n    top = tempfile.mkdtemp(prefix=\"top-\", dir=SCRATCH)\n    for name in SCRIPTS:\n        place(os.path.join(top, name), {\"hex\": TEXTS[name].hex()}, top)\n    for name in sorted(row[\"files\"]):\n        place(os.path.join(top, name), row[\"files\"][name], top)\n    args = [arg.replace(\"{top}\", top) for arg in row[\"args\"]]\n    env = {name: value.replace(\"{top}\", top) for name, value in row[\"env\"].items()}\n    done = subprocess.run([sys.executable, \"-I\", \"-B\", \"-X\", f\"pycache_prefix={PYCACHE}\",\n                           os.path.join(top, \"scripts/judge-genmc.py\"), *args],\n                          cwd=top, env=env, stdin=subprocess.DEVNULL, capture_output=True, check=False)\n    if os.listdir(PYCACHE):\n        raise SystemExit(\"the bytecode prefix holds a file\")\n    out = dict(row)\n    out[\"exit\"] = done.returncode\n    out[\"stdout\"] = text(done.stdout, top)\n    out[\"stderr\"] = text(done.stderr, top)\n    out[\"after\"] = listing(os.path.join(top, row[\"evidence\"]), top)\n    for path, _, names in os.walk(top):\n        for name in names:\n            if not os.path.islink(os.path.join(path, name)):\n                os.chmod(os.path.join(path, name), 0o600)\n    shutil.rmtree(top)\n    return out\n\n\nEDITS = [[\"\\n                      \", \"\\n                   \"], [\"judge-genmc.py\", \"judge-genmc\"]]\nDIFFERS = {\n    \"u\": \"the usage text names the program judge-genmc; the entry's text equals the recorded one under the edits\",\n    \"t\": \"the script ends with a traceback and exit 1; the entry writes one line judge-genmc: and its statement, exit 1\",\n    \"w\": \"the entry's standard error starts with the row's kept text and holds the entry's own words behind it\",\n    \"o\": \"the words of an operating-system error: the entry writes one line that starts with the row's kept text\",\n    \"p\": \"the writer's sentence names the path as PosixPath('<path>') in the script and as '<path>' in the entry; \"\n         \"the row's entry member holds the entry's standard error\",\n}\nKEPT = (\"judge-genmc: unreadable {top}/verification/genmc/expected.json: \",\n        \"judge-genmc: unreadable {top}/toolchain/identity.json: \",\n        \"judge-genmc: rustc -vV failed for {top}/rust/sysroot/bin/rustc: \",\n        \"judge-genmc: ldd cannot list what {top}/toolchain/build/bin/genmc loads: \")\nPOSIX = re.compile(r\"PosixPath\\(('[^']*')\\)\")\n\n\ndef mark(row):\n    stderr = row[\"stderr\"]\n    if stderr.startswith(\"usage: judge-genmc.py\"):\n        row[\"differs\"] = \"u\"\n    elif stderr.startswith(\"Traceback\"):\n        row[\"differs\"] = \"t\"\n    elif stderr.startswith(\"judge-genmc: [Errno\"):\n        row[\"differs\"], row[\"kept\"] = \"o\", \"judge-genmc: \"\n    elif POSIX.search(stderr):\n        row[\"differs\"], row[\"entry\"] = \"p\", {\"stderr\": POSIX.sub(r\"\\1\", stderr)}\n    else:\n        for kept in KEPT:\n            if stderr.startswith(kept):\n                row[\"differs\"], row[\"kept\"] = \"w\", kept\n                break\n    return row\n\n\ndef main():\n    if git(\"status\", \"--porcelain\", \"--untracked-files=no\") != b\"\":\n        raise SystemExit(\"the tree is not clean\")\n    rows = [mark(record(row)) for row in ROWS]\n    names = [row[\"name\"] for row in rows]\n    if len(set(names)) != len(names):\n        raise SystemExit(\"two rows share a name\")\n    with open(__file__, encoding=\"utf-8\") as file:\n        program = file.read()\n    head = {\"commit\": COMMIT, \"release\": sys.version.split()[0], \"locale\": LOCALE, \"scripts\": BLOBS,\n            \"command\": program, \"edits\": EDITS, \"differs\": DIFFERS}\n    json.dump({\"recorded\": head, \"rows\": rows}, sys.stdout, indent=1, ensure_ascii=False)\n    sys.stdout.write(\"\\n\")\n    shutil.rmtree(SCRATCH)\n\n\nif __name__ == \"__main__\":\n    main()\n",
+  "edits": [
+   [
+    "\n                      ",
+    "\n                   "
+   ],
+   [
+    "judge-genmc.py",
+    "judge-genmc"
+   ]
+  ],
+  "differs": {
+   "u": "the usage text names the program judge-genmc; the entry's text equals the recorded one under the edits",
+   "t": "the script ends with a traceback and exit 1; the entry writes one line judge-genmc: and its statement, exit 1",
+   "w": "the entry's standard error starts with the row's kept text and holds the entry's own words behind it",
+   "o": "the words of an operating-system error: the entry writes one line that starts with the row's kept text",
+   "p": "the writer's sentence names the path as PosixPath('<path>') in the script and as '<path>' in the entry; the row's entry member holds the entry's standard error"
+  }
+ },
+ "rows": [
+  {
+   "name": "admitted",
+   "case": "test_the_declared_toolchain_is_admitted_and_each_drift_is_refused",
+   "defect": "pin-line-left-out",
+   "files": {
+    "verification/genmc/expected.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\"}}\n",
+    "verification/genmc/patches/0001-first.patch": "--- a/one\n+++ b/one\n",
+    "verification/genmc/patches/0002-second.patch": "--- a/two\n+++ b/two\n",
+    "verification/genmc/provision.sh": "#!/usr/bin/env bash\necho provision\n",
+    "toolchain/build/bin/genmc": "genmc\n",
+    "toolchain/genmc-std/src/lib.rs": "pub use std::*;\n",
+    "lib64/libLLVM.so.22.1": "libLLVM 22.1.8-1131\n",
+    "bin/ldd": {
+     "mode": 493,
+     "text": "#!/bin/sh\nprintf '\\tlinux-vdso.so.1 (0x00007fff)\\n\\tlibLLVM.so.22.1 => %s (0x00007f00)\\n' \"$STUB_LDD_LIBLLVM\"\n"
+    },
+    "rust/sysroot/bin/rustc": {
+     "mode": 493,
+     "text": "#!/bin/sh\ncat <<'VV'\nrustc 1.99.0-nightly (dc3f85158 2026-07-26)\nbinary: rustc\ncommit-hash: dc3f85158a955a87a6e4363af1fbe9cf2d063cce\ncommit-date: 2026-07-26\nhost: aarch64-unknown-linux-gnu\nrelease: 1.99.0-nightly\nLLVM version: 22.1.8\nVV\n"
+    },
+    "toolchain/identity.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"clang\": \"clang version 22.1.8\", \"cxx\": \"g++ (GCC) 14.2.1 20250110\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\", \"name\": \"nightly-2026-07-27\", \"toolchain\": \"{top}/rust/sysroot\", \"sha256\": \"0bb1361a68dedb31e7c36a76b224d258d8e87374b8d8f088dfde27b8936c9d38\"}, \"patches\": {\"0001-first.patch\": \"b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\", \"0002-second.patch\": \"44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\"}, \"recipe\": \"40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81\", \"binary\": {\"path\": \"{top}/toolchain/build/bin/genmc\", \"sha256\": \"700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7\"}, \"libllvm\": {\"path\": \"{top}/lib64/libLLVM.so.22.1\", \"sha256\": \"32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb\"}, \"genmc_std\": {\"path\": \"{top}/toolchain/genmc-std\", \"tree\": \"0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\"}}",
+    "evidence": {
+     "directory": true
+    }
+   },
+   "args": [
+    "identity",
+    "--toolchain",
+    "{top}/toolchain",
+    "--evidence",
+    "{top}/evidence"
+   ],
+   "env": {
+    "PATH": "{top}/bin:/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8",
+    "STUB_LDD_LIBLLVM": "{top}/lib64/libLLVM.so.22.1"
+   },
+   "evidence": "evidence",
+   "exit": 0,
+   "stdout": "{\"identity\": \"{top}/evidence/identity.json\"}\n",
+   "stderr": "",
+   "after": {
+    "identity.json": "{\n  \"binary\": {\n    \"path\": \"{top}/toolchain/build/bin/genmc\",\n    \"sha256\": \"700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7\"\n  },\n  \"clang\": \"clang version 22.1.8\",\n  \"cxx\": \"g++ (GCC) 14.2.1 20250110\",\n  \"genmc_std\": {\n    \"path\": \"{top}/toolchain/genmc-std\",\n    \"tree\": \"0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\"\n  },\n  \"libllvm\": {\n    \"path\": \"{top}/lib64/libLLVM.so.22.1\",\n    \"sha256\": \"32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb\"\n  },\n  \"llvm\": \"22.1.8\",\n  \"patches\": {\n    \"0001-first.patch\": \"b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\",\n    \"0002-second.patch\": \"44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\"\n  },\n  \"recipe\": \"40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81\",\n  \"rustc\": {\n    \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\",\n    \"llvm\": \"22.1.8\",\n    \"name\": \"nightly-2026-07-27\",\n    \"release\": \"1.99.0-nightly\",\n    \"sha256\": \"0bb1361a68dedb31e7c36a76b224d258d8e87374b8d8f088dfde27b8936c9d38\",\n    \"toolchain\": \"{top}/rust/sysroot\"\n  },\n  \"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\"\n}\n",
+    "pins.txt": "- GenMC 9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7; genmc sha256 700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7; built by g++ (GCC) 14.2.1 20250110\n- recipe sha256 40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81; genmc-std tree 0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\n- patch 0001-first.patch sha256 b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\n- patch 0002-second.patch sha256 44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\n- LLVM 22.1.8; {top}/lib64/libLLVM.so.22.1 sha256 32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb; clang version 22.1.8\n- rustc 1.99.0-nightly dc3f85158a955a87a6e4363af1fbe9cf2d063cce (LLVM 22.1.8)\n"
+   }
+  },
+  {
+   "name": "drift-upstream",
+   "case": "test_the_declared_toolchain_is_admitted_and_each_drift_is_refused",
+   "defect": "upstream-unchecked",
+   "files": {
+    "verification/genmc/expected.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\"}}\n",
+    "verification/genmc/patches/0001-first.patch": "--- a/one\n+++ b/one\n",
+    "verification/genmc/patches/0002-second.patch": "--- a/two\n+++ b/two\n",
+    "verification/genmc/provision.sh": "#!/usr/bin/env bash\necho provision\n",
+    "toolchain/build/bin/genmc": "genmc\n",
+    "toolchain/genmc-std/src/lib.rs": "pub use std::*;\n",
+    "lib64/libLLVM.so.22.1": "libLLVM 22.1.8-1131\n",
+    "bin/ldd": {
+     "mode": 493,
+     "text": "#!/bin/sh\nprintf '\\tlinux-vdso.so.1 (0x00007fff)\\n\\tlibLLVM.so.22.1 => %s (0x00007f00)\\n' \"$STUB_LDD_LIBLLVM\"\n"
+    },
+    "rust/sysroot/bin/rustc": {
+     "mode": 493,
+     "text": "#!/bin/sh\ncat <<'VV'\nrustc 1.99.0-nightly (dc3f85158 2026-07-26)\nbinary: rustc\ncommit-hash: dc3f85158a955a87a6e4363af1fbe9cf2d063cce\ncommit-date: 2026-07-26\nhost: aarch64-unknown-linux-gnu\nrelease: 1.99.0-nightly\nLLVM version: 22.1.8\nVV\n"
+    },
+    "toolchain/identity.json": "{\"upstream\": \"0000000000000000000000000000000000000000\", \"llvm\": \"22.1.8\", \"clang\": \"clang version 22.1.8\", \"cxx\": \"g++ (GCC) 14.2.1 20250110\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\", \"name\": \"nightly-2026-07-27\", \"toolchain\": \"{top}/rust/sysroot\", \"sha256\": \"0bb1361a68dedb31e7c36a76b224d258d8e87374b8d8f088dfde27b8936c9d38\"}, \"patches\": {\"0001-first.patch\": \"b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\", \"0002-second.patch\": \"44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\"}, \"recipe\": \"40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81\", \"binary\": {\"path\": \"{top}/toolchain/build/bin/genmc\", \"sha256\": \"700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7\"}, \"libllvm\": {\"path\": \"{top}/lib64/libLLVM.so.22.1\", \"sha256\": \"32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb\"}, \"genmc_std\": {\"path\": \"{top}/toolchain/genmc-std\", \"tree\": \"0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\"}}",
+    "evidence": {
+     "directory": true
+    }
+   },
+   "args": [
+    "identity",
+    "--toolchain",
+    "{top}/toolchain",
+    "--evidence",
+    "{top}/evidence"
+   ],
+   "env": {
+    "PATH": "{top}/bin:/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8",
+    "STUB_LDD_LIBLLVM": "{top}/lib64/libLLVM.so.22.1"
+   },
+   "evidence": "evidence",
+   "exit": 2,
+   "stdout": "",
+   "stderr": "judge-genmc: the toolchain builds GenMC 0000000000000000000000000000000000000000, declared 9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\n",
+   "after": {}
+  },
+  {
+   "name": "drift-llvm",
+   "case": "test_the_declared_toolchain_is_admitted_and_each_drift_is_refused",
+   "defect": "llvm-unchecked",
+   "files": {
+    "verification/genmc/expected.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\"}}\n",
+    "verification/genmc/patches/0001-first.patch": "--- a/one\n+++ b/one\n",
+    "verification/genmc/patches/0002-second.patch": "--- a/two\n+++ b/two\n",
+    "verification/genmc/provision.sh": "#!/usr/bin/env bash\necho provision\n",
+    "toolchain/build/bin/genmc": "genmc\n",
+    "toolchain/genmc-std/src/lib.rs": "pub use std::*;\n",
+    "lib64/libLLVM.so.22.1": "libLLVM 22.1.8-1131\n",
+    "bin/ldd": {
+     "mode": 493,
+     "text": "#!/bin/sh\nprintf '\\tlinux-vdso.so.1 (0x00007fff)\\n\\tlibLLVM.so.22.1 => %s (0x00007f00)\\n' \"$STUB_LDD_LIBLLVM\"\n"
+    },
+    "rust/sysroot/bin/rustc": {
+     "mode": 493,
+     "text": "#!/bin/sh\ncat <<'VV'\nrustc 1.99.0-nightly (dc3f85158 2026-07-26)\nbinary: rustc\ncommit-hash: dc3f85158a955a87a6e4363af1fbe9cf2d063cce\ncommit-date: 2026-07-26\nhost: aarch64-unknown-linux-gnu\nrelease: 1.99.0-nightly\nLLVM version: 22.1.8\nVV\n"
+    },
+    "toolchain/identity.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"23.1.0\", \"clang\": \"clang version 22.1.8\", \"cxx\": \"g++ (GCC) 14.2.1 20250110\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\", \"name\": \"nightly-2026-07-27\", \"toolchain\": \"{top}/rust/sysroot\", \"sha256\": \"0bb1361a68dedb31e7c36a76b224d258d8e87374b8d8f088dfde27b8936c9d38\"}, \"patches\": {\"0001-first.patch\": \"b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\", \"0002-second.patch\": \"44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\"}, \"recipe\": \"40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81\", \"binary\": {\"path\": \"{top}/toolchain/build/bin/genmc\", \"sha256\": \"700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7\"}, \"libllvm\": {\"path\": \"{top}/lib64/libLLVM.so.22.1\", \"sha256\": \"32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb\"}, \"genmc_std\": {\"path\": \"{top}/toolchain/genmc-std\", \"tree\": \"0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\"}}",
+    "evidence": {
+     "directory": true
+    }
+   },
+   "args": [
+    "identity",
+    "--toolchain",
+    "{top}/toolchain",
+    "--evidence",
+    "{top}/evidence"
+   ],
+   "env": {
+    "PATH": "{top}/bin:/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8",
+    "STUB_LDD_LIBLLVM": "{top}/lib64/libLLVM.so.22.1"
+   },
+   "evidence": "evidence",
+   "exit": 2,
+   "stdout": "",
+   "stderr": "judge-genmc: the toolchain links LLVM 23.1.0, declared 22.1.8\n",
+   "after": {}
+  },
+  {
+   "name": "drift-rustc-commit",
+   "case": "test_the_declared_toolchain_is_admitted_and_each_drift_is_refused",
+   "defect": "declared-rustc-unchecked",
+   "files": {
+    "verification/genmc/expected.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\"}}\n",
+    "verification/genmc/patches/0001-first.patch": "--- a/one\n+++ b/one\n",
+    "verification/genmc/patches/0002-second.patch": "--- a/two\n+++ b/two\n",
+    "verification/genmc/provision.sh": "#!/usr/bin/env bash\necho provision\n",
+    "toolchain/build/bin/genmc": "genmc\n",
+    "toolchain/genmc-std/src/lib.rs": "pub use std::*;\n",
+    "lib64/libLLVM.so.22.1": "libLLVM 22.1.8-1131\n",
+    "bin/ldd": {
+     "mode": 493,
+     "text": "#!/bin/sh\nprintf '\\tlinux-vdso.so.1 (0x00007fff)\\n\\tlibLLVM.so.22.1 => %s (0x00007f00)\\n' \"$STUB_LDD_LIBLLVM\"\n"
+    },
+    "rust/sysroot/bin/rustc": {
+     "mode": 493,
+     "text": "#!/bin/sh\ncat <<'VV'\nrustc 1.99.0-nightly (dc3f85158 2026-07-26)\nbinary: rustc\ncommit-hash: dc3f85158a955a87a6e4363af1fbe9cf2d063cce\ncommit-date: 2026-07-26\nhost: aarch64-unknown-linux-gnu\nrelease: 1.99.0-nightly\nLLVM version: 22.1.8\nVV\n"
+    },
+    "toolchain/identity.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"clang\": \"clang version 22.1.8\", \"cxx\": \"g++ (GCC) 14.2.1 20250110\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"ffffffffffffffffffffffffffffffffffffffff\", \"llvm\": \"22.1.8\", \"name\": \"nightly-2026-07-27\", \"toolchain\": \"{top}/rust/sysroot\", \"sha256\": \"0bb1361a68dedb31e7c36a76b224d258d8e87374b8d8f088dfde27b8936c9d38\"}, \"patches\": {\"0001-first.patch\": \"b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\", \"0002-second.patch\": \"44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\"}, \"recipe\": \"40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81\", \"binary\": {\"path\": \"{top}/toolchain/build/bin/genmc\", \"sha256\": \"700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7\"}, \"libllvm\": {\"path\": \"{top}/lib64/libLLVM.so.22.1\", \"sha256\": \"32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb\"}, \"genmc_std\": {\"path\": \"{top}/toolchain/genmc-std\", \"tree\": \"0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\"}}",
+    "evidence": {
+     "directory": true
+    }
+   },
+   "args": [
+    "identity",
+    "--toolchain",
+    "{top}/toolchain",
+    "--evidence",
+    "{top}/evidence"
+   ],
+   "env": {
+    "PATH": "{top}/bin:/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8",
+    "STUB_LDD_LIBLLVM": "{top}/lib64/libLLVM.so.22.1"
+   },
+   "evidence": "evidence",
+   "exit": 2,
+   "stdout": "",
+   "stderr": "judge-genmc: the toolchain's rustc {'release': '1.99.0-nightly', 'commit': 'ffffffffffffffffffffffffffffffffffffffff', 'llvm': '22.1.8'} differs from the declared {'release': '1.99.0-nightly', 'commit': 'dc3f85158a955a87a6e4363af1fbe9cf2d063cce', 'llvm': '22.1.8'}\n",
+   "after": {}
+  },
+  {
+   "name": "drift-patch-missing",
+   "case": "test_the_declared_toolchain_is_admitted_and_each_drift_is_refused",
+   "defect": "patches-by-name",
+   "files": {
+    "verification/genmc/expected.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\"}}\n",
+    "verification/genmc/patches/0001-first.patch": "--- a/one\n+++ b/one\n",
+    "verification/genmc/patches/0002-second.patch": "--- a/two\n+++ b/two\n",
+    "verification/genmc/provision.sh": "#!/usr/bin/env bash\necho provision\n",
+    "toolchain/build/bin/genmc": "genmc\n",
+    "toolchain/genmc-std/src/lib.rs": "pub use std::*;\n",
+    "lib64/libLLVM.so.22.1": "libLLVM 22.1.8-1131\n",
+    "bin/ldd": {
+     "mode": 493,
+     "text": "#!/bin/sh\nprintf '\\tlinux-vdso.so.1 (0x00007fff)\\n\\tlibLLVM.so.22.1 => %s (0x00007f00)\\n' \"$STUB_LDD_LIBLLVM\"\n"
+    },
+    "rust/sysroot/bin/rustc": {
+     "mode": 493,
+     "text": "#!/bin/sh\ncat <<'VV'\nrustc 1.99.0-nightly (dc3f85158 2026-07-26)\nbinary: rustc\ncommit-hash: dc3f85158a955a87a6e4363af1fbe9cf2d063cce\ncommit-date: 2026-07-26\nhost: aarch64-unknown-linux-gnu\nrelease: 1.99.0-nightly\nLLVM version: 22.1.8\nVV\n"
+    },
+    "toolchain/identity.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"clang\": \"clang version 22.1.8\", \"cxx\": \"g++ (GCC) 14.2.1 20250110\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\", \"name\": \"nightly-2026-07-27\", \"toolchain\": \"{top}/rust/sysroot\", \"sha256\": \"0bb1361a68dedb31e7c36a76b224d258d8e87374b8d8f088dfde27b8936c9d38\"}, \"patches\": {\"0002-second.patch\": \"44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\"}, \"recipe\": \"40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81\", \"binary\": {\"path\": \"{top}/toolchain/build/bin/genmc\", \"sha256\": \"700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7\"}, \"libllvm\": {\"path\": \"{top}/lib64/libLLVM.so.22.1\", \"sha256\": \"32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb\"}, \"genmc_std\": {\"path\": \"{top}/toolchain/genmc-std\", \"tree\": \"0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\"}}",
+    "evidence": {
+     "directory": true
+    }
+   },
+   "args": [
+    "identity",
+    "--toolchain",
+    "{top}/toolchain",
+    "--evidence",
+    "{top}/evidence"
+   ],
+   "env": {
+    "PATH": "{top}/bin:/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8",
+    "STUB_LDD_LIBLLVM": "{top}/lib64/libLLVM.so.22.1"
+   },
+   "evidence": "evidence",
+   "exit": 2,
+   "stdout": "",
+   "stderr": "judge-genmc: the toolchain was built with patches other than the committed ones\n",
+   "after": {}
+  },
+  {
+   "name": "drift-patch-digest",
+   "case": "test_the_declared_toolchain_is_admitted_and_each_drift_is_refused",
+   "defect": "patches-by-name",
+   "files": {
+    "verification/genmc/expected.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\"}}\n",
+    "verification/genmc/patches/0001-first.patch": "--- a/one\n+++ b/one\n",
+    "verification/genmc/patches/0002-second.patch": "--- a/two\n+++ b/two\n",
+    "verification/genmc/provision.sh": "#!/usr/bin/env bash\necho provision\n",
+    "toolchain/build/bin/genmc": "genmc\n",
+    "toolchain/genmc-std/src/lib.rs": "pub use std::*;\n",
+    "lib64/libLLVM.so.22.1": "libLLVM 22.1.8-1131\n",
+    "bin/ldd": {
+     "mode": 493,
+     "text": "#!/bin/sh\nprintf '\\tlinux-vdso.so.1 (0x00007fff)\\n\\tlibLLVM.so.22.1 => %s (0x00007f00)\\n' \"$STUB_LDD_LIBLLVM\"\n"
+    },
+    "rust/sysroot/bin/rustc": {
+     "mode": 493,
+     "text": "#!/bin/sh\ncat <<'VV'\nrustc 1.99.0-nightly (dc3f85158 2026-07-26)\nbinary: rustc\ncommit-hash: dc3f85158a955a87a6e4363af1fbe9cf2d063cce\ncommit-date: 2026-07-26\nhost: aarch64-unknown-linux-gnu\nrelease: 1.99.0-nightly\nLLVM version: 22.1.8\nVV\n"
+    },
+    "toolchain/identity.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"clang\": \"clang version 22.1.8\", \"cxx\": \"g++ (GCC) 14.2.1 20250110\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\", \"name\": \"nightly-2026-07-27\", \"toolchain\": \"{top}/rust/sysroot\", \"sha256\": \"0bb1361a68dedb31e7c36a76b224d258d8e87374b8d8f088dfde27b8936c9d38\"}, \"patches\": {\"0001-first.patch\": \"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\", \"0002-second.patch\": \"44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\"}, \"recipe\": \"40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81\", \"binary\": {\"path\": \"{top}/toolchain/build/bin/genmc\", \"sha256\": \"700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7\"}, \"libllvm\": {\"path\": \"{top}/lib64/libLLVM.so.22.1\", \"sha256\": \"32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb\"}, \"genmc_std\": {\"path\": \"{top}/toolchain/genmc-std\", \"tree\": \"0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\"}}",
+    "evidence": {
+     "directory": true
+    }
+   },
+   "args": [
+    "identity",
+    "--toolchain",
+    "{top}/toolchain",
+    "--evidence",
+    "{top}/evidence"
+   ],
+   "env": {
+    "PATH": "{top}/bin:/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8",
+    "STUB_LDD_LIBLLVM": "{top}/lib64/libLLVM.so.22.1"
+   },
+   "evidence": "evidence",
+   "exit": 2,
+   "stdout": "",
+   "stderr": "judge-genmc: the toolchain was built with patches other than the committed ones\n",
+   "after": {}
+  },
+  {
+   "name": "drift-recipe",
+   "case": "test_the_declared_toolchain_is_admitted_and_each_drift_is_refused",
+   "defect": "recipe-unchecked",
+   "files": {
+    "verification/genmc/expected.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\"}}\n",
+    "verification/genmc/patches/0001-first.patch": "--- a/one\n+++ b/one\n",
+    "verification/genmc/patches/0002-second.patch": "--- a/two\n+++ b/two\n",
+    "verification/genmc/provision.sh": "#!/usr/bin/env bash\necho provision\n",
+    "toolchain/build/bin/genmc": "genmc\n",
+    "toolchain/genmc-std/src/lib.rs": "pub use std::*;\n",
+    "lib64/libLLVM.so.22.1": "libLLVM 22.1.8-1131\n",
+    "bin/ldd": {
+     "mode": 493,
+     "text": "#!/bin/sh\nprintf '\\tlinux-vdso.so.1 (0x00007fff)\\n\\tlibLLVM.so.22.1 => %s (0x00007f00)\\n' \"$STUB_LDD_LIBLLVM\"\n"
+    },
+    "rust/sysroot/bin/rustc": {
+     "mode": 493,
+     "text": "#!/bin/sh\ncat <<'VV'\nrustc 1.99.0-nightly (dc3f85158 2026-07-26)\nbinary: rustc\ncommit-hash: dc3f85158a955a87a6e4363af1fbe9cf2d063cce\ncommit-date: 2026-07-26\nhost: aarch64-unknown-linux-gnu\nrelease: 1.99.0-nightly\nLLVM version: 22.1.8\nVV\n"
+    },
+    "toolchain/identity.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"clang\": \"clang version 22.1.8\", \"cxx\": \"g++ (GCC) 14.2.1 20250110\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\", \"name\": \"nightly-2026-07-27\", \"toolchain\": \"{top}/rust/sysroot\", \"sha256\": \"0bb1361a68dedb31e7c36a76b224d258d8e87374b8d8f088dfde27b8936c9d38\"}, \"patches\": {\"0001-first.patch\": \"b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\", \"0002-second.patch\": \"44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\"}, \"recipe\": \"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\", \"binary\": {\"path\": \"{top}/toolchain/build/bin/genmc\", \"sha256\": \"700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7\"}, \"libllvm\": {\"path\": \"{top}/lib64/libLLVM.so.22.1\", \"sha256\": \"32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb\"}, \"genmc_std\": {\"path\": \"{top}/toolchain/genmc-std\", \"tree\": \"0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\"}}",
+    "evidence": {
+     "directory": true
+    }
+   },
+   "args": [
+    "identity",
+    "--toolchain",
+    "{top}/toolchain",
+    "--evidence",
+    "{top}/evidence"
+   ],
+   "env": {
+    "PATH": "{top}/bin:/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8",
+    "STUB_LDD_LIBLLVM": "{top}/lib64/libLLVM.so.22.1"
+   },
+   "evidence": "evidence",
+   "exit": 2,
+   "stdout": "",
+   "stderr": "judge-genmc: the toolchain was built by another revision of provision.sh\n",
+   "after": {}
+  },
+  {
+   "name": "drift-binary-digest",
+   "case": "test_the_declared_toolchain_is_admitted_and_each_drift_is_refused",
+   "defect": "installed-left-out",
+   "files": {
+    "verification/genmc/expected.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\"}}\n",
+    "verification/genmc/patches/0001-first.patch": "--- a/one\n+++ b/one\n",
+    "verification/genmc/patches/0002-second.patch": "--- a/two\n+++ b/two\n",
+    "verification/genmc/provision.sh": "#!/usr/bin/env bash\necho provision\n",
+    "toolchain/build/bin/genmc": "genmc\n",
+    "toolchain/genmc-std/src/lib.rs": "pub use std::*;\n",
+    "lib64/libLLVM.so.22.1": "libLLVM 22.1.8-1131\n",
+    "bin/ldd": {
+     "mode": 493,
+     "text": "#!/bin/sh\nprintf '\\tlinux-vdso.so.1 (0x00007fff)\\n\\tlibLLVM.so.22.1 => %s (0x00007f00)\\n' \"$STUB_LDD_LIBLLVM\"\n"
+    },
+    "rust/sysroot/bin/rustc": {
+     "mode": 493,
+     "text": "#!/bin/sh\ncat <<'VV'\nrustc 1.99.0-nightly (dc3f85158 2026-07-26)\nbinary: rustc\ncommit-hash: dc3f85158a955a87a6e4363af1fbe9cf2d063cce\ncommit-date: 2026-07-26\nhost: aarch64-unknown-linux-gnu\nrelease: 1.99.0-nightly\nLLVM version: 22.1.8\nVV\n"
+    },
+    "toolchain/identity.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"clang\": \"clang version 22.1.8\", \"cxx\": \"g++ (GCC) 14.2.1 20250110\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\", \"name\": \"nightly-2026-07-27\", \"toolchain\": \"{top}/rust/sysroot\", \"sha256\": \"0bb1361a68dedb31e7c36a76b224d258d8e87374b8d8f088dfde27b8936c9d38\"}, \"patches\": {\"0001-first.patch\": \"b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\", \"0002-second.patch\": \"44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\"}, \"recipe\": \"40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81\", \"binary\": {\"path\": \"{top}/toolchain/build/bin/genmc\", \"sha256\": \"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\"}, \"libllvm\": {\"path\": \"{top}/lib64/libLLVM.so.22.1\", \"sha256\": \"32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb\"}, \"genmc_std\": {\"path\": \"{top}/toolchain/genmc-std\", \"tree\": \"0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\"}}",
+    "evidence": {
+     "directory": true
+    }
+   },
+   "args": [
+    "identity",
+    "--toolchain",
+    "{top}/toolchain",
+    "--evidence",
+    "{top}/evidence"
+   ],
+   "env": {
+    "PATH": "{top}/bin:/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8",
+    "STUB_LDD_LIBLLVM": "{top}/lib64/libLLVM.so.22.1"
+   },
+   "evidence": "evidence",
+   "exit": 2,
+   "stdout": "",
+   "stderr": "judge-genmc: the genmc binary changed since the recipe built it\n",
+   "after": {}
+  },
+  {
+   "name": "drift-std-tree",
+   "case": "test_the_declared_toolchain_is_admitted_and_each_drift_is_refused",
+   "defect": "installed-left-out",
+   "files": {
+    "verification/genmc/expected.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\"}}\n",
+    "verification/genmc/patches/0001-first.patch": "--- a/one\n+++ b/one\n",
+    "verification/genmc/patches/0002-second.patch": "--- a/two\n+++ b/two\n",
+    "verification/genmc/provision.sh": "#!/usr/bin/env bash\necho provision\n",
+    "toolchain/build/bin/genmc": "genmc\n",
+    "toolchain/genmc-std/src/lib.rs": "pub use std::*;\n",
+    "lib64/libLLVM.so.22.1": "libLLVM 22.1.8-1131\n",
+    "bin/ldd": {
+     "mode": 493,
+     "text": "#!/bin/sh\nprintf '\\tlinux-vdso.so.1 (0x00007fff)\\n\\tlibLLVM.so.22.1 => %s (0x00007f00)\\n' \"$STUB_LDD_LIBLLVM\"\n"
+    },
+    "rust/sysroot/bin/rustc": {
+     "mode": 493,
+     "text": "#!/bin/sh\ncat <<'VV'\nrustc 1.99.0-nightly (dc3f85158 2026-07-26)\nbinary: rustc\ncommit-hash: dc3f85158a955a87a6e4363af1fbe9cf2d063cce\ncommit-date: 2026-07-26\nhost: aarch64-unknown-linux-gnu\nrelease: 1.99.0-nightly\nLLVM version: 22.1.8\nVV\n"
+    },
+    "toolchain/identity.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"clang\": \"clang version 22.1.8\", \"cxx\": \"g++ (GCC) 14.2.1 20250110\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\", \"name\": \"nightly-2026-07-27\", \"toolchain\": \"{top}/rust/sysroot\", \"sha256\": \"0bb1361a68dedb31e7c36a76b224d258d8e87374b8d8f088dfde27b8936c9d38\"}, \"patches\": {\"0001-first.patch\": \"b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\", \"0002-second.patch\": \"44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\"}, \"recipe\": \"40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81\", \"binary\": {\"path\": \"{top}/toolchain/build/bin/genmc\", \"sha256\": \"700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7\"}, \"libllvm\": {\"path\": \"{top}/lib64/libLLVM.so.22.1\", \"sha256\": \"32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb\"}, \"genmc_std\": {\"path\": \"{top}/toolchain/genmc-std\", \"tree\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}",
+    "evidence": {
+     "directory": true
+    }
+   },
+   "args": [
+    "identity",
+    "--toolchain",
+    "{top}/toolchain",
+    "--evidence",
+    "{top}/evidence"
+   ],
+   "env": {
+    "PATH": "{top}/bin:/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8",
+    "STUB_LDD_LIBLLVM": "{top}/lib64/libLLVM.so.22.1"
+   },
+   "evidence": "evidence",
+   "exit": 2,
+   "stdout": "",
+   "stderr": "judge-genmc: the shipped genmc-std changed since the recipe built it\n",
+   "after": {}
+  },
+  {
+   "name": "drift-libllvm-missing",
+   "case": "test_the_declared_toolchain_is_admitted_and_each_drift_is_refused",
+   "defect": "recorded-gap-left-out",
+   "files": {
+    "verification/genmc/expected.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\"}}\n",
+    "verification/genmc/patches/0001-first.patch": "--- a/one\n+++ b/one\n",
+    "verification/genmc/patches/0002-second.patch": "--- a/two\n+++ b/two\n",
+    "verification/genmc/provision.sh": "#!/usr/bin/env bash\necho provision\n",
+    "toolchain/build/bin/genmc": "genmc\n",
+    "toolchain/genmc-std/src/lib.rs": "pub use std::*;\n",
+    "lib64/libLLVM.so.22.1": "libLLVM 22.1.8-1131\n",
+    "bin/ldd": {
+     "mode": 493,
+     "text": "#!/bin/sh\nprintf '\\tlinux-vdso.so.1 (0x00007fff)\\n\\tlibLLVM.so.22.1 => %s (0x00007f00)\\n' \"$STUB_LDD_LIBLLVM\"\n"
+    },
+    "rust/sysroot/bin/rustc": {
+     "mode": 493,
+     "text": "#!/bin/sh\ncat <<'VV'\nrustc 1.99.0-nightly (dc3f85158 2026-07-26)\nbinary: rustc\ncommit-hash: dc3f85158a955a87a6e4363af1fbe9cf2d063cce\ncommit-date: 2026-07-26\nhost: aarch64-unknown-linux-gnu\nrelease: 1.99.0-nightly\nLLVM version: 22.1.8\nVV\n"
+    },
+    "toolchain/identity.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"clang\": \"clang version 22.1.8\", \"cxx\": \"g++ (GCC) 14.2.1 20250110\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\", \"name\": \"nightly-2026-07-27\", \"toolchain\": \"{top}/rust/sysroot\", \"sha256\": \"0bb1361a68dedb31e7c36a76b224d258d8e87374b8d8f088dfde27b8936c9d38\"}, \"patches\": {\"0001-first.patch\": \"b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\", \"0002-second.patch\": \"44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\"}, \"recipe\": \"40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81\", \"binary\": {\"path\": \"{top}/toolchain/build/bin/genmc\", \"sha256\": \"700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7\"}, \"genmc_std\": {\"path\": \"{top}/toolchain/genmc-std\", \"tree\": \"0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\"}}",
+    "evidence": {
+     "directory": true
+    }
+   },
+   "args": [
+    "identity",
+    "--toolchain",
+    "{top}/toolchain",
+    "--evidence",
+    "{top}/evidence"
+   ],
+   "env": {
+    "PATH": "{top}/bin:/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8",
+    "STUB_LDD_LIBLLVM": "{top}/lib64/libLLVM.so.22.1"
+   },
+   "evidence": "evidence",
+   "exit": 2,
+   "stdout": "",
+   "stderr": "judge-genmc: the toolchain record names no path for libllvm\n",
+   "after": {}
+  },
+  {
+   "name": "drift-libllvm-digest",
+   "case": "test_the_declared_toolchain_is_admitted_and_each_drift_is_refused",
+   "defect": "installed-left-out",
+   "files": {
+    "verification/genmc/expected.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\"}}\n",
+    "verification/genmc/patches/0001-first.patch": "--- a/one\n+++ b/one\n",
+    "verification/genmc/patches/0002-second.patch": "--- a/two\n+++ b/two\n",
+    "verification/genmc/provision.sh": "#!/usr/bin/env bash\necho provision\n",
+    "toolchain/build/bin/genmc": "genmc\n",
+    "toolchain/genmc-std/src/lib.rs": "pub use std::*;\n",
+    "lib64/libLLVM.so.22.1": "libLLVM 22.1.8-1131\n",
+    "bin/ldd": {
+     "mode": 493,
+     "text": "#!/bin/sh\nprintf '\\tlinux-vdso.so.1 (0x00007fff)\\n\\tlibLLVM.so.22.1 => %s (0x00007f00)\\n' \"$STUB_LDD_LIBLLVM\"\n"
+    },
+    "rust/sysroot/bin/rustc": {
+     "mode": 493,
+     "text": "#!/bin/sh\ncat <<'VV'\nrustc 1.99.0-nightly (dc3f85158 2026-07-26)\nbinary: rustc\ncommit-hash: dc3f85158a955a87a6e4363af1fbe9cf2d063cce\ncommit-date: 2026-07-26\nhost: aarch64-unknown-linux-gnu\nrelease: 1.99.0-nightly\nLLVM version: 22.1.8\nVV\n"
+    },
+    "toolchain/identity.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"clang\": \"clang version 22.1.8\", \"cxx\": \"g++ (GCC) 14.2.1 20250110\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\", \"name\": \"nightly-2026-07-27\", \"toolchain\": \"{top}/rust/sysroot\", \"sha256\": \"0bb1361a68dedb31e7c36a76b224d258d8e87374b8d8f088dfde27b8936c9d38\"}, \"patches\": {\"0001-first.patch\": \"b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\", \"0002-second.patch\": \"44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\"}, \"recipe\": \"40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81\", \"binary\": {\"path\": \"{top}/toolchain/build/bin/genmc\", \"sha256\": \"700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7\"}, \"libllvm\": {\"path\": \"{top}/lib64/libLLVM.so.22.1\", \"sha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}, \"genmc_std\": {\"path\": \"{top}/toolchain/genmc-std\", \"tree\": \"0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\"}}",
+    "evidence": {
+     "directory": true
+    }
+   },
+   "args": [
+    "identity",
+    "--toolchain",
+    "{top}/toolchain",
+    "--evidence",
+    "{top}/evidence"
+   ],
+   "env": {
+    "PATH": "{top}/bin:/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8",
+    "STUB_LDD_LIBLLVM": "{top}/lib64/libLLVM.so.22.1"
+   },
+   "evidence": "evidence",
+   "exit": 2,
+   "stdout": "",
+   "stderr": "judge-genmc: the libLLVM genmc loads changed since the recipe built it\n",
+   "after": {}
+  },
+  {
+   "name": "drift-rustc-digest",
+   "case": "test_the_declared_toolchain_is_admitted_and_each_drift_is_refused",
+   "defect": "installed-left-out",
+   "files": {
+    "verification/genmc/expected.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\"}}\n",
+    "verification/genmc/patches/0001-first.patch": "--- a/one\n+++ b/one\n",
+    "verification/genmc/patches/0002-second.patch": "--- a/two\n+++ b/two\n",
+    "verification/genmc/provision.sh": "#!/usr/bin/env bash\necho provision\n",
+    "toolchain/build/bin/genmc": "genmc\n",
+    "toolchain/genmc-std/src/lib.rs": "pub use std::*;\n",
+    "lib64/libLLVM.so.22.1": "libLLVM 22.1.8-1131\n",
+    "bin/ldd": {
+     "mode": 493,
+     "text": "#!/bin/sh\nprintf '\\tlinux-vdso.so.1 (0x00007fff)\\n\\tlibLLVM.so.22.1 => %s (0x00007f00)\\n' \"$STUB_LDD_LIBLLVM\"\n"
+    },
+    "rust/sysroot/bin/rustc": {
+     "mode": 493,
+     "text": "#!/bin/sh\ncat <<'VV'\nrustc 1.99.0-nightly (dc3f85158 2026-07-26)\nbinary: rustc\ncommit-hash: dc3f85158a955a87a6e4363af1fbe9cf2d063cce\ncommit-date: 2026-07-26\nhost: aarch64-unknown-linux-gnu\nrelease: 1.99.0-nightly\nLLVM version: 22.1.8\nVV\n"
+    },
+    "toolchain/identity.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"clang\": \"clang version 22.1.8\", \"cxx\": \"g++ (GCC) 14.2.1 20250110\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\", \"name\": \"nightly-2026-07-27\", \"toolchain\": \"{top}/rust/sysroot\", \"sha256\": \"9999999999999999999999999999999999999999999999999999999999999999\"}, \"patches\": {\"0001-first.patch\": \"b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\", \"0002-second.patch\": \"44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\"}, \"recipe\": \"40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81\", \"binary\": {\"path\": \"{top}/toolchain/build/bin/genmc\", \"sha256\": \"700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7\"}, \"libllvm\": {\"path\": \"{top}/lib64/libLLVM.so.22.1\", \"sha256\": \"32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb\"}, \"genmc_std\": {\"path\": \"{top}/toolchain/genmc-std\", \"tree\": \"0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\"}}",
+    "evidence": {
+     "directory": true
+    }
+   },
+   "args": [
+    "identity",
+    "--toolchain",
+    "{top}/toolchain",
+    "--evidence",
+    "{top}/evidence"
+   ],
+   "env": {
+    "PATH": "{top}/bin:/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8",
+    "STUB_LDD_LIBLLVM": "{top}/lib64/libLLVM.so.22.1"
+   },
+   "evidence": "evidence",
+   "exit": 2,
+   "stdout": "",
+   "stderr": "judge-genmc: the rustc binary changed since the recipe recorded it\n",
+   "after": {}
+  },
+  {
+   "name": "drift-rustc-no-digest",
+   "case": "test_the_declared_toolchain_is_admitted_and_each_drift_is_refused",
+   "defect": "recorded-gap-digest-unchecked",
+   "files": {
+    "verification/genmc/expected.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\"}}\n",
+    "verification/genmc/patches/0001-first.patch": "--- a/one\n+++ b/one\n",
+    "verification/genmc/patches/0002-second.patch": "--- a/two\n+++ b/two\n",
+    "verification/genmc/provision.sh": "#!/usr/bin/env bash\necho provision\n",
+    "toolchain/build/bin/genmc": "genmc\n",
+    "toolchain/genmc-std/src/lib.rs": "pub use std::*;\n",
+    "lib64/libLLVM.so.22.1": "libLLVM 22.1.8-1131\n",
+    "bin/ldd": {
+     "mode": 493,
+     "text": "#!/bin/sh\nprintf '\\tlinux-vdso.so.1 (0x00007fff)\\n\\tlibLLVM.so.22.1 => %s (0x00007f00)\\n' \"$STUB_LDD_LIBLLVM\"\n"
+    },
+    "rust/sysroot/bin/rustc": {
+     "mode": 493,
+     "text": "#!/bin/sh\ncat <<'VV'\nrustc 1.99.0-nightly (dc3f85158 2026-07-26)\nbinary: rustc\ncommit-hash: dc3f85158a955a87a6e4363af1fbe9cf2d063cce\ncommit-date: 2026-07-26\nhost: aarch64-unknown-linux-gnu\nrelease: 1.99.0-nightly\nLLVM version: 22.1.8\nVV\n"
+    },
+    "toolchain/identity.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"clang\": \"clang version 22.1.8\", \"cxx\": \"g++ (GCC) 14.2.1 20250110\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\", \"name\": \"nightly-2026-07-27\", \"toolchain\": \"{top}/rust/sysroot\"}, \"patches\": {\"0001-first.patch\": \"b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\", \"0002-second.patch\": \"44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\"}, \"recipe\": \"40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81\", \"binary\": {\"path\": \"{top}/toolchain/build/bin/genmc\", \"sha256\": \"700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7\"}, \"libllvm\": {\"path\": \"{top}/lib64/libLLVM.so.22.1\", \"sha256\": \"32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb\"}, \"genmc_std\": {\"path\": \"{top}/toolchain/genmc-std\", \"tree\": \"0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\"}}",
+    "evidence": {
+     "directory": true
+    }
+   },
+   "args": [
+    "identity",
+    "--toolchain",
+    "{top}/toolchain",
+    "--evidence",
+    "{top}/evidence"
+   ],
+   "env": {
+    "PATH": "{top}/bin:/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8",
+    "STUB_LDD_LIBLLVM": "{top}/lib64/libLLVM.so.22.1"
+   },
+   "evidence": "evidence",
+   "exit": 2,
+   "stdout": "",
+   "stderr": "judge-genmc: the toolchain record holds no SHA-256 sha256 for rustc\n",
+   "after": {}
+  },
+  {
+   "name": "drift-rustc-elsewhere",
+   "case": "test_the_declared_toolchain_is_admitted_and_each_drift_is_refused",
+   "defect": "installed-left-out",
+   "files": {
+    "verification/genmc/expected.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\"}}\n",
+    "verification/genmc/patches/0001-first.patch": "--- a/one\n+++ b/one\n",
+    "verification/genmc/patches/0002-second.patch": "--- a/two\n+++ b/two\n",
+    "verification/genmc/provision.sh": "#!/usr/bin/env bash\necho provision\n",
+    "toolchain/build/bin/genmc": "genmc\n",
+    "toolchain/genmc-std/src/lib.rs": "pub use std::*;\n",
+    "lib64/libLLVM.so.22.1": "libLLVM 22.1.8-1131\n",
+    "bin/ldd": {
+     "mode": 493,
+     "text": "#!/bin/sh\nprintf '\\tlinux-vdso.so.1 (0x00007fff)\\n\\tlibLLVM.so.22.1 => %s (0x00007f00)\\n' \"$STUB_LDD_LIBLLVM\"\n"
+    },
+    "rust/sysroot/bin/rustc": {
+     "mode": 493,
+     "text": "#!/bin/sh\ncat <<'VV'\nrustc 1.99.0-nightly (dc3f85158 2026-07-26)\nbinary: rustc\ncommit-hash: dc3f85158a955a87a6e4363af1fbe9cf2d063cce\ncommit-date: 2026-07-26\nhost: aarch64-unknown-linux-gnu\nrelease: 1.99.0-nightly\nLLVM version: 22.1.8\nVV\n"
+    },
+    "toolchain/identity.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"clang\": \"clang version 22.1.8\", \"cxx\": \"g++ (GCC) 14.2.1 20250110\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\", \"name\": \"nightly-2026-07-27\", \"toolchain\": \"{top}/rust/sysroot/elsewhere\", \"sha256\": \"0bb1361a68dedb31e7c36a76b224d258d8e87374b8d8f088dfde27b8936c9d38\"}, \"patches\": {\"0001-first.patch\": \"b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\", \"0002-second.patch\": \"44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\"}, \"recipe\": \"40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81\", \"binary\": {\"path\": \"{top}/toolchain/build/bin/genmc\", \"sha256\": \"700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7\"}, \"libllvm\": {\"path\": \"{top}/lib64/libLLVM.so.22.1\", \"sha256\": \"32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb\"}, \"genmc_std\": {\"path\": \"{top}/toolchain/genmc-std\", \"tree\": \"0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\"}}",
+    "evidence": {
+     "directory": true
+    }
+   },
+   "args": [
+    "identity",
+    "--toolchain",
+    "{top}/toolchain",
+    "--evidence",
+    "{top}/evidence"
+   ],
+   "env": {
+    "PATH": "{top}/bin:/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8",
+    "STUB_LDD_LIBLLVM": "{top}/lib64/libLLVM.so.22.1"
+   },
+   "evidence": "evidence",
+   "exit": 2,
+   "stdout": "",
+   "stderr": "judge-genmc: the rustc binary changed since the recipe recorded it\n",
+   "after": {}
+  },
+  {
+   "name": "libllvm-replaced",
+   "case": "test_a_shared_llvm_replaced_after_the_build_is_refused",
+   "defect": "installed-left-out",
+   "files": {
+    "verification/genmc/expected.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\"}}\n",
+    "verification/genmc/patches/0001-first.patch": "--- a/one\n+++ b/one\n",
+    "verification/genmc/patches/0002-second.patch": "--- a/two\n+++ b/two\n",
+    "verification/genmc/provision.sh": "#!/usr/bin/env bash\necho provision\n",
+    "toolchain/build/bin/genmc": "genmc\n",
+    "toolchain/genmc-std/src/lib.rs": "pub use std::*;\n",
+    "lib64/libLLVM.so.22.1": "libLLVM 22.1.9-1200\n",
+    "bin/ldd": {
+     "mode": 493,
+     "text": "#!/bin/sh\nprintf '\\tlinux-vdso.so.1 (0x00007fff)\\n\\tlibLLVM.so.22.1 => %s (0x00007f00)\\n' \"$STUB_LDD_LIBLLVM\"\n"
+    },
+    "rust/sysroot/bin/rustc": {
+     "mode": 493,
+     "text": "#!/bin/sh\ncat <<'VV'\nrustc 1.99.0-nightly (dc3f85158 2026-07-26)\nbinary: rustc\ncommit-hash: dc3f85158a955a87a6e4363af1fbe9cf2d063cce\ncommit-date: 2026-07-26\nhost: aarch64-unknown-linux-gnu\nrelease: 1.99.0-nightly\nLLVM version: 22.1.8\nVV\n"
+    },
+    "toolchain/identity.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"clang\": \"clang version 22.1.8\", \"cxx\": \"g++ (GCC) 14.2.1 20250110\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\", \"name\": \"nightly-2026-07-27\", \"toolchain\": \"{top}/rust/sysroot\", \"sha256\": \"0bb1361a68dedb31e7c36a76b224d258d8e87374b8d8f088dfde27b8936c9d38\"}, \"patches\": {\"0001-first.patch\": \"b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\", \"0002-second.patch\": \"44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\"}, \"recipe\": \"40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81\", \"binary\": {\"path\": \"{top}/toolchain/build/bin/genmc\", \"sha256\": \"700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7\"}, \"libllvm\": {\"path\": \"{top}/lib64/libLLVM.so.22.1\", \"sha256\": \"32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb\"}, \"genmc_std\": {\"path\": \"{top}/toolchain/genmc-std\", \"tree\": \"0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\"}}",
+    "evidence": {
+     "directory": true
+    }
+   },
+   "args": [
+    "identity",
+    "--toolchain",
+    "{top}/toolchain",
+    "--evidence",
+    "{top}/evidence"
+   ],
+   "env": {
+    "PATH": "{top}/bin:/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8",
+    "STUB_LDD_LIBLLVM": "{top}/lib64/libLLVM.so.22.1"
+   },
+   "evidence": "evidence",
+   "exit": 2,
+   "stdout": "",
+   "stderr": "judge-genmc: the libLLVM genmc loads changed since the recipe built it\n",
+   "after": {}
+  },
+  {
+   "name": "rustc-reports-commit",
+   "case": "test_a_rustc_that_reports_another_identity_is_refused",
+   "defect": "rustc-commit-from-commit-date",
+   "files": {
+    "verification/genmc/expected.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\"}}\n",
+    "verification/genmc/patches/0001-first.patch": "--- a/one\n+++ b/one\n",
+    "verification/genmc/patches/0002-second.patch": "--- a/two\n+++ b/two\n",
+    "verification/genmc/provision.sh": "#!/usr/bin/env bash\necho provision\n",
+    "toolchain/build/bin/genmc": "genmc\n",
+    "toolchain/genmc-std/src/lib.rs": "pub use std::*;\n",
+    "lib64/libLLVM.so.22.1": "libLLVM 22.1.8-1131\n",
+    "bin/ldd": {
+     "mode": 493,
+     "text": "#!/bin/sh\nprintf '\\tlinux-vdso.so.1 (0x00007fff)\\n\\tlibLLVM.so.22.1 => %s (0x00007f00)\\n' \"$STUB_LDD_LIBLLVM\"\n"
+    },
+    "rust/sysroot/bin/rustc": {
+     "mode": 493,
+     "text": "#!/bin/sh\ncat <<'VV'\nrustc 1.99.0-nightly (fffffffff 2026-07-26)\nbinary: rustc\ncommit-hash: ffffffffffffffffffffffffffffffffffffffff\ncommit-date: 2026-07-26\nhost: aarch64-unknown-linux-gnu\nrelease: 1.99.0-nightly\nLLVM version: 22.1.8\nVV\n"
+    },
+    "toolchain/identity.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"clang\": \"clang version 22.1.8\", \"cxx\": \"g++ (GCC) 14.2.1 20250110\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\", \"name\": \"nightly-2026-07-27\", \"toolchain\": \"{top}/rust/sysroot\", \"sha256\": \"a1d6e97f5f47a36b554cda27bbdff0acee9d6c987b7c651e7287e0c495e87a08\"}, \"patches\": {\"0001-first.patch\": \"b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\", \"0002-second.patch\": \"44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\"}, \"recipe\": \"40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81\", \"binary\": {\"path\": \"{top}/toolchain/build/bin/genmc\", \"sha256\": \"700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7\"}, \"libllvm\": {\"path\": \"{top}/lib64/libLLVM.so.22.1\", \"sha256\": \"32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb\"}, \"genmc_std\": {\"path\": \"{top}/toolchain/genmc-std\", \"tree\": \"0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\"}}",
+    "evidence": {
+     "directory": true
+    }
+   },
+   "args": [
+    "identity",
+    "--toolchain",
+    "{top}/toolchain",
+    "--evidence",
+    "{top}/evidence"
+   ],
+   "env": {
+    "PATH": "{top}/bin:/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8",
+    "STUB_LDD_LIBLLVM": "{top}/lib64/libLLVM.so.22.1"
+   },
+   "evidence": "evidence",
+   "exit": 2,
+   "stdout": "",
+   "stderr": "judge-genmc: rustc now reports {'release': '1.99.0-nightly', 'commit': 'ffffffffffffffffffffffffffffffffffffffff', 'llvm': '22.1.8'}, declared {'release': '1.99.0-nightly', 'commit': 'dc3f85158a955a87a6e4363af1fbe9cf2d063cce', 'llvm': '22.1.8'}\n",
+   "after": {}
+  },
+  {
+   "name": "rustc-reports-llvm",
+   "case": "test_a_rustc_that_reports_another_identity_is_refused",
+   "defect": "installed-left-out",
+   "files": {
+    "verification/genmc/expected.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\"}}\n",
+    "verification/genmc/patches/0001-first.patch": "--- a/one\n+++ b/one\n",
+    "verification/genmc/patches/0002-second.patch": "--- a/two\n+++ b/two\n",
+    "verification/genmc/provision.sh": "#!/usr/bin/env bash\necho provision\n",
+    "toolchain/build/bin/genmc": "genmc\n",
+    "toolchain/genmc-std/src/lib.rs": "pub use std::*;\n",
+    "lib64/libLLVM.so.22.1": "libLLVM 22.1.8-1131\n",
+    "bin/ldd": {
+     "mode": 493,
+     "text": "#!/bin/sh\nprintf '\\tlinux-vdso.so.1 (0x00007fff)\\n\\tlibLLVM.so.22.1 => %s (0x00007f00)\\n' \"$STUB_LDD_LIBLLVM\"\n"
+    },
+    "rust/sysroot/bin/rustc": {
+     "mode": 493,
+     "text": "#!/bin/sh\ncat <<'VV'\nrustc 1.99.0-nightly (dc3f85158 2026-07-26)\nbinary: rustc\ncommit-hash: dc3f85158a955a87a6e4363af1fbe9cf2d063cce\ncommit-date: 2026-07-26\nhost: aarch64-unknown-linux-gnu\nrelease: 1.99.0-nightly\nLLVM version: 23.1.0\nVV\n"
+    },
+    "toolchain/identity.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"clang\": \"clang version 22.1.8\", \"cxx\": \"g++ (GCC) 14.2.1 20250110\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\", \"name\": \"nightly-2026-07-27\", \"toolchain\": \"{top}/rust/sysroot\", \"sha256\": \"c82fc24cd1a7c165bab8fa4ca202a6bfaf9afa8b3d09cf84974c8590e6cf4828\"}, \"patches\": {\"0001-first.patch\": \"b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\", \"0002-second.patch\": \"44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\"}, \"recipe\": \"40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81\", \"binary\": {\"path\": \"{top}/toolchain/build/bin/genmc\", \"sha256\": \"700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7\"}, \"libllvm\": {\"path\": \"{top}/lib64/libLLVM.so.22.1\", \"sha256\": \"32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb\"}, \"genmc_std\": {\"path\": \"{top}/toolchain/genmc-std\", \"tree\": \"0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\"}}",
+    "evidence": {
+     "directory": true
+    }
+   },
+   "args": [
+    "identity",
+    "--toolchain",
+    "{top}/toolchain",
+    "--evidence",
+    "{top}/evidence"
+   ],
+   "env": {
+    "PATH": "{top}/bin:/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8",
+    "STUB_LDD_LIBLLVM": "{top}/lib64/libLLVM.so.22.1"
+   },
+   "evidence": "evidence",
+   "exit": 2,
+   "stdout": "",
+   "stderr": "judge-genmc: rustc now reports {'release': '1.99.0-nightly', 'commit': 'dc3f85158a955a87a6e4363af1fbe9cf2d063cce', 'llvm': '23.1.0'}, declared {'release': '1.99.0-nightly', 'commit': 'dc3f85158a955a87a6e4363af1fbe9cf2d063cce', 'llvm': '22.1.8'}\n",
+   "after": {}
+  },
+  {
+   "name": "rustc-reports-release",
+   "case": "test_a_rustc_that_reports_another_identity_is_refused",
+   "defect": "installed-left-out",
+   "files": {
+    "verification/genmc/expected.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\"}}\n",
+    "verification/genmc/patches/0001-first.patch": "--- a/one\n+++ b/one\n",
+    "verification/genmc/patches/0002-second.patch": "--- a/two\n+++ b/two\n",
+    "verification/genmc/provision.sh": "#!/usr/bin/env bash\necho provision\n",
+    "toolchain/build/bin/genmc": "genmc\n",
+    "toolchain/genmc-std/src/lib.rs": "pub use std::*;\n",
+    "lib64/libLLVM.so.22.1": "libLLVM 22.1.8-1131\n",
+    "bin/ldd": {
+     "mode": 493,
+     "text": "#!/bin/sh\nprintf '\\tlinux-vdso.so.1 (0x00007fff)\\n\\tlibLLVM.so.22.1 => %s (0x00007f00)\\n' \"$STUB_LDD_LIBLLVM\"\n"
+    },
+    "rust/sysroot/bin/rustc": {
+     "mode": 493,
+     "text": "#!/bin/sh\ncat <<'VV'\nrustc 1.98.0 (dc3f85158 2026-07-26)\nbinary: rustc\ncommit-hash: dc3f85158a955a87a6e4363af1fbe9cf2d063cce\ncommit-date: 2026-07-26\nhost: aarch64-unknown-linux-gnu\nrelease: 1.98.0\nLLVM version: 22.1.8\nVV\n"
+    },
+    "toolchain/identity.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"clang\": \"clang version 22.1.8\", \"cxx\": \"g++ (GCC) 14.2.1 20250110\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\", \"name\": \"nightly-2026-07-27\", \"toolchain\": \"{top}/rust/sysroot\", \"sha256\": \"4841a5b576d29f91370934009d272a363ea1dfa68cb91559c07ead45a60794e7\"}, \"patches\": {\"0001-first.patch\": \"b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\", \"0002-second.patch\": \"44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\"}, \"recipe\": \"40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81\", \"binary\": {\"path\": \"{top}/toolchain/build/bin/genmc\", \"sha256\": \"700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7\"}, \"libllvm\": {\"path\": \"{top}/lib64/libLLVM.so.22.1\", \"sha256\": \"32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb\"}, \"genmc_std\": {\"path\": \"{top}/toolchain/genmc-std\", \"tree\": \"0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\"}}",
+    "evidence": {
+     "directory": true
+    }
+   },
+   "args": [
+    "identity",
+    "--toolchain",
+    "{top}/toolchain",
+    "--evidence",
+    "{top}/evidence"
+   ],
+   "env": {
+    "PATH": "{top}/bin:/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8",
+    "STUB_LDD_LIBLLVM": "{top}/lib64/libLLVM.so.22.1"
+   },
+   "evidence": "evidence",
+   "exit": 2,
+   "stdout": "",
+   "stderr": "judge-genmc: rustc now reports {'release': '1.98.0', 'commit': 'dc3f85158a955a87a6e4363af1fbe9cf2d063cce', 'llvm': '22.1.8'}, declared {'release': '1.99.0-nightly', 'commit': 'dc3f85158a955a87a6e4363af1fbe9cf2d063cce', 'llvm': '22.1.8'}\n",
+   "after": {}
+  },
+  {
+   "name": "rustc-exits-1",
+   "case": "test_a_rustc_that_reports_another_identity_is_refused",
+   "defect": "rustc-exit-unchecked",
+   "files": {
+    "verification/genmc/expected.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\"}}\n",
+    "verification/genmc/patches/0001-first.patch": "--- a/one\n+++ b/one\n",
+    "verification/genmc/patches/0002-second.patch": "--- a/two\n+++ b/two\n",
+    "verification/genmc/provision.sh": "#!/usr/bin/env bash\necho provision\n",
+    "toolchain/build/bin/genmc": "genmc\n",
+    "toolchain/genmc-std/src/lib.rs": "pub use std::*;\n",
+    "lib64/libLLVM.so.22.1": "libLLVM 22.1.8-1131\n",
+    "bin/ldd": {
+     "mode": 493,
+     "text": "#!/bin/sh\nprintf '\\tlinux-vdso.so.1 (0x00007fff)\\n\\tlibLLVM.so.22.1 => %s (0x00007f00)\\n' \"$STUB_LDD_LIBLLVM\"\n"
+    },
+    "rust/sysroot/bin/rustc": {
+     "mode": 493,
+     "text": "#!/bin/sh\nexit 1\n"
+    },
+    "toolchain/identity.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"clang\": \"clang version 22.1.8\", \"cxx\": \"g++ (GCC) 14.2.1 20250110\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\", \"name\": \"nightly-2026-07-27\", \"toolchain\": \"{top}/rust/sysroot\", \"sha256\": \"275239824e00e61b0a220e61a41791c7e9b4bd726f8b0c27077a338f8131c9dc\"}, \"patches\": {\"0001-first.patch\": \"b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\", \"0002-second.patch\": \"44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\"}, \"recipe\": \"40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81\", \"binary\": {\"path\": \"{top}/toolchain/build/bin/genmc\", \"sha256\": \"700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7\"}, \"libllvm\": {\"path\": \"{top}/lib64/libLLVM.so.22.1\", \"sha256\": \"32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb\"}, \"genmc_std\": {\"path\": \"{top}/toolchain/genmc-std\", \"tree\": \"0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\"}}",
+    "evidence": {
+     "directory": true
+    }
+   },
+   "args": [
+    "identity",
+    "--toolchain",
+    "{top}/toolchain",
+    "--evidence",
+    "{top}/evidence"
+   ],
+   "env": {
+    "PATH": "{top}/bin:/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8",
+    "STUB_LDD_LIBLLVM": "{top}/lib64/libLLVM.so.22.1"
+   },
+   "evidence": "evidence",
+   "exit": 2,
+   "stdout": "",
+   "stderr": "judge-genmc: rustc -vV failed for {top}/rust/sysroot/bin/rustc: Command '['{top}/rust/sysroot/bin/rustc', '-vV']' returned non-zero exit status 1.\n",
+   "after": {},
+   "differs": "w",
+   "kept": "judge-genmc: rustc -vV failed for {top}/rust/sysroot/bin/rustc: "
+  },
+  {
+   "name": "ldd-elsewhere",
+   "case": "test_a_libllvm_bound_elsewhere_at_run_time_is_refused",
+   "defect": "loaded-unchecked",
+   "files": {
+    "verification/genmc/expected.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\"}}\n",
+    "verification/genmc/patches/0001-first.patch": "--- a/one\n+++ b/one\n",
+    "verification/genmc/patches/0002-second.patch": "--- a/two\n+++ b/two\n",
+    "verification/genmc/provision.sh": "#!/usr/bin/env bash\necho provision\n",
+    "toolchain/build/bin/genmc": "genmc\n",
+    "toolchain/genmc-std/src/lib.rs": "pub use std::*;\n",
+    "lib64/libLLVM.so.22.1": "libLLVM 22.1.8-1131\n",
+    "bin/ldd": {
+     "mode": 493,
+     "text": "#!/bin/sh\nprintf '\\tlinux-vdso.so.1 (0x00007fff)\\n\\tlibLLVM.so.22.1 => %s (0x00007f00)\\n' \"$STUB_LDD_LIBLLVM\"\n"
+    },
+    "rust/sysroot/bin/rustc": {
+     "mode": 493,
+     "text": "#!/bin/sh\ncat <<'VV'\nrustc 1.99.0-nightly (dc3f85158 2026-07-26)\nbinary: rustc\ncommit-hash: dc3f85158a955a87a6e4363af1fbe9cf2d063cce\ncommit-date: 2026-07-26\nhost: aarch64-unknown-linux-gnu\nrelease: 1.99.0-nightly\nLLVM version: 22.1.8\nVV\n"
+    },
+    "elsewhere/libLLVM.so.22.1": "libLLVM 22.1.8-1131\n",
+    "toolchain/identity.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"clang\": \"clang version 22.1.8\", \"cxx\": \"g++ (GCC) 14.2.1 20250110\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\", \"name\": \"nightly-2026-07-27\", \"toolchain\": \"{top}/rust/sysroot\", \"sha256\": \"0bb1361a68dedb31e7c36a76b224d258d8e87374b8d8f088dfde27b8936c9d38\"}, \"patches\": {\"0001-first.patch\": \"b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\", \"0002-second.patch\": \"44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\"}, \"recipe\": \"40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81\", \"binary\": {\"path\": \"{top}/toolchain/build/bin/genmc\", \"sha256\": \"700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7\"}, \"libllvm\": {\"path\": \"{top}/lib64/libLLVM.so.22.1\", \"sha256\": \"32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb\"}, \"genmc_std\": {\"path\": \"{top}/toolchain/genmc-std\", \"tree\": \"0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\"}}",
+    "evidence": {
+     "directory": true
+    }
+   },
+   "args": [
+    "identity",
+    "--toolchain",
+    "{top}/toolchain",
+    "--evidence",
+    "{top}/evidence"
+   ],
+   "env": {
+    "PATH": "{top}/bin:/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8",
+    "STUB_LDD_LIBLLVM": "{top}/elsewhere/libLLVM.so.22.1"
+   },
+   "evidence": "evidence",
+   "exit": 2,
+   "stdout": "",
+   "stderr": "judge-genmc: genmc now loads {top}/elsewhere/libLLVM.so.22.1, recorded {top}/lib64/libLLVM.so.22.1\n",
+   "after": {}
+  },
+  {
+   "name": "ldd-none",
+   "case": "test_a_libllvm_bound_elsewhere_at_run_time_is_refused",
+   "defect": "empty-target-taken",
+   "files": {
+    "verification/genmc/expected.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\"}}\n",
+    "verification/genmc/patches/0001-first.patch": "--- a/one\n+++ b/one\n",
+    "verification/genmc/patches/0002-second.patch": "--- a/two\n+++ b/two\n",
+    "verification/genmc/provision.sh": "#!/usr/bin/env bash\necho provision\n",
+    "toolchain/build/bin/genmc": "genmc\n",
+    "toolchain/genmc-std/src/lib.rs": "pub use std::*;\n",
+    "lib64/libLLVM.so.22.1": "libLLVM 22.1.8-1131\n",
+    "bin/ldd": {
+     "mode": 493,
+     "text": "#!/bin/sh\nprintf '\\tlinux-vdso.so.1 (0x00007fff)\\n\\tlibLLVM.so.22.1 => %s (0x00007f00)\\n' \"$STUB_LDD_LIBLLVM\"\n"
+    },
+    "rust/sysroot/bin/rustc": {
+     "mode": 493,
+     "text": "#!/bin/sh\ncat <<'VV'\nrustc 1.99.0-nightly (dc3f85158 2026-07-26)\nbinary: rustc\ncommit-hash: dc3f85158a955a87a6e4363af1fbe9cf2d063cce\ncommit-date: 2026-07-26\nhost: aarch64-unknown-linux-gnu\nrelease: 1.99.0-nightly\nLLVM version: 22.1.8\nVV\n"
+    },
+    "toolchain/identity.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"clang\": \"clang version 22.1.8\", \"cxx\": \"g++ (GCC) 14.2.1 20250110\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\", \"name\": \"nightly-2026-07-27\", \"toolchain\": \"{top}/rust/sysroot\", \"sha256\": \"0bb1361a68dedb31e7c36a76b224d258d8e87374b8d8f088dfde27b8936c9d38\"}, \"patches\": {\"0001-first.patch\": \"b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\", \"0002-second.patch\": \"44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\"}, \"recipe\": \"40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81\", \"binary\": {\"path\": \"{top}/toolchain/build/bin/genmc\", \"sha256\": \"700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7\"}, \"libllvm\": {\"path\": \"{top}/lib64/libLLVM.so.22.1\", \"sha256\": \"32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb\"}, \"genmc_std\": {\"path\": \"{top}/toolchain/genmc-std\", \"tree\": \"0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\"}}",
+    "evidence": {
+     "directory": true
+    }
+   },
+   "args": [
+    "identity",
+    "--toolchain",
+    "{top}/toolchain",
+    "--evidence",
+    "{top}/evidence"
+   ],
+   "env": {
+    "PATH": "{top}/bin:/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8",
+    "STUB_LDD_LIBLLVM": ""
+   },
+   "evidence": "evidence",
+   "exit": 2,
+   "stdout": "",
+   "stderr": "judge-genmc: {top}/toolchain/build/bin/genmc loads no libLLVM\n",
+   "after": {}
+  },
+  {
+   "name": "usage-neither",
+   "case": "composed",
+   "defect": "evidence-fault-left-out",
+   "files": {
+    "verification/genmc/expected.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\"}}\n",
+    "verification/genmc/patches/0001-first.patch": "--- a/one\n+++ b/one\n",
+    "verification/genmc/patches/0002-second.patch": "--- a/two\n+++ b/two\n",
+    "verification/genmc/provision.sh": "#!/usr/bin/env bash\necho provision\n",
+    "toolchain/build/bin/genmc": "genmc\n",
+    "toolchain/genmc-std/src/lib.rs": "pub use std::*;\n",
+    "lib64/libLLVM.so.22.1": "libLLVM 22.1.8-1131\n",
+    "bin/ldd": {
+     "mode": 493,
+     "text": "#!/bin/sh\nprintf '\\tlinux-vdso.so.1 (0x00007fff)\\n\\tlibLLVM.so.22.1 => %s (0x00007f00)\\n' \"$STUB_LDD_LIBLLVM\"\n"
+    },
+    "rust/sysroot/bin/rustc": {
+     "mode": 493,
+     "text": "#!/bin/sh\ncat <<'VV'\nrustc 1.99.0-nightly (dc3f85158 2026-07-26)\nbinary: rustc\ncommit-hash: dc3f85158a955a87a6e4363af1fbe9cf2d063cce\ncommit-date: 2026-07-26\nhost: aarch64-unknown-linux-gnu\nrelease: 1.99.0-nightly\nLLVM version: 22.1.8\nVV\n"
+    },
+    "toolchain/identity.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"clang\": \"clang version 22.1.8\", \"cxx\": \"g++ (GCC) 14.2.1 20250110\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\", \"name\": \"nightly-2026-07-27\", \"toolchain\": \"{top}/rust/sysroot\", \"sha256\": \"0bb1361a68dedb31e7c36a76b224d258d8e87374b8d8f088dfde27b8936c9d38\"}, \"patches\": {\"0001-first.patch\": \"b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\", \"0002-second.patch\": \"44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\"}, \"recipe\": \"40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81\", \"binary\": {\"path\": \"{top}/toolchain/build/bin/genmc\", \"sha256\": \"700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7\"}, \"libllvm\": {\"path\": \"{top}/lib64/libLLVM.so.22.1\", \"sha256\": \"32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb\"}, \"genmc_std\": {\"path\": \"{top}/toolchain/genmc-std\", \"tree\": \"0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\"}}",
+    "evidence": {
+     "directory": true
+    }
+   },
+   "args": [
+    "identity"
+   ],
+   "env": {
+    "PATH": "{top}/bin:/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8",
+    "STUB_LDD_LIBLLVM": "{top}/lib64/libLLVM.so.22.1"
+   },
+   "evidence": "evidence",
+   "exit": 2,
+   "stdout": "",
+   "stderr": "usage: judge-genmc.py [-h] [--profile PROFILE] [--toolchain TOOLCHAIN]\n                      [--evidence EVIDENCE] [--revision REVISION]\n                      {options,cases,identity,config,judge}\njudge-genmc.py: error: identity needs --evidence\n",
+   "after": {},
+   "differs": "u"
+  },
+  {
+   "name": "usage-no-evidence",
+   "case": "composed",
+   "defect": "evidence-fault-left-out",
+   "files": {
+    "verification/genmc/expected.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\"}}\n",
+    "verification/genmc/patches/0001-first.patch": "--- a/one\n+++ b/one\n",
+    "verification/genmc/patches/0002-second.patch": "--- a/two\n+++ b/two\n",
+    "verification/genmc/provision.sh": "#!/usr/bin/env bash\necho provision\n",
+    "toolchain/build/bin/genmc": "genmc\n",
+    "toolchain/genmc-std/src/lib.rs": "pub use std::*;\n",
+    "lib64/libLLVM.so.22.1": "libLLVM 22.1.8-1131\n",
+    "bin/ldd": {
+     "mode": 493,
+     "text": "#!/bin/sh\nprintf '\\tlinux-vdso.so.1 (0x00007fff)\\n\\tlibLLVM.so.22.1 => %s (0x00007f00)\\n' \"$STUB_LDD_LIBLLVM\"\n"
+    },
+    "rust/sysroot/bin/rustc": {
+     "mode": 493,
+     "text": "#!/bin/sh\ncat <<'VV'\nrustc 1.99.0-nightly (dc3f85158 2026-07-26)\nbinary: rustc\ncommit-hash: dc3f85158a955a87a6e4363af1fbe9cf2d063cce\ncommit-date: 2026-07-26\nhost: aarch64-unknown-linux-gnu\nrelease: 1.99.0-nightly\nLLVM version: 22.1.8\nVV\n"
+    },
+    "toolchain/identity.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"clang\": \"clang version 22.1.8\", \"cxx\": \"g++ (GCC) 14.2.1 20250110\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\", \"name\": \"nightly-2026-07-27\", \"toolchain\": \"{top}/rust/sysroot\", \"sha256\": \"0bb1361a68dedb31e7c36a76b224d258d8e87374b8d8f088dfde27b8936c9d38\"}, \"patches\": {\"0001-first.patch\": \"b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\", \"0002-second.patch\": \"44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\"}, \"recipe\": \"40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81\", \"binary\": {\"path\": \"{top}/toolchain/build/bin/genmc\", \"sha256\": \"700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7\"}, \"libllvm\": {\"path\": \"{top}/lib64/libLLVM.so.22.1\", \"sha256\": \"32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb\"}, \"genmc_std\": {\"path\": \"{top}/toolchain/genmc-std\", \"tree\": \"0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\"}}",
+    "evidence": {
+     "directory": true
+    }
+   },
+   "args": [
+    "identity",
+    "--toolchain",
+    "{top}/toolchain"
+   ],
+   "env": {
+    "PATH": "{top}/bin:/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8",
+    "STUB_LDD_LIBLLVM": "{top}/lib64/libLLVM.so.22.1"
+   },
+   "evidence": "evidence",
+   "exit": 2,
+   "stdout": "",
+   "stderr": "usage: judge-genmc.py [-h] [--profile PROFILE] [--toolchain TOOLCHAIN]\n                      [--evidence EVIDENCE] [--revision REVISION]\n                      {options,cases,identity,config,judge}\njudge-genmc.py: error: identity needs --evidence\n",
+   "after": {},
+   "differs": "u"
+  },
+  {
+   "name": "usage-empty-evidence",
+   "case": "composed",
+   "defect": "evidence-fault-left-out",
+   "files": {
+    "verification/genmc/expected.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\"}}\n",
+    "verification/genmc/patches/0001-first.patch": "--- a/one\n+++ b/one\n",
+    "verification/genmc/patches/0002-second.patch": "--- a/two\n+++ b/two\n",
+    "verification/genmc/provision.sh": "#!/usr/bin/env bash\necho provision\n",
+    "toolchain/build/bin/genmc": "genmc\n",
+    "toolchain/genmc-std/src/lib.rs": "pub use std::*;\n",
+    "lib64/libLLVM.so.22.1": "libLLVM 22.1.8-1131\n",
+    "bin/ldd": {
+     "mode": 493,
+     "text": "#!/bin/sh\nprintf '\\tlinux-vdso.so.1 (0x00007fff)\\n\\tlibLLVM.so.22.1 => %s (0x00007f00)\\n' \"$STUB_LDD_LIBLLVM\"\n"
+    },
+    "rust/sysroot/bin/rustc": {
+     "mode": 493,
+     "text": "#!/bin/sh\ncat <<'VV'\nrustc 1.99.0-nightly (dc3f85158 2026-07-26)\nbinary: rustc\ncommit-hash: dc3f85158a955a87a6e4363af1fbe9cf2d063cce\ncommit-date: 2026-07-26\nhost: aarch64-unknown-linux-gnu\nrelease: 1.99.0-nightly\nLLVM version: 22.1.8\nVV\n"
+    },
+    "toolchain/identity.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"clang\": \"clang version 22.1.8\", \"cxx\": \"g++ (GCC) 14.2.1 20250110\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\", \"name\": \"nightly-2026-07-27\", \"toolchain\": \"{top}/rust/sysroot\", \"sha256\": \"0bb1361a68dedb31e7c36a76b224d258d8e87374b8d8f088dfde27b8936c9d38\"}, \"patches\": {\"0001-first.patch\": \"b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\", \"0002-second.patch\": \"44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\"}, \"recipe\": \"40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81\", \"binary\": {\"path\": \"{top}/toolchain/build/bin/genmc\", \"sha256\": \"700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7\"}, \"libllvm\": {\"path\": \"{top}/lib64/libLLVM.so.22.1\", \"sha256\": \"32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb\"}, \"genmc_std\": {\"path\": \"{top}/toolchain/genmc-std\", \"tree\": \"0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\"}}",
+    "evidence": {
+     "directory": true
+    }
+   },
+   "args": [
+    "identity",
+    "--evidence",
+    "",
+    "--toolchain",
+    "{top}/toolchain"
+   ],
+   "env": {
+    "PATH": "{top}/bin:/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8",
+    "STUB_LDD_LIBLLVM": "{top}/lib64/libLLVM.so.22.1"
+   },
+   "evidence": "evidence",
+   "exit": 2,
+   "stdout": "",
+   "stderr": "usage: judge-genmc.py [-h] [--profile PROFILE] [--toolchain TOOLCHAIN]\n                      [--evidence EVIDENCE] [--revision REVISION]\n                      {options,cases,identity,config,judge}\njudge-genmc.py: error: identity needs --evidence\n",
+   "after": {},
+   "differs": "u"
+  },
+  {
+   "name": "usage-no-toolchain",
+   "case": "composed",
+   "defect": "toolchain-fault-left-out",
+   "files": {
+    "verification/genmc/expected.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\"}}\n",
+    "verification/genmc/patches/0001-first.patch": "--- a/one\n+++ b/one\n",
+    "verification/genmc/patches/0002-second.patch": "--- a/two\n+++ b/two\n",
+    "verification/genmc/provision.sh": "#!/usr/bin/env bash\necho provision\n",
+    "toolchain/build/bin/genmc": "genmc\n",
+    "toolchain/genmc-std/src/lib.rs": "pub use std::*;\n",
+    "lib64/libLLVM.so.22.1": "libLLVM 22.1.8-1131\n",
+    "bin/ldd": {
+     "mode": 493,
+     "text": "#!/bin/sh\nprintf '\\tlinux-vdso.so.1 (0x00007fff)\\n\\tlibLLVM.so.22.1 => %s (0x00007f00)\\n' \"$STUB_LDD_LIBLLVM\"\n"
+    },
+    "rust/sysroot/bin/rustc": {
+     "mode": 493,
+     "text": "#!/bin/sh\ncat <<'VV'\nrustc 1.99.0-nightly (dc3f85158 2026-07-26)\nbinary: rustc\ncommit-hash: dc3f85158a955a87a6e4363af1fbe9cf2d063cce\ncommit-date: 2026-07-26\nhost: aarch64-unknown-linux-gnu\nrelease: 1.99.0-nightly\nLLVM version: 22.1.8\nVV\n"
+    },
+    "toolchain/identity.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"clang\": \"clang version 22.1.8\", \"cxx\": \"g++ (GCC) 14.2.1 20250110\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\", \"name\": \"nightly-2026-07-27\", \"toolchain\": \"{top}/rust/sysroot\", \"sha256\": \"0bb1361a68dedb31e7c36a76b224d258d8e87374b8d8f088dfde27b8936c9d38\"}, \"patches\": {\"0001-first.patch\": \"b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\", \"0002-second.patch\": \"44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\"}, \"recipe\": \"40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81\", \"binary\": {\"path\": \"{top}/toolchain/build/bin/genmc\", \"sha256\": \"700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7\"}, \"libllvm\": {\"path\": \"{top}/lib64/libLLVM.so.22.1\", \"sha256\": \"32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb\"}, \"genmc_std\": {\"path\": \"{top}/toolchain/genmc-std\", \"tree\": \"0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\"}}",
+    "evidence": {
+     "directory": true
+    }
+   },
+   "args": [
+    "identity",
+    "--evidence",
+    "{top}/evidence"
+   ],
+   "env": {
+    "PATH": "{top}/bin:/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8",
+    "STUB_LDD_LIBLLVM": "{top}/lib64/libLLVM.so.22.1"
+   },
+   "evidence": "evidence",
+   "exit": 2,
+   "stdout": "",
+   "stderr": "usage: judge-genmc.py [-h] [--profile PROFILE] [--toolchain TOOLCHAIN]\n                      [--evidence EVIDENCE] [--revision REVISION]\n                      {options,cases,identity,config,judge}\njudge-genmc.py: error: identity needs --toolchain\n",
+   "after": {},
+   "differs": "u"
+  },
+  {
+   "name": "usage-empty-toolchain",
+   "case": "composed",
+   "defect": "toolchain-fault-left-out",
+   "files": {
+    "verification/genmc/expected.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\"}}\n",
+    "verification/genmc/patches/0001-first.patch": "--- a/one\n+++ b/one\n",
+    "verification/genmc/patches/0002-second.patch": "--- a/two\n+++ b/two\n",
+    "verification/genmc/provision.sh": "#!/usr/bin/env bash\necho provision\n",
+    "toolchain/build/bin/genmc": "genmc\n",
+    "toolchain/genmc-std/src/lib.rs": "pub use std::*;\n",
+    "lib64/libLLVM.so.22.1": "libLLVM 22.1.8-1131\n",
+    "bin/ldd": {
+     "mode": 493,
+     "text": "#!/bin/sh\nprintf '\\tlinux-vdso.so.1 (0x00007fff)\\n\\tlibLLVM.so.22.1 => %s (0x00007f00)\\n' \"$STUB_LDD_LIBLLVM\"\n"
+    },
+    "rust/sysroot/bin/rustc": {
+     "mode": 493,
+     "text": "#!/bin/sh\ncat <<'VV'\nrustc 1.99.0-nightly (dc3f85158 2026-07-26)\nbinary: rustc\ncommit-hash: dc3f85158a955a87a6e4363af1fbe9cf2d063cce\ncommit-date: 2026-07-26\nhost: aarch64-unknown-linux-gnu\nrelease: 1.99.0-nightly\nLLVM version: 22.1.8\nVV\n"
+    },
+    "toolchain/identity.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"clang\": \"clang version 22.1.8\", \"cxx\": \"g++ (GCC) 14.2.1 20250110\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\", \"name\": \"nightly-2026-07-27\", \"toolchain\": \"{top}/rust/sysroot\", \"sha256\": \"0bb1361a68dedb31e7c36a76b224d258d8e87374b8d8f088dfde27b8936c9d38\"}, \"patches\": {\"0001-first.patch\": \"b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\", \"0002-second.patch\": \"44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\"}, \"recipe\": \"40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81\", \"binary\": {\"path\": \"{top}/toolchain/build/bin/genmc\", \"sha256\": \"700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7\"}, \"libllvm\": {\"path\": \"{top}/lib64/libLLVM.so.22.1\", \"sha256\": \"32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb\"}, \"genmc_std\": {\"path\": \"{top}/toolchain/genmc-std\", \"tree\": \"0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\"}}",
+    "evidence": {
+     "directory": true
+    }
+   },
+   "args": [
+    "identity",
+    "--evidence",
+    "{top}/evidence",
+    "--toolchain",
+    ""
+   ],
+   "env": {
+    "PATH": "{top}/bin:/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8",
+    "STUB_LDD_LIBLLVM": "{top}/lib64/libLLVM.so.22.1"
+   },
+   "evidence": "evidence",
+   "exit": 2,
+   "stdout": "",
+   "stderr": "usage: judge-genmc.py [-h] [--profile PROFILE] [--toolchain TOOLCHAIN]\n                      [--evidence EVIDENCE] [--revision REVISION]\n                      {options,cases,identity,config,judge}\njudge-genmc.py: error: identity needs --toolchain\n",
+   "after": {},
+   "differs": "u"
+  },
+  {
+   "name": "evidence-absent-with-parent",
+   "case": "composed",
+   "defect": "evidence-made-without-parents",
+   "files": {
+    "verification/genmc/expected.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\"}}\n",
+    "verification/genmc/patches/0001-first.patch": "--- a/one\n+++ b/one\n",
+    "verification/genmc/patches/0002-second.patch": "--- a/two\n+++ b/two\n",
+    "verification/genmc/provision.sh": "#!/usr/bin/env bash\necho provision\n",
+    "toolchain/build/bin/genmc": "genmc\n",
+    "toolchain/genmc-std/src/lib.rs": "pub use std::*;\n",
+    "lib64/libLLVM.so.22.1": "libLLVM 22.1.8-1131\n",
+    "bin/ldd": {
+     "mode": 493,
+     "text": "#!/bin/sh\nprintf '\\tlinux-vdso.so.1 (0x00007fff)\\n\\tlibLLVM.so.22.1 => %s (0x00007f00)\\n' \"$STUB_LDD_LIBLLVM\"\n"
+    },
+    "rust/sysroot/bin/rustc": {
+     "mode": 493,
+     "text": "#!/bin/sh\ncat <<'VV'\nrustc 1.99.0-nightly (dc3f85158 2026-07-26)\nbinary: rustc\ncommit-hash: dc3f85158a955a87a6e4363af1fbe9cf2d063cce\ncommit-date: 2026-07-26\nhost: aarch64-unknown-linux-gnu\nrelease: 1.99.0-nightly\nLLVM version: 22.1.8\nVV\n"
+    },
+    "toolchain/identity.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"clang\": \"clang version 22.1.8\", \"cxx\": \"g++ (GCC) 14.2.1 20250110\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\", \"name\": \"nightly-2026-07-27\", \"toolchain\": \"{top}/rust/sysroot\", \"sha256\": \"0bb1361a68dedb31e7c36a76b224d258d8e87374b8d8f088dfde27b8936c9d38\"}, \"patches\": {\"0001-first.patch\": \"b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\", \"0002-second.patch\": \"44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\"}, \"recipe\": \"40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81\", \"binary\": {\"path\": \"{top}/toolchain/build/bin/genmc\", \"sha256\": \"700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7\"}, \"libllvm\": {\"path\": \"{top}/lib64/libLLVM.so.22.1\", \"sha256\": \"32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb\"}, \"genmc_std\": {\"path\": \"{top}/toolchain/genmc-std\", \"tree\": \"0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\"}}"
+   },
+   "args": [
+    "identity",
+    "--toolchain",
+    "{top}/toolchain",
+    "--evidence",
+    "{top}/deep/evidence"
+   ],
+   "env": {
+    "PATH": "{top}/bin:/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8",
+    "STUB_LDD_LIBLLVM": "{top}/lib64/libLLVM.so.22.1"
+   },
+   "evidence": "deep/evidence",
+   "exit": 0,
+   "stdout": "{\"identity\": \"{top}/deep/evidence/identity.json\"}\n",
+   "stderr": "",
+   "after": {
+    "identity.json": "{\n  \"binary\": {\n    \"path\": \"{top}/toolchain/build/bin/genmc\",\n    \"sha256\": \"700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7\"\n  },\n  \"clang\": \"clang version 22.1.8\",\n  \"cxx\": \"g++ (GCC) 14.2.1 20250110\",\n  \"genmc_std\": {\n    \"path\": \"{top}/toolchain/genmc-std\",\n    \"tree\": \"0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\"\n  },\n  \"libllvm\": {\n    \"path\": \"{top}/lib64/libLLVM.so.22.1\",\n    \"sha256\": \"32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb\"\n  },\n  \"llvm\": \"22.1.8\",\n  \"patches\": {\n    \"0001-first.patch\": \"b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\",\n    \"0002-second.patch\": \"44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\"\n  },\n  \"recipe\": \"40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81\",\n  \"rustc\": {\n    \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\",\n    \"llvm\": \"22.1.8\",\n    \"name\": \"nightly-2026-07-27\",\n    \"release\": \"1.99.0-nightly\",\n    \"sha256\": \"0bb1361a68dedb31e7c36a76b224d258d8e87374b8d8f088dfde27b8936c9d38\",\n    \"toolchain\": \"{top}/rust/sysroot\"\n  },\n  \"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\"\n}\n",
+    "pins.txt": "- GenMC 9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7; genmc sha256 700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7; built by g++ (GCC) 14.2.1 20250110\n- recipe sha256 40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81; genmc-std tree 0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\n- patch 0001-first.patch sha256 b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\n- patch 0002-second.patch sha256 44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\n- LLVM 22.1.8; {top}/lib64/libLLVM.so.22.1 sha256 32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb; clang version 22.1.8\n- rustc 1.99.0-nightly dc3f85158a955a87a6e4363af1fbe9cf2d063cce (LLVM 22.1.8)\n"
+   }
+  },
+  {
+   "name": "evidence-files-replaced",
+   "case": "composed",
+   "defect": "write-by-truncation",
+   "files": {
+    "verification/genmc/expected.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\"}}\n",
+    "verification/genmc/patches/0001-first.patch": "--- a/one\n+++ b/one\n",
+    "verification/genmc/patches/0002-second.patch": "--- a/two\n+++ b/two\n",
+    "verification/genmc/provision.sh": "#!/usr/bin/env bash\necho provision\n",
+    "toolchain/build/bin/genmc": "genmc\n",
+    "toolchain/genmc-std/src/lib.rs": "pub use std::*;\n",
+    "lib64/libLLVM.so.22.1": "libLLVM 22.1.8-1131\n",
+    "bin/ldd": {
+     "mode": 493,
+     "text": "#!/bin/sh\nprintf '\\tlinux-vdso.so.1 (0x00007fff)\\n\\tlibLLVM.so.22.1 => %s (0x00007f00)\\n' \"$STUB_LDD_LIBLLVM\"\n"
+    },
+    "rust/sysroot/bin/rustc": {
+     "mode": 493,
+     "text": "#!/bin/sh\ncat <<'VV'\nrustc 1.99.0-nightly (dc3f85158 2026-07-26)\nbinary: rustc\ncommit-hash: dc3f85158a955a87a6e4363af1fbe9cf2d063cce\ncommit-date: 2026-07-26\nhost: aarch64-unknown-linux-gnu\nrelease: 1.99.0-nightly\nLLVM version: 22.1.8\nVV\n"
+    },
+    "toolchain/identity.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"clang\": \"clang version 22.1.8\", \"cxx\": \"g++ (GCC) 14.2.1 20250110\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\", \"name\": \"nightly-2026-07-27\", \"toolchain\": \"{top}/rust/sysroot\", \"sha256\": \"0bb1361a68dedb31e7c36a76b224d258d8e87374b8d8f088dfde27b8936c9d38\"}, \"patches\": {\"0001-first.patch\": \"b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\", \"0002-second.patch\": \"44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\"}, \"recipe\": \"40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81\", \"binary\": {\"path\": \"{top}/toolchain/build/bin/genmc\", \"sha256\": \"700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7\"}, \"libllvm\": {\"path\": \"{top}/lib64/libLLVM.so.22.1\", \"sha256\": \"32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb\"}, \"genmc_std\": {\"path\": \"{top}/toolchain/genmc-std\", \"tree\": \"0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\"}}",
+    "evidence": {
+     "directory": true
+    },
+    "evidence/identity.json": "old\n",
+    "evidence/pins.txt": "old\n"
+   },
+   "args": [
+    "identity",
+    "--toolchain",
+    "{top}/toolchain",
+    "--evidence",
+    "{top}/evidence"
+   ],
+   "env": {
+    "PATH": "{top}/bin:/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8",
+    "STUB_LDD_LIBLLVM": "{top}/lib64/libLLVM.so.22.1"
+   },
+   "evidence": "evidence",
+   "exit": 0,
+   "stdout": "{\"identity\": \"{top}/evidence/identity.json\"}\n",
+   "stderr": "",
+   "after": {
+    "identity.json": "{\n  \"binary\": {\n    \"path\": \"{top}/toolchain/build/bin/genmc\",\n    \"sha256\": \"700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7\"\n  },\n  \"clang\": \"clang version 22.1.8\",\n  \"cxx\": \"g++ (GCC) 14.2.1 20250110\",\n  \"genmc_std\": {\n    \"path\": \"{top}/toolchain/genmc-std\",\n    \"tree\": \"0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\"\n  },\n  \"libllvm\": {\n    \"path\": \"{top}/lib64/libLLVM.so.22.1\",\n    \"sha256\": \"32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb\"\n  },\n  \"llvm\": \"22.1.8\",\n  \"patches\": {\n    \"0001-first.patch\": \"b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\",\n    \"0002-second.patch\": \"44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\"\n  },\n  \"recipe\": \"40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81\",\n  \"rustc\": {\n    \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\",\n    \"llvm\": \"22.1.8\",\n    \"name\": \"nightly-2026-07-27\",\n    \"release\": \"1.99.0-nightly\",\n    \"sha256\": \"0bb1361a68dedb31e7c36a76b224d258d8e87374b8d8f088dfde27b8936c9d38\",\n    \"toolchain\": \"{top}/rust/sysroot\"\n  },\n  \"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\"\n}\n",
+    "pins.txt": "- GenMC 9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7; genmc sha256 700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7; built by g++ (GCC) 14.2.1 20250110\n- recipe sha256 40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81; genmc-std tree 0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\n- patch 0001-first.patch sha256 b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\n- patch 0002-second.patch sha256 44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\n- LLVM 22.1.8; {top}/lib64/libLLVM.so.22.1 sha256 32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb; clang version 22.1.8\n- rustc 1.99.0-nightly dc3f85158a955a87a6e4363af1fbe9cf2d063cce (LLVM 22.1.8)\n"
+   }
+  },
+  {
+   "name": "evidence-link-at-identity",
+   "case": "composed",
+   "defect": "write-by-truncation",
+   "files": {
+    "verification/genmc/expected.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\"}}\n",
+    "verification/genmc/patches/0001-first.patch": "--- a/one\n+++ b/one\n",
+    "verification/genmc/patches/0002-second.patch": "--- a/two\n+++ b/two\n",
+    "verification/genmc/provision.sh": "#!/usr/bin/env bash\necho provision\n",
+    "toolchain/build/bin/genmc": "genmc\n",
+    "toolchain/genmc-std/src/lib.rs": "pub use std::*;\n",
+    "lib64/libLLVM.so.22.1": "libLLVM 22.1.8-1131\n",
+    "bin/ldd": {
+     "mode": 493,
+     "text": "#!/bin/sh\nprintf '\\tlinux-vdso.so.1 (0x00007fff)\\n\\tlibLLVM.so.22.1 => %s (0x00007f00)\\n' \"$STUB_LDD_LIBLLVM\"\n"
+    },
+    "rust/sysroot/bin/rustc": {
+     "mode": 493,
+     "text": "#!/bin/sh\ncat <<'VV'\nrustc 1.99.0-nightly (dc3f85158 2026-07-26)\nbinary: rustc\ncommit-hash: dc3f85158a955a87a6e4363af1fbe9cf2d063cce\ncommit-date: 2026-07-26\nhost: aarch64-unknown-linux-gnu\nrelease: 1.99.0-nightly\nLLVM version: 22.1.8\nVV\n"
+    },
+    "toolchain/identity.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"clang\": \"clang version 22.1.8\", \"cxx\": \"g++ (GCC) 14.2.1 20250110\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\", \"name\": \"nightly-2026-07-27\", \"toolchain\": \"{top}/rust/sysroot\", \"sha256\": \"0bb1361a68dedb31e7c36a76b224d258d8e87374b8d8f088dfde27b8936c9d38\"}, \"patches\": {\"0001-first.patch\": \"b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\", \"0002-second.patch\": \"44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\"}, \"recipe\": \"40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81\", \"binary\": {\"path\": \"{top}/toolchain/build/bin/genmc\", \"sha256\": \"700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7\"}, \"libllvm\": {\"path\": \"{top}/lib64/libLLVM.so.22.1\", \"sha256\": \"32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb\"}, \"genmc_std\": {\"path\": \"{top}/toolchain/genmc-std\", \"tree\": \"0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\"}}",
+    "evidence": {
+     "directory": true
+    },
+    "evidence/kept.txt": "kept\n",
+    "evidence/identity.json": {
+     "link": "kept.txt"
+    }
+   },
+   "args": [
+    "identity",
+    "--toolchain",
+    "{top}/toolchain",
+    "--evidence",
+    "{top}/evidence"
+   ],
+   "env": {
+    "PATH": "{top}/bin:/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8",
+    "STUB_LDD_LIBLLVM": "{top}/lib64/libLLVM.so.22.1"
+   },
+   "evidence": "evidence",
+   "exit": 2,
+   "stdout": "",
+   "stderr": "judge-genmc: --output PosixPath('{top}/evidence/identity.json') names an existing entry that is not a regular file\n",
+   "after": {
+    "identity.json": {
+     "link": "kept.txt"
+    },
+    "kept.txt": "kept\n"
+   },
+   "differs": "p",
+   "entry": {
+    "stderr": "judge-genmc: --output '{top}/evidence/identity.json' names an existing entry that is not a regular file\n"
+   }
+  },
+  {
+   "name": "evidence-link-at-pins",
+   "case": "composed",
+   "defect": "write-by-truncation",
+   "files": {
+    "verification/genmc/expected.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\"}}\n",
+    "verification/genmc/patches/0001-first.patch": "--- a/one\n+++ b/one\n",
+    "verification/genmc/patches/0002-second.patch": "--- a/two\n+++ b/two\n",
+    "verification/genmc/provision.sh": "#!/usr/bin/env bash\necho provision\n",
+    "toolchain/build/bin/genmc": "genmc\n",
+    "toolchain/genmc-std/src/lib.rs": "pub use std::*;\n",
+    "lib64/libLLVM.so.22.1": "libLLVM 22.1.8-1131\n",
+    "bin/ldd": {
+     "mode": 493,
+     "text": "#!/bin/sh\nprintf '\\tlinux-vdso.so.1 (0x00007fff)\\n\\tlibLLVM.so.22.1 => %s (0x00007f00)\\n' \"$STUB_LDD_LIBLLVM\"\n"
+    },
+    "rust/sysroot/bin/rustc": {
+     "mode": 493,
+     "text": "#!/bin/sh\ncat <<'VV'\nrustc 1.99.0-nightly (dc3f85158 2026-07-26)\nbinary: rustc\ncommit-hash: dc3f85158a955a87a6e4363af1fbe9cf2d063cce\ncommit-date: 2026-07-26\nhost: aarch64-unknown-linux-gnu\nrelease: 1.99.0-nightly\nLLVM version: 22.1.8\nVV\n"
+    },
+    "toolchain/identity.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"clang\": \"clang version 22.1.8\", \"cxx\": \"g++ (GCC) 14.2.1 20250110\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\", \"name\": \"nightly-2026-07-27\", \"toolchain\": \"{top}/rust/sysroot\", \"sha256\": \"0bb1361a68dedb31e7c36a76b224d258d8e87374b8d8f088dfde27b8936c9d38\"}, \"patches\": {\"0001-first.patch\": \"b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\", \"0002-second.patch\": \"44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\"}, \"recipe\": \"40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81\", \"binary\": {\"path\": \"{top}/toolchain/build/bin/genmc\", \"sha256\": \"700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7\"}, \"libllvm\": {\"path\": \"{top}/lib64/libLLVM.so.22.1\", \"sha256\": \"32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb\"}, \"genmc_std\": {\"path\": \"{top}/toolchain/genmc-std\", \"tree\": \"0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\"}}",
+    "evidence": {
+     "directory": true
+    },
+    "evidence/kept.txt": "kept\n",
+    "evidence/pins.txt": {
+     "link": "kept.txt"
+    }
+   },
+   "args": [
+    "identity",
+    "--toolchain",
+    "{top}/toolchain",
+    "--evidence",
+    "{top}/evidence"
+   ],
+   "env": {
+    "PATH": "{top}/bin:/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8",
+    "STUB_LDD_LIBLLVM": "{top}/lib64/libLLVM.so.22.1"
+   },
+   "evidence": "evidence",
+   "exit": 2,
+   "stdout": "",
+   "stderr": "judge-genmc: --output PosixPath('{top}/evidence/pins.txt') names an existing entry that is not a regular file\n",
+   "after": {
+    "identity.json": "{\n  \"binary\": {\n    \"path\": \"{top}/toolchain/build/bin/genmc\",\n    \"sha256\": \"700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7\"\n  },\n  \"clang\": \"clang version 22.1.8\",\n  \"cxx\": \"g++ (GCC) 14.2.1 20250110\",\n  \"genmc_std\": {\n    \"path\": \"{top}/toolchain/genmc-std\",\n    \"tree\": \"0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\"\n  },\n  \"libllvm\": {\n    \"path\": \"{top}/lib64/libLLVM.so.22.1\",\n    \"sha256\": \"32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb\"\n  },\n  \"llvm\": \"22.1.8\",\n  \"patches\": {\n    \"0001-first.patch\": \"b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\",\n    \"0002-second.patch\": \"44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\"\n  },\n  \"recipe\": \"40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81\",\n  \"rustc\": {\n    \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\",\n    \"llvm\": \"22.1.8\",\n    \"name\": \"nightly-2026-07-27\",\n    \"release\": \"1.99.0-nightly\",\n    \"sha256\": \"0bb1361a68dedb31e7c36a76b224d258d8e87374b8d8f088dfde27b8936c9d38\",\n    \"toolchain\": \"{top}/rust/sysroot\"\n  },\n  \"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\"\n}\n",
+    "kept.txt": "kept\n",
+    "pins.txt": {
+     "link": "kept.txt"
+    }
+   },
+   "differs": "p",
+   "entry": {
+    "stderr": "judge-genmc: --output '{top}/evidence/pins.txt' names an existing entry that is not a regular file\n"
+   }
+  },
+  {
+   "name": "evidence-a-file",
+   "case": "composed",
+   "defect": "evidence-error-ignored",
+   "files": {
+    "verification/genmc/expected.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\"}}\n",
+    "verification/genmc/patches/0001-first.patch": "--- a/one\n+++ b/one\n",
+    "verification/genmc/patches/0002-second.patch": "--- a/two\n+++ b/two\n",
+    "verification/genmc/provision.sh": "#!/usr/bin/env bash\necho provision\n",
+    "toolchain/build/bin/genmc": "genmc\n",
+    "toolchain/genmc-std/src/lib.rs": "pub use std::*;\n",
+    "lib64/libLLVM.so.22.1": "libLLVM 22.1.8-1131\n",
+    "bin/ldd": {
+     "mode": 493,
+     "text": "#!/bin/sh\nprintf '\\tlinux-vdso.so.1 (0x00007fff)\\n\\tlibLLVM.so.22.1 => %s (0x00007f00)\\n' \"$STUB_LDD_LIBLLVM\"\n"
+    },
+    "rust/sysroot/bin/rustc": {
+     "mode": 493,
+     "text": "#!/bin/sh\ncat <<'VV'\nrustc 1.99.0-nightly (dc3f85158 2026-07-26)\nbinary: rustc\ncommit-hash: dc3f85158a955a87a6e4363af1fbe9cf2d063cce\ncommit-date: 2026-07-26\nhost: aarch64-unknown-linux-gnu\nrelease: 1.99.0-nightly\nLLVM version: 22.1.8\nVV\n"
+    },
+    "toolchain/identity.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"clang\": \"clang version 22.1.8\", \"cxx\": \"g++ (GCC) 14.2.1 20250110\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\", \"name\": \"nightly-2026-07-27\", \"toolchain\": \"{top}/rust/sysroot\", \"sha256\": \"0bb1361a68dedb31e7c36a76b224d258d8e87374b8d8f088dfde27b8936c9d38\"}, \"patches\": {\"0001-first.patch\": \"b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\", \"0002-second.patch\": \"44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\"}, \"recipe\": \"40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81\", \"binary\": {\"path\": \"{top}/toolchain/build/bin/genmc\", \"sha256\": \"700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7\"}, \"libllvm\": {\"path\": \"{top}/lib64/libLLVM.so.22.1\", \"sha256\": \"32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb\"}, \"genmc_std\": {\"path\": \"{top}/toolchain/genmc-std\", \"tree\": \"0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\"}}",
+    "evidence": "a file\n"
+   },
+   "args": [
+    "identity",
+    "--toolchain",
+    "{top}/toolchain",
+    "--evidence",
+    "{top}/evidence"
+   ],
+   "env": {
+    "PATH": "{top}/bin:/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8",
+    "STUB_LDD_LIBLLVM": "{top}/lib64/libLLVM.so.22.1"
+   },
+   "evidence": "evidence",
+   "exit": 2,
+   "stdout": "",
+   "stderr": "judge-genmc: [Errno 17] File exists: '{top}/evidence'\n",
+   "after": "a file\n",
+   "differs": "o",
+   "kept": "judge-genmc: "
+  },
+  {
+   "name": "evidence-a-linked-directory",
+   "case": "composed",
+   "defect": "write-by-truncation",
+   "files": {
+    "verification/genmc/expected.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\"}}\n",
+    "verification/genmc/patches/0001-first.patch": "--- a/one\n+++ b/one\n",
+    "verification/genmc/patches/0002-second.patch": "--- a/two\n+++ b/two\n",
+    "verification/genmc/provision.sh": "#!/usr/bin/env bash\necho provision\n",
+    "toolchain/build/bin/genmc": "genmc\n",
+    "toolchain/genmc-std/src/lib.rs": "pub use std::*;\n",
+    "lib64/libLLVM.so.22.1": "libLLVM 22.1.8-1131\n",
+    "bin/ldd": {
+     "mode": 493,
+     "text": "#!/bin/sh\nprintf '\\tlinux-vdso.so.1 (0x00007fff)\\n\\tlibLLVM.so.22.1 => %s (0x00007f00)\\n' \"$STUB_LDD_LIBLLVM\"\n"
+    },
+    "rust/sysroot/bin/rustc": {
+     "mode": 493,
+     "text": "#!/bin/sh\ncat <<'VV'\nrustc 1.99.0-nightly (dc3f85158 2026-07-26)\nbinary: rustc\ncommit-hash: dc3f85158a955a87a6e4363af1fbe9cf2d063cce\ncommit-date: 2026-07-26\nhost: aarch64-unknown-linux-gnu\nrelease: 1.99.0-nightly\nLLVM version: 22.1.8\nVV\n"
+    },
+    "toolchain/identity.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"clang\": \"clang version 22.1.8\", \"cxx\": \"g++ (GCC) 14.2.1 20250110\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\", \"name\": \"nightly-2026-07-27\", \"toolchain\": \"{top}/rust/sysroot\", \"sha256\": \"0bb1361a68dedb31e7c36a76b224d258d8e87374b8d8f088dfde27b8936c9d38\"}, \"patches\": {\"0001-first.patch\": \"b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\", \"0002-second.patch\": \"44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\"}, \"recipe\": \"40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81\", \"binary\": {\"path\": \"{top}/toolchain/build/bin/genmc\", \"sha256\": \"700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7\"}, \"libllvm\": {\"path\": \"{top}/lib64/libLLVM.so.22.1\", \"sha256\": \"32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb\"}, \"genmc_std\": {\"path\": \"{top}/toolchain/genmc-std\", \"tree\": \"0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\"}}",
+    "real": {
+     "directory": true
+    },
+    "evidence": {
+     "link": "{top}/real"
+    }
+   },
+   "args": [
+    "identity",
+    "--toolchain",
+    "{top}/toolchain",
+    "--evidence",
+    "{top}/evidence"
+   ],
+   "env": {
+    "PATH": "{top}/bin:/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8",
+    "STUB_LDD_LIBLLVM": "{top}/lib64/libLLVM.so.22.1"
+   },
+   "evidence": "evidence",
+   "exit": 2,
+   "stdout": "",
+   "stderr": "judge-genmc: --output PosixPath('{top}/evidence/identity.json') lies in '{top}/evidence', a symbolic link\n",
+   "after": {},
+   "differs": "p",
+   "entry": {
+    "stderr": "judge-genmc: --output '{top}/evidence/identity.json' lies in '{top}/evidence', a symbolic link\n"
+   }
+  },
+  {
+   "name": "evidence-a-dotdot-step",
+   "case": "composed",
+   "defect": "write-by-truncation",
+   "files": {
+    "verification/genmc/expected.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\"}}\n",
+    "verification/genmc/patches/0001-first.patch": "--- a/one\n+++ b/one\n",
+    "verification/genmc/patches/0002-second.patch": "--- a/two\n+++ b/two\n",
+    "verification/genmc/provision.sh": "#!/usr/bin/env bash\necho provision\n",
+    "toolchain/build/bin/genmc": "genmc\n",
+    "toolchain/genmc-std/src/lib.rs": "pub use std::*;\n",
+    "lib64/libLLVM.so.22.1": "libLLVM 22.1.8-1131\n",
+    "bin/ldd": {
+     "mode": 493,
+     "text": "#!/bin/sh\nprintf '\\tlinux-vdso.so.1 (0x00007fff)\\n\\tlibLLVM.so.22.1 => %s (0x00007f00)\\n' \"$STUB_LDD_LIBLLVM\"\n"
+    },
+    "rust/sysroot/bin/rustc": {
+     "mode": 493,
+     "text": "#!/bin/sh\ncat <<'VV'\nrustc 1.99.0-nightly (dc3f85158 2026-07-26)\nbinary: rustc\ncommit-hash: dc3f85158a955a87a6e4363af1fbe9cf2d063cce\ncommit-date: 2026-07-26\nhost: aarch64-unknown-linux-gnu\nrelease: 1.99.0-nightly\nLLVM version: 22.1.8\nVV\n"
+    },
+    "toolchain/identity.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"clang\": \"clang version 22.1.8\", \"cxx\": \"g++ (GCC) 14.2.1 20250110\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\", \"name\": \"nightly-2026-07-27\", \"toolchain\": \"{top}/rust/sysroot\", \"sha256\": \"0bb1361a68dedb31e7c36a76b224d258d8e87374b8d8f088dfde27b8936c9d38\"}, \"patches\": {\"0001-first.patch\": \"b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\", \"0002-second.patch\": \"44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\"}, \"recipe\": \"40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81\", \"binary\": {\"path\": \"{top}/toolchain/build/bin/genmc\", \"sha256\": \"700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7\"}, \"libllvm\": {\"path\": \"{top}/lib64/libLLVM.so.22.1\", \"sha256\": \"32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb\"}, \"genmc_std\": {\"path\": \"{top}/toolchain/genmc-std\", \"tree\": \"0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\"}}"
+   },
+   "args": [
+    "identity",
+    "--toolchain",
+    "{top}/toolchain",
+    "--evidence",
+    "{top}/up/../evidence"
+   ],
+   "env": {
+    "PATH": "{top}/bin:/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8",
+    "STUB_LDD_LIBLLVM": "{top}/lib64/libLLVM.so.22.1"
+   },
+   "evidence": "evidence",
+   "exit": 2,
+   "stdout": "",
+   "stderr": "judge-genmc: --output PosixPath('{top}/up/../evidence/identity.json') holds a `..` step; name the path without one\n",
+   "after": {},
+   "differs": "p",
+   "entry": {
+    "stderr": "judge-genmc: --output '{top}/up/../evidence/identity.json' holds a `..` step; name the path without one\n"
+   }
+  },
+  {
+   "name": "provisioned-absent",
+   "case": "composed",
+   "defect": "unreadable-record-empty",
+   "files": {
+    "verification/genmc/expected.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\"}}\n",
+    "verification/genmc/patches/0001-first.patch": "--- a/one\n+++ b/one\n",
+    "verification/genmc/patches/0002-second.patch": "--- a/two\n+++ b/two\n",
+    "verification/genmc/provision.sh": "#!/usr/bin/env bash\necho provision\n",
+    "toolchain/build/bin/genmc": "genmc\n",
+    "toolchain/genmc-std/src/lib.rs": "pub use std::*;\n",
+    "lib64/libLLVM.so.22.1": "libLLVM 22.1.8-1131\n",
+    "bin/ldd": {
+     "mode": 493,
+     "text": "#!/bin/sh\nprintf '\\tlinux-vdso.so.1 (0x00007fff)\\n\\tlibLLVM.so.22.1 => %s (0x00007f00)\\n' \"$STUB_LDD_LIBLLVM\"\n"
+    },
+    "rust/sysroot/bin/rustc": {
+     "mode": 493,
+     "text": "#!/bin/sh\ncat <<'VV'\nrustc 1.99.0-nightly (dc3f85158 2026-07-26)\nbinary: rustc\ncommit-hash: dc3f85158a955a87a6e4363af1fbe9cf2d063cce\ncommit-date: 2026-07-26\nhost: aarch64-unknown-linux-gnu\nrelease: 1.99.0-nightly\nLLVM version: 22.1.8\nVV\n"
+    },
+    "evidence": {
+     "directory": true
+    }
+   },
+   "args": [
+    "identity",
+    "--toolchain",
+    "{top}/toolchain",
+    "--evidence",
+    "{top}/evidence"
+   ],
+   "env": {
+    "PATH": "{top}/bin:/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8",
+    "STUB_LDD_LIBLLVM": "{top}/lib64/libLLVM.so.22.1"
+   },
+   "evidence": "evidence",
+   "exit": 2,
+   "stdout": "",
+   "stderr": "judge-genmc: unreadable {top}/toolchain/identity.json: [Errno 2] No such file or directory: '{top}/toolchain/identity.json'\n",
+   "after": {},
+   "differs": "w",
+   "kept": "judge-genmc: unreadable {top}/toolchain/identity.json: "
+  },
+  {
+   "name": "provisioned-no-json",
+   "case": "composed",
+   "defect": "unreadable-record-empty",
+   "files": {
+    "verification/genmc/expected.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\"}}\n",
+    "verification/genmc/patches/0001-first.patch": "--- a/one\n+++ b/one\n",
+    "verification/genmc/patches/0002-second.patch": "--- a/two\n+++ b/two\n",
+    "verification/genmc/provision.sh": "#!/usr/bin/env bash\necho provision\n",
+    "toolchain/build/bin/genmc": "genmc\n",
+    "toolchain/genmc-std/src/lib.rs": "pub use std::*;\n",
+    "lib64/libLLVM.so.22.1": "libLLVM 22.1.8-1131\n",
+    "bin/ldd": {
+     "mode": 493,
+     "text": "#!/bin/sh\nprintf '\\tlinux-vdso.so.1 (0x00007fff)\\n\\tlibLLVM.so.22.1 => %s (0x00007f00)\\n' \"$STUB_LDD_LIBLLVM\"\n"
+    },
+    "rust/sysroot/bin/rustc": {
+     "mode": 493,
+     "text": "#!/bin/sh\ncat <<'VV'\nrustc 1.99.0-nightly (dc3f85158 2026-07-26)\nbinary: rustc\ncommit-hash: dc3f85158a955a87a6e4363af1fbe9cf2d063cce\ncommit-date: 2026-07-26\nhost: aarch64-unknown-linux-gnu\nrelease: 1.99.0-nightly\nLLVM version: 22.1.8\nVV\n"
+    },
+    "toolchain/identity.json": "not json\n",
+    "evidence": {
+     "directory": true
+    }
+   },
+   "args": [
+    "identity",
+    "--toolchain",
+    "{top}/toolchain",
+    "--evidence",
+    "{top}/evidence"
+   ],
+   "env": {
+    "PATH": "{top}/bin:/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8",
+    "STUB_LDD_LIBLLVM": "{top}/lib64/libLLVM.so.22.1"
+   },
+   "evidence": "evidence",
+   "exit": 2,
+   "stdout": "",
+   "stderr": "judge-genmc: unreadable {top}/toolchain/identity.json: Expecting value: line 1 column 1 (char 0)\n",
+   "after": {},
+   "differs": "w",
+   "kept": "judge-genmc: unreadable {top}/toolchain/identity.json: "
+  },
+  {
+   "name": "provisioned-no-object",
+   "case": "composed",
+   "defect": "unreadable-record-empty",
+   "files": {
+    "verification/genmc/expected.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\"}}\n",
+    "verification/genmc/patches/0001-first.patch": "--- a/one\n+++ b/one\n",
+    "verification/genmc/patches/0002-second.patch": "--- a/two\n+++ b/two\n",
+    "verification/genmc/provision.sh": "#!/usr/bin/env bash\necho provision\n",
+    "toolchain/build/bin/genmc": "genmc\n",
+    "toolchain/genmc-std/src/lib.rs": "pub use std::*;\n",
+    "lib64/libLLVM.so.22.1": "libLLVM 22.1.8-1131\n",
+    "bin/ldd": {
+     "mode": 493,
+     "text": "#!/bin/sh\nprintf '\\tlinux-vdso.so.1 (0x00007fff)\\n\\tlibLLVM.so.22.1 => %s (0x00007f00)\\n' \"$STUB_LDD_LIBLLVM\"\n"
+    },
+    "rust/sysroot/bin/rustc": {
+     "mode": 493,
+     "text": "#!/bin/sh\ncat <<'VV'\nrustc 1.99.0-nightly (dc3f85158 2026-07-26)\nbinary: rustc\ncommit-hash: dc3f85158a955a87a6e4363af1fbe9cf2d063cce\ncommit-date: 2026-07-26\nhost: aarch64-unknown-linux-gnu\nrelease: 1.99.0-nightly\nLLVM version: 22.1.8\nVV\n"
+    },
+    "toolchain/identity.json": "[1]\n",
+    "evidence": {
+     "directory": true
+    }
+   },
+   "args": [
+    "identity",
+    "--toolchain",
+    "{top}/toolchain",
+    "--evidence",
+    "{top}/evidence"
+   ],
+   "env": {
+    "PATH": "{top}/bin:/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8",
+    "STUB_LDD_LIBLLVM": "{top}/lib64/libLLVM.so.22.1"
+   },
+   "evidence": "evidence",
+   "exit": 1,
+   "stdout": "",
+   "stderr": "Traceback (most recent call last):\n  File \"{top}/scripts/judge-genmc.py\", line 950, in <module>\n    sys.exit(main())\n  File \"{top}/scripts/judge-genmc.py\", line 939, in main\n    return identity(args)\n  File \"{top}/scripts/judge-genmc.py\", line 243, in identity\n    check_identity(expected, record, toolchain=args.toolchain)\n  File \"{top}/scripts/judge-genmc.py\", line 192, in check_identity\n    if record.get(\"upstream\") != expected[\"upstream\"]:\nAttributeError: 'list' object has no attribute 'get'\n",
+   "after": {},
+   "differs": "t"
+  },
+  {
+   "name": "provisioned-unreadable",
+   "case": "composed",
+   "defect": "unreadable-record-empty",
+   "files": {
+    "verification/genmc/expected.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\"}}\n",
+    "verification/genmc/patches/0001-first.patch": "--- a/one\n+++ b/one\n",
+    "verification/genmc/patches/0002-second.patch": "--- a/two\n+++ b/two\n",
+    "verification/genmc/provision.sh": "#!/usr/bin/env bash\necho provision\n",
+    "toolchain/build/bin/genmc": "genmc\n",
+    "toolchain/genmc-std/src/lib.rs": "pub use std::*;\n",
+    "lib64/libLLVM.so.22.1": "libLLVM 22.1.8-1131\n",
+    "bin/ldd": {
+     "mode": 493,
+     "text": "#!/bin/sh\nprintf '\\tlinux-vdso.so.1 (0x00007fff)\\n\\tlibLLVM.so.22.1 => %s (0x00007f00)\\n' \"$STUB_LDD_LIBLLVM\"\n"
+    },
+    "rust/sysroot/bin/rustc": {
+     "mode": 493,
+     "text": "#!/bin/sh\ncat <<'VV'\nrustc 1.99.0-nightly (dc3f85158 2026-07-26)\nbinary: rustc\ncommit-hash: dc3f85158a955a87a6e4363af1fbe9cf2d063cce\ncommit-date: 2026-07-26\nhost: aarch64-unknown-linux-gnu\nrelease: 1.99.0-nightly\nLLVM version: 22.1.8\nVV\n"
+    },
+    "toolchain/identity.json": {
+     "mode": 0,
+     "text": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"clang\": \"clang version 22.1.8\", \"cxx\": \"g++ (GCC) 14.2.1 20250110\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\", \"name\": \"nightly-2026-07-27\", \"toolchain\": \"{top}/rust/sysroot\", \"sha256\": \"0bb1361a68dedb31e7c36a76b224d258d8e87374b8d8f088dfde27b8936c9d38\"}, \"patches\": {\"0001-first.patch\": \"b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\", \"0002-second.patch\": \"44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\"}, \"recipe\": \"40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81\", \"binary\": {\"path\": \"{top}/toolchain/build/bin/genmc\", \"sha256\": \"700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7\"}, \"libllvm\": {\"path\": \"{top}/lib64/libLLVM.so.22.1\", \"sha256\": \"32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb\"}, \"genmc_std\": {\"path\": \"{top}/toolchain/genmc-std\", \"tree\": \"0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\"}}"
+    },
+    "evidence": {
+     "directory": true
+    }
+   },
+   "args": [
+    "identity",
+    "--toolchain",
+    "{top}/toolchain",
+    "--evidence",
+    "{top}/evidence"
+   ],
+   "env": {
+    "PATH": "{top}/bin:/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8",
+    "STUB_LDD_LIBLLVM": "{top}/lib64/libLLVM.so.22.1"
+   },
+   "evidence": "evidence",
+   "exit": 2,
+   "stdout": "",
+   "stderr": "judge-genmc: unreadable {top}/toolchain/identity.json: [Errno 13] Permission denied: '{top}/toolchain/identity.json'\n",
+   "after": {},
+   "differs": "w",
+   "kept": "judge-genmc: unreadable {top}/toolchain/identity.json: "
+  },
+  {
+   "name": "declaration-absent",
+   "case": "composed",
+   "defect": "declaration-from-toolchain",
+   "files": {
+    "verification/genmc/patches/0001-first.patch": "--- a/one\n+++ b/one\n",
+    "verification/genmc/patches/0002-second.patch": "--- a/two\n+++ b/two\n",
+    "verification/genmc/provision.sh": "#!/usr/bin/env bash\necho provision\n",
+    "toolchain/build/bin/genmc": "genmc\n",
+    "toolchain/genmc-std/src/lib.rs": "pub use std::*;\n",
+    "lib64/libLLVM.so.22.1": "libLLVM 22.1.8-1131\n",
+    "bin/ldd": {
+     "mode": 493,
+     "text": "#!/bin/sh\nprintf '\\tlinux-vdso.so.1 (0x00007fff)\\n\\tlibLLVM.so.22.1 => %s (0x00007f00)\\n' \"$STUB_LDD_LIBLLVM\"\n"
+    },
+    "rust/sysroot/bin/rustc": {
+     "mode": 493,
+     "text": "#!/bin/sh\ncat <<'VV'\nrustc 1.99.0-nightly (dc3f85158 2026-07-26)\nbinary: rustc\ncommit-hash: dc3f85158a955a87a6e4363af1fbe9cf2d063cce\ncommit-date: 2026-07-26\nhost: aarch64-unknown-linux-gnu\nrelease: 1.99.0-nightly\nLLVM version: 22.1.8\nVV\n"
+    },
+    "toolchain/identity.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"clang\": \"clang version 22.1.8\", \"cxx\": \"g++ (GCC) 14.2.1 20250110\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\", \"name\": \"nightly-2026-07-27\", \"toolchain\": \"{top}/rust/sysroot\", \"sha256\": \"0bb1361a68dedb31e7c36a76b224d258d8e87374b8d8f088dfde27b8936c9d38\"}, \"patches\": {\"0001-first.patch\": \"b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\", \"0002-second.patch\": \"44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\"}, \"recipe\": \"40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81\", \"binary\": {\"path\": \"{top}/toolchain/build/bin/genmc\", \"sha256\": \"700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7\"}, \"libllvm\": {\"path\": \"{top}/lib64/libLLVM.so.22.1\", \"sha256\": \"32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb\"}, \"genmc_std\": {\"path\": \"{top}/toolchain/genmc-std\", \"tree\": \"0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\"}}",
+    "evidence": {
+     "directory": true
+    }
+   },
+   "args": [
+    "identity",
+    "--toolchain",
+    "{top}/toolchain",
+    "--evidence",
+    "{top}/evidence"
+   ],
+   "env": {
+    "PATH": "{top}/bin:/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8",
+    "STUB_LDD_LIBLLVM": "{top}/lib64/libLLVM.so.22.1"
+   },
+   "evidence": "evidence",
+   "exit": 2,
+   "stdout": "",
+   "stderr": "judge-genmc: unreadable {top}/verification/genmc/expected.json: [Errno 2] No such file or directory: '{top}/verification/genmc/expected.json'\n",
+   "after": {},
+   "differs": "w",
+   "kept": "judge-genmc: unreadable {top}/verification/genmc/expected.json: "
+  },
+  {
+   "name": "std-a-target-file",
+   "case": "composed",
+   "defect": "tree-without-target-rule",
+   "files": {
+    "verification/genmc/expected.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\"}}\n",
+    "verification/genmc/patches/0001-first.patch": "--- a/one\n+++ b/one\n",
+    "verification/genmc/patches/0002-second.patch": "--- a/two\n+++ b/two\n",
+    "verification/genmc/provision.sh": "#!/usr/bin/env bash\necho provision\n",
+    "toolchain/build/bin/genmc": "genmc\n",
+    "toolchain/genmc-std/src/lib.rs": "pub use std::*;\n",
+    "lib64/libLLVM.so.22.1": "libLLVM 22.1.8-1131\n",
+    "bin/ldd": {
+     "mode": 493,
+     "text": "#!/bin/sh\nprintf '\\tlinux-vdso.so.1 (0x00007fff)\\n\\tlibLLVM.so.22.1 => %s (0x00007f00)\\n' \"$STUB_LDD_LIBLLVM\"\n"
+    },
+    "rust/sysroot/bin/rustc": {
+     "mode": 493,
+     "text": "#!/bin/sh\ncat <<'VV'\nrustc 1.99.0-nightly (dc3f85158 2026-07-26)\nbinary: rustc\ncommit-hash: dc3f85158a955a87a6e4363af1fbe9cf2d063cce\ncommit-date: 2026-07-26\nhost: aarch64-unknown-linux-gnu\nrelease: 1.99.0-nightly\nLLVM version: 22.1.8\nVV\n"
+    },
+    "toolchain/genmc-std/target/debug/out.rs": "built\n",
+    "toolchain/identity.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"clang\": \"clang version 22.1.8\", \"cxx\": \"g++ (GCC) 14.2.1 20250110\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\", \"name\": \"nightly-2026-07-27\", \"toolchain\": \"{top}/rust/sysroot\", \"sha256\": \"0bb1361a68dedb31e7c36a76b224d258d8e87374b8d8f088dfde27b8936c9d38\"}, \"patches\": {\"0001-first.patch\": \"b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\", \"0002-second.patch\": \"44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\"}, \"recipe\": \"40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81\", \"binary\": {\"path\": \"{top}/toolchain/build/bin/genmc\", \"sha256\": \"700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7\"}, \"libllvm\": {\"path\": \"{top}/lib64/libLLVM.so.22.1\", \"sha256\": \"32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb\"}, \"genmc_std\": {\"path\": \"{top}/toolchain/genmc-std\", \"tree\": \"0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\"}}",
+    "evidence": {
+     "directory": true
+    }
+   },
+   "args": [
+    "identity",
+    "--toolchain",
+    "{top}/toolchain",
+    "--evidence",
+    "{top}/evidence"
+   ],
+   "env": {
+    "PATH": "{top}/bin:/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8",
+    "STUB_LDD_LIBLLVM": "{top}/lib64/libLLVM.so.22.1"
+   },
+   "evidence": "evidence",
+   "exit": 0,
+   "stdout": "{\"identity\": \"{top}/evidence/identity.json\"}\n",
+   "stderr": "",
+   "after": {
+    "identity.json": "{\n  \"binary\": {\n    \"path\": \"{top}/toolchain/build/bin/genmc\",\n    \"sha256\": \"700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7\"\n  },\n  \"clang\": \"clang version 22.1.8\",\n  \"cxx\": \"g++ (GCC) 14.2.1 20250110\",\n  \"genmc_std\": {\n    \"path\": \"{top}/toolchain/genmc-std\",\n    \"tree\": \"0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\"\n  },\n  \"libllvm\": {\n    \"path\": \"{top}/lib64/libLLVM.so.22.1\",\n    \"sha256\": \"32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb\"\n  },\n  \"llvm\": \"22.1.8\",\n  \"patches\": {\n    \"0001-first.patch\": \"b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\",\n    \"0002-second.patch\": \"44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\"\n  },\n  \"recipe\": \"40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81\",\n  \"rustc\": {\n    \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\",\n    \"llvm\": \"22.1.8\",\n    \"name\": \"nightly-2026-07-27\",\n    \"release\": \"1.99.0-nightly\",\n    \"sha256\": \"0bb1361a68dedb31e7c36a76b224d258d8e87374b8d8f088dfde27b8936c9d38\",\n    \"toolchain\": \"{top}/rust/sysroot\"\n  },\n  \"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\"\n}\n",
+    "pins.txt": "- GenMC 9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7; genmc sha256 700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7; built by g++ (GCC) 14.2.1 20250110\n- recipe sha256 40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81; genmc-std tree 0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\n- patch 0001-first.patch sha256 b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\n- patch 0002-second.patch sha256 44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\n- LLVM 22.1.8; {top}/lib64/libLLVM.so.22.1 sha256 32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb; clang version 22.1.8\n- rustc 1.99.0-nightly dc3f85158a955a87a6e4363af1fbe9cf2d063cce (LLVM 22.1.8)\n"
+   }
+  },
+  {
+   "name": "std-a-linked-directory",
+   "case": "composed",
+   "defect": "tree-entering-links",
+   "files": {
+    "verification/genmc/expected.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\"}}\n",
+    "verification/genmc/patches/0001-first.patch": "--- a/one\n+++ b/one\n",
+    "verification/genmc/patches/0002-second.patch": "--- a/two\n+++ b/two\n",
+    "verification/genmc/provision.sh": "#!/usr/bin/env bash\necho provision\n",
+    "toolchain/build/bin/genmc": "genmc\n",
+    "toolchain/genmc-std/src/lib.rs": "pub use std::*;\n",
+    "lib64/libLLVM.so.22.1": "libLLVM 22.1.8-1131\n",
+    "bin/ldd": {
+     "mode": 493,
+     "text": "#!/bin/sh\nprintf '\\tlinux-vdso.so.1 (0x00007fff)\\n\\tlibLLVM.so.22.1 => %s (0x00007f00)\\n' \"$STUB_LDD_LIBLLVM\"\n"
+    },
+    "rust/sysroot/bin/rustc": {
+     "mode": 493,
+     "text": "#!/bin/sh\ncat <<'VV'\nrustc 1.99.0-nightly (dc3f85158 2026-07-26)\nbinary: rustc\ncommit-hash: dc3f85158a955a87a6e4363af1fbe9cf2d063cce\ncommit-date: 2026-07-26\nhost: aarch64-unknown-linux-gnu\nrelease: 1.99.0-nightly\nLLVM version: 22.1.8\nVV\n"
+    },
+    "outside/a.rs": "outside\n",
+    "toolchain/genmc-std/linked": {
+     "link": "{top}/outside"
+    },
+    "toolchain/genmc-std/src/alias.rs": {
+     "link": "lib.rs"
+    },
+    "toolchain/identity.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"clang\": \"clang version 22.1.8\", \"cxx\": \"g++ (GCC) 14.2.1 20250110\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\", \"name\": \"nightly-2026-07-27\", \"toolchain\": \"{top}/rust/sysroot\", \"sha256\": \"0bb1361a68dedb31e7c36a76b224d258d8e87374b8d8f088dfde27b8936c9d38\"}, \"patches\": {\"0001-first.patch\": \"b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\", \"0002-second.patch\": \"44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\"}, \"recipe\": \"40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81\", \"binary\": {\"path\": \"{top}/toolchain/build/bin/genmc\", \"sha256\": \"700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7\"}, \"libllvm\": {\"path\": \"{top}/lib64/libLLVM.so.22.1\", \"sha256\": \"32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb\"}, \"genmc_std\": {\"path\": \"{top}/toolchain/genmc-std\", \"tree\": \"d2bc34461b810d3cd62f6852a5979bf50f7b8003e1f579b742979e9faa8a3c6b\"}}",
+    "evidence": {
+     "directory": true
+    }
+   },
+   "args": [
+    "identity",
+    "--toolchain",
+    "{top}/toolchain",
+    "--evidence",
+    "{top}/evidence"
+   ],
+   "env": {
+    "PATH": "{top}/bin:/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8",
+    "STUB_LDD_LIBLLVM": "{top}/lib64/libLLVM.so.22.1"
+   },
+   "evidence": "evidence",
+   "exit": 0,
+   "stdout": "{\"identity\": \"{top}/evidence/identity.json\"}\n",
+   "stderr": "",
+   "after": {
+    "identity.json": "{\n  \"binary\": {\n    \"path\": \"{top}/toolchain/build/bin/genmc\",\n    \"sha256\": \"700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7\"\n  },\n  \"clang\": \"clang version 22.1.8\",\n  \"cxx\": \"g++ (GCC) 14.2.1 20250110\",\n  \"genmc_std\": {\n    \"path\": \"{top}/toolchain/genmc-std\",\n    \"tree\": \"d2bc34461b810d3cd62f6852a5979bf50f7b8003e1f579b742979e9faa8a3c6b\"\n  },\n  \"libllvm\": {\n    \"path\": \"{top}/lib64/libLLVM.so.22.1\",\n    \"sha256\": \"32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb\"\n  },\n  \"llvm\": \"22.1.8\",\n  \"patches\": {\n    \"0001-first.patch\": \"b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\",\n    \"0002-second.patch\": \"44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\"\n  },\n  \"recipe\": \"40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81\",\n  \"rustc\": {\n    \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\",\n    \"llvm\": \"22.1.8\",\n    \"name\": \"nightly-2026-07-27\",\n    \"release\": \"1.99.0-nightly\",\n    \"sha256\": \"0bb1361a68dedb31e7c36a76b224d258d8e87374b8d8f088dfde27b8936c9d38\",\n    \"toolchain\": \"{top}/rust/sysroot\"\n  },\n  \"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\"\n}\n",
+    "pins.txt": "- GenMC 9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7; genmc sha256 700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7; built by g++ (GCC) 14.2.1 20250110\n- recipe sha256 40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81; genmc-std tree d2bc34461b810d3cd62f6852a5979bf50f7b8003e1f579b742979e9faa8a3c6b\n- patch 0001-first.patch sha256 b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\n- patch 0002-second.patch sha256 44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\n- LLVM 22.1.8; {top}/lib64/libLLVM.so.22.1 sha256 32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb; clang version 22.1.8\n- rustc 1.99.0-nightly dc3f85158a955a87a6e4363af1fbe9cf2d063cce (LLVM 22.1.8)\n"
+   }
+  },
+  {
+   "name": "std-component-order",
+   "case": "composed",
+   "defect": "tree-sorted-as-text",
+   "files": {
+    "verification/genmc/expected.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\"}}\n",
+    "verification/genmc/patches/0001-first.patch": "--- a/one\n+++ b/one\n",
+    "verification/genmc/patches/0002-second.patch": "--- a/two\n+++ b/two\n",
+    "verification/genmc/provision.sh": "#!/usr/bin/env bash\necho provision\n",
+    "toolchain/build/bin/genmc": "genmc\n",
+    "toolchain/genmc-std/src/lib.rs": "pub use std::*;\n",
+    "lib64/libLLVM.so.22.1": "libLLVM 22.1.8-1131\n",
+    "bin/ldd": {
+     "mode": 493,
+     "text": "#!/bin/sh\nprintf '\\tlinux-vdso.so.1 (0x00007fff)\\n\\tlibLLVM.so.22.1 => %s (0x00007f00)\\n' \"$STUB_LDD_LIBLLVM\"\n"
+    },
+    "rust/sysroot/bin/rustc": {
+     "mode": 493,
+     "text": "#!/bin/sh\ncat <<'VV'\nrustc 1.99.0-nightly (dc3f85158 2026-07-26)\nbinary: rustc\ncommit-hash: dc3f85158a955a87a6e4363af1fbe9cf2d063cce\ncommit-date: 2026-07-26\nhost: aarch64-unknown-linux-gnu\nrelease: 1.99.0-nightly\nLLVM version: 22.1.8\nVV\n"
+    },
+    "toolchain/genmc-std/a.b": "dotted\n",
+    "toolchain/genmc-std/a/b": "nested\n",
+    "toolchain/identity.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"clang\": \"clang version 22.1.8\", \"cxx\": \"g++ (GCC) 14.2.1 20250110\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\", \"name\": \"nightly-2026-07-27\", \"toolchain\": \"{top}/rust/sysroot\", \"sha256\": \"0bb1361a68dedb31e7c36a76b224d258d8e87374b8d8f088dfde27b8936c9d38\"}, \"patches\": {\"0001-first.patch\": \"b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\", \"0002-second.patch\": \"44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\"}, \"recipe\": \"40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81\", \"binary\": {\"path\": \"{top}/toolchain/build/bin/genmc\", \"sha256\": \"700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7\"}, \"libllvm\": {\"path\": \"{top}/lib64/libLLVM.so.22.1\", \"sha256\": \"32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb\"}, \"genmc_std\": {\"path\": \"{top}/toolchain/genmc-std\", \"tree\": \"d2ce9192163fe109179b82b63514ddd77da9f095acd79afcab7304cee698f63a\"}}",
+    "evidence": {
+     "directory": true
+    }
+   },
+   "args": [
+    "identity",
+    "--toolchain",
+    "{top}/toolchain",
+    "--evidence",
+    "{top}/evidence"
+   ],
+   "env": {
+    "PATH": "{top}/bin:/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8",
+    "STUB_LDD_LIBLLVM": "{top}/lib64/libLLVM.so.22.1"
+   },
+   "evidence": "evidence",
+   "exit": 0,
+   "stdout": "{\"identity\": \"{top}/evidence/identity.json\"}\n",
+   "stderr": "",
+   "after": {
+    "identity.json": "{\n  \"binary\": {\n    \"path\": \"{top}/toolchain/build/bin/genmc\",\n    \"sha256\": \"700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7\"\n  },\n  \"clang\": \"clang version 22.1.8\",\n  \"cxx\": \"g++ (GCC) 14.2.1 20250110\",\n  \"genmc_std\": {\n    \"path\": \"{top}/toolchain/genmc-std\",\n    \"tree\": \"d2ce9192163fe109179b82b63514ddd77da9f095acd79afcab7304cee698f63a\"\n  },\n  \"libllvm\": {\n    \"path\": \"{top}/lib64/libLLVM.so.22.1\",\n    \"sha256\": \"32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb\"\n  },\n  \"llvm\": \"22.1.8\",\n  \"patches\": {\n    \"0001-first.patch\": \"b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\",\n    \"0002-second.patch\": \"44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\"\n  },\n  \"recipe\": \"40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81\",\n  \"rustc\": {\n    \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\",\n    \"llvm\": \"22.1.8\",\n    \"name\": \"nightly-2026-07-27\",\n    \"release\": \"1.99.0-nightly\",\n    \"sha256\": \"0bb1361a68dedb31e7c36a76b224d258d8e87374b8d8f088dfde27b8936c9d38\",\n    \"toolchain\": \"{top}/rust/sysroot\"\n  },\n  \"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\"\n}\n",
+    "pins.txt": "- GenMC 9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7; genmc sha256 700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7; built by g++ (GCC) 14.2.1 20250110\n- recipe sha256 40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81; genmc-std tree d2ce9192163fe109179b82b63514ddd77da9f095acd79afcab7304cee698f63a\n- patch 0001-first.patch sha256 b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\n- patch 0002-second.patch sha256 44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\n- LLVM 22.1.8; {top}/lib64/libLLVM.so.22.1 sha256 32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb; clang version 22.1.8\n- rustc 1.99.0-nightly dc3f85158a955a87a6e4363af1fbe9cf2d063cce (LLVM 22.1.8)\n"
+   }
+  },
+  {
+   "name": "record-nan-clang",
+   "case": "composed",
+   "defect": "record-refuses-nonfinite",
+   "files": {
+    "verification/genmc/expected.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\"}}\n",
+    "verification/genmc/patches/0001-first.patch": "--- a/one\n+++ b/one\n",
+    "verification/genmc/patches/0002-second.patch": "--- a/two\n+++ b/two\n",
+    "verification/genmc/provision.sh": "#!/usr/bin/env bash\necho provision\n",
+    "toolchain/build/bin/genmc": "genmc\n",
+    "toolchain/genmc-std/src/lib.rs": "pub use std::*;\n",
+    "lib64/libLLVM.so.22.1": "libLLVM 22.1.8-1131\n",
+    "bin/ldd": {
+     "mode": 493,
+     "text": "#!/bin/sh\nprintf '\\tlinux-vdso.so.1 (0x00007fff)\\n\\tlibLLVM.so.22.1 => %s (0x00007f00)\\n' \"$STUB_LDD_LIBLLVM\"\n"
+    },
+    "rust/sysroot/bin/rustc": {
+     "mode": 493,
+     "text": "#!/bin/sh\ncat <<'VV'\nrustc 1.99.0-nightly (dc3f85158 2026-07-26)\nbinary: rustc\ncommit-hash: dc3f85158a955a87a6e4363af1fbe9cf2d063cce\ncommit-date: 2026-07-26\nhost: aarch64-unknown-linux-gnu\nrelease: 1.99.0-nightly\nLLVM version: 22.1.8\nVV\n"
+    },
+    "toolchain/identity.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"clang\": NaN, \"cxx\": \"g++ (GCC) 14.2.1 20250110\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\", \"name\": \"nightly-2026-07-27\", \"toolchain\": \"{top}/rust/sysroot\", \"sha256\": \"0bb1361a68dedb31e7c36a76b224d258d8e87374b8d8f088dfde27b8936c9d38\"}, \"patches\": {\"0001-first.patch\": \"b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\", \"0002-second.patch\": \"44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\"}, \"recipe\": \"40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81\", \"binary\": {\"path\": \"{top}/toolchain/build/bin/genmc\", \"sha256\": \"700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7\"}, \"libllvm\": {\"path\": \"{top}/lib64/libLLVM.so.22.1\", \"sha256\": \"32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb\"}, \"genmc_std\": {\"path\": \"{top}/toolchain/genmc-std\", \"tree\": \"0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\"}}",
+    "evidence": {
+     "directory": true
+    }
+   },
+   "args": [
+    "identity",
+    "--toolchain",
+    "{top}/toolchain",
+    "--evidence",
+    "{top}/evidence"
+   ],
+   "env": {
+    "PATH": "{top}/bin:/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8",
+    "STUB_LDD_LIBLLVM": "{top}/lib64/libLLVM.so.22.1"
+   },
+   "evidence": "evidence",
+   "exit": 0,
+   "stdout": "{\"identity\": \"{top}/evidence/identity.json\"}\n",
+   "stderr": "",
+   "after": {
+    "identity.json": "{\n  \"binary\": {\n    \"path\": \"{top}/toolchain/build/bin/genmc\",\n    \"sha256\": \"700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7\"\n  },\n  \"clang\": NaN,\n  \"cxx\": \"g++ (GCC) 14.2.1 20250110\",\n  \"genmc_std\": {\n    \"path\": \"{top}/toolchain/genmc-std\",\n    \"tree\": \"0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\"\n  },\n  \"libllvm\": {\n    \"path\": \"{top}/lib64/libLLVM.so.22.1\",\n    \"sha256\": \"32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb\"\n  },\n  \"llvm\": \"22.1.8\",\n  \"patches\": {\n    \"0001-first.patch\": \"b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\",\n    \"0002-second.patch\": \"44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\"\n  },\n  \"recipe\": \"40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81\",\n  \"rustc\": {\n    \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\",\n    \"llvm\": \"22.1.8\",\n    \"name\": \"nightly-2026-07-27\",\n    \"release\": \"1.99.0-nightly\",\n    \"sha256\": \"0bb1361a68dedb31e7c36a76b224d258d8e87374b8d8f088dfde27b8936c9d38\",\n    \"toolchain\": \"{top}/rust/sysroot\"\n  },\n  \"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\"\n}\n",
+    "pins.txt": "- GenMC 9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7; genmc sha256 700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7; built by g++ (GCC) 14.2.1 20250110\n- recipe sha256 40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81; genmc-std tree 0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\n- patch 0001-first.patch sha256 b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\n- patch 0002-second.patch sha256 44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\n- LLVM 22.1.8; {top}/lib64/libLLVM.so.22.1 sha256 32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb; nan\n- rustc 1.99.0-nightly dc3f85158a955a87a6e4363af1fbe9cf2d063cce (LLVM 22.1.8)\n"
+   }
+  },
+  {
+   "name": "record-no-clang",
+   "case": "composed",
+   "defect": "pins-written-first",
+   "files": {
+    "verification/genmc/expected.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\"}}\n",
+    "verification/genmc/patches/0001-first.patch": "--- a/one\n+++ b/one\n",
+    "verification/genmc/patches/0002-second.patch": "--- a/two\n+++ b/two\n",
+    "verification/genmc/provision.sh": "#!/usr/bin/env bash\necho provision\n",
+    "toolchain/build/bin/genmc": "genmc\n",
+    "toolchain/genmc-std/src/lib.rs": "pub use std::*;\n",
+    "lib64/libLLVM.so.22.1": "libLLVM 22.1.8-1131\n",
+    "bin/ldd": {
+     "mode": 493,
+     "text": "#!/bin/sh\nprintf '\\tlinux-vdso.so.1 (0x00007fff)\\n\\tlibLLVM.so.22.1 => %s (0x00007f00)\\n' \"$STUB_LDD_LIBLLVM\"\n"
+    },
+    "rust/sysroot/bin/rustc": {
+     "mode": 493,
+     "text": "#!/bin/sh\ncat <<'VV'\nrustc 1.99.0-nightly (dc3f85158 2026-07-26)\nbinary: rustc\ncommit-hash: dc3f85158a955a87a6e4363af1fbe9cf2d063cce\ncommit-date: 2026-07-26\nhost: aarch64-unknown-linux-gnu\nrelease: 1.99.0-nightly\nLLVM version: 22.1.8\nVV\n"
+    },
+    "toolchain/identity.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"cxx\": \"g++ (GCC) 14.2.1 20250110\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\", \"name\": \"nightly-2026-07-27\", \"toolchain\": \"{top}/rust/sysroot\", \"sha256\": \"0bb1361a68dedb31e7c36a76b224d258d8e87374b8d8f088dfde27b8936c9d38\"}, \"patches\": {\"0001-first.patch\": \"b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\", \"0002-second.patch\": \"44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\"}, \"recipe\": \"40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81\", \"binary\": {\"path\": \"{top}/toolchain/build/bin/genmc\", \"sha256\": \"700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7\"}, \"libllvm\": {\"path\": \"{top}/lib64/libLLVM.so.22.1\", \"sha256\": \"32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb\"}, \"genmc_std\": {\"path\": \"{top}/toolchain/genmc-std\", \"tree\": \"0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\"}}",
+    "evidence": {
+     "directory": true
+    }
+   },
+   "args": [
+    "identity",
+    "--toolchain",
+    "{top}/toolchain",
+    "--evidence",
+    "{top}/evidence"
+   ],
+   "env": {
+    "PATH": "{top}/bin:/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8",
+    "STUB_LDD_LIBLLVM": "{top}/lib64/libLLVM.so.22.1"
+   },
+   "evidence": "evidence",
+   "exit": 2,
+   "stdout": "",
+   "stderr": "judge-genmc: 'clang'\n",
+   "after": {
+    "identity.json": "{\n  \"binary\": {\n    \"path\": \"{top}/toolchain/build/bin/genmc\",\n    \"sha256\": \"700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7\"\n  },\n  \"cxx\": \"g++ (GCC) 14.2.1 20250110\",\n  \"genmc_std\": {\n    \"path\": \"{top}/toolchain/genmc-std\",\n    \"tree\": \"0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\"\n  },\n  \"libllvm\": {\n    \"path\": \"{top}/lib64/libLLVM.so.22.1\",\n    \"sha256\": \"32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb\"\n  },\n  \"llvm\": \"22.1.8\",\n  \"patches\": {\n    \"0001-first.patch\": \"b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\",\n    \"0002-second.patch\": \"44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\"\n  },\n  \"recipe\": \"40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81\",\n  \"rustc\": {\n    \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\",\n    \"llvm\": \"22.1.8\",\n    \"name\": \"nightly-2026-07-27\",\n    \"release\": \"1.99.0-nightly\",\n    \"sha256\": \"0bb1361a68dedb31e7c36a76b224d258d8e87374b8d8f088dfde27b8936c9d38\",\n    \"toolchain\": \"{top}/rust/sysroot\"\n  },\n  \"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\"\n}\n"
+   }
+  },
+  {
+   "name": "record-no-cxx",
+   "case": "composed",
+   "defect": "cxx-unchecked",
+   "files": {
+    "verification/genmc/expected.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\"}}\n",
+    "verification/genmc/patches/0001-first.patch": "--- a/one\n+++ b/one\n",
+    "verification/genmc/patches/0002-second.patch": "--- a/two\n+++ b/two\n",
+    "verification/genmc/provision.sh": "#!/usr/bin/env bash\necho provision\n",
+    "toolchain/build/bin/genmc": "genmc\n",
+    "toolchain/genmc-std/src/lib.rs": "pub use std::*;\n",
+    "lib64/libLLVM.so.22.1": "libLLVM 22.1.8-1131\n",
+    "bin/ldd": {
+     "mode": 493,
+     "text": "#!/bin/sh\nprintf '\\tlinux-vdso.so.1 (0x00007fff)\\n\\tlibLLVM.so.22.1 => %s (0x00007f00)\\n' \"$STUB_LDD_LIBLLVM\"\n"
+    },
+    "rust/sysroot/bin/rustc": {
+     "mode": 493,
+     "text": "#!/bin/sh\ncat <<'VV'\nrustc 1.99.0-nightly (dc3f85158 2026-07-26)\nbinary: rustc\ncommit-hash: dc3f85158a955a87a6e4363af1fbe9cf2d063cce\ncommit-date: 2026-07-26\nhost: aarch64-unknown-linux-gnu\nrelease: 1.99.0-nightly\nLLVM version: 22.1.8\nVV\n"
+    },
+    "toolchain/identity.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"clang\": \"clang version 22.1.8\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\", \"name\": \"nightly-2026-07-27\", \"toolchain\": \"{top}/rust/sysroot\", \"sha256\": \"0bb1361a68dedb31e7c36a76b224d258d8e87374b8d8f088dfde27b8936c9d38\"}, \"patches\": {\"0001-first.patch\": \"b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\", \"0002-second.patch\": \"44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\"}, \"recipe\": \"40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81\", \"binary\": {\"path\": \"{top}/toolchain/build/bin/genmc\", \"sha256\": \"700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7\"}, \"libllvm\": {\"path\": \"{top}/lib64/libLLVM.so.22.1\", \"sha256\": \"32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb\"}, \"genmc_std\": {\"path\": \"{top}/toolchain/genmc-std\", \"tree\": \"0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\"}}",
+    "evidence": {
+     "directory": true
+    }
+   },
+   "args": [
+    "identity",
+    "--toolchain",
+    "{top}/toolchain",
+    "--evidence",
+    "{top}/evidence"
+   ],
+   "env": {
+    "PATH": "{top}/bin:/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8",
+    "STUB_LDD_LIBLLVM": "{top}/lib64/libLLVM.so.22.1"
+   },
+   "evidence": "evidence",
+   "exit": 2,
+   "stdout": "",
+   "stderr": "judge-genmc: the toolchain records no C++ compiler\n",
+   "after": {}
+  },
+  {
+   "name": "record-no-rustup-name",
+   "case": "composed",
+   "defect": "rustup-name-unchecked",
+   "files": {
+    "verification/genmc/expected.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\"}}\n",
+    "verification/genmc/patches/0001-first.patch": "--- a/one\n+++ b/one\n",
+    "verification/genmc/patches/0002-second.patch": "--- a/two\n+++ b/two\n",
+    "verification/genmc/provision.sh": "#!/usr/bin/env bash\necho provision\n",
+    "toolchain/build/bin/genmc": "genmc\n",
+    "toolchain/genmc-std/src/lib.rs": "pub use std::*;\n",
+    "lib64/libLLVM.so.22.1": "libLLVM 22.1.8-1131\n",
+    "bin/ldd": {
+     "mode": 493,
+     "text": "#!/bin/sh\nprintf '\\tlinux-vdso.so.1 (0x00007fff)\\n\\tlibLLVM.so.22.1 => %s (0x00007f00)\\n' \"$STUB_LDD_LIBLLVM\"\n"
+    },
+    "rust/sysroot/bin/rustc": {
+     "mode": 493,
+     "text": "#!/bin/sh\ncat <<'VV'\nrustc 1.99.0-nightly (dc3f85158 2026-07-26)\nbinary: rustc\ncommit-hash: dc3f85158a955a87a6e4363af1fbe9cf2d063cce\ncommit-date: 2026-07-26\nhost: aarch64-unknown-linux-gnu\nrelease: 1.99.0-nightly\nLLVM version: 22.1.8\nVV\n"
+    },
+    "toolchain/identity.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"clang\": \"clang version 22.1.8\", \"cxx\": \"g++ (GCC) 14.2.1 20250110\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\", \"toolchain\": \"{top}/rust/sysroot\", \"sha256\": \"0bb1361a68dedb31e7c36a76b224d258d8e87374b8d8f088dfde27b8936c9d38\"}, \"patches\": {\"0001-first.patch\": \"b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\", \"0002-second.patch\": \"44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\"}, \"recipe\": \"40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81\", \"binary\": {\"path\": \"{top}/toolchain/build/bin/genmc\", \"sha256\": \"700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7\"}, \"libllvm\": {\"path\": \"{top}/lib64/libLLVM.so.22.1\", \"sha256\": \"32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb\"}, \"genmc_std\": {\"path\": \"{top}/toolchain/genmc-std\", \"tree\": \"0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\"}}",
+    "evidence": {
+     "directory": true
+    }
+   },
+   "args": [
+    "identity",
+    "--toolchain",
+    "{top}/toolchain",
+    "--evidence",
+    "{top}/evidence"
+   ],
+   "env": {
+    "PATH": "{top}/bin:/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8",
+    "STUB_LDD_LIBLLVM": "{top}/lib64/libLLVM.so.22.1"
+   },
+   "evidence": "evidence",
+   "exit": 2,
+   "stdout": "",
+   "stderr": "judge-genmc: the toolchain's rustc names no rustup toolchain\n",
+   "after": {}
+  },
+  {
+   "name": "rustc-cannot-start",
+   "case": "composed",
+   "defect": "failed-start-as-output",
+   "files": {
+    "verification/genmc/expected.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\"}}\n",
+    "verification/genmc/patches/0001-first.patch": "--- a/one\n+++ b/one\n",
+    "verification/genmc/patches/0002-second.patch": "--- a/two\n+++ b/two\n",
+    "verification/genmc/provision.sh": "#!/usr/bin/env bash\necho provision\n",
+    "toolchain/build/bin/genmc": "genmc\n",
+    "toolchain/genmc-std/src/lib.rs": "pub use std::*;\n",
+    "lib64/libLLVM.so.22.1": "libLLVM 22.1.8-1131\n",
+    "bin/ldd": {
+     "mode": 493,
+     "text": "#!/bin/sh\nprintf '\\tlinux-vdso.so.1 (0x00007fff)\\n\\tlibLLVM.so.22.1 => %s (0x00007f00)\\n' \"$STUB_LDD_LIBLLVM\"\n"
+    },
+    "rust/sysroot/bin/rustc": {
+     "mode": 420,
+     "text": "#!/bin/sh\ncat <<'VV'\nrustc 1.99.0-nightly (dc3f85158 2026-07-26)\nbinary: rustc\ncommit-hash: dc3f85158a955a87a6e4363af1fbe9cf2d063cce\ncommit-date: 2026-07-26\nhost: aarch64-unknown-linux-gnu\nrelease: 1.99.0-nightly\nLLVM version: 22.1.8\nVV\n"
+    },
+    "toolchain/identity.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"clang\": \"clang version 22.1.8\", \"cxx\": \"g++ (GCC) 14.2.1 20250110\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\", \"name\": \"nightly-2026-07-27\", \"toolchain\": \"{top}/rust/sysroot\", \"sha256\": \"0bb1361a68dedb31e7c36a76b224d258d8e87374b8d8f088dfde27b8936c9d38\"}, \"patches\": {\"0001-first.patch\": \"b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\", \"0002-second.patch\": \"44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\"}, \"recipe\": \"40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81\", \"binary\": {\"path\": \"{top}/toolchain/build/bin/genmc\", \"sha256\": \"700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7\"}, \"libllvm\": {\"path\": \"{top}/lib64/libLLVM.so.22.1\", \"sha256\": \"32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb\"}, \"genmc_std\": {\"path\": \"{top}/toolchain/genmc-std\", \"tree\": \"0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\"}}",
+    "evidence": {
+     "directory": true
+    }
+   },
+   "args": [
+    "identity",
+    "--toolchain",
+    "{top}/toolchain",
+    "--evidence",
+    "{top}/evidence"
+   ],
+   "env": {
+    "PATH": "{top}/bin:/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8",
+    "STUB_LDD_LIBLLVM": "{top}/lib64/libLLVM.so.22.1"
+   },
+   "evidence": "evidence",
+   "exit": 2,
+   "stdout": "",
+   "stderr": "judge-genmc: rustc -vV failed for {top}/rust/sysroot/bin/rustc: [Errno 13] Permission denied: '{top}/rust/sysroot/bin/rustc'\n",
+   "after": {},
+   "differs": "w",
+   "kept": "judge-genmc: rustc -vV failed for {top}/rust/sysroot/bin/rustc: "
+  },
+  {
+   "name": "ldd-exits-1",
+   "case": "composed",
+   "defect": "ldd-exit-unchecked",
+   "files": {
+    "verification/genmc/expected.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\"}}\n",
+    "verification/genmc/patches/0001-first.patch": "--- a/one\n+++ b/one\n",
+    "verification/genmc/patches/0002-second.patch": "--- a/two\n+++ b/two\n",
+    "verification/genmc/provision.sh": "#!/usr/bin/env bash\necho provision\n",
+    "toolchain/build/bin/genmc": "genmc\n",
+    "toolchain/genmc-std/src/lib.rs": "pub use std::*;\n",
+    "lib64/libLLVM.so.22.1": "libLLVM 22.1.8-1131\n",
+    "bin/ldd": {
+     "mode": 493,
+     "text": "#!/bin/sh\nexit 1\n"
+    },
+    "rust/sysroot/bin/rustc": {
+     "mode": 493,
+     "text": "#!/bin/sh\ncat <<'VV'\nrustc 1.99.0-nightly (dc3f85158 2026-07-26)\nbinary: rustc\ncommit-hash: dc3f85158a955a87a6e4363af1fbe9cf2d063cce\ncommit-date: 2026-07-26\nhost: aarch64-unknown-linux-gnu\nrelease: 1.99.0-nightly\nLLVM version: 22.1.8\nVV\n"
+    },
+    "toolchain/identity.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"clang\": \"clang version 22.1.8\", \"cxx\": \"g++ (GCC) 14.2.1 20250110\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\", \"name\": \"nightly-2026-07-27\", \"toolchain\": \"{top}/rust/sysroot\", \"sha256\": \"0bb1361a68dedb31e7c36a76b224d258d8e87374b8d8f088dfde27b8936c9d38\"}, \"patches\": {\"0001-first.patch\": \"b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\", \"0002-second.patch\": \"44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\"}, \"recipe\": \"40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81\", \"binary\": {\"path\": \"{top}/toolchain/build/bin/genmc\", \"sha256\": \"700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7\"}, \"libllvm\": {\"path\": \"{top}/lib64/libLLVM.so.22.1\", \"sha256\": \"32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb\"}, \"genmc_std\": {\"path\": \"{top}/toolchain/genmc-std\", \"tree\": \"0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\"}}",
+    "evidence": {
+     "directory": true
+    }
+   },
+   "args": [
+    "identity",
+    "--toolchain",
+    "{top}/toolchain",
+    "--evidence",
+    "{top}/evidence"
+   ],
+   "env": {
+    "PATH": "{top}/bin:/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8",
+    "STUB_LDD_LIBLLVM": "{top}/lib64/libLLVM.so.22.1"
+   },
+   "evidence": "evidence",
+   "exit": 2,
+   "stdout": "",
+   "stderr": "judge-genmc: ldd cannot list what {top}/toolchain/build/bin/genmc loads: Command '['ldd', '{top}/toolchain/build/bin/genmc']' returned non-zero exit status 1.\n",
+   "after": {},
+   "differs": "w",
+   "kept": "judge-genmc: ldd cannot list what {top}/toolchain/build/bin/genmc loads: "
+  }
+ ]
+}
