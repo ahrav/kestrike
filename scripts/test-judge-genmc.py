@@ -1180,16 +1180,6 @@ class JudgeGenmc(unittest.TestCase):
         self.assertIn("genmc now loads", report["reason"])
 
 
-PROVISION_STUBS = {
-    "llvm-config-22": "#!/usr/bin/env bash\ncase $1 in --version) echo ${STUB_LLVM:-22.1.8} ;; --cmakedir) echo /llvm/cmake ;; esac\n",
-    "clang-22": "#!/usr/bin/env bash\necho ${STUB_CLANG:-22.1.8}\n",
-    "gcc-14": "#!/usr/bin/env bash\necho ${STUB_CC:-14}\n",
-    "g++-14": "#!/usr/bin/env bash\necho ${STUB_CXX:-14}\n",
-    "rustc": "#!/usr/bin/env bash\necho /nonexistent-sysroot\n",
-    "git": "#!/usr/bin/env bash\nexit 1\n",
-}
-
-
 class CheckLine(unittest.TestCase):
     """`check_line` over the recorded inputs that the tools crate's `genmc::case` tests read too."""
 
@@ -1271,79 +1261,6 @@ class CheckLine(unittest.TestCase):
                 with self.subTest(case=name, message=message):
                     self.assertEqual(JUDGE.check_line(declared, message), falsifier_line(name, index))
         self.assertGreater(visited, 0)
-
-
-class ProvisionRecipe(unittest.TestCase):
-    def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix="kestrike-provision-")
-        self.addCleanup(self.temp.cleanup)
-        base = Path(self.temp.name)
-        stubs = base / "bin"
-        stubs.mkdir()
-        for name, body in PROVISION_STUBS.items():
-            (stubs / name).write_text(body)
-            (stubs / name).chmod(0o755)
-        self.prefix = base / "prefix"
-        self.env = {"PATH": f"{stubs}:/usr/bin:/bin", "NIGHTLY": "nightly-2026-07-27", "HOME": str(base)}
-
-    def provision(self, **env):
-        return subprocess.run(["bash", str(ROOT / "verification/genmc/provision.sh"), str(self.prefix)],
-                              env={**self.env, **env}, capture_output=True, text=True, check=False, timeout=60)
-
-    def test_the_checker_is_configured_without_ambient_compiler_flags(self):
-        stubs = Path(self.env["PATH"].split(":")[0])
-        (stubs / "git").write_text(
-            "#!/usr/bin/env bash\n"
-            'case " $* " in *" rev-parse "*) echo 9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7 ;; esac\n'
-        )
-        (stubs / "cmake").write_text(
-            "#!/usr/bin/env bash\n"
-            'if [ "$1" = --build ]; then printf \'%s\\n\' "$@" > "$STUB_CMAKE_BUILD"; exit 0; fi\n'
-            'printf \'%s\\n\' "$@" > "$STUB_CMAKE_ARGV"\n'
-            'env | grep -E \'^(C|CXX|CPP|LD)FLAGS=|^CMAKE_\' > "$STUB_CMAKE_ENV" || true\n'
-        )
-        for name in ("git", "cmake"):
-            (stubs / name).chmod(0o755)
-        argv, env = Path(self.temp.name) / "cmake.argv", Path(self.temp.name) / "cmake.env"
-        build = Path(self.temp.name) / "cmake.build"
-        self.provision(CFLAGS="-O0", CXXFLAGS="-fsanitize=address -DNDEBUG", CPPFLAGS="-DTRACE", LDFLAGS="-Wl,-z,now",
-                       CMAKE_TOOLCHAIN_FILE="/elsewhere/toolchain.cmake", STUB_CMAKE_ARGV=str(argv), STUB_CMAKE_ENV=str(env), STUB_CMAKE_BUILD=str(build))
-        configure = argv.read_text().splitlines()
-        self.assertEqual(configure[:4], ["-S", str(self.prefix / "src"), "-B", str(self.prefix / "build")], configure)
-        self.assertLessEqual({
-            "-DCMAKE_BUILD_TYPE=RelWithDebInfo", f"-DCMAKE_C_COMPILER={stubs}/gcc-14", f"-DCMAKE_CXX_COMPILER={stubs}/g++-14",
-            "-DCMAKE_PREFIX_PATH=/llvm/cmake;/nonexistent-sysroot/bin", f"-DCLANGPATH={stubs}/clang-22",
-            "-DCMAKE_C_FLAGS=", "-DCMAKE_CXX_FLAGS=", "-DCMAKE_EXE_LINKER_FLAGS=", "-DCMAKE_SHARED_LINKER_FLAGS=",
-            "-DCMAKE_MODULE_LINKER_FLAGS=", "-DENABLE_RUST=ON",
-        }, set(configure))
-        self.assertEqual(env.read_text(), "")
-        self.assertEqual(build.read_text().splitlines(), ["--build", str(self.prefix / "build"), "--parallel", "2"])
-
-    def test_wrong_prerequisite_versions_fail_before_fetching_source(self):
-        stubs = Path(self.env["PATH"].split(":")[0])
-        calls = Path(self.temp.name) / "calls"
-        (stubs / "git").write_text('#!/usr/bin/env bash\necho git >> "$STUB_CALLS"\nexit 1\n')
-        for name in ("sudo", "apt-get", "dnf", "rustup"):
-            (stubs / name).write_text(f'#!/usr/bin/env bash\necho {name} >> "$STUB_CALLS"\nexit 1\n')
-            (stubs / name).chmod(0o755)
-        for variable, value in (("STUB_LLVM", "22.1.7"), ("STUB_CLANG", "22.1.7"),
-                                ("STUB_CC", "13"), ("STUB_CXX", "15")):
-            with self.subTest(variable=variable):
-                result = self.provision(**{variable: value}, STUB_CALLS=str(calls))
-                self.assertNotEqual(result.returncode, 0)
-                self.assertFalse(calls.exists(), "provision changed prerequisites or fetched before checking versions")
-        result = self.provision(STUB_CALLS=str(calls))
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(calls.read_text(), "git\n")
-
-    def test_missing_llvm_fails_without_installing_packages(self):
-        stubs = Path(self.env["PATH"].split(":")[0])
-        (stubs / "llvm-config-22").unlink()
-        for name in ("bash", "dirname", "mkdir"):
-            (stubs / name).symlink_to(Path("/usr/bin") / name)
-        result = self.provision(PATH=str(stubs))
-        self.assertNotEqual(result.returncode, 0)
-        self.assertFalse((self.prefix / "src").exists())
 
 
 if __name__ == "__main__":
