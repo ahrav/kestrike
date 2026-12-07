@@ -9,7 +9,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::declaration::check_declaration;
+use super::declaration::{check_declaration, nested_within};
 use crate::classes::{SPACE, compiled};
 use crate::environ::{self, Environ};
 use crate::genmc::refusal::{Code, Error, Refusal, read_json};
@@ -78,7 +78,10 @@ pub(crate) fn identity(
             fields.insert(found[1].to_owned(), found[2].to_owned());
         }
         let z3 = strip_str(&version_text(&joined(&installed, b"z3"), environ)?).to_owned();
-        let commit = commit(&read_json(&joined(&installed, b"version.json"))?)?;
+        let version_json = joined(&installed, b"version.json");
+        let read = read_json(&version_json)?;
+        nested_within(&read, &version_json)?;
+        let commit = commit(&read)?;
         let field = |name: &str| fields.get(name).map_or(Value::Null, |value| string(value));
         record.insert("version", field("Version"));
         record.insert("platform", field("Platform"));

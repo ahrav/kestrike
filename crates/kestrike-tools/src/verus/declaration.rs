@@ -2,7 +2,9 @@
 //! command reads its pins, its command, its sources or its count. [`check_declaration`] applies its
 //! rules in one fixed order and returns the refusal of the first rule the declaration breaks.
 
-use crate::genmc::refusal::{Code, Refusal};
+use std::path::Path;
+
+use crate::genmc::refusal::{Code, Error, Refusal};
 use crate::json::{Integer, Value};
 use crate::text::{Text, is_line_break};
 
@@ -31,6 +33,36 @@ pub const PINS: [&str; 6] = [
 
 /// The one operand [`check_declaration`] admits in the declared command.
 const ROOT: &str = "src/lib.rs";
+
+/// The deepest nesting of arrays and objects that the Verus judge reads in its declaration and in an
+/// install's `version.json`.
+pub const NESTING: usize = 256;
+
+/// `nested_within` measures `value`, read from `path`, counting the outermost array or object as
+/// level 1.
+///
+/// # Errors
+///
+/// [`Error::Runtime`] with `<path> nests deeper than 256 levels` where an array or an object of
+/// `value` stands deeper than [`NESTING`] levels.
+pub fn nested_within(value: &Value, path: &Path) -> Result<(), Error> {
+    let mut open = vec![(value, 1_usize)];
+    while let Some((value, level)) = open.pop() {
+        let inner: Vec<&Value> = match value {
+            Value::Array(items) => items.iter().collect(),
+            Value::Object(members) => members.iter().map(|(_, member)| member).collect(),
+            _ => continue,
+        };
+        if level > NESTING {
+            return Err(Error::Runtime(format!(
+                "{} nests deeper than {NESTING} levels",
+                Text::from_os(path.as_os_str())
+            )));
+        }
+        open.extend(inner.into_iter().map(|member| (member, level + 1)));
+    }
+    Ok(())
+}
 
 /// `source_names` returns the declaration's `sources` where `expected` is an object whose `sources` is
 /// an array of strings that hold no NUL, and `None` for every other shape.

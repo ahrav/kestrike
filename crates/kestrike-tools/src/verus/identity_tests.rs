@@ -355,6 +355,7 @@ fn shares(row: &Object) {
         "l" => exits == (2, 2) && script.replace("PosixPath(", "").replace("')", "'") == arm,
         "n" => exits == (2, 1) && script.contains("PosixPath(") && one_line(arm),
         "g" => exits == (0, 2) && arm == SIGCHLD_IGNORED,
+        "b" => exits == (0, 1) && one_line(arm) && at(entry, "evidence") == &Value::Null,
         "v" => {
             exits == (1, 0)
                 && script.starts_with("Traceback (most recent call last):\n")
@@ -563,9 +564,10 @@ fn the_evidence_directory_is_made_and_its_files_replaced() {
 }
 
 #[test]
-fn a_version_json_nested_past_the_interpreter_s_limit_is_read() {
+fn a_version_json_nested_past_256_levels_is_refused() {
     hold(&[
-        "version-json-nested-990-levels",
+        "version-json-nested-256-levels",
+        "version-json-nested-257-levels",
         "version-json-nested-995-levels",
     ]);
 }
@@ -687,7 +689,7 @@ fn every_recorded_row_and_check_is_held() {
     check(&names);
     assert_eq!(
         (held_rows, names.len()),
-        (57, 35),
+        (58, 35),
         "the rows and checks are the reviewed set"
     );
 }

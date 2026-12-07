@@ -7,5 +7,5 @@ pub mod declaration;
 mod identity;
 
 pub use command::run;
-pub use declaration::{OPTIONS, PINS, check_declaration, source_names};
+pub use declaration::{NESTING, OPTIONS, PINS, check_declaration, nested_within, source_names};
 pub use identity::check_identity;
