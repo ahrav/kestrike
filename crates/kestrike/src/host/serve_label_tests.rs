@@ -26,6 +26,7 @@ pub(super) struct Run {
     pub(super) from_commit: Vec<(Rising, Readiness)>,
     pub(super) commits_after: usize,
     pub(super) unanswered_after: usize,
+    pub(super) write_requests: usize,
     pub(super) requests_after: usize,
     pub(super) last_read: Option<(u64, bool)>,
     pub(super) outage_end: u64,
@@ -97,6 +98,7 @@ fn bring_up_stepped(
     let receive = wire.pool();
     let mut budget = EngineBudget::new(1 << 26);
     let gate = HostGate::qualified();
+    let requested = world.timed.writes.get();
     let started = start_up(
         &gate,
         tenure,
@@ -123,6 +125,7 @@ fn bring_up_stepped(
                 from_commit: Vec::new(),
                 commits_after: 0,
                 unanswered_after: 0,
+                write_requests: world.timed.writes.get() - requested,
                 requests_after: 0,
                 last_read: None,
                 outage_end: 0,
@@ -133,7 +136,7 @@ fn bring_up_stepped(
     };
     let outage = stepping.outage;
     let moved = stepping.moved;
-    inline(|| {
+    let mut run = inline(|| {
         rise_moving(
             &mut owner,
             &control,
@@ -141,7 +144,9 @@ fn bring_up_stepped(
             &mut renewal,
             (&world, outage, moved),
         )
-    })
+    });
+    run.write_requests -= requested;
+    run
 }
 
 pub(super) fn rise_to_end(
@@ -212,6 +217,7 @@ fn rise_moving(
                 outage_end: world.timed.outage.get().1,
                 start_held: false,
                 from_commit,
+                write_requests: world.timed.writes.get(),
                 moved: moved_at.map(|(at, sent)| (commits() - at, world.timed.writes.get() - sent)),
             };
         }
@@ -1177,6 +1183,40 @@ fn a_device_with_other_roots_ends_other_device_under_every_label_state() {
     }
 }
 
+#[test]
+fn a_root_at_another_layout_s_position_holds_the_bring_up_short_of_live_with_no_label_write() {
+    use crate::storage::volume_fixture::root_of_unit;
+    let device = media(MEDIA);
+    let root = root_of_unit(8192, FormatId([0x5a; 16]), 3, crate::storage::Slot::B);
+    device.borrow_mut()[8192..16_384].copy_from_slice(&root);
+    let blank = bring_up_over(&media(MEDIA), None, &[]);
+    assert_eq!(
+        (blank.rising, blank.write_requests),
+        (Rising::Live, 2),
+        "premise: the store double counts a blank enrollment's pending write and its commit"
+    );
+    let refusal = Outcome::NotCommitted(Refusal::Condition);
+    let refused = bring_up_over(&media(MEDIA), None, &[Some(refusal)]);
+    assert_eq!(
+        (refused.label, refused.write_requests),
+        (None, 1),
+        "premise: the store double counts a pending write that the store refuses"
+    );
+    let pending = label(LabelState::Pending, FormatId([0x41; 16]));
+    let own = label(LabelState::Pending, FormatId([0x5a; 16]));
+    for (held, ended) in [
+        (None, MetadataOutcome::OtherDevice),
+        (pending, MetadataOutcome::OtherDevice),
+        (own, MetadataOutcome::FormatMismatch),
+    ] {
+        let run = unchanged(&device, || bring_up_over(&device, held, &[]));
+        assert_eq!(run.outcome, ended, "{held:?}");
+        assert!(held_short(&run), "{held:?}: {run:?}");
+        assert_eq!(run.label, held, "the label stays as it stood");
+        assert_eq!(run.write_requests, 0, "{held:?}: no label write is issued");
+    }
+}
+
 fn live_from(
     tenure: Tenure<
         '_,
@@ -1200,7 +1240,7 @@ fn live_then<T>(
     held: impl FnOnce(&Run) -> T,
 ) -> (Run, T) {
     let world = World::over(store.clone());
-    let mut client = crate::storage::store_tests::client(store);
+    let mut client = world.client();
     let mut renewal = Renewal::new(&mut client);
     let storage = storage(1);
     let wire = Wire::new();
@@ -1414,6 +1454,10 @@ fn an_unknown_fresh_bump_is_followed_by_a_restart_that_reaches_live_cold_and_com
         assert_eq!(bumped.value().attempts, 2, "{reach:?}");
         let run = live_from(restarted, &control, &store);
         let id = enrolled(&run);
+        assert_eq!(
+            run.write_requests, 2,
+            "{reach:?}: the pending write and the commit reach the store through the counted client"
+        );
         let after = crate::failover::restart::tests::shard_now(&store);
         assert_eq!(after.label, label(LabelState::Committed, id), "{reach:?}");
         assert_eq!(
@@ -1447,9 +1491,29 @@ fn a_shared_record_s_sequences_hand_the_bring_up_no_label_and_no_enrollment() {
 }
 
 fn warm_run(label: Labeled) -> (Run, usize) {
+    let (run, residents, _) = warm_run_over(label, |_| {});
+    (run, residents)
+}
+
+/// `plant` receives the warm volume's device bytes before the bring-up. The third value is true when the device's
+/// bytes after the run equal its bytes after `plant`.
+fn warm_run_over(label: Labeled, plant: impl FnOnce(&mut [u8])) -> (Run, usize, bool) {
     let (store, device) = crate::host::serve::tests::warm_volume();
+    let held = match label {
+        Labeled::Pending(id) => self::label(LabelState::Pending, id),
+        Labeled::Committed(id) => self::label(LabelState::Committed, id),
+        Labeled::Shared | Labeled::Unlabeled => None,
+    };
+    if held.is_some() {
+        crate::failover::takeover::tests::rewrite(&store, |record| ShardRecord {
+            label: held,
+            ..crate::storage::store_tests::instance_reach(record)
+        });
+    }
+    plant(&mut device.borrow_mut()[..]);
+    let before = device.borrow().clone();
     let world = World {
-        media: Some(device),
+        media: Some(Rc::clone(&device)),
         ..World::over(store)
     };
     let arena = arena_with(16, 9);
@@ -1478,7 +1542,53 @@ fn warm_run(label: Labeled) -> (Run, usize) {
     let mut owner =
         started.unwrap_or_else(|unbrought| panic!("the start ended {:?}", unbrought.exit));
     let run = inline(|| rise_to_end(&mut owner, &control, &gate, &mut renewal, (&world, 0)));
-    (run, crate::storage::owner_fixture::residents(&storage))
+    let kept = *device.borrow() == before;
+    (
+        run,
+        crate::storage::owner_fixture::residents(&storage),
+        kept,
+    )
+}
+
+#[test]
+fn a_warm_open_beside_a_root_at_another_layout_s_position_is_refused_with_nothing_loaded() {
+    use crate::storage::volume_fixture::root_of_unit;
+    let (shared, _) = warm_run(Labeled::Shared);
+    let own = shared.format.expect("the roots' format ID");
+    let (clean, restored) = warm_run(Labeled::Committed(own));
+    assert_eq!(
+        clean.rising,
+        Rising::Live,
+        "premise: the device's own roots open warm under their label"
+    );
+    assert!(restored > 0, "premise: the warm open restores entries");
+    let stored = label(LabelState::Committed, own);
+    assert_eq!(
+        clean.label, stored,
+        "premise: the shard record stores the committed label"
+    );
+    for (format, ended) in [
+        (FormatId([0x5c; 16]), MetadataOutcome::OtherDevice),
+        (own, MetadataOutcome::FormatMismatch),
+    ] {
+        let (run, restored, kept) = warm_run_over(Labeled::Committed(own), |bytes| {
+            let root = root_of_unit(16_384, format, 3, crate::storage::Slot::B);
+            bytes[16_384..32_768].copy_from_slice(&root);
+        });
+        assert_eq!(run.outcome, ended, "{run:?}");
+        assert!(held_short(&run), "{ended:?}: {run:?}");
+        assert_eq!(
+            (run.writes, restored),
+            (0, 0),
+            "{ended:?}: no device write and nothing loaded"
+        );
+        assert!(kept, "{ended:?}: the device's bytes are unchanged");
+        assert_eq!(
+            run.label, stored,
+            "{ended:?}: the stored label stays as it stood"
+        );
+        assert_eq!(run.write_requests, 0, "{ended:?}: no label write is issued");
+    }
 }
 
 #[test]
@@ -1677,15 +1787,19 @@ fn opened(store: &crate::storage::store::sim::Shared, device: &Media, stepped: b
     let arena = arena_with(16, 9);
     let (recovery, control) = recovered(store, (device, true), &arena);
     let tenure = tenure(recovery);
-    let mut client = crate::storage::store_tests::client(store);
-    let mut renewal = Renewal::new(&mut client);
+    let world = stepped.then(|| World::over(store.clone()));
+    let mut counted = world.as_ref().map(World::client);
+    let mut raw = crate::storage::store_tests::client(store);
+    let mut renewal = match counted.as_mut() {
+        Some(client) => Renewal::new(client),
+        None => Renewal::new(&mut raw),
+    };
     let storage = storage(1);
     let wire = Wire::new();
     let receive = wire.pool();
     let mut budget = EngineBudget::new(1 << 26);
     let gate = HostGate::qualified();
-    let owner = if stepped {
-        let world = World::over(store.clone());
+    let owner = if let Some(world) = &world {
         let started = start_up(
             &gate,
             tenure,
@@ -1696,7 +1810,7 @@ fn opened(store: &crate::storage::store::sim::Shared, device: &Media, stepped: b
         );
         let mut owner =
             started.unwrap_or_else(|unbrought| panic!("the start ended {:?}", unbrought.exit));
-        let run = inline(|| rise_to_end(&mut owner, &control, &gate, &mut renewal, (&world, 0)));
+        let run = inline(|| rise_to_end(&mut owner, &control, &gate, &mut renewal, (world, 0)));
         assert_eq!(run.rising, Rising::Live, "{run:?}");
         owner
     } else {

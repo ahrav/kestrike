@@ -2255,3 +2255,136 @@ fn warm_device_continues_the_fixture_sequence_without_drawing_a_session() {
     );
     assert!(crate::storage::upcoming_session() > ahead);
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Issued {
+    Reservation(super::super::super::device::ReservationCommand),
+    Medium(Operation, u64, u32),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Gated {
+    fenced: bool,
+    machine_token: bool,
+    serving_token: bool,
+    report_pending: bool,
+}
+
+#[test]
+fn a_warm_bootstrap_behind_a_reserving_driver_issues_one_reservation_report_and_medium_reads_alone()
+{
+    use super::super::super::device::ReservationCommand;
+    use super::super::super::device::sim::Captured;
+    use crate::failover::records::{ACTIVATION_UNIT, FIRST_SLOT_UNIT};
+    let (store, _, named, _) = tenure_a(50);
+    let records = shard_store(named, false);
+    let mut card = Card::new(c_pair(), &a_holds_c_registered());
+    let taken = takeover_of(&records, c_host())
+        .run(&mut client(&records), &stored_c(), &mut card)
+        .expect("the takeover");
+    let own = taken.fenced().own();
+    let bounds = gate_fixture::bounds_of(gate_fixture::limits());
+    let (authority, _fencing) =
+        crate::storage::ServingAuthority::restarted(bounds, Box::new(ZeroClock), taken);
+    let storage = storage(1);
+    let buffers = gate_fixture::arena_with(4, 9);
+    let activation = ACTIVATION_UNIT as usize * IO_UNIT..FIRST_SLOT_UNIT as usize * IO_UNIT;
+    store.borrow_mut()[activation.clone()].fill(0xA7);
+    let before = store.borrow().clone();
+    let (mut volume, control, registry) =
+        attach_successor(&storage, &buffers, &store, authority, own);
+    let medium = |control: &SimControl| -> Vec<Issued> {
+        let capture = control.capture();
+        assert!(!capture.overflow, "the capture holds every medium command");
+        let issued: Vec<Issued> = (capture.events.iter())
+            .filter_map(|event| match event {
+                Captured::Submitted {
+                    operation, device, ..
+                } => Some(Issued::Medium(
+                    *operation,
+                    device.start(),
+                    device.byte_len(),
+                )),
+                Captured::Delivered { .. } => None,
+            })
+            .collect();
+        assert_eq!(capture.accepted, issued.len() as u64);
+        issued
+    };
+    let gated = |volume: &Successor<'_, '_>| Gated {
+        fenced: volume.metadata.fenced.is_some(),
+        machine_token: volume.authority.machine.token().is_some(),
+        serving_token: volume.serving_token().is_some(),
+        report_pending: volume.authority.report.is_some(),
+    };
+    PARK.with(|park| park.set(true));
+    let mut issued: Vec<Issued> = Vec::new();
+    let (mut reserved, mut read) = (0, 0);
+    let (mut at_submit, mut at_completion) = (None, None);
+    let attached = gated(&volume);
+    for _ in 0..128 {
+        if !volume.readiness().initializing() {
+            break;
+        }
+        let pending = volume.authority.report.is_some();
+        super::tests::tick(&mut volume, &control);
+        let log = registry.borrow().log.clone();
+        let reads = medium(&control);
+        assert!(
+            log.len() == reserved || reads.len() == read,
+            "a tick issues reservation commands or medium commands, so the ticks give the order"
+        );
+        if log.len() > reserved {
+            at_submit = Some(gated(&volume));
+        }
+        if pending && volume.authority.report.is_none() {
+            at_completion = Some(gated(&volume));
+        }
+        issued.extend(log[reserved..].iter().copied().map(Issued::Reservation));
+        issued.extend(reads[read..].iter().copied());
+        (reserved, read) = (log.len(), reads.len());
+    }
+    PARK.with(|park| park.set(false));
+    assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
+    let unit = IO_UNIT as u32;
+    let reads = [0, IO_UNIT as u64, 36_864, 40_960, 45_056]
+        .map(|start| Issued::Medium(Operation::Read, start, unit));
+    assert_eq!(
+        issued,
+        [
+            &[Issued::Reservation(ReservationCommand::Report {
+                not_before: 1
+            })][..],
+            &reads[..]
+        ]
+        .concat(),
+        "every device command in order: one reservation Report, then medium reads alone"
+    );
+    let passed = |report_pending| Gated {
+        fenced: true,
+        machine_token: true,
+        serving_token: true,
+        report_pending,
+    };
+    assert_eq!(
+        (attached, at_submit, at_completion),
+        (
+            Gated {
+                fenced: false,
+                machine_token: false,
+                serving_token: false,
+                report_pending: false,
+            },
+            Some(passed(true)),
+            Some(passed(false))
+        ),
+        "the gate's pass, the tokens and the pending Report at the attach, behind the Report's submit and behind its completion"
+    );
+    assert!(
+        store.borrow()[activation.clone()]
+            .iter()
+            .all(|&byte| byte == 0xA7),
+        "the activation unit's bytes are as they were"
+    );
+    assert!(*store.borrow() == before, "the medium is unchanged");
+}
