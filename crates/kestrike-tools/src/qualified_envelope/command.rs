@@ -5,20 +5,21 @@ use std::ffi::OsString;
 use std::io::Write;
 use std::path::Path;
 
-use super::records::read_json;
+use super::records::read_json_bounded;
 use super::steps::{STEPS, step_minutes};
-use super::{ACCELERATORS, Accel, Args, AsanArgs, Basis, Domain, QemuArgs, Refusal, Run, envelope};
+use super::{
+    Accel, Args, AsanArgs, Basis, Domain, QemuArgs, Refusal, Run, envelope, envelope_text,
+};
 use crate::args::{
     Commands, Kind, Opt, Parsed, Prefixes, Reader, Reads, Values, Word, any, integer,
     integer_check, unrecognized,
 };
-use crate::json::{self, Value};
+use crate::json::Value;
 use crate::text::{Text, escaped};
 
 const TOOL: &str = "qualified-envelope";
-const TOP: &str = "usage: qualified-envelope [-h] {asan,qemu,minutes}";
 const STREAM_FAILED: u8 = 120;
-/// The minutes measurement counts one nesting level for each enclosing object or array.
+/// Step deadlines use a depth bound independent of the envelope writer.
 const NESTING_BOUND: usize = 256;
 const HELP: Opt = Opt {
     names: &["-h", "--help"],
@@ -81,7 +82,7 @@ fn accel(value: &Text) -> Result<(), String> {
             format!(
                 "invalid choice: {} (choose from '{}')",
                 value.repr(),
-                ACCELERATORS.join("', '")
+                Accel::ALL.map(Accel::name).join("', '")
             )
         })
 }
@@ -149,8 +150,8 @@ fn usage(word: &str, options: &[Opt]) -> String {
 }
 
 /// Before the first separator, help and an invalid lane take precedence over missing
-/// positions, which in turn take precedence over leftover words. A separator behind
-/// a step belongs to the leftovers only when another word separates it from the step.
+/// positions, then leftover words. The reader skips a first separator immediately
+/// following the step and treats every later separator as a positional value.
 fn minutes(
     lanes: &[&str],
     args: &[OsString],
@@ -210,88 +211,64 @@ fn minutes(
     }
 }
 
-fn within_bound(value: &Value) -> bool {
-    let mut stack: Vec<Box<dyn Iterator<Item = &Value>>> = vec![Box::new(std::iter::once(value))];
-    while let Some(items) = stack.last_mut() {
-        let child: Box<dyn Iterator<Item = &Value>> = match items.next() {
-            None => {
-                stack.pop();
-                continue;
-            }
-            Some(Value::Array(a)) => Box::new(a.iter()),
-            Some(Value::Object(o)) => Box::new(o.iter().map(|(_, v)| v)),
-            _ => continue,
-        };
-        if stack.len() > NESTING_BOUND {
-            return false;
-        }
-        stack.push(child);
-    }
-    true
+fn lane_names(names: impl Iterator<Item = &'static str>) -> Vec<&'static str> {
+    names
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect()
 }
 
-fn execute(argv: &[OsString], top: &Path, run: &Run) -> Parsed<Result<String, Refusal>> {
-    let top_help = format!("{TOP}\n\nWrite an enveloped domain's envelope.\n");
+fn execute(argv: &[OsString], top: &Path, run: &Run) -> Parsed<Result<Value, Refusal>> {
     let select = |name, usage, help, opts| Reader::new(name, usage, help, Prefixes::Select, opts);
-    let reader = select(TOOL, TOP, &top_help, &[HELP]);
-    let mut lanes: Vec<_> = STEPS.iter().map(|row| row.0.name()).collect();
-    lanes.sort_unstable();
-    lanes.dedup();
+    let lanes = lane_names(STEPS.iter().map(|row| row.0.name()));
     let min = format!("usage: {TOOL} minutes [-h] {{{}}} STEP", lanes.join(","));
     let min_help = format!("{min}\n");
     let sub = select("qualified-envelope minutes", &min, &min_help, &[HELP]);
-    if let Some(at) = argv
-        .iter()
-        .position(|arg| reader.reads(arg) != Ok(Reads::Unknown))
-        && argv[at] == "minutes"
-    {
-        return minutes(&lanes, &argv[at + 1..], &argv[..at], &reader, &sub).map(
-            |(domain, step)| {
-                let path = measurement(top, domain);
-                let value = read_json(&path, "measurement")?;
-                if !within_bound(&value) {
-                    return Err(Refusal::Sentence(Text::from(format!(
-                        "unreadable measurement {path}: JSON nesting exceeds {NESTING_BOUND} levels"
-                    ))));
-                }
-                let basis = Basis::at(&value, domain, &path)?;
-                step_minutes(basis, &step).map(|bound| bound.to_string())
-            },
-        );
-    }
     let (asan, qemu) = (usage("asan", ASAN), usage("qemu", QEMU));
     let (a_help, q_help) = (format!("{asan}\n"), format!("{qemu}\n"));
     let words = [
-        Word {
-            word: "asan",
-            reader: select("qualified-envelope asan", &asan, &a_help, ASAN),
-        },
-        Word {
-            word: "qemu",
-            reader: select("qualified-envelope qemu", &qemu, &q_help, QEMU),
-        },
-        Word {
-            word: "minutes",
-            reader: sub,
-        },
-    ];
-    Commands::with_destination(TOOL, TOP, &top_help, &words, "domain")
+        (
+            "asan",
+            select("qualified-envelope asan", &asan, &a_help, ASAN),
+        ),
+        (
+            "qemu",
+            select("qualified-envelope qemu", &qemu, &q_help, QEMU),
+        ),
+        ("minutes", sub),
+    ]
+    .map(|(word, reader)| Word { word, reader });
+    let step_word = &words[2];
+    let choices = words.each_ref().map(|w| w.word).join(",");
+    let top_usage = format!("usage: {TOOL} [-h] {{{choices}}}");
+    let top_help = format!("{top_usage}\n\nWrite an enveloped domain's envelope.\n");
+    let reader = select(TOOL, &top_usage, &top_help, &[HELP]);
+    // The two positional arguments require the step reader before ordinary option parsing.
+    if let Some(at) = argv
+        .iter()
+        .position(|arg| reader.reads(arg) != Ok(Reads::Unknown))
+        && argv[at] == step_word.word
+    {
+        let sub = &step_word.reader;
+        return minutes(&lanes, &argv[at + 1..], &argv[..at], &reader, sub).map(
+            |(domain, step)| {
+                let path = measurement(top, domain);
+                let value = read_json_bounded(&path, "measurement", Some(NESTING_BOUND))?;
+                step_minutes(Basis::at(&value, domain, &path)?, &step).map(Value::Integer)
+            },
+        );
+    }
+    Commands::with_destination(TOOL, &top_usage, &top_help, &words, "domain")
         .parse(argv)
         .map(|(index, values)| {
             let domain = Domain::from_name(words[index].word).expect("minutes has its own reader");
-            let value = envelope(
-                &arguments(domain, values),
-                top,
-                run,
-                &measurement(top, domain),
-            )?;
-            json::try_indented_by_nonfinite(&value, 2)
-                .map_err(|e| Refusal::Sentence(Text::from(e.to_string())))
+            let path = measurement(top, domain);
+            envelope(&arguments(domain, values), top, run, &path)
         })
 }
 
-/// `argv` starts after the tool name. The resolved `top` selects the measurement;
-/// relative input options use the working directory. [`Run`] supplies the envelope identity.
+/// `argv` starts after the tool name. The resolved `top` locates checkout inputs;
+/// relative option paths use the working directory. [`Run`] supplies the envelope identity.
 /// Success and help go to `out` (0); refusals and faults (1) and usage errors (2) go to `err`.
 /// A write or flush error returns 120, with a best-effort diagnostic for an `out` error.
 /// The caller owns signal dispositions, including the file-size-limit signal.
@@ -306,7 +283,13 @@ pub fn command(
         stream.write_fmt(text).and_then(|()| stream.flush())
     }
     let success = match execute(argv, top, run) {
-        Parsed::Run(Ok(text)) => written(out, format_args!("{text}\n")),
+        Parsed::Run(Ok(value)) => match envelope_text(&value) {
+            Ok(text) => written(out, format_args!("{text}\n")),
+            Err(error) => {
+                return written(err, format_args!("{TOOL}: {error}\n"))
+                    .map_or(STREAM_FAILED, |()| 1);
+            }
+        },
         Parsed::Help(text) => written(out, format_args!("{text}")),
         Parsed::Run(Err(reason)) => {
             let message = match reason {

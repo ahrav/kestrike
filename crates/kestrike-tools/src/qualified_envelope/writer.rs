@@ -48,6 +48,7 @@ pub enum Accel {
 }
 
 impl Accel {
+    pub(super) const ALL: [Self; 2] = [Self::Kvm, Self::Tcg];
     pub const fn name(self) -> &'static str {
         match self {
             Self::Kvm => "kvm",
@@ -56,9 +57,7 @@ impl Accel {
     }
 
     pub fn from_name(name: &str) -> Option<Self> {
-        [Self::Kvm, Self::Tcg]
-            .into_iter()
-            .find(|accel| accel.name() == name)
+        Self::ALL.into_iter().find(|accel| accel.name() == name)
     }
 }
 
@@ -138,8 +137,9 @@ pub fn envelope(args: &Args, top: &Path, run: &Run, measurement: &Text) -> Resul
 
 /// `envelope_text` matches `json.dumps(envelope, indent=2, sort_keys=True)`. Its output ends at the
 /// final JSON token, and it renders a non-finite float as `NaN`, `Infinity` or `-Infinity`.
-pub fn envelope_text(envelope: &Value) -> String {
-    json::indented_by_nonfinite(envelope, 2)
+/// A reservation failure reaches the caller before it writes any part of the envelope.
+pub fn envelope_text(envelope: &Value) -> Result<String, json::Unfit> {
+    json::try_indented_by_nonfinite(envelope, 2)
 }
 
 /// Each domain supplies `Shared` from its run's arguments.

@@ -78,12 +78,12 @@ fn argv(row: &Object, top: &Path) -> Vec<OsString> {
         .iter()
         .map(|v| {
             let arg = string(v);
-            let Some((prefix, suffix)) = arg.split_once("@TOP@") else {
-                return arg.into();
-            };
-            let mut word = OsString::from(prefix);
-            word.push(top);
-            word.push(suffix);
+            let mut parts = arg.split("@TOP@");
+            let mut word = OsString::from(parts.next().unwrap());
+            for part in parts {
+                word.push(top);
+                word.push(part);
+            }
             word
         })
         .collect()
@@ -99,7 +99,7 @@ fn named_row(name: &str) -> &'static Object {
 
 fn replay(row: &Object) {
     let scratch = Scratch::new("envelope-command");
-    let top = &scratch.0.join(OsStr::from_bytes(b"\xc3\xa9\"\xff"));
+    let top = &scratch.0.join(OsStr::from_bytes(b"line\n\xc3\xa9\"\xff"));
     fs::DirBuilder::new().mode(0o700).create(top).unwrap();
     plant(top, row);
     let args = argv(row, top);
@@ -130,16 +130,43 @@ fn replay(row: &Object) {
     let [exit, stdout, stderr] = array(result) else {
         panic!("expected exit and two streams")
     };
-    if row
-        .get("difference")
-        .is_some_and(|s| string(s) == "usage and program name")
-    {
-        let py = array(field(row, "python"));
-        assert_eq!((&py[0], &py[1]), (exit, stdout));
-        let suffix = |v| string(v).rsplit_once(": error: ").unwrap().1;
-        assert_eq!(suffix(&py[2]), suffix(stderr));
-    }
     let case = string(field(row, "name"));
+    let py = array(field(row, "python"));
+    let difference = row.get("difference").map(string);
+    if !matches!(
+        difference,
+        Some("write diagnostic and exit" | "empty short help attachment")
+    ) && !matches!(
+        case,
+        "depth-257" | "marker-override" | "marker-integer" | "marker-accel"
+    ) {
+        assert_eq!(&py[0], exit, "{case}: script status");
+    }
+    if difference == Some("usage and program name") || case == "unassigned-choice" {
+        assert_eq!(&py[1], stdout);
+        let suffix = |v| {
+            string(v)
+                .split_once("\nqualified-envelope")
+                .unwrap()
+                .1
+                .split_once(": error: ")
+                .unwrap()
+                .1
+        };
+        if case == "unassigned-choice" {
+            assert_eq!(
+                suffix(&py[2]).replace("\\u0378", "\u{0378}"),
+                suffix(stderr)
+            );
+        } else {
+            assert_eq!(suffix(&py[2]), suffix(stderr));
+        }
+    }
+    let path = if case == "fault" || difference == Some("command nesting limit") {
+        crate::text::escaped(&shown.to_string())
+    } else {
+        shown.to_string()
+    };
     assert_eq!(
         Value::Integer(u64::from(code).into()),
         *exit,
@@ -152,9 +179,7 @@ fn replay(row: &Object) {
     );
     assert_eq!(
         err,
-        string(stderr)
-            .replace("@TOP@", &shown.to_string())
-            .as_bytes(),
+        string(stderr).replace("@TOP@", &path).as_bytes(),
         "{case}: stderr"
     );
 }
@@ -201,6 +226,26 @@ fn refused_streams_replace_the_command_status() {
     assert_eq!(
         err,
         b"qualified-envelope: standard output: No space left on device (os error 28)\n"
+    );
+    let args = argv(row, &scratch.0);
+    let text = captured(&args, &scratch.0).1;
+    let mut accepted = vec![0; text.len() - 1];
+    let mut diagnostic = io::BufWriter::new(Vec::new());
+    assert_eq!(
+        command(
+            &args,
+            &scratch.0,
+            &run,
+            &mut accepted.as_mut_slice(),
+            &mut diagnostic
+        ),
+        120
+    );
+    assert_eq!(accepted, text.strip_suffix('\n').unwrap().as_bytes());
+    assert!(
+        diagnostic
+            .get_ref()
+            .starts_with(b"qualified-envelope: standard output: ")
     );
     let short = argv(named_row("short"), &scratch.0);
     for (args, status) in [(&short[..], 1), (&[][..], 2)] {
@@ -274,18 +319,17 @@ fn a_fault_quotes_line_breaks_in_the_artifact_path() {
 
 #[test]
 fn help_and_usage_faults_select_their_stream_and_exit() {
-    group("args", 36);
+    group("args", 38);
+    assert_eq!(
+        super::lane_names(["qemu", "asan", "qemu"].into_iter()),
+        ["asan", "qemu"]
+    );
 }
 
 #[test]
 fn a_step_s_minutes_are_its_factor_times_its_measured_seconds_and_an_unmeasured_step_has_none() {
     group("step", 16);
-    let rows = array(field(object(&DOC), "rows"));
-    let row = rows
-        .iter()
-        .map(object)
-        .find(|r| string(field(r, "name")) == "figure-4")
-        .unwrap();
+    let row = named_row("figure-4");
     let measure = json::parse(string(field(
         object(field(row, "plants")),
         "verification/asan/measurement.json",
@@ -305,8 +349,46 @@ fn captured(argv: &[OsString], top: &Path) -> (u8, String, String) {
 }
 
 #[test]
+fn the_supplied_root_selects_the_measurement_before_option_files() {
+    let inputs = Scratch::new("envelope-inputs");
+    let root = Scratch::new("envelope-root");
+    for domain in ["asan", "qemu"] {
+        let row = named_row(domain);
+        plant(&inputs.0, row);
+        plant(&root.0, row);
+        let args = argv(row, &inputs.0);
+        fs::write(
+            inputs
+                .0
+                .join(format!("verification/{domain}/measurement.json")),
+            "{}",
+        )
+        .unwrap();
+        assert_eq!(captured(&args, &root.0).0, 0);
+        assert_eq!(captured(&args, &inputs.0).0, 1);
+    }
+}
+
+#[test]
+fn only_minutes_judges_nesting_before_measurement_fields() {
+    let scratch = Scratch::new("envelope-depth");
+    let row = named_row("depth-257");
+    plant(&scratch.0, row);
+    let asan = argv(named_row("asan"), &scratch.0);
+    assert_eq!(captured(&asan, &scratch.0).0, 0);
+    let path = scratch.0.join("verification/asan/measurement.json");
+    let measurement = fs::read_to_string(&path)
+        .unwrap()
+        .replace("\"domain\"", "\"absent\"");
+    fs::write(&path, measurement).unwrap();
+    let (status, out, err) = captured(&argv(row, &scratch.0), &scratch.0);
+    assert_eq!((status, out.as_str()), (1, ""));
+    assert!(err.ends_with("JSON nesting exceeds 256 levels\n"));
+}
+
+#[test]
 fn the_command_writes_json_or_reports_its_refusal() {
-    group("command", 12);
+    group("command", 14);
     let top = checkout();
     let scratch = Scratch::new("envelope-live");
     let row = named_row("asan");
@@ -331,7 +413,7 @@ fn the_command_writes_json_or_reports_its_refusal() {
 #[test]
 fn the_minutes_command_prints_the_committed_record_s_figure_times_its_factor_or_names_the_missing_figure()
  {
-    group("minutes", 13);
+    group("minutes", 14);
     let top = checkout();
     let measure =
         json::parse(&fs::read_to_string(top.join("verification/asan/measurement.json")).unwrap())

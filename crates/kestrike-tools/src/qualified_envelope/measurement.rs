@@ -240,6 +240,7 @@ impl<'a> Basis<'a> {
         }
     }
 
+    /// A refused basis reports its first gap with the measurement path.
     pub(super) fn at(
         measured: &'a Value,
         domain: Domain,

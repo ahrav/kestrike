@@ -1,5 +1,6 @@
 //! The module checks a lane's committed measurement, run host, guest settings and deadlines against
 //! the rules for `asan` or `qemu`, and reports one sentence per gap in rule order.
+//! [`command`] writes a qualified envelope or a step deadline to the supplied streams.
 //!
 //! The rules inspect JSON [`Value`](crate::json::Value) data and report gaps as
 //! [`Text`](crate::text::Text). The deadline and host rules take a [`Basis`], which [`Basis::new`]

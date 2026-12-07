@@ -24,6 +24,7 @@ const FRACTION_DIGITS: usize = 64;
 
 const SECONDS_PER_MINUTE: u32 = 60;
 
+/// The caller selects `name` from the deadline kinds in `FACTORS`.
 pub(super) fn factor(name: &str) -> u32 {
     FACTORS
         .iter()
