@@ -41,10 +41,14 @@ Required variables:
                              its path spelled as its components, with no parent step, no final link
                              and no white space;
                              its path with /owner.sock fits a Unix socket address, 107 bytes at most;
+                             for start, on a file system that gives an unnamed file (O_TMPFILE), with
+                             /proc mounted: start links the identity record from such a file and takes
+                             its lifecycle lock through /proc/self/fd;
                              a scan of its records counts each of its entries but its two lock files,
                              cell-lifecycle.lock and bind.lock, and refuses past 16384:
                              start, fill and check then exit 2, and stop exits 1 behind the unit's end
-                             and the release; start, fill and check also exit 2, writing nothing, where
+                             and the release, a refused release included; start, fill and check also
+                             exit 2, writing nothing, where
                              the entries and the command's reserve (64 for start, 8 for fill, 8 for
                              check) pass 16384; the owner refuses its entry with the code history
                              where the entries and its reserve of 12 (the tenure, took, open, ready
@@ -117,7 +121,8 @@ owner writes it ahead of its attach on a host with no IOMMU and
 behind an unproven driver stop on every host, and a proven stop of the cycle's last start removes it. Where
 the stop mark cannot be written behind an unproven stop, the owner does not end: it keeps the owner lock and
 writes the mark again each second, and ending it there is a killed owner. A record that stop reads and
-refuses ends stop with 1 behind the unit's end and the release: stop reads the names of the start, open, end,
+refuses ends stop with 1 behind the unit's end and the release, a refused release included: stop reads the
+names of the start, open, end,
 tenure, took and ready records, each tenure record, the open record of each ready record, and the last start's
 start, open and end records. Over a state directory of another
 identity stop ends the cycle's units and releases nothing: it exits 1 where it ended a unit now or a unit's
