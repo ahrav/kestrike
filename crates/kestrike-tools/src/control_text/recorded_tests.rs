@@ -176,6 +176,39 @@ fn check(tree: &Value) {
     }
 }
 
+fn checkout() -> &'static Path {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+}
+
+#[test]
+fn recorded_scopes_name_the_verifier_blob_in_the_checkout() {
+    let doc = recorded();
+    let provenance = field(&doc, "recording");
+    let script = "scripts/verify-receipts.py";
+    assert_eq!(string(field(provenance, "script")), script);
+    let bytes = fs::read(checkout().join(script)).unwrap();
+    assert_eq!(
+        crate::red_green::tree::blob_id::<sha1::Sha1>(&bytes),
+        string(field(provenance, "blob"))
+    );
+}
+
+#[test]
+fn a_path_attribute_moves_a_test_module_into_its_file() {
+    let test = "native::env::init_tests::concurrent_entrants_elect_one_native_initializer";
+    let scopes = module_scopes(checkout(), test, "kestrike".as_ref()).unwrap();
+    assert!(
+        scopes.first().is_some_and(|scope| scope
+            .text
+            .contains("fn concurrent_entrants_elect_one_native_initializer()")),
+        "the fully resolved scope for {test} must contain the initializer test"
+    );
+}
+
 fn check_named(name: &str) {
     let doc = recorded();
     let tree = array(field(&doc, "trees"))
