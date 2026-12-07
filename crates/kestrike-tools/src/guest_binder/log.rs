@@ -3,7 +3,7 @@
 
 use std::io::{self, Read, Write};
 
-use super::decoding::decode_console;
+use super::decoding::decode_counted;
 
 /// Writes up to `limit` characters to the open log and delivers each nonempty kept part, including
 /// any line feed, after its flush. Reads continue at the limit. Returns whether any piece was cut
@@ -23,12 +23,11 @@ pub fn log_console(
     mut kept: impl FnMut(&str),
 ) -> (bool, io::Result<()>) {
     let mut truncated = false;
-    let result = decode_console(input, |piece| {
+    let result = decode_counted(input, |piece, chars| {
         if limit == 0 {
             truncated = true;
             return Ok(());
         }
-        let chars = piece.chars().count();
         let end = if chars > limit {
             truncated = true;
             piece.char_indices().nth(limit).expect("cut within piece").0

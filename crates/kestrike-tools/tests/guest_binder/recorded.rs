@@ -15,7 +15,7 @@ use kestrike_tools::json::{self, Value};
 use crate::genmc_declaration::{Scratch, array, member, object, string};
 use crate::restart::bounded;
 
-fn unpack(value: &Value) -> String {
+pub(super) fn unpack(value: &Value) -> String {
     if let Value::String(s) = value {
         return s.to_str().unwrap().to_string();
     }
@@ -101,7 +101,8 @@ pub(super) fn check_state(state: &Path, row: &Value, child: Option<i32>) {
             object(member(row, "state")).get(&key).is_some(),
             "{name}: {key}"
         );
-        let bytes = crate::process_support::marker(&entry.path()).unwrap();
+        let bytes = crate::process_support::marker(&entry.path())
+            .unwrap_or_else(|e| panic!("{name}: {key}: {e}"));
         let contents = if key == "grandchild.pid" {
             assert_eq!(
                 bytes,
@@ -123,6 +124,11 @@ pub(super) fn check_state(state: &Path, row: &Value, child: Option<i32>) {
 
 #[test]
 fn every_guest_plays_its_recorded_console_state_children_and_exit() {
+    if !super::sleeping::alone(
+        "guest_binder::recorded::every_guest_plays_its_recorded_console_state_children_and_exit",
+    ) {
+        return;
+    }
     let document = json::parse_unique(include_str!("qemu_recorded.json")).unwrap();
     for (k, v) in [
         ("blob", "d738098e56523d418f859a0a8818fc7f48e0908e"),
@@ -158,12 +164,16 @@ fn every_guest_plays_its_recorded_console_state_children_and_exit() {
             (name != "unset").then_some(TEST),
             "200000",
         );
-        if name == "fake pass" {
+        if matches!(name, "fake pass" | "fake unrefused") {
             run(
                 row,
                 args,
                 &console.replace(TEST, "other::case"),
-                "unknown-guest",
+                if mode == "pass" {
+                    "unknown-guest"
+                } else {
+                    mode
+                },
                 Some("other::case"),
                 "200000",
             );

@@ -7,15 +7,24 @@ use super::LINE_CHARS;
 
 /// Decodes UTF-8 with U+FFFD for malformed sequences. An incomplete suffix of up to three bytes
 /// waits for the next read and becomes one U+FFFD at EOF. CR and CRLF each become LF. A piece ends
-/// at LF or the [`LINE_CHARS`]th scalar, including any LF, whichever comes first.
+/// at LF or the [`LINE_CHARS`]th scalar, including any LF, whichever comes first. Each complete
+/// piece reaches `emit` before the next read. A trailing CR waits for another scalar or EOF;
+/// EOF delivers any remaining text with its existing ending.
 ///
 /// # Errors
 ///
 /// Interrupted reads retry with the same decoder state. A terminal read error drops the unfinished
 /// piece. A consumer error stops delivery immediately, including when EOF completes the last piece.
 pub fn decode_console(
-    mut input: impl Read,
+    input: impl Read,
     mut emit: impl FnMut(&str) -> io::Result<()>,
+) -> io::Result<()> {
+    decode_counted(input, |piece, _| emit(piece))
+}
+
+pub(super) fn decode_counted(
+    mut input: impl Read,
+    mut emit: impl FnMut(&str, usize) -> io::Result<()>,
 ) -> io::Result<()> {
     let mut piece = String::new();
     let mut count = 0;
@@ -24,7 +33,7 @@ pub fn decode_console(
         piece.push(c);
         count += 1;
         if c == '\n' || count == LINE_CHARS {
-            emit(&piece)?;
+            emit(&piece, count)?;
             piece.clear();
             count = 0;
         }
@@ -52,33 +61,27 @@ pub fn decode_console(
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             result => result?,
         };
-        let end = pending + read;
-        let mut bytes = &buffer[..end];
-        while !bytes.is_empty() {
-            match str::from_utf8(bytes) {
-                Ok(text) => {
-                    text.chars().try_for_each(&mut feed)?;
-                    bytes = &[];
-                }
-                Err(e) => {
-                    let (prefix, tail) = bytes.split_at(e.valid_up_to());
-                    str::from_utf8(prefix)
-                        .expect("validated prefix")
-                        .chars()
-                        .try_for_each(&mut feed)?;
-                    bytes = tail;
-                    match e.error_len() {
-                        Some(n) => bytes = &tail[n..],
-                        None if read == 0 => bytes = &[],
-                        None => break,
-                    }
-                    feed(char::REPLACEMENT_CHARACTER)?;
-                }
-            }
-        }
-        pending = bytes.len();
         if read == 0 {
+            if pending != 0 {
+                feed(char::REPLACEMENT_CHARACTER)?;
+            }
             break;
+        }
+        let end = pending + read;
+        pending = 0;
+        let mut chunks = buffer[..end].utf8_chunks().peekable();
+        while let Some(chunk) = chunks.next() {
+            chunk.valid().chars().try_for_each(&mut feed)?;
+            let invalid = chunk.invalid();
+            if invalid.is_empty() {
+                continue;
+            }
+            if chunks.peek().is_none() && str::from_utf8(invalid).unwrap_err().error_len().is_none()
+            {
+                pending = invalid.len();
+            } else {
+                feed(char::REPLACEMENT_CHARACTER)?;
+            }
         }
         buffer.copy_within(end - pending..end, 0);
     }
@@ -86,7 +89,7 @@ pub fn decode_console(
         push('\n')?;
     }
     if !piece.is_empty() {
-        emit(&piece)?;
+        emit(&piece, count)?;
     }
     Ok(())
 }

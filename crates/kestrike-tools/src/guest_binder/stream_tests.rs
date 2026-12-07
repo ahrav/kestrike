@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 use std::io::{self, Read};
 
+use super::decoding_tests::Reads;
 use super::{LINE_CHARS, decode_console, log_console};
 
 struct Poll<F>(F);
@@ -15,22 +16,18 @@ impl<F: FnMut(&mut [u8]) -> io::Result<usize>> Read for Poll<F> {
 #[test]
 fn interrupted_reads_keep_the_piece_cr_and_incomplete_scalar() {
     let chunks = [Some(&b"ok\r\xe6"[..]), None, Some(&b"\xb0\xb4b\xffc\n"[..])];
-    let mut parts = chunks.into_iter();
+    let parts = chunks
+        .into_iter()
+        .map(|part| {
+            part.map(<[u8]>::to_vec)
+                .ok_or_else(|| io::ErrorKind::Interrupted.into())
+        })
+        .collect::<Vec<_>>();
     let mut pieces = Vec::new();
-    decode_console(
-        Poll(|buf: &mut [u8]| match parts.next() {
-            Some(Some(s)) => {
-                buf[..s.len()].copy_from_slice(s);
-                Ok(s.len())
-            }
-            Some(None) => Err(io::ErrorKind::Interrupted.into()),
-            None => Ok(0),
-        }),
-        |s| {
-            pieces.push(s.to_owned());
-            Ok(())
-        },
-    )
+    decode_console(Reads(parts.into_iter()), |s| {
+        pieces.push(s.to_owned());
+        Ok(())
+    })
     .unwrap();
     assert_eq!(pieces, ["ok\n", "水b�c\n"]);
 }
@@ -38,23 +35,15 @@ fn interrupted_reads_keep_the_piece_cr_and_incomplete_scalar() {
 #[test]
 fn read_failure_drops_the_unfinished_piece_and_eof_returns_the_consumers_error() {
     for tail in [&b"part"[..], b"part\r", b"part\xe6"] {
-        let mut chunks = [
+        let chunks = vec![
             Ok([&b"ready\n"[..], tail].concat()),
             Err(io::Error::from_raw_os_error(libc::EIO)),
-        ]
-        .into_iter();
+        ];
         let mut pieces = Vec::new();
-        let error = decode_console(
-            Poll(|buf: &mut [u8]| {
-                let bytes = chunks.next().expect("reading stops at EIO")?;
-                buf[..bytes.len()].copy_from_slice(&bytes);
-                Ok(bytes.len())
-            }),
-            |s| {
-                pieces.push(s.to_owned());
-                Ok(())
-            },
-        )
+        let error = decode_console(Reads(chunks.into_iter()), |s| {
+            pieces.push(s.to_owned());
+            Ok(())
+        })
         .unwrap_err();
         assert_eq!(error.raw_os_error(), Some(libc::EIO));
         assert_eq!(pieces, ["ready\n"]);
@@ -62,6 +51,46 @@ fn read_failure_drops_the_unfinished_piece_and_eof_returns_the_consumers_error()
             decode_console(tail, |_| Err(io::Error::from_raw_os_error(libc::EPIPE))).unwrap_err();
         assert_eq!(error.raw_os_error(), Some(libc::EPIPE));
     }
+}
+
+#[test]
+fn an_emit_error_ends_the_current_read_at_the_first_completed_piece() {
+    for (bytes, first) in [
+        (&b"a\rb\n"[..], "a\n"),
+        (b"a\n\xff", "a\n"),
+        (b"\xff\nmore\n", "�\n"),
+    ] {
+        let mut seen = Vec::new();
+        let error = decode_console(bytes, |s| {
+            seen.push(s.to_owned());
+            Err(io::Error::from_raw_os_error(libc::ENOSPC))
+        })
+        .unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(libc::ENOSPC));
+        assert_eq!(seen, [first]);
+    }
+}
+
+#[test]
+fn a_read_can_cross_the_piece_bound_and_contain_internal_carriage_returns() {
+    let mut chunks = vec![Ok(vec![b'x'; 8191])];
+    chunks.extend((0..7).map(|_| Ok(vec![b'x'; 8192])));
+    chunks.push(Ok(b"xab\rcd\ref".to_vec()));
+    let mut seen = Vec::new();
+    decode_console(Reads(chunks.into_iter()), |s| {
+        seen.push(s.to_owned());
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        seen,
+        [
+            "x".repeat(LINE_CHARS),
+            "ab\n".into(),
+            "cd\n".into(),
+            "ef".into()
+        ]
+    );
 }
 
 #[test]

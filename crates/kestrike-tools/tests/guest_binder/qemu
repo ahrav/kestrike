@@ -12,7 +12,14 @@ store() {
     [[ ! -L $path && ( ! -e $path || -f $path ) ]] || exit 1
     printf '%s' "$2" > "$path"
 }
-join_args() { local IFS=$'\n'; store argv.txt "$*"; }
+join_args() {
+    local IFS=$'\n'
+    if ! printf '%s' "$*" | /usr/bin/iconv -f UTF-8 -t UTF-16LE > /dev/null; then
+        store argv.txt ''
+        exit 1
+    fi
+    store argv.txt "$*"
+}
 join_args "$@"
 unset backing
 for arg do

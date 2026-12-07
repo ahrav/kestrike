@@ -4,7 +4,8 @@
 //! against their place behind `released`. [`check`](fn@check) validates [`Args`] and starts `<qemu> --version`,
 //! and a [`Run`] hashes the inputs, makes its directory and its backing and writes `guest.json`.
 //!
-//! [`decode_console`] counts normalized code points across reads. [`log_console`] delivers the
+//! The finished-console readers compute from their arguments, count Unicode scalar values and
+//! split words with [`crate::text::words`]. [`decode_console`] counts normalized code points across reads. [`log_console`] delivers the
 //! text within the character budget after each part's flush.
 
 mod check;

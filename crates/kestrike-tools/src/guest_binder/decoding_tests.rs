@@ -14,6 +14,17 @@ static DOCUMENT: LazyLock<Value> = LazyLock::new(|| {
     json::parse_unique(include_str!("decoding_recorded.json")).expect("recorded rows")
 });
 
+#[test]
+fn both_stream_recordings_name_the_current_binder_blob() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let bytes = std::fs::read(root.join("../../scripts/guest-binder.py")).unwrap();
+    let blob = crate::red_green::tree::blob_id::<sha1::Sha1>(&bytes);
+    let fake =
+        json::parse_unique(include_str!("../../tests/guest_binder/qemu_recorded.json")).unwrap();
+    assert_eq!(string(field(&DOCUMENT, "blob")), blob);
+    assert_eq!(string(field(&fake, "binder_blob")), blob);
+}
+
 fn runs<T>(value: &Value, unit: impl Fn(&str, usize) -> T) -> Vec<T> {
     array(value)
         .iter()
@@ -26,7 +37,7 @@ fn runs<T>(value: &Value, unit: impl Fn(&str, usize) -> T) -> Vec<T> {
         .collect()
 }
 
-struct Reads(std::vec::IntoIter<io::Result<Vec<u8>>>);
+pub(super) struct Reads(pub(super) std::vec::IntoIter<io::Result<Vec<u8>>>);
 
 impl Read for Reads {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
@@ -99,6 +110,7 @@ fn truncation_delivery_and_io_failures_match_the_log_rows() {
     let rows = array(field(&DOCUMENT, "logs"));
     assert_eq!(rows.len(), 10);
     for row in rows {
+        let name = string(field(row, "name"));
         let optional = |key| match field(row, key) {
             Value::Null => "",
             s => string(s),
@@ -132,7 +144,7 @@ fn truncation_delivery_and_io_failures_match_the_log_rows() {
             assert_eq!(seen.last().unwrap(), &["flush"]);
             delivered.push(s.trim_end_matches('\n').to_owned());
         });
-        assert_eq!(Value::Bool(cut), *field(row, "truncated"));
+        assert_eq!(Value::Bool(cut), *field(row, "truncated"), "{name}");
         let expected_errno = match optional("error") {
             "" => None,
             "read" => Some(libc::EIO),
@@ -142,13 +154,14 @@ fn truncation_delivery_and_io_failures_match_the_log_rows() {
         };
         assert_eq!(
             result.map_err(|e| e.raw_os_error()),
-            expected_errno.map_or(Ok(()), |n| Err(Some(n)))
+            expected_errno.map_or(Ok(()), |n| Err(Some(n))),
+            "{name}"
         );
         let expected: Vec<Vec<&str>> = array(field(row, "events"))
             .iter()
             .map(|e| array(e).iter().map(string).collect())
             .collect();
-        assert_eq!(events.into_inner(), expected);
+        assert_eq!(events.into_inner(), expected, "{name}");
         assert_eq!(
             delivered,
             array(field(row, "queued"))
@@ -166,33 +179,37 @@ fn truncation_delivery_and_io_failures_match_the_log_rows() {
 
 #[test]
 fn short_writes_and_an_interrupted_flush_deliver_one_complete_part() {
-    #[derive(Default)]
-    struct Short {
+    struct Short<'a> {
         bytes: Vec<u8>,
-        flushes: usize,
+        flushes: &'a std::cell::Cell<usize>,
     }
-    impl Write for Short {
+    impl Write for Short<'_> {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
             self.bytes.push(bytes[0]);
             Ok(1)
         }
         fn flush(&mut self) -> io::Result<()> {
-            self.flushes += 1;
-            if self.flushes == 1 {
+            self.flushes.set(self.flushes.get() + 1);
+            if self.flushes.get() == 1 {
                 Err(io::ErrorKind::Interrupted.into())
             } else {
                 Ok(())
             }
         }
     }
-    let mut log = Short::default();
+    let flushes = std::cell::Cell::new(0);
+    let mut log = Short {
+        bytes: Vec::new(),
+        flushes: &flushes,
+    };
     let mut parts = Vec::new();
-    let (cut, result) = log_console("水\n".as_bytes(), &mut log, 8, |part| {
+    let (cut, result) = log_console("水\nb\n".as_bytes(), &mut log, 8, |part| {
+        assert_eq!(flushes.get(), parts.len() + 2);
         parts.push(part.to_owned())
     });
     result.unwrap();
     assert!(!cut);
-    assert_eq!(log.bytes, "水\n".as_bytes());
-    assert_eq!(log.flushes, 2);
-    assert_eq!(parts, ["水\n"]);
+    assert_eq!(log.bytes, "水\nb\n".as_bytes());
+    assert_eq!(flushes.get(), 3);
+    assert_eq!(parts, ["水\n", "b\n"]);
 }
