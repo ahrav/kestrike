@@ -93,6 +93,7 @@ fn a_backing_the_host_keeps_rejects_the_run() {
 
 #[test]
 fn supervision_rows_name_the_current_binder_blob() {
+    assert_eq!(word(field(&ROWS, "python")), "3.9.25");
     let bytes =
         fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/guest-binder.py"))
             .unwrap();
@@ -125,8 +126,9 @@ fn checked_stop(child: &mut Child, stop: &GroupStop<'_>) -> io::Result<GroupStop
 
 fn check_row(row: &Value, record: &Record, dir: &Path, code: Outcome) {
     let value = record.value();
+    let label = format!("{}/{}", word(field(row, "case")), word(field(row, "mode")));
     for key in ["ready", "summary", "reports", "guest_exit", "exit_reports"] {
-        assert_eq!(field(&value, key), field(row, key), "{key}");
+        assert_eq!(field(&value, key), field(row, key), "{label}: {key}");
     }
     assert_eq!(field(&value, "reports_overflow"), field(row, "overflow"));
     assert_eq!(
@@ -138,7 +140,11 @@ fn check_row(row: &Value, record: &Record, dir: &Path, code: Outcome) {
     if word(field(row, "case")) != REFUSED {
         assert_eq!(field(&value, "qemu_exit"), field(row, "qemu_exit"));
     }
-    assert_eq!(usize::from(code.exit()), index_of(field(row, "code")));
+    assert_eq!(
+        usize::from(code.exit()),
+        index_of(field(row, "code")),
+        "{label}"
+    );
     let log = fs::read(dir.join("console.log")).unwrap();
     assert_eq!(log.len(), index_of(field(row, "log_bytes")));
     assert_eq!(
@@ -199,7 +205,7 @@ fn supervision_row() {
             }
         }
         KEPT => (),
-        _ => return other_row(&case, &dir, &args, sup, &interrupt),
+        _ => return other_row(&case, &dir, &args, sup),
     }
     let rows: Vec<_> = items(field(&ROWS, "rows"))
         .iter()
@@ -209,75 +215,78 @@ fn supervision_row() {
         panic!("expected one {case}/{mode} row")
     };
     if case == KEPT {
-        fs::write(&args.kernel, b"kernel").unwrap();
-        fs::write(&args.initrd, b"initrd").unwrap();
-        let env = Environment {
-            run_id: Some("supervised".into()),
-            run_attempt: Some("1".into()),
-            tmpdir: Some(dir.into_os_string()),
-            ..Environment::of_process()
-        };
-        let mut run = Run::new(args);
-        let mut kept = Vec::new();
-        let result = run.guest(
-            &env,
-            |run, argv| {
-                let dir = run.dir().unwrap().to_owned();
-                let code = sup.run(argv, &dir, run.record_mut(), &settings)?;
-                check_row(row, run.record(), &dir, code);
-                let close_error = || io::Error::from_raw_os_error(libc::EIO);
-                assert_eq!(
-                    sup.finish(Err(close_error()), Ok(None), Ok(()), run.record()),
-                    Err(Stop::resource(&close_error()))
-                );
-                Ok(code)
-            },
-            |path| kept.push(path.to_owned()),
-        );
-        let Err(Ended::Stopped(stop)) = result else {
-            panic!("{result:?}")
-        };
-        let backing = &run.record().backing.as_ref().unwrap().0;
-        let private = Path::new(backing.to_str().unwrap()).parent().unwrap();
-        assert_eq!(kept, [private]);
-        assert_eq!(
-            stop,
-            Stop::rejected(format!(
-                "the host kept the backing under {}",
-                private.display()
-            ))
-        );
-        assert_eq!(run.record().backing_removed, Some(false));
-    } else {
-        let backing = dir.join("volume.raw");
-        fs::write(&backing, b"").unwrap();
-        let mut record = Record::new(&args);
-        let result = sup.run(&guest_argv(&args, &backing), &dir, &mut record, &settings);
-        let code = match (result, case.as_str(), mode.as_str()) {
-            (Err(stop), REFUSED, _) => {
-                assert_eq!(
-                    stop,
-                    Stop::rejected("the host refused the console reader: can't start new thread")
-                );
-                stop.outcome()
-            }
-            (Err(stop), LINGER | INTERRUPTED, "linger") => {
-                assert_eq!(
-                    stop.reason().to_str(),
-                    Some("QEMU outlived the 1-second grace period after the console closed")
-                );
-                stop.outcome()
-            }
-            (Ok(code), FLOOD | LATE | INTERRUPTED, mode) if mode != "linger" => code,
-            (other, case, mode) => {
-                panic!("unexpected supervision result for {case}/{mode}: {other:?}")
-            }
-        };
-        check_row(row, &record, &dir, code);
-        if case == LATE {
-            assert!(super::namespace_gaps(&record.reports, &ids).is_empty());
-        }
+        return kept_backing(dir, args, &sup, &settings, row);
     }
+    let backing = dir.join("volume.raw");
+    fs::write(&backing, b"").unwrap();
+    let mut record = Record::new(&args);
+    let result = sup.run(&guest_argv(&args, &backing), &dir, &mut record, &settings);
+    let code = match (result, case.as_str(), mode.as_str()) {
+        (Err(stop), REFUSED, _) => {
+            assert_eq!(
+                stop,
+                Stop::rejected("the host refused the console reader: can't start new thread")
+            );
+            stop.outcome()
+        }
+        (Err(stop), LINGER | INTERRUPTED, "linger") => {
+            assert_eq!(
+                stop.reason().to_str(),
+                Some("QEMU outlived the 1-second grace period after the console closed")
+            );
+            stop.outcome()
+        }
+        (Ok(code), FLOOD | LATE | INTERRUPTED, mode) if mode != "linger" => code,
+        (other, case, mode) => {
+            panic!("unexpected supervision result for {case}/{mode}: {other:?}")
+        }
+    };
+    check_row(row, &record, &dir, code);
+    if case == LATE {
+        assert!(super::namespace_gaps(&record.reports, &ids).is_empty());
+    }
+}
+
+fn kept_backing(dir: PathBuf, args: Args, sup: &Supervision<'_>, settings: &Settings, row: &Value) {
+    fs::write(&args.kernel, b"kernel").unwrap();
+    fs::write(&args.initrd, b"initrd").unwrap();
+    let env = Environment {
+        run_id: Some("supervised".into()),
+        run_attempt: Some("1".into()),
+        tmpdir: Some(dir.into_os_string()),
+        ..Environment::of_process()
+    };
+    let mut run = Run::new(args);
+    let mut kept = Vec::new();
+    let result = run.guest(
+        &env,
+        |run, argv| {
+            let dir = run.dir().unwrap().to_owned();
+            let code = sup.run(argv, &dir, run.record_mut(), settings)?;
+            check_row(row, run.record(), &dir, code);
+            let close_error = || io::Error::from_raw_os_error(libc::EIO);
+            assert_eq!(
+                sup.finish(Err(close_error()), Ok(None), Ok(()), run.record()),
+                Err(Stop::resource(&close_error()))
+            );
+            Ok(code)
+        },
+        |path| kept.push(path.to_owned()),
+    );
+    let Err(Ended::Stopped(stop)) = result else {
+        panic!("{result:?}")
+    };
+    let backing = &run.record().backing.as_ref().unwrap().0;
+    let private = Path::new(backing.to_str().unwrap()).parent().unwrap();
+    assert_eq!(kept, [private]);
+    assert_eq!(
+        stop,
+        Stop::rejected(format!(
+            "the host kept the backing under {}",
+            private.display()
+        ))
+    );
+    assert_eq!(run.record().backing_removed, Some(false));
 }
 
 #[test]
@@ -305,138 +314,144 @@ fn shell(body: &str) -> Vec<OsString> {
     ["/bin/bash", "-c", body].map(OsString::from).into()
 }
 
-fn other_row(case: &str, dir: &Path, args: &Args, mut sup: Supervision<'_>, interrupt: &Interrupt) {
-    let mut record = Record::new(args);
-    let mut settings = Settings {
-        grace: Duration::from_millis(50),
-        ..NORMAL
-    };
+fn other_row(case: &str, dir: &Path, args: &Args, sup: Supervision<'_>) {
     match case {
-        "start" => {
-            let before = record.clone();
-            let missing = [dir.join("absent").into_os_string()];
-            let ready = shell("printf 'guest-binder: ready ok\\n'");
-            let err = sup.supervise(&missing, dir, &mut record).unwrap_err();
-            assert_eq!(
-                err,
-                Stop::rejected(format!(
-                    "the host refused a harness resource: {}",
-                    io::Error::from_raw_os_error(libc::ENOENT)
-                ))
-            );
-            assert_eq!(record, before);
-            let log = dir.join("console.log");
-            assert_eq!(fs::read(&log).unwrap(), b"");
-            fs::write(&log, [b'x'; 80]).unwrap();
-            let alias = dir.join("alias");
-            fs::hard_link(&log, &alias).unwrap();
-            assert_eq!(
-                sup.supervise(&ready, dir, &mut record),
-                Ok(Outcome::Crashed)
-            );
-            assert_eq!(fs::read(&log).unwrap(), b"guest-binder: ready ok\n");
-            assert_eq!(fs::read(alias).unwrap(), b"guest-binder: ready ok\n");
-            fs::remove_file(&log).unwrap();
-            record = before.clone();
-            log_refusals(dir, args, &sup);
-            interrupt.record(libc::SIGINT);
-            assert_eq!(
-                sup.supervise(&ready, dir, &mut record),
-                Ok(Outcome::Interrupted)
-            );
-            assert_eq!(record, before);
-            assert_eq!(
-                fs::metadata(log).unwrap_err().kind(),
-                io::ErrorKind::NotFound
-            );
-        }
-        "deadlines" => {
-            let body = "exec /usr/bin/sleep 30";
-            sup.handshake = Duration::ZERO;
-            sup.deadline = Duration::ZERO;
-            assert_eq!(
-                sup.run(&shell(body), dir, &mut record, &settings),
-                Ok(Outcome::Handshake)
-            );
-            assert_eq!(record.qemu_exit, Some(-libc::SIGTERM));
-            record = Record::new(args);
-            sup.handshake = Duration::from_secs(2);
-            sup.deadline = Duration::from_secs(2);
-            let ready = shell("printf 'guest-binder: ready seen\\n'; exec /usr/bin/sleep 30");
-            let began = Instant::now();
-            assert_eq!(
-                sup.run(&ready, dir, &mut record, &settings),
-                Ok(Outcome::Deadline)
-            );
-            assert_eq!(record.ready.as_deref(), Some("seen"));
-            assert!(
-                (2.0..=began.elapsed().as_secs_f64() + 0.001).contains(&record.seconds.unwrap())
-            );
-            record = Record::new(args);
-            sup.deadline = Duration::from_secs(30);
-            std::thread::scope(|scope| {
-                let named = dir.join("started");
-                scope.spawn(move || {
-                    let until = Instant::now() + Duration::from_secs(10);
-                    while !named.exists() && Instant::now() < until {
-                        std::thread::sleep(Duration::from_millis(2));
-                    }
-                    assert!(named.exists());
-                    interrupt.record(libc::SIGTERM);
-                });
-                let cmd = shell(": > \"$FAKE_STATE/started\"; exec /usr/bin/sleep 30");
-                assert_eq!(
-                    sup.run(&cmd, dir, &mut record, &settings),
-                    Ok(Outcome::Interrupted)
-                );
-            });
-            assert_eq!(record.qemu_reaped, Some(true));
-        }
-        "lines" => {
-            let body = "read -r pid comm state ppid group sid rest </proc/self/stat; [[ $pid == $$ && $group == $$ && $sid == $$ ]] || exit 98; [[ $(/usr/bin/readlink /proc/self/fd/0) == /dev/null ]] || exit 99; printf 'running 1 test\\nguest-binder: ready first\\n'; printf 'guest-binder: ready second\\n' >&2; printf 'guest-binder: exit -7\\n'; for i in {1..5}; do printf 'test result: %d\\n' \"$i\"; done; for ((i=1;i<=$1;i++)); do printf 'guest-binder: %d\\n' \"$i\"; done";
-            for (extra, exit, count) in [
-                ("", Some(-7), 1),
-                ("; echo 'guest-binder: exit 0'", None, 2),
-            ] {
-                record = Record::new(args);
-                let n = if count == 1 { 255 } else { 256 };
-                let mut cmd = shell(&format!("{body}{extra}"));
-                cmd.extend([OsString::from("guest"), n.to_string().into()]);
-                assert_eq!(
-                    sup.supervise(&cmd, dir, &mut record),
-                    Ok(if count == 1 {
-                        Outcome::Failed
-                    } else {
-                        Outcome::Crashed
-                    })
-                );
-                assert_eq!(record.qemu_exit, Some(0));
-                assert_eq!(record.ready.as_deref(), Some("first"));
-                assert_eq!(
-                    record.summary,
-                    [
-                        "running 1 test",
-                        "test result: 1",
-                        "test result: 2",
-                        "test result: 3"
-                    ]
-                );
-                assert_eq!((record.exit_reports, record.guest_exit), (count, exit));
-                assert_eq!(record.reports.len(), super::REPORT_BOUND);
-                let expected: Vec<_> = std::iter::once("ready second".to_owned())
-                    .chain((1..=255).map(|i| i.to_string()))
-                    .collect();
-                assert_eq!(record.reports, expected);
-                assert_eq!(record.reports_overflow, n == 256);
-            }
-        }
-        "write" => write_error(dir, args, &sup, &mut settings),
+        "start" => unstarted(dir, args, &sup),
+        "deadlines" => deadlines(dir, args, sup),
+        "lines" => merged_lines(dir, args, &sup),
+        "write" => write_error(dir, args, &sup, &mut Settings { ..NORMAL }),
         "member" => group_member(dir, args, &sup),
         "pending" | "pending-cut" => delayed_reader(dir, args, sup),
         "signals" | "sigchld" => signal_row(dir, args, &sup, case),
         "terminal" => terminal_rows(dir, args),
         "statuses" => missing_status(dir, args, &sup),
         _ => panic!("unknown row {case}"),
+    }
+}
+
+fn unstarted(dir: &Path, args: &Args, sup: &Supervision<'_>) {
+    let mut record = Record::new(args);
+    let before = record.clone();
+    let missing = [dir.join("absent").into_os_string()];
+    let ready = shell("printf 'guest-binder: ready ok\\n'");
+    let err = sup.supervise(&missing, dir, &mut record).unwrap_err();
+    assert_eq!(
+        err,
+        Stop::rejected(format!(
+            "the host refused a harness resource: {}",
+            io::Error::from_raw_os_error(libc::ENOENT)
+        ))
+    );
+    assert_eq!(record, before);
+    let log = dir.join("console.log");
+    assert_eq!(fs::read(&log).unwrap(), b"");
+    fs::write(&log, [b'x'; 80]).unwrap();
+    let alias = dir.join("alias");
+    fs::hard_link(&log, &alias).unwrap();
+    assert_eq!(
+        sup.supervise(&ready, dir, &mut record),
+        Ok(Outcome::Crashed)
+    );
+    assert_eq!(fs::read(&log).unwrap(), b"guest-binder: ready ok\n");
+    assert_eq!(fs::read(alias).unwrap(), b"guest-binder: ready ok\n");
+    fs::remove_file(&log).unwrap();
+    record = before.clone();
+    log_refusals(dir, args, sup);
+    sup.interrupt.record(libc::SIGINT);
+    assert_eq!(
+        sup.supervise(&ready, dir, &mut record),
+        Ok(Outcome::Interrupted)
+    );
+    assert_eq!(record, before);
+    assert_eq!(
+        fs::metadata(log).unwrap_err().kind(),
+        io::ErrorKind::NotFound
+    );
+}
+
+fn deadlines(dir: &Path, args: &Args, mut sup: Supervision<'_>) {
+    let mut record = Record::new(args);
+    let interrupt = sup.interrupt;
+    let settings = Settings {
+        grace: Duration::from_millis(50),
+        ..NORMAL
+    };
+    let body = "exec /usr/bin/sleep 30";
+    sup.handshake = Duration::ZERO;
+    sup.deadline = Duration::ZERO;
+    assert_eq!(
+        sup.run(&shell(body), dir, &mut record, &settings),
+        Ok(Outcome::Handshake)
+    );
+    assert_eq!(record.qemu_exit, Some(-libc::SIGTERM));
+    record = Record::new(args);
+    sup.handshake = Duration::from_secs(2);
+    sup.deadline = Duration::from_secs(2);
+    let ready = shell("printf 'guest-binder: ready seen\\n'; exec /usr/bin/sleep 30");
+    let began = Instant::now();
+    assert_eq!(
+        sup.run(&ready, dir, &mut record, &settings),
+        Ok(Outcome::Deadline)
+    );
+    assert_eq!(record.ready.as_deref(), Some("seen"));
+    assert!((2.0..=began.elapsed().as_secs_f64() + 0.001).contains(&record.seconds.unwrap()));
+    record = Record::new(args);
+    sup.deadline = Duration::from_secs(30);
+    std::thread::scope(|scope| {
+        let named = dir.join("started");
+        scope.spawn(move || {
+            let until = Instant::now() + Duration::from_secs(10);
+            while !named.exists() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert!(named.exists());
+            interrupt.record(libc::SIGTERM);
+        });
+        let cmd = shell(": > \"$FAKE_STATE/started\"; exec /usr/bin/sleep 30");
+        assert_eq!(
+            sup.run(&cmd, dir, &mut record, &settings),
+            Ok(Outcome::Interrupted)
+        );
+    });
+    assert_eq!(record.qemu_reaped, Some(true));
+}
+
+fn merged_lines(dir: &Path, args: &Args, sup: &Supervision<'_>) {
+    let body = "read -r pid comm state ppid group sid rest </proc/self/stat; [[ $pid == $$ && $group == $$ && $sid == $$ ]] || exit 98; [[ $(/usr/bin/readlink /proc/self/fd/0) == /dev/null ]] || exit 99; printf 'running 1 test\\nguest-binder: ready first\\n'; printf 'guest-binder: ready second\\n' >&2; printf 'guest-binder: exit -7\\n'; for i in {1..5}; do printf 'test result: %d\\n' \"$i\"; done; for ((i=1;i<=$1;i++)); do printf 'guest-binder: %d\\n' \"$i\"; done";
+    for (extra, exit, count) in [
+        ("", Some(-7), 1),
+        ("; echo 'guest-binder: exit 0'", None, 2),
+    ] {
+        let mut record = Record::new(args);
+        let n = if count == 1 { 255 } else { 256 };
+        let mut cmd = shell(&format!("{body}{extra}"));
+        cmd.extend([OsString::from("guest"), n.to_string().into()]);
+        assert_eq!(
+            sup.supervise(&cmd, dir, &mut record),
+            Ok(if count == 1 {
+                Outcome::Failed
+            } else {
+                Outcome::Crashed
+            })
+        );
+        assert_eq!(record.qemu_exit, Some(0));
+        assert_eq!(record.ready.as_deref(), Some("first"));
+        assert_eq!(
+            record.summary,
+            [
+                "running 1 test",
+                "test result: 1",
+                "test result: 2",
+                "test result: 3"
+            ]
+        );
+        assert_eq!((record.exit_reports, record.guest_exit), (count, exit));
+        assert_eq!(record.reports.len(), super::REPORT_BOUND);
+        let expected: Vec<_> = std::iter::once("ready second".to_owned())
+            .chain((1..=255).map(|i| i.to_string()))
+            .collect();
+        assert_eq!(record.reports, expected);
+        assert_eq!(record.reports_overflow, n == 256);
     }
 }
 
