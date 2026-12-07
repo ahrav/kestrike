@@ -3380,8 +3380,9 @@ require:
   `cargo test --locked --package kestrike-tools --lib -- tla_check::`,
   built into `target/tools` as the host stop controller's row above is, last
   in the run order. Each recorded document of the module
-  (`case_recorded.json`, `configuration_recorded.json` and
-  `log_recorded.json` under `crates/kestrike-tools/src/tla_check/`) names the
+  (`archive_recorded.json`, `case_recorded.json`,
+  `configuration_recorded.json` and `log_recorded.json` under
+  `crates/kestrike-tools/src/tla_check/`) names the
   blob of `tla/check.py` it was recorded from, and of each other file its
   rows read, and the cases refuse a tree that holds another blob, so an edit
   of the script fails them until each document is recorded again. A change
@@ -3403,12 +3404,14 @@ require:
   The recorder of a document is the string its head holds as
   `recorded.command`, decoded from the JSON and saved alone as a file outside
   the checkout. A writer commits the script's change and runs each of the
-  three files as `python3 -I -B` from the top of the clean checkout, under
+  four files as `python3 -I -B` from the top of the clean checkout, under
   Python 3.9.25, the release each head names as `python`, with its standard
   output written outside the checkout. The recorders of the configuration
-  and of the log refuse another release; the recorder of the cases checks
-  none and writes the release it ran under into its head. Once every
-  recorder has run, the three outputs take the documents' places; a recorder
+  and of the log refuse another release; the recorder of the archive also
+  refuses another `zipfile.py` than the one its text names by digest and
+  another zlib than 1.2.11; the recorder of the cases checks none and writes
+  the release it ran under into its head. Once every recorder has run, the
+  four outputs take the documents' places; a recorder
   refuses a checkout that holds a change,
   so an output written over its document fails the next recorder. A
   recorder asserts what it expects of the script, the counts of its cases
