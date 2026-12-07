@@ -112,6 +112,8 @@ EXECUTABLE = textwrap.dedent('''\
         log.mkdir()
     if "--nocapture" in args and not case.get("mute"):
         time.sleep(case.get("ready_after", 0))
+        while "ready_once" in case and not (state / case["ready_once"]).exists():
+            time.sleep(0.01)
         print("startup: identify: owner serving until 600s or SIGTERM", flush=True)
     if "say" in case:
         time.sleep(case.get("delay", 0))
@@ -1888,8 +1890,8 @@ class Lane(unittest.TestCase):
         self.assertIn("custody held: process group", out)
         self.kill_held()
 
-    def run_in_process(self, lane, on_end, episode):
-        """Runs `spdk-volume-stop/owner` through `lane.main` in this process with `Observer.append` calling `on_end`
+    def run_in_process(self, lane, on_end, episode, profile="spdk-volume-stop", role="owner"):
+        """Runs `role` of `profile` through `lane.main` in this process with `Observer.append` calling `on_end`
         before recording an `end` event; returns the exit code and the captured output."""
         recorded = lane.Observer.append
 
@@ -1905,7 +1907,7 @@ class Lane(unittest.TestCase):
         os.chdir(self.checkout)
         try:
             with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
-                code = lane.main(["run", "--profile", "spdk-volume-stop", "--role", "owner", "--episode", episode,
+                code = lane.main(["run", "--profile", profile, "--role", role, "--episode", episode,
                                   "--observer", str(self.state / "observer"), "--manifest", str(self.write_manifest()),
                                   "--cargo", str(self.state / "cargo"), "--artifacts", str(self.state / "artifacts"),
                                   "--custody", str(self.state / "custody")])
@@ -2334,10 +2336,11 @@ class Lane(unittest.TestCase):
         """The signal goes to the lane once two records stand. One is the fake's own: its `ready` file, which it
         leaves behind its close handler, or the record of its helper, which it leaves once the helper ignores
         SIGTERM. The other is the lane's readiness event in the observer log, which the lane appends once it has
-        read the fake's readiness line. The fake's record alone leaves a window: the lane reads the output at the top
-        of each poll and looks at the signal behind it, so a poll that read the output ahead of the line and then
-        finds the signal closes the case with no close requested. No fixed sleep orders the signal behind the two
-        records: the wait looks for them every 0.05 s and fails once `HANG` seconds pass without both."""
+        read the fake's readiness line. With both, the lane holds the readiness on record before the signal is sent,
+        so the case rests on no read the lane makes behind its look at the signal. That read closes the window
+        between a poll's read of the output and its look at the deadline and the signal, and the case beside the
+        kill-point case holds it. No fixed sleep orders the signal behind the two records: the wait looks for them
+        every 0.05 s and fails once `HANG` seconds pass without both."""
         self.manifest["profiles"]["spdk-volume"]["roles"]["owner"].update(ready="owner serving until", closing="close requested by SIGTERM")
         self.manifest["profiles"]["spdk-volume"]["roles"]["owner"]["cases"][0]["closes_on_sigterm"] = True
         for outcome, grace, record in (("close", "exited within grace", "ready"),
@@ -3042,6 +3045,105 @@ class Lane(unittest.TestCase):
         self.assertEqual((process.returncode, case.get("stop"), case.get("grace"), "killed" in case),
                          (5, "lane signal 15", "exited within grace", False), out + err + json.dumps(case))
         self.assertFalse(section["credited"])
+
+    def test_a_signal_or_a_deadline_closes_the_case_by_the_readiness_that_stood_when_it_came(self):
+        """One poll of the lane reads the owner's output and then looks at the deadline and at the signal. The test
+        puts the owner's readiness, and behind it the signal or the deadline, on one side of that read, by events
+        it makes itself. It wraps the lane's `read`, and at the first read of the owner's standard output it lets
+        the owner print its line, waits for the owner's record, which the fake leaves behind its line and its close
+        handler, and then sends the lane SIGTERM or moves the lane's clock past the deadline.
+
+        Behind the read, the poll holds an output without the line when it finds the signal or the deadline. The
+        line stood when they came, so the lane asks the case to close, and the case exits within its grace. A lane
+        that judged by the read it made ahead of them would stop the group unasked and hold it. Where the observer
+        log refuses the readiness that the lane then finds, the case is stopped unasked and held, and its stop
+        names the observer's failure, as a refusal at any other read does.
+
+        Ahead of the read, the poll reads the line with the signal already there, and its look behind that read
+        finds the signal and closes the case. This sub-case holds that order: the look at the signal stands behind
+        the read. The role's kill point is 0 s behind its readiness, so a lane that looked at the signal ahead of
+        this read alone would find none and kill the case in the poll that records its readiness.
+
+        `HANG` bounds the wait for the owner's record and the grace, and the deadline is twice that, so no span of
+        time decides the case."""
+        evidence = self.state / "evidence.json"
+        evidence.write_text("{}")
+        self.env["KESTRIKE_ABRUPT_DEATH_EVIDENCE"] = str(evidence)
+        owner = self.manifest["profiles"]["host-pair-two-owners-sigkill"]["roles"]["owner-a"]
+        owner["kill"] = 0
+        owner["cases"][0].update(deadline=2 * HANG, grace=HANG)
+        self.plan({OWNER: {"outcome": "close", "ready_once": "print"}})
+        record, release, line = self.state / f"{OWNER}.ready", self.state / "print", "owner serving until"
+        asked, refusal = "exited within grace", "observer failure: [Errno 28] the observer log is full"
+        unasked = "not requested: the case had not reported the readiness its close handler prints"
+        closes = {"a signal behind the read": ("lane signal 15", False, False, (5, "lane signal 15", asked)),
+                  "a deadline behind the read": ("deadline", False, False, (1, "deadline", asked)),
+                  "a signal behind the read and a refused readiness record":
+                      ("lane signal 15", False, True, (4, refusal, unasked)),
+                  "a signal ahead of the read": ("lane signal 15", True, False, (5, "lane signal 15", asked))}
+        for number, (arrival, (stop, ahead, refused, closed)) in enumerate(closes.items()):
+            with self.subTest(arrival=arrival):
+                record.unlink(missing_ok=True)
+                release.unlink(missing_ok=True)
+                lane, order = lane_module(), []
+                read, handle, append = lane.read, lane.Lane.on_signal, lane.Observer.append
+
+                class Clock:
+                    """The lane's `time`, with a monotonic clock the test moves ahead."""
+                    moved = 0
+
+                    def __getattr__(self, name):
+                        return getattr(time, name)
+
+                    def monotonic(self):
+                        return time.monotonic() + self.moved
+
+                def on_signal(supervisor, signum, frame):
+                    handle(supervisor, signum, frame)
+                    order.append(f"lane signal {signum}")
+
+                def refuse_the_readiness(observer, kind, **fields):
+                    if kind == "ready" and refused:
+                        raise OSError(28, "the observer log is full")
+                    return append(observer, kind, **fields)
+
+                def arrive(path):
+                    release.touch()
+                    limit = time.monotonic() + HANG
+                    while not record.exists() and time.monotonic() < limit:
+                        time.sleep(0.01)
+                    order.append(("line", line in (read(path) or "")))
+                    if stop == "deadline":
+                        lane.time.moved = 2 * HANG
+                        order.append("deadline")
+                    else:
+                        os.kill(os.getpid(), signal.SIGTERM)
+
+                def read_beside_the_readiness(path):
+                    if Path(path).name != f"{lane.artifact_name(OWNER)}.stdout" or order:
+                        return read(path)
+                    if ahead:
+                        arrive(path)
+                    text = read(path)
+                    order.append(("read", line in (text or "")))
+                    if not ahead:
+                        arrive(path)
+                    order.append("returned")
+                    return text
+
+                lane.read, lane.Lane.on_signal, lane.time = read_beside_the_readiness, on_signal, Clock()
+                lane.Observer.append = refuse_the_readiness
+                code, out, err = self.run_in_process(lane, lambda: None, f"beside-the-read-{number}",
+                                                     profile="host-pair-two-owners-sigkill", role="owner-a")
+                self.kill_held()
+                self.assertEqual(order, [("line", True), stop, ("read", True), "returned"] if ahead
+                                 else [("read", False), ("line", True), stop, "returned"],
+                                 "the test made the order of the read, the readiness and the signal or the deadline")
+                section, _ = self.receipt(err)
+                case = section["cases"][0]
+                self.assertEqual((code, case.get("stop"), case.get("grace"), "killed" in case), (*closed, False),
+                                 out + err + json.dumps(case))
+                self.assertFalse(section["credited"])
 
     def test_a_killed_role_whose_group_outlives_its_sigkill_is_held_and_uncredited(self):
         evidence = self.state / "evidence.json"
