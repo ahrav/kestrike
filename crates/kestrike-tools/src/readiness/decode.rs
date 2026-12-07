@@ -200,56 +200,45 @@ fn named(after: &str, decoded: &mut String) -> Option<usize> {
     Some(end)
 }
 
-/// The most digits of a decimal and of a hexadecimal character reference that the page decodes.
-const PAGE_DIGITS: (usize, usize) = (7, 6);
+/// The most digits of a numeric character reference that the page's renderer decodes, in either
+/// radix. The GitHub Flavored Markdown specification, section 6.2, states seven decimal and six
+/// hexadecimal digits; the renderer `cmark-gfm` reads eight of either.
+const PAGE_DIGITS: usize = 8;
 
-/// `referenced` reads `reference` as the page reads a character reference in a link's destination,
-/// and returns its text, or `None` where the page keeps the reference as written. A reference is `&`,
-/// a body and `;`. A body that the named references' table holds with its `;` decodes to the table's
-/// text. A body of `#` and one to seven ASCII digits, or of `#x` or `#X` and one to six ASCII
-/// hexadecimal digits of either case, decodes to the character of that number, and to U+FFFD for the
-/// number 0, a surrogate and a number above U+10FFFF. `referenced` decodes `&#150;` to U+0096 and
-/// `&#1;` to U+0001. More than 4,300 leading decimal digits are a fault, with or without a letter
-/// behind them. Otherwise `referenced` returns `None` if the table lacks a named reference's body
-/// with its `;`, if the count of digits falls outside the range of its radix, or if a character
-/// after the numeric prefix (`#`, `#x` or `#X`) falls outside the digits of its radix.
-///
-/// # Errors
-///
-/// `referenced` returns [`Refusal::fault`] if a body of `#` leads with more than 4,300 decimal digits,
-/// leading zeros counted, which is the fault of [`unescape`] for the same reference.
-pub(super) fn referenced(reference: &str) -> Result<Option<String>, Refusal> {
-    let body = reference
-        .strip_prefix('&')
-        .and_then(|rest| rest.strip_suffix(';'));
-    let Some(body) = body else {
-        return Ok(None);
-    };
+/// Eight hexadecimal digits are the most that a `u32` holds, which [`referenced`] relies on.
+const _: () = assert!(PAGE_DIGITS <= 8);
+
+/// `referenced` reads `reference` as the page's renderer reads a character reference in a link's
+/// destination, and returns its text, or `None` where the renderer keeps the reference as written.
+/// A reference is `&`, a body and `;`. A body that the named references' table holds with its `;`
+/// decodes to the table's text. A body of `#` and one to eight ASCII digits, or of `#x` or `#X` and
+/// one to eight ASCII hexadecimal digits of either case, decodes to the character of that number,
+/// and to U+FFFD for the number 0, a surrogate and a number above U+10FFFF. `referenced` decodes
+/// `&#150;` to U+0096 and `&#1;` to U+0001, where [`unescape`] decodes the first to U+2013 and the
+/// second to nothing. `referenced` returns `None` if the table lacks a named reference's body with
+/// its `;`, if the count of digits falls outside one to eight, or if a character after the numeric
+/// prefix (`#`, `#x` or `#X`) falls outside the digits of its radix.
+pub(super) fn referenced(reference: &str) -> Option<String> {
+    let body = reference.strip_prefix('&')?.strip_suffix(';')?;
     let Some(number) = body.strip_prefix('#') else {
-        return Ok(TABLES.named.get(&reference[1..]).cloned());
+        return TABLES.named.get(&reference[1..]).cloned();
     };
-    let (digits, radix, most) = match number.strip_prefix(['x', 'X']) {
-        Some(digits) => (digits, 16, PAGE_DIGITS.1),
-        None => (number, 10, PAGE_DIGITS.0),
+    let (digits, radix) = match number.strip_prefix(['x', 'X']) {
+        Some(digits) => (digits, 16),
+        None => (number, 10),
     };
-    let led = digits
-        .bytes()
-        .take_while(|byte| char::from(*byte).is_digit(radix))
-        .count();
-    if radix == 10 && led > DIGITS_LIMIT {
-        return Err(Refusal::fault(Text::from(format!(
-            "a decimal character reference of {led} digits passes the {DIGITS_LIMIT} digits that an integer's text holds"
-        ))));
+    if !(1..=PAGE_DIGITS).contains(&digits.len())
+        || !digits.bytes().all(|byte| char::from(byte).is_digit(radix))
+    {
+        return None;
     }
-    if led < digits.len() || !(1..=most).contains(&led) {
-        return Ok(None);
-    }
-    let code = u32::from_str_radix(digits, radix).expect("at most seven digits fit 32 bits");
+    let code =
+        u32::from_str_radix(digits, radix).expect("eight digits of either radix fit 32 bits");
     let read = match char::from_u32(code) {
         Some(read) if code != 0 => read,
         _ => '\u{FFFD}',
     };
-    Ok(Some(read.to_string()))
+    Some(read.to_string())
 }
 
 /// `unquote` decodes the percent escapes in each longest run of ASCII characters of `text`: `%` and two

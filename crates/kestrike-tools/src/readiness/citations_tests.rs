@@ -12,7 +12,8 @@ use super::{
     Reading, SOURCE, SPANNING, SPANNING_AT, SPANNING_TAG, SPANNING_TAG_AT, SPELLED, STARTS_BUILT,
     STOPS_BUILT, Stops, TAG, TAG_ONLY, TAIL_BYTES, TAILS_COPIED, TAILS_READ, Tails, cited_readings,
     cited_sources, decoded, hidden, line_ends, linked_source, matched, named, named_sources,
-    production, source_citations, source_files, sourced, strip_str, untagged, urlsplit,
+    production, rendered_source, source_citations, source_files, sourced, strip_str, untagged,
+    urlsplit,
 };
 use crate::environ;
 use crate::fixtures::tests::script;
@@ -557,113 +558,164 @@ fn stand_ins_under_a_name_with_an_apostrophe_and_a_space_start_and_log() {
     assert_eq!(starts(&refused.log)[twice.len()..], ["cargo", "lister"]);
 }
 
-/// A decimal reference of seven digits decodes. The page keeps a decimal reference of 8 to 4,300
-/// digits as written, so the `#` of a reference of 4,300 digits ends the path ahead of its suffix and
-/// the destination names no source. A reference of 4,301 digits is a fault.
 #[test]
 fn linked_source_passes_on_the_fault_of_a_decimal_reference_past_the_digits_limit() {
     let reference = |digits: usize| format!("x&#{}46;py", "0".repeat(digits - 2));
     assert_eq!(
-        linked_source(&reference(7), FOLDER).expect("seven digits decode"),
+        linked_source(&reference(4300), FOLDER).expect("4,300 digits decode"),
         Some(format!("{FOLDER}/x.py"))
-    );
-    assert_eq!(
-        linked_source(&reference(4300), FOLDER).expect("4,300 digits are read"),
-        None
     );
     let fault = linked_source(&reference(4301), FOLDER).expect_err("4,301 digits fault");
     assert_eq!(fault.kind(), Kind::Fault);
 }
 
-/// Each row holds a destination and the path it names from the folder, or `None` where it names no
-/// source. A decimal reference of one to seven digits and a hexadecimal one of one to six decode to
-/// their character, each with its `;`: U+FFFD for the number 0, a surrogate and a number above
-/// U+10FFFF, and for every other number its own character, so `&#150;` is U+0096, `&#1;` is U+0001
-/// and `&#xFDD0;` is U+FDD0. A decimal reference of eight digits, a hexadecimal reference of seven
-/// digits, and a reference with a letter outside its radix ahead of the `;` stay as written, and
-/// their `#` ends the path ahead of its suffix. A name decodes with its `;` where the table holds
-/// it; a name without its `;` and a name that only leads with a table's name stay as written.
+/// Each row holds a destination and the path [`rendered_source`] resolves it to from the folder, or
+/// `None` where it resolves none. A numeric reference of one to eight digits in either radix decodes
+/// with its `;`: to U+FFFD for the number 0, a surrogate and a number above U+10FFFF, and to its own
+/// character for every other number, so `&#150;` is U+0096, `&#1;` is U+0001 and `&#xFDD0;` is
+/// U+FDD0. A reference of nine digits, one with no digit behind its prefix and one with a letter
+/// outside its radix ahead of the `;` stay as written, and their `#` ends the path ahead of its
+/// suffix. A name decodes with its `;` where the table holds it, the longest name among them; a name
+/// without its `;` and a name that only leads with a table's name stay as written. A decoded
+/// reference contributes literal text: `&amp;#46;` gives `&#46;`. A tab that a reference writes
+/// inside or after the suffix makes `rendered_source` return `None`; a tab before the suffix stays
+/// in the path. A decimal reference of 4,301 digits stays as written.
 #[test]
-fn a_destination_reads_each_character_reference_by_the_page_s_rules() {
-    let rows: [(&str, Option<&str>); 26] = [
+fn rendered_source_reads_each_character_reference_by_the_renderer_s_rules() {
+    let rows: [(&str, Option<&str>); 41] = [
         ("&#32x;notes.py", None),
         ("x&#46py;", None),
+        ("a&#x41g;.py", None),
+        ("a&#x;.py", None),
+        ("a&#X;.py", None),
+        ("a&#;.py", None),
         ("x&#0000046;py", Some("x.py")),
-        ("x&#00000046;py", None),
-        ("&#00000032;notes.py", None),
+        ("x&#00000046;py", Some("x.py")),
+        ("&#00000032;notes.py", Some(" notes.py")),
+        ("x&#000000046;py", None),
+        ("&#000000032;notes.py", None),
         ("x&#x00002E;py", Some("x.py")),
-        ("x&#X00002e;py", Some("x.py")),
-        ("x&#x000002E;py", None),
-        ("&#x0000020;notes.py", None),
+        ("x&#x000002E;py", Some("x.py")),
+        ("x&#X0000002e;py", Some("x.py")),
+        ("x&#x00000002E;py", None),
+        ("&#x000000020;notes.py", None),
         ("a&#0;.py", Some("a\u{FFFD}.py")),
         ("a&#x0;.py", Some("a\u{FFFD}.py")),
         ("a&#xD800;.py", Some("a\u{FFFD}.py")),
         ("a&#57343;.py", Some("a\u{FFFD}.py")),
         ("a&#x10FFFF;.py", Some("a\u{10FFFF}.py")),
         ("a&#x110000;.py", Some("a\u{FFFD}.py")),
-        ("a&#9999999;.py", Some("a\u{FFFD}.py")),
+        ("a&#99999999;.py", Some("a\u{FFFD}.py")),
+        ("a&#xFFFFFFFF;.py", Some("a\u{FFFD}.py")),
         ("a&#150;.py", Some("a\u{96}.py")),
         ("a&#x80;.py", Some("a\u{80}.py")),
         ("a&#1;.py", Some("a\u{1}.py")),
         ("a&#127;.py", Some("a\u{7f}.py")),
         ("a&#xFDD0;.py", Some("a\u{FDD0}.py")),
         ("a&copy;.py", Some("a\u{a9}.py")),
+        (
+            "a&CounterClockwiseContourIntegral;.py",
+            Some("a\u{2233}.py"),
+        ),
         ("a&copy.py", Some("a&copy.py")),
         ("a&copyx;.py", Some("a&copyx;.py")),
         ("a&notit;.py", Some("a&notit;.py")),
         ("a&ampx;.py", Some("a&ampx;.py")),
+        ("x&amp;#46;py", None),
+        ("x\\.py", Some("x.py")),
+        ("scripts/gone&#9;.py", Some("scripts/gone\t.py")),
+        ("scripts/gone.p&#9;y", None),
+        ("scripts/gone.py&#9;", None),
+        ("scripts/gone.py&#1;", None),
     ];
     for (destination, path) in rows {
         assert_eq!(
-            linked_source(destination, FOLDER).expect("the destination is read"),
+            rendered_source(destination, FOLDER).expect("the rendered reading is no fault"),
             path.map(|path| format!("{FOLDER}/{path}")),
             "{destination:?}"
         );
     }
+    let long = format!("x&#{}46;py", "0".repeat(4299));
+    assert_eq!(
+        rendered_source(&long, FOLDER).expect("4,301 digits are no fault"),
+        None
+    );
 }
 
-/// The page decodes `&#1;` to U+0001 and keeps a decimal reference of nine digits as written. The
-/// first destination therefore names a path that Git does not track, which goes to `links`, and the
-/// second names no source: neither cites the tracked file whose name begins with a space. A
-/// reference of two digits and a percent escape each write that space, and each cites the file from
-/// the line of its definition.
+/// When [`linked_source`] and [`rendered_source`] disagree on a definition's destination, the reader
+/// records only the line number in `unread`. When the readings agree, the reader cites a tracked
+/// file at the definition line or records an untracked path in `links`. A disagreement applies to
+/// the entire line, including subsequent tracked and untracked links.
 #[test]
-fn a_reference_the_page_reads_otherwise_cites_no_file_whose_name_begins_with_a_space() {
-    let scratch = Scratch::new("citations-references");
+fn a_line_whose_destination_the_two_readings_resolve_differently_is_unread() {
+    let scratch = Scratch::new("citations-readings");
     let (notes, helper) = (
         format!("{FOLDER}/ notes.py"),
         format!("{FOLDER}/ helper.py"),
     );
-    let root = tree(&scratch, &[(&notes, ""), (&helper, "")]);
+    let files = [
+        (notes.as_str(), ""),
+        (helper.as_str(), ""),
+        ("scripts/hit-gate.py", ""),
+        ("scripts/gone.py", ""),
+    ];
+    let root = tree(&scratch, &files);
     tracked_tree::tracked_tree(&root);
     let tools = stand_ins(&scratch.0);
     let mut sources = built(&root, &tools);
-    let cited = |path: &str| {
-        let found = BTreeMap::from([(path.to_owned(), (Text::from(path), vec![2]))]);
+    let cited = |path: &str, line: usize| {
+        let found = BTreeMap::from([(path.to_owned(), (Text::from(path), vec![line]))]);
         let citations = Citations {
             found,
             ..Citations::default()
         };
         (vec![path.to_owned()], citations)
     };
-    let untracked = Citations {
-        links: vec![format!("{FOLDER}/\u{1} notes.py")],
-        ..Citations::default()
+    let untracked = |path: &str| {
+        let citations = Citations {
+            links: vec![path.to_owned()],
+            ..Citations::default()
+        };
+        (Vec::new(), citations)
+    };
+    let unread = |line: usize| {
+        let citations = Citations {
+            unread: vec![line],
+            ..Citations::default()
+        };
+        (Vec::new(), citations)
+    };
+    let mut read = |content: &str| {
+        cited_readings(content, &[], FOLDER, &mut sources)
+            .unwrap_or_else(|refusal| panic!("{content:?}: {refusal:?}"))
     };
     let rows = [
-        ("&#1;&#32;notes.py", (Vec::new(), untracked)),
-        ("&#000000032;helper.py", (Vec::new(), Citations::default())),
-        ("&#32;notes.py", cited(&notes)),
-        ("%20notes.py", cited(&notes)),
-        ("&#32;helper.py", cited(&helper)),
-        ("%20helper.py", cited(&helper)),
+        ("&#1;&#32;notes.py", "&#32;notes.py", cited(&notes, 2)),
+        (
+            "&#000000032;helper.py",
+            "&#00000032;helper.py",
+            cited(&helper, 2),
+        ),
+        (
+            "../../../absent/scripts/hit-gate&#000000046;py",
+            "../../../absent/scripts/hit-gate&#46;py",
+            untracked("absent/scripts/hit-gate.py"),
+        ),
     ];
-    for (destination, expected) in rows {
+    for (destination, control, expected) in rows {
         let content = format!("Read [r].\n\n[r]: {destination}\n");
-        let read = cited_readings(&content, &[], FOLDER, &mut sources)
-            .unwrap_or_else(|refusal| panic!("{content:?}: {refusal:?}"));
-        assert_eq!(read, [expected], "{destination:?}");
+        assert_eq!(read(&content), [unread(3)], "{destination:?}");
+        let content = format!("Read [r].\n\n[r]: {control}\n");
+        assert_eq!(read(&content), [expected], "{control:?}");
     }
+    let others = "[a](../../../scripts/hit-gate.py) and [c](../../../absent/x.py).\n";
+    assert_eq!(
+        read(&format!("Read [b](&#1;&#32;notes.py), {others}")),
+        [unread(1)]
+    );
+    let (loose, mut both) = cited("scripts/hit-gate.py", 0);
+    both.links = vec!["absent/x.py".to_owned()];
+    assert_eq!(read(&format!("Read {others}")), [(loose, both)]);
     assert_eq!(starts(&tools.log), Vec::<String>::new());
 }
 
