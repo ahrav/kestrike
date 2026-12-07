@@ -392,6 +392,7 @@ without a report.
 """
 
 import argparse
+import bisect
 import collections
 import hashlib
 import importlib.util
@@ -873,7 +874,7 @@ def module_texts(text, directory, names, file_dir=None, inline=False):
     from its code, each across the lines it wraps over, so an attribute inside a comment is none. A declaration
     whose path override this reader cannot parse, as under `cfg_attr`, leads to a scope it cannot read, returned as
     an empty text with no names left. A declaration whose file is missing, whose block has no closing brace, or
-    which carries a `cfg` that no build meets, as `UNBUILT` reads it, leads nowhere; a name with no declaration
+    which stands under a `cfg` that no build meets, as `under_unbuilt` reads it, leads nowhere; a name with no declaration
     that leads somewhere ends the walk with the names left. A scope that opens with an inner `cfg` that no build
     meets, as `opens_unbuilt` reads it, is the scope of no module: at the end of the names it returns nothing,
     and on the way `module_declarations` gives it no declaration. A file's text is read by `scope_file`, so
@@ -916,8 +917,9 @@ def module_declarations(text, name):
     `(kind, path)`, for `module_texts` to follow: kind `"unreadable"` for a path override this reader cannot parse,
     the `(opened, closed)` brace span of an inline block, or `"file"` for a declaration ending in `;`, beside the
     `#[path]` value it carries or None. A declaration inside a comment, a literal or an inline `mod` block with a
-    matched closing brace is left out, and so is one under a `cfg` that no build meets, which `UNBUILT` reads
-    here as on a `mod` item of the shared walk: rustc compiles nothing under it. So is one inside a group, a
+    matched closing brace is left out, and so is one under a `cfg` that no build meets, which `under_unbuilt`
+    reads here as on a `mod` item of the shared walk, among the item's attributes by their tokens: rustc
+    compiles nothing under it. So is one inside a group, a
     macro call's braces, parentheses or square brackets, under such a `cfg`, as `unbuilt_group` reads it. A
     scope that opens with such a `cfg`, as `unbuilt_scope` reads it, declares nothing. The unreadable-override check comes
     before the closing-brace check, so an unreadable override is listed even on a block with no closing brace,
@@ -932,7 +934,7 @@ def module_declarations(text, name):
     for declared in header.finditer(code):
         if any(opened < declared.start() < closed for opened, closed in modules):
             continue
-        if UNBUILT.search(declared.group(1)) or unbuilt_group(code, code, (0, len(code)), declared.start()):
+        if under_unbuilt(code, code, (0, len(code)), declared.end(1)):
             continue
         attributes = text[declared.start(1):declared.end(1)]
         path = next((found for found in re.finditer(PATH_ATTRIBUTE, attributes)
@@ -1429,22 +1431,29 @@ def brace_blocks(masked):
     return tuple(sorted(blocks + [(start, len(masked)) for start in opened]))
 
 
+# Over masked code: a blank as rustc reads one between two tokens, what `\s` takes and the two marks of
+# direction, and a run of them. The patterns that read an attribute, from its `#` through the name and the
+# marks inside its bracket, and those that read the header of a body read blank so: rustc parts two tokens at
+# a mark of direction as at a space.
+BLANK_CHARACTER = r"[\s\u200e\u200f]"
+BLANK = re.compile(rf"{BLANK_CHARACTER}*")
 # Over masked code: the name of the `cfg` attribute, as the word and as its raw identifier, which rustc reads as
 # the same built-in attribute.
 CFG = r"(?:r#)?cfg"
 # The predicate that no build meets, `any()` or `false`, with the comma that may end the list of a `cfg`.
 # rustc reads the raw identifier `r#any` as `any`; `r#false` is no constant and names an option.
-NEVER = r"(?:(?:r#)?any\s*\(\s*\)|false)\s*,?"
-UNBUILT = re.compile(rf"#\[\s*{CFG}\s*\(\s*{NEVER}\s*\)\s*\]")
-# Over masked code: one inner attribute and the blank ahead of it, its bracket captured, and the bracket of a
-# condition that no build meets.
-INNER_ATTRIBUTE = re.compile(r"\s*#\s*!\s*(" + ATTRIBUTE[1:] + ")")
-UNBUILT_INNER = re.compile(rf"\[\s*{CFG}\s*\(\s*{NEVER}\s*\)\s*\]")
-# A predicate as `cfg_predicates` gives it: the one that no build meets, as `UNBUILT` reads it in an attribute.
-UNBUILT_PREDICATE = re.compile(rf"\s*{NEVER}\s*")
+NEVER = rf"(?:(?:r#)?any{BLANK.pattern}\({BLANK.pattern}\)|false){BLANK.pattern},?"
+# Over masked code: one inner attribute through the mark that opens its bracket, captured, with the blank ahead
+# of it, and the bracket of an attribute, inner or outer, whose condition no build meets.
+INNER_ATTRIBUTE = re.compile(rf"{BLANK.pattern}#{BLANK.pattern}!{BLANK.pattern}(\[)")
+UNBUILT_BRACKET = re.compile(rf"\[{BLANK.pattern}{CFG}{BLANK.pattern}\({BLANK.pattern}{NEVER}{BLANK.pattern}\)"
+                             rf"{BLANK.pattern}\]")
+# A predicate as `cfg_predicates` gives it: the one that no build meets, as `UNBUILT_BRACKET` reads it in an
+# attribute.
+UNBUILT_PREDICATE = re.compile(rf"{BLANK.pattern}{NEVER}{BLANK.pattern}")
 # Over masked code: a file's first line where it is a shebang, `#!` with no `[` behind it, next to it or
 # behind blank and comments, where the `[` makes the line an inner attribute.
-SHEBANG = re.compile(r"#!(?!\s*\[)[^\n]*")
+SHEBANG = re.compile(rf"#!(?!{BLANK.pattern}\[)[^\n]*")
 
 
 def unbuilt_scope(masked, scope):
@@ -1454,14 +1463,7 @@ def unbuilt_scope(masked, scope):
     inside a `cfg_attr` are an attribute only where its predicate holds, so they open no such scope: they are
     a condition on the way through it, which `cfg_predicates` gives. A shebang at a file's first byte is passed
     over, as rustc passes it over, and the file's inner attributes open behind its line."""
-    return any(UNBUILT_INNER.fullmatch(found[1]) for found in scope_opening(masked, scope))
-
-
-@cache
-def unbuilt_gates(masked):
-    """Return the end of each outer attribute of masked code that states a `cfg` that no build meets, as `UNBUILT`
-    reads it, in order."""
-    return tuple(gate.end() for gate in UNBUILT.finditer(masked))
+    return any(UNBUILT_BRACKET.fullmatch(masked, *bracket) for bracket in scope_opening(masked, scope))
 
 
 def unbuilt_group(code, masked, scope, at):
@@ -1474,39 +1476,43 @@ def unbuilt_group(code, masked, scope, at):
 
 def under_unbuilt(code, masked, scope, at):
     """Whether what stands at `at` in the scope `(start, end)` of masked code, an item's signature or a macro
-    call, is under an outer `cfg` that no build meets: one of the attributes above it, with blank and its other
-    attributes alone between the two, or one ahead of a group around it, as `unbuilt_group` reads it. rustc
-    takes such an item or call out of every build."""
-    return any(ATTRIBUTES_BELOW.fullmatch(masked, end, at) for end in unbuilt_gates(masked)) \
-        or unbuilt_group(code, masked, scope, at)
+    call, is under an outer `cfg` that no build meets: one among its attributes, as `unbuilt_above` reads them
+    by their tokens, or one ahead of a group around it, as `unbuilt_group` reads it. rustc takes such an item
+    or call out of every build."""
+    return unbuilt_above(masked, at) or unbuilt_group(code, masked, scope, at)
 
 
 def scope_opening(masked, scope):
-    """Yield the match of each inner attribute that opens the scope `(start, end)` of masked code, in order."""
+    """Yield the bracket span of each inner attribute that opens the scope `(start, end)` of masked code, in
+    order: from the mark that opens its bracket through the mark that closes it, behind the brackets it holds,
+    however deep they nest. A bracket that never closes ends the reading."""
     at = scope[0] + masked.startswith("{", scope[0])
     if not at and (shebang := SHEBANG.match(masked)):
         at = shebang.end()
     while found := INNER_ATTRIBUTE.match(masked, at, scope[1]):
-        yield found
-        at = found.end()
+        at = closing(masked, found.start(1), SQUARE)
+        if not at:
+            return
+        yield found.start(1), at
 
 
 # Over masked code, between the brackets of an attribute or the commas of a `cfg_attr` list: the name `cfg`, and
 # the whole of a `cfg` attribute with the span of its predicate. Masked code holds no content of a literal, so
 # the last parenthesis closes the predicate. And the same of a `cfg_attr`, which rustc reads under its raw
 # identifier as well, with the span of its list.
-CFG_NAMED = re.compile(rf"\s*{CFG}\b")
-CFG_WHOLE = re.compile(rf"\s*{CFG}\s*\((.*)\)\s*", re.S)
-CFG_ATTR_NAMED = re.compile(r"\s*(?:r#)?cfg_attr\b")
-CFG_ATTR_WHOLE = re.compile(r"\s*(?:r#)?cfg_attr\s*\((.*)\)\s*", re.S)
+CFG_NAMED = re.compile(rf"{BLANK.pattern}{CFG}\b")
+CFG_WHOLE = re.compile(rf"{BLANK.pattern}{CFG}{BLANK.pattern}\((.*)\){BLANK.pattern}", re.S)
+CFG_ATTR_NAMED = re.compile(rf"{BLANK.pattern}(?:r#)?cfg_attr\b")
+CFG_ATTR_WHOLE = re.compile(rf"{BLANK.pattern}(?:r#)?cfg_attr{BLANK.pattern}\((.*)\){BLANK.pattern}", re.S)
 # Over masked code: a comma, and a mark that opens or closes a group, inside which a comma ends no part.
 LIST_MARK = re.compile(r"[,(\[{)\]}]")
-# One token of a predicate: a string, a raw string, a name, which may be a raw identifier, or a mark. And one
+# One token of a predicate: a string, a raw string, a name, which may be a raw identifier, or a mark, with
+# the blank between two of them, as `BLANK_CHARACTER` reads it, a part of none. And one
 # escape of a string as rustc reads it: a character by its letter, by two hexadecimal digits below 0x80 or by its
 # code point, and a line's end with the ASCII blank behind it, which stands for nothing. Its last group is a
 # carriage return outside an escape, which rustc refuses in a string: the reader has made a line feed of each
 # that a line feed follows.
-CFG_TOKEN = re.compile(rf'"(?:[^"\\]|\\.)*"|r(#*)".*?"\1|(?:r#)?{NAME_CHARACTER}+|\S', re.S)
+CFG_TOKEN = re.compile(rf'"(?:[^"\\]|\\.)*"|r(#*)".*?"\1|(?:r#)?{NAME_CHARACTER}+|[^\s\u200e\u200f]', re.S)
 CFG_ESCAPE = re.compile(r"""\\(?:([nrt0\\'"])|x([0-7][0-9A-Fa-f])|u\{([0-9A-Fa-f][0-9A-Fa-f_]*)\}|\n[ \t\r\n]*|(.))|(\r)""",
                         re.S)
 # The words that rustc 1.99.0 refuses as the name of an option in edition 2024, the workspace's: its keywords and
@@ -1534,6 +1540,68 @@ CFG_DEPTH = 64
 
 class Unparsed(ValueError):
     """A cfg predicate that rustc refuses, so that no build compiles the file that holds it."""
+
+
+# Over masked code: the `#` of an outer attribute through the mark that opens its bracket, captured, with the
+# blank between the two, and on through the mark that closes the bracket where it holds no square bracket.
+OUTER_ATTRIBUTE = re.compile(rf"#{BLANK.pattern}(\[)([^\[\]]*\])?")
+
+
+@cache
+def outer_attributes(masked):
+    """Return the outer attributes of masked code that stand in the bracket of no other, as three tuples in
+    their order: the offset of each one's `#`, of its bracket, and past the mark that closes the bracket, or
+    the code's end where none closes it. An attribute is read as `OUTER_ATTRIBUTE` reads it, so blank may part
+    its `#` from its bracket, and its bracket closes behind the brackets it holds, however deep they nest."""
+    found, at = [], 0
+    while opened := OUTER_ATTRIBUTE.search(masked, at):
+        at = opened.end() if opened.lastindex == 2 else closing(masked, opened.start(1), SQUARE) or len(masked)
+        found.append((opened.start(), opened.start(1), at))
+    return tuple(zip(*found)) or ((), (), ())
+
+
+@cache
+def attributes_above(masked, at):
+    """Return the bracket span of each outer attribute of the item or the macro call that opens at the offset
+    `at` of masked code, in order: the run of the attributes of `outer_attributes` that ends at `at`, with
+    blank alone between two of them and between the last and `at`. rustc reads an attribute by its tokens,
+    wherever its lines break: one that shares a line with the item before, one behind a form feed and one
+    with blank or a line's end behind its `#` are attributes of the item as one on a line of its own is."""
+    hashes, brackets, ends = outer_attributes(masked)
+    index, run = bisect.bisect_right(ends, at), []
+    while index and BLANK.fullmatch(masked, ends[index - 1], at):
+        index -= 1
+        run.append((brackets[index], ends[index]))
+        at = hashes[index]
+    return tuple(reversed(run))
+
+
+def item_attributes(masked, match):
+    """Return the bracket span of each outer attribute of the item `match` of masked code, as `attributes_above`
+    gives them from the first word of the item's signature: those on the attribute lines that `ITEM` takes
+    and those ahead of them that it takes for none."""
+    return attributes_above(masked, BLANK.match(masked, match.end(1)).end())
+
+
+@cache
+def holds_unbuilt(masked):
+    """Whether masked code holds a bracket that `UNBUILT_BRACKET` reads, an attribute's or any other."""
+    return bool(UNBUILT_BRACKET.search(masked))
+
+
+def unbuilt_above(masked, at):
+    """Whether `#[cfg(any())]` or `#[cfg(false)]` stands among the outer attributes of the item or the macro
+    call that opens behind the blank at the offset `at` of masked code, as `attributes_above` gives them. A
+    text that `holds_unbuilt` finds no such bracket in has no such attribute, so its attributes are not read:
+    the resolver asks this of each fn it weighs, and few files hold one."""
+    return holds_unbuilt(masked) and any(UNBUILT_BRACKET.fullmatch(masked, *bracket)
+                                         for bracket in attributes_above(masked, BLANK.match(masked, at).end()))
+
+
+def unbuilt_item(masked, match):
+    """Whether the item `match` of masked code stands under `#[cfg(any())]` or `#[cfg(false)]` among the
+    attributes that `item_attributes` gives, so that no build compiles it."""
+    return unbuilt_above(masked, match.end(1))
 
 
 def cfg_predicates(code, masked, brackets):
@@ -1604,10 +1672,9 @@ def attribute_conditions(code, masked, start, end, depth=0, named=None):
 
 
 def item_conditions(code, masked, match):
-    """Return the predicate of each `cfg` attribute on the attribute lines of the item `match` of masked code."""
-    lines = match.start(1)
-    return cfg_predicates(code, masked, [(lines + found.start() + 1, lines + found.end())
-                                         for found in re.finditer(ATTRIBUTE, masked[lines:match.end(1)])])
+    """Return the predicate of each `cfg` attribute among the attributes of the item `match` of masked code, as
+    `item_attributes` gives them."""
+    return cfg_predicates(code, masked, item_attributes(masked, match))
 
 
 def cfg_value(token):
@@ -1721,6 +1788,64 @@ def cfg_met(predicates, given=()):
     return False
 
 
+# Over masked code: the header of a fn through the first character of its name, the word `fn` captured, or of
+# a `const` or a `static` item through the colon behind its name. And a mark that opens or closes a group or
+# ends an item, the brace of a block with the `=` that sets an item to it, and a brace, captured, with the
+# blank between it and the `<` or the `,` ahead of it. And the `>` or the `,` behind a group, with the blank
+# between: a brace group between such marks is a const argument of the generics, as in `Wrap<{ 1 }>`.
+BODY_HEADER = re.compile(rf"\b(?:(fn){BLANK_CHARACTER}+{NAME_CHARACTER}|(?:const|static){BLANK_CHARACTER}+"
+                         rf"(?:mut{BLANK_CHARACTER}+)?(?:r#)?{NAME_CHARACTER}+{BLANK.pattern}:)")
+HEADER_MARK = re.compile(rf"(?<=[<,]){BLANK.pattern}(\{{)|={BLANK.pattern}\{{|[()\[\]{{}};]")
+ARGUMENT_END = re.compile(rf"{BLANK.pattern}[>,]")
+
+
+@cache
+def item_bodies(masked):
+    """Return the span of each brace block of masked code that is the body of a fn or the block that a `const`
+    or a `static` item is set to, from its opening brace through the brace that closes it, as `brace_blocks`
+    gives it. An item that such a block holds is local to the block: rustc lists no `#[test]` fn there. The
+    block is the first brace behind the item's header that stands in no group of parentheses or of square
+    brackets and is no const argument: of a fn the brace itself, and of a `const` or a `static` the brace
+    behind the `=` that sets it. A const argument, as in `-> Wrap<{ 1 }>`, is a brace group between the
+    angle brackets of the header, which `ARGUMENT_END` tells by the marks beside it: a `<` or a `,` ahead
+    and a `>` or a `,` behind. It is passed over with the group it opens. The body of a fn behind the comma
+    of a `where` clause has neither mark behind it, and the angle brackets themselves are not counted, since
+    a header that a macro reads may hold a comparison. A fn item has a parameter list, so
+    the brace of a fn is a body only behind a group of the header: the word `fn` and a name with a brace
+    next are the input of a macro, which reads them by its own grammar.
+    A header that a `;` or a closing mark ends first has no such block, as a fn that a trait declares, an
+    item set to another expression and the word `const` of a generic parameter. A brace of a macro call and
+    of a `macro_rules!` arm is none."""
+    closes, bodies = dict(brace_blocks(masked)), []
+    for header in BODY_HEADER.finditer(masked):
+        at, depth, parameters = header.end(), 0, not header[1]
+        while mark := HEADER_MARK.search(masked, at):
+            at = mark.end()
+            if mark[0] in "([":
+                depth += 1
+                parameters = True
+            elif depth:
+                depth -= mark[0] in ")]"
+            elif mark[1] and ARGUMENT_END.match(masked, closes[at - 1]):
+                at = closes[at - 1]
+            else:
+                if parameters and mark[0][-1] == "{" and (mark[0][0] == "=") != bool(header[1]):
+                    bodies.append((at - 1, closes[at - 1]))
+                break
+    return tuple(bodies)
+
+
+def local_item(masked, scope, at):
+    """Whether the offset `at` in the scope `(start, end)` of masked code stands inside a block of
+    `item_bodies`. Where as many braces close as open between the scope's opening and `at`, no block nested
+    in the scope holds the offset, and the file's bodies are not read: so the cost of a test that stands at
+    the top of its scope does not grow with its file. A closing brace that opens nothing makes that count
+    equal inside a block, in a file that rustc refuses for it."""
+    inner = scope[0] + masked.startswith("{", scope[0])
+    return masked.count("{", inner, at) != masked.count("}", inner, at) and any(
+        opened < at < closed for opened, closed in item_bodies(masked))
+
+
 def direct_matches(masked, scope, kind, name, unbuilt=False):
     """Yield the header match of each `kind` item `name`, `fn` or `mod`, that the scope `(start, end)` of masked
     code declares directly: inside the scope and outside every inline `mod` block nested in it. A `mod` item is
@@ -1728,10 +1853,13 @@ def direct_matches(masked, scope, kind, name, unbuilt=False):
     any other block holds is one that no path from the crate's root names, and so is a `mod` item that a macro
     call passes through a block of braces, which this reader does not expand. A `mod` item inside a group of
     parentheses or of square brackets stays direct, and the conditions ahead of such a group are the item's, as
-    `module_steps` reads them. A fn inside a block that is no module stays direct,
+    `module_steps` reads them. A fn inside a block that is no module and no block of `item_bodies` stays direct,
     since a macro call that wraps a test, as `proptest!` does, gives cargo a test of that name; the conditions
-    ahead of such a block are the test's, as `block_conditions` reads them. An item under
-    `#[cfg(any())]` or `#[cfg(false)]` is compiled by no build, so cargo lists no test under it and it is skipped,
+    ahead of such a block are the test's, as `block_conditions` reads them. A fn that `local_item` holds,
+    inside a block of `item_bodies`, is local to that block, so cargo lists no test of its
+    name. An item under
+    `#[cfg(any())]` or `#[cfg(false)]`, as `unbuilt_item` reads its attributes, is compiled by no build, so
+    cargo lists no test under it and it is skipped,
     and so is every item of a scope that `unbuilt_scope` holds. With `unbuilt`, the items under such an
     attribute are yielded in place of the others, for a reader of their other attributes."""
     start, end = scope
@@ -1740,20 +1868,18 @@ def direct_matches(masked, scope, kind, name, unbuilt=False):
     blocks = inline_modules(masked) if kind == "fn" else brace_blocks(masked)
     for match in item_index(masked).get((kind, name_of(name)), ()):
         at = match.start()
-        if start <= at < end and bool(UNBUILT.search(match[1])) == unbuilt \
-                and not any(start <= opened < at < closed and (opened, closed) != scope for opened, closed in blocks):
+        if start <= at < end and unbuilt_item(masked, match) == unbuilt \
+                and not any(start <= opened < at < closed and (opened, closed) != scope for opened, closed in blocks) \
+                and not (kind == "fn" and local_item(masked, scope, at)):
             yield match
 
 
 INCLUDE = r'^[ \t]*(?:(?:::)?(?:core|std)::)?include!\(\s*(?=")'
-# Over masked code: what stands between an attribute and the call it is an attribute of, blank and the call's
-# other attributes.
-ATTRIBUTES_BELOW = re.compile(rf"\s*(?:{ATTRIBUTE}\s*)*")
 # Over masked code, the word `path` and its `=` ahead of a string: a string's first character, its quote or the `r`
-# of a raw string, stays in masked code. And an attribute that opens with that name, as the word or as its raw
-# identifier, which rustc reads as the same built-in attribute.
-PATH_VALUE = re.compile(r'\bpath\s*=\s*(?=r|")')
-PLAIN_VALUE = re.compile(r"#\[\s*(?:r#)?path\s*=\s*")
+# of a raw string, stays in masked code. And the bracket of an attribute that opens with that name, as the word
+# or as its raw identifier, which rustc reads as the same built-in attribute.
+PATH_VALUE = re.compile(rf'\bpath{BLANK.pattern}={BLANK.pattern}(?=r|")')
+PLAIN_VALUE = re.compile(rf"\[{BLANK.pattern}(?:r#)?path{BLANK.pattern}={BLANK.pattern}")
 
 
 @cache
@@ -1766,11 +1892,13 @@ def include_sites(masked):
 def file_scope(path, under, owner):
     """Return the state of the walk at the top of the file `path`, read under `under`: the file, its code, its
     masked code, the scope `(start, end)` of the walk in it, the directory in which a `mod` item without a `path`
-    value has its file, the directory that a `path` value is relative to, and the file's string values by offset.
+    value has its file, the directory that a `path` value is relative to, the file's string values by offset,
+    and the conditions under which a file that an `include!` call names gives its items to the scope of the
+    call, as `included` gives them, which are none at the top of any other file.
     An `owner`, a crate root, a `mod.rs` or a file that a `path` value names, has its modules' files beside it;
     any other file has them in the directory of its stem."""
     file, _, code, masked, strings = crate_source(path, under)
-    return file, code, masked, (0, len(masked)), file.parent if owner else file.parent / file.stem, file.parent, strings
+    return file, code, masked, (0, len(masked)), file.parent if owner else file.parent / file.stem, file.parent, strings, ()
 
 
 def included(state, under, depth=0):
@@ -1780,9 +1908,15 @@ def included(state, under, depth=0):
     directory, as rustc reads it: an item without a `path` value has its file there, a block its directory
     there, and a `path` value is relative to it, whatever the directory of the scope that includes. A scope
     that `unbuilt_scope` holds includes nothing, and neither does a call with `#[cfg(any())]` or
-    `#[cfg(false)]` among the attributes above it, which rustc takes out of every build as it takes an item,
+    `#[cfg(false)]` among its attributes, as `attributes_above` gives them from the call's first character,
+    which rustc takes out of every build as it takes an item,
     nor a call inside a group of the scope that stands under such an attribute, as `block_conditions` reads the
-    groups around it: rustc takes the group's macro call out with the `include!` call it holds. A
+    groups around it: rustc takes the group's macro call out with the `include!` call it holds. Under any
+    other condition some build may read the call, so the file is followed, and its state holds the conditions
+    of the call: those of the file that holds the call where a call includes that file in turn, then the
+    predicates that `block_conditions` gives for the groups around the call, and then the predicate of each
+    `cfg` attribute among the call's own. `module_steps` puts them ahead of the conditions of each `mod` item
+    of the file. A
     file that cannot be read adds nothing, and the items beside the call stay those of their scope: rustc
     refuses a build that compiles an `include!` of a file that is absent, no UTF-8 or cut inside a block
     comment, so a tree that builds holds such a call behind a condition. A file over the byte bound or outside
@@ -1794,7 +1928,9 @@ def included(state, under, depth=0):
     for start, end in include_sites(masked):
         if not scope[0] <= start < scope[1] or any(scope[0] <= opened < start < closed for opened, closed in modules):
             continue
-        if under_unbuilt(code, masked, scope, start):
+        conditions = [*block_conditions(code, masked, scope, start),
+                      *cfg_predicates(code, masked, attributes_above(masked, BLANK.match(masked, start).end()))]
+        if any(UNBUILT_PREDICATE.fullmatch(predicate) for predicate in conditions):
             continue
         named = re.compile(r'"([^"]+)"\s*\)\s*;').match(code, end)
         if named and depth < 4:
@@ -1802,7 +1938,8 @@ def included(state, under, depth=0):
                 other, _, other_code, other_masked, strings = crate_source(file.parent / named[1], under)
             except Unreadable:
                 continue
-            inner = (other, other_code, other_masked, (0, len(other_masked)), other.parent, other.parent, strings)
+            inner = (other, other_code, other_masked, (0, len(other_masked)), other.parent, other.parent, strings,
+                     (*state[7], *conditions))
             yield inner
             yield from included(inner, under, depth + 1)
 
@@ -1819,7 +1956,9 @@ def declarations(state, name, under, unbuilt=False):
 
 def unparsed_conditions(state, name, under):
     """Return each predicate that `cfg_formula` does not parse among the `cfg` attributes of the `mod` items
-    `name` that the scope of `state` declares under `#[cfg(any())]` or `#[cfg(false)]`. The walk refuses an ID
+    `name` that the scope of `state` declares under `#[cfg(any())]` or `#[cfg(false)]`, and among the conditions
+    of the `include!` call through which such an item stands in the scope, as the state of `included` holds
+    them. The walk refuses an ID
     where a predicate on its way fails its own reader, wherever the attribute stands, so each way through the
     scope takes such a predicate as a condition. rustc refuses the file for a fault of its lexer anywhere, as a
     delimiter that does not match, and for a malformed predicate that it evaluates. It evaluates an item's `cfg`
@@ -1828,7 +1967,7 @@ def unparsed_conditions(state, name, under):
     compiler."""
     torn = []
     for held, match in declarations(state, name, under, True):
-        for predicate in item_conditions(held[1], held[2], match):
+        for predicate in (*held[7], *item_conditions(held[1], held[2], match)):
             try:
                 cfg_formula(predicate)
             except Unparsed:
@@ -1850,18 +1989,18 @@ def module_names(state, under):
 
 
 def path_values(state, match):
-    """Return the values of the `path` attributes above the `mod` item `match` of the walk's `state`, and whether
+    """Return the values of the `path` attributes of the `mod` item `match` of the walk's `state`, among the
+    attributes that `item_attributes` gives, and whether
     one of them is plain: `#[path = "file"]` itself, under the raw identifier `r#path` as well, where a value
     inside `cfg_attr` holds only in the builds that meet its condition. A value is the text between the quotes of a string or a raw string, escapes as written;
     one that a macro builds is not read."""
     masked, strings = state[2], state[6]
     values, plain = [], False
-    for attribute in re.finditer(ATTRIBUTE, masked[match.start(1):match.end(1)]):
-        start, end = match.start(1) + attribute.start(), match.start(1) + attribute.end()
+    for start, end in item_attributes(masked, match):
         for found in PATH_VALUE.finditer(masked, start, end):
             if found.end() in strings:
                 values.append(strings[found.end()])
-                opened = PLAIN_VALUE.match(masked, start)
+                opened = PLAIN_VALUE.match(masked, start, end)
                 plain = plain or bool(opened and opened.end() == found.end())
     return values, plain
 
@@ -1873,10 +2012,12 @@ def module_steps(state, name, under):
     An inline block gives `("block", places, conditions)`, each place the state of the walk in the block beside
     whether a `path` value of the block names its directory. An item that ends in `;` gives
     `("file", places, conditions)`, each place a path at which rustc looks for the module's file, whether that
-    file owns its directory, and whether a `path` value of the item names it. The conditions are the predicates
+    file owns its directory, and whether a `path` value of the item names it. The conditions are those of the
+    `include!` call through which the item's file gives its items to the scope, as the state of `included`
+    holds them, then the predicates
     that `block_conditions` gives for the groups around the item in its scope, which are groups of parentheses
     and of square brackets, as a macro call's, since an item inside a block of braces is none of the scope, and
-    then the predicate of each `cfg` attribute on the item's attribute lines, as `cfg_predicates` gives them. A
+    then the predicate of each `cfg` attribute among the item's own, as `item_conditions` gives them. A
     `path` value on an
     item outside every inline block is relative to its
     file's directory, and inside one to the directory that the blocks name; a value on a block names the
@@ -1887,13 +2028,14 @@ def module_steps(state, name, under):
     those values, since a build that meets no condition takes it."""
     word = word_of(name_of(name))
     for held, match in declarations(state, name, under):
-        file, code, masked, within, directory, base, strings = held
+        file, code, masked, within, directory, base, strings, given = held
         values, plain = path_values(held, match)
-        conditions = [*block_conditions(code, masked, within, match.start()), *item_conditions(code, masked, match)]
+        conditions = [*given, *block_conditions(code, masked, within, match.start()),
+                      *item_conditions(code, masked, match)]
         if match[5] == "{":
             scope = (match.end(5) - 1, closing(masked, match.end(5) - 1) or len(masked))
             places = [(base / value, True) for value in values] + ([] if plain else [(directory / word, False)])
-            yield "block", [((file, code, masked, scope, place, place, strings), named)
+            yield "block", [((file, code, masked, scope, place, place, strings, ()), named)
                             for place, named in places], conditions
         else:
             places = [(base / value, True, True) for value in values]
@@ -1907,7 +2049,7 @@ def module_walks(root, names, under, owner=True):
     file `root`, with the inline modules the walk entered in that file and the conditions on the way, once for
     each way that the `mod` items on the path lead there, the items in source order. The conditions are the
     predicates of the `cfg` attributes, as `cfg_predicates` gives them, among the inner attributes that open each
-    scope from the root's on, ahead of each group around an item passed and on the attribute lines of that
+    scope from the root's on, ahead of each group around an item passed and among the attributes of that
     item, as `module_steps` gives them, and each predicate that `unparsed_conditions` gives for a name on the
     way, which no build meets.
 
@@ -1919,8 +2061,7 @@ def module_walks(root, names, under, owner=True):
     default place as well is walked once as an owner of its directory and once as none. Every file read lies
     under `under`."""
     def walk(state, names, inline, way):
-        opening = [found.span(1) for found in scope_opening(state[2], state[3])]
-        way = [*way, *cfg_predicates(state[1], state[2], opening)]
+        way = [*way, *cfg_predicates(state[1], state[2], scope_opening(state[2], state[3]))]
         if not names:
             yield state[0], state[3], tuple(inline), tuple(way)
             return
@@ -1952,11 +2093,9 @@ def target_roots(crate_dir):
     return [path for path in (crate_dir / "src/lib.rs", crate_dir / "src/main.rs") if path.is_file()]
 
 
-# Over masked code: the `#` of an outer attribute through the mark that opens its bracket, captured, with the
-# blank between the two, and on through the mark that closes the bracket where it holds no square bracket. And
-# a mark that opens or closes a group or ends a statement, the bracket of an attribute with its `#`.
-OUTER_ATTRIBUTE = re.compile(r"#\s*(\[)([^\[\]]*\])?")
-GROUP_MARK = re.compile(r"(#\s*)?\[|[;(){}\]]")
+# Over masked code: a mark that opens or closes a group or ends a statement, the bracket of an attribute with
+# its `#`.
+GROUP_MARK = re.compile(rf"(#{BLANK.pattern})?\[|[;(){{}}\]]")
 
 
 def group_closing(masked, opened, closed, read):
@@ -2053,15 +2192,22 @@ def block_conditions(code, masked, scope, at):
             if scope[0] <= opened < at < closed and (opened, closed) != scope for predicate in predicates]
 
 
+# Over masked code: the bracket of the attribute that makes a fn a test, `test` as the word or as its raw
+# identifier, which rustc reads as the same built-in attribute, with the blank that may stand beside it.
+TEST_BRACKET = re.compile(rf"\[{BLANK.pattern}(?:r#)?test{BLANK.pattern}\]")
+
+
 def scope_tests(found, leaf, under, unbuilt=False):
     """Return the conditions of each `#[test]` fn `leaf` that the scope `found` of `module_walks` declares
     directly, read in its masked code: the predicates that `block_conditions` gives for the blocks around it
-    that are no module, and then the predicate of each `cfg` attribute on its attribute lines. With `unbuilt`,
+    that are no module, and then the predicate of each `cfg` attribute among its own. A fn is a test where
+    `TEST_BRACKET` reads the whole bracket of one of the attributes that `item_attributes` gives for it, so
+    the word inside another attribute makes none. With `unbuilt`,
     those of each such fn under `#[cfg(any())]` or `#[cfg(false)]`, which no build compiles."""
     _, _, code, masked, _ = crate_source(found[0], under)
     return [[*block_conditions(code, masked, found[1], match.start()), *item_conditions(code, masked, match)]
             for match in direct_matches(masked, found[1], "fn", leaf, unbuilt)
-            if re.search(r"^[ \t]*#\[test\][ \t]*$", match[1], re.M)]
+            if any(TEST_BRACKET.fullmatch(masked, *bracket) for bracket in item_attributes(masked, match))]
 
 
 INTAKE = ROOT / "verification/intake"
@@ -2389,9 +2535,11 @@ def regression_gap(target, test):
     of whose declarations leads to the file, no `#[test]` fn under that module path, a test that stands under
     conditions no build meets together, or a source on the way that cannot be read; None when it names one. The
     conditions of a test are the `cfg` attributes on one way to it: those that open each scope from the root's
-    on, those of each `mod` item passed, those ahead of each group around such an item or around the test that
+    on, those of each `mod` item passed, those of each `include!` call through which such an item stands in
+    its scope, those ahead of each group around such an item, such a call or the test that
     is no module, and its own, as `cfg_met` weighs them beside the option `test`, which every build that
-    compiles a `#[test]` fn holds.
+    compiles a `#[test]` fn holds. A fn inside the body of a fn, or inside the block that a `const` or a
+    `static` item is set to, is no test of the scope, as `direct_matches` reads it.
     The ways are those of each root of the target, since cargo
     builds each with its harness and prints the ID for the root that leads to the test. A predicate that does
     not parse on a way to a declaration of the test refuses the ID beside a declaration that a build meets,

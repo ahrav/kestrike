@@ -647,7 +647,7 @@ def lane_witness(root, directory, module, arch):
             continue
         for (kind, name), matches in RECEIPTS.item_index(masked).items():
             direct = [code[found.start(1):found.end(1)] for found in matches
-                      if outside_blocks(masked, found.start()) and not RECEIPTS.UNBUILT.search(found[1])]
+                      if outside_blocks(masked, found.start()) and not RECEIPTS.unbuilt_item(masked, found)]
             test = "::".join((*path, name))
             if kind == "mod":
                 pending.append((*path, name))

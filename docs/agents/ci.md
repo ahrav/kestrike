@@ -2643,11 +2643,40 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
   holds its `Cargo.toml`), and a nonempty `tests` list of test IDs without
   repeats. Each ID is the path cargo prints: its modules follow the `mod`
   declarations from the crate root (or the integration test's root) to
-  that file, and its last name is a `#[test]` fn there outside comments.
+  that file, and its last name is a `#[test]` fn there outside comments,
+  outside the body of a fn and outside the block that a `const` or a
+  `static` item is set to, where rustc lists no test. A brace between the
+  angle brackets of an item's header, as in `-> Wrap<{ 1 }>`, is a const
+  argument and no body. `admit` takes as local the body of a fn, which is
+  the first brace behind its parameter list outside parentheses and
+  square brackets, with a const argument passed over, and the block next
+  to the `=` of a `const` or a `static`. A test in any other block that
+  is no module is credited, also where rustc lists none, so review checks
+  a source that holds one (issue #3124). Examples are the block of
+  `const HELD: () = unsafe {`, a block in parentheses that a `const` is
+  set to, a closure's block in the call that a `static` is set to, as
+  `LazyLock::new(|| {`, the block of an enum's discriminant, of an array
+  length in a struct and of a const argument of a header, as behind
+  `fn outer() -> A<{`, and the body of a fn behind a braced type macro in
+  its return type, whose braces `admit` takes for the body. An attribute of an
+  item or of an `include!` call is read by its tokens, wherever its lines
+  break: with blank or a line's end behind its `#`, on the line of the
+  item before, behind a form feed, and above an attribute whose brackets
+  nest to any depth. The attribute `test` counts as `r#test` and with
+  blank beside the word too. Blank between two tokens of an attribute, or
+  of the header of a fn, a `const` or a `static` whose body is looked
+  for, is what rustc's lexer reads as blank, the marks of direction U+200E
+  and U+200F with it. Between the words of the header of the `#[test]` fn
+  itself or of a `mod` item such a mark is no blank to `admit`, which
+  reads no item there: it refuses the test, and it reads a test inside
+  such a `mod` block as one of the scope around, so review checks a
+  source that holds one.
   Some test build meets every `cfg` on one way to the test together: the
   inner attributes that open each module from the root on, the attributes
-  of each `mod` item passed, those ahead of each block around such an item
-  or around the test that is no module, as a macro call's, and the test's
+  of each `mod` item passed, those of each `include!` call through which
+  such an item stands in its scope, those ahead of each block around such
+  an item, such a call or the test that is no module, as a macro call's,
+  and the test's
   own, weighed over a free
   choice of the options and key-value pairs they name, with `test` set and one
   value at most of `panic`, `target_abi`, `target_arch`, `target_endian`,
@@ -2657,7 +2686,8 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
   stands and also beside a declaration of the test that a build meets. It
   reads for that the declarations of the test and the `mod` items of each
   name on the way, those under `#[cfg(any())]` or `#[cfg(false)]` among
-  them. rustc refuses the file for a fault of its lexer anywhere, as a
+  them, each with the conditions of the `include!` call through which it
+  stands in its scope. rustc refuses the file for a fault of its lexer anywhere, as a
   delimiter that does not match, and for a malformed predicate that it
   evaluates; behind a `cfg` that is false it reads no predicate, so there
   the refusal is `admit`'s own rule and stricter than the compiler. A
@@ -2670,15 +2700,22 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
   or the `cfg` holds. A `cfg_attr` with no comma behind its predicate, or
   with a predicate that fails the reader, refuses the ID as a `cfg` with
   such a predicate does, whatever its list holds; the other attributes of
-  its list are left to the build. It weighs no `cfg` other than
-  `cfg(any())` and `cfg(false)`, each with the comma that may end its list
-  or without and the first as `cfg(r#any())` too, on an `include!` call or
-  ahead of a block around one, no
+  its list are left to the build. It follows no `include!` call under
+  `cfg(any())` or `cfg(false)`, each with the comma that may end its list
+  or without and the first as `cfg(r#any())` too, on the call or
+  ahead of a block around it. It weighs no
   feature against a manifest, no option against a target and no macro that
   drops a test, so review checks those. It expands no macro: a `cfg`
   attribute among the tokens of a macro call counts for the block behind
   it, also where the macro drops the attribute, so `admit` refuses a test
-  that only such a macro keeps in the build.
+  that only such a macro keeps in the build. A condition that a macro
+  reads by its own grammar, as the `else` branch of a `cfg_if!`, is none
+  to `admit`, so review checks a test in such a branch. The tokens of a
+  whole fn item among those of a macro call, parameter list included, are
+  a fn item to `admit`, also behind `r#fn`, whose word it reads as `fn`,
+  and those of a `const` or a `static` set to a block, as
+  `const HELD: u8 = {`, are that item, so it refuses a test in the braces
+  behind them that the macro gives to the build.
   `admit` reads the sources and runs no test. It takes a crate's roots from
   its files (`src/lib.rs`, `src/main.rs` and the roots under `tests/`) and
   reads nothing of the manifest beyond its presence, so review checks that

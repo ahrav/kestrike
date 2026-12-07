@@ -43,6 +43,13 @@ read there:
   over. The attribute is one of these itself, under the raw identifiers `r#cfg` and `r#any` and with a comma
   behind its predicate as well: the same words inside a `cfg_attr` are attributes only where its condition holds,
   which is not weighed, so the item below them names its file.
+- An attribute of an item or of an `include!` call is read by its tokens, wherever its lines break: with
+  blank or a line's end behind its `#`, on the line of the item before, behind a form feed, and above an
+  attribute whose brackets nest to any depth, it is the item's attribute, so `#[cfg(any())]` written that way
+  takes the item out and a `path` value written that way names its file.
+  An inner attribute at a scope's head is read behind another whose brackets nest to any depth.
+  Blank between two tokens of an attribute is what rustc's lexer reads as blank, the marks of direction
+  U+200E and U+200F with it.
 - Where two or more items of one name stand in one place, as one under `#[cfg(kani)]` with a `path` value
   beside one under `#[cfg(not(kani))]` without, each names its files, and the module is all of them.
 - An item of a file that another includes with `include!("file")`, at a line's start, is an item of the
