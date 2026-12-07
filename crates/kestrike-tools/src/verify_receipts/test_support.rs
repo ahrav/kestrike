@@ -68,22 +68,22 @@ pub(super) fn recorded_rows(function: &str) -> Vec<&'static Value> {
         .collect()
 }
 
-/// `pinned_text` returns the statement of `script` that binds `name` at column 0: a `def`, an
-/// `async def`, a `class`, or an assignment. For every form it includes the consecutive `@` lines
+/// `pinned_text` returns the statement of `script` that binds `name` at column 0: a `def`, a
+/// `class`, or an assignment `name =`. For every form it includes the consecutive `@` lines
 /// directly above the binding line, the binding line, and all consecutive empty, space-prefixed or
 /// tab-prefixed lines after it, appending a newline to each. It returns `None` where no line or
 /// several lines bind `name`.
 pub(super) fn pinned_text(script: &str, name: &str) -> Option<String> {
     let lines: Vec<&str> = script.split('\n').collect();
     let binds = |line: &&str| {
-        let defined = ["def ", "async def ", "class "].iter().any(|word| {
+        let defined = ["def ", "class "].iter().any(|word| {
             line.strip_prefix(word)
                 .and_then(|rest| rest.strip_prefix(name))
                 .is_some_and(|rest| rest.starts_with(['(', ':']))
         });
         let assigned = line
             .strip_prefix(name)
-            .is_some_and(|rest| rest.starts_with(" =") || rest.starts_with(':'));
+            .is_some_and(|rest| rest.starts_with(" ="));
         defined || assigned
     };
     let mut starts = (0..lines.len()).filter(|&at| binds(&lines[at]));

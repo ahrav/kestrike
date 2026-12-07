@@ -78,7 +78,8 @@ fn private_dir(path: &Path) {
 }
 
 /// `place` writes a file of the row's `text` or `bytes`, makes a directory of mode 0700, or makes a
-/// symlink to the target named by `link`. For an `absent` entry, `place` leaves `path` unchanged.
+/// symlink to the target named by `link`. For an `absent` or a `named` entry, `place` leaves `path`
+/// unchanged.
 fn place(path: &Path, spec: &Value) {
     let spec = object(spec);
     if let Some(text) = spec.get("text") {
@@ -93,7 +94,10 @@ fn place(path: &Path, spec: &Value) {
     } else if let Some(target) = spec.get("link") {
         symlink(ascii_or_utf8(target), path).unwrap();
     } else {
-        assert!(spec.get("absent").is_some(), "a known kind of file");
+        let kind = ["absent", "named"]
+            .iter()
+            .any(|kind| spec.get(kind).is_some());
+        assert!(kind, "a known kind of file");
     }
 }
 
@@ -107,9 +111,12 @@ fn a_file_that_cannot_be_read_is_a_crash_that_names_it() {
     let scratch = Scratch::new("read-json");
     fs::write(scratch.0.join("target.json"), "{\"x\": 1}").unwrap();
     let rows = recorded_rows("read_json");
-    assert_eq!(rows.len(), 26);
+    assert_eq!(rows.len(), 31);
+    assert_eq!(READ_DEPTH, 256);
+    let mut deep = Vec::new();
     for row in rows {
         let name = ascii_or_utf8(&args(row)[0]);
+        let opened = ascii_or_utf8(field(row, "opened"));
         let path = scratch.0.join(name);
         place(&path, field(row, "file"));
         let shown = Text::from_os(path.as_os_str());
@@ -124,18 +131,47 @@ fn a_file_that_cannot_be_read_is_a_crash_that_names_it() {
                 .strip_prefix(&format!("unreadable {name}: "))
                 .unwrap();
             if let "FileNotFoundError" | "IsADirectoryError" = ascii_or_utf8(field(row, "cause")) {
-                let named = script.replace(&format!("'{name}'"), &shown.repr());
+                let full = match opened {
+                    "." => scratch.0.clone(),
+                    _ => scratch.0.join(opened),
+                };
+                let repr = Text::from_os(full.as_os_str()).repr();
+                let named = script.replace(&format!("'{opened}'"), &repr);
                 assert_eq!(reason, named, "{}", case(row));
             }
             continue;
         };
-        if super::shared::depth(wanted) > READ_DEPTH {
-            let deep = format!("{prefix}it nests deeper than {READ_DEPTH} levels");
-            assert_eq!(sentence(got), deep, "{}", case(row));
+        if object(row).get("difference").is_some() {
+            let refusal = format!("{prefix}it nests deeper than 256 levels");
+            assert_eq!(sentence(got), refusal, "{}", case(row));
+            deep.push(case(row));
         } else {
             let value = got.unwrap_or_else(|crash| panic!("{}: {crash}", case(row)));
             assert_eq!(json::line(&value), json::line(wanted), "{}", case(row));
         }
+    }
+    assert_eq!(
+        deep,
+        [
+            "arrays nested 257 levels",
+            "objects nested 257 levels",
+            "an object of arrays nested 257 levels"
+        ]
+    );
+}
+
+#[test]
+fn depth_counts_each_level_of_arrays_and_objects() {
+    for (text, levels) in [
+        ("1", 0),
+        ("[]", 1),
+        ("{}", 1),
+        ("[[]]", 2),
+        ("{\"a\": {}}", 2),
+        ("[0, [], [[1]]]", 3),
+    ] {
+        let value = json::parse(text).unwrap();
+        assert_eq!(super::shared::depth(&value), levels, "{text}");
     }
 }
 
@@ -214,4 +250,20 @@ fn a_bounded_read_refuses_what_is_no_regular_file_or_holds_more() {
             (None, raised) => panic!("{}: {raised:?}", case(row)),
         }
     }
+}
+
+#[test]
+fn a_bounded_read_counts_its_limit_from_the_files_position() {
+    use std::io::{Seek, SeekFrom};
+    let scratch = Scratch::new("bounded-position");
+    let path = scratch.0.join("three");
+    fs::write(&path, "abc").unwrap();
+    let at_one = || {
+        let mut file = File::open(&path).unwrap();
+        file.seek(SeekFrom::Start(1)).unwrap();
+        file
+    };
+    assert_eq!(bounded_read(at_one(), 2), Ok(b"bc".to_vec()));
+    let over = Unread::Refused("it holds more than 1 bytes".into());
+    assert_eq!(bounded_read(at_one(), 1), Err(over));
 }

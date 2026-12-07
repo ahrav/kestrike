@@ -13,8 +13,11 @@ mod shapes;
 mod shared;
 
 pub use entry::run;
-pub use shapes::{check_shape, identity_gap, receipt_shape_gap};
-pub use shared::{Crash, Unread, bounded_read, dict_of, nonblank, positive, read_json, same_json};
+pub use shapes::{Expected, check_shape, identity_gap, receipt_shape_gap};
+pub use shared::{
+    Crash, READ_DEPTH, READ_LIMIT, Unread, bounded_read, dict_of, nonblank, positive, read_json,
+    same_json,
+};
 
 #[cfg(test)]
 mod delivery_tests;

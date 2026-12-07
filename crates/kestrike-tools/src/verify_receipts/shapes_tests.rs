@@ -5,7 +5,7 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-use super::shapes::{check_shape, identity_gap, receipt_shape_gap};
+use super::shapes::{Expected, check_shape, identity_gap, receipt_shape_gap};
 use super::test_support::{
     SHAPES, ascii_or_utf8, field, items, object, pinned_text, recorded_rows,
 };
@@ -35,7 +35,7 @@ fn sentence(row: &Value) -> Option<&str> {
 #[test]
 fn a_receipts_host_member_is_a_mapping_of_strings_beside_a_ci_of_nulls() {
     let rows = recorded_rows("receipt_shape_gap");
-    assert_eq!(rows.len(), 136);
+    assert_eq!(rows.len(), 142);
     for row in rows {
         let gap = receipt_shape_gap(&args(row)[0]);
         assert_eq!(gap.as_deref(), sentence(row), "{}", case(row));
@@ -50,7 +50,7 @@ fn a_record_is_refused_by_its_first_failing_rule() {
         .collect();
     assert_eq!(fuzz, [Text::from("fuzz-smoke"), Text::from("fuzz")]);
     let rows = recorded_rows("check_shape");
-    assert_eq!(rows.len(), 172);
+    assert_eq!(rows.len(), 174);
     for row in rows {
         let gap = check_shape(&args(row)[0], &fuzz);
         assert_eq!(gap, sentence(row), "{}", case(row));
@@ -60,18 +60,18 @@ fn a_record_is_refused_by_its_first_failing_rule() {
 #[test]
 fn a_lane_credits_only_under_the_complete_expected_identity() {
     let rows = recorded_rows("identity_gap");
-    assert_eq!(rows.len(), 77);
+    assert_eq!(rows.len(), 80);
     for row in rows {
         let [receipt, expected] = args(row) else {
             panic!("{}: a receipt and the expected identity", case(row))
         };
         let wanted = |name| field(expected, name);
-        let gap = identity_gap(
-            object(receipt),
-            wanted("revision"),
-            wanted("run"),
-            wanted("attempt"),
-        );
+        let expected = Expected {
+            revision: wanted("revision"),
+            run: wanted("run"),
+            attempt: wanted("attempt"),
+        };
+        let gap = identity_gap(object(receipt), expected);
         if object(row).get("difference").is_some() {
             let kind = python::type_name(field(receipt, "ci"));
             let raised = format!("'{kind}' object has no attribute 'get'");

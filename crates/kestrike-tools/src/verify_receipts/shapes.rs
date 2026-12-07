@@ -33,8 +33,23 @@ fn is_text(value: &Value) -> bool {
     matches!(value, Value::String(_))
 }
 
+fn nonempty_text(value: &Value) -> Option<&Text> {
+    match value {
+        Value::String(text) if !text.is_empty() => Some(text),
+        _ => None,
+    }
+}
+
+fn list_of(value: &Value, each: impl Fn(&Value) -> bool) -> Option<&[Value]> {
+    match value {
+        Value::Array(items) if items.iter().all(each) => Some(items),
+        _ => None,
+    }
+}
+
 /// `check_shape` returns the sentence of the first rule `record` fails. `fuzz` names the lanes
 /// whose records may name no test and no control.
+#[must_use]
 pub fn check_shape(record: &Value, fuzz: &[Text]) -> Option<&'static str> {
     let Value::Object(record) = record else {
         return Some(NEEDS_FIELDS);
@@ -44,35 +59,24 @@ pub fn check_shape(record: &Value, fuzz: &[Text]) -> Option<&'static str> {
     else {
         return Some(NEEDS_FIELDS);
     };
-    let texts = [id, property, transition, invariant, job];
-    if !texts
-        .iter()
-        .all(|value| matches!(value, Value::String(text) if !text.is_empty()))
-    {
+    let [Some(_), Some(_), Some(_), Some(_), Some(job)] =
+        [id, property, transition, invariant, job].map(nonempty_text)
+    else {
         return Some("id, property, transition, invariant and job need text");
-    }
-    let Value::Array(tests) = tests else {
+    };
+    let Some(tests) = list_of(tests, is_text) else {
         return Some("tests must be a list of names");
     };
-    if !tests.iter().all(is_text) {
-        return Some("tests must be a list of names");
-    }
     let control = |value: &Value| {
         matches!(value, Value::Object(control)
             if control.get("test").is_some_and(is_text) && control.get("violation").is_some())
     };
-    let Value::Array(controls) = controls else {
+    let Some(controls) = list_of(controls, control) else {
         return Some("controls must be a list of {test, violation}");
     };
-    if !controls.iter().all(control) {
-        return Some("controls must be a list of {test, violation}");
-    }
     if record.get("module").is_some_and(|module| !is_text(module)) {
         return Some("module must be a name");
     }
-    let Value::String(job) = job else {
-        unreachable!("the text rule holds job to a string")
-    };
     if tests.is_empty() && controls.is_empty() && !fuzz.contains(job) {
         return Some("needs a test or a control");
     }
@@ -80,6 +84,7 @@ pub fn check_shape(record: &Value, fuzz: &[Text]) -> Option<&'static str> {
 }
 
 /// `receipt_shape_gap` returns the sentence of the first rule `receipt` fails.
+#[must_use]
 pub fn receipt_shape_gap(receipt: &Value) -> Option<String> {
     let Value::Object(receipt) = receipt else {
         return Some(format!(
@@ -102,50 +107,48 @@ pub fn receipt_shape_gap(receipt: &Value) -> Option<String> {
     if !receipt.get("job").is_some_and(python::truthy) {
         return Some("the receipt names no job".into());
     }
-    let members = |field: &str| match receipt.get(field) {
-        Some(Value::Object(members)) => members.iter().map(|(_, value)| value).collect(),
-        _ => Vec::new(),
-    };
     if let Some(Value::Array(names)) = receipt.get("executed")
         && !names.iter().all(is_text)
     {
         return Some("the receipt's executed names hold a value that is no string".into());
     }
-    let ci = members("ci");
+    let ci = dict_of(receipt.get("ci").unwrap_or(&Value::Null));
     if !ci
         .iter()
-        .all(|value| matches!(value, Value::Null | Value::String(_)))
+        .all(|(_, value)| matches!(value, Value::Null | Value::String(_)))
     {
         return Some("the receipt's ci holds a value that is no string or null".into());
     }
-    if !members("host").iter().all(|value| is_text(value)) {
+    let host = dict_of(receipt.get("host").unwrap_or(&Value::Null));
+    if !host.iter().all(|(_, value)| is_text(value)) {
         return Some("the receipt's host holds a value that is no string".into());
     }
-    if receipt.get("host").is_some() && ci.iter().any(|value| !matches!(value, Value::Null)) {
+    if receipt.get("host").is_some() && ci.iter().any(|(_, value)| !matches!(value, Value::Null)) {
         return Some("the receipt names a host run beside a CI run, attempt or job".into());
     }
     None
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct Expected<'a> {
+    pub revision: &'a Value,
+    pub run: &'a Value,
+    pub attempt: &'a Value,
+}
+
 /// `identity_gap` reports a host run when `receipt` contains `host`. Otherwise it reports the first
 /// of the receipt's revision, run and attempt that is empty by Python's truth or whose text by
-/// [`python::str_of`] differs from the text of `revision`, `run` or `attempt`.
+/// [`python::str_of`] differs from the text of the `expected` one.
 ///
 /// # Errors
 ///
 /// For a receipt without `host`, `identity_gap` returns a `Crash` naming the type of `ci` where
 /// `ci` is true by Python's truth and no object.
-pub fn identity_gap(
-    receipt: &Object,
-    revision: &Value,
-    run: &Value,
-    attempt: &Value,
-) -> Result<Option<String>, Crash> {
-    if receipt.get("host").is_some() {
-        let host = dict_of(receipt.get("host").unwrap_or(&Value::Null));
+pub fn identity_gap(receipt: &Object, expected: Expected<'_>) -> Result<Option<String>, Crash> {
+    if let Some(host) = receipt.get("host") {
         return Ok(Some(format!(
             "the receipt is of the host run {}; the aggregate credits a receipt of the workflow's run alone",
-            python::repr(host.get("QUINT_HOST_RUN").unwrap_or(&Value::Null))
+            python::repr(dict_of(host).get("QUINT_HOST_RUN").unwrap_or(&Value::Null))
         )));
     }
     let ci = match receipt.get("ci") {
@@ -163,10 +166,10 @@ pub fn identity_gap(
         (
             "revision",
             receipt.get("revision").unwrap_or(&Value::Null),
-            revision,
+            expected.revision,
         ),
-        ("run", member("GITHUB_RUN_ID"), run),
-        ("attempt", member("GITHUB_RUN_ATTEMPT"), attempt),
+        ("run", member("GITHUB_RUN_ID"), expected.run),
+        ("attempt", member("GITHUB_RUN_ATTEMPT"), expected.attempt),
     ];
     Ok(recorded
         .into_iter()
