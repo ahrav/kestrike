@@ -34,6 +34,10 @@ pub const QUARANTINE_FIELDS: [&str; 5] = ["ticket", "date", "expiry", "recipe", 
 pub const MAX_QUARANTINE_DAYS: u32 = 90;
 
 const QUARANTINE: &str = "flaky-quarantine";
+
+/// The deepest nesting of arrays and objects that [`load_registry`] takes, below the depth at which the
+/// interpreter's parse of the same text raises; the committed registry nests fewer than ten levels.
+pub const MAX_REGISTRY_DEPTH: usize = 256;
 const MALFORMED: &str = ": the baseline must be a 40-digit lowercase hexadecimal revision";
 const NEEDS: &str = " needs cfg, target, id and cause text";
 const FLAKY: &str = " is flaky-quarantine but its cause states no flakiness";
@@ -95,7 +99,7 @@ impl Registry {
 /// before its key, and returns the first error:
 ///
 /// - [`Error::Fault`] for a text whose parse the allocator refuses, and for a text nested past
-///   [`json::MAX_DEPTH`] levels.
+///   [`MAX_REGISTRY_DEPTH`] levels.
 /// - [`Error::Refused`] with [`TOOL_FAILURE`]: `unreadable registry <path>: ` for invalid JSON or a
 ///   document missing `rows` or `baseline`, and `malformed registry <path>: ` for a baseline other than 40
 ///   lower-case hexadecimal digits.
@@ -122,20 +126,25 @@ pub fn load_registry(path: &Path, baseline: &str) -> Result<Registry, Error> {
             unfit.to_string()
         ))
     })?;
+    let deep = || {
+        Error::Fault(text!(
+            "the registry ",
+            path,
+            " nests past ",
+            MAX_REGISTRY_DEPTH,
+            " levels"
+        ))
+    };
     let document = parsed.map_err(|error| {
         if error.reason() == json::DEPTH_REASON {
-            let depth = json::MAX_DEPTH;
-            Error::Fault(text!(
-                "the registry ",
-                path,
-                " nests past ",
-                depth,
-                " levels"
-            ))
+            deep()
         } else {
             unreadable(path, &error.to_string())
         }
     })?;
+    if nests_past(&document, MAX_REGISTRY_DEPTH) {
+        return Err(deep());
+    }
     let Value::Object(mut document) = document else {
         return Err(unreadable(path, "the document is no object"));
     };
@@ -192,6 +201,32 @@ pub fn load_registry(path: &Path, baseline: &str) -> Result<Registry, Error> {
         registry.rows.push(row);
     }
     Ok(registry)
+}
+
+/// `nests_past` counts the root as depth 1 and returns true if any array or object lies deeper than
+/// `bound`.
+fn nests_past(value: &Value, bound: usize) -> bool {
+    let mut open = vec![(value, 1)];
+    while let Some((value, depth)) = open.pop() {
+        match value {
+            Value::Array(_) | Value::Object(_) if depth > bound => return true,
+            Value::Array(items) => open.extend(containers(items.iter(), depth)),
+            Value::Object(object) => {
+                open.extend(containers(object.iter().map(|(_, member)| member), depth));
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn containers<'a>(
+    members: impl Iterator<Item = &'a Value>,
+    depth: usize,
+) -> impl Iterator<Item = (&'a Value, usize)> {
+    members
+        .filter(|member| matches!(member, Value::Array(_) | Value::Object(_)))
+        .map(move |member| (member, depth + 1))
 }
 
 fn revision_like(revision: &Text) -> bool {

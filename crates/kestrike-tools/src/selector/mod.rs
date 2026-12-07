@@ -16,8 +16,8 @@ pub use day::Day;
 pub use input::{READ_BYTES, read};
 pub use listing::parse_listing;
 pub use registry::{
-    CLASSES, Key, MAX_QUARANTINE_DAYS, QUARANTINE_FIELDS, Registry, Row, judge_registry,
-    load_registry, policy_gaps,
+    CLASSES, Key, MAX_QUARANTINE_DAYS, MAX_REGISTRY_DEPTH, QUARANTINE_FIELDS, Registry, Row,
+    judge_registry, load_registry, policy_gaps,
 };
 pub use summaries::{
     EXECUTION_MISMATCH, Error, INVENTORY_MISMATCH, Refusal, Summary, TOOL_FAILURE, new_summary,

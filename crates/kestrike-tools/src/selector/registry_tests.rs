@@ -34,7 +34,7 @@ const READ: &str =
     "load_registry passes on the refusal of read, whose words are those of the library";
 const FAULT: &str = "the library returns a fault in its own words where the script raises";
 const UNASSIGNED: &str = "the library writes a code point that Unicode 13.0 leaves unassigned as it is, where the script escapes it";
-const BAND: &str = "the library reads a registry nested from the level past the script s to 1000 levels, where the script raises RecursionError";
+const BOUND: &str = "the library refuses as a fault a registry nested past its bound of 256 levels, where the script reads it to the interpreter s recursion limit";
 const NUL: &str = "load_registry passes on the refusal of read for a path with a NUL byte, where the script refuses it as an unreadable registry with the interpreter s words";
 
 fn at<'a>(value: &'a Value, key: &str) -> &'a Value {
@@ -308,9 +308,12 @@ fn agrees(row: &Value, found: &Value, expected: &Value) {
                 reason_of(expected).replace(&Text::from("\\u0378"), &Text::from("\u{378}"));
             assert_eq!(*reason_of(found), escaped, "the row {name}");
         }
-        Some(BAND) => {
-            assert!(member(found, "rows").is_some(), "the row {name}: {found:?}");
-            assert_eq!(raised(row), Some("RecursionError"), "the row {name}");
+        Some(BOUND) => {
+            assert!(
+                member(found, "fault").is_some(),
+                "the row {name}: {found:?}"
+            );
+            assert_eq!(raised(row), None, "the row {name}");
         }
         Some(other) => panic!("the row {name} states a difference no case reads: {other}"),
     }
@@ -520,7 +523,7 @@ fn holds(function: &str, rule_of: fn(&Value) -> &'static str, rule: &str) -> usi
 
 #[test]
 fn a_registry_holds_the_file_s_rows_in_order_each_under_its_key() {
-    assert_eq!(holds("load_registry", load_rule, "loaded"), 29);
+    assert_eq!(holds("load_registry", load_rule, "loaded"), 31);
 }
 
 #[test]
@@ -561,26 +564,32 @@ fn rows_that_are_a_number_a_boolean_or_null_are_a_fault() {
 }
 
 /// The recorder's call of the script, seven frames below its program, reads a registry nested as deep as
-/// the head's `script levels` and raises one level deeper; the library reads one nested 1000 levels and
-/// faults at 1001.
+/// the head's `script levels` and raises one level deeper; the library reads one nested 256 levels and
+/// faults at 257 and past `json::MAX_DEPTH` with one sentence.
 #[test]
 fn a_registry_nested_past_the_reader_s_depth_is_a_fault() {
     assert_eq!(holds("load_registry", load_rule, "nesting"), 4);
     let levels = index(at(at(&RECORDED, "recorded"), "script levels"));
     assert_eq!(levels, 989);
-    let deepest = load_agrees(row(
-        "load_registry",
-        "a registry nested as deep as the script reads",
-    ));
-    assert!(deepest.result.is_ok());
-    let past = load(row("load_registry", "a registry nested 1001 levels"));
-    let sentence = crate::text::text!("the registry ", past.path, " nests past 1000 levels");
-    assert!(matches!(past.result, Err(Error::Fault(found)) if found == sentence));
+    assert_eq!(super::MAX_REGISTRY_DEPTH, 256);
+    let bound = load_agrees(row("load_registry", "a registry nested 256 levels"));
+    assert!(bound.result.is_ok());
+    for name in [
+        "a registry nested 257 levels",
+        "a registry nested 1001 levels",
+    ] {
+        let past = load(row("load_registry", name));
+        let sentence = crate::text::text!("the registry ", past.path, " nests past 256 levels");
+        assert!(
+            matches!(past.result, Err(Error::Fault(found)) if found == sentence),
+            "{name}"
+        );
+    }
 }
 
 #[test]
 fn a_row_without_cfg_target_id_or_cause_text_is_a_tool_failure() {
-    assert_eq!(holds("load_registry", load_rule, "fields"), 24);
+    assert_eq!(holds("load_registry", load_rule, "fields"), 25);
 }
 
 #[test]
@@ -764,14 +773,14 @@ fn each_stated_row_names_one_of_the_stated_differences() {
         for row in rows(function) {
             if let Some(stated) = stated(row) {
                 assert!(
-                    [WORDS, READ, FAULT, UNASSIGNED, BAND, NUL].contains(&stated),
+                    [WORDS, READ, FAULT, UNASSIGNED, BOUND, NUL].contains(&stated),
                     "{stated}"
                 );
                 count += 1;
             }
         }
     }
-    assert_eq!(count, 31);
+    assert_eq!(count, 35);
 }
 
 #[test]
