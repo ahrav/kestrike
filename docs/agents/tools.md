@@ -252,9 +252,7 @@ The tool `suite-with-selection` starts the `python3` of the host's `PATH` on the
 `scripts/select-tests.py`, and the cases of `crates/kestrike-tools/tests/suite_with_selection/` run the
 tool over that judge. One helper of those cases starts /usr/bin/python3 with `-I -B` on a literal of
 five lines, which loads the judge by its path and prints what its `load_inventory` returns as one JSON
-document; a case fails where that child's exit is not 0 or its output is no JSON. The lane script's Rust
-cases that take the declared inventory read the same document through that helper, and the port of
-`scripts/select-tests.py` deletes that use too. The cases assert the
+document; a case fails where that child's exit is not 0 or its output is no JSON. The cases assert the
 judge's verdict lines and exits and the tool's own, nothing the interpreter words, and fail on a host
 without the interpreter. The port of `scripts/select-tests.py` deletes both uses. The cases' stand-in
 `cargo` is a script that `/bin/bash` runs. It reads `/proc/$$/stat` and the links of `/proc/$$/fd`, and
@@ -265,6 +263,8 @@ cases fail at their limit of 120 seconds.
 A fourth case of that file, `a_lane_file_that_prints_at_its_load_is_judged_as_one_that_prints_nothing`,
 runs by default: it starts that `python3` for the judge child over a lane file in its scratch tree, and
 once more for its control, the same lane file under lines that write the answer to the lane's stream.
+The lane script's Rust cases that take the declared inventory read the document of the helper above, and
+the port of `scripts/select-tests.py` deletes this use too.
 The cases of the red-green tool (`children.rs`, `defects.rs`, `directories.rs`, `git_steps.rs`,
 `lock.rs`, `proven.rs`, `reds.rs`, `rejected.rs`, `signals.rs` and `trees.rs` under
 `crates/kestrike-tools/tests/red_green/`) run the tool through the runner `scripts/reproduce-test.py`

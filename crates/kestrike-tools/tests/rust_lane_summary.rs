@@ -2,7 +2,7 @@
 //! `bash scripts/rust-lane.sh summary <words>` through [`Lane::run`] under the lane's limit, and
 //! asserts on the `summary.md` that the lane appends to. The lane reads the evidence files, the
 //! inventory files and the crate sources under its working directory: the checkout for seven cases,
-//! and for the two inline-model cases a scratch root that holds copies of [`COPIED`] beside the Rust
+//! and for the two loom source cases a scratch root that holds copies of [`COPIED`] beside the Rust
 //! sources the case writes.
 
 #![cfg(target_os = "linux")]
@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use kestrike_tools::json::{Value, parse};
 
-use crate::pre_push_checks::push::top;
+use crate::pre_push_checks::push::{Run, top};
 use crate::rust_lane::Lane;
 use crate::suite_with_selection::{committed, member, texts};
 
@@ -56,18 +56,31 @@ fn unlink(path: &Path, missing_ok: bool) {
     }
 }
 
-fn summarized(lane: &Lane, cwd: &Path, words: &[&str]) -> String {
+fn started(lane: &Lane, cwd: &Path, words: &[&str]) -> Run {
     let mut all = vec!["summary"];
     all.extend_from_slice(words);
-    let step = lane.run(lane.lane(cwd, Path::new(SCRIPT), &all));
+    lane.run(lane.lane(cwd, Path::new(SCRIPT), &all))
+}
+
+fn summarized(lane: &Lane, cwd: &Path, words: &[&str]) -> String {
+    let step = started(lane, cwd, words);
     assert_eq!(step.code, Some(0), "{}", step.stderr);
     lane.read("summary.md")
+}
+
+fn failed(lane: &Lane, cwd: &Path, words: &[&str]) {
+    let step = started(lane, cwd, words);
+    assert_eq!(step.code, Some(1), "{}", step.stderr);
+    let failure = lane.path("evidence/failure.txt");
+    assert!(failure.exists(), "{}", step.stderr);
 }
 
 fn revision(lane: &Lane) -> String {
     let mut command = lane.command("git");
     command.args(["rev-parse", "HEAD"]).current_dir(top());
-    lane.run(command).stdout.trim().to_owned()
+    let step = lane.run(command);
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    step.stdout.trim().to_owned()
 }
 
 fn checkout(lane: &Lane, sources: &[(&str, &str)]) -> PathBuf {
@@ -257,6 +270,42 @@ fn the_workspace_summary_names_the_executed_witnesses() {
         &summary,
         &format!("### Workspace suite: red\n- revision {revision}\n- listing not reached"),
     );
+    write(
+        &failure,
+        "rust-lane.sh failed at line 246: python3 scripts/select-tests.py run\n",
+    );
+    write(&report, &workspace_report("credited", mismatch, false));
+    unlink(&lane.path("summary.md"), false);
+    let summary = summarized(&lane, top(), &["workspace"]);
+    holds(&summary, "### Workspace suite: red\n");
+    holds(
+        &summary,
+        "- reason: rust-lane.sh failed at line 246: python3 scripts/select-tests.py run",
+    );
+    write(
+        &report,
+        &workspace_report("execution mismatch", mismatch, true),
+    );
+    unlink(&lane.path("summary.md"), false);
+    let summary = summarized(&lane, top(), &["workspace"]);
+    holds(
+        &summary,
+        "### Workspace suite: selection execution mismatch",
+    );
+    holds(
+        &summary,
+        "- kestrike witnesses: 2 required controls executed",
+    );
+}
+
+fn loom_report(module: &str, count: u32) -> String {
+    format!(
+        concat!(
+            r#"{{"baseline": "{}", "verdict": "credited", "reason": null, "targets": "#,
+            r#"{{"{}": {{"listed": {}, "executed": {}, "observed_ignored": 0}}}}}}"#,
+        ),
+        BASELINE, module, count, count
+    )
 }
 
 #[test]
@@ -265,13 +314,7 @@ fn the_loom_summary_names_the_registry_ignores() {
     let evidence = evidence(&lane);
     write(
         &evidence.join("report.json"),
-        &format!(
-            concat!(
-                r#"{{"baseline": "{}", "verdict": "credited", "reason": null, "targets": "#,
-                r#"{{"credit_model": {{"listed": 8, "executed": 8, "observed_ignored": 0}}}}}}"#,
-            ),
-            BASELINE
-        ),
+        &loom_report("credit_model", 8),
     );
     let summary = summarized(&lane, top(), &["loom", "credit_model"]);
     let ignored = member(committed(), "loom")
@@ -287,16 +330,6 @@ fn the_loom_summary_names_the_registry_ignores() {
         fences.join(", ")
     };
     holds(&summary, &format!("- excluded fence controls: {listed}"));
-}
-
-fn loom_report(module: &str, count: u32) -> String {
-    format!(
-        concat!(
-            r#"{{"baseline": "{}", "verdict": "credited", "reason": null, "targets": "#,
-            r#"{{"{}": {{"listed": {}, "executed": {}, "observed_ignored": 0}}}}}}"#,
-        ),
-        BASELINE, module, count, count
-    )
 }
 
 #[test]
@@ -325,6 +358,29 @@ fn the_loom_summary_reads_inline_models_without_sibling_bounds() {
     );
     holds(&summary, "- 2 listed, 2 executed, 0 ignored");
     assert!(!evidence.join("failure.txt").exists(), "{summary}");
+    let control = Lane::new();
+    let root = checkout(
+        &control,
+        &[
+            (
+                "crates/kestrike/src/storage/readiness.rs",
+                concat!(
+                    "mod authority_model {\n    loom::model(|| {});\n}\n",
+                    "mod other_model {\n    loom::model(|| {});\n}\n",
+                ),
+            ),
+            (
+                "crates/kestrike/src/storage/second.rs",
+                "mod authority_model {\n    loom::model(|| {});\n}\n",
+            ),
+        ],
+    );
+    let evidence = self::evidence(&control);
+    write(
+        &evidence.join("report.json"),
+        &loom_report("authority_model", 2),
+    );
+    failed(&control, &root, &["loom", "authority_model"]);
 }
 
 #[test]
@@ -411,6 +467,11 @@ fn the_miri_summary_states_its_detectors_and_limits() {
     );
     let heading = summary.split('\n').next().unwrap_or_default();
     lacks(heading, "credited");
+    unlink(&evidence.join("failure.txt"), false);
+    unlink(&lane.path("summary.md"), false);
+    let summary = summarized(&lane, top(), &["miri"]);
+    let heading = summary.split('\n').next().unwrap_or_default();
+    holds(heading, "credited");
 }
 
 const CAMPAIGN: &str = concat!(
@@ -423,8 +484,6 @@ const PARSER: &str = concat!(
     r#""nonseed_pass": 7900}"#,
 );
 
-/// `fuzz_record` writes the frame's `seeds`, `runs` and `seconds`, then `campaign` where `campaign`
-/// holds, then `parsers` with a [`PARSER`] record for each of `parsers` where that is `Some`.
 fn fuzz_record(runs: u32, campaign: bool, parsers: Option<&[&str]>) -> String {
     let mut record = format!(r#"{{"seeds": 22, "runs": {runs}, "seconds": 61"#);
     if campaign {
@@ -507,22 +566,18 @@ fn the_fuzz_summary_names_the_revision_on_both_verdicts() {
 #[test]
 fn the_loom_summary_reads_the_sources_of_the_modules_own_crate() {
     let lane = Lane::new();
+    let own = concat!(
+        "fn bounded(preemptions: usize, kernel: impl Fn()) {\n",
+        "    model.preemption_bound = Some(preemptions);\n}\n",
+        "fn first() {\n    bounded(2, || {});\n}\n",
+        "fn second() {\n    bounded(2, || {});\n}\n",
+    );
+    let decoy = "fn decoy() {\n    loom::model(|| {});\n}\n";
     let root = checkout(
         &lane,
         &[
-            (
-                "crates/kept-threads/src/kept_model.rs",
-                concat!(
-                    "fn bounded(preemptions: usize, kernel: impl Fn()) {\n",
-                    "    model.preemption_bound = Some(preemptions);\n}\n",
-                    "fn first() {\n    bounded(2, || {});\n}\n",
-                    "fn second() {\n    bounded(2, || {});\n}\n",
-                ),
-            ),
-            (
-                "crates/kestrike/src/kept_model.rs",
-                "fn decoy() {\n    loom::model(|| {});\n}\n",
-            ),
+            ("crates/kept-threads/src/kept_model.rs", own),
+            ("crates/kestrike/src/kept_model.rs", decoy),
         ],
     );
     let evidence = evidence(&lane);
@@ -531,4 +586,15 @@ fn the_loom_summary_reads_the_sources_of_the_modules_own_crate() {
     holds(&summary, "### Loom kept_model: selection credited");
     holds(&summary, "preemption bounds: 2 at 2 sites\n");
     assert!(!evidence.join("failure.txt").exists(), "{summary}");
+    let control = Lane::new();
+    let root = checkout(
+        &control,
+        &[
+            ("crates/kept-threads/src/kept_model.rs", own),
+            ("crates/kept-threads/src/decoy/kept_model.rs", decoy),
+        ],
+    );
+    let evidence = self::evidence(&control);
+    write(&evidence.join("report.json"), &loom_report("kept_model", 9));
+    failed(&control, &root, &["loom", "kept_model"]);
 }
