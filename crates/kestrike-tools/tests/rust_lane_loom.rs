@@ -28,10 +28,8 @@ fn loom(lane: &Lane, module: &str) -> Command {
     lane.lane(top(), Path::new(SCRIPT), &["loom", module])
 }
 
-fn calls(lane: &Lane, module: &str) -> (Option<i32>, String) {
-    let mut command = loom(lane, module);
+fn calls(lane: &Lane, mut command: Command) -> (Option<i32>, String) {
     command
-        .env_remove("CARGO_ENCODED_RUSTFLAGS")
         .env("STUB_EXIT", "0")
         .env("STUB_ENV", lane.path("cargo-calls"));
     let step = lane.run(command);
@@ -42,7 +40,9 @@ fn calls(lane: &Lane, module: &str) -> (Option<i32>, String) {
 fn the_loom_lane_builds_the_crate_that_holds_its_module() {
     for (module, package) in [("credit_model", "kestrike"), ("kept_model", "kept-threads")] {
         let lane = Lane::new();
-        let (_, record) = calls(&lane, module);
+        let mut command = loom(&lane, module);
+        command.env_remove("CARGO_ENCODED_RUSTFLAGS");
+        let (_, record) = calls(&lane, command);
         let tree = format!(
             "encoded unset +1.99.0 tree --locked -p {package} -i loom --target all --depth 0 --prefix none"
         );
@@ -70,7 +70,7 @@ fn the_loom_lane_builds_the_crate_that_holds_its_module() {
 fn the_loom_lane_refuses_a_module_no_crate_holds() {
     for module in ["absent_model", "credit_model"] {
         let lane = Lane::new();
-        let (code, record) = calls(&lane, module);
+        let (code, record) = calls(&lane, loom(&lane, module));
         let builds = record
             .lines()
             .any(|s| s.contains(" test ") || s.contains(" tree "));
