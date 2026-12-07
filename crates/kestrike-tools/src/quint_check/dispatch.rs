@@ -1,6 +1,8 @@
 //! Family lookup follows name order. Case generation follows module order and trusts the caller's source directory.
 
 use std::ffi::{OsStr, OsString};
+use std::fs::File;
+use std::io::{self, Read};
 use std::path::Path;
 
 use super::case::property_repr;
@@ -166,6 +168,14 @@ impl Dispatch {
 
     /// Every witness model must read as UTF-8 before the first generator runs.
     pub fn cases(&self, source: &Path) -> Result<Vec<Case>, Refusal> {
+        self.cases_closing(source, crate::fixtures::close)
+    }
+
+    fn cases_closing(
+        &self,
+        source: &Path,
+        mut close: impl FnMut(File) -> io::Result<()>,
+    ) -> Result<Vec<Case>, Refusal> {
         let mut loaded = Vec::new();
         for &group in ORDER {
             if let Some((name, family)) = group
@@ -176,9 +186,12 @@ impl Dispatch {
                     .witness_model
                     .map(|file| {
                         let path = source.join(file);
-                        std::fs::read_to_string(&path)
-                            .map(newlines)
-                            .map_err(|e| Refusal(format!("{}: {e}", path.display())))
+                        let failed = |e| Refusal(format!("{}: {e}", path.display()));
+                        let mut file = File::open(&path).map_err(failed)?;
+                        let mut text = String::new();
+                        let read = file.read_to_string(&mut text);
+                        close(file).map_err(failed)?;
+                        read.map(|_| newlines(text)).map_err(failed)
                     })
                     .transpose()?;
                 loaded.push((group, name, family, model));

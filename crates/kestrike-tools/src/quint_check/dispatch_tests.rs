@@ -290,10 +290,32 @@ fn all_model_reads_precede_generation_and_join_starts_with_typecheck() {
             .to_string()
             .contains("last.qnt")
     );
+    let failed_close = || {
+        let mut closed = 0;
+        let error = READS
+            .cases_closing(&root.0, |file| {
+                crate::fixtures::close(file)?;
+                closed += 1;
+                if closed == 2 {
+                    Err(io::Error::other("close failed"))
+                } else {
+                    Ok(())
+                }
+            })
+            .unwrap_err();
+        assert_eq!(closed, 2);
+        assert_eq!(
+            error.to_string(),
+            format!("{}: close failed", root.0.join("last.qnt").display())
+        );
+        assert_eq!(CALLS.get(), 0);
+    };
     std::fs::write(root.0.join("last.qnt"), [0xff]).unwrap();
+    failed_close();
     assert!(READS.cases(&root.0).is_err());
     assert_eq!(CALLS.get(), 0);
     std::fs::write(root.0.join("last.qnt"), "last").unwrap();
+    failed_close();
     assert_eq!(
         READS.cases(&root.0).unwrap(),
         [
