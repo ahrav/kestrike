@@ -30,10 +30,12 @@ use crate::text::{Text, text};
 /// The code of every refusal of [`parse_summaries`].
 pub const EXECUTION_MISMATCH: i32 = 4;
 
-/// The code of a refusal that blames the tool's inputs: an input that cannot be read or a listing cut short.
+/// The code of a refusal that blames the run's inputs: a file that the tool cannot read, or a capture whose
+/// form shows that its command ended short or printed lines that the tool cannot judge.
 pub const TOOL_FAILURE: i32 = 2;
 
-/// The code of a refusal that blames the declared tests: a listing that names a test twice in a target.
+/// The code of a refusal that blames the declared tests: the inputs list tests that disagree with the
+/// inventory's declaration.
 pub const INVENTORY_MISMATCH: i32 = 1;
 
 /// The target of the lines above the text's first header.
@@ -106,15 +108,13 @@ impl fmt::Display for Refusal {
 
 impl std::error::Error for Refusal {}
 
-/// Every selector function fails with this value, and returns `Fault` for an input that it cannot judge.
+/// `Refused` carries a verdict that the caller reports with its code, and `Fault` stops the judgment with
+/// no verdict.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
     Refused(Refusal),
-    /// From [`parse_summaries`], the message names the target and the count: a `passed`, `failed`, `ignored`
-    /// or `filtered` count written with more than [`MAX_INTEGER_DIGITS`] digits, leading zeros counted, or a
-    /// sum of such counts whose value has more digits than that. From [`super::parse_listing`], it names a
-    /// footer count or a sum of footer counts of more digits than that, or a line that holds a lone
-    /// surrogate.
+    /// The input holds a value that the function's rules cannot judge, such as a count of more than
+    /// [`MAX_INTEGER_DIGITS`] digits; the message names that value and where it stands.
     Fault(Text),
 }
 
