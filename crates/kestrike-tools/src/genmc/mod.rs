@@ -5,6 +5,8 @@ pub mod case;
 pub mod command;
 pub mod correspondence;
 pub mod evidence;
+#[cfg(target_os = "linux")]
+pub mod identity;
 pub mod input;
 pub mod names;
 pub mod profile;
