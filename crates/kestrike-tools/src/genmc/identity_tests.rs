@@ -962,6 +962,41 @@ fn digest_of_hashes_every_block_of_a_file() {
 fn a_top_with_a_colon_is_refused_and_one_without_is_taken() {
     assert!(!separable(Path::new("/scratch/a:b/top")));
     assert!(separable(Path::new("/scratch/a b'\"\u{e9}/top")));
+    let scratch = Scratch::new("genmc-identity-colon");
+    let parent = scratch.0.join("a:b");
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&parent)
+        .expect("the parent is made");
+    let row = rows()
+        .find(|row| utf8(at(row, "name")) == "admitted")
+        .expect("the document records the admitted row");
+    let replayed = std::panic::catch_unwind(|| matches!(replay(row, Some(&parent)), Outcome::Held));
+    assert!(
+        panic_words(replayed).contains("holds a ':', which splits a PATH entry"),
+        "a row under a top that holds a ':' is refused before it is entered"
+    );
+}
+
+/// `panic_words` returns the text of a `String` or `&str` panic payload and an empty string for any
+/// other panic payload.
+///
+/// # Panics
+///
+/// `panic_words` panics when `caught` is `Ok(_)`.
+fn panic_words<T>(caught: std::thread::Result<T>) -> String {
+    let Err(payload) = caught else {
+        panic!("the call panics");
+    };
+    payload
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| {
+            payload
+                .downcast_ref::<&str>()
+                .map(|words| (*words).to_owned())
+        })
+        .unwrap_or_default()
 }
 
 #[test]
@@ -988,26 +1023,14 @@ fn the_observer_refuses_a_special_file_and_a_root_link_out_of_the_top() {
         .expect("the evidence is made");
     assert_eq!(listing(&evidence, &top), Value::Object(Object::new()));
     crate::genmc::case::tests::socket_at(&evidence.join("s"));
-    let words = |observed: std::thread::Result<Value>| {
-        let payload = observed.expect_err("the observer panics");
-        payload
-            .downcast_ref::<String>()
-            .cloned()
-            .or_else(|| {
-                payload
-                    .downcast_ref::<&str>()
-                    .map(|words| (*words).to_owned())
-            })
-            .unwrap_or_default()
-    };
     let observed = std::panic::catch_unwind(|| listing(&evidence, &top));
     assert!(
-        words(observed).ends_with("is a special file"),
+        panic_words(observed).ends_with("is a special file"),
         "a socket in the evidence is refused as a special file"
     );
     let observed = std::panic::catch_unwind(|| listing(&evidence.join("s"), &top));
     assert!(
-        words(observed).ends_with("is a special file"),
+        panic_words(observed).ends_with("is a special file"),
         "a socket at the observed path is refused as a special file"
     );
     let outside = Scratch::new("genmc-identity-outside");
