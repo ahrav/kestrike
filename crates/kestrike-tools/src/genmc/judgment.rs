@@ -784,13 +784,27 @@ fn source_error(error: io::Error) -> Error {
     }
 }
 
+fn named_path(value: &Value, what: &str) -> Result<PathBuf, Error> {
+    crate::genmc::input::text(value, what)?
+        .to_os()
+        .map(PathBuf::from)
+        .ok_or_else(|| Error::Value(format!("{what} holds a surrogate outside U+DC80 to U+DCFF")))
+}
+
 /// `declared_sources` returns the files of the package `declared` names with the production files its
-/// `#[path]` attributes include, then its transcribed files, each resolved and each once.
+/// `#[path]` attributes include, then its transcribed files, each resolved and each once. Each member
+/// names its path using [`Text::to_os`], which maps surrogate escapes to their original bytes.
+///
+/// # Errors
+///
+/// `declared_sources` returns [`Error::Value`] for a member whose text holds a surrogate outside
+/// U+DC80 to U+DCFF, the errors of [`member`] and [`listed`], and those of the walk and of each
+/// resolution.
 fn declared_sources(top: &Path, declared: &Value) -> Result<Vec<PathBuf>, Error> {
-    let package = string(member(declared, "package")?, "the declared package")?;
+    let package = named_path(member(declared, "package")?, "the declared package")?;
     let mut sources = package_sources(&top.join(package), top).map_err(source_error)?;
     for path in listed(member(declared, "transcribed")?, "the transcribed files")?.iter() {
-        sources.push(top.join(string(path, "a transcribed file")?));
+        sources.push(top.join(named_path(path, "a transcribed file")?));
     }
     let mut unique: Vec<PathBuf> = Vec::new();
     for source in sources {
