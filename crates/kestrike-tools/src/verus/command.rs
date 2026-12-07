@@ -7,11 +7,12 @@ use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
-use super::declaration::{check_declaration, nested_within};
+use super::declaration::{check_declaration, read_within};
+#[cfg(target_os = "linux")]
 use super::identity::identity;
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Reads, Values, any, unrecognized};
 use crate::environ::Environ;
-use crate::genmc::refusal::{Error, read_json};
+use crate::genmc::refusal::Error;
 use crate::stream::Unbuffered;
 use crate::text::Text;
 
@@ -203,9 +204,7 @@ fn choice(word: &OsStr) -> String {
 }
 
 fn declared(top: &Path) -> Result<Vec<u8>, Error> {
-    let declaration = top.join(EXPECTED);
-    let expected = read_json(&declaration)?;
-    nested_within(&expected, &declaration)?;
+    let expected = read_within(&top.join(EXPECTED))?;
     let argv = check_declaration(&expected)?;
     let mut text = argv.join("\n").into_bytes();
     text.push(b'\n');
@@ -217,6 +216,7 @@ fn written(stream: &mut dyn Write, bytes: &[u8]) -> io::Result<()> {
     stream.flush()
 }
 
+#[cfg(target_os = "linux")]
 fn identify(
     top: &Path,
     values: &Values,
@@ -237,6 +237,17 @@ fn identify(
         }
         Err(error) => refused(err, 1, &error.to_string()),
     }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn identify(
+    _top: &Path,
+    _values: &Values,
+    _environ: &Environ,
+    _out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> u8 {
+    refused(err, 2, "identity needs Linux")
 }
 
 /// `printed` writes `bytes` to `out` and returns 0, or writes the write's error to `err` and returns

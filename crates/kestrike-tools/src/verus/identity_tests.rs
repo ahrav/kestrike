@@ -3,7 +3,7 @@ use std::fs::{self, DirBuilder};
 use std::io::Read;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::LazyLock;
 
@@ -148,6 +148,19 @@ fn directory(path: &Path) {
         .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
 }
 
+fn confined(name: &str) -> &Path {
+    let path = Path::new(name);
+    assert!(
+        !name.is_empty()
+            && !name.contains('\0')
+            && path
+                .components()
+                .all(|part| matches!(part, Component::Normal(_) | Component::CurDir)),
+        "a recorded name stands under the row's root: {name:?}"
+    );
+    path
+}
+
 fn place(path: &Path, spec: &Value, root: &str) {
     directory(path.parent().expect("a placed entry has a parent"));
     let spec = members(spec);
@@ -185,11 +198,15 @@ impl Placed {
         fs::write(&declaration, utf8(at(row, "expected"))).expect("the declaration is placed");
         for (name, spec) in members(at(row, "tree")).iter() {
             let name = name.to_str().expect("a tree's names are UTF-8");
-            place(&scratch.0.join("install").join(name), spec, &root);
+            place(&scratch.0.join("install").join(confined(name)), spec, &root);
         }
         if let Some(before) = row.get("before") {
             for (name, spec) in members(before).iter() {
-                place(&scratch.0.join(name.to_str().expect("UTF-8")), spec, &root);
+                place(
+                    &scratch.0.join(confined(name.to_str().expect("UTF-8"))),
+                    spec,
+                    &root,
+                );
             }
         }
         Self { scratch }
@@ -211,8 +228,12 @@ fn environ_of(row: &Object, root: &str) -> Environ {
 }
 
 fn found(path: &Path, root: &str) -> Value {
-    let Ok(status) = fs::symlink_metadata(path) else {
-        return Value::Null;
+    let status = match fs::symlink_metadata(path) {
+        Ok(status) => status,
+        Err(error) if matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR)) => {
+            return Value::Null;
+        }
+        Err(error) => panic!("{}: {error}", path.display()),
     };
     let mut entry = Object::new();
     if status.file_type().is_symlink() {
@@ -242,7 +263,7 @@ fn found(path: &Path, root: &str) -> Value {
 
 fn outcome(row: &Object, root: &Path, exit: u8, out: &[u8], err: &[u8]) -> Value {
     let shown_root = root.to_str().expect("UTF-8");
-    let evidence = root.join(row.get("evidence").map_or("evidence", utf8));
+    let evidence = root.join(confined(row.get("evidence").map_or("evidence", utf8)));
     let mut outcome = Object::new();
     outcome.insert("exit", Value::Integer(Integer::from(u64::from(exit))));
     outcome.insert("stdout", shown(out, shown_root));
@@ -342,10 +363,7 @@ fn shares(row: &Object) {
                 text.find("version.json: ")
                     .map(|end| text[..end + 14].to_owned())
             };
-            exits == (2, 2)
-                && one_line(arm)
-                && kept(script).is_some()
-                && kept(script) == kept(arm)
+            exits == (2, 2) && one_line(arm) && kept(script).is_some() && kept(script) == kept(arm)
         }
         "t" => {
             exits == (1, 1)
@@ -356,19 +374,49 @@ fn shares(row: &Object) {
         "n" => exits == (2, 1) && script.contains("PosixPath(") && one_line(arm),
         "g" => exits == (0, 2) && arm == SIGCHLD_IGNORED,
         "b" => exits == (0, 1) && one_line(arm) && at(entry, "evidence") == &Value::Null,
-        "v" => {
-            exits == (1, 0)
-                && script.starts_with("Traceback (most recent call last):\n")
-                && script.ends_with("RecursionError: maximum recursion depth exceeded while decoding a JSON array from a unicode string\n")
-                && arm.is_empty()
-                && utf8(at(entry, "stdout")).starts_with("{\"identity\": ")
-        }
         other => panic!("{name}: no stated difference has the letter {other}"),
     };
     assert!(
         held,
         "{name}: the script's {exits:?} and {script:?} and the entry's {arm:?} share what {letter} names"
     );
+}
+
+#[test]
+fn a_recorded_name_outside_the_row_s_root_is_refused() {
+    for name in ["../x", "/x", "a/../../x", ""] {
+        assert!(
+            std::panic::catch_unwind(|| confined(name)).is_err(),
+            "{name:?}"
+        );
+    }
+    assert_eq!(
+        confined("evidence/pins.txt/kept"),
+        Path::new("evidence/pins.txt/kept")
+    );
+}
+
+#[test]
+fn each_letter_is_a_stated_difference_of_the_head() {
+    let differs = members(at(head(), "differs"));
+    let mut letters: Vec<&str> = rows()
+        .filter_map(|row| row.get("differs").map(utf8))
+        .collect();
+    letters.sort_unstable();
+    for letter in &letters {
+        assert!(
+            differs.get(letter).is_some(),
+            "the head states the letter {letter}"
+        );
+    }
+    letters.dedup();
+    let named: Vec<&str> = differs
+        .iter()
+        .map(|(letter, _)| letter.to_str().expect("UTF-8"))
+        .collect();
+    let mut named = named;
+    named.sort_unstable();
+    assert_eq!(letters, named, "each stated difference names a row");
 }
 
 fn held(row: &Object) {
@@ -396,7 +444,10 @@ fn judged(row: &Object) -> Value {
         Ok(()) => result.insert("admitted", Value::Bool(true)),
         Err(Error::Refusal(refusal)) => {
             result.insert("refused", text(&refusal.to_string()));
-            result.insert("code", Value::Integer(Integer::from(2_u64)));
+            result.insert(
+                "code",
+                Value::Integer(Integer::from(u64::from(refusal.code().exit()))),
+            );
         }
         Err(error) => panic!("{}: {error}", utf8(at(row, "name"))),
     }
@@ -571,6 +622,8 @@ fn a_declaration_or_version_json_nested_past_256_levels_is_refused() {
         "version-json-nested-995-levels",
         "declaration-nested-256-levels",
         "declaration-nested-257-levels",
+        "declaration-a-repeated-key-over-257-levels",
+        "version-json-a-repeated-key-over-257-levels",
     ]);
 }
 
@@ -691,7 +744,7 @@ fn every_recorded_row_and_check_is_held() {
     check(&names);
     assert_eq!(
         (held_rows, names.len()),
-        (60, 35),
+        (62, 35),
         "the rows and checks are the reviewed set"
     );
 }
@@ -714,7 +767,7 @@ fn each_recorded_script_is_the_checkout_s_script() {
     for script in SCRIPTS {
         let mut file = fs::OpenOptions::new()
             .read(true)
-            .custom_flags(libc::O_NOFOLLOW)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(top.join(script))
             .unwrap_or_else(|error| panic!("{script}: {error}"));
         assert!(file.metadata().expect("a status").is_file(), "{script}");
@@ -766,7 +819,11 @@ fn a_row_of_another_working_directory_or_an_ignored_sigchld_runs_in_a_process_of
             .args([id.as_str(), "--exact", "--test-threads=1"])
             .env(ROLE_ROW, name)
             .env(ROLE_ROOT, placed.path())
-            .current_dir(placed.path().join(row.get("cwd").map_or("", utf8)))
+            .current_dir(
+                placed
+                    .path()
+                    .join(confined(row.get("cwd").map_or(".", utf8))),
+            )
             .stdin(Stdio::null());
         let start = Start::of(&mut command, ROLE_STARTED);
         let output = command.output().expect("the role runs");

@@ -2,9 +2,12 @@
 //! command reads its pins, its command, its sources or its count. [`check_declaration`] applies its
 //! rules in one fixed order and returns the refusal of the first rule the declaration breaks.
 
+use std::fmt;
 use std::path::Path;
 
-use crate::genmc::refusal::{Code, Error, Refusal};
+use crate::genmc::input::parse_json;
+use crate::genmc::refusal::{Code, Error, Refusal, tool_failure};
+use crate::genmc::sources::read_text;
 use crate::json::{Integer, Value};
 use crate::text::{Text, is_line_break};
 
@@ -38,30 +41,51 @@ const ROOT: &str = "src/lib.rs";
 /// install's `version.json`.
 pub const NESTING: usize = 256;
 
-/// `nested_within` measures `value`, read from `path`, counting the outermost array or object as
-/// level 1.
+/// `read_within` reads the JSON document at `path` whole and parses it, and then refuses a document
+/// whose text opens arrays and objects deeper than [`NESTING`] levels outside its strings, the
+/// outermost counting as level 1. The count runs over the text, so a member that a repeated key later
+/// replaces counts as well.
 ///
 /// # Errors
 ///
-/// [`Error::Runtime`] with `<path> nests deeper than 256 levels` where an array or an object of
-/// `value` stands deeper than [`NESTING`] levels.
-pub fn nested_within(value: &Value, path: &Path) -> Result<(), Error> {
-    let mut open = vec![(value, 1_usize)];
-    while let Some((value, level)) = open.pop() {
-        let inner: Vec<&Value> = match value {
-            Value::Array(items) => items.iter().collect(),
-            Value::Object(members) => members.iter().map(|(_, member)| member).collect(),
-            _ => continue,
-        };
-        if level > NESTING {
-            return Err(Error::Runtime(format!(
-                "{} nests deeper than {NESTING} levels",
-                Text::from_os(path.as_os_str())
-            )));
-        }
-        open.extend(inner.into_iter().map(|member| (member, level + 1)));
+/// `read_within` returns the tool failure `unreadable <path>: <error>` when `read_text` fails or
+/// `parse_json` returns `Error::Value`, propagates every other error of `parse_json`, and returns
+/// [`Error::Runtime`] with `<path> nests deeper than 256 levels`.
+pub fn read_within(path: &Path) -> Result<Value, Error> {
+    let unreadable =
+        |error: &dyn fmt::Display| tool_failure(format!("unreadable {}: {error}", path.display()));
+    let text = read_text(path).map_err(|error| unreadable(&error))?;
+    let value = match parse_json(&text) {
+        Err(Error::Value(error)) => return Err(unreadable(&error)),
+        parsed => parsed?,
+    };
+    if nesting(&text) > NESTING {
+        return Err(Error::Runtime(format!(
+            "{} nests deeper than {NESTING} levels",
+            Text::from_os(path.as_os_str())
+        )));
     }
-    Ok(())
+    Ok(value)
+}
+
+/// `nesting` is the deepest level of arrays and objects that `text`, a JSON document that parses,
+/// opens outside its strings.
+fn nesting(text: &str) -> usize {
+    let (mut level, mut deepest, mut quoted, mut escaped) = (0_usize, 0_usize, false, false);
+    for byte in text.bytes() {
+        match (quoted, escaped, byte) {
+            (true, true, _) => escaped = false,
+            (true, false, b'\\') => escaped = true,
+            (true, false, b'"') | (false, _, b'"') => quoted = !quoted,
+            (false, _, b'[' | b'{') => {
+                level += 1;
+                deepest = deepest.max(level);
+            }
+            (false, _, b']' | b'}') => level = level.saturating_sub(1),
+            _ => {}
+        }
+    }
+    deepest
 }
 
 /// `source_names` returns the declaration's `sources` where `expected` is an object whose `sources` is

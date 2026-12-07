@@ -2,10 +2,12 @@
 //! `verification/verus/expected.json` relative to the supplied top, and [`declaration`] defines the
 //! declaration's shape.
 
+mod check;
 mod command;
 pub mod declaration;
+#[cfg(target_os = "linux")]
 mod identity;
 
+pub use check::check_identity;
 pub use command::run;
-pub use declaration::{NESTING, OPTIONS, PINS, check_declaration, nested_within, source_names};
-pub use identity::check_identity;
+pub use declaration::{NESTING, OPTIONS, PINS, check_declaration, read_within, source_names};
