@@ -17,7 +17,7 @@ fn member(name: &str) -> Vec<Value> {
 }
 
 static TABLES: LazyLock<Vec<(String, Value)>> = LazyLock::new(|| {
-    member("tables")
+    let tables: Vec<(String, Value)> = member("tables")
         .iter()
         .map(|row| {
             let row = object(row);
@@ -25,7 +25,14 @@ static TABLES: LazyLock<Vec<(String, Value)>> = LazyLock::new(|| {
             let value = row.get("value").unwrap().clone();
             (text(row.get("name").unwrap()).into(), value)
         })
-        .collect()
+        .collect();
+    for (at, (name, _)) in tables.iter().enumerate() {
+        assert!(
+            tables[..at].iter().all(|(before, _)| before != name),
+            "{name} is recorded twice"
+        );
+    }
+    tables
 });
 
 fn texts_value<T: AsRef<str>>(items: &[T]) -> Value {
@@ -234,8 +241,14 @@ fn each_builder_gives_the_recorded_actions_for_every_argument_list_the_family_ca
     for (builder, arity, calls) in arities {
         let rows = builders(builder);
         assert_eq!(rows.len(), calls, "{builder}");
-        for row in rows {
+        for (at, row) in rows.iter().enumerate() {
             let args = array(row.get("args").unwrap());
+            assert!(
+                rows[..at]
+                    .iter()
+                    .all(|before| before.get("args") != row.get("args")),
+                "{builder}{args:?} is recorded twice"
+            );
             assert_eq!(args.len(), arity, "{builder}{args:?}");
             let n = |at: usize| number(&args[at]);
             let actions = match builder {
@@ -260,7 +273,31 @@ fn each_builder_gives_the_recorded_actions_for_every_argument_list_the_family_ca
 #[test]
 fn a_root_takes_six_steps_no_mutants_and_no_settings_where_none_is_given() {
     let rows = builders("root");
-    assert_eq!(rows.len(), 6);
+    let options: Vec<[bool; 4]> = rows
+        .iter()
+        .map(|row| {
+            let args = object(row.get("args").unwrap());
+            let empty = array(args.get("prefix").unwrap()).is_empty();
+            ["mutants", "settings", "steps"]
+                .map(|key| args.get(key).is_some())
+                .into_iter()
+                .chain([empty])
+                .collect::<Vec<_>>()
+                .try_into()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(
+        options,
+        [
+            [false, false, false, false],
+            [true, false, false, false],
+            [false, true, false, false],
+            [false, false, true, false],
+            [true, true, true, false],
+            [true, true, false, true],
+        ]
+    );
     for row in rows {
         let args = object(row.get("args").unwrap());
         for (key, _) in args.iter() {
