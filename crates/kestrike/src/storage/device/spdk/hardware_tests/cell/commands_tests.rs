@@ -2928,6 +2928,37 @@ fn the_owner_of_the_last_start_enters_once() {
 }
 
 #[test]
+fn an_empty_start_history_admits_no_owner_at_its_entry_behind_its_attach_or_at_its_handback() {
+    let _quiet = super::binding::spawn_quiet();
+    for ordinal in [0, 1] {
+        let scratch = Scratch::new();
+        let (dir, base) = (scratch.path(), base(scratch.path()));
+        let lock = || OwnerLock::acquire(dir).unwrap();
+        let entry = entered(&base, ordinal, lock()).unwrap_err();
+        assert_eq!(entry.code, "history", "the entry of ordinal {ordinal}");
+        let tenure = dir.join(record_name("tenure", ordinal));
+        assert!(!tenure.exists(), "ordinal {ordinal}: no tenure record");
+        let still = still_last(dir, ordinal, &lock()).unwrap_err();
+        assert_eq!(still.code, "history", "the handback of ordinal {ordinal}");
+        let torn = std::cell::Cell::new(0);
+        let teardown = |()| -> Result<(), String> {
+            torn.set(torn.get() + 1);
+            Ok(())
+        };
+        let held = held_last(&base, ordinal, (lock(), ()), teardown);
+        assert_eq!(
+            (held.is_some(), torn.get()),
+            (false, 1),
+            "behind the attach of ordinal {ordinal}"
+        );
+        let open = std::fs::read_to_string(dir.join(record_name("open", ordinal))).unwrap();
+        let open: Value = serde_json::from_str(&open).unwrap();
+        let code = &open["reason_code"];
+        assert_eq!(code, "history", "ordinal {ordinal}: the open refusal");
+    }
+}
+
+#[test]
 fn a_failed_removal_of_the_custody_mark_is_reported() {
     let scratch = Scratch::new();
     let dir = scratch.path();

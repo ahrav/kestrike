@@ -854,9 +854,10 @@ pub(crate) fn entered(base: &Base, ordinal: u64, lock: OwnerLock) -> Result<Owne
 }
 
 fn is_last(last: std::io::Result<u64>, ordinal: u64) -> Result<(), Refused> {
-    match last.map_err(|_| Refused::new("history"))? == ordinal {
-        true => Ok(()),
-        false => Err(Refused::new("superseded")),
+    match last.map_err(|_| Refused::new("history"))? {
+        0 => Err(Refused::new("history")),
+        last if last == ordinal => Ok(()),
+        _ => Err(Refused::new("superseded")),
     }
 }
 
