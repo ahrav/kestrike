@@ -119,29 +119,24 @@ fn a_tip_without_a_base_asks_git_once_whether_it_holds_the_registry() {
     let base = links(&fx);
     let head = fx.commit(&[("crates/cited.rs", "fn a() { 3; }\n")]);
     fx.wrap_git_around("printf '%s\\n' \"$*\" >> \"$STUB_LOG.git\"");
-    let asked = |verb: &str| {
-        fx.lines(".git")
-            .iter()
-            .filter(|line| line.starts_with(verb) && line.ends_with(&format!(":{REGISTRY}")))
-            .count()
+    let asked = || -> Vec<String> {
+        let mut named = fx.lines(".git");
+        named.retain(|line| line.contains(REGISTRY));
+        named
     };
     let run = fx.push(&[(&head, &base)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
-    assert_eq!(
-        (asked("show "), asked("cat-file -e ")),
-        (1, 0),
-        "with a base"
-    );
+    let printed = format!("-c core.precomposeUnicode=false cat-file blob {head}:{REGISTRY}");
+    assert_eq!(asked(), [printed], "with a base");
     fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
     tracks_an_unrelated_root(|args| fx.git(args));
     fx.clear();
     let run = fx.push(&[(&head, ZERO)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
-    assert_eq!(
-        (asked("show "), asked("cat-file -e ")),
-        (0, 1),
-        "without a base"
+    let listed = format!(
+        "-c core.precomposeUnicode=false ls-tree -z --full-tree {head} -- :(literal){REGISTRY}"
     );
+    assert_eq!(asked(), [listed], "without a base");
 }
 
 /// A changed test inventory runs the selection and the admission, and the selection's failure fails the
