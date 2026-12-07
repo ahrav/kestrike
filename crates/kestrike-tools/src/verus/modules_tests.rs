@@ -395,6 +395,8 @@ const RULES: &[(&str, &[&str])] = &[
             "names-empty-module",
             "names-surrogate-in-the-module",
             "map-empty-root-and-a-credited-name",
+            "names-lone-colon-stays-in-the-module",
+            "names-lone-colon-ahead-of-the-separator",
         ],
     ),
     (
@@ -421,6 +423,7 @@ const RULES: &[(&str, &[&str])] = &[
             "names-name-holds-a-regex-meta",
             "names-digit-first-name",
             "names-second-separator-stays-in-the-name",
+            "names-three-colons-leave-one-in-the-name",
             "names-surrogate-in-the-function",
             "names-first-failing-item-in-document-order",
             "names-empty-tests",
