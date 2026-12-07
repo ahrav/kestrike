@@ -258,8 +258,8 @@ impl std::error::Error for NotUtf8 {}
 /// Why [`utf8_text`] or [`source_text`] gives no text.
 #[derive(Debug)]
 pub enum Unreadable {
-    /// An open, read or close failed with an operating-system error, or with the standard library's
-    /// `InvalidInput`, which has no errno, for a path that holds a NUL byte.
+    /// An open, a read or the close failed. The error is the operating system's, or one with no errno,
+    /// as the standard library's `InvalidInput` for a path that holds a NUL byte.
     Io(PathError),
     NotUtf8(NotUtf8),
 }
@@ -327,11 +327,28 @@ fn utf8_closed(
 ) -> Result<String, Unreadable> {
     let failed = |error| Unreadable::Io(PathError::new(path, error));
     let mut file = File::open(path).map_err(failed)?;
-    let mut bytes = Vec::new();
-    let read = file.read_to_end(&mut bytes);
+    let read = read_whole(&mut file);
     close(file).map_err(failed)?;
-    read.map_err(failed)?;
+    let bytes = read.map_err(failed)?;
     utf8_decoded(path, bytes).map_err(Unreadable::NotUtf8)
+}
+
+const BLOCK: usize = 1 << 16;
+
+/// `read_whole` reads `file` to its end through one block of [`BLOCK`] bytes, so each read offers a
+/// pipe in packet mode room for a whole packet: a packet holds at most one page, and 64 KiB is the
+/// largest page a Linux kernel is built with.
+fn read_whole(file: &mut File) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let mut block = vec![0; BLOCK];
+    loop {
+        match file.read(&mut block) {
+            Ok(0) => return Ok(bytes),
+            Ok(count) => bytes.extend_from_slice(&block[..count]),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 /// `source_text` is the text of [`utf8_text`] with each `\r\n` read as `\n` and a lone `\r` kept.

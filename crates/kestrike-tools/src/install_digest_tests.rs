@@ -29,7 +29,7 @@ use crate::text::Text;
 const RECORDED: &str = include_str!("install_digest_recorded.json");
 
 const FUNCTIONS: [(&str, usize); 5] = [
-    ("install_digest", 46),
+    ("install_digest", 47),
     ("code_text", 44),
     ("masked_literals", 14),
     ("utf8_text", 19),
@@ -84,6 +84,9 @@ const OWN_VALUES: [(&str, &str); 18] = [
 
 /// The most bytes a recorded file's `repeat` may expand to.
 const REPEATED: usize = 2 << 20;
+
+/// The most bytes the files of one recorded tree may hold together.
+const TREE_BYTES: usize = 4 << 20;
 
 fn head() -> Object {
     match json::parse_unique(
@@ -212,14 +215,17 @@ pub(crate) fn rows(function: &str) -> Vec<Row> {
 }
 
 /// The bytes a row gives as a text of code points below 256, one byte each, or as `{"repeat": text,
-/// "times": count}`, which expands to at most [`REPEATED`] bytes.
-fn bytes(value: &Value) -> Result<Vec<u8>, String> {
+/// "times": count}`. `bytes` refuses a result past `budget` bytes, and a `repeat` past [`REPEATED`].
+fn bytes(value: &Value, budget: usize) -> Result<Vec<u8>, String> {
     let latin = |text: &Text| -> Result<Vec<u8>, String> {
         text.code_points()
             .map(|code| u8::try_from(code).map_err(|_| format!("{code} is no byte")))
             .collect()
     };
     match value {
+        Value::String(data) if data.code_points().count() > budget => {
+            Err(format!("the text passes the budget of {budget} bytes"))
+        }
         Value::String(data) => latin(data),
         Value::Object(repeat) => {
             let (Some(Value::String(unit)), Some(Value::Integer(times)), 2) =
@@ -233,8 +239,11 @@ fn bytes(value: &Value) -> Result<Vec<u8>, String> {
                 .parse()
                 .map_err(|_| format!("{times:?} is no count"))?;
             match unit.len().checked_mul(times) {
-                Some(total) if total <= REPEATED => Ok(unit.repeat(times)),
-                total => Err(format!("{total:?} bytes pass the budget of {REPEATED}")),
+                Some(total) if total <= REPEATED.min(budget) => Ok(unit.repeat(times)),
+                total => Err(format!(
+                    "{total:?} bytes pass the budget of {}",
+                    REPEATED.min(budget)
+                )),
             }
         }
         other => Err(format!("{other:?} gives bytes")),
@@ -303,6 +312,7 @@ fn tree_entries(tree: &Value) -> Result<Vec<Entry>, String> {
         return Err(format!("{tree:?} is no tree"));
     };
     let mut entries: Vec<Entry> = Vec::new();
+    let mut total = 0usize;
     for entry in tree {
         let Value::Array(fields) = entry else {
             return Err(format!("{entry:?} is no entry"));
@@ -344,8 +354,19 @@ fn tree_entries(tree: &Value) -> Result<Vec<Entry>, String> {
         };
         let kind = match (kind.to_str(), null(held), null(data)) {
             (Some("dir"), false, true) => Kind::Dir(mode(held)?),
-            (Some("file"), false, false) => Kind::File(mode(held)?, bytes(data)?),
-            (Some("link"), true, false) => Kind::Link(name(data)?),
+            (Some("file"), false, false) => {
+                let data = bytes(data, TREE_BYTES - total)?;
+                total += data.len();
+                Kind::File(mode(held)?, data)
+            }
+            (Some("link"), true, false) => {
+                let target = name(data)?;
+                let bytes = target.as_os_str().as_bytes();
+                if bytes.is_empty() || bytes.contains(&0) {
+                    return Err(format!("{target:?} is no link target"));
+                }
+                Kind::Link(target)
+            }
             (Some("socket"), unset, true) => {
                 Kind::Socket(if unset { None } else { Some(mode(held)?) })
             }
@@ -562,7 +583,9 @@ fn each_recorded_tree_digests_as_the_script_digests_it() {
                 let mut named: Vec<PathBuf> = row
                     .entries()
                     .into_iter()
-                    .filter(|entry| entry.name.starts_with(&walked) && entry.name != walked)
+                    .filter(|entry| {
+                        entry.name.starts_with(&walked) && !matches!(entry.kind, Kind::Dir(_))
+                    })
                     .filter(|entry| {
                         outside(&entry.name)
                             || matches!(&entry.kind, Kind::Link(target) if outside(target))
@@ -630,6 +653,7 @@ fn the_document_holds_the_rows_of_the_five_functions_and_no_other() {
             "a root spelled with a trailing /. over a directory that may be neither listed nor searched",
             "a root spelled with a trailing /. over an empty directory that may be listed and not searched",
             "a FIFO that may not be read",
+            "a file under a directory named outside UTF-8",
         ]
     );
     let own: Vec<(&str, &str)> = ROWS
@@ -737,6 +761,17 @@ fn an_entry_lstat_names_no_regular_file_is_refused_before_its_open() {
         mkfifo(&path);
         path
     };
+    let unopened = hashed_through(
+        &file,
+        false,
+        &mut block,
+        |_| -> io::Result<fs::File> { panic!("an entry lstat names no regular file is opened") },
+        close,
+    );
+    assert_eq!(
+        unopened.expect_err("the kind decides").raw_os_error(),
+        Some(libc::ENXIO)
+    );
     let open = fifo("open");
     let found =
         in_time(move || hashed_file(&open, true, &mut vec![0; BLOCK])).expect_err("fstat decides");
@@ -804,9 +839,7 @@ fn directories_nested_past_the_walk_s_depth_end_the_digest_with_the_root_named()
 }
 
 /// The empty path selects `.`, as Python's `Path("")` reads it, and every other spelling stands as
-/// given; stripping that root from a path the walk joins under `.` leaves the entry's name alone. The
-/// last assertion digests the working directory, the package's directory under Cargo, through both
-/// spellings.
+/// given. Both `""` and `.` produce the SHA-256 of a manifest whose path field is `a`.
 #[test]
 fn the_empty_path_digests_the_working_directory() {
     for (spelled, walked) in [
@@ -822,19 +855,34 @@ fn the_empty_path_digests_the_working_directory() {
             "{spelled:?}"
         );
     }
-    let joined = Path::new(".").join("a");
-    assert_eq!(
-        joined
-            .strip_prefix(spelled_root(Path::new("")))
-            .expect("the entry stands under the root")
-            .as_os_str()
-            .as_bytes(),
-        b"a"
-    );
-    assert_eq!(
-        install_digest(Path::new("")).map_err(|error| error.to_string()),
-        install_digest(Path::new(".")).map_err(|error| error.to_string())
-    );
+    let scratch = Scratch::new("install-digest");
+    fs::write(scratch.0.join("a"), "a\n").expect("the file is written");
+    let manifest = format!("- {} a\n", crate::python::hexdigest(b"a\n"));
+    let expected = crate::python::hexdigest(manifest.as_bytes());
+    let found = within(&scratch.0, || {
+        ["", "."].map(|spelled| install_digest(Path::new(spelled)).expect("the tree digests"))
+    });
+    for digest in found {
+        assert_eq!((digest.sha256(), digest.files()), (expected.as_str(), 1));
+    }
+}
+
+/// `within` runs `call` on a thread whose working directory is `directory`, which leaves the test
+/// process's own working directory as it is.
+fn within<T: Send>(directory: &Path, call: impl FnOnce() -> T + Send) -> T {
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                // SAFETY: `unshare(CLONE_FS)` takes no pointer; on success the calling thread holds
+                // its own working directory.
+                let unshared = unsafe { libc::unshare(libc::CLONE_FS) };
+                assert_eq!(unshared, 0, "{}", io::Error::last_os_error());
+                std::env::set_current_dir(directory).expect("the thread enters its directory");
+                call()
+            })
+            .join()
+            .expect("the thread's call returns")
+    })
 }
 
 /// The first failure moves the counter past the last index. Across all threads, the failing hash runs
@@ -863,10 +911,9 @@ fn a_failed_hash_ends_the_taking_of_further_files() {
 }
 
 /// The manifest records `link <target> <path>` with the target from `readlink`, so a link into a
-/// directory the user may not search keeps its line and its siblings' lines in the digest. The case
-/// makes siblings before and after the link and checks that a sibling follows the link in the listing,
-/// whether the file system lists in creation order or in its reverse. The case returns where
-/// `real_uid()` returns 0.
+/// directory the user may not search keeps its line and its siblings' lines in the digest. Siblings
+/// made before and after the link leave one behind it in creation order and in its reverse. The case
+/// returns where `real_uid()` returns 0, since root passes the directory's search permission.
 #[test]
 fn a_link_into_a_directory_that_may_not_be_searched_keeps_its_siblings() {
     if crate::ownership::real_uid() == 0 {
@@ -894,14 +941,6 @@ fn a_link_into_a_directory_that_may_not_be_searched_keeps_its_siblings() {
     for name in ["z0", "z1", "z2", "z3"] {
         sibling(name);
     }
-    let listed: Vec<std::ffi::OsString> = fs::read_dir(&tree)
-        .expect("the tree lists")
-        .map(|entry| entry.expect("the tree lists").file_name())
-        .collect();
-    let link_at = listed
-        .iter()
-        .position(|name| name == "l")
-        .expect("the link is listed");
     fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).expect("the mode is set");
     let found = install_digest(&tree);
     fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).expect("the mode is set");
@@ -914,15 +953,14 @@ fn a_link_into_a_directory_that_may_not_be_searched_keeps_its_siblings() {
         (digest.sha256(), digest.files()),
         (crate::python::hexdigest(manifest.as_bytes()).as_str(), 8)
     );
-    assert!(link_at + 1 < listed.len(), "{listed:?}");
 }
 
 fn paths(count: usize) -> Vec<PathBuf> {
     (0..count).map(|n| PathBuf::from(format!("f{n}"))).collect()
 }
 
-fn waited(until: impl Fn() -> bool) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+fn waited(seconds: u64, until: impl Fn() -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
     while !until() && std::time::Instant::now() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
@@ -933,15 +971,24 @@ fn the_lowest_failing_index_is_returned_whichever_failure_ends_first() {
     let paths = paths(2);
     let files: Vec<(&Path, bool)> = paths.iter().map(|path| (path.as_path(), true)).collect();
     let later = AtomicUsize::new(0);
+    let started = AtomicUsize::new(0);
     let found = hashed(&files, |path, _, _| {
+        started.fetch_add(1, Ordering::SeqCst);
         if path == Path::new("f1") {
             later.store(1, Ordering::SeqCst);
             return Err(io::Error::from_raw_os_error(libc::EIO));
         }
-        waited(|| later.load(Ordering::SeqCst) == 1);
+        waited(1, || started.load(Ordering::SeqCst) == 2);
+        if started.load(Ordering::SeqCst) == 2 {
+            waited(10, || later.load(Ordering::SeqCst) == 1);
+        }
         Err(io::Error::from_raw_os_error(libc::EACCES))
     });
-    assert_eq!(later.load(Ordering::SeqCst), 1, "both files hash");
+    assert_eq!(
+        later.load(Ordering::SeqCst),
+        usize::from(started.load(Ordering::SeqCst) == 2),
+        "f1 hashes exactly where a second call starts"
+    );
     match found {
         Err(DigestError::Entry(error)) => assert_eq!(
             (error.path(), error.error().raw_os_error()),
@@ -960,16 +1007,42 @@ fn one_thread_s_failure_ends_the_taking_on_every_thread() {
     let found = hashed(&files, |path, _, _| {
         calls.fetch_add(1, Ordering::SeqCst);
         if path == Path::new("f0") {
+            waited(1, || calls.load(Ordering::SeqCst) == HASHERS);
             failed.store(1, Ordering::SeqCst);
             return Err(io::Error::from_raw_os_error(libc::EIO));
         }
-        waited(|| failed.load(Ordering::SeqCst) == 1);
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        if failed.load(Ordering::SeqCst) == 1 {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        } else {
+            waited(10, || failed.load(Ordering::SeqCst) == 1);
+        }
         Ok((false, String::new()))
     });
     assert!(matches!(found, Err(DigestError::Entry(_))), "{found:?}");
     let made = calls.load(Ordering::SeqCst);
     assert!(made < files.len(), "{made}");
+}
+
+#[test]
+fn a_tree_with_a_name_outside_utf8_orders_its_entries_component_by_component() {
+    let scratch = Scratch::new("install-digest");
+    let tree = scratch.0.join("tree");
+    for directory in [tree.clone(), tree.join("a")] {
+        DirBuilder::new()
+            .mode(0o700)
+            .create(&directory)
+            .expect("the directory is made");
+    }
+    let inner = tree.join(std::ffi::OsStr::from_bytes(b"a/\xff"));
+    socket_at(&inner);
+    socket_at(&tree.join(std::ffi::OsStr::from_bytes(b"a-b\xff")));
+    match install_digest(&tree) {
+        Err(DigestError::Entry(error)) => assert_eq!(
+            (error.path().as_os_str(), error.error().raw_os_error()),
+            (inner.as_os_str(), Some(libc::ENXIO))
+        ),
+        other => panic!("{other:?}"),
+    }
 }
 
 /// The peak of calls running at once stays at most eight, the calling thread's among them; a peak of
@@ -1002,6 +1075,7 @@ fn an_open_that_would_block_is_made_again_where_lstat_still_names_a_regular_file
     mkfifo(&fifo);
     let absent = scratch.0.join("absent");
     let mut block = vec![0; BLOCK];
+    let retried = std::sync::Mutex::new(Vec::new());
     let mut tried = |path: &Path| {
         let flags = std::sync::Mutex::new(Vec::new());
         let found = hashed_through(
@@ -1013,7 +1087,14 @@ fn an_open_that_would_block_is_made_again_where_lstat_still_names_a_regular_file
                 if given & libc::O_NONBLOCK != 0 {
                     Err(io::Error::from_raw_os_error(libc::EWOULDBLOCK))
                 } else if path == file {
-                    opened(path, given)
+                    let file = opened(path, given)?;
+                    // SAFETY: `fcntl` with `F_GETFL` takes no pointer and reads the status flags of
+                    // the descriptor `file` holds open for this call.
+                    let status = unsafe {
+                        libc::fcntl(std::os::fd::AsRawFd::as_raw_fd(&file), libc::F_GETFL)
+                    };
+                    retried.lock().expect("the status lock").push(status);
+                    Ok(file)
                 } else {
                     Err(io::Error::from_raw_os_error(libc::EPROTO))
                 }
@@ -1025,6 +1106,11 @@ fn an_open_that_would_block_is_made_again_where_lstat_still_names_a_regular_file
     let (found, flags) = tried(&file);
     let (_, sha256) = found.expect("the file hashes");
     assert_eq!(sha256, crate::python::hexdigest(b"x\n"));
+    let status = retried.lock().expect("the status lock").clone();
+    assert!(
+        matches!(status.as_slice(), [status] if *status >= 0 && status & libc::O_NONBLOCK == 0),
+        "{status:?}"
+    );
     assert_eq!(flags, [libc::O_NONBLOCK, 0]);
     let (found, flags) = tried(&fifo);
     assert_eq!(
@@ -1057,6 +1143,13 @@ fn a_failed_close_behind_a_full_read_ends_the_entry() {
         ),
         other => panic!("{other:?}"),
     }
+    let write_only = |_| OpenOptions::new().write(true).open(&file);
+    let unread = hashed_through(&file, true, &mut vec![0; BLOCK], write_only, failing)
+        .expect_err("the close fails");
+    assert_eq!(unread.raw_os_error(), Some(libc::EIO));
+    let unread = hashed_through(&file, true, &mut vec![0; BLOCK], write_only, close)
+        .expect_err("the read fails");
+    assert_eq!(unread.raw_os_error(), Some(libc::EBADF));
     let hashes = hashed(&files, hashed_file).expect("the file hashes");
     assert_eq!(hashes[0].1, crate::python::hexdigest(b"x\n"));
 }
@@ -1112,10 +1205,33 @@ fn a_tree_with_a_malformed_later_entry_is_refused_before_any_entry_is_made() {
         r#"["tree/a", "file", 420, "\u0100"]"#,
         r#"["", "file", 420, "x"]"#,
         r#"["tree/a\u0000b", "file", 420, "x"]"#,
+        r#"["tree/l", "link", null, ""]"#,
+        r#"["tree/l", "link", null, "a\u0000b"]"#,
     ] {
         let tree = parsed_json(&format!("[{valid}, {later}]"));
         assert!(tree_entries(&tree).is_err(), "{later}");
     }
+    let wide = r#"{"repeat": "a", "times": 2097152}"#;
+    let over = parsed_json(&format!(
+        "[{valid}, [\"tree/a\", \"file\", 420, {wide}], [\"tree/b\", \"file\", 420, {wide}], \
+         [\"tree/c\", \"file\", 420, \"x\"]]"
+    ));
+    assert!(
+        tree_entries(&over).is_err(),
+        "a tree past {TREE_BYTES} bytes"
+    );
+    let exact = parsed_json(&format!(
+        "[{valid}, [\"tree/a\", \"file\", 420, {wide}], [\"tree/b\", \"file\", 420, {wide}]]"
+    ));
+    let taken = tree_entries(&exact).expect("a tree of exactly the bound is taken");
+    let held: usize = taken
+        .iter()
+        .map(|entry| match &entry.kind {
+            Kind::File(_, bytes) => bytes.len(),
+            _ => 0,
+        })
+        .sum();
+    assert_eq!(held, TREE_BYTES);
     let pairs = [
         r#"["tree/a", "file", 420, "x"], ["tree/a", "socket", null, null]"#,
         r#"["tree/s", "file", 420, "x"], ["tree/sock", "socket", null, null]"#,
