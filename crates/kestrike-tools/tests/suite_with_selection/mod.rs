@@ -226,14 +226,14 @@ struct Plan {
 /// One target of the stand-in workspace: its name, its runnable tests and its ignored tests.
 type Target = (String, Vec<String>, Vec<String>);
 
-fn member<'v>(value: &'v Value, key: &str) -> Option<&'v Value> {
+pub(crate) fn member<'v>(value: &'v Value, key: &str) -> Option<&'v Value> {
     match value {
         Value::Object(object) => object.get(key),
         _ => None,
     }
 }
 
-fn texts(value: Option<&Value>) -> Vec<String> {
+pub(crate) fn texts(value: Option<&Value>) -> Vec<String> {
     match value {
         Some(Value::Array(items)) => items
             .iter()
@@ -276,7 +276,7 @@ fn loaded(judge: &Path, inventory: Option<&Path>) -> Value {
 }
 
 /// The committed inventory as the committed judge loads it, read once.
-fn committed() -> &'static Value {
+pub(crate) fn committed() -> &'static Value {
     static LOADED: OnceLock<Value> = OnceLock::new();
     LOADED.get_or_init(|| loaded(&tree().join("scripts/select-tests.py"), None))
 }

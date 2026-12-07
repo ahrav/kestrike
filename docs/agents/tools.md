@@ -252,7 +252,9 @@ The tool `suite-with-selection` starts the `python3` of the host's `PATH` on the
 `scripts/select-tests.py`, and the cases of `crates/kestrike-tools/tests/suite_with_selection/` run the
 tool over that judge. One helper of those cases starts /usr/bin/python3 with `-I -B` on a literal of
 five lines, which loads the judge by its path and prints what its `load_inventory` returns as one JSON
-document; a case fails where that child's exit is not 0 or its output is no JSON. The cases assert the
+document; a case fails where that child's exit is not 0 or its output is no JSON. The lane script's Rust
+cases that take the declared inventory read the same document through that helper, and the port of
+`scripts/select-tests.py` deletes that use too. The cases assert the
 judge's verdict lines and exits and the tool's own, nothing the interpreter words, and fail on a host
 without the interpreter. The port of `scripts/select-tests.py` deletes both uses. The cases' stand-in
 `cargo` is a script that `/bin/bash` runs. It reads `/proc/$$/stat` and the links of `/proc/$$/fd`, and
