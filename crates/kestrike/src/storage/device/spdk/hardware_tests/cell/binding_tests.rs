@@ -996,7 +996,7 @@ const RUN_TAIL: &str = "  storage::device::spdk::hardware_tests::cell::";
 const MEASURED_TAIL: &str = "  2>&1 | units)\"";
 const CLEARED: [&str; 8] = [
     "set -- IFS name exported names start head cell measure volume parent overlay probe root tree kind seeded closure \\",
-    "  listed whole lane held release measured copy kept pair staged paired earlier summed counted digest binder \\",
+    "  listed whole lane held release program measured copy kept pair staged paired earlier summed counted digest binder \\",
     "  second sums counts CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR CARGO_RESOLVER_LOCKFILE_PATH CARGO_TERM_COLOR \\",
     "  CARGO_TERM_QUIET CARGO_TERM_VERBOSE",
     "unset -n \"$@\" GIT_NO_REPLACE_OBJECTS KESTRIKE_MEASURE_INSTALL_RUN CARGO_PROFILE_DEV_OPT_LEVEL \\",
@@ -1176,6 +1176,7 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         true => &[
             "built",
             "units",
+            "compiler",
             "bound",
             "clean",
             "overlaid",
@@ -1191,6 +1192,7 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         false => &[
             "built",
             "units",
+            "compiler",
             "bound",
             "clean",
             "reads",
@@ -1368,6 +1370,7 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         RUN_TAIL,
         check,
         &release,
+        "compiler",
         &measured,
         MEASURED_TAIL,
         &named,
@@ -1459,6 +1462,7 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
             "lane=\"$(CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \\",
         ),
         (MEASURED_TAIL, measured.as_str()),
+        (measured.as_str(), "compiler"),
     ];
     if (follows.iter()).any(|(line, before)| prior(line) != Some(*before)) {
         return Err("a command stands between a build, its digest hold and its probe".to_owned());
@@ -1668,6 +1672,13 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         ("mv -f -T \"$summed\" \"$pair\"\n", "", key),
         (sums, listed, key),
         ("2>&1 | units)", "2>&1 | built)", key),
+        ("\ncompiler\nmeasured=", "\nmeasured=", key),
+        (
+            "\ncompiler\nmeasured=",
+            "\ncompiler\ncd ..\nmeasured=",
+            between,
+        ),
+        (" release program measured ", " release measured ", key),
         (
             "\n  storage::device::spdk::hardware_tests::cell::\n",
             "\n  storage::device::spdk::hardware_tests::\n",
@@ -1958,6 +1969,7 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
     }
     for name in [
         "built",
+        "compiler",
         "bound",
         "clean",
         "reads",
@@ -2041,9 +2053,9 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
                 "a function of another name in the opening form",
                 "\ncargo() {\n  true\n}\nlane=\"$(",
                 if first {
-                    "the block defines the functions [\"built\", \"units\", \"bound\", \"clean\", \"overlaid\", \"packages\", \"adapted\", \"listing\", \"reads\", \"plain\", \"regular\", \"undo\", \"configured\", \"cargo\"]"
+                    "the block defines the functions [\"built\", \"units\", \"compiler\", \"bound\", \"clean\", \"overlaid\", \"packages\", \"adapted\", \"listing\", \"reads\", \"plain\", \"regular\", \"undo\", \"configured\", \"cargo\"]"
                 } else {
-                    "the block defines the functions [\"built\", \"units\", \"bound\", \"clean\", \"reads\", \"plain\", \"regular\", \"undo\", \"depends\", \"locked\", \"configured\", \"cargo\"]"
+                    "the block defines the functions [\"built\", \"units\", \"compiler\", \"bound\", \"clean\", \"reads\", \"plain\", \"regular\", \"undo\", \"depends\", \"locked\", \"configured\", \"cargo\"]"
                 },
             ),
         ] {
@@ -2206,6 +2218,30 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         ],
     );
     assert_eq!(function(later, "configured").lines().count(), 11);
+    checks(
+        later,
+        "compiler",
+        &[
+            "compiler() {",
+            "  local said found",
+            r#"  said="$(cargo --locked --explain E0000 2>&1; printf x)""#,
+            "  program=\"${said#*\"error: process didn't exit successfully: \\`\"}\"",
+            "  found=\"${program%\" --explain E0000\\` (exit status: 1)\"$'\\n'x}\"",
+            r#"  test "$program" != "$said" && test "$found" != "$program" || {"#,
+            r#"    printf 'compiler: Cargo states no command of its compiler in the form this block reads:\n%s\n' "${said%x}" >&2; return 1; }"#,
+            r#"  program="$found""#,
+            r#"  awk 'BEGIN { exit ARGV[1] ~ /[\001-\037\177]/ }' "$program" || {"#,
+            r#"    printf 'compiler: the program that Cargo runs as its compiler holds a control character: %q\n' "$program" >&2; return 1; }"#,
+            "  found=\"$(type -P -- \"$program\" && printf x)\" && found=\"$(realpath -e -- \"${found%$'\\n'x}\" && printf x)\" || {",
+            r#"    printf 'compiler: no program resolves from the one that Cargo runs as its compiler: %q\n' "$program" >&2; return 1; }"#,
+            "  found=\"${found%$'\\n'x}\"",
+            r#"  awk 'BEGIN { exit ARGV[1] ~ /[\001-\037\177]/ }' "$found" || {"#,
+            r#"    printf 'compiler: the resolved path of the program that Cargo runs as its compiler holds a control character: %q\n' "$found" >&2; return 1; }"#,
+            r#"  printf 'compiler: Cargo runs %s, which resolves to %s\n' "$program" "$found" >&2"#,
+            "}",
+        ],
+    );
+    assert_eq!(function(later, "compiler").lines().count(), 17);
     assert_eq!(first.matches("configured").count(), 3);
     assert_eq!(later.matches("configured").count(), 3);
     checks(
@@ -2430,7 +2466,7 @@ fn each_block_counts_the_measure_build_s_codegen_units_and_refuses_ambient_flags
     let script = [
         strict,
         function(later, "units"),
-        "printf '%s' \"$LINES\" | units\n",
+        "program=\"$PROGRAM\"\nprintf '%s' \"$LINES\" | units\n",
     ]
     .concat();
     let test = "     Running `rustc --crate-name kestrike --edition=2024 crates/kestrike/src/lib.rs --test";
@@ -2455,6 +2491,13 @@ fn each_block_counts_the_measure_build_s_codegen_units_and_refuses_ambient_flags
         format!(
             "units: line 2 names a path with a quote, a backtick or white space, or no closing backtick: {line}"
         )
+    };
+    let in_a_path = "a compiler program path that holds the option at one unit, ahead of an argument at sixteen";
+    let named_twice = "a compiler program path that holds the crate's name and the option at sixteen, ahead of an argument at one unit";
+    let checked = |row: &str| match row {
+        row if row == in_a_path => "/opt/a -C codegen-units=1 b/rustc",
+        row if row == named_twice => "/opt/a --crate-name kestrike -C codegen-units=16 b/rustc",
+        _ => "rustc",
     };
     for (row, lines, passes, told) in [
         (
@@ -2557,7 +2600,7 @@ fn each_block_counts_the_measure_build_s_codegen_units_and_refuses_ambient_flags
             None,
         ),
         (
-            "a compiler program path that holds the option at one unit, ahead of an argument at sixteen",
+            in_a_path,
             format!(
                 "{}{executable}",
                 test.replacen("`rustc ", "`/opt/a -C codegen-units=1 b/rustc ", 1)
@@ -2567,7 +2610,7 @@ fn each_block_counts_the_measure_build_s_codegen_units_and_refuses_ambient_flags
             Some(refusal(1, 0, 1)),
         ),
         (
-            "a compiler program path that holds the crate's name and the option at sixteen, ahead of an argument at one unit",
+            named_twice,
             format!(
                 "{}{executable}",
                 test.replacen(
@@ -2674,7 +2717,9 @@ fn each_block_counts_the_measure_build_s_codegen_units_and_refuses_ambient_flags
             Some(named(unclosed)),
         ),
     ] {
-        let (code, output) = ran(dir, &script, &[("LINES", os(&lines))]);
+        let program = checked(row);
+        let set = [("LINES", os(&lines)), ("PROGRAM", os(program))];
+        let (code, output) = ran(dir, &script, &set);
         assert_eq!(code == Some(0), passes, "{row}: {output}");
         if let Some(told) = told {
             assert!(output.contains(&told), "{row}: {output}");
@@ -2685,6 +2730,7 @@ fn each_block_counts_the_measure_build_s_codegen_units_and_refuses_ambient_flags
             let mut bash = std::process::Command::new("bash");
             bash.args(["-c", script])
                 .env("LINES", os(&lines))
+                .env("PROGRAM", os(program))
                 .env_remove("BASH_ENV");
             let output = output_quiet(&mut bash).expect("bash starts");
             String::from_utf8_lossy(&output.stdout).into_owned()
@@ -2710,7 +2756,8 @@ fn each_block_counts_the_measure_build_s_codegen_units_and_refuses_ambient_flags
     }
     let refuses = |script: &str| {
         let lines = format!("{one}{spaced}");
-        ran(dir, script, &[("LINES", os(&lines))]).0 != Some(0)
+        let set = [("LINES", os(&lines)), ("PROGRAM", os("rustc"))];
+        ran(dir, script, &set).0 != Some(0)
     };
     let unchecked = script.replacen(
         "if (sub(/`$/, \"\", path) != 1 || path ~ /[[:space:]\\047\"`]/)",
@@ -2871,6 +2918,482 @@ fn each_block_counts_the_measure_build_s_codegen_units_and_refuses_ambient_flags
     assert_eq!(spaced.matches(limit).count(), 1, "{limit}");
     let standing = "a package from crates.io printed none.";
     assert_eq!(spaced.matches(standing).count(), 1, "{standing}");
+}
+
+#[test]
+fn units_ends_a_block_at_a_halved_compiler_line_a_control_byte_and_another_program_than_the_checked_one()
+ {
+    let [_, later] = blocks();
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let script = [
+        "set -e -o pipefail\n",
+        function(later, "units"),
+        "program=\"$PROGRAM\"\nprintf '%s' \"$LINES\" | units\n",
+    ]
+    .concat();
+    let test = "     Running `rustc --crate-name kestrike --edition=2024 crates/kestrike/src/lib.rs --test";
+    let path = "/work/target/release/deps/kestrike-0a";
+    let executable = format!("  Executable `{path}`\n");
+    let one = format!("{test} -C opt-level=3 -C codegen-units=1 -C debuginfo=2`\n");
+    let sixteen = format!("{test} -C opt-level=3 -C codegen-units=16 -C debuginfo=2`\n");
+    let split = "/opt/a --crate-name kestrike --test -C codegen-units=1 \nb/rustc";
+    let of = |program: &str, line: &str| line.replacen("`rustc ", &format!("`{program} "), 1);
+    let halved = format!("{}{executable}", of(split, &sixteen));
+    let ended = format!("{}{executable}", of("/opt/a\n", &one));
+    let trailing =
+        format!("{one}{executable}b/rustc --crate-name kestrike --test -C codegen-units=16`\n");
+    let tabbed = format!("{test} -C codegen-units=1 --out-dir '/x\ty'`\n{executable}");
+    let returned = format!("     Running `rustc --crate-name other\r --test`\n{one}{executable}");
+    let elsewhere = format!("{}{executable}", of("/opt/other/rustc", &one));
+    let wrapped = format!("{}{executable}", of("/opt/wrap rustc", &one));
+    let plain = format!("{one}{executable}");
+    let unopened = "holds the crate name argument and does not open as a running line: ";
+    let control = "is a running line that holds a control byte\n";
+    let other = "does not open with the program that the block checked: ";
+    let counts = |n: u32, one: u32| {
+        format!(
+            "units: read {n} compiler lines of the library test target, {one} at one codegen unit, and 1 executable lines\n"
+        )
+    };
+    let started = |script: &str, lines: &str, program: &str| {
+        let set = [("LINES", os(lines)), ("PROGRAM", os(program))];
+        ran(dir, script, &set)
+    };
+    let rows: [(&str, &str, &str, String, String); 9] = [
+        (
+            "a program whose line end stands behind a fragment that reads as one unit, ahead of arguments at sixteen",
+            &halved,
+            split,
+            format!("units: line 2 {unopened}b/rustc --crate-name kestrike "),
+            counts(1, 1),
+        ),
+        (
+            "that line under the name of the compiler alone",
+            &halved,
+            "rustc",
+            format!("units: line 1 {other}     Running `/opt/a --crate-name kestrike "),
+            counts(1, 1),
+        ),
+        (
+            "a program that ends at a line end",
+            &ended,
+            "/opt/a\n",
+            format!("units: line 2 {unopened} --crate-name kestrike "),
+            counts(0, 0),
+        ),
+        (
+            "a line of the crate's name argument that opens as no running line, behind a build at one unit",
+            &trailing,
+            "rustc",
+            format!("units: line 3 {unopened}b/rustc --crate-name kestrike "),
+            counts(1, 1),
+        ),
+        (
+            "a tab in an argument of the counted line",
+            &tabbed,
+            "rustc",
+            format!("units: line 1 {control}"),
+            counts(1, 1),
+        ),
+        (
+            "a carriage return in another crate's running line",
+            &returned,
+            "rustc",
+            format!("units: line 1 {control}"),
+            counts(1, 1),
+        ),
+        (
+            "another program than the checked one",
+            &elsewhere,
+            "rustc",
+            format!("units: line 1 {other}     Running `/opt/other/rustc "),
+            counts(1, 1),
+        ),
+        (
+            "a wrapper ahead of the checked program",
+            &wrapped,
+            "rustc",
+            format!("units: line 1 {other}     Running `/opt/wrap rustc "),
+            counts(1, 1),
+        ),
+        (
+            "no checked program",
+            &plain,
+            "",
+            format!("units: line 1 {other}     Running `rustc "),
+            counts(1, 1),
+        ),
+    ];
+    let mut observed = Vec::new();
+    let mut expected = Vec::new();
+    for (row, lines, program, told, counted) in &rows {
+        let (code, output) = started(&script, lines, program);
+        let named = output.contains(told) && output.ends_with(counted);
+        observed.push((*row, code, named, output.contains(&format!("{path}\n"))));
+        expected.push((*row, Some(1), true, false));
+    }
+    assert_eq!(
+        observed, expected,
+        "each row's exit, its refusal with the counts behind it, and the executable's path on a line of its own"
+    );
+    let (code, output) = started(&script, &plain, "rustc");
+    assert_eq!(code, Some(0), "an ordinary line: {output}");
+    assert!(output.starts_with(&format!("{path}\n")), "{output}");
+    let rules = [
+        r#"/ --crate-name kestrike / && !/^ *Running `/ { print "units: line " NR " holds the crate name argument and does not open as a running line: " $0 > "/dev/stderr"; bad++ }"#,
+        r#"/^ *Running `/ && /[\001-\037\177]/ { print "units: line " NR " is a running line that holds a control byte" > "/dev/stderr"; bad++ }"#,
+        r#"if (index(t, "Running `" program " --crate-name kestrike ") != 1) { print "units: line " NR " does not open with the program that the block checked: " $0 > "/dev/stderr"; bad++ }"#,
+    ];
+    let without = |taken: &[usize]| {
+        let mut open = script.clone();
+        for rule in taken.iter().map(|at| rules[*at]) {
+            let out = open.replacen(rule, "", 1);
+            assert_ne!(out, open, "{rule}");
+            open = out;
+        }
+        open
+    };
+    let (opening, bytes, checked, both): (&[usize], &[usize], &[usize], &[usize]) =
+        (&[0], &[1], &[2], &[0, 2]);
+    let taken = [
+        (
+            "the halved line, the opening rule out",
+            &halved,
+            split,
+            opening,
+            Some(1),
+        ),
+        (
+            "the halved line, the program rule out",
+            &halved,
+            split,
+            checked,
+            Some(1),
+        ),
+        (
+            "the halved line, both rules out",
+            &halved,
+            split,
+            both,
+            Some(0),
+        ),
+        (
+            "a program that ends at a line end, the opening rule out",
+            &ended,
+            "/opt/a\n",
+            opening,
+            Some(1),
+        ),
+        (
+            "a line that opens as no running line, its rule out",
+            &trailing,
+            "rustc",
+            opening,
+            Some(0),
+        ),
+        (
+            "a tab in the counted line, the control rule out",
+            &tabbed,
+            "rustc",
+            bytes,
+            Some(0),
+        ),
+        (
+            "a carriage return in another crate's line, the control rule out",
+            &returned,
+            "rustc",
+            bytes,
+            Some(0),
+        ),
+        (
+            "another program, the program rule out",
+            &elsewhere,
+            "rustc",
+            checked,
+            Some(0),
+        ),
+    ];
+    let mut observed = Vec::new();
+    let mut expected = Vec::new();
+    for (row, lines, program, out, ended) in taken {
+        let (code, output) = started(&without(out), lines, program);
+        observed.push((row, code, output.starts_with(&format!("{path}\n"))));
+        expected.push((row, ended, ended == Some(0)));
+    }
+    assert_eq!(
+        observed, expected,
+        "each row's exit with a rule taken out, and the executable's path at the output's start"
+    );
+}
+
+#[test]
+fn each_block_checks_the_program_that_cargo_runs_as_its_compiler_whole_directly_ahead_of_its_measure_build()
+ {
+    let [first, later] = blocks();
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let strict = "set -e -o pipefail\n";
+    let path = "/work/target/release/deps/kestrike-0a";
+    let executable = format!("  Executable `{path}`\n");
+    let split = "a --crate-name kestrike --test -C codegen-units=1 \nb/rustc";
+    let guard = dir.join("guard");
+    let (stubs, tools, ended) = (guard.join("bin"), guard.join("tools"), guard.join("ended"));
+    let held = guard.join("a\nb");
+    for made in [&stubs, &tools, &ended, &held] {
+        std::fs::create_dir_all(made).unwrap();
+    }
+    let stub = concat!(
+        "#!/bin/bash\n",
+        "case \" $* \" in\n",
+        "  *\" --explain E0000 \"*) echo stated >> \"$LOG\"; cat \"$STATED\" >&2; exit 101 ;;\n",
+        "  *) echo built >> \"$LOG\"; cat \"$BUILT\" ;;\n",
+        "esac\n",
+    );
+    self::executable(&stubs.join("cargo"), stub);
+    let ending = ended.join("rustc\n");
+    for compiler in [
+        &tools.join("rustc"),
+        &ended.join("rustc"),
+        &ending,
+        &held.join("rustc"),
+    ] {
+        self::executable(compiler, "#!/bin/sh\n");
+    }
+    symlink(&held, guard.join("linked")).unwrap();
+    symlink(&ending, tools.join("ending")).unwrap();
+    let shown = |path: &std::path::Path| path.to_str().expect("a path of text").to_owned();
+    let ordinary = shown(&tools.join("rustc"));
+    let resolved = shown(&tools.join("rustc").canonicalize().unwrap());
+    let stated = |program: &str| {
+        format!(
+            "error: E0000 is not a valid error code\n\nerror: process didn't exit successfully: `{program} --explain E0000` (exit status: 1)\n"
+        )
+    };
+    let built = |program: &str, count: u32| {
+        format!(
+            "     Running `{program} --crate-name kestrike --edition=2024 crates/kestrike/src/lib.rs --test -C opt-level=3 -C codegen-units={count} -C debuginfo=2`\n{executable}"
+        )
+    };
+    let printed =
+        "compiler: the program that Cargo runs as its compiler holds a control character: ";
+    let reached = "compiler: the resolved path of the program that Cargo runs as its compiler holds a control character: ";
+    let absent = "compiler: no program resolves from the one that Cargo runs as its compiler: ";
+    let unstated =
+        "compiler: Cargo states no command of its compiler in the form this block reads:\n";
+    let crafted = format!("{}/{split}", shown(&guard));
+    let unstarted = format!(
+        "error: could not execute process `{ordinary} -vV` (never executed)\n\nCaused by:\n  No such file or directory (os error 2)\n"
+    );
+    let wrapped = format!("{} {ordinary}", shown(&tools.join("wrap")));
+    let rows = [
+        (
+            "an ordinary path",
+            stated(&ordinary),
+            ordinary.clone(),
+            1,
+            Ok(resolved.as_str()),
+        ),
+        (
+            "a bare name",
+            stated("rustc"),
+            "rustc".to_owned(),
+            1,
+            Ok(resolved.as_str()),
+        ),
+        (
+            "a printed path whose line end stands behind a fragment that reads as one unit, at sixteen",
+            stated(&crafted),
+            crafted.clone(),
+            16,
+            Err([printed, "-C codegen-units=1 \\nb/rustc'\n"]),
+        ),
+        (
+            "a printed path with a tab",
+            stated(&ordinary.replacen("/rustc", "/ru\tstc", 1)),
+            ordinary.replacen("/rustc", "/ru\tstc", 1),
+            1,
+            Err([printed, "/ru\\tstc'\n"]),
+        ),
+        (
+            "a printed path that ends at a line end",
+            stated(&shown(&ending)),
+            shown(&ending),
+            1,
+            Err([printed, "/ended/rustc\\n'\n"]),
+        ),
+        (
+            "a link to a directory whose path holds a line end",
+            stated(&shown(&guard.join("linked/rustc"))),
+            shown(&guard.join("linked/rustc")),
+            1,
+            Err([reached, "/a\\nb/rustc'\n"]),
+        ),
+        (
+            "a link to a file whose path ends at a line end",
+            stated(&shown(&tools.join("ending"))),
+            shown(&tools.join("ending")),
+            1,
+            Err([reached, "/ended/rustc\\n'\n"]),
+        ),
+        (
+            "a path at which no program stands",
+            stated(&shown(&guard.join("absent/rustc"))),
+            shown(&guard.join("absent/rustc")),
+            1,
+            Err([absent, "/absent/rustc\n"]),
+        ),
+        (
+            "a file that is no program",
+            stated(&shown(&guard.join("stated"))),
+            shown(&guard.join("stated")),
+            1,
+            Err([absent, "/stated\n"]),
+        ),
+        (
+            "a wrapper ahead of the compiler",
+            stated(&wrapped),
+            wrapped.clone(),
+            1,
+            Err([absent, "/wrap\\ "]),
+        ),
+        (
+            "a compiler that never started",
+            unstarted.clone(),
+            ordinary.clone(),
+            1,
+            Err([unstated, "(never executed)\n"]),
+        ),
+        (
+            "a statement with a line behind it",
+            stated(&ordinary) + "more\n",
+            ordinary.clone(),
+            1,
+            Err([unstated, "(exit status: 1)\nmore\n"]),
+        ),
+        (
+            "no statement",
+            String::new(),
+            ordinary.clone(),
+            1,
+            Err([unstated, "\n"]),
+        ),
+    ];
+    let guarded = |block: &str| {
+        let defined: String = (block.lines().filter_map(opening))
+            .filter(|name| ["units", "compiler"].contains(name))
+            .map(|name| function(block, name))
+            .collect();
+        let from = block
+            .find("\nreads 101 \"$release\" ")
+            .expect("the release probe")
+            + 1;
+        let from = from + block[from..].find('\n').expect("its end") + 1;
+        let end = format!("{MEASURED_TAIL}\n");
+        let to = from + block[from..].find(&end).expect("the measure build") + end.len();
+        [
+            strict,
+            "PATH=\"$STUBS:$TOOLS:$PATH\"\n",
+            &defined,
+            &block[from..to],
+            "printf 'measured %s\\n' \"$measured\"\n",
+        ]
+        .concat()
+    };
+    let (log, statement, lines) = (guard.join("log"), guard.join("stated"), guard.join("built"));
+    let set = [
+        ("STUBS", stubs.as_os_str()),
+        ("TOOLS", tools.as_os_str()),
+        ("LOG", log.as_os_str()),
+        ("STATED", statement.as_os_str()),
+        ("BUILT", lines.as_os_str()),
+    ];
+    let started = |script: &str| {
+        let _ = std::fs::remove_file(&log);
+        let (code, output) = ran(&guard, script, &set);
+        let logged = std::fs::read_to_string(&log).unwrap_or_default();
+        (code, logged, output)
+    };
+    let place = |script: &str| {
+        let mut observed = Vec::new();
+        for (name, stated, program, count, _) in &rows {
+            std::fs::write(&statement, stated).unwrap();
+            std::fs::write(&lines, built(program, *count)).unwrap();
+            let (code, logged, output) = started(script);
+            observed.push((*name, code, logged, output));
+        }
+        observed
+    };
+    let mut observed = Vec::new();
+    let mut expected = Vec::new();
+    for (block, own) in [(first, true), (later, false)] {
+        let placed = place(&guarded(block));
+        for ((name, code, logged, output), row) in placed.into_iter().zip(&rows) {
+            let (program, verdict) = (&row.2, &row.4);
+            let (ended, told) = match verdict {
+                Ok(resolved) => {
+                    let told =
+                        format!("compiler: Cargo runs {program}, which resolves to {resolved}\n");
+                    let read = output.starts_with(&format!("measured {path}\n"));
+                    ((Some(0), "stated\nbuilt\n"), read && output.contains(&told))
+                }
+                Err([refusal, named]) => {
+                    let told =
+                        (output.split_once(refusal)).is_some_and(|(_, rest)| rest.contains(named));
+                    ((Some(1), "stated\n"), told && !output.contains("measured "))
+                }
+            };
+            observed.push((own, name, code, logged, told));
+            expected.push((own, name, ended.0, ended.1.to_owned(), true));
+        }
+    }
+    assert_eq!(
+        observed, expected,
+        "for each block, the first one marked true: each row's exit, the stand-in Cargo's starts, and the guard's word"
+    );
+    for (block, own) in [(first, true), (later, false)] {
+        let script = guarded(block);
+        let open = script.replacen("\ncompiler\nmeasured=", "\nmeasured=", 1);
+        assert_ne!(open, script, "the guard's line, the first block: {own}");
+        for (name, code, logged, output) in place(&open) {
+            let unguarded =
+                code == Some(1) && logged == "built\n" && !output.contains("compiler: ");
+            assert!(
+                unguarded,
+                "{name}, the guard's line taken out, the first block: {own}: {output}"
+            );
+        }
+        let whole = "\" && printf x)\" || {";
+        let mut stripped = script.clone();
+        for (read, plain) in [
+            (
+                "  program=\"$found\"\n",
+                "  program=\"$(printf '%s' \"$found\")\"\n",
+            ),
+            (whole, "\")\" || {"),
+            ("  found=\"${found%$'\\n'x}\"\n", ""),
+        ] {
+            let changed = stripped.replacen(read, plain, 1);
+            assert_ne!(changed, stripped, "{read}");
+            stripped = changed;
+        }
+        let passed: Vec<&str> = (place(&stripped).into_iter())
+            .filter(|(_, _, logged, output)| {
+                logged == "stated\nbuilt\n" && output.contains("compiler: Cargo runs ")
+            })
+            .map(|(name, ..)| name)
+            .collect();
+        let through = [
+            "an ordinary path",
+            "a bare name",
+            "a printed path that ends at a line end",
+            "a link to a file whose path ends at a line end",
+        ];
+        assert_eq!(
+            passed, through,
+            "the guard's reads through a plain substitution, the first block: {own}"
+        );
+    }
 }
 
 #[test]

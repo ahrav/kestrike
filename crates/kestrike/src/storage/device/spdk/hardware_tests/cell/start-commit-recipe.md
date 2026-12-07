@@ -93,7 +93,16 @@ or one equals sign, or the short form with the value joined to it. The option's 
 another character than a space, is not counted. The arguments start behind the line's
 ` --crate-name kestrike `, which Cargo puts first, so the program's path ahead of it is not read for the
 option, and a line that holds that text twice, apart or with one space between the two, counts as none at
-one unit. The check reads
+one unit. Cargo prints the compiler's program unquoted at the start of a running line, so a line end in the
+program's path splits that line. Each block therefore calls `compiler` directly ahead of its measure build, in
+that build's directory: it takes the program from the command that Cargo states behind
+`cargo --explain E0000`, a code rustc refuses, and ends the block where the statement has another form, where
+the program or its resolved path, each read whole with its trailing line ends, holds a control byte (a value
+of 1 to 31, or 127), or where that text resolves to no one program, as where Cargo names a wrapper ahead of
+the compiler. `units` ends the block where a line that holds ` --crate-name kestrike ` opens as no running
+line, where a running line holds a control byte, or where the library test target's line does not open with
+the program `compiler` checked; these refusals read what Cargo prints and authenticate neither the compiler
+nor the executable. The check reads
 the options the printed line shows; an option from an argument file or a compiler wrapper stands outside that
 line. `units` counts a compiler line and an executable line of one fresh run of a pinned, unwrapped Cargo; it
 does not prove their association by itself, and a replaced Cargo, a compiler wrapper or hidden arguments stand
@@ -179,7 +188,7 @@ it ends.
 (
 set -e -o pipefail
 set -- IFS name exported names start head cell measure volume parent overlay probe root tree kind seeded closure \
-  listed whole lane held release measured copy kept pair staged paired earlier summed counted digest binder \
+  listed whole lane held release program measured copy kept pair staged paired earlier summed counted digest binder \
   second sums counts CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR CARGO_RESOLVER_LOCKFILE_PATH CARGO_TERM_COLOR \
   CARGO_TERM_QUIET CARGO_TERM_VERBOSE
 unset -n "$@" GIT_NO_REPLACE_OBJECTS KESTRIKE_MEASURE_INSTALL_RUN CARGO_PROFILE_DEV_OPT_LEVEL \
@@ -227,8 +236,12 @@ built() {
     END { exit n != 1 }'
 }
 units() {
-  awk '{ print > "/dev/stderr" }
+  awk 'BEGIN { program = ARGV[1]; delete ARGV[1] } { print > "/dev/stderr" }
+    / --crate-name kestrike / && !/^ *Running `/ { print "units: line " NR " holds the crate name argument and does not open as a running line: " $0 > "/dev/stderr"; bad++ }
+    /^ *Running `/ && /[\001-\037\177]/ { print "units: line " NR " is a running line that holds a control byte" > "/dev/stderr"; bad++ }
     /^ *Running `/ && / --crate-name kestrike / && / --test / { n++; a = $0; c = 0
+      t = a; sub(/^ */, "", t)
+      if (index(t, "Running `" program " --crate-name kestrike ") != 1) { print "units: line " NR " does not open with the program that the block checked: " $0 > "/dev/stderr"; bad++ }
       for (t = a; (i = index(t, " --crate-name kestrike ")) > 0; t = substr(t, i + 1)) c++
       if (c == 1 && sub(/^.* --crate-name kestrike /, " ", a) == 1) { s = a
         if (gsub(/ ((-[A-Za-z]*C|--C|--codegen)[ =]|-[A-Za-z]*C)codegen[-_]units=/, "", s) == 1 && a ~ / -C codegen-units=1[ `]/) one++ } }
@@ -237,7 +250,24 @@ units() {
     END { ok = n == 1 && one == 1 && e == 1 && !bad
       if (ok) print path
       else printf "units: read %d compiler lines of the library test target, %d at one codegen unit, and %d executable lines\n", n, one, e > "/dev/stderr"
-      exit !ok }'
+      exit !ok }' "$program"
+}
+compiler() {
+  local said found
+  said="$(cargo --locked --explain E0000 2>&1; printf x)"
+  program="${said#*"error: process didn't exit successfully: \`"}"
+  found="${program%" --explain E0000\` (exit status: 1)"$'\n'x}"
+  test "$program" != "$said" && test "$found" != "$program" || {
+    printf 'compiler: Cargo states no command of its compiler in the form this block reads:\n%s\n' "${said%x}" >&2; return 1; }
+  program="$found"
+  awk 'BEGIN { exit ARGV[1] ~ /[\001-\037\177]/ }' "$program" || {
+    printf 'compiler: the program that Cargo runs as its compiler holds a control character: %q\n' "$program" >&2; return 1; }
+  found="$(type -P -- "$program" && printf x)" && found="$(realpath -e -- "${found%$'\n'x}" && printf x)" || {
+    printf 'compiler: no program resolves from the one that Cargo runs as its compiler: %q\n' "$program" >&2; return 1; }
+  found="${found%$'\n'x}"
+  awk 'BEGIN { exit ARGV[1] ~ /[\001-\037\177]/ }' "$found" || {
+    printf 'compiler: the resolved path of the program that Cargo runs as its compiler holds a control character: %q\n' "$found" >&2; return 1; }
+  printf 'compiler: Cargo runs %s, which resolves to %s\n' "$program" "$found" >&2
 }
 bound() {
   awk '/^\{"reason":"compiler-artifact",/ && /"target":\{"kind":\["bin"\],[^}]*"name":"kestrike-bind",/ &&
@@ -407,6 +437,7 @@ CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 cargo test --locked -p kestrike --lib --re
 sha256sum --quiet -c <<<"$held"
 reads 101 "$release" 'install_run found 16' 'test result: FAILED\. 0 passed; 1 failed; .*'
 
+compiler
 measured="$(KESTRIKE_MEASURE_INSTALL_RUN=shipped CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 cargo test -v --locked -p kestrike --lib --release --no-run \
   2>&1 | units)"
 copy="$kind/measure-$start-$head" kept="$kind/bind-$start-$head" pair="$kind/pair-$start-$head.sha256"
@@ -474,7 +505,7 @@ stands beside the kind's directory as the first build's checkout does:
 (
 set -e -o pipefail
 set -- IFS name exported names start head cell measure volume parent overlay probe root tree kind seeded closure \
-  listed whole lane held release measured copy kept pair staged paired earlier summed counted digest binder \
+  listed whole lane held release program measured copy kept pair staged paired earlier summed counted digest binder \
   second sums counts CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR CARGO_RESOLVER_LOCKFILE_PATH CARGO_TERM_COLOR \
   CARGO_TERM_QUIET CARGO_TERM_VERBOSE
 unset -n "$@" GIT_NO_REPLACE_OBJECTS KESTRIKE_MEASURE_INSTALL_RUN CARGO_PROFILE_DEV_OPT_LEVEL \
@@ -512,8 +543,12 @@ built() {
     END { exit n != 1 }'
 }
 units() {
-  awk '{ print > "/dev/stderr" }
+  awk 'BEGIN { program = ARGV[1]; delete ARGV[1] } { print > "/dev/stderr" }
+    / --crate-name kestrike / && !/^ *Running `/ { print "units: line " NR " holds the crate name argument and does not open as a running line: " $0 > "/dev/stderr"; bad++ }
+    /^ *Running `/ && /[\001-\037\177]/ { print "units: line " NR " is a running line that holds a control byte" > "/dev/stderr"; bad++ }
     /^ *Running `/ && / --crate-name kestrike / && / --test / { n++; a = $0; c = 0
+      t = a; sub(/^ */, "", t)
+      if (index(t, "Running `" program " --crate-name kestrike ") != 1) { print "units: line " NR " does not open with the program that the block checked: " $0 > "/dev/stderr"; bad++ }
       for (t = a; (i = index(t, " --crate-name kestrike ")) > 0; t = substr(t, i + 1)) c++
       if (c == 1 && sub(/^.* --crate-name kestrike /, " ", a) == 1) { s = a
         if (gsub(/ ((-[A-Za-z]*C|--C|--codegen)[ =]|-[A-Za-z]*C)codegen[-_]units=/, "", s) == 1 && a ~ / -C codegen-units=1[ `]/) one++ } }
@@ -522,7 +557,24 @@ units() {
     END { ok = n == 1 && one == 1 && e == 1 && !bad
       if (ok) print path
       else printf "units: read %d compiler lines of the library test target, %d at one codegen unit, and %d executable lines\n", n, one, e > "/dev/stderr"
-      exit !ok }'
+      exit !ok }' "$program"
+}
+compiler() {
+  local said found
+  said="$(cargo --locked --explain E0000 2>&1; printf x)"
+  program="${said#*"error: process didn't exit successfully: \`"}"
+  found="${program%" --explain E0000\` (exit status: 1)"$'\n'x}"
+  test "$program" != "$said" && test "$found" != "$program" || {
+    printf 'compiler: Cargo states no command of its compiler in the form this block reads:\n%s\n' "${said%x}" >&2; return 1; }
+  program="$found"
+  awk 'BEGIN { exit ARGV[1] ~ /[\001-\037\177]/ }' "$program" || {
+    printf 'compiler: the program that Cargo runs as its compiler holds a control character: %q\n' "$program" >&2; return 1; }
+  found="$(type -P -- "$program" && printf x)" && found="$(realpath -e -- "${found%$'\n'x}" && printf x)" || {
+    printf 'compiler: no program resolves from the one that Cargo runs as its compiler: %q\n' "$program" >&2; return 1; }
+  found="${found%$'\n'x}"
+  awk 'BEGIN { exit ARGV[1] ~ /[\001-\037\177]/ }' "$found" || {
+    printf 'compiler: the resolved path of the program that Cargo runs as its compiler holds a control character: %q\n' "$found" >&2; return 1; }
+  printf 'compiler: Cargo runs %s, which resolves to %s\n' "$program" "$found" >&2
 }
 bound() {
   awk '/^\{"reason":"compiler-artifact",/ && /"target":\{"kind":\["bin"\],[^}]*"name":"kestrike-bind",/ &&
@@ -637,6 +689,7 @@ cargo test --locked -p kestrike --lib --release -- \
 sha256sum --quiet -c <<<"$held"
 reads 101 "$release" 'install_run found 16' 'test result: FAILED\. 0 passed; 1 failed; .*'
 
+compiler
 measured="$(KESTRIKE_MEASURE_INSTALL_RUN=shipped cargo test -v --locked -p kestrike --lib --release --no-run \
   2>&1 | units)"
 copy="$kind/measure-$head-$head" kept="$kind/bind-$head-$head" pair="$kind/pair-$head-$head.sha256"
