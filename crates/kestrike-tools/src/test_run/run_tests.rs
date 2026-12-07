@@ -221,3 +221,45 @@ fn the_release_count_is_the_lane_scripts_count() {
         .collect();
     assert_eq!(counts, [LIBRARY_TEST_UNITS]);
 }
+
+/// Each release run uses a distinct artifact path so a successful `open` cannot mask directory creation
+/// by a refused run.
+#[test]
+fn a_release_run_opens_only_over_the_lanes_unit_count() {
+    let scratch = Scratch::new("test-run-release-units");
+    let empty = scratch.0.join("empty");
+    fs::create_dir(&empty).expect("the directory is made");
+    let path = (OsString::from("PATH"), empty.into_os_string());
+    let interrupt = Interrupt::new();
+    let host = || super::Host {
+        uname: Text::from("uname"),
+        cpu: Text::from("cpu"),
+    };
+    let opened = |environ: &Environ, name: &str| {
+        let mut request = request();
+        request.artifacts = scratch.0.join(name);
+        let reproduction = Reproduction {
+            target: Text::from("lib"),
+            attempts: 1u64.into(),
+            watchdog: 30.0,
+            release: true,
+        };
+        let mut run = Run::reproducing(request, reproduction, &interrupt, environ);
+        (
+            run.open(&Text::from("fallback"), host()),
+            scratch.0.join(name).exists(),
+        )
+    };
+    let refused = |shown: &str| {
+        Err(Stop::Fault(text!(
+            "open: a release run's environment names CARGO_PROFILE_RELEASE_CODEGEN_UNITS as ",
+            shown,
+            ", where release_units names 16"
+        )))
+    };
+    let plain: Environ = vec![path.clone()];
+    let ambient: Environ = vec![path, (OsString::from(UNITS), OsString::from("1"))];
+    assert_eq!(opened(&plain, "plain"), (refused("no value"), false));
+    assert_eq!(opened(&ambient, "ambient"), (refused("'1'"), false));
+    assert_eq!(opened(&release_units(&ambient), "given"), (Ok(()), true));
+}

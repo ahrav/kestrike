@@ -6,6 +6,7 @@ use std::path::Path;
 
 use super::{STREAM_FAILED, finish};
 use crate::environ::Environ;
+use crate::heap::limited;
 use crate::json::{self, Value};
 use crate::paths::tests::Scratch;
 use crate::process::Interrupt;
@@ -128,21 +129,22 @@ fn a_run_ended_ahead_of_open_saves_nothing_and_writes_the_message_alone() {
     let refused = "rejected input: --attempts must be positive and --watchdog a positive finite \
                    number of seconds";
     let mut unopened = Run::new(request(&scratch.0, "unopened"), &interrupt, &environ);
-    let (exit, writes) = finished(&mut unopened, 2, refused);
-    assert_eq!((exit, writes), (2, vec![("out", line(refused))]));
+    let (exit, writes) = finished(&mut unopened, 4, refused);
+    assert_eq!((exit, writes), (4, vec![("out", line(refused))]));
     assert_eq!(unopened.dir(), None);
     assert!(!scratch.0.join("artifacts").exists(), "nothing is saved");
     assert_eq!(
         unopened.record().get("exit"),
-        Some(&Value::Integer(2u64.into()))
+        Some(&Value::Integer(4u64.into()))
     );
     let mut control = opened(&scratch.0, "control", &interrupt, &environ);
-    let (exit, writes) = finished(&mut control, 2, refused);
-    assert_eq!(exit, 2);
+    let (exit, writes) = finished(&mut control, 4, refused);
+    assert_eq!(exit, 4);
     assert_eq!(
         writes,
         [("err", announced(&control)), ("out", line(refused))]
     );
+    assert_eq!(saved(&control), Some(record(&control)));
 }
 
 /// A directory at `artifact.json` makes the save's open fail with `EISDIR`; with it removed, the same
@@ -176,6 +178,45 @@ fn a_failed_save_rejects_the_run_with_the_fault_and_names_no_record() {
     assert_eq!(saved(&run), Some(record(&run)));
 }
 
+/// Each `é` in `revision` renders as a six-byte escape, so the record exceeds the 2 MiB limit and the
+/// save refuses it before it opens `artifact.json`, whose earlier bytes stand.
+#[test]
+fn a_record_that_does_not_fit_in_memory_rejects_the_run_with_the_save_s_fault() {
+    let scratch = Scratch::new("test-run-finish-unfit");
+    let interrupt = Interrupt::new();
+    let environ = empty_path(&scratch.0);
+    let mut run = opened(&scratch.0, "unfit", &interrupt, &environ);
+    let earlier = saved(&run);
+    let wide = Text::from("\u{e9}".repeat(400_000));
+    run.record_mut().insert("revision", Value::String(wide));
+    let path = run.dir().expect("opened").join("artifact.json");
+    let (exit, writes) = limited(2 << 20, || finished(&mut run, 1, MESSAGE));
+    let rejected = format!(
+        "rejected input: artifact.json could not be written (save: {}: the record does not fit in \
+         memory); {MESSAGE}",
+        path.display()
+    );
+    assert_eq!((exit, writes), (2, vec![("out", line(&rejected))]));
+    assert_eq!(saved(&run), earlier);
+}
+
+/// `finish` writes U+D800 and U+DC80 as `\ud800` and `\udc80`, as `backslashreplace` writes a
+/// surrogate.
+#[test]
+fn a_surrogate_of_the_message_is_written_as_its_escape() {
+    let scratch = Scratch::new("test-run-finish-surrogate");
+    let interrupt = Interrupt::new();
+    let environ = empty_path(&scratch.0);
+    let mut run = Run::new(request(&scratch.0, "surrogate"), &interrupt, &environ);
+    let message = Text::from_code_points([0x61, 0xd800, 0xdc80]).expect("code points");
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let exit = finish(&mut run, 2, &message, &mut out, &mut err);
+    assert_eq!(
+        (exit, out, err),
+        (2, b"a\\ud800\\udc80\n".to_vec(), Vec::new())
+    );
+}
+
 /// `Failing` fails its writes or its flush with `EPIPE`, as a pipe whose reader closed does.
 struct Failing {
     write: bool,
@@ -198,6 +239,7 @@ impl Write for Failing {
 
 #[test]
 fn a_failed_write_or_flush_of_either_stream_exits_120() {
+    assert_eq!(STREAM_FAILED, 120);
     let scratch = Scratch::new("test-run-finish-streams");
     let interrupt = Interrupt::new();
     let environ = empty_path(&scratch.0);
@@ -211,6 +253,8 @@ fn a_failed_write_or_flush_of_either_stream_exits_120() {
         let mut out = Vec::new();
         let exit = finish(&mut run, 4, &message, &mut out, &mut failing);
         assert_eq!((exit, out), (STREAM_FAILED, Vec::new()), "err fails");
+        let attempted = if write { Vec::new() } else { announced(&run) };
+        assert_eq!(failing.written, attempted);
         let mut failing = Failing {
             write,
             written: Vec::new(),
@@ -218,8 +262,28 @@ fn a_failed_write_or_flush_of_either_stream_exits_120() {
         let mut err = Vec::new();
         let exit = finish(&mut run, 4, &message, &mut failing, &mut err);
         assert_eq!((exit, err), (STREAM_FAILED, announced(&run)), "out fails");
+        let attempted = if write { Vec::new() } else { line(MESSAGE) };
+        assert_eq!(failing.written, attempted);
     }
     assert_eq!(saved(&run), Some(record(&run)));
+    let mut unopened = Run::new(request(&scratch.0, "unopened"), &interrupt, &environ);
+    let mut failing = Failing {
+        write: true,
+        written: Vec::new(),
+    };
+    let mut err = Vec::new();
+    let exit = finish(&mut unopened, 4, &message, &mut failing, &mut err);
+    assert_eq!((exit, err), (STREAM_FAILED, Vec::new()), "an unopened run");
+    let path = run.dir().expect("opened").join("artifact.json");
+    fs::remove_file(&path).expect("the record is removed");
+    fs::create_dir(&path).expect("a directory takes its name");
+    let mut failing = Failing {
+        write: true,
+        written: Vec::new(),
+    };
+    let mut err = Vec::new();
+    let exit = finish(&mut run, 4, &message, &mut failing, &mut err);
+    assert_eq!((exit, err), (STREAM_FAILED, Vec::new()), "a failed save");
 }
 
 /// `Recording` records SIGTERM in the run's interrupt at each write, while `finish` runs.
@@ -271,6 +335,13 @@ fn a_signal_recorded_while_finish_runs_changes_neither_the_record_nor_the_lines_
     );
     assert_eq!(run.dir(), plain.dir());
     assert_eq!(saved(&run), plain_saved);
+    fs::remove_dir_all(scratch.0.join("artifacts")).expect("the second run is removed");
+    let early = Interrupt::new();
+    early.record(libc::SIGTERM);
+    let mut before = opened(&scratch.0, "run", &early, &environ);
+    let (exit_before, writes_before) = finished(&mut before, 6, "watchdog expiry");
+    assert_eq!((exit_before, writes_before), (exit, writes));
+    assert_eq!(saved(&before), plain_saved);
 }
 
 #[test]

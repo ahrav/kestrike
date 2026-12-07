@@ -268,3 +268,43 @@ fn the_library_target_counts_by_the_kind_alone() {
     assert_eq!(counted("lib", r#"["test"]"#), Ok(vec![]));
     assert!(counted("other", "5").is_err(), "the kind is read for lib");
 }
+
+#[test]
+fn an_integration_target_line_with_no_kind_does_not_count() {
+    let unkinded = r#"{"reason": "compiler-artifact", "executable": "/t/store_history", "profile": {"test": true}, "target": {"name": "store_history"}}"#;
+    assert_eq!(
+        named(&Text::from(unkinded), &Text::from("store_history")),
+        Ok(vec![])
+    );
+}
+
+/// `command` encodes the package name before the target name, so a run with U+D800 in both names
+/// gives the package's fault.
+#[test]
+fn a_package_name_that_holds_a_surrogate_is_a_fault_ahead_of_the_target() {
+    let (interrupt, environ) = (Interrupt::new(), Environ::new());
+    let surrogate = Text::from_code_points([0x61, 0xd800]).expect("a surrogate is a code point");
+    for target in [lib(), surrogate.clone()] {
+        let request = Request {
+            test: Text::from("a::b"),
+            package: surrogate.clone(),
+            cargo: OsString::from("/c/cargo"),
+            artifacts: PathBuf::from("/nonexistent"),
+            run_id: None,
+            lane: "lane".to_owned(),
+        };
+        let reproduction = Reproduction {
+            target,
+            attempts: 1u64.into(),
+            watchdog: 30.0,
+            release: false,
+        };
+        let run = Run::reproducing(request, reproduction, &interrupt, &environ);
+        assert_eq!(
+            command(&run),
+            Err(Stop::Fault(Text::from(
+                "build: the package name holds a surrogate"
+            )))
+        );
+    }
+}

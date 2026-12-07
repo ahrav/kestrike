@@ -1,5 +1,5 @@
-//! Each hardware-lane run uses a directory under the caller's artifacts directory, in which the probes of
-//! the tree and the toolchain, `cargo metadata` and the build of the library's test executable run as
+//! Each run uses a directory under the caller's artifacts directory, in which the probes of
+//! the tree and the toolchain, `cargo metadata` and the build of the target's test executable run as
 //! supervised children, and `artifact.json` holds the record.
 //!
 //! Each child leads its own session and writes stdout and stderr to separate files in the run directory.

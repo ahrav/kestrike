@@ -34,7 +34,7 @@ pub fn finish(
         .insert("result", Value::String(message.clone()));
     run.record_mut()
         .insert("exit", Value::Integer(integer(code)));
-    let (code, message) = match run.save() {
+    let (code, message, saved) = match run.save() {
         Err(Stop::Fault(fault) | Stop::Refused { reason: fault, .. }) => (
             REJECTED,
             text!(
@@ -44,18 +44,17 @@ pub fn finish(
                 "); ",
                 message
             ),
+            false,
         ),
-        Ok(()) => {
-            if let Some(dir) = run.dir() {
-                let line = text!(ANNOUNCEMENT, &dir.join("artifact.json"));
-                if written(err, &line).is_err() {
-                    return STREAM_FAILED;
-                }
-            }
-            (code, message.clone())
-        }
+        Ok(()) => (code, message.clone(), true),
     };
-    written(out, &message).map_or(STREAM_FAILED, |()| code)
+    let announced = run.dir().filter(|_| saved);
+    announced
+        .map_or(Ok(()), |dir| {
+            written(err, &text!(ANNOUNCEMENT, &dir.join("artifact.json")))
+        })
+        .and_then(|()| written(out, &message))
+        .map_or(STREAM_FAILED, |()| code)
 }
 
 fn written(stream: &mut dyn Write, line: &Text) -> io::Result<()> {

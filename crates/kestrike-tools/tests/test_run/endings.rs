@@ -8,6 +8,7 @@
 //! bytes and the result of `finish` against the row.
 
 use std::fs;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::LazyLock;
@@ -17,8 +18,10 @@ use std::time::{Duration, Instant};
 use kestrike_tools::environ::Environ;
 use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::process::Interrupt;
+use kestrike_tools::red_green::tree::blob_id;
 use kestrike_tools::test_run::{Reproduction, Run, Stop, finish, release_units};
 use kestrike_tools::text::Text;
+use sha1::Sha1;
 
 use super::fixture::{self, FALLBACK, State};
 use super::recorded::{array, artifact, bounded_step, object, string};
@@ -325,6 +328,30 @@ fn units_hold(state: &State, recorded_run: &Object, name: &str) {
     }
 }
 
+/// `Stream` holds the bytes written to an open stream, or `None` for a stream whose every write fails
+/// with `EPIPE`, as a pipe's does once its reader closed.
+struct Stream(Option<Vec<u8>>);
+
+impl Stream {
+    fn of(closed: bool) -> Self {
+        Self((!closed).then(Vec::new))
+    }
+}
+
+impl Write for Stream {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let Some(written) = &mut self.0 else {
+            return Err(io::Error::from_raw_os_error(libc::EPIPE));
+        };
+        written.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 fn replayed(row: &Object, state: &State) {
     let name = string(row.get("name"));
     let library = row.get("library");
@@ -333,8 +360,16 @@ fn replayed(row: &Object, state: &State) {
         let recorded_run = object(Some(recorded_run));
         let replay = json::text(&Value::Object(object(recorded_run.get("replay")).clone()));
         fs::write(state.path.join("replay.json"), replay).expect("the replay is written");
-        let _ = fs::remove_file(state.path.join("units.log"));
+        match fs::remove_file(state.path.join("units.log")) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                panic!("{name}: units.log is removed: {error}")
+            }
+            _ => {}
+        }
         let hang = recorded_run.get("hang").map(|hang| string(Some(hang)));
+        let closed = recorded_run
+            .get("closed")
+            .map(|closed| string(Some(closed)));
         let hang_file = state.path.join("hang");
         match &hang {
             Some(call) => fs::write(&hang_file, call).expect("the hang is written"),
@@ -355,13 +390,17 @@ fn replayed(row: &Object, state: &State) {
                 stepped(&mut run, &interrupt, &state.path, &step)
             };
             let last = index + 1 == runs.len() && at + 1 == done.len();
+            let Some(recorded_outcome) = recorded_step.get("outcome") else {
+                assert!(closed.is_some(), "{name}: a step records its outcome");
+                continue;
+            };
             let recorded_outcome = match library {
                 Some(Value::Object(library)) if last && library.get("outcome").is_some() => {
-                    library.get("outcome")
+                    library.get("outcome").expect("the library's outcome")
                 }
-                _ => recorded_step.get("outcome"),
+                _ => recorded_outcome,
             };
-            let wanted = wanted(state, recorded_outcome.expect("a step records its outcome"));
+            let wanted = wanted(state, recorded_outcome);
             assert_eq!(outcome, wanted, "{name}: run {index}, {step}");
             assert_eq!(
                 artifact(&run),
@@ -371,7 +410,8 @@ fn replayed(row: &Object, state: &State) {
         }
         let ending = object(recorded_run.get("finish"));
         let message = Text::from(state.marked(&string(ending.get("message"))));
-        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let mut out = Stream::of(closed.as_deref() == Some("stdout"));
+        let mut err = Stream::of(closed.as_deref() == Some("stderr"));
         let exit = finish(
             &mut run,
             code(ending.get("code")),
@@ -384,10 +424,10 @@ fn replayed(row: &Object, state: &State) {
             code(ending.get("exit")),
             "{name}: run {index}, the exit"
         );
-        for (stream, written) in [("stdout", out), ("stderr", err)] {
+        for (stream, written) in [("stdout", out.0), ("stderr", err.0)] {
             let recorded = replaced(state, library, &string(ending.get(stream)));
             assert_eq!(
-                String::from_utf8(written).expect("a stream is UTF-8"),
+                String::from_utf8(written.unwrap_or_default()).expect("a stream is UTF-8"),
                 recorded,
                 "{name}: run {index}, {stream}"
             );
@@ -554,4 +594,21 @@ fn role_of_the_limited_ending() {
     write("exit", exit.to_string().as_bytes());
     write("stdout", &out);
     write("stderr", &err);
+}
+
+/// The test fails if the SHA-1 blob ID of `scripts/reproduce-test.py` differs from the ID the document
+/// names. The test passes if `fs::read` returns `NotFound`.
+#[test]
+fn the_document_names_the_blob_of_the_script_in_the_tree() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/reproduce-test.py");
+    let script = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return,
+        Err(error) => panic!("{}: {error}", path.display()),
+    };
+    let blobs = object(recorded().get("blobs"));
+    assert_eq!(
+        string(blobs.get("scripts/reproduce-test.py")),
+        blob_id::<Sha1>(&script)
+    );
 }

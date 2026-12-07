@@ -112,8 +112,10 @@ impl<'a> Run<'a> {
         )
     }
 
-    /// `reproducing` records the four values of `reproduction` as given. A release run's `environ` is
-    /// the one [`release_units`] returns.
+    /// `reproducing` records the four values of `reproduction` as given; the caller refuses attempts below
+    /// 1 and a watchdog that is no positive finite number before [`Run::open`]. A release run's `environ`
+    /// must supply [`LIBRARY_TEST_UNITS`] as the first value of `CARGO_PROFILE_RELEASE_CODEGEN_UNITS`;
+    /// [`Run::open`] checks that value.
     pub fn reproducing(
         request: Request,
         reproduction: Reproduction,
@@ -215,9 +217,25 @@ impl<'a> Run<'a> {
     ///
     /// # Errors
     ///
-    /// A directory that cannot be made is a fault, and so is a failed read of a probe's files or a failed
+    /// A release run whose environment names `CARGO_PROFILE_RELEASE_CODEGEN_UNITS` first as another value
+    /// than [`LIBRARY_TEST_UNITS`], or not at all, is a fault before the directory is made. A directory
+    /// that cannot be made is a fault, and so is a failed read of a probe's files or a failed
     /// save. A probe's refusal leaves the record as it was when `open` began.
     pub fn open(&mut self, fallback: &Text, host: Host) -> Result<(), Stop> {
+        let units = environ::get(self.environ, UNITS).map(OsString::as_os_str);
+        if self.release && units != Some(OsStr::new(LIBRARY_TEST_UNITS)) {
+            return Err(Stop::Fault(text!(
+                "open: a release run's environment names ",
+                UNITS,
+                " as ",
+                units.map_or_else(
+                    || "no value".to_owned(),
+                    |units| Text::from_os(units).repr()
+                ),
+                ", where release_units names ",
+                LIBRARY_TEST_UNITS
+            )));
+        }
         let run_id = [self.request.run_id.clone(), self.variable("GITHUB_RUN_ID")]
             .into_iter()
             .flatten()
