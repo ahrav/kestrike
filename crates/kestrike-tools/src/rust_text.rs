@@ -1,12 +1,27 @@
 //! `lexemes` locates the comments, string literals and char literals of Rust source as byte spans, and
 //! `code` blanks them with one space for each byte, keeping each newline, so an offset of the view is the
 //! same offset of the source.
+//!
+//! [`code_text`] blanks each comment and keeps every literal; [`masked_literals`] blanks each lexeme,
+//! comments included, behind its first character. Both write one space for each code point, keeping
+//! each newline, so a byte offset of their result matches the source's only up to the first blanked
+//! character outside ASCII.
+//!
+//! [`utf8_text`] and [`source_text`] read a file and decode it; [`utf8_decoded`] and
+//! [`source_decoded`] decode bytes already read, and the two `source` functions read each `\r\n` as
+//! `\n`.
 
+use std::fmt;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::str::Utf8Error;
 use std::sync::LazyLock;
 
 use regex::Regex;
 
 use crate::classes::{SPACE, WORD, compiled, is_digit, is_word};
+use crate::ownership::PathError;
+use crate::text::Text;
 
 pub static IGNORE: LazyLock<Regex> = LazyLock::new(|| {
     // `edge` matches a Python `\W` separator beside `ignore` within the attribute, a character outside
@@ -123,6 +138,195 @@ pub fn code(text: &str) -> String {
     }
     view.push_str(&text[index..]);
     view
+}
+
+/// A block comment that never closes in the source at `path`, opening on the 1-based `line`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnclosedComment {
+    path: PathBuf,
+    line: usize,
+}
+
+impl UnclosedComment {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn line(&self) -> usize {
+        self.line
+    }
+}
+
+/// `Display` keeps the caller's spelling of the path and writes each byte outside UTF-8 as Python's
+/// `backslashreplace` writes it.
+impl fmt::Display for UnclosedComment {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{}:{} opens a block comment that never closes",
+            Text::from_os(self.path.as_os_str()),
+            self.line
+        )
+    }
+}
+
+impl std::error::Error for UnclosedComment {}
+
+fn push_spaced(view: &mut String, span: &str) {
+    view.extend(span.chars().map(|c| if c == '\n' { '\n' } else { ' ' }));
+}
+
+/// `text` with each comment of [`lexemes`] blanked and every other byte kept, so line numbers of the
+/// result are the source's. A byte offset of the result matches `text`'s only up to the first blanked
+/// character outside ASCII.
+///
+/// # Errors
+///
+/// `code_text` refuses a block comment that never closes with [`UnclosedComment`], whose line is 1
+/// more than the line feeds ahead of the comment.
+pub fn code_text(text: &str, path: &Path) -> Result<String, UnclosedComment> {
+    let mut view = String::with_capacity(text.len());
+    let mut index = 0;
+    for (kind, start, end) in lexemes(text) {
+        match kind {
+            Lexeme::Unclosed => {
+                return Err(UnclosedComment {
+                    path: path.to_path_buf(),
+                    line: text[..start].matches('\n').count() + 1,
+                });
+            }
+            Lexeme::Comment => {
+                view.push_str(&text[index..start]);
+                push_spaced(&mut view, &text[start..end]);
+                index = end;
+            }
+            Lexeme::String | Lexeme::Char => {}
+        }
+    }
+    view.push_str(&text[index..]);
+    Ok(view)
+}
+
+/// `masked_literals` blanks each lexeme of `code`, comments included, from its second character through
+/// its end. A lexeme opens with one ASCII byte, so `start + 1` is a character boundary. A byte offset of
+/// the result matches `code`'s only up to the first blanked character outside ASCII.
+pub fn masked_literals(code: &str) -> String {
+    let mut view = String::with_capacity(code.len());
+    let mut index = 0;
+    for (_, start, end) in lexemes(code) {
+        view.push_str(&code[index..=start]);
+        push_spaced(&mut view, &code[start + 1..end]);
+        index = end;
+    }
+    view.push_str(&code[index..]);
+    view
+}
+
+/// `NotUtf8` names the source's path and carries the decoding error, whose offset is the byte where
+/// valid UTF-8 ends.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotUtf8 {
+    path: PathBuf,
+    error: Utf8Error,
+}
+
+impl NotUtf8 {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn error(&self) -> Utf8Error {
+        self.error
+    }
+}
+
+impl fmt::Display for NotUtf8 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} is not UTF-8: {}",
+            Text::from_os(self.path.as_os_str()),
+            self.error
+        )
+    }
+}
+
+impl std::error::Error for NotUtf8 {}
+
+/// Why [`utf8_text`] or [`source_text`] gives no text.
+#[derive(Debug)]
+pub enum Unreadable {
+    /// The open or the read failed with this error of the operating system.
+    Io(PathError),
+    NotUtf8(NotUtf8),
+}
+
+impl Unreadable {
+    /// The path the open named for [`Unreadable::Io`], and the caller's spelling for
+    /// [`Unreadable::NotUtf8`].
+    pub fn path(&self) -> &Path {
+        match self {
+            Self::Io(error) => error.path(),
+            Self::NotUtf8(refusal) => refusal.path(),
+        }
+    }
+}
+
+impl fmt::Display for Unreadable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(error) => error.fmt(f),
+            Self::NotUtf8(refusal) => refusal.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for Unreadable {}
+
+/// `utf8_decoded` decodes `bytes` as UTF-8 and keeps a leading byte order mark as U+FEFF; `path` names
+/// the source in the refusal.
+pub fn utf8_decoded(path: &Path, bytes: Vec<u8>) -> Result<String, NotUtf8> {
+    String::from_utf8(bytes).map_err(|error| NotUtf8 {
+        path: path.to_path_buf(),
+        error: error.utf8_error(),
+    })
+}
+
+/// `source_decoded` writes each `\r\n` of the text [`utf8_decoded`] gives as `\n`, as rustc reads a
+/// source, and keeps a lone `\r`.
+pub fn source_decoded(path: &Path, bytes: Vec<u8>) -> Result<String, NotUtf8> {
+    utf8_decoded(path, bytes).map(crlf_as_lf)
+}
+
+fn crlf_as_lf(text: String) -> String {
+    if text.contains("\r\n") {
+        text.replace("\r\n", "\n")
+    } else {
+        text
+    }
+}
+
+/// `utf8_text` reads the file at `path` whole, following links, and decodes its bytes with
+/// [`utf8_decoded`]. The open and both refusals name `path` as the caller spelled it, so `a.rs/` names
+/// no file and the empty path fails with `ENOENT`. The read of a FIFO waits for a writer.
+///
+/// # Errors
+///
+/// `utf8_text` returns [`Unreadable::Io`] for a failed open or read and [`Unreadable::NotUtf8`] for
+/// invalid UTF-8.
+pub fn utf8_text(path: &Path) -> Result<String, Unreadable> {
+    let bytes = fs::read(path).map_err(|error| Unreadable::Io(PathError::new(path, error)))?;
+    utf8_decoded(path, bytes).map_err(Unreadable::NotUtf8)
+}
+
+/// `source_text` is the text of [`utf8_text`] with each `\r\n` read as `\n` and a lone `\r` kept.
+///
+/// # Errors
+///
+/// `source_text` returns [`Unreadable::Io`] for a failed open or read and [`Unreadable::NotUtf8`] for
+/// invalid UTF-8.
+pub fn source_text(path: &Path) -> Result<String, Unreadable> {
+    utf8_text(path).map(crlf_as_lf)
 }
 
 fn next_token(text: &str, start: usize) -> Option<(Token, usize, usize)> {

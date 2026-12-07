@@ -1,5 +1,12 @@
+use std::path::Path;
+
 use crate::classes::{is_digit, is_word};
-use crate::rust_text::{FUNCTION, IGNORE, Lexeme, blank, code, lexemes};
+use crate::install_digest::tests::{Recorded, rows};
+use crate::rust_text::{
+    FUNCTION, IGNORE, Lexeme, UnclosedComment, Unreadable, blank, code, code_text, lexemes,
+    masked_literals, source_decoded, source_text, utf8_decoded, utf8_text,
+};
+use crate::text::Text;
 
 use Lexeme::{Char, Comment, String, Unclosed};
 
@@ -216,4 +223,237 @@ fn word_and_digit_classes_are_unicode() {
             && !is_digit('\u{2460}')
             && !is_digit('\u{b2}')
     );
+}
+
+#[test]
+fn code_text_blanks_comments_and_refuses_an_unclosed_one_as_the_script_does() {
+    let ends = |found: &Result<std::string::String, UnclosedComment>, recorded: &Recorded| match (
+        recorded, found,
+    ) {
+        (Recorded::Text(value), Ok(text)) => text == value,
+        (Recorded::Raises { class, words, .. }, Err(refusal)) => {
+            class == "Refusal" && refusal.to_string() == *words
+        }
+        _ => false,
+    };
+    let rows = rows("code_text");
+    for row in &rows {
+        let path = row.path("path");
+        let found = code_text(row.text("text"), &path);
+        assert!(
+            ends(&found, &row.expected()),
+            "{}: {found:?} against {:?}",
+            row.name(),
+            row.expected()
+        );
+        assert_eq!(
+            ends(&found, &row.script()),
+            row.differs().is_none(),
+            "{}",
+            row.name()
+        );
+        if let Err(refusal) = &found {
+            assert_eq!(refusal.path(), path, "{}", row.name());
+        }
+    }
+}
+
+/// Where the lexers read a letter assigned after Unicode 13.0 otherwise, the row carries the
+/// function's value and the case asserts that it differs from the script's.
+#[test]
+fn masked_literals_blanks_each_lexeme_behind_its_first_character_as_the_script_does() {
+    let rows = rows("masked_literals");
+    for row in &rows {
+        let found = masked_literals(row.text("text"));
+        let (Recorded::Text(expected), Recorded::Text(script)) = (row.expected(), row.script())
+        else {
+            panic!("{}: the masking returns a text", row.name());
+        };
+        assert_eq!(found, expected, "{}", row.name());
+        assert_eq!(found == script, row.differs().is_none(), "{}", row.name());
+    }
+}
+
+/// `reads_as_the_script_reads` passes over the rows `needs_permissions` names where the real user is
+/// root. It checks `read` on each other row of `function` against the script's result, and `decode` on
+/// the bytes of each row that reads as a text. A refusal of bytes outside UTF-8 agrees through
+/// `is not UTF-8: `, and an error of the operating system carries the script's errno and names the
+/// path the script names, which drops the empty and `.` components of the caller's spelling.
+fn reads_as_the_script_reads(
+    function: &str,
+    read: fn(&Path) -> Result<std::string::String, Unreadable>,
+    decode: fn(&Path, Vec<u8>) -> Result<std::string::String, crate::rust_text::NotUtf8>,
+) {
+    let rows = rows(function);
+    for row in rows.iter().filter(|row| !row.skipped_as_root()) {
+        let tree = row.build();
+        let spelled = row.path("path");
+        let path = if spelled.as_os_str().is_empty() {
+            spelled
+        } else {
+            tree.root().join(spelled)
+        };
+        let opened = path.clone();
+        let root = Text::from_os(tree.root().as_os_str()).to_string();
+        let shown = |words: std::string::String| words.replace(&root, "<root>");
+        let found = read(&path);
+        if let Err(refusal) = &found {
+            let named = match refusal {
+                Unreadable::Io(_) => &opened,
+                Unreadable::NotUtf8(_) => &path,
+            };
+            assert_eq!(refusal.path(), named, "{}", row.name());
+        }
+        let displayed = found.as_ref().err().map(ToString::to_string);
+        match (row.expected(), found) {
+            (Recorded::Text(value), Ok(text)) => {
+                assert_eq!(text, value, "{}", row.name());
+                let bytes = std::fs::read(&opened).expect("the file reads");
+                assert_eq!(decode(&path, bytes).ok(), Some(value), "{}", row.name());
+            }
+            (Recorded::Raises { class, words, .. }, Err(Unreadable::NotUtf8(refusal)))
+                if class == "Refusal" =>
+            {
+                let (head, words) = words
+                    .split_once(" is not UTF-8: ")
+                    .expect("the script's sentence");
+                let found = shown(displayed.expect("a refusal displays"));
+                assert!(
+                    found.starts_with(&format!("{head} is not UTF-8: ")),
+                    "{}: {found}",
+                    row.name()
+                );
+                let position: std::string::String = words
+                    .split_once("in position ")
+                    .expect("the script names the position")
+                    .1
+                    .chars()
+                    .take_while(char::is_ascii_digit)
+                    .collect();
+                assert_eq!(
+                    refusal.error().valid_up_to().to_string(),
+                    position,
+                    "{}",
+                    row.name()
+                );
+            }
+            (
+                Recorded::Raises {
+                    errno: Some(errno),
+                    words,
+                    ..
+                },
+                Err(Unreadable::Io(error)),
+            ) => {
+                assert_eq!(
+                    error.error().raw_os_error(),
+                    Some(errno),
+                    "{}: {error}",
+                    row.name()
+                );
+                let spelled = Text::from_os(opened.as_os_str());
+                assert!(
+                    displayed.is_some_and(|shown| shown.starts_with(&format!("{spelled}: "))),
+                    "{}",
+                    row.name()
+                );
+                let shown_path = shown(Text::from_os(opened.as_os_str()).to_string());
+                assert!(
+                    words.ends_with(&format!(": '{shown_path}'")),
+                    "{}: {words}",
+                    row.name()
+                );
+            }
+            (script, found) => panic!("{}: {script:?} against {found:?}", row.name()),
+        }
+    }
+}
+
+#[test]
+fn utf8_text_reads_a_file_whole_and_refuses_bytes_outside_utf8_as_the_script_does() {
+    reads_as_the_script_reads("utf8_text", utf8_text, utf8_decoded);
+}
+
+#[test]
+fn source_text_reads_each_crlf_as_lf_and_keeps_a_lone_cr_as_the_script_does() {
+    reads_as_the_script_reads("source_text", source_text, source_decoded);
+}
+
+#[test]
+fn an_unclosed_comment_names_a_path_outside_utf8_as_backslashreplace_writes_it() {
+    use std::os::unix::ffi::OsStrExt;
+    let path = Path::new(std::ffi::OsStr::from_bytes(b"src/\xff.rs"));
+    let refusal = code_text("/* open\n", path).expect_err("the comment never closes");
+    assert_eq!(refusal.path(), path);
+    assert_eq!(
+        refusal.to_string(),
+        "src/\\udcff.rs:1 opens a block comment that never closes"
+    );
+}
+
+fn spaced(text: &str, spans: &[(Lexeme, usize, usize)], skip: usize) -> std::string::String {
+    text.char_indices()
+        .map(|(at, c)| {
+            let inside = spans
+                .iter()
+                .any(|&(_, start, end)| start + skip <= at && at < end);
+            if inside && c != '\n' { ' ' } else { c }
+        })
+        .collect()
+}
+
+#[test]
+fn generated_texts_blank_inside_their_lexemes_alone() {
+    const PARTS: [char; 16] = [
+        '/',
+        '*',
+        '"',
+        '\'',
+        'r',
+        '#',
+        'b',
+        'c',
+        '\n',
+        '\r',
+        '\\',
+        ' ',
+        'x',
+        '\u{e9}',
+        '\u{870}',
+        '\u{1f600}',
+    ];
+    let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut next = |bound: usize| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        usize::try_from(state >> 33).expect("31 bits fit") % bound
+    };
+    for _ in 0..4000 {
+        let length = next(40);
+        let text: std::string::String = (0..length).map(|_| PARTS[next(PARTS.len())]).collect();
+        let spans = lexemes(&text);
+        assert_eq!(masked_literals(&text), spaced(&text, &spans, 1), "{text:?}");
+        let comments: Vec<_> = spans
+            .iter()
+            .copied()
+            .filter(|&(kind, _, _)| kind == Comment)
+            .collect();
+        match code_text(&text, Path::new("g.rs")) {
+            Ok(view) => {
+                assert!(
+                    spans.iter().all(|&(kind, _, _)| kind != Unclosed),
+                    "{text:?}"
+                );
+                assert_eq!(view, spaced(&text, &comments, 0), "{text:?}");
+            }
+            Err(refusal) => {
+                let opened = spans
+                    .iter()
+                    .find(|&&(kind, _, _)| kind == Unclosed)
+                    .map(|&(_, start, _)| text[..start].matches('\n').count() + 1);
+                assert_eq!(Some(refusal.line()), opened, "{text:?}");
+            }
+        }
+    }
 }
