@@ -992,3 +992,105 @@ fn the_child_starts_with_sigxfsz_at_its_default_under_a_caller_that_ignores_it()
         "the supervised child holds SIGXFSZ at its default"
     );
 }
+
+fn timed_in(
+    scratch: &Scratch,
+    interrupt: &Interrupt,
+    argv: &[OsString],
+    limit: Option<Duration>,
+    held: &mut dyn FnMut(&Child),
+) -> Result<super::Timed, Stop> {
+    super::timed(
+        interrupt,
+        argv,
+        &scratch.0.join("out"),
+        &scratch.0.join("err"),
+        Some(&scratch.0),
+        &environ(scratch),
+        limit,
+        held,
+    )
+}
+
+/// The 600-second sleep keeps the leader running past the 200-ms limit. On expiry, `timed` terminates
+/// and reaps the leader before returning.
+#[test]
+fn a_timed_wait_that_reaches_its_limit_expires_and_stops_the_group() {
+    let scratch = Scratch::new("test-run-expiry");
+    let mut pinned = None;
+    let begun = Instant::now();
+    let outcome = timed_in(
+        &scratch,
+        &Interrupt::new(),
+        &words(&["/usr/bin/sleep", "600"]),
+        Some(Duration::from_millis(200)),
+        &mut |child| pinned = Some(Pinned::child(child)),
+    );
+    assert!(matches!(outcome, Ok(super::Timed::Expired)), "{outcome:?}");
+    assert!(begun.elapsed() >= Duration::from_millis(200));
+    assert!(begun.elapsed() < LIMIT, "SIGTERM ends the sleep at once");
+    assert!(
+        pinned.expect("the hook ran").reaped(),
+        "timed reaped the leader"
+    );
+}
+
+/// `Duration::MAX` overflows the deadline calculation; `timed` still returns the leader's exit status.
+#[test]
+fn a_leader_that_exits_within_the_limit_gives_its_status() {
+    let scratch = Scratch::new("test-run-within");
+    for limit in [Duration::from_secs(60), Duration::MAX] {
+        let outcome = timed_in(
+            &scratch,
+            &Interrupt::new(),
+            &words(&["/bin/sh", "-c", "/usr/bin/sleep 0.2; exit 7"]),
+            Some(limit),
+            &mut |_| (),
+        );
+        assert!(
+            matches!(outcome, Ok(super::Timed::Within(Supervised::Exited(7)))),
+            "{limit:?}: {outcome:?}"
+        );
+    }
+}
+
+/// The hook waits for the leader to exit before `timed` reads its state, so the read observes the exit
+/// despite the zero limit.
+#[test]
+fn a_leader_the_last_read_finds_ended_is_an_exit_past_the_limit() {
+    let scratch = Scratch::new("test-run-ended");
+    let outcome = timed_in(
+        &scratch,
+        &Interrupt::new(),
+        &words(&["/bin/sh", "-c", "exit 5"]),
+        Some(Duration::ZERO),
+        &mut |child| assert!(ends(&Pinned::child(child)), "the leader exits"),
+    );
+    assert!(
+        matches!(outcome, Ok(super::Timed::Within(Supervised::Exited(5)))),
+        "{outcome:?}"
+    );
+}
+
+#[test]
+fn a_signal_recorded_by_the_limit_refuses_ahead_of_expiry() {
+    let scratch = Scratch::new("test-run-signal-limit");
+    for recorded in [true, false] {
+        let interrupt = Interrupt::new();
+        if recorded {
+            interrupt.record(libc::SIGTERM);
+        }
+        let outcome = timed_in(
+            &scratch,
+            &interrupt,
+            &words(&["/usr/bin/sleep", "600"]),
+            Some(Duration::ZERO),
+            &mut |_| (),
+        );
+        if recorded {
+            assert_eq!(outcome.err(), Some(Stop::interrupted(libc::SIGTERM)));
+        } else {
+            assert!(matches!(outcome, Ok(super::Timed::Expired)), "{outcome:?}");
+        }
+    }
+}

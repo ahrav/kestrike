@@ -16,19 +16,25 @@
 //! The caller trusts the artifacts directory, the Cargo program and every directory a step names; the
 //! module creates and writes entries there with the caller's authority.
 
+mod attempt;
 mod build;
 mod metadata;
 mod run;
+mod select;
 mod supervise;
 
 use std::fmt;
 
+pub use self::attempt::attempt;
 pub use self::build::build;
 pub use self::metadata::{Package, metadata};
 pub use self::run::{Host, Request, Run, probe};
+pub use self::select::select;
 pub(crate) use self::supervise::start_leader;
 pub use self::supervise::{Supervised, supervise};
-pub use crate::red_green::runner::{BUILD_FAILURE, INTERRUPTED, REJECTED};
+pub use crate::red_green::runner::{
+    BUILD_FAILURE, CRASH, INTERRUPTED, REJECTED, REPRODUCED, WATCHDOG,
+};
 use crate::text::{Text, text};
 
 #[derive(Clone, Debug, PartialEq, Eq)]

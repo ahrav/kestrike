@@ -1,0 +1,273 @@
+use std::ffi::OsString;
+use std::path::Path;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use super::run::{Run, decoded, read, within};
+use super::select::package_root;
+use super::{CRASH, REPRODUCED, Stop, WATCHDOG};
+use crate::json::{Integer, Object, Value};
+use crate::python;
+use crate::selector::{self, parse_summaries};
+use crate::text::{Text, text};
+
+pub fn attempt(
+    run: &mut Run<'_>,
+    executable: &Path,
+    number: usize,
+    ignored: bool,
+    watchdog: f64,
+) -> Result<(), Stop> {
+    let step = format!("attempt-{number}");
+    if !(watchdog.is_finite() && watchdog > 0.0) {
+        return Err(Stop::Fault(text!(
+            step,
+            ": the watchdog ",
+            python::repr_float(watchdog),
+            " is no positive finite number of seconds"
+        )));
+    }
+    let root = package_root(run, &step)?;
+    let test = run.request().test.clone();
+    let id = test
+        .to_os()
+        .ok_or_else(|| Stop::Fault(text!(step, ": the test ID holds a surrogate")))?;
+    let mut argv: Vec<OsString> = vec![
+        executable.as_os_str().to_owned(),
+        "--exact".into(),
+        id,
+        "--test-threads=1".into(),
+    ];
+    if ignored {
+        argv.push("--ignored".into());
+    }
+    let started = now();
+    let mut entry = Object::new();
+    entry.insert("attempt", Value::Integer(Integer::from(number)));
+    let words = argv.iter().map(|word| Value::String(Text::from_os(word)));
+    entry.insert("command", Value::Array(words.collect()));
+    entry.insert("started", Value::Float(started));
+    let index = joined(run, &step, entry)?;
+    let limit = Duration::try_from_secs_f64(watchdog).ok();
+    let ran = within(run, &step, &argv, &root, limit);
+    let seconds = || elapsed(started, now());
+    let (status, out) = match ran {
+        Ok((Some(status), out)) => (status, out),
+        Ok((None, _)) => {
+            update(
+                run,
+                index,
+                [("seconds", seconds()), ("status", string("watchdog"))],
+            );
+            return Err(Stop::refused(
+                WATCHDOG,
+                text!(
+                    "attempt ",
+                    number,
+                    " exceeded the ",
+                    python::repr_float(watchdog),
+                    " s watchdog"
+                ),
+            ));
+        }
+        Err(refusal @ Stop::Refused { .. }) => {
+            update(
+                run,
+                index,
+                [("seconds", seconds()), ("status", string("interrupted"))],
+            );
+            return Err(refusal);
+        }
+        Err(fault) => return Err(fault),
+    };
+    update(
+        run,
+        index,
+        [
+            ("seconds", seconds()),
+            ("exit", Value::Integer(integer(status))),
+        ],
+    );
+    let lines = decoded(&read(&step, &out)?).splitlines();
+    let opening = Text::from("test result:");
+    let summary: Vec<&Text> = lines
+        .iter()
+        .filter(|line| line.starts_with(&opening))
+        .collect();
+    let listed = texts(summary.iter().copied());
+    update(run, index, [("summary", listed.clone())]);
+    if status < 0 {
+        return Err(crash(text!(
+            "attempt ",
+            number,
+            " died from signal ",
+            status.unsigned_abs().to_string()
+        )));
+    }
+    if let [only] = summary.as_slice()
+        && failed(only)
+        && status != 0
+    {
+        return Err(Stop::refused(
+            REPRODUCED,
+            text!("reproduced on attempt ", number),
+        ));
+    }
+    if status != 0 {
+        return Err(crash(text!(
+            "attempt ",
+            number,
+            " exited ",
+            status,
+            " without a failed-test summary"
+        )));
+    }
+    if !matches!(summary.as_slice(), [only] if passed(only)) {
+        return Err(crash(text!(
+            "attempt ",
+            number,
+            " ended without exactly one passing test: ",
+            python::repr(&listed)
+        )));
+    }
+    let parsed = match parse_summaries(&Text::join("\n", &lines)) {
+        Ok(parsed) => parsed,
+        Err(selector::Error::Refused(refusal)) => {
+            return Err(crash(text!(
+                "attempt ",
+                number,
+                " output does not parse: ",
+                refusal.reason()
+            )));
+        }
+        Err(selector::Error::Fault(sentence)) => {
+            return Err(Stop::Fault(text!(step, ": ", sentence)));
+        }
+    };
+    let names = |of: fn(&selector::Summary) -> &[String]| -> Vec<Text> {
+        parsed
+            .iter()
+            .flat_map(|(_, counts)| of(counts).iter().map(|name| Text::from(name.as_str())))
+            .collect()
+    };
+    let ok = names(selector::Summary::ok);
+    let failures = names(selector::Summary::failed_names);
+    let skipped = names(selector::Summary::ignored_names);
+    let mut outcomes = Object::new();
+    outcomes.insert("ok", texts(&ok));
+    outcomes.insert("FAILED", texts(&failures));
+    outcomes.insert("ignored_names", texts(&skipped));
+    update(run, index, [("outcomes", Value::Object(outcomes))]);
+    if ok != [test.clone()] || !failures.is_empty() || !skipped.is_empty() {
+        return Err(crash(text!(
+            "attempt ",
+            number,
+            " passed ",
+            python::repr(&texts(&ok)),
+            ", failed ",
+            python::repr(&texts(&failures)),
+            " and ignored ",
+            python::repr(&texts(&skipped)),
+            ", not exactly ",
+            test.repr(),
+            " once"
+        )));
+    }
+    Ok(())
+}
+
+fn crash(reason: Text) -> Stop {
+    Stop::refused(CRASH, reason)
+}
+
+fn string(text: &str) -> Value {
+    Value::String(Text::from(text))
+}
+
+fn texts<'a>(items: impl IntoIterator<Item = &'a Text>) -> Value {
+    Value::Array(items.into_iter().cloned().map(Value::String).collect())
+}
+
+fn integer(value: i32) -> Integer {
+    Integer::from_digits(value < 0, &value.unsigned_abs().to_string())
+        .expect("the digits of an i32 form an integer")
+}
+
+fn now() -> f64 {
+    match SystemTime::now().duration_since(UNIX_EPOCH) {
+        Ok(since) => since.as_secs_f64(),
+        Err(before) => -before.duration().as_secs_f64(),
+    }
+}
+
+fn elapsed(started: f64, ended: f64) -> Value {
+    python::round(&Value::Float(ended - started), 3).expect("a float rounds to a float")
+}
+
+/// `joined` appends `entry` to the record's `attempts` and returns its index there.
+fn joined(run: &mut Run<'_>, step: &str, entry: Object) -> Result<usize, Stop> {
+    match run.record_mut().get_mut("attempts") {
+        Some(Value::Array(attempts)) => {
+            attempts.push(Value::Object(entry));
+            Ok(attempts.len() - 1)
+        }
+        _ => Err(Stop::Fault(text!(
+            step,
+            ": the record's attempts are no list"
+        ))),
+    }
+}
+
+/// `update` sets `members` on the entry that [`joined`] placed at `index`. `attempt` holds the run
+/// mutably from that call to this one, so the entry stands at `index`.
+fn update<const N: usize>(run: &mut Run<'_>, index: usize, members: [(&str, Value); N]) {
+    let Some(Value::Array(attempts)) = run.record_mut().get_mut("attempts") else {
+        unreachable!("the record's attempts stay a list within one attempt");
+    };
+    let Some(Value::Object(entry)) = attempts.get_mut(index) else {
+        unreachable!("the entry stays at its index within one attempt");
+    };
+    for (key, value) in members {
+        entry.insert(key, value);
+    }
+}
+
+/// `passed` returns `true` when `line` starts with `test result: ok. 1 passed; 0 failed; 0 ignored;
+/// <d> measured; <d> filtered out;`, where each `<d>` denotes one or more decimal digits.
+fn passed(line: &Text) -> bool {
+    line.to_str()
+        .and_then(|line| line.strip_prefix("test result: ok. 1 passed; 0 failed; 0 ignored; "))
+        .and_then(|rest| digits_then(rest, " measured; "))
+        .and_then(|rest| digits_then(rest, " filtered out;"))
+        .is_some()
+}
+
+/// `failed` returns `true` when `line` starts with `test result: FAILED. <d> passed; <n> failed;`,
+/// where `<d>` denotes one or more decimal digits and `<n>` such a run whose first digit is an ASCII
+/// digit from 1 to 9.
+fn failed(line: &Text) -> bool {
+    line.to_str()
+        .and_then(|line| line.strip_prefix("test result: FAILED. "))
+        .and_then(|rest| digits_then(rest, " passed; "))
+        .filter(|rest| rest.starts_with(|first: char| ('1'..='9').contains(&first)))
+        .and_then(|rest| digits_then(rest, " failed;"))
+        .is_some()
+}
+
+/// `digits_then` strips one or more leading decimal digits and then `literal` from `text`. Each
+/// literal opens with a space, which is no digit, so the longest run of digits is the only one that
+/// `literal` can follow.
+fn digits_then<'a>(text: &'a str, literal: &str) -> Option<&'a str> {
+    let rest = text.trim_start_matches(is_digit);
+    (rest.len() < text.len())
+        .then_some(rest)
+        .and_then(|rest| rest.strip_prefix(literal))
+}
+
+/// `is_digit` holds for a decimal digit of Unicode 13.0, as `\d` reads a `str` in Python 3.9.
+fn is_digit(c: char) -> bool {
+    python::digit_value(c).is_some() && !python::is_later_digit(u32::from(c))
+}
+
+#[cfg(test)]
+#[path = "attempt_tests.rs"]
+mod tests;
