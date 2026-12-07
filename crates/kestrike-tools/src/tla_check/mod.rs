@@ -1,4 +1,4 @@
-//! TLC case records, configuration generation, module definitions and log readers share one
+//! TLC case records, configuration generation, module definitions, mutation kill bases and log readers share one
 //! failure type, [`Error`]. The family modules
 //! `lifecycle`, `identity`, `recovery` and `device` are private, so callers access each family's cases
 //! only through [`cases`].
@@ -9,6 +9,7 @@ mod definitions;
 mod device;
 mod error;
 mod identity;
+mod kill;
 mod lifecycle;
 mod log;
 mod recovery;
@@ -28,6 +29,7 @@ pub use definitions::{
     Definition, Definitions, definitions, identifiers, names, reached, safety, unquoted,
 };
 pub use error::Error;
+pub use kill::{kill_basis, module_lines, read_definitions};
 pub use log::{
     Location, Section, ends_with, listed, outcomes, parsed, state_counts, steps, takes_step,
     uncovered,
