@@ -634,7 +634,8 @@ enum Outcome {
 /// `replay` holds the entry's streams and exit to the recorded ones outside the row's stated difference,
 /// its standard error to the row's `line` where it records one, and the evidence it leaves to the
 /// recorded `after`, unless `differs` is `"v"` and `entry.after` exists; then `replay` uses
-/// `entry.after`.
+/// `entry.after`. A row of letter `"v"` holds where the entry gives the row's `entry` and that differs
+/// from the script's outcome in its exit, a stream or the evidence left.
 fn replay(row: &Object, parent: Option<&Path>) -> Outcome {
     let name = utf8(at(row, "name"));
     let Some(Run {
@@ -692,7 +693,7 @@ fn replay(row: &Object, parent: Option<&Path>) -> Outcome {
                 stated_after = after;
             }
             let stated = ended(stated, &places);
-            entry == stated && entry != recorded
+            entry == stated && (entry != recorded || stated_after != at(row, "after"))
         }
         Some(other) => panic!("a stated difference of letter {other}"),
     };
@@ -765,13 +766,13 @@ fn the_entry_holds_every_composed_row() {
 
 /// `CENSUS` gives the expected row count for each `differs` value; `-` counts rows that omit `differs`.
 const CENSUS: [(&str, usize); 7] = [
-    ("-", 61),
+    ("-", 80),
     ("o", 1),
     ("p", 4),
-    ("t", 5),
+    ("t", 6),
     ("u", 7),
-    ("v", 7),
-    ("w", 8),
+    ("v", 12),
+    ("w", 11),
 ];
 
 #[test]
