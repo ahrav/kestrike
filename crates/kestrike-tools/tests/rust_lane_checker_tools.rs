@@ -2,8 +2,8 @@
 //! verifies the `herd7` on `PATH`, and the TLC install, which fetches the JDK and the TLA+ tools
 //! jar into a cache entry named by their declared digests. Each case starts the lane through a
 //! [`Lane`] and reads what the lane and its stand-ins leave in that `Lane`'s scratch directory;
-//! the `Lane` lives to the case's last assertion, so its drop ends any process a failing lane
-//! leaves under its marker.
+//! the `Lane` lives to the case's last assertion, so its drop runs behind every read and sends
+//! `SIGKILL` to each process its scans find carrying its marker.
 
 #![cfg(target_os = "linux")]
 
@@ -18,6 +18,7 @@ use kestrike_tools::json::{self, Object, Text, Value};
 use kestrike_tools::python::hexdigest;
 use kestrike_tools::shell;
 
+use crate::fis_support::absent;
 use crate::pre_push_checks::push::{Run, directory, top, which};
 use crate::restart::executable;
 use crate::rust_lane::Lane;
@@ -36,20 +37,11 @@ const WRONG: [(&str, i32); 6] = [
     ("7.58, Rev: broken", 1),
 ];
 
-/// `absent` holds where no entry stands at `path`; a dangling link is an entry.
+/// `kind` reads a link at `path` as a link.
 ///
 /// # Panics
 ///
-/// `absent` panics where the lookup fails for a reason other than a missing entry.
-fn absent(path: &Path) -> bool {
-    match fs::symlink_metadata(path) {
-        Ok(_) => false,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => true,
-        Err(error) => panic!("{}: {error}", path.display()),
-    }
-}
-
-/// `kind` reads a link at `path` as a link.
+/// `kind` panics where no entry stands at `path` or its metadata cannot be read.
 fn kind(path: &Path) -> FileType {
     fs::symlink_metadata(path)
         .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
@@ -69,8 +61,8 @@ fn shown(lane: &Lane, step: &Run) -> String {
 
 /// # Panics
 ///
-/// `created` panics where an entry already stands at `path`, a link included, so `text` lands in
-/// a file `created` made.
+/// `created` panics where an entry already stands at `path`, a link included, or where the write
+/// fails, so `text` lands in a file `created` made.
 fn created(path: &Path, text: &str) {
     File::create_new(path)
         .and_then(|mut file| file.write_all(text.as_bytes()))
@@ -144,6 +136,8 @@ fn checker_bin(lane: &Lane, version: Option<&str>, code: i32) -> PathBuf {
     stub
 }
 
+/// `stale` replaces an existing `failure.txt` with the sentinel `stale`, distinct from every
+/// expected reason, so an expected reason found behind the next start comes from that start.
 fn stale(lane: &Lane) {
     let failure = lane.path("evidence/failure.txt");
     if !absent(&failure) {
@@ -237,7 +231,21 @@ const DECLARATION: &str = "verification/tlc/expected.json";
 
 const TOKEN: &str = "lane-token";
 
-const TAR: &str = "#!/usr/bin/env bash\nprintf '%s\\n' \"$@\" >> \"$STUB_UNPACKS\"\nexit 0\n";
+/// `TAR` writes each start's argument count ahead of its arguments, one a line, so two starts
+/// remain distinguishable from one. `TAR` returns the write's exit status.
+const TAR: &str = "#!/usr/bin/env bash\nprintf '%s\\n' \"$#\" \"$@\" >> \"$STUB_UNPACKS\"\n";
+
+/// The TLC lane's `HOME`, named from `root`, where the lane starts. Its bytes are the same in
+/// every scratch directory, so the lane receives the same relative path in each.
+const HOME: &str = "../home";
+
+/// `unpack` returns the expected [`TAR`] record for extracting the JDK archive from `entry`'s
+/// staging directory, each path named from `root` through [`HOME`].
+fn unpack(entry: &Path) -> String {
+    let name = entry.file_name().expect("the entry has a name");
+    let staging = format!("{HOME}/.cache/kestrike-tlc/{}.partial", name.display());
+    format!("5\n-xzf\n{staging}/jdk.tar.gz\n-C\n{staging}/jdk\n--strip-components=1\n")
+}
 
 /// `CURL` records each start in `$STUB_FETCHES/<n>`, `n` the first number whose exclusive `mkdir`
 /// succeeds: `argv` holds the arguments one a line, and `header.<k>` the bytes of the `k`th file an
@@ -295,17 +303,6 @@ fn tool_of<'a>(declared: &'a mut Object, tool: &str) -> &'a mut Object {
     }
 }
 
-fn text_of(declared: &Object, tool: &str, key: &str) -> String {
-    let text = match declared.get(tool) {
-        Some(Value::Object(object)) => object.get(key),
-        _ => None,
-    };
-    match text {
-        Some(Value::String(text)) => text.to_str().expect("the text is UTF-8").to_owned(),
-        _ => panic!("the declaration's {tool}.{key} is a string"),
-    }
-}
-
 fn read(path: &Path) -> String {
     fs::read_to_string(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 }
@@ -324,7 +321,13 @@ fn listed(directory: &Path) -> Vec<String> {
 
 /// `fetches` reads the records `1` to `n` of `directory`, `n` its entry count, each with `argv`
 /// and `header.1` to `header.m`, `m` one less than the record's entry count, so a gap or an entry
-/// of another name fails a read. `fetches` returns an empty vector where `directory` is absent.
+/// of another name fails a read, and the count of `header.<k>` must equal the count of arguments
+/// in `argv` that start with `@`. `fetches` returns an empty vector if `directory` is absent.
+///
+/// # Panics
+///
+/// `fetches` panics where a record lacks `argv` or a `header.<k>`, where a nonempty `argv` lacks
+/// its last line feed, and where the two counts differ.
 fn fetches(directory: &Path) -> Vec<Fetch> {
     if absent(directory) {
         return Vec::new();
@@ -340,9 +343,11 @@ fn fetches(directory: &Path) -> Vec<Fetch> {
                     Vec::new()
                 }
             };
-            let headers = (1..listed(&record).len())
+            let headers: Vec<String> = (1..listed(&record).len())
                 .map(|k| read(&record.join(format!("header.{k}"))))
                 .collect();
+            let named = argv.iter().filter(|arg| arg.starts_with('@')).count();
+            assert_eq!(headers.len(), named, "{}: {argv:?}", record.display());
             Fetch { argv, headers }
         })
         .collect()
@@ -351,13 +356,14 @@ fn fetches(directory: &Path) -> Vec<Fetch> {
 /// `tlc_install` makes `root` in `lane`'s scratch directory with a copy of the lane script and of
 /// the committed declaration, and sets each `sha256` there to the digest of [`CURL`]'s output for
 /// that tool; [`JavaDigest::Cut`] truncates `java.sha256` to 63 digits. It runs
-/// `bash scripts/rust-lane.sh tlctools` in `root` with `HOME=../home`, a value with the same bytes
-/// in every scratch directory.
+/// `bash scripts/rust-lane.sh tlctools` in `root` with `HOME` set to [`HOME`].
 ///
 /// # Panics
 ///
-/// `tlc_install` panics if `root` already exists, if the declaration lacks `java` or `jar` objects
-/// with UTF-8 string `url` fields, and where [`Lane::run`] panics.
+/// `tlc_install` panics if `root` already exists, if the checkout's lane script or declaration
+/// cannot be copied, read or parsed, if the declaration lacks `java` or `jar` objects with UTF-8
+/// string `url` fields, if a file under `root` or the stand-ins cannot be written, and where
+/// [`Lane::run`] or [`fetches`] panics, or where the record of [`TAR`] cannot be read.
 fn tlc_install(lane: &Lane, java: JavaDigest, token: Option<&str>) -> Install {
     let root = lane.path("root");
     DirBuilder::new()
@@ -381,8 +387,13 @@ fn tlc_install(lane: &Lane, java: JavaDigest, token: Option<&str>) -> Install {
             digest.truncate(63);
         }
         prefixes.push(digest[..16].to_owned());
-        tool_of(object, tool).insert("sha256", Value::String(digest.into()));
-        urls.insert(name.to_owned(), text_of(object, tool, "url"));
+        let declared_tool = tool_of(object, tool);
+        declared_tool.insert("sha256", Value::String(digest.into()));
+        let url = match declared_tool.get("url") {
+            Some(Value::String(text)) => text.to_str().expect("the url is UTF-8").to_owned(),
+            _ => panic!("the declaration's {tool}.url is a string"),
+        };
+        urls.insert(name.to_owned(), url);
     }
     let entry = lane
         .path("home/.cache/kestrike-tlc")
@@ -392,7 +403,7 @@ fn tlc_install(lane: &Lane, java: JavaDigest, token: Option<&str>) -> Install {
     executable(&lane.bin().join("tar"), TAR);
     let mut command = lane.lane(&root, Path::new(SCRIPT), &["tlctools"]);
     command
-        .env("HOME", "../home")
+        .env("HOME", HOME)
         .env("STUB_FETCHES", lane.path("fetches"))
         .env("STUB_UNPACKS", lane.path("unpacks"));
     match token {
@@ -422,14 +433,12 @@ fn a_tlc_install_matching_its_declared_digests_is_cached() {
         ..
     } = tlc_install(&lane, JavaDigest::Whole, Some(TOKEN));
     assert_eq!(step.code, Some(0), "{}", shown(&lane, &step));
+    assert!(kind(&entry).is_dir());
+    assert!(kind(&entry.join("tla2tools.jar")).is_file());
     assert_eq!(read(&entry.join("tla2tools.jar")), "tla2tools.jar\n");
     assert_eq!(listed(&entry), ["jdk", "tla2tools.jar"]);
     assert!(kind(&entry.join("jdk")).is_dir());
-    assert!(kind(&entry.join("tla2tools.jar")).is_file());
-    let name = entry.file_name().expect("the entry has a name");
-    let staging = format!("../home/.cache/kestrike-tlc/{}.partial", name.display());
-    let unpack = format!("-xzf\n{staging}/jdk.tar.gz\n-C\n{staging}/jdk\n--strip-components=1\n");
-    assert_eq!(unpacks.as_deref(), Some(unpack.as_str()));
+    assert_eq!(unpacks, Some(unpack(&entry)));
 }
 
 /// The control arm passes `Authorization: Bearer {TOKEN}` to [`CURL`] as the argument after `-H`,
@@ -461,11 +470,24 @@ fn the_tlc_jar_fetch_reads_its_token_from_a_header_file_and_the_jdk_fetch_sends_
         assert!(!argv.contains(TOKEN), "{argv}");
     }
     for (name, call) in &by_output {
-        assert!(call.argv.contains(&urls[name]), "{name}: {:?}", call.argv);
+        let argv = &call.argv;
+        assert_eq!(
+            argv.iter().filter(|arg| *arg == "-o").count(),
+            1,
+            "{name}: {argv:?}"
+        );
+        assert!(argv.len() >= 3, "{name}: {argv:?}");
+        assert_eq!(argv[argv.len() - 3], "-o", "{name}: {argv:?}");
+        assert_eq!(argv[argv.len() - 1], urls[name], "{name}: {argv:?}");
         let mut previous = None;
-        for arg in &call.argv {
+        for arg in argv {
+            assert!(arg == "-H" || !arg.starts_with("-H"), "{name}: {argv:?}");
+            assert!(!arg.starts_with("--header="), "{name}: {argv:?}");
             if arg.starts_with('@') {
-                assert_eq!(previous, Some("-H"), "{name}: {:?}", call.argv);
+                assert!(
+                    matches!(previous, Some("-H" | "--header")),
+                    "{name}: {argv:?}"
+                );
             }
             previous = Some(arg.as_str());
         }
@@ -473,14 +495,17 @@ fn the_tlc_jar_fetch_reads_its_token_from_a_header_file_and_the_jdk_fetch_sends_
 
     let mut command = lane.command(lane.bin().join("curl"));
     let bearer = format!("Authorization: Bearer {TOKEN}");
+    let out = lane.path("control-out");
     command
         .args(["-H", &bearer, "-o"])
-        .arg(lane.path("control-out"))
+        .arg(&out)
         .env("STUB_FETCHES", lane.path("control-fetches"));
     let step = lane.run(command);
     assert_eq!(step.code, Some(0), "{}", shown(&lane, &step));
     let control = fetches(&lane.path("control-fetches"));
     assert_eq!(control.len(), 1);
+    let out = out.to_str().expect("the output path is UTF-8");
+    assert_eq!(control[0].argv, ["-H", bearer.as_str(), "-o", out]);
     let argv = control[0].argv.join(" ");
     assert!(argv.contains(TOKEN), "{argv}");
 }
@@ -531,7 +556,11 @@ fn a_malformed_tlc_digest_refuses_the_install() {
     );
     let mut partial = entry.clone().into_os_string();
     partial.push(".partial");
-    assert!(Path::new(&partial).is_dir(), "{}", shown(&lane, &step));
+    assert!(
+        kind(Path::new(&partial)).is_dir(),
+        "{}",
+        shown(&lane, &step)
+    );
     assert_eq!(calls.len(), 2);
     assert_eq!(unpacks, None);
 
@@ -544,5 +573,5 @@ fn a_malformed_tlc_digest_refuses_the_install() {
     } = tlc_install(&control, JavaDigest::Whole, Some(TOKEN));
     assert_eq!(step.code, Some(0), "{}", shown(&control, &step));
     assert!(kind(&entry).is_dir());
-    assert!(unpacks.is_some());
+    assert_eq!(unpacks, Some(unpack(&entry)));
 }
