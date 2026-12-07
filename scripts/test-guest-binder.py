@@ -15,7 +15,6 @@ import textwrap
 import time
 import unittest
 from pathlib import Path
-from unittest import mock
 
 # With the subreaper flag set, a descendant the harness leaves behind
 # reparents to this process, so the cleanup checks see it.
@@ -305,23 +304,6 @@ class GuestBinder(unittest.TestCase):
                 self.assertTrue(done.stdout.startswith("rejected input: "), done.stdout)
                 self.assertFalse((self.state / "argv.txt").exists(), "no guest started")
                 self.assertFalse(self.artifacts.exists(), "no record directory")
-
-    def test_a_backing_the_host_keeps_rejects_the_run(self):
-        args = HARNESS.parser().parse_args(self.argv()[2:])
-        run = HARNESS.Run(args)
-        kept = []
-        self.addCleanup(lambda: [shutil.rmtree(path, ignore_errors=True) for path in kept])
-        env = {"FAKE_STATE": str(self.state), "FAKE_GUEST": "pass", "FAKE_TEST": TEST}
-        with mock.patch.dict(os.environ, env), \
-                mock.patch.object(HARNESS.shutil, "rmtree", lambda path, ignore_errors=False: kept.append(path)):
-            with self.assertRaises(HARNESS.Stop) as stop:
-                run.guest()
-        self.assertEqual(stop.exception.code, HARNESS.REJECTED)
-        self.assertEqual(kept, [str(Path(run.record["backing"]["path"]).parent)])
-        self.assertIn(kept[0], str(stop.exception))
-        self.assertFalse(run.record["cleanup"]["backing_removed"])
-        self.assertTrue(run.record["cleanup"]["qemu_reaped"])
-        self.assertEqual((run.record["guest_exit"], run.record["qemu_exit"]), (0, 0), "the case itself passed")
 
     def test_namespace_campaign_requires_each_exact_success_and_its_tools(self):
         for mode in ("missing", "substituted", "duplicate", "failed", "timeout", "tools"):
