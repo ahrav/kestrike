@@ -308,7 +308,8 @@ fn wrong_prerequisite_versions_fail_before_fetching_source() {
 
 #[test]
 fn missing_llvm_fails_without_installing_packages() {
-    let making = "#!/bin/sh\ncase \" $* \" in *\" init \"*) for last; do :; done; mkdir -p \"$last\" ;; esac\nexit 1\n";
+    let making =
+        "#!/bin/sh\ncase $1 in init) for last; do :; done; mkdir -p \"$last\" ;; esac\nexit 1\n";
     for (row, llvm) in [("llvm-config-22", true), ("no llvm-config-22", false)] {
         let recipe = Recipe::new();
         recipe.install("git", making);
@@ -336,10 +337,14 @@ fn missing_llvm_fails_without_installing_packages() {
 fn a_stand_in_named_for_a_host_link_is_refused() {
     let recipe = Recipe::new();
     let link = recipe.bin.join("bash");
-    let target = fs::read_link(&link).expect("the link reads");
-    let host = fs::read(&target).expect("the host program reads");
+    let decoy = recipe.base.join("decoy");
+    fs::write(&decoy, "decoy\n").expect("the decoy is written");
+    fs::remove_file(&link).expect("the host link is removed");
+    symlink(&decoy, &link).expect("the link to the decoy is made");
     let written = catch_unwind(AssertUnwindSafe(|| recipe.install("bash", "#!/bin/sh\n")));
-    assert!(written.is_err(), "a stand-in named bash is written");
-    assert_eq!(fs::read_link(&link).expect("the link reads"), target);
-    assert_eq!(fs::read(&target).expect("the host program reads"), host);
+    let refusal = written.expect_err("a stand-in named bash is written");
+    let refusal = refusal.downcast_ref::<String>().map(String::as_str);
+    assert_eq!(refusal, Some("bash is a link to a host program"));
+    assert_eq!(fs::read_link(&link).expect("the link reads"), decoy);
+    assert_eq!(fs::read(&decoy).expect("the decoy reads"), b"decoy\n");
 }
