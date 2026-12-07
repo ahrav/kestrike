@@ -6,12 +6,15 @@ use std::path::Path;
 
 use super::case_tests::{array, fields, object, text};
 use super::{Case, CaseFields, DISPATCH, forms};
-use crate::json::{self, Value};
+use crate::json::{self, Integer, Object, Value};
+use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
 use crate::red_green::tree::blob_id;
 
-pub(super) fn rows(document: &str, blob: &str, member: &str) -> Result<Vec<Value>, String> {
-    let Value::Object(mut doc) = json::parse_unique(document).map_err(|e| e.to_string())? else {
+/// Returns the parsed recording and its `recorded.blob` once the head holds `commit` and `blob`
+/// as Git object ids and `python` and `command` as nonblank text, checked in that order.
+fn checked(document: &str) -> Result<(Object, String), String> {
+    let Value::Object(doc) = json::parse_unique(document).map_err(|e| e.to_string())? else {
         return Err("the recording must be an object".into());
     };
     let Some(Value::Object(head)) = doc.get("recorded") else {
@@ -33,7 +36,12 @@ pub(super) fn rows(document: &str, blob: &str, member: &str) -> Result<Vec<Value
     }
     field("python")?;
     field("command")?;
-    let found = field("blob")?;
+    let blob = field("blob")?.to_owned();
+    Ok((doc, blob))
+}
+
+pub(super) fn rows(document: &str, blob: &str, member: &str) -> Result<Vec<Value>, String> {
+    let (mut doc, found) = checked(document)?;
     if found != blob {
         return Err(format!("recorded.blob is {found}, expected {blob}"));
     }
@@ -106,9 +114,7 @@ fn rows_require_the_head_and_select_the_named_member() {
 /// Returns the pairs of `recorded.blobs` in document order, each a repository path and the Git
 /// blob id the recording read there.
 pub(super) fn blobs(document: &str) -> Result<Vec<(String, String)>, String> {
-    let Value::Object(doc) = json::parse_unique(document).map_err(|e| e.to_string())? else {
-        return Err("the recording must be an object".into());
-    };
+    let (doc, _) = checked(document)?;
     let Some(Value::Object(head)) = doc.get("recorded") else {
         return Err("missing recorded head".into());
     };
@@ -137,12 +143,23 @@ pub(super) fn blobs(document: &str) -> Result<Vec<(String, String)>, String> {
 }
 
 #[test]
-fn blobs_require_object_ids_in_document_order() {
+fn blobs_require_a_checked_head_and_object_ids_in_document_order() {
     const ID: &str = "0123456789abcdef0123456789abcdef01234567";
-    let make = |pairs: &str| format!(r#"{{"recorded":{{"blobs":{pairs}}}}}"#);
+    let head = format!(r#""commit":"{ID}","blob":"{ID}","python":"3.9.25","command":"record""#);
+    let make = |pairs: &str| format!(r#"{{"recorded":{{{head},"blobs":{pairs}}}}}"#);
     let good = make(&format!(r#"{{"b":"{ID}","a":"{ID}"}}"#));
     let pairs = blobs(&good).unwrap();
     assert_eq!(pairs, [("b".into(), ID.into()), ("a".into(), ID.into())]);
+    for key in ["commit", "blob", "python", "command"] {
+        assert_eq!(
+            blobs(&good.replace(key, "else")).unwrap_err(),
+            format!("recorded.{key} must be nonempty text")
+        );
+    }
+    assert_eq!(
+        blobs(&good.replacen(ID, "1", 1)).unwrap_err(),
+        "recorded.commit must be a Git object id"
+    );
     assert_eq!(
         blobs(&make("[]")).unwrap_err(),
         "recorded.blobs must be an object"
@@ -156,6 +173,7 @@ fn blobs_require_object_ids_in_document_order() {
         r#""ABC""#.into(),
         "1".into(),
         format!(r#""{}""#, "g".repeat(40)),
+        format!(r#""{}""#, "a".repeat(64)),
     ] {
         assert_eq!(
             blobs(&make(&format!(r#"{{"a":{id}}}"#))).unwrap_err(),
@@ -170,6 +188,25 @@ fn member<'v>(v: &'v Value, key: &str) -> Result<&'v Value, String> {
         .ok_or_else(|| format!("a row has no {key}"))
 }
 
+const FIELDS: [&str; 16] = [
+    "name",
+    "command",
+    "settings",
+    "invariant",
+    "temporal",
+    "extra",
+    "expected",
+    "lasso",
+    "family",
+    "recipe",
+    "mutations",
+    "step",
+    "trace",
+    "depth",
+    "after",
+    "deadline",
+];
+
 pub(super) fn family(document: &str, name: &str) -> Result<(usize, bool), String> {
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let source = top.join("quint");
@@ -178,20 +215,22 @@ pub(super) fn family(document: &str, name: &str) -> Result<(usize, bool), String
     let cases = rows(document, &blob, "cases")?;
     let inputs = rows(document, &blob, "inputs")?;
     let model = format!("{name}.qnt");
-    let mut same = None;
-    let mut module = false;
-    for (path, id) in blobs(document)? {
-        let found = blob_id::<sha1::Sha1>(&read(&path)?);
-        if path == format!("quint/{model}") {
-            same = Some(found == id);
-        } else if found != id {
+    let model_path = format!("quint/{model}");
+    let module_path = format!("quint/{name}_check.py");
+    let pairs = blobs(document)?;
+    let mut keys: Vec<_> = pairs.iter().map(|(path, _)| path.as_str()).collect();
+    keys.sort_unstable();
+    if keys != [model_path.as_str(), module_path.as_str()] {
+        return Err("recorded.blobs names other files than the model and the family module".into());
+    }
+    let mut same = false;
+    for (path, id) in &pairs {
+        let found = blob_id::<sha1::Sha1>(&read(path)?);
+        if *path == model_path {
+            same = found == *id;
+        } else if found != *id {
             return Err(format!("{path} is blob {found}, recorded {id}"));
         }
-        module |= path == format!("quint/{name}_check.py");
-    }
-    let same = same.ok_or("recorded.blobs names no model")?;
-    if !module {
-        return Err("recorded.blobs names no family module".into());
     }
     let entry = DISPATCH
         .family_checks(&forms::safety(name).map_err(|e| e.to_string())?)
@@ -207,12 +246,23 @@ pub(super) fn family(document: &str, name: &str) -> Result<(usize, bool), String
         .cloned()
         .collect();
     let text_of_model = reads
-        .then(|| read(&format!("quint/{model}")))
+        .then(|| read(&model_path))
         .transpose()?
-        .map(|bytes| crate::text::newlines(String::from_utf8(bytes).unwrap()));
+        .map(|bytes| String::from_utf8(bytes).map_err(|e| format!("{model_path}: {e}")))
+        .transpose()?
+        .map(crate::text::newlines);
     let own = (entry.module.cases)(text_of_model.as_deref()).map_err(|e| e.to_string())?;
     if own != listed {
         return Err("the family's cases differ from the dispatch's listing".into());
+    }
+    for row in &cases {
+        let mut keys: Vec<_> = object(row).iter().map(|(k, _)| k.to_str()).collect();
+        keys.sort_unstable();
+        let mut wanted: Vec<_> = FIELDS.iter().map(|&k| Some(k)).collect();
+        wanted.sort_unstable();
+        if keys != wanted {
+            return Err("a case row holds other members than the sixteen fields".into());
+        }
     }
     let recorded: Vec<CaseFields> = cases.iter().map(fields).collect();
     if !recorded
@@ -240,6 +290,13 @@ pub(super) fn family(document: &str, name: &str) -> Result<(usize, bool), String
         for got in [
             loaded.command(&case, quint, directory, Some(9999)),
             (entry.argv)(&case, quint, directory, Some(9999), None),
+            (entry.argv)(
+                &case,
+                quint,
+                directory,
+                Some(9999),
+                Some("  val witnessOther = 1\n"),
+            ),
         ] {
             if got.map_err(|e| e.to_string())? != argv {
                 return Err(format!("{n}: the argv differs from the recorded row"));
@@ -278,22 +335,179 @@ pub(super) fn family(document: &str, name: &str) -> Result<(usize, bool), String
         } else {
             ""
         };
-        println!("{name}: the model's blob differs; passed over the {model} digest{reach}");
+        println!(
+            "{name}: the model's blob differs; passed over the {model} digest, the mutations' application{reach}"
+        );
     }
     Ok((recorded.len(), same))
 }
 
-/// Asserts that [`family`] refuses three changed copies of `document`: one with a changed safety
-/// declaration, one with a changed recipe argv and one with a changed `case.qnt` digest.
-/// [`family`] checks all three when the model blob differs as well.
 pub(super) fn control(document: &str, name: &str) {
-    for (old, new) in [
-        (r#""invariant": "safety""#, r#""invariant": "safetyX""#),
-        (r#""--step", "recipe""#, r#""--step", "recipeX""#),
-        (r#"["case.qnt", ""#, r#"["case.qnt", "0"#),
-    ] {
+    let count = family(document, name).unwrap().0;
+    let model = format!("[\"{name}.qnt\", \"");
+    let changes = [
+        (
+            r#""lasso": false"#,
+            r#""lasso": true"#,
+            "the cases differ from the recorded rows",
+        ),
+        (
+            r#", "deadline": null"#,
+            "",
+            "a case row holds other members than the sixteen fields",
+        ),
+        (
+            r#""--step", "recipe""#,
+            r#""--step", "recipeX""#,
+            ": the argv differs from the recorded row",
+        ),
+        (
+            r#"["case.qnt", ""#,
+            r#"["case.qnt", "0"#,
+            ": case.qnt differs from its recorded digest",
+        ),
+        (
+            &model,
+            &format!("{model}0"),
+            " differs from its recorded digest",
+        ),
+    ];
+    let key = format!("\"quint/{name}.qnt\": \"");
+    let at = document.find(&key).unwrap() + key.len();
+    let replaced = if &document[at..at + 1] == "0" {
+        "1"
+    } else {
+        "0"
+    };
+    let drifted = format!("{}{replaced}{}", &document[..at], &document[at + 1..]);
+    assert_eq!(family(&drifted, name), Ok((count, false)));
+    for (old, new, refusal) in changes {
         assert!(document.contains(old), "{name}: {old}");
-        let changed = document.replacen(old, new, 1);
-        assert!(family(&changed, name).is_err(), "{name}: {old}");
+        let error = family(&document.replacen(old, new, 1), name).unwrap_err();
+        assert!(error.ends_with(refusal), "{name}: {old}: {error}");
+        let under_drift = family(&drifted.replacen(old, new, 1), name);
+        if old == model {
+            assert_eq!(under_drift, Ok((count, false)), "{name}");
+        } else {
+            assert!(under_drift.unwrap_err().ends_with(refusal), "{name}: {old}");
+        }
     }
+}
+
+fn tree() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../quint")
+}
+
+#[test]
+fn the_listing_reads_the_witness_models_of_grace_lookup_reclaim_and_register_alone() {
+    const MODELS: [(&str, &str, &[&str]); 4] = [
+        (
+            "grace",
+            "  val witnessGraceB = 1\n  val witnessGraceA = 2\n  val witnessGraceB = 3\n",
+            &["witnessGraceB", "witnessGraceA", "witnessGraceB"],
+        ),
+        ("lookup", "  val witnessLookup = 1\n", &["witnessLookup"]),
+        ("reclaim", "  val witnessReclaim = 1\n", &["witnessReclaim"]),
+        (
+            "register",
+            "  val witnessRegister = 1\n",
+            &["witnessRegister"],
+        ),
+    ];
+    let dir = Scratch::new("listing-models");
+    for &(_, family) in DISPATCH.0 {
+        if let Some(file) = family.module.witness_model
+            && !MODELS
+                .iter()
+                .any(|(name, ..)| format!("{name}.qnt") == file)
+        {
+            fs::copy(tree().join(file), dir.0.join(file)).unwrap();
+        }
+    }
+    let write =
+        |name: &str, bytes: &[u8]| fs::write(dir.0.join(format!("{name}.qnt")), bytes).unwrap();
+    for (name, text, _) in MODELS {
+        write(name, text.as_bytes());
+    }
+    let cases = DISPATCH.cases(&dir.0).unwrap();
+    for (name, _, expected) in MODELS {
+        let prefix = format!("{name}-reach-");
+        let reach: Vec<_> = cases
+            .iter()
+            .filter_map(|c| c.fields().name.strip_prefix(&prefix))
+            .collect();
+        assert_eq!(reach, expected);
+        let safety = forms::safety(name).unwrap();
+        assert_eq!(
+            DISPATCH
+                .family_cases(&safety, None)
+                .unwrap_err()
+                .to_string(),
+            format!("{name}: the cases need the model's text")
+        );
+    }
+    for name in ["burst", "gate", "settle", "watchdog"] {
+        assert!(!dir.0.join(format!("{name}.qnt")).exists());
+        assert!(cases.iter().any(|c| c.fields().family == name), "{name}");
+    }
+    for (name, text, _) in MODELS {
+        let path = dir.0.join(format!("{name}.qnt"));
+        fs::remove_file(&path).unwrap();
+        for bytes in [None, Some(&b"  val witness\xff = 1\n"[..])] {
+            if let Some(bytes) = bytes {
+                write(name, bytes);
+            }
+            let error = DISPATCH.cases(&dir.0).unwrap_err().to_string();
+            assert!(
+                error.starts_with(&format!("{}: ", path.display())),
+                "{error}"
+            );
+        }
+        write(name, text.as_bytes());
+    }
+}
+
+#[test]
+fn registered_families_refuse_settings_they_take_none_of_and_keep_an_earlier_trace() {
+    for &(name, family) in DISPATCH.0 {
+        let mut f = forms::safety(name).unwrap().fields().clone();
+        f.settings.insert("BOUNDS".into(), "9".into());
+        assert_eq!(
+            DISPATCH
+                .inputs(&Case::try_from(f).unwrap(), &tree())
+                .unwrap_err()
+                .to_string(),
+            format!("{name}-safety: settings ['BOUNDS'] name no {name} constant")
+        );
+        let Some(&(constant, _)) = family.constants.first() else {
+            continue;
+        };
+        let mut f = forms::typecheck(name).unwrap().fields().clone();
+        f.settings.insert(constant.into(), "9".into());
+        assert_eq!(
+            DISPATCH
+                .inputs(&Case::try_from(f).unwrap(), &tree())
+                .unwrap_err()
+                .to_string(),
+            format!("{name}-typecheck: a typecheck applies no settings")
+        );
+    }
+    let mut early = Vec::new();
+    for case in DISPATCH.cases(&tree()).unwrap() {
+        let f = case.fields();
+        let last = Integer::from(f.recipe.len() + 1);
+        if let Some(trace) = f
+            .trace
+            .as_ref()
+            .filter(|t| !f.recipe.is_empty() && **t != last)
+        {
+            assert!(
+                Integer::from(2usize) <= *trace && *trace < last,
+                "{}",
+                f.name
+            );
+            early.push(f.name.clone());
+        }
+    }
+    assert!(early.contains(&"watchdog-mutant-DeadlineFromOwnArm".into()));
 }

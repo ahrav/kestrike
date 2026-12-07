@@ -11,6 +11,7 @@ use crate::tools::lookup_fixtures::RECIPES;
 mod tests;
 
 const FAMILY_NAME: &str = "lookup";
+const BOUND: &str = "8";
 
 #[rustfmt::skip]
 const RUNS: [forms::Run; 3] = [
@@ -57,8 +58,11 @@ const MUTANTS: [(&str, &str, &[&str], forms::Mutation); 6] = [
 ];
 
 fn cases(model: Option<&str>) -> Result<Vec<Case>, Refusal> {
-    let model = model.ok_or_else(|| Refusal("lookup: the cases need the model's text".into()))?;
-    let mut cases = forms::checked(FAMILY_NAME, forms::witnesses(model), &RUNS)?;
+    let mut cases = forms::checked(
+        FAMILY_NAME,
+        forms::model_witnesses(FAMILY_NAME, model)?,
+        &RUNS,
+    )?;
     for (name, invariant, recipe, mutation) in MUTANTS {
         cases.push(forms::mutant(
             FAMILY_NAME,
@@ -73,12 +77,12 @@ fn cases(model: Option<&str>) -> Result<Vec<Case>, Refusal> {
 }
 
 pub(super) const FAMILY: Family = Family {
-    constants: &[("BOUND", "8")],
+    constants: &[("BOUND", BOUND)],
     module: &Module {
         witness_model: Some("lookup.qnt"),
         cases,
     },
-    inputs: |case, source| forms::instance(case, source, FAMILY_NAME, "8", grouped),
+    inputs: |case, source| forms::instance(case, source, FAMILY_NAME, BOUND, grouped),
     argv: |case, quint, directory, port, _| {
         forms::instance_argv(case, quint, directory, port, FAMILY_NAME)
     },

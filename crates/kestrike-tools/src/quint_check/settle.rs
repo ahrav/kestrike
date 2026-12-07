@@ -12,6 +12,7 @@ use crate::tools::settle_fixtures::RECIPES;
 mod tests;
 
 const FAMILY_NAME: &str = "settle";
+const BOUND: &str = "8";
 
 #[rustfmt::skip]
 const WITNESSES: [&str; 22] = [
@@ -69,12 +70,12 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
 }
 
 pub(super) const FAMILY: Family = Family {
-    constants: &[("BOUND", "8")],
+    constants: &[("BOUND", BOUND)],
     module: &Module {
         witness_model: None,
         cases,
     },
-    inputs: |case, source| forms::instance(case, source, FAMILY_NAME, "8", turned),
+    inputs: |case, source| forms::instance(case, source, FAMILY_NAME, BOUND, turned),
     argv: |case, quint, directory, port, _| {
         forms::instance_argv(case, quint, directory, port, FAMILY_NAME)
     },

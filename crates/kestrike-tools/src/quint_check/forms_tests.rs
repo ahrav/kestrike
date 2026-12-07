@@ -225,7 +225,7 @@ fn an_instance_frames_the_mutated_model_at_the_cases_bound_or_the_default() {
     let mut f = declared("f-run");
     f.extra = "  val x = 1\n".into();
     f.recipe = vec!["a".into(), "b".into(), "a".into()];
-    f.mutations = vec![("val b = 2".into(), "val b = 3".into())];
+    f.mutations = vec![("1\nval b = 2".into(), "1\nval b = 3".into())];
     let recipe = ["a", "b", "a"];
     let texts = |f: &CaseFields, frame: fn(Option<&[&str]>) -> String| {
         instance(&Case::try_from(f.clone()).unwrap(), &dir.0, "f", "9", frame)
@@ -281,6 +281,7 @@ fn an_instance_reads_the_model_as_the_recorded_rows_give_it() {
         if field("result") == "ok" {
             assert_eq!(got.unwrap()[0].1, field("text"));
         } else {
+            assert_eq!(field("result"), "UnicodeDecodeError");
             let error = got.unwrap_err().to_string();
             assert!(
                 error.starts_with(&format!("{}: ", path.display())),
@@ -305,12 +306,49 @@ fn an_instance_argv_typechecks_the_model_or_verifies_the_invariant_of_the_case()
     f.recipe = vec!["a".into()];
     let stepped = verify_argv(q, dir, Some(1), "fCase", "safety", Some("recipe"));
     assert_eq!(argv(f).unwrap(), stepped);
-    let mut f = declared("f-simulation");
-    f.command = Command::Simulate;
-    assert_eq!(argv(f.clone()).unwrap(), plain);
+    for command in [Command::Simulate, Command::Replay] {
+        let mut f = declared("f-other");
+        f.command = command;
+        assert_eq!(argv(f.clone()).unwrap(), plain);
+        f.invariant = None;
+        assert_eq!(
+            argv(f).unwrap_err().to_string(),
+            "f-other: the f command needs an invariant"
+        );
+    }
+    let mut f = declared("f-live");
     f.invariant = None;
+    f.temporal = Some("live".into());
     assert_eq!(
-        argv(f).unwrap_err().to_string(),
-        "f-simulation: the f command needs an invariant"
+        argv(f.clone()).unwrap_err().to_string(),
+        "f-live: the f command needs an invariant"
+    );
+    f.step = Some("next".into());
+    assert_eq!(
+        argv(f.clone()).unwrap_err().to_string(),
+        "f-live: the f command drops the case's step next"
+    );
+    f.family = "burst".into();
+    assert_eq!(
+        super::DISPATCH
+            .command(&Case::try_from(f).unwrap(), q, dir, Some(1), None)
+            .unwrap_err()
+            .to_string(),
+        "f-live: the burst command drops the case's step next"
+    );
+}
+
+#[test]
+fn model_witnesses_lists_the_text_s_witnesses_and_refuses_no_text() {
+    assert_eq!(
+        model_witnesses("f", Some("  val witnessB = 1\n  val witnessA = 2\n"))
+            .unwrap()
+            .collect::<Vec<_>>(),
+        ["witnessB", "witnessA"]
+    );
+    assert_eq!(model_witnesses("f", Some("")).unwrap().count(), 0);
+    assert_eq!(
+        model_witnesses("f", None).err().unwrap().to_string(),
+        "f: the cases need the model's text"
     );
 }

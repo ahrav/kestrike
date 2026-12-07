@@ -11,6 +11,7 @@ use crate::tools::burst_fixtures::RECIPES;
 mod tests;
 
 const FAMILY_NAME: &str = "burst";
+const BOUND: &str = "6";
 
 #[rustfmt::skip]
 const WITNESSES: [&str; 24] = [
@@ -65,12 +66,12 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
 }
 
 pub(super) const FAMILY: Family = Family {
-    constants: &[("BOUND", "6")],
+    constants: &[("BOUND", BOUND)],
     module: &Module {
         witness_model: None,
         cases,
     },
-    inputs: |case, source| forms::instance(case, source, FAMILY_NAME, "6", grouped),
+    inputs: |case, source| forms::instance(case, source, FAMILY_NAME, BOUND, grouped),
     argv: |case, quint, directory, port, _| {
         forms::instance_argv(case, quint, directory, port, FAMILY_NAME)
     },

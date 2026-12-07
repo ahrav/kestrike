@@ -11,6 +11,7 @@ use crate::tools::gate_fixtures::{RECIPES, REPORTED, SUBMIT};
 mod tests;
 
 const FAMILY_NAME: &str = "gate";
+const BOUND: &str = "8";
 
 #[rustfmt::skip]
 const WITNESSES: [&str; 24] = [
@@ -76,12 +77,12 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
 }
 
 pub(super) const FAMILY: Family = Family {
-    constants: &[("BOUND", "8")],
+    constants: &[("BOUND", BOUND)],
     module: &Module {
         witness_model: None,
         cases,
     },
-    inputs: |case, source| forms::instance(case, source, FAMILY_NAME, "8", grouped),
+    inputs: |case, source| forms::instance(case, source, FAMILY_NAME, BOUND, grouped),
     argv: |case, quint, directory, port, _| {
         forms::instance_argv(case, quint, directory, port, FAMILY_NAME)
     },

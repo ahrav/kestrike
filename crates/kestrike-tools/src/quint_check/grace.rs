@@ -11,6 +11,7 @@ use crate::tools::grace_fixtures::RECIPES;
 mod tests;
 
 const FAMILY_NAME: &str = "grace";
+const BOUND: &str = "10";
 
 const READER_FIRST: &[&str] = RECIPES[0].1;
 
@@ -52,8 +53,11 @@ const MUTANTS: [(&str, &str, &[&str], forms::Mutation); 4] = [
 ];
 
 fn cases(model: Option<&str>) -> Result<Vec<Case>, Refusal> {
-    let model = model.ok_or_else(|| Refusal("grace: the cases need the model's text".into()))?;
-    let mut cases = forms::checked(FAMILY_NAME, forms::witnesses(model), &RUNS)?;
+    let mut cases = forms::checked(
+        FAMILY_NAME,
+        forms::model_witnesses(FAMILY_NAME, model)?,
+        &RUNS,
+    )?;
     for (name, invariant, recipe, mutation) in MUTANTS {
         cases.push(forms::mutant(
             FAMILY_NAME,
@@ -68,12 +72,12 @@ fn cases(model: Option<&str>) -> Result<Vec<Case>, Refusal> {
 }
 
 pub(super) const FAMILY: Family = Family {
-    constants: &[("BOUND", "10")],
+    constants: &[("BOUND", BOUND)],
     module: &Module {
         witness_model: Some("grace.qnt"),
         cases,
     },
-    inputs: |case, source| forms::instance(case, source, FAMILY_NAME, "10", grouped),
+    inputs: |case, source| forms::instance(case, source, FAMILY_NAME, BOUND, grouped),
     argv: |case, quint, directory, port, _| {
         forms::instance_argv(case, quint, directory, port, FAMILY_NAME)
     },

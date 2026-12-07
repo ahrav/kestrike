@@ -156,6 +156,17 @@ pub(super) type Run = ((&'static str, &'static [&'static str]), &'static str);
 /// A target text of the model and its replacement.
 pub(super) type Mutation = (&'static str, &'static str);
 
+/// Returns the [`witnesses`] of `model`, the text the dispatch read for a family that names its
+/// witness model, and refuses with the family's name where `model` is `None`.
+pub(super) fn model_witnesses<'m>(
+    family: &str,
+    model: Option<&'m str>,
+) -> Result<impl Iterator<Item = &'m str>, Refusal> {
+    model
+        .map(witnesses)
+        .ok_or_else(|| Refusal(format!("{family}: the cases need the model's text")))
+}
+
 /// Returns the typecheck, safety and reach cases, then each run's two [`directed`] cases. Each run
 /// is named `<family>-run-` followed by its row's name with every `_` replaced by `-`.
 pub(super) fn checked<'w>(
@@ -195,7 +206,9 @@ pub(super) fn mutant(
 }
 
 /// Returns `<family>.qnt` after the case's mutations, then `case.qnt` for module `<family>Case`.
-/// `BOUND` takes the case's setting when present and `bound` otherwise.
+/// `BOUND` takes the case's setting when present and `bound` otherwise. The model's CRLF and lone CR
+/// read as LF before the mutations apply, and `frame` receives the case's recipe, an empty slice for
+/// a case without one.
 ///
 /// # Errors
 ///
@@ -244,12 +257,16 @@ pub(super) fn instance_argv(
     if f.command == Command::Typecheck {
         return Ok(typecheck_argv(quint, &format!("{family}.qnt")));
     }
-    let invariant = f.invariant.as_deref().ok_or_else(|| {
-        Refusal(format!(
-            "{}: the {family} command needs an invariant",
+    let Some(invariant) = f.invariant.as_deref() else {
+        let reason = match f.step.as_deref().filter(|step| !step.is_empty()) {
+            Some(step) if f.command == Command::Tlc => format!("drops the case's step {step}"),
+            _ => "needs an invariant".into(),
+        };
+        return Err(Refusal(format!(
+            "{}: the {family} command {reason}",
             f.name
-        ))
-    })?;
+        )));
+    };
     let main = format!("{family}Case");
     let step = (!f.recipe.is_empty()).then_some("recipe");
     Ok(verify_argv(quint, directory, port, &main, invariant, step))
