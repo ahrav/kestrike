@@ -218,14 +218,10 @@ fn entered(row: &Object) -> Option<(Ended, Ended, PathBuf)> {
             closed.push((path, spec));
         }
     }
-    if row.get("dashes").is_some() {
-        place(
-            &top.join("--/cargo-config.json"),
-            &Value::String("{}\n".into()),
-        );
-    }
     let unreadable = |(path, spec): &(PathBuf, &Value)| match spec {
-        Value::Object(form) if form.get("mode").is_some() => fs::File::open(path).is_ok(),
+        Value::Object(form) if form.get("mode").is_some_and(|mode| count(mode) == 0) => {
+            fs::File::open(path).is_ok()
+        }
         _ => false,
     };
     if closed.iter().any(unreadable) {
@@ -249,24 +245,20 @@ fn entered(row: &Object) -> Option<(Ended, Ended, PathBuf)> {
     ))
 }
 
-/// `usage_edited` applies the recorded edits to the usage block of `stderr`, every line ahead of its
-/// last, and to the program's name that opens the last line; the words behind `error: ` stay as
-/// recorded.
+/// `usage_edited` applies the recorded edits to the usage block of `stderr`, the bytes ahead of the
+/// first `judge-genmc.py: error: ` prefix that follows a line feed, and replaces that prefix with
+/// `judge-genmc: error: `; the words behind it stay as recorded.
 fn usage_edited(stderr: &[u8]) -> Vec<u8> {
-    let body = stderr
-        .strip_suffix(b"\n")
-        .expect("a usage fault ends in a line feed");
-    let at = body
-        .iter()
-        .rposition(|&byte| byte == b'\n')
-        .map_or(0, |at| at + 1);
+    let prefix = b"\njudge-genmc.py: error: ";
+    let at = stderr
+        .windows(prefix.len())
+        .position(|window| window == prefix)
+        .expect("a usage fault holds the program's error prefix")
+        + 1;
     let (block, last) = stderr.split_at(at);
     let mut out = edited(block);
-    let words = last
-        .strip_prefix(b"judge-genmc.py: error: ")
-        .expect("the last line opens with the program's error prefix");
     out.extend_from_slice(b"judge-genmc: error: ");
-    out.extend_from_slice(words);
+    out.extend_from_slice(&last[prefix.len() - 1..]);
     out
 }
 

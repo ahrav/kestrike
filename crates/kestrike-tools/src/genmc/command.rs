@@ -70,8 +70,9 @@ fn usage(help: &str) -> &str {
 
 /// `run` parses `args`, the arguments behind the program's name, and runs the command with the
 /// process's standard output and standard error. The declaration is `verification/genmc/expected.json`
-/// under `top`, and `config` reads the directory that `--evidence` names as spelled. `run` returns the
-/// command's exit.
+/// under `top`, and `config` reads the directory that `--evidence` names as spelled; [`parse`] refuses
+/// a `config` whose `--evidence` is `--`, the value `--evidence=--` gives. `run` returns the command's
+/// exit.
 ///
 /// A write of a standard stream past the soft file size limit returns `EFBIG` where the process
 /// catches SIGXFSZ with the handler of [`crate::stream::catch_file_size_signal`], and `run` returns
