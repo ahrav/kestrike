@@ -579,6 +579,10 @@ fn a_signal_or_a_deadline_stops_the_case_with_the_readiness_that_stood_when_it_c
         clocks.on_sleep = Box::new(|_| turned.set(true));
         clocks.on_read = Box::new(|_| {
             if turned.get() && !came.replace(true) {
+                // The role's output file is opened without the append flag, and the test harness
+                // writes its header there before the role runs. The line is appended behind `ran`,
+                // which the role writes behind that header, so the header cannot overwrite it.
+                assert!(run.armed(), "the role arms its parent-death signal");
                 let mut out = fs::OpenOptions::new()
                     .append(true)
                     .open(place.stdout())
