@@ -33,6 +33,7 @@ pub const RECLAIM_INVARIANTS: [&str; 10] = [
     "EndedHoldsNoRole", "HistoryBound", "AttachAfterGone", "EndedOwnerServesNothing", "EndedOwnerKeepsNothing",
 ];
 
+/// `p` is the process number of host `h`'s takeover.
 #[rustfmt::skip]
 pub fn r_takeover(h: &str, p: u64) -> Vec<String> {
     vec![
@@ -278,12 +279,9 @@ pub static ENDED_PREEMPT_MOVES: LazyLock<Vec<String>> = LazyLock::new(|| [
     &["endedPreempt(\"h2\")", "takeoverPreempt(2)", "takeoverReport1(3)", "endedPreemptLands(true)"].map(String::from),
 ].concat());
 pub static REJUDGED_HOLDER: LazyLock<Vec<String>> = LazyLock::new(|| {
-    let cut = position(
-        "REJUDGED_HOLDER",
-        &ENDED_PREEMPT_MOVES,
-        "takeoverPreempt(2)",
-    ) + 1;
-    let (head, tail) = ENDED_PREEMPT_MOVES.split_at(cut);
+    let moves = ENDED_PREEMPT_MOVES.as_slice();
+    let cut = position("REJUDGED_HOLDER", moves, "takeoverPreempt(2)") + 1;
+    let (head, tail) = moves.split_at(cut);
     let status = ["statusDeposition(false)".to_owned()];
     [head, &status, tail, &["reportPoll".to_owned()]].concat()
 });
@@ -302,16 +300,14 @@ pub static DRAINING_OWNER_ENDED: LazyLock<Vec<String>> = LazyLock::new(|| [
 pub static DRAIN_LOSS: LazyLock<Vec<String>> = LazyLock::new(|| [
     DEPOSED_SERVING.as_slice(), &["planDrain(4)", "reportPoll"].map(String::from),
 ].concat());
-pub static DRAIN_STATUS: LazyLock<Vec<String>> = LazyLock::new(|| {
-    ["planDrain(1)", "statusDeposition(true)"]
-        .map(String::from)
-        .into()
-});
-pub static DRAIN_OBSERVE: LazyLock<Vec<String>> = LazyLock::new(|| {
-    ["planDrain(1)", "observe(1, \"newerFence\")"]
-        .map(String::from)
-        .into()
-});
+#[rustfmt::skip]
+pub static DRAIN_STATUS: LazyLock<Vec<String>> = LazyLock::new(|| [
+    "planDrain(1)", "statusDeposition(true)",
+].map(String::from).into());
+#[rustfmt::skip]
+pub static DRAIN_OBSERVE: LazyLock<Vec<String>> = LazyLock::new(|| [
+    "planDrain(1)", "observe(1, \"newerFence\")",
+].map(String::from).into());
 pub static OWN_KEY_ENDED: LazyLock<Vec<String>> = LazyLock::new(|| {
     let serving = DEPOSED_SERVING.as_slice();
     let read = position("OWN_KEY_ENDED", serving, "takeoverReport1(2)") + 1;
@@ -369,8 +365,8 @@ pub static PAUSED_ABSENT_REGISTERED: LazyLock<Vec<String>> = LazyLock::new(|| [
     RECLAIM_ROOTS_PAUSED.as_slice(), &r_end(2), &["reportPoll", "takeoverReport1(2)"].map(String::from),
 ].concat());
 
-/// The entry of `h3` stands in the model's initial state, so only the hops from `h4` on record an attach before
-/// their designation.
+/// The entry of `h3` stands in the model's initial state, so a hop of the loop records an attach before its
+/// designation from `h4` on; the last hop always records one.
 pub fn chain(depth: u32) -> Vec<String> {
     let mut recipe = [r_cas("h2", 2), vec!["takeoverCrash(2)".into()], r_end(1)].concat();
     for k in 3..=depth {
@@ -413,25 +409,13 @@ pub static TRANSFERRED_REATTACH: LazyLock<Vec<String>> = LazyLock::new(|| [
     &r_reclaim(2), &r_attach("h2", 4),
     &["nameStandby(\"h2\")", "planDrain(3)", "transferStart(3)", "decideAny", "transferReply(3)"].map(String::from),
 ].concat());
+#[rustfmt::skip]
 pub static KEY_MAP_SPENT: LazyLock<Vec<String>> = LazyLock::new(|| {
-    let entries = [4, 5, 6].into_iter().flat_map(|i| {
-        let detach = ["detachRequest", "detachDone", "markGone"].map(|a| format!("{a}({i})"));
-        [
-            "recordAttach(\"h3\")".to_owned(),
-            format!("endRead({i})"),
-            format!("endWrite({i})"),
-        ]
-        .into_iter()
-        .chain(detach)
-    });
-    let spent: Vec<String> = entries.collect();
-    [
-        r_end(3),
-        r_reclaim(3),
-        spent,
-        vec!["recordAttach(\"h3\")".into()],
-    ]
-    .concat()
+    let spent = [4, 5, 6].into_iter().flat_map(|i| [
+        "recordAttach(\"h3\")".to_owned(), format!("endRead({i})"), format!("endWrite({i})"),
+        format!("detachRequest({i})"), format!("detachDone({i})"), format!("markGone({i})"),
+    ]);
+    [r_end(3), r_reclaim(3), spent.collect(), vec!["recordAttach(\"h3\")".into()]].concat()
 });
 #[rustfmt::skip]
 pub static DRAIN_DECIDED_PREEMPT: LazyLock<Vec<String>> = LazyLock::new(|| [

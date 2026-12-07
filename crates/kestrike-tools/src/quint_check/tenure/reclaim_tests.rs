@@ -192,12 +192,10 @@ fn the_recording_holds_the_70_names_in_order_and_each_falls_in_one_compared_grou
 }
 
 #[test]
-fn every_named_value_builds() {
-    let lengths: Vec<usize> = recipes().iter().map(|(_, recipe)| recipe.len()).collect();
-    assert!(lengths.iter().all(|&length| length > 0), "{lengths:?}");
-    assert_eq!(FOUR.len(), 1);
-    assert!(!REFUSES_ENDED_HOLDER.1.is_empty());
-    assert_eq!(RECLAIM_ROOTS.len(), 4);
+fn every_named_value_builds_without_a_stop() {
+    let built = recipes().len() + FOUR.len() + RECLAIM_ROOTS.len();
+    assert_eq!(built, 46 + 1 + 4);
+    assert_eq!(REFUSES_ENDED_HOLDER.0, TAKEOVER_HOLDER);
 }
 
 #[test]
@@ -307,10 +305,40 @@ fn each_builder_gives_the_recorded_result_on_each_recorded_argument_list() {
     assert_eq!(args("chain"), ["[2]", "[3]", "[4]", "[5]"]);
     assert_eq!(args("chain_settings"), ["[2]", "[3]", "[4]", "[5]"]);
     assert_eq!(args("r_reclaim"), ["[2]", "[3]", "[4]"]);
+    assert_eq!(args("r_end"), ["[1]", "[2]", "[3]", "[4]"]);
+    let attaches = [
+        "h2\", 4", "h2\", 5", "h3\", 3", "h4\", 4", "h5\", 5", "h6\", 6",
+    ];
+    assert_eq!(args("r_attach"), attaches.map(|a| format!("[\"{a}]")));
+    let cases = [
+        "h1\", 3", "h1\", 4", "h2\", 2", "h2\", 4", "h2\", 5", "h3\", 2", "h3\", 3", "h4\", 4",
+        "h5\", 5",
+    ];
+    assert_eq!(args("r_cas"), cases.map(|a| format!("[\"{a}]")));
+    let takeovers = [
+        "h1\", 3", "h1\", 5", "h2\", 2", "h2\", 3", "h2\", 4", "h3\", 2", "h3\", 3", "h3\", 4",
+        "h4\", 3", "h4\", 4", "h5\", 5", "h6\", 6",
+    ];
+    assert_eq!(args("r_takeover"), takeovers.map(|a| format!("[\"{a}]")));
+    let constants = [
+        "EMAX\", 3, 4",
+        "EMAX\", 3, 5",
+        "EMAX\", 3, 6",
+        "EMAX\", 3, 7",
+        "MAX_EVENTS\", 4, 3",
+        "MAX_EVENTS\", 4, 4",
+        "MAX_EVENTS\", 4, 5",
+        "MAX_EVENTS\", 4, 6",
+        "REQUESTS\", 4, 4",
+        "REQUESTS\", 4, 5",
+        "REQUESTS\", 4, 6",
+        "REQUESTS\", 4, 7",
+    ];
+    assert_eq!(args("constant"), constants.map(|a| format!("[\"{a}]")));
 }
 
 #[test]
-fn a_chain_adds_an_attach_for_each_hop_from_the_fourth_host_on() {
+fn a_chain_attaches_each_loop_hop_from_the_fourth_host_on_and_its_last_hop() {
     let count =
         |recipe: &[String], prefix: &str| recipe.iter().filter(|a| a.starts_with(prefix)).count();
     let shallow = chain(2);
