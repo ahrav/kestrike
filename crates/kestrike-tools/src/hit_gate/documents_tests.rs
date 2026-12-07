@@ -1,7 +1,14 @@
 //! Each expected value is the script's at the base under Python 3.9.25 (`python3 -I`) for a file the case
 //! writes with the same text: the manifest's digest, the catalog's ids, or the refusal's sentence with
-//! `{p}` for the file's path. Where the script raises an error of another class, the row holds a fault and
-//! the library's sentence; where a row holds the library's own sentence for a refusal, its comment gives
+//! `{p}` for the file's path. Where the script raises an error of another class on a catalog, the row
+//! holds a fault and the library's sentence; where the manifest check words a sentence for such an
+//! error, the row holds a refusal with that sentence. For a parse error and a failed open, the two
+//! sentences share a prefix: after
+//! `is not JSON: ` the library gives the reader's reason and byte offset, where the script writes the
+//! interpreter's text of the decoding error; after `is unreadable: ` the library gives the system's text
+//! of the error, where the script writes the interpreter's, `[Errno N] <text>: '<path>'`. Such a row
+//! holds the library's sentence. Where a row holds the library's own sentence for another refusal, its
+//! comment gives
 //! the script's. The committed manifest and catalog are compared with the files read in place.
 
 use std::fs;
@@ -11,7 +18,7 @@ use std::cell::Cell;
 
 use super::{obligation_ids, read_document, read_document_with};
 use crate::hit_gate::Form;
-use crate::hit_gate::test_support::{self, top};
+use crate::hit_gate::test_support::{self, plain_scratch, top};
 use crate::hit_gate::{Kind, MANIFEST, OBLIGATIONS, Refusal};
 use crate::json::{self, Value};
 use crate::paths::tests::Scratch;
@@ -52,7 +59,7 @@ fn the_committed_manifest_is_named_by_the_digest_of_its_bytes() {
 /// sentence.
 #[test]
 fn a_manifest_is_refused_by_its_read_its_parse_or_its_check() {
-    let scratch = Scratch::new("hit-gate-documents");
+    let scratch = plain_scratch("hit-gate-documents");
     #[rustfmt::skip]
     let rows: [(&str, Result<&str, &str>); 7] = [
         (r#"{"version": 1, "platforms": {}, "profiles": {}}"#,
@@ -122,7 +129,7 @@ type CatalogRow<'a> = (&'a str, Result<&'a [&'a str], (Kind, &'a str)>);
 /// line cannot read and for an id that is no set member, and a `KeyError` for an absent key.
 #[test]
 fn a_catalog_gives_the_set_of_its_record_ids_or_a_fault() {
-    let scratch = Scratch::new("hit-gate-documents");
+    let scratch = plain_scratch("hit-gate-documents");
     let fault = |sentence| Err((Kind::Fault, sentence));
     #[rustfmt::skip]
     let rows: [CatalogRow<'_>; 24] = [
@@ -254,7 +261,7 @@ fn the_committed_catalog_gives_each_id_its_records_hold() {
 
 #[test]
 fn the_documents_read_their_path_in_the_callers_form() {
-    let scratch = Scratch::new("hit-gate-documents");
+    let scratch = plain_scratch("hit-gate-documents");
     written(&scratch, "c.json", r#"{"records": [{"id": "a"}]}"#);
     written(&scratch, "bad.json", "nope");
     written(
