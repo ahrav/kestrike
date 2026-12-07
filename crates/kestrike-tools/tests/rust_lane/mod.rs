@@ -20,7 +20,7 @@ mod records;
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder, File};
-use std::io::Read;
+use std::io::{self, Read};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -216,35 +216,34 @@ impl Lane {
 
 impl Drop for Lane {
     /// `drop` sends `SIGKILL`, each through a pidfd that [`Pinned::carrying`] opened and checked,
-    /// to each process [`tracked`] finds with this `Lane`'s marker, and then removes the scratch
-    /// directory. A step the lane runs under its `deadline` leads a session of its own, outside the
-    /// group [`Lane::run`] and [`Lane::start`] end, so `drop` identifies the step by its marker.
+    /// to each successfully pinned process from [`scanned`] with this `Lane`'s marker, then
+    /// attempts to remove the scratch directory. A step the lane runs under its `deadline` leads a
+    /// session of its own, outside the group [`Lane::run`] and [`Lane::start`] end, so `drop`
+    /// identifies the step by its marker. `drop` ignores a failed scan, a failed pin and a failed
+    /// removal, since a second panic while a failing case unwinds would abort the test executable.
     fn drop(&mut self) {
-        for (pid, _) in tracked(&self.marker) {
+        let found = scanned(&self.marker).unwrap_or_default();
+        for (pid, _) in found {
             let held = Pinned::carrying(pid, "RUNNER_TRACKING_ID", OsStr::new(&self.marker));
             drop(held);
         }
-        let removed = fs::remove_dir_all(&self.dir);
-        if !std::thread::panicking() {
-            removed.expect("the case's scratch directory is removed");
-        }
+        let _ = fs::remove_dir_all(&self.dir);
     }
 }
 
-/// `tracked` scans `/proc` once and returns the id and the command line of each process whose
+/// `scanned` scans `/proc` once and returns the id and the command line of each process whose
 /// `environ` holds `RUNNER_TRACKING_ID=<marker>` followed by a NUL and whose `stat` state is no
-/// `Z`. `tracked` skips processes with unreadable `environ` or `stat` records and returns an empty
+/// `Z`. `scanned` skips processes with unreadable `environ` or `stat` records and returns an empty
 /// command line when reading `cmdline` fails.
 ///
-/// # Panics
+/// # Errors
 ///
-/// `tracked` panics where `/proc` cannot be listed.
-pub(crate) fn tracked(marker: &str) -> Vec<(libc::pid_t, String)> {
+/// `scanned` returns the error of a failed listing of `/proc`.
+pub(crate) fn scanned(marker: &str) -> io::Result<Vec<(libc::pid_t, String)>> {
     let needle = format!("RUNNER_TRACKING_ID={marker}\0").into_bytes();
-    let listed = fs::read_dir("/proc").expect("/proc is listed");
     let mut found = Vec::new();
-    for entry in listed {
-        let entry = entry.expect("/proc is listed");
+    for entry in fs::read_dir("/proc")? {
+        let entry = entry?;
         let name = entry.file_name();
         let Some(pid) = name
             .to_str()
@@ -269,7 +268,7 @@ pub(crate) fn tracked(marker: &str) -> Vec<(libc::pid_t, String)> {
         let line = String::from_utf8_lossy(&line).replace('\0', " ");
         found.push((pid, line.trim().to_owned()));
     }
-    found
+    Ok(found)
 }
 
 /// `made` creates the new directory `path`, requesting mode 0700; it panics where `path` exists.
