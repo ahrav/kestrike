@@ -1055,11 +1055,41 @@ fn reader() -> &'static str {
     fenced()[2]
 }
 
-fn function<'a>(block: &'a str, name: &str) -> &'a str {
+fn defined<'a>(block: &'a str, name: &str) -> Result<&'a str, String> {
     let open = format!("\n{name}() {{\n");
-    let from = block.find(&open).unwrap_or_else(|| panic!("no {name}")) + 1;
-    let end = block[from..].find("\n}\n").expect("a function's end");
-    &block[from..from + end + 3]
+    let count = block.matches(&open).count();
+    if count != 1 {
+        return Err(format!("the block holds {count} opening lines of {name}"));
+    }
+    let from = block.find(&open).expect("one opening line") + 1;
+    let end = block[from..].find("\n}\n");
+    let end = end.ok_or_else(|| format!("{name} has no closing line"))?;
+    Ok(&block[from..from + end + 3])
+}
+
+fn function<'a>(block: &'a str, name: &str) -> &'a str {
+    defined(block, name).unwrap_or_else(|refusal| panic!("{refusal}"))
+}
+
+fn redefined(block: &str) -> Option<String> {
+    let squeezed = |line: &str| -> String { line.split_whitespace().collect() };
+    if (block.lines()).any(|line| line.trim_start().starts_with("function ")) {
+        return Some("the block holds the function keyword".to_owned());
+    }
+    let names = (block.lines()).filter_map(|line| match line.starts_with(' ') {
+        true => None,
+        false => line.strip_suffix("() {"),
+    });
+    for name in names {
+        let open = format!("{name}()");
+        let count = (block.lines())
+            .filter(|line| squeezed(line).starts_with(&open))
+            .count();
+        if count != 1 {
+            return Some(format!("the block defines {name} {count} times"));
+        }
+    }
+    None
 }
 
 fn commands(block: &str) -> Vec<&str> {
@@ -1084,6 +1114,9 @@ fn probe_id() -> String {
 
 /// `sequenced` requires lines matching `keys` to reproduce `keys` in order and multiplicity. On mismatch, the error reports the observed sequence of matching lines.
 fn sequenced(block: &str, first: bool) -> Result<(), String> {
+    if let Some(refusal) = redefined(block) {
+        return Err(refusal);
+    }
     let lines = commands(block);
     let resolving = |line: &&str| line.contains("cargo metadata ");
     let unlocked = |line: &&str| {
@@ -1738,6 +1771,41 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         "built", "bound", "clean", "reads", "plain", "regular", "undo",
     ] {
         assert_eq!(function(first, name), function(later, name), "{name}");
+    }
+    let lane = "\nlane=\"$(";
+    for (block, first) in [(first, true), (later, false)] {
+        let second = block.replacen(lane, "\nunits() {\n  cat\n}\nlane=\"$(", 1);
+        assert_ne!(second, block);
+        assert_eq!(
+            defined(&second, "units"),
+            Err("the block holds 2 opening lines of units".to_owned())
+        );
+        for (row, planted, refusal) in [
+            (
+                "a second units ahead of the lane build",
+                "\nunits() {\n  cat\n}\nlane=\"$(",
+                "the block defines units 2 times",
+            ),
+            (
+                "a second units on one line",
+                "\nunits() { cat; }\nlane=\"$(",
+                "the block defines units 2 times",
+            ),
+            (
+                "a second units behind a blank and with a space",
+                "\n  units () { cat; }\nlane=\"$(",
+                "the block defines units 2 times",
+            ),
+            (
+                "a second units by the keyword",
+                "\nfunction units { cat; }\nlane=\"$(",
+                "the block holds the function keyword",
+            ),
+        ] {
+            let changed = block.replacen(lane, planted, 1);
+            assert_ne!(changed, block, "{row}");
+            assert_eq!(sequenced(&changed, first), Err(refusal.to_owned()), "{row}");
+        }
     }
     let tail = |block: &'static str| &block[block.find("\nlane=\"$(").expect("the lane build")..];
     let second = "overlaid\ncmp Cargo.lock \"$kind/start-form.lock\"\n";
