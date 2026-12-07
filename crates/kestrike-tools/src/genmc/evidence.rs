@@ -156,13 +156,7 @@ pub fn check_config(evidence: &Path) -> Result<(), Error> {
 /// and its lookups are those of `Path.resolve()` of Python 3.9.23 and of each later release of Python
 /// 3.9, and the NUL is refused where that method's lookups raise for it.
 pub(super) fn resolved(path: &Path) -> Result<PathBuf, Error> {
-    let failed = |error: io::Error| {
-        if error.kind() == io::ErrorKind::Other {
-            Error::Runtime(error.to_string())
-        } else {
-            Error::Os(error)
-        }
-    };
+    let failed = lookup_error;
     let raw = path.as_os_str().as_bytes();
     if let Some(nul) = raw.iter().position(|&byte| byte == 0) {
         let before = raw[..nul]
@@ -176,6 +170,16 @@ pub(super) fn resolved(path: &Path) -> Result<PathBuf, Error> {
     let resolved = resolve(path).map_err(failed)?;
     openable(&resolved)?;
     Ok(resolved)
+}
+
+/// `lookup_error` maps an error of kind `Other`, which the walks give for links or directories nested past
+/// their depth, to [`Error::Runtime`], and every other error to [`Error::Os`].
+pub(super) fn lookup_error(error: io::Error) -> Error {
+    if error.kind() == io::ErrorKind::Other {
+        Error::Runtime(error.to_string())
+    } else {
+        Error::Os(error)
+    }
 }
 
 /// The roots of the command `argv` where it is the declared one, and `None` where it is another. `depth`

@@ -14,13 +14,13 @@ use std::process::{ExitStatus, Output, Stdio};
 use sha2::{Digest, Sha256};
 
 use super::case::EXPECTED;
-use super::evidence::resolved;
+use super::evidence::{lookup_error, resolved};
 use super::refusal::{Error, lookup, member, open_file, read_json, tool_failure};
 use super::sources::{is_file, under_target, walk};
 use crate::environ::Environ;
 use crate::hit_gate::write_receipt;
 use crate::json::{self, Object, Value};
-use crate::ownership::{PathError, status};
+use crate::ownership::{PathError, is_dir};
 use crate::paths::{join, pure_os};
 use crate::process::{Interrupt, captured, refuse_ignored_sigchld, spawned};
 use crate::python::{equal, hexdigest, iterated, repr, returncode, same, str_of, truthy};
@@ -191,12 +191,10 @@ pub fn check_identity(
 /// # Errors
 ///
 /// `declared_rustc` returns a tool failure on mismatch. It returns [`Error::Type`] if a truthy `rustc`
-/// has a non-object type, if `declared` has a non-iterable type, or if a key is an array or object.
+/// of a non-object type is read at a key, if `declared` has a non-iterable type, or if a key is an array
+/// or object.
 fn declared_rustc(record: &Value, declared: &Value) -> Result<(), Error> {
-    let found = match lookup(record, "rustc")? {
-        Some(rustc) if truthy(rustc) => Some(object(rustc)?),
-        _ => None,
-    };
+    let found = lookup(record, "rustc")?.filter(|rustc| truthy(rustc));
     let keys = iterated(declared).ok_or_else(|| {
         Error::Type(format!(
             "the declared rustc {} is not iterable",
@@ -206,7 +204,16 @@ fn declared_rustc(record: &Value, declared: &Value) -> Result<(), Error> {
     let mut pairs: Vec<(Value, Value)> = Vec::new();
     for key in keys.iter() {
         let value = match key {
-            Value::String(name) => found.and_then(|rustc| rustc.get_text(name)).cloned(),
+            _ if found.is_some_and(|rustc| !matches!(rustc, Value::Object(_))) => {
+                return Err(Error::Type(format!(
+                    "the toolchain's rustc {} holds no members",
+                    repr(found.unwrap_or(&Value::Null))
+                )));
+            }
+            Value::String(name) => found
+                .and_then(|rustc| object(rustc).ok())
+                .and_then(|rustc| rustc.get_text(name))
+                .cloned(),
             Value::Array(_) | Value::Object(_) => {
                 return Err(Error::Type(format!(
                     "the declared rustc key {} is unhashable",
@@ -305,13 +312,14 @@ pub fn check_installed(expected: &Value, record: &Value, environ: &Environ) -> R
         ));
     }
     let binary = object(member(record, "binary")?)?;
-    let Some(binary_path) = recorded_digest(path_of(binary.get("path")), binary.get("sha256"))?
-    else {
+    let binary_path = path_of(binary.get("path"));
+    let hashed = recorded_digest(binary_path.as_deref().map(pure), binary.get("sha256"))?;
+    let (Some(binary_path), Some(_)) = (binary_path, hashed) else {
         return refuse("the genmc binary changed since the recipe built it".to_owned());
     };
     let library = object(member(record, "libllvm")?)?;
-    let Some(library_path) = recorded_digest(path_of(library.get("path")), library.get("sha256"))?
-    else {
+    let library_path = path_of(library.get("path")).map(|path| pure(&path));
+    let Some(library_path) = recorded_digest(library_path, library.get("sha256"))? else {
         return refuse("the libLLVM genmc loads changed since the recipe built it".to_owned());
     };
     let loaded = loaded_llvm(&binary_path, environ)?;
@@ -319,11 +327,11 @@ pub fn check_installed(expected: &Value, record: &Value, environ: &Environ) -> R
         return refuse(format!(
             "genmc now loads {}, recorded {}",
             Text::from_os(loaded.as_os_str()),
-            Text::from_os(library_path.as_os_str())
+            shown(library.get("path"))
         ));
     }
     let std = object(member(record, "genmc_std")?)?;
-    let held = match path_of(std.get("path")) {
+    let held = match path_of(std.get("path")).map(|path| pure(&path)) {
         Some(root) if is_directory(&root)? => {
             matches(std.get("tree"), &Value::String(tree(&root)?.into()))
         }
@@ -414,26 +422,15 @@ pub fn loaded_llvm(binary: &Path, environ: &Environ) -> Result<PathBuf, Error> {
 /// nested past [`crate::genmc::WALK_DEPTH`], and [`Error::Value`] when an included file's path relative
 /// to `root` contains invalid UTF-8.
 pub fn tree(root: &Path) -> Result<String, Error> {
-    let walked = |error: io::Error| {
-        if error.kind() == io::ErrorKind::Other {
-            Error::Runtime(error.to_string())
-        } else {
-            Error::Os(error)
-        }
-    };
     let mut files = Vec::new();
-    for path in walk(root).map_err(walked)? {
-        if under_target(&path, root) {
-            is_file(&path).map_err(Error::Os)?;
-            continue;
-        }
-        if let Some(digest) = digest_of(&path)? {
-            files.push((path, digest));
+    for path in walk(root).map_err(lookup_error)? {
+        if is_file(&path).map_err(Error::Os)? && !under_target(&path, root) {
+            files.push(path);
         }
     }
-    files.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+    files.sort_unstable();
     let mut digest = Sha256::new();
-    for (path, file) in files {
+    for path in files {
         let below = path.strip_prefix(root).unwrap_or(&path);
         let parts: Vec<&[u8]> = below
             .components()
@@ -444,6 +441,12 @@ pub fn tree(root: &Path) -> Result<String, Error> {
             Error::Value(format!(
                 "the path {} is no UTF-8: {error}",
                 Text::from_os(OsStr::from_bytes(&below)).repr()
+            ))
+        })?;
+        let file = digest_of(&path)?.ok_or_else(|| {
+            Error::Os(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("{} is no regular file", Text::from_os(path.as_os_str())),
             ))
         })?;
         digest.update(below.as_bytes());
@@ -643,8 +646,7 @@ fn digest_of(path: &Path) -> Result<Option<String>, Error> {
 ///
 /// `is_directory` returns [`Error::Os`] for another failed lookup.
 fn is_directory(path: &Path) -> Result<bool, Error> {
-    let found = status(path).map_err(|error| Error::Os(PathError::into_error(error)))?;
-    Ok(found.is_some_and(|found| found.is_dir()))
+    is_dir(path).map_err(|error| Error::Os(PathError::into_error(error)))
 }
 
 /// `path_of` is the path a member names: the bytes of a text, or `None` for a missing member, a member
@@ -654,6 +656,12 @@ fn path_of(value: Option<&Value>) -> Option<PathBuf> {
         Some(Value::String(text)) => text.to_os().map(PathBuf::from),
         _ => None,
     }
+}
+
+/// `pure` is `path` in the form a `pathlib` path takes: empty and `.` components and a trailing slash
+/// dropped, `..` kept, so a file check and a read see the path the record's text names.
+fn pure(path: &Path) -> PathBuf {
+    joined(path.as_os_str().as_bytes(), "")
 }
 
 fn object(value: &Value) -> Result<&Object, Error> {

@@ -146,6 +146,15 @@ fn place(path: &Path, spec: &Value, top: &Path) {
                 .mode(0o700)
                 .create(path)
                 .expect("the directory is made");
+            if let Some(mode) = form.get("mode") {
+                let mode = count(mode);
+                assert!(
+                    [0o500, 0o700].contains(&mode),
+                    "a recorded directory's mode is 0500 or 0700, not {mode:o}"
+                );
+                fs::set_permissions(path, Permissions::from_mode(mode))
+                    .expect("the directory's mode is set");
+            }
             return;
         }
     }
@@ -251,6 +260,19 @@ struct Run {
     _scratch: Scratch,
 }
 
+/// `argument` is a recorded argument's bytes under `top`: a text with `{top}` replaced, or a `prefix` text
+/// with `{top}` replaced and the bytes of `hex` behind it, which spell an argument outside UTF-8.
+fn argument(arg: &Value, top: &Path) -> Vec<u8> {
+    match arg {
+        Value::Object(form) => {
+            let mut bytes = with_top(utf8(at(form, "prefix")).as_bytes(), top);
+            bytes.extend(self::bytes(&Value::Object(form.without("prefix")), top));
+            bytes
+        }
+        _ => with_top(utf8(arg).as_bytes(), top),
+    }
+}
+
 /// `entered` places the row's files under a scratch top, calls the entry on the row's arguments and
 /// environment, and lists the row's evidence path once the entry returns.
 fn entered(row: &Object) -> Run {
@@ -270,7 +292,7 @@ fn entered(row: &Object) -> Run {
     }
     let args: Vec<OsString> = items(at(row, "args"))
         .iter()
-        .map(|arg| OsString::from_vec(with_top(utf8(arg).as_bytes(), &top)))
+        .map(|arg| OsString::from_vec(argument(arg, &top)))
         .collect();
     let environ: Environ = members(at(row, "env"))
         .iter()
@@ -366,6 +388,15 @@ fn mismatch(row: &Object) -> Option<String> {
                 && entry.stderr == stated
                 && recorded.stderr != stated
         }
+        Some("v") => {
+            let stated = members(at(row, "entry"));
+            let stated = Ended {
+                exit: u8::try_from(count(at(stated, "exit"))).expect("an exit fits a u8"),
+                stdout: bytes(at(stated, "stdout"), &top),
+                stderr: bytes(at(stated, "stderr"), &top),
+            };
+            entry == stated && entry != recorded
+        }
         Some(other) => panic!("a stated difference of letter {other}"),
     };
     let kept = after == *at(row, "after");
@@ -442,12 +473,16 @@ fn the_document_names_its_recording_and_each_row_its_case_and_defect() {
     assert_eq!(names.len(), count, "each row has a name of its own");
 }
 
-fn admitted_record() -> Value {
+fn admitted_record(top: &Path) -> Value {
     let row = rows()
         .find(|row| utf8(at(row, "name")) == "admitted")
         .expect("the document records the admitted row");
-    let text = utf8(at(members(at(row, "files")), "toolchain/identity.json"));
-    parse_json(text).expect("the admitted record is JSON")
+    let text = with_top(
+        utf8(at(members(at(row, "files")), "toolchain/identity.json")).as_bytes(),
+        top,
+    );
+    parse_json(&String::from_utf8(text).expect("the admitted record is UTF-8"))
+        .expect("the admitted record is JSON")
 }
 
 fn refusal(checked: Result<(), Error>) -> String {
@@ -464,7 +499,7 @@ fn refusal(checked: Result<(), Error>) -> String {
 fn a_record_other_than_the_provisioned_one_is_refused() {
     let scratch = Scratch::new("genmc-identity");
     let top = fs::canonicalize(&scratch.0).expect("the scratch directory resolves");
-    let record = admitted_record();
+    let record = admitted_record(&top);
     let mut other = record.clone();
     if let Value::Object(members) = &mut other {
         members.insert("clang", Value::String("clang version 22.1.9".into()));
