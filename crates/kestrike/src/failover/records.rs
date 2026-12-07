@@ -1524,7 +1524,8 @@ impl VolumeRecord {
     /// first instance, where it stays an attach in `self` (BIND-AT-ATTACH) and where `self` holds it ended, so the
     /// write that ends an entry can name the instance its detach and its gone mark are judged against (END-BINDS
     /// in `failover::reconcile`). Both moves end in a record that the first followed by a plain attach-to-ended
-    /// move reaches, so the second admits no record the rule did not admit before. An event of `prior` absent from
+    /// move reaches, so the end that binds reaches only a record that BIND-AT-ATTACH followed by an
+    /// attach-to-ended move reaches. An event of `prior` absent from
     /// `self` must be gone, or lie in the prefix of `prior` that `self` drops and have no instance and a kind in
     /// `KINDS`. Each live attach of `self` numbered below `prior.next` must be the live attach of its host in `prior`.
     fn events_follow(&self, prior: &Self, legacy: bool) -> bool {
