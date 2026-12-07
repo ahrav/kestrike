@@ -4,14 +4,22 @@
 //! checkout this executable was built from. The checkout is read-only to every case; a case that checks
 //! an edited source writes the edit into a scratch checkout of its own.
 
+mod check_lines;
+mod correspondence;
+mod mutants;
 mod text;
+mod transcription;
 
-use std::fs;
+use std::fs::{self, DirBuilder};
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use kestrike_tools::json::{self, Object, Value};
+use kestrike_tools::temp_dir::make_temp_dir;
 use kestrike_tools::text::{Text, newlines};
+
+use crate::scratch_support::scratch_root;
 
 pub(crate) const DECLARATION: &str = "verification/genmc/expected.json";
 
@@ -41,6 +49,19 @@ pub(crate) fn object(value: &Value) -> &Object {
         Value::Object(object) => object,
         other => panic!("an object, not {other:?}"),
     }
+}
+
+pub(crate) fn object_mut(value: &mut Value) -> &mut Object {
+    match value {
+        Value::Object(object) => object,
+        other => panic!("an object, not {other:?}"),
+    }
+}
+
+pub(crate) fn member_mut<'v>(value: &'v mut Value, key: &str) -> &'v mut Value {
+    object_mut(value)
+        .get_mut(key)
+        .unwrap_or_else(|| panic!("no member {key}"))
 }
 
 pub(crate) fn member<'v>(value: &'v Value, key: &str) -> &'v Value {
@@ -98,4 +119,108 @@ pub(crate) fn entry(id: &str) -> &'static Value {
         .into_iter()
         .find_map(|(name, entry)| (name == id).then_some(entry))
         .unwrap_or_else(|| panic!("no binding entry {id}"))
+}
+
+/// `transcription_files` returns the sorted, deduplicated checkout paths that `transcription_drift`
+/// reads for `declared`: strength and kernel paths carry the `package` prefix, and production paths
+/// are the declared values.
+pub(crate) fn transcription_files(declared: &Value) -> Vec<String> {
+    let package = string(member(declared, "package"));
+    let mut files: Vec<String> = array(member(declared, "strengths"))
+        .iter()
+        .map(|strength| format!("{package}/{}", string(member(strength, "file"))))
+        .collect();
+    for binding in array(member(declared, "bindings")) {
+        if let Some(site) = object(binding).get("production") {
+            files.push(string(member(site, "file")).to_owned());
+        }
+        if let Some(site) = object(binding).get("kernel") {
+            files.push(format!("{package}/{}", string(member(site, "file"))));
+        }
+    }
+    files.sort_unstable();
+    files.dedup();
+    files
+}
+
+/// `Scratch::new` creates a mode-0700 directory under the scratch root and stores its canonical path.
+/// `Drop` attempts recursive removal and ignores cleanup errors.
+pub(crate) struct Scratch(PathBuf);
+
+impl Scratch {
+    pub(crate) fn new(label: &str) -> Self {
+        let made = make_temp_dir(&format!("kestrike-tools-genmc-{label}-"), scratch_root())
+            .expect("the scratch directory is made");
+        match made.canonicalize() {
+            Ok(canonical) => Self(canonical),
+            Err(error) => {
+                let _ = fs::remove_dir(&made);
+                panic!("{}: {error}", made.display());
+            }
+        }
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+
+    /// `write` creates missing parent directories with mode 0700 and writes `bytes` to the file at
+    /// `relative`; path normalization skips empty and `.` components of `relative`.
+    pub(crate) fn write(&self, relative: &str, bytes: &[u8]) {
+        let path: PathBuf = self.0.join(relative).components().collect();
+        let parent = path.parent().expect("a file has a directory");
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(parent)
+            .unwrap_or_else(|error| panic!("{}: {error}", parent.display()));
+        fs::write(&path, bytes).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// `Checkout` copies each requested checkout file to the same relative path under the scratch root
+/// and retains its original bytes for restoration.
+pub(crate) struct Checkout {
+    scratch: Scratch,
+    files: Vec<(String, Vec<u8>)>,
+}
+
+impl Checkout {
+    pub(crate) fn new(label: &str, files: &[String]) -> Self {
+        let scratch = Scratch::new(label);
+        let files: Vec<(String, Vec<u8>)> = files
+            .iter()
+            .map(|file| {
+                let bytes =
+                    fs::read(ROOT.join(file)).unwrap_or_else(|error| panic!("{file}: {error}"));
+                scratch.write(file, &bytes);
+                (file.clone(), bytes)
+            })
+            .collect();
+        Self { scratch, files }
+    }
+
+    pub(crate) fn root(&self) -> &Path {
+        self.scratch.path()
+    }
+
+    /// `edited` writes `text` over the copy of `file`, calls `check` with the scratch root, and writes
+    /// the retained original bytes of `file` back before it returns the value of `check`.
+    pub(crate) fn edited<T>(&self, file: &str, text: &str, check: impl FnOnce(&Path) -> T) -> T {
+        let (_, original) = self
+            .files
+            .iter()
+            .find(|(copied, _)| copied == file)
+            .unwrap_or_else(|| panic!("{file} is no file the scratch checkout copies"));
+        self.scratch.write(file, text.as_bytes());
+        let checked = check(self.root());
+        self.scratch.write(file, original);
+        checked
+    }
 }
