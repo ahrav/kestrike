@@ -1,4 +1,5 @@
-//! Warm recovery checks the block-write encoding of the suffix blocks at or above the certified end.
+//! Warm recovery checks the block-write encoding of the suffix blocks at or above the certified end, and records
+//! `Limit` for a checkpoint whose units verify under the other encoding.
 
 use crate::failover::records::ShardRecord;
 use crate::failover::takeover::tests::{
@@ -88,6 +89,7 @@ impl Case {
 #[derive(Debug)]
 struct Seen {
     warm: MetadataOutcome,
+    reason: String,
     readiness: State,
     removed: Option<Result<(), LookupError>>,
     found: usize,
@@ -218,7 +220,7 @@ fn recovered_by(case: Case) -> Seen {
         ServingAuthority::restarted(bounds_of(limits()), Box::new(ZeroClock), taken);
     let before = shard_record(&records);
     let media = a.media.borrow().clone();
-    let (warm, readiness, removed, found, reads, wrote, faulted) = {
+    let ((warm, reason), readiness, removed, found, reads, wrote, faulted) = {
         let storage = storage(1);
         let buffers = arena_with(4, 9);
         let (mut volume, control, _) =
@@ -240,6 +242,7 @@ fn recovered_by(case: Case) -> Seen {
             tick(&mut volume, &control);
         }
         let warm = volume.metadata_outcome();
+        let reason = volume.open_reason().to_string();
         let readiness = volume.readiness();
         let reads = root_reads(&control);
         let wrote = writes(&control);
@@ -260,7 +263,15 @@ fn recovered_by(case: Case) -> Seen {
             resident
         };
         PARK.with(|park| park.set(false));
-        (warm, readiness, removed, found, reads, wrote, faulted)
+        (
+            (warm, reason),
+            readiness,
+            removed,
+            found,
+            reads,
+            wrote,
+            faulted,
+        )
     };
     let record_kept = shard_record(&records) == before && *a.media.borrow() == media;
     let storage = storage(1);
@@ -271,6 +282,7 @@ fn recovered_by(case: Case) -> Seen {
     let forced_cold = run(&mut volume, &control);
     Seen {
         warm,
+        reason,
         readiness,
         removed,
         found,
@@ -306,6 +318,10 @@ fn a_warm_load_over_a_suffix_block_of_the_other_encoding_refuses_and_holds_with_
     for area in [BlockWrite::Sealed, BlockWrite::Atomic] {
         let seen = recovered(area, Tail::Other);
         held_with_nothing_written(&seen, LoadRefusal::OtherEncoding, &format!("{area:?}"));
+        assert_eq!(
+            seen.reason, "LoadRefusal::OtherEncoding cause=Limit",
+            "{area:?}"
+        );
         assert_eq!(
             seen.forced_cold,
             MetadataOutcome::Open,
@@ -381,12 +397,11 @@ fn a_warm_load_over_a_tail_block_of_neither_encoding_keeps_the_rule_for_a_tail_h
 fn a_block_of_the_other_encoding_below_the_certified_end_keeps_the_stale_write_refusal() {
     for area in [BlockWrite::Sealed, BlockWrite::Atomic] {
         let seen = recovered_as(area, Tail::Other, true);
+        held_with_nothing_written(&seen, LoadRefusal::StaleWrite, &format!("{area:?}"));
         assert_eq!(
-            seen.warm,
-            MetadataOutcome::Unloadable(LoadRefusal::StaleWrite),
-            "{area:?}: {seen:?}"
+            seen.reason, "LoadRefusal::StaleWrite cause=Limit",
+            "{area:?}"
         );
-        assert_eq!(seen.found, 0, "{area:?}: {seen:?}");
     }
 }
 
@@ -408,6 +423,25 @@ fn a_warm_load_of_an_atomic_tenure_on_an_area_admitted_sealed_refuses_its_suffix
         );
         held_with_nothing_written(&seen, LoadRefusal::OtherEncoding, &case);
     }
+}
+
+#[test]
+fn an_atomic_checkpoint_on_an_area_admitted_sealed_refuses_stale_write_with_cause_limit() {
+    let atomic = Case::of(BlockWrite::Atomic, Tail::Neither);
+    let seen = recovered_by(Case {
+        reader: BlockWrite::Sealed,
+        ..atomic
+    });
+    assert_eq!(seen.written.roots, [0x8004; 2], "atomic roots");
+    assert_eq!(seen.written.unit_key, *b"IMGCKCK1", "atomic units");
+    held_with_nothing_written(&seen, LoadRefusal::StaleWrite, "the sealed reader");
+    assert_eq!(seen.reason, "LoadRefusal::StaleWrite cause=Limit");
+    let control = recovered_by(atomic);
+    assert_eq!(
+        control.warm,
+        MetadataOutcome::Open,
+        "the atomic reader loads the same checkpoint: {control:?}"
+    );
 }
 
 #[test]

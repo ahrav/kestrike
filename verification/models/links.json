@@ -719,7 +719,7 @@
       "anchors": [
         {"path": "crates/kestrike/src/sim/cut/identity.rs", "quote": "Self::RecoveryMutation => \"recovery-mutation\","},
         {"path": "crates/kestrike/src/storage/recovery/delta_replay.rs", "quote": "pub fn patch(", "digest": "c7eb89363341852c4e5775bec025dc53c99bdc7ee4f781e26595e1829e2f48aa"},
-        {"path": "crates/kestrike/src/storage/volume/warm.rs", "quote": "pub(super) fn convert(job: Convert) -> Converted", "digest": "d128127dd60ce8c438cc67db325dc51981f1f4802f8c3f71b2f20cf4c72104f6"},
+        {"path": "crates/kestrike/src/storage/volume/warm.rs", "quote": "pub(super) fn convert(job: Convert) -> Converted", "digest": "b5ac67b01581a0b3a97d5e65f7c0b0ed384966aebddfb18f9083762fd2c42fdd"},
         {"path": "crates/kestrike/src/storage/portable/recovery.rs", "quote": "pub(crate) fn retained(&self, pair: (u64, u32)) -> Result<u32, Withheld>", "digest": "bc3a0360395f22627b8f884d866483315c4ba64d9dc97b50c13cd9b17923fd71"},
         {"path": "crates/kestrike/src/storage/publish.rs", "quote": "fn publish_from<P: Platform, B: Binding>(", "digest": "5a77ab942b8647810c43961f8d59c50fdee3dc032e10f1eade284a31fdb95585"},
         {"path": "crates/kestrike/src/storage/volume/warm.rs", "quote": "fn publish(&mut self)", "digest": "5ebb8b9bc1a6af8946f7b7e461ba0e7c57c54171add464c9abae4893f8c6a300"},
