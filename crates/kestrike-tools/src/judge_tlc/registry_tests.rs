@@ -490,10 +490,17 @@ fn call(row: &Object, scratch: &Path, top: &Path) -> Result<Value, Error> {
         "entry" => {
             source(top, list(arguments, "source"));
             let name = string(get(arguments, "case"));
-            let case = case_list(list(arguments, "cases"))
-                .into_iter()
-                .find(|case| case.name == name)
-                .expect("the row's case stands");
+            let edits = list(arguments, "cases");
+            let case = if edits.is_empty() {
+                array(get(&RECORDED.head, "cases"))
+                    .iter()
+                    .map(object)
+                    .find(|case| string(get(case, "name")) == name)
+                    .map(case_of)
+            } else {
+                case_list(edits).into_iter().find(|case| case.name == name)
+            }
+            .expect("the row's case stands");
             let distinct = arguments.get("distinct").map(|count| match count {
                 Value::Integer(count) => count.clone(),
                 other => panic!("{} is no count", json::line(other)),
@@ -644,7 +651,7 @@ fn holds(row: &Object, top: &Path, found: &Object) {
 fn nesting_refusal(top: &Path) -> String {
     format!(
         "unreadable {}: {}, {NESTING_BOUND} levels",
-        top.join(REGISTRY).display(),
+        Text::from_os(top.join(REGISTRY).as_os_str()),
         json::DEPTH_REASON
     )
 }
@@ -659,9 +666,10 @@ fn replayed(select: impl Fn(&Object) -> bool) -> usize {
         let top = topped(row, &scratch.0);
         let found = outcome(call(row, &scratch.0, &top));
         modes_cleared(&scratch.0, tree(row));
-        let moded = tree(row)
-            .iter()
-            .any(|item| object(item).get("mode").is_some());
+        let moded = tree(row).iter().map(object).any(|item| {
+            item.get("mode").is_some()
+                && !(function(row) == "model_files" && item.get("text").is_some())
+        });
         if *MODES_BIND || !moded {
             holds(row, &top, &found);
         } else {
@@ -875,7 +883,7 @@ fn a_read_refuses_a_file_one_byte_past_its_bound() {
         read(size - 1),
         refusal(format!(
             "unreadable {}: larger than {} bytes",
-            scratch.0.join(REGISTRY).display(),
+            Text::from_os(scratch.0.join(REGISTRY).as_os_str()),
             size - 1
         ))
     );
@@ -984,29 +992,18 @@ fn a_fifo_with_no_writer_is_refused_as_no_regular_file() {
     let top = scratch.0.clone();
     let (registry_read, models_read) = in_time(move || {
         (
-            json::line(&Value::Object(outcome(
-                read_json(&top, Path::new(REGISTRY)).map(|(value, _)| value),
-            ))),
-            json::line(&Value::Object(outcome(model_digests(&top).map(|models| {
-                Value::Array(
-                    models
-                        .into_iter()
-                        .map(|model| Value::String(model.name))
-                        .collect(),
-                )
-            })))),
+            outcome(read_json(&top, Path::new(REGISTRY)).map(|_| Value::Null)),
+            outcome(model_digests(&top).map(|_| Value::Null)),
         )
     });
     assert_eq!(
         (registry_read, models_read),
         (
-            json::line(&Value::Object(refusal(format!(
+            refusal(format!(
                 "unreadable {}: {REGISTRY} is no regular file",
-                scratch.0.join(REGISTRY).display()
-            )))),
-            json::line(&Value::Object(refusal(
-                "a committed model is unreadable: tla/A.tla is no regular file".to_owned()
-            ))),
+                Text::from_os(scratch.0.join(REGISTRY).as_os_str())
+            )),
+            refusal("a committed model is unreadable: tla/A.tla is no regular file".to_owned()),
         )
     );
 }
