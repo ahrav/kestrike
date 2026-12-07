@@ -518,9 +518,11 @@ fn serving(entry: &VolumeEntry) -> bool {
 
 /// Whether the plan may end `host`'s attach of the record's active volume: the host is neither the owner nor the
 /// named standby, and the record has at least one attempt. The owner's test stands first: every volume holds
-/// its owner's attach, which one comparison then leaves out.
+/// its owner's attach, which one comparison then leaves out. The attempts' test stands ahead of the standby's by
+/// measure, not by the tests a host takes: at `E > 0` the standby's attach takes all three, and the compiled
+/// `plan` still runs fewer instructions in this order than with the standby's test second.
 fn reclaimable(record: &ShardRecord, host: Host) -> bool {
-    host != record.owner && record.standby != Some(host) && record.attempts > 0
+    host != record.owner && record.attempts > 0 && record.standby != Some(host)
 }
 
 /// Whether `host` is the record's standby with a live attach of the active volume that holds no enrolled pair.
