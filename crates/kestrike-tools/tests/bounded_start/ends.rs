@@ -5,13 +5,11 @@ use std::io::{self, Read, Write};
 use std::os::fd::AsFd;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use kestrike_tools::bounded_start::{Ended, REAP, REFUSED, report};
 
 use super::support::{Holders, Isolated, Scratch, started};
-use crate::process_support::Stat;
 
 /// The opening of a stand-in whose first argument names the holders' FIFO and whose second names a
 /// FIFO of its own: a descendant with both output streams on the null device writes the holders'
@@ -452,68 +450,4 @@ fn the_started_process_leads_a_session_with_descriptors_0_1_and_2_alone_and_the_
         .expect("a line");
     let grep = "exec /usr/bin/grep '^Max address space' /proc/self/limits\n";
     assert_eq!(listed(grep), format!("{own}\n"));
-}
-
-/// The case holds the supervisor's role in a signal stop across the limit's instant, so the role's
-/// first poll of the leader behind the limit is the one that follows SIGCONT. In the first row the
-/// stand-in ends inside the stop, once the case closes the FIFO it reads; in the second it stalls.
-#[test]
-fn an_end_seen_complete_at_the_first_poll_past_the_limit_is_clean_and_a_running_tool_is_ended() {
-    let limit = Duration::from_secs(2);
-    let rows = [
-        ("read -r line <\"$2\"\nprintf out\n", None),
-        (
-            "exec /bin/sleep 300\n",
-            Some("the limit of 2 seconds passed"),
-        ),
-    ];
-    for (then, reason) in rows {
-        let scratch = Scratch::new();
-        let (mut holders, fifo) = scratch.holders("holders");
-        let freed = scratch.fifo("release");
-        let release = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&freed)
-            .expect("the release FIFO opens");
-        let tool = scratch.stand_in("tool", &format!("exec 3>\"$1\"\nprintf x >&3\n{then}"));
-        let paths = [&fifo, &freed].map(|path| path.to_str().expect("a UTF-8 path"));
-        let begun = Instant::now();
-        let mut isolated = Isolated::new(&tool, &paths, limit.as_secs(), 4096, Stdio::piped());
-        let input = isolated.input();
-        assert!(holders.started(), "the stand-in runs");
-        let seen = Instant::now();
-        let role = isolated.pinned();
-        assert!(role.signal(libc::SIGSTOP).expect("the role is stopped"));
-        let held = || Stat::read(role.pid).ok().flatten().map(|stat| stat.state) == Some(b'T');
-        while !held() && begun.elapsed() < Duration::from_secs(60) {
-            thread::sleep(Duration::from_millis(2));
-        }
-        assert!(held(), "the role stands in its signal stop");
-        drop(release);
-        if reason.is_none() {
-            assert!(holders.ended(), "the stand-in ended inside the stop");
-        }
-        thread::sleep((limit + Duration::from_millis(500)).saturating_sub(seen.elapsed()));
-        assert!(role.signal(libc::SIGCONT).expect("the role is continued"));
-        role.released();
-        let (ended, elapsed) = isolated.timed();
-        drop(input);
-        assert!(
-            elapsed >= limit,
-            "the start returned {elapsed:?} behind its begin"
-        );
-        match reason {
-            Some(reason) => assert_eq!(ended, stopped(reason)),
-            None => {
-                let clean = Ended::Clean {
-                    code: 0,
-                    stdout: b"out".to_vec(),
-                    stderr: Vec::new(),
-                };
-                assert_eq!(ended, clean);
-            }
-        }
-        assert!(holders.ended(), "the stand-in is gone");
-    }
 }

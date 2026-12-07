@@ -330,10 +330,37 @@ fn supervised(
         (Some(signal), ..) => Err(taken(signal)),
         (None, Some(cut), _) => Err(cut.reason(bounds.bytes)),
         (None, None, Err(reason)) => Err(reason),
-        (None, None, Ok(false)) => Err(format!("the limit of {} seconds passed", bounds.seconds)),
-        (None, None, Ok(true)) => capture.whole(),
+        (None, None, Ok(exited)) => settled(
+            exited,
+            capture.open(),
+            Instant::now(),
+            cutoff,
+            bounds.seconds,
+        )
+        .map(|()| capture.streams()),
     };
     finished(child, outcome, interrupt)
+}
+
+/// `settled` classifies one leader poll at `now`. A leader that exited with both streams at their
+/// end is a clean end whatever `now` reads; `open` names a stream that a pipe's writer holds behind
+/// the leader's exit. If the leader still runs at or past `cutoff`, `settled` reports that the
+/// limit of `seconds` seconds passed.
+fn settled(
+    exited: bool,
+    open: Option<&'static str>,
+    now: Instant,
+    cutoff: Instant,
+    seconds: u64,
+) -> Result<(), String> {
+    match (exited, open) {
+        (true, None) => Ok(()),
+        (true, Some(name)) => Err(format!(
+            "the tool exited and a process it started holds its {name} open"
+        )),
+        (false, _) if now >= cutoff => Err(format!("the limit of {seconds} seconds passed")),
+        (false, _) => Err("the wait ended while the tool ran".to_owned()),
+    }
 }
 
 fn taken(signal: i32) -> String {
@@ -502,22 +529,19 @@ impl<'a> Capture<'a> {
         (held.len() > LINE).then_some(Cut::Long)
     }
 
-    /// `whole` gives both streams where each pipe reached its end. A pipe that [`Capture::watch`]
-    /// leaves open after the leader exits makes `whole` report an error.
-    fn whole(self) -> Result<(Vec<u8>, Vec<u8>), String> {
+    fn open(&self) -> Option<&'static str> {
         let names = ["standard output", "standard error"];
         let open = self
             .pipes
             .iter()
             .zip(names)
             .find(|(pipe, _)| pipe.is_some());
-        if let Some((_, name)) = open {
-            return Err(format!(
-                "the tool exited and a process it started holds its {name} open"
-            ));
-        }
+        open.map(|(_, name)| name)
+    }
+
+    fn streams(self) -> (Vec<u8>, Vec<u8>) {
         let [stdout, stderr] = self.read;
-        Ok((stdout, stderr))
+        (stdout, stderr)
     }
 }
 
@@ -554,3 +578,7 @@ pub fn report(ended: Ended, out: BorrowedFd<'_>, err: BorrowedFd<'_>) -> u8 {
     let _ = Unbuffered(err).write_all(&line);
     REFUSED
 }
+
+#[cfg(test)]
+#[path = "bounded_start_tests.rs"]
+mod tests;
