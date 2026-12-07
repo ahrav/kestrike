@@ -97,3 +97,18 @@ fn ambiguous_names_are_refused_before_the_binary_starts() {
         assert_eq!(record(&dir.0).len(), 1);
     }
 }
+
+/// A runner started with standard input closed hands BINARY the null device there, which the
+/// Rust runtime opened at the runner's start, and records BINARY's end.
+#[test]
+fn a_closed_standard_input_reaches_the_binary_as_the_null_device() {
+    let dir = files();
+    let mut cmd = launcher(&dir.0, "/bin/sh");
+    cmd.args([
+        "-c",
+        "exec ./runner run /bin/sh -c 'readlink /proc/$$/fd/0; exit 5' <&-",
+    ]);
+    outcome(&run(cmd), 5, b"/dev/null\n");
+    let rows = record(&dir.0);
+    assert_eq!((&*rows[0].0, &*rows[0].1), ("sh", "exit 5"));
+}

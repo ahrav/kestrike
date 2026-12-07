@@ -15,6 +15,9 @@ const USAGE: &str =
 ///
 /// Keep SIGCHLD waitable from preflight through reap, including a failed exec. The runner
 /// must be the child's sole waiter; ignoring SIGCHLD or enabling automatic reaping loses its status.
+/// The runner refuses to start BINARY where the preflight finds SIGCHLD ignored or automatic
+/// reaping enabled. A standard descriptor that the starter closed reaches BINARY as the null
+/// device, which the Rust runtime opens at this process's start.
 /// A session leader keeps its group; other runners leave the inherited group after spawn.
 /// An exit returns BINARY's code; a start or wait refusal returns 1. After a signal death,
 /// even if the append failed, the runner signals itself and returns 128 plus the signal number
