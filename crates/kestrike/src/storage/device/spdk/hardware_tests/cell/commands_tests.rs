@@ -5998,7 +5998,7 @@ fn stop_exits_1_beside_a_custody_mark_of_its_boot_and_0_behind_its_removal() {
 #[test]
 fn every_command_starts_behind_the_measure_commands_two_signal_dispositions() {
     let source = include_str!("commands.rs");
-    let run = &source[source.find("\nfn run(").unwrap()..];
+    let run = &source[source.find("\npub(crate) fn run(").unwrap()..];
     let run = &run[..run.find("\n}\n").unwrap()];
     let set = run
         .find("match limits_as_errors().and_then(|()| children_awaited()) {")
@@ -6557,15 +6557,19 @@ fn launched_on<'h>(
 }
 
 fn options(units: &Recording<'_>) -> Vec<String> {
-    let [words] = units.ran.as_slice() else {
-        panic!("one run: {:?}", units.ran)
+    lane(&units.ran, PAIRED_CASE)
+}
+
+fn lane(ran: &[Vec<String>], case: &str) -> Vec<String> {
+    let [words] = ran else {
+        panic!("one run: {ran:?}")
     };
     let at = words.iter().position(|word| word == EXECUTABLE);
     let (ahead, lane) = words.split_at(at.unwrap_or_else(|| panic!("{words:?}")));
     let lane_words = [
         EXECUTABLE,
         "--exact",
-        PAIRED_CASE,
+        case,
         "--test-threads=1",
         "--ignored",
         "--nocapture",
@@ -7202,34 +7206,12 @@ fn start_gives_its_factory_the_workload_s_kind_word_ahead_of_its_first_unit_act(
     use super::binding::{Binder, Host};
     use super::commands::{Owner, start_by};
     let host = Host::system();
-    let scratch = Scratch::new();
-    let root = scratch.path();
-    let state = root.join("state");
-    std::fs::create_dir(&state).unwrap();
-    std::fs::set_permissions(&state, Permissions::from_mode(0o700)).unwrap();
-    let in_host = host.in_initial_pid_namespace().ok() == Some(true);
-    let premise = super::binding::private_state_dir(root, euid()).is_ok();
-    if !(in_host && premise) {
-        eprintln!(
-            "skipped: start's guard needs the host's PID namespace and a private scratch directory (host's \
-             namespace {in_host}, private {premise})"
-        );
+    if host.in_initial_pid_namespace().ok() != Some(true) {
+        eprintln!("skipped: start's guard needs the host's PID namespace");
         return;
     }
-    let workload = root.join("workload.json");
-    std::fs::write(&workload, include_str!("fixtures/workload.json")).unwrap();
-    let manifest = format!(
-        "kernel=6.1.0-wc\nconfig_sha256={}\npatch=distribution-unpatched\n\
-         module=vfio_pci:/lib/modules/6.1.0-wc/extra/vfio-pci.ko:{}:4C1D2E3F4A5B6C7D8E9F0A1\n",
-        "aa".repeat(32),
-        "bb".repeat(32)
-    );
-    std::fs::write(root.join("wc"), manifest).unwrap();
-    std::fs::set_permissions(root.join("wc"), Permissions::from_mode(0o600)).unwrap();
-    let mut vars = vars(&state);
-    let input = |name: &str| root.join(name).to_str().unwrap().to_owned();
-    vars.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), input("workload.json"));
-    vars.insert("KESTRIKE_CELL_WC_MANIFEST".to_owned(), input("wc"));
+    let (scratch, vars) = launchable_in(private_scratch());
+    let root = scratch.path();
     let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
     let words = std::cell::RefCell::new(Vec::new());
     let run = |refused: Option<&str>| {
@@ -7264,4 +7246,76 @@ fn start_gives_its_factory_the_workload_s_kind_word_ahead_of_its_first_unit_act(
     assert_eq!(run(None), (0, 1, vec![(1, case)]));
     let word = Some("made-warm".to_owned());
     assert_eq!(*words.borrow(), [word.clone(), word]);
+}
+
+/// `start_by` passes the owner returned by `kind` to the launch callback. `submitted` emits exactly one case argument immediately after `--exact`: `PAIRED_CASE` for the override or `OWNER_CASE` for the default.
+#[test]
+fn a_kind_whose_owner_names_its_own_case_launches_its_unit_on_that_case() {
+    use super::binding::{Binder, Host};
+    use super::commands::{Owner, start_by, submitted};
+    use super::units::OWNER_CASE;
+    let host = Host::system();
+    if host.in_initial_pid_namespace().ok() != Some(true) {
+        eprintln!("skipped: start's guard needs the host's PID namespace");
+        return;
+    }
+    let (_scratch, vars) = launchable_in(private_scratch());
+    let _quiet = super::binding::spawn_quiet();
+    let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
+    for (named, case, other) in [
+        (Some(PAIRED_CASE), PAIRED_CASE, OWNER_CASE),
+        (None, OWNER_CASE, PAIRED_CASE),
+    ] {
+        let bound = Bound::on("nvme");
+        let steps = Steps::default();
+        let kind = |_: Binder, _: Option<&str>| -> Result<Box<dyn Owner>, String> {
+            let seams = Seams {
+                case: named,
+                ..Seams::default()
+            };
+            let told = Told(bound.binder(), Ok(None), steps.clone(), seams);
+            Ok(Box::new(told))
+        };
+        let mut ran = Vec::new();
+        let exit = start_by(
+            &var,
+            (euid(), (0, &host)),
+            &kind,
+            |_| Counted(0),
+            |_, _, _, owner| {
+                let (base, binding) = admitted_on(&bound);
+                let launch = || Ok(());
+                let mut units = Recording::new(&launch);
+                let now = std::cell::Cell::new(0);
+                let given = (&base, 1, EXECUTABLE);
+                let exit = submitted(&var, owner, given, &binding, &mut units, &|| stepped(&now));
+                ran = units.ran;
+                exit
+            },
+        );
+        assert_eq!(exit, 1, "{case}: the wait ends with an absent open record");
+        lane(&ran, case);
+        assert!(ran.iter().flatten().all(|word| word != other), "{ran:?}");
+    }
+}
+
+#[test]
+fn start_of_forwards_its_kind_to_start_by_and_its_binder_to_the_launch() {
+    let source = include_str!("commands.rs");
+    let start_of = &source[source.find("\npub(crate) fn start_of(").unwrap()..];
+    let start_of = crate::oracle::guard_tests::tokens(&start_of[..start_of.find("\n}\n").unwrap()]);
+    for (name, uses) in [("kind", 2), ("binder", 2)] {
+        let count = start_of.iter().filter(|token| **token == name).count();
+        assert_eq!(count, uses, "{name}: {start_of:?}");
+    }
+    let start_of = start_of.concat();
+    let forwards = [
+        "start_by(var,(0,(own_euid(),&host)),kind,",
+        "|exercise,manifest,units,binder|{launched(var,binder,(exercise,manifest),units,",
+    ];
+    for forward in forwards {
+        assert_eq!(start_of.matches(forward).count(), 1, "{start_of}");
+    }
+    assert_eq!(start_of.matches("Binder").count(), 0, "{start_of}");
+    assert_eq!(start_of.matches("ebs").count(), 0, "{start_of}");
 }
