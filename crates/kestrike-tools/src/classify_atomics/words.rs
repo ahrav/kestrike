@@ -1,7 +1,11 @@
 //! Atomic fields retain declaration order. Repeated declarations merge visible paths; a static of the same name replaces the path list.
 
 use regex::Regex;
-use std::{collections::HashMap, sync::LazyLock};
+use std::{
+    borrow::Cow,
+    collections::HashMap,
+    sync::{Arc, LazyLock},
+};
 
 use super::{
     End, Store,
@@ -37,7 +41,39 @@ fn entry_repr(word: &Value) -> String {
         .into_owned()
 }
 
-pub type Fields = Vec<(Text, Vec<Text>)>;
+pub type Fields = Vec<(Text, Arc<[Text]>)>;
+
+fn slot<'a>(
+    fields: &'a mut Fields,
+    positions: &mut HashMap<Text, usize>,
+    name: Text,
+) -> &'a mut Arc<[Text]> {
+    let i = *positions.entry(name.clone()).or_insert_with(|| {
+        fields.push((name, Arc::from([])));
+        fields.len() - 1
+    });
+    &mut fields[i].1
+}
+
+fn declaration_text<'a>(source: &'a super::Source, name: &Text) -> Cow<'a, str> {
+    let scanned = source.analysis.scanned();
+    if !name.as_bytes().contains(&b' ') || source.original.is_ascii() {
+        return Cow::Borrowed(scanned);
+    }
+    Cow::Owned(
+        source
+            .original
+            .char_indices()
+            .map(|(i, c)| {
+                if scanned.as_bytes()[i] == b' ' {
+                    ' '
+                } else {
+                    c
+                }
+            })
+            .collect(),
+    )
+}
 
 fn named<'a, T>(
     source: &'a str,
@@ -51,16 +87,24 @@ fn named<'a, T>(
         let after = &source[hit.end()..];
         let space = |c| is_space(u32::from(c));
         let spaces = &after[..after.len() - after.trim_start_matches(space).len()];
-        for (start, c) in spaces.char_indices().rev() {
-            let start = start + c.len_utf8();
-            if after[start..].starts_with(literal)
-                && let Some(found) = tail(cap.get(1)?.as_str(), hit.end() + start + literal.len())
-            {
-                return Some(found);
-            }
-            if !literal.is_empty() && !literal.starts_with(space) {
-                break;
-            }
+        let rest = literal.trim_start_matches(space);
+        let leading = literal.len() - rest.len();
+        // The first nonspace in the literal must align with the first nonspace after the keyword.
+        let start = if rest.is_empty() {
+            spaces.rfind(literal)
+        } else {
+            spaces.len().checked_sub(leading)
+        };
+        if let Some(start) = start.filter(|&s| s > 0)
+            && after.get(start..).is_some_and(|s| s.starts_with(literal))
+            && let Some(found) = tail(
+                cap.get(1)
+                    .expect("both declaration prefixes capture visibility")
+                    .as_str(),
+                hit.end() + start + literal.len(),
+            )
+        {
+            return Some(found);
         }
         at = hit.start() + 1;
     }
@@ -91,8 +135,7 @@ fn struct_fields(source: &str, name: &Text) -> Option<Vec<(Text, String)>> {
 }
 
 impl Store {
-    /// Word entries must come from a census with at most 256 levels of nesting, since a refusal
-    /// formats the whole entry recursively. The sink receives each refusal before the next entry.
+    /// Word entries must come from a depth-bounded census: refusal formatting recurses once per level. The sink receives each refusal before the next entry.
     pub fn atomics(
         &mut self,
         words: &[Value],
@@ -110,7 +153,7 @@ impl Store {
                 .filter(|v| truthy(v))
                 .or_else(|| entry.get("static"));
             let source = match path {
-                Some(v @ Value::String(_)) => self.code(v)?,
+                Some(v @ Value::String(_)) => self.load(v)?,
                 _ => None,
             };
             let (Some(source), Some(Value::String(path)), Some(Value::String(name))) =
@@ -126,16 +169,12 @@ impl Store {
                 );
                 continue;
             };
+            let source = declaration_text(source, name);
             if entry.get("static").is_some() {
-                if let Some(header) = static_header(source, name) {
+                if let Some(header) = static_header(&source, name) {
                     let header = header.to_owned();
                     let paths = self.visible(path, &header)?;
-                    let i = *positions.entry(name.clone()).or_insert(fields.len());
-                    if i == fields.len() {
-                        fields.push((name.clone(), paths));
-                    } else {
-                        fields[i].1 = paths;
-                    }
+                    *slot(&mut fields, &mut positions, name.clone()) = paths;
                 } else {
                     refuse(
                         "missing-source",
@@ -144,7 +183,7 @@ impl Store {
                 }
                 continue;
             }
-            let Some(declared) = struct_fields(source, name) else {
+            let Some(declared) = struct_fields(&source, name) else {
                 refuse("missing-source", text!(path, " declares no struct ", name));
                 continue;
             };
@@ -156,16 +195,17 @@ impl Store {
             }
             for (field, header) in declared {
                 let reachable = self.visible(path, &header)?;
-                let i = *positions.entry(field.clone()).or_insert(fields.len());
-                if i == fields.len() {
-                    fields.push((field, reachable));
-                } else {
-                    let files = &mut fields[i].1;
-                    for file in reachable {
-                        if !files.contains(&file) {
-                            files.push(file);
-                        }
-                    }
+                let files = slot(&mut fields, &mut positions, field);
+                if files.is_empty() {
+                    *files = reachable;
+                } else if !Arc::ptr_eq(files, &reachable)
+                    && reachable.iter().any(|f| !files.contains(f))
+                {
+                    *files = files
+                        .iter()
+                        .chain(reachable.iter().filter(|f| !files.contains(f)))
+                        .cloned()
+                        .collect();
                 }
             }
         }

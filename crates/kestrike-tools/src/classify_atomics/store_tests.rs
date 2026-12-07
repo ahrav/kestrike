@@ -13,19 +13,64 @@ use std::fs::{self, File};
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 
-thread_local! {
-    pub(super) static OPENS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    pub(super) static PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    static FAIL_CLOSE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+use super::{
+    spans::PARSES,
+    store::{FAIL_CLOSE, OPENS, read_complete},
+};
+
+#[test]
+fn allocation_failure_ends_the_read_unless_close_failed() {
+    use std::io::{Error, ErrorKind};
+    let alloc = || Err(Error::from(ErrorKind::OutOfMemory));
+    assert_eq!(
+        read_complete(alloc(), Ok(())),
+        Err(super::End::SourceMemory)
+    );
+    assert_eq!(
+        read_complete(alloc(), Err(Error::other("close"))),
+        Ok(false)
+    );
+    assert_eq!(
+        read_complete(Err(Error::from_raw_os_error(libc::ENOMEM)), Ok(())),
+        Ok(false)
+    );
+    assert_eq!(
+        read_complete(Err(ErrorKind::WouldBlock.into()), Ok(())),
+        Ok(false)
+    );
+    assert_eq!(read_complete(Ok(1), Ok(())), Ok(true));
 }
 
-pub(super) fn close_source(file: File) -> std::io::Result<()> {
-    crate::fixtures::close(file)?;
-    if FAIL_CLOSE.replace(false) {
-        Err(std::io::Error::other("source close"))
-    } else {
-        Ok(())
-    }
+#[test]
+fn an_empty_top_reads_the_current_directory_for_both_globs_and_sources() {
+    let mut store = Store::new(std::path::Path::new(""));
+    assert!(
+        store
+            .globbed(&[val("Cargo.tom*")])
+            .unwrap()
+            .contains(&Text::from("Cargo.toml"))
+    );
+    assert!(store.load(&val("Cargo.toml")).unwrap().is_some());
+}
+
+#[test]
+fn a_word_at_the_readers_maximum_depth_keeps_its_complete_refusal() {
+    let levels = crate::json::MAX_DEPTH - 1;
+    let value = format!("{}0{}", "[".repeat(levels), "]".repeat(levels));
+    let word = crate::json::parse_unique(&format!("{{\"a\":{value}}}")).unwrap();
+    let mut refs = Vec::new();
+    Store::new(&top())
+        .atomics(&[word], |code, reason| refs.push((code, reason)))
+        .unwrap();
+    assert_eq!(
+        refs,
+        [(
+            "missing-source",
+            Text::from(format!(
+                "words entry {{'a': {value}}} names no readable declaration"
+            ))
+        )]
+    );
 }
 
 fn static_word(path: &str, name: &str) -> Value {
@@ -61,7 +106,13 @@ fn a_failed_close_caches_an_unreadable_source_and_refuses_its_word() {
             )
         )]
     );
-    assert_eq!(read, [(Text::from("X"), vec![Text::from("./src.rs")])]);
+    assert_eq!(
+        read,
+        [(
+            Text::from("X"),
+            std::sync::Arc::from([Text::from("./src.rs")])
+        )]
+    );
 }
 
 #[test]
@@ -80,7 +131,7 @@ fn a_long_static_keeps_its_complete_name_and_visible_path() {
         .unwrap();
     assert_eq!(fields.len(), 1);
     assert!(fields[0].0.to_str() == Some(name.as_str()));
-    assert_eq!(fields[0].1, [Text::from("src.rs")]);
+    assert_eq!(&*fields[0].1, [Text::from("src.rs")]);
 }
 
 #[test]
@@ -228,7 +279,7 @@ fn a_private_word_is_visible_to_the_declaring_modules_descendants() {
     let path = |name: &str| Text::from(format!("crates/kestrike/src/storage/{name}"));
     let closing = path("closing.rs");
     assert_eq!(
-        store.visible(&closing, "    ").unwrap(),
+        store.visible(&closing, "    ").unwrap().as_ref(),
         std::slice::from_ref(&closing)
     );
     let volume = store.visible(&path("volume/mod.rs"), "    ").unwrap();

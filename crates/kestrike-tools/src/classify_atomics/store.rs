@@ -24,22 +24,29 @@ pub enum End {
     UnhashablePath,
     /// A surrogate in a source name has no filesystem byte representation.
     PathEncoding,
+    /// NUL ends the source lookup before the filesystem can report absence.
     PathNul,
+    /// Buffer allocation failure ends the census; filesystem errors leave a path unreadable.
+    SourceMemory,
     /// The source file contains invalid UTF-8.
     SourceEncoding,
     /// Span lookup requires a readable source, including for an empty span list.
     MissingSpanSource,
     /// The requested list of paths contains a non-text glob entry.
     GlobEntry,
+    /// Wildcards require a relative path; a literal absolute entry passes through.
     AbsoluteGlob,
+    /// An embedded `**` or descending bracket range ends expansion before lookup.
     GlobPattern,
+    /// `path` identifies the status check or listing that stopped traversal.
     GlobIo {
         path: PathBuf,
         kind: io::ErrorKind,
         errno: Option<i32>,
     },
-    /// The diagnostic contains the whole glob entry and the component limit.
+    /// The rejected entry identifies which traversal reached the depth limit.
     GlobDepth(Text),
+    /// An entry without object members ends iteration after any earlier refusals.
     WordEntry,
 }
 
@@ -62,7 +69,7 @@ impl Source {
 pub struct Store {
     pub(super) top: PathBuf,
     files: HashMap<Text, Result<Option<Source>, End>>,
-    other: HashMap<String, Vec<Value>>,
+    other: Vec<Value>,
     pub(super) globs: HashMap<Vec<Text>, Arc<[Text]>>,
 }
 
@@ -77,6 +84,33 @@ pub fn flat(text: &str) -> String {
     words(text).collect::<Vec<_>>().join(" ")
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static OPENS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static FAIL_CLOSE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn close_source(file: File) -> io::Result<()> {
+    crate::fixtures::close(file)?;
+    #[cfg(test)]
+    if FAIL_CLOSE.replace(false) {
+        return Err(io::Error::other("source close"));
+    }
+    Ok(())
+}
+
+pub(super) fn read_complete(read: io::Result<usize>, close: io::Result<()>) -> Result<bool, End> {
+    match (read, close) {
+        (Ok(_), Ok(())) => Ok(true),
+        (Err(e), Ok(()))
+            if e.kind() == io::ErrorKind::OutOfMemory && e.raw_os_error().is_none() =>
+        {
+            Err(End::SourceMemory)
+        }
+        _ => Ok(false),
+    }
+}
+
 fn read(top: &Path, name: &Text) -> Result<Option<Source>, End> {
     let os = name.to_os().ok_or(End::PathEncoding)?;
     if os.as_bytes().contains(&0) {
@@ -84,24 +118,19 @@ fn read(top: &Path, name: &Text) -> Result<Option<Source>, End> {
     }
     let path = pure_bytes(os.as_bytes());
     #[cfg(test)]
-    super::store_tests::OPENS.set(super::store_tests::OPENS.get() + 1);
-    let Ok(file) = File::open(top.join(OsStr::from_bytes(&path))) else {
+    OPENS.set(OPENS.get() + 1);
+    let Ok(mut file) = File::open(top.join(OsStr::from_bytes(&path))) else {
         return Ok(None);
     };
-    #[cfg(test)]
-    use super::store_tests::close_source;
-    #[cfg(not(test))]
-    use crate::fixtures::close as close_source;
-    read_source(file, close_source)
-}
-
-pub(super) fn read_source(
-    mut file: File,
-    close: impl FnOnce(File) -> io::Result<()>,
-) -> Result<Option<Source>, End> {
     let mut bytes = Vec::new();
-    let read = file.read_to_end(&mut bytes);
-    if close(file).is_err() || read.is_err() {
+    let read = file.metadata().and_then(|meta| {
+        if meta.is_dir() {
+            Err(io::ErrorKind::IsADirectory.into())
+        } else {
+            file.read_to_end(&mut bytes)
+        }
+    });
+    if !read_complete(read, close_source(file))? {
         return Ok(None);
     }
     let original = newlines(String::from_utf8(bytes).map_err(|_| End::SourceEncoding)?);
@@ -115,9 +144,9 @@ pub(super) fn read_source(
 impl Store {
     pub fn new(top: &Path) -> Self {
         Self {
-            top: top.into(),
+            top: OsStr::from_bytes(&pure_bytes(top.as_os_str().as_bytes())).into(),
             files: HashMap::new(),
-            other: HashMap::new(),
+            other: Vec::new(),
             globs: HashMap::new(),
         }
     }
@@ -128,7 +157,7 @@ impl Store {
             .keys()
             .cloned()
             .map(Value::String)
-            .chain(self.other.values().flatten().cloned())
+            .chain(self.other.iter().cloned())
     }
 
     /// The first reading of a spelling, including an unreadable file, lasts for this census.
@@ -145,18 +174,8 @@ impl Store {
             }
             Value::Object(_) | Value::Array(_) => Err(End::UnhashablePath),
             _ => {
-                let key = match path {
-                    Value::Bool(_) => python::int(path)
-                        .expect("a boolean is integral")
-                        .to_string(),
-                    Value::Float(f) if f.fract() == 0.0 => python::int(path)
-                        .expect("a whole float is integral")
-                        .to_string(),
-                    _ => python::repr(path),
-                };
-                let values = self.other.entry(key).or_default();
-                if !values.iter().any(|v| python::same(v, path)) {
-                    values.push(path.clone());
+                if !self.other.iter().any(|v| python::same(v, path)) {
+                    self.other.push(path.clone());
                 }
                 Ok(None)
             }

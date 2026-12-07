@@ -10,6 +10,9 @@ use crate::production_text::closing;
 pub(super) static VIS: LazyLock<String> =
     LazyLock::new(|| format!(r"[ \t]*(?:pub(?:\([^)]*\))?{SPACE}+)?"));
 
+#[cfg(test)]
+thread_local! { pub(super) static PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
 static HEADER: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(
         r#"(?m)^{}(?:const{SPACE}+)?(?:unsafe{SPACE}+)?(?:extern{SPACE}+"C"{SPACE}+)?fn{SPACE}+({WORD}+)"#,
@@ -34,7 +37,7 @@ pub(super) fn body_start(text: &str, after: usize) -> Option<usize> {
 /// Matching an `extern` header requires the literal ABI string `"C"` in `text`.
 pub fn enclosing_fns(text: &str) -> Vec<Span> {
     #[cfg(test)]
-    super::store_tests::PARSES.set(super::store_tests::PARSES.get() + 1);
+    PARSES.set(PARSES.get() + 1);
     HEADER
         .captures_iter(text)
         .filter_map(|cap| {

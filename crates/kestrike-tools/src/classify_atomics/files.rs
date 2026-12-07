@@ -10,15 +10,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 use std::{fs, io};
 
+#[cfg(test)]
+#[path = "files_tests.rs"]
+mod tests;
+
 const GLOB_DEPTH: usize = 128;
 
 fn depth_end(entry: &Text) -> End {
-    End::GlobDepth(crate::text::text!(
-        "glob ",
-        entry,
-        " reaches the depth limit of ",
-        GLOB_DEPTH.to_string()
-    ))
+    End::GlobDepth(entry.clone())
 }
 
 enum Selector {
@@ -52,14 +51,7 @@ fn io_end(path: &Path, error: io::Error) -> End {
 pub(super) fn status<T>(result: io::Result<T>) -> io::Result<Option<T>> {
     match result {
         Ok(item) => Ok(Some(item)),
-        Err(e)
-            if matches!(
-                e.raw_os_error(),
-                Some(libc::ENOENT | libc::ENOTDIR | libc::ELOOP | libc::EBADF)
-            ) =>
-        {
-            Ok(None)
-        }
+        Err(e) if crate::ownership::ignored(&e) => Ok(None),
         Err(e) => Err(e),
     }
 }
@@ -94,19 +86,20 @@ fn selectors(entry: &Text) -> Result<Vec<Selector>, End> {
 fn step(
     selector: &Selector,
     path: &Path,
-    kind: io::Result<Option<fs::FileType>>,
+    kind: Option<io::Result<Option<fs::FileType>>>,
     name: &Text,
     i: usize,
-    last: bool,
 ) -> io::Result<Option<usize>> {
-    if let Selector::Match(pat) = selector
-        && last
-    {
+    let Some(probe) = kind else {
+        let Selector::Match(pat) = selector else {
+            unreachable!("only terminal wildcards skip the type probe")
+        };
         return Ok(pat.matches(name).then_some(i + 1));
-    }
-    let Some(kind) = kind? else {
+    };
+    let Some(kind) = probe? else {
         return Ok(None);
     };
+    // A directory probe can end the listing even when the wildcard would reject this name.
     let dir = if kind.is_symlink() {
         status(fs::metadata(path))?.is_some_and(|m| m.is_dir())
     } else {
@@ -120,8 +113,8 @@ fn step(
 }
 
 struct Listed {
-    path: PathBuf,
-    kind: io::Result<Option<fs::FileType>>,
+    name: std::ffi::OsString,
+    kind: Option<io::Result<Option<fs::FileType>>>,
 }
 
 /// Pending siblings retain names and type results so descent releases the parent listing's descriptor.
@@ -130,12 +123,15 @@ fn listing(dir: &Path, probe_type: bool) -> io::Result<std::vec::IntoIter<Listed
         .map(|entry| {
             let entry = entry?;
             Ok(Listed {
-                path: entry.path(),
-                kind: if probe_type {
-                    status(entry.file_type())
-                } else {
-                    Ok(None)
-                },
+                name: entry.file_name(),
+                kind: probe_type.then(|| {
+                    let path = entry.path();
+                    if path.as_os_str().len() >= libc::PATH_MAX as usize {
+                        status(fs::symlink_metadata(path).map(|m| m.file_type()))
+                    } else {
+                        status(entry.file_type())
+                    }
+                }),
             })
         })
         .collect::<io::Result<Vec<_>>>()?;
@@ -145,26 +141,22 @@ fn listing(dir: &Path, probe_type: bool) -> io::Result<std::vec::IntoIter<Listed
 enum Work {
     Select(Vec<Text>, PathBuf, usize),
     Open(Vec<Text>, PathBuf, usize),
-    Entries(Vec<Text>, usize, std::vec::IntoIter<Listed>),
+    Entries(Vec<Text>, PathBuf, usize, std::vec::IntoIter<Listed>),
 }
 
 fn next_entry(
+    dir: &Path,
     entries: &mut std::vec::IntoIter<Listed>,
     selectors: &[Selector],
     i: usize,
 ) -> Result<Option<(Text, PathBuf, usize)>, End> {
-    for Listed { path, kind } in entries {
-        let name = Text::from_os(path.file_name().expect("a directory entry has a basename"));
-        match step(
-            &selectors[i],
-            &path,
-            kind,
-            &name,
-            i,
-            i + 1 == selectors.len(),
-        ) {
+    for Listed { name, kind } in entries {
+        let path = dir.join(&name);
+        let name = Text::from_os(&name);
+        match step(&selectors[i], &path, kind, &name, i) {
             Ok(Some(index)) => return Ok(Some((name, path, index))),
             Ok(None) => (),
+            // A denied sibling ends this listing; matches from other listings still count.
             Err(e) if e.kind() == io::ErrorKind::PermissionDenied => break,
             Err(e) => return Err(io_end(&path, e)),
         }
@@ -196,23 +188,29 @@ fn expand(top: &Path, entry: &Text) -> Result<Vec<Text>, End> {
                 let probe_type =
                     i + 1 < selectors.len() || matches!(selectors[i], Selector::Recursive);
                 match listing(&dir, probe_type) {
-                    Ok(entries) => pending.push(Work::Entries(rel, i, entries)),
+                    Ok(entries) => pending.push(Work::Entries(rel, dir, i, entries)),
                     Err(e) if e.kind() == io::ErrorKind::PermissionDenied => (),
                     Err(e) => return Err(io_end(&dir, e)),
                 }
                 continue;
             }
-            Work::Entries(rel, i, mut entries) => {
-                if let Some((name, path, index)) = next_entry(&mut entries, &selectors, i)? {
+            Work::Entries(rel, dir, i, mut entries) => {
+                if let Some((name, path, index)) = next_entry(&dir, &mut entries, &selectors, i)? {
                     let mut child = rel.clone();
                     child.push(name);
-                    pending.push(Work::Entries(rel, i, entries));
+                    pending.push(Work::Entries(rel, dir, i, entries));
                     pending.push(Work::Select(child, path, index));
                 }
                 continue;
             }
         };
-        if i < selectors.len() && rel.len() >= GLOB_DEPTH {
+        if i < selectors.len()
+            && rel.len() >= GLOB_DEPTH
+            && rel
+                .len()
+                .saturating_sub(2 * rel.iter().filter(|p| *p == &"..").count())
+                >= GLOB_DEPTH
+        {
             return Err(depth_end(entry));
         }
         if visited
@@ -274,28 +272,23 @@ static SUPER: LazyLock<Regex> =
 
 impl Store {
     /// Private declarations reach their module tree, `pub(super)` the parent tree, and other public forms the crate.
-    pub fn visible(&mut self, path: &Text, header: &str) -> Result<Vec<Text>, End> {
+    pub fn visible(&mut self, path: &Text, header: &str) -> Result<Arc<[Text]>, End> {
         let parts = components(path);
         let [crates, name, src, _, ..] = parts.as_slice() else {
-            return Ok(vec![path.clone()]);
+            return Ok(Arc::from([path.clone()]));
         };
         if crates != &"crates" || name.is_empty() || src != &"src" {
-            return Ok(vec![path.clone()]);
+            return Ok(Arc::from([path.clone()]));
         }
         let header = crate::text::strip_str(header);
         let parent = SUPER.is_match(header);
-        if !parent
+        let public = !parent
             && header
                 .strip_prefix("pub")
-                .is_some_and(|tail| !tail.chars().next().is_some_and(is_word))
-        {
-            let mut tree = parts[..3].to_vec();
-            tree.push(Text::from("**/*.rs"));
-            return Ok(self
-                .globbed(&[Value::String(Text::join("/", &tree))])?
-                .to_vec());
-        }
-        let mut tree = {
+                .is_some_and(|tail| !tail.chars().next().is_some_and(is_word));
+        let mut tree = if public {
+            parts[..3].to_vec()
+        } else {
             let mut tree: Vec<_> = parts
                 .into_iter()
                 .filter(|s| !s.is_empty() && s != &".")
@@ -317,8 +310,8 @@ impl Store {
         }
         tree.push(Text::from("**/*.rs"));
         let files = self.globbed(&[Value::String(Text::join("/", &tree))])?;
-        if parent {
-            Ok(files.to_vec())
+        if parent || public {
+            Ok(files)
         } else {
             Ok(std::iter::once(path.clone())
                 .chain(files.iter().filter(|f| *f != path).cloned())
@@ -342,11 +335,6 @@ impl Store {
                 _ => None,
             })
             .collect();
-        if let Some(names) = &key
-            && names.iter().all(|s| !s.as_bytes().contains(&b'*'))
-        {
-            return Ok(key.expect("all entries are literal names").into());
-        }
         if let Some(hit) = key.as_ref().and_then(|k| self.globs.get(k)) {
             return Ok(hit.clone());
         }

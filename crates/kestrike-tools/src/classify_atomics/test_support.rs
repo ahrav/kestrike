@@ -4,12 +4,11 @@ use std::fs::{DirBuilder, File, Permissions};
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
 
 use crate::json::{self, Value};
 use crate::text::Text;
 
-pub(super) static RECORD: LazyLock<Value> = LazyLock::new(|| {
+pub(super) fn record() -> Value {
     let record = json::parse_unique(include_str!("recorded.json")).unwrap();
     let meta = member(&record, "recorded");
     for (key, path) in [
@@ -24,7 +23,7 @@ pub(super) static RECORD: LazyLock<Value> = LazyLock::new(|| {
         );
     }
     record
-});
+}
 pub(super) fn member<'a>(row: &'a Value, key: &str) -> &'a Value {
     let Value::Object(row) = row else {
         panic!("expected a record: {row:?}")
@@ -61,6 +60,9 @@ enum Entry<'a> {
     File(Vec<u8>, bool),
 }
 
+/// Each triple names a `dir`, `closed-dir`, `link`, `text`, `closed`, `hex` or `long-struct` entry.
+/// The caller owns a stable private top and removes mode-zero directories before cleaning the tree.
+/// The result selects the readable arm for a mode-zero file named `denied` at the top.
 pub(crate) fn write_tree(top: &Path, files: &Value) -> bool {
     let mut denied_readable = false;
     let entries: Vec<_> = list(files)
@@ -86,7 +88,8 @@ pub(crate) fn write_tree(top: &Path, files: &Value) -> bool {
                 "text" => Entry::File(data.as_bytes().to_vec(), false),
                 "closed" => Entry::File(data.as_bytes().to_vec(), true),
                 "long-struct" => {
-                    Entry::File(data.replace("<NAME>", &long_name()).into_bytes(), false)
+                    assert_eq!(data.matches("<NAME>").count(), 1);
+                    Entry::File(data.replacen("<NAME>", &long_name(), 1).into_bytes(), false)
                 }
                 "hex" => {
                     let (pairs, remainder) = data.as_bytes().as_chunks::<2>();

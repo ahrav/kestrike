@@ -1,3 +1,4 @@
+//! An atomic census maps declarations to the files their visibility reaches.
 //! The caller trusts both its source tree and the census that names files. Absolute names, links and
 //! parent components can select sources outside the checkout.
 

@@ -1,6 +1,6 @@
 //! Each tree shares one store across its recorded calls, so later calls observe the paths earlier calls read.
 
-use super::test_support::{RECORD, list, member, string, val, write_tree};
+use super::test_support::{list, member, record, string, val, write_tree};
 use super::{End, Span, Store, enclosing_fns, flat, innermost};
 use crate::{json::Value, paths::tests::Scratch, python, text::Text};
 use std::fs::DirBuilder;
@@ -10,8 +10,8 @@ use std::path::Path;
 fn int(i: usize) -> Value {
     Value::Integer(i.into())
 }
-fn names(files: Vec<Text>) -> Value {
-    Value::Array(files.into_iter().map(Value::String).collect())
+fn names(files: impl AsRef<[Text]>) -> Value {
+    Value::Array(files.as_ref().iter().cloned().map(Value::String).collect())
 }
 fn span(s: &Span) -> Value {
     Value::Array(vec![int(s.start), int(s.body), int(s.end), val(&s.name)])
@@ -40,12 +40,16 @@ fn checked_call<'a>(
         ("seen", [])
         | ("load" | "text" | "code" | "scanned" | "spans", [_])
         | ("holds", [_, _, Bool(_)])
-        | ("globbed" | "atomics", [Array(_)])
+        | ("globbed" | "ascii_glob" | "atomics", [Array(_)])
         | ("visible", [Str(_), Str(_)])
         | ("glob_from", [Str(_), Array(_)])
         | ("permission_listing", [Array(_), Bool(_)])
         | ("close_read", [Str(_), Bool(_)])
         | ("flat" | "long_atomics" | "enclosing_fns", [Str(_)]) => true,
+        ("long_listing", [Integer(n), Str(pat)]) => {
+            matches!(n.to_string().as_str(), "16" | "0")
+                && matches!(pat.to_str(), Some("*" | "*/*"))
+        }
         ("innermost", [Str(_), Integer(n)]) => n.to_string().parse::<usize>().is_ok(),
         ("masked" | "production", [Str(_), Array(pieces), Str(_)]) => {
             pieces.iter().all(|v| matches!(v, Str(_)))
@@ -55,13 +59,62 @@ fn checked_call<'a>(
     assert!(valid, "{label}: invalid arguments to {op}: {a:?}");
     assert!(
         matches!(want.get("refusals"), Some(Array(_)))
-            && (want.get("return").is_some()
-                ^ matches!(
-                    (want.get("raised"), want.get("end")),
-                    (Some(Str(_)), Some(Str(_)))
-                )),
+            && matches!(
+                (want.get("return"), want.get("raised"), want.get("end")),
+                (Some(_), None, None) | (None, Some(Str(_)), Some(Str(_)))
+            ),
         "{label}: invalid result of {op}: {want:?}"
     );
+    for (key, value) in want.iter() {
+        let valid = match key.to_str().unwrap() {
+            "return" | "end" | "raised" | "refusals" => true,
+            "joined_errno" => {
+                op == "long_listing" && a == [int(0), val("*/*")] && value == &val("ENAMETOOLONG")
+            }
+            "privileged" => {
+                op == "glob_from"
+                    && want.get("end") == Some(&val("GlobIo"))
+                    && label == "inaccessible root"
+                    && string(&a[0]) == "blocked/inner"
+                    && matches!(value, Array(paths) if paths.iter().all(|v| matches!(v,Str(_))))
+            }
+            "io" => {
+                matches!(op, "glob_from" | "globbed")
+                    && want.get("end") == Some(&val("GlobIo"))
+                    && matches!(list(value), [Str(_), Integer(_)])
+            }
+            "readable" => {
+                op == "load"
+                    && a == [val("denied")]
+                    && want.get("return") == Some(&Value::Null)
+                    && matches!(list(value), [Str(_),Str(_),Str(_),Array(cut)] if cut.iter().all(|v| matches!(v,Integer(_))))
+            }
+            "traversable" => {
+                op == "permission_listing"
+                    && a[1] == Bool(true)
+                    && matches!(value, Array(_))
+                    && want.get("return").is_some()
+            }
+            "rust" => {
+                matches!(
+                    (label, op),
+                    ("byte masks", "load")
+                        | ("span offsets", "enclosing_fns")
+                        | ("filesystem codec", "ascii_glob")
+                ) && (op != "enclosing_fns" || string(&a[0]).contains('\u{11f02}'))
+                    && matches!(value, Array(_))
+                    && want.get("return").is_some()
+            }
+            "rust_end" => {
+                op == "globbed"
+                    && (label.starts_with("selector depth ") || label.starts_with("walk depth "))
+                    && member(value, "code") == &val("GlobDepth")
+                    && list(&a[0]) == [member(value, "entry").clone()]
+            }
+            _ => false,
+        };
+        assert!(valid, "{label}: unexpected {key} result for {op}");
+    }
     (op, a, want)
 }
 
@@ -124,26 +177,45 @@ fn run(
             seen.sort_by_cached_key(python::repr);
             Value::Array(seen)
         }
-        "globbed" => names(store.globbed(list(&a[0]))?.to_vec()),
-        "glob_from" => names(
-            Store::new(&store.top.join(string(&a[0])))
-                .globbed(list(&a[1]))?
-                .to_vec(),
-        ),
+        "globbed" | "ascii_glob" => names(store.globbed(list(&a[0]))?),
+        "glob_from" => names(Store::new(&store.top.join(string(&a[0]))).globbed(list(&a[1]))?),
+        "long_listing" => {
+            let extra = python::repr(&a[0]).parse::<usize>().unwrap();
+            let mut left = libc::PATH_MAX as usize - 1 - extra - store.top.as_os_str().len();
+            let mut dest = store.top.clone();
+            while left > 0 {
+                let mut n = 240.min(left - 1);
+                if left - n - 1 == 1 {
+                    n -= 1;
+                }
+                dest.push("d".repeat(n));
+                left -= n + 1;
+                if left > 0 {
+                    std::fs::create_dir_all(&dest).unwrap();
+                }
+            }
+            let seed = store.top.join("seed");
+            std::fs::rename(&seed, &dest).unwrap();
+            let result = Store::new(&dest).globbed(&a[1..]);
+            std::fs::rename(&dest, seed).unwrap();
+            if let Err(End::GlobIo { path, .. }) = &result {
+                assert_eq!(path, &dest.join("entry"));
+            }
+            names(result?)
+        }
         "close_read" => {
-            let file = std::fs::File::open(store.top.join(string(&a[0]))).unwrap();
             let Value::Bool(fail) = a[1] else {
                 panic!("{label}: expected close flag")
             };
-            super::store::read_source(file, |file| {
-                crate::fixtures::close(file)?;
-                if fail {
-                    Err(std::io::Error::other("close"))
-                } else {
-                    Ok(())
-                }
-            })?
-            .map_or(Value::Null, |s| val(s.analysis.production()))
+            super::store::FAIL_CLOSE.set(fail);
+            let result = Store::new(&store.top)
+                .text(&path)
+                .map(|s| s.map_or(Value::Null, val));
+            assert!(
+                !super::store::FAIL_CLOSE.replace(false),
+                "{label}: source never closed"
+            );
+            result?
         }
         "long_atomics" => {
             let mut entry = crate::json::Object::new();
@@ -204,13 +276,14 @@ fn permission_listing(top: &Path, args: &[Value]) -> (Result<Value, End>, bool) 
     let traversable = target.is_dir();
     let listing = Store::new(top).globbed(list(&args[0]));
     std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700)).unwrap();
-    (listing.map(|paths| names(paths.to_vec())), traversable)
+    (listing.map(names), traversable)
 }
 
 fn replay(expected: usize, accept: impl Fn(&str) -> bool) {
     let mut labels = std::collections::HashSet::new();
     let mut failed = Vec::new();
-    for row in list(member(&RECORD, "trees")) {
+    let record = record();
+    for row in list(member(&record, "trees")) {
         let label = string(member(row, "name"));
         if !accept(label) {
             continue;
@@ -220,6 +293,13 @@ fn replay(expected: usize, accept: impl Fn(&str) -> bool) {
             .iter()
             .map(|call| checked_call(label, call))
             .collect();
+        assert!(!calls.is_empty(), "{label}: empty tree");
+        for (prefix, operation) in [("production: ", "production"), ("masked: ", "masked")] {
+            if label.starts_with(prefix) {
+                assert_eq!(calls.len(), 1, "{label}");
+                assert_eq!(calls[0].0, operation, "{label}");
+            }
+        }
         let tmp = Scratch::new("census-tree");
         let top = tmp.0.join("tree");
         DirBuilder::new().mode(0o700).create(&top).unwrap();
@@ -244,14 +324,28 @@ fn replay(expected: usize, accept: impl Fn(&str) -> bool) {
                     want.get("refusals"),
                     "{label}: {call:?}"
                 );
-                if let Some(end) = want.get("rust_end") {
+                if want.get("joined_errno").is_some() {
+                    assert!(
+                        matches!(
+                            actual,
+                            Err(End::GlobIo {
+                                errno: Some(libc::ENAMETOOLONG),
+                                ..
+                            })
+                        ),
+                        "{label}: {actual:?}"
+                    );
+                } else if let Some(end) = want.get("rust_end") {
                     assert_eq!(member(end, "code"), &val("GlobDepth"));
-                    let End::GlobDepth(reason) = actual.unwrap_err() else {
+                    let End::GlobDepth(entry) = actual.unwrap_err() else {
                         panic!("{label}: expected a glob depth end")
                     };
-                    assert_eq!(&Value::String(reason), member(end, "reason"), "{label}");
+                    assert_eq!(&Value::String(entry), member(end, "entry"), "{label}");
                 } else if let Some(privileged) = want.get("privileged")
-                    && std::fs::read_dir(top.join("blocked")).is_ok()
+                    && top
+                        .join(string(&args[0]))
+                        .metadata()
+                        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
                 {
                     assert_eq!(&actual.unwrap(), privileged, "{label}: {call:?}");
                 } else if let Some(io) = want.get("io") {
@@ -304,8 +398,11 @@ fn replay(expected: usize, accept: impl Fn(&str) -> bool) {
                 std::fs::remove_dir(dir).unwrap();
             }
         }
-        if top.join("blocked").is_dir() {
-            std::fs::remove_dir(top.join("blocked")).unwrap();
+        for file in list(member(row, "files")) {
+            let triple = list(file);
+            if triple[1] == val("closed-dir") {
+                std::fs::remove_dir(top.join(string(&triple[0]))).unwrap();
+            }
         }
     }
     assert!(failed.is_empty(), "failed trees: {failed:?}");
@@ -314,7 +411,7 @@ fn replay(expected: usize, accept: impl Fn(&str) -> bool) {
 
 #[test]
 fn source_paths_spans_visibility_and_words_match_their_rows() {
-    replay(29, |s| {
+    replay(33, |s| {
         !s.starts_with("production: ") && !s.starts_with("masked: ")
     });
 }
@@ -328,5 +425,5 @@ fn the_scanned_text_blanks_each_literal_and_comment_whole_and_keeps_the_code_aro
 }
 #[test]
 fn recorded_rules_name_the_blobs_in_the_checkout() {
-    std::sync::LazyLock::force(&RECORD);
+    record();
 }
