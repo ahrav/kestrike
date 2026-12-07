@@ -1487,6 +1487,10 @@ fn an_open_whose_cut_or_file_sync_fails_returns_no_book_and_syncs_behind_its_cut
 fn a_create_whose_directory_sync_fails_leaves_another_file_that_took_the_ledgers_name() {
     let _quiet = spawn_quiet();
     let left = format!("the ledger: InputOutputError; {LEFT}");
+    assert_eq!(
+        LEFT,
+        "the ledger's name was left, and create wrote no line feed behind the created file's header"
+    );
     let unsynced = (RecordStep::DirectorySync, Scripted::Errno(libc::EIO));
     let unterminated = serde_json::to_string(&header()).unwrap();
     let runs = [
@@ -1536,10 +1540,65 @@ fn a_create_whose_directory_sync_fails_leaves_another_file_that_took_the_ledgers
         };
         assert_eq!(&std::fs::read_to_string(held).unwrap(), bytes, "{what}");
         assert_eq!(std::fs::metadata(held).unwrap().nlink(), 1);
+        if exchanged && linked {
+            let through = std::fs::read_to_string(&path).unwrap();
+            assert_eq!(through, unterminated, "{what}: through the link");
+        }
         if !exchanged {
             let kept = std::fs::read_to_string(&fresh).unwrap();
             assert_eq!(kept, replacement, "no unlink step ran the exchange");
         }
+    }
+
+    for changed in [false, true] {
+        let scratch = Scratch::new();
+        let dir = scratch.path().join("state");
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join(LEDGER);
+        let (names, fresh, _) = two_names_and_a_file_for_the_ledgers_name(&scratch);
+        let replacement = format!("{} \n", serde_json::to_string(&header()).unwrap());
+        std::fs::write(&fresh, &replacement).unwrap();
+        let replaced = {
+            let meta = std::fs::metadata(&fresh).unwrap();
+            (meta.dev(), meta.ino())
+        };
+        let (from, to, other) = (path.clone(), names.clone(), fresh.clone());
+        let observe = Box::new(move |step| {
+            if step != RecordStep::DirectorySync || !other.exists() {
+                return;
+            }
+            for name in &to {
+                std::fs::hard_link(&from, name).unwrap();
+            }
+            std::fs::rename(&other, &from).unwrap();
+            if changed {
+                let mut saved = std::fs::OpenOptions::new()
+                    .append(true)
+                    .open(&to[0])
+                    .unwrap();
+                io::Write::write_all(&mut saved, b"\n").unwrap();
+            }
+        });
+        let (created, _) = scripted(vec![unsynced], observe, || Book::create(&dir, &header()));
+        let what = format!("two saved names, the original changed on the error path: {changed}");
+        assert_eq!(created.map(drop).unwrap_err(), left, "{what}");
+        assert_eq!(std::fs::metadata(&names[0]).unwrap().nlink(), 2, "{what}");
+        let expected = match changed {
+            true => format!("{unterminated}\n"),
+            false => unterminated.clone(),
+        };
+        for name in &names {
+            let saved = std::fs::read_to_string(name).unwrap();
+            assert_eq!(saved, expected, "{what}: {}", name.display());
+        }
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            replacement,
+            "{what}"
+        );
+        let at_path = std::fs::symlink_metadata(&path).unwrap();
+        assert!(at_path.is_file(), "{what}");
+        assert_eq!((at_path.dev(), at_path.ino()), replaced, "{what}");
     }
 }
 
