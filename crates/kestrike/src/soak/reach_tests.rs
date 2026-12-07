@@ -3838,58 +3838,105 @@ fn an_unmarked_fill_whose_terminal_a_closed_window_refused_is_aborted_at_the_clo
     let device = media(MEDIA);
     let mut key = None;
     let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
-        let live = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Live;
-        assert!(scene.until(400, live));
-        let control = scene.soak.device.clone().unwrap();
-        staged_fill(scene).expect("a staged fill's write");
-        let fill = scene.soak.filling.as_ref().expect("premise: an open fill");
-        key = Some(fill.key);
-        let outstanding = fill.fill.outstanding_commands(&scene.soak.volume);
-        assert_eq!(outstanding, 1, "premise: the write is outstanding");
-        scene.now.set(WINDOW);
-        assert!(!scene.soak.volume.record_window_open(), "premise: closed");
-        let soak = &mut scene.soak;
-        let recorded = soak.volume.report();
-        for _ in 0..8 {
-            control.tick(64);
-            let now = soak.now();
-            soak.volume.poll_storage(now, &mut soak.events);
-        }
-        let report = soak.volume.report();
-        assert_eq!(
-            (
-                report.writes_failed - recorded.writes_failed,
-                report.writes_done - recorded.writes_done
-            ),
-            (1, 0),
-            "premise: the write's terminal counts one failed write"
-        );
-        assert!(!soak.renew(scene.records), "premise: the read ends no run");
-        assert!(soak.volume.record_window_open(), "premise: the read renews");
-        let fill = soak.filling.as_ref().expect("premise: the fill stays open");
-        assert!(!fill.paused, "premise: no pause marked the fill");
-        assert!(
-            fill.fill.progress(&soak.volume).failed
-                && !fill.fill.terminal_failed(&soak.volume)
-                && fill.fill.outstanding_commands(&soak.volume) == 0,
-            "premise: the closed window refused the write's terminal"
-        );
-        assert_eq!(soak.failure(), None, "premise: no turn read the terminal");
+        let now = Rc::clone(&scene.now);
+        let close = move |soak: &mut SimSoak<'_, '_>| {
+            now.set(WINDOW);
+            assert!(!soak.volume.record_window_open(), "premise: closed");
+        };
+        let records = Some(&mut *scene.records);
+        key = Some(refused_write(&mut scene.soak, records, close));
     })
     .unwrap();
     let key = key.expect("premise: the fill's key");
-    assert_eq!(run.failure, None, "{run:?}");
-    assert!(names_failure(&run.line, None), "{run:?}");
+    aborted_unfailed(run.failure, &run.line, key, !unpublished(&run, key));
+    drop(lock);
+    remove(&state);
+}
+
+#[test]
+fn a_report_basis_close_aborts_with_no_failure_an_open_fill_whose_terminal_a_withdrawal_refused() {
+    super::ABORTED.set(None);
+    let mut key = None;
+    let closed = report_basis_closed(|soak, _| {
+        let withdraw = |soak: &mut SimSoak<'_, '_>| {
+            let event = crate::failover::serving::Event::Withdraw(Cause::Planned);
+            let _ = soak.volume.authority_event(event);
+            assert!(
+                soak.volume.authority_withdrawal().is_some(),
+                "premise: withdrawn"
+            );
+        };
+        key = Some(refused_write(soak, None, withdraw));
+    });
+    let key = key.expect("premise: the fill's key");
+    aborted_unfailed(
+        closed.failure,
+        &closed.line,
+        key,
+        closed.lookup(key).is_ok(),
+    );
+}
+
+fn refused_write(
+    soak: &mut SimSoak<'_, '_>,
+    mut records: Option<&mut Renewal<'_>>,
+    refuse: impl FnOnce(&mut SimSoak<'_, '_>),
+) -> u8 {
+    let control = soak.device.clone().unwrap();
+    let staged = (0..400).find_map(|_| {
+        let before = write_tokens(&control).len();
+        let _ = soak.step_with(records.as_deref_mut());
+        soak.filling.as_ref()?;
+        write_tokens(&control).get(before).copied()
+    });
+    staged.expect("a staged fill's write");
+    let fill = soak.filling.as_ref().expect("premise: an open fill");
+    let key = fill.key;
+    let outstanding = fill.fill.outstanding_commands(&soak.volume);
+    assert_eq!(outstanding, 1, "premise: the write is outstanding");
+    refuse(soak);
+    let recorded = soak.volume.report();
+    for _ in 0..8 {
+        control.tick(64);
+        let now = soak.now();
+        soak.volume.poll_storage(now, &mut soak.events);
+    }
+    let report = soak.volume.report();
+    assert_eq!(
+        (
+            report.writes_failed - recorded.writes_failed,
+            report.writes_done - recorded.writes_done
+        ),
+        (1, 0),
+        "premise: the write's terminal counts one failed write"
+    );
+    if let Some(records) = records {
+        assert!(!soak.renew(records), "premise: the read ends no run");
+        assert!(soak.volume.record_window_open(), "premise: the read renews");
+    }
+    let fill = soak.filling.as_ref().expect("premise: the fill stays open");
+    assert!(!fill.paused, "premise: no pause marked the fill");
+    assert!(
+        fill.fill.progress(&soak.volume).failed
+            && !fill.fill.terminal_failed(&soak.volume)
+            && fill.fill.outstanding_commands(&soak.volume) == 0,
+        "premise: the authority refused the write's terminal"
+    );
+    assert_eq!(soak.failure(), None, "premise: no turn read the terminal");
+    key
+}
+
+fn aborted_unfailed(failure: Option<SoakFailure>, line: &str, key: u8, published: bool) {
+    assert_eq!(failure, None, "{line}");
+    assert!(names_failure(line, None), "{line}");
     assert_eq!(
         super::ABORTED.get(),
         aborted(key, false, 0, AbortSite::Entry),
-        "the close's entry aborted the fill with no device failure: {run:?}"
+        "the close's entry aborted the fill with no device failure: {line}"
     );
-    assert!(unpublished(&run, key), "the close published: {run:?}");
-    assert!(run.line.contains("\"aborted_fill\": true"), "{run:?}");
-    assert!(run.line.contains("\"lifecycle\": \"drained\""), "{run:?}");
-    drop(lock);
-    remove(&state);
+    assert!(!published, "the close published key {key}: {line}");
+    assert!(line.contains("\"aborted_fill\": true"), "{line}");
+    assert!(line.contains("\"lifecycle\": \"drained\""), "{line}");
 }
 
 #[test]
