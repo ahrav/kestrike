@@ -369,8 +369,15 @@ fn unstarted(dir: &Path, args: &Args, sup: &Supervision<'_>) {
     );
 }
 
+fn with_bounds(args: &Args, sup: &Supervision<'_>) -> Record {
+    Record::new(&Args {
+        handshake_seconds: sup.handshake.as_secs().into(),
+        deadline_seconds: sup.deadline.as_secs().into(),
+        ..args.clone()
+    })
+}
+
 fn deadlines(dir: &Path, args: &Args, mut sup: Supervision<'_>) {
-    let mut record = Record::new(args);
     let interrupt = sup.interrupt;
     let settings = Settings {
         grace: Duration::from_millis(50),
@@ -379,14 +386,15 @@ fn deadlines(dir: &Path, args: &Args, mut sup: Supervision<'_>) {
     let body = "exec /usr/bin/sleep 30";
     sup.handshake = Duration::ZERO;
     sup.deadline = Duration::ZERO;
+    let mut record = with_bounds(args, &sup);
     assert_eq!(
         sup.run(&shell(body), dir, &mut record, &settings),
         Ok(Outcome::Handshake)
     );
     assert_eq!(record.qemu_exit, Some(-libc::SIGTERM));
-    record = Record::new(args);
     sup.handshake = Duration::from_secs(2);
     sup.deadline = Duration::from_secs(2);
+    record = with_bounds(args, &sup);
     let ready = shell("printf 'guest-binder: ready seen\\n'; exec /usr/bin/sleep 30");
     let began = Instant::now();
     assert_eq!(
@@ -395,8 +403,8 @@ fn deadlines(dir: &Path, args: &Args, mut sup: Supervision<'_>) {
     );
     assert_eq!(record.ready.as_deref(), Some("seen"));
     assert!((2.0..=began.elapsed().as_secs_f64() + 0.001).contains(&record.seconds.unwrap()));
-    record = Record::new(args);
     sup.deadline = Duration::from_secs(30);
+    record = with_bounds(args, &sup);
     std::thread::scope(|scope| {
         let named = dir.join("started");
         scope.spawn(move || {
@@ -541,7 +549,7 @@ fn interruption_and_expired_bounds_win_over_already_queued_lines() {
                 ids: &[],
                 interrupt: &interrupt,
             };
-            let mut record = Record::new(&args);
+            let mut record = with_bounds(&args, &sup);
             record.ready = ready.then(|| "first".into());
             let (tx, lines) = mpsc::channel();
             let line = if ready {
@@ -715,7 +723,7 @@ fn terminal_rows(dir: &Path, args: &Args) {
         };
         settings.stop = process::stop_group;
     }
-    let mut record = Record::new(args);
+    let mut record = with_bounds(args, &sup);
     let code = sup.run(&shell("exit 0"), dir, &mut record, &settings);
     assert_eq!(record.qemu_reaped, Some(true));
     if mode == "lost" {
@@ -795,8 +803,8 @@ fn delayed_reader(dir: &Path, args: &Args, mut sup: Supervision<'_>) {
         },
         ..NORMAL
     };
-    let mut record = Record::new(args);
     sup.deadline = Duration::ZERO;
+    let mut record = with_bounds(args, &sup);
     let result = sup.run(&shell("exit 0"), dir, &mut record, &settings);
     assert_eq!(result, Ok(Outcome::Deadline));
     assert!(record.seconds.unwrap() >= 10.0);
