@@ -1,7 +1,7 @@
 //! Selection counts every matching message before consulting the filesystem. Only a unique match
 //! requires an executable of string type and a regular file at that name.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use super::judge::repr;
 use super::{Class, End, Fault, Refusal};
@@ -76,7 +76,6 @@ fn counts(line: usize, message: &Object) -> Result<bool, Fault> {
 
 pub(super) struct Selected {
     pub message: Object,
-    pub path: PathBuf,
     pure: Text,
 }
 
@@ -130,9 +129,10 @@ pub(super) fn selected(lines: &[&str]) -> Result<Selected, End> {
             )
             .into());
         };
-        if counts(number, &message)?
-            && let Some((mut earlier, _)) = last.replace((message, number))
-        {
+        if !counts(number, &message)? {
+            continue;
+        }
+        if let Some((mut earlier, _)) = last.replace((message, number)) {
             names.push(earlier.remove("executable").expect("a counted executable"));
         }
     }
@@ -153,15 +153,7 @@ pub(super) fn selected(lines: &[&str]) -> Result<Selected, End> {
             if let Some(os) = pure.to_os()
                 && genmc::is_file(Path::new(&os)).map_err(|e| Refusal::new(e.to_string()))?
             {
-                let path = name
-                    .to_os()
-                    .expect("only ASCII components were removed")
-                    .into();
-                return Ok(Selected {
-                    message,
-                    path,
-                    pure,
-                });
+                return Ok(Selected { message, pure });
             }
         }
         names.push(message.remove("executable").expect("a counted executable"));
@@ -174,14 +166,16 @@ pub(super) fn selected(lines: &[&str]) -> Result<Selected, End> {
     .into())
 }
 
-/// Relative executable names resolve against the caller's working directory. The complete Cargo
-/// message survives selection, including fields outside the predicate.
+/// Returns the complete matching Cargo message. Selection tests `reason` for `compiler-artifact`,
+/// then requires a truthy executable, a truthy `profile.test`, target name `kestrike`, and `lib`
+/// as a kind element, substring or key. Relative names resolve against the working directory.
 ///
 /// # Errors
 ///
-/// Non-depth parse errors skip a line. Excessive nesting, a non-object message, or a wrong field
-/// type reached by the predicate is a fault. A count other than one refuses before the sole
-/// executable's string type is checked. A missing regular file or a failed lookup refuses.
+/// Non-depth parse errors skip a line. Excessive nesting faults with `RecursionError`; a non-object
+/// message, profile or target reached by the predicate faults with `AttributeError`. A scalar kind
+/// other than text faults with `TypeError`, as does a sole matching executable other than text.
+/// A count other than one, a name that designates no regular file or a failed lookup refuses.
 pub fn artifact(lines: &[&str]) -> Result<Object, End> {
     Ok(selected(lines)?.message)
 }

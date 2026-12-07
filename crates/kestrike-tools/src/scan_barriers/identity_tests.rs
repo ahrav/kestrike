@@ -21,7 +21,15 @@ fn in_working_directory(run: impl FnOnce()) {
     let thread = std::thread::current();
     let name = thread.name().unwrap();
     let role = format!("BARRIER_CASE_{name}");
-    if started_again(&role).is_some() {
+    if let Some(place) = started_again(&role) {
+        assert!(
+            std::env::args_os()
+                .skip(1)
+                .eq(["--exact", name].map(OsStr::new))
+        );
+        assert_eq!(std::env::current_dir().unwrap(), place);
+        let work = Scratch::under(&place, "barrier-replay");
+        std::env::set_current_dir(&work.0).unwrap();
         run();
         return;
     }
@@ -44,7 +52,11 @@ fn in_working_directory(run: impl FnOnce()) {
 }
 
 fn recorded() -> Value {
-    json::parse(include_str!("identity_recorded.json")).unwrap()
+    let embedded = include_str!("identity_recorded.json");
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/scan_barriers/identity_recorded.json");
+    assert_eq!(fs::read_to_string(path).unwrap(), embedded);
+    json::parse(embedded).unwrap()
 }
 
 fn compare(row: &Value, result: Result<Value, End>) {
@@ -81,7 +93,22 @@ fn compare(row: &Value, result: Result<Value, End>) {
 }
 
 fn lines(row: &Value) -> Vec<&str> {
-    array(get(row, "lines")).iter().map(string).collect()
+    array(get(row, "lines"))
+        .iter()
+        .map(string)
+        .inspect(|line| {
+            if let Ok(Value::Object(msg)) = json::parse(line)
+                && let Some(Value::String(path)) = msg.get("executable")
+            {
+                let bytes = path.as_bytes();
+                assert!(
+                    !bytes.starts_with(b"/") && !bytes.split(|&b| b == b'/').any(|p| p == b".."),
+                    "{}: executable leaves the fixture directory",
+                    string(get(row, "name"))
+                );
+            }
+        })
+        .collect()
 }
 
 struct RestoreSearch;
@@ -143,6 +170,13 @@ fn selection_needs_exactly_one_library_test_executable() {
     });
 }
 
+fn cargo_message(name: &Text) -> String {
+    let quoted = json::text(&Value::String(name.clone()));
+    format!(
+        r#"{{"reason":"compiler-artifact","executable":{quoted},"profile":{{"test":true}},"target":{{"name":"kestrike","kind":["lib"]}}}}"#
+    )
+}
+
 #[test]
 fn select_returns_the_absolute_executable_name() {
     let scratch = Scratch::new("barrier-select");
@@ -150,11 +184,37 @@ fn select_returns_the_absolute_executable_name() {
     fs::write(&path, []).unwrap();
     assert!(path.is_absolute());
     let name = Text::from_os(path.as_os_str());
-    let quoted = json::text(&Value::String(name.clone()));
-    let line = format!(
-        r#"{{"reason":"compiler-artifact","executable":{quoted},"profile":{{"test":true}},"target":{{"name":"kestrike","kind":["lib"]}}}}"#
-    );
-    assert_eq!(select(&[&line]).unwrap(), name);
+    assert_eq!(select(&[&cargo_message(&name)]).unwrap(), name);
+
+    fs::create_dir_all(scratch.0.join("real/child")).unwrap();
+    symlink("real/child", scratch.0.join("link")).unwrap();
+    fs::write(scratch.0.join("real/target"), []).unwrap();
+    for (extra, kept) in [("", ""), ("/", "/"), ("//", "")] {
+        let input = crate::text::text!(extra, scratch.0.as_os_str(), "//./link/../target");
+        let want = crate::text::text!(kept, scratch.0.as_os_str(), "/link/../target");
+        assert_eq!(select(&[&cargo_message(&input)]).unwrap(), want);
+    }
+}
+
+#[test]
+fn a_lookup_error_names_the_normalized_filesystem_path() {
+    let mut spelling = Text::from_code_points([0xdcc3, 0xdca9]).unwrap();
+    let tail = "x".repeat(libc::PATH_MAX as usize);
+    spelling.push_str(&tail);
+    let line = cargo_message(&crate::text::text!("./", &spelling));
+    let want = Text::from(format!(
+        "é{tail}: {}",
+        std::io::Error::from_raw_os_error(libc::ENAMETOOLONG)
+    ));
+    for end in [
+        select(&[&line]).unwrap_err(),
+        artifact(&[&line]).unwrap_err(),
+    ] {
+        let End::Refused(refusal) = end else {
+            panic!("a failed lookup refuses selection")
+        };
+        assert_eq!(refusal.sentence(), &want);
+    }
 }
 
 fn os(value: &Value) -> std::ffi::OsString {
@@ -165,12 +225,15 @@ fn os(value: &Value) -> std::ffi::OsString {
 }
 
 fn octal_stream(row: &Value, key: &str) -> String {
-    let hex = string(get(get(row, "git"), key));
-    assert!(
-        hex.len().is_multiple_of(2) && hex.bytes().all(|b| b.is_ascii_hexdigit()),
-        "{}: invalid git.{key}",
-        string(get(row, "name"))
-    );
+    let hex = match object(row).get("git") {
+        Some(Value::Object(git)) => match git.get(key) {
+            Some(Value::String(text)) => text.to_str(),
+            _ => None,
+        },
+        _ => None,
+    }
+    .filter(|hex| hex.len().is_multiple_of(2) && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+    .unwrap_or_else(|| panic!("{}: invalid git.{key}", string(get(row, "name"))));
     (0..hex.len())
         .step_by(2)
         .map(|at| {
@@ -204,7 +267,7 @@ fn each_identity_row_returns_the_recorded_value_or_error() {
                 })
                 .unwrap();
             let stub = format!(
-                "#!/bin/sh\n: > called\nprintf '{}'\nprintf '{}' >&2\nexit {}\n",
+                "#!/bin/sh\nprintf x >> called\nprintf '{}'\nprintf '{}' >&2\nexit {}\n",
                 octal_stream(row, "stdout"),
                 octal_stream(row, "stderr"),
                 exit_status(get(git, "exit")).expect("a recorded exit byte")
@@ -246,12 +309,13 @@ fn each_identity_row_returns_the_recorded_value_or_error() {
                     &env,
                 ),
             );
-            assert_eq!(
-                Value::Bool(Path::new("called").try_exists().unwrap()),
-                *get(row, "called"),
-                "{}",
-                string(get(row, "name"))
-            );
+            match (get(row, "called"), fs::read("called")) {
+                (Value::Bool(true), Ok(bytes)) => {
+                    assert_eq!(bytes, b"x", "{}", string(get(row, "name")))
+                }
+                (Value::Bool(false), Err(e)) if e.kind() == std::io::ErrorKind::NotFound => (),
+                pair => panic!("{}: Git calls: {pair:?}", string(get(row, "name"))),
+            }
         }
         assert!(count >= 19);
     });
@@ -284,27 +348,46 @@ fn revision_passes_the_git_arguments_and_only_the_supplied_environment_with_repl
             fs::read_link("/proc/self/fd/0").unwrap(),
             std::env::current_exe().unwrap()
         );
-        let scratch = Scratch::new("barrier-child");
+        DirBuilder::new().mode(0o700).create("bin").unwrap();
+        DirBuilder::new().mode(0o700).create("checkout").unwrap();
         fs::write("selected", b"first").unwrap();
         fs::write("replacement", b"second").unwrap();
         script(
-            &scratch.0.join("git"),
-            "#!/bin/sh\n[ \"$2\" = \"$PATH\" ] || exit 1\n/bin/cat /proc/$$/environ > env\nprintf '%s\\0' \"$@\" > argv\n/usr/bin/readlink /proc/$$/fd/0 > stdin\n/bin/mv replacement selected || exit 2\nprintf %040d 1\n",
+            Path::new("bin/git"),
+            "#!/bin/sh\n[ \"$2\" = checkout ] || exit 1\n/bin/cat /proc/$$/environ > env\nprintf '%s\\0' \"$@\" > argv\n/usr/bin/readlink /proc/$$/fd/0 > stdin\n/bin/mv replacement selected || exit 2\nprintf %040d 1\n",
         );
         let env: Environ = vec![
-            ("PATH".into(), scratch.0.as_os_str().into()),
+            ("PATH".into(), "bin".into()),
+            ("CARGO_HOME".into(), "home".into()),
+            ("CARGO_PROFILE".into(), "no".into()),
+            (
+                OsStr::from_bytes(b"CARGO_PROFILE_\xff").into(),
+                "yes".into(),
+            ),
+            ("GITHUB_RUN_ID".into(), "7".into()),
+            ("GITHUB_RUN_ATTEMPT".into(), "1".into()),
+            ("GITHUB_JOB".into(), "barriers".into()),
+            ("RUSTFLAGS".into(), "flags".into()),
             ("GIT_NO_REPLACE_OBJECTS".into(), "0".into()),
             ("EXTRA".into(), OsStr::from_bytes(b"b\xff").into()),
             ("CARGO_PROFILE_DEV_LTO".into(), "thin".into()),
             ("CARGO_PROFILE_DEV_LTO".into(), "off".into()),
         ];
         let line = r#"{"reason":"compiler-artifact","profile":{"test":true},"target":{"name":"kestrike","kind":["lib"]},"executable":"selected"}"#;
-        let record = identity(&[line], OsStr::new("neon"), &[], &scratch.0, &env).unwrap();
+        let record = identity(
+            &[line],
+            OsStr::new("neon"),
+            &[],
+            Path::new("checkout"),
+            &env,
+        )
+        .unwrap();
         assert_eq!(string(get(&record, "revision")), format!("{:040}", 1));
         assert_eq!(string(get(&record, "lto")), "thin");
         assert_eq!(
-            string(get(get(&record, "profile_env"), "CARGO_PROFILE_DEV_LTO")),
-            "thin"
+            get(&record, "profile_env"),
+            &json::parse(r#"{"CARGO_PROFILE_DEV_LTO":"thin","CARGO_PROFILE_\udcff":"yes"}"#)
+                .unwrap()
         );
         assert_eq!(
             string(get(&record, "sha256")),
@@ -317,24 +400,55 @@ fn revision_passes_the_git_arguments_and_only_the_supplied_environment_with_repl
             .split(|&b| b == 0)
             .collect();
         actual.sort();
-        let path = [b"PATH=".as_slice(), scratch.0.as_os_str().as_bytes()].concat();
         assert_eq!(
             actual,
             [
-                b"CARGO_PROFILE_DEV_LTO=thin".as_slice(),
+                b"CARGO_HOME=home".as_slice(),
+                b"CARGO_PROFILE=no",
+                b"CARGO_PROFILE_DEV_LTO=thin",
+                b"CARGO_PROFILE_\xff=yes",
                 b"EXTRA=b\xff",
+                b"GITHUB_JOB=barriers",
+                b"GITHUB_RUN_ATTEMPT=1",
+                b"GITHUB_RUN_ID=7",
                 b"GIT_NO_REPLACE_OBJECTS=1",
-                &path
+                b"PATH=bin",
+                b"RUSTFLAGS=flags"
             ]
         );
         assert_eq!(fs::read("stdin").unwrap(), b"/dev/null\n");
-        let args = [
-            b"-C\0".as_slice(),
-            scratch.0.as_os_str().as_bytes(),
-            b"\0rev-parse\0--verify\0--quiet\0HEAD^{commit}\0",
-        ]
-        .concat();
-        assert_eq!(fs::read("argv").unwrap(), args);
+        assert_eq!(
+            fs::read("argv").unwrap(),
+            b"-C\0checkout\0rev-parse\0--verify\0--quiet\0HEAD^{commit}\0"
+        );
+    });
+}
+
+#[test]
+fn an_empty_path_selects_the_local_git_and_an_absent_path_uses_the_default() {
+    in_working_directory(|| {
+        script(
+            Path::new("git"),
+            "#!/bin/sh\nprintf x >> calls\nprintf %040d 1\n",
+        );
+        let mut env: Environ = vec![("GIT_DIR".into(), "no-such-repository".into())];
+        env.push(("PATH".into(), "".into()));
+        assert_eq!(
+            git_revision(Path::new("."), &env).unwrap(),
+            Some(format!("{:040}", 1))
+        );
+        env.pop();
+        match git_revision(Path::new("."), &env) {
+            Ok(revision) => assert_eq!(revision, None),
+            Err(refusal) => assert_eq!(
+                refusal.sentence(),
+                &Text::from(format!(
+                    "git: {}",
+                    std::io::Error::from_raw_os_error(libc::ENOENT)
+                ))
+            ),
+        }
+        assert_eq!(fs::read("calls").unwrap(), b"x");
     });
 }
 
@@ -349,14 +463,9 @@ fn revision_reads_the_commit_of_the_named_repository() {
         env.push(("PATH".into(), path));
     }
     let git = |args: &[&str]| {
-        let output = Command::new("git")
-            .env_clear()
-            .envs(env.iter().cloned())
-            .arg("-C")
-            .arg(&scratch.0)
-            .args(args)
-            .output()
-            .unwrap();
+        let mut words = vec![OsStr::new("-C"), scratch.0.as_os_str()];
+        words.extend(args.iter().map(OsStr::new));
+        let output = crate::git::output(&env, &words).unwrap();
         assert!(
             output.status.success(),
             "{}",
@@ -397,12 +506,22 @@ fn digest_refuses_a_failed_read_or_close_of_the_open_file() {
     assert_eq!(*error.sentence(), sentence(&scratch.0, libc::EISDIR));
     let p = scratch.0.join("regular");
     fs::write(&p, b"data").unwrap();
-    let error = super::identity::digested(&p, &Text::from_os(p.as_os_str()), |file| {
-        crate::fixtures::close(file)?;
-        Err(std::io::Error::from_raw_os_error(libc::EIO))
-    })
-    .unwrap_err();
-    assert_eq!(*error.sentence(), sentence(&p, libc::EIO));
+    assert_eq!(
+        super::sha256_of(&p).unwrap(),
+        crate::python::hexdigest(b"data")
+    );
+    assert_eq!(
+        super::sha256_of(Path::new("a\0b")).unwrap_err().sentence(),
+        &Text::from("embedded null byte")
+    );
+    for path in [&p, &scratch.0] {
+        let error = super::identity::digested(path, &Text::from_os(path.as_os_str()), |file| {
+            crate::fixtures::close(file)?;
+            Err(std::io::Error::from_raw_os_error(libc::EIO))
+        })
+        .unwrap_err();
+        assert_eq!(*error.sentence(), sentence(path, libc::EIO));
+    }
 }
 
 #[test]

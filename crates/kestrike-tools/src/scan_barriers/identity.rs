@@ -19,6 +19,9 @@ use crate::{fixtures, guest_binder};
 ///
 /// An open, read or close error refuses the digest even if all bytes were read.
 pub fn sha256_of(path: &Path) -> Result<String, Refusal> {
+    if path.as_os_str().as_bytes().contains(&0) {
+        return Err(Refusal::new("embedded null byte"));
+    }
     digested(path, &Text::from_os(path.as_os_str()), fixtures::close)
 }
 
@@ -50,13 +53,13 @@ fn profile_env(environ: &Environ) -> Value {
     Value::Object(profile)
 }
 
-/// The caller supplies trusted build paths, checkout and environment. Relative executables are
-/// looked up and opened against the process working directory. Only [`git_revision`] uses `top`.
+/// The caller supplies trusted paths and environment. Relative executables resolve from the working
+/// directory. The caller must meet [`git_revision`]'s preconditions during the query on `top`.
 ///
 /// # Errors
 ///
-/// After the errors of [`super::artifact`], an empty LTO setting or an empty feature list refuses,
-/// in that order. A Git query error refuses before hashing. A completed query with no revision
+/// Selection errors propagate. `identity` rejects an unset or empty `CARGO_PROFILE_DEV_LTO`, then
+/// an empty feature list. A Git query error refuses before hashing. A completed query with no revision
 /// gives the executable's open, read or close error precedence over the missing revision.
 pub fn identity(
     lines: &[&str],
@@ -81,14 +84,11 @@ pub fn identity(
         return Err(Refusal::new("the compiler reported no target features").into());
     }
     let revision = git_revision(top, environ)?;
-    let executable = artifact
-        .message
-        .remove("executable")
-        .expect("selected executable");
-    let Value::String(name) = &executable else {
+    let Some(Value::String(name)) = artifact.message.remove("executable") else {
         unreachable!("selection admitted a path string")
     };
-    let digest = digested(&artifact.path, name, fixtures::close)?;
+    let path = name.to_os().expect("selection encoded all path components");
+    let digest = digested(Path::new(&path), &name, fixtures::close)?;
     let revision = revision.ok_or_else(|| Refusal::new("git names no checked-out revision"))?;
     let variable =
         |key| environ::get(environ, key).map_or(Value::Null, |v| Value::String(Text::from_os(v)));
@@ -99,7 +99,7 @@ pub fn identity(
     let mut record = Object::new();
     record.insert("revision", Value::String(revision.into()));
     record.insert("ci", Value::Object(ci));
-    record.insert("executable", executable);
+    record.insert("executable", Value::String(name));
     record.insert("sha256", Value::String(digest.into()));
     record.insert("profile", Value::String("test".into()));
     record.insert(

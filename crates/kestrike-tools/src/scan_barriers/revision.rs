@@ -11,7 +11,10 @@ use crate::{git, text::strip_str};
 /// Runs `git -C <top> rev-parse --verify --quiet HEAD^{commit}` on trusted inputs. Repository
 /// variables in `environ` can redirect the query. The child receives `GIT_NO_REPLACE_OBJECTS=1`
 /// over any supplied value, reads the null device and returns both streams whole. The caller
-/// supplies any deadline and keeps SIGCHLD waitable with no competing waiter through the exit.
+/// supplies any deadline, permits pipe creation and nonblocking pipe operations, and keeps
+/// descriptors 0 through 2 open during launch. The SIGCHLD check
+/// reads the disposition once. Until Git's status is collected, the caller keeps SIGCHLD waitable
+/// and reserves that status for this query.
 ///
 /// # Errors
 ///
