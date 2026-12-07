@@ -1165,3 +1165,26 @@ fn each_python_case_of_the_document_has_its_rust_case() {
         assert_eq!(source.matches(&call).count(), 1, "{case}");
     }
 }
+
+/// The recorded rows stand for the script while each file the recorder loaded matches the Git blob id
+/// the document's head names; a change to one of those files requires the recorder to make the rows
+/// again.
+#[test]
+fn the_document_names_the_blob_of_each_file_as_the_tree_holds_it() {
+    use sha1::{Digest, Sha1};
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let scripts = members(at(head(), "scripts"));
+    assert_eq!(scripts.iter().count(), 4);
+    for (name, recorded) in scripts.iter() {
+        let name = name.to_str().expect("a file name is UTF-8");
+        let bytes = fs::read(top.join(name)).expect("the file reads");
+        let mut blob = Sha1::new();
+        blob.update(format!("blob {}\0", bytes.len()).as_bytes());
+        blob.update(&bytes);
+        assert_eq!(
+            crate::python::hex(&blob.finalize()),
+            utf8(recorded),
+            "{name} differs from the blob the recorded rows name; record them again"
+        );
+    }
+}
