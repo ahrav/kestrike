@@ -1,5 +1,8 @@
 //! [`parent_gates`] decides whether a Rust file is test-only: every `mod` line that declares it
-//! carries a `test` gate, on the line or on a module above it.
+//! carries a `test` gate, on the line or on a module above it. The walk reads each declaring
+//! line's gate from the build field of that line's own row: a chain of lines whose rows the lister
+//! leaves ungated answers ungated where it reaches a crate root, whatever `cfg` conditions the
+//! lines of the chain carry.
 //!
 //! The walk reads the tracked files above the target (`mod.rs`, `lib.rs`, `main.rs` and the file
 //! named for the directory) and the tracked Rust files beside it, and recurses into each file whose
@@ -117,21 +120,6 @@ impl Place {
 
 const DEPTH: usize = 512;
 
-impl Walk<'_> {
-    fn entered(&self, below: Option<&Trail<'_>>) -> Result<(), Refusal> {
-        match files(below).skip(DEPTH - 1).last() {
-            Some(first) => Err(Refusal::fault(text!(
-                "the walk above ",
-                self.relative(first)?,
-                " is deeper than ",
-                DEPTH,
-                " modules"
-            ))),
-            None => Ok(()),
-        }
-    }
-}
-
 struct Trail<'t> {
     file: &'t Place,
     below: Option<&'t Trail<'t>>,
@@ -148,6 +136,19 @@ struct Walk<'s> {
 }
 
 impl Walk<'_> {
+    fn entered(&self, below: Option<&Trail<'_>>) -> Result<(), Refusal> {
+        match files(below).skip(DEPTH - 1).last() {
+            Some(first) => Err(Refusal::fault(text!(
+                "the walk above ",
+                self.relative(first)?,
+                " is deeper than ",
+                DEPTH,
+                " modules"
+            ))),
+            None => Ok(()),
+        }
+    }
+
     fn names(&self, directory: &Place) -> Option<&BTreeSet<Text>> {
         names_in(&self.listed, &self.root, directory)
     }
@@ -449,33 +450,10 @@ impl Walk<'_> {
                 let content = self.decoded(parent, &data)?;
                 self.declarations(parent, content)?
             };
-            let mut found = Vec::new();
-            let mut refused = None;
-            for row in rows.iter() {
-                if *row.kind() != "module"
-                    || !declares_module(row.text().as_bytes(), name.as_bytes())
-                {
-                    continue;
-                }
-                if *row.build() == "gated" {
-                    found.push(true);
-                    continue;
-                }
-                match self.gates(parent, Some(&walked)) {
-                    Ok(gate) => found.push(gate),
-                    Err(Stopped::Other(error)) if error.kind() == Kind::Refused => {
-                        refused = Some(error);
-                        break;
-                    }
-                    Err(stopped) => return Err(stopped),
-                }
-            }
-            match refused {
-                Some(error) => {
-                    unplaced.get_or_insert(error);
-                }
-                None => gates.extend(found),
-            }
+            let declares = |row: &Declaration| {
+                *row.kind() == "module" && declares_module(row.text().as_bytes(), name.as_bytes())
+            };
+            self.placed(parent, &walked, &rows, declares, &mut gates, &mut unplaced)?;
         }
         if !gates.iter().all(|gate| *gate) {
             return Ok(false);
@@ -517,6 +495,43 @@ impl Walk<'_> {
 }
 
 impl Walk<'_> {
+    /// `placed` appends to `gates` one gate for each row of `rows` that `declares` selects: `true`
+    /// for a row whose build is `gated`, and the answer of the walk above `file` for every other
+    /// row. `rows` are the declarations of `file`. When that walk returns
+    /// `Err(Stopped::Other(error))` with `error.kind() == Kind::Refused`, `placed` leaves `gates`
+    /// unchanged and stores the refusal in `unplaced` if `unplaced` is empty.
+    ///
+    /// # Errors
+    ///
+    /// `placed` propagates every other `Stopped` error from the walk above `file`.
+    fn placed(
+        &mut self,
+        file: &Place,
+        walked: &Trail<'_>,
+        rows: &[Declaration],
+        declares: impl Fn(&Declaration) -> bool,
+        gates: &mut Vec<bool>,
+        unplaced: &mut Option<Refusal>,
+    ) -> Result<(), Stopped> {
+        let mut found = Vec::new();
+        for row in rows.iter().filter(|row| declares(row)) {
+            if *row.build() == "gated" {
+                found.push(true);
+                continue;
+            }
+            match self.gates(file, Some(walked)) {
+                Ok(gate) => found.push(gate),
+                Err(Stopped::Other(error)) if error.kind() == Kind::Refused => {
+                    unplaced.get_or_insert(error);
+                    return Ok(());
+                }
+                Err(stopped) => return Err(stopped),
+            }
+        }
+        gates.extend(found);
+        Ok(())
+    }
+
     fn beside(
         &mut self,
         walked: &Trail<'_>,
@@ -562,31 +577,10 @@ impl Walk<'_> {
                 }
                 Err(error) => return Err(error.into()),
             };
-            let mut found = Vec::new();
-            let mut refused = None;
-            for row in rows.iter() {
-                if *row.kind() != "path" || !declares_path(row.text(), file_name.as_bytes()) {
-                    continue;
-                }
-                if *row.build() == "gated" {
-                    found.push(true);
-                    continue;
-                }
-                match self.gates(&beside, Some(walked)) {
-                    Ok(gate) => found.push(gate),
-                    Err(Stopped::Other(error)) if error.kind() == Kind::Refused => {
-                        refused = Some(error);
-                        break;
-                    }
-                    Err(stopped) => return Err(stopped),
-                }
-            }
-            match refused {
-                Some(error) => {
-                    unplaced.get_or_insert(error);
-                }
-                None => gates.extend(found),
-            }
+            let declares = |row: &Declaration| {
+                *row.kind() == "path" && declares_path(row.text(), file_name.as_bytes())
+            };
+            self.placed(&beside, walked, &rows, declares, gates, unplaced)?;
             if !gates.iter().all(|gate| *gate) {
                 return Ok(false);
             }
@@ -601,18 +595,22 @@ impl Walk<'_> {
 ///
 /// A file that a binary's name alone places (automatic discovery off, and a `bin` table with that
 /// name and without a `path`) is a crate root when it is the only tracked file the name matches.
-/// The walk skips a declaring file that is already on its current trail.
+/// The walk skips a declaring file that is already on its current trail. A file with no tracked
+/// regular file above it answers `Ok(false)` at the end of its walk when the directory of its
+/// module holds a tracked regular `Cargo.toml`, which the walk leaves unread, and the scan of the
+/// files beside it added no gate, kept no refusal and returned no error.
 ///
 /// `target` is a path below `sources.root()`, and the walk takes it by the text its bytes decode to.
 /// The call lists the tracked files through `sources`, builds and starts the lister for the sources
-/// it lists, and runs on its own thread.
+/// it lists, and runs on its own thread. The walk decodes a manifest's bytes as UTF-8 with U+FFFD
+/// for each ill-formed sequence.
 ///
 /// # Errors
 ///
 /// `parent_gates` returns a refusal when neither a line nor a crate root places `target`, and when
 /// the tracked files, a manifest or a source on the walk cannot be read or listed. It returns the
-/// refusal `its parent module <path>: the bytes are not UTF-8 from byte <offset>` for a file that
-/// is not UTF-8 among the files the walk decodes. For `target` and each declaring file it recurses
+/// refusal `its parent module <path>: the bytes are not UTF-8 from byte <offset>` for a Rust source
+/// that is not UTF-8 among the sources the walk decodes. For `target` and each declaring file it recurses
 /// into, the walk decodes every tracked candidate above that file, declaring or not, and each file
 /// beside it that [`PATHED`] matches; the walk reads the files beside a file other than `mod.rs`
 /// while every declaring line above it is gated. A refusal of the read or of the lister of a file
