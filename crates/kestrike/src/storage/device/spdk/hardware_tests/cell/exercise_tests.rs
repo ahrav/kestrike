@@ -1373,7 +1373,7 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
     );
     assert!(words.contains(&reserve), "{reserve}");
     let unbounded = format!(
-        "may leave its lifecycle lock file; the owner refuses its entry with the code history where the entries and its reserve of {} (the tenure, took, open, ready and end records and the custody mark, and a staging name for each) pass {budget}, and refuses behind its attach where the entries and the {} of that reserve it has yet to write pass {budget}; its check at its handback that its start is still the last reads the start records with no such bound, so that an owner that stopped cleanly past the bound still clears its custody mark and hands the device back",
+        "may leave its lifecycle lock file; the owner refuses its entry with the code history where the entries and its reserve of {} (the tenure, took, open, ready and end records, the custody mark, the owner socket, the owner file, its scope record and the release's handoff directory, with a staging name for the tenure record and one for the publishes behind it) pass {budget}, and refuses behind its attach where the entries and the {} of that reserve it has yet to write pass {budget}; its check at its handback that its start is still the last reads the start records with no such bound, so that an owner that stopped cleanly past the bound still clears its custody mark and hands the device back",
         super::exercise::OWNER_RESERVE,
         super::exercise::OWNER_REMAINDER,
         budget = super::exercise::SCAN_ENTRIES
@@ -3967,4 +3967,95 @@ fn a_read_that_ends_in_the_drain_keeps_no_bytes_for_its_discarded_reply() {
         read < idle + length,
         "{read} bytes with a read of {length} bytes in the drain, {idle} with none"
     );
+}
+
+#[test]
+fn an_owner_s_tenure_on_a_stand_in_writes_the_names_its_reserve_lists() {
+    use super::binding::OwnerLock;
+    use super::commands::{announced, end_published, entered, held_last, taken, yielded};
+    use super::exercise::{OWNER_REMAINDER, OWNER_RESERVE};
+    use std::collections::BTreeSet;
+    const BOOT: &str = super::binding::BOOT;
+    let _quiet = super::binding::spawn_quiet();
+    let (scratch, arena) = (Scratch::new(), arena());
+    let mut rig = rig(&arena);
+    let (dir, shape, base) = (scratch.path(), shape(), base(scratch.path()));
+    let start = start_record(&base, 1, BOOT, (1, None, None), true);
+    state::publish(dir, &record_name("start", 1), start.as_bytes()).unwrap();
+    let names = || -> BTreeSet<String> {
+        let entries = std::fs::read_dir(dir).unwrap();
+        let names = entries.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+        names.collect()
+    };
+    let lock = OwnerLock::acquire(dir).unwrap();
+    let before = names();
+    let seen = std::cell::RefCell::new(BTreeSet::new());
+    let note = || seen.borrow_mut().extend(names());
+    let lock = entered(&base, 1, lock).unwrap();
+    note();
+    let (lock, ()) = held_last(&base, 1, (lock, ()), |()| Ok(())).unwrap();
+    taken(dir, 1, BOOT, true).unwrap();
+    note();
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, dir, &shape, &storages, &mut || Ok(()));
+    assert!(announced(&base, 1, &record, "a digest"));
+    note();
+    let mut client = one_fill(dir, key_of(Fate::Once));
+    let requested = || {
+        note();
+        client()
+    };
+    let served = super::exercise::serve(
+        &mut rig,
+        dir,
+        (&shape, SEED),
+        (&base.run, base.cycle),
+        tenure.unwrap(),
+        requested,
+        (|| Some(0), || true, 60),
+    );
+    assert!(served.is_ok(), "{:?}", served.err().map(|cut| cut.what));
+    note();
+    let release = |lock: OwnerLock| -> Result<(), String> {
+        drop(lock);
+        Ok(())
+    };
+    let hold = |_: &Path| panic!("a proven stop holds no process");
+    let custody = (1, Some(BOOT.to_owned()), true);
+    let stopped = super::measure::Stopped::Clean;
+    assert!(yielded(dir, custody, stopped, lock, release, hold));
+    assert_eq!(end_published(&base, 1, Ended::Clean), 0);
+    note();
+    let wrote: Vec<String> = seen.borrow().difference(&before).cloned().collect();
+    let listed = [
+        "cell-end.1",
+        "cell-open.1",
+        "cell-owner",
+        "cell-owner-scope",
+        "cell-ready.1",
+        "cell-tenure.1",
+        "cell-took.1",
+        "cell-unstopped",
+        "owner.sock",
+    ];
+    assert_eq!(
+        wrote, listed,
+        "the names of a tenure whose release is a stand-in"
+    );
+    let left: Vec<String> = names().difference(&before).cloned().collect();
+    let kept = [
+        "cell-end.1",
+        "cell-open.1",
+        "cell-owner",
+        "cell-owner-scope",
+        "cell-ready.1",
+        "cell-tenure.1",
+    ];
+    assert_eq!(left, kept, "the entries a clean tenure leaves");
+    let handed = "let dir = lock.0.state_dir().join(HANDOFF);";
+    let release = include_str!("binding.rs").matches(handed).count();
+    assert_eq!(release, 1, "the release's handoff directory");
+    let behind = wrote.len() - 1 + release + 1;
+    assert_eq!(behind, OWNER_REMAINDER, "behind the attach");
+    assert_eq!(behind + 2, OWNER_RESERVE, "with the tenure record");
 }

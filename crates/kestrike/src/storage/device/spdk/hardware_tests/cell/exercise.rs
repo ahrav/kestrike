@@ -53,7 +53,9 @@ Required variables:
                              check) pass 16384, and start's refusal may leave its lifecycle lock
                              file; the owner refuses its entry with the code history
                              where the entries and its reserve of 12 (the tenure, took, open, ready
-                             and end records and the custody mark, and a staging name for each) pass
+                             and end records, the custody mark, the owner socket, the owner file,
+                             its scope record and the release's handoff directory, with a staging
+                             name for the tenure record and one for the publishes behind it) pass
                              16384, and refuses behind its attach where the entries and the 10 of
                              that reserve it has yet to write pass 16384; its
                              check at its handback that its start is still the last reads the start
@@ -336,8 +338,9 @@ pub(crate) const START_RESERVE: usize = 64;
 pub(crate) const FILL_RESERVE: usize = 8;
 /// `CHECK_RESERVE` budgets 8 state-directory entries for `check`.
 pub(crate) const CHECK_RESERVE: usize = 8;
-/// `OWNER_RESERVE` budgets 12 state-directory entries for an owner's tenure: the tenure, took, open, ready and
-/// end records and the custody mark, and a staging name for each.
+/// `OWNER_RESERVE` budgets 12 state-directory entries for an owner's tenure: ten names (the tenure, took, open,
+/// ready and end records, the custody mark, the owner socket, the owner file, its scope record and the release's
+/// handoff directory) and two staging names.
 pub(crate) const OWNER_RESERVE: usize = 12;
 /// `OWNER_REMAINDER` budgets the entries of `OWNER_RESERVE` that an owner has yet to write behind its attach:
 /// the reserve less the tenure record and its staging name.
