@@ -48,9 +48,10 @@ Required variables:
                              cell-lifecycle.lock and bind.lock, and refuses past 16384:
                              start, fill and check then exit 2, and stop exits 1 behind the unit's end
                              and the release, a refused release included; start, fill and check also
-                             exit 2, writing nothing, where
+                             exit 2, leaving no record, where
                              the entries and the command's reserve (64 for start, 8 for fill, 8 for
-                             check) pass 16384; the owner refuses its entry with the code history
+                             check) pass 16384, and start's refusal may leave its lifecycle lock
+                             file; the owner refuses its entry with the code history
                              where the entries and its reserve of 12 (the tenure, took, open, ready
                              and end records and the custody mark, and a staging name for each) pass
                              16384, and refuses behind its attach where the entries and the 10 of

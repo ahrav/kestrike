@@ -1365,7 +1365,7 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
     );
     assert!(words.contains(&scan), "{scan}");
     let reserve = format!(
-        "and the release, a refused release included; start, fill and check also exit 2, writing nothing, where the entries and the command's reserve ({} for start, {} for fill, {} for check) pass {}",
+        "and the release, a refused release included; start, fill and check also exit 2, leaving no record, where the entries and the command's reserve ({} for start, {} for fill, {} for check) pass {}, and start's refusal may leave its lifecycle lock file; the owner refuses",
         super::exercise::START_RESERVE,
         super::exercise::FILL_RESERVE,
         super::exercise::CHECK_RESERVE,
@@ -1373,7 +1373,7 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
     );
     assert!(words.contains(&reserve), "{reserve}");
     let unbounded = format!(
-        "check) pass {budget}; the owner refuses its entry with the code history where the entries and its reserve of {} (the tenure, took, open, ready and end records and the custody mark, and a staging name for each) pass {budget}, and refuses behind its attach where the entries and the {} of that reserve it has yet to write pass {budget}; its check at its handback that its start is still the last reads the start records with no such bound, so that an owner that stopped cleanly past the bound still clears its custody mark and hands the device back",
+        "may leave its lifecycle lock file; the owner refuses its entry with the code history where the entries and its reserve of {} (the tenure, took, open, ready and end records and the custody mark, and a staging name for each) pass {budget}, and refuses behind its attach where the entries and the {} of that reserve it has yet to write pass {budget}; its check at its handback that its start is still the last reads the start records with no such bound, so that an owner that stopped cleanly past the bound still clears its custody mark and hands the device back",
         super::exercise::OWNER_RESERVE,
         super::exercise::OWNER_REMAINDER,
         budget = super::exercise::SCAN_ENTRIES
