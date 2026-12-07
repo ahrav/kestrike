@@ -36,6 +36,13 @@ pub struct Source {
     spans: OnceCell<Vec<Span>>,
 }
 
+impl Source {
+    pub fn spans(&self) -> &[Span] {
+        self.spans
+            .get_or_init(|| enclosing_fns(self.analysis.scanned()))
+    }
+}
+
 pub struct Store {
     pub(super) top: PathBuf,
     files: HashMap<Text, Result<Option<Source>, End>>,
@@ -112,9 +119,7 @@ impl Store {
     }
     pub fn spans(&mut self, path: &Value) -> Result<&[Span], End> {
         let source = self.load(path)?.ok_or(End::MissingSpanSource)?;
-        Ok(source
-            .spans
-            .get_or_init(|| enclosing_fns(source.analysis.scanned())))
+        Ok(source.spans())
     }
     pub fn holds(&mut self, path: &Value, needle: &Value, scanned: bool) -> Result<bool, End> {
         let source = if scanned {

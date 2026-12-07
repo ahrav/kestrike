@@ -1,25 +1,33 @@
-//! A wildcard orders matches by path component. Recursive descent visits real directories; an explicit component can select a link.
+//! Directory lookup uses filesystem bytes. Matching and ordering use the code points of each path component.
 
-use std::collections::{BTreeSet, HashSet};
-use std::ffi::OsString;
-use std::fs;
-use std::io;
-use std::os::unix::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
-
-use regex::Regex;
-
+use super::{End, Store, pattern::Pattern};
 use crate::classes::{SPACE, compiled, is_word};
 use crate::json::Value;
 use crate::text::Text;
-
-use super::{End, Store, pattern::Pattern};
+use regex::Regex;
+use std::collections::{BTreeSet, HashSet};
+use std::path::Path;
+use std::sync::LazyLock;
+use std::{fs, io};
 
 enum Selector {
     Recursive,
-    Name(OsString),
+    Name(Text),
     Match(Pattern),
+}
+
+fn components(path: &Text) -> Vec<Text> {
+    let mut parts = Vec::new();
+    let mut name = Text::new();
+    for code in path.code_points() {
+        if code == 47 {
+            parts.push(std::mem::take(&mut name));
+        } else {
+            name.push_code_point(code).expect("an input code point");
+        }
+    }
+    parts.push(name);
+    parts
 }
 
 fn optional<T>(result: io::Result<T>) -> Result<Option<T>, End> {
@@ -37,59 +45,60 @@ fn optional<T>(result: io::Result<T>) -> Result<Option<T>, End> {
     }
 }
 
+static EXCLUDED: LazyLock<Regex> = LazyLock::new(|| compiled(r"_(?:tests|bench|model)\.rs\n?\z"));
 fn expand(top: &Path, entry: &Text) -> Result<Vec<Text>, End> {
-    let os = entry.to_os().ok_or(End::PathEncoding)?;
-    let path = Path::new(&os);
-    if path.is_absolute() {
+    if entry.as_bytes().starts_with(b"/") {
         return Err(End::AbsoluteGlob);
     }
-    let selectors = path
-        .components()
-        .filter(|p| p.as_os_str() != ".")
+    let selectors = components(entry)
+        .into_iter()
+        .filter(|p| !p.is_empty() && p != &".")
         .map(|p| {
-            let name = p.as_os_str();
-            let bytes = name.as_bytes();
+            let bytes = p.as_bytes();
             if bytes == b"**" {
                 Ok(Selector::Recursive)
             } else if bytes.windows(2).any(|s| s == b"**") {
                 Err(End::GlobPattern)
             } else if bytes.iter().any(|&b| matches!(b, b'*' | b'?' | b'[')) {
-                Ok(Selector::Match(Pattern::new(&Text::from_os(name))))
+                Ok(Selector::Match(Pattern::new(&p)))
             } else {
-                Ok(Selector::Name(name.into()))
+                Ok(Selector::Name(p))
             }
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let mut matches = BTreeSet::new();
-    let mut pending = vec![(PathBuf::new(), 0)];
-    let mut visited = HashSet::new();
     if !optional(fs::metadata(top))?.is_some_and(|m| m.is_dir()) {
         return Ok(Vec::new());
     }
+    let mut matches = BTreeSet::new();
+    let mut pending = vec![(Vec::<Text>::new(), 0)];
+    let mut visited = HashSet::new();
     while let Some((rel, i)) = pending.pop() {
         if !visited.insert((rel.clone(), i)) {
             continue;
         }
-        let dir = top.join(&rel);
         let Some(selector) = selectors.get(i) else {
-            let name = dir.file_name().map(|s| s.as_bytes()).unwrap_or_default();
-            let name = name.strip_suffix(b"\n").unwrap_or(name);
-            if ![b"_tests.rs".as_slice(), b"_bench.rs", b"_model.rs"]
-                .iter()
-                .any(|s| name.ends_with(s))
-            {
-                matches.insert(
-                    rel.components()
-                        .map(|p| Text::from_os(p.as_os_str()))
-                        .collect::<Vec<_>>(),
-                );
+            let excluded = rel.last().map_or_else(
+                || Text::from_os(top.file_name().unwrap_or_default()),
+                Clone::clone,
+            );
+            if !EXCLUDED.is_match(&excluded.to_string()) {
+                matches.insert(rel);
             }
             continue;
         };
+        let dir = top.join(
+            Text::join("/", &rel)
+                .to_os()
+                .expect("each selected component names a directory entry"),
+        );
         let last = i + 1 == selectors.len();
         if let Selector::Name(name) = selector {
-            if optional(fs::metadata(dir.join(name)))?.is_some_and(|m| last || m.is_dir()) {
-                pending.push((rel.join(name), i + 1));
+            if let Some(os) = name.to_os().filter(|_| !name.as_bytes().contains(&0))
+                && optional(fs::metadata(dir.join(os)))?.is_some_and(|m| last || m.is_dir())
+            {
+                let mut child = rel;
+                child.push(name.clone());
+                pending.push((child, i + 1));
             }
             continue;
         }
@@ -101,23 +110,26 @@ fn expand(top: &Path, entry: &Text) -> Result<Vec<Text>, End> {
                 let Some(next) = optional(next)? else {
                     continue;
                 };
-                let name = next.file_name();
-                match selector {
+                let name = Text::from_os(&next.file_name());
+                let step = match selector {
                     Selector::Recursive
                         if optional(next.file_type())?.is_some_and(|t| t.is_dir()) =>
                     {
-                        pending.push((rel.join(name), i))
+                        i
                     }
                     Selector::Match(pat)
-                        if pat.matches(&Text::from_os(&name))
+                        if pat.matches(&name)
                             && (last
                                 || optional(fs::metadata(next.path()))?
                                     .is_some_and(|m| m.is_dir())) =>
                     {
-                        pending.push((rel.join(name), i + 1))
+                        i + 1
                     }
-                    _ => (),
-                }
+                    _ => continue,
+                };
+                let mut child = rel.clone();
+                child.push(name);
+                pending.push((child, step));
             }
         }
     }
@@ -138,44 +150,41 @@ static SUPER: LazyLock<Regex> =
 
 impl Store {
     pub fn visible(&mut self, path: &Text, header: &str) -> Result<Vec<Text>, End> {
-        let mut parts = path.as_bytes().split(|&b| b == b'/');
-        if parts.next() != Some(b"crates")
-            || !parts.next().is_some_and(|s| !s.is_empty())
-            || parts.next() != Some(b"src")
-            || parts.next().is_none()
-        {
+        let parts = components(path);
+        let [crates, name, src, _, ..] = parts.as_slice() else {
+            return Ok(vec![path.clone()]);
+        };
+        if crates != &"crates" || name.is_empty() || src != &"src" {
             return Ok(vec![path.clone()]);
         }
-        let os = path.to_os().ok_or(End::PathEncoding)?;
-        let module: PathBuf = Path::new(&os).components().collect();
-        let name = module.file_name().map(|n| n.as_bytes()).unwrap_or_default();
-        let stem = name
-            .iter()
-            .rposition(|&b| b == b'.')
-            .filter(|&i| i != 0 && i + 1 < name.len())
-            .map_or(name, |i| &name[..i]);
-        let parent = module.parent().unwrap_or(Path::new(""));
-        let tree = if [b"mod".as_slice(), b"lib", b"main"].contains(&stem) {
-            parent.to_owned()
-        } else if stem != name {
-            parent.join(std::ffi::OsStr::from_bytes(stem))
-        } else {
-            module.clone()
-        };
         let header = crate::text::strip_str(header);
         let public = header
             .strip_prefix("pub")
             .is_some_and(|tail| !tail.chars().next().is_some_and(is_word));
-        let dir = if !public {
-            tree
-        } else if SUPER.is_match(header) {
-            tree.parent().unwrap_or(Path::new("")).to_owned()
+        let mut tree = if public && !SUPER.is_match(header) {
+            parts[..3].to_vec()
         } else {
-            module.components().take(3).collect()
+            let mut tree: Vec<_> = parts
+                .into_iter()
+                .filter(|s| !s.is_empty() && s != &".")
+                .collect();
+            let leaf = tree.pop().expect("the crate source path has a component");
+            let (prefix, ext) = leaf.rpartition(b'.');
+            let stem = if prefix.is_empty() || ext.is_empty() {
+                leaf
+            } else {
+                prefix
+            };
+            if !["mod", "lib", "main"].iter().any(|s| stem == *s) {
+                tree.push(stem);
+            }
+            if public {
+                tree.pop();
+            }
+            tree
         };
-        let files = self.globbed(&[Value::String(Text::from_os(
-            dir.join("**/*.rs").as_os_str(),
-        ))])?;
+        tree.push(Text::from("**/*.rs"));
+        let files = self.globbed(&[Value::String(Text::join("/", &tree))])?;
         if public {
             Ok(files)
         } else {
@@ -186,25 +195,35 @@ impl Store {
     }
 
     pub fn globbed(&mut self, entries: &[Value]) -> Result<Vec<Text>, End> {
-        let names = entries
+        if entries
+            .iter()
+            .any(|v| matches!(v, Value::Object(_) | Value::Array(_)))
+        {
+            return Err(End::GlobEntry);
+        }
+        let key: Option<Vec<_>> = entries
             .iter()
             .map(|v| match v {
-                Value::String(s) => Ok(s.clone()),
-                _ => Err(End::GlobEntry),
+                Value::String(s) => Some(s.clone()),
+                _ => None,
             })
-            .collect::<Result<Vec<_>, _>>()?;
-        if let Some(hit) = self.globs.get(&names) {
+            .collect();
+        if let Some(hit) = key.as_ref().and_then(|k| self.globs.get(k)) {
             return Ok(hit.clone());
         }
         let mut files = Vec::new();
-        for name in &names {
-            if name.code_points().any(|c| c == 42) {
+        for entry in entries {
+            let Value::String(name) = entry else {
+                return Err(End::GlobEntry);
+            };
+            if name.as_bytes().contains(&b'*') {
                 files.extend(expand(&self.top, name)?);
             } else {
                 files.push(name.clone());
             }
         }
-        self.globs.insert(names, files.clone());
+        self.globs
+            .insert(key.expect("every expanded entry is text"), files.clone());
         Ok(files)
     }
 }

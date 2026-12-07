@@ -16,6 +16,21 @@ static ATOMIC: LazyLock<String> =
 static FIELD: LazyLock<Regex> =
     LazyLock::new(|| compiled(&format!(r"(?m)^({})({WORD}+){}", *VIS, *ATOMIC)));
 
+static UNASSIGNED: LazyLock<Regex> = LazyLock::new(|| compiled(r"[\P{age:13.0}\p{Cn}]"));
+
+fn entry_repr(word: &Value) -> String {
+    UNASSIGNED
+        .replace_all(&repr(word), |c: &regex::Captures| {
+            let code = u32::from(c[0].chars().next().expect("one code point"));
+            if code <= 0xffff {
+                format!("\\u{code:04x}")
+            } else {
+                format!("\\U{code:08x}")
+            }
+        })
+        .into_owned()
+}
+
 pub type Fields = Vec<(Text, Vec<Text>)>;
 
 fn declarations(
@@ -86,7 +101,11 @@ impl Store {
             else {
                 refuse(
                     "missing-source",
-                    text!("words entry ", repr(word), " names no readable declaration"),
+                    text!(
+                        "words entry ",
+                        entry_repr(word),
+                        " names no readable declaration"
+                    ),
                 );
                 continue;
             };

@@ -144,7 +144,10 @@ fn replay(accept: impl Fn(&str) -> bool) {
             } else {
                 assert_eq!(
                     Some(&actual.unwrap()),
-                    want.get("rust").or_else(|| want.get("return")),
+                    want.get("readable")
+                        .filter(|_| std::fs::File::open(top.join("denied")).is_ok())
+                        .or_else(|| want.get("rust"))
+                        .or_else(|| want.get("return")),
                     "{label}: {call:?}"
                 );
             }
@@ -155,7 +158,7 @@ fn replay(accept: impl Fn(&str) -> bool) {
 
 #[test]
 fn source_paths_spans_visibility_and_words_match_their_rows() {
-    replay(|s| !s.contains(": "));
+    replay(|s| !s.starts_with("production: ") && !s.starts_with("masked: "));
 }
 #[test]
 fn a_test_only_last_element_without_a_trailing_comma_blanks_only_itself() {
