@@ -1,9 +1,12 @@
 //! [`manifest_roots`] returns the crate roots that a Cargo manifest's text leaves in place.
 //!
-//! [`Roots`] holds whether `src/lib.rs` is the library's root, whether Cargo discovers binaries, the
-//! normalized paths of the `bin` tables, and the candidate source paths for each `bin` table whose
-//! path Cargo infers from its name. A text that starts with U+FEFF, that `DeTable::parse` refuses or
-//! that holds an integer with a digit outside its radix gives [`Roots::none`].
+//! [`Roots`] holds whether `src/lib.rs` is the library's root, whether the manifest leaves the
+//! discovery of binaries on (`autobins`), the normalized paths of the `bin` tables, and the
+//! candidate source paths for eligible pathless `bin` tables. Eligibility requires a non-empty
+//! string `package.name` and a unique string `bin.name` containing no `/`. A text that starts
+//! with U+FEFF, that `DeTable::parse` refuses or
+//! that holds an integer with no digit, with a digit outside ASCII or with a digit outside its radix
+//! gives [`Roots::none`].
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -13,6 +16,11 @@ use crate::hit_gate::Refusal;
 use crate::paths::normalize;
 use crate::text::text;
 
+/// The crate roots that [`manifest_roots`] reads from one manifest's text. `named` holds the
+/// normalized explicit `bin` paths. `inferred` holds one list of candidate paths for each
+/// `bin` table that has a text `name` and no `path`, where the package has a non-empty text `name`,
+/// the binary's name holds no `/` and one `bin` table alone gives that name. Both sets are empty
+/// where `bin` is no array, an element of it is no table or an explicit `path` is no text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Roots {
     library: bool,
@@ -22,7 +30,8 @@ pub struct Roots {
 }
 
 impl Roots {
-    /// [`manifest_roots`] returns this value for a leading U+FEFF or a TOML parse error. Both flags are
+    /// [`manifest_roots`] returns this value for a leading U+FEFF, for a TOML parse error, and for an
+    /// integer that has no digit or a digit that is no ASCII digit of its radix. Both flags are
     /// false and both sets are empty.
     pub fn none() -> Self {
         Self {
@@ -188,8 +197,9 @@ fn text<'t>(table: &'t DeTable<'_>, key: &str) -> Option<&'t str> {
     }
 }
 
-/// `DeTable::parse` keeps an integer's digits as text unchecked: `integers` holds where each integer
-/// of `value` has at least one digit and every digit is ASCII in its radix, as TOML's grammar asks.
+/// `DeTable::parse` admits a radix prefix with no digit and a decimal integer whose text holds a
+/// character outside `0` to `9` behind an underscore: `integers` holds where each integer of
+/// `value` has at least one digit and every digit is ASCII in its radix, as TOML's grammar asks.
 fn integers<'v, 'i>(value: &'v DeTable<'i>) -> bool {
     let mut pending: Vec<Box<dyn Iterator<Item = &'v DeValue<'i>> + 'v>> =
         vec![Box::new(value.values().map(|item| item.get_ref()))];
