@@ -4759,9 +4759,10 @@ fn a_stop_whose_open_is_refused_ends_before_any_signal() {
     }
 }
 
-/// `at` keeps the failed call's error code beside its sentence, and `lacked_descriptor` holds for
-/// `EMFILE` and `ENFILE` alone: an error of another code, and one that `at` did not make, reads as
-/// a failed read.
+/// `at` keeps the failed call's error code beside an error of the call's kind whose text is the
+/// path and the call's error. `lacked_descriptor` holds for `EMFILE` and `ENFILE` alone. The read
+/// of a directory in the record's place keeps `EISDIR`; a record that `parsed` refuses and a view
+/// that shows another id carry no code.
 #[test]
 fn a_read_that_found_no_descriptor_is_told_by_its_error_code() {
     let path = Path::new("/proc/7/stat");
@@ -4775,27 +4776,110 @@ fn a_read_that_found_no_descriptor_is_told_by_its_error_code() {
         let cause = refusal(code);
         let told = super::at(path, &cause);
         assert_eq!(
-            (told.kind(), told.to_string()),
+            (told.error.kind(), told.error.to_string()),
             (cause.kind(), format!("/proc/7/stat: {cause}")),
             "{code}"
         );
-        assert_eq!(super::lacked_descriptor(&told), lacks, "{code}");
+        assert_eq!(
+            (told.code, told.lacked_descriptor()),
+            (Some(code), lacks),
+            "{code}"
+        );
     }
-    assert!(
-        !super::lacked_descriptor(&refusal(libc::EMFILE)),
-        "an error of no file"
-    );
-    let root = hiding("unread-record");
+    let (root, own) = (hiding("unread-record"), std::process::id());
     std::fs::create_dir_all(root.0.join("7/stat")).expect("made");
-    let unread = super::record(&root.0, 7, std::process::id()).expect_err("a directory");
-    let code = unread
-        .get_ref()
-        .and_then(|inner| inner.downcast_ref::<super::Unread>());
-    assert_eq!(
-        code.and_then(|unread| unread.code),
-        Some(libc::EISDIR),
-        "the record's read keeps its code: {unread}"
-    );
+    let unread = super::record(&root.0, 7, own).expect_err("a directory");
+    assert_eq!(unread.code, Some(libc::EISDIR), "{}", unread.error);
+    std::fs::create_dir(root.0.join("8")).expect("made");
+    let elsewhere = stat_line("sh", &stat_fields("S", own, 7, 1));
+    std::fs::write(root.0.join("8/stat"), elsewhere).expect("written");
+    let refused = super::record(&root.0, 8, own).expect_err("a record of another group");
+    assert_eq!((refused.code, refused.lacked_descriptor()), (None, false));
+    let foreign = super::viewed(&root.0, own + 1).expect_err("a view of another id");
+    assert_eq!((foreign.code, foreign.lacked_descriptor()), (None, false));
+}
+
+/// A failed read of the procfs view keeps the failed call's kind, and so does a failed read of the
+/// leader's record other than `ENOENT` or `ESRCH`: the error's text is the file's path, a colon
+/// and the call's own words. A view of another id and a record of another group produce
+/// `InvalidData` messages that include the file's path. `own_view` returns the view's error,
+/// `leader_under` returns the view's or the record's, and a stop on the same root returns the same
+/// kind and text behind its cleanup: the sender records SIGKILL for the group and the leader's pin
+/// reads reaped.
+#[test]
+fn an_error_of_a_read_names_its_file_and_keeps_the_kind_of_the_failed_call() {
+    let own = std::process::id();
+    let stop = super::GroupStop::new(WAIT, None, Some(WAIT), PAUSE);
+    let failed = |path: &Path, code: i32| {
+        let cause = refusal(code);
+        (cause.kind(), format!("{}: {cause}", path.display()))
+    };
+    let refused = |text: String| (std::io::ErrorKind::InvalidData, text);
+    let shown = |error: std::io::Error| (error.kind(), error.to_string());
+    for name in [
+        "no view",
+        "a view that is a directory",
+        "a view of another id",
+        "a record that is a directory",
+        "a record of another group",
+    ] {
+        let scratch = crate::paths::tests::Scratch::new("read-errors");
+        let root = &scratch.0;
+        let mut child = piped("read line");
+        let pid = child.id();
+        let (status, stat) = (root.join("self/status"), root.join(format!("{pid}/stat")));
+        std::fs::create_dir(root.join("self")).expect("made");
+        std::fs::create_dir(root.join(pid.to_string())).expect("made");
+        let view = |id: u32| std::fs::write(&status, format!("NStgid:\t{id}\n")).expect("written");
+        let (told, unviewed) = match name {
+            "no view" => (failed(&status, libc::ENOENT), true),
+            "a view that is a directory" => {
+                std::fs::create_dir(&status).expect("made");
+                (failed(&status, libc::EISDIR), true)
+            }
+            "a view of another id" => {
+                view(own + 1);
+                let words = format!(
+                    "{} holds no NStgid line of the one id {own}, so /proc shows another PID namespace",
+                    status.display()
+                );
+                (refused(words), true)
+            }
+            "a record that is a directory" => {
+                view(own);
+                std::fs::create_dir(&stat).expect("made");
+                (failed(&stat, libc::EISDIR), false)
+            }
+            _ => {
+                view(own);
+                let record = stat_line("sh", &stat_fields("S", own, pid + 1, 1));
+                std::fs::write(&stat, record).expect("written");
+                let words = format!(
+                    "{} names the process group {}, so the child leads no group of its own",
+                    stat.display(),
+                    pid + 1
+                );
+                (refused(words), false)
+            }
+        };
+        let seen = super::own_view(root, own).map_err(shown);
+        let view_s = if unviewed { Err(told.clone()) } else { Ok(()) };
+        assert_eq!(seen, view_s, "{name}: the view");
+        let read = super::leader_under(root, pid, own).map_err(shown);
+        assert_eq!(read, Err(told.clone()), "{name}: the leader's state");
+        let mut sent = Vec::new();
+        let mut send = |_: libc::pid_t, signal: i32| {
+            sent.push(signal);
+            Ok(true)
+        };
+        let stopped = stop_under(&mut child, &stop, root, &mut send).map_err(shown);
+        assert_eq!(stopped, Err(told), "{name}: the stop");
+        assert_eq!(sent, [libc::SIGKILL], "{name}: the cleanup's signal");
+        assert!(
+            child.pinned.reaped(),
+            "{name}: the cleanup reaps the leader"
+        );
+    }
 }
 
 const DESCRIPTORS_ROLE: &str = "KESTRIKE_PROCESS_DESCRIPTORS_ROLE";

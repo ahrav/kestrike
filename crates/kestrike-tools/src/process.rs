@@ -1107,26 +1107,27 @@ fn parsed(stat: &[u8], pid: u32, parent: u32) -> Result<Leader, String> {
     })
 }
 
-/// The payload of an error that [`at`] makes: the sentence that names the file, and the error code
-/// of the failed call, which an `io::Error` built from a kind and a text loses.
+/// A failed read of the procfs view or of the leader's record: the error the reader's caller
+/// returns, which names the file, beside the raw OS error code, if any, which an `io::Error`
+/// built from a kind and a text loses.
 #[derive(Debug)]
 struct Unread {
-    text: String,
+    error: io::Error,
     code: Option<i32>,
 }
 
-impl std::fmt::Display for Unread {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(&self.text)
+impl Unread {
+    fn lacked_descriptor(&self) -> bool {
+        matches!(self.code, Some(libc::EMFILE | libc::ENFILE))
     }
 }
 
-impl std::error::Error for Unread {}
-
-fn at(path: &Path, error: &io::Error) -> io::Error {
+fn at(path: &Path, error: &io::Error) -> Unread {
     let text = format!("{}: {error}", path.display());
-    let code = error.raw_os_error();
-    io::Error::new(error.kind(), Unread { text, code })
+    Unread {
+        error: io::Error::new(error.kind(), text),
+        code: error.raw_os_error(),
+    }
 }
 
 /// `own_view` returns `Ok` when the `NStgid` line of `<root>/self/status` holds one id, `own`. One id
@@ -1138,6 +1139,12 @@ fn at(path: &Path, error: &io::Error) -> io::Error {
 /// `own_view` returns an error if `<root>/self/status` cannot be read, as when `/proc` is not mounted, or
 /// its `NStgid` line is missing or holds anything other than the one id `own`.
 pub(crate) fn own_view(root: &Path, own: u32) -> io::Result<()> {
+    viewed(root, own).map_err(|unread| unread.error)
+}
+
+/// `viewed` is [`own_view`] with the raw OS error code of a failed read of `<root>/self/status`
+/// kept beside the error.
+fn viewed(root: &Path, own: u32) -> Result<(), Unread> {
     let path = root.join("self/status");
     let status = fs::read(&path).map_err(|error| at(&path, &error))?;
     let single = status
@@ -1154,13 +1161,14 @@ pub(crate) fn own_view(root: &Path, own: u32) -> io::Result<()> {
     if single == Some(own) {
         return Ok(());
     }
-    Err(io::Error::new(
+    let error = io::Error::new(
         io::ErrorKind::InvalidData,
         format!(
             "{} holds no NStgid line of the one id {own}, so /proc shows another PID namespace",
             path.display()
         ),
-    ))
+    );
+    Err(Unread { error, code: None })
 }
 
 /// What the kernel holds of a child of this process, as [`held`] reads it by the id and as the
@@ -1269,10 +1277,12 @@ pub(crate) fn leader(pid: u32) -> io::Result<Leader> {
 /// otherwise possibly another child of this process that took the id. [`stop_group`] reads its
 /// leader through `leader_through`, which checks each read against the stop's process descriptor.
 fn leader_under(root: &Path, pid: u32, own: u32) -> io::Result<Leader> {
-    Ok(match record(root, pid, own)? {
-        Some(state) => state,
-        None => kept(held(pid)?),
-    })
+    Ok(
+        match record(root, pid, own).map_err(|unread| unread.error)? {
+            Some(state) => state,
+            None => kept(held(pid)?),
+        },
+    )
 }
 
 /// `record` reads the state of the group leader `pid`, a child of the process `own`, from
@@ -1285,18 +1295,17 @@ fn leader_under(root: &Path, pid: u32, own: u32) -> io::Result<Leader> {
 ///
 /// [`own_view`] fails, the read fails other than with `ENOENT` or `ESRCH`, or [`parsed`] refuses the
 /// record.
-fn record(root: &Path, pid: u32, own: u32) -> io::Result<Option<Leader>> {
-    own_view(root, own)?;
+fn record(root: &Path, pid: u32, own: u32) -> Result<Option<Leader>, Unread> {
+    viewed(root, own)?;
     let path = root.join(pid.to_string()).join("stat");
     let hidden =
         |error: &io::Error| matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ESRCH));
     match fs::read(&path) {
         Ok(stat) if released_task(&stat) => Ok(None),
         Ok(stat) => parsed(&stat, pid, own).map(Some).map_err(|reason| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("{} {reason}", path.display()),
-            )
+            let text = format!("{} {reason}", path.display());
+            let error = io::Error::new(io::ErrorKind::InvalidData, text);
+            Unread { error, code: None }
         }),
         Err(error) if hidden(&error) => Ok(None),
         Err(error) => Err(at(&path, &error)),
@@ -2058,8 +2067,8 @@ fn collected(child: &mut Child, when: Asked, ask: Ask<'_>) -> Result<GroupStoppe
 /// included. Behind an answer of running or ended the leader held its id across the read, so the
 /// record identifies the leader: `Leader::Reaped` yields `Fault::Unvouched`, any other recorded
 /// state stands, and `Ok(None)` uses the identity's answer. Where the read failed with `EMFILE` or
-/// `ENFILE`, which [`lacked_descriptor`] tells, as when the stop's own descriptor took the last
-/// free one, `leader_through` calls `leads(pid)` and asks the identity again. [`Held::Gone`]
+/// `ENFILE`, which [`Unread::lacked_descriptor`] tells, as when the stop's own descriptor took the
+/// last free one, `leader_through` calls `leads(pid)` and asks the identity again. [`Held::Gone`]
 /// yields [`Leader::Reaped`] regardless of the `leads` result. Otherwise, a successful `leads`
 /// check yields the state from the second answer, and a failed check yields `Fault::Cleanup`.
 ///
@@ -2067,8 +2076,8 @@ fn collected(child: &mut Child, when: Asked, ask: Ask<'_>) -> Result<GroupStoppe
 ///
 /// [`Fault::Unvouched`] for a failed question, and for a record that names another parent while
 /// the identity reads the leader as running or ended, with the kind `InvalidData`.
-/// [`Fault::Cleanup`] for a [`record`] error when [`lacked_descriptor`] returns false, or for any
-/// [`leads`] error, while the identity reads the leader as running or ended.
+/// [`Fault::Cleanup`] for a [`record`] error when [`Unread::lacked_descriptor`] returns false, or
+/// for any [`leads`] error, while the identity reads the leader as running or ended.
 fn leader_through(root: &Path, pid: u32, ask: Ask<'_>) -> Result<Leader, Fault> {
     let read = record(root, pid, std::process::id());
     let held = match ask(Asked::Now)? {
@@ -2086,27 +2095,15 @@ fn leader_through(root: &Path, pid: u32, ask: Ask<'_>) -> Result<Leader, Fault> 
         (Ok(Some(Leader::Reaped)), _) => Err(unvouched("its wait finds the child running")),
         (Ok(Some(state)), _) => Ok(state),
         (Ok(None), held) => Ok(kept(held)),
-        (Err(error), _) if lacked_descriptor(&error) => {
+        (Err(unread), _) if unread.lacked_descriptor() => {
             let led = leads(pid);
             match ask(Asked::Now)? {
                 Held::Gone => Ok(Leader::Reaped),
                 held => Ok(led.map(|()| kept(held))?),
             }
         }
-        (Err(error), _) => Err(Fault::Cleanup(error)),
+        (Err(unread), _) => Err(Fault::Cleanup(unread.error)),
     }
-}
-
-/// `lacked_descriptor` holds for an error of [`at`] whose failed call returned `EMFILE` or
-/// `ENFILE`.
-fn lacked_descriptor(error: &io::Error) -> bool {
-    let read = error
-        .get_ref()
-        .and_then(|inner| inner.downcast_ref::<Unread>());
-    matches!(
-        read.and_then(|read| read.code),
-        Some(libc::EMFILE | libc::ENFILE)
-    )
 }
 
 /// `leads` asks `getpgid` for the process group of `pid` and returns `Ok` when that group's id is
