@@ -108,6 +108,31 @@ pub(super) struct Copies {
     pub(super) root_read: u64,
 }
 
+impl Copies {
+    /// When `root_area` is `Some`, `keep` copies the probe bytes from `block` that fit at byte offset `at * block.len()`. For `len` bytes copied at `offset`, `keep` sets bits `offset / UNIT_BYTES..(offset + len) / UNIT_BYTES` in `root_read`. If the offset overflows or exceeds the copy's length, `keep` drops the copy and the atomic-area scan ends with `SlotUnreadable`. `#[inline(never)]` keeps probe copying out of line in `apply_metadata`.
+    #[cold]
+    #[inline(never)]
+    fn keep(&mut self, at: u64, block: &[u8]) {
+        let Some(read) = self.root_area.as_deref_mut() else {
+            return;
+        };
+        let unit = block.len();
+        let at = usize::try_from(at)
+            .ok()
+            .and_then(|block| block.checked_mul(unit));
+        match at.and_then(|at| Some((at, read.get_mut(at..)?))) {
+            Some((at, into)) => {
+                let len = into.len().min(unit);
+                into[..len].copy_from_slice(&block[..len]);
+                let piece = UNIT_BYTES as usize;
+                let pieces = at / piece..(at + len) / piece;
+                self.root_read |= pieces.fold(0, |bits, n| bits | 1 << n);
+            }
+            None => self.root_area = None,
+        }
+    }
+}
+
 /// A metadata command: staged while it holds its buffer, outstanding once its submit was accepted.
 pub(super) struct Command<'a> {
     pub(super) target: Target,
@@ -711,24 +736,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 metadata.unit = Some(super::checkpoint::UnitDone::Failed { slot, unit });
             }
             (Terminal::Read { done, .. }, Target::Probe(slot)) => {
-                let unit = metadata.area.layout().unit as usize;
-                let block = &done.bytes()[..unit];
-                let copies = &mut *metadata.copies;
-                if let Some(read) = copies.root_area.as_deref_mut() {
-                    let at = usize::try_from(recorded.block)
-                        .ok()
-                        .and_then(|block| block.checked_mul(unit));
-                    match at.and_then(|at| Some((at, read.get_mut(at..)?))) {
-                        Some((at, into)) => {
-                            let len = into.len().min(unit);
-                            into[..len].copy_from_slice(&block[..len]);
-                            let piece = UNIT_BYTES as usize;
-                            let pieces = at / piece..(at + len) / piece;
-                            copies.root_read |= pieces.fold(0, |bits, n| bits | 1 << n);
-                        }
-                        None => copies.root_area = None,
-                    }
-                }
+                let block = &done.bytes()[..metadata.area.layout().unit as usize];
+                metadata.copies.keep(command.recorded.block, block);
                 let step = match metadata.wider.take() {
                     Some(wide) => wide.feed(self.crc, &metadata.area, block),
                     None => probe(self.crc, &metadata.area, block, slot, !warm),
