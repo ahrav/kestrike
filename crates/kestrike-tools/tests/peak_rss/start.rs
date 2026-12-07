@@ -65,9 +65,8 @@ fn exec_closes_high_descriptors_and_restores_dispositions_but_keeps_the_mask() {
 }
 
 #[test]
-fn hold_and_ambiguous_names_are_refused_before_the_binary_starts() {
+fn ambiguous_names_are_refused_before_the_binary_starts() {
     for (name, hold, reason) in [
-        ("probe", "held", "PEAK_RSS_HOLD is not supported"),
         (
             "a\tb",
             "",

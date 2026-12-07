@@ -14,7 +14,9 @@ use std::{
 
 use crate::{paths, plants::files::strerror, process, text::Text};
 
-fn start(binary: &OsStr, args: &[OsString]) -> io::Result<Child> {
+use super::hold::{self, Held};
+
+fn start(binary: &OsStr, args: &[OsString], held: Option<Held>) -> io::Result<Child> {
     let mut command = Command::new(binary);
     crate::environ::give(command.env_clear(), &env::vars_os().collect::<Vec<_>>());
     // The record destination and hold request configure only the runner.
@@ -24,8 +26,9 @@ fn start(binary: &OsStr, args: &[OsString]) -> io::Result<Child> {
         .env_remove("PEAK_RSS_HOLD");
     // SAFETY: libc::syscall receives the number and six c_long arguments. CLOSE_RANGE_CLOEXEC
     // keeps the error pipe open until exec. signal takes constant operands and is async-signal-safe.
+    // Held::restrict calls prctl, syscall and write without allocating.
     unsafe {
-        command.pre_exec(|| {
+        command.pre_exec(move || {
             if libc::syscall(
                 libc::SYS_close_range,
                 3 as libc::c_long,
@@ -41,7 +44,8 @@ fn start(binary: &OsStr, args: &[OsString]) -> io::Result<Child> {
             if libc::signal(libc::SIGPIPE, libc::SIG_DFL) == libc::SIG_ERR {
                 return Err(io::Error::last_os_error());
             }
-            process::file_size_signal_default()
+            process::file_size_signal_default()?;
+            held.map_or(Ok(()), Held::restrict)
         });
     }
     process::exec_last(&mut command, process::Environment::Cleared)?;
@@ -149,9 +153,7 @@ fn finish(end: i32) -> io::Result<u8> {
 
 pub(super) fn run(binary: &OsStr, args: &[OsString]) -> Result<u8, String> {
     let record = env::var_os("PEAK_RSS_RECORD");
-    if env::var_os("PEAK_RSS_HOLD").is_some_and(|v| !v.is_empty()) {
-        return Err("PEAK_RSS_HOLD is not supported".into());
-    }
+    let directory = env::var_os("PEAK_RSS_HOLD").filter(|directory| !directory.is_empty());
     let name = paths::parts_os(binary.as_bytes())
         .1
         .last()
@@ -164,8 +166,21 @@ pub(super) fn run(binary: &OsStr, args: &[OsString]) -> Result<u8, String> {
         ));
     }
     process::refuse_ignored_sigchld()?;
-    let child = start(binary, args)
-        .map_err(|e| format!("{}: {}", Text::from_os(binary).repr(), strerror(&e)))?;
+    let hold = match &directory {
+        Some(directory) => match hold::hold(directory.as_bytes()) {
+            Some(hold) => Some(hold),
+            None => return Ok(1),
+        },
+        None => None,
+    };
+    let started = start(binary, args, hold.as_ref().map(hold::Hold::held));
+    if let (Some(hold), Some(directory)) = (hold, &directory)
+        && hold::start_refused(hold, directory.as_bytes())
+    {
+        return Ok(1);
+    }
+    let child =
+        started.map_err(|e| format!("{}: {}", Text::from_os(binary).repr(), strerror(&e)))?;
     // The binary inherits the original group. The runner owns its wait even if the move fails.
     let pid = libc::pid_t::try_from(child.id()).expect("a child PID fits pid_t");
     drop(child);

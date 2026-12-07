@@ -22,6 +22,7 @@ const USAGE: &str =
 pub fn entry(words: &[OsString]) -> u8 {
     let result = match words {
         [cmd, binary, args @ ..] if cmd == "run" => super::run::run(binary, args),
+        [cmd, directory] if cmd == "holds" => Ok(super::hold::holds(directory)),
         [cmd, record, name, bound, what @ ..] if cmd == "check" && what.len() <= 1 => {
             super::check::check(record, name, bound, what.first())
         }
