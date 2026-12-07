@@ -127,13 +127,7 @@ pub fn envelope(args: &Args, top: &Path, run: &Run, measurement: &Text) -> Resul
         Args::Qemu(_) => Domain::Qemu,
     };
     let value = read_json(measurement, "measurement")?;
-    let basis = Basis::new(&value, domain).map_err(|gaps| {
-        let gap = gaps
-            .into_iter()
-            .next()
-            .expect("a refused basis holds a gap");
-        Refusal::Sentence(text!(measurement, ": ", gap))
-    })?;
+    let basis = Basis::at(&value, domain, measurement)?;
     let mut written = match args {
         Args::Asan(args) => asan_envelope(args, top, run, &basis)?,
         Args::Qemu(args) => qemu_envelope(args, top, run, &basis, &value)?,

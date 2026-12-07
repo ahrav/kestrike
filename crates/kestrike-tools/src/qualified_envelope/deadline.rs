@@ -24,7 +24,7 @@ const FRACTION_DIGITS: usize = 64;
 
 const SECONDS_PER_MINUTE: u32 = 60;
 
-fn factor(name: &str) -> u32 {
+pub(super) fn factor(name: &str) -> u32 {
     FACTORS
         .iter()
         .find(|(deadline, _)| *deadline == name)
@@ -216,7 +216,7 @@ pub fn deadline_gaps(
 /// `None` if the exact numerator exceeds the digit capacity of [`Integer`] or the quotient is infinite,
 /// as it is where `added` converts to an infinity in the float branch. `seconds` must be a positive
 /// integer or float below 2⁵³, as a basis holds.
-fn least(seconds: &Value, factor: u32, added: &Integer) -> Option<Integer> {
+pub(super) fn least(seconds: &Value, factor: u32, added: &Integer) -> Option<Integer> {
     let quotient = match seconds {
         Value::Integer(seconds) => {
             let product = Integer::sum(std::iter::repeat_n(seconds, factor as usize))
