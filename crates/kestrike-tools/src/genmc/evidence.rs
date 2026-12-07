@@ -79,12 +79,27 @@ static ADMITTED_TARGET: LazyLock<Value> = LazyLock::new(|| {
 /// read of the file is [`Error::Os`].
 pub fn check_config(evidence: &Path) -> Result<(), Error> {
     let path = evidence.join("cargo-config.json");
-    if !is_file(&path).map_err(Error::Os)? {
+    let read = if is_file(&path).map_err(Error::Os)? {
+        Some(read_strict(&path))
+    } else {
+        None
+    };
+    config_held(read)
+}
+
+/// `config_held` holds the configuration `read` to the rules of [`check_config`]: `None` for no regular
+/// file, or the decoded text of the file, or the error of its read.
+///
+/// # Errors
+///
+/// The errors of [`check_config`].
+pub(super) fn config_held(read: Option<Result<String, Error>>) -> Result<(), Error> {
+    let Some(read) = read else {
         return Err(tool_failure(
             "the lane left no recorded cargo configuration".to_owned(),
         ));
-    }
-    let config = match read_strict(&path).and_then(|text| parse_json(&text)) {
+    };
+    let config = match read.and_then(|text| parse_json(&text)) {
         Ok(config) => config,
         Err(Error::Runtime(error)) => {
             return Err(tool_failure(format!("malformed evidence: {error}")));

@@ -32,34 +32,34 @@ const CASES: [&str; 5] = [
     "composed",
 ];
 
-fn items(value: &Value) -> &[Value] {
+pub(crate) fn items(value: &Value) -> &[Value] {
     match value {
         Value::Array(items) => items,
         other => panic!("an array, not {other:?}"),
     }
 }
 
-fn members(value: &Value) -> &Object {
+pub(crate) fn members(value: &Value) -> &Object {
     match value {
         Value::Object(members) => members,
         other => panic!("an object, not {other:?}"),
     }
 }
 
-fn at<'a>(object: &'a Object, key: &str) -> &'a Value {
+pub(crate) fn at<'a>(object: &'a Object, key: &str) -> &'a Value {
     object
         .get(key)
         .unwrap_or_else(|| panic!("the object holds {key}"))
 }
 
-fn utf8(value: &Value) -> &str {
+pub(crate) fn utf8(value: &Value) -> &str {
     match value {
         Value::String(text) => text.to_str().expect("a recorded text is UTF-8"),
         other => panic!("a string, not {other:?}"),
     }
 }
 
-fn count(value: &Value) -> u32 {
+pub(crate) fn count(value: &Value) -> u32 {
     match value {
         Value::Integer(integer) => integer.to_string().parse().expect("a count fits a u32"),
         other => panic!("an integer, not {other:?}"),
@@ -73,7 +73,7 @@ fn rows() -> impl Iterator<Item = &'static Object> {
 /// `Places` holds what the recorded placeholders stand for in one row's run: `{top}` is the row's
 /// scratch top and `{cwd}` the test process's working directory, each as its path's own bytes and as
 /// the text a JSON writer gives that path inside a string.
-struct Places {
+pub(crate) struct Places {
     top: Vec<u8>,
     cwd: Vec<u8>,
     json_top: Vec<u8>,
@@ -81,7 +81,7 @@ struct Places {
 }
 
 impl Places {
-    fn new(top: &Path) -> Self {
+    pub(crate) fn new(top: &Path) -> Self {
         let cwd = std::env::current_dir().expect("the working directory reads");
         let escaped = |path: &Path| {
             let line = json::line(&Value::String(Text::from_os(path.as_os_str())));
@@ -95,14 +95,14 @@ impl Places {
         }
     }
 
-    fn top(&self) -> &Path {
+    pub(crate) fn top(&self) -> &Path {
         Path::new(std::ffi::OsStr::from_bytes(&self.top))
     }
 
     /// `expand` replaces each `{top}` and `{cwd}` of `text` with its path, in its JSON string form where
     /// `json` holds. Outside JSON, a quoted path `'{top}...'` takes the quoting Python's `repr` gives
     /// the expanded path, which the sentences of a refusal write.
-    fn expand(&self, text: &[u8], json: bool) -> Vec<u8> {
+    pub(crate) fn expand(&self, text: &[u8], json: bool) -> Vec<u8> {
         if !json {
             let mut out = Vec::new();
             let mut rest = text;
@@ -154,7 +154,7 @@ impl Places {
 /// `bytes` is the content of a recorded file or stream: a text's UTF-8 bytes with its placeholders
 /// expanded, in their JSON string form where `json` holds, or decoded `hex` bytes. For objects, `bytes`
 /// decodes `hex` when present and otherwise recursively decodes `text`.
-fn bytes(spec: &Value, places: &Places, json: bool) -> Vec<u8> {
+pub(crate) fn bytes(spec: &Value, places: &Places, json: bool) -> Vec<u8> {
     match spec {
         Value::String(_) => places.expand(utf8(spec).as_bytes(), json),
         Value::Object(form) if form.get("hex").is_some() => {
@@ -172,7 +172,7 @@ fn bytes(spec: &Value, places: &Places, json: bool) -> Vec<u8> {
 }
 
 /// `content` is the recorded form of a file's bytes: a text where they are UTF-8, else their hex.
-fn content(bytes: Vec<u8>) -> Value {
+pub(crate) fn content(bytes: Vec<u8>) -> Value {
     match String::from_utf8(bytes) {
         Ok(text) => Value::String(text.into()),
         Err(error) => {
@@ -232,7 +232,7 @@ fn expected_entries(names: &Object, places: &Places) -> Object {
 ///
 /// `place` panics on a link whose target is neither one component nor a path under the top, and on
 /// another mode.
-fn place(path: &Path, spec: &Value, places: &Places) {
+pub(crate) fn place(path: &Path, spec: &Value, places: &Places) {
     let parent = path.parent().expect("a placed file has a parent");
     DirBuilder::new()
         .recursive(true)
@@ -302,7 +302,7 @@ fn place(path: &Path, spec: &Value, places: &Places) {
 /// `relative` returns `path` where each of its components is a normal name, and `None` for an empty
 /// path, an absolute path, or a path with a leading `.` or any `..` component. `Path::components`
 /// skips interior and trailing `.` segments, so `relative` accepts `a/./b` and returns it unchanged.
-fn relative(path: &Path) -> Option<&Path> {
+pub(crate) fn relative(path: &Path) -> Option<&Path> {
     let normal = path
         .components()
         .all(|part| matches!(part, Component::Normal(_)));
@@ -352,10 +352,10 @@ fn entries(directory: &Path) -> Object {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-struct Ended {
-    exit: u8,
-    stdout: Vec<u8>,
-    stderr: Vec<u8>,
+pub(crate) struct Ended {
+    pub(crate) exit: u8,
+    pub(crate) stdout: Vec<u8>,
+    pub(crate) stderr: Vec<u8>,
 }
 
 /// `Run` is the entry's outcome on a row beside the recorded one, both under the row's own top.
@@ -370,7 +370,7 @@ struct Run {
 /// `argument` is a recorded argument's bytes: a text with its placeholders expanded, or a `prefix` text
 /// with its placeholders expanded, followed by the decoded `hex` bytes. The suffix may contain
 /// non-UTF-8 bytes.
-fn argument(arg: &Value, places: &Places) -> Vec<u8> {
+pub(crate) fn argument(arg: &Value, places: &Places) -> Vec<u8> {
     match arg {
         Value::Object(form) => {
             let mut bytes = places.expand(utf8(at(form, "prefix")).as_bytes(), false);
@@ -388,7 +388,7 @@ fn argument(arg: &Value, places: &Places) -> Vec<u8> {
 /// `denies` returns `true` by default. For mode 0, it returns `true` if `File::open(path)` fails. For a
 /// directory spec with mode 0500, `denies` returns `true` if exclusive creation of `.probe` fails, and
 /// removes a `.probe` it made.
-fn denies(path: &Path, spec: &Value) -> bool {
+pub(crate) fn denies(path: &Path, spec: &Value) -> bool {
     let Value::Object(form) = spec else {
         return true;
     };
@@ -465,7 +465,7 @@ fn entered(row: &Object) -> Option<Run> {
 
 /// `ended` reads the recorded exit and streams of `outcome`, and requests JSON path escaping for
 /// `stdout` when the recorded `stdout` is a string starting with `{`.
-fn ended(outcome: &Object, places: &Places) -> Ended {
+pub(crate) fn ended(outcome: &Object, places: &Places) -> Ended {
     let stdout = at(outcome, "stdout");
     let json = matches!(stdout, Value::String(text) if text.to_str().is_some_and(|text| text.starts_with('{')));
     Ended {
@@ -476,7 +476,7 @@ fn ended(outcome: &Object, places: &Places) -> Ended {
 }
 
 /// `edited` applies the recorded edits, which rename the program in the recorded usage text.
-fn edited(text: &[u8]) -> Vec<u8> {
+pub(crate) fn edited(text: &[u8]) -> Vec<u8> {
     let mut text = String::from_utf8(text.to_vec()).expect("a usage text is UTF-8");
     for edit in items(at(members(at(&RECORDED, "recorded")), "edits")) {
         let pair = items(edit);
@@ -485,7 +485,7 @@ fn edited(text: &[u8]) -> Vec<u8> {
     text.into_bytes()
 }
 
-fn one_line(stderr: &[u8], kept: &[u8]) -> bool {
+pub(crate) fn one_line(stderr: &[u8], kept: &[u8]) -> bool {
     stderr.starts_with(kept)
         && stderr.len() > kept.len() + 1
         && stderr.ends_with(b"\n")

@@ -97,10 +97,10 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
 
 /// `command` returns 0 with the help or the command's output on `out`, the reader's code with a usage
 /// fault on `err`, 2 with the line of a refusal, a failed read or a missing key on `err`, and 1 with
-/// one line on `err` for an [`Error`] of another variant. `identity` starts its children with
-/// `environ`. The word `judge` returns 2 with the line `judge-genmc: the command judge is not served
-/// yet`. A failed write to `out` puts its error on `err`, and a failed write to either stream returns
-/// 120.
+/// one line on `err` for an [`Error`] of another variant. `identity` and `judge` start their children
+/// with `environ`. `judge` returns the report's code with the report's line on `out` and, where the
+/// report holds a reason, `judge-genmc: <reason>` on `err`. A failed write to `out` puts its error on
+/// `err`, and a failed write to either stream returns 120.
 pub(crate) fn command(
     top: &Path,
     args: &[OsString],
@@ -117,27 +117,33 @@ pub(crate) fn command(
         }
     };
     let word = values.get("command").unwrap_or_default();
+    let given = |name: &str| values.get(name).unwrap_or_default();
     let done = match word.as_bytes() {
-        b"options" => options(top).map(Some),
-        b"cases" => cases(top, &profile(values.get("--profile"))).map(Some),
-        b"config" => {
-            check_config(Path::new(values.get("--evidence").unwrap_or_default())).map(|()| None)
+        b"options" => options(top).map(Done::Printed),
+        b"cases" => cases(top, &profile(values.get("--profile"))).map(Done::Printed),
+        b"config" => check_config(Path::new(given("--evidence"))).map(|()| Done::Quiet),
+        b"identity" => {
+            identity(top, given("--toolchain"), given("--evidence"), environ).map(Done::Printed)
         }
-        b"identity" => identity(
+        _ => judge(
             top,
-            values.get("--toolchain").unwrap_or_default(),
-            values.get("--evidence").unwrap_or_default(),
+            [
+                given("--profile"),
+                given("--toolchain"),
+                given("--evidence"),
+            ],
+            values.get("--revision"),
             environ,
-        )
-        .map(Some),
-        _ => {
-            let words = format!("the command {} is not served yet", Text::from_os(word));
-            return refused(err, 2, &words);
-        }
+        ),
     };
     match done {
-        Ok(None) => 0,
-        Ok(Some(text)) => printed(out, err, &text),
+        Ok(Done::Quiet) => 0,
+        Ok(Done::Printed(text)) => printed(out, err, &text),
+        Ok(Done::Judged { line, reason, code }) => match (printed(out, err, &line), reason) {
+            (0, Some(reason)) => refused(err, code, &reason),
+            (0, None) => code,
+            (failed, _) => failed,
+        },
         Err(error @ (Error::Refusal(_) | Error::Os(_) | Error::Key(_))) => {
             refused(err, 2, &error.to_string())
         }
@@ -145,10 +151,54 @@ pub(crate) fn command(
     }
 }
 
+enum Done {
+    Quiet,
+    Printed(Vec<u8>),
+    Judged {
+        line: Vec<u8>,
+        reason: Option<String>,
+        code: u8,
+    },
+}
+
+/// `judge` runs the judgment of `--profile`, `--toolchain` and `--evidence`, in that order in `given`.
+#[cfg(target_os = "linux")]
+fn judge(
+    top: &Path,
+    given: [&OsStr; 3],
+    revision: Option<&OsStr>,
+    environ: &Environ,
+) -> Result<Done, Error> {
+    let [profile, toolchain, evidence] = given;
+    let lane = super::judgment::Lane {
+        top,
+        profile,
+        toolchain,
+        evidence,
+        environ,
+    };
+    let report = super::judgment::judge(&lane, revision)?;
+    Ok(Done::Judged {
+        line: report.line,
+        reason: report.reason,
+        code: report.code,
+    })
+}
+
+/// `judge` on a host other than Linux refuses the command, whose children and writes rest on Linux's
+/// process and file interfaces.
+#[cfg(not(target_os = "linux"))]
+fn judge(_: &Path, _: [&OsStr; 3], _: Option<&OsStr>, _: &Environ) -> Result<Done, Error> {
+    Err(super::refusal::tool_failure(
+        "the command judge is served on Linux alone".to_owned(),
+    ))
+}
+
 /// `parse` checks, in order, for an unknown command found by [`word_at`] where every argument ahead of
-/// the first `--` reads, a reader fault, an unknown parsed command, leftover arguments, a `config` or
-/// `identity` whose `--evidence` is missing, empty or `--`, and an `identity` whose `--toolchain` is
-/// missing, empty or `--`.
+/// the first `--` reads, a reader fault, an unknown parsed command, leftover arguments, a `judge` whose
+/// `--profile` or `--toolchain` is missing, empty or `--`, a `config`, `identity` or `judge` whose
+/// `--evidence` is missing, empty or `--`, and an `identity` whose `--toolchain` is missing, empty or
+/// `--`.
 fn parse(reader: &Reader, args: &[OsString]) -> Parsed {
     let classified = args
         .iter()
@@ -174,7 +224,10 @@ fn parse(reader: &Reader, args: &[OsString]) -> Parsed {
             .get(name)
             .is_none_or(|value| value.is_empty() || value == "--")
     };
-    if (word == "config" || word == "identity") && absent("--evidence") {
+    if word == "judge" && (absent("--profile") || absent("--toolchain")) {
+        return reader.refuse("judge needs --profile and --toolchain".to_owned());
+    }
+    if word != "options" && word != "cases" && absent("--evidence") {
         return reader.refuse(format!("{} needs --evidence", Text::from_os(word)));
     }
     if word == "identity" && absent("--toolchain") {

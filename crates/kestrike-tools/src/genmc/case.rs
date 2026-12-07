@@ -185,6 +185,26 @@ fn graph_text(
     replaced(file).map_err(Error::Os)
 }
 
+/// The source of a violation's error graph.
+#[derive(Debug)]
+pub enum Graph<'a> {
+    /// A path that [`graph_text`] reads.
+    At(&'a Path),
+    /// A caller's read of the graph file: its text, `None` for no nonempty regular file, or its error.
+    Read(Result<Option<String>, Error>),
+}
+
+impl Graph<'_> {
+    fn text(self, name: &str) -> Result<String, Error> {
+        match self {
+            Self::At(graph) => graph_text(name, graph, open_file),
+            Self::Read(read) => {
+                read?.ok_or_else(|| tool_failure(format!("{name} left no error graph")))
+            }
+        }
+    }
+}
+
 /// Checks that the graph file at `graph` is the run's own: it is a nonempty regular file, as
 /// [`graph_text`] reads it, its one `ERROR` node is `event` at `at`, and its events are the events
 /// `text` prints after its violation line.
@@ -200,7 +220,17 @@ pub fn check_graph(
     event: (&str, &str),
     at: (&str, &Integer),
 ) -> Result<(), Error> {
-    let dot = graph_text(name, graph, open_file)?;
+    graph_held(name, text, Graph::At(graph), event, at)
+}
+
+fn graph_held(
+    name: &str,
+    text: &str,
+    graph: Graph<'_>,
+    event: (&str, &str),
+    at: (&str, &Integer),
+) -> Result<(), Error> {
+    let dot = graph.text(name)?;
     let errors: Vec<[String; 4]> = GRAPH_ERROR
         .captures_iter(&dot)
         .map(|found| [1, 2, 3, 4].map(|group| found[group].to_owned()))
@@ -302,6 +332,31 @@ pub fn judge_case(
     text: &str,
     exit_code: &Integer,
     graph: &Path,
+    intrinsics: &[String],
+) -> Result<Judged, Error> {
+    judge_run(
+        root,
+        name,
+        declared,
+        text,
+        exit_code,
+        Graph::At(graph),
+        intrinsics,
+    )
+}
+
+/// `judge_run` applies the rules of [`judge_case`] and takes the violation's graph from `graph`.
+///
+/// # Errors
+///
+/// The errors of [`judge_case`], and the error a [`Graph::Read`] holds once a violation reaches its graph.
+pub fn judge_run(
+    root: &Path,
+    name: &str,
+    declared: &Value,
+    text: &str,
+    exit_code: &Integer,
+    graph: Graph<'_>,
     intrinsics: &[String],
 ) -> Result<Judged, Error> {
     if super::refusal::INTERRUPTED
@@ -415,7 +470,7 @@ fn violation(
     declared: &Value,
     text: &str,
     exit_code: &Integer,
-    graph: &Path,
+    graph: Graph<'_>,
     lines: &[String],
     errors: &[regex::Captures<'_>],
     executions: Integer,
@@ -482,7 +537,7 @@ fn violation(
             ),
         ));
     }
-    check_graph(name, text, graph, event, (file, &line))?;
+    graph_held(name, text, graph, event, (file, &line))?;
     Ok(Judged {
         at: Some(format!("{file}:{line}")),
         executions,

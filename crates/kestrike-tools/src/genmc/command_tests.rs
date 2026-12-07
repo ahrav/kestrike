@@ -530,27 +530,3 @@ fn a_failed_write_of_a_refusal_ends_with_120() {
         assert!(!stderr.is_empty(), "{words:?}");
     }
 }
-
-#[test]
-fn judge_is_parsed_and_not_served() {
-    let (_scratch, top) = declared();
-    for words in [
-        vec!["judge"],
-        vec!["judge", "--evidence", "/nowhere", "--toolchain", "/nowhere"],
-    ] {
-        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
-        assert_eq!(
-            command(
-                &top,
-                &arguments(&words),
-                &Vec::new(),
-                &mut stdout,
-                &mut stderr
-            ),
-            2
-        );
-        assert!(stdout.is_empty());
-        let line = "judge-genmc: the command judge is not served yet\n";
-        assert_eq!(String::from_utf8(stderr).expect("UTF-8"), line);
-    }
-}

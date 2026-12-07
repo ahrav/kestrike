@@ -30,8 +30,8 @@ use crate::process::{Interrupt, captured, refuse_ignored_sigchld, spawned};
 use crate::python::{equal, iterated, repr, returncode, same, str_of, truthy};
 use crate::text::{Text, newlines, text};
 
-const RECIPE: &str = "verification/genmc/provision.sh";
-const PATCHES: &str = "verification/genmc/patches";
+pub(super) const RECIPE: &str = "verification/genmc/provision.sh";
+pub(super) const PATCHES: &str = "verification/genmc/patches";
 
 /// Each member of the record that names a file, with the member that holds its digest.
 const RECORDED: [(&str, &str); 4] = [
@@ -104,12 +104,12 @@ pub fn identity(
 }
 
 /// `joined` is the pure POSIX path of `name` under `directory`, or of `directory` for an empty `name`.
-fn joined(directory: &[u8], name: &str) -> PathBuf {
+pub(super) fn joined(directory: &[u8], name: &str) -> PathBuf {
     let path = pure_os(&join(directory, name.as_bytes()));
     PathBuf::from(OsString::from(OsStr::from_bytes(&path)))
 }
 
-fn write(path: &Path, text: &str) -> Result<(), Error> {
+pub(super) fn write(path: &Path, text: &str) -> Result<(), Error> {
     write_receipt(path, text).map_err(|refusal| tool_failure(refusal.to_string()))
 }
 
@@ -726,4 +726,4 @@ fn refuse<T>(reason: String) -> Result<T, Error> {
 
 #[cfg(test)]
 #[path = "identity_tests.rs"]
-mod tests;
+pub(super) mod tests;
