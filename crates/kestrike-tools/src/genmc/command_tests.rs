@@ -655,6 +655,7 @@ fn a_failed_write_of_a_refusal_ends_with_120() {
         &["cases", "--profile", "nightly"][..],
         &["listing"],
         &["identity"],
+        &["judge"],
         &["options", "--verbose"],
     ] {
         let mut stdout = Vec::new();
