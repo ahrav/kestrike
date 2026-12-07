@@ -1,6 +1,7 @@
 //! The cases of the lock check: each starts the `toolchains` lane in a new directory of mode 0700
 //! inside the scratch directory, under the stand-ins of `lock-bin` ahead of the test process's own
-//! `PATH`. The lane starts the stand-in Cargo once, for the cargo-fuzz version.
+//! `PATH`. The lane starts the stand-in Cargo once where the stand-in prints the pinned cargo-fuzz
+//! version.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -11,7 +12,7 @@ use std::time::{Duration, Instant};
 use crate::pre_push_checks::push::{Run, signal, top};
 use crate::restart::executable;
 
-use super::{LIMIT, Lane, made, own_path};
+use super::{LIMIT, Lane, led_by, made};
 
 const APPEND: &str = concat!(r##"printf "# resolved\n" >> Cargo.lock"##, "\n");
 const SAME_LENGTH: &str = concat!(r##"printf "# changed\n" > Cargo.lock"##, "\n");
@@ -71,13 +72,10 @@ fn lock_lane(lane: &Lane, cargo: &str, start: &Start<'_>) -> (Run, PathBuf) {
     } else if start.held {
         write_new(&root.join("Cargo.lock"), "# tracked\n");
     }
-    let mut path = stub.into_os_string();
-    path.push(":");
-    path.push(own_path());
     let script = top().join("scripts/rust-lane.sh");
     let mut command = lane.lane(&root, &script, &["toolchains"]);
     command
-        .env("PATH", path)
+        .env("PATH", led_by(&stub))
         .env("LOCK_MARK", lane.path("mark"))
         .env("LOCK_GO", lane.path("go"));
     if !start.stop {
@@ -127,6 +125,7 @@ fn a_lane_fails_where_the_starting_directory_s_lock_changed_under_it() {
     assert_eq!(failure(&lane), format!("{LOCK_REASON}\n"));
 }
 
+/// Its control is the first case of this file: the same stand-in under a lock held at the start.
 #[test]
 fn a_lane_that_starts_with_no_lock_passes_where_a_command_writes_one() {
     let lane = Lane::new();
@@ -173,17 +172,18 @@ fn a_lane_that_fails_keeps_its_own_reason_over_a_changed_lock() {
     );
 }
 
-/// Its control is the first case of this file, where the lane runs to its lock check and records
-/// [`LOCK_REASON`] in `failure.txt`.
+/// Its control arm runs the same stand-in in a second [`Lane`], with `go` made ahead of the start,
+/// lets the lane finish, then checks `failure.txt` for [`LOCK_REASON`].
 #[test]
 fn a_stopped_lane_exits_143_with_no_lock_check() {
     let lane = Lane::new();
     let wait = "touch \"$LOCK_MARK\"\nfor _ in $(seq 600); do [ -e \"$LOCK_GO\" ] && break; sleep 0.05; done\n";
+    let cargo = format!("{APPEND}{wait}{VERSION}");
     let start = Start {
         stop: true,
         ..PLAIN
     };
-    let (step, root) = lock_lane(&lane, &format!("{APPEND}{wait}{VERSION}"), &start);
+    let (step, root) = lock_lane(&lane, &cargo, &start);
     let lock = fs::read_to_string(root.join("Cargo.lock")).expect("the lock reads");
     assert!(
         lock.contains("# resolved\n"),
@@ -192,8 +192,15 @@ fn a_stopped_lane_exits_143_with_no_lock_check() {
     assert_eq!(step.code, Some(143), "{}{}", step.stdout, step.stderr);
     assert_eq!(lane.read("evidence/exit.txt"), "143\n");
     assert!(unfailed(&lane));
+
+    let control = Lane::new();
+    File::create_new(control.path("go")).expect("go is made");
+    let (step, _) = lock_lane(&control, &cargo, &PLAIN);
+    assert_eq!(step.code, Some(1), "{}{}", step.stdout, step.stderr);
+    assert_eq!(failure(&control), format!("{LOCK_REASON}\n"));
 }
 
+/// The first case serves as the control: its stand-in appends to that lane's `Cargo.lock`.
 #[test]
 fn a_lane_whose_lock_stays_as_it_was_passes() {
     let lane = Lane::new();
@@ -218,6 +225,7 @@ fn a_lock_rewritten_to_bytes_of_the_same_length_counts_as_changed() {
     assert_eq!(failure(&lane), format!("{LOCK_REASON}\n"));
 }
 
+/// Its control is the same-length case, whose lock is held at the start.
 #[test]
 fn a_lane_that_starts_with_no_lock_passes_where_a_command_writes_one_of_the_same_length() {
     let lane = Lane::new();
@@ -281,6 +289,8 @@ fn a_lane_started_in_a_directory_whose_name_ends_in_a_newline_checks_that_direct
     assert_eq!(failure(&lane), format!("{LOCK_REASON}\n"));
 }
 
+/// Its control is the case of a directory whose name ends in a newline and whose stand-in appends
+/// to its lock.
 #[test]
 fn an_unchanged_lock_in_a_directory_whose_name_ends_in_a_newline_passes() {
     let lane = Lane::new();
@@ -294,6 +304,8 @@ fn an_unchanged_lock_in_a_directory_whose_name_ends_in_a_newline_passes() {
     assert!(unfailed(&lane));
 }
 
+/// Its control is the first case of this file, which starts with a regular file in place of the
+/// link.
 #[test]
 fn a_lane_that_starts_with_a_linked_lock_runs_no_check() {
     let lane = Lane::new();
@@ -316,36 +328,21 @@ fn removed(path: &Path) {
     }
 }
 
-/// The third row, under the host's `sha256sum`, is the control of the two rows before it: there
-/// the stand-in Cargo makes `mark` and the step writes `toolchains.txt`.
+/// Its control arm, in a second [`Lane`] under the host's `sha256sum`, finds the `mark` the
+/// stand-in Cargo makes and the `toolchains.txt` the step writes.
 #[test]
 fn a_lane_whose_starting_digest_fails_or_prints_nothing_ends_ahead_of_the_dispatch() {
     let lane = Lane::new();
-    let rows = [
-        ("fails", Some("exit 1\n")),
-        ("prints nothing", Some("exit 0\n")),
-        ("the host's sha256sum", None),
-    ];
-    for (case, body) in rows {
+    let cargo = format!("touch \"$LOCK_MARK\"\n{VERSION}");
+    for (case, body) in [("fails", "exit 1\n"), ("prints nothing", "exit 0\n")] {
         for entry in ["evidence", "lock-bin", "root"] {
             removed(&lane.path(entry));
         }
-        let stubs: Vec<(&str, &str)> = body.map(|body| ("sha256sum", body)).into_iter().collect();
         let start = Start {
-            stubs: &stubs,
+            stubs: &[("sha256sum", body)],
             ..PLAIN
         };
-        let (step, _) = lock_lane(&lane, &format!("touch \"$LOCK_MARK\"\n{VERSION}"), &start);
-        let toolchains = lane.path("evidence/toolchains.txt").exists();
-        if body.is_none() {
-            assert_eq!(step.code, Some(0), "{case}: {}{}", step.stdout, step.stderr);
-            assert!(
-                lane.path("mark").exists(),
-                "{case}: the stand-in Cargo started"
-            );
-            assert!(toolchains, "{case}: the toolchains step ran");
-            continue;
-        }
+        let (step, _) = lock_lane(&lane, &cargo, &start);
         assert_eq!(step.code, Some(1), "{case}: {}{}", step.stdout, step.stderr);
         assert_eq!(
             failure(&lane),
@@ -356,6 +353,12 @@ fn a_lane_whose_starting_digest_fails_or_prints_nothing_ends_ahead_of_the_dispat
             !lane.path("mark").exists(),
             "{case}: the stand-in Cargo started"
         );
-        assert!(!toolchains, "{case}");
+        assert!(!lane.path("evidence/toolchains.txt").exists(), "{case}");
     }
+
+    let control = Lane::new();
+    let (step, _) = lock_lane(&control, &cargo, &PLAIN);
+    assert_eq!(step.code, Some(0), "{}{}", step.stdout, step.stderr);
+    assert!(control.path("mark").exists(), "the stand-in Cargo started");
+    assert!(control.path("evidence/toolchains.txt").exists());
 }

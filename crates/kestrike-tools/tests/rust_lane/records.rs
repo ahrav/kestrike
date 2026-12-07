@@ -55,8 +55,11 @@ fn pin_discovery_failure_writes_evidence() {
         let reason = format!("DPDK metadata unavailable in {}", pkgconfig.display());
         assert!(failure.contains(&reason), "{diagnostic:?}: {failure}");
         assert!(failure.contains(diagnostic), "{diagnostic:?}: {failure}");
+        assert_eq!(failure, format!("{reason}: {diagnostic}\n"));
         let summary = lane.read("summary.md");
         assert!(summary.contains("- red: "), "{diagnostic:?}: {summary}");
+        let red = format!("- red: {reason}: {diagnostic}");
+        assert_eq!(summary.lines().last(), Some(red.as_str()));
     }
 }
 

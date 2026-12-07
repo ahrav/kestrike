@@ -1,9 +1,10 @@
 //! The cases of `scripts/rust-lane.sh`. Each case builds a [`Lane`]: a scratch directory of mode
 //! 0700 under [`scratch_root`], with the stand-ins `bin/cargo` and `bin/rustc`, and the environment
 //! a lane starts in. [`Lane::command`] gives a program that environment, and [`Lane::lane`] gives
-//! it to `bash` with a script, its words and a starting directory; [`Lane::run`] and
-//! [`Lane::start`] start the command as the leader of a process group of its own, and past
-//! [`LIMIT`] that group gets `SIGKILL`.
+//! it to `bash` with a script, its words and a starting directory. [`Lane::run`] starts the
+//! command as the leader of a process group of its own and sends that group `SIGKILL` past
+//! [`LIMIT`] from a clock reading taken before the start; [`Lane::start`] returns it running, and
+//! the limit a case passes to its `wait` counts from that call.
 //!
 //! The lane's environment is the test process's own, with `PATH` led by `bin/`, the twelve pins,
 //! `EVIDENCE`, `GITHUB_STEP_SUMMARY` and `STUB_PIDS` inside the scratch directory, a
@@ -30,7 +31,7 @@ use crate::pre_push_checks::push::{Run, fresh};
 use crate::restart::{bounded, executable};
 use crate::scratch_support::scratch_root;
 
-/// The longest run of a lane, on the monotonic clock, from a reading taken before its start.
+/// [`Lane::run`] measures this timeout on the monotonic clock.
 pub(crate) const LIMIT: Duration = Duration::from_secs(60);
 
 /// The `bin/cargo` stand-in. A call that no arm of its `case` answers exits with `STUB_EXIT` when
@@ -107,15 +108,16 @@ impl Lane {
     /// `new` panics where a directory or a stand-in cannot be made, where the test process has no
     /// `PATH`, and where `/dev/urandom` cannot be read.
     pub(crate) fn new() -> Self {
-        let dir = fresh(scratch_root(), "rust-lane-");
-        let bin = dir.join("bin");
+        let mut lane = Self {
+            dir: fresh(scratch_root(), "rust-lane-"),
+            env: Vec::new(),
+        };
+        let dir = lane.dir.clone();
+        let bin = lane.bin();
         made(&bin);
         executable(&bin.join("cargo"), STUB_CARGO);
         executable(&bin.join("rustc"), STUB_RUSTC);
-        let mut path = OsString::from(&bin);
-        path.push(":");
-        path.push(own_path());
-        let mut env = vec![(OsString::from("PATH"), path)];
+        let mut env = vec![(OsString::from("PATH"), led_by(&bin))];
         env.extend(PINS.map(|(name, value)| (name.into(), value.into())));
         let inside = [
             ("SPDK_PKG_CONFIG_PATH", "pkgconfig"),
@@ -125,7 +127,8 @@ impl Lane {
         ];
         env.extend(inside.map(|(name, file)| (name.into(), dir.join(file).into())));
         env.push(("RUNNER_TRACKING_ID".into(), marker().into()));
-        Self { dir, env }
+        lane.env = env;
+        lane
     }
 
     pub(crate) fn dir(&self) -> &Path {
@@ -211,6 +214,13 @@ fn made(path: &Path) {
         .mode(0o700)
         .create(path)
         .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+}
+
+pub(crate) fn led_by(directory: &Path) -> OsString {
+    let mut path = OsString::from(directory);
+    path.push(":");
+    path.push(own_path());
+    path
 }
 
 /// `own_path` panics if the test process has no `PATH`.
