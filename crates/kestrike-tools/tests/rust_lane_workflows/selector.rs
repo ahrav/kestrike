@@ -110,7 +110,7 @@ fn tokens(expression: &str) -> Result<Vec<Token>, String> {
         return Err("the expression opens with white space".to_owned());
     }
     let mut tokens = Vec::new();
-    let mut rest = expression.trim_start_matches(SEPARATORS);
+    let mut rest = expression;
     while let Some(first) = rest.chars().next() {
         let (token, length) = match first {
             '(' => (Token::Open, 1),

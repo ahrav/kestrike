@@ -172,7 +172,7 @@ impl Keyed {
     /// `get` panics with `name` when no entry has that name.
     pub fn get(&self, name: &str) -> &str {
         self.find(name)
-            .unwrap_or_else(|| panic!("the workflows hold no job {name}"))
+            .unwrap_or_else(|| panic!("the map holds no job or lane {name}"))
     }
 
     pub fn names(&self) -> impl Iterator<Item = &str> {
@@ -256,7 +256,7 @@ pub fn lane_commands(text: &str) -> Keyed {
         if let Some(lane) = LANE.captures(&value)
             && LANES.contains(&&lane[1])
         {
-            commands.insert(lane[1].to_owned(), value.clone());
+            commands.insert(lane[1].to_owned(), value);
         }
     }
     commands
