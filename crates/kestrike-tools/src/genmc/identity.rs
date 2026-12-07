@@ -27,7 +27,7 @@ use crate::json::{self, Object, Value};
 use crate::ownership::{PathError, is_dir};
 use crate::paths::{join, pure_os, resolve_spelled_text};
 use crate::process::{Interrupt, captured, refuse_ignored_sigchld, spawned};
-use crate::python::{equal, hexdigest, iterated, repr, returncode, same, str_of, truthy};
+use crate::python::{equal, iterated, repr, returncode, same, str_of, truthy};
 use crate::text::{Text, newlines, text};
 
 const RECIPE: &str = "verification/genmc/provision.sh";
@@ -182,8 +182,7 @@ pub fn check_identity(
         );
     }
     let recipe = lookup(record, "recipe")?;
-    let digest =
-        Value::String(hexdigest(&std::fs::read(top.join(RECIPE)).map_err(Error::Os)?).into());
+    let digest = Value::String(streamed(File::open(top.join(RECIPE)).map_err(Error::Os)?)?.into());
     if !equals(recipe, &digest) {
         return refuse("the toolchain was built by another revision of provision.sh".to_owned());
     }
@@ -307,7 +306,8 @@ pub fn check_installed(expected: &Value, record: &Value, environ: &Environ) -> R
     let Some(compiler) = recorded_digest(compiler, rustc.get("sha256"))? else {
         return refuse("the rustc binary changed since the recipe recorded it".to_owned());
     };
-    let reported = rustc_identity(&compiler, environ)?;
+    let toolchain = rustc.get("toolchain").and_then(text_of).unwrap_or_default();
+    let reported = rustc_identity(&compiler, &spelled(&toolchain, "bin/rustc"), environ)?;
     let declared = member(expected, "rustc")?;
     if !equal(&reported, declared) {
         return refuse(format!(
@@ -327,7 +327,8 @@ pub fn check_installed(expected: &Value, record: &Value, environ: &Environ) -> R
     if recorded_digest(library_path, library.get("sha256"))?.is_none() {
         return refuse("the libLLVM genmc loads changed since the recipe built it".to_owned());
     }
-    let loaded = Text::from_os(loaded_llvm(&binary_path, environ)?.as_os_str());
+    let named = binary.get("path").and_then(text_of).unwrap_or_default();
+    let loaded = Text::from_os(loaded_llvm(&binary_path, &named, environ)?.as_os_str());
     let Some(Value::String(named)) = library.get("path") else {
         return Err(Error::Key(Text::from("path").repr()));
     };
@@ -353,15 +354,12 @@ pub fn check_installed(expected: &Value, record: &Value, environ: &Environ) -> R
 ///
 /// # Errors
 ///
-/// `rustc_identity` returns the tool failure `rustc -vV failed for <compiler>: <words>` for a child that
-/// cannot start or exits other than 0, and the errors of [`ran`].
-pub fn rustc_identity(compiler: &Path, environ: &Environ) -> Result<Value, Error> {
-    let printed = ran(compiler.as_os_str(), OsStr::new("-vV"), environ)?.map_err(|words| {
-        tool_failure(format!(
-            "rustc -vV failed for {}: {words}",
-            Text::from_os(compiler.as_os_str())
-        ))
-    })?;
+/// `rustc_identity` returns the tool failure `rustc -vV failed for <named>: <words>` for a child that
+/// cannot start or exits other than 0, and the errors of [`ran`]; `named` is the compiler's path as the
+/// record spells it.
+pub fn rustc_identity(compiler: &Path, named: &Text, environ: &Environ) -> Result<Value, Error> {
+    let printed = ran(compiler.as_os_str(), OsStr::new("-vV"), environ)?
+        .map_err(|words| tool_failure(format!("rustc -vV failed for {named}: {words}")))?;
     let lines = Text::from(printed.as_str()).splitlines();
     let field = |wanted: &str| {
         lines
@@ -385,11 +383,11 @@ pub fn rustc_identity(compiler: &Path, environ: &Environ) -> Result<Value, Error
 ///
 /// # Errors
 ///
-/// `loaded_llvm` returns the tool failure `ldd cannot list what <binary> loads: <words>` for a child that
-/// cannot start or exits with a nonzero status, `<binary> loads no libLLVM` when no `libLLVM` line has a
-/// nonempty target, and the errors of [`ran`] and of the target's resolution.
-pub fn loaded_llvm(binary: &Path, environ: &Environ) -> Result<PathBuf, Error> {
-    let named = Text::from_os(binary.as_os_str());
+/// `loaded_llvm` returns the tool failure `ldd cannot list what <named> loads: <words>` for a child that
+/// cannot start or exits with a nonzero status, `<named> loads no libLLVM` when no `libLLVM` line has a
+/// nonempty target, and the errors of [`ran`] and of the target's resolution; `named` is the record's
+/// text of `binary`.
+pub fn loaded_llvm(binary: &Path, named: &Text, environ: &Environ) -> Result<PathBuf, Error> {
     let printed = ran(OsStr::new("ldd"), binary.as_os_str(), environ)?
         .map_err(|words| tool_failure(format!("ldd cannot list what {named} loads: {words}")))?;
     for line in Text::from(printed.as_str()).splitlines() {
@@ -535,11 +533,8 @@ fn patches(directory: &Path) -> Result<Value, Error> {
     names.retain(|name| name.as_bytes().ends_with(b".patch"));
     names.sort_unstable();
     for name in names {
-        let bytes = std::fs::read(directory.join(&name)).map_err(Error::Os)?;
-        found.insert(
-            Text::from_os(&name),
-            Value::String(hexdigest(&bytes).into()),
-        );
+        let digest = streamed(File::open(directory.join(&name)).map_err(Error::Os)?)?;
+        found.insert(Text::from_os(&name), Value::String(digest.into()));
     }
     Ok(Value::Object(found))
 }
@@ -622,20 +617,10 @@ fn recorded_digest(
 ///
 /// `digest_of` returns [`Error::Os`] for a failed lookup, open or read.
 fn digest_of(path: &Path) -> Result<Option<String>, Error> {
-    let Some(mut file): Option<File> = open_file(path).map_err(Error::Os)? else {
+    let Some(file): Option<File> = open_file(path).map_err(Error::Os)? else {
         return Ok(None);
     };
-    let mut digest = Sha256::new();
-    let mut block = vec![0; 1 << 16];
-    loop {
-        match file.read(&mut block) {
-            Ok(0) => break,
-            Ok(read) => digest.update(&block[..read]),
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(Error::Os(error)),
-        }
-    }
-    Ok(Some(crate::python::hex(&digest.finalize())))
+    streamed(file).map(Some)
 }
 
 /// `is_directory` follows symlinks and returns `true` when `path` names a directory; a path that is
@@ -651,6 +636,57 @@ fn is_directory(path: &Path) -> Result<bool, Error> {
 
 /// `path_of` is the path a member names: the bytes of a text, or `None` for a missing member, a member
 /// that is no text, and a text with a surrogate that no byte stands for.
+fn streamed(mut file: File) -> Result<String, Error> {
+    let mut digest = Sha256::new();
+    let mut block = vec![0; 1 << 16];
+    loop {
+        match file.read(&mut block) {
+            Ok(0) => break,
+            Ok(read) => digest.update(&block[..read]),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(Error::Os(error)),
+        }
+    }
+    Ok(crate::python::hex(&digest.finalize()))
+}
+
+fn text_of(value: &Value) -> Option<Text> {
+    match value {
+        Value::String(text) => Some(text.clone()),
+        _ => None,
+    }
+}
+
+/// `spelled` joins `name` to the path `text`, preserves each retained component's text, skips empty and
+/// `.` components, and preserves a `//` root when the joined text starts with exactly two slashes.
+fn spelled(text: &Text, name: &str) -> Text {
+    let mut whole = text.clone();
+    whole.push_str("/");
+    whole.push_str(name);
+    let root = if whole.starts_with(&"//".into()) && !whole.starts_with(&"///".into()) {
+        "//"
+    } else if whole.starts_with(&"/".into()) {
+        "/"
+    } else {
+        ""
+    };
+    let mut parts: Vec<Text> = Vec::new();
+    let mut rest = whole;
+    loop {
+        let (part, after) = rest.partition(b'/');
+        if !part.is_empty() && part != "." {
+            parts.push(part);
+        }
+        if after.is_empty() {
+            break;
+        }
+        rest = after;
+    }
+    let mut spelled = Text::from(root);
+    spelled.push_text(&Text::join("/", &parts));
+    spelled
+}
+
 fn path_of(value: Option<&Value>) -> Option<PathBuf> {
     match value {
         Some(Value::String(text)) => text.to_os().map(PathBuf::from),

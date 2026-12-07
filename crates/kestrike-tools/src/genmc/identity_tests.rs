@@ -226,7 +226,7 @@ fn expected_entries(names: &Object, places: &Places) -> Object {
 /// form in a file named `*.json`. A file takes mode 0600,
 /// or the spec's own mode of 0, 0600 or 0644, set through its open handle after the write; a file of
 /// mode 0755 goes through [`script`], so the test process holds no descriptor of it open for writing
-/// when a row starts it. A directory takes mode 0700, or its own 0500.
+/// when a row starts it. A directory takes mode 0700, or the spec's own mode of 0500 or 0700.
 ///
 /// # Panics
 ///
@@ -259,7 +259,10 @@ fn place(path: &Path, spec: &Value, places: &Places) {
                 .expect("the directory is made");
             if let Some(mode) = form.get("mode") {
                 let mode = count(mode);
-                assert_eq!(mode, 0o500, "a recorded directory's mode is 0500");
+                assert!(
+                    [0o500, 0o700].contains(&mode),
+                    "a recorded directory's mode is 0500 or 0700, not {mode:o}"
+                );
                 fs::set_permissions(path, Permissions::from_mode(mode))
                     .expect("the directory's mode is set");
             }
@@ -629,8 +632,8 @@ const CENSUS: [(&str, usize); 7] = [
     ("p", 4),
     ("t", 5),
     ("u", 7),
-    ("v", 6),
-    ("w", 7),
+    ("v", 7),
+    ("w", 8),
 ];
 
 #[test]
