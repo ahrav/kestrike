@@ -1781,6 +1781,7 @@ fn a_rig_whose_pair_differs_from_its_authority_s_is_refused_with_no_driver_made_
     let (plan, scratch) = (plan(), BuildScratch::new());
     let (mut lock, _) = stored(&scratch);
     let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let storage = plan.shape.storage(false).unwrap();
     let env = crate::native::Environment::detached();
     let own = crate::storage::gate_fixture::own();
     let foreign = crate::storage::gate_fixture::foreign();
@@ -1831,6 +1832,9 @@ fn a_rig_whose_pair_differs_from_its_authority_s_is_refused_with_no_driver_made_
         assert_eq!(registers.get(), calls, "{pair:?} {made:?}");
         let refused = refused.err().map(|refused| refused.code);
         assert_eq!(refused.as_deref(), Some(expected), "{pair:?} {made:?}");
+        let attached = rig.try_attach(&storage, authority).err();
+        let attached = attached.map(|refused| refused.code);
+        assert_eq!(attached.as_deref(), Some(expected), "{pair:?} {made:?}");
         let driverless = rig.registration.is_none() && rig.io.is_none() && !rig.unstopped;
         assert!(
             driverless && rig.started.is_empty(),
