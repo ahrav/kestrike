@@ -1168,6 +1168,10 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         r#"test ! -L "{place}/target" || {{ echo "target is a link in {place}" >&2; false; }}"#
     );
     let read = r#"clean "$root""#;
+    let held_tree = match first {
+        true => r#"configured "$tree" "$start""#,
+        false => r#"configured "$root" "$head""#,
+    };
     let named_kind = r#"kind="$(cd .. && pwd)/kestrike-kind""#;
     let check = r#"sha256sum --quiet -c <<<"$held""#;
     let (held, kept) = (
@@ -1226,6 +1230,7 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
             "sha256sum --quiet -c <<EOF",
             r#"git -C "$tree" apply "$cell/warmed.patch" "$cell/tick.patch""#,
             "overlaid --ignored",
+            held_tree,
             &linked,
             named_kind,
             r#"test ! -L "$kind""#,
@@ -1250,7 +1255,7 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
             "fi",
         ]);
     } else {
-        keys.extend([linked.as_str(), named_kind, read, "locked", "configured"]);
+        keys.extend([linked.as_str(), named_kind, read, "locked", held_tree]);
         keys.extend([r#"test ! -L "$kind""#, r#"test -d "$kind""#]);
         keys.extend(held_kind);
         keys.extend([
@@ -1303,10 +1308,11 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         keys.extend([
             both,
             "overlaid",
+            held_tree,
             r#"cmp Cargo.lock "$kind/start-form.lock""#,
         ]);
     } else {
-        keys.extend(["locked", "configured", both]);
+        keys.extend(["locked", held_tree, both]);
     }
     keys.extend([
         r#"sums="$(sha256sum "$kind/start-form.lock" Cargo.lock "$kind/closure.txt")""#,
@@ -1697,21 +1703,21 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         (
             later,
             false,
-            "\nlocked\nconfigured\ntest ! -L",
-            "\nconfigured\ntest ! -L",
+            "\nlocked\nconfigured \"$root\" \"$head\"\ntest ! -L",
+            "\nconfigured \"$root\" \"$head\"\ntest ! -L",
             key,
         ),
         (
             later,
             false,
-            "\nlocked\nconfigured\ntest ! -L",
+            "\nlocked\nconfigured \"$root\" \"$head\"\ntest ! -L",
             "\nlocked\ntest ! -L",
             key,
         ),
         (
             later,
             false,
-            "\nlocked\nconfigured\nregular",
+            "\nlocked\nconfigured \"$root\" \"$head\"\nregular",
             "\nlocked\nregular",
             key,
         ),
@@ -1724,6 +1730,27 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
             key,
         ),
         (first, true, "  adapted\n", "", key),
+        (
+            first,
+            true,
+            "overlaid --ignored\nconfigured \"$tree\" \"$start\"\n",
+            "overlaid --ignored\n",
+            key,
+        ),
+        (
+            first,
+            true,
+            "overlaid\nconfigured \"$tree\" \"$start\"\n",
+            "overlaid\n",
+            key,
+        ),
+        (
+            first,
+            true,
+            "overlaid\nconfigured \"$tree\" \"$start\"\n",
+            "overlaid\nconfigured \"$root\" \"$head\"\n",
+            key,
+        ),
         (
             first,
             true,
@@ -1804,7 +1831,14 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         assert!(refused.starts_with(refusal), "{old}: {refused}");
     }
     for name in [
-        "built", "bound", "clean", "reads", "plain", "regular", "undo",
+        "built",
+        "bound",
+        "clean",
+        "reads",
+        "plain",
+        "regular",
+        "undo",
+        "configured",
     ] {
         assert_eq!(function(first, name), function(later, name), "{name}");
     }
@@ -1844,10 +1878,11 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         }
     }
     let tail = |block: &'static str| &block[block.find("\nlane=\"$(").expect("the lane build")..];
-    let second = "overlaid\ncmp Cargo.lock \"$kind/start-form.lock\"\n";
+    let second =
+        "overlaid\nconfigured \"$tree\" \"$start\"\ncmp Cargo.lock \"$kind/start-form.lock\"\n";
     assert_eq!(tail(first).matches(LISTING).count(), 1);
     assert_eq!(tail(first).matches(second).count(), 1);
-    let own = "\nlocked\nconfigured\n";
+    let own = "\nlocked\nconfigured \"$root\" \"$head\"\n";
     assert_eq!(tail(later).matches(own).count(), 1);
     assert_eq!(tail(first).matches(UNITS).count(), 4);
     let folded = (tail(first).replacen(LISTING, "", 1).replacen(second, "", 1))
@@ -1984,19 +2019,20 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         &[
             "configured() {",
             "  local blob",
-            "  test ! -e .cargo/config && test ! -L .cargo/config || {",
-            r#"    printf 'clean: %s reads\n.cargo/config\n' "$root" >&2; return 1; }"#,
-            "  test -f .cargo/config.toml && test ! -L .cargo/config.toml \\",
-            "    && blob=\"$(git rev-parse --verify \"$head:.cargo/config.toml\")\" \\",
-            "    && test \"$(git hash-object --no-filters .cargo/config.toml)\" = \"$blob\" || {",
-            r#"    printf 'clean: %s reads\n.cargo/config.toml, not the blob of %s\n' "$root" "$head" >&2; return 1; }"#,
-            "  awk '/^[[[:space:]\"\\047]*include([^A-Za-z0-9_-]|$)/ { held = 1 } END { exit held }' .cargo/config.toml || {",
-            r#"    printf 'clean: %s reads\n.cargo/config.toml, which holds the key include\n' "$root" >&2; return 1; }"#,
+            r#"  test ! -e "$1/.cargo/config" && test ! -L "$1/.cargo/config" || {"#,
+            r#"    printf 'clean: %s reads\n.cargo/config\n' "$1" >&2; return 1; }"#,
+            "  test -f \"$1/.cargo/config.toml\" && test ! -L \"$1/.cargo/config.toml\" \\",
+            "    && blob=\"$(git -C \"$1\" rev-parse --verify \"$2:.cargo/config.toml\")\" \\",
+            "    && test \"$(git hash-object --no-filters -- \"$1/.cargo/config.toml\")\" = \"$blob\" || {",
+            r#"    printf 'clean: %s reads\n.cargo/config.toml, not the blob of %s\n' "$1" "$2" >&2; return 1; }"#,
+            "  awk '/^[[[:space:]\"\\047]*include([^A-Za-z0-9_-]|$)/ { held = 1 } END { exit held }' \"$1/.cargo/config.toml\" || {",
+            r#"    printf 'clean: %s reads\n.cargo/config.toml, which holds the key include\n' "$1" >&2; return 1; }"#,
             "}",
         ],
     );
     assert_eq!(function(later, "configured").lines().count(), 11);
-    assert_eq!(first.matches("configured").count(), 0);
+    assert_eq!(first.matches("configured").count(), 3);
+    assert_eq!(later.matches("configured").count(), 3);
     checks(
         first,
         "reads",
@@ -3909,9 +3945,12 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     for file in ["start-form.lock", "closure.txt"] {
         std::fs::write(second.join("kind").join(file), "kept\n").unwrap();
     }
-    let at_first = read_once(later, "\nclean \"$root\"\nlocked\nconfigured\n");
+    let at_first = read_once(
+        later,
+        "\nclean \"$root\"\nlocked\nconfigured \"$root\" \"$head\"\n",
+    );
     let from = later
-        .rfind("\nclean \"$root\"\nlocked\nconfigured\n")
+        .rfind("\nclean \"$root\"\nlocked\nconfigured \"$root\" \"$head\"\n")
         .expect("the second read")
         + 1;
     let at_second = [
@@ -3930,7 +3969,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     .concat();
     assert!(
         later
-            .find("\nclean \"$root\"\nlocked\nconfigured\n")
+            .find("\nclean \"$root\"\nlocked\nconfigured \"$root\" \"$head\"\n")
             .map(|at| at + 1)
             < Some(from)
     );
@@ -4057,6 +4096,39 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         let (code, output) = ran(&tree, &at_first, &[]);
         let found = (code == Some(0), output.contains(marker), told(&output));
         assert_eq!(found, (passes, passes, !passes), "{row}: {output}");
+        for (read, from, to) in [
+            (
+                "its first read",
+                "\noverlaid --ignored\n",
+                "test ! -L \"$tree/target\"",
+            ),
+            ("its second read", "\noverlaid\n", "cmp Cargo.lock "),
+        ] {
+            let from = first
+                .find(from)
+                .expect("the first block's check of the overlay")
+                + 1;
+            let to = from + first[from..].find(to).expect("the line behind the read");
+            let held = [
+                strict,
+                export,
+                "overlaid() { :; }\n",
+                function(first, "configured"),
+                "tree=\"$TREE\" start=\"$(git -C \"$TREE\" rev-parse HEAD)\"\n",
+                &first[from..to],
+                "echo ",
+                marker,
+                "\n",
+            ]
+            .concat();
+            let (code, output) = ran(dir, &held, &[("TREE", tree.as_os_str())]);
+            let found = (code == Some(0), output.contains(marker), told(&output));
+            assert_eq!(
+                found,
+                (passes, passes, !passes),
+                "{row}, the first block at {read} of a start tree: {output}"
+            );
+        }
         let before = copies(&second.join("kind"));
         let (code, output) = republished(build);
         let wanted = match passes {
@@ -4291,7 +4363,11 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
             Some(other),
         ),
     ] {
-        let (code, output) = ran(&repo, &[&configured, setup, "configured\n"].concat(), &[]);
+        let (code, output) = ran(
+            &repo,
+            &[&configured, setup, "configured \"$root\" \"$head\"\n"].concat(),
+            &[],
+        );
         let wanted = match told {
             Some(_) => Some(1),
             None => Some(0),
@@ -4308,7 +4384,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         "git -c user.name=n -c user.email=e@e -c commit.gpgsign=false commit -q -a -m included\n",
         "test -z \"$(git status --porcelain --untracked-files=all -- .cargo)\"\n",
     );
-    let script = [included, &configured, "configured\n"].concat();
+    let script = [included, &configured, "configured \"$root\" \"$head\"\n"].concat();
     let (code, output) = ran(&repo, &script, &[]);
     let row = "a tracked .cargo/config.toml that includes an ignored file that stands";
     let told = " reads\n.cargo/config.toml, which holds the key include\n";
