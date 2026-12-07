@@ -704,7 +704,9 @@ fn a_link_an_inspected_path_passes_is_held_by_its_own_time() {
 /// status of the path as listed fails. The record's time stands in the year 2106, so each link's
 /// own time is earlier. Relative paths in `placed` start at `alias`, a link to the top, which
 /// the kernel counts among the links it follows: a chain of 39 links is placed through it, and
-/// a chain of 40 is placed from the top itself and has no status through the link.
+/// the kernel resolves a 40-link chain from `top`, but status lookup through `alias` fails. A
+/// call whose `at` resolves to a different entry than the endpoint of the `listed` walk sets
+/// `differs` and `stale`.
 #[test]
 fn the_walk_ends_where_the_kernel_places_a_path() {
     let (scratch, top) = checkout("built-walk", &["a.rs"]);
@@ -757,6 +759,9 @@ fn the_walk_ends_where_the_kernel_places_a_path() {
     assert_eq!((chain.place, chain.stale), (top.join("input.rs"), false));
     let chain = walked(&top, Path::new("l39"), &alias.join("l39"), later);
     assert!(!chain.stale && fs::metadata(alias.join("l39")).is_err());
+    let elsewhere = top.join("sub/../closed/x.rs");
+    let other = walked(&top, Path::new("sub/../input.rs"), &elsewhere, later);
+    assert_eq!((other.differs, other.stale), (true, true));
     fs::set_permissions(top.join("closed"), fs::Permissions::from_mode(0o000)).expect("closed");
     let searched = fs::metadata(top.join("closed/x.rs")).is_ok();
     let unplaced = [
