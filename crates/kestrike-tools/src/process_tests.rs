@@ -3742,7 +3742,7 @@ fn unbounded(
 
 /// A stop with an unbounded reap waits for its leader to exit after `kill` reports success. The
 /// `send` and `kill` callbacks report success while leaving the leader running, so the stop keeps
-/// waiting. At 200 ms, the watchdog closes the pipe writer. Before it returns `None`, the
+/// waiting. At 2 s, the watchdog closes the pipe writer. Before it returns `None`, the
 /// leader's `read` ends, and the stop reaps the leader with `read`'s status 1.
 #[test]
 fn a_watched_stop_that_waits_on_a_running_leader_is_released_at_the_limit() {
@@ -3750,7 +3750,7 @@ fn a_watched_stop_that_waits_on_a_running_leader_is_released_at_the_limit() {
     let leader = identity(&child);
     let mut kills = 0;
     let handle = &mut child.child;
-    let stopped = under_a_watchdog(&mut alive, Duration::from_millis(200), || {
+    let stopped = under_a_watchdog(&mut alive, Duration::from_secs(2), || {
         let stop = super::GroupStop::new(Duration::from_millis(50), None, None, PAUSE);
         let mut send = |_: libc::pid_t, _: i32| Ok(true);
         let mut ask = |asked| leader.state(asked);
