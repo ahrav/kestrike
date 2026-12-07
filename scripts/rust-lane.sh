@@ -2603,7 +2603,7 @@ def place(plant, tree):
                   for block in re.split(r"^[ \t]*\[", text, flags=re.M) if block.startswith("[test]]"))
         table = next((lines for lines in tables if f"name = {json.dumps(target)}" in lines), None)
         paths = [line.partition("=")[2].strip() for line in table or () if re.match(r"""["']?path["']?\s*=""", line)]
-        named = [found for found in [json.loads(paths[0])] if isinstance(found, str)] if paths else [f"tests/{target}.rs", f"tests/{target}/main.rs"]
+        named = [found for found in [json.loads(paths[0])] if isinstance(found, str)] if paths else [] if any(line[:1] in "\"'" for line in table or ()) else [f"tests/{target}.rs", f"tests/{target}/main.rs"]
         roots = [path for found in named if (tree / (path := os.path.normpath(f"{library}/{found}"))).is_file() and not (tree / path).is_symlink()]
         root = roots[0] if table and len(paths) < 2 and len(roots) == 1 else None
     except (receipts.Unreadable, OSError, ValueError, RecursionError): pass

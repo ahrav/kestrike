@@ -727,3 +727,48 @@ fn a_root_that_links_to_the_proof_s_file_of_the_library_s_walk_names_that_file()
         "a change of the file the root's link leads to"
     );
 }
+
+#[test]
+fn a_table_with_a_quoted_key_that_is_no_path_takes_no_default_root() {
+    let escaped = MANIFEST
+        .replace("[package]\n", "[package]\nautotests = false\n")
+        .replace(
+            "path = \"src/failover_unit.rs\"",
+            "\"pa\\u0074h\" = \"src/failover_unit.rs\"",
+        );
+    assert!(escaped.contains("autotests = false\n") && escaped.contains("\"pa\\u0074h\" = "));
+    let default = "crates/kestrike/tests/failover_unit.rs";
+    let shadow = [(default, "mod a {\n    mod unit_tests {}\n}\n")];
+    let checkout = Checkout::holding(&escaped, "failover_unit", &shadow);
+    let test = "#[test]\nfn more() {}\n";
+    let proof = checkout.due(|checkout| checkout.append(TARGET_PROOF, test));
+    assert_eq!(
+        proof,
+        due_plant("p-target", TARGET_PROOF),
+        "a change of the proof's file the table's root reaches"
+    );
+    let library = checkout.due(|checkout| checkout.append("crates/kestrike/src/lib.rs", ITEM));
+    let unread = "the manifest's table of the test target failover_unit cannot be read";
+    assert_eq!(
+        library,
+        due_plant("p-target", unread),
+        "a change of the library's root"
+    );
+
+    let plain = MANIFEST.replace("path = \"src/failover_unit.rs\"\n", "");
+    assert_ne!(plain, MANIFEST);
+    let real = [(default, "#[path = \"../src/a/mod.rs\"]\nmod a;\n")];
+    let checkout = Checkout::holding(&plain, "failover_unit", &real);
+    let root = checkout.due(|checkout| checkout.append(default, ITEM));
+    assert_eq!(
+        root,
+        due_plant("p-target", default),
+        "a default root of a plain table"
+    );
+    let library = checkout.due(|checkout| checkout.append("crates/kestrike/src/lib.rs", ITEM));
+    assert_eq!(
+        library,
+        [NOT_DUE],
+        "a change of the library's root beside a default root"
+    );
+}

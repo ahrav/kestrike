@@ -514,7 +514,10 @@ in neither tree is due for every such change too. A target whose root is a
 link, in the merge base or in the checkout, is undecided in the same way,
 since the rule compares the root's own spelling with the changed paths and
 a link's file changes under another: every change under `crates/kestrike/`
-makes its plant due. The plant's line says that
+makes its plant due. A target whose table holds no line read as `path` and
+holds a line that opens with a quote, as a key written `"pa\u0074h"` does,
+is undecided as well: the default roots are taken only for a table every
+line of which opens with a bare key. The plant's line says that
 the manifest's table of the target cannot be read only where no changed path
 names the plant: where the change holds a file under the plant's directory,
 one its record names in `files`, its proof's file or its target's root, the
