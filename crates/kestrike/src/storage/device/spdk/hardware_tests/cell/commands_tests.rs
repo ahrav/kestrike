@@ -2635,8 +2635,12 @@ fn guarded(
 
 #[test]
 fn each_command_exits_2_ahead_of_any_unit_act_or_write_for_each_refused_caller_or_state_path() {
-    let _quiet = super::binding::spawn_quiet();
     let host = super::binding::Host::system();
+    if host.in_initial_pid_namespace().ok() != Some(true) {
+        eprintln!("skipped: the guard matrix needs the host's PID namespace");
+        return;
+    }
+    let _quiet = super::binding::spawn_quiet();
     let scratch = private_scratch();
     let root = scratch.path();
     let foreign = super::binding::Host::rooted(&root.join("foreign"), "i-0", BOOT);
@@ -2728,7 +2732,6 @@ fn each_command_exits_2_ahead_of_any_unit_act_or_write_for_each_refused_caller_o
         }
         assert_eq!(tree(root), before, "{rows}: nothing written");
     };
-    let in_host = host.in_initial_pid_namespace().ok() == Some(true);
     refused(
         &state,
         (1000, &host),
@@ -2754,12 +2757,6 @@ fn each_command_exits_2_ahead_of_any_unit_act_or_write_for_each_refused_caller_o
         NOT_ROOT_WHY,
         "a missing state path and a caller that is not root",
     );
-    if !in_host {
-        eprintln!(
-            "skipped: the rows of the state path and the controls need the host's PID namespace"
-        );
-        return;
-    }
     let rows = [
         (
             shared.join("state"),
@@ -6896,16 +6893,39 @@ fn started_as<U: Units>(
 }
 
 #[test]
+fn host_pid_namespace_skip_precedes_private_scratch_setup() {
+    let source = include_str!("commands_tests.rs");
+    let cases = [
+        "each_command_exits_2_ahead_of_any_unit_act_or_write_for_each_refused_caller_or_state_path",
+        "start_refuses_each_input_ahead_of_its_units_and_launches_behind_an_idle_cycle_alone",
+    ];
+    let skip = "ifhost.in_initial_pid_namespace().ok()!=Some(true){eprintln!(\"\");return;}";
+    let mut out_of_order = Vec::new();
+    for case in cases {
+        let (_, body) = source.split_once(&format!("\nfn {case}() {{")).unwrap();
+        let (body, _) = body.split_once("\n}\n").unwrap();
+        let body = crate::oracle::guard_tests::tokens(body).concat();
+        let setup = body.find("private_scratch()").unwrap();
+        if !body[..setup].contains(skip) {
+            out_of_order.push(case);
+        }
+    }
+    assert!(
+        out_of_order.is_empty(),
+        "PID namespace skip must precede scratch: {out_of_order:?}"
+    );
+}
+
+#[test]
 fn start_refuses_each_input_ahead_of_its_units_and_launches_behind_an_idle_cycle_alone() {
-    let _quiet = super::binding::spawn_quiet();
     let host = super::binding::Host::system();
-    let (scratch, admitted) = launchable_in(private_scratch());
-    let root = scratch.path();
-    let in_host = host.in_initial_pid_namespace().ok() == Some(true);
-    if !in_host {
+    if host.in_initial_pid_namespace().ok() != Some(true) {
         eprintln!("skipped: start's rows need the host's PID namespace");
         return;
     }
+    let _quiet = super::binding::spawn_quiet();
+    let (scratch, admitted) = launchable_in(private_scratch());
+    let root = scratch.path();
     let (state, inputs) = (root.join("state"), root.join("inputs"));
     for name in ["workload.json", "wc"] {
         std::fs::copy(inputs.join(name), state.join(name)).unwrap();
