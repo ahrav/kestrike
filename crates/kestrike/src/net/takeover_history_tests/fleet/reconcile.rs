@@ -45,6 +45,7 @@ use crate::storage::store::{
 };
 
 use super::super::ROUND_US;
+use super::degraded::Logged;
 use super::draws::{self, Draws, Tag};
 use super::hosts::{REPORT_ROUNDS, Scenario, Up, host_key};
 use super::owners::Decoding;
@@ -292,15 +293,9 @@ pub(crate) struct Designation {
     pub(crate) round: u64,
 }
 
-/// The steps a tick logs for `survey`'s plan: the plan's steps and, behind them, the `End`s the plan refused
-/// (`Plan::refused`), in the order `ZoneLoop::actuate` returns their outcomes.
-fn logged_steps(survey: &Survey) -> Vec<Step> {
-    let plan = &survey.plan;
-    (plan.steps.iter().chain(&plan.refused).copied()).collect()
-}
-
 /// One outcome an actuation returned: the round since the hosts started and the reconciler's actor id, which name
-/// the tick whose survey planned the step as [`Tick`](super::degraded::Tick) does, with the step and its verdict.
+/// the tick whose survey made the plan as [`Tick`](super::degraded::Tick) does, with the outcome's step, one of
+/// the plan's steps or an `End` the plan refused, and its verdict.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Stepped {
     pub(crate) round: u64,
@@ -310,7 +305,7 @@ pub(crate) struct Stepped {
 }
 
 impl Stepped {
-    /// The kind and the shard of the row's step, as a tick logs a step of its plan.
+    /// The kind and the shard of the row's step, as a tick logs a step of its plan or an `End` its plan refused.
     pub(crate) fn planned(&self) -> (super::degraded::Kind, u32) {
         let kind = super::degraded::Kind::of(&self.step);
         (kind, self.step.shard().get())
@@ -363,12 +358,14 @@ pub(crate) struct ReconLog {
     pub(crate) releases: u32,
     pub(crate) reclaims: Vec<(u32, Reclaim, u64)>,
     pub(crate) designations: Vec<Designation>,
-    /// One row for each outcome an actuation returned, in the order the fleet logged the actuations and in plan order
-    /// within one: the race's actuation and a tick's own both log theirs, and a held survey's later actuation, which
+    /// One row for each outcome an actuation returned, in the order the fleet logged the actuations and, within one,
+    /// in the order `ZoneLoop::actuate` returned them, the plan's steps in plan order and behind them the `End`s the
+    /// plan refused: the race's actuation and a tick's own both log theirs, and a held survey's later actuation, which
     /// TICK-ORDER discards before any effect, returns no outcome and logs none. `reservations` and `releases` count
     /// the `Reserve` and `Release` rows whose step advanced, `reservations` with one more for a crash cell's
     /// committed write whose reply was unknown ([`Fleet::crashed`]). `oracles::unplanned` reads the steps of the
-    /// logged ticks of one round and actor, in log order, against the rows of that round and actor.
+    /// logged ticks of one round and actor, each tick's followed by its refused `End`s, in log order, against the
+    /// rows of that round and actor.
     pub(crate) outcomes: Vec<Stepped>,
     pub(crate) refusals: Vec<(u64, u32, Refused)>,
     pub(crate) blockers: Vec<(u64, u32, Blocker, Option<u64>)>,
@@ -1710,8 +1707,8 @@ impl Fleet<'_> {
             match self.race_queue.take() {
                 Some(survey) => self.turn_of(1, survey, before),
                 None => {
-                    let steps = self.race_steps.take();
-                    self.ticked(1, before, steps.as_deref());
+                    let logged = self.race_logged.take();
+                    self.ticked(1, before, logged.as_ref());
                 }
             }
         }
@@ -1748,11 +1745,11 @@ impl Fleet<'_> {
             self.ticked(r, before, None);
             return;
         }
-        let steps = logged_steps(&survey);
+        let logged = Logged::of(&survey.plan);
         self.plant_storm(r);
         self.actuate_turn(r, survey);
         self.check_census(r);
-        self.ticked(r, before, Some(&steps));
+        self.ticked(r, before, Some(&logged));
     }
 
     fn with_draws<T>(&mut self, f: impl FnOnce(&mut Draws) -> T) -> T {
@@ -2388,7 +2385,7 @@ impl Fleet<'_> {
             .race_queue
             .take()
             .expect("reconciler 1's survey of the round");
-        self.race_steps = Some(logged_steps(&surveyed));
+        self.race_logged = Some(Logged::of(&surveyed.plan));
         let mut other = self.reconcilers[1]
             .zone_loop
             .take()
