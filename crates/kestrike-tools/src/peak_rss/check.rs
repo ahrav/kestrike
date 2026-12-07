@@ -3,7 +3,7 @@
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, Write};
-use std::os::unix::ffi::OsStrExt;
+use std::os::{fd::AsFd, unix::ffi::OsStrExt};
 
 use super::pattern;
 use crate::{
@@ -23,6 +23,9 @@ fn fields(line: &str) -> Option<(u64, &str, &str)> {
     Some((digits.parse().ok()?, binary, end))
 }
 
+/// `record` supplies a basename for diagnostics. A refused pattern takes precedence (2).
+/// A valid match whose peak rounds up to at most `bound` MiB gives 0; other judgments give 1.
+/// `Some("")` preserves an empty label. The caller supplies the line terminator.
 pub fn verdict(
     data: &[u8],
     record: &OsStr,
@@ -102,11 +105,13 @@ pub fn verdict(
     )
 }
 
-pub(super) fn check(record: &OsStr, name: &OsStr, bound: &OsStr, what: Option<&OsString>) -> u8 {
-    let bound = match args::integer(&Text::from_os(bound)) {
-        Ok(n) => n,
-        Err(e) => return super::entry::refuse(&e),
-    };
+pub(super) fn check(
+    record: &OsStr,
+    name: &OsStr,
+    bound: &OsStr,
+    what: Option<&OsString>,
+) -> Result<u8, String> {
+    let bound = args::integer(&Text::from_os(bound))?;
     let path = paths::pure_bytes(record.as_bytes());
     let (code, mut line) = match fs::read(OsStr::from_bytes(&path)) {
         Ok(bytes) => verdict(
@@ -130,9 +135,14 @@ pub(super) fn check(record: &OsStr, name: &OsStr, bound: &OsStr, what: Option<&O
     let bytes = line
         .to_os()
         .expect("verdict text consists of Unicode and escaped argument bytes");
-    if io::stdout().lock().write_all(bytes.as_bytes()).is_err() {
-        120
-    } else {
-        code
-    }
+    Ok(
+        if crate::stream::Unbuffered(io::stdout().as_fd())
+            .write_all(bytes.as_bytes())
+            .is_err()
+        {
+            120
+        } else {
+            code
+        },
+    )
 }

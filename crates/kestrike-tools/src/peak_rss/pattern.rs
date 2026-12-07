@@ -1,6 +1,6 @@
 //! Process names match whole. Quantifiers apply to one literal or one positive character class.
 
-use regex::Regex;
+use regex::{Regex, RegexBuilder};
 use regex_syntax::ast::{Ast, ClassSet, ClassSetItem, LiteralKind, RepetitionKind, parse::Parser};
 use std::ffi::OsStr;
 
@@ -29,6 +29,22 @@ fn atom(node: &Ast, name: &str) -> bool {
     }
 }
 
+fn term(node: &Ast, name: &str) -> bool {
+    match node {
+        Ast::Repetition(rep) => {
+            rep.greedy
+                && matches!(
+                    rep.op.kind,
+                    RepetitionKind::ZeroOrOne
+                        | RepetitionKind::ZeroOrMore
+                        | RepetitionKind::OneOrMore
+                )
+                && atom(&rep.ast, name)
+        }
+        _ => atom(node, name),
+    }
+}
+
 pub(super) fn compile(word: &OsStr) -> Result<Regex, String> {
     let refused = |part: &str| {
         format!(
@@ -44,16 +60,20 @@ pub(super) fn compile(word: &OsStr) -> Result<Regex, String> {
         Ast::Concat(seq) => seq.asts.as_slice(),
         node => std::slice::from_ref(node),
     };
-    for node in nodes {
-        if !(atom(node, name)
-            || matches!(node, Ast::Repetition(rep) if rep.greedy
-            && !matches!(rep.op.kind, RepetitionKind::Range(_)) && atom(&rep.ast, name)))
-        {
-            let span = node.span();
-            return Err(refused(
-                &Text::from(&name[span.start.offset..span.end.offset]).repr(),
-            ));
-        }
+    if let Some(node) = nodes.iter().find(|n| !term(n, name)) {
+        let span = node.span();
+        return Err(refused(
+            &Text::from(&name[span.start.offset..span.end.offset]).repr(),
+        ));
     }
-    Regex::new(&format!(r"\A(?:{name})\z")).map_err(|e| refused(&e.to_string().replace('\n', " ")))
+    RegexBuilder::new(&format!(r"\A(?:{name})\z"))
+        .size_limit(usize::MAX)
+        .build()
+        .map_err(|e| {
+            format!(
+                "peak-rss: cannot compile NAME {}: {}",
+                Text::from_os(word).repr(),
+                e.to_string().replace('\n', " ")
+            )
+        })
 }

@@ -26,8 +26,8 @@ fn the_exec_image_drops_a_nameless_entry_and_orders_the_remaining_names() {
         ("".into(), "NAMELESS".into()),
         ("PEAK_RSS_RECORD".into(), "peak-rss.txt".into()),
         (RAW.into(), dir.0.as_os_str().into()),
-        ("A".into(), "value".into()),
-        ("A".into(), "value".into()),
+        ("A".into(), "first".into()),
+        ("A".into(), "second".into()),
     ];
     let control = run(exec_support::raw(
         Path::new("/usr/bin/env"),
@@ -41,7 +41,13 @@ fn the_exec_image_drops_a_nameless_entry_and_orders_the_remaining_names() {
         .collect();
     outcome(&control, 0, &before);
     expect_child(&dir.0);
-    let args = ["--exact", "peak_rss::raw::raw_runner", "--nocapture"].map(OsStr::new);
+    let args = [
+        "--exact",
+        "peak_rss::raw::raw_runner",
+        "--nocapture",
+        "--test-threads=2",
+    ]
+    .map(OsStr::new);
     let out = run(exec_support::raw(
         &env::current_exe().unwrap(),
         &args,
@@ -55,7 +61,7 @@ fn the_exec_image_drops_a_nameless_entry_and_orders_the_remaining_names() {
     assert_eq!(
         after,
         [
-            b"A=value\0PEAK_CASE_RAW=".as_slice(),
+            b"A=first\0PEAK_CASE_RAW=".as_slice(),
             dir.0.as_os_str().as_bytes(),
             b"\0Z=last\0"
         ]

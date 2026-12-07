@@ -1,7 +1,6 @@
 //! Controls start the same observer directly, with the runner's input environment and descriptors.
 
 use super::*;
-use crate::restart::executable;
 use std::{collections::BTreeSet, ffi::OsStr};
 
 #[test]

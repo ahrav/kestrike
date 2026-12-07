@@ -1,7 +1,6 @@
 //! An append failure is diagnostic. Start and wait failures provide no measurement.
 
 use super::*;
-use crate::restart::executable;
 use std::ffi::OsStr;
 
 #[test]
@@ -27,6 +26,26 @@ fn failed_open_or_write_keeps_the_binary_exit_and_reports_the_record() {
             format!("peak-rss: recording to PEAK_RSS_RECORD={label} failed: {error}\n").as_bytes()
         );
     }
+}
+
+#[test]
+fn a_positive_short_append_keeps_the_childs_exit_and_the_written_prefix() {
+    let dir = files();
+    let path = dir.0.join("peak-rss.txt");
+    fs::write(&path, [b'x'; 8189]).unwrap();
+    let mut cmd = Command::new("/usr/bin/prlimit");
+    cmd.current_dir(&dir.0)
+        .env_clear()
+        .env("PEAK_RSS_RECORD", "peak-rss.txt")
+        .args(["--fsize=8192", "--", "./runner"])
+        .args(["run", "/bin/sh", "-c", "exit 7"]);
+    let out = run(cmd);
+    assert_eq!(out.status.code(), Some(7));
+    assert_eq!(
+        out.stderr,
+        b"peak-rss: recording to PEAK_RSS_RECORD='peak-rss.txt' failed: short record write\n"
+    );
+    assert_eq!(&fs::read(path).unwrap()[8189..], b"sh\t");
 }
 
 #[test]
@@ -56,25 +75,27 @@ fn a_start_failure_is_distinct_from_a_binary_that_exits_one() {
 #[test]
 fn an_unwaitable_child_has_no_row() {
     let dir = files();
-    for (flag, code) in [("--ignore-signal=CHLD", 1), ("--default-signal=CHLD", 0)] {
-        let mut cmd = Command::new("/usr/bin/env");
-        cmd.env_clear()
-            .env("PEAK_RSS_RECORD", "peak-rss.txt")
-            .current_dir(&dir.0)
-            .args([flag, "./runner", "run", "/bin/echo", "started"]);
-        let out = run(cmd);
-        assert_eq!(out.stdout, b"started\n");
-        assert_eq!(out.status.code(), Some(code));
-        assert_eq!(dir.0.join("peak-rss.txt").exists(), code == 0);
-        assert_eq!(
-            out.stderr,
-            if code == 1 {
-                &b"peak-rss: wait4: No child processes\n"[..]
-            } else {
-                b""
-            }
-        );
+    for (mode, reason) in [
+        ("ignore", "SIGCHLD is ignored"),
+        ("auto", "SIGCHLD carries SA_NOCLDWAIT"),
+    ] {
+        for args in [&["run", "/bin/echo", "started"][..], &["run", "./missing"]] {
+            let mut cmd = command(&dir.0, args);
+            cmd.env("CHILD_REAP_MODE", mode);
+            let out = run(cmd);
+            assert_eq!(out.status.code(), Some(1), "{out:?}");
+            assert_eq!(out.stdout, b"");
+            assert_eq!(
+                out.stderr,
+                format!("peak-rss: {reason}, so the child's exit cannot be read\n").as_bytes()
+            );
+            assert!(!dir.0.join("peak-rss.txt").exists());
+        }
     }
+    let mut cmd = command(&dir.0, &["run", "/bin/echo", "started"]);
+    cmd.env("CHILD_REAP_MODE", "default");
+    outcome(&run(cmd), 0, b"started\n");
+    assert_eq!(record(&dir.0)[0].1, "exit 0");
 }
 
 #[test]
@@ -95,15 +116,17 @@ fn a_non_utf8_basename_reaches_the_row_as_bytes() {
 #[test]
 fn an_unwritable_verdict_stream_returns_120() {
     let dir = files();
-    let mut cmd = Command::new("/bin/sh");
-    cmd.env_clear()
-        .current_dir(&dir.0)
-        .args(["-c", "exec ./runner check missing name 1 >/dev/full"]);
+    fs::write(dir.0.join("record"), b"a\texit 0\t1024\n").unwrap();
+    for redirect in [">/dev/full", "1</dev/null"] {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.env_clear()
+            .current_dir(&dir.0)
+            .arg("-c")
+            .arg(format!("exec ./runner check record a 1 {redirect}"));
+        outcome(&run(cmd), 120, b"");
+    }
+    let mut cmd = command(&dir.0, &["check", "record", "a", "1"]);
+    cmd.env("CHECK_BROKEN_PIPE", "yes");
     outcome(&run(cmd), 120, b"");
-    assert_eq!(
-        run(command(&dir.0, &["check", "missing", "name", "1"]))
-            .status
-            .code(),
-        Some(1)
-    );
+    outcome(&run(command(&dir.0, &["check", "record", "a", "1"])), 0, b"the library's test process a (exit 0) peaked at 1 MiB resident, within its bound of 1 MiB\n");
 }

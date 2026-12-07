@@ -17,6 +17,7 @@ use crate::{paths, plants::files::strerror, process, text::Text};
 
 fn start(binary: &OsStr, args: &[OsString]) -> io::Result<Child> {
     let mut command = Command::new(binary);
+    crate::environ::give(command.env_clear(), &env::vars_os().collect::<Vec<_>>());
     command
         .args(args)
         .env_remove("PEAK_RSS_RECORD")
@@ -37,7 +38,7 @@ fn start(binary: &OsStr, args: &[OsString]) -> io::Result<Child> {
             process::file_size_signal_default()
         });
     }
-    process::exec_last(&mut command, process::Environment::Inherited)?;
+    process::exec_last(&mut command, process::Environment::Cleared)?;
     command.spawn()
 }
 
@@ -52,38 +53,51 @@ fn leave_group() -> io::Result<()> {
     Ok(())
 }
 
-fn waited(child: Child) -> io::Result<(ExitStatus, libc::c_long)> {
-    let pid = libc::pid_t::try_from(child.id()).expect("a child PID fits pid_t");
-    let mut usage = MaybeUninit::<libc::rusage>::uninit();
-    let mut status = 0;
-    loop {
-        // SAFETY: the status and usage buffers remain writable throughout wait4.
-        let result = unsafe { libc::wait4(pid, &raw mut status, 0, usage.as_mut_ptr()) };
-        if result == pid {
-            if libc::WIFEXITED(status) || libc::WIFSIGNALED(status) {
-                // SAFETY: the successful wait initialized `usage` for this child's exit.
-                return Ok((
-                    ExitStatus::from_raw(status),
-                    unsafe { usage.assume_init() }.ru_maxrss,
-                ));
-            }
-        } else {
-            let e = io::Error::last_os_error();
-            if e.kind() != io::ErrorKind::Interrupted {
-                return Err(e);
-            }
-        }
+pub(super) fn terminal(status: i32) -> io::Result<i32> {
+    if libc::WIFEXITED(status) || libc::WIFSIGNALED(status) {
+        Ok(process::exit_code(ExitStatus::from_raw(status)))
+    } else {
+        Err(io::Error::other(format!("nonterminal status {status}")))
     }
 }
 
-fn append(path: &OsStr, name: &[u8], end: ExitStatus, peak: libc::c_long) -> io::Result<()> {
-    let mut row = name.to_vec();
-    let label = end.code().map_or_else(
-        || format!("signal {}", end.signal().expect("terminal status")),
-        |n| format!("exit {n}"),
-    );
-    writeln!(&mut row, "\t{label}\t{peak}")?;
-    let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+fn waited(pid: libc::pid_t) -> io::Result<(i32, libc::c_long)> {
+    let mut usage = MaybeUninit::<libc::rusage>::uninit();
+    let mut status = 0;
+    // SAFETY: the status and usage buffers remain writable throughout wait4.
+    if unsafe { libc::wait4(pid, &raw mut status, 0, usage.as_mut_ptr()) } != pid {
+        return Err(io::Error::last_os_error());
+    }
+    let end = terminal(status)?;
+    // SAFETY: a terminal wait initializes ru_maxrss; the other rusage fields stay unread.
+    Ok((end, unsafe {
+        (&raw const (*usage.as_ptr()).ru_maxrss).read()
+    }))
+}
+
+pub(super) fn collected<T>(
+    moved: io::Result<()>,
+    mut wait: impl FnMut() -> io::Result<T>,
+) -> Result<T, String> {
+    let result = loop {
+        match wait() {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            result => break result,
+        }
+    };
+    moved.map_err(|e| format!("process group: {}", strerror(&e)))?;
+    result.map_err(|e| format!("wait4: {}", strerror(&e)))
+}
+
+pub(super) fn append(
+    file: &mut impl Write,
+    name: &[u8],
+    (end, peak): (i32, libc::c_long),
+) -> io::Result<()> {
+    let label = if end < 0 { "signal" } else { "exit" };
+    let suffix = format!("\t{label} {}\t{peak}\n", end.abs());
+    let row = [name, suffix.as_bytes()].concat();
+    // Retrying a short write could put another process's row between the prefix and its suffix.
     if file.write(&row)? != row.len() {
         return Err(io::Error::new(
             io::ErrorKind::WriteZero,
@@ -93,11 +107,11 @@ fn append(path: &OsStr, name: &[u8], end: ExitStatus, peak: libc::c_long) -> io:
     Ok(())
 }
 
-fn finish(status: ExitStatus) -> io::Result<u8> {
-    if let Some(n) = status.code() {
-        return Ok(n as u8);
+fn finish(end: i32) -> io::Result<u8> {
+    if end >= 0 {
+        return Ok(end as u8);
     }
-    let sig = status.signal().expect("terminal status");
+    let sig = -end;
     // SAFETY: `sig` comes from the child's wait status. The target of the signal is this process.
     unsafe {
         if !matches!(sig, libc::SIGKILL | libc::SIGSTOP)
@@ -128,17 +142,18 @@ pub(super) fn run(binary: &OsStr, args: &[OsString]) -> Result<u8, String> {
             Text::from_os(binary).repr()
         ));
     }
+    process::refuse_ignored_sigchld()?;
     let child = start(binary, args)
         .map_err(|e| format!("{}: {}", Text::from_os(binary).repr(), strerror(&e)))?;
-    let moved = leave_group();
-    let ended = waited(child).map_err(|e| format!("wait4: {}", strerror(&e)))?;
-    moved.map_err(|e| format!("process group: {}", strerror(&e)))?;
-    if let Err(e) = append(
-        record.as_deref().unwrap_or_default(),
-        name,
-        ended.0,
-        ended.1,
-    ) {
+    // The binary inherits the original group. The runner owns its wait even if the move fails.
+    let pid = libc::pid_t::try_from(child.id()).expect("a child PID fits pid_t");
+    let ended = collected(leave_group(), || waited(pid))?;
+    if let Err(e) = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(record.as_deref().unwrap_or_default())
+        .and_then(|mut file| append(&mut file, name, ended))
+    {
         let label = record
             .as_deref()
             .map_or_else(|| "None".into(), |s| Text::from_os(s).repr());

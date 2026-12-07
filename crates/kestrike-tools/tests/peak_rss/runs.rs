@@ -1,8 +1,7 @@
 //! The peak belongs to the invocation whose exit or signal the row names.
 
 use super::*;
-use crate::restart::executable;
-use std::{os::unix::process::ExitStatusExt, process::Command};
+use std::os::unix::{fs::PermissionsExt, process::ExitStatusExt};
 
 #[test]
 fn the_peak_runner_records_each_test_process_and_ends_as_it_ended() {
@@ -21,7 +20,7 @@ fn the_peak_runner_records_each_test_process_and_ends_as_it_ended() {
     assert_eq!(rows.len(), 3);
     for i in [0, 2] {
         assert_eq!((&*rows[i].0, &*rows[i].1), ("kestrike-0123abcd", "exit 3"));
-        assert!(rows[i].2 >= 64 << 10);
+        assert!(rows[i].2 >= 64 << 10 && rows[i].2 > rows[1].2);
     }
     assert_eq!((&*rows[1].0, &*rows[1].1), ("sim_worker-4567", "signal 9"));
 }
@@ -43,6 +42,89 @@ fn the_peak_runner_that_leads_its_session_records_the_largest_process_its_binary
     assert_eq!(rows.len(), 1);
     assert_eq!((&*rows[0].0, &*rows[0].1), ("cargo", "exit 5"));
     assert!(rows[0].2 >= 64 << 10);
+}
+
+#[test]
+fn the_runner_defaults_a_fatal_signal_and_returns_its_number_plus_128_when_blocked() {
+    for (mode, code, signal) in [
+        ("--ignore-signal=TERM", None, Some(15)),
+        ("--block-signal=TERM", Some(143), None),
+    ] {
+        let dir = files();
+        let mut cmd = Command::new("/usr/bin/env");
+        cmd.current_dir(&dir.0)
+            .env_clear()
+            .env("PEAK_RSS_RECORD", "peak-rss.txt")
+            .args([
+                mode,
+                "./runner",
+                "run",
+                "/usr/bin/env",
+                "--default-signal=TERM",
+                "/bin/sh",
+                "-c",
+                "kill -TERM $$",
+            ]);
+        let out = run(cmd);
+        assert_eq!(
+            (out.status.code(), out.status.signal()),
+            (code, signal),
+            "{out:?}"
+        );
+        assert_eq!(record(&dir.0)[0].1, "signal 15");
+    }
+}
+
+#[test]
+fn the_child_uses_all_three_streams_and_new_records_use_the_callers_umask() {
+    for (mask, mode) in [("000", 0o666), ("027", 0o640)] {
+        let dir = files();
+        fs::write(dir.0.join("input"), b"payload\n").unwrap();
+        let mut cmd = Command::new("/bin/sh");
+        cmd.current_dir(&dir.0).env_clear().env("PEAK_RSS_RECORD", "peak-rss.txt").args(["-c", "umask \"$1\"; exec ./runner run /bin/sh -c 'read line && printf \"out %s\\n\" \"$line\" && printf \"err %s\\n\" \"$line\" >&2; exit 7' <input", "sh", mask]);
+        let out = run(cmd);
+        assert_eq!(out.status.code(), Some(7));
+        assert_eq!(out.stdout, b"out payload\n");
+        assert_eq!(out.stderr, b"err payload\n");
+        assert_eq!(record(&dir.0)[0].1, "exit 7");
+        assert_eq!(
+            fs::metadata(dir.0.join("peak-rss.txt"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            mode
+        );
+    }
+}
+
+#[test]
+fn only_the_measured_child_supplies_the_peak_and_exit() {
+    let dir = files();
+    let mut peaks = Vec::new();
+    for (binary, args, code) in [
+        (
+            "/usr/bin/awk",
+            &["/^VmHWM:/{print $2}", "/proc/self/status"][..],
+            0,
+        ),
+        ("kestrike-0123abcd", &["sample"], 3),
+    ] {
+        let mut cmd = command(&dir.0, &["run", binary]);
+        cmd.env("PEAK_CASE_SIBLING", "1").args(args);
+        let out = run(cmd);
+        assert_eq!(out.status.code(), Some(code), "{out:?}");
+        let sample: u64 = str::from_utf8(&out.stdout).unwrap().trim().parse().unwrap();
+        let (name, end, peak) = record(&dir.0).pop().unwrap();
+        assert_eq!(Path::new(binary).file_name().unwrap(), name.as_str());
+        assert_eq!(end, format!("exit {code}"));
+        assert!(
+            sample > 0 && peak.abs_diff(sample) < 32 << 10,
+            "sample {sample}, wait {peak}"
+        );
+        peaks.push(peak);
+    }
+    assert!(peaks[1] >= 64 << 10 && peaks[1] > peaks[0]);
 }
 
 #[test]

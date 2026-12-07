@@ -1,0 +1,184 @@
+//! Fixture metadata binds the expected answers to a specific recorder and interpreter.
+
+use super::verdict;
+use crate::json::{self as crate_json, Value};
+use std::ffi::OsStr;
+#[path = "../../tests/peak_rss/fixture.rs"]
+mod fixture;
+
+#[test]
+fn every_record_has_its_observed_code_and_line() {
+    let rows = fixture::rows();
+    assert_eq!(rows.len(), 122);
+    for r in rows {
+        let (code, line) = verdict(
+            &r.data,
+            r.record.as_ref(),
+            r.pattern.as_ref(),
+            &r.bound,
+            r.what.as_deref().map(OsStr::new),
+        );
+        assert_eq!(code, r.code, "{}: {}", r.group, r.line);
+        fixture::assert_line(&r.data, line.to_str().unwrap(), &r.line);
+    }
+}
+
+#[test]
+fn a_recording_identifies_its_source_interpreter_and_recorder() {
+    let Value::Object(doc) = crate_json::parse_unique(fixture::DOCUMENT).unwrap() else {
+        panic!()
+    };
+    assert!(fixture::identified(&doc));
+    for key in ["blob", "commit", "python", "start", "sha256", "host"] {
+        let mut partial = doc.clone();
+        let Some(Value::Object(meta)) = partial.get_mut("recorded") else {
+            panic!()
+        };
+        if key == "host" {
+            meta.insert(key, Value::Null);
+        } else {
+            meta.remove(key).unwrap();
+        }
+        assert!(!fixture::identified(&partial), "{key}");
+    }
+    let mut reordered = doc;
+    let meta = reordered.remove("recorded").unwrap();
+    assert!(!fixture::identified(&reordered));
+    reordered.insert("recorded", meta);
+    assert!(!fixture::identified(&reordered));
+}
+
+#[test]
+fn the_wait_retries_interruptions_and_only_a_terminal_status_supplies_an_end() {
+    use super::run::{collected, terminal};
+    use std::io;
+    for (raw, end) in [(7 << 8, 7), (libc::SIGTERM, -libc::SIGTERM)] {
+        assert_eq!(terminal(raw).unwrap(), end);
+    }
+    for raw in [(libc::SIGSTOP << 8) | 0x7f, 0xffff] {
+        assert_eq!(
+            terminal(raw).unwrap_err().to_string(),
+            format!("nonterminal status {raw}")
+        );
+    }
+    let interrupt = || io::Error::from_raw_os_error(libc::EINTR);
+    for denied in [false, true] {
+        for unavailable in [false, true] {
+            let mut calls = 0;
+            let moved = (!denied)
+                .then_some(())
+                .ok_or_else(|| io::Error::from_raw_os_error(libc::EPERM));
+            let result = collected(moved, || {
+                calls += 1;
+                if calls == 1 {
+                    Err(interrupt())
+                } else if unavailable {
+                    Err(io::Error::from_raw_os_error(libc::ECHILD))
+                } else {
+                    Ok((7, 8192))
+                }
+            });
+            assert_eq!(calls, 2);
+            if denied {
+                assert_eq!(
+                    result.unwrap_err(),
+                    "process group: Operation not permitted"
+                );
+            } else if unavailable {
+                assert_eq!(result.unwrap_err(), "wait4: No child processes");
+            } else {
+                assert_eq!(result.unwrap(), (7, 8192));
+            }
+        }
+    }
+}
+
+#[test]
+fn the_append_submits_the_complete_row_once_even_on_a_short_write() {
+    use std::io::{self, Write};
+    struct Sink(Vec<Vec<u8>>, usize);
+    impl Write for Sink {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.push(bytes.to_vec());
+            Ok(bytes.len().min(self.1))
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    for limit in [3, usize::MAX] {
+        let mut sink = Sink(Vec::new(), limit);
+        let result = super::run::append(&mut sink, b"bin", (-15, 123));
+        assert_eq!(sink.0, [b"bin\tsignal 15\t123\n"]);
+        assert_eq!(
+            result.map_err(|e| e.kind()),
+            if limit == 3 {
+                Err(io::ErrorKind::WriteZero)
+            } else {
+                Ok(())
+            }
+        );
+    }
+}
+
+#[test]
+fn a_long_sequence_of_classes_matches_as_one_whole_name() {
+    const CLASSES: usize = 128_000;
+    let pattern = "[a-字]".repeat(CLASSES);
+    assert!(matches!(
+        regex::Regex::new(&pattern),
+        Err(regex::Error::CompiledTooBig(_))
+    ));
+    let name = "z".repeat(CLASSES);
+    let (code, line) = verdict(
+        format!("{name}\texit 0\t1\n").as_bytes(),
+        "r".as_ref(),
+        pattern.as_ref(),
+        &1u64.into(),
+        Some("job".as_ref()),
+    );
+    assert_eq!(code, 0);
+    assert_eq!(
+        line.to_str().unwrap(),
+        format!("job {name} (exit 0) peaked at 1 MiB resident, within its bound of 1 MiB")
+    );
+}
+
+#[test]
+fn only_literal_atoms_and_greedy_repetitions_of_them_are_admitted() {
+    for accepted in ["cargo", "kestrike-[0-9a-f]+", "é?字*", "[a-]", "[a-z]?"] {
+        assert!(
+            super::pattern::compile(accepted.as_ref()).is_ok(),
+            "{accepted}"
+        );
+    }
+    for refused in [
+        "",
+        "a|b",
+        "[",
+        ".",
+        "(a)",
+        "^a",
+        "a{2}",
+        "a+?",
+        "a**",
+        "[-a]",
+        "[]a]",
+        "[^a]",
+        "[a&&b]",
+        "[[:alpha:]]",
+        r"\x61",
+        r"[\w]",
+        r"[a-\x7A]",
+        r"[\x61]",
+        r"[\x61-z]",
+        r"[a\x62]",
+        r"[a[b]]",
+        r"[a\w]",
+    ] {
+        assert!(
+            super::pattern::compile(refused.as_ref()).is_err(),
+            "{refused}"
+        );
+    }
+}

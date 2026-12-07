@@ -5,18 +5,14 @@ use std::{
     io::{self, Write},
 };
 
-pub(super) fn refuse(reason: &str) -> u8 {
-    let _ = writeln!(io::stderr().lock(), "peak-rss: {reason}");
-    1
-}
-
-/// Call from a dedicated runner process whose caller has installed the file-size signal handler.
-/// A `run` changes the runner's process group and may terminate it with the child's signal.
+/// Call in a dedicated process with the file-size signal handler installed and SIGPIPE ignored,
+/// so a failed verdict write returns 120. Usage and refused patterns return 2; check failures return 1.
+/// `run` changes the runner's process group. After recording a signal death it signals itself
+/// and returns 128 plus the signal number if execution continues. Callers relying on signal
+/// termination should use a single thread with the signal unblocked.
 pub fn entry(words: &[OsString]) -> u8 {
     match words {
-        [cmd, binary, args @ ..] if cmd == "run" => {
-            super::run::run(binary, args).unwrap_or_else(|e| refuse(&e))
-        }
+        [cmd, binary, args @ ..] if cmd == "run" => super::run::run(binary, args),
         [cmd, record, name, bound, what @ ..] if cmd == "check" && what.len() <= 1 => {
             super::check::check(record, name, bound, what.first())
         }
@@ -25,7 +21,10 @@ pub fn entry(words: &[OsString]) -> u8 {
                 io::stderr().lock(),
                 "usage: peak-rss run BINARY [ARGS...] | check RECORD NAME BOUND_MIB [WHAT] | holds DIRECTORY"
             );
-            2
+            return 2;
         }
-    }
+    }.unwrap_or_else(|reason| {
+        let _ = writeln!(io::stderr().lock(), "peak-rss: {reason}");
+        1
+    })
 }

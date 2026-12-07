@@ -32,6 +32,34 @@ fn runner() {
     let Some((place, words)) = arguments("runner") else {
         return;
     };
+    if let Ok(mode) = env::var("CHILD_REAP_MODE") {
+        // SAFETY: the runner owns its signal dispositions. Zero initializes the unused action fields.
+        unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = if mode == "ignore" {
+                libc::SIG_IGN
+            } else {
+                libc::SIG_DFL
+            };
+            action.sa_flags = if mode == "auto" {
+                libc::SA_NOCLDWAIT
+            } else {
+                0
+            };
+            assert_eq!(libc::sigemptyset(&mut action.sa_mask), 0);
+            assert_eq!(
+                libc::sigaction(libc::SIGCHLD, &action, std::ptr::null_mut()),
+                0
+            );
+        }
+    }
+    if env::var_os("CHECK_BROKEN_PIPE").is_some() {
+        use std::os::fd::AsRawFd;
+        let (read, write) = std::io::pipe().unwrap();
+        drop(read);
+        // SAFETY: the pipe writer stays open across dup2. The runner owns its stdout descriptor.
+        assert_eq!(unsafe { libc::dup2(write.as_raw_fd(), 1) }, 1);
+    }
     if env::var_os("SNAPSHOT").is_some() {
         let vars: Vec<_> = env::vars_os()
             .map(|(k, v)| [k.as_bytes(), b"=", v.as_bytes(), b"\0"].concat())
@@ -41,7 +69,36 @@ fn runner() {
     if env::var_os("KEEP_DISPOSITION").is_none() {
         kestrike_tools::stream::catch_file_size_signal().unwrap();
     }
-    process::exit(i32::from(kestrike_tools::peak_rss::entry(&words)));
+    let sibling = env::var_os("PEAK_CASE_SIBLING").map(|_| {
+        use process::{Command, Stdio};
+        let start = |path| {
+            let mut cmd = Command::new(path);
+            cmd.stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            cmd
+        };
+        assert!(start(place.join("memory")).status().unwrap().success());
+        let child = start(PathBuf::from("/bin/false")).spawn().unwrap();
+        // SAFETY: a null info pointer is accepted on Linux. WNOWAIT leaves the child's status for its owner.
+        assert_eq!(
+            unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    child.id(),
+                    std::ptr::null_mut(),
+                    libc::WEXITED | libc::WNOWAIT,
+                )
+            },
+            0
+        );
+        child
+    });
+    let code = kestrike_tools::peak_rss::entry(&words);
+    if let Some(mut child) = sibling {
+        assert_eq!(child.wait().unwrap().code(), Some(1));
+    }
+    process::exit(i32::from(code));
 }
 
 #[test]
@@ -57,13 +114,28 @@ fn memory() {
             println!("['--test-threads=4']");
             3
         }
+        [arg] if arg == "sample" => {
+            let status = fs::read_to_string("/proc/self/status").unwrap();
+            println!(
+                "{}",
+                status
+                    .lines()
+                    .find_map(|s| s.strip_prefix("VmHWM:"))
+                    .unwrap()
+                    .split_whitespace()
+                    .next()
+                    .unwrap()
+            );
+            3
+        }
         [arg] if arg == "length" => {
             println!("{}", resident.len());
             0
         }
         [arg] if arg == "wait" => {
             fs::write(place.join("ready"), b"ready").unwrap();
-            std::thread::sleep(std::time::Duration::from_secs(45));
+            use std::io::Read;
+            assert_eq!(std::io::stdin().read(&mut [0u8]).unwrap(), 0);
             4
         }
         _ => panic!("unexpected memory role arguments: {args:?}"),

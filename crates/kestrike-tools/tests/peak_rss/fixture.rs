@@ -16,6 +16,27 @@ pub(super) struct Row {
 pub(super) const DOCUMENT: &str = include_str!("../../src/peak_rss/verdict_recorded.json");
 use super::crate_json;
 
+pub(super) fn identified(doc: &crate_json::Object) -> bool {
+    let Some((first, Value::Object(meta))) = doc.iter().next() else {
+        return false;
+    };
+    let facts = [
+        ("blob", "2996a86f52d5a633f18d922d0fe9296f51184f4c"),
+        ("commit", "ce1525816b1444e46e8c76aa7956bfd395aad89d"),
+        ("python", "3.9.25"),
+        ("start", "python3 -I -B"),
+        (
+            "sha256",
+            "c2d6caaa97864fec71b7971f9c70a193b386347a86c6eeb9865bb7a79ea8d25b",
+        ),
+    ];
+    *first == "recorded"
+        && meta.len() == facts.len()
+        && facts
+            .iter()
+            .all(|(k, v)| matches!(meta.get(k), Some(Value::String(s)) if s == v))
+}
+
 fn string(v: &Value) -> &str {
     let Value::String(s) = v else {
         panic!("expected text")
@@ -27,6 +48,7 @@ pub(super) fn rows() -> Vec<Row> {
     let Value::Object(doc) = crate_json::parse_unique(DOCUMENT).unwrap() else {
         panic!("expected document")
     };
+    assert!(identified(&doc), "recorded source identity");
     let Some(Value::Array(rows)) = doc.get("rows") else {
         panic!("expected rows")
     };

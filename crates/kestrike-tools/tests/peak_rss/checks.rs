@@ -4,17 +4,24 @@ use super::*;
 use std::ffi::OsStr;
 
 fn recorded(group: &str, count: usize) {
-    let dir = files();
     let rows: Vec<_> = fixture::rows()
         .into_iter()
         .filter(|r| r.group == group)
         .collect();
     assert_eq!(rows.len(), count);
     for row in rows {
-        fs::write(dir.0.join(&row.record), &row.data).unwrap();
+        use std::io::Write;
+        assert_eq!(row.record, "peak-rss.txt");
+        let dir = files();
+        fs::create_dir(dir.0.join("evidence")).unwrap();
+        let path = "evidence/peak-rss.txt";
+        fs::File::create_new(dir.0.join(path))
+            .unwrap()
+            .write_all(&row.data)
+            .unwrap();
         let mut cmd = command(
             &dir.0,
-            &["check", &row.record, &row.pattern, &row.bound.to_string()],
+            &["check", path, &row.pattern, &row.bound.to_string()],
         );
         if let Some(what) = row.what {
             cmd.arg(what);
@@ -39,12 +46,17 @@ fn the_peak_bound_names_the_library_process_s_figure_and_fails_above_it() {
     let dir = files();
     let out = run(command(
         &dir.0,
-        &["check", "peak-rss.txt", "kestrike-[0-9a-f]+", "4096"],
+        &[
+            "check",
+            "evidence/./peak-rss.txt",
+            "kestrike-[0-9a-f]+",
+            "4096",
+        ],
     ));
     outcome(
         &out,
         1,
-        b"no peak resident memory recorded: No such file or directory: 'peak-rss.txt'\n",
+        b"no peak resident memory recorded: No such file or directory: 'evidence/peak-rss.txt'\n",
     );
 }
 
@@ -60,6 +72,7 @@ fn counts_file_errors_and_pattern_errors_have_distinct_exits() {
         &[][..],
         &["run"],
         &["holds", "."],
+        &["holds", "r", "name", "1"],
         &["check", "r", "name"],
         &["check", "r", "name", "1", "a", "b"],
     ] {
@@ -74,14 +87,21 @@ fn counts_file_errors_and_pattern_errors_have_distinct_exits() {
     let out = run(command(&dir.0, &["check", "r", ".", "0"]));
     assert_eq!(out.status.code(), Some(1));
     assert!(out.stdout.starts_with(b"no peak resident memory recorded:"));
-    fs::write(dir.0.join("r"), b"a\texit 1\t1025\n").unwrap();
-    for name in [OsStr::new("."), OsStr::from_bytes(b"\xff")] {
+    fs::write(dir.0.join("r"), b"\xff").unwrap();
+    for (name, expected) in [
+        (OsStr::new("x(a)"), "'x(a)': '(a)'"),
+        (OsStr::new("["), "'[': unclosed character class"),
+        (OsStr::from_bytes(b"\xff"), "'\\udcff': not UTF-8"),
+    ] {
         let mut cmd = command(&dir.0, &["check", "r"]);
         cmd.arg(name).arg("0");
-        let out = run(cmd);
-        assert_eq!(out.status.code(), Some(2));
-        assert!(out.stdout.starts_with(b"peak-rss: unsupported NAME"));
+        outcome(
+            &run(cmd),
+            2,
+            format!("peak-rss: unsupported NAME {expected}\n").as_bytes(),
+        );
     }
+    fs::write(dir.0.join("r"), b"a\texit 1\t1025\n").unwrap();
     let mut cmd = command(&dir.0, &["check", "./r/.", "a", " +٢ "]);
     cmd.arg(OsStr::from_bytes(b"w\xfe"));
     outcome(
