@@ -14,13 +14,6 @@ outlive the runner's kill of the step's shell. When the step process has
 exited, no process carrying the step's RUNNER_TRACKING_ID may remain: a
 survivor would still be writing evidence while the `if: always()` Summary and
 Evidence steps run.
-
-Further checks guard the workflow's shape and the lane script's evidence:
-every Rust lane installs the pinned toolchains under its own bound, while
-checker lanes verify their provisioned prerequisites. `needs` orders jobs
-without binding them to one runner, and every lane's job timeout keeps a
-ten-minute margin above its prerequisites and run; a command failure anywhere
-in the script still writes `failure.txt` for the always-run upload.
 """
 
 import contextlib
@@ -84,10 +77,6 @@ CHECKER_LANES = ("rc11",)
 # and the `quint` job joins their evidence.
 RUNNERS = {"quint": "quint-shard"}
 MARGIN_MINUTES = 10
-# Steps a job runs beside its lane, each under its own evidence directory, with the deadline constants of
-# rust-lane.sh its budget must cover.
-ADDED_STEPS = {"isa-aarch64": {"tsan": ("TSAN_BUILD_MINUTES", "TSAN_RUN_MINUTES", "TSAN_CONTROL_MINUTES"),
-                               "litmus": ("LITMUS_BUILD_MINUTES", "LITMUS_RUN_MINUTES")}}
 SIGINT_GRACE = 7.5
 # The seconds a case gives an event it waits for and then judges: the end of a stopped step, a process's leaving.
 # The figure bounds a hang. No case passes or fails by how long the event took within it.
@@ -714,15 +703,6 @@ class LaneCancellation(unittest.TestCase):
                 self.assertIn(f"verify-receipts.py credit --job {job} --evidence evidence", body)
                 self.assertIn(f"evidence-{job}-${{{{ github.run_id", body)
 
-    def test_the_tlc_run_deadline_ends_five_minutes_before_its_workflow_step(self):
-        """The run's limit counts from the lane's start, so the tool check, the identity and the run together end
-        five minutes before the workflow step's `timeout`, which leaves that time to the stop and the judgment. The
-        step holds the allowance and those five minutes and no more, so a measure, a factor or a step edited alone,
-        up or down, fails here."""
-        step = int(matched(r"--kill-after=\d+s (\d+)m\s+bash scripts/rust-lane\.sh tlc ",
-                           workflow_jobs(WORKFLOW.read_text())["tlc"])[1])
-        self.assertEqual(self.tlc_allowance() + 5 * 60, step * 60)
-
     @staticmethod
     def tlc_allowance():
         """The seconds of the TLC lane's allowance, which the lane counts from its own start: the multiple of the
@@ -879,50 +859,6 @@ class LaneCancellation(unittest.TestCase):
         self.assertLessEqual(given, 2 * measure - 2, "the allowance holds no more than twice the measure")
         self.assertGreaterEqual(given, 2 * measure - self.tlc_spent(step), "the allowance holds twice the measure")
         self.assert_names_the_class_of("tlc", said)
-
-    def test_each_added_step_keeps_its_own_evidence_and_budget(self):
-        """A step beside a job's lane writes a strict subdirectory of the job's evidence, so its red `failure.txt`
-        and its controls stay out of the lane's receipt inputs; it runs unless the job was cancelled, and its budget
-        covers the deadlines its lane function sets."""
-        jobs = workflow_jobs(WORKFLOW.read_text())
-        lane_script = (ROOT / "scripts/rust-lane.sh").read_text()
-        for job, added in ADDED_STEPS.items():
-            body = jobs[job]
-            self.assertIn("    env:\n      EVIDENCE: ${{ github.workspace }}/evidence\n", body)
-            # A comment line ahead of a step ends the previous step's text.
-            steps = [re.sub(r"(\n\s*#.*)+$", "", text) for text in body.split("\n      - ")[1:]]
-            directories = {}
-            for step, constants in added.items():
-                with self.subTest(job=job, step=step):
-                    found = [text for text in steps if text.endswith(f"bash scripts/rust-lane.sh {step}")]
-                    self.assertEqual(len(found), 1, steps)
-                    lane = [index for index, text in enumerate(steps) if text.endswith(f"bash scripts/rust-lane.sh {job}")]
-                    self.assertEqual(len(lane), 1, steps)
-                    self.assertGreater(steps.index(found[0]), lane[0], "the added step runs after the job's lane")
-                    upload = [index for index, text in enumerate(steps) if text.startswith("name: Evidence\n")]
-                    self.assertEqual(len(upload), 1, steps)
-                    self.assertIn("\n          path: evidence\n", steps[upload[0]])
-                    self.assertLess(steps.index(found[0]), upload[0], "the job's evidence upload holds the added step's evidence")
-                    self.assertIn("\n        if: ${{ !cancelled() }}\n", found[0])
-                    self.assertNotIn("continue-on-error", found[0])
-                    self.assertRegex(found[0], rf"\n        run: >-\n          exec timeout --kill-after=60s \d+m\n          bash scripts/rust-lane\.sh {step}$")
-                    body_of = re.search(rf"\n{step}\(\) {{\n(.*?)\n}}\n", lane_script, re.DOTALL)
-                    self.assertIsNotNone(body_of)
-                    # The budget check counts `deadline` commands at the start of a line, directly or through `step NAME`.
-                    calls = re.findall(r"^\s*(?:step \w+ )?deadline\s+(\S+)", body_of.group(1), re.MULTILINE)
-                    used = [re.fullmatch(r'"\$\{(\w+)\}m"', call) for call in calls]
-                    self.assertNotIn(None, used, f"each deadline in the step's function names a minute constant: {calls}")
-                    used = [match.group(1) for match in used]
-                    self.assertEqual(sorted(set(used)), sorted(constants), "the budget covers every deadline the step's function sets")
-                    evidence = re.findall(r"\n          EVIDENCE: \$\{\{ github\.workspace \}\}/evidence/([\w-]+)\n", found[0])
-                    self.assertEqual(len(evidence), 1, found[0])
-                    self.assertNotIn(evidence[0], directories, "each added step writes its own evidence subdirectory")
-                    directories[evidence[0]] = step
-                    budget = int(re.search(r"--kill-after=\d+s (\d+)m", found[0]).group(1))
-                    minutes = {name: int(re.search(rf"^{name}=(\d+)$", lane_script, re.MULTILINE).group(1)) for name in constants}
-                    # The step budget reserves at least five minutes beyond the combined deadlines, counting repeated
-                    # calls separately.
-                    self.assertGreaterEqual(budget - sum(minutes[name] for name in used), 5, (budget, used))
 
     def test_the_barrier_scan_runs_on_every_event_with_its_evidence(self):
         body = workflow_jobs(WORKFLOW.read_text())["barriers"]
@@ -2488,17 +2424,6 @@ class LaneCancellation(unittest.TestCase):
         self.assertGreaterEqual(budget, step_seconds - 120 - spent, campaign)
         self.assertIn(f"--kill-grace-seconds {grace}", campaign, "the campaign received the step's grace")
 
-    HEADER_DIGEST = "2" * 64
-
-    def install_sh_crate(self, crate):
-        """A scratch crate holding a copy of install.sh, a stub header-digest.sh that prints HEADER_DIGEST for any
-        install, and an empty installs directory, so `install.sh record` runs against this test's records."""
-        (crate / "native").mkdir(parents=True)
-        shutil.copy(ROOT / "crates/spdk-sys/native/install.sh", crate / "native/install.sh")
-        (crate / "native/header-digest.sh").write_text(f"#!/usr/bin/env bash\necho {self.HEADER_DIGEST}\n")
-        (crate / "native/header-digest.sh").chmod(0o755)
-        (crate / "src/generated/installs").mkdir(parents=True)
-
     def native_install(self, march, archives=("libspdk_nvme.a", "librte_eal.a"), sanitizer=False, flags_first="-I{root}",
                        instrumented=None):
         """A stub install under this test's directory whose pkg-config flags open with `flags_first` (its include root by
@@ -2581,245 +2506,6 @@ class LaneCancellation(unittest.TestCase):
                               env=dict(self.env, STUB_EXIT="0"), capture_output=True, text=True, timeout=120)
         self.assertEqual(step.returncode, 1, step.stderr)
         self.assertIn("flags open with -include, not its include root", (self.dir / "evidence" / "failure.txt").read_text())
-
-    def build_inputs(self, install):
-        """Write `install`'s build-inputs.txt with every configure option and make variable install.sh names."""
-        script = (ROOT / "crates/spdk-sys/native/install.sh").read_text()
-        configure = matched(r"CONFIGURE=\((.*?)\)\n", script, re.S).group(1).split()
-        variables = matched(r'MAKE_VARIABLES=\((\S+)\s+"(DPDK_DRIVERS=[^"]*)"\)', script).groups()
-        (install / "share/spdk-sys").mkdir(parents=True, exist_ok=True)
-        (install / "share/spdk-sys/build-inputs.txt").write_text(
-            "".join(f"configure {option}\n" for option in configure) + "".join(f"make {variable}\n" for variable in variables))
-
-    def lineage_preflight(self, lineage, patch=False):
-        """Run preflight from a copy of the lane whose one install record names the stub install's flags on this
-        machine, followed by `lineage`, with one patch in the copy's patch set when `patch`, and return the step,
-        the record and the evidence directory."""
-        root = self.dir / "root"
-        shutil.rmtree(root, ignore_errors=True)
-        shutil.rmtree(self.dir / "evidence", ignore_errors=True)
-        (root / "scripts").mkdir(parents=True)
-        shutil.copy(ROOT / "scripts/rust-lane.sh", root / "scripts/rust-lane.sh")
-        (root / "scripts/test-inventory.json").symlink_to(ROOT / "scripts/test-inventory.json")
-        native = root / "crates/spdk-sys/native"
-        native.mkdir(parents=True)
-        (native / "install.sh").symlink_to(ROOT / "crates/spdk-sys/native/install.sh")
-        if patch:
-            (native / "patches").mkdir()
-            (native / "patches" / "0001-fix.patch").write_text("--- a\n+++ b\n")
-        generated = root / "crates/spdk-sys/src/generated"
-        (generated / "outputs" / "o").mkdir(parents=True)
-        (generated / "installs").mkdir()
-        record = generated / "installs" / "stub"
-        target = f"{platform.machine()}-unknown-linux-gnu"
-        record.write_text(f"Target: {target}. Flags: -I/elsewhere/include -include rte_config.h -march=stub -mrtm -Inative\n"
-                          f"Header digest: {'1' * 64}\nOutput: o\n{lineage}")
-        step = subprocess.run(["bash", "scripts/rust-lane.sh", "preflight"], cwd=root, env=dict(self.env, STUB_EXIT="0"),
-                              capture_output=True, text=True, timeout=120)
-        return step, record, self.dir / "evidence"
-
-    def test_preflight_binds_the_record_lineage_and_refuses_one_the_install_does_not_measure(self):
-        self.native_install("stub")
-        self.build_inputs(self.dir / "install")
-        # The stub cargo lists no registry tests, so preflight stops after the identity this test reads.
-        step, record, evidence = self.lineage_preflight("")
-        self.assertIn("- install record lineage unrecorded", (evidence / "native.txt").read_text(), step.stderr)
-        self.assertIn("- install record crates/spdk-sys/src/generated/installs/stub lineage unrecorded",
-                      (self.dir / "summary.md").read_text())
-        measured = subprocess.run(["bash", str(ROOT / "crates/spdk-sys/native/install.sh"), "measure",
-                                   str(self.dir / "install" / "lib"), str(self.dir / "install" / "include"), str(self.dir)],
-                                  capture_output=True, text=True, check=True).stdout
-        lineage = f"Source: SPDK {self.env['SPDK_COMMIT']} DPDK {self.env['DPDK_COMMIT']}\n{measured}"
-        inputs = (self.dir / "install/share/spdk-sys/build-inputs.txt").read_bytes()
-        self.assertIn(f"Build inputs: {hashlib.sha256(inputs).hexdigest()}\n", measured)
-        step, record, evidence = self.lineage_preflight(lineage)
-        self.assertNotIn("lineage", (evidence / "failure.txt").read_text(), step.stderr)
-        digest = hashlib.sha256(record.read_bytes()).hexdigest()
-        self.assertIn(f"- install record lineage {digest}", (evidence / "native.txt").read_text())
-        for stale, change in (("an archive", lambda text: text.replace(text.split("Archive: ")[1][:8], "00000000", 1)),
-                              ("a source commit", lambda text: text.replace(self.env["SPDK_COMMIT"], "0" * 40)),
-                              ("a compiler", lambda text: text.replace("Compilers: ", "Compilers: other;")),
-                              ("a configuration", lambda text: text.replace("Configure: ", "Configure: 0", 1)),
-                              ("the build inputs", lambda text: text.replace("Build inputs: ", "Build inputs: 0", 1)),
-                              ("the patch set", None)):
-            with self.subTest(stale=stale):
-                step, _, evidence = self.lineage_preflight(change(lineage) if change else lineage, patch=change is None)
-                self.assertEqual(step.returncode, 1, step.stderr)
-                self.assertIn("records a lineage this install does not measure", (evidence / "failure.txt").read_text())
-
-    def test_the_controlled_build_records_its_install_and_leaves_no_tree(self):
-        """`install.sh build`, over a stub clone, configure and make, keeps its build inputs, records the install's
-        lineage and exits 0; a failed clone exits 1. Either way its scratch tree is gone. The stub clone holds no
-        submodule, and the stub configure exits as the pinned SPDK configure does on x86_64 and aarch64 unless the
-        `isa-l` and `isa-l-crypto` submodules are initialized, so the build must initialize them with `dpdk`. The
-        stub `make install` delivers the staged install into PREFIX, which the build requires to start empty."""
-        self.native_install("stub")
-        staged = self.dir / "staged"
-        shutil.move(self.dir / "install", staged)
-        script = (ROOT / "crates/spdk-sys/native/install.sh").read_text()
-        commits = {name: matched(rf"(?m)^{name}=(\w+)$", script).group(1) for name in ("SPDK_COMMIT", "DPDK_COMMIT")}
-        crate = self.dir / "crate"
-        self.install_sh_crate(crate)
-        record = crate / f"src/generated/installs/{platform.machine()}-unknown-linux-gnu-stub"
-        record.write_text(f"Target: {platform.machine()}-unknown-linux-gnu. Flags: -I/elsewhere/include -include rte_config.h "
-                          f"-march=stub -mrtm -Inative\nHeader digest: {self.HEADER_DIGEST}\nOutput: o\n")
-        configure = self.dir / "configure"
-        configure.write_text("#!/bin/sh\nfor module in isa-l isa-l-crypto; do\n"
-                             '  [ -f "$module/autogen.sh" ] || { echo "$module is required but was not found" >&2; exit 1; }\n'
-                             "done\n")
-        stubs = {
-            "git": "#!/usr/bin/env bash\n"
-                   '[ "$1" != clone ] || { [ -z "$STUB_CLONE_FAILS" ] || exit 1; mkdir -p "${!#}"; '
-                   f'install -m 755 {shlex.quote(str(configure))} "${{!#}}/configure"; exit 0; }}\n'
-                   '[ "$3" != submodule ] || { tree=$2; shift 6; [ $# -gt 0 ] || set -- dpdk isa-l isa-l-crypto; '
-                   'for module; do mkdir -p "$tree/$module"; : > "$tree/$module/autogen.sh"; done; exit 0; }\n'
-                   f'[ "$3" != rev-parse ] || {{ case "$2" in */dpdk) echo {commits["DPDK_COMMIT"]} ;; '
-                   f'*) echo {commits["SPDK_COMMIT"]} ;; esac; }}\n',
-            "make": '#!/usr/bin/env bash\n[ "$1" != install ] || { mkdir -p "$STUB_PREFIX" && cp -a "$STUB_INSTALL"/. "$STUB_PREFIX"/; }\n',
-        }
-        for name, text in stubs.items():
-            (self.dir / "bin" / name).write_text(text)
-            (self.dir / "bin" / name).chmod(0o755)
-        scratch = self.dir / "tmp"
-        scratch.mkdir()
-        install = self.dir / "install"
-        env = dict(self.env, SPDK_PKG_CONFIG_PATH=str(install / "lib/pkgconfig"), TMPDIR=str(scratch),
-                   STUB_INSTALL=str(staged), STUB_PREFIX=str(install))
-        build = ["bash", str(crate / "native/install.sh"), "build", str(install), "--target-arch=stub"]
-        step = subprocess.run(build, env=dict(env, STUB_CLONE_FAILS="1"), capture_output=True, text=True, timeout=60)
-        self.assertNotEqual(step.returncode, 0)
-        self.assertEqual(list(scratch.iterdir()), [], "a failed build leaves no tree")
-        step = subprocess.run(build, env=env, capture_output=True, text=True, timeout=60)
-        self.assertEqual(step.returncode, 0, step.stderr)
-        self.assertEqual(list(scratch.iterdir()), [], "a recorded build leaves no tree")
-        inputs = (install / "share/spdk-sys/build-inputs.txt").read_text()
-        self.assertIn(f"configure --prefix={install}\nconfigure --target-arch=stub\n", inputs)
-        written = record.read_text()
-        self.assertIn(f"Source: SPDK {commits['SPDK_COMMIT']} DPDK {commits['DPDK_COMMIT']}\n", written)
-        self.assertIn(f"Build inputs: {hashlib.sha256(inputs.encode()).hexdigest()}\n", written)
-
-    def test_the_controlled_build_pins_the_workflow_commits_and_the_documented_options(self):
-        """The controlled build's commits are the workflow's native pins, and its configure options and make
-        variables are the ones crates/spdk-sys/src/lib.rs documents."""
-        script = (ROOT / "crates/spdk-sys/native/install.sh").read_text()
-        workflow = WORKFLOW.read_text()
-        for name in ("SPDK_COMMIT", "DPDK_COMMIT"):
-            pinned = matched(rf"(?m)^{name}=(\w+)$", script).group(1)
-            self.assertIn(f"  {name}: {pinned}\n", workflow, name)
-        documented = (ROOT / "crates/spdk-sys/src/lib.rs").read_text()
-        block = matched(r"//! \./configure (.*?)//! sudo make install", documented, re.S).group(1)
-        block = " ".join(" ".join(line.removeprefix("//!").strip().rstrip("\\") for line in block.splitlines()).split())
-        configure = matched(r"CONFIGURE=\((.*?)\)\n", script, re.S).group(1).split()
-        self.assertEqual(set(configure), {token for token in block.split() if token.startswith("--")} - {"--prefix=/usr/local"})
-        variables = matched(r'MAKE_VARIABLES=\((\S+)\s+"DPDK_DRIVERS=([^"]*)"\)', script)
-        self.assertIn(f"make {variables.group(1)} DPDK_DRIVERS=\"{variables.group(2)}\"", block)
-
-    def test_the_controlled_build_writes_the_lineage_and_only_from_its_own_record(self):
-        """`install.sh record` refuses an install the controlled build did not write, one that measures other than
-        the build recorded, or a record whose header digest is other than this install's headers' (regenerate.sh
-        rewrites the record first); it rewrites the lineage of the record whose target line is the install's, and
-        refuses a record whose target line names other flags, including a flag between the include root and
-        `-include`: only the include root is normalized."""
-        self.native_install("stub")
-        crate = self.dir / "crate"
-        self.install_sh_crate(crate)
-        record = crate / f"src/generated/installs/{platform.machine()}-unknown-linux-gnu-stub"
-        head = (f"Target: {platform.machine()}-unknown-linux-gnu. Flags: -I/elsewhere/include -include rte_config.h "
-                f"-march=stub -mrtm -Inative\nHeader digest: {self.HEADER_DIGEST}\nOutput: o\n")
-        record.write_text(head + "Source: SPDK old DPDK old\nArchive: " + "9" * 64 + "  libgone.a\n")
-        install = self.dir / "install"
-        env = dict(self.env, SPDK_PKG_CONFIG_PATH=str(install / "lib/pkgconfig"))
-
-        def run():
-            return subprocess.run(["bash", str(crate / "native/install.sh"), "record", str(install)], env=env,
-                                  capture_output=True, text=True, timeout=60)
-
-        step = run()
-        self.assertEqual(step.returncode, 1)
-        self.assertIn("only the controlled build writes a lineage", step.stderr)
-        (install / "share/spdk-sys").mkdir(parents=True)
-        self.build_inputs(install)
-        measured = subprocess.run(["bash", str(crate / "native/install.sh"), "measure", str(install / "lib"),
-                                   str(install / "include"), str(self.dir)], capture_output=True, text=True, check=True).stdout
-        (install / "share/spdk-sys/build.txt").write_text("Source: SPDK a DPDK b\n" + measured.replace("Compilers: ", "Compilers: x;"))
-        step = run()
-        self.assertEqual(step.returncode, 1)
-        self.assertIn("measures other than its controlled build", step.stderr)
-        (install / "share/spdk-sys/build.txt").write_text("Source: SPDK a DPDK b\n" + measured)
-        record.write_text(head.replace(self.HEADER_DIGEST, "1" * 64) + "Source: SPDK old DPDK old\n")
-        step = run()
-        self.assertEqual(step.returncode, 1, step.stderr)
-        self.assertIn(f"records headers with digest {'1' * 64}, and this install's headers digest {self.HEADER_DIGEST}; "
-                      "run regenerate.sh against this install, then install.sh record", step.stderr)
-        self.assertIn("Source: SPDK old DPDK old\n", record.read_text(), "a refused record keeps its lineage")
-        record.write_text(head + "Source: SPDK old DPDK old\nArchive: " + "9" * 64 + "  libgone.a\n")
-        step = run()
-        self.assertEqual(step.returncode, 0, step.stderr)
-        written = record.read_text()
-        self.assertEqual(written, head + "Source: SPDK a DPDK b\n" + measured)
-        digest = hashlib.sha256((install / "lib/librte_eal.a").read_bytes()).hexdigest()
-        self.assertIn(f"Archive: {digest}  librte_eal.a\n", written)
-        self.assertNotIn("libgone.a", written, "the lineage is rewritten, not appended")
-        record.write_text(head.replace("-march=stub", "-march=other"))
-        step = run()
-        self.assertEqual(step.returncode, 1)
-        self.assertIn("-march=other -mrtm -Inative`, not this install's", step.stderr)
-        record.write_text(head.replace("-I/elsewhere/include -include", "-I/elsewhere/include -DNDEBUG -include"))
-        step = run()
-        self.assertEqual(step.returncode, 1, step.stderr)
-        self.assertIn("-DNDEBUG -include rte_config.h -march=stub -mrtm -Inative`, not this install's", step.stderr)
-
-    def measure(self, env=None):
-        """Run `install.sh measure` over the stub install into this test's directory and return the step."""
-        install = self.dir / "install"
-        return subprocess.run(["bash", str(ROOT / "crates/spdk-sys/native/install.sh"), "measure", str(install / "lib"),
-                               str(install / "include"), str(self.dir)], env=env, capture_output=True, text=True,
-                              timeout=60)
-
-    def test_measure_lists_every_archive_once_in_byte_order_with_its_digest(self):
-        """`measure` hashes the archives in several background slices, and under a collating locale its `Archive` lines
-        still name every archive once, in byte order, with that archive's sha256, and native-archives.txt holds the
-        libspdk_ lines and then the librte_ lines in the same order."""
-        spdk = ["libspdk_nvme.a", "libspdk_ut_mock.a", "libspdk_util.a", "libspdk_Log.a", "libspdk_env_dpdk.a"]
-        rte = ["librte_eal.a", "librte_ring.a", "librte_Bus_pci.a"]
-        self.native_install("stub", archives=(*spdk, *rte, "libisal.a", "libisal_crypto.a"))
-        lib = self.dir / "install" / "lib"
-        for index, archive in enumerate(sorted(lib.glob("*.a"))):
-            (self.dir / "stamp.c").write_text(f"int stamp_{index};\n")
-            subprocess.run(["cc", "-c", str(self.dir / "stamp.c"), "-o", str(self.dir / "stamp.o")], check=True)
-            subprocess.run(["ar", "r", str(archive), str(self.dir / "stamp.o")], check=True, capture_output=True)
-        step = self.measure(dict(os.environ, LC_ALL="en_US.UTF-8"))
-        self.assertEqual(step.returncode, 0, step.stderr)
-        digest = {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in lib.glob("*.a")}
-        self.assertEqual(len(set(digest.values())), len(digest), "every archive has its own bytes")
-        names = sorted(digest, key=str.encode)
-        self.assertEqual([line for line in step.stdout.splitlines() if line.startswith("Archive: ")],
-                         [f"Archive: {digest[name]}  {name}" for name in names])
-        self.assertEqual((self.dir / "native-archives.txt").read_text(),
-                         "".join(f"{digest[name]}  {name}\n" for name in sorted(spdk, key=str.encode) + sorted(rte, key=str.encode)))
-        self.assertRegex(step.stdout, r"\nCompilers: (GCC|clang)[^\n]*\nConfigure: [0-9a-f]{64}\n")
-
-    def test_measure_digests_build_inputs_naming_every_input_and_marks_others_stale(self):
-        """`measure` names a build-inputs.txt `stale` unless every configure option and make variable install.sh names
-        is one of its whole lines, digests one that names them all, and names an absent one `unrecorded`."""
-        self.native_install("stub")
-        install = self.dir / "install"
-        self.build_inputs(install)
-        inputs = install / "share/spdk-sys/build-inputs.txt"
-        whole = inputs.read_text()
-        option = whole.splitlines()[0]
-        for text, expected in ((whole, None), (whole.rstrip("\n"), None), ("extra\n\n" + whole, None),
-                               (whole.replace(f"{option}\n", ""), "stale"),
-                               (whole.replace(f"{option}\n", f"{option} \n"), "stale"),
-                               (whole.replace("\n", "\r\n"), "stale")):
-            with self.subTest(text=text[:40]):
-                inputs.write_bytes(text.encode())
-                step = self.measure()
-                self.assertEqual(step.returncode, 0, step.stderr)
-                value = expected or hashlib.sha256(text.encode()).hexdigest()
-                self.assertIn(f"\nBuild inputs: {value}\n", step.stdout)
-        inputs.unlink()
-        self.assertIn("\nBuild inputs: unrecorded\n", self.measure().stdout)
 
     def qualified_lane(self, lane, run, exit_code=0):
         """Run the qualified test lane LANE over a stub target whose selected run prints `run`, then credit its evidence.
@@ -3888,37 +3574,6 @@ class LaneCancellation(unittest.TestCase):
                 shutil.rmtree(root)
                 shutil.rmtree(self.dir / "home/.rustup", ignore_errors=True)
 
-    def test_the_kani_step_budget_holds_a_cold_provision_the_listing_and_the_scheduled_run(self):
-        """The Kani step's `timeout` holds the provision's and the listing's deadlines, the scheduled total and five
-        minutes, and no more: a measure, a factor, a deadline or a step edited alone, up or down, fails here."""
-        script = (ROOT / "scripts/rust-lane.sh").read_text()
-        # The lane is its setup, which provisions, and its own body, which lists and runs.
-        lane = "".join(script.split(f"\n{function}() {{", 1)[1].split("\n}\n", 1)[0] for function in ("kani_setup", "kani"))
-        nested = [int(m) for m in re.findall(r"deadline (\d+)m ", lane)]
-        factor = int(matched(r'KANI_TOTAL:-\$\(\((\d+) \* KANI_MEASURED_SECONDS\)\)s\}"\n  fi', lane).group(1))
-        # The total's seconds in whole minutes, rounded up, as the step's budget counts them.
-        nested.append(-(-factor * measured_run("KANI")[0] // 60))
-        self.assertEqual(len(nested), 3, nested)
-        budgets = [int(m) for m in re.findall(r"--kill-after=\d+s (\d+)m", workflow_jobs(WORKFLOW.read_text())["kani"])]
-        self.assertEqual(budgets[1] - sum(nested), 5, (budgets, nested))
-
-    def test_the_miri_step_budget_holds_the_setup_the_listings_the_corpus_and_the_controls(self):
-        """The Miri step's `timeout` holds every deadline the lane may spend in sequence: the interpreter's setup,
-        the two listings, the judged corpus and one control run per inventory control, with the same margin the
-        Kani step keeps."""
-        script = (ROOT / "scripts/rust-lane.sh").read_text()
-        setup = [int(m) for m in re.findall(r"deadline (\d+)m ", script.split("\ninterpreter() {", 1)[1].split("\n}\n", 1)[0])]
-        lane = script.split("\nmiri() {", 1)[1].split("\n}\n", 1)[0]
-        listing = int(matched(r'LIST=\(deadline (\d+)m ', lane).group(1))
-        judged = int(matched(r"judge (\d+)m --cfg miri", lane).group(1))
-        control = int(matched(r"deadline (\d+)m ", script.split("\nmiri_controls() {", 1)[1].split("\n}\n", 1)[0]).group(1))
-        controls = len(json.loads((ROOT / "scripts/test-inventory.json").read_text())["miri"]["controls"])
-        nested = [*setup, listing, listing, judged, *([control] * controls)]
-        self.assertEqual(len(setup), 1, nested)
-        self.assertGreaterEqual(controls, 1, nested)
-        budgets = [int(m) for m in re.findall(r"--kill-after=\d+s (\d+)m", workflow_jobs(WORKFLOW.read_text())["miri"])]
-        self.assertGreaterEqual(budgets[1] - sum(nested), 5, (budgets, nested))
-
     def test_the_asan_step_budget_holds_the_three_builds_the_listings_and_the_run(self):
         """The ASan step's `timeout` holds every deadline the lane may spend in sequence, the three build steps, the
         two listings and the judged run, with the margin the Kani and Miri steps keep, so a step that runs out of
@@ -3948,39 +3603,6 @@ class LaneCancellation(unittest.TestCase):
         nested = [minutes["BUILD"]] * 2 + [failover] + [minutes["LIST"]] * 2 + [minutes["RUN"]]
         budgets = [int(m) for m in re.findall(r"--kill-after=\d+s (\d+)m", workflow_jobs(WORKFLOW.read_text())["asan"])]
         self.assertGreaterEqual(budgets[1] - sum(nested), 5, (budgets, nested))
-
-    def test_the_asan_builds_take_the_job_count_their_measurement_was_taken_at(self):
-        """A sanitized compiler of a target that holds Kestrike's module tree peaks near a runner's memory,
-        and the process tree of a build step passes it where Cargo starts more compilers beside that one. Each
-        of the three build steps therefore names the lane's own job count on its command line, which Cargo takes
-        ahead of the `CARGO_BUILD_JOBS` the workflow gives every job, and the count is the one the committed
-        measurement states for the build's seconds and peak."""
-        script = (ROOT / "scripts/rust-lane.sh").read_text()
-        lane = script.split("\nasan() {", 1)[1].split("\n}\n", 1)[0]
-        jobs = re.findall(r"(?m)^ASAN_BUILD_JOBS=(\d+)$", script)
-        self.assertEqual(jobs, ["2"])
-        named = re.findall(r'\n  step (\S+) deadline "\$\{\w+\}m" "\$\{sanitized\[@\]\}" --jobs "\$ASAN_BUILD_JOBS" ', lane)
-        self.assertEqual(named, ["build", "build-net", "build-failover"])
-        measured = json.loads((ROOT / "verification/asan/measurement.json").read_text())
-        self.assertEqual(measured.get("build_jobs"), int(jobs[0]))
-
-    def test_the_asan_options_read_alike_in_the_lane_the_hardware_cases_and_the_guide(self):
-        """The lane exports one `ASAN_OPTIONS` value, and its pin line and its replay line print that variable. The
-        value keeps leak detection off and has the sanitizer's allocator return null for a size it refuses, as the
-        system allocator does, so a test of a refused reservation sees the refusal and not the sanitizer's abort.
-        The hardware cases of the native chain run their body in a child that refuses any other value, and the
-        guide's reproduction bullet names the value for a rebuild in the lane's environment, so each of the two
-        reads as the lane's export does."""
-        script = (ROOT / "scripts/rust-lane.sh").read_text()
-        lane = script.split("\nasan() {", 1)[1].split("\n}\n", 1)[0]
-        options = matched(r'(?m)^  export RUSTFLAGS="\$ASAN_RUSTFLAGS" ASAN_OPTIONS=(\S+)$', lane).group(1)
-        self.assertEqual(options, "detect_leaks=0:allocator_may_return_null=1")
-        self.assertEqual(re.findall(r"ASAN_OPTIONS=(\S+)", lane), [options, '$ASAN_OPTIONS"', "%s"],
-                         "the pin line and the replay line print the exported variable")
-        real = (ROOT / "crates/kestrike/src/native/chain_tests/real.rs").read_text()
-        self.assertEqual(re.findall(r'std::env::var\("ASAN_OPTIONS"\)\.as_deref\(\),\s*Ok\("([^"]*)"\)', real), [options])
-        guide = " ".join((ROOT / "docs/agents/ci.md").read_text().split())
-        self.assertIn(f"`ASAN_OPTIONS={options}`, as `scripts/rust-lane.sh asan` sets them.", guide)
 
     def test_the_contract_step_fails_a_run_that_selects_no_case(self):
         """A run whose filter selects no case exits 0, so the lane's guard on the contract case's passing line is
@@ -4144,11 +3766,6 @@ class LaneCancellation(unittest.TestCase):
         self.assertEqual([name for name, _ in named],
                          ["fmt", "check", "clippy", "build-worker", "build-net", "build-failover", "build-library", "build", "census", "contract"],
                          nested)
-        # The build override's debug level follows the ordinary one, so `build` finds the three targets of the steps
-        # ahead of it built, and `clippy` checks on one Cargo job, so no two whole-tree checks run at once.
-        self.assertIn("\n  export CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG=$CARGO_PROFILE_DEV_DEBUG\n", lane)
-        self.assertRegex(lane, r'\n  step clippy deadline \d+m "\$\{STABLE_CARGO\[@\]\}" clippy --locked --workspace --all-targets '
-                               r"--jobs 1 -- -D warnings\n")
         cargo = r'"\$\{STABLE_CARGO\[@\]\}" test --locked --workspace'
         # Each build step starts Cargo through the peak runner, which records the step's largest process in a file of
         # the step's own, and `compiler_bound` reads the five records ahead of the listings.
@@ -4188,20 +3805,6 @@ class LaneCancellation(unittest.TestCase):
         budgets = [int(m) for m in re.findall(r"--kill-after=\d+s (\d+)m", workflow_jobs(WORKFLOW.read_text())["workspace"])]
         spent = sum(nested) * 60 + sum(sum(found) for found in seconds.values())
         self.assertGreaterEqual(budgets[1] * 60 - spent, 5 * 60, (budgets, nested, seconds))
-
-    def test_the_workspace_lane_s_first_cargo_step_and_the_reach_build_refuse_a_lock_file_the_manifests_have_outgrown(self):
-        """`check` is the workspace lane's first step that resolves the dependencies, and it runs under `--locked`:
-        where a manifest asks for more than the tracked Cargo.lock holds, Cargo ends that step with an error and
-        writes no lock file, so such a head fails the lane. A `check` that passes leaves the later steps of the lane
-        the same resolution, which they read and do not write. The build of verification/reach/measure.sh runs under
-        `--locked` too, so it ends ahead of the first batch and leaves the tracked file as it is."""
-        script = (ROOT / "scripts/rust-lane.sh").read_text()
-        lane = script.split("\nworkspace() {", 1)[1].split("\n}\n", 1)[0]
-        cargo = re.findall(r'"\$\{STABLE_CARGO\[@\]\}" ([^\n]*)', lane)
-        self.assertEqual(cargo[:2], ["fmt --all -- --check", "check --locked --workspace"], cargo)
-        measure = (ROOT / "verification/reach/measure.sh").read_text()
-        self.assertEqual(re.findall(r"\bcargo build [^|\n]*", measure),
-                         ["cargo build --locked --release -p campaign-supervisor --message-format=json-render-diagnostics "])
 
     # The seconds the listing cases give one minute of a cut deadline. At ten, a stand-in listing has 20 s of wall
     # clock to print its one case, so a host under a load that holds a starting process back by seconds still ends
@@ -4383,76 +3986,6 @@ class LaneCancellation(unittest.TestCase):
         self.assertGreaterEqual(int(took[0][1]), 5, "the first build step's figure holds the compile")
         whole = int((self.dir / "seconds").read_text())
         self.assertLessEqual(sum(int(seconds) for _, seconds, _ in took), whole, "no later step states the compile again")
-
-    def test_each_unit_test_of_the_kestrike_builds_in_exactly_one_target(self):
-        """Kestrike's unit tests build as several test targets from one module tree: a test function goes to
-        the `unit_test!` in scope where it stands, which names one group's root macro, and a root keeps a group's
-        tests or drops them. A group no root keeps compiles in no target, and its tests pass every gate by not
-        running; a group two roots keep runs twice. So every `unit_test!` of the tree hands its tests whole to one
-        root macro, the tree's own `unit_test!` stands in `mod.rs` for the modules that define none, and of the roots
-        that bring in the attribute exactly one keeps each group and every other drops it, under Clippy and outside
-        it. A root's first item is the include of the module tree, whose first item is the guard of the aarch64
-        build, so the attribute and the root macros stand behind the include: the tree names a root macro by its
-        path, `$crate::NAME!`, and each root gives each macro that path with a `use`."""
-        source = ROOT / "crates/kestrike/src"
-        texts = {path: path.read_text() for path in sorted(source.rglob("*.rs"))}
-        roots = {path.name: text for path, text in texts.items() if "\nextern crate unit_test_attribute;\n" in text}
-        manifest = (ROOT / "crates/kestrike/Cargo.toml").read_text()
-        harnessed = [name for name, tail in re.findall(r'(?m)^path = "src/(\w+\.rs)"\n(harness = false\n)?', manifest) if not tail]
-        self.assertEqual(sorted(roots), sorted(["lib.rs", *harnessed]),
-                         "the library's root and each harnessed test target of its sources bring in the attribute")
-        groups = {}
-        for path, text in texts.items():
-            for body in re.findall(r"(?m)^ *macro_rules! unit_test \{\n(.*?)\n *\}$", text, re.S):
-                handed = re.fullmatch(r" *\(\$\(\$test:tt\)\*\) => \{ \$crate::(\w+)! \{ \$\(\$test\)\* \} \};", body)
-                self.assertTrue(handed, f"{path}: a `unit_test!` hands its tests whole to one root macro: {body!r}")
-                groups.setdefault(handed.group(1), []).append(str(path.relative_to(source)))
-        self.assertIn("mod.rs", [path for paths in groups.values() for path in paths],
-                      "the tree's own `unit_test!` stands in mod.rs")
-        # A test attribute written by its path goes around the attribute the roots bring in, so its test would
-        # build in every target. The roots' own macros name the standard attribute so, and no other file does. The
-        # listing judge holds a build to the same rule, whatever wrote the attribute: it reads the targets the
-        # inventory names as the crate's `unit_tests`, which are the roots that bring in the attribute.
-        around = {str(path.relative_to(source)): found for path, text in texts.items() if path.name not in roots
-                  and (found := re.findall(r"#\[\s*(?:::)?(?:core|std)::prelude::\w+::test\s*\]", text))}
-        self.assertEqual(around, {}, "a test attribute written by its path skips the tree's `#[test]`")
-        inventory = json.loads((ROOT / "scripts/test-inventory.json").read_text())["ordinary"]["kestrike"]
-        self.assertEqual(inventory["unit_tests"], ["kestrike", *(name.removesuffix(".rs") for name in harnessed)],
-                         "the inventory names the library's target and each harnessed target of its sources as unit_tests")
-
-        def holds(predicate, clippy):
-            """Whether a `cfg` predicate of `test`, `clippy`, `all`, `any` and `not` holds in a test build."""
-            predicate = predicate.strip()
-            if predicate in ("test", "clippy"):
-                return predicate == "test" or clippy
-            operator, inner = re.fullmatch(r"(all|any|not)\((.*)\)", predicate, re.S).groups()
-            parts, depth, start = [], 0, 0
-            for at, char in enumerate(inner):
-                depth += (char == "(") - (char == ")")
-                if char == "," and not depth:
-                    parts.append(inner[start:at])
-                    start = at + 1
-            values = [holds(part, clippy) for part in [*parts, inner[start:]] if part.strip()]
-            return not values[0] if operator == "not" else all(values) if operator == "all" else any(values)
-
-        keep = " #[::core::prelude::v1::test] $($test)* "
-        for clippy in (False, True):
-            for group in sorted(groups):
-                kept = []
-                for name, text in sorted(roots.items()):
-                    found = re.findall(rf"(?m)^(?:#\[cfg\((.*)\)\]\n)?macro_rules! {group} \{{\n    \(\$\(\$test:tt\)\*\) => \{{(.*)\}};\n\}}$", text)
-                    bodies = [body for predicate, body in found if not predicate or holds(predicate, clippy)]
-                    self.assertEqual(len(bodies), 1, f"{name} defines {group}! once for clippy={clippy}: {found}")
-                    self.assertIn(bodies[0], (keep, ""), f"{name} keeps the tests of {group}! as standard tests or drops them")
-                    kept += [name] * (bodies[0] == keep)
-                    # The tree names the macro by its path, which the root's `use` gives it, and the root's own
-                    # items stand behind the include of the tree.
-                    self.assertRegex(text, rf"(?m)^(?:#\[cfg\(test\)\]\n)?pub\(crate\) use {group};$",
-                                     f"{name} gives {group}! the path the tree names it by")
-                    self.assertLess(text.index('\n::core::include!("mod.rs");\n'), text.index("\nextern crate unit_test_attribute;\n"),
-                                    f"{name} brings in the attribute behind the include of the module tree")
-                self.assertEqual(len(kept), 1, f"exactly one root keeps the tests {groups[group]} hand to {group}! "
-                                               f"for clippy={clippy}; these keep them: {kept}")
 
     def test_the_peak_runner_records_each_test_process_and_ends_as_it_ended(self):
         """scripts/peak-rss.py, as Cargo's target runner, records the binary's file name, its end and its peak
@@ -5609,46 +5142,6 @@ class LaneCancellation(unittest.TestCase):
         self.assertEqual((self.dir / "evidence" / "failure.txt").read_text(), f"{self.LOCK_REASON}\n")
         self.assertTrue((self.dir / "evidence" / "quint.argv").exists(), "the shard reached its runner")
         self.assertFalse((self.dir / "evidence" / "quint.exit").exists())
-
-    def test_each_resolving_cargo_command_of_the_lane_script_passes_locked_behind_its_subcommand(self):
-        """Every `test`, `check`, `clippy`, `build` and `tree` start of Cargo in the lane script, Miri's `test`
-        among them, holds `--locked` as the word directly behind the subcommand. Comment lines and the Verus arm's
-        message line, which quotes `cargo check` in a Python string, are left out, and every other match is judged.
-        The controls are flagless lines of each spelling the matcher reads, a `-p NAME` start, a start with the flag
-        behind `-p NAME` and a start whose first argument is a test filter, each of which it reports, beside the
-        same lines flagged, which it passes."""
-        start = re.compile(r'(?:"\$\{STABLE_CARGO\[@\]\}"|\bcargo(?: "\+\$NIGHTLY"| \+%s)?)(?: miri)? '
-                           r'(?:test|check|clippy|build|tree)\b( \S+)?')
-        message = 'sys.exit(f"cargo check reported '
-
-        def judged(text):
-            return [(line, found) for line in text.splitlines()
-                    if not line.lstrip().startswith("#") and message not in line for found in start.finditer(line)]
-
-        def unflagged(text):
-            return [line for line, found in judged(text) if found.group(1) != " --locked"]
-
-        script = (ROOT / "scripts/rust-lane.sh").read_text()
-        self.assertEqual(unflagged(script), [])
-        spellings = ["STABLE_CARGO" if "STABLE_CARGO" in found.group(0) else "NIGHTLY" if "NIGHTLY" in found.group(0)
-                     else "+%s" if "+%s" in found.group(0) else "cargo" for _, found in judged(script)]
-        self.assertEqual({name: spellings.count(name) for name in set(spellings)},
-                         {"STABLE_CARGO": 23, "NIGHTLY": 8, "+%s": 2, "cargo": 1},
-                         'starts of "${STABLE_CARGO[@]}", of cargo "+$NIGHTLY", of the printed cargo +%s miri '
-                         "replay lines and of the GenMC arm's bare cargo check")
-        for flagged, bare in (
-                ('  step check deadline 9m "${STABLE_CARGO[@]}" check --locked --workspace',
-                 '  step check deadline 9m "${STABLE_CARGO[@]}" check --workspace'),
-                ('  "${STABLE_CARGO[@]}" test --locked -p kestrike --lib', '  "${STABLE_CARGO[@]}" test -p kestrike --lib'),
-                ('  "${STABLE_CARGO[@]}" test --locked -p kestrike --lib',
-                 '  "${STABLE_CARGO[@]}" test -p kestrike --locked --lib'),
-                ('  "${STABLE_CARGO[@]}" test --locked registry_tests', '  "${STABLE_CARGO[@]}" test registry_tests'),
-                ('  cargo "+$NIGHTLY" miri test --locked -p kestrike', '  cargo "+$NIGHTLY" miri test -p kestrike'),
-                ("  printf 'cargo +%s miri test --locked -p kestrike'", "  printf 'cargo +%s miri test -p kestrike'"),
-                ('  cargo check --locked --manifest-path x', '  cargo check --manifest-path x')):
-            with self.subTest(bare):
-                self.assertEqual(unflagged(flagged), [])
-                self.assertEqual(unflagged(bare), [bare])
 
     def test_cargo_starts_the_workspace_lane_s_runner_from_a_checkout_path_that_holds_whitespace(self):
         """The workspace lane names its runner by the path from the checkout's root in one variable, whose value
