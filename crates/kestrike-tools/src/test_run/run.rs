@@ -112,8 +112,8 @@ impl<'a> Run<'a> {
         )
     }
 
-    /// `reproducing` records the four values of `reproduction` as given; the caller refuses attempts below
-    /// 1 and a watchdog that is no positive finite number before [`Run::open`]. A release run's `environ`
+    /// `reproducing` records the four values of `reproduction` as given. A release
+    /// run's `environ`
     /// must supply [`LIBRARY_TEST_UNITS`] as the first value of `CARGO_PROFILE_RELEASE_CODEGEN_UNITS`;
     /// [`Run::open`] checks that value.
     pub fn reproducing(

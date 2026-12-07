@@ -259,7 +259,10 @@ fn a_release_run_opens_only_over_the_lanes_unit_count() {
     };
     let plain: Environ = vec![path.clone()];
     let ambient: Environ = vec![path, (OsString::from(UNITS), OsString::from("1"))];
+    let mut repeated = ambient.clone();
+    repeated.push((OsString::from(UNITS), OsString::from("16")));
     assert_eq!(opened(&plain, "plain"), (refused("no value"), false));
     assert_eq!(opened(&ambient, "ambient"), (refused("'1'"), false));
+    assert_eq!(opened(&repeated, "repeated"), (refused("'1'"), false));
     assert_eq!(opened(&release_units(&ambient), "given"), (Ok(()), true));
 }

@@ -392,6 +392,23 @@ fn replayed(row: &Object, state: &State) {
             let last = index + 1 == runs.len() && at + 1 == done.len();
             let Some(recorded_outcome) = recorded_step.get("outcome") else {
                 assert!(closed.is_some(), "{name}: a step records its outcome");
+                if at + 1 == done.len() {
+                    let Err(Stop::Refused {
+                        code: refused,
+                        reason,
+                    }) = &outcome
+                    else {
+                        panic!("{name}: the last step refuses, not {outcome:?}");
+                    };
+                    let ending = object(recorded_run.get("finish"));
+                    let result = kestrike_tools::red_green::runner::RESULTS[*refused as usize];
+                    assert_eq!(*refused, code(ending.get("code")), "{name}");
+                    assert_eq!(
+                        format!("{result}: {reason}"),
+                        state.marked(&string(ending.get("message"))),
+                        "{name}: the refusal is the ending's message"
+                    );
+                }
                 continue;
             };
             let recorded_outcome = match library {
