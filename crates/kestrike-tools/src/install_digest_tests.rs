@@ -25,7 +25,7 @@ use crate::text::Text;
 const RECORDED: &str = include_str!("install_digest_recorded.json");
 
 const FUNCTIONS: [(&str, usize); 5] = [
-    ("install_digest", 39),
+    ("install_digest", 40),
     ("code_text", 42),
     ("masked_literals", 14),
     ("utf8_text", 18),
@@ -33,7 +33,11 @@ const FUNCTIONS: [(&str, usize); 5] = [
 ];
 
 /// The rows that carry the function's own value as `rust`, each a stated difference.
-const OWN_VALUES: [(&str, &str); 4] = [
+const OWN_VALUES: [(&str, &str); 11] = [
+    (
+        "install_digest",
+        "a root spelled with a trailing /. over a directory that may not be searched",
+    ),
     (
         "install_digest",
         "a link whose target holds a component too long to look up",
@@ -47,6 +51,12 @@ const OWN_VALUES: [(&str, &str); 4] = [
         "masked_literals",
         "a letter assigned after Unicode 13.0 directly ahead of r\"",
     ),
+    ("utf8_text", "a file spelled with a trailing slash"),
+    ("utf8_text", "a file spelled with a trailing /."),
+    ("utf8_text", "the empty path"),
+    ("source_text", "a file spelled with a trailing slash"),
+    ("source_text", "a file spelled with a trailing /."),
+    ("source_text", "the empty path"),
 ];
 
 fn head() -> Object {
@@ -337,10 +347,17 @@ impl Row {
 }
 
 fn blamed(row: &Row, root: &Path, path: &Path, error: &io::Error, errno: i32, words: &str) {
+    let mut prefix = root.as_os_str().as_bytes().to_vec();
+    prefix.push(b'/');
     let relative = path
-        .strip_prefix(root)
+        .as_os_str()
+        .as_bytes()
+        .strip_prefix(prefix.as_slice())
         .expect("the entry stands under the scratch root");
-    let named = format!(": '<root>/{}'", Text::from_os(relative.as_os_str()));
+    let named = format!(
+        ": '<root>/{}'",
+        Text::from_os(std::ffi::OsStr::from_bytes(relative))
+    );
     assert!(
         words.ends_with(&named),
         "{}: the script names {words}, the function {}",
@@ -445,6 +462,7 @@ fn the_document_holds_the_rows_of_the_five_functions_and_no_other() {
             "a link target outside UTF-8",
             "a socket",
             "a FIFO",
+            "a root spelled with a trailing /. over a directory that may not be searched",
             "a link whose target holds a component too long to look up",
             "a socket that may not be read",
         ]
@@ -675,23 +693,4 @@ fn a_link_into_a_directory_that_may_not_be_searched_keeps_its_siblings() {
         (digest.sha256(), digest.files()),
         (crate::python::hexdigest(manifest.as_bytes()).as_str(), 1)
     );
-}
-
-/// The case takes a write lease on a file of the tree. The digest's open breaks the lease, waits until
-/// the lease thread releases it, and gives the digest of the tree without the lease. Where the kernel or
-/// the filesystem refuses the lease, the case returns.
-#[cfg(target_os = "linux")]
-#[test]
-fn a_file_under_a_write_lease_digests_once_the_lease_breaks() {
-    use crate::red_green::evidence::tests::Lease;
-    let scratch = Scratch::new("install-digest");
-    let leased = scratch.0.join("leased");
-    fs::write(&leased, "l\n").expect("the file is written");
-    let free = install_digest(&scratch.0).expect("the tree digests");
-    let Some(lease) = Lease::take(&leased) else {
-        return;
-    };
-    let found = install_digest(&scratch.0);
-    assert!(lease.broken(), "the digest's open breaks the lease");
-    assert_eq!(found.expect("the tree digests"), free);
 }

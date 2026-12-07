@@ -11,10 +11,8 @@
 //! [`source_decoded`] decode bytes already read, and the two `source` functions read each `\r\n` as
 //! `\n`.
 
-use std::ffi::OsStr;
 use std::fmt;
 use std::fs;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::str::Utf8Error;
 use std::sync::LazyLock;
@@ -23,7 +21,6 @@ use regex::Regex;
 
 use crate::classes::{SPACE, WORD, compiled, is_digit, is_word};
 use crate::ownership::PathError;
-use crate::paths::pure_bytes;
 use crate::text::Text;
 
 pub static IGNORE: LazyLock<Regex> = LazyLock::new(|| {
@@ -310,19 +307,15 @@ fn crlf_as_lf(text: String) -> String {
 }
 
 /// `utf8_text` reads the file at `path` whole, following links, and decodes its bytes with
-/// [`utf8_decoded`]. The open names `path` with its empty and `.` components dropped and its `..`
-/// kept, so `a.rs/` reads the file `a.rs` and the empty path names the working directory as `.`.
-/// [`Unreadable::Io`] names the path the open named, and [`Unreadable::NotUtf8`] names `path` as the
-/// caller spelled it. The read of a FIFO waits for a writer.
+/// [`utf8_decoded`]. The open and both refusals name `path` as the caller spelled it, so `a.rs/` names
+/// no file and the empty path fails with `ENOENT`. The read of a FIFO waits for a writer.
 ///
 /// # Errors
 ///
 /// `utf8_text` returns [`Unreadable::Io`] for a failed open or read and [`Unreadable::NotUtf8`] for
 /// invalid UTF-8.
 pub fn utf8_text(path: &Path) -> Result<String, Unreadable> {
-    let opened = PathBuf::from(OsStr::from_bytes(&pure_bytes(path.as_os_str().as_bytes())));
-    let bytes =
-        fs::read(&opened).map_err(|error| Unreadable::Io(PathError::new(&opened, error)))?;
+    let bytes = fs::read(path).map_err(|error| Unreadable::Io(PathError::new(path, error)))?;
     utf8_decoded(path, bytes).map_err(Unreadable::NotUtf8)
 }
 

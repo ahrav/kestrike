@@ -284,7 +284,6 @@ fn reads_as_the_script_reads(
     read: fn(&Path) -> Result<std::string::String, Unreadable>,
     decode: fn(&Path, Vec<u8>) -> Result<std::string::String, crate::rust_text::NotUtf8>,
 ) {
-    use std::os::unix::ffi::OsStrExt;
     let rows = rows(function);
     for row in rows.iter().filter(|row| !row.skipped_as_root()) {
         let tree = row.build();
@@ -294,10 +293,7 @@ fn reads_as_the_script_reads(
         } else {
             tree.root().join(spelled)
         };
-        let opened = Path::new(std::ffi::OsStr::from_bytes(&crate::paths::pure_bytes(
-            path.as_os_str().as_bytes(),
-        )))
-        .to_path_buf();
+        let opened = path.clone();
         let root = Text::from_os(tree.root().as_os_str()).to_string();
         let shown = |words: std::string::String| words.replace(&root, "<root>");
         let found = read(&path);
@@ -309,7 +305,7 @@ fn reads_as_the_script_reads(
             assert_eq!(refusal.path(), named, "{}", row.name());
         }
         let displayed = found.as_ref().err().map(ToString::to_string);
-        match (row.script(), found) {
+        match (row.expected(), found) {
             (Recorded::Text(value), Ok(text)) => {
                 assert_eq!(text, value, "{}", row.name());
                 let bytes = std::fs::read(&opened).expect("the file reads");

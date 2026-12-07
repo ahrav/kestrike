@@ -8,7 +8,6 @@
 //! manifest and its digest. [`walk`] trusts the root its caller names, and a digest describes the tree
 //! only while no other process changes it during the call.
 
-use std::ffi::OsStr;
 use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read};
@@ -22,7 +21,6 @@ use sha2::{Digest, Sha256};
 
 use crate::genmc::sources::walk;
 use crate::ownership::PathError;
-use crate::paths::pure_bytes;
 use crate::python;
 use crate::text::Text;
 
@@ -100,10 +98,11 @@ fn utf8(path: &Path, part: &Path) -> Result<(), DigestError> {
 
 /// `hashed_file` returns `ENXIO` for an entry whose `lstat` named a FIFO, a socket or a device, ahead of
 /// any open. It opens a regular file with `O_NOFOLLOW`, `O_NONBLOCK` and `O_NOCTTY`. Where that open
-/// fails with `EWOULDBLOCK`, as under another process's write lease, the second open drops
-/// `O_NONBLOCK` and waits until the lease breaks. `fstat` of the opened descriptor decides: another
-/// kind of file gives `ENXIO`; for a regular file, `hashed_file` returns whether any execute bit is set
-/// and the hex SHA-256 digest of the bytes read from that descriptor.
+/// fails with `EWOULDBLOCK`, as under another process's write lease, and the entry's `lstat` still
+/// names a regular file, the second open drops `O_NONBLOCK` and waits until the lease breaks; where
+/// `lstat` names another kind, the entry gives `ENXIO` unopened. `fstat` of the opened descriptor
+/// decides: another kind of file gives `ENXIO`; for a regular file, `hashed_file` returns whether any
+/// execute bit is set and the hex SHA-256 digest of the bytes read from that descriptor.
 fn hashed_file(path: &Path, regular: bool, block: &mut [u8]) -> io::Result<(bool, String)> {
     let special = || io::Error::from_raw_os_error(libc::ENXIO);
     if !regular {
@@ -116,7 +115,13 @@ fn hashed_file(path: &Path, regular: bool, block: &mut [u8]) -> io::Result<(bool
             .open(path)
     };
     let mut file = match open(libc::O_NONBLOCK) {
-        Err(error) if error.raw_os_error() == Some(libc::EWOULDBLOCK) => open(0)?,
+        Err(error) if error.raw_os_error() == Some(libc::EWOULDBLOCK) => {
+            match fs::symlink_metadata(path) {
+                Ok(status) if status.file_type().is_file() => open(0)?,
+                Ok(_) => return Err(special()),
+                Err(_) => return Err(error),
+            }
+        }
         opened => opened?,
     };
     let status = file.metadata()?;
@@ -204,8 +209,8 @@ fn decoded(path: &Path) -> Vec<Text> {
 }
 
 /// `install_digest` sorts the entries [`walk`] lists under `root`, reads each link's target and each
-/// file's hash, and digests the manifest. `pure_bytes` drops the empty and `.` components of `root`
-/// and keeps its `..`, so the empty path names the working directory. A `root` that is no directory
+/// file's hash, and digests the manifest. The empty path names the working directory, as Python's
+/// `Path("")` does; every other spelling of `root` is walked as given. A `root` that is no directory
 /// gives the digest of the empty text and the count 0.
 ///
 /// # Errors
@@ -216,8 +221,12 @@ fn decoded(path: &Path) -> Vec<Text> {
 /// the first hashing error in sorted file order. If hashing succeeds, it returns
 /// [`DigestError::NameNotUtf8`] for the first line outside UTF-8.
 pub fn install_digest(root: &Path) -> Result<InstallDigest, DigestError> {
-    let root = PathBuf::from(OsStr::from_bytes(&pure_bytes(root.as_os_str().as_bytes())));
-    let mut paths = walk(&root).map_err(|error| walked(&root, error))?;
+    let root = if root.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        root
+    };
+    let mut paths = walk(root).map_err(|error| walked(root, error))?;
     // UTF-8 bytes order as their code points, so `Path`'s order of components is the decoded order.
     if paths
         .iter()
@@ -250,7 +259,7 @@ pub fn install_digest(root: &Path) -> Result<InstallDigest, DigestError> {
     let mut manifest = Sha256::new();
     for (path, listed) in &entries {
         let relative = path
-            .strip_prefix(&root)
+            .strip_prefix(root)
             .expect("walk joins each name to the path of its directory, which starts at root");
         match listed {
             Listed::Link(target) => {
