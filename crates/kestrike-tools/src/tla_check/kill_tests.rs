@@ -250,7 +250,11 @@ fn a_refused_instance_skips_the_replacement_allocation() {
         assert_eq!(small.is_none(), refuses);
         assert_eq!(big.is_none(), refuses);
         if refuses {
-            assert_eq!(short, long);
+            // The test threads share the string pattern's cache pool, and a thread that finds its
+            // stack taken creates a cache of its own, which its count of requested bytes includes;
+            // that cache is smaller than the long replacement, so a copy of the replacement passes
+            // the bound and a new cache stays under it.
+            assert!(short.abs_diff(long) < large.len());
         } else {
             assert!(long > short);
         }
