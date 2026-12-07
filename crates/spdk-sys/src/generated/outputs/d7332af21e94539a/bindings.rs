@@ -10,7 +10,7 @@
 // Headers: native/bindings.h (spdk/env.h spdk/nvme.h spdk/nvme_spec.h rte_eal.h rte_errno.h
 // rte_lcore.h rte_memory.h rte_vfio.h rte_bus.h rte_ethdev.h rte_mbuf.h rte_mempool.h rte_ether.h
 // rte_ip4.h rte_udp.h rte_timer.h rte_version.h) and native/shim.h.
-// Generator digest: 7005bb193d24f124bbc3428e2180893f9aaaea212315a583b12020180f995fb1
+// Generator digest: a52899c639bafc9ea650071cc17e25bb001a6d7a7d638c7866fd3c47e1a6b61c
 // bindgen 0.73.2, clang version 15.0.7 (AWS 15.0.7-3.amzn2023.0.4), rustfmt 1.10.0-stable (b940084d7e 2026-09-28).
 
 pub type __off_t = ::core::ffi::c_long;

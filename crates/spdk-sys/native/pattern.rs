@@ -167,6 +167,17 @@ pub fn read_text(
     Ok(text.replace("\r\n", "\n").replace('\r', "\n"))
 }
 
+/// Creates or truncates `path`, writes `bytes`, then calls `sync_all` if the file is regular and
+/// returns its error as the write's; the file closes afterward on drop.
+pub fn written(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut file = std::fs::File::create(path)?;
+    std::io::Write::write_all(&mut file, bytes)?;
+    if file.metadata()?.is_file() {
+        file.sync_all()?;
+    }
+    Ok(())
+}
+
 /// Keeps valid UTF-8 and formats each invalid byte as `\udcXX` in lowercase hex, the form Python
 /// under a UTF-8 locale gives such a byte of an argument on its standard error.
 pub fn shown(arg: &std::ffi::OsStr) -> std::string::String {

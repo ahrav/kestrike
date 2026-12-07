@@ -25,6 +25,8 @@ layout-c-table-unwritable/in/bindings 3425407ed1266cd47e7fb4f524a23de81c98c833
 layout-crlf/in/bindings 8fe5000f6e22457a2b9b312b023f0bdaa8b3e68e
 layout-cycle-unreached/in/bindings 3b909e7289aef3548b07f6e82180a513dd92f6be
 layout-cycle/in/bindings 657a3a9731997f299002da71aa81125765054b14
+layout-depth-at/in/bindings 713906e07e17539e356d801c46ec65307a0af9d4
+layout-depth-below/in/bindings cf36daec9cdc3421202b21828f247b9f8f26cbce
 layout-extra-argument/in/bindings 3425407ed1266cd47e7fb4f524a23de81c98c833
 layout-not-utf8/in/bindings a56cb31216fb068776be826525e7375823b7a094
 layout-over-limit/in/bindings 3425407ed1266cd47e7fb4f524a23de81c98c833
@@ -73,3 +75,4 @@ preprocessor-white-space/in/all.h 9ed27cb57c5e918fcae3e59e6700e7c3117f16b3
 too-few-arguments/in/all.h 61ebac9ccff9a36bc02f1a5ff1902d235aa6a645
 word-non-ascii-pragma/in/all.h b48380b36b7bd88cb3bea1f2c7c60eac31d741a0
 In a traceback the directory of the interpreter's library reads <python library>.
+The rows layout-depth-below and layout-depth-at hold chains of 994 and 995 nested anonymous members: under Python 3.9.25 at its default recursion limit of 1000 the script reads 994 and ends in a RecursionError at 995, the depth the layout program refuses.

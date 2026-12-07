@@ -19,6 +19,11 @@ use std::vec::Vec;
 
 include!("pattern.rs");
 
+/// The count of nested `__bindgen_anon` members at which `fields` refuses a chain: the first
+/// depth at which a recursive reading of the chain under Python 3.9's default recursion limit
+/// of 1,000 frames ends in a `RecursionError`.
+const DEPTH: usize = 995;
+
 /// The field names bindgen writes with a trailing `_`, which C spells without it.
 const RUST_KEYWORDS: [&str; 14] = [
     "type", "match", "ref", "mod", "fn", "use", "impl", "loop", "move", "box", "where", "priv",
@@ -132,9 +137,7 @@ fn tables(args: &[OsString], limit: u64) -> Result<(), String> {
         }
     }
     rust.push_str("];\n");
-    let write = |path: &OsString, text: &str| {
-        File::create(path).and_then(|mut file| file.write_all(text.as_bytes()))
-    };
+    let write = |path: &OsString, text: &str| written(path.as_ref(), text.as_bytes());
     write(c_out, &c)
         .and_then(|()| write(rust_out, &rust))
         .map_err(|error| format!("cannot write the layout tables: {error}"))
@@ -209,6 +212,10 @@ fn fields<'a>(
                     return Err(format!(
                         "the member {rust_field} of {name} leads back to {inner}"
                     ));
+                }
+                if path.len() >= DEPTH {
+                    let name = bodies[start].name;
+                    return Err(format!("the anonymous members of {name} nest {DEPTH} deep"));
                 }
                 path.push((inner, format!("{rust_field}."), 0));
             }

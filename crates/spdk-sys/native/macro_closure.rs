@@ -148,8 +148,7 @@ fn closure(args: &[OsString], limit: u64) -> Result<(), String> {
              all definitions: {only_full}"
         ));
     }
-    File::create(output)
-        .and_then(|mut file| file.write_all(kept_lines.join("\n").as_bytes()))
+    written(output.as_ref(), kept_lines.join("\n").as_bytes())
         .map_err(|error| format!("cannot write {}: {error}", shown(output)))
 }
 
