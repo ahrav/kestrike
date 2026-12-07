@@ -4,7 +4,7 @@ use toml::de::DeTable;
 
 use super::{Roots, manifest_roots};
 use crate::json::Value;
-use crate::measurement_frame::replay::recorded;
+use crate::measurement_frame::replay::{manifest, recorded};
 
 const DIFFERENCES: [&str; 18] = [
     "toml11_escape_x_bin",
@@ -41,56 +41,37 @@ fn texts(value: &Value) -> Vec<String> {
 }
 
 fn row(name: &str) -> (String, Option<Roots>) {
-    let Value::Array(rows) = recorded("manifest_roots") else {
-        panic!("the recorded manifests are an array");
-    };
-    for row in rows {
-        let Value::Array(row) = row else {
-            panic!("a recorded manifest is an array");
-        };
-        let [
-            Value::String(given),
-            Value::String(text),
-            Value::Object(roots),
-        ] = &row[..]
-        else {
-            panic!("a recorded manifest is a name, a text and its roots");
-        };
-        if *given != name {
-            continue;
-        }
-        let text = text
-            .to_str()
-            .expect("a recorded manifest is UTF-8")
-            .to_owned();
-        if let Some(raised) = roots.get("raises") {
-            assert!(
-                matches!(raised, Value::String(class) if *class == "RecursionError")
-                    && roots.len() == 1,
-                "{name} records one raise of RecursionError, not {roots:?}"
-            );
-            return (text, None);
-        }
-        let flag = |key: &str| match roots.get(key) {
-            Some(Value::Bool(flag)) => *flag,
-            other => panic!("{key} is a boolean, not {other:?}"),
-        };
-        let inferred = match roots.get("inferred") {
-            Some(Value::Array(places)) => places.iter().map(texts).collect(),
-            other => panic!("inferred is an array, not {other:?}"),
-        };
-        let named = texts(roots.get("named").expect("the roots hold named"));
-        return (
-            text,
-            Some(Roots {
-                library: flag("library"),
-                autobins: flag("autobins"),
-                named: named.into_iter().collect(),
-                inferred,
-            }),
+    let (text, roots) = manifest(name);
+    let text = text
+        .to_str()
+        .expect("a recorded manifest is UTF-8")
+        .to_owned();
+    if let Some(raised) = roots.get("raises") {
+        assert!(
+            matches!(raised, Value::String(class) if *class == "RecursionError")
+                && roots.len() == 1,
+            "{name} records one raise of RecursionError, not {roots:?}"
         );
+        return (text, None);
     }
-    panic!("the recorded manifests hold {name}");
+    let flag = |key: &str| match roots.get(key) {
+        Some(Value::Bool(flag)) => *flag,
+        other => panic!("{key} is a boolean, not {other:?}"),
+    };
+    let inferred = match roots.get("inferred") {
+        Some(Value::Array(places)) => places.iter().map(texts).collect(),
+        other => panic!("inferred is an array, not {other:?}"),
+    };
+    let named = texts(roots.get("named").expect("the roots hold named"));
+    (
+        text,
+        Some(Roots {
+            library: flag("library"),
+            autobins: flag("autobins"),
+            named: named.into_iter().collect(),
+            inferred,
+        }),
+    )
 }
 
 fn agreed(name: &str) -> Roots {
@@ -302,8 +283,6 @@ fn a_text_that_starts_with_u_feff_gives_no_root_though_the_reader_takes_it() {
         .strip_prefix('\u{feff}')
         .expect("the text starts with U+FEFF");
     assert_eq!(bare, row("lib_path_integer").0);
-    let bare = manifest_roots(bare).expect("the reader thread starts");
-    assert_eq!(bare, agreed("lib_path_integer"));
     assert_eq!(agreed("bom_inside"), agreed("lib_path_integer"));
 }
 
@@ -485,6 +464,34 @@ fn signed_and_radix_integers_pass_and_a_prefix_without_digits_anywhere_gives_no_
 }
 
 #[test]
+fn a_prefix_without_digits_between_valid_integers_of_a_table_or_an_array_gives_no_root() {
+    for (malformed, valid, integers) in [
+        (
+            "integer_between_valid_keys_of_table",
+            "integer_between_valid_keys_of_table_valid",
+            "[x]\na = 1\nb = 0x\nc = 2\n",
+        ),
+        (
+            "integer_between_valid_items_of_array",
+            "integer_between_valid_items_of_array_valid",
+            "x = [1, [2, 0x, 3]]\n",
+        ),
+    ] {
+        let text = row(malformed).0;
+        assert_eq!(text.matches(integers).count(), 1, "{text}");
+        assert_eq!(row(valid).0, text.replacen("0x", "0x1", 1), "{valid}");
+        assert!(DeTable::parse(&text).is_ok(), "{malformed}");
+        assert_eq!(agreed(malformed), Roots::none(), "{malformed}");
+        let roots = agreed(valid);
+        assert!(roots.library() && roots.autobins(), "{valid}");
+        assert!(
+            roots.named().is_empty() && roots.inferred().is_empty(),
+            "{valid}"
+        );
+    }
+}
+
+#[test]
 fn an_escape_of_toml_1_1_decodes_to_its_character() {
     for (name, path) in [
         ("toml11_escape_x_bin", "src/x.rs"),
@@ -564,4 +571,13 @@ fn a_thread_that_does_not_start_is_a_fault_that_names_it() {
         super::on_stack(1 << 20, "the case's thread", || 7).ok(),
         Some(7)
     );
+}
+
+#[test]
+fn a_panic_on_the_started_thread_resumes_on_its_caller() {
+    let caught = std::panic::catch_unwind(|| {
+        super::on_stack(1 << 20, "the case's thread", || std::panic::panic_any(7_u8))
+    });
+    let payload = caught.expect_err("the panic reaches the caller");
+    assert_eq!(payload.downcast_ref::<u8>(), Some(&7));
 }

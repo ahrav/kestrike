@@ -1,6 +1,6 @@
 //! This module reads input files for the GenMC judge and provides access to JSON values.
 
-use std::borrow::Cow;
+use std::borrow::{Borrow, Cow};
 use std::fs::File;
 use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
@@ -10,7 +10,7 @@ use super::refusal::Error;
 use crate::genmc::read_text;
 use crate::json::{self, Text, Value};
 use crate::ownership::{Opened, PathError, open_regular};
-use crate::python::same;
+use crate::python::{Unordered, repr, same};
 use crate::text::newlines;
 
 /// `read_error` maps invalid UTF-8 to [`Error::Value`] and other read failures to [`Error::Os`].
@@ -130,13 +130,14 @@ pub(crate) fn listed<'v>(value: &'v Value, what: &str) -> Result<Cow<'v, [Value]
 ///
 /// # Errors
 ///
-/// [`Error::Type`] for a number, a boolean or null as the container, an array or an object as the needle
-/// of an object, and a needle other than a text in a text.
+/// [`Error::Type`] `{container_what} are not iterable` for a number, a boolean or null as the
+/// container, `{needle_what} is unhashable` for an array or an object as the needle of an object, and
+/// `'in <string>' requires string as left operand` for a non-string needle in a string.
 pub(crate) fn contains(
     container: &Value,
+    container_what: &str,
     needle: &Value,
     needle_what: &str,
-    container_what: &str,
 ) -> Result<bool, Error> {
     match (container, needle) {
         (Value::Array(items), _) => Ok(items.iter().any(|item| same(item, needle))),
@@ -145,11 +146,7 @@ pub(crate) fn contains(
         }
         (Value::Object(object), Value::String(key)) => Ok(object.get_text(key).is_some()),
         (Value::Object(_), _) => Ok(false),
-        (Value::String(text), Value::String(part)) => {
-            let (text, part): (Vec<u32>, Vec<u32>) =
-                (text.code_points().collect(), part.code_points().collect());
-            Ok(part.is_empty() || text.windows(part.len()).any(|window| window == part))
-        }
+        (Value::String(text), Value::String(part)) => Ok(text.contains(part)),
         (Value::String(_), _) => Err(Error::Type(
             "'in <string>' requires string as left operand".into(),
         )),
@@ -168,6 +165,14 @@ pub(crate) fn texts(value: &Value, what: &str) -> Result<Vec<Text>, Error> {
         .iter()
         .map(|item| text(item, what).cloned())
         .collect()
+}
+
+pub(crate) fn unordered<T: Borrow<Value>>(what: &str, pair: &Unordered<T>) -> Error {
+    Error::Type(format!(
+        "{what} cannot be sorted: {} and {} have no order",
+        repr(pair.later.borrow()),
+        repr(pair.earlier.borrow())
+    ))
 }
 
 pub(crate) fn lines(text: &str) -> Vec<String> {

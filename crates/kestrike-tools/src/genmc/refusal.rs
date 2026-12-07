@@ -8,7 +8,7 @@ use std::path::Path;
 use regex::{Captures, Regex};
 
 pub(crate) use super::input::{
-    contains, lines, listed, open_file, openable, replaced, strict, strings, text, texts,
+    contains, lines, listed, open_file, openable, replaced, strict, strings, text, texts, unordered,
 };
 pub use super::input::{
     lookup, member, parse_json, read_error, read_replaced, read_strict, string,
