@@ -14,7 +14,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -22,7 +21,7 @@ use kestrike_tools::classes::{self, Class, NONSPACE, SPACE};
 use kestrike_tools::genmc;
 use kestrike_tools::json::{self, Value};
 use kestrike_tools::python;
-use kestrike_tools::text::{is_space, newlines, strip_str, words};
+use kestrike_tools::text::{Text, is_space, strip_str, words};
 use regex::{Captures, Regex};
 
 use crate::pre_push_checks::push::top;
@@ -87,6 +86,10 @@ fn find_all<'h>(pattern: &str, text: &'h str) -> Vec<&'h str> {
 }
 
 fn int(digits: &str) -> i128 {
+    assert!(
+        compiled(r"\A\d+\z").is_match(digits),
+        "{digits:?} is a run of decimal digits of Unicode 13.0"
+    );
     let value = python::decimal(digits).unwrap_or_else(|error| panic!("{error}"));
     value
         .to_string()
@@ -598,15 +601,17 @@ fn sources(directory: &Path) -> Vec<PathBuf> {
                 .is_some_and(|name| name.as_encoded_bytes().ends_with(b".rs"))
         })
         .collect();
-    found.sort();
+    found.sort_by_cached_key(|path| {
+        path.components()
+            .map(|part| Text::from_os(part.as_os_str()))
+            .collect::<Vec<_>>()
+    });
     found
 }
 
 fn read_source(path: &Path) -> String {
-    newlines(
-        fs::read_to_string(path)
-            .unwrap_or_else(|error| panic!("{} reads as UTF-8: {error}", path.display())),
-    )
+    genmc::read_text(path)
+        .unwrap_or_else(|error| panic!("{} reads as UTF-8: {error}", path.display()))
 }
 
 fn file_name(path: &Path) -> OsString {
@@ -626,14 +631,14 @@ fn holds(predicate: &str, clippy: bool) -> bool {
 }
 
 fn nested_holds(predicate: &str, clippy: bool, level: usize) -> bool {
-    assert!(
-        level <= NESTING,
-        "the cfg predicate nests more than {NESTING} levels of all, any and not"
-    );
     let predicate = strip_str(predicate);
     if predicate == "test" || predicate == "clippy" {
         return predicate == "test" || clippy;
     }
+    assert!(
+        level < NESTING,
+        "the cfg predicate nests more than {NESTING} levels of all, any and not"
+    );
     let form = FORM.captures(predicate).unwrap_or_else(|| {
         panic!("the cfg predicate {predicate:?} is test, clippy, all, any or not")
     });
@@ -685,7 +690,10 @@ fn the_patterns_read_digits_and_word_characters_of_unicode_13() {
         unflagged(&start, "\u{e9}cargo check x"),
         Vec::<String>::new()
     );
-    assert_eq!(find_all(&format!("{NAME}+"), "a\u{1c89}b"), ["a", "b"]);
+    assert_eq!(
+        find_all(&format!("{NAME}+"), "a\u{e9}-x\u{1c89}b"),
+        ["a\u{e9}-x", "b"]
+    );
 }
 
 #[test]
@@ -714,6 +722,8 @@ fn the_cfg_predicate_reader_judges_its_forms_and_refuses_the_rest() {
         "feature = \"x\"",
         "not()",
         "any(test, unix)",
+        "all(clippy, unix)",
+        "not(test, unix)",
         "all(test",
         "test,",
     ] {
@@ -723,8 +733,12 @@ fn the_cfg_predicate_reader_judges_its_forms_and_refuses_the_rest() {
         );
     }
     let nested = |levels: usize| format!("{}test{}", "all(".repeat(levels), ")".repeat(levels));
-    assert!(holds(&nested(NESTING), false));
-    let deeper = nested(NESTING + 1);
+    assert!(holds(&nested(490), false));
+    let empty = |levels: usize| format!("{}all(){}", "all(".repeat(levels), ")".repeat(levels));
+    assert!(holds(&empty(489), false));
+    let deepest = empty(490);
+    assert!(std::panic::catch_unwind(|| holds(&deepest, false)).is_err());
+    let deeper = nested(491);
     assert!(std::panic::catch_unwind(|| holds(&deeper, false)).is_err());
 }
 
@@ -934,17 +948,11 @@ fn the_asan_builds_take_the_job_count_their_measurement_was_taken_at() {
     );
     assert_eq!(named, ["build", "build-net", "build-failover"]);
     let measured = document("verification/asan/measurement.json");
-    let Value::Object(members) = &measured else {
-        panic!("verification/asan/measurement.json holds an object: {measured:?}");
-    };
     let count = python::decimal(jobs[0]).unwrap_or_else(|error| panic!("{error}"));
+    let build_jobs = member(&measured, "build_jobs");
     assert!(
-        python::equal(
-            members.get("build_jobs").unwrap_or(&Value::Null),
-            &Value::Integer(count.clone())
-        ),
-        "build_jobs of the measurement is {:?}, the lane's {count}",
-        members.get("build_jobs")
+        python::equal(build_jobs, &Value::Integer(count.clone())),
+        "build_jobs of the measurement is {build_jobs:?}, the lane's {count}"
     );
 }
 
