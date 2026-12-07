@@ -1020,6 +1020,7 @@ const COUNTS: &str = concat!(
     "\n",
     r#"  || { printf '%s does not hold the digest of %s and the count 1\n' "$copy.units" "$copy" >&2; false; }"#,
 );
+const PROBED: &str = r#"test "$counts" = "$digest" || { printf '%s does not hold the bytes of the probed file\n' "$copy" >&2; false; }"#;
 const RESOLVING: &str = "  cargo metadata --format-version 1 > /dev/null";
 const LISTING: &str = concat!(
     "CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \\\n",
@@ -1348,6 +1349,7 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         UNIGNORED,
         counts.0,
         counts.1,
+        PROBED,
         r#"printf '%s  %s\n' "${digest%% *}" "$copy" "${second%% *}" "$kept""#,
         r#"printf '%s\n' "$sums""#,
         printed.0,
@@ -1651,6 +1653,8 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         (SCANNED, "done <<<\"$(compgen -e)\"", key),
         (COUNTED, "", key),
         (format!("{COUNTS}\n").as_str(), "", key),
+        (format!("{PROBED}\n").as_str(), "", key),
+        (PROBED, "test \"$counts\" = \"$digest\" || true", key),
         ("mv -f -T \"$counted\" \"$copy.units\"\n", "", key),
         (format!("\n{PRINTED}\n").as_str(), "\n", key),
     ] {
@@ -3832,6 +3836,29 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         );
     }
 
+    let swapped = concat!(
+        "mv() {\n  command mv \"$@\"\n  case \"${3##*/}\" in pair.*)\n    echo other > \"$copy\"\n",
+        "    printf '%s  codegen-units=1\\n' \"$(sha256sum < \"$copy\" | cut -d ' ' -f 1)\" > \"$copy.units\" ;;\n",
+        "  esac\n}",
+    );
+    for (build, tail) in [("swapped-first", tails[0]), ("swapped-later", tails[1])] {
+        fresh();
+        let (code, output) = published(build, swapped, tail);
+        let row = "the installed copy and its count file replaced behind the last rename";
+        let told = " does not hold the bytes of the probed file\n";
+        assert_eq!(code, Some(1), "{build}, {row}: {output}");
+        assert!(
+            output.contains(told) && quiet(&output),
+            "{build}, {row}: {output}"
+        );
+        let other = format!("{}  codegen-units=1\n", sha256_of(b"other\n"));
+        let held = std::fs::read_to_string(&count_file).unwrap();
+        assert_eq!(
+            (copies(&kind).0.as_deref(), held),
+            (Some("other"), other),
+            "{build}, {row}"
+        );
+    }
     for (build, tail) in [("hung-first", tails[0]), ("hung-later", tails[1])] {
         fresh();
         let (code, output) = published("old", ":", tail);

@@ -105,7 +105,8 @@ The count is recorded beside the executable's digest in a file of its own. Each 
 the measure copy's SHA-256 and `codegen-units=1`, the count `units` verified, into `$kind/measure-<T>-<H>.units`
 beside the measure copy, staged under a fresh name and renamed behind both copies and ahead of the pair file.
 It then takes the SHA-256 of the copy under its final name again, ends with an error where the file's bytes
-are not that one line of that digest and the count 1, and prints the file's line as the last line of its
+are not that one line of that digest and the count 1, or where that digest is not the one it took from the
+staged file it probed, and prints the file's line as the last line of its
 receipt, which the section "Reading a pair" gives. The block of the section
 "Reading a pair" compares the count file, under the reader's lock, with the line of the digest it verified for
 the measure copy it took and the count 1, and prints that line. Whoever starts a measured run copies the line
@@ -433,6 +434,7 @@ trap - EXIT
 trap - HUP INT QUIT TERM USR1 USR2 ALRM VTALRM PROF XCPU XFSZ PIPE
 counts="$(sha256sum < "$copy")" && cmp -s -- "$copy.units" - <<<"${counts%% *}  codegen-units=1" \
   || { printf '%s does not hold the digest of %s and the count 1\n' "$copy.units" "$copy" >&2; false; }
+test "$counts" = "$digest" || { printf '%s does not hold the bytes of the probed file\n' "$copy" >&2; false; }
 printf '%s  %s\n' "${digest%% *}" "$copy" "${second%% *}" "$kept"
 printf '%s\n' "$sums"
 printf 'trees %s\n%s  %s\n%s  %s\n%s  codegen-units=1\n' "${copy##*/measure-}" "${digest%% *}" "${copy##*/}" \
@@ -658,6 +660,7 @@ trap - EXIT
 trap - HUP INT QUIT TERM USR1 USR2 ALRM VTALRM PROF XCPU XFSZ PIPE
 counts="$(sha256sum < "$copy")" && cmp -s -- "$copy.units" - <<<"${counts%% *}  codegen-units=1" \
   || { printf '%s does not hold the digest of %s and the count 1\n' "$copy.units" "$copy" >&2; false; }
+test "$counts" = "$digest" || { printf '%s does not hold the bytes of the probed file\n' "$copy" >&2; false; }
 printf '%s  %s\n' "${digest%% *}" "$copy" "${second%% *}" "$kept"
 printf '%s\n' "$sums"
 printf 'trees %s\n%s  %s\n%s  %s\n%s  codegen-units=1\n' "${copy##*/measure-}" "${digest%% *}" "${copy##*/}" \
