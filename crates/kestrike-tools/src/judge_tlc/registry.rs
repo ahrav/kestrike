@@ -30,6 +30,10 @@ use crate::tla_check::{self, Case};
 /// A read refuses a file larger than 1 GiB.
 pub const READ_BOUND: u64 = 1 << 30;
 
+/// A read refuses JSON nested deeper than 256 levels, a depth a Python reader of the same document
+/// also takes.
+pub const NESTING_BOUND: usize = 256;
+
 /// The registry's path below the top.
 pub const REGISTRY: &str = "verification/tlc/expected.json";
 
@@ -198,7 +202,29 @@ fn read_bounded(top: &Path, below: &Path, bound: u64) -> Result<(Value, String),
             UniqueError::Repeated(_, keys) => format!("the object repeats {}", repeated(&keys)),
         })
     })?;
+    if depth(&value) > NESTING_BOUND {
+        return Err(unreadable(format!(
+            "{}, {NESTING_BOUND} levels",
+            json::DEPTH_REASON
+        )));
+    }
     Ok((value, digest))
+}
+
+/// `depth` counts the levels of arrays and objects in `value`: `[]` is one level, a scalar none.
+fn depth(value: &Value) -> usize {
+    let mut deepest = 0;
+    let mut open = vec![(value, 1)];
+    while let Some((value, level)) = open.pop() {
+        let members: Box<dyn Iterator<Item = &Value>> = match value {
+            Value::Array(items) => Box::new(items.iter()),
+            Value::Object(object) => Box::new(object.iter().map(|(_, member)| member)),
+            _ => continue,
+        };
+        deepest = deepest.max(level);
+        open.extend(members.map(|member| (member, level + 1)));
+    }
+    deepest
 }
 
 /// `repeated` returns the names whose counts in `keys` sum to more than one, sorted by code point, as

@@ -16,8 +16,8 @@ use std::sync::LazyLock;
 use sha1::Sha1;
 
 use super::{
-    Kind, READ_BOUND, REGISTRY, check_entries, digests, entry, model_files, read_bounded, registry,
-    section,
+    Kind, NESTING_BOUND, READ_BOUND, REGISTRY, check_entries, digests, entry, model_files,
+    read_bounded, registry, section,
 };
 use crate::genmc::refusal::{Code, Error};
 use crate::json::{self, Integer, Object, Value};
@@ -438,12 +438,13 @@ fn sentence(result: &Object) -> &str {
     string(get(result, "sentence"))
 }
 
-/// `holds` requires `found` to equal `recorded(row, top)` for an unmarked row and a `bound` row. `words`
-/// requires the recorded class, and for a class other than `OSError` the recorded sentence's prefix
-/// through its first `: ` and a nonempty rest. `class` requires `Runtime` where the script raised
-/// `StopIteration` or `error`. For `link`, the sentence is `a committed model is unreadable: <path> is a
-/// symbolic link` for `model_digests` and `unreadable <top>/<REGISTRY>: <path> is a symbolic link`
-/// otherwise, `<path>` from the first tree item with a `link` member.
+/// `holds` requires `found` to equal `recorded(row, top)` for an unmarked row. `words` requires the
+/// recorded class, and for a class other than `OSError` the recorded sentence's prefix through its first
+/// `: ` and a nonempty rest. `class` requires `Runtime` where the script raised `StopIteration` or
+/// `error`. For `link`, the sentence is `a committed model is unreadable: <path> is a symbolic link` for
+/// `model_digests` and `unreadable <top>/<REGISTRY>: <path> is a symbolic link` otherwise, `<path>` from
+/// the first tree item with a `link` member. A `bound` row of nested arrays requires the refusal at
+/// [`NESTING_BOUND`]; another `bound` row requires the recorded value, read at [`READ_BOUND`].
 fn holds(row: &Object, top: &Path, found: &Object) {
     let expected = recorded(row, top);
     let label = format!(
@@ -454,7 +455,14 @@ fn holds(row: &Object, top: &Path, found: &Object) {
     );
     let stated = row.get("stated").map(string);
     match stated {
-        None | Some("bound") => assert_eq!(found, &expected, "{label}"),
+        None => assert_eq!(found, &expected, "{label}"),
+        Some("bound") if object(&tree(row)[0]).get("nested").is_none() => {
+            assert_eq!(found, &expected, "{label}");
+        }
+        Some("bound") => {
+            assert!(expected.get("returned").is_some(), "{label}");
+            assert_eq!(sentence(found), nesting_refusal(top), "{label}");
+        }
         Some("words") => {
             assert_eq!(get(found, "raised"), get(&expected, "raised"), "{label}");
             if string(get(&expected, "raised")) != "OSError" {
@@ -495,18 +503,16 @@ fn holds(row: &Object, top: &Path, found: &Object) {
                 "{label}"
             );
         }
-        Some("verdict") => {
-            assert_eq!(string(get(&expected, "raised")), "Refusal", "{label}");
-            assert!(sentence(&expected).starts_with("unreadable "), "{label}");
-            let depth: usize = integer(get(object(&tree(row)[0]), "nested"));
-            let mut nested = Value::Array(Vec::new());
-            for _ in 1..depth {
-                nested = Value::Array(vec![nested]);
-            }
-            assert_eq!(get(found, "returned"), &nested, "{label}");
-        }
         Some(other) => panic!("{label}: no difference is named {other}"),
     }
+}
+
+fn nesting_refusal(top: &Path) -> String {
+    format!(
+        "unreadable {}: {}, {NESTING_BOUND} levels",
+        top.join(REGISTRY).display(),
+        json::DEPTH_REASON
+    )
 }
 
 /// `replayed` calls each selected row's function in a scratch directory of its own, checks the result
@@ -650,7 +656,7 @@ fn pins_prints_the_committed_entry_of_each_case_of_the_run() {
 
 #[test]
 fn read_json_holds_its_composed_rows() {
-    assert_eq!(replayed(composed(&["read_json"])), 24);
+    assert_eq!(replayed(composed(&["read_json"])), 26);
 }
 
 #[test]
@@ -686,7 +692,7 @@ fn every_row_is_replayed_by_a_case() {
         );
     }
     let listed: usize = TESTS.iter().map(|(_, count)| count).sum();
-    assert_eq!(listed + 24 + 10 + 24 + 17 + 5, RECORDED.rows.len());
+    assert_eq!(listed + 26 + 10 + 24 + 17 + 5, RECORDED.rows.len());
 }
 
 fn row_named(function_name: &str, input: &str) -> &'static Object {
@@ -736,6 +742,63 @@ fn a_read_refuses_a_file_one_byte_past_its_bound() {
         }
         other => panic!("{other:?}"),
     }
+}
+
+/// The script reads 256 and 257 levels of nested arrays and refuses 994; `read_json` reads 256 levels
+/// and refuses 257 and 994.
+#[test]
+fn a_read_refuses_json_nested_past_the_module_s_bound() {
+    let cases = [
+        ("nesting at the module's bound", 256, true),
+        ("nesting one level past the module's bound", 257, true),
+        ("nesting at the interpreter's limit", 994, false),
+    ];
+    for (input, depth, script_reads) in cases {
+        let row = row_named("read_json", input);
+        let nested: usize = integer(get(object(&tree(row)[0]), "nested"));
+        assert_eq!(
+            (nested, row.get("returned").is_some()),
+            (depth, script_reads),
+            "{input}"
+        );
+        let scratch = Scratch::new("judge-tlc");
+        build(&scratch.0, tree(row));
+        let found = outcome(
+            read_bounded(&scratch.0, Path::new(REGISTRY), READ_BOUND).map(|(value, _)| value),
+        );
+        if depth <= NESTING_BOUND {
+            assert_eq!(found, recorded(row, &scratch.0), "{input}");
+        } else {
+            assert_eq!(sentence(&found), nesting_refusal(&scratch.0), "{input}");
+        }
+    }
+}
+
+/// A writerless FIFO at the registry's path yields end of file at once, so `read_json` refuses the
+/// empty input as invalid JSON.
+#[test]
+fn a_fifo_with_no_writer_at_the_registry_is_unreadable() {
+    let scratch = Scratch::new("judge-tlc");
+    let folder = scratch.0.join("verification/tlc");
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&folder)
+        .expect("the folder is made");
+    let made = std::process::Command::new("/usr/bin/mkfifo")
+        .args(["-m", "600"])
+        .arg(folder.join("expected.json"))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .expect("mkfifo starts");
+    assert!(made.success());
+    let found =
+        outcome(read_bounded(&scratch.0, Path::new(REGISTRY), READ_BOUND).map(|(value, _)| value));
+    assert_eq!(string(get(&found, "raised")), "Refusal");
+    let lead = format!("unreadable {}: ", scratch.0.join(REGISTRY).display());
+    assert!(sentence(&found).starts_with(&lead), "{}", sentence(&found));
 }
 
 /// `entry` reads a case's base through `tla_check::configuration`, by its path under the source
