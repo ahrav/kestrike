@@ -23,12 +23,8 @@ use crate::{classes, python};
 /// Each `Run` pairs a safety case name and recipe with the predicate its final turn satisfies.
 pub(crate) type Run = (&'static str, &'static [&'static str], &'static str);
 
-pub(super) type MutantRow = (
-    &'static str,
-    &'static str,
-    &'static [&'static str],
-    (&'static str, &'static str),
-);
+#[rustfmt::skip]
+pub(super) type MutantRow = (&'static str, &'static str, &'static [&'static str], (&'static str, &'static str));
 
 #[cfg(test)]
 #[path = "extent_tests.rs"]
@@ -42,18 +38,13 @@ pub(super) const FAMILY: Family = Family {
         witness_model: Some("extent.qnt"),
         cases,
     },
-    inputs,
+    inputs: |case, source| bounded("extent", BOUND, case, source),
     argv: |case, quint, directory, port, _| argv("extent", case, quint, directory, port),
     binds_traces: false,
 };
 
-const BEST_FIT: &[&str] = &[
-    "reserve(3)",
-    "reserve(2)",
-    "reserve(1)",
-    "release(0, 3)",
-    "reserve(1)",
-];
+#[rustfmt::skip]
+const BEST_FIT: &[&str] = &["reserve(3)", "reserve(2)", "reserve(1)", "release(0, 3)", "reserve(1)"];
 
 #[rustfmt::skip]
 pub(crate) const RUNS: [Run; 4] = [
@@ -112,15 +103,16 @@ fn cases(model: Option<&str>) -> Result<Vec<Case>, Refusal> {
     Ok(cases)
 }
 
-fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
-    let bound = case
-        .fields()
-        .settings
-        .entries()
-        .iter()
-        .find(|(key, _)| key == "BOUND")
-        .map_or(BOUND, |(_, value)| value.as_str());
-    texts("extent", &format!("BOUND = {bound}"), case, source)
+pub(super) fn bounded(
+    model: &str,
+    default: &str,
+    case: &Case,
+    source: &Path,
+) -> Result<InputTexts, Refusal> {
+    let settings = case.fields().settings.entries();
+    let bound = settings.iter().find(|(key, _)| key == "BOUND");
+    let bindings = format!("BOUND = {}", bound.map_or(default, |(_, value)| value));
+    texts(model, &bindings, case, source)
 }
 
 static WITNESS: LazyLock<Regex> =

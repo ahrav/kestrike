@@ -1,8 +1,6 @@
-use std::path::Path;
-
 use super::dispatch::{Family, Module};
-use super::extent::{MutantRow, Run, argv, groups, mutant, texts, witnesses};
-use super::{Case, InputTexts, Refusal};
+use super::extent::{MutantRow, Run, argv, bounded, groups, mutant, witnesses};
+use super::{Case, Refusal};
 
 #[cfg(test)]
 #[path = "pool_tests.rs"]
@@ -16,7 +14,7 @@ pub(super) const FAMILY: Family = Family {
         witness_model: Some("pool.qnt"),
         cases,
     },
-    inputs,
+    inputs: |case, source| bounded("pool", BOUND, case, source),
     argv: |case, quint, directory, port, _| argv("pool", case, quint, directory, port),
     binds_traces: false,
 };
@@ -76,15 +74,4 @@ fn cases(model: Option<&str>) -> Result<Vec<Case>, Refusal> {
         cases.push(mutant("pool", name, invariant, recipe, &[], mutation)?);
     }
     Ok(cases)
-}
-
-fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
-    let bound = case
-        .fields()
-        .settings
-        .entries()
-        .iter()
-        .find(|(key, _)| key == "BOUND")
-        .map_or(BOUND, |(_, value)| value.as_str());
-    texts("pool", &format!("BOUND = {bound}"), case, source)
 }

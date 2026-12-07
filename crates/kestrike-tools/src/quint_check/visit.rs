@@ -39,12 +39,9 @@ pub(crate) const RUNS: [Run; 2] = [
      "st.ev.res == \"Returned\" and st.charge == 0"),
 ];
 
-pub(super) type MutantRow = (
-    &'static str,
-    &'static [&'static str],
-    (&'static str, &'static str),
-    &'static [(&'static str, &'static str)],
-);
+#[rustfmt::skip]
+pub(super) type MutantRow =
+    (&'static str, &'static [&'static str], (&'static str, &'static str), &'static [(&'static str, &'static str)]);
 
 /// Each row holds the invariant that rejects the mutant `visit-mutant-<invariant>`, the recipe that
 /// reaches the violation, the model fragment to replace with its replacement, and the mutant's settings.
@@ -76,13 +73,9 @@ const DIRECT: &[&str] = &[
     "invalidate(1)", "release", "visit", "certify", "visit",
 ];
 
+#[rustfmt::skip]
 pub(crate) fn recipes() -> Vec<(&'static str, &'static [&'static str])> {
-    vec![
-        ("three_extents", RUNS[0].1),
-        ("right_held", RUNS[1].1),
-        ("beside", BESIDE),
-        ("direct", DIRECT),
-    ]
+    vec![("three_extents", RUNS[0].1), ("right_held", RUNS[1].1), ("beside", BESIDE), ("direct", DIRECT)]
 }
 
 fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
@@ -108,10 +101,10 @@ fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
     for (key, value) in case.fields().settings.entries() {
         bound.insert(key.clone(), value.clone());
     }
-    let bindings: Vec<String> = bound
+    let bindings: Vec<_> = bound
         .entries()
         .iter()
-        .map(|(key, value)| format!("{key} = {value}"))
+        .map(|(k, v)| format!("{k} = {v}"))
         .collect();
     texts("visit", &bindings.join(", "), case, source)
 }
