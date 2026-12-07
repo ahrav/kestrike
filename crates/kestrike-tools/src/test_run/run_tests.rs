@@ -2,7 +2,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::Path;
 
-use super::{Request, Run};
+use super::{LIBRARY_TEST_UNITS, Reproduction, Request, Run, UNITS, release_units};
 use crate::environ::Environ;
 use crate::heap::limited;
 use crate::json::{self, Value};
@@ -131,4 +131,93 @@ fn a_line_feed_that_finds_no_room_is_a_fault_and_one_byte_more_saves_the_record(
     assert_eq!(kept, b"earlier\n", "the earlier record's bytes stand");
     assert_eq!(saved, Ok(()));
     assert_eq!(written, (body + "\n").into_bytes());
+}
+
+fn request() -> Request {
+    Request {
+        test: Text::from("a::b"),
+        package: Text::from("p"),
+        cargo: OsString::from("cargo"),
+        artifacts: Path::new("/nonexistent").to_path_buf(),
+        run_id: None,
+        lane: "lane".to_owned(),
+    }
+}
+
+fn four(run: &Run<'_>) -> Vec<String> {
+    [
+        "target",
+        "attempts_requested",
+        "watchdog_seconds",
+        "release",
+    ]
+    .into_iter()
+    .map(|key| json::text(run.record().get(key).expect("the member stands")))
+    .collect()
+}
+
+#[test]
+fn a_run_made_by_new_records_the_lanes_four_values() {
+    let (interrupt, environ) = (Interrupt::new(), Environ::new());
+    let run = Run::new(request(), &interrupt, &environ);
+    assert_eq!(four(&run), ["\"lib\"", "1", "null", "false"]);
+    assert_eq!((run.target(), run.release()), (&Text::from("lib"), false));
+}
+
+/// The record preserves every digit of attempt counts above `u64::MAX` and formats
+/// `watchdog_seconds` as Python's `repr` formats a float.
+#[test]
+fn a_reproducing_run_records_its_four_values_as_given() {
+    let (interrupt, environ) = (Interrupt::new(), Environ::new());
+    let many = json::Integer::from_digits(false, "100000000000000000000").expect("the digits");
+    let made = |target: &str, attempts: json::Integer, watchdog: f64, release: bool| {
+        let reproduction = Reproduction {
+            target: Text::from(target),
+            attempts,
+            watchdog,
+            release,
+        };
+        Run::reproducing(request(), reproduction, &interrupt, &environ)
+    };
+    let release = made("store_history", many, 1e16, true);
+    assert_eq!(
+        four(&release),
+        [
+            "\"store_history\"",
+            "100000000000000000000",
+            "1e+16",
+            "true"
+        ]
+    );
+    assert_eq!(
+        (release.target(), release.release()),
+        (&Text::from("store_history"), true)
+    );
+    let debug = made("lib", 0u64.into(), 30.0, false);
+    assert_eq!(four(&debug), ["\"lib\"", "0", "30.0", "false"]);
+    assert!(rendered(&debug).contains("\n  \"watchdog_seconds\": 30.0\n"));
+}
+
+#[test]
+fn release_units_names_the_count_once_over_any_value_it_finds() {
+    let pair = |name: &str, value: &str| (OsString::from(name), OsString::from(value));
+    let ambient: Environ = vec![pair(UNITS, "1"), pair("A", "x"), pair(UNITS, "2")];
+    let given = release_units(&ambient);
+    assert_eq!(given, [pair("A", "x"), pair(UNITS, LIBRARY_TEST_UNITS)]);
+    assert_eq!(ambient.len(), 3, "the caller's environment stays");
+    assert_eq!(
+        release_units(&vec![pair("A", "x")]),
+        [pair("A", "x"), pair(UNITS, "16")]
+    );
+}
+
+#[test]
+fn the_release_count_is_the_lane_scripts_count() {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/rust-lane.sh");
+    let text = fs::read_to_string(&script).expect("the lane script reads");
+    let counts: Vec<&str> = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("LIBRARY_TEST_UNITS="))
+        .collect();
+    assert_eq!(counts, [LIBRARY_TEST_UNITS]);
 }

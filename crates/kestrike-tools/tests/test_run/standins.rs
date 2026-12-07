@@ -4,7 +4,9 @@
 //!
 //! A stand-in writes the bytes and exits with the status that `replay.json` of its state directory gives
 //! its call: `version`, `metadata` and `build` for `cargo`, `rustc` for `rustc`. The stand-in asserts the
-//! arguments of each call. When `hang` names the call, the stand-in runs `hung`. A stand-in that panics
+//! arguments of each call, those of `build` being the `argv` of its answer where the answer holds one
+//! and the library build's otherwise, and appends the call and the codegen units it was given to
+//! `units.log`. When `hang` names the call, the stand-in runs `hung`. A stand-in that panics
 //! after its role's check writes its role, its arguments and the panic to `standin.failed`.
 
 use std::fs::{self, OpenOptions};
@@ -25,6 +27,7 @@ pub const STATE: &str = "TEST_RUN_STANDIN_STATE";
 pub const GRANDCHILD: &str = "TEST_RUN_GRANDCHILD";
 pub const SENTINEL: &str = "TEST_RUN_SENTINEL";
 const ROLE_TEST: &str = "test_run::standins::role";
+const UNITS: &str = "CARGO_PROFILE_RELEASE_CODEGEN_UNITS";
 /// The longest sleep of a stand-in that hangs and of its grandchild.
 const HANG: Duration = Duration::from_secs(600);
 
@@ -75,20 +78,22 @@ fn role() {
     std::panic::set_hook(Box::new(move |info| {
         let _ = fs::write(&failed, format!("{shown}: {info}\n"));
     }));
-    let passed: &[&str] = match call {
-        "rustc" => &["-vV"],
-        "version" => &["-V"],
-        "metadata" => &["metadata", "--format-version", "1"],
-        _ => &[
-            "test",
-            "-p",
-            "kestrike",
-            "--lib",
-            "--no-run",
-            "--message-format=json",
-        ],
+    let passed: Vec<String> = match call {
+        "rustc" => words(&["-vV"]),
+        "version" => words(&["-V"]),
+        "metadata" => words(&["metadata", "--format-version", "1"]),
+        _ => built(&state).unwrap_or_else(|| {
+            words(&[
+                "test",
+                "-p",
+                "kestrike",
+                "--lib",
+                "--no-run",
+                "--message-format=json",
+            ])
+        }),
     };
-    assert_eq!(args, passed, "the stand-in gets the library's arguments");
+    assert_eq!(args, passed, "the stand-in gets the row's arguments");
     let here = std::env::current_dir().expect("the working directory is named");
     let wanted = fs::read(state.join("cwd")).expect("cwd is read");
     assert_eq!(
@@ -102,6 +107,7 @@ fn role() {
         "the stand-in gets the run's environment"
     );
     let hang = fs::read_to_string(state.join("hang")).unwrap_or_default();
+    noted(&state, call);
     if hang.trim() == call {
         hung(&state);
     }
@@ -116,6 +122,43 @@ fn the_role_acts_only_where_it_claims_its_token() {
         STARTS,
         "no stand-in plays",
     );
+}
+
+fn words(words: &[&str]) -> Vec<String> {
+    words.iter().map(|word| (*word).to_owned()).collect()
+}
+
+/// `built` is the `argv` of the replay's `build` answer, the build's arguments behind the Cargo
+/// program, or `None` where the answer holds no `argv`.
+fn built(state: &Path) -> Option<Vec<String>> {
+    let text = fs::read_to_string(state.join("replay.json")).expect("the replay is read");
+    let Ok(Value::Object(replay)) = json::parse(&text) else {
+        panic!("the replay is an object");
+    };
+    let Some(Value::Object(answer)) = replay.get("build") else {
+        return None;
+    };
+    let Value::Array(argv) = answer.get("argv")? else {
+        panic!("the build's argv is a list");
+    };
+    let word = |value: &Value| match value {
+        Value::String(word) => word.to_string(),
+        other => panic!("a word is a text, not {other:?}"),
+    };
+    Some(argv.iter().map(word).collect())
+}
+
+/// `noted` appends a line to `units.log` of the state: the call and the value of
+/// `CARGO_PROFILE_RELEASE_CODEGEN_UNITS` it was given, `-` where it was given none.
+fn noted(state: &Path, call: &str) {
+    let units = std::env::var(UNITS).unwrap_or_else(|_| "-".to_owned());
+    let mut log = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(state.join("units.log"))
+        .expect("units.log opens");
+    log.write_all(format!("{call} {units}\n").as_bytes())
+        .expect("units.log is written");
 }
 
 /// `replayed` writes the call's recorded streams, with `<state>` read as the state's path, and returns

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use super::supervise::{Supervised, supervise};
 use super::{REJECTED, Stop, metadata};
 use crate::environ::{self, Environ};
-use crate::json::{self, Object, Value};
+use crate::json::{self, Integer, Object, Value};
 use crate::paths;
 use crate::process::Interrupt;
 use crate::python::truthy;
@@ -42,6 +42,19 @@ const ENVIRONMENT: [&str; 21] = [
 const ISOLATION: &str =
     "one test by exact ID in one executable, attempts run serially in fresh processes";
 
+/// [`release_units`] sets `CARGO_PROFILE_RELEASE_CODEGEN_UNITS` to this value.
+pub const LIBRARY_TEST_UNITS: &str = "16";
+
+const UNITS: &str = "CARGO_PROFILE_RELEASE_CODEGEN_UNITS";
+
+/// `release_units` returns a copy of `environ` that names `CARGO_PROFILE_RELEASE_CODEGEN_UNITS` once,
+/// as [`LIBRARY_TEST_UNITS`]. Release runs use that copy.
+pub fn release_units(environ: &Environ) -> Environ {
+    let mut given = environ.clone();
+    environ::set(&mut given, UNITS, OsString::from(LIBRARY_TEST_UNITS));
+    given
+}
+
 /// `open` joins `artifacts` with `<run id>-<attempt>-<lane>`, appending `.2`, `.3`, and so on for
 /// collisions. Separators split the name into path components, and a component equal to `..` refers to
 /// the parent directory. A nonempty `run_id` takes precedence when naming the run directory.
@@ -61,10 +74,22 @@ pub struct Host {
     pub cpu: Text,
 }
 
-/// `Run` records one attempt to run the library target's test executable. [`Run::open`] creates the run
-/// directory and stores its path in `dir`.
+/// [`Run::reproducing`] records the fields as `target`, `attempts_requested`, `watchdog_seconds` and
+/// `release`; [`build`](super::build()) reads `target` and `release`.
+#[derive(Clone, Debug)]
+pub struct Reproduction {
+    pub target: Text,
+    pub attempts: Integer,
+    pub watchdog: f64,
+    pub release: bool,
+}
+
+/// `Run` holds the record of one run and the run directory, which [`Run::open`] creates and stores in
+/// `dir`.
 pub struct Run<'a> {
     request: Request,
+    target: Text,
+    release: bool,
     interrupt: &'a Interrupt,
     environ: &'a Environ,
     record: Object,
@@ -74,19 +99,63 @@ pub struct Run<'a> {
 
 impl<'a> Run<'a> {
     pub fn new(request: Request, interrupt: &'a Interrupt, environ: &'a Environ) -> Self {
+        let target = Text::from("lib");
+        let attempts = 1u64.into();
+        Self::made(
+            request,
+            target,
+            attempts,
+            Value::Null,
+            false,
+            interrupt,
+            environ,
+        )
+    }
+
+    /// `reproducing` records the four values of `reproduction` as given. A release run's `environ` is
+    /// the one [`release_units`] returns.
+    pub fn reproducing(
+        request: Request,
+        reproduction: Reproduction,
+        interrupt: &'a Interrupt,
+        environ: &'a Environ,
+    ) -> Self {
+        let Reproduction {
+            target,
+            attempts,
+            watchdog,
+            release,
+        } = reproduction;
+        let watchdog = Value::Float(watchdog);
+        Self::made(
+            request, target, attempts, watchdog, release, interrupt, environ,
+        )
+    }
+
+    fn made(
+        request: Request,
+        target: Text,
+        attempts: Integer,
+        watchdog: Value,
+        release: bool,
+        interrupt: &'a Interrupt,
+        environ: &'a Environ,
+    ) -> Self {
         let mut record = Object::new();
         record.insert("test_id", Value::String(request.test.clone()));
         record.insert("package", Value::String(request.package.clone()));
-        record.insert("target", string("lib"));
+        record.insert("target", Value::String(target.clone()));
         record.insert("isolation", string(ISOLATION));
-        record.insert("attempts_requested", Value::Integer(1u64.into()));
-        record.insert("watchdog_seconds", Value::Null);
-        record.insert("release", Value::Bool(false));
+        record.insert("attempts_requested", Value::Integer(attempts));
+        record.insert("watchdog_seconds", watchdog);
+        record.insert("release", Value::Bool(release));
         record.insert("attempts", Value::Array(Vec::new()));
         record.insert("result", Value::Null);
         record.insert("exit", Value::Null);
         Self {
             request,
+            target,
+            release,
             interrupt,
             environ,
             record,
@@ -113,6 +182,14 @@ impl<'a> Run<'a> {
 
     pub(super) fn request(&self) -> &Request {
         &self.request
+    }
+
+    pub(super) fn target(&self) -> &Text {
+        &self.target
+    }
+
+    pub(super) fn release(&self) -> bool {
+        self.release
     }
 
     /// `variable` is the first value of `name` in the run's environment.
