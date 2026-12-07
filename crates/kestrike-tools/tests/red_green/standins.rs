@@ -26,7 +26,7 @@ pub fn recorder() -> String {
 }
 
 const EXECUTABLE: &str = r#"#!/usr/bin/env python3
-import json, os, signal, subprocess, sys, time
+import ctypes, json, os, signal, subprocess, sys, time
 from pathlib import Path
 RECORD_PARENT
 state = Path(os.environ["FAKE_STATE"])
@@ -56,6 +56,13 @@ if outcome in ("hang", "stubborn"):
     (state / "grandchild.pid.new").rename(state / "grandchild.pid")
     time.sleep(600)
 if outcome == "crash":
+    # An undumpable process dies of the signal with no core dump, so its end waits on no dump helper of the host
+    # and the watchdog counts none. The file holds what the kernel reads as the flag (PR_GET_DUMPABLE) ahead of
+    # the signal.
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(4, 0, 0, 0, 0) != 0:
+        raise OSError(ctypes.get_errno(), "prctl(PR_SET_DUMPABLE, 0) failed")
+    (state / f"{tree.name}.dumpable").write_text(str(libc.prctl(3, 0, 0, 0, 0)))
     os.kill(os.getpid(), signal.SIGSEGV)
 if outcome.endswith("-receipt"):
     receipt = Path(os.readlink("/proc/self/fd/1")).parents[1] / "receipt.json"
@@ -121,6 +128,7 @@ with (state / "builds.txt").open("a") as out:
                           "runner_session": os.getsid(os.getppid()),
                           "target_dir": os.environ.get("CARGO_TARGET_DIR"),
                           "build_dir": os.environ.get("CARGO_BUILD_BUILD_DIR"),
+                          "units": os.environ.get("CARGO_PROFILE_RELEASE_CODEGEN_UNITS"),
                           "staged": sorted(os.listdir(tree.parent / "scripts"))}) + "\n")
 if leg.get("stage"):
     (tree.parent / "scripts" / leg["stage"]).write_text("left by the base build\n")

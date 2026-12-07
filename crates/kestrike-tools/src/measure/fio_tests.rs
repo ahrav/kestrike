@@ -615,6 +615,12 @@ fn a_filename_that_names_no_one_device_is_refused() {
     assert_eq!(refused(&absent), Refusal::Device);
     let escaped = OUTPUT.replacen(device, "\"filename\" : \"/dev/a\\\\:b\"", 1);
     assert!(judge(&made(), escaped.as_bytes()).is_ok());
+    let dollars = OUTPUT.replacen(
+        device,
+        "\"filename\" : \"/dev/made$ncpus${N}$pagesize$mb_memory\"",
+        1,
+    );
+    assert!(judge(&made(), dollars.as_bytes()).is_ok());
 }
 
 #[test]

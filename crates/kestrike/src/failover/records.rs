@@ -50,7 +50,8 @@
 //!   first names. Its events stay in
 //!   increasing number order, and new events take the next numbers in order, each an attach, detach or force-detach.
 //!   A retained event keeps its number, host, era and instance, except that an attach without an instance that
-//!   stays its host's live attach may take one (BIND-AT-ATTACH); its kind moves forward only, from attach to ended,
+//!   is its host's live attach may take one, as it stays an attach (BIND-AT-ATTACH) or in the write that ends it
+//!   (END-BINDS in `failover::reconcile`); its kind moves forward only, from attach to ended,
 //!   and from ended to gone once the prior record holds the entry with its pair dropped. A gone event may leave from
 //!   any position. The record may also drop a prefix of unbound attach, detach or force-detach events. Each live
 //!   attach of the successor is new or was live in the prior record. When format 2 expresses both records, these are
@@ -87,6 +88,7 @@
 //!   and its encoding's error otherwise.
 //! - A label's ID is the nonzero format ID of a volume, [`FormatId`]: the format-4 decoder returns `Flag` for a zero
 //!   ID under a pending or committed state.
+//! - A pending or committed label requires `E > 0`: at `E = 0`, the format-4 decoder returns `Field` for either label.
 //! - The attempt counter `E` stays at or below [`ATTEMPTS_MAX`], so the activated epoch `2E` fits its type.
 //! - BOUNDED-MANIFEST: a shard record's cut is zero without a checkpoint and at most `LSN_LIMIT + 1`, one past
 //!   `LSN_LIMIT`, the last LSN a journal issues. Its ancestry holds at most [`MAX_CHAIN`] suffixes, each of an
@@ -1173,7 +1175,7 @@ impl Record for ShardRecord {
                 }
             }
         };
-        if standby == Some(owner) {
+        if standby == Some(owner) || (attempts == 0 && label.is_some()) {
             return Err(CodecError::Field);
         }
         Ok(Self {
@@ -1518,8 +1520,12 @@ impl VolumeRecord {
     /// events must have sequence numbers equal to `prior.next..self.next` in order and kinds in `KINDS`. Every other
     /// event of `self` must match `prior`'s event of its number in host, era and instance, with an equal kind, an
     /// attach-to-ended move, or an ended-to-gone move for an entry that no pair in `prior` pins. One rule permits an
-    /// instance change (BIND-AT-ATTACH): an attach that is its host's live attach in `prior`, binds no instance there
-    /// and stays an attach in `self` may take its first instance. An event of `prior` absent from
+    /// instance change: an attach that is its host's live attach in `prior` and binds no instance there may take its
+    /// first instance, where it stays an attach in `self` (BIND-AT-ATTACH) and where `self` holds it ended, so the
+    /// write that ends an entry can name the instance its detach and its gone mark are judged against (END-BINDS
+    /// in `failover::reconcile`). Both moves end in a record that the first followed by a plain attach-to-ended
+    /// move reaches, so the end that binds reaches only a record that BIND-AT-ATTACH followed by an
+    /// attach-to-ended move reaches. An event of `prior` absent from
     /// `self` must be gone, or lie in the prefix of `prior` that `self` drops and have no instance and a kind in
     /// `KINDS`. Each live attach of `self` numbered below `prior.next` must be the live attach of its host in `prior`.
     fn events_follow(&self, prior: &Self, legacy: bool) -> bool {
@@ -1543,11 +1549,10 @@ impl VolumeRecord {
                         }
                         (was, now) => was == now,
                     };
-                    // BIND-AT-ATTACH: an attach that stays its host's live attach may take its first instance.
+                    // BIND-AT-ATTACH and END-BINDS: a host's live attach may take its first instance, as it stays
+                    // an attach or in the write that ends it, the two kinds a live attach may follow with.
                     let bound = old.instance == event.instance
-                        || (old.instance.is_none()
-                            && (old.kind, event.kind) == (EventKind::Attach, EventKind::Attach)
-                            && prior.live(old.host) == Some(old.seq));
+                        || (old.instance.is_none() && prior.live(old.host) == Some(old.seq));
                     (old.host, old.era) == (event.host, event.era) && bound && kind_follows
                 })
             });
@@ -4495,6 +4500,123 @@ mod tests {
         }
     }
 
+    /// The instance rule of a retained entry, move by move over small histories of one host: an entry keeps its
+    /// instance, and the one entry that may take its first is its host's live attach, as it stays an attach
+    /// (BIND-AT-ATTACH) or in the write that ends it (END-BINDS). Each history changes one entry to each of three
+    /// kinds and three instances, and the rule's verdict on each move is checked against the statement here. The
+    /// moves the statement admits without the END-BINDS clause are all admitted, so that clause adds moves and
+    /// takes none away; the moves it adds are counted, and they are the live attach with no instance ending with
+    /// either instance. Its neighbours are each refused by name: an entry the record holds ended takes no instance
+    /// later, an attach of a host with no live attach takes none as an attach or as it ends, and a bound attach
+    /// takes no second instance.
+    #[test]
+    fn a_first_instance_comes_only_to_a_hosts_live_attach_as_it_stays_an_attach_or_ends() {
+        let (first, second) = (instance(21), instance(22));
+        let event = |seq: u32, kind: EventKind, instance: Option<InstanceId>| AttachmentEvent {
+            seq,
+            kind,
+            host: host(12),
+            era: ERA,
+            instance,
+        };
+        let history = |events: Vec<AttachmentEvent>| VolumeRecord {
+            next: events.len() as u32,
+            forced: false,
+            fence: 0,
+            pairs: Vec::new(),
+            events,
+            ..volume()
+        };
+        let (attach, ended, gone) = (EventKind::Attach, EventKind::Ended, EventKind::Gone);
+        let histories = [
+            (
+                "a live attach with no instance",
+                history(vec![event(0, attach, None)]),
+            ),
+            (
+                "a live attach with an instance",
+                history(vec![event(0, attach, Some(first))]),
+            ),
+            (
+                "an attach behind its host's detach",
+                history(vec![
+                    event(0, attach, None),
+                    event(1, EventKind::Detach, None),
+                ]),
+            ),
+            (
+                "an attach behind its host's later attach",
+                history(vec![event(0, attach, None), event(1, attach, None)]),
+            ),
+            (
+                "an ended entry with no instance",
+                history(vec![event(0, ended, None)]),
+            ),
+            (
+                "an ended entry with an instance",
+                history(vec![event(0, ended, Some(first))]),
+            ),
+            (
+                "a gone entry with no instance",
+                history(vec![event(0, gone, None)]),
+            ),
+            (
+                "a gone entry with an instance",
+                history(vec![event(0, gone, Some(first))]),
+            ),
+        ];
+        let verdict = |what: &str, to: EventKind, instance: Option<InstanceId>| {
+            let (_, prior) = histories.iter().find(|(name, _)| *name == what).unwrap();
+            let mut next = prior.clone();
+            (next.events[0].kind, next.events[0].instance) = (to, instance);
+            next.succeeds(prior)
+        };
+        let mut added = Vec::new();
+        for (what, prior) in &histories {
+            let old = prior.events[0];
+            let live = prior.live(old.host) == Some(old.seq);
+            for to in [attach, ended, gone] {
+                for instance in [None, Some(first), Some(second)] {
+                    let follows = old.kind == to
+                        || matches!((old.kind, to), (EventKind::Attach, EventKind::Ended))
+                        || matches!((old.kind, to), (EventKind::Ended, EventKind::Gone));
+                    let takes_first = old.instance.is_none() && instance.is_some() && live;
+                    let kept = old.instance == instance;
+                    let without_the_end = follows && (kept || (takes_first && to == attach));
+                    let admitted = without_the_end || (takes_first && to == ended);
+                    let expected = if admitted {
+                        Ok(())
+                    } else {
+                        Err(SuccessorRule::Events)
+                    };
+                    let moved = format!("{what}: to {to:?} with {instance:?}");
+                    assert_eq!(verdict(what, to, instance), expected, "{moved}");
+                    if admitted && !without_the_end {
+                        added.push((*what, instance));
+                    }
+                }
+            }
+        }
+        let unbound = "a live attach with no instance";
+        assert_eq!(added, [(unbound, Some(first)), (unbound, Some(second))]);
+
+        let refused = Err(SuccessorRule::Events);
+        let ended_unnamed = "an ended entry with no instance";
+        assert_eq!(verdict(ended_unnamed, ended, Some(first)), refused);
+        assert_eq!(verdict(ended_unnamed, gone, Some(first)), refused);
+        for hidden in [
+            "an attach behind its host's detach",
+            "an attach behind its host's later attach",
+        ] {
+            assert_eq!(verdict(hidden, attach, Some(first)), refused, "{hidden}");
+            assert_eq!(verdict(hidden, ended, Some(first)), refused, "{hidden}");
+        }
+        let bound = "a live attach with an instance";
+        assert_eq!(verdict(bound, attach, Some(second)), refused);
+        assert_eq!(verdict(bound, ended, Some(second)), refused);
+        assert_eq!(verdict(bound, ended, None), refused);
+    }
+
     #[test]
     fn attachment_entries_move_forward_and_leave_only_when_gone() {
         let prior = entries();
@@ -4504,8 +4626,15 @@ mod tests {
             (next.succeeds(&prior), VolumeRecord::decode(&next.encode()))
         };
         type Change = (&'static str, fn(&mut VolumeRecord));
-        let admitted: [Change; 7] = [
+        let admitted: [Change; 8] = [
             ("attach to ended", |r| r.events[1].kind = EventKind::Ended),
+            (
+                "a live attach takes its first instance in the write that ends it (END-BINDS)",
+                |r| {
+                    r.events[4].instance = Some(instance(15));
+                    r.events[4].kind = EventKind::Ended;
+                },
+            ),
             (
                 "a live attach takes its first instance (BIND-AT-ATTACH)",
                 |r| {
@@ -4534,7 +4663,7 @@ mod tests {
             assert_eq!(verdict, Ok(()), "{what}");
             assert!(decoded.is_ok(), "{what}: {decoded:?}");
         }
-        let refused: [Change; 25] = [
+        let refused: [Change; 26] = [
             ("attach to gone", |r| r.events[4].kind = EventKind::Gone),
             ("ended to gone in the write that drops its pair", |r| {
                 r.events[2].kind = EventKind::Gone;
@@ -4571,9 +4700,13 @@ mod tests {
             ("an ended entry's instance removed", |r| {
                 r.events[2].instance = None;
             }),
-            ("an instance bound to an attach as it ends", |r| {
+            ("a bound attach's instance changed as it ends", |r| {
+                r.events[1].instance = Some(instance(99));
+                r.events[1].kind = EventKind::Ended;
+            }),
+            ("an instance bound to an attach as it turns gone", |r| {
                 r.events[4].instance = Some(instance(15));
-                r.events[4].kind = EventKind::Ended;
+                r.events[4].kind = EventKind::Gone;
             }),
             ("an instance changed", |r| {
                 r.events[1].instance = Some(instance(99));
@@ -4631,18 +4764,31 @@ mod tests {
             ],
             ..volume()
         };
-        // BIND-AT-ATTACH binds only a live attach: host 12's attach behind its detach and host 13's attach behind
-        // its later attach each refuse a first instance.
+        // BIND-AT-ATTACH and END-BINDS bind only a live attach: host 12's attach behind its detach and host 13's
+        // attach behind its later attach each refuse a first instance, as an attach and in a write that ends them.
         for at in [0, 2] {
-            let mut bound = hidden.clone();
-            bound.events[at].instance = Some(InstanceId::new("i-0000000b").unwrap());
-            assert_eq!(VolumeRecord::decode(&bound.encode()), Ok(bound.clone()));
-            assert_eq!(
-                bound.succeeds(&hidden),
-                Err(SuccessorRule::Events),
-                "hidden attach {at}"
-            );
+            for ends in [false, true] {
+                let mut bound = hidden.clone();
+                bound.events[at].instance = Some(InstanceId::new("i-0000000b").unwrap());
+                if ends {
+                    bound.events[at].kind = EventKind::Ended;
+                }
+                assert_eq!(VolumeRecord::decode(&bound.encode()), Ok(bound.clone()));
+                assert_eq!(
+                    bound.succeeds(&hidden),
+                    Err(SuccessorRule::Events),
+                    "hidden attach {at}, ended {ends}"
+                );
+            }
         }
+        // An entry that a record holds ended with no instance takes none later: the instance comes with the end or
+        // not at all.
+        let mut unnamed = hidden.clone();
+        unnamed.events[3].instance = None;
+        unnamed.events[3].kind = EventKind::Ended;
+        let mut named = unnamed.clone();
+        named.events[3].instance = Some(InstanceId::new("i-0000000d").unwrap());
+        assert_eq!(named.succeeds(&unnamed), Err(SuccessorRule::Events));
         let kinds = [
             EventKind::Attach,
             EventKind::Detach,

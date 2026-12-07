@@ -1,86 +1,16 @@
 //! These cases use `execve` to supply two `PATH` entries. Both a standalone scan and a push run Git
 //! from the first entry.
 
-use std::ffi::{CString, OsStr, OsString};
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder};
 use std::io;
-use std::os::raw::c_char;
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::DirBuilderExt;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use kestrike_tools::git::{caller_environ, push_environ};
 
 use super::push::{BINARY, Fixture, Run, executable, finished, spawn_with_input, which};
-
-struct Block {
-    _strings: Vec<CString>,
-    addresses: Vec<*const c_char>,
-}
-
-// SAFETY: each address points into the heap buffer of a `CString` that `_strings` owns. That buffer
-// keeps its place when the block moves to another thread, and every use of an address is a read.
-unsafe impl Send for Block {}
-// SAFETY: threads sharing a `Block` only read its pointer array and the buffers it owns.
-unsafe impl Sync for Block {}
-
-impl Block {
-    fn new(strings: Vec<CString>) -> Self {
-        let mut addresses: Vec<*const c_char> = strings.iter().map(|text| text.as_ptr()).collect();
-        addresses.push(std::ptr::null());
-        Self {
-            _strings: strings,
-            addresses,
-        }
-    }
-
-    fn as_ptr(&self) -> *const *const c_char {
-        self.addresses.as_ptr()
-    }
-}
-
-fn c_string(bytes: &[u8]) -> CString {
-    CString::new(bytes).expect("the text holds no NUL")
-}
-
-pub fn raw(
-    program: &Path,
-    args: &[&OsStr],
-    environ: &[(OsString, OsString)],
-    dir: &Path,
-) -> Command {
-    let path = c_string(program.as_os_str().as_bytes());
-    let argv = Block::new(
-        std::iter::once(program.as_os_str())
-            .chain(args.iter().copied())
-            .map(|arg| c_string(arg.as_bytes()))
-            .collect(),
-    );
-    let envp = Block::new(
-        environ
-            .iter()
-            .map(|(name, value)| {
-                let mut entry = name.as_bytes().to_vec();
-                entry.push(b'=');
-                entry.extend_from_slice(value.as_bytes());
-                c_string(&entry)
-            })
-            .collect(),
-    );
-    let mut command = Command::new(program);
-    command.current_dir(dir);
-    // SAFETY: the hook calls `execve` and reads `errno`, both async-signal-safe, on a path and two
-    // null-terminated arrays built before the fork, which the closure owns.
-    unsafe {
-        command.pre_exec(move || {
-            libc::execve(path.as_ptr(), argv.as_ptr(), envp.as_ptr());
-            Err(io::Error::last_os_error())
-        });
-    }
-    command
-}
+use crate::exec_support::raw;
 
 fn directory(fx: &Fixture, name: &str) -> PathBuf {
     let path = fx.temp.join(name);
@@ -91,13 +21,22 @@ fn directory(fx: &Fixture, name: &str) -> PathBuf {
     path
 }
 
-fn logging(dir: &Path, program: &str, name: &str, real: &Path) {
+/// `logging` plants in `dir` a wrapper named `program` and, beside it, a link to `real`. The
+/// wrapper appends `program name` to the log, followed by its `PATH` where `path` holds, and
+/// executes the link, which it finds by its own path.
+fn logging(dir: &Path, program: &str, name: &str, real: &Path, path: bool) {
+    let link = format!("{program}.real");
+    std::os::unix::fs::symlink(real, dir.join(&link)).expect("the link is made");
+    let line = if path {
+        format!("{program} {name} $PATH")
+    } else {
+        format!("{program} {name}")
+    };
     executable(
         &dir.join(program),
         &format!(
-            "#!/bin/sh\nprintf '%s %s %s\\n' {program} {name} \"$PATH\" >> \"$STUB_LOG.which\"\n\
-             exec \"{}\" \"$@\"\n",
-            real.display()
+            "#!/bin/sh\nprintf '%s\\n' \"{line}\" >> \"$STUB_LOG.which\"\n\
+             exec \"${{0%/*}}/{link}\" \"$@\"\n"
         ),
     );
 }
@@ -168,8 +107,8 @@ fn a_repeated_path_starts_git_and_each_check_from_its_first_entry() {
     let git = which("git");
     let python = fx.bin.join("python3");
     for (dir, name) in [(&a, "a"), (&b, "b")] {
-        logging(dir, "git", name, &git);
-        logging(dir, "python3", name, &python);
+        logging(dir, "git", name, &git, true);
+        logging(dir, "python3", name, &python, true);
     }
     for environ in [searched(&fx, &[&a, &b]), searched(&fx, &[&a])] {
         let first = environ
@@ -216,7 +155,7 @@ fn a_git_without_an_interpreter_line_in_the_first_path_entry_fails_the_start() {
             git.display()
         ),
     );
-    logging(&b, "git", "b", &git);
+    logging(&b, "git", "b", &git, false);
     for environ in [searched(&fx, &[&bare, &b]), searched(&fx, &[&bare])] {
         let run = scan(&fx, &environ, &fx.base, &head);
         assert_eq!(run.code, Some(2), "{}", run.stderr);
@@ -268,6 +207,236 @@ fn a_git_without_an_interpreter_line_in_the_first_path_entry_fails_the_start() {
         String::from_utf8_lossy(&shell.stderr)
     );
     assert_eq!(which_log(&fx), ["shell"]);
+}
+
+/// A check that holds the build lock is found along the first `PATH` of the tool's environment, with
+/// a relative entry read against the check's own directory, and it holds no pathspec mode of that
+/// environment. Where the check's directory lacks the program, the next entry's program runs. A
+/// program file with no interpreter line fails the check's start with the kernel's `ENOEXEC`, and its
+/// text never runs.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_locked_check_starts_from_the_first_path_read_against_its_own_directory() {
+    use super::chaos_checks::HOST_STOP_CASES;
+    let fixture = ("scripts/host-stop-fixtures/operator.json", "{}\n");
+    let own = "#!/bin/sh\nprintf 'own %s %s\\n' \"$0\" \"${GIT_NOGLOB_PATHSPECS-unset}\" \
+               >> \"$STUB_LOG.which\"\n";
+    let fx = Fixture::new();
+    let held = fx.commit(&[(HOST_STOP_CASES, "")]);
+    fx.commit(&[fixture, ("own/cargo", own)]);
+    fs::set_permissions(
+        fx.repo.join("own/cargo"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .expect("the mode is set");
+    fx.git(&["update-index", "--chmod=+x", "own/cargo"]);
+    fx.git(&["commit", "-q", "-m", "mode"]);
+    let head = fx.git(&["rev-parse", "HEAD"]);
+    fx.git(&["checkout", "-q", "--detach", &held]);
+    let plain = fx.commit(&[fixture]);
+    fx.git(&["checkout", "-q", "--detach", &held]);
+    let b = directory(&fx, "b");
+    let cargo_ran = |fx: &Fixture| fx.ran().iter().any(|line| line.starts_with("cargo"));
+    for mut environ in [
+        searched(&fx, &[Path::new("own")]),
+        searched(&fx, &[Path::new("own"), &b]),
+    ] {
+        environ.push(("GIT_NOGLOB_PATHSPECS".into(), "1".into()));
+        let run = push(&fx, &environ, &head, &held);
+        assert_eq!(run.code, Some(0), "{}", run.stderr);
+        assert_eq!(which_log(&fx), ["own own/cargo unset"], "{}", run.stderr);
+        assert!(!cargo_ran(&fx), "{:?}", fx.ran());
+        fs::remove_file(fx.logged(".which")).expect("the log is removed");
+        fx.clear();
+        let run = push(&fx, &environ, &plain, &held);
+        assert_eq!(run.code, Some(0), "{}", run.stderr);
+        assert_eq!(which_log(&fx), Vec::<String>::new());
+        assert!(cargo_ran(&fx), "{:?}", fx.ran());
+        fx.clear();
+    }
+    let bare = directory(&fx, "bare");
+    executable(
+        &bare.join("cargo"),
+        "printf 'shell\\n' >> \"$STUB_LOG.which\"\n",
+    );
+    for environ in [searched(&fx, &[&bare, &b]), searched(&fx, &[&bare])] {
+        let run = push(&fx, &environ, &plain, &held);
+        assert_eq!(run.code, Some(1), "{}", run.stderr);
+        assert_eq!(
+            run.stderr.lines().last(),
+            Some("pre-push-checks: cargo: Exec format error (os error 8)"),
+            "{}",
+            run.stderr
+        );
+        assert!(run.stderr.ends_with('\n'), "{}", run.stderr);
+        assert_eq!(which_log(&fx), Vec::<String>::new());
+        assert!(!cargo_ran(&fx), "{:?}", fx.ran());
+    }
+}
+
+/// On drop, `Reopened` sets its directory's mode to 0700, so the fixture's removal reaches the
+/// directory's entries on every way out of a case.
+struct Reopened(PathBuf);
+
+impl Drop for Reopened {
+    fn drop(&mut self) {
+        let _ = fs::set_permissions(&self.0, std::os::unix::fs::PermissionsExt::from_mode(0o700));
+    }
+}
+
+/// A script whose interpreter is missing, a file without the execute bit and a directory that
+/// denies the lookup, each ahead of Git in the first `PATH` of the tool's environment, are passed
+/// over. For both the scan and the push, every logged start of Git ran the wrapper in the next
+/// directory of that `PATH`. The case exercises the directory of mode 0000 only where a lookup in
+/// it fails for this process.
+#[test]
+fn a_git_that_is_missing_its_interpreter_or_denied_in_the_first_path_entry_is_passed_over() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = Fixture::new();
+    let head = fx.commit(&[("crates/plain.rs", "edited\n")]);
+    let (b, later) = (directory(&fx, "b"), directory(&fx, "later"));
+    let git = which("git");
+    logging(&b, "git", "b", &git, false);
+    logging(&later, "git", "later", &git, false);
+    let missing = directory(&fx, "missing");
+    let (plain, closed) = (directory(&fx, "plain"), directory(&fx, "closed"));
+    executable(&missing.join("git"), "#!/nonexistent/interpreter\n");
+    fs::write(plain.join("git"), "#!/bin/sh\nexit 9\n").expect("the file is written");
+    executable(&closed.join("git"), "#!/bin/sh\nexit 9\n");
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).expect("the mode is set");
+    let _reopened = Reopened(closed.clone());
+    let denied = fs::metadata(closed.join("git")).is_err();
+    if !denied {
+        println!("left out: this process looks up an entry of a directory of mode 0000");
+    }
+    let aheads = [(&missing, true), (&plain, true), (&closed, denied)];
+    for (ahead, held) in aheads {
+        if !held {
+            continue;
+        }
+        let first = PathBuf::from(format!("{}:{}", ahead.display(), later.display()));
+        for environ in [searched(&fx, &[&first, &b]), searched(&fx, &[&first])] {
+            let run = scan(&fx, &environ, &fx.base, &head);
+            assert_eq!(run.code, Some(0), "{}: {}", ahead.display(), run.stderr);
+            let started = |fx: &Fixture| {
+                let ran = which_log(fx);
+                let all = ran.iter().all(|line| line == "git later");
+                assert!(!ran.is_empty() && all, "{}: {ran:?}", ahead.display());
+                fs::remove_file(fx.logged(".which")).expect("the log is removed");
+            };
+            started(&fx);
+            let run = push(&fx, &environ, &head, &fx.base);
+            assert_eq!(run.code, Some(0), "{}: {}", ahead.display(), run.stderr);
+            started(&fx);
+        }
+    }
+}
+
+/// A check that holds no lock is found along the first `PATH` of the tool's environment, with a
+/// relative entry read against the check's own directory, the tip's worktree. The control arm
+/// pushes a tip whose tree lacks the program, and the next entry's program runs.
+#[test]
+fn an_unlocked_check_reads_a_relative_path_entry_against_its_own_directory() {
+    let inventory = ("scripts/test-inventory.json", r#"{"rows": []}"#);
+    let own = "#!/bin/sh\nprintf 'own %s\\n' \"$0\" >> \"$STUB_LOG.which\"\n";
+    let fx = Fixture::new();
+    let held = fx.commit(&[("crates/plain.rs", "held\n")]);
+    fx.commit(&[inventory, ("own/python3", own)]);
+    fs::set_permissions(
+        fx.repo.join("own/python3"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .expect("the mode is set");
+    fx.git(&["update-index", "--chmod=+x", "own/python3"]);
+    fx.git(&["commit", "-q", "-m", "mode"]);
+    let head = fx.git(&["rev-parse", "HEAD"]);
+    fx.git(&["checkout", "-q", "--detach", &held]);
+    let plain = fx.commit(&[inventory]);
+    fx.git(&["checkout", "-q", "--detach", &held]);
+    let b = directory(&fx, "b");
+    for environ in [
+        searched(&fx, &[Path::new("own")]),
+        searched(&fx, &[Path::new("own"), &b]),
+    ] {
+        let run = push(&fx, &environ, &head, &held);
+        assert_eq!(run.code, Some(0), "{}", run.stderr);
+        assert_eq!(
+            which_log(&fx),
+            ["own own/python3", "own own/python3"],
+            "{}",
+            run.stderr
+        );
+        assert!(fx.ran().is_empty(), "{:?}", fx.ran());
+        fs::remove_file(fx.logged(".which")).expect("the log is removed");
+        let run = push(&fx, &environ, &plain, &held);
+        assert_eq!(run.code, Some(0), "{}", run.stderr);
+        assert_eq!(which_log(&fx), Vec::<String>::new());
+        assert_eq!(
+            fx.ran(),
+            ["test-select-tests.py", "verify-receipts.py admit"]
+        );
+        fx.clear();
+    }
+}
+
+/// `last_of_each` keeps the last entry of each name of `environ` and every entry of `PATH`, so the
+/// block repeats no name a start would have to set for another reason than `PATH`.
+fn last_of_each(environ: &[(OsString, OsString)]) -> Vec<(OsString, OsString)> {
+    let mut kept = Vec::new();
+    for (at, (name, value)) in environ.iter().enumerate() {
+        let later = environ[at + 1..].iter().any(|(other, _)| other == name);
+        if name == "PATH" || !later {
+            kept.push((name.clone(), value.clone()));
+        }
+    }
+    kept
+}
+
+/// The tool's own environment block holds an entry with an empty name, `=NAMELESS`, and otherwise
+/// exactly the variables the tool gives a check, each name once, with `PATH` once and then twice.
+/// Each check's block holds no such entry. The stand-in counts the whole records of its own block
+/// that equal the entry, with a line feed inside a record read as another byte, and logs an
+/// empty count where the block cannot be read. The control arm starts the same stand-in by the raw
+/// start with the same block, and it counts one.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_check_s_environment_holds_no_entry_without_a_name() {
+    let fx = Fixture::new();
+    let head = fx.commit(&[("scripts/test-inventory.json", r#"{"rows": []}"#)]);
+    let counts = directory(&fx, "counts");
+    executable(
+        &counts.join("python3"),
+        r#"#!/bin/sh
+if records=$(tr '\n\000' '\001\n' < "/proc/$$/environ"); then
+  count=$(printf '%s\n' "$records" | grep -cxF -e '=NAMELESS')
+fi
+printf 'nameless %s\n' "${count-}" >> "$STUB_LOG.which"
+"#,
+    );
+    let b = directory(&fx, "b");
+    let stand_in = counts.join("python3");
+    for mut environ in [searched(&fx, &[&counts]), searched(&fx, &[&counts, &b])] {
+        environ.push(("GIT_NO_REPLACE_OBJECTS".into(), "1".into()));
+        environ.push((OsString::new(), "NAMELESS".into()));
+        let environ = last_of_each(&environ);
+        let control = finished(spawn_with_input(
+            &mut raw(&stand_in, &[], &environ, &fx.repo),
+            "",
+        ));
+        assert_eq!(control.code, Some(0), "{}", control.stderr);
+        assert_eq!(which_log(&fx), ["nameless 1"]);
+        fs::remove_file(fx.logged(".which")).expect("the log is removed");
+        let run = push(&fx, &environ, &head, &fx.base);
+        assert_eq!(run.code, Some(0), "{}", run.stderr);
+        assert_eq!(
+            which_log(&fx),
+            ["nameless 0", "nameless 0"],
+            "{}",
+            run.stderr
+        );
+        fs::remove_file(fx.logged(".which")).expect("the log is removed");
+        fx.clear();
+    }
 }
 
 const ROLE: &str = "KESTRIKE_PRE_PUSH_STARTS";
@@ -333,6 +502,40 @@ fn the_push_environment_holds_the_first_of_each_name_and_no_pathspec_mode() {
         run.stdout.contains("1 passed"),
         "{}{}",
         run.stdout,
+        run.stderr
+    );
+}
+
+/// A check that holds the build lock starts behind a hook and every other check through the shared
+/// start. Wrappers named `cargo` and `python3` stand in the first `PATH` entry, which ends in a
+/// slash, and log the path each was started by: the locked Cargo check and the two unlocked
+/// Python checks each read the entry, one slash and the name.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_locked_check_and_an_unlocked_check_read_one_spelling_of_a_path_entry() {
+    use super::chaos_checks::HOST_STOP_CASES;
+    let fx = Fixture::new();
+    let held = fx.commit(&[(HOST_STOP_CASES, "")]);
+    let head = fx.commit(&[
+        ("scripts/host-stop-fixtures/operator.json", "{}\n"),
+        ("scripts/test-inventory.json", r#"{"rows": []}"#),
+    ]);
+    fx.git(&["checkout", "-q", "--detach", &held]);
+    let a = directory(&fx, "a");
+    logging(&a, "cargo", "$0", &fx.bin.join("cargo"), false);
+    logging(&a, "python3", "$0", &fx.bin.join("python3"), false);
+    let mut slashed = a.clone().into_os_string();
+    slashed.push("/");
+    let environ = searched(&fx, &[Path::new(&slashed)]);
+    let run = push(&fx, &environ, &head, &held);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    let spelled = |program: &str| format!("{program} {}", a.join(program).display());
+    let mut ran = which_log(&fx);
+    ran.sort();
+    assert_eq!(
+        ran,
+        [spelled("cargo"), spelled("python3"), spelled("python3")],
+        "{}",
         run.stderr
     );
 }

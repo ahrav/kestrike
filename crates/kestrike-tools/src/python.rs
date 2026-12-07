@@ -1,5 +1,5 @@
 //! Python-style `len`, `int`, `round`, `repr`, `str`, the type's name and truth for JSON values, their
-//! equality and order ([`equal`], [`same`] and [`less`]), `repr` and the format `g` for floats, [`hexdigest`] for the SHA-256 hex of bytes, [`say`], which writes one
+//! equality and order ([`equal`], [`same`], [`less`] and [`sorted`]), `repr` and the format `g` for floats, [`hexdigest`] for the SHA-256 hex of bytes, [`say`], which writes one
 //! line with its control characters and surrogates escaped, and the digit rules of a string:
 //! [`isdigit`], [`digit_value`], [`ascii_digits`], [`int_digits`] and [`decimal`], which reads a run
 //! through [`int_digits`].
@@ -7,7 +7,9 @@
 //! A JSON value stands for the Python value `json.loads` gives for it: an object is a `dict`, an array
 //! a `list`, `null` is `None`, and an integer, a float, a boolean and a string are Python's own.
 
+use std::borrow::Borrow;
 use std::cmp::Ordering;
+use std::fmt::{self, Write as _};
 use std::io::{self, Write};
 use std::num::NonZeroUsize;
 use std::os::unix::process::ExitStatusExt;
@@ -106,49 +108,152 @@ pub(crate) fn int_space(code: u32) -> bool {
 /// `0.0001`), else in scientific notation with a signed exponent of at least two digits (`1e+16`, `1e-05`,
 /// `1.5e-07`); `nan`, `inf` and `-inf` for the non-finite floats.
 pub fn repr_float(value: f64) -> String {
+    with_float_text(value, str::to_owned)
+        .expect("a float's text holds at most `FLOAT_TEXT_BYTES` bytes")
+}
+
+/// `with_float_text` calls `then` with the text of [`repr_float`] for `value`, finite or not, and
+/// returns `Ok` containing the result of `then`. `#[inline(never)]` keeps the [`FloatText`] and the
+/// arrays of [`float_text`] in this call's own stack frames, apart from the frame of a recursive
+/// caller.
+///
+/// # Errors
+///
+/// `with_float_text` returns `Err(Overlong)` ahead of any call of `then` when the text exceeds
+/// [`FLOAT_TEXT_BYTES`] bytes.
+#[inline(never)]
+pub(crate) fn with_float_text<R>(value: f64, then: impl FnOnce(&str) -> R) -> Result<R, Overlong> {
+    Ok(then(float_text(value)?.as_str()))
+}
+
+/// The capacity of a [`FloatText`]: a sign, seventeen digits, a point, `e`, the exponent's sign and
+/// three exponent digits.
+pub(crate) const FLOAT_TEXT_BYTES: usize = 24;
+
+/// The text of one float, held in the value itself. The longest text of a float fills the
+/// [`FLOAT_TEXT_BYTES`] bytes: `-1.7976931348623157e+308`, the least finite `f64`, is one of them.
+///
+/// `len` is at most [`FLOAT_TEXT_BYTES`], and the bytes ahead of it are the pieces written, each a
+/// whole `&str`.
+#[derive(Clone, Copy)]
+struct FloatText {
+    bytes: [u8; FLOAT_TEXT_BYTES],
+    len: usize,
+}
+
+impl FloatText {
+    const EMPTY: Self = Self {
+        bytes: [0; FLOAT_TEXT_BYTES],
+        len: 0,
+    };
+
+    fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.bytes[..self.len]).expect("whole pieces of text form a text")
+    }
+}
+
+impl fmt::Write for FloatText {
+    /// Appends `piece` whole. A piece that would pass [`FLOAT_TEXT_BYTES`] bytes is an error and
+    /// leaves the text as it was.
+    fn write_str(&mut self, piece: &str) -> fmt::Result {
+        let end = self.len.checked_add(piece.len()).ok_or(fmt::Error)?;
+        let room = self.bytes.get_mut(self.len..end).ok_or(fmt::Error)?;
+        room.copy_from_slice(piece.as_bytes());
+        self.len = end;
+        Ok(())
+    }
+}
+
+/// The error of [`with_float_text`]: the text would pass [`FLOAT_TEXT_BYTES`] bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Overlong;
+
+impl From<fmt::Error> for Overlong {
+    fn from(_: fmt::Error) -> Self {
+        Self
+    }
+}
+
+/// `float_text` writes the text of [`repr_float`] for `value`, finite or not, into a [`FloatText`].
+/// It formats through [`fmt::Write`] into fixed-size arrays in its stack frame.
+///
+/// # Errors
+///
+/// `float_text` returns `Err(Overlong)` when the text exceeds [`FLOAT_TEXT_BYTES`] bytes.
+fn float_text(value: f64) -> Result<FloatText, Overlong> {
+    let mut out = FloatText::EMPTY;
     if value.is_nan() {
-        return "nan".to_owned();
+        out.write_str("nan")?;
+        return Ok(out);
     }
     if value.is_infinite() {
-        return if value > 0.0 { "inf" } else { "-inf" }.to_owned();
+        out.write_str(if value > 0.0 { "inf" } else { "-inf" })?;
+        return Ok(out);
     }
+    let magnitude = value.abs();
     // `{:e}` fixes how many digits the shortest form holds. Rounding the exact value to that many digits, half
-    // to even, picks the even final digit when two shortest forms lie equally close. When `value.abs()` is
+    // to even, picks the even final digit when two shortest forms lie equally close. When `magnitude` is
     // an exact power of two, the shorter spacing on its lower side can put the rounded decimal outside its
     // round-trip interval, and the `{:e}` form stands.
-    let shortest = format!("{:e}", value.abs());
-    let count = shortest.split_once('e').map_or(1, |(mantissa, _)| {
-        mantissa.bytes().filter(u8::is_ascii_digit).count()
-    });
-    let scientific = Some(format!("{:.*e}", count - 1, value.abs()))
-        .filter(|rounded| rounded.parse() == Ok(value.abs()))
-        .unwrap_or(shortest);
+    let mut shortest = FloatText::EMPTY;
+    write!(shortest, "{magnitude:e}")?;
+    let count = shortest
+        .as_str()
+        .split_once('e')
+        .map_or(1, |(mantissa, _)| {
+            mantissa.bytes().filter(u8::is_ascii_digit).count()
+        });
+    let mut rounded = FloatText::EMPTY;
+    write!(rounded, "{:.*e}", count - 1, magnitude)?;
+    let scientific = if rounded.as_str().parse() == Ok(magnitude) {
+        rounded
+    } else {
+        shortest
+    };
     let (mantissa, exponent) = scientific
+        .as_str()
         .split_once('e')
         .expect("`{:e}` writes an exponent");
     let exponent: i32 = exponent.parse().expect("`{:e}` writes a decimal exponent");
-    let digits = mantissa.replace('.', "");
-    let sign = if value.is_sign_negative() { "-" } else { "" };
+    if value.is_sign_negative() {
+        out.write_str("-")?;
+    }
     if !(-4..16).contains(&exponent) {
-        let (first, rest) = digits.split_at(1);
-        let point = if rest.is_empty() { "" } else { "." };
         let exponent_sign = if exponent < 0 { '-' } else { '+' };
-        return format!(
-            "{sign}{first}{point}{rest}e{exponent_sign}{:02}",
-            exponent.abs()
-        );
+        write!(
+            out,
+            "{mantissa}e{exponent_sign}{:02}",
+            exponent.unsigned_abs()
+        )?;
+        return Ok(out);
     }
-    let before = exponent + 1;
-    if before <= 0 {
-        let zeros = "0".repeat(before.unsigned_abs() as usize);
-        return format!("{sign}0.{zeros}{digits}");
+    // `{:e}` writes one digit ahead of the point.
+    let (first, rest) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let Ok(whole) = usize::try_from(exponent) else {
+        out.write_str("0.")?;
+        for _ in exponent + 1..0 {
+            out.write_str("0")?;
+        }
+        out.write_str(first)?;
+        out.write_str(rest)?;
+        return Ok(out);
+    };
+    out.write_str(first)?;
+    match rest.split_at_checked(whole) {
+        Some((ahead, behind)) if !behind.is_empty() => {
+            out.write_str(ahead)?;
+            out.write_str(".")?;
+            out.write_str(behind)?;
+        }
+        _ => {
+            out.write_str(rest)?;
+            for _ in rest.len()..whole {
+                out.write_str("0")?;
+            }
+            out.write_str(".0")?;
+        }
     }
-    let before = before as usize;
-    if before >= digits.len() {
-        let zeros = "0".repeat(before - digits.len());
-        return format!("{sign}{digits}{zeros}.0");
-    }
-    format!("{sign}{}.{}", &digits[..before], &digits[before..])
+    Ok(out)
 }
 
 pub fn format_g(value: f64) -> String {
@@ -522,6 +627,84 @@ pub fn less(left: &Value, right: &Value) -> Option<bool> {
             _ => return Some(compare(&number(left)?, &number(right)?) == Some(Ordering::Less)),
         }
     }
+}
+
+/// `sorted` orders `items` by [`less`] in the steps by which CPython 3.9 sorts a list of fewer than
+/// 64 items: the run at the start, which is reversed where it strictly descends, then each later
+/// item placed by a binary search for the last position it is not below. Where the items have one
+/// order the result is the list Python's `sorted` gives, equal items in their first order.
+///
+/// A `NaN` is below and above no number, so with one among the items the result depends on which
+/// pairs are compared, and so does whether two items without an order ever meet. These steps compare
+/// the pairs CPython compares, so a list of fewer than 64 items gets CPython's result, `NaN` or not.
+/// CPython merges runs from 64 items on, so a longer list that holds a `NaN` can get another order
+/// here than CPython's, and where its items are arrays a type error that CPython's merge passes by,
+/// or the reverse.
+///
+/// Both statements of CPython's result hold where CPython completes each comparison. CPython raises
+/// a recursion error on a comparison of arrays nested past its recursion limit, which depends on the
+/// interpreter's settings and its call stack; `less` compares such arrays.
+///
+/// # Errors
+///
+/// The first compared pair `less` cannot order, as the two items of the list themselves.
+pub fn sorted<T: Borrow<Value>>(mut items: Vec<T>) -> Result<Vec<T>, Unordered<T>> {
+    match order(&mut items) {
+        Ok(()) => Ok(items),
+        Err((later, earlier)) => {
+            // `later` is the higher index, so its removal leaves the item at `earlier` in place.
+            let later = items.swap_remove(later);
+            let earlier = items.swap_remove(earlier);
+            Err(Unordered { later, earlier })
+        }
+    }
+}
+
+/// Two items of a list that [`less`] cannot order, by their places in the list when [`sorted`]
+/// compared them.
+#[derive(Debug, PartialEq)]
+pub struct Unordered<T> {
+    pub later: T,
+    pub earlier: T,
+}
+
+/// Orders `items` in place by the steps of [`sorted`].
+///
+/// # Errors
+///
+/// The places of the first compared pair `less` cannot order: the later item's, which is the higher,
+/// then the earlier item's.
+fn order<T: Borrow<Value>>(items: &mut [T]) -> Result<(), (usize, usize)> {
+    let below = |items: &[T], later: usize, earlier: usize| {
+        less(items[later].borrow(), items[earlier].borrow()).ok_or((later, earlier))
+    };
+    if items.len() < 2 {
+        return Ok(());
+    }
+    let mut run = 2;
+    if below(items, 1, 0)? {
+        while run < items.len() && below(items, run, run - 1)? {
+            run += 1;
+        }
+        items[..run].reverse();
+    } else {
+        while run < items.len() && !below(items, run, run - 1)? {
+            run += 1;
+        }
+    }
+    for placed in run..items.len() {
+        let (mut low, mut high) = (0, placed);
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if below(items, placed, middle)? {
+                high = middle;
+            } else {
+                low = middle + 1;
+            }
+        }
+        items[low..=placed].rotate_right(1);
+    }
+    Ok(())
 }
 
 /// The code points outside category `Nd` for which Python 3.9's `str.isdigit()` holds, under Unicode 13.0.

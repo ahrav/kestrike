@@ -17,11 +17,11 @@ use super::{
 use crate::hardware_lane::ENVELOPE;
 use crate::heap::limited;
 use crate::hit_gate::run_support::{
-    Arranged as Campaign, EPISODE, as_object as members, as_object_mut, at_mut, counts,
-    integer_value as integer, text,
+    Arranged as Campaign, EPISODE, as_object as members, as_object_mut, at_mut, client_named,
+    counts, integer_value as integer, text,
 };
 use crate::hit_gate::test_support::{
-    CANDIDATE, DIGEST, MAIN, REQUESTS, SEED, UNFIT_LIMIT, padded, top,
+    CANDIDATE, DIGEST, MAIN, REQUESTS, SEED, UNFIT_LIMIT, file, fitting, padded, placed_again, top,
 };
 use crate::hit_gate::{
     Form, Kind, MANIFEST, OBLIGATIONS, admit, campaign_id, campaign_seed, obligation_ids, parse,
@@ -138,30 +138,6 @@ fn document_text(name: &str) -> String {
         "the document {name} is written as the recorder wrote it"
     );
     text
-}
-
-/// `fitting` panics when the soft file size limit forbids a file of `len` bytes at `path`. A write past
-/// that limit raises SIGXFSZ, whose default action ends the whole test process.
-fn fitting(path: &Path, len: usize) {
-    if let Err(error) = crate::fixtures::fits(len) {
-        panic!(
-            "{}: a fixture of {len} bytes needs a higher soft file size limit: {error}",
-            path.display()
-        );
-    }
-}
-
-fn file(path: &Path, bytes: &[u8]) {
-    fitting(path, bytes.len());
-    let mut made = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
-        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-    made.write_all(bytes).expect("the file is written");
-    made.set_permissions(Permissions::from_mode(0o600))
-        .expect("the file's mode is set");
 }
 
 fn fifo(path: &Path) {
@@ -417,10 +393,17 @@ struct Ran {
 }
 
 /// `ran_under` runs `command` over `args` with the top `top`, and writes `{dir}` for the scratch path
-/// `dir` in its streams.
+/// `dir` in its streams. It runs `command` with the thread's limit lifted, so a case that needs a
+/// limit calls [`ran_within`].
 fn ran_under(top: &Path, args: &[OsString], dir: &str) -> Ran {
+    ran_within(usize::MAX, top, args, dir)
+}
+
+/// `ran_within` runs `command` alone with `limit` as the thread's limit and reads the streams after
+/// `limited` returns.
+fn ran_within(limit: usize, top: &Path, args: &[OsString], dir: &str) -> Ran {
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let exit = command(top, args, &mut out, &mut err);
+    let exit = limited(limit, || command(top, args, &mut out, &mut err));
     let shown = |bytes: Vec<u8>| {
         String::from_utf8(bytes)
             .expect("a stream's text is UTF-8")
@@ -763,7 +746,6 @@ fn credited_run(manifest_sha256: &str) -> (Campaign, Object) {
 fn credited(manifest_sha256: &str) -> (Campaign, Object) {
     let arranged = Campaign::new();
     let samples = arranged.samples_text(200, text("none"), None, &[]);
-    fitting(arranged.dir(), samples.len());
     let mut run = arranged.write_run(EPISODE, MAIN, &samples, REQUESTS, 1);
     for role in ["owner", "client"] {
         arranged.edit_receipt(EPISODE, role, |hardware| {
@@ -1171,7 +1153,7 @@ fn help_under_judge_with_an_output_keeps_the_older_file_and_reads_no_manifest() 
     let name = "a receipt over an earlier one under the mask 022";
     let row = row(name);
     let arranged = Arranged::of(row);
-    let mut opens = Opens::of(&arranged.scratch.0);
+    let mut opens = Opens::own(&arranged.scratch.0);
     let helped = arranged.under(|args| {
         let mut args = args.to_vec();
         args.push(OsString::from("-h"));
@@ -1185,7 +1167,7 @@ fn help_under_judge_with_an_output_keeps_the_older_file_and_reads_no_manifest() 
             err: String::new(),
         }
     );
-    assert_eq!(opens.opened(), [""; 0], "the help request opened a file");
+    assert_eq!(opens.present(), [""; 0], "the help request opened a file");
     let receipt = arranged.scratch.0.join("receipt.json");
     assert_eq!(
         fs::read(&receipt).expect("the receipt reads"),
@@ -1193,7 +1175,7 @@ fn help_under_judge_with_an_output_keeps_the_older_file_and_reads_no_manifest() 
     );
     let judged = arranged.ran(&top());
     assert_eq!(judged, recorded_ran(row), "{name}");
-    let opened = opens.opened();
+    let opened = opens.present();
     assert!(
         opened.iter().any(|file| file == "manifest.json"),
         "{opened:?}"
@@ -1624,6 +1606,67 @@ fn a_manifest_without_a_qualification_has_no_schedule() {
     );
 }
 
+#[test]
+fn each_command_refuses_a_client_role_named_toolchain_or_dependencies_and_takes_another_name() {
+    let scratch = scratch("hit-gate-role-names");
+    let dir = scratch.0.to_str().expect("the scratch path is UTF-8");
+    let filled = json::parse_unique(&document_text("filled")).expect("the document is JSON");
+    let campaign = format!("{dir}/campaign.json");
+    file(Path::new(&campaign), br#"{"campaign": "c", "runs": []}"#);
+    let commands: [&[&str]; 3] = [
+        &["check"],
+        &[
+            "schedule",
+            "--main",
+            MAIN,
+            "--candidate",
+            CANDIDATE,
+            "--workload",
+            "request-weighted",
+            "--phase",
+            "idle",
+        ],
+        &["judge", "--campaign", &campaign],
+    ];
+    let ran = |name: &str| {
+        let mut manifest = filled.clone();
+        client_named(&mut manifest, name);
+        let path = format!("{dir}/{name}.json");
+        file(Path::new(&path), json::line(&manifest).as_bytes());
+        commands.map(|command| {
+            let args: Vec<OsString> = command
+                .iter()
+                .chain(&["--manifest", &path])
+                .map(OsString::from)
+                .collect();
+            ran_under(&top(), &args, dir)
+        })
+    };
+    for name in ["toolchain", "dependencies"] {
+        for (found, command) in ran(name).into_iter().zip(commands) {
+            assert_eq!(
+                found,
+                Ran {
+                    exit: 2,
+                    out: String::new(),
+                    err: format!(
+                        "hit-gate: refused: malformed qualification: role {name} has the name of \
+                         the gate's own record in a cell's identity\n"
+                    ),
+                },
+                "{name}: {command:?}"
+            );
+        }
+    }
+    let [checked, scheduled, judged] = ran("driver");
+    assert_eq!((checked.exit, checked.err.as_str()), (0, ""));
+    assert_eq!((scheduled.exit, scheduled.err.as_str()), (0, ""));
+    assert_eq!(scheduled.out.lines().count(), 17);
+    assert_eq!((judged.exit, judged.err.as_str()), (1, ""));
+    let receipt = json::parse_unique(&judged.out).expect("the receipt is JSON");
+    assert_eq!(*at(members(&receipt), "campaign"), text("c"));
+}
+
 /// `Untouched` panics on every write and every flush.
 struct Untouched;
 
@@ -1831,14 +1874,6 @@ fn judged_to(dir: &Path, campaign: &str) -> (Vec<OsString>, PathBuf) {
     (args.to_vec(), output)
 }
 
-/// `placed_again` removes the file at `path` and makes it anew through [`file`], which checks
-/// `bytes.len()` against the soft file size limit and sets the mode 0600 regardless of the previous
-/// file's mode.
-fn placed_again(path: &Path, bytes: &[u8]) {
-    fs::remove_file(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-    file(path, bytes);
-}
-
 #[test]
 fn a_campaign_whose_value_finds_no_room_is_refused_and_the_earlier_receipt_stays() {
     let scratch = scratch("hit-gate-unfit-read");
@@ -1846,7 +1881,7 @@ fn a_campaign_whose_value_finds_no_room_is_refused_and_the_earlier_receipt_stays
     let plain = r#"{"campaign": "c", "runs": []}"#;
     let campaign = padded(plain, "runs");
     let (args, output) = judged_to(&scratch.0, plain);
-    let fitting = limited(UNFIT_LIMIT, || ran_under(&top(), &args, &dir));
+    let fitting = ran_within(UNFIT_LIMIT, &top(), &args, &dir);
     assert_eq!(
         (fitting.exit, fitting.out.as_str(), fitting.err.as_str()),
         (1, "", ""),
@@ -1854,7 +1889,7 @@ fn a_campaign_whose_value_finds_no_room_is_refused_and_the_earlier_receipt_stays
     );
     placed_again(&scratch.0.join("campaign.json"), campaign.as_bytes());
     placed_again(&output, b"earlier\n");
-    let refused = limited(UNFIT_LIMIT, || ran_under(&top(), &args, &dir));
+    let refused = ran_within(UNFIT_LIMIT, &top(), &args, &dir);
     assert_eq!(
         refused,
         Ran {
@@ -1889,7 +1924,7 @@ fn a_receipt_whose_text_finds_no_room_is_refused_and_the_earlier_receipt_stays()
     };
     let campaign = named(750_000);
     let (args, output) = judged_to(&scratch.0, &named(500_000));
-    let fitting = limited(UNFIT_LIMIT, || ran_under(&top(), &args, &dir));
+    let fitting = ran_within(UNFIT_LIMIT, &top(), &args, &dir);
     assert_eq!(
         (fitting.exit, fitting.out.as_str(), fitting.err.as_str()),
         (1, "", ""),
@@ -1908,7 +1943,7 @@ fn a_receipt_whose_text_finds_no_room_is_refused_and_the_earlier_receipt_stays()
         read,
         "the campaign of the full length is read under the limit, so the refusal is the render's"
     );
-    let refused = limited(UNFIT_LIMIT, || ran_under(&top(), &args, &dir));
+    let refused = ran_within(UNFIT_LIMIT, &top(), &args, &dir);
     assert_eq!(
         refused,
         Ran {

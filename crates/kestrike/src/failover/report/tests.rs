@@ -425,6 +425,7 @@ fn withdrawal_label(cause: Withdrawal) -> &'static str {
         Withdrawal::LaterTenure => "later-tenure",
         Withdrawal::Regression => "regression",
         Withdrawal::Unverified => "unverified",
+        Withdrawal::HolderVolume => "holder-volume",
     }
 }
 
@@ -778,7 +779,7 @@ fn assert_labels_match(contract: &Value) {
                 && usize::from(code)
                     .checked_sub(first)
                     .and_then(|at| labels.get(at))
-                    == Some(&"unverified")
+                    .is_some_and(|label| ["unverified", "holder-volume"].contains(label))
             {
                 // An unverified withdrawal stands under a withdrawn serving state with no flip request.
                 let serving = contract["labels"]["serving"].as_array().unwrap();
@@ -1356,7 +1357,7 @@ fn fields_and_fixtures() {
         }))
         .chain(WITHDRAWALS.iter().map(|&v| match v {
             // An unverified withdrawal stands under a withdrawn serving state with no flip request.
-            Withdrawal::Unverified => VolumeEntry {
+            Withdrawal::Unverified | Withdrawal::HolderVolume => VolumeEntry {
                 withdrawal: Some(v),
                 serving: Some(serving::State::Withdrawn),
                 flip: false,
@@ -1446,6 +1447,7 @@ fn fields_and_fixtures() {
         (Cause::NewerFence { page: 3, fence: 9 }, "newer-fence"),
         (Cause::LaterTenure, "later-tenure"),
         (Cause::Regression, "regression"),
+        (Cause::HolderVolume, "holder-volume"),
     ];
     let refusals = [
         (
@@ -1514,6 +1516,8 @@ fn fields_and_fixtures() {
             },
             "foreign-format",
         ),
+        (MetadataOutcome::OtherDevice, "other-device"),
+        (MetadataOutcome::BlankDevice, "blank-device"),
         (MetadataOutcome::Collided, "collided"),
         (
             MetadataOutcome::Unloadable(LoadRefusal::StaleWrite),
@@ -2066,7 +2070,11 @@ mod field_by_field {
             serving,
             Some(serving::State::Withdrawn | serving::State::Closed)
         );
-        if withdrawal == Some(Withdrawal::Unverified) && !(withdrawn && flags & 4 == 0) {
+        let no_flip = matches!(
+            withdrawal,
+            Some(Withdrawal::Unverified | Withdrawal::HolderVolume)
+        );
+        if no_flip && !(withdrawn && flags & 4 == 0) {
             return Err(ReportError::Field);
         }
         let refusal = optional(r, REFUSALS)?;
@@ -3119,8 +3127,7 @@ fn largest(at: usize) -> VolumeEntry {
         withheld: true,
         quarantine: true,
         flip: true,
-        // The last label, `unverified`, stands with no flip request, so the flip takes the label before it.
-        withdrawal: WITHDRAWALS.iter().rev().nth(1).copied(),
+        withdrawal: WITHDRAWALS.iter().rev().nth(2).copied(),
         refusal: last(REFUSALS),
         enumeration: last(ENUMERATIONS).unwrap(),
         watermark: last(WATERMARKS).unwrap(),
@@ -3270,51 +3277,54 @@ fn a_maximum_report_seals_and_accepts_at_max_len() {
 #[test]
 fn an_unverified_withdrawal_decodes_only_withdrawn_or_closed_with_no_flip() {
     let (state, entries) = owner_serving();
-    let unverified = VolumeEntry {
-        withdrawal: Some(Withdrawal::Unverified),
-        ..entries[0]
-    };
-    for serving in [serving::State::Withdrawn, serving::State::Closed] {
-        let entry = VolumeEntry {
-            serving: Some(serving),
+    for label in [Withdrawal::Unverified, Withdrawal::HolderVolume] {
+        let unverified = VolumeEntry {
+            withdrawal: Some(label),
+            ..entries[0]
+        };
+        for serving in [serving::State::Withdrawn, serving::State::Closed] {
+            let entry = VolumeEntry {
+                serving: Some(serving),
+                ..unverified
+            };
+            let bytes = entry.encode().unwrap();
+            assert_eq!(VolumeEntry::decode(&bytes), Ok(entry), "{serving:?}");
+        }
+        let flipped =
+            [serving::State::Withdrawn, serving::State::Closed].map(|serving| VolumeEntry {
+                serving: Some(serving),
+                flip: true,
+                ..unverified
+            });
+        let elsewhere = [
+            None,
+            Some(serving::State::PreBoundary),
+            Some(serving::State::Recovering),
+            Some(serving::State::Serving),
+        ]
+        .map(|serving| VolumeEntry {
+            serving,
             ..unverified
-        };
-        let bytes = entry.encode().unwrap();
-        assert_eq!(VolumeEntry::decode(&bytes), Ok(entry), "{serving:?}");
-    }
-    let flipped = [serving::State::Withdrawn, serving::State::Closed].map(|serving| VolumeEntry {
-        serving: Some(serving),
-        flip: true,
-        ..unverified
-    });
-    let elsewhere = [
-        None,
-        Some(serving::State::PreBoundary),
-        Some(serving::State::Recovering),
-        Some(serving::State::Serving),
-    ]
-    .map(|serving| VolumeEntry {
-        serving,
-        ..unverified
-    });
-    for invalid in flipped.into_iter().chain(elsewhere) {
-        // The entry encodes under another label, so the rule of `unverified` is the one that refuses it.
-        let labelled = VolumeEntry {
-            withdrawal: Some(Withdrawal::Unheld),
-            ..invalid
-        };
-        assert_eq!(
-            labelled.encode().map(|bytes| VolumeEntry::decode(&bytes)),
-            Ok(Ok(labelled)),
-            "{labelled:?}"
-        );
-        assert_eq!(invalid.encode(), Err(ReportError::Field), "{invalid:?}");
-        assert_eq!(
-            VolumeEntry::decode(&entry_bytes(&invalid)),
-            Err(ReportError::Field)
-        );
-        let refused = writer(1).seal(&state, &[invalid], 0, 0);
-        assert_eq!(refused, Err(SealError::Field(ReportError::Field)));
+        });
+        for invalid in flipped.into_iter().chain(elsewhere) {
+            // The entry encodes under another label, so the rule of `unverified` is the one that refuses it.
+            let labelled = VolumeEntry {
+                withdrawal: Some(Withdrawal::Unheld),
+                ..invalid
+            };
+            assert_eq!(
+                labelled.encode().map(|bytes| VolumeEntry::decode(&bytes)),
+                Ok(Ok(labelled)),
+                "{labelled:?}"
+            );
+            assert_eq!(invalid.encode(), Err(ReportError::Field), "{invalid:?}");
+            assert_eq!(
+                VolumeEntry::decode(&entry_bytes(&invalid)),
+                Err(ReportError::Field)
+            );
+            let refused = writer(1).seal(&state, &[invalid], 0, 0);
+            assert_eq!(refused, Err(SealError::Field(ReportError::Field)));
+        }
     }
 }
 
@@ -3749,6 +3759,49 @@ fn the_hold_causes_read_their_own_withdrawal_labels() {
         !split(folded),
         "control: the recorded-holder hold folded into report"
     );
+}
+
+/// The contract's sentence for `entries.registrants` names the Reports the parser refuses that read
+/// `foreign-registrant`. Each row holds one parser refusal and the words the sentence names it by, `None` for a
+/// refusal that reads another label: the refusals whose sole-registrant refusal converts to the label are the rows
+/// with words, and the sentence names those words and no others.
+#[test]
+fn the_registrants_sentence_names_the_parser_refusals_that_read_foreign_registrant() {
+    use crate::failover::identity::IdentityError;
+    use crate::storage::device::ReportError as Parse;
+    let label = "foreign-registrant";
+    let contract = contract();
+    let text = contract["units"]["entries.registrants"].as_str().unwrap();
+    let named: BTreeSet<&str> = text
+        .split_once("a Report the parser refuses for ")
+        .and_then(|(_, rest)| rest.split_once(&format!(" reads {label}")))
+        .map(|(refusals, _)| refusals.split(" or for ").collect())
+        .unwrap_or_default();
+    let mut reading = BTreeSet::new();
+    for (refusal, words) in [
+        (Parse::Truncated, None),
+        (Parse::ExhidLength, None),
+        (
+            Parse::Identity(IdentityError::ExhidZero),
+            Some("a key or host ID outside the ownership identity codec"),
+        ),
+        (Parse::DuplicateKey, Some("one key under two host IDs")),
+        (Parse::DuplicateOwnHostId { records: 2 }, None),
+        (Parse::OwnHostIdKey, None),
+        (Parse::ReservationType(1), None),
+        (Parse::ReservationType(7), None),
+        (Parse::Inconclusive { regctl: 9 }, None),
+        (Parse::OutputShort, None),
+        (Parse::Unchecked, None),
+    ] {
+        assert_eq!(
+            kebab(Registrants::from(refusal.refusal())) == label,
+            words.is_some(),
+            "{refusal:?}"
+        );
+        reading.extend(words);
+    }
+    assert_eq!(named, reading);
 }
 
 /// WRITER-SEQUENCE, the key binding and the schema gate: a sequence at or below its writer's high-water is dropped,

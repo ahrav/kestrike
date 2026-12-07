@@ -10,13 +10,14 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+use crate::acceptance;
 use crate::classes;
 use crate::gameday;
 use crate::hit_gate::{self, Refusal};
 use crate::json::{self, Object, Value};
 use crate::measurement_frame::EVIDENCE;
 use crate::python;
-use crate::text::{Text, is_space, text};
+use crate::text::{Piece, Text, is_space, text};
 
 /// The subject a refusal of the readiness record names, as [`need`]'s `what`.
 pub const SUBJECT: &str = "readiness record";
@@ -521,16 +522,63 @@ pub fn is_slug(text: &Text) -> bool {
     whole(&SLUG, text)
 }
 
+/// `need` refuses with `malformed <what>: <message>` where `condition` is false, and builds the
+/// message only then.
+///
+/// # Errors
+///
+/// A [`Kind::Refused`](crate::hit_gate::Kind::Refused) refusal where `condition` is false.
 pub fn need(condition: bool, message: impl FnOnce() -> Text, what: &str) -> Result<(), Refusal> {
-    if condition {
-        Ok(())
-    } else {
-        Err(Refusal::refused(text!("malformed ", what, ": ", message())))
-    }
+    acceptance::need(condition, message, what)
 }
 
+/// When `condition` is false, `need_index` evaluates `message` and returns a
+/// `malformed runbook index: <message>` refusal.
 pub fn need_index(condition: bool, message: impl FnOnce() -> Text) -> Result<(), Refusal> {
     need(condition, message, RUNBOOK_INDEX)
+}
+
+/// The refusal `malformed runbook index: <message>`, which [`need_index`] returns for a false
+/// condition.
+pub(super) fn refused_index(message: Text) -> Refusal {
+    Refusal::refused(text!("malformed ", RUNBOOK_INDEX, ": ", message))
+}
+
+/// Whether the keys of `object` are exactly `keys`, a list of distinct names.
+pub(super) fn keyed(object: &Object, keys: &[&str]) -> bool {
+    object.len() == keys.len() && keys.iter().all(|key| object.get(key).is_some())
+}
+
+/// `items` in order as Python writes a list of texts: `['a', 'b']`, each text as [`Text::repr`]
+/// writes it.
+pub(super) fn listed<P: Piece>(items: impl IntoIterator<Item = P>) -> String {
+    python::repr(&Value::Array(
+        items
+            .into_iter()
+            .map(|item| Value::String(text!(item)))
+            .collect(),
+    ))
+}
+
+/// The bytes `files` holds under `key`, `None` for an absent file. A `files` that holds `key` zero
+/// times or more than once is a fault.
+pub(super) fn pinned_bytes<'f>(
+    files: &'f [(&'static str, Option<Vec<u8>>)],
+    key: &str,
+) -> Result<Option<&'f [u8]>, Refusal> {
+    let mut held = files.iter().filter(|(name, _)| *name == key);
+    match (held.next(), held.next()) {
+        (Some((_, data)), None) => Ok(data.as_deref()),
+        (None, _) => Err(Refusal::fault(text!(
+            "the pinned files hold no member ",
+            key
+        ))),
+        (Some(_), Some(_)) => Err(Refusal::fault(text!(
+            "the pinned files hold the member ",
+            key,
+            " twice"
+        ))),
+    }
 }
 
 /// Whether `value` is a text that holds a code point other than white space, as [`is_space`] reads it.
@@ -682,7 +730,7 @@ pub fn pin_digests<'a>(
     files: &'a [(&'static str, Option<Vec<u8>>)],
     table: &'a [(&'static str, &'a str, Option<&'a str>)],
 ) -> impl Iterator<Item = Result<(&'static str, Option<String>), Refusal>> + 'a {
-    let values = keyed(pins, table);
+    let values = pin_values(pins, table);
     let head = need(
         values.is_some(),
         || text!("pins are not ", sorted_keys(table)),
@@ -713,7 +761,7 @@ fn through_first_error<T, E>(
 
 /// The member of `pins` under each key of `table`, in its order, where the keys of `pins` and of
 /// `table` form one set.
-fn keyed<'a>(pins: &'a Value, table: &[(&str, &str, Option<&str>)]) -> Option<Vec<&'a Value>> {
+fn pin_values<'a>(pins: &'a Value, table: &[(&str, &str, Option<&str>)]) -> Option<Vec<&'a Value>> {
     let Value::Object(pins) = pins else {
         return None;
     };
@@ -729,11 +777,7 @@ fn sorted_keys(table: &[(&str, &str, Option<&str>)]) -> String {
     let mut keys: Vec<&str> = table.iter().map(|(key, ..)| *key).collect();
     keys.sort_unstable();
     keys.dedup();
-    python::repr(&Value::Array(
-        keys.into_iter()
-            .map(|key| Value::String(Text::from(key)))
-            .collect(),
-    ))
+    listed(keys)
 }
 
 fn digest(
@@ -741,23 +785,7 @@ fn digest(
     value: &Value,
     files: &[(&'static str, Option<Vec<u8>>)],
 ) -> Result<(&'static str, Option<String>), Refusal> {
-    let mut held = files.iter().filter(|(name, _)| *name == key);
-    let data = match (held.next(), held.next()) {
-        (Some((_, data)), None) => data,
-        (None, _) => {
-            return Err(Refusal::fault(text!(
-                "the pinned files hold no member ",
-                key
-            )));
-        }
-        (Some(_), Some(_)) => {
-            return Err(Refusal::fault(text!(
-                "the pinned files hold the member ",
-                key,
-                " twice"
-            )));
-        }
-    };
+    let data = pinned_bytes(files, key)?;
     if matches!(value, Value::Null) {
         need(
             opens.is_some(),
@@ -771,7 +799,7 @@ fn digest(
         || text!("pin ", key, " names ", path, ", which is absent"),
         SUBJECT,
     )?;
-    Ok((key, data.as_deref().map(python::hexdigest)))
+    Ok((key, data.map(python::hexdigest)))
 }
 
 /// Refuses the first pin of [`PINS`] that [`pin_digests`] refuses or that differs from the value it

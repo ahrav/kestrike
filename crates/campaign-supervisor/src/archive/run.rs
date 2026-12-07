@@ -63,7 +63,7 @@ impl std::fmt::Display for Failure {
 /// wait is left unreaped.
 #[cfg(test)]
 pub(super) fn run(
-    command: &mut Command,
+    command: Command,
     stderr: Stderr,
     deadline: Option<Duration>,
 ) -> Result<Ran, Failure> {
@@ -101,10 +101,15 @@ impl std::fmt::Display for Unsuccessful {
 /// [`Unsuccessful::Failed`] for a [`Failure`], or [`Unsuccessful::Ended`]
 /// when [`ExitStatus::success`] returns `false`, regardless of captured
 /// stdout.
-pub(crate) fn output(command: &mut Command, deadline: Duration) -> Result<Vec<u8>, Unsuccessful> {
-    sys::lead(command);
-    let ran = execute(command, Stderr::Capture, Some(deadline), None)
-        .map_err(|failure| Unsuccessful::Failed(failure.to_string()))?;
+pub(crate) fn output(command: Command, deadline: Duration) -> Result<Vec<u8>, Unsuccessful> {
+    let ran = execute_by(
+        sys::spawn_leader,
+        command,
+        Stderr::Capture,
+        Some(deadline),
+        None,
+    )
+    .map_err(|failure| Unsuccessful::Failed(failure.to_string()))?;
     if ran.status.success() {
         Ok(ran.stdout)
     } else {
@@ -123,15 +128,27 @@ fn check(context: Option<&super::command::Context>) -> Result<(), Failure> {
 }
 
 pub(super) fn execute(
-    command: &mut Command,
+    command: Command,
+    stderr: Stderr,
+    deadline: Option<Duration>,
+    context: Option<&super::command::Context>,
+) -> Result<Ran, Failure> {
+    let start: fn(Command) -> io::Result<Child> = if context.is_some() {
+        |command| sys::spawn_contained(command, std::path::Path::new("."))
+    } else {
+        |mut command| command.spawn()
+    };
+    execute_by(start, command, stderr, deadline, context)
+}
+
+fn execute_by(
+    start: fn(Command) -> io::Result<Child>,
+    mut command: Command,
     stderr: Stderr,
     deadline: Option<Duration>,
     context: Option<&super::command::Context>,
 ) -> Result<Ran, Failure> {
     check(context)?;
-    if context.is_some() {
-        sys::contain(command, std::path::Path::new(".")).map_err(Failure::Io)?;
-    }
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -140,7 +157,7 @@ pub(super) fn execute(
             Stderr::Inherit => Stdio::inherit(),
         });
     sys::child_exits().map_err(Failure::Io)?;
-    let mut child = command.spawn().map_err(Failure::Io)?;
+    let mut child = start(command).map_err(Failure::Io)?;
     let deadline = deadline.map(|duration| Instant::now() + duration);
     let result = capture(&mut child, deadline, context);
     if result.is_err() {

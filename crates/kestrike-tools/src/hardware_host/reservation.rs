@@ -11,6 +11,7 @@ use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command};
 
+use crate::process::{Environment, exec_last};
 use crate::{fixtures, paths};
 
 /// Dropping `Reservation` closes its descriptor. The kernel releases the lock when it releases the
@@ -109,12 +110,20 @@ impl Reservation {
     /// acts on whatever stands on the reservation's number once they have returned: a vacant
     /// number fails the start with `EBADF`, and another file on that number gets its
     /// close-on-exec flag cleared in place of the reservation's. The child starts with `SIGXFSZ`
-    /// ignored where the caller ignores it.
+    /// ignored where the caller ignores it. The child then calls
+    /// `execve` on each candidate of the program along the child's `PATH`, so a file the kernel
+    /// refuses with `ENOEXEC` fails the start with that error and starts no shell. `environment` tells whether `command`'s
+    /// environment was cleared, and `command` holds its program, arguments and environment with
+    /// its `arg0` unset; a command that differs in either is refused before the spawn.
     ///
     /// # Errors
     ///
     /// `spawn_holding` returns errors from the pre-spawn checks or from the spawn.
-    pub fn spawn_holding(&self, mut command: Command) -> io::Result<Child> {
+    pub fn spawn_holding(
+        &self,
+        mut command: Command,
+        environment: Environment,
+    ) -> io::Result<Child> {
         let fd = self.file.as_raw_fd();
         // SAFETY: the closure runs in the child between fork and exec and calls `fcntl` alone, which is
         // async-signal-safe and allocates nothing. `fd` is the reservation's descriptor, open in the
@@ -135,6 +144,7 @@ impl Reservation {
             });
         }
         super::start::admitted()?;
+        exec_last(&mut command, environment)?;
         command.spawn()
     }
 }

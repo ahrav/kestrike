@@ -1897,6 +1897,10 @@
         "crate/src/lib.rs",
         "A"
        ],
+       "library": {
+        "refused": "Rust source <root>/crate/src/linked: the entry is a symbolic link to a directory, and the scan of a crate descends directories alone"
+       },
+       "differs": "a directory entry of the crate's scan that is a symbolic link: the script stays out of it and says nothing",
        "script": 2
       }
      ]
@@ -2878,7 +2882,7 @@
    ]
   },
   {
-   "name": "a_hidden_directory_and_a_linked_file_count_in_the_crate_table_beside_the_tree_without_them",
+   "name": "a_hidden_directory_counts_in_the_crate_table_and_a_linked_file_is_refused_beside_the_tree_without_them",
    "trees": [
     {
      "label": "hidden",
@@ -2942,6 +2946,10 @@
         "crate/src/lib.rs",
         "A"
        ],
+       "library": {
+        "refused": "Rust source <root>/crate/src/linked.rs: the entry is a symbolic link, and the scan of a crate reads regular files alone"
+       },
+       "differs": "a file of the crate's scan that is a symbolic link: the script reads it",
        "script": {
         "refused": "Rust source PosixPath('<root>/crate/src/linked.rs') exceeds 1073741824 bytes"
        }

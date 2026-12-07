@@ -8,14 +8,15 @@ use crate::heap::limited;
 use crate::hit_gate::campaign::tests::numbers;
 use crate::hit_gate::run_support::{
     Arranged, IDS, JUDGE, Replace, address, as_object, as_object_mut, as_text, assert_refusal, at,
-    at_mut, campaign, campaign_of, campaign_with, episode, integer_value, judged_by, parsed,
-    positions, receipt_of, rows, stand_in, text,
+    at_mut, campaign, campaign_of, campaign_with, client_named, episode, integer_value, judged_by,
+    parsed, positions, receipt_of, rows, stand_in, text,
 };
 use crate::hit_gate::safety::tests::SAFETY;
 use crate::hit_gate::statistics::GRANTS;
 use crate::hit_gate::statistics::tests::{case, granting, number};
 use crate::hit_gate::test_support::{
     CAMPAIGN, CANDIDATE, CELL, DIGEST, MAIN, SEED, UNFIT_LIMIT, document, filled, padded,
+    placed_again,
 };
 use crate::hit_gate::{ENVELOPE, Kind, Refusal, check};
 use crate::json::{self, Object, Value};
@@ -1679,7 +1680,7 @@ fn granted_in_idle(arranged: &Arranged, campaign: &Value, grants: usize) -> (Val
             result
         })
     };
-    let open_items = check(&arranged.document, &IDS).expect("the arranged manifest passes check");
+    let open_items = open_items(arranged);
     let campaign_shape =
         shaped(campaign).unwrap_or_else(|refusal| panic!("a shaped campaign: {refusal}"));
     let receipt = judged(
@@ -1912,23 +1913,7 @@ fn roles_that_hold_no_cell_case_are_the_cells_one_fault() {
     let campaign = campaign(&arranged);
     let roles = as_object_mut(at_mut(at_mut(arranged.q_mut(), "interface"), "roles"));
     roles.insert("client", parsed(r#"["another case"]"#));
-    let document = arranged.document.clone();
-    let digest = Text::from(DIGEST);
-    let cells = |cell: &Cell, runs: &[Placed<'_>], pair: &Revisions<'_>| {
-        judge_runs(&stand_in, &document, &digest, cell, runs, pair)
-    };
-    let campaign_shape =
-        shaped(&campaign).unwrap_or_else(|refusal| panic!("a shaped campaign: {refusal}"));
-    let receipt = judged(
-        &document,
-        &digest,
-        &campaign_shape,
-        Vec::new(),
-        &cells,
-        None,
-        &Text::from(JUDGE),
-    )
-    .unwrap_or_else(|refusal| panic!("the judgment refused: {refusal}"));
+    let receipt = unchecked(&arranged, &campaign, Vec::new());
     let idle = cell(&receipt, IDLE);
     assert_eq!(
         texts(at(idle, "reasons")),
@@ -2938,13 +2923,51 @@ fn seen_in_idle(receipt: &Value, seen: &Seen<'_>, row: &str) {
 const PLACE_0_NO_TEXT: &str = "the identity entry of the role at place 0 of qualification.interface.roles \
      holds hardware that is no text: 7";
 
+fn unchecked(arranged: &Arranged, campaign: &Value, open: Vec<Text>) -> Value {
+    let digest = Text::from(DIGEST);
+    let cells = |cell: &Cell, runs: &[Placed<'_>], pair: &Revisions<'_>| {
+        judge_runs(&stand_in, &arranged.document, &digest, cell, runs, pair)
+    };
+    let campaign_shape =
+        shaped(campaign).unwrap_or_else(|refusal| panic!("a shaped campaign: {refusal}"));
+    judged(
+        &arranged.document,
+        &digest,
+        &campaign_shape,
+        open,
+        &cells,
+        None,
+        &Text::from(JUDGE),
+    )
+    .unwrap_or_else(|refusal| panic!("the judgment refused: {refusal}"))
+}
+
+/// `behind_the_check` asserts that [`judge`] refuses `arranged` with the sentence the row `row`
+/// states, and returns the receipt [`judged`] gives for it under the open items `open`.
+fn behind_the_check(arranged: &Arranged, campaign: &Value, open: &[Text], row: &str) -> Value {
+    let refusal = judged_by(arranged, campaign).expect_err(row);
+    assert_eq!(refusal.kind(), Kind::Refused, "{row}: {refusal}");
+    let stated = at(recorded("faults_the_public_judge_reaches", row), "stated");
+    assert_eq!(
+        refusal.sentence().to_string(),
+        as_text(at(stated, "refused")),
+        "{row}"
+    );
+    unchecked(arranged, campaign, open.to_vec())
+}
+
+fn open_items(arranged: &Arranged) -> Vec<Text> {
+    check(&arranged.document, &IDS).expect("the arranged manifest passes check")
+}
+
 #[test]
-fn a_role_named_toolchain_with_an_instance_that_is_no_text_is_the_cells_fault() {
+fn a_role_named_toolchain_is_refused_and_its_entry_that_is_no_text_is_the_unchecked_cells_fault() {
     let name = "faults_the_public_judge_reaches";
     let mut arranged = Arranged::new();
     let campaign = campaign(&arranged);
+    let open = open_items(&arranged);
     toolchain_role(&mut arranged, &campaign, "7");
-    let receipt = receipt_of(&arranged, &campaign);
+    let receipt = behind_the_check(&arranged, &campaign, &open, "a role named toolchain");
     let seen = Seen {
         reason: PLACE_0_NO_TEXT,
         bound: &[],
@@ -2957,15 +2980,9 @@ fn a_role_named_toolchain_with_an_instance_that_is_no_text_is_the_cells_fault() 
     let mut campaign = self::campaign(&arranged);
     toolchain_role(&mut arranged, &campaign, "7");
     client_alone_first(&mut campaign);
-    let receipt = receipt_of(&arranged, &campaign);
     let row = "a role named toolchain on a first run of the client alone";
+    let receipt = behind_the_check(&arranged, &campaign, &open, row);
     seen_in_idle(&receipt, &seen, row);
-    assert!(
-        texts(at(&receipt, "reasons"))
-            .iter()
-            .all(|reason| !reason.contains('7')),
-        "{receipt:?}"
-    );
     let script = recorded(name, row);
     assert_eq!(*at(at(script, "cell"), "bound"), parsed("[7]"));
     assert_eq!(
@@ -2983,8 +3000,8 @@ fn a_role_named_toolchain_with_an_instance_that_is_no_text_is_the_cells_fault() 
     let mut campaign = self::campaign(&arranged);
     toolchain_role(&mut arranged, &campaign, r#""i-tool""#);
     client_alone_first(&mut campaign);
-    let receipt = receipt_of(&arranged, &campaign);
     let row = "a text toolchain instance on a first run of the client alone";
+    let receipt = behind_the_check(&arranged, &campaign, &open, row);
     let script = recorded(name, row);
     let gaps = texts(at(script, "reasons"));
     assert_eq!(
@@ -3004,6 +3021,42 @@ fn a_role_named_toolchain_with_an_instance_that_is_no_text_is_the_cells_fault() 
     seen_in_idle(&receipt, &seen, row);
     assert_eq!(*at(at(script, "cell"), "bound"), parsed(r#"["i-tool"]"#));
     agreed(name, row, &receipt, Some(arranged.dir()));
+}
+
+#[test]
+fn a_client_role_named_toolchain_or_dependencies_is_refused_and_another_name_is_judged() {
+    for name in ["toolchain", "dependencies"] {
+        let mut arranged = Arranged::new();
+        client_named(&mut arranged.document, name);
+        let campaign = campaign(&arranged);
+        let refusal = judged_by(&arranged, &campaign).expect_err(name);
+        assert_eq!(refusal.kind(), Kind::Refused, "{name}: {refusal}");
+        assert_eq!(
+            refusal.sentence().to_string(),
+            format!(
+                "malformed qualification: role {name} has the name of the gate's own record in a \
+                 cell's identity"
+            )
+        );
+    }
+    let mut arranged = Arranged::new();
+    client_named(&mut arranged.document, "driver");
+    let campaign = campaign(&arranged);
+    let receipt = receipt_of(&arranged, &campaign);
+    let idle = cell(&receipt, IDLE);
+    assert_eq!(as_text(at(idle, "verdict")), "pass", "{idle:?}");
+    assert_eq!(texts(at(idle, "bound")), ["i-driver", "i-owner", "vol-1"]);
+    let identity = as_object(at(idle, "identity"));
+    let members: Vec<String> = identity.iter().map(|(key, _)| key.to_string()).collect();
+    assert_eq!(members, ["toolchain", "owner", "driver", "dependencies"]);
+    assert_eq!(
+        *at(at(idle, "identity"), "toolchain"),
+        parsed(r#"{"rustc": "1", "cargo": "1"}"#)
+    );
+    assert_eq!(
+        as_text(at(at(at(idle, "identity"), "driver"), "instance")),
+        "i-driver"
+    );
 }
 
 fn relabelled(arranged: &mut Arranged, campaign: &Value, key: &dyn Fn(usize) -> Value) {
@@ -3212,7 +3265,7 @@ fn a_receipt_whose_value_finds_no_room_is_the_cells_one_reason_and_its_bound_sta
         .next()
         .expect("a receipt holds a member");
     let key = first.to_str().expect("a key is UTF-8");
-    fs::write(path, padded(&receipt, key)).expect("the case's own receipt is written again");
+    placed_again(path, padded(&receipt, key).as_bytes());
     let unfit = limited(UNFIT_LIMIT, || judged_by(&arranged, &campaign))
         .expect("the judgment goes on to the next cell");
     let idle = cell(&unfit, IDLE);

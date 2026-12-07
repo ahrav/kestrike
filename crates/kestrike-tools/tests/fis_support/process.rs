@@ -144,7 +144,7 @@ pub(crate) struct Running {
 
 /// `report` calls `waitid` for `id` with `options | WNOHANG` and returns the report's code and
 /// status, or `None` while the child has nothing to report.
-fn report(id: u32, options: libc::c_int) -> std::io::Result<Option<(i32, i32)>> {
+pub(crate) fn report(id: u32, options: libc::c_int) -> std::io::Result<Option<(i32, i32)>> {
     // SAFETY: all-zero bytes are a valid `siginfo_t`, which `waitid` writes into alone; with
     // `WNOHANG` it leaves the process id 0 there while the child has nothing to report.
     let (found, pid, code, status) = unsafe {
@@ -375,6 +375,15 @@ fn made(path: &Path) {
     fs::create_dir(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
 }
 
+/// The mappings file of a fixture: one NVMe device of the base contract's volume, in the format
+/// the checkout's lane judges.
+pub(crate) fn mappings_text() -> String {
+    format!(
+        "format={}\nnvme.volume={VOLUME}\nnvme.bdf={BDF}\nnvme.kind=ebs\nnvme.pci=1d0f:8061\n",
+        mappings_format()
+    )
+}
+
 impl Fixture {
     pub(crate) fn new(label: &str) -> Self {
         let scratch = Scratch::new(label);
@@ -387,14 +396,7 @@ impl Fixture {
         let lane = plant(&state.join("lane"), "lane", &starts);
         let controller = plant(&state.join("controller"), "controller", &starts);
         plant(&bin.join("python3"), "python3", &starts);
-        scratch.file(
-            "mappings",
-            format!(
-                "format={}\nnvme.volume={VOLUME}\nnvme.bdf={BDF}\nnvme.kind=ebs\nnvme.pci=1d0f:8061\n",
-                mappings_format()
-            )
-            .as_bytes(),
-        );
+        scratch.file("mappings", mappings_text().as_bytes());
         let mut hardware =
             value(&fs::read_to_string(hardware_manifest()).expect("the manifest reads"));
         if let Value::Object(top) = &mut hardware

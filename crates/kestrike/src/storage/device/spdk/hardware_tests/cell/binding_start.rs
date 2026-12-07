@@ -1,6 +1,6 @@
 //! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name the volume by its serial in each resolution and bind request.
 //!
-//! A release runs the product's release on a copy of the admitted record in a handoff directory of the state directory. One tenure of the state directory's owner lock spans the admission, the product's release and the removal of the cell's record, so the record the product restores and unlinks is the one that tenure admitted. `Restoring` carries that release's writes, and writes the `driver_override` of a controller found on the kernel driver only when the admitted serial resolves to the recorded address and namespace.
+//! A release runs the product's release on a copy of the admitted record in a handoff directory of the state directory. One tenure of the state directory's owner lock spans the admission, the product's release and the removal of the cell's record, so the record the product restores and unlinks is the one that tenure admitted. `Restoring` carries that release's writes. It limits them to the admitted record's address and to that record's `driver_override` values, and writes the `driver_override` of a controller found on the kernel driver only when the admitted serial resolves to the recorded address and namespace.
 
 use std::cell::Cell;
 use std::ffi::CStr;
@@ -167,6 +167,11 @@ pub(crate) fn attach<'l>(
     limits: ReservationLimits,
 ) -> Result<SpdkDisk<'l>, SpdkAttachError> {
     SpdkDisk::attach_qualification(&host.0, &lock.0, registration, config, own, limits)
+}
+
+pub(crate) fn authority_pair(authority: &crate::storage::ServingAuthority) -> Option<Pair> {
+    let _ = authority;
+    Some(crate::storage::gate_fixture::own())
 }
 
 type Seal = Crc32c;
@@ -502,6 +507,7 @@ pub(crate) struct Restoring<'r> {
     record: &'r Recorded,
     kernel: SysfsKernel,
     bound: Cell<bool>,
+    unbound: Cell<bool>,
 }
 
 impl<'r> Restoring<'r> {
@@ -511,14 +517,57 @@ impl<'r> Restoring<'r> {
             record,
             kernel: SysfsKernel,
             bound: Cell::new(false),
+            unbound: Cell::new(false),
         }
     }
 
-    /// `written` forwards writes to the host's control files. For the recorded controller's `driver_override` on the kernel driver, `written` requires either a prior bind of that controller forwarded by `self` or a `true` result from `holds` for the record.
+    /// `written` accepts the recorded address for the `vfio-pci` unbind file or the kernel driver's bind file. For the recorded controller's `driver_override`, `written` accepts `KERNEL_DRIVER` when the driver link shows an unbound controller and `self` has yet to bind it. When the link shows the kernel driver, `written` accepts the saved override (`"\n"` if absent) if `self` previously bound the controller or `self.host.holds(self.record)` returns `true`. All other override requests return an error. When `self` previously bound the controller and the link shows the kernel driver, `written` writes the saved override before it returns that error. When `self` forwarded the `vfio-pci` unbind, has yet to bind the controller and the link shows an unbound controller, `written` writes `KERNEL_DRIVER` as the override and the recorded address to the kernel driver's bind file before it returns that error. If a fresh read of the link then shows the kernel driver, `written` also writes the saved override.
     pub(crate) fn written(&self, path: &Path, value: &str) -> io::Result<()> {
         let bdf = self.record.bdf();
         let overrides = path == self.host.0.pci(bdf).join("driver_override");
-        let standing = overrides && !self.bound.get() && self.host.on_kernel(bdf);
+        let controls = [
+            self.host.0.unbind_file(bind::VFIO),
+            self.host.0.bind_file(KERNEL_DRIVER),
+        ];
+        let control = controls.iter().any(|file| path == file);
+        if !(overrides || control || path.ends_with("driver_override")) {
+            let why = "the write names another control file than the release's two";
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
+        }
+        if !(overrides || (control && value == bdf)) {
+            let why = "the write names another address than the record's";
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
+        }
+        let saved = self
+            .record
+            .nvme
+            .original_override
+            .as_deref()
+            .unwrap_or("\n");
+        let link = self.host.0.driver_link(bdf);
+        let (fits, on_kernel) = match link.as_ref().map(Option::as_deref) {
+            Some(None) => (!self.bound.get() && value == KERNEL_DRIVER, false),
+            Some(Some(KERNEL_DRIVER)) => (value == saved, true),
+            _ => (false, false),
+        };
+        if overrides && !fits {
+            let mut why = "the override does not fit the driver link of the recorded address";
+            if on_kernel && self.bound.get() {
+                self.kernel.write(path, saved)?;
+            } else if link == Some(None) && self.unbound.get() && !self.bound.get() {
+                self.kernel.write(path, KERNEL_DRIVER)?;
+                self.kernel.write(&controls[1], bdf)?;
+                self.bound.set(true);
+                match self.host.0.driver_link(bdf).flatten().as_deref() {
+                    Some(KERNEL_DRIVER) => self.kernel.write(path, saved)?,
+                    _ => {
+                        why = "the override does not fit the driver link of the recorded address; the kernel driver's bind behind the guard's unbind does not show on the driver link, and the saved override stays unwritten"
+                    }
+                }
+            }
+            return Err(io::Error::new(io::ErrorKind::InvalidData, why));
+        }
+        let standing = overrides && !self.bound.get() && on_kernel;
         if standing && !self.host.holds(self.record) {
             let why = "the recorded address holds another volume than the recorded one";
             return Err(io::Error::new(io::ErrorKind::InvalidData, why));
@@ -526,6 +575,9 @@ impl<'r> Restoring<'r> {
         self.kernel.write(path, value)?;
         if path == self.host.0.bind_file(KERNEL_DRIVER) && value == bdf {
             self.bound.set(true);
+        }
+        if path == controls[0].as_path() {
+            self.unbound.set(true);
         }
         Ok(())
     }
@@ -929,3 +981,69 @@ pub(crate) fn controller_of(recorded: &Recorded, (nsid, capacity): (u32, u64)) -
         capacity,
     })
 }
+
+pub(crate) fn detached(mut disk: SpdkDisk<'_>, undone: &crate::native::Unregistered) -> bool {
+    disk.detach(undone)
+}
+
+pub(crate) enum Reach {}
+
+pub(crate) enum Records {}
+
+pub(crate) struct Tenancy {
+    pub(crate) authority: crate::storage::ServingAuthority,
+    pub(crate) records: Option<Records>,
+}
+
+pub(crate) struct Draw(Tenancy);
+
+impl Draw {
+    pub(crate) fn take(self, _lock: &bind::OwnerLock) -> Result<Tenancy, String> {
+        Ok(self.0)
+    }
+}
+
+pub(crate) fn draw(lock: &mut bind::OwnerLock, _own: Pair) -> Draw {
+    Draw(Tenancy {
+        authority: crate::soak::tenure_authority(lock),
+        records: None,
+    })
+}
+
+pub(crate) fn read_step<P: crate::storage::Platform, D: crate::storage::Disk>(
+    _volume: &mut crate::storage::Volume<'_, '_, P, D>,
+    records: &mut Records,
+) -> Result<(), crate::soak::SoakFailure> {
+    match *records {}
+}
+
+pub(crate) fn format<P: crate::storage::Platform, D: crate::storage::Disk>(
+    volume: &mut crate::storage::Volume<'_, '_, P, D>,
+    _records: Option<&mut Records>,
+) -> Result<(), crate::soak::SoakFailure> {
+    volume
+        .format()
+        .map_err(|outcome| crate::soak::SoakFailure::Metadata { outcome })
+}
+
+pub(crate) fn begin_replay<P: crate::storage::Platform, D: crate::storage::Disk>(
+    volume: &mut crate::storage::Volume<'_, '_, P, D>,
+    _records: Option<&mut Records>,
+) -> Result<Option<bool>, crate::soak::SoakFailure> {
+    if volume.readiness() != crate::storage::Readiness::Loaded {
+        return Ok(Some(false));
+    }
+    let feed = volume.storage().feed;
+    Ok(Some(volume.begin_replay(feed, 0).is_ok()))
+}
+
+pub(crate) fn window_open<P: crate::storage::Platform, D: crate::storage::Disk>(
+    _volume: &mut crate::storage::Volume<'_, '_, P, D>,
+) -> bool {
+    true
+}
+
+macro_rules! head_form {
+    ($($tokens:tt)*) => {};
+}
+pub(crate) use head_form;

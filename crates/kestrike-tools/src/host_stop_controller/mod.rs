@@ -21,7 +21,8 @@
 //! read is the last and caps the pause before it, and cuts no read. Once `roles.json` counts as
 //! written, the run enters the abort path or ends with exit 0, and a panic in the steps enters the
 //! abort path with cause `exception`. A mark counts as written once its write returns with the mark
-//! standing. A panic between a mark's link and that return leaves the mark uncounted; the mark then
+//! standing, and a mark that may stand behind a link of unknown outcome counts as unwritten. A
+//! panic between a mark's link and that return leaves the mark uncounted; the mark then
 //! stands unless the write had already unlinked it after a failed sync.
 //! In the abort path a panic in a mark's write or in the status read and its line is caught and
 //! reported, and the path returns 1; a panic elsewhere in it reaches [`entry`], which exits 2 and

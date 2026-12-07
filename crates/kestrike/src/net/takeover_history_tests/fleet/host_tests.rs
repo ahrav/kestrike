@@ -15123,3 +15123,217 @@ fn a_next_incarnation_waits_for_the_gets_in_flight_to_the_live_tenure_it_deposes
     };
     assert_eq!(incarnated_beside_a_get(false), dropped, "no live tenure");
 }
+
+/// What a report cut to fewer shards and as many shard rows reads from the host rules.
+enum Cut {
+    /// A run whose reconcilers run. Cut to fewer shard rows it fails by its settled rows, one a shard of the run,
+    /// which the dependency-fault judgment reads behind the witnesses. With its settled rows cut to the kept shard
+    /// rows as well the judgment passes its rows, and the named witness, which reads the cut row, is unreached.
+    Repairs(&'static str),
+    /// A run with no reconciler, which holds no settled row: the named witness, which reads the cut row, is
+    /// unreached.
+    Unrun(&'static str),
+    /// An unknown-reply run, which has no reconciler and names no witness that reads the cut row. Its fault is the
+    /// duty shard's, so the host rules fail the cut by its shard rows ahead of crediting the fault.
+    Faulted,
+}
+
+/// A report cut to fewer shards and as many shard rows holds its shape's rows (`oracles::listed`), so the host
+/// rules build its witnesses ahead of the dependency-fault judgment, with one rule of the cut in front of them,
+/// the unknown-reply cell's below. A witness that reads a shard's row finds none at a place the cut removed, and
+/// reads as unreached: the restart and the warm restart of the stalled shard in the two impairment scenarios,
+/// s2's takeover of the quorum loss, the reclaimed attach of the closed attach's cell, the spare's service of
+/// the earlier format's s3, the rerun of the duty cell in the two regression scenarios and the namespace
+/// scenario, and the recovery of the handed shard in the handoffs, the planned ones and a withdrawn transfer's
+/// included. Each case holds its witness unreached as the host rules' verdict (`Cut`). An unknown-reply cell's
+/// witnesses read the duties and the hosts' log, and its fault is the duty shard's: cut below that shard's row
+/// it fails by its shard rows (`oracles::SHARD_ROWS`), and cut to five rows, which keeps the row, it passes. The
+/// earlier format's, the planned handoffs' and the withdrawn transfer's cuts also drop the histories of the cut
+/// shards: with those histories the checkpoint rule fails the report ahead of the witnesses.
+#[test]
+fn a_report_cut_to_fewer_shards_and_rows_reads_the_witness_of_the_cut_row_unreached() {
+    use super::handoff_faults::HandoffFault;
+    let withdrawn = Config::handoff_fault(1, HandoffFault::TransferRefused);
+    let mut cells = vec![
+        (
+            Config::impaired(1),
+            false,
+            3,
+            Cut::Repairs(hosts::RESTART_AFTER_STALL),
+        ),
+        (
+            Config::impaired_brief(1),
+            false,
+            3,
+            Cut::Repairs(hosts::WARM_AFTER_STALL),
+        ),
+        (
+            Config::quorum_loss(1),
+            false,
+            hosts::QUORUM_CELL,
+            Cut::Repairs(hosts::TAKEOVERS),
+        ),
+        (
+            Config::attach_closed(1),
+            false,
+            hosts::ATTACH_CELL,
+            Cut::Repairs(hosts::ATTACH_CLOSED),
+        ),
+        (
+            Config::earlier_format(1, false),
+            true,
+            hosts::FAULTED,
+            Cut::Repairs(hosts::SPARE_SERVED),
+        ),
+        (
+            Config::earlier_format(1, true),
+            true,
+            hosts::FAULTED,
+            Cut::Repairs(hosts::SPARE_SERVED),
+        ),
+        (
+            Config::handoff(1),
+            false,
+            5,
+            Cut::Repairs(hosts::TARGET_SERVED),
+        ),
+        (
+            Config::handoff_ended(1),
+            false,
+            5,
+            Cut::Repairs(hosts::DESIGNATED_RECOVERED),
+        ),
+        (
+            Config::planned_handoff(1),
+            true,
+            2,
+            Cut::Repairs(hosts::HANDOFF_TARGET_SERVED),
+        ),
+        (
+            Config::planned_handoff_ended(1),
+            true,
+            2,
+            Cut::Repairs(hosts::DESIGNATED_RECOVERED),
+        ),
+        (
+            withdrawn,
+            true,
+            2,
+            Cut::Repairs(hosts::RESTART_AFTER_WITHDRAWAL),
+        ),
+        (
+            Config::page_regressed(1),
+            false,
+            hosts::DUTY_CELL,
+            Cut::Unrun(hosts::REGRESSION_RERAN),
+        ),
+        (
+            Config::record_regressed(1),
+            false,
+            hosts::DUTY_CELL,
+            Cut::Unrun(hosts::REGRESSION_RERAN),
+        ),
+        (
+            Config::record_namespace(1),
+            false,
+            hosts::DUTY_CELL,
+            Cut::Unrun(hosts::NAMESPACE_RERAN),
+        ),
+    ];
+    let unknown = hosts::Unknown::all().into_iter();
+    cells.extend(unknown.map(|cell| {
+        let config = Config::store_unknown(1, cell);
+        (config, false, hosts::DUTY_CELL, Cut::Faulted)
+    }));
+    for (config, unrecorded, absent, cut) in cells {
+        let report = run_shared(&config).expect("a run inside the limits");
+        let id = report.config.scenario;
+        assert_eq!(hosts::expected(&report), Verdict::Pass, "{id:?}");
+        let rows: Vec<u32> = (report.shards.iter())
+            .map(|shard| shard.placement.shard.get())
+            .collect();
+        for keep in 1..=absent {
+            let mut short = report.clone();
+            short.config.shape.shards = keep as u32;
+            short.shards.truncate(keep);
+            if unrecorded {
+                let histories = &mut short.evidence.histories;
+                histories.retain(|(shard, _)| shard.get() as usize <= keep);
+            }
+            assert!(oracles::listed(&short), "{id:?} {keep}");
+            let expected = match cut {
+                Cut::Repairs(witness) => {
+                    let at = format!("settled rows {rows:?} of {keep} shards");
+                    let unsettled = Verdict::Fail(oracles::SHARD_ROWS, at);
+                    assert_eq!(hosts::expected(&short), unsettled, "{id:?} {keep}");
+                    short.evidence.settled.truncate(keep);
+                    Verdict::Unrun(witness)
+                }
+                Cut::Unrun(witness) => Verdict::Unrun(witness),
+                Cut::Faulted => {
+                    let at = format!("missing duty shard {}", hosts::DUTY_SHARD);
+                    Verdict::Fail(oracles::SHARD_ROWS, at)
+                }
+            };
+            assert_eq!(hosts::expected(&short), expected, "{id:?} {keep}");
+        }
+        // The cut that keeps the duty shard's row and drops the rows above it.
+        if matches!(cut, Cut::Faulted) {
+            let keep = absent + 1;
+            let mut kept = report.clone();
+            kept.config.shape.shards = keep as u32;
+            kept.shards.truncate(keep);
+            assert!(
+                report.shards.len() > keep,
+                "{id:?}: no row above the duty shard's"
+            );
+            assert!(oracles::listed(&kept), "{id:?} {keep}");
+            assert_eq!(hosts::expected(&kept), Verdict::Pass, "{id:?} {keep}");
+        }
+    }
+}
+
+/// The stuck-enrollment judgment (`oracles::enroll_verdict`) reads the waiting shard's row by its place, inside
+/// the dependency-fault judgment. The judgment of the store windows stands ahead of it: the stuck host's window
+/// fires once the attach of the waiting shard is recorded, which that judgment reads from the same row
+/// (`holds_from`), so a report that holds no row at that place holds a window that no trigger fired. The
+/// stuck-enrollment report cut below the waiting shard, with as many shard rows and settled rows, holds its rows
+/// and fails that rule at the stuck host's window, as the judgment's verdict and as the host rules', and its
+/// witnesses return.
+#[test]
+fn a_stuck_enrollment_report_cut_below_the_waiting_shard_fails_the_unfired_rule_ahead_of_that_shard_s_row()
+ {
+    use super::degraded::{STUCK_CELL, STUCK_HOST};
+    let report = run_shared(&Config::enroll_outage(1)).expect("a run inside the limits");
+    assert_eq!(hosts::expected(&report), Verdict::Pass);
+    let reach = super::faults::Reach::Listed(vec![STUCK_HOST as u32]);
+    let mut windows = report.degraded.windows.iter();
+    let window = (windows.find(|window| window.reach == reach)).expect("the stuck host's window");
+    let (action, fired, episode) = (&window.action, window.fired, window.episode);
+    let at = format!("{action:?} fired {fired}: episode {episode}");
+    let unfired = Verdict::Fail(oracles::UNFIRED, at);
+    for keep in 1..=STUCK_CELL {
+        let mut short = report.clone();
+        short.config.shape.shards = keep as u32;
+        short.shards.truncate(keep);
+        short.evidence.settled.truncate(keep);
+        assert!(oracles::listed(&short), "{keep}");
+        assert_eq!(oracles::degraded(&short), Some(unfired.clone()), "{keep}");
+        assert!(!oracles::enroll_outage_witnesses(&short).is_empty());
+        assert_eq!(hosts::expected(&short), unfired, "{keep}");
+    }
+}
+
+/// The row of a shard number stands at that number's place among the report's shard rows, and a number the
+/// report holds no row at has none: shard 0, and the number above the last row.
+#[test]
+fn the_row_of_a_shard_number_the_report_holds_no_row_at_is_none() {
+    let report = run_shared(&Config::six(1)).expect("a run inside the limits");
+    let rows = report.shards.len() as u32;
+    for shard in 1..=rows {
+        let row = hosts::row_of(&report, shard).expect("a row of the shard");
+        assert_eq!(row.placement.shard.get(), shard);
+    }
+    assert!(hosts::row_of(&report, 0).is_none());
+    assert!(hosts::row_of(&report, rows + 1).is_none());
+}

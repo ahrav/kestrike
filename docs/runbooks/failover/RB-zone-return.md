@@ -3,13 +3,13 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 24 |
+| Revision | 26 |
 | Status | DRAFT |
 | Outcome | A return stopped before a batch or before the hold clears (a deviation of step 2) or at an unverified batch (a deviation of step 3 or step 4): the verified batches run, the hosts not yet started stay stopped, the operator hold stays set, and what stopped it is recorded with the runbook or the escalation it stands at: a shard row, a count, a record, a listed volume or a receipt, by step 2's Deviation; a shard that held or parked, in [RB-blocker](RB-blocker.md); and an owner entry that serves without a warm load, a host that does not run or report, or an origin rate past its budget, at its escalation. Otherwise every host of the zone runs again, and each shard of the zone serves on the host its record names: its recorded owner by a same-host restart, or a host that returned earlier and took the shard over while its owner was still down. Each fences its coverage before its first admission and serves warm at an unchanged generation; no volume was created. |
 | Applies to / excludes | The return of one zone's hosts after they stopped together. Excludes the loss of one host ([RB-blocker](RB-blocker.md)), a volume loss ([RB-correlated-hold](RB-correlated-hold.md)), an impaired volume ([RB-hold-device](RB-hold-device.md)) and a retirement request ([RB-retirement](RB-retirement.md)). |
-| Entry conditions | The zone's hosts are stopped or unreachable, and the cause is repaired. Two readings from before the outage are on record: the zone's origin request rate as `{origin_baseline}`, with the window it was measured over, and the zone's shard records as `{zone_baseline}`, which step 2 compares. An unplanned outage leaves no time to take either, so each comes from a snapshot the operator keeps current; the producer of the shard-record snapshot: `TBD - BLOCKS EXECUTION` (no job of this tree writes it). For a zone that holds a record of `Instance` reach, the snapshot of `{zone_baseline}` also holds, for the owner's host of each such record, the instance id and the launch time the provider listed at that read; the producer of that part: `TBD - BLOCKS EXECUTION` (no job of this tree writes it). A game day takes both before its injection. |
+| Entry conditions | The zone's hosts are stopped or unreachable, and the cause is repaired. Two readings from before the outage are on record: the zone's origin request rate as `{origin_baseline}`, with the window it was measured over, and the zone's shard records as `{zone_baseline}`, which step 2 compares. An unplanned outage leaves no time to take either, so each comes from a snapshot the operator keeps current; the producer of the shard-record snapshot: `TBD - BLOCKS EXECUTION` (no job of this tree writes it). For a zone that holds a record of `Instance` reach, the snapshot of `{zone_baseline}` also holds, for the owner's host of each such record, the instance id and the launch time the provider listed at that read; the producer of that part: `TBD - BLOCKS EXECUTION` (no job of this tree writes it). That part states the time of that provider listing as well, which step 2 takes as the time of the read of `{zone_baseline}`. A game day takes both before its injection. |
 | Global abort | A shard row of the zone reads `Replacing`, `ReplacementHeld` or `ReplacementExhausted`: the replacement of a lost active volume, started, held or exhausted, which classes the shard cold; the zone's origin request rate passes `{origin_load_budget}` above `{origin_baseline}`; a step would start every host at once or start a shard cold. |
-| Required access | `{state_dir}`; `{directory_file}` and the zone's directory lock `{directory_lock}` on `{reconciler_host}` (the hold of steps 1 and 5); `{report_viewer}`; `{store_read_role}` (steps 2 and 4); `{ec2_read_role}` (steps 2 and 4); the reader of the origin's request rate `{origin_rate_source}` (the baseline of step 3 and the rate of step 4); the zone's instance control `{instance_control}`. |
+| Required access | `{state_dir}`; `{directory_file}` and the zone's directory lock `{directory_lock}` on `{reconciler_host}` (the hold of steps 1 and 5); `{report_viewer}`; `{store_read_role}` (steps 2 and 4); `{ec2_read_role}` (steps 2 and 4); the reader of the origin's request rate `{origin_rate_source}` (the baseline of step 3 and the rate of step 4); the zone's instance control `{instance_control}`. The read of the account's Health events for the owner's instance of each record of `Instance` reach (step 2): `TBD - BLOCKS EXECUTION`. |
 | Decision authority | `{oncall}` and `{approver}` |
 | Highest effect and overlays | REVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED |
 | Execution ownership | `{oncall}` executes; `{approver}` observes. |
@@ -78,7 +78,8 @@ ends the tenure short of `live`, so its entry never reads `serving`.
 - **Target proof:** the zone's shard rows and shard records, against a baseline of the zone's shard records read
   before the outage (`{zone_baseline}`), and the volume records of the records' active volumes. For a record of
   `Instance` reach, also the instance id and the launch time of its owner's host as `{zone_baseline}` holds
-  them (Entry conditions; the producer of that part reads `TBD - BLOCKS EXECUTION`).
+  them (Entry conditions; the producer of that part reads `TBD - BLOCKS EXECUTION`). With them, the time
+  `{zone_baseline}` states for the provider listing that gave them.
 - **Action:** read the rows ([reading the reconciler status](README.md#reading-the-reconciler-status)): every
   shard row of the zone reads `Protected`, `Enrolling`, `NoCandidate`, `Closed`, `StandbyUnknown` or
   `OwnerUnknown`, the six states that fix no serving class, no row's `blocker` reads `RestartHeld`, and
@@ -109,7 +110,16 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   that names the instance since the read of `{zone_baseline}` (`AWS_EC2_INSTANCE_AUTO_RECOVERY_SUCCESS`,
   `AWS_EC2_INSTANCE_AUTO_RECOVERY_FAILURE`, `AWS_EC2_SIMPLIFIED_AUTO_RECOVERY_SUCCESS` or
   `AWS_EC2_SIMPLIFIED_AUTO_RECOVERY_FAILURE`); the command that reads those events reads
-  `TBD - BLOCKS EXECUTION`. Where `{zone_baseline}` holds the shard
+  `TBD - BLOCKS EXECUTION`. The provider documents that its Health API answers an account enrolled in a Business
+  Support+, Enterprise Support or Unified Operations plan, or, in a Region that offers none of those plans or for
+  an account that has not moved to them, a Business, Enterprise On-Ramp or Enterprise Support plan, and that a
+  call from any other account returns `SubscriptionRequiredException`; the provider keeps each event readable for
+  up to 90 days, in the console and in the API. A `SubscriptionRequiredException` reply, and a read of `{zone_baseline}`
+  more than 90 days back, are each an event history that cannot be read. The time of the read of `{zone_baseline}`
+  is the time it states for the provider listing that gave the owner's instance id and launch time; a
+  `{zone_baseline}` that states no such time is an event history that cannot be read too. So is a read of the
+  events that does not cover the owner's instance over the whole interval from that time to this step, as a view
+  of recent events alone or a listing whose pages stop short. Where `{zone_baseline}` holds the shard
   records alone, with no instance id and launch time for the owner's host, the comparison cannot be made, which
   counts as a failed read. Where an entry of the shard's owner stands at the record's
   tenure in a fresh report, read it as step 4 does. Where the listing holds no row for the device of such a
@@ -156,15 +166,18 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   reads `insufficient-data` (row 6), list again before any route, as that row does: after `loss_ticks` (2)
   further reads that still show it, take the routes below, and a read that shows a value goes on by that value.
   Every other reading takes the routes below at once. The
-  loop gives a volume of rows 6 and 8 no health value (`volume_health`), so the shard's row reads as it would over a healthy volume, the lost count leaves the
+  loop gives a volume of rows 6 and 8 no health value (`volume_health`), so the shard's row reads no loss state
+  and no `VolumeImpaired`: for a start or a step in flight over the volume the plan makes the work idle, keeps
+  the enrollment's state and supplies `ControlPlaneUnavailable` where the enrollment gave no blocker, and work
+  that is already idle gets no such mark (`assess` in `failover/zone_loop/plan.rs`). The lost count leaves the
   volume out and `zones.volumes.unknown` of the sealed status alone counts it. The row gives the way on: a row in another state than the six by the list
   below, as `VolumeImpaired` to [an impaired volume](RB-hold-device.md#an-impaired-volume) and
   `RetirementRequested` to [RB-retirement](RB-retirement.md); every other row, as `Protected`, `Initial`,
   `Enrolling`, `NoCandidate`, `Closed`, `StandbyUnknown` or `OwnerUnknown`, to
   [a volume lost alone](RB-correlated-hold.md#a-volume-lost-alone) with the row and the volume, whose escalation
-  applies to a record of `Instance` or `Attached` reach. For a record of `Shared` reach behind such a row, whose
-  volume the listing leaves out or shows with no status value, escalate to `{escalation_owner}` with the row,
-  the record and the listing: that section's escalation speaks of single reach. A record that names a completed replacement is read by
+  applies to a record of `Instance` or `Attached` reach. For a record of `Shared` reach behind such a row, which
+  that section's step A1 does not admit and its escalation does not cover, escalate to `{escalation_owner}` with
+  the row, the record and the listing. A record that names a completed replacement is read by
   the replacement it names (row 11), so the volume it named before stops nothing, deleted or in state `error`.
   A record of `Instance` reach whose owner's instance reads `stopping`, `stopped`, `shutting-down` or
   `terminated`, shows a launch time later than the read of `{zone_baseline}` or another id than the directory

@@ -1,10 +1,13 @@
-//! The rules a hardware run's controller applies to its inputs: the check of a hardware manifest and its
-//! platform rows, an episode name, a seconds value, and the constants of the hardware lane, which is the
-//! program `scripts/hardware-lane.py` that the controller starts. [`judge_profile`] judges whether a
-//! profile's receipts earn credit.
+//! The rules a hardware run's controller applies to its inputs and the rules that judge a decoded record
+//! of a run: the check of a hardware manifest and its platform rows, an episode name, a seconds value, the
+//! constants of the hardware lane, which is the program `scripts/hardware-lane.py` that the controller
+//! starts, and the judgment of a decoded receipt, platform row or profile. [`judge_profile`] judges
+//! whether a profile's receipts earn credit.
 //!
 //! A failed manifest, episode-name or seconds check returns an [`Error`]: the read's system error, text
-//! that is no number, or a refusal with its sentence. A rule over a decoded record returns its fault as
+//! that is no number, or a refusal with its sentence. A rule that reads a decoded receipt, platform row
+//! or profile ([`judge_profile`], [`judge_order`], [`unmatched_acknowledgements`], [`recorded_defects`],
+//! [`passing_summary`] and the rules of `record.rs`) returns its fault as
 //! a [`Text`](crate::text::Text). [`judge_launch`] returns its reasons, empty for a credit, or a
 //! [`LaunchError`] where it gives no judgment: the manifest's [`Error`], the caller's registry error
 //! unchanged, or a fault text. [`judge()`] returns an error for a failed write alone.

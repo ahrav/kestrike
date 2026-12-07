@@ -23,7 +23,7 @@ block device.
 - Prefix the `cargo check`, `cargo clippy` and `cargo test` commands of the
   rule above with
   `CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only`,
-  the profile values `scripts/rust-lane.sh` gives the `workspace` lane; debug
+  two profile values `scripts/rust-lane.sh` gives the `workspace` lane; debug
   assertions and overflow checks stay on. The library and simulation tests
   then run several times faster, and a change of the values rebuilds the
   affected artifacts. Put the values on those commands only and do not export
@@ -176,7 +176,11 @@ reconciler's unit file
 `crates/kestrike-reconciler/kestrike-reconciler.service`, update
 `docs/runbooks/failover/RB-control-plane.md` and
 `docs/runbooks/failover/RB-store-degraded.md` in the same change: both state
-its restart settings, and no check anchors a unit file.
+its restart settings, and no check anchors a unit file. When you change
+`scripts/bind-holders.sh`, update `docs/runbooks/failover/RB-bind-volume.md`
+in the same change and raise its revision: step 2 of that runbook is the
+script's run and states what the script prints and how it exits, and no check
+anchors a shell script.
 
 ## Simulation testing
 

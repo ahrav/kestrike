@@ -161,7 +161,12 @@ fn a_record_that_differs_in_every_member_holds_in_the_plan_the_pools_and_io() {
     assert_eq!(pools(&wide), held);
     let storage = wide.storage(false).unwrap();
     let arena = wide.arena(TestPlatform::heap(4096));
-    let io = io_shape(&storage, &arena, read.table_depth).unwrap();
+    let io = io_shape(
+        &storage,
+        &arena,
+        read.table_depth,
+        super::device::limits().unwrap().commands(),
+    );
     let expected = json!({
         "table_depth": 12,
         "queue_depth_requested": 12,
@@ -707,7 +712,7 @@ fn the_record_line_with_a_shape_stays_within_4096_bytes_whatever_a_step_reports(
     let arena = wide.arena(TestPlatform::heap(4096));
     let long = "\u{1}".repeat(40_000);
     let noted = Provenance {
-        io: io_shape(&storage, &arena, 12).ok(),
+        io: Some(io_shape(&storage, &arena, 12, 2)),
         shape: wide.record.as_ref().map(Record::json),
         limit_reached: true,
         unstopped: true,
@@ -770,6 +775,19 @@ fn the_usage_text_names_the_variable_its_members_the_refusal_and_the_key() {
         assert!(USAGE.contains(word), "{word}");
     }
     let folded = USAGE.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(ENGINE_BUDGET.is_power_of_two());
+    let budget = format!("2^{} bytes", ENGINE_BUDGET.trailing_zeros());
+    for sentence in [
+        format!("the checkpoint's further units are charged at the clean stop ahead of the restart, against the attach budget of {budget}, before the stop writes or publishes anything"),
+        "cuts the run at that stop with `warm-envelope` and the refusal named, ahead of the restart's first reading, and emits no MEASURE line".to_owned(),
+        "A clean stop publishes cell-owner-scope, one line that holds the run, the cycle, KESTRIKE_CELL_BYTES and the SHA-256 of the owner line, ahead of the owner file cell-owner.".to_owned(),
+        "For an owner file that is not canonical or names another device, an open goes on to a cold attach and removes the file ahead of it.".to_owned(),
+        "An open refuses a canonical owner file naming this device whose cell-owner-scope is absent or not canonical (owner-unbound), cannot be read (owner-file) or names another digest, run, cycle or byte count (owner-scope), with nothing attached and both files kept.".to_owned(),
+        "The run zeroes ahead of its serve stretch and its refill, and each zeroing removes the owner file, so a measured run meets no such file.".to_owned(),
+        "No exercise command zeroes: there such a file stands until the operator empties the state directory.".to_owned(),
+    ] {
+        assert!(folded.contains(&sentence), "{sentence}");
+    }
     let first = folded.find("warm guard").unwrap();
     assert!(folded[first..].starts_with("warm guard where the bitmaps"));
     let sized = |keys: u64, units: u64| {
@@ -796,7 +814,7 @@ fn the_usage_text_names_the_variable_its_members_the_refusal_and_the_key() {
             .count(),
         1
     );
-    let body = &owner[owner.find("    pub(super) fn guard(&self)").unwrap()..];
+    let body = &owner[owner.find("    pub(crate) fn guard(&self)").unwrap()..];
     let body = &body[..body.find("\n    }\n").unwrap()];
     let guard = [
         "        let slots = self.keys.checked_add(1).ok_or(\"keys: past u64\")?;\n",
@@ -822,8 +840,32 @@ fn the_device_rig_takes_the_shape_s_depth_for_its_queue_its_attach_and_io() {
             "        shape,\n        cpus,\n    };\n    let mut now",
         ),
         (device, "            depth: self.depth,\n"),
+        (
+            device,
+            "            table_depth: self.depth,\n            tick: TICK,\n            budget: ENGINE_BUDGET,\n",
+        ),
+        (
+            device,
+            "            run: self.run.clone(),\n            cycle: self.cycle,\n",
+        ),
+        (device, "        (&self.run, self.cycle)\n"),
+        (
+            measure,
+            "        run: of.scope.0.to_owned(),\n        cycle: of.scope.1,\n",
+        ),
+        (
+            measure,
+            "                    scope: (&inputs.run, inputs.cycle),\n",
+        ),
+        (
+            include_str!("commands.rs"),
+            "        run: base.run.clone(),\n        cycle: base.cycle,\n",
+        ),
         (device, "            requested(self.depth),\n"),
-        (device, "io_shape(storage, self.arena, self.depth)"),
+        (
+            device,
+            "io_shape(storage, self.arena, self.depth, reserved)",
+        ),
         (
             device,
             "            authority,\n            self.depth,\n            TICK,",

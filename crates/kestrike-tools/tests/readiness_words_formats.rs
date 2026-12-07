@@ -1,6 +1,8 @@
 //! A hand case holds the root block's version literals in the indexed runbooks to the committed
 //! source; further cases hold its two scans, `root_version` and `stray_root_versions`, to texts
-//! written here.
+//! written here. The stray scan reads each runbook's text as its file holds it, and the check that
+//! a named runbook writes the sealed literal reads the runbook through
+//! `readiness_words::document`, which refuses a runbook that holds a comment.
 //!
 //! Each word the hand case compares with a committed file stands in the hand row `committed` of the
 //! word table `formats`; the walking cases of the word tables check that table's other rows.
@@ -17,7 +19,9 @@ use kestrike_tools::text::Text;
 use crate::readiness_access::scans::{
     array, committed, indexed_files, indexed_runbooks, member, pairs, string,
 };
-use crate::readiness_words::{Region, Table, cut, hand, hand_rows, table};
+use crate::readiness_words::{
+    Region, Table, cut, document, hand, hand_rows, table, without_comments,
+};
 
 const CASE: &str =
     "every_runbook_literal_of_a_root_version_above_this_builds_is_the_sealed_encodings";
@@ -117,6 +121,28 @@ fn stray_root_versions(
         .collect())
 }
 
+/// `unsealed` returns the path of each runbook of `names` whose text, as `read` gives it, lacks
+/// `literal` in a code span.
+///
+/// # Errors
+///
+/// `unsealed` returns the first error of `read` with the runbook's path.
+fn unsealed(
+    names: &[String],
+    literal: &str,
+    read: &dyn Fn(&str) -> Result<String, String>,
+) -> Result<Vec<String>, String> {
+    let mut lacking = Vec::new();
+    for name in names {
+        let path = format!("{}{name}", rd::RUNBOOKS);
+        let text = read(&path).map_err(|reason| format!("{path}: {reason}"))?;
+        if !text.contains(&format!("`{literal}`")) {
+            lacking.push(path);
+        }
+    }
+    Ok(lacking)
+}
+
 #[test]
 fn every_runbook_literal_of_a_root_version_above_this_builds_is_the_sealed_encodings() {
     let names = hand_row();
@@ -130,11 +156,12 @@ fn every_runbook_literal_of_a_root_version_above_this_builds_is_the_sealed_encod
     let literal = format!("0x{sealed:04x}");
     for name in &names.runbooks {
         let path = format!("{}{name}", rd::RUNBOOKS);
-        let text = runbooks
-            .get(&path)
-            .unwrap_or_else(|| panic!("the index names no {path}"));
-        assert!(text.contains(&format!("`{literal}`")), "{path}: {literal}");
+        assert!(runbooks.contains_key(&path), "the index names no {path}");
     }
+    assert_eq!(
+        unsealed(&names.runbooks, &literal, &document),
+        Ok(Vec::new())
+    );
     let declared = |value: u32| format!("const {}: u16 = 0x{value:04x};", names.sealed);
     let moved = source.replace(&declared(sealed), &declared(sealed + 1));
     assert_ne!(moved, source);
@@ -147,6 +174,36 @@ fn every_runbook_literal_of_a_root_version_above_this_builds_is_the_sealed_encod
 #[test]
 fn the_hand_rows_of_the_formats_table_are_the_ones_this_file_reads() {
     assert_eq!(hand_rows(&formats()), [(CASE, LABEL)]);
+}
+
+/// The word tables' reader refuses a runbook that holds a comment opener, so the check returns the
+/// refusal with the runbook's path and the opener's line, whether the sealed literal stands inside
+/// the comment, outside it or inside a fenced block. A runbook without an opener is read: the
+/// literal in a code span satisfies the check, and a runbook without it is named.
+#[test]
+fn a_runbook_that_holds_a_comment_is_refused_ahead_of_the_sealed_literal_check() {
+    let names = ["a.md".to_owned()];
+    let path = format!("{}a.md", rd::RUNBOOKS);
+    let over = |text: &str| {
+        let text = text.to_owned();
+        unsealed(&names, "0x8006", &move |read: &str| {
+            without_comments(read, text.clone())
+        })
+    };
+    for (commented, line) in [
+        ("<!-- `0x8006` -->\n", 1),
+        ("The block `0x8006` is sealed.\n<!--\na note\n-->\n", 2),
+        ("The block <!-- `0x8006` --> is sealed.\n", 1),
+        ("```text\n<!-- `0x8006` -->\n```\n", 2),
+    ] {
+        let refused = over(commented).expect_err("the reader refuses");
+        assert!(
+            refused.starts_with(&format!("{path}: line {line} holds `<!--`; ")),
+            "{commented:?}: {refused}"
+        );
+    }
+    assert_eq!(over("The block `0x8006` is sealed.\n"), Ok(Vec::new()));
+    assert_eq!(over("The block 0x8006 is sealed.\n"), Ok(vec![path]));
 }
 
 fn declarations(names: &HandRow, version: &str, sealed: &str) -> String {

@@ -28,8 +28,8 @@ fn strings(lines: &[&str]) -> Vec<String> {
 /// fixture's drop then panics over the guard's record.
 #[test]
 fn a_push_without_the_stand_in_starts_the_guard_in_place_of_a_later_python3() {
-    use super::push::{executable, fresh, scratch_root};
-    let later = fresh(scratch_root(), "later-python3-");
+    use super::push::{executable, fresh, probed_root};
+    let later = fresh(probed_root(), "later-python3-");
     executable(
         &later.join("python3"),
         "#!/bin/sh\n: > \"$0.ran\"\nexit 0\n",

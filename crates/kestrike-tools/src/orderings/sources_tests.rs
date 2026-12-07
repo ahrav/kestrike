@@ -54,7 +54,8 @@ pub(crate) fn diagnostic_sites(text: &str) -> Vec<(String, usize)> {
 }
 
 pub(crate) fn diagnostics(text: &str) -> Vec<String> {
-    super::diagnostics(text).expect("the text is Rust")
+    let sites = diagnostic_sites(text);
+    sites.into_iter().map(|(content, _)| content).collect()
 }
 
 pub(crate) fn top() -> PathBuf {
@@ -1027,6 +1028,44 @@ fn a_loom_failure_another_message_literal_extends_is_refused() {
     );
 }
 
+/// A macro fragment leaves the assertion arguments unsplit, so each string literal directly in the
+/// assertion group or in the body of a repetition there is a candidate of `message_literals`. When
+/// both a candidate and a parsed message contain the failure text, `loom_site` returns `None`. When
+/// only the parsed message contains the failure text, `loom_site` returns that assertion's site.
+#[test]
+fn a_loom_failure_an_unsplit_assertion_also_holds_is_refused() {
+    let model = "crates/kestrike/src/storage/grace_model.rs";
+    let anchor = "\"protection violated: anchor released under a pinned reader\"";
+    let site = |literal: &str| {
+        let extended = planted(
+            model,
+            anchor,
+            &format!("{anchor});\n        assert!(true $( && $b, \"{literal}\")?"),
+        );
+        let (_, candidates) = super::message_literals(&extended).expect("the text is Rust");
+        assert_eq!(candidates, [literal.to_owned()]);
+        let read = reader(vec![(model, text(extended))]);
+        loom_site(GRACE_MODEL, "anchor released under a pinned reader", &read)
+    };
+    let source = committed(model);
+    let lines: Vec<&str> = source.lines().collect();
+    let held = lines
+        .iter()
+        .position(|line| line.contains(anchor))
+        .expect("the model holds the anchor");
+    let assertion = lines[..held]
+        .iter()
+        .rposition(|line| line.contains("assert!("))
+        .expect("the anchor's assertion");
+    assert_eq!(
+        (
+            site("protection violated: anchor released under a pinned reader"),
+            site("another text")
+        ),
+        (None, Some((model.to_owned(), assertion + 1)))
+    );
+}
+
 /// A `should_panic` attribute's `expected` text is no message literal, nor is a plain string outside
 /// any message: the scan model holds `torn copy of B` only in an attribute and `"A"` only as a value.
 /// The fill model's departure message stays the message literal of one assertion with its attributes
@@ -1067,7 +1106,7 @@ fn a_loom_failure_only_an_attribute_holds_is_refused() {
 }
 
 #[test]
-fn a_window_counts_code_points_of_the_source() {
+fn a_message_is_counted_once_across_lines_and_behind_each_sampled_gap() {
     let source = "assert!(\n    cond,\n    \"far from its macro name\" \n);\n\
                   assert!(c, \"\u{fc}n\u{ef}code\", \"k\");\n";
     let found: Vec<usize> = diagnostic_sites(source)
@@ -2191,7 +2230,6 @@ fn a_message_literal_stands_at_its_macros_message_argument() {
         ),
         ("assert!(v as u8 <<= n, \"m\", k > 0);\n", "m"),
         ("assert!(p as *const _ < q, \"m\", v > 0);\n", "m"),
-        ("assert!(f as $t < n, \"m\", k > 0);\n", "m"),
         (
             "assert!(if let | A = x { true } else { false }, \"m\", c | d);\n",
             "m",
@@ -2216,7 +2254,6 @@ fn a_message_literal_stands_at_its_macros_message_argument() {
         ("assert!(a? | b, \"m\", c | d);\n", "m"),
         ("assert!(|| true, \"m\", c | d);\n", "m"),
         ("assert!(# | b, \"m\", c | d);\n", "m"),
-        ("assert!($ | b, \"m\", c | d);\n", "m"),
         ("assert!(x as Vec<u8> | a, \"m\", c | d);\n", "m"),
         ("assert!(|a, b| a == b, \"m\", c | d);\n", "m"),
         (
@@ -2263,6 +2300,44 @@ fn a_message_literal_stands_at_its_macros_message_argument() {
             "assert_eq!(match p as *const <Pair<u8, u16> as Tr>::Out { _ => \"left\" }, \"operand\", \"wanted\");\n",
             "wanted",
         ),
+        (
+            "assert!(p as a::B<u8, u16>::C<u8, u16> == q, \"m\", k > 0);\n",
+            "m",
+        ),
+        (
+            "assert!(f as fn(u8) -> Result<u8, u16> == g, \"m\", k > 0);\n",
+            "m",
+        ),
+        (
+            "assert!(p as &dyn for<'a> Tr<'a, u8> == q, \"m\", k > 0);\n",
+            "m",
+        ),
+        ("assert!(f as fn(u8) < n, \"m\", k > 0);\n", "m"),
+        ("assert!(f as fn(u8) + n < m, \"m {}\", k > 0);\n", "m {}"),
+        (
+            "assert!(f as extern 0 fn(u8) -> u8 < n, \"failed\", k > 0);\n",
+            "failed",
+        ),
+        ("assert!(f as fn(u8) -> Word<u8> | a, \"m\", c | d);\n", "m"),
+        (
+            "assert!(stop as fn() -> ! < other && n < limit, \"m\", n >> ::core::primitive::u8::MIN == 0);\n",
+            "m",
+        ),
+        (
+            "assert!(stop as fn() -> ! == other && !<Pair<u8, u16>>::FLAG, \"wanted\");\n",
+            "wanted",
+        ),
+        (
+            "assert_eq!(p as fn() -> ! | a, b | c, \"left {}\", \"wanted\");\n",
+            "left {}",
+        ),
+        ("panic!(\"m {} {}\", v as $t<u8> || w, k);\n", "m {} {}"),
+        ("unreachable!(\"m {}\", $($v),*);\n", "m {}"),
+        ("let _ = v.expect(\"m\", $w);\n", "m"),
+        (
+            "'l: loop { assert!(continue 'l < (return) && n < limit, \"m {}\", n >> ::core::primitive::u8::MIN == 0); }\n",
+            "m {}",
+        ),
     ] {
         assert_eq!(
             diagnostic_sites(source),
@@ -2296,6 +2371,49 @@ fn a_message_literal_stands_at_its_macros_message_argument() {
         ("panic!(b'm');\n", vec![]),
         ("panic!(\"m\".trim());\n", vec![]),
         ("assert!(p as *const T < q, \"m\", v > 0);\n", vec![]),
+        ("assert!(f as fn(u8) -> u8 < n, \"m\", k > 0);\n", vec![]),
+        (
+            "assert_eq!(s as &$m::Word<u8, u16>, \"operand\");\n",
+            vec![],
+        ),
+        ("assert!(f as $t < n, \"m\", k > 0);\n", vec![]),
+        ("assert!($ | b, \"m\", c | d);\n", vec![("m".to_owned(), 1)]),
+        (
+            "assert!(p as $m::Word<u8, u16> == q, \"m\", k > 0);\n",
+            vec![],
+        ),
+        ("assert!(p as a::$t < n, \"m\", k > 0);\n", vec![]),
+        (
+            "assert!($($prefix)as* !<Tag<u8, u16>>::FLAG, \"m\", k > 0);\n",
+            vec![],
+        ),
+        (
+            "assert_eq!(s as &$m::Word<u8, u16>, \"operand\", \"wanted\");\n",
+            vec![],
+        ),
+        (
+            "assert_eq!(|| -> $t<u8, u16> { p }, \"operand\", \"wanted\");\n",
+            vec![],
+        ),
+        (
+            "assert_eq!(p as fn $p -> ! | a, b | c, \"left {}\", \"wanted\");\n",
+            vec![],
+        ),
+        (
+            "assert_eq!(s as $t<u8, u16>, \"operand\", \"wanted\");\n",
+            vec![],
+        ),
+        ("assert!(v as $t * 2 == w, \"m\");\n", vec![]),
+        ("assert!($v, \"m\");\n", vec![]),
+        (
+            "'l: loop { assert!(break 'l < (return) && n < limit, \"m {}\", n >> ::core::primitive::u8::MIN == 0); }\n",
+            vec![],
+        ),
+        (
+            "assert!(v as $t < cap && stop as fn() -> ! < other && n < limit, \"wanted {}\", n >> ::core::primitive::u8::MIN);\n",
+            vec![],
+        ),
+        ("panic!($fmt, \"m\");\n", vec![]),
         ("$panic!(\"m\");\n", vec![]),
         ("let _ = expect(\"x\");\n", vec![]),
         ("S::expect(\"x\");\n", vec![]),
@@ -2318,6 +2436,87 @@ fn a_message_literal_stands_at_its_macros_message_argument() {
     assert_eq!(c_literals(&checked), Vec::<String>::new());
     let far = format!("check!{}(x, c\"n\");\n", " ".repeat(60));
     assert_eq!(c_literals(&far), ["n"]);
+}
+
+/// A string literal in a repetition within unsplit assertion arguments, in a group behind a macro's
+/// or a callee's name that a fragment or a repetition stands for, or in an `expect` call whose
+/// leading argument stands under an attribute may be the message of its group after expansion, so it
+/// is a candidate. When written tokens
+/// identify a diagnostic's message argument, `message_literals` records its string literal as a
+/// parsed message.
+#[test]
+fn a_literal_a_fragment_may_make_a_message_is_a_candidate() {
+    let rows: [(&str, &[&str], &[&str]); 35] = [
+        ("assert!(true $( && $b, \"m\")?);\n", &[], &["m"]),
+        ("assert!($ok $(, \"m {}\", $n)?);\n", &[], &["m {}"]),
+        (
+            "assert!(p as $($m)&&* | a, \"m\" | b, \"n\");\n",
+            &[],
+            &["m", "n"],
+        ),
+        (
+            "assert!($ok $(, $(\"m\", $n)*)?, \"n\");\n",
+            &[],
+            &["n", "m"],
+        ),
+        ("panic!(\"m\" $(, \"n\", $v)*);\n", &[], &["m", "n"]),
+        ("panic!(\"m\", $v $(, \"n\")*);\n", &["m"], &[]),
+        ("$p!(ok, \"m\");\n", &[], &["m"]),
+        ("$($p)::* !(ok, \"m\");\n", &[], &["m"]),
+        ("$($p) *= + !(\"m\");\n", &[], &["m"]),
+        ("$($p) , + !(\"m\");\n", &[], &["m"]),
+        (
+            "let _ = true && $($b &&)? !(\"m\" == \"n\");\n",
+            &[],
+            &["m", "n"],
+        ),
+        ("let _ = $b && !(\"m\" == \"n\");\n", &[], &[]),
+        ("$($($callee)?)+ ! (\"m\");\n", &[], &["m"]),
+        ("$($($m)+)+!(\"m\");\n", &[], &["m"]),
+        ("panic $($t &&)? !(\"m\");\n", &[], &["m"]),
+        ("let _ = \"left\" $op (\"m\");\n", &[], &["m"]),
+        ("relay!({ ($m!(\"m\")) => () });\n", &[], &["m"]),
+        (
+            "macro_rules! consume { (a) => { () }; ($($head:ident)* !(\"m\")) => { () }; }\nassert!(ok, \"m\");\n",
+            &["m"],
+            &[],
+        ),
+        (
+            "macro_rules! consume { ($($head:ident)* !(\"m\")) => { () }; }\nconsume!(!(\"m\"));\nassert!(ok, \"m\");\n",
+            &["m"],
+            &[],
+        ),
+        (
+            "macro_rules! build { ($($head:ident)*) => { $($head)* !(\"m\") }; }\nassert!(ok, \"m\");\n",
+            &["m"],
+            &["m"],
+        ),
+        ("v.$m(\"m\");\n", &[], &["m"]),
+        ("v.$($m)?(\"m\");\n", &[], &["m"]),
+        ("$($t)*(\"m\");\n", &[], &["m"]),
+        ("$($($callee)?)+ (\"m\");\n", &[], &["m"]),
+        ("panic $($t &&)? (\"m\");\n", &[], &["m"]),
+        ("$f(\"m\");\n", &[], &["m"]),
+        ("f(\"m\");\n", &[], &[]),
+        ("v.expect(#[cfg(any())] 0, \"m\");\n", &[], &["m"]),
+        ("v.expect(\"m\", #[cfg(any())] 0);\n", &["m"], &[]),
+        ("assert!(#[cfg(all())] ok, \"m\");\n", &["m"], &[]),
+        ("assert!(f($(\"m\", $v)*), \"n\");\n", &["n"], &[]),
+        ("println!(\"m\");\n", &[], &[]),
+        ("v.m(\"m\");\n", &[], &[]),
+        ("let _ = x * !(s == \"m\");\n", &[], &[]),
+        ("assert!(ok, \"m\");\n", &["m"], &[]),
+    ];
+    for (source, messages, candidates) in rows {
+        let (read, held) = super::message_literals(source).expect("the text is Rust");
+        let read: Vec<&str> = read.iter().map(|(content, _)| content.as_str()).collect();
+        let held: Vec<&str> = held.iter().map(String::as_str).collect();
+        assert_eq!(
+            (read.as_slice(), held.as_slice()),
+            (messages, candidates),
+            "{source}"
+        );
+    }
 }
 
 #[test]

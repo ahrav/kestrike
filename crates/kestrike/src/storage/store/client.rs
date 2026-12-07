@@ -2,11 +2,15 @@
 //! watermark every result is checked against.
 //!
 //! - EXACT-VERSION: [`Client::replace`], [`Client::flip`], [`Client::bump`], [`Client::bump_bound`],
-//!   [`Client::take_over`], [`Client::transfer`], [`Client::designate`] and [`Client::retire`] submit
+//!   [`Client::take_over`], [`Client::transfer`], [`Client::designate`], [`Client::supersede`] and [`Client::retire`]
+//!   submit
 //!   [`Write::Exact`] expecting the version
 //!   their [`Read`] holds, with the whole next value; the flip, the bump, [`Client::bump_bound`], the takeover, the
-//!   transfer, the designation and the retirement compute it from the read value. A successor that breaks [`Record::succeeds`] returns [`StoreError::Successor`] before the client
-//!   issues a request.
+//!   transfer, the designation, the supersession and the retirement compute it from the read value. [`Client::replace`]
+//!   returns [`StoreError::Successor`] for a successor that breaks [`Record::succeeds`], before the client
+//!   issues a request. [`Client::supersede`] writes the record [`superseded`] computes from `read.value`, `volume`
+//!   and `host`. If [`superseded`] returns an error, the client returns [`StoreError::Flip`] before issuing a
+//!   request.
 //! - ACKNOWLEDGED-ADOPTION: the client adopts a value, and creates a witness such as [`Bumped`] or [`Transferred`],
 //!   only from its own acknowledged successful write. Only [`Bumped`] activates a session.
 //! - WATERMARK: a [`Regression`] withdraws the client, and so does a failed record of the raised watermark or a
@@ -37,7 +41,8 @@ use self::volume_memo::VolumeMemo;
 use super::watermark::{Regression, Watermark, WatermarkLog};
 use super::{Item, Key, Outcome, Refusal, Store, Version, Write};
 use crate::failover::flip::{
-    FlipRefusal, TenureRefusal, bound, bumped, designated, flipped, taken_over, transferred,
+    FlipRefusal, TenureRefusal, bound, bumped, designated, flipped, label_committed, label_pending,
+    superseded, taken_over, transferred,
 };
 use crate::failover::loss::Receipt;
 use crate::failover::reconcile::StandbyGate;
@@ -48,6 +53,7 @@ use crate::failover::records::{
 use crate::failover::retire::{Admitted, Retirement, Stale, Target};
 use crate::failover::standbys::Census;
 use crate::net::ownership::{Shard, ShardGeneration};
+use crate::storage::FormatId;
 
 mod volume_memo;
 
@@ -65,7 +71,8 @@ pub enum StoreError {
     Codec(CodecError),
     /// The successor value breaks the record's successor rule, [`Record::succeeds`]; no request was made.
     Successor(SuccessorRule),
-    /// The read value admits no flip; no request was made.
+    /// [`flipped`](crate::failover::flip::flipped) or [`superseded`](crate::failover::flip::superseded) refused the
+    /// read value, ending the operation before request dispatch.
     Flip(FlipRefusal),
     /// The client returns `Stale` before issuing a request if any condition holds:
     /// - Retirement admission rejects the read.
@@ -296,6 +303,12 @@ impl Read<ShardRecord> {
             single_reach: self.value.single_reach(),
         })
     }
+
+    /// For both `Some(_)` and `None` in `sent_at`, `names_tenure` returns true exactly when the record matches `session`
+    /// on shard, `(g, owner, E)`, and active volume.
+    pub(crate) fn names_tenure(&self, session: &crate::storage::Session) -> bool {
+        identity(&self.value, session)
+    }
 }
 
 fn names(record: &ShardRecord, session: &crate::storage::Session) -> bool {
@@ -303,6 +316,21 @@ fn names(record: &ShardRecord, session: &crate::storage::Session) -> bool {
     if plant::NAMES_ANY.get() {
         return true;
     }
+    identity(record, session)
+}
+
+fn named_by<'e>(
+    enrolled: &'e Enrolled,
+    session: &crate::storage::Session,
+) -> Result<&'e Read<ShardRecord>, StoreError> {
+    if identity(&enrolled.0.value, session) {
+        Ok(&enrolled.0)
+    } else {
+        Err(StoreError::Stale(Stale::Target))
+    }
+}
+
+fn identity(record: &ShardRecord, session: &crate::storage::Session) -> bool {
     record.shard == session.shard()
         && Target::of(record) == session.target()
         && record.active == session.active()
@@ -370,6 +398,24 @@ impl Bumped {
     /// The shard record at the version the bump committed.
     pub fn committed(&self) -> &Read<ShardRecord> {
         &self.committed
+    }
+
+    pub(crate) fn enrolled(&self) -> Enrolled {
+        Enrolled(self.committed.clone())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Enrolled(Read<ShardRecord>);
+
+impl Enrolled {
+    pub fn read(&self) -> &Read<ShardRecord> {
+        &self.0
+    }
+
+    #[cfg(test)]
+    pub(crate) fn planted(read: Read<ShardRecord>) -> Self {
+        Self(read)
     }
 }
 
@@ -625,7 +671,7 @@ impl Tracked for Receipt {
 /// the one its log holds.
 ///
 /// Callers outside the crate flip generations through the gated `Reconciler::flip` and `Reconciler::flip_for`
-/// methods. `Client::flip` and `Client::retire` are crate-private:
+/// methods. `Client::flip`, `Client::retire` and `Client::supersede` are crate-private:
 ///
 /// ```compile_fail,E0624
 /// use kestrike::storage::store::{Client, Store, WatermarkLog};
@@ -638,6 +684,13 @@ impl Tracked for Receipt {
 /// use kestrike::storage::store::{Client, Store, WatermarkLog};
 /// fn named<S: Store, L: WatermarkLog>() {
 ///     let _ = Client::<S, L>::retire;
+/// }
+/// ```
+///
+/// ```compile_fail,E0624
+/// use kestrike::storage::store::{Client, Store, WatermarkLog};
+/// fn named<S: Store, L: WatermarkLog>() {
+///     let _ = Client::<S, L>::supersede;
 /// }
 /// ```
 ///
@@ -656,6 +709,8 @@ pub struct Client<S, L> {
     /// The first cause that withdrew the client; the client is admitted exactly while it reads [`Alarm::Clear`].
     alarm: Alarm,
     tally: Tally,
+    #[cfg(test)]
+    single_reach_creates: bool,
     /// The decode of the last volume record [`Client::read_volume`] decoded (VOLUME-MEMO).
     volumes: VolumeMemo,
 }
@@ -677,8 +732,23 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
             mark,
             alarm: Alarm::Clear,
             tally: Tally::default(),
+            #[cfg(test)]
+            single_reach_creates: false,
             volumes: VolumeMemo::default(),
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn admit_single_reach_creates(&mut self) {
+        self.single_reach_creates = true;
+    }
+
+    fn creation<R: Tracked>(&self, key: &Key, value: &R) -> Result<Vec<u8>, CodecError> {
+        #[cfg(test)]
+        if self.single_reach_creates {
+            return value.encoded(key);
+        }
+        value.creation(key)
     }
 
     /// Whether a regression, a namespace mismatch or a log failure withdrew the client, which then refuses every
@@ -842,7 +912,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     pub fn create<R: Tracked>(&mut self, key: Key, value: R) -> Result<Read<R>, StoreError> {
         self.admit()?;
         self.namespaced(&value)?;
-        let bytes = value.creation(&key).map_err(StoreError::Codec)?;
+        let bytes = self.creation(&key, &value).map_err(StoreError::Codec)?;
         let version = self.submit(&key, &Write::Create(bytes))?;
         let created = self.adopt(key, version, value);
         self.settle_one(created)
@@ -866,8 +936,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     pub fn create_shard(&mut self, record: ShardRecord) -> Result<Read<ShardRecord>, StoreError> {
         self.admit()?;
         self.namespaced(&record)?;
-        record
-            .creation(&Key::Shard(record.shard))
+        self.creation(&Key::Shard(record.shard), &record)
             .map_err(StoreError::Codec)?;
         let empty = Write::Create(CoveragePage::default().encode());
         for page in 0..record.pages.get() {
@@ -996,6 +1065,31 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
             shard: next.shard,
             generation: next.generation,
         })
+    }
+
+    /// If [`superseded`] returns a record for `read`'s value, the client writes it with a compare-and-swap on
+    /// `read`'s version.
+    ///
+    /// # Errors
+    ///
+    /// Before request dispatch, `supersede` can return either [`StoreError::Withdrawn`] or [`StoreError::Flip`].
+    pub(crate) fn supersede(
+        &mut self,
+        read: &Read<ShardRecord>,
+        volume: VolumeId,
+        host: Host,
+    ) -> Result<Read<ShardRecord>, StoreError> {
+        self.admit()?;
+        let next = superseded(&read.value, volume, host).map_err(StoreError::Flip)?;
+        let written = self.shard_write(read, &next);
+        #[cfg(test)]
+        if crate::failover::loss::tests::planted(crate::failover::loss::tests::Plant::Unconditional)
+            && written == Err(StoreError::Refused(Refusal::Condition))
+        {
+            let current = self.read::<ShardRecord>(read.key)?;
+            return self.shard_write(&current, &next);
+        }
+        written
     }
 
     /// If [`Retirement::admit`] approves removing the spare from `read`'s value, the client writes the updated value
@@ -1158,6 +1252,46 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         Ok(Bumped { committed })
     }
 
+    pub(crate) fn label_pending(
+        &mut self,
+        enrolled: &Enrolled,
+        session: &crate::storage::Session,
+        id: FormatId,
+    ) -> Result<Enrolled, StoreError> {
+        self.admit()?;
+        let read = named_by(enrolled, session)?;
+        let next = label_pending(&read.value, (session.shard(), session.target()), id)?;
+        self.shard_write(read, &next).map(Enrolled)
+    }
+
+    /// The client marks `id` committed on the shard record of `session`'s tenure using an exact-version
+    /// compare-and-swap on `enrolled`'s version ([`label_committed`]), and returns the acknowledged write as the next
+    /// witness.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Stale`] with [`Stale::Target`] before any request when `enrolled` does not name `session`'s
+    /// shard, `(g, owner, E)` and active volume; if [`label_committed`] refuses the transition, the client returns the
+    /// error before calling `shard_write`.
+    pub(crate) fn label_commit(
+        &mut self,
+        enrolled: &Enrolled,
+        session: &crate::storage::Session,
+        id: FormatId,
+    ) -> Result<Enrolled, StoreError> {
+        self.admit()?;
+        let read = named_by(enrolled, session)?;
+        let next = label_committed(&read.value, (session.shard(), session.target()), id)?;
+        self.shard_write(read, &next).map(Enrolled)
+    }
+
+    pub(crate) fn confirm_shard(
+        &mut self,
+        read: &Read<ShardRecord>,
+    ) -> Result<Enrolled, StoreError> {
+        self.replace(read, read.value).map(Enrolled)
+    }
+
     /// Writes the flipped, bumped, taken-over, transferred or designated `next` over `read` and persists its raised
     /// marks. Its callers compute `next` from `read`'s value by the flip, the bump, the takeover, the planned transfer
     /// or the designation, the tenure changes [`Record::succeeds`] refuses, so it skips that check.
@@ -1287,6 +1421,8 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         })
     }
 
+    /// Makes the mark `result` raised durable with one log write and returns the result; a failed write withdraws
+    /// the client and replaces the result with [`StoreError::Log`].
     fn settle_one<R>(
         &mut self,
         result: Result<(Read<R>, bool), StoreError>,

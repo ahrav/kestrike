@@ -10,8 +10,11 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::decode::{decoded, unescape, unquote, unseen};
-use super::marks::{DESTINATION, bare, inset, spans, tagged, unled, unlinked, unspanned};
+use super::decode::{decoded, referenced, unescape, unquote, unseen};
+use super::marks::{
+    DESTINATION, bare, inset, joined_tagged, spans, tagged, unled, unlinked, unspanned,
+    unspanned_beside,
+};
 use super::scan::{line_ends, lines, visible};
 use crate::classes::{self, NONSPACE};
 use crate::hit_gate::{Kind, Refusal};
@@ -58,8 +61,12 @@ macro_rules! quoting {
 static TAG: LazyLock<Regex> =
     LazyLock::new(|| classes::compiled(concat!(r"<!--.*?-->|", line_tag!())));
 static TAG_ONLY: LazyLock<Regex> = LazyLock::new(|| classes::compiled(line_tag!()));
+/// The whole-text forms of the two readings, which the cases compare with [`Reading::at`].
+#[cfg(test)]
 static SPANNING: LazyLock<Regex> = LazyLock::new(|| classes::compiled(spanning!()));
+#[cfg(test)]
 static SPANNING_TAG: LazyLock<Regex> = LazyLock::new(|| classes::compiled(spanning_tag!()));
+#[cfg(test)]
 static QUOTING: LazyLock<Regex> = LazyLock::new(|| classes::compiled(quoting!()));
 static SPANNING_AT: LazyLock<Regex> =
     LazyLock::new(|| classes::compiled(concat!(r"\A(?:", spanning!(), ")")));
@@ -90,6 +97,9 @@ static LOCAL: LazyLock<Regex> = LazyLock::new(|| {
     ))
 });
 static OPENED: LazyLock<Regex> = LazyLock::new(|| classes::compiled(r"\](?:\(|:)[ \t]*\n?\z"));
+/// `UNOPENED` matches at the start of a text that holds `]:` with no unescaped `[` ahead of it. A
+/// backslash and the character behind it count as one escaped character.
+static UNOPENED: LazyLock<Regex> = LazyLock::new(|| classes::compiled(r"\A(?:[^\[\\]|\\.)*?\]:"));
 static SOURCE: LazyLock<Regex> = LazyLock::new(|| {
     classes::compiled(
         r"(?:\.{1,2}/)*([A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-]+)+\.(?:rs|py))\.*(?:[^A-Za-z0-9_./\-]|\z)",
@@ -105,8 +115,7 @@ thread_local! {
     /// and `TAIL_BYTES` counts the bytes it returns.
     /// `COMMENT_SEARCHES` counts the searches of [`matched`] and of [`Reading::at`] with a pattern
     /// that holds the comment alternative. `CLOSER_SEARCHES` counts the calls of [`last_closer`]
-    /// and `CLOSER_BYTES` the bytes of the texts those calls search. `RANGE_PROBES` counts the
-    /// ranges that the binary search of [`hidden`] reads, `STARTS_BUILT` the lists of line starts
+    /// and `CLOSER_BYTES` the bytes of the texts those calls search. `STARTS_BUILT` counts the lists of line starts
     /// that [`hidden`] builds, and `STOPS_BUILT` the calls of [`Stops::of`]. `PATHS_TAKEN` counts the
     /// listed paths each call of [`fits`] and of [`suffixed`] takes and the listed paths whose
     /// lengths [`named_sources`] reads for the longest. `PARTS_WALKED` counts the
@@ -124,7 +133,6 @@ thread_local! {
     static COMMENT_SEARCHES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static CLOSER_SEARCHES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static CLOSER_BYTES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-    static RANGE_PROBES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static STARTS_BUILT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static STOPS_BUILT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static PATHS_TAKEN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
@@ -237,6 +245,11 @@ pub fn untagged(text: &str) -> String {
 /// prefix before the first `:` if it starts with an ASCII letter and contains only ASCII letters,
 /// digits, `+`, `-` and `.`. After a leading `//`, the host ends at the first `/`, `?` or `#`. The
 /// path ends at the first `?` or `#`, whichever comes earlier.
+/// [`linked_source`] writes each character from U+0000 through U+0020 as a percent escape before
+/// calling `urlsplit`, so every input from the runbook and README checks passes the strip and the
+/// filter unchanged. Both steps apply to unescaped destinations passed directly to `urlsplit`. The
+/// recorded rows of `citations_recorded.json` call `urlsplit` directly, exercise both steps and
+/// specify the expected results.
 fn urlsplit(target: &str) -> Option<String> {
     let url: String = target
         .trim_start_matches(|c: char| c <= ' ')
@@ -289,8 +302,45 @@ fn spelled(target: &str) -> Result<Cow<'_, str>, Refusal> {
     Ok(Cow::Owned(read))
 }
 
+/// `unopened` returns whether a code span of `line` holds `]:` with no unescaped `[` of that span
+/// ahead of it ([`UNOPENED`]). The page reads a link definition ahead of the code spans of its line, so
+/// a label that opens ahead of the span's first backtick can end there. A label holds no unescaped `[`,
+/// so none ends behind one inside the span, and a span that holds the bracket and the `]:` stays code.
+fn unopened(line: &str) -> bool {
+    unopened_ahead(line, line.len())
+}
+
+/// `unopened_ahead` returns whether a code span of `line` that starts ahead of the offset `end` holds
+/// `]:` with no unescaped `[` of that span ahead of it ([`UNOPENED`]).
+fn unopened_ahead(line: &str, end: usize) -> bool {
+    line.contains('`')
+        && spans(line)
+            .into_iter()
+            .any(|span| span.start < end && UNOPENED.is_match(&line[span]))
+}
+
+/// `escaped` writes each character of `target` from U+0000 to U+0020 as a percent escape of two
+/// uppercase hexadecimal digits, as the page writes it into a link's address.
+fn escaped(target: &str) -> Cow<'_, str> {
+    if !target.contains(|c: char| c <= ' ') {
+        return Cow::Borrowed(target);
+    }
+    let mut written = String::with_capacity(target.len());
+    for c in target.chars() {
+        if c <= ' ' {
+            written.push_str(&format!("%{:02X}", u32::from(c)));
+        } else {
+            written.push(c);
+        }
+    }
+    Cow::Owned(written)
+}
+
 /// `linked_source` resolves a local link to a `.rs` or `.py` file against `folder`, the directory
-/// that holds the document. It applies [`spelled`] to `target`, then calls [`urlsplit`]. It returns
+/// that holds the document. It applies [`spelled`] to `target`, then [`escaped`], so a space and a
+/// control character of the destination each stay a character of the path, where [`urlsplit`] strips
+/// them at the head and drops a tab, a line feed and a carriage return anywhere. It then calls
+/// [`urlsplit`]. It returns
 /// `Ok(None)` for a destination with a scheme or a host, or when the path decoded by [`unquote`] lacks
 /// a `.rs` or `.py` suffix. Otherwise it joins the path to `folder` and normalizes the result, which
 /// can be root-relative or point outside the repository.
@@ -299,7 +349,7 @@ fn spelled(target: &str) -> Result<Cow<'_, str>, Refusal> {
 ///
 /// `linked_source` propagates errors from [`unescape`].
 pub fn linked_source(target: &str, folder: &str) -> Result<Option<String>, Refusal> {
-    let Some(path) = urlsplit(&spelled(target)?) else {
+    let Some(path) = urlsplit(&escaped(&spelled(target)?)) else {
         return Ok(None);
     };
     let path = unquote(&path);
@@ -310,6 +360,45 @@ pub fn linked_source(target: &str, folder: &str) -> Result<Option<String>, Refus
     Ok(Some(
         String::from_utf8(joined).expect("a normalized UTF-8 path is UTF-8"),
     ))
+}
+
+/// `rendered` processes the escapes of `target` in one pass from left to right, as [`spelled`] does.
+/// A backslash ahead of one ASCII punctuation character consumes both and emits the punctuation; a
+/// character reference emits what [`referenced`] decodes it to, and stays as written where
+/// [`referenced`] returns `None`.
+fn rendered(target: &str) -> Cow<'_, str> {
+    if !target.contains(['\\', '&']) {
+        return Cow::Borrowed(target);
+    }
+    let (mut read, mut from) = (String::with_capacity(target.len()), 0);
+    for found in SPELLED.captures_iter(target) {
+        let whole = found.get_match();
+        read.push_str(&target[from..whole.start()]);
+        if found.get(1).is_some() {
+            read.push_str(&whole.as_str()[1..]);
+        } else {
+            match referenced(whole.as_str()) {
+                Some(text) => read.push_str(&text),
+                None => read.push_str(whole.as_str()),
+            }
+        }
+        from = whole.end();
+    }
+    read.push_str(&target[from..]);
+    Cow::Owned(read)
+}
+
+/// `rendered_source` returns what [`linked_source`] returns for `target` with its escapes read as
+/// [`rendered`] reads them. It writes each `&` and each backslash of the rendered text as a percent
+/// escape, which [`spelled`] passes over and [`unquote`] turns back into the character of the path.
+///
+/// # Errors
+///
+/// `rendered_source` always returns `Ok`: percent-encoding both escape introducers makes [`spelled`]
+/// take its borrowed-input path.
+fn rendered_source(target: &str, folder: &str) -> Result<Option<String>, Refusal> {
+    let read = rendered(target).replace('&', "%26").replace('\\', "%5C");
+    linked_source(&read, folder)
 }
 
 /// `named` returns `true` where [`EXTENSION`] matches `text` as written, or, where `text` holds `<`,
@@ -756,7 +845,8 @@ fn suffixed(listed: &[Text], normal: &str, rest: &[&str], ats: Range<usize>) -> 
 /// [`source_citations`] collects citations for one text. `found` maps each citation that names one
 /// production source to that file's repository path and the zero-based line numbers that hold it,
 /// sorted. `shared` holds the citations that name more than one production source, `unread` the
-/// one-based numbers of lines that name a source file outside plain text, `unplaced` the refusal
+/// one-based numbers of lines that name a source file outside plain text or hold a link whose
+/// destination [`rendered_source`] resolves otherwise than [`linked_source`], `unplaced` the refusal
 /// messages from [`production`], and `links` the local link paths that name no tracked file. Each
 /// list is sorted.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -776,84 +866,96 @@ fn sourced(text: &str, held: &mut Vec<String>) {
     held.extend(SOURCE.captures_iter(text).map(|found| found[1].to_owned()));
 }
 
-/// `hidden` adds a one-based line number to `unread` when a multiline comment or tag opens after a
-/// nonblank prefix. The prefix and a nonblank suffix from [`Tails::continued`] must together name a
-/// source file under at least one of the two reading orders, either as written or as decoded with
-/// blanks. `hidden` scans [`SPANNING`]'s matches first, then [`QUOTING`]'s, and tests each match once
-/// for a line end; a match of [`QUOTING`] that is a bare `<!--` holds none. For each match
-/// containing a line end whose opening line has a nonblank prefix and whose line number is absent
-/// from `unread`, it takes the suffix under each order from one [`Tails`] of that order. It tries the
-/// distinct suffixes in code point order, each joined text as written and then as decoded, stops at
-/// the first that names a source file, and returns the first fault of [`decoded`]. It passes
-/// over a [`QUOTING`] match with a line end and the same range as a [`SPANNING`] match, which one
-/// binary search of those ranges finds, because the first scan
-/// already considered that range: it skipped the range, returned a fault, added the line to
-/// `unread`, or found no source named in texts that a second read would build again.
+/// `hidden` adds to `unread` the one-based number of a line on which a comment or a tag that holds a
+/// line end opens, where the comment's or the tag's own text names a source file, or where the text
+/// ahead of it on that line and the text behind it name one together.
 ///
-/// For a text of `n` bytes the scans, the line starts and the [`Stops`] cost O(n), and each match
-/// with a line end costs O(log n) for its searches of them. Each order reads a `<` once, with at most
-/// two searches, however many suffixes pass that `<`. A search reads the match it finds; a search
-/// that fails reads to the next `<` or `>` outside a quoted value, or to the end of the text where
-/// none follows. Searches at different `<` can read the same bytes: each comment opener that a suffix
-/// resumes at inside one comment reads through that comment's `-->`, so `c` such openers in a comment
-/// of `m` bytes read O(c·m) bytes. For `k` matches with a line end on one logical line of `m` bytes,
-/// copying, joining, and testing can scan a match's suffix whole: the copy [`Tails::continued`]
-/// returns, the joined text, and the test of the joined text by [`named`]. If that test fails,
-/// `hidden` calls [`decoded`] and tests its output with [`named`]. Together they read O(k·m) bytes:
-/// quadratic in `k` where the suffixes grow in proportion to `k`, as in `x<\n>` repeated, and O(k)
-/// beside the searches where each prefix and suffix has a bounded length. `hidden` holds the ranges
-/// of the [`SPANNING`] matches, the line starts, the `Stops`, the two `Tails`, up to two suffixes, and
-/// one joined text with its decoding at a time, O(n) bytes.
-fn hidden(content: &str, unread: &mut BTreeSet<usize>) -> Result<(), Refusal> {
-    let mut starts: Option<Vec<usize>> = None;
+/// `hidden` reads each `<` of `content`. For a `<` whose offset is in `coded`, which is sorted and
+/// holds the marks inside code spans, the reading's own text is left untested, as the page shows a
+/// span as code; the test of the prefix and the suffix still runs, as it ran before a span was
+/// read as code, since a span of the scan may be no code on the page. A `<`
+/// that opens `<!--` with a `-->` at four bytes behind it or later is read as that comment, through
+/// its first such `-->`, and one with no such `-->` by [`Reading::Spanning`] alone. Every other `<`
+/// is read twice, by [`Reading::Spanning`] to its first `>` and by [`Reading::Quoting`] with its
+/// quoted values whole, so a `<` inside a quoted value of an earlier tag is read for itself; two
+/// readings that end at one byte count once. A reading counts where it ends at or behind the start of the next line and
+/// the opening line's number is absent from `unread`. Its own text is read [`decoded`] with its line
+/// feeds dropped. Where that names no source file and the prefix on the opening line is nonblank,
+/// `hidden` takes the suffix under each order from one [`Tails`] of that order, tries the distinct
+/// nonblank suffixes in code point order, each joined to the prefix as written and then as decoded
+/// with blanks, and stops at the first that names a source file. `hidden` returns the first fault of
+/// [`decoded`].
+///
+/// For a text of `n` bytes the line starts and the [`Stops`] cost O(n), and each `<` costs O(log n)
+/// for its searches of them and of `coded`. One search for `-->` serves every comment opener ahead
+/// of the closer it finds, so those searches read O(n) bytes together. A reading by
+/// [`Reading::Spanning`] ends at the next `<` or `>`. A reading by [`Reading::Quoting`] reads its
+/// match, or to the `<` or the end of the text that fails it, and passes a later `<` only inside a
+/// quoted value. Each order of [`Tails`] reads a `<` once, with at most two searches, however many
+/// suffixes pass that `<`. For `k` readings with a line end on one logical line of `m` bytes,
+/// decoding the own text and copying, joining and testing the suffixes can each scan `m` bytes, so
+/// together they read O(k·m) bytes. `hidden` holds the line starts, the `Stops`, the two `Tails`, up
+/// to two suffixes, and one text with its decoding at a time, O(n) bytes.
+fn hidden(content: &str, coded: &[usize], unread: &mut BTreeSet<usize>) -> Result<(), Refusal> {
+    #[cfg(test)]
+    counted(&STARTS_BUILT, 1);
+    let starts: Vec<usize> = std::iter::once(0)
+        .chain(line_ends(content).into_iter().map(|end| end.end))
+        .collect();
     let mut stops: Option<Stops> = None;
     let last = last_closer(content);
     let mut tails = READINGS.map(|readings| Tails::new(content, readings, last));
-    let spanning = matched(content, &SPANNING, &SPANNING_TAG, last);
-    let quoting = QUOTING
-        .find_iter(content)
-        .map(|found| (found.range(), true));
-    let scans = spanning.iter().cloned().map(|found| (found, false));
-    for (found, quoted) in scans.chain(quoting) {
-        if !content[found.clone()].contains(['\n', '\r']) {
-            continue;
+    // The first `-->` at or behind the offset the last search started from, and `None` once a search
+    // found none.
+    let mut shut = Some(0);
+    for (opened, _) in content.match_indices('<') {
+        let own = coded.binary_search(&opened).is_err();
+        let comment = content[opened..].starts_with("<!--");
+        if comment && shut.is_some_and(|shut| shut < opened + 4) {
+            shut = content[opened + 4..]
+                .find("-->")
+                .map(|found| opened + 4 + found);
         }
-        if quoted
-            && spanning
-                .binary_search_by_key(&found.start, |range| {
-                    #[cfg(test)]
-                    counted(&RANGE_PROBES, 1);
-                    range.start
-                })
-                .is_ok_and(|at| spanning[at].end == found.end)
-        {
-            continue;
-        }
-        let starts = starts.get_or_insert_with(|| {
-            #[cfg(test)]
-            counted(&STARTS_BUILT, 1);
-            std::iter::once(0)
-                .chain(line_ends(content).into_iter().map(|end| end.end))
-                .collect()
-        });
-        let at = starts.partition_point(|&start| start <= found.start) - 1;
-        let before = &content[starts[at]..found.start];
-        if strip_str(before).is_empty() || unread.contains(&(at + 1)) {
-            continue;
-        }
-        let stops = stops.get_or_insert_with(|| Stops::of(content));
-        let afters: BTreeSet<String> = tails
-            .iter_mut()
-            .map(|tails| tails.continued(stops, found.end))
-            .collect();
-        for after in afters {
-            if strip_str(&after).is_empty() {
+        let read = |reading: Reading| {
+            reading
+                .at(content, opened, last)
+                .map(|length| opened + length)
+        };
+        let ends = match shut {
+            Some(shut) if comment => [Some(shut + 3), None],
+            _ if comment => [read(Reading::Spanning), None],
+            _ => {
+                let spanning = read(Reading::Spanning);
+                let quoting = read(Reading::Quoting).filter(|&end| Some(end) != spanning);
+                [spanning, quoting]
+            }
+        };
+        let at = starts.partition_point(|&start| start <= opened) - 1;
+        for end in ends.into_iter().flatten() {
+            if starts.get(at + 1).is_none_or(|&next| next > end) || unread.contains(&(at + 1)) {
                 continue;
             }
-            let joined = format!("{before}{after}");
-            if named(&joined) || named(&decoded(&joined, true)?) {
+            let mut names = own && named(&decoded(&content[opened..end], false)?.replace('\n', ""));
+            let before = &content[starts[at]..opened];
+            if !names && !strip_str(before).is_empty() {
+                let stops = stops.get_or_insert_with(|| Stops::of(content));
+                let afters: BTreeSet<String> = tails
+                    .iter_mut()
+                    .map(|tails| tails.continued(stops, end))
+                    .collect();
+                for after in afters {
+                    if strip_str(&after).is_empty() {
+                        continue;
+                    }
+                    let joined = format!("{before}{after}");
+                    if named(&joined) || named(&decoded(&joined, true)?) {
+                        names = true;
+                        break;
+                    }
+                }
+            }
+            if names {
                 unread.insert(at + 1);
-                break;
             }
         }
     }
@@ -864,43 +966,55 @@ fn hidden(content: &str, unread: &mut BTreeSet<usize>) -> Result<(), Refusal> {
 /// outside code spans and whose destinations [`linked_source`] resolves. `linked` visits the matches
 /// from right to left, collects the destination ranges to remove, and builds the copy once from the
 /// ranges between them. `linked` appends paths in `listing` to `held` and inserts the rest into
-/// `links`. Each bucket of `listing` is sorted, as [`source_files`] returns it.
+/// `links`. Each bucket of `listing` is sorted, as [`source_files`] returns it. `linked` returns
+/// `None`, with `held` and `links` as it found them, where a match outside the code spans has a
+/// destination that [`rendered_source`] resolves otherwise than [`linked_source`]: to another path,
+/// or to a path where the other resolves none.
 fn linked(
     line: &str,
     folder: &str,
     listing: &BTreeMap<Text, Vec<Text>>,
     held: &mut Vec<String>,
     links: &mut BTreeSet<String>,
-) -> Result<String, Refusal> {
+) -> Result<Option<String>, Refusal> {
     let spans = spans(line);
     let found: Vec<_> = LOCAL.captures_iter(line).collect();
     let (mut cuts, mut span) = (Vec::new(), spans.len());
+    let (mut tracked, mut untracked) = (Vec::new(), BTreeSet::new());
     for link in found.iter().rev() {
         let start = link.get_match().start();
         let part = link
             .get(1)
             .or_else(|| link.get(2))
             .expect("a match of LOCAL holds one of its two groups");
-        let Some(path) = linked_source(part.as_str(), folder)? else {
-            continue;
-        };
+        let read = linked_source(part.as_str(), folder)?;
+        let escapes = part.as_str().contains(['\\', '&']);
+        let differs = escapes && rendered_source(part.as_str(), folder)? != read;
         while span > 0 && spans[span - 1].start > start {
             span -= 1;
         }
         if span > 0 && start < spans[span - 1].end {
             continue;
         }
+        if differs {
+            return Ok(None);
+        }
+        let Some(path) = read else {
+            continue;
+        };
         cuts.push(part.range());
         let name = path.rsplit('/').next().expect("a split yields one part");
-        let tracked = listing
+        let listed = listing
             .get(&Text::from(name))
             .is_some_and(|paths| paths.binary_search(&Text::from(path.as_str())).is_ok());
-        if tracked {
-            held.push(path);
+        if listed {
+            tracked.push(path);
         } else {
-            links.insert(path);
+            untracked.insert(path);
         }
     }
+    held.extend(tracked);
+    links.extend(untracked);
     let mut cut = String::with_capacity(line.len());
     let mut from = 0;
     for range in cuts.into_iter().rev() {
@@ -908,7 +1022,7 @@ fn linked(
         from = range.end;
     }
     cut.push_str(&line[from..]);
-    Ok(cut)
+    Ok(Some(cut))
 }
 
 fn built(
@@ -928,25 +1042,38 @@ fn built(
 /// `source_citations` resolves local links in `content` relative to `folder`, the document's
 /// directory. A citation found in text is a match of [`SOURCE`]: a path of two or more components that
 /// ends in `.rs` or `.py`. A local link that [`linked`] resolves gives the normalized path it names.
-/// [`named_sources`] treats a tracked link's path like a citation found in text, so a component `...`
-/// in it matches as a wildcard and the link can name several files or none; an untracked path goes to
-/// `links`.
+/// [`linked`] appends a tracked link's normalized path to `held` and inserts an untracked link's
+/// normalized path into `links`. `reading` passes each entry of `held` to [`named_sources`]. A line
+/// with a link whose destination [`rendered_source`] resolves otherwise than [`linked_source`]
+/// gives no citation and no link, and its one-based number goes to `unread`.
 /// A fence run enables fence handling; `<!--` or an inset fence run disables it. On a visible line
 /// containing `<`, fence handling requires [`tagged`] to accept the text left after removing code
 /// spans. `source_citations` checks both the written and decoded forms of fenced lines. Every other
-/// line that names a source file holds citations only where it is ASCII, its text outside code spans
-/// satisfies [`bare`], the line above it ends in no open link ([`OPENED`]), and its text outside code
-/// spans holds no `]:` unless [`DEFINED`] matches at the line's start. A line that fails these checks,
-/// or whose entry from [`unspanned`] is `None`, gives no citation, and its one-based number goes to
-/// `unread`. Where fence handling is off and `content` holds `<`, [`hidden`] adds to `unread` the
-/// one-based opening line number of a multiline comment or tag when the prefix on the opening line
-/// and the suffix through the logical line's end are both nonblank and together name a source file.
+/// line that names a source file holds citations only where it is ASCII, its text with the letter `x`
+/// in place of each code span satisfies [`bare`], the line above it ends in no open link ([`OPENED`]),
+/// and it passes one of two label checks. Where [`DEFINED`] matches at the line's start, either no code
+/// span that starts inside the match holds a label end ([`unopened_ahead`]), or the line as written
+/// satisfies [`bare`]: the page reads such a definition ahead of that span, so the span is no code and
+/// a destination in angle brackets leaves the line unread. On every other line, neither that text
+/// holds `]:` nor [`unopened`] holds for the line.
+/// A line that fails these checks,
+/// or whose entry from [`unspanned_beside`] is `None`, gives no citation, and its one-based number goes
+/// to `unread`. Where fence handling is off, a line that a fence run leads ([`RUN`]) is read as
+/// written and continues the run of lines it stands in, so a code span behind it still stands behind
+/// a tag or a comment opener of the lines above it. There, where `content` holds `<`, [`hidden`]
+/// adds to `unread` the one-based opening line number of a comment or a tag that holds a line end,
+/// where its own text names a source file, or where the prefix on the opening line and the suffix
+/// through the logical line's end are both nonblank and together name one. A `<` inside a code span
+/// of a line whose spans [`unspanned_beside`] can tell is tried by the second test alone.
 /// `source_citations` checks the remainder of a plain line as written, after decoding, and
 /// after stripping plain links and emphasis marks. Of the files a citation names, `source_citations`
 /// keeps those [`production`] accepts where there are several. One file left counts as production
 /// where `anchored` holds it, and otherwise where [`production`] accepts it. A call can start Git's
 /// listing of the tracked files, the Cargo build of the lister and the lister, under the conditions
 /// [`production`] states.
+/// The runbook and README checks hold a document to each reading of [`source_readings`], which they
+/// take through [`cited_readings`] and [`check_sections`](super::check_sections). `source_citations`
+/// returns the first reading alone, which the recorded rows of `citations_recorded.json` exercise.
 ///
 /// # Errors
 ///
@@ -958,31 +1085,96 @@ pub fn source_citations(
     folder: &str,
     sources: &mut Sources,
 ) -> Result<Citations, Refusal> {
+    let (reading, _) = source_readings(content, anchored, folder, sources)?;
+    Ok(reading)
+}
+
+/// `source_readings` returns the citations of `content` as [`source_citations`] reads them, and a
+/// second reading where the fence gate changed with the letter: the visible lines handle fences
+/// with each span's two sides joined ([`joined_tagged`]) and fence handling is off with the letter
+/// in each span's place. The second reading handles fences, so a line that [`visible`] leaves out
+/// gives the citations of its literal text, as it did before a span took the letter. A caller
+/// holds its rule under both readings: a document passes where it passes under each.
+///
+/// # Errors
+///
+/// `source_readings` propagates each refusal and fault of [`source_citations`].
+pub fn source_readings(
+    content: &str,
+    anchored: &[Text],
+    folder: &str,
+    sources: &mut Sources,
+) -> Result<(Citations, Option<Citations>), Refusal> {
     let lines = lines(content);
-    let mut fenced = (content.contains("```") || content.contains("~~~"))
+    let gate = (content.contains("```") || content.contains("~~~"))
         && !content.contains("<!--")
         && !lines.iter().any(|line| inset(line));
-    let shown = if fenced { visible(content) } else { Vec::new() };
-    let mut rest = unspanned(shown.iter().copied());
-    fenced = fenced
+    let shown = if gate { visible(content) } else { Vec::new() };
+    let rest = unspanned(shown.iter().copied());
+    let joined = gate && joined_tagged(shown.iter().copied(), &rest);
+    let fenced = gate
         && shown.iter().all(|&(at, line)| {
             !line.contains('<') || rest.get(&at).and_then(Option::as_deref).is_some_and(tagged)
         });
-    let outside: Option<BTreeSet<usize>> =
-        fenced.then(|| shown.iter().map(|&(at, _)| at).collect());
-    if !fenced {
-        rest = unspanned(
-            lines
-                .iter()
-                .copied()
-                .enumerate()
-                .filter(|(_, line)| !RUN.is_match(line)),
-        );
+    let fences = (shown.iter().map(|&(at, _)| at).collect(), rest);
+    if fenced {
+        let reading = reading(content, &lines, Some(fences), anchored, folder, sources)?;
+        return Ok((reading, None));
     }
+    let first = reading(content, &lines, None, anchored, folder, sources)?;
+    let second = match joined {
+        true => Some(reading(
+            content,
+            &lines,
+            Some(fences),
+            anchored,
+            folder,
+            sources,
+        )?),
+        false => None,
+    };
+    Ok((first, second))
+}
+
+/// The numbers of the visible lines of a text that handles fences, with their plain-form texts.
+type Fences<'a> = (BTreeSet<usize>, BTreeMap<usize, Option<Cow<'a, str>>>);
+
+/// One reading of `content`, whose lines are `lines`: with fence handling where `fences` holds the
+/// visible lines, and else with every line read as plain text and the tag scan of [`hidden`].
+fn reading<'a>(
+    content: &'a str,
+    lines: &[&'a str],
+    fences: Option<Fences<'a>>,
+    anchored: &[Text],
+    folder: &str,
+    sources: &mut Sources,
+) -> Result<Citations, Refusal> {
+    let (outside, rest) = match fences {
+        Some((visible, rest)) => (Some(visible), rest),
+        None => {
+            let runs: BTreeSet<usize> = (0..lines.len())
+                .filter(|&at| RUN.is_match(lines[at]))
+                .collect();
+            let rest = unspanned_beside(lines.iter().copied().enumerate(), &runs);
+            (None, rest)
+        }
+    };
     let listing = source_files(sources)?;
     let mut unread = BTreeSet::new();
     if outside.is_none() && content.contains('<') {
-        hidden(content, &mut unread)?;
+        // The offset of each `<` inside a code span of a line whose spans `rest` can tell.
+        let ends = line_ends(content);
+        let starts = std::iter::once(0).chain(ends.iter().map(|end| end.end));
+        let mut coded = Vec::new();
+        for (at, (line, start)) in lines.iter().zip(starts).enumerate() {
+            if line.contains('<') && rest.get(&at).is_some_and(Option::is_some) {
+                for span in spans(line) {
+                    let marks = line[span.clone()].match_indices('<');
+                    coded.extend(marks.map(|(inner, _)| start + span.start + inner));
+                }
+            }
+        }
+        hidden(content, &coded, &mut unread)?;
     }
     let (mut cites, mut first) = (Vec::<(String, BTreeSet<usize>)>::new(), HashMap::new());
     let mut links = BTreeSet::new();
@@ -1026,9 +1218,16 @@ pub fn source_citations(
                     .as_ref()
                     .is_none_or(|outside| outside.contains(&(at - 1)))
                 && OPENED.is_match(lines[at - 1]))
-            && !(stripped.contains("]:") && !DEFINED.is_match(line))
+            && match DEFINED.find(line) {
+                Some(label) => !unopened_ahead(line, label.end()) || bare(line),
+                None => !(stripped.contains("]:") || unopened(line)),
+            }
         {
-            let cut = linked(line, folder, &listing, &mut held, &mut links)?;
+            // A destination that the two readings resolve differently leaves its line unread.
+            let Some(cut) = linked(line, folder, &listing, &mut held, &mut links)? else {
+                unread.insert(at + 1);
+                continue;
+            };
             let whole = if decodable(&cut) {
                 Cow::Owned(decoded(&cut, true)?)
             } else {
@@ -1089,6 +1288,10 @@ pub fn source_citations(
 /// `anchored`, and the unchanged [`Citations`] from [`source_citations`]. A call can start Git's
 /// listing of the tracked files, the Cargo build of the lister and the lister, under the conditions
 /// [`production`] states.
+/// The runbook and README checks hold a document to each reading of [`source_readings`], which they
+/// take through [`cited_readings`] and [`check_sections`](super::check_sections). `cited_sources`
+/// returns the unanchored citation keys of the first reading paired with that reading. The rows of
+/// `citations_recorded.json` exercise this result.
 ///
 /// # Errors
 ///
@@ -1107,6 +1310,30 @@ pub fn cited_sources(
         .map(|(cite, _)| cite.clone())
         .collect();
     Ok((loose, citations))
+}
+
+/// `cited_readings` returns, for each reading of [`source_readings`], what [`cited_sources`]
+/// returns for the first: the citations whose paths are absent from `anchored`, and the reading.
+///
+/// # Errors
+///
+/// `cited_readings` propagates each refusal and fault of [`source_readings`].
+pub fn cited_readings(
+    content: &str,
+    anchored: &[Text],
+    folder: &str,
+    sources: &mut Sources,
+) -> Result<Vec<(Vec<String>, Citations)>, Refusal> {
+    let (first, second) = source_readings(content, anchored, folder, sources)?;
+    let loose = |citations: &Citations| -> Vec<String> {
+        let unanchored = |(_, (path, _)): &(&String, &(Text, Vec<usize>))| !anchored.contains(path);
+        let cites = citations.found.iter().filter(unanchored);
+        cites.map(|(cite, _)| cite.clone()).collect()
+    };
+    let readings = std::iter::once(first).chain(second);
+    Ok(readings
+        .map(|citations| (loose(&citations), citations))
+        .collect())
 }
 
 #[cfg(test)]

@@ -320,6 +320,43 @@ fn a_run_under_a_variable_that_names_another_repository_is_refused() {
     assert_eq!(ran.code(), Some(0), "{}", ran.stderr);
 }
 
+/// `core.worktree` in the checkout's configuration names the clean second checkout, so the
+/// fixture's `git status --porcelain` prints nothing for the changed `Cargo.lock` of the checkout
+/// the run names. `run` passes `--work-tree=.` behind `-C` to its two Git calls of the `HEAD`
+/// check, which read the named checkout, and refuses the start. With the lock restored the run
+/// completes under the same setting.
+#[test]
+fn a_run_whose_cargo_lock_changed_behind_a_configured_work_tree_is_refused() {
+    let fixture = Fixture::new("differ-worktree");
+    fixture.commit();
+    git(
+        &fixture.base,
+        &["clone", "-q", "--shared", "repo", "second"],
+    );
+    let second = fixture.base.join("second");
+    let second = second.to_str().expect("UTF-8");
+    let lock = "Cargo.lock";
+    let recorded = head_bytes(&fixture.repo, lock);
+    let changed = [recorded.as_slice(), b"\n"].concat();
+    replace_entry(&fixture.repo, lock, &changed);
+    let shown = git(&fixture.repo, &["status", "--porcelain", "--", lock]);
+    assert_eq!(
+        shown, " M Cargo.lock\n",
+        "the status names the changed lock"
+    );
+    git(&fixture.repo, &["config", "core.worktree", second]);
+    let hidden = git(&fixture.repo, &["status", "--porcelain", "--", lock]);
+    assert_eq!(hidden, "", "the setting hides the changed lock");
+    let ran = started(&fixture, "redirected", vec![]);
+    assert_eq!(ran.code(), Some(2), "{}", ran.stderr);
+    assert!(ran.stderr.contains("differ from HEAD"), "{}", ran.stderr);
+    assert!(!fixture.work("redirected").exists(), "a work directory");
+    nothing_ran(&fixture, &ran);
+    fs::write(fixture.repo.join(lock), &recorded).expect("written");
+    let ran = started(&fixture, "restored", vec![]);
+    assert_eq!(ran.code(), Some(0), "{}", ran.stderr);
+}
+
 /// The repository's file-system monitor hook reports no changed path, so the fixture's
 /// `git status --porcelain` prints nothing for a changed `Cargo.lock`. `run` turns the monitor
 /// off for its Git calls and refuses the start; with the lock restored the run completes.
@@ -1232,4 +1269,48 @@ fn a_copy_whose_scoped_file_or_model_source_holds_a_lone_carriage_return_stops_t
         },
     );
     assert_eq!(ran.code(), Some(0), "{}", ran.stderr);
+}
+
+/// A `git` or a `tar` first on `PATH` without an interpreter line fails its start with the kernel's
+/// `ENOEXEC` (os error 8), and its text never runs: the run exits 1 with no report. The same text
+/// behind an interpreter line writes its marker and hands over to the host's program, and the run
+/// reports.
+#[test]
+fn a_git_or_a_tar_without_an_interpreter_line_fails_its_start_and_no_shell_runs_it() {
+    use crate::scratch_support::{MARK, delegating, executable_on};
+    let path = std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into());
+    for (program, delegate) in [("git", "REAL_GIT"), ("tar", "REAL_TAR")] {
+        let real = executable_on(program, &path);
+        for interpreter in [false, true] {
+            let fixture = Fixture::new("refused-start");
+            fixture.commit();
+            executable(
+                &fixture.base.join("bin").join(program),
+                &delegating(interpreter, MARK, delegate),
+            );
+            let real = real.to_str().expect("a UTF-8 path").to_owned();
+            let ran = fixture.run_with(
+                &[RUN_FENCE],
+                Opts {
+                    env: vec![(delegate, Some(real))],
+                    ..Opts::default()
+                },
+            );
+            let marker = fixture.base.join("bin/ran").exists();
+            let arm = format!("{program}, interpreter line {interpreter}: {}", ran.stderr);
+            assert_eq!(marker, interpreter, "{arm}");
+            if interpreter {
+                assert_eq!(ran.code(), Some(0), "{arm}");
+                assert!(ran.report.is_some(), "{arm}");
+            } else {
+                assert_eq!(ran.code(), Some(1), "{arm}");
+                assert_eq!(
+                    ran.stderr.lines().last(),
+                    Some("weaken-orderings: Exec format error (os error 8)"),
+                    "{arm}"
+                );
+                assert!(ran.report.is_none(), "{arm}");
+            }
+        }
+    }
 }

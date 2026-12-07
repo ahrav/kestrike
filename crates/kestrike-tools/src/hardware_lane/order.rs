@@ -5,17 +5,25 @@
 //!
 //! The functions read a decoded value by Python's rules. Reading a missing required member returns a
 //! fault. A missing optional member reads as null, as an empty list where its items are read, or as the
-//! empty text for an event's `detail`. `==` compares integers, floats and booleans by value, and a member
-//! of a
+//! empty text for an event's `detail`. An event's `after` is read by presence: a kept event without
+//! `after` is checked against the order only where its `kind` is `observed`, and a checked event whose
+//! `after` is absent or no object contradicts the order. `==` compares integers, floats and booleans by
+//! value, and a member of a
 //! container compares by [`same`]. Where Python raises on a value, the function returns a [`Text`] fault
-//! that names the member read and, for a value of the wrong kind, the kind found there.
+//! that names the member read and, for a value of the wrong kind, the kind found there. The formatter
+//! is the exception: it ends a chain with a reason or returns a fault.
 //!
 //! The formatter of a chain entry's detail reads the role's recorded inputs: a doubled brace writes one
-//! brace, and a field `{NAME}` writes [`str_of`] of the input `NAME`. A name the inputs lack, an empty
-//! field, a field whose name is all decimal digits or opens with decimal digits whose value passes
-//! `i64::MAX`, and a lone brace each end the chain with a reason. A
-//! closed field that holds `!`, `:`, `[` or `.`, reached before a field or brace that ends the chain, is a
-//! fault.
+//! brace, and a field `{NAME}` writes [`str_of`] of the input `NAME`. A field closes at its `}`: a `[`
+//! in its name reads through the next `]`, a `!` takes one code point that `:` or `}` must follow, and a `:` reads
+//! to the `}` that balances the braces behind it. A field reads as a lone brace where the detail ends
+//! before it closes, where a `{` stands in its name outside an index, or where another code
+//! point than `:` or `}` follows a conversion's code point. A closed field that holds `!`, `:`, `[` or
+//! `.` is a fault, whatever its name. Any other closed field ends the chain with a reason where it is
+//! empty, where its name is all decimal digits of Unicode 13.0 or opens with such digits whose value
+//! passes `i64::MAX`, or where the inputs lack its name; a lone brace ends the chain with a reason too.
+//! The formatter reads a detail from the left and stops at the first field or brace that ends the chain
+//! or is a fault.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -515,12 +523,12 @@ fn chains(profile: &Object, events: &Events<'_>, inputs: &Inputs<'_>) -> Result<
     for chain in iterated_at(conjunction, "the profile's `conjunction`")?.iter() {
         let mut position = Integer::from(0_u64);
         for entry in iterated_at(chain, "a chain of the profile's `conjunction`")?.iter() {
-            let Value::String(entry) = entry else {
-                return Err(shaped(
+            let entry = shape::string(entry).map_err(|fault| {
+                shaped(
                     &text!("an entry of a chain of the profile's `conjunction`"),
-                    &Fault::Text(kind(entry)),
-                ));
-            };
+                    &fault,
+                )
+            })?;
             let (role, wanted) = cut(entry, ':');
             let (name, detail) = cut(&wanted, ' ');
             let recorded = inputs
@@ -570,12 +578,20 @@ fn chains(profile: &Object, events: &Events<'_>, inputs: &Inputs<'_>) -> Result<
 ///
 /// # Errors
 ///
-/// `judge_order` returns `Err(Text)` for any of the following: `cases` or `observed` of a kind with no
-/// items, a case that is no object, an array or object `role` in a section with at least one case, truthy
-/// `inputs` that are no object, a kept event without `kind` or `role` where the judgment reads it, a
-/// `detail` of a kind with no items, a `conjunction` or a chain of a kind with no items, an entry that is
-/// no string, and a closed field containing `!`, `:`, `[` or `.` that the formatter reaches before a field
-/// or brace ends the chain.
+/// `judge_order` returns `Err(Text)` for the first of these that it reads:
+///
+/// - While it reads the sections: `cases` or `observed` of a kind with no items, a case that is no
+///   object, an array or object `role` in a section with at least one case, and truthy `inputs` that
+///   are no object.
+/// - While it checks the frontiers: a kept event that holds neither `after` nor `kind`; and, for a
+///   checked event with a kept event below its ordinal, that lower event without `role` or the checked
+///   event without `role`.
+/// - While it reads the chains, each up to its first entry that fails: a `conjunction` or a chain of a
+///   kind with no items; an entry that is no string; and a closed field of the entry's detail
+///   containing `!`, `:`, `[` or `.`, where no field or brace to its left ends the chain.
+/// - While it seeks an entry among the kept events past the chain's position, up to the first that
+///   matches: an absent `role`; where the role matches, an absent `kind` beside a `name` that is
+///   absent or falsy; and where the name matches too, a `detail` that is null, a number or a boolean.
 pub fn judge_order(profile: &Object, sections: &[&Object]) -> Result<Vec<Text>, Text> {
     let mut reasons = Vec::new();
     let mut events = Events::default();

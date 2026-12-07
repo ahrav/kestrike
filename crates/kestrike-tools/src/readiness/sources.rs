@@ -15,9 +15,10 @@ use std::sync::{Arc, LazyLock};
 use regex::Regex;
 
 use super::reads::Walk;
+use super::record::{self, refused_index};
 use super::{
-    INPUT_LIMIT, README, RUNBOOK_INDEX, Reached, SECTION_KEYS, SOURCE_KEYS, Source, filled, lines,
-    need_index, open_beneath, section_spans, sectioned, source_citations,
+    INPUT_LIMIT, README, Reached, SECTION_KEYS, SOURCE_KEYS, Source, filled, lines, need_index,
+    open_beneath, section_spans, sectioned, source_readings,
 };
 use crate::classes;
 use crate::hit_gate::{Form, Refusal, read_open};
@@ -242,7 +243,7 @@ fn anchored(
     )?;
     let shown = python::str_of(path);
     if let Some(why) = why {
-        return Err(refused(text!(
+        return Err(refused_index(text!(
             owner,
             " is STALE: its ",
             kind,
@@ -264,7 +265,7 @@ fn anchored(
         )),
     };
     if let Some(tail) = tail {
-        return Err(refused(text!(
+        return Err(refused_index(text!(
             owner,
             " is STALE: its ",
             kind,
@@ -310,7 +311,7 @@ fn first_read(
         },
     )?;
     let Reached::Opened(file, at) = (steps.walk)(root, named)? else {
-        return Err(refused(text!(
+        return Err(refused_index(text!(
             owner,
             " ",
             kind,
@@ -442,27 +443,20 @@ fn listed(sections: &Value) -> Option<Listed<'_>> {
         .collect()
 }
 
-fn refused(message: Text) -> Refusal {
-    Refusal::refused(text!("malformed ", RUNBOOK_INDEX, ": ", message))
-}
-
-fn texts<P: crate::text::Piece>(items: impl IntoIterator<Item = P>) -> String {
-    python::repr(&Value::Array(
-        items
-            .into_iter()
-            .map(|item| Value::String(text!(item)))
-            .collect(),
-    ))
-}
-
 /// `check_sections` checks `sections`, the index's list of README sections, against the README text
 /// `readme` (`None` where the README is absent), and returns the sources the README cites. Each
 /// section names a unique README anchor (the empty anchor covers the whole README) and the
 /// production sources it cites, each by a `{path, symbol}` anchor that [`anchored_source`] resolves
-/// with the anchors `seen` of this check. Each README line that [`source_citations`] finds citing a
-/// production source lies in a listed section that anchors that file. A README that [`sectioned`]
-/// rejects is one span, so each listed section counts as the whole README. `sources` needs the root
-/// that [`anchored_source`] requires; the anchors and the citation scan of [`source_citations`] can
+/// with the anchors `seen` of this check. Each README line that a reading of [`source_readings`]
+/// finds citing a production source lies in a listed section that anchors that file. The lines
+/// returned for a source are those that the first reading cites. A README that
+/// [`sectioned`]
+/// rejects is one span, so each listed section counts as the whole README. Where such a README forms
+/// sections with each code span's two sides joined
+/// ([`sectioned_joined`](super::sections::sectioned_joined)), each listed section is held to its
+/// extent there as well, and the sections returned keep the whole README as their span. `sources`
+/// needs the root
+/// that [`anchored_source`] requires; the anchors and the citation scan of [`source_readings`] can
 /// start Git, Cargo, the lister and the Python command on the conditions [`resolve`] states.
 ///
 /// # Errors
@@ -474,10 +468,13 @@ fn texts<P: crate::text::Piece>(items: impl IntoIterator<Item = P>) -> String {
 /// of [`anchored_source`], section by section; the README cites a Rust source that the module tree
 /// does not place, links an untracked source file, names a source file on a line read in part, or
 /// cites a path that names more than one production source; a listed source that no line of its
-/// section cites; a citing line that no listed section of that file holds. `check_sections` returns
-/// the read's refusal and each refusal and fault of [`source_citations`] unchanged, and propagates
+/// section cites; a citing line that no listed section of that file holds. The conditions on the
+/// README's citations apply to both readings: `check_sections` checks the first reading of
+/// [`source_readings`] before the second. `check_sections` returns the read's refusal and each
+/// refusal and fault of [`source_readings`] unchanged, and propagates
 /// each fault of [`anchored_source`]. A cited path with no listed anchor is a [`Refusal::fault`],
 /// which the refusal of an unanchored citing line precedes.
+/// A refusal or fault from the scan of either reading precedes both bindings.
 pub fn check_sections(
     sections: &Value,
     readme: Option<&str>,
@@ -495,11 +492,11 @@ fn sections_with(
     steps: &Steps<'_>,
 ) -> Result<Sections, Refusal> {
     let Some(listed) = listed(sections) else {
-        return Err(refused(text!(
+        return Err(refused_index(text!(
             "the sections are no list of ",
-            texts(SECTION_KEYS),
+            record::listed(SECTION_KEYS),
             " with ",
-            texts(SOURCE_KEYS),
+            record::listed(SOURCE_KEYS),
             " sources"
         )));
     };
@@ -518,7 +515,10 @@ fn sections_with(
         return Ok(Sections::new());
     };
     let formed = sectioned(readme);
-    let (spans, count) = if formed {
+    // A README whose lines form sections with each code span's two sides joined is held to its
+    // sections' extents. The check over the whole text refuses only where that one refuses.
+    let extents = formed || super::sections::sectioned_joined(readme);
+    let (spans, count) = if extents {
         let (spans, parts, _) = section_spans(readme);
         (spans, parts.len())
     } else {
@@ -526,7 +526,7 @@ fn sections_with(
     };
     let whole = 0..count;
     let span_of = |anchor: &Text| {
-        if anchor.is_empty() || !formed {
+        if anchor.is_empty() || !extents {
             return Some(whole.clone());
         }
         anchor
@@ -539,7 +539,7 @@ fn sections_with(
     need_index(unknown.is_empty(), || {
         text!(
             "the sections list names sections ",
-            texts(unknown.iter().copied()),
+            record::listed(unknown.iter().copied()),
             ", which ",
             README,
             " does not hold"
@@ -557,7 +557,36 @@ fn sections_with(
     }
     let anchored_paths: Vec<Text> = digests.keys().cloned().collect();
     let folder = README.rsplit_once('/').map_or("", |(folder, _)| folder);
-    let citations = source_citations(readme, &anchored_paths, folder, sources)?;
+    // Each reading must satisfy the section citation checks. A scan failure in either reading takes
+    // precedence over a binding failure. The first reading is bound ahead of the second, so its
+    // refusal stands where both bindings refuse.
+    let (first, second) = source_readings(readme, &anchored_paths, folder, sources)?;
+    let bound = |citations| bound_sections(citations, &listed, &digests, &span_of, &whole);
+    let mut read = bound(first)?;
+    if let Some(second) = second {
+        bound(second)?;
+    }
+    if !formed {
+        // The sections returned are those of the README as one span, which `bound_sources` reads.
+        for (_, _, declared) in read.values_mut() {
+            for (_, first, last, _) in declared {
+                (*first, *last) = (whole.start, whole.end);
+            }
+        }
+    }
+    Ok(read)
+}
+
+/// The sections that one reading of the README's citations binds: each listed source is cited in its
+/// section, and each citing line stands in a section that anchors its source.
+fn bound_sections(
+    citations: super::Citations,
+    listed: &Listed<'_>,
+    digests: &BTreeMap<Text, Text>,
+    span_of: &dyn Fn(&Text) -> Option<Range<usize>>,
+    whole: &Range<usize>,
+) -> Result<Sections, Refusal> {
+    let listed = listed.clone();
     cited_in_full(&citations)?;
     let mut cited: BTreeMap<Text, BTreeSet<usize>> = BTreeMap::new();
     for (path, held) in citations.found.values() {
@@ -596,7 +625,7 @@ fn sections_with(
         text!(
             README,
             " cites the production sources ",
-            texts(&loose),
+            record::listed(&loose),
             ", which the sections list of the index anchors for no section that holds the line: a ",
             "change that cites a production source in the README anchors one declaration of it in ",
             "that list"
@@ -666,7 +695,7 @@ fn cited_in_full(citations: &super::Citations) -> Result<(), Refusal> {
         text!(
             README,
             " links the source files ",
-            texts(&citations.links),
+            record::listed(&citations.links),
             ", which git does not track: a local link to a `.rs` or `.py` file names a file of the ",
             "revision by its path from the README's directory"
         )
@@ -684,7 +713,7 @@ fn cited_in_full(citations: &super::Citations) -> Result<(), Refusal> {
         text!(
             README,
             " cites ",
-            texts(&citations.shared),
+            record::listed(&citations.shared),
             ", each of which names more than one production source: the README cites a source by ",
             "a path that names one file"
         )

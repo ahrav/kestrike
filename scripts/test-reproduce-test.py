@@ -45,7 +45,7 @@ NO_SIGNAL = "the test binary's parent is not the reproducer the lane started"
 
 EXECUTABLE = textwrap.dedent('''\
     #!/usr/bin/env python3
-    import json, os, signal, sys, time
+    import ctypes, json, os, signal, sys, time
     from pathlib import Path
     state = Path(os.environ["FAKE_STATE"])
     plan = json.loads((state / "plan.json").read_text())
@@ -94,6 +94,13 @@ EXECUTABLE = textwrap.dedent('''\
     elif outcome == "zero":
         print(plan["zero"])
     elif outcome == "crash":
+        # An undumpable process dies of the signal with no core dump, so its end waits on no dump helper of the host
+        # and the watchdog counts none. The file holds what the kernel reads as the flag (PR_GET_DUMPABLE) ahead of
+        # the signal.
+        libc = ctypes.CDLL(None, use_errno=True)
+        if libc.prctl(4, 0, 0, 0, 0) != 0:
+            raise OSError(ctypes.get_errno(), "prctl(PR_SET_DUMPABLE, 0) failed")
+        (state / "crash.dumpable").write_text(str(libc.prctl(3, 0, 0, 0, 0)))
         os.kill(os.getpid(), signal.SIGSEGV)
     elif outcome == "stubborn":
         import subprocess
@@ -160,7 +167,8 @@ CARGO = textwrap.dedent('''\
         sys.exit(plan.get("metadata_exit", 0))
     (state / "build-env.json").write_text(json.dumps({
         name: os.environ[name] for name in ("RUSTUP_TOOLCHAIN", "CARGO_PROFILE_DEV_OPT_LEVEL",
-                                           "CARGO_PROFILE_DEV_DEBUG", "RUST_BACKTRACE")
+                                           "CARGO_PROFILE_DEV_DEBUG", "RUST_BACKTRACE",
+                                           "CARGO_PROFILE_RELEASE_CODEGEN_UNITS")
         if name in os.environ
     }))
     with (state / "builds.txt").open("a") as out:
@@ -400,6 +408,7 @@ class Reproducer(unittest.TestCase):
         self.assertEqual(len(self.lines("builds.txt")), 1, "rejected before a second build")
         self.plan(outcomes=("crash",))
         self.assertEqual(self.reproduce(run_id="crash").returncode, 4)
+        self.assertEqual((self.state / "crash.dumpable").read_text(), "0", "PR_GET_DUMPABLE ahead of the signal")
         self.plan(outcomes=("hang",))
         started = time.time()
         result = self.reproduce(watchdog="1", run_id="hang")
@@ -501,6 +510,25 @@ class Reproducer(unittest.TestCase):
         record = self.artifact("release-1-nightly")
         self.assertTrue(record["release"])
         self.assertIn("--release", record["build"]["command"])
+
+    def test_a_release_build_runs_at_the_loom_lanes_unit_count_and_the_artifact_records_it(self):
+        """A `--release` run builds at 16 codegen units whatever count its environment names, and `artifact.json`
+        holds the count the build ran under. A run of the dev profile leaves the variable as it finds it."""
+        units = "CARGO_PROFILE_RELEASE_CODEGEN_UNITS"
+        self.plan()
+        for ambient in ({}, {units: "1"}):
+            with self.subTest(ambient=ambient):
+                run_id = f"release-{len(ambient)}"
+                result = self.reproduce(attempts=1, run_id=run_id, extra=("--release",), env=self.environment(**ambient))
+                self.assertEqual(result.returncode, 0, result.stdout)
+                self.assertEqual(json.loads((self.state / "build-env.json").read_text()).get(units), "16")
+                self.assertEqual(self.artifact(f"{run_id}-1-nightly")["environment"].get(units), "16")
+        self.assertEqual(self.reproduce(attempts=1, run_id="debug", env=self.environment(**{units: "1"})).returncode, 0)
+        self.assertEqual(json.loads((self.state / "build-env.json").read_text()).get(units), "1")
+        self.assertEqual(self.artifact("debug-1-nightly")["environment"].get(units), "1")
+        self.assertEqual(self.reproduce(attempts=1, run_id="plain").returncode, 0)
+        self.assertNotIn(units, json.loads((self.state / "build-env.json").read_text()))
+        self.assertNotIn(units, self.artifact("plain-1-nightly")["environment"])
 
     def test_one_target_is_resolved_even_when_lib_and_integration_both_build(self):
         self.plan()

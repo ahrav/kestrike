@@ -6,7 +6,7 @@ use std::rc::Rc;
 use super::cap::Capped;
 use super::owner::{CellRig, Cut, ENGINE_BUDGET, Refused, Shape, variant};
 use super::phases::{Bench, Runner, Stretch};
-use super::shape::TABLE_DEPTH;
+use super::shape::{Planner, TABLE_DEPTH};
 use crate::storage::device::sim::{
     Media, QuiesceMode, SimConfig, SimControl, SimDisk, media, sim_attached,
 };
@@ -19,6 +19,8 @@ use crate::storage::{
 };
 
 pub(crate) const SERIAL: &str = "vol0simulated";
+pub(crate) const RUN: &str = "simulated";
+pub(crate) const CYCLE: u64 = 1;
 
 pub(crate) type Watch = Box<dyn FnMut(Option<&SimControl>)>;
 
@@ -33,6 +35,8 @@ pub(crate) struct Sim<'a> {
     pub(crate) attempts: u32,
     pub(crate) generation: u64,
     pub(crate) serial: String,
+    pub(crate) run: String,
+    pub(crate) cycle: u64,
     pub(crate) store_refuses: bool,
     /// While set, `authority` takes the front of this queue and refuses with `store` once it is empty.
     pub(crate) drawn: Option<VecDeque<Result<ServingAuthority, Refused>>>,
@@ -50,7 +54,21 @@ pub(crate) struct Sim<'a> {
     pub(crate) stop_refused_at: Option<u32>,
     /// `device` calls `watch` with the control of each driver it hands out, ahead of any command; `stop_driver` and `close` call it with `None` ahead of dropping a driver.
     pub(crate) watch: Option<Watch>,
+    pub(crate) reach: Option<SingleReach<'a>>,
 }
+
+pub(crate) struct SingleReach<'a> {
+    pub(crate) draw: Box<dyn FnMut() -> super::binding::Tenancy + 'a>,
+    pub(crate) pair: crate::failover::evidence::Pair,
+    pub(crate) reach: super::binding::Reach,
+    pub(crate) records: Option<super::binding::Records>,
+    pub(crate) failed: Option<String>,
+    pub(crate) turn: Option<Turn<'a>>,
+}
+
+pub(crate) type Turn<'a> = Box<
+    dyn for<'s> FnMut(&mut RigVolume<'s, 'a, Capped<SimDisk>>, &mut super::binding::Records) + 'a,
+>;
 
 impl<'a> Sim<'a> {
     pub(crate) fn new(arena: &'a BufferArena<TestPlatform>, bytes: u64) -> Self {
@@ -64,6 +82,8 @@ impl<'a> Sim<'a> {
             attempts: 1,
             generation: 3,
             serial: SERIAL.to_owned(),
+            run: RUN.to_owned(),
+            cycle: CYCLE,
             store_refuses: false,
             drawn: None,
             halted: false,
@@ -77,6 +97,7 @@ impl<'a> Sim<'a> {
             stop_refuses: false,
             stop_refused_at: None,
             watch: None,
+            reach: None,
         }
     }
 
@@ -150,11 +171,28 @@ impl<'a> Rig<'a> for Sim<'a> {
     }
 
     fn step(&mut self, volume: &mut RigVolume<'_, 'a, Self::Disk>, out: &mut Vec<ReadEvent<'a>>) {
+        if let Some(reach) = &mut self.reach
+            && reach.failed.is_none()
+            && let Some(records) = &mut reach.records
+            && let Err(failure) = super::binding::read_step(volume, records)
+        {
+            reach.failed = Some(format!("{failure:?}"));
+            let _ = volume.close();
+        }
         step(
             volume,
             self.control.as_ref().expect("an attached disk"),
             out,
         );
+        if let Some(reach) = &mut self.reach
+            && let (Some(turn), Some(records)) = (&mut reach.turn, &mut reach.records)
+        {
+            turn(volume, records);
+        }
+    }
+
+    fn read_failure(&self) -> Option<String> {
+        self.reach.as_ref().and_then(|reach| reach.failed.clone())
     }
 
     fn fault(&mut self, volume: RigVolume<'_, 'a, Self::Disk>, _: Captured) {
@@ -182,9 +220,26 @@ impl<'a> CellRig<'a> for Sim<'a> {
         self.cap.unwrap_or(self.bytes)
     }
 
+    fn scope(&self) -> (&str, u64) {
+        (&self.run, self.cycle)
+    }
+
+    fn planner(&self) -> Planner {
+        Planner {
+            table_depth: self.depth,
+            tick: TICK,
+            budget: self.budget,
+        }
+    }
+
     fn authority(&mut self) -> Result<ServingAuthority, Refused> {
         if self.store_refuses {
             return Err(Refused::new("store"));
+        }
+        if let Some(reach) = &mut self.reach {
+            let drawn = (reach.draw)();
+            reach.records = drawn.records;
+            return Ok(drawn.authority);
         }
         if let Some(drawn) = &mut self.drawn {
             let next = drawn.pop_front();
@@ -197,21 +252,35 @@ impl<'a> CellRig<'a> for Sim<'a> {
         )))
     }
 
+    fn records(&mut self) -> Option<&mut super::binding::Records> {
+        self.reach.as_mut().and_then(|reach| reach.records.as_mut())
+    }
+
     fn try_attach<'s>(
         &mut self,
         storage: &'s Storage<TestPlatform>,
         authority: ServingAuthority,
     ) -> Result<RigVolume<'s, 'a, Self::Disk>, Refused> {
         let disk = self.device()?;
+        super::binding::head_form! {
+            if let (Some(reach), Some(control)) = (&self.reach, &self.control) {
+                control.state_single_reach(reach.pair, reach.reach);
+            }
+        }
+        let Planner {
+            table_depth,
+            tick,
+            budget,
+        } = self.planner();
         let attached = Volume::attach(
             storage,
             self.arena,
             disk,
             crate::storage::portable::scripted::ScriptedClock::trusted(),
             authority,
-            self.depth,
-            TICK,
-            &mut EngineBudget::new(self.budget),
+            table_depth,
+            tick,
+            &mut EngineBudget::new(budget),
         );
         attached.map_err(|(error, disk)| {
             let stopped = self.stop_driver(disk);

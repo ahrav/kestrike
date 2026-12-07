@@ -218,7 +218,7 @@ pub(super) fn configure_binding<'l>(
             binding.kind,
             &expected,
             config,
-            limits,
+            Some(limits),
             Some(own()),
             registration,
         )
@@ -226,7 +226,7 @@ pub(super) fn configure_binding<'l>(
 }
 
 #[test]
-fn attach_owns_the_identify_data_after_the_native_data_is_gone_and_after_detach() {
+fn attach_owns_the_identify_data_after_the_native_data_is_gone_and_through_the_stop() {
     let bdf = "scripted:identify";
     script(bdf, SERIAL, 9);
     SCRIPT.with_borrow_mut(|script| {
@@ -275,8 +275,11 @@ fn attach_owns_the_identify_data_after_the_native_data_is_gone_and_after_detach(
     registration
         .device_stopped(disk.stop_proof().unwrap())
         .unwrap();
-    assert!(disk.detach(&registration_tests::undone(registration)));
     assert_eq!(disk.attach_facts(), Some(&before));
+    assert!(
+        disk.detach(&registration_tests::undone(registration))
+            .is_ok()
+    );
 }
 
 #[derive(Clone, Copy)]
@@ -743,7 +746,10 @@ fn configured_reports_count_records_by_the_confirmed_host_id_at_every_controller
     registration
         .device_stopped(disk.stop_proof().unwrap())
         .unwrap();
-    assert!(disk.detach(&registration_tests::undone(registration)));
+    assert!(
+        disk.detach(&registration_tests::undone(registration))
+            .is_ok()
+    );
 }
 
 #[test]
@@ -804,12 +810,15 @@ fn the_running_driver_holds_its_address_s_device_lock_until_detach() {
     registration
         .device_stopped(disk.stop_proof().unwrap())
         .unwrap();
-    assert!(disk.detach(&registration_tests::undone(registration)));
+    assert!(
+        disk.detach(&registration_tests::undone(registration))
+            .is_ok()
+    );
     DeviceLock::acquire(&locks, bdf).expect("detach released the lock");
 }
 
 /// The fixture mirrors the kernel's bind-time `driver` symlink of `bdf`.
-pub(super) fn bind_driver(host: &crate::bind::Host, bdf: &str, driver: &str) {
+pub(crate) fn bind_driver(host: &crate::bind::Host, bdf: &str, driver: &str) {
     let pci = host.pci(bdf);
     std::fs::create_dir_all(&pci).unwrap();
     let target = host.sys.join("bus/pci/drivers").join(driver);
@@ -908,6 +917,7 @@ fn readings(
             extended_host_id: recorded.fields.ctratt & 1 == 1,
             reservations: recorded.fields.oncs >> 5 & 1 == 1,
             share_fits,
+            shared_namespace: false,
         },
     )
 }
@@ -928,7 +938,7 @@ const NO_MECHANISM: SupplyVerdict = SupplyVerdict::Refused(SupplyRefusal::NoMech
 
 const SINGLE_REACH: SupplyVerdict = SupplyVerdict::Accepted(Mechanism::SingleReach);
 
-const EARLY_DETACH: [Call; 7] = [
+pub(super) const EARLY_DETACH: [Call; 7] = [
     Call::ControllerData,
     Call::Pci,
     Call::ActiveNamespace,
@@ -986,6 +996,7 @@ fn local_cases() -> [Local; 7] {
         extended_host_id,
         reservations,
         share_fits,
+        shared_namespace: false,
     };
     let (durable, atomic) = (ACCEPTED[0], ACCEPTED[1]);
     let sealed = SupplyVerdict::Accepted(Mechanism::Sealed);
@@ -1308,7 +1319,10 @@ pub(super) fn stop(mut disk: SpdkDisk<'_, Scripted>, registration: ArenaRegistra
     registration
         .device_stopped(disk.stop_proof().unwrap())
         .unwrap();
-    assert!(disk.detach(&registration_tests::undone(registration)));
+    assert!(
+        disk.detach(&registration_tests::undone(registration))
+            .is_ok()
+    );
 }
 
 const ACCEPTED: [SupplyVerdict; 4] = [
@@ -2191,6 +2205,7 @@ fn the_s3_reading_holds_ctratt_bit_0_and_oncs_bit_5_apart_on_nvme() {
             extended_host_id: ctratt,
             reservations,
             share_fits: true,
+            shared_namespace: false,
         };
         let read = match &refused {
             Some(SpdkAttachError::Unsupplied(record)) => *record.ownership().reading(),
@@ -2878,3 +2893,274 @@ const EBS_ATTACH: [Call; 17] = [
     Call::AllocQpair,
     Call::RegisterTimeout,
 ];
+
+/// A mappings file rewritten between a caller's session read and its attach, to another volume or another device
+/// entry at the same address, refuses the mapped attach `Binding` at the admission with no native call; the plain
+/// attach over the rewritten entry admits it and reaches the driver check.
+#[test]
+fn a_mapped_attach_refuses_an_entry_rewritten_after_the_session_before_any_native_call() {
+    use crate::failover::admission::AdmissionError;
+    let setup = crate::bind::authority_tests::Setup::new();
+    let bdf = "0000:ab:1f.5";
+    let mut mappings = setup.lock.mappings().unwrap();
+    mappings.nvme.as_mut().unwrap().bdf = bdf.into();
+    mappings.write(&setup.state.join("mappings")).unwrap();
+    let session = setup.lock.mappings().unwrap().nvme.unwrap();
+    let host = setup.host().clone();
+    bind_driver(&host, bdf, "nvme");
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
+    let mut attach = |mapped: Option<&NvmeBinding>| {
+        SCRIPT.take();
+        let refused = match mapped {
+            Some(mapped) => SpdkDisk::<Scripted>::attach_mapped(
+                &host,
+                &setup.lock,
+                &crate::bind::authority_tests::Placement,
+                &mut registration,
+                CONFIG,
+                (Some(limits), mapped, None),
+            ),
+            None => SpdkDisk::<Scripted>::attach(
+                &host,
+                &setup.lock,
+                &crate::bind::authority_tests::Placement,
+                &mut registration,
+                CONFIG,
+                limits,
+            ),
+        };
+        (refused.err(), calls(), attached().contains(bdf))
+    };
+    assert_eq!(
+        attach(Some(&session)),
+        (Some(SpdkAttachError::KernelBinding), vec![], false),
+        "premise: the session's entry reaches the driver check"
+    );
+    let rewrites = [
+        (
+            "another volume",
+            NvmeBinding {
+                volume: "vol-0fedcba9876543210".into(),
+                ..session.clone()
+            },
+            AdmissionError::Volume,
+        ),
+        (
+            "another capacity",
+            NvmeBinding {
+                capacity: session.capacity * 2,
+                ..session.clone()
+            },
+            AdmissionError::Binding,
+        ),
+    ];
+    for (name, rewritten, admission) in rewrites {
+        let mut file = setup.lock.mappings().unwrap();
+        file.nvme = Some(rewritten);
+        file.write(&setup.state.join("mappings")).unwrap();
+        assert_eq!(
+            attach(Some(&session)),
+            (Some(SpdkAttachError::Authority(admission)), vec![], false),
+            "{name}"
+        );
+        if name == "another capacity" {
+            assert_eq!(
+                attach(None),
+                (Some(SpdkAttachError::KernelBinding), vec![], false),
+                "control: the plain attach admits the rewritten entry"
+            );
+        }
+    }
+}
+
+/// When the claim names the mapped entry in the host's lock directory, `attach_mapped` connects under the claim's
+/// lock, and the driver holds that lock until its detach.
+#[test]
+fn a_mapped_attach_handed_the_held_claim_of_its_entry_attaches_and_holds_the_lock_until_detach() {
+    use crate::storage::device::DeviceClaim;
+    let bdf = "0000:ae:01.1";
+    let setup = recorded_attach(0, Live::Recorded, bdf);
+    let pair = crate::failover::assignment_tests::record().pair();
+    SCRIPT.with_borrow_mut(|script| script.feature_host_id = pair.exhid.bytes());
+    let session = setup.lock.mappings().unwrap().nvme.unwrap();
+    let host = setup.host().clone();
+    let locks = host.under_root(Path::new(DEVICE_LOCKS));
+    let second = || {
+        DeviceLock::acquire(&locks, bdf)
+            .map(drop)
+            .map_err(|error| error.kind())
+    };
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
+    let claim = DeviceClaim::acquire(&host, &session).unwrap();
+    assert_eq!(
+        second(),
+        Err(std::io::ErrorKind::WouldBlock),
+        "premise: the claim holds the entry's lock"
+    );
+    let attach = SpdkDisk::<Scripted>::attach_mapped(
+        &host,
+        &setup.lock,
+        &crate::bind::authority_tests::Placement,
+        &mut registration,
+        CONFIG,
+        (Some(limits), &session, Some(claim)),
+    );
+    let disk = match attach {
+        Ok(disk) => disk,
+        Err(refused) => panic!("the claim of the mapped entry attaches: {refused:?}"),
+    };
+    assert_eq!(calls(), EBS_ATTACH, "the native calls of a plain attach");
+    assert!(attached().contains(bdf));
+    assert_eq!(
+        second(),
+        Err(std::io::ErrorKind::WouldBlock),
+        "the running driver holds the claim's lock"
+    );
+    stop(disk, registration);
+    assert_eq!(second(), Ok(()), "the detach released the lock");
+    assert!(!attached().contains(bdf));
+}
+
+#[test]
+fn a_mapped_attach_of_a_reserving_kind_with_no_limits_refuses_before_any_native_call() {
+    let bdf = "0000:ae:01.2";
+    let setup = recorded_attach(0, Live::Recorded, bdf);
+    let pair = crate::failover::assignment_tests::record().pair();
+    SCRIPT.with_borrow_mut(|script| script.feature_host_id = pair.exhid.bytes());
+    let session = setup.lock.mappings().unwrap().nvme.unwrap();
+    assert_eq!(session.kind, DeviceKind::Ebs, "premise: a reserving kind");
+    let host = setup.host().clone();
+    let locks = host.under_root(Path::new(DEVICE_LOCKS));
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let refused = SpdkDisk::<Scripted>::attach_mapped(
+        &host,
+        &setup.lock,
+        &crate::bind::authority_tests::Placement,
+        &mut registration,
+        CONFIG,
+        (None, &session, None),
+    );
+    assert_eq!(
+        (refused.err(), calls(), attached().contains(bdf)),
+        (Some(SpdkAttachError::ReservationLimits), vec![], false)
+    );
+    assert!(
+        DeviceLock::acquire(&locks, bdf).is_ok(),
+        "the refusal left the device lock free"
+    );
+    let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
+    let attach = SpdkDisk::<Scripted>::attach_mapped(
+        &host,
+        &setup.lock,
+        &crate::bind::authority_tests::Placement,
+        &mut registration,
+        CONFIG,
+        (Some(limits), &session, None),
+    );
+    let disk = match attach {
+        Ok(disk) => disk,
+        Err(refused) => panic!("control: the entry attaches with its limits: {refused:?}"),
+    };
+    assert_eq!(
+        calls(),
+        EBS_ATTACH,
+        "control: the native calls of a plain attach"
+    );
+    stop(disk, registration);
+}
+
+/// The test holds the mapped entry's device lock across `attach_mapped`, so an attempt to acquire that lock before
+/// claim validation returns `DeviceLock`.
+#[test]
+fn a_mapped_attach_handed_the_claim_of_another_address_refuses_binding_before_any_native_call() {
+    use crate::failover::admission::AdmissionError;
+    use crate::storage::device::DeviceClaim;
+    let setup = crate::bind::authority_tests::Setup::new();
+    let bdf = "0000:ab:1f.5";
+    let mut mappings = setup.lock.mappings().unwrap();
+    mappings.nvme.as_mut().unwrap().bdf = bdf.into();
+    mappings.write(&setup.state.join("mappings")).unwrap();
+    let session = setup.lock.mappings().unwrap().nvme.unwrap();
+    let host = setup.host().clone();
+    bind_driver(&host, bdf, crate::bind::VFIO);
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
+    let other = NvmeBinding {
+        bdf: "0000:ab:1f.6".into(),
+        ..session.clone()
+    };
+    let claim = DeviceClaim::acquire(&host, &other).unwrap();
+    let held = DeviceLock::acquire(&host.under_root(Path::new(DEVICE_LOCKS)), bdf).unwrap();
+    SCRIPT.take();
+    let refused = SpdkDisk::<Scripted>::attach_mapped(
+        &host,
+        &setup.lock,
+        &crate::bind::authority_tests::Placement,
+        &mut registration,
+        CONFIG,
+        (Some(limits), &session, Some(claim)),
+    );
+    assert_eq!(
+        (refused.err(), calls(), attached().contains(bdf)),
+        (
+            Some(SpdkAttachError::Authority(AdmissionError::Binding)),
+            vec![],
+            false
+        )
+    );
+    drop(held);
+}
+
+/// The test holds the mapped entry's device lock in the attach's lock directory across `attach_mapped`, so an attempt
+/// to acquire that lock before claim validation returns `DeviceLock`.
+#[test]
+fn a_mapped_attach_handed_a_claim_of_another_lock_directory_refuses_binding_before_any_native_call()
+{
+    use crate::failover::admission::AdmissionError;
+    use crate::storage::device::DeviceClaim;
+    let setup = crate::bind::authority_tests::Setup::new();
+    let elsewhere = crate::bind::authority_tests::Setup::new();
+    let bdf = "0000:ab:1f.5";
+    let mut mappings = setup.lock.mappings().unwrap();
+    mappings.nvme.as_mut().unwrap().bdf = bdf.into();
+    mappings.write(&setup.state.join("mappings")).unwrap();
+    let session = setup.lock.mappings().unwrap().nvme.unwrap();
+    let host = setup.host().clone();
+    assert_ne!(
+        elsewhere
+            .host()
+            .under_root(std::path::Path::new(crate::bind::DEVICE_LOCKS)),
+        host.under_root(std::path::Path::new(crate::bind::DEVICE_LOCKS)),
+        "premise: two lock directories"
+    );
+    bind_driver(&host, bdf, crate::bind::VFIO);
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
+    let claim = DeviceClaim::acquire(elsewhere.host(), &session).unwrap();
+    let held = DeviceLock::acquire(&host.under_root(Path::new(DEVICE_LOCKS)), bdf).unwrap();
+    SCRIPT.take();
+    let refused = SpdkDisk::<Scripted>::attach_mapped(
+        &host,
+        &setup.lock,
+        &crate::bind::authority_tests::Placement,
+        &mut registration,
+        CONFIG,
+        (Some(limits), &session, Some(claim)),
+    );
+    assert_eq!(
+        (refused.err(), calls(), attached().contains(bdf)),
+        (
+            Some(SpdkAttachError::Authority(AdmissionError::Binding)),
+            vec![],
+            false
+        )
+    );
+    drop(held);
+}

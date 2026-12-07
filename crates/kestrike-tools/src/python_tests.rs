@@ -1,6 +1,8 @@
 use crate::json::tests::{SHAPES, Shape, nested, on_small_stack};
 use crate::json::{Integer, MAX_DEPTH, Text, Value, parse};
 use crate::python::{self, int, repr, repr_float, round, str_of, truthy};
+use crate::python::{FLOAT_TEXT_BYTES, FloatText, float_text};
+use std::fmt::Write as _;
 
 #[test]
 fn repr_float_writes_the_shortest_digits_in_python_notation() {
@@ -274,12 +276,14 @@ fn int_refuses_a_surrogate_at_an_edge_and_a_string_of_spaces_naming_the_whole_te
 fn repr_and_str_write_values_as_python_writes_the_loaded_objects() {
     let value = |text: &str| parse(text).expect("the value parses");
     #[rustfmt::skip]
-    let rows: [(&str, &str, &str); 4] = [
+    let rows: [(&str, &str, &str); 6] = [
         (r#"{"a": [1, 2.5, true, null, "x'y"], "b": {}}"#,
          r#"{'a': [1, 2.5, True, None, "x'y"], 'b': {}}"#, r#"{'a': [1, 2.5, True, None, "x'y"], 'b': {}}"#),
         ("[]", "[]", "[]"),
         (r#""\u00e9\n""#, "'\u{e9}\\n'", "\u{e9}\n"),
         ("1e400", "inf", "inf"),
+        ("true", "True", "True"),
+        ("false", "False", "False"),
     ];
     for (text, repr, str_of) in rows {
         assert_eq!(python::repr(&value(text)), repr, "{text}");
@@ -1026,4 +1030,109 @@ fn less_orders_nested_arrays_by_their_first_members_that_differ() {
             "{left} < {right}"
         );
     }
+}
+
+/// `sorted` reverses the strictly descending run `3, 2, 1` and places `5` and `4` behind it, and places
+/// the `3` of the second list by its binary search past the `NaN`, as CPython sorts that list. The
+/// third list is one run at the start and stays as it is, where an insertion of each item from the
+/// second on would move the `1`. A pair `less` cannot order comes back as the two items themselves,
+/// named by their places: one the run at the start compares, behind a descending run and an ascending
+/// one, and one the binary search compares. A list of references comes back as the same references in
+/// order, and its pair as two of them.
+#[test]
+fn sorted_takes_cpython_s_steps_and_returns_the_pair_without_an_order_by_its_places() {
+    let list = |text: &str| match parse(text).expect("JSON") {
+        Value::Array(items) => items,
+        other => panic!("{other:?} is a list"),
+    };
+    let shown = |items: Vec<Value>| repr(&Value::Array(items)).to_string();
+    assert_eq!(
+        python::sorted(list("[3, 2, 1, 5, 4]")).map(shown),
+        Ok("[1, 2, 3, 4, 5]".to_owned())
+    );
+    assert_eq!(
+        python::sorted(list("[1, 5, NaN, 9, 10, 11, 12, 3]")).map(shown),
+        Ok("[1, 3, 5, nan, 9, 10, 11, 12]".to_owned())
+    );
+    assert_eq!(
+        python::sorted(list("[NaN, 2, NaN, 1]")).map(shown),
+        Ok("[nan, 2, nan, 1]".to_owned())
+    );
+    let pair = |number: u64| {
+        (
+            Value::String(Text::from("a")),
+            Value::Integer(Integer::from(number)),
+        )
+    };
+    for (unordered, earlier) in [
+        (r#"[1, "a"]"#, 1),
+        (r#"[3, 2, "a"]"#, 2),
+        (r#"[1, 3, 2, "a"]"#, 2),
+    ] {
+        let (later, earlier) = pair(earlier);
+        assert_eq!(
+            python::sorted(list(unordered)),
+            Err(python::Unordered { later, earlier }),
+            "{unordered}"
+        );
+    }
+    let items = list(r#"[1, 3, 2, "a"]"#);
+    let unordered = python::sorted(items.iter().collect()).expect_err("a number and a text");
+    assert!(std::ptr::eq(unordered.later, &items[3]) && std::ptr::eq(unordered.earlier, &items[2]));
+    let items = list("[2, 1, 1.0]");
+    let borrowed: Vec<&Value> = items.iter().collect();
+    let sorted = python::sorted(borrowed).expect("numbers order");
+    let same = |at: usize, item: &Value| std::ptr::eq(sorted[at], item);
+    assert!(same(0, &items[1]) && same(1, &items[2]) && same(2, &items[0]));
+}
+
+#[test]
+fn the_longest_text_of_each_notation_fits_the_float_text() {
+    #[rustfmt::skip]
+    let rows: &[(&str, u64, &str, usize)] = &[
+        ("seventeen digits and an exponent of +308", 0xffefffffffffffff, "-1.7976931348623157e+308", 24),
+        ("seventeen digits and an exponent of -308", 0x8010000000000000, "-2.2250738585072014e-308", 24),
+        ("seventeen digits and an exponent of +16", 0xc345ee2a2eb5a5c4, "-1.2345678901234568e+16", 23),
+        ("seventeen digits and an exponent of -05", 0xbee9e409302678ba, "-1.2345678901234568e-05", 23),
+        ("seventeen digits behind three zeros", 0xbf33a92a30553262, "-0.00030000000000000003", 23),
+        ("seventeen digits around the point", 0xbff3c0ca428c59fb, "-1.2345678901234567", 19),
+        ("seventeen digits, two behind the point", 0xc2dc12218377de6b, "-123456789012345.67", 19),
+        ("sixteen whole digits", 0xc340000000000000, "-9007199254740992.0", 19),
+        ("the negative infinity", 0xfff0000000000000, "-inf", 4),
+    ];
+    for &(form, bits, text, length) in rows {
+        let written = float_text(f64::from_bits(bits)).map(|written| written.as_str().to_owned());
+        assert_eq!(written.as_deref(), Ok(text), "{form}");
+        assert_eq!(text.len(), length, "{form}");
+    }
+    let longest = rows.iter().map(|row| row.3).max();
+    assert_eq!(longest, Some(FLOAT_TEXT_BYTES));
+    for exponent in -324..=308 {
+        for mantissa in ["-1.2345678901234567", "-9.9999999999999989", "-1"] {
+            let spelled = format!("{mantissa}e{exponent}");
+            let value: f64 = spelled.parse().expect("a float");
+            let written = float_text(value).map(|written| written.as_str().len());
+            assert!(
+                written.is_ok_and(|length| length <= FLOAT_TEXT_BYTES),
+                "{spelled}: {written:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_piece_past_the_float_text_is_an_error_and_leaves_the_text() {
+    let mut text = FloatText::EMPTY;
+    let full = "-1.7976931348623157e+308";
+    assert_eq!(full.len(), FLOAT_TEXT_BYTES);
+    assert_eq!(text.write_str(&full[..20]), Ok(()));
+    assert_eq!(text.write_str(&full[20..]), Ok(()));
+    assert_eq!(text.as_str(), full);
+    assert_eq!(text.write_str(""), Ok(()));
+    assert_eq!(text.write_str("0"), Err(std::fmt::Error));
+    assert_eq!(text.as_str(), full);
+    let mut short = FloatText::EMPTY;
+    assert_eq!(short.write_str("1.5"), Ok(()));
+    assert_eq!(short.write_str(full), Err(std::fmt::Error));
+    assert_eq!(short.as_str(), "1.5");
 }

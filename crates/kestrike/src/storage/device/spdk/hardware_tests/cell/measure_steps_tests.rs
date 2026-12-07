@@ -49,6 +49,7 @@ pub(crate) fn made_host(root: &Path, instance: &str, boot: &str) -> Host {
 
 #[test]
 fn a_reuse_is_refused_beside_a_live_node_of_its_name_or_an_unproven_stop_of_this_boot() {
+    let _quiet = super::binding::spawn_quiet();
     let scratch = Scratch::new();
     let state = scratch.path().join("state");
     std::fs::create_dir(&state).unwrap();
@@ -158,7 +159,7 @@ fn a_reuse_is_refused_beside_a_live_node_of_its_name_or_an_unproven_stop_of_this
     assert!(linked.starts_with("the mappings file: "), "{linked}");
     std::fs::remove_file(&path).unwrap();
     let mut mkfifo = std::process::Command::new("mkfifo");
-    let made = super::binding::output_quiet(mkfifo.arg(&path)).unwrap();
+    let made = mkfifo.arg(&path).output().unwrap();
     assert!(made.status.success());
     let piped = probed(&inputs.base(), &host, &lock).unwrap_err();
     assert!(piped.starts_with("the mappings file: "), "{piped}");
@@ -1551,7 +1552,11 @@ fn a_line_that_standard_output_refuses_ends_with_exit_1_behind_the_synced_record
         r#"MEASURE {"target": "made.steady-p99", "value": 2, "low": 1, "high": 3}"#.to_owned(),
         r#"MEASURE {"target": "made.fill-throughput", "value": 1, "low": 1, "high": 1}"#.to_owned(),
     ];
-    let first = format!("\n{}\n", lines[0]);
+    let first = concat!(
+        "\n",
+        r#"MEASURE {"target": "made.steady-p99", "value": 2, "low": 1, "high": 3, "members": {"warm_install_run": 1048576}}"#,
+        "\n"
+    );
     let judge = || Ok::<_, Unjudged>(lines.clone());
     let end = ended((&inputs, "made"), Ok(&ran), released(), judge, provenance());
     assert_eq!((end.exit, end.measures.len()), (0, 2));
@@ -1697,6 +1702,48 @@ fn a_claim_is_classified_by_its_link_its_directory_sync_and_its_unlink() {
         assert_eq!(left.why(), why);
         assert_eq!(trace, ["sync", "unlink"]);
     }
+}
+
+/// `admit_by` uses the directory it locked for the identity claim, and the device probe reads the stop mark there, after an ancestor symlink of the state path changes target.
+#[test]
+fn the_admission_claims_and_reads_the_stop_mark_in_the_directory_it_locked() {
+    let (scratch, other, links) = (Scratch::new(), Scratch::new(), Scratch::new());
+    let (locked, elsewhere) = (scratch.path().join("state"), other.path().join("state"));
+    for dir in [&locked, &elsewhere] {
+        std::fs::create_dir(dir).unwrap();
+        std::fs::set_permissions(dir, PermissionsExt::from_mode(0o700)).unwrap();
+    }
+    let alias = links.path().join("alias");
+    symlink(scratch.path(), &alias).unwrap();
+    let given = alias.join("state");
+    let inputs = inputs(&given);
+    let user = owner(&given);
+    let line = identity(&inputs.base(), "vol0abc", "nvme1n1");
+    let retargeting = |_: &OwnerLock| {
+        std::fs::remove_file(&alias).unwrap();
+        symlink(other.path(), &alias).unwrap();
+        Ok(device(&inputs, Binding::Bind))
+    };
+    let claimed_in = std::cell::RefCell::new(None);
+    let claim = |state: &Path, line: &str| {
+        claimed_in.replace(Some(state.to_owned()));
+        claimed(state, line)
+    };
+    let Admitted { lock, left, .. } = admit_by(&inputs.base(), user, retargeting, claim).unwrap();
+    assert_eq!(left, None);
+    let held = std::fs::canonicalize(&locked).unwrap();
+    assert_eq!(std::fs::canonicalize(&given).unwrap(), elsewhere);
+    assert_eq!(claimed_in.take(), Some(held));
+    let identity = state::read(&locked, "cell-identity").unwrap();
+    assert_eq!(identity.as_deref(), Some(line.as_str()));
+    assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
+
+    let boot = super::binding::BOOT;
+    let host = made_host(&scratch.path().join("host"), "i-0123456789abcdef0", boot);
+    let unmarked = probed(&inputs.base(), &host, &lock);
+    mark(&elsewhere, boot).unwrap();
+    assert!(marked(&given, boot).is_err());
+    assert_eq!(probed(&inputs.base(), &host, &lock), unmarked);
 }
 
 #[test]
@@ -2352,6 +2399,7 @@ fn a_bind_refused_at_its_own_clock_reading_finds_no_record_and_the_owner_lock_fr
     use super::binding::{BOOT, Binder, Check, mappings_path};
     use super::binding_tests::{EBS, planted};
     use super::measure::{Standing, bind};
+    let _quiet = super::binding::spawn_quiet();
     const LIMIT: u64 = 20;
     for step in [Binding::Bind, Binding::RemoveThenBind] {
         for reading in [Some(LIMIT), Some(LIMIT + 1), None] {
@@ -2643,6 +2691,7 @@ fn the_tenures_carry_each_refusal_with_the_environment_s_end_and_the_stop_with_t
 fn the_stop_mark_of_a_clean_tenure_is_removed_under_the_tenure_s_lock() {
     use super::binding::RecordStep;
     use std::io::ErrorKind;
+    let _quiet = super::binding::spawn_quiet();
     let scratch = Scratch::new();
     let dir = scratch.path().to_owned();
     let boot = super::binding::BOOT;
@@ -3031,6 +3080,6 @@ fn a_misbound_hand_back_is_keyed_by_the_written_record_s_serial_and_any_other_by
     assert_eq!(measure.matches(keyed).count(), 1);
     assert_eq!(measure.matches("release(&device.serial,whole").count(), 0);
     let commands = squashed(include_str!("commands.rs"));
-    let start = "handed(handed_serial(&device.serial,made),made.or(wrote.as_ref()))";
+    let start = "handed(handed_serial(&device.serial,made),whole);held_or_kept(made.or(wrote.as_ref()),hand)";
     assert_eq!(commands.matches(start).count(), 1);
 }

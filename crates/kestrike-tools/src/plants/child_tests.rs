@@ -101,11 +101,13 @@ fn a_recorded_signal_starts_no_child() {
     let (first, log, env) = (scratch.0.join("first"), scratch.0.join("sweep"), host_env());
     let program = scratch.0.join("program");
     let opens = Opens::inert(&program);
-    let argv = [program.into_os_string()];
+    let argv = [program.clone().into_os_string()];
     let interrupt = Interrupt::new();
     let ran = logged(&started(&first, &argv, &env, &scratch.0), &interrupt);
     assert_eq!(ran.expect("the child runs"), (0, String::new()));
     assert!(opens.any(), "a child that starts opens its program");
+    let read = crate::plants::tests::read_elsewhere(&program);
+    assert_eq!(read, b"#!/bin/true\n", "another process reads the program");
     interrupt.record(libc::SIGHUP);
     let Err(Stopped::Halt(halt)) = logged(&started(&log, &argv, &env, &scratch.0), &interrupt)
     else {
@@ -205,6 +207,7 @@ fn stream(scratch: &Scratch, bytes: &[u8]) -> File {
 #[test]
 fn a_question_stream_is_read_whole_within_the_bound_and_refused_past_it() {
     use std::io::Seek;
+    crate::plants::tests::sizable(QUESTION_BOUND + 1);
     let scratch = Scratch::new("question-stream");
     let mut file = stream(&scratch, b"an answer");
     file.seek(std::io::SeekFrom::Start(3)).expect("an offset");
@@ -310,14 +313,14 @@ fn an_answer_that_is_no_utf_8_is_no_answer() {
     );
 }
 
-/// A signal recorded before the question starts no `python3`, and the caller reads the record after:
-/// the watch holds no open of the stand-in. The same question with no signal recorded is answered by
-/// the stand-in, which the watch shows opened first.
+/// The successful question confirms that the watch detects execution of the stand-in. The ordinary
+/// read checks that the watch distinguishes execution opens from data reads.
 #[test]
 fn a_signal_recorded_before_the_question_starts_no_python3() {
     let scratch = Scratch::new("question-signal");
     let env = stand_in(&scratch.0, "#!/bin/sh\necho true\n");
-    let opens = Opens::of(&scratch.0.join("python3"));
+    let python3 = scratch.0.join("python3");
+    let opens = Opens::of(&python3);
     let names = names(&scratch.0);
     let staged = staged(&env, &scratch.0, &names, [b"", b""]);
     let interrupt = Interrupt::new();
@@ -326,6 +329,11 @@ fn a_signal_recorded_before_the_question_starts_no_python3() {
         Ok(true)
     );
     assert!(opens.any(), "a question that starts opens the stand-in");
+    let read = crate::plants::tests::read_elsewhere(&python3);
+    assert_eq!(
+        read, b"#!/bin/sh\necho true\n",
+        "another process reads the stand-in"
+    );
     interrupt.record(libc::SIGTERM);
     assert_eq!(
         counts(&staged, 0, &Text::from("line"), &interrupt),
@@ -735,5 +743,80 @@ fn the_host_s_python_serves_a_resolved_path_by_the_load_s_role() {
         let selector = host.names[1].to_str().expect("the scratch path is text");
         let helper = loads("", &format!("os.path.realpath({selector:?})"));
         host.asks(&helper, if both { "both names" } else { "the selector" });
+    }
+}
+
+/// The text of a stand-in that writes `ran` beside itself and prints the name of the first variable
+/// of this test process's environment, or `absent` where its own environment lacks that name.
+fn marking(interpreter: bool) -> String {
+    let probe = crate::process::tests::probe(crate::process::tests::ambient());
+    let line = if interpreter { "#!/bin/sh\n" } else { "" };
+    format!("{line}echo ran > \"${{0%/*}}/ran\"\n{probe}\n")
+}
+
+#[test]
+fn a_logged_program_without_an_interpreter_line_does_not_run_and_no_shell_runs_it() {
+    for interpreter in [false, true] {
+        let scratch = Scratch::new("logged-refused");
+        let bin = scratch.0.join("bin");
+        std::fs::create_dir(&bin).expect("the directory is made");
+        crate::fixtures::tests::script(&bin.join("sweep"), &marking(interpreter));
+        let env = vec![(
+            OsString::from("PATH"),
+            std::env::join_paths([bin.as_path(), Path::new("/usr/bin"), Path::new("/bin")])
+                .expect("the entries hold no colon"),
+        )];
+        let argv = [OsString::from("sweep")];
+        let log = scratch.0.join("sweep");
+        let done = logged(&started(&log, &argv, &env, &scratch.0), &Interrupt::new());
+        let ran = bin
+            .join("ran")
+            .try_exists()
+            .expect("the marker's entry reads");
+        assert_eq!(ran, interpreter);
+        if interpreter {
+            assert_eq!(done.expect("the program runs"), (0, "absent\n".to_owned()));
+        } else {
+            let Err(Stopped::NoVerdict(reason)) = done else {
+                panic!("the start fails: {done:?}");
+            };
+            assert_eq!(
+                reason.reason().to_string(),
+                "`campaign sweep` did not run: Exec format error"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_python3_without_an_interpreter_line_answers_no_question_and_no_shell_runs_it() {
+    for interpreter in [false, true] {
+        let scratch = Scratch::new("question-refused");
+        let bin = scratch.0.join("bin");
+        std::fs::create_dir(&bin).expect("the directory is made");
+        let name = crate::process::tests::ambient();
+        let line = if interpreter { "#!/bin/sh\n" } else { "" };
+        let script = format!(
+            "{line}echo ran > \"${{0%/*}}/ran\"\n\
+             if [ \"${{{name}+x}}\" = x ]; then exit 9; fi\n\
+             read -r held < \"/dev/fd/$4\" && echo \"[\\\"$held\\\", \\\"failed\\\"]\"\n"
+        );
+        let env = stand_in(&bin, &script);
+        let names = names(&scratch.0);
+        let staged = staged(&env, &scratch.0, &names, [b"held\n", b""]);
+        let answer = verdict_texts(&staged, &Interrupt::new());
+        let ran = bin
+            .join("ran")
+            .try_exists()
+            .expect("the marker's entry reads");
+        assert_eq!(ran, interpreter);
+        if interpreter {
+            assert_eq!(answer, Ok([Text::from("held"), Text::from("failed")]));
+        } else {
+            assert_eq!(
+                answer,
+                Err(Text::from("`python3` did not run: Exec format error"))
+            );
+        }
     }
 }
