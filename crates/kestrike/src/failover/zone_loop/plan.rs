@@ -521,8 +521,10 @@ fn serving(entry: &VolumeEntry) -> bool {
 }
 
 /// Whether the plan may end `host`'s attach of the record's active volume: the host is neither the owner nor the
-/// named standby, the record has at least one attempt, and the record is of `Shared` reach. The owner's test
-/// stands first: every volume holds its owner's attach, which one comparison then leaves out.
+/// named standby, the record has at least one attempt, and the record is of `Shared` reach. Each of the four is
+/// a condition of the answer: a record of `Instance` or `Attached` reach names no attach the plan may end,
+/// wherever its test stands among them. The owner's test stands first: every volume holds its owner's attach,
+/// which one comparison then leaves out.
 fn reclaimable(record: &ShardRecord, host: Host) -> bool {
     host != record.owner
         && record.standby != Some(host)
