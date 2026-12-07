@@ -1,0 +1,138 @@
+//! An incomplete final row takes precedence over a malformed earlier row.
+
+use std::ffi::{OsStr, OsString};
+use std::fs;
+use std::io::{self, Write};
+use std::os::unix::ffi::OsStrExt;
+
+use super::pattern;
+use crate::{
+    args,
+    json::Integer,
+    paths,
+    plants::files::strerror,
+    text::{Text, text},
+};
+
+fn fields(line: &str) -> Option<(u64, &str, &str)> {
+    let (binary, rest) = line.split_once('\t')?;
+    let (end, digits) = rest.split_once('\t')?;
+    if !(1..=19).contains(&digits.len()) || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some((digits.parse().ok()?, binary, end))
+}
+
+pub fn verdict(
+    data: &[u8],
+    record: &OsStr,
+    name: &OsStr,
+    bound: &Integer,
+    what: Option<&OsStr>,
+) -> (u8, Text) {
+    let pattern = match pattern::compile(name) {
+        Ok(re) => re,
+        Err(reason) => return (2, Text::from(reason)),
+    };
+    let rows = match str::from_utf8(data) {
+        Ok(rows) => rows,
+        Err(e) => return (1, text!(record, " is not UTF-8 text: ", e.to_string())),
+    };
+    let mut lines = rows.split('\n');
+    if let Some(cut) = lines.next_back().filter(|s| !s.is_empty()) {
+        return (
+            1,
+            text!(
+                record,
+                " line ",
+                lines.count() + 1,
+                " ends with no newline, as a row cut short does: ",
+                Text::from(cut).repr()
+            ),
+        );
+    }
+    let mut largest = None;
+    for (index, line) in lines.enumerate() {
+        let Some(row) = fields(line) else {
+            return (
+                1,
+                text!(
+                    record,
+                    " line ",
+                    index + 1,
+                    " is not a file name, an end and a peak in KiB parted by tabs: ",
+                    Text::from(line).repr()
+                ),
+            );
+        };
+        if pattern.is_match(row.1) {
+            largest = largest.max(Some(row));
+        }
+    }
+    let Some((kib, binary, end)) = largest else {
+        return (
+            1,
+            text!(
+                "no peak resident memory recorded for a test process named ",
+                name,
+                " in ",
+                record
+            ),
+        );
+    };
+    let mib = Integer::from(kib.div_ceil(1024));
+    let above = mib > *bound;
+    let relation = if above { "above" } else { "within" };
+    (
+        u8::from(above),
+        text!(
+            what.unwrap_or_else(|| OsStr::new("the library's test process")),
+            " ",
+            binary,
+            " (",
+            end,
+            ") peaked at ",
+            mib,
+            " MiB resident, ",
+            relation,
+            " its bound of ",
+            bound,
+            " MiB"
+        ),
+    )
+}
+
+pub(super) fn check(record: &OsStr, name: &OsStr, bound: &OsStr, what: Option<&OsString>) -> u8 {
+    let bound = match args::integer(&Text::from_os(bound)) {
+        Ok(n) => n,
+        Err(e) => return super::entry::refuse(&e),
+    };
+    let path = paths::pure_bytes(record.as_bytes());
+    let (code, mut line) = match fs::read(OsStr::from_bytes(&path)) {
+        Ok(bytes) => verdict(
+            &bytes,
+            OsStr::from_bytes(paths::parts_os(&path).1.last().copied().unwrap_or_default()),
+            name,
+            &bound,
+            what.map(OsString::as_os_str),
+        ),
+        Err(e) => (
+            1,
+            text!(
+                "no peak resident memory recorded: ",
+                strerror(&e),
+                ": ",
+                Text::from_os(OsStr::from_bytes(&path)).repr()
+            ),
+        ),
+    };
+    line.push_str("\n");
+    let bytes = line
+        .to_os()
+        .expect("verdict text consists of Unicode and escaped argument bytes");
+    if io::stdout().lock().write_all(bytes.as_bytes()).is_err() {
+        120
+    } else {
+        code
+    }
+}

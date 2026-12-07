@@ -49,6 +49,8 @@ pub mod orderings;
 pub mod ownership;
 pub mod paths;
 #[cfg(target_os = "linux")]
+pub mod peak_rss;
+#[cfg(target_os = "linux")]
 pub mod plants;
 #[cfg(target_os = "linux")]
 pub mod process;
