@@ -56,9 +56,16 @@ Pull requests and pushes to `main` run, in dependency order:
    outside `EVIDENCE` stay the suite's to write, among them the scripts
    the lane runs after it, `scripts/peak-rss.py` and
    `scripts/select-tests.py`. A held process mounts nothing, not in a
-   user namespace of its own either, so the one case of the suite that
+   user namespace of its own either, so the one case of the kernel
+   crate's suite that
    mounts, `MOUNT_CASE` in `scripts/rust-lane.sh`, passes held without
-   its body. The lane therefore runs that case outside the hold in every
+   its body. The six cases of
+   `crates/kestrike-tools/tests/rust_lane/group_number.rs` that start a
+   PID namespace with a `/proc` of its own print `not run` under the
+   hold and pass without their bodies too; no step runs them outside it.
+   The test harness keeps the output of a passing case, so `run.txt`
+   shows each of the six as `ok` with no `not run` line.
+   The lane therefore runs `MOUNT_CASE` outside the hold in every
    run, held or not, ahead of the suite and so ahead of the suite's
    evidence, fails where that run changed, removed or replaced a file
    that stood under `EVIDENCE` ahead of it, `pins.txt`, an earlier
