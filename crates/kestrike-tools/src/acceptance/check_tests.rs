@@ -305,7 +305,7 @@ fn each_row_gives_the_recorded_sentence_lists_or_fault() {
         }
     }
     assert!(differing.is_empty(), "rows that differ: {differing:#?}");
-    assert_eq!(rows().len(), 275, "the count of recorded rows");
+    assert_eq!(rows().len(), 279, "the count of recorded rows");
     let names: std::collections::BTreeSet<&str> = rows().iter().map(object).map(name).collect();
     assert_eq!(names.len(), rows().len(), "each row has its own name");
 }
@@ -801,12 +801,12 @@ fn each_fault_fires_beside_a_control() {
             name(fault)
         );
     }
-    assert_eq!(faults.len(), 42, "the count of fault rows");
+    assert_eq!(faults.len(), 43, "the count of fault rows");
 }
 
 /// Each row named `order` breaks two adjacent rules with the edits of their single rows, and
 /// gives the outcome of the earlier rule's row.
-const ORDER: [(&str, &str); 43] = [
+const ORDER: [(&str, &str); 47] = [
     ("an extra top-level key", "another record version"),
     ("another record version", "another specification digest"),
     ("another specification digest", "another ticket"),
@@ -891,6 +891,16 @@ const ORDER: [(&str, &str); 43] = [
     (
         "a quantitative map that is no list",
         "324 the policy family a number",
+    ),
+    (
+        "345 an empty exclusion text",
+        "345 manifest exclusions a number",
+    ),
+    ("a class excluded", "345 manifest exclusions a number"),
+    ("345 manifest exclusions a number", "dropped staging owners"),
+    (
+        "a quantitative map that is no list",
+        "324 the policy family absent",
     ),
 ];
 
@@ -1176,39 +1186,34 @@ fn a_value_that_a_rule_cannot_iterate_or_search_gives_the_fault_that_names_it() 
     }
 }
 
-/// `covered` sorts the map's members ahead of its read of the policy's family: members that do not
-/// order fault ahead of a policy without `family` and ahead of a family that is a number. Members
-/// that order reach the family's fault.
 #[test]
 fn members_that_do_not_order_fault_ahead_of_the_policy_family_s_fault() {
-    let parsed = |document: &str| json::parse(document).expect("JSON");
-    let lists = |safety: &str| {
-        let rest = r#""containment": [], "retention": [], "progress": [], "conservation": []"#;
-        parsed(&format!(r#"{{"safety": {safety}, {rest}}}"#))
-    };
-    for (policy, family) in [
+    let unordered = edits_of(row("324 a member that is a number"));
+    for (family, read) in [
         (
-            "{}",
+            "324 the policy family absent",
             "reads member 'family' of the policy, which is no object or holds no such member",
         ),
         (
-            r#"{"family": 5}"#,
+            "324 the policy family a number",
             "iterates the policy's family, which is no text, array or object",
         ),
     ] {
-        for (members, read) in [
+        let family = edits_of(row(family));
+        for (edits, read) in [
             (
-                r#"["rto", 5]"#,
+                [unordered, family].concat(),
                 "sorts the quantitative map's members, whose members do not order",
             ),
-            (r#"["rto", "goodput"]"#, family),
+            (family.to_vec(), read),
         ] {
-            let fault = covered(&lists(members), &parsed(policy)).expect_err(read);
+            let (record, ctx) = edited(&edits);
+            let fault = check(&record, &ctx).expect_err(read);
             let sentence = format!("the acceptance check {read}");
             assert_eq!(
                 (fault.kind(), fault.sentence().to_str()),
                 (Kind::Fault, Some(sentence.as_str())),
-                "{members} {policy}"
+                "{edits:?}"
             );
         }
     }
