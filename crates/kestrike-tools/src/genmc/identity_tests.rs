@@ -523,8 +523,8 @@ pub(crate) fn separable(path: &Path) -> bool {
     !path.as_os_str().as_bytes().contains(&b':')
 }
 
-/// `held_open` returns the path, open file, and initial bytes for each regular file it can open directly
-/// under `evidence`.
+/// `held_open` returns the path, the open file and the bytes read through it for each regular file it can
+/// open directly under `evidence`, the file rewound to its start.
 fn held_open(evidence: &Path) -> Vec<(PathBuf, File, Vec<u8>)> {
     let Ok(listed) = fs::read_dir(evidence) else {
         return Vec::new();
@@ -533,23 +533,24 @@ fn held_open(evidence: &Path) -> Vec<(PathBuf, File, Vec<u8>)> {
     for entry in listed {
         let path = entry.expect("the evidence lists").path();
         let regular = fs::symlink_metadata(&path).is_ok_and(|status| status.is_file());
-        if regular && let Ok(file) = File::open(&path) {
-            let bytes = fs::read(&path).expect("a seeded evidence file reads");
+        if regular && let Ok(mut file) = File::open(&path) {
+            let mut bytes = Vec::new();
+            io::Read::read_to_end(&mut file, &mut bytes).expect("a seeded evidence file reads");
+            io::Seek::rewind(&mut file).expect("the held descriptor rewinds");
             held.push((path, file, bytes));
         }
     }
     held
 }
 
-/// `overwritten` returns a seeded path when reading the path fails or yields different bytes, and the
-/// held descriptor also yields bytes different from the seed.
+/// `overwritten` returns each seeded path whose held descriptor now reads bytes other than the seed's;
+/// the comparison follows the original file across renames and detects changes to its final contents.
 fn overwritten(seeded: Vec<(PathBuf, File, Vec<u8>)>) -> Vec<PathBuf> {
     let mut found = Vec::new();
     for (path, mut file, bytes) in seeded {
-        let now = fs::read(&path).ok();
-        let mut old = Vec::new();
-        io::Read::read_to_end(&mut file, &mut old).expect("the held descriptor reads");
-        if now.as_ref() != Some(&bytes) && old != bytes {
+        let mut now = Vec::new();
+        io::Read::read_to_end(&mut file, &mut now).expect("the held descriptor reads");
+        if now != bytes {
             found.push(path);
         }
     }
@@ -569,21 +570,37 @@ fn restore(top: &Path, files: &[(&str, &Value)]) {
     }
 }
 
-/// `unnest` removes each planted file more than 64 components deep and its ancestor directories deeper
-/// than 64 components, by path and from the deepest up, and leaves the directory at depth 64 for the
-/// scratch cleanup.
+/// `unnest` removes each planted file more than 64 components deep during the scan. It collects the
+/// planted directories and the ancestors deeper than 64 components in one list, sorts the list deepest
+/// first and by path, drops the duplicates, and calls `remove_dir` in that order, so the directory at
+/// depth 64 stays for the scratch cleanup.
 fn unnest(top: &Path, files: &[(&str, &Value)]) {
+    let mut directories: Vec<PathBuf> = Vec::new();
     for (name, _) in files {
-        let parts: Vec<Component<'_>> = Path::new(name).components().collect();
-        if parts.len() <= 64 {
+        let parts = Path::new(name).components().count();
+        if parts <= 64 {
             continue;
         }
-        let mut path = top.join(name);
-        fs::remove_file(&path).expect("the deep file is removed");
-        for _ in 64..parts.len() - 1 {
-            path.pop();
-            fs::remove_dir(&path).expect("a level of the deep chain is removed");
+        let path = top.join(name);
+        let status = fs::symlink_metadata(&path).expect("the deep entry has a status");
+        if status.is_dir() {
+            directories.push(path.clone());
+        } else {
+            fs::remove_file(&path).expect("the deep file is removed");
         }
+        let mut ancestor = path;
+        for _ in 64..parts - 1 {
+            ancestor.pop();
+            directories.push(ancestor.clone());
+        }
+    }
+    directories.sort_unstable_by(|left, right| {
+        let depth = |path: &PathBuf| path.components().count();
+        depth(right).cmp(&depth(left)).then_with(|| left.cmp(right))
+    });
+    directories.dedup();
+    for directory in directories {
+        fs::remove_dir(&directory).expect("a level of the deep chain is removed");
     }
 }
 
@@ -631,11 +648,8 @@ enum Outcome {
     Unreplayed(String),
 }
 
-/// `replay` holds the entry's streams and exit to the recorded ones outside the row's stated difference,
-/// its standard error to the row's `line` where it records one, and the evidence it leaves to the
-/// recorded `after`, unless `differs` is `"v"` and `entry.after` exists; then `replay` uses
-/// `entry.after`. A row of letter `"v"` holds where the entry gives the row's `entry` and that differs
-/// from the script's outcome in its exit, a stream or the evidence left.
+/// A row of letter `"v"` passes only where the entry's outcome differs from the script's recorded one in
+/// its exit status, stdout, stderr, or the evidence left after execution.
 fn replay(row: &Object, parent: Option<&Path>) -> Outcome {
     let name = utf8(at(row, "name"));
     let Some(Run {
@@ -956,6 +970,34 @@ fn digest_of_hashes_every_block_of_a_file() {
         let found = super::digest_of(&path, &mut vec![0; super::BLOCK]).expect("the file hashes");
         assert_eq!(found, Some(crate::python::hexdigest(&bytes)), "{length}");
     }
+}
+
+#[test]
+fn unnest_removes_two_files_of_one_deep_directory_and_a_deep_directory() {
+    let scratch = Scratch::new("genmc-identity-unnest");
+    let top = fs::canonicalize(&scratch.0).expect("the scratch directory resolves");
+    let places = Places::new(&top);
+    let deep = vec!["d"; 69].join("/");
+    let names = [
+        format!("{deep}/a.rs"),
+        format!("{deep}/b.rs"),
+        format!("{deep}/e"),
+    ];
+    let file = Value::String("deep\n".into());
+    let mut directory = Object::new();
+    directory.insert("directory", Value::Bool(true));
+    let directory = Value::Object(directory);
+    let specs = [&file, &file, &directory];
+    for (name, spec) in names.iter().zip(specs) {
+        place(&top.join(name), spec, &places);
+    }
+    let files: Vec<(&str, &Value)> = names.iter().map(String::as_str).zip(specs).collect();
+    unnest(&top, &files);
+    let kept = top.join(vec!["d"; 64].join("/"));
+    let left: Vec<_> = fs::read_dir(&kept)
+        .expect("the directory at depth 64 stays")
+        .collect();
+    assert!(left.is_empty(), "the deep chain is removed: {left:?}");
 }
 
 #[test]
