@@ -43,10 +43,8 @@ flood() {
     say ''
 }
 pause_guest() {
-    local fifo=${state:-.}/.delay
-    /usr/bin/mkfifo -m 600 -- "$fifo"
-    exec {timer}<>"$fifo"
-    /usr/bin/rm -- "$fifo"
+    exec {timer}<> <(:)
+    wait "$!" 2>/dev/null || [[ $? == 127 ]]
     read -r -t 600 -u "$timer" || [[ $? -gt 128 ]]
     exec {timer}>&-
 }

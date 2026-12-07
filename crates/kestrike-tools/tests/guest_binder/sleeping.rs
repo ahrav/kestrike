@@ -2,11 +2,9 @@
 //! stopped the group. Only the starting thread waits for the leader.
 
 use std::fs;
-use std::io::{self, Read};
-use std::os::fd::OwnedFd;
-use std::os::unix::net::UnixStream;
+use std::io;
 use std::os::unix::process::CommandExt;
-use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::thread;
@@ -14,29 +12,105 @@ use std::time::{Duration, Instant};
 
 use kestrike_tools::json::Value;
 
-use crate::genmc_declaration::{array, member};
+use crate::genmc_declaration::{array, member, string};
+use crate::pre_push_checks::push::subreaper;
 use crate::process_support::Stat;
 use crate::restart::waitable;
+use std::io::Read;
+use std::os::fd::AsRawFd;
 
-fn stream() -> (UnixStream, Stdio) {
-    let (reader, writer) = UnixStream::pair().unwrap();
-    reader.set_nonblocking(true).unwrap();
-    (reader, Stdio::from(OwnedFd::from(writer)))
+fn at_parent_death(cmd: &mut Command) {
+    let parent = i32::try_from(std::process::id()).unwrap();
+    // SAFETY: the post-fork closure passes scalar arguments to `prctl`, checks the parent
+    // with `getppid`, and uses OS error codes on failure.
+    unsafe {
+        cmd.pre_exec(move || {
+            if libc::prctl(
+                libc::PR_SET_PDEATHSIG,
+                libc::SIGKILL as libc::c_ulong,
+                0u64,
+                0u64,
+                0u64,
+            ) != 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            if libc::getppid() != parent {
+                return Err(io::Error::from_raw_os_error(libc::ESRCH));
+            }
+            Ok(())
+        });
+    }
 }
 
-fn read(stream: &mut UnixStream, bytes: &mut Vec<u8>) -> io::Result<bool> {
-    let mut buf = [0; 8192];
-    match stream.read(&mut buf) {
-        Ok(0) => return Ok(true),
-        Ok(n) => bytes.extend_from_slice(&buf[..n]),
-        Err(e)
-            if matches!(
-                e.kind(),
-                io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-            ) => {}
-        Err(e) => return Err(e),
+fn nonblocking(stream: &impl AsRawFd) -> io::Result<()> {
+    let fd = stream.as_raw_fd();
+    // SAFETY: the stream borrow keeps `fd` valid across both `fcntl` calls, which take only integers.
+    let set = unsafe {
+        let flags = libc::fcntl(fd, libc::F_GETFL);
+        flags >= 0 && libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) == 0
+    };
+    if set {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
     }
-    Ok(false)
+}
+
+fn read_once(stream: &mut Option<impl Read>, bytes: &mut Vec<u8>) -> io::Result<()> {
+    if let Some(open) = stream {
+        let mut buf = [0; 8192];
+        match open.read(&mut buf) {
+            Ok(0) => *stream = None,
+            Ok(n) => bytes.extend_from_slice(&buf[..n]),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+                ) =>
+            {
+                ()
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+const LIMIT: Duration = Duration::from_secs(15);
+const TICK: Duration = Duration::from_millis(5);
+
+fn children(pid: i32) -> Vec<i32> {
+    fs::read_to_string(format!("/proc/{pid}/task/{pid}/children"))
+        .unwrap()
+        .split_whitespace()
+        .map(|s| s.parse().unwrap())
+        .collect()
+}
+
+fn reap_adopted(group: i32, id: i32, start: Instant) {
+    let own = i32::try_from(std::process::id()).unwrap();
+    while let Some(stat) = Stat::read(id).unwrap() {
+        if (stat.parent, stat.group) != (own, group) {
+            break;
+        }
+        // SAFETY: the unreaped leader reserves `group`; the positive `id` names an adopted
+        // child in that group, and this case is its only waiter. A null status discards the code.
+        let result = unsafe { libc::waitpid(id, std::ptr::null_mut(), libc::WNOHANG) };
+        if result == id {
+            break;
+        }
+        if result < 0 {
+            let e = io::Error::last_os_error();
+            assert_eq!(
+                e.kind(),
+                io::ErrorKind::Interrupted,
+                "adopted child {id}: {e}"
+            );
+        }
+        assert!(start.elapsed() < LIMIT, "adopted child {id} remained alive");
+        thread::sleep(TICK);
+    }
 }
 
 fn ignores_term(pid: i32) -> Value {
@@ -48,7 +122,7 @@ fn ignores_term(pid: i32) -> Value {
     Value::Bool(u64::from_str_radix(mask.trim(), 16).unwrap() & (1 << (libc::SIGTERM - 1)) != 0)
 }
 
-fn observe(pid: i32, state: &Path, expected: &Value, eof: [bool; 2]) {
+fn observe(pid: i32, state: &Path, expected: &Value, eof: [bool; 2]) -> Option<i32> {
     let leader = Stat::read(pid).unwrap().unwrap();
     assert_eq!(leader.group, pid);
     assert_ne!(leader.state, b'Z');
@@ -66,37 +140,53 @@ fn observe(pid: i32, state: &Path, expected: &Value, eof: [bool; 2]) {
         };
         assert_eq!(Value::Bool(open_now), *open);
     }
-    let children = fs::read_to_string(format!("/proc/{pid}/task/{pid}/children")).unwrap();
-    let ids: Vec<_> = children.split_whitespace().collect();
+    let ids = children(pid);
     let expected = array(member(expected, "children"));
     assert_eq!(ids.len(), expected.len());
-    for (id, disposition) in ids.into_iter().zip(expected) {
+    for (&id, disposition) in ids.iter().zip(expected) {
         assert_eq!(
             crate::process_support::marker(&state.join("grandchild.pid")).unwrap(),
-            id.as_bytes()
+            id.to_string().as_bytes()
         );
-        let id = id.parse().unwrap();
+        assert_eq!(
+            fs::read(format!("/proc/{id}/cmdline")).unwrap(),
+            b"/usr/bin/sleep\x00600\x00"
+        );
         let child = Stat::read(id).unwrap().unwrap();
         assert_ne!(child.state, b'Z');
         assert_eq!((child.parent, child.group), (pid, pid));
         assert_eq!(ignores_term(id), *disposition);
     }
+    ids.first().copied()
 }
 
-pub(super) fn capture(mut command: Command, state: &Path, expected: &Value) -> Output {
-    let (mut out, stdout) = stream();
-    let (mut err, stderr) = stream();
+pub(super) fn capture(mut command: Command, state: &Path, row: &Value, console: &str) -> Output {
+    let expected = member(row, "sleep");
+    let name = string(member(row, "name"));
+    let scratch = state.parent().unwrap();
+    let hook = scratch.join("pause.bash");
+    let args = scratch.join("pause-args");
+    fs::write(
+        &hook,
+        "read() { printf '%s\\n' \"$@\" END > \"$PAUSE_ARGS\"; builtin read \"$@\"; }",
+    )
+    .unwrap();
+    command.env("BASH_ENV", hook).env("PAUSE_ARGS", &args);
+    subreaper();
+    at_parent_death(&mut command);
     waitable().expect("the case retains its child's status");
     let start = Instant::now();
     let mut child = command
         .process_group(0)
         .stdin(Stdio::null())
-        .stdout(stdout)
-        .stderr(stderr)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .spawn()
         .expect("guest starts");
     drop(command);
     let pid = i32::try_from(child.id()).expect("a Linux pid fits");
+    let mut out = child.stdout.take();
+    let mut err = child.stderr.take();
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
     assert!(pid > 1);
@@ -135,16 +225,50 @@ pub(super) fn capture(mut command: Command, state: &Path, expected: &Value) -> O
             Err(io::Error::last_os_error())
         }
     };
+    let mut observed_child = None;
     let observed = catch_unwind(AssertUnwindSafe(|| {
-        let mut eof = [false; 2];
-        while start.elapsed() < Duration::from_secs(2) {
-            eof = [
-                read(&mut out, &mut stdout).unwrap(),
-                read(&mut err, &mut stderr).unwrap(),
-            ];
-            thread::sleep(Duration::from_millis(5));
+        nonblocking(out.as_ref().unwrap()).unwrap();
+        nonblocking(err.as_ref().unwrap()).unwrap();
+        loop {
+            read_once(&mut out, &mut stdout).unwrap();
+            read_once(&mut err, &mut stderr).unwrap();
+            let operands = match fs::read_to_string(&args) {
+                Ok(s) => s,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+                Err(e) => panic!("pause arguments: {e}"),
+            };
+            let fds = [Value::Bool(out.is_some()), Value::Bool(err.is_some())];
+            let ids = children(pid);
+            if operands.ends_with("\nEND\n")
+                && array(member(expected, "streams")) == fds
+                && stdout.len() >= console.len()
+                && ids.len() == array(member(expected, "children")).len()
+                && ids.iter().all(|id| {
+                    fs::read(format!("/proc/{id}/cmdline"))
+                        .is_ok_and(|cmd| cmd.starts_with(b"/usr/bin/sleep\0"))
+                })
+            {
+                let words: Vec<_> = operands.lines().collect();
+                assert!(
+                    matches!(words.as_slice(), ["-r", "-t", "600", "-u", fd, "END"] if fd.parse::<i32>().is_ok())
+                );
+                break;
+            }
+            assert_ne!(
+                Stat::read(pid).unwrap().unwrap().state,
+                b'Z',
+                "guest ended before its pause"
+            );
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "guest did not reach its pause: {operands:?}, children {ids:?}, pipe states {fds:?}"
+            );
+            thread::sleep(TICK);
         }
-        observe(pid, state, expected, eof);
+        observed_child = observe(pid, state, expected, [out.is_none(), err.is_none()]);
+        super::recorded::check_state(state, row, observed_child);
+        assert_eq!(stdout, console.as_bytes());
+        assert!(stderr.is_empty());
         signal(libc::SIGTERM).unwrap();
         if *member(expected, "ignores_term") == Value::Bool(false) {
             while Stat::read(pid).unwrap().unwrap().state != b'Z'
@@ -154,33 +278,72 @@ pub(super) fn capture(mut command: Command, state: &Path, expected: &Value) -> O
             }
         }
     }));
+    let remaining = catch_unwind(|| children(pid));
     let failure = signal(libc::SIGKILL).err();
-    let status = loop {
-        if let Some(status) = child.try_wait().expect("the leader is waitable") {
-            break status;
+    let mut descendants = remaining.as_ref().ok().cloned().unwrap_or_default();
+    descendants.extend(observed_child);
+    descendants.sort_unstable();
+    descendants.dedup();
+    while Stat::read(pid).unwrap().unwrap().state != b'Z' {
+        assert!(start.elapsed() < LIMIT, "{name}: group stop: {failure:?}");
+        thread::sleep(TICK);
+    }
+    let reaped = catch_unwind(|| {
+        for id in descendants {
+            reap_adopted(pid, id, start);
         }
-        assert!(
-            start.elapsed() < Duration::from_secs(15),
-            "leader did not exit; group stop: {failure:?}"
-        );
-        thread::sleep(Duration::from_millis(5));
-    };
+    });
+    let status = child.wait().expect("wait for zombie leader");
+    reaped.expect("reap adopted guests");
+    remaining.expect("read guest children before group stop");
     assert!(failure.is_none(), "group stop: {failure:?}");
     if let Err(panic) = observed {
-        resume_unwind(panic);
+        let why = panic
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| panic.downcast_ref::<&str>().copied());
+        panic!(
+            "{name}: {why:?}; stdout: {}; stderr: {}",
+            String::from_utf8_lossy(&stdout),
+            String::from_utf8_lossy(&stderr)
+        );
     }
-    for (stream, bytes) in [(&mut out, &mut stdout), (&mut err, &mut stderr)] {
-        while !read(stream, bytes).unwrap() {
-            assert!(
-                start.elapsed() < Duration::from_secs(15),
-                "stream stayed open"
-            );
-            thread::sleep(Duration::from_millis(5));
-        }
+    while out.is_some() || err.is_some() {
+        read_once(&mut out, &mut stdout).unwrap();
+        read_once(&mut err, &mut stderr).unwrap();
+        assert!(start.elapsed() < LIMIT, "{name}: stream stayed open");
+        thread::sleep(TICK);
     }
+    super::recorded::check_state(state, row, observed_child);
     Output {
         status,
         stdout,
         stderr,
     }
+}
+
+#[test]
+fn the_final_group_stop_collects_a_term_ignoring_pipe_writer_after_the_leader_exits() {
+    use crate::genmc_declaration::Scratch;
+    use std::os::unix::fs::DirBuilderExt;
+    let scratch = Scratch::new("guest-writer");
+    let state = scratch.path().join("state");
+    fs::DirBuilder::new().mode(0o700).create(&state).unwrap();
+    let row = kestrike_tools::json::parse(r#"{"name":"surviving writer","state":{"grandchild.pid":"<child>"},"sleep":{"ignores_term":false,"children":[true],"streams":[true,true]}}"#).unwrap();
+    let mut cmd = Command::new("/bin/bash");
+    cmd.current_dir(&state).env_clear().args([
+        "-c",
+        r#"
+        set -eu
+        trap 'exit 0' TERM
+        (trap '' TERM; exec /usr/bin/sleep 600) &
+        printf %s "$!" > grandchild.pid
+        exec {timer}<> <(:)
+        wait "$!" 2>/dev/null || [[ $? == 127 ]]
+        read -r -t 600 -u "$timer"
+    "#,
+    ]);
+    let output = capture(cmd, &state, &row, "");
+    assert_eq!(output.status.code(), Some(0));
+    assert!(output.stdout.is_empty() && output.stderr.is_empty());
 }

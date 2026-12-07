@@ -33,7 +33,7 @@ fn unpack(value: &Value) -> String {
         .collect()
 }
 
-fn run(row: &Value, args: &[Value], console: &str) {
+fn run(row: &Value, args: &[Value], console: &str, mode: &str, test: Option<&str>, flood: &str) {
     let name = string(member(row, "name"));
     let scratch = Scratch::new("guest-binder");
     let state = scratch.path().join("state");
@@ -41,16 +41,7 @@ fn run(row: &Value, args: &[Value], console: &str) {
     scratch.write("test volume", b"volume data");
     let mut command =
         Command::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/guest_binder/qemu"));
-    command
-        .current_dir(scratch.path())
-        .env_clear()
-        .env("FAKE_STATE", &state)
-        .env("PATH", "/usr/bin:/bin")
-        .env("FAKE_FLOOD", "200000");
-    if name != "unset" {
-        command.env("FAKE_TEST", TEST);
-    }
-    let mode = name.strip_prefix("fake ").unwrap_or("pass");
+    command.current_dir(scratch.path()).env_clear();
     let mode = if let Some(code) = mode.strip_prefix("malformed-exit ") {
         let code = match code {
             "''" => "".into(),
@@ -63,15 +54,25 @@ fn run(row: &Value, args: &[Value], console: &str) {
     } else {
         mode
     };
-    command.env("FAKE_GUEST", mode);
     if name == "version" {
         command.arg("--version");
     } else {
-        command.args(args.iter().map(string));
+        command
+            .args(args.iter().map(string))
+            .env("FAKE_STATE", &state)
+            .env("FAKE_FLOOD", flood)
+            .env("FAKE_GUEST", mode);
+        if let Some(test) = test {
+            command.env("FAKE_TEST", test);
+        }
     }
     let output = match object(row).get("sleep") {
-        Some(expected) => super::sleeping::capture(command, &state, expected),
-        None => bounded(command, Duration::from_secs(10)),
+        Some(_) => super::sleeping::capture(command, &state, row, console),
+        None => {
+            let out = bounded(command, Duration::from_secs(10));
+            check_state(&state, row, None);
+            out
+        }
     };
     let status = output
         .status
@@ -88,8 +89,12 @@ fn run(row: &Value, args: &[Value], console: &str) {
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(str::from_utf8(&output.stdout).unwrap(), console, "{name}");
+}
+
+pub(super) fn check_state(state: &Path, row: &Value, child: Option<i32>) {
+    let name = string(member(row, "name"));
     let mut files = BTreeMap::new();
-    for entry in fs::read_dir(&state).unwrap() {
+    for entry in fs::read_dir(state).unwrap() {
         let entry = entry.unwrap();
         let key = entry.file_name().into_string().unwrap();
         assert!(
@@ -98,7 +103,11 @@ fn run(row: &Value, args: &[Value], console: &str) {
         );
         let bytes = crate::process_support::marker(&entry.path()).unwrap();
         let contents = if key == "grandchild.pid" {
-            assert!(object(row).get("sleep").is_some());
+            assert_eq!(
+                bytes,
+                child.expect("observed live child").to_string().as_bytes(),
+                "{name}"
+            );
             "<child>".to_string()
         } else {
             String::from_utf8(bytes).unwrap()
@@ -139,7 +148,35 @@ fn every_guest_plays_its_recorded_console_state_children_and_exit() {
             assert!(extra.remove(name), "{name}");
             string(member(row, "console")).to_owned()
         };
-        run(row, array(member(&document, "args")), &console);
+        let args = array(member(&document, "args"));
+        let mode = name.strip_prefix("fake ").unwrap_or("pass");
+        run(
+            row,
+            args,
+            &console,
+            mode,
+            (name != "unset").then_some(TEST),
+            "200000",
+        );
+        if name == "fake pass" {
+            run(
+                row,
+                args,
+                &console.replace(TEST, "other::case"),
+                "unknown-guest",
+                Some("other::case"),
+                "200000",
+            );
+        } else if matches!(mode, "flood" | "late-flood") {
+            run(
+                row,
+                args,
+                &console.replace(&"x".repeat(200000), "xxx"),
+                mode,
+                Some(TEST),
+                "3",
+            );
+        }
     }
     assert!(named.is_empty() && extra.is_empty());
 }

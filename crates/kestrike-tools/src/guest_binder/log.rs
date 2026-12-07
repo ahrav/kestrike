@@ -9,7 +9,7 @@ use super::decoding::decode_console;
 /// any line feed, after its flush. Reads continue at the limit. Returns whether any piece was cut
 /// and the result of draining the stream. A write extending a file past its soft file-size limit
 /// can raise SIGXFSZ. Its unblocked default action terminates the process; a caller that needs
-/// the EFBIG result sets the signal disposition first.
+/// the EFBIG result can install [`crate::stream::catch_file_size_signal`] before writing.
 ///
 /// # Errors
 ///
@@ -24,18 +24,27 @@ pub fn log_console(
 ) -> (bool, io::Result<()>) {
     let mut truncated = false;
     let result = decode_console(input, |piece| {
-        let end = piece
-            .char_indices()
-            .nth(limit)
-            .map_or(piece.len(), |(i, _)| i);
-        truncated |= end < piece.len();
-        if end != 0 {
-            let part = &piece[..end];
-            log.write_all(part.as_bytes())?;
-            log.flush()?;
-            limit -= part.chars().count();
-            kept(part);
+        if limit == 0 {
+            truncated = true;
+            return Ok(());
         }
+        let chars = piece.chars().count();
+        let end = if chars > limit {
+            truncated = true;
+            piece.char_indices().nth(limit).expect("cut within piece").0
+        } else {
+            piece.len()
+        };
+        let part = &piece[..end];
+        log.write_all(part.as_bytes())?;
+        loop {
+            match log.flush() {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                result => break result?,
+            }
+        }
+        limit = limit.saturating_sub(chars);
+        kept(part);
         Ok(())
     });
     (truncated, result)

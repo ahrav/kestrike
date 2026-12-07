@@ -1,4 +1,4 @@
-{"blob":"1fd9aa6d134b908aae2b92a0c1336e5420f3145f","python":"3.9.25","decoding":[
+{"fields":"Reads are [hex bytes, repeats] per read; pieces are runs of [character, count] per delivery. Each log row supplies input pieces and a character bound. The fault occurs on the second part; events and queued list the successful log operations and line-feed-stripped deliveries before the error.","blob":"1fd9aa6d134b908aae2b92a0c1336e5420f3145f","python":"3.9.25","decoding":[
 {"name": "overlong", "reads": [["c0", 1], ["af", 1]], "pieces": [[["\ufffd", 2]]]},
 {"name": "surrogate", "reads": [["ed", 1], ["a0", 1], ["80", 1]], "pieces": [[["\ufffd", 3]]]},
 {"name": "four-byte prefix before ASCII", "reads": [["f09f", 1], ["92", 1], ["41", 1]], "pieces": [[["\ufffd", 1], ["A", 1]]]},
@@ -30,5 +30,8 @@
 {"name": "zero", "pieces": ["a\n"], "bound": 0, "fault": null, "events": [], "queued": [], "truncated": true, "error": null},
 {"name": "read", "pieces": ["a\n", "b\n"], "bound": 1, "fault": "read", "events": [["write", "a"], ["flush"]], "queued": ["a"], "truncated": true, "error": "read"},
 {"name": "write", "pieces": ["a\n", "\u6c34b\n"], "bound": 3, "fault": "write", "events": [["write", "a\n"], ["flush"]], "queued": ["a"], "truncated": true, "error": "write"},
-{"name": "flush", "pieces": ["a\n", "\u6c34b\n"], "bound": 3, "fault": "flush", "events": [["write", "a\n"], ["flush"], ["write", "\u6c34"]], "queued": ["a"], "truncated": true, "error": "flush"}
+{"name": "flush", "pieces": ["a\n", "\u6c34b\n"], "bound": 3, "fault": "flush", "events": [["write", "a\n"], ["flush"], ["write", "\u6c34"]], "queued": ["a"], "truncated": true, "error": "flush"},
+{"name": "read within budget", "pieces": ["a\n", "\u6c34b\n"], "bound": 10, "fault": "read", "events": [["write", "a\n"], ["flush"]], "queued": ["a"], "truncated": false, "error": "read"},
+{"name": "write within budget", "pieces": ["a\n", "\u6c34b\n"], "bound": 10, "fault": "write", "events": [["write", "a\n"], ["flush"]], "queued": ["a"], "truncated": false, "error": "write"},
+{"name": "flush within budget", "pieces": ["a\n", "\u6c34b\n"], "bound": 10, "fault": "flush", "events": [["write", "a\n"], ["flush"], ["write", "\u6c34b\n"]], "queued": ["a"], "truncated": false, "error": "flush"}
 ]}

@@ -7,31 +7,12 @@ use std::sync::LazyLock;
 use super::{decode_console, log_console};
 use crate::gameday::test_support::field;
 use crate::json::{self, Value};
+use crate::measurement_frame::{numbers_support::word as string, test_support::items as array};
+use crate::sizing_worksheet::evaluate_support::index_of as count;
 
 static DOCUMENT: LazyLock<Value> = LazyLock::new(|| {
     json::parse_unique(include_str!("decoding_recorded.json")).expect("recorded rows")
 });
-
-fn array(value: &Value) -> &[Value] {
-    let Value::Array(items) = value else {
-        panic!("expected array")
-    };
-    items
-}
-
-fn string(value: &Value) -> &str {
-    let Value::String(text) = value else {
-        panic!("expected string")
-    };
-    text.to_str().unwrap()
-}
-
-fn count(value: &Value) -> usize {
-    let Value::Integer(n) = value else {
-        panic!("expected count")
-    };
-    n.to_string().parse().unwrap()
-}
 
 fn runs<T>(value: &Value, unit: impl Fn(&str, usize) -> T) -> Vec<T> {
     array(value)
@@ -116,7 +97,7 @@ impl Write for Writer<'_> {
 #[test]
 fn truncation_delivery_and_io_failures_match_the_log_rows() {
     let rows = array(field(&DOCUMENT, "logs"));
-    assert_eq!(rows.len(), 7);
+    assert_eq!(rows.len(), 10);
     for row in rows {
         let optional = |key| match field(row, key) {
             Value::Null => "",
@@ -124,7 +105,7 @@ fn truncation_delivery_and_io_failures_match_the_log_rows() {
         };
         let fault = optional("fault");
         let parts = array(field(row, "pieces"));
-        let blocks = parts
+        let mut blocks = parts
             .iter()
             .enumerate()
             .map(|(i, p)| {
@@ -135,7 +116,6 @@ fn truncation_delivery_and_io_failures_match_the_log_rows() {
                 }
             })
             .collect::<Vec<_>>();
-        let mut blocks = blocks;
         if !fault.is_empty() {
             blocks.push(Ok(b"after failure\n".to_vec()));
         }
@@ -182,4 +162,37 @@ fn truncation_delivery_and_io_failures_match_the_log_rows() {
             "the entire stream on success, only reads through the failure otherwise"
         );
     }
+}
+
+#[test]
+fn short_writes_and_an_interrupted_flush_deliver_one_complete_part() {
+    #[derive(Default)]
+    struct Short {
+        bytes: Vec<u8>,
+        flushes: usize,
+    }
+    impl Write for Short {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.bytes.push(bytes[0]);
+            Ok(1)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            self.flushes += 1;
+            if self.flushes == 1 {
+                Err(io::ErrorKind::Interrupted.into())
+            } else {
+                Ok(())
+            }
+        }
+    }
+    let mut log = Short::default();
+    let mut parts = Vec::new();
+    let (cut, result) = log_console("水\n".as_bytes(), &mut log, 8, |part| {
+        parts.push(part.to_owned())
+    });
+    result.unwrap();
+    assert!(!cut);
+    assert_eq!(log.bytes, "水\n".as_bytes());
+    assert_eq!(log.flushes, 2);
+    assert_eq!(parts, ["水\n"]);
 }
