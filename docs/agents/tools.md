@@ -339,8 +339,9 @@ edits each caller's command text. The same change removes each row of
 deletes the file's row file, `<path>.lines` under `crates/kestrike-tools/tests/python_lines/rows/` for
 the Python file at `<path>`, and touches no other row file. By the row files the case
 `python_lines::checkout::each_tracked_python_file_has_a_row_and_holds_at_most_the_row_s_lines` holds each
-tracked Python file to a count of lines, and a change may lower a row file's count to the count its head
-holds. `scripts/hit-gate.py` and its
+tracked Python file to a count of lines. A change that removes lines of a Python file that stays leaves
+the file's row file as it is; the row files are lowered to the tip's counts by a change of their own.
+`scripts/hit-gate.py` and its
 self-test stay, cut to the items that standing scripts load, until those scripts are ported; the rows
 of its removed rules leave with the cut, and the rows of the staying items stay until the file leaves.
 
