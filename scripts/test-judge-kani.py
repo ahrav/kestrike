@@ -174,7 +174,8 @@ def configuration_faults(config, manifest, tree, roots, build, configs):
     is `GUARD` and whose one cooked message literal, with its continuations folded, matches every pattern of
     `MESSAGE_NAMES`. The crate manifest must select the files read here: `src/lib.rs` as the library root,
     `src/worker.rs` as the root of the `sim_worker` test target, `src/net_unit.rs` as the root of the `net_unit`
-    test target and `build.rs` as the build script, when one runs. Each `[[test]]` target whose root is a file of
+    test target, `src/failover_unit.rs` as the root of the `failover_unit` test target and `build.rs` as the build
+    script, when one runs. Each `[[test]]` target whose root is a file of
     `src` compiles the module tree, so its root must be one of `roots`. Each root must open with the
     `::core::include!` of the module tree after its inner attributes. The
     build script's code, with its comments blanked, must hold no literal `rustc-cfg=` directive for an
@@ -200,6 +201,8 @@ def configuration_faults(config, manifest, tree, roots, build, configs):
         faults.append("the manifest does not select src/worker.rs as the sim_worker root")
     if [target.get("path") for target in package.get("test", []) if target.get("name") == "net_unit"] != ["src/net_unit.rs"]:
         faults.append("the manifest does not select src/net_unit.rs as the net_unit root")
+    if [target.get("path") for target in package.get("test", []) if target.get("name") == "failover_unit"] != ["src/failover_unit.rs"]:
+        faults.append("the manifest does not select src/failover_unit.rs as the failover_unit root")
     unread = sorted(path for target in package.get("test", []) if (path := target.get("path", "")).startswith("src/")
                     and path.removeprefix("src/") not in roots)
     if unread:
@@ -1216,7 +1219,8 @@ class JudgeKani(unittest.TestCase):
         config = (ROOT / ".cargo/config.toml").read_text(encoding="utf-8")
         manifest = (ROOT / "crates/kestrike/Cargo.toml").read_text(encoding="utf-8")
         tree = source(ROOT / "crates/kestrike/src/mod.rs")
-        roots = {name: source(ROOT / "crates/kestrike/src" / name) for name in ("lib.rs", "worker.rs", "net_unit.rs")}
+        roots = {name: source(ROOT / "crates/kestrike/src" / name)
+                 for name in ("lib.rs", "worker.rs", "net_unit.rs", "failover_unit.rs")}
         build = source(ROOT / "crates/kestrike/build.rs")
         listing = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z"], capture_output=True, check=True).stdout
         configs = cargo_configs(listing)
@@ -1261,7 +1265,12 @@ class JudgeKani(unittest.TestCase):
                                         "the manifest does not select src/worker.rs as the sim_worker root"),
             "a redirected net_unit root": ({"manifest": manifest.replace('path = "src/net_unit.rs"', 'path = "tests/net_unit.rs"', 1)},
                                            "the manifest does not select src/net_unit.rs as the net_unit root"),
-            "a third test target of the module tree": (
+            "a redirected failover_unit root": (
+                {"manifest": manifest.replace('path = "src/failover_unit.rs"', 'path = "tests/failover_unit.rs"', 1)},
+                "the manifest does not select src/failover_unit.rs as the failover_unit root"),
+            "the unit-test attribute ahead of the include of failover_unit": (
+                root("failover_unit.rs", "#[macro_use]\nextern crate unit_test_attribute;\n\n" + include), unopened("failover_unit.rs")),
+            "a fourth test target of the module tree": (
                 {"manifest": manifest + '\n[[test]]\nname = "storage_unit"\npath = "src/storage_unit.rs"\n'},
                 "the manifest's test targets ['src/storage_unit.rs'] compile the module tree from roots this check does not read"),
             "the unit-test attribute ahead of the include": (
@@ -1616,6 +1625,11 @@ class JudgeKani(unittest.TestCase):
         self.assertEqual(max(weights.get(harness, 1) for harness in profile("pr")), budgets["scheduled"])
         heavy = {harness for harness in profile("pr") if weights.get(harness, 1) == budgets["scheduled"]}
         self.assertGreaterEqual(sum(1 for batch in judge_kani.batches(EXPECTED, "pr") if heavy & set(batch)), 2)
+        self.assertLessEqual(max(len(heavy & set(batch)) for batch in judge_kani.batches(EXPECTED, "pr")), 2,
+                             "the measured pr runs hold two proofs of that weight in a batch at most")
+        ownership = next(harness for harness in heavy if "::ownership_fields_round_trip_" in harness)
+        self.assertEqual(heavy & set(judge_kani.batches(EXPECTED, "pr")[-1]), {ownership},
+                         "the ownership round-trip proof stands in the last pr batch, alone of that weight")
         self.assertEqual(judge_kani.batch_files(1), [{"argv": "kani.argv", "txt": "kani.txt", "exit": "kani.exit"}])
         self.assertEqual(judge_kani.batch_files(2)[1], {"argv": "kani-2.argv", "txt": "kani-2.txt", "exit": "kani-2.exit"})
         printed = self.run_script("batches", "--profile", "scheduled")

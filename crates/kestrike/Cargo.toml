@@ -62,8 +62,15 @@ harness = false
 
 # The unit tests of the `net` module: the crate's module tree under
 # `cfg(test)` with the test harness, keeping the tests `net` hands to this
-# target and dropping the library target's, so that no one compiler holds
+# target and dropping every other target's, so that no one compiler holds
 # every unit test of the crate.
 [[test]]
 name = "net_unit"
 path = "src/net_unit.rs"
+
+# The unit tests of the `failover` module: the same tree under `cfg(test)`
+# with the test harness, keeping the tests `failover` hands to this target
+# and dropping every other target's.
+[[test]]
+name = "failover_unit"
+path = "src/failover_unit.rs"

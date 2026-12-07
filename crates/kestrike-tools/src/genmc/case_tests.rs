@@ -848,6 +848,9 @@ fn a_case_is_judged_by_the_lines_its_rules_read() {
 /// the rows after the 81 members hold the order and the type error that sequence gives. CPython's own
 /// list for the first is `[1, 3, 4, 6, ..., 30, 63, nan, 5, 7, ..., 31, 32, 33, ..., 63]`, and for the
 /// second it sorts the list with `[1]` first.
+///
+/// The type error's sentence names the later member of the pair first: `7` ahead of `'a'`, a pair the
+/// run at the start compares, and `[5, 1]` ahead of `[5, 'a']`, a pair the binary search compares.
 #[test]
 fn declared_intrinsics_python_can_sort_are_a_mismatch_and_others_a_type_error() {
     let declared = declaration();
@@ -1020,6 +1023,22 @@ fn declared_intrinsics_python_can_sort_are_a_mismatch_and_others_a_type_error() 
         assert!(
             matches!(judge(intrinsics), Err(Error::Type(_))),
             "{intrinsics}"
+        );
+    }
+    for (intrinsics, sentence) in [
+        (
+            r#"["a", 7]"#,
+            "the declared intrinsics cannot be sorted: 7 and 'a' have no order",
+        ),
+        (
+            r#"[[1], [5, "a"], [NaN], [9], [10], [11], [12], [5, 1]]"#,
+            "the declared intrinsics cannot be sorted: [5, 1] and [5, 'a'] have no order",
+        ),
+    ] {
+        assert!(
+            matches!(judge(intrinsics), Err(Error::Type(said)) if said == sentence),
+            "{intrinsics}: {:?}",
+            judge(intrinsics)
         );
     }
 }

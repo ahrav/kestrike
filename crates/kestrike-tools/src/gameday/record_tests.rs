@@ -98,6 +98,7 @@ enum LookStep {
     Fails(i32),
     /// Looking up `to/beneath` yields `ENOTDIR` when `to` names a regular file.
     Beneath,
+    Answers(Standing),
 }
 
 type Edit = RefCell<Option<Box<dyn FnOnce()>>>;
@@ -120,6 +121,13 @@ struct Fake {
     after_link: Edit,
     held_at_look: Cell<Option<bool>>,
     failing_hold: bool,
+    held: Cell<Option<(FileId, u64, u64)>>,
+    failing_id: bool,
+    failing_count: bool,
+    counted: Cell<usize>,
+    ids: Cell<usize>,
+    failing_own_look: bool,
+    before_count: Edit,
     swap: Edit,
     panicking: bool,
     panicking_sync: bool,
@@ -184,6 +192,48 @@ impl Files for Fake {
             None => Disk.lstat(path),
         }
     }
+
+    fn file_id(&self, file: &File) -> io::Result<FileId> {
+        self.ids.set(self.ids.get() + 1);
+        if self.failing_id {
+            return Err(io::Error::from_raw_os_error(libc::ESTALE));
+        }
+        Disk.file_id(file)
+    }
+
+    fn link_count(&self, file: &File) -> io::Result<u64> {
+        self.counted.set(self.counted.get() + 1);
+        if let Some(change) = self.before_count.borrow_mut().take() {
+            change();
+        }
+        if self.failing_count {
+            return Err(io::Error::from_raw_os_error(libc::ESTALE));
+        }
+        Disk.link_count(file)
+    }
+
+    /// `Disk.standing` handles the created file's dot-prefixed name. Only the record-name check
+    /// adds `"look"` to `order` and uses `self.look`.
+    fn standing(&self, directory: &File, created: FileId, to: &OsStr) -> io::Result<Standing> {
+        if to.as_encoded_bytes().starts_with(b".") {
+            if self.failing_own_look {
+                return Err(io::Error::from_raw_os_error(libc::EACCES));
+            }
+            return Disk.standing(directory, created, to);
+        }
+        self.order.borrow_mut().push("look");
+        self.held_at_look.set(Some(holds(self.held.get(), created)));
+        match self.look {
+            LookStep::Real => Disk.standing(directory, created, to),
+            LookStep::Fails(code) => Err(io::Error::from_raw_os_error(code)),
+            LookStep::Answers(answer) => Ok(answer),
+            LookStep::Beneath => Disk.standing(
+                directory,
+                created,
+                Path::new(to).join("beneath").as_os_str(),
+            ),
+        }
+    }
 }
 
 impl RecordFiles for Fake {
@@ -223,24 +273,13 @@ impl RecordFiles for Fake {
         linked
     }
 
-    fn standing(&self, directory: &File, created: FileId, to: &OsStr) -> io::Result<Standing> {
-        self.order.borrow_mut().push("look");
-        self.held_at_look.set(Some(holds(created)));
-        match self.look {
-            LookStep::Real => Disk.standing(directory, created, to),
-            LookStep::Fails(code) => Err(io::Error::from_raw_os_error(code)),
-            LookStep::Beneath => Disk.standing(
-                directory,
-                created,
-                Path::new(to).join("beneath").as_os_str(),
-            ),
-        }
-    }
-
     fn hold(&self, file: &File) -> io::Result<File> {
         if self.failing_hold {
             return Err(io::Error::from_raw_os_error(libc::EMFILE));
         }
+        let status = file.metadata()?;
+        self.held
+            .set(Some((FileId::of(file)?, status.dev(), status.ino())));
         Disk.hold(file)
     }
 
@@ -270,12 +309,19 @@ fn lexists(path: &Path) -> bool {
 }
 
 /// An open descriptor keeps the file's inode number allocated after its last name is removed.
-fn holds(created: FileId) -> bool {
-    fs::read_dir("/proc/self/fd")
-        .expect("the descriptors list")
-        .flatten()
-        .filter_map(|descriptor| fs::metadata(descriptor.path()).ok())
-        .any(|status| (status.dev(), status.ino()) == created)
+/// `held` is the identity and the device and inode numbers the stand-in read from the file it was
+/// asked to hold; the scan opens `/proc/self/fd` and checks descriptor metadata for a matching
+/// device and inode.
+fn holds(held: Option<(FileId, u64, u64)>, created: FileId) -> bool {
+    let Some((id, device, inode)) = held else {
+        return false;
+    };
+    id == created
+        && fs::read_dir("/proc/self/fd")
+            .expect("the descriptors list")
+            .flatten()
+            .filter_map(|descriptor| fs::metadata(descriptor.path()).ok())
+            .any(|status| (status.dev(), status.ino()) == (device, inode))
 }
 
 fn written(root: &Path, fixture: &Fixture) -> PathBuf {
@@ -1503,6 +1549,321 @@ fn a_failed_hold_publishes_behind_a_made_link_and_may_stand_behind_a_link_error(
     );
 }
 
+/// The record reads the held file's device and inode numbers through `Files::file_id`. After a
+/// link error, a failed read ends the write as a record that may stand, with the read's error and
+/// before any look; the control arm reads the numbers, looks, and ends as an unwritten record. A
+/// link that returns success publishes the record whether the read failed or succeeded.
+#[test]
+fn a_failed_read_of_the_held_files_numbers_may_stand_behind_a_link_error() {
+    let scratch = Scratch::new("gameday-record");
+    let root = held_dir();
+    let record = scratch.0.join("record.json");
+    let target = check_target(root.as_os_str(), record.as_os_str(), &Disk).expect("checked");
+    let may_stand = format!(
+        "{} may stand: the link to its name failed (Input/output error) and its name cannot be \
+         compared with the file the judge wrote (Stale file handle), so the link's outcome is not \
+         known and it is no judged record",
+        record.display()
+    );
+    let unwritten = "the record cannot be written: Input/output error; no record written";
+    for failing_id in [true, false] {
+        let fake = Fake {
+            link: LinkStep::Fails(libc::EIO),
+            failing_id,
+            ..Fake::default()
+        };
+        let unrecorded = write_record(&target, b"x\n", &fake).expect_err("the link failed");
+        let expected = if failing_id { &may_stand } else { unwritten };
+        assert_eq!(unrecorded.line().to_string(), *expected);
+        assert_eq!(unrecorded.written(), failing_id);
+        let looked = fake.order.borrow().contains(&"look");
+        assert_eq!(
+            looked, !failing_id,
+            "the look needs the held file's numbers"
+        );
+        assert!(names_in(&scratch.0).is_empty(), "{failing_id}");
+    }
+    let fake = Fake {
+        failing_id: true,
+        ..Fake::default()
+    };
+    assert_eq!(write_record(&target, b"x\n", &fake), Ok(()));
+    assert_eq!(fs::read(&record).expect("the record reads"), b"x\n");
+    assert_eq!(
+        *fake.order.borrow(),
+        ["file sync", "close", "link", "unlink", "dir sync"]
+    );
+}
+
+/// `counted_write` attempts to write `b"x\n"` through `fake` to `record.json` in a new scratch
+/// directory. It expects an error and returns the line of its refusal, whether the refusal says
+/// the record may stand, the names left in the directory and the number of link-count reads,
+/// followed by the `Scratch` directory handle.
+fn counted_write(fake: &Fake) -> (String, bool, Vec<String>, usize, Scratch) {
+    let scratch = Scratch::new("gameday-record");
+    let root = held_dir();
+    let record = scratch.0.join("record.json");
+    let target = check_target(root.as_os_str(), record.as_os_str(), &Disk).expect("checked");
+    let unrecorded = write_record(&target, b"x\n", fake).expect_err("the link failed");
+    (
+        unrecorded.line().to_string(),
+        unrecorded.written(),
+        names_in(&scratch.0),
+        fake.counted.get(),
+        scratch,
+    )
+}
+
+fn disagreeing(record: &Path, reads: &str, count: u64) -> String {
+    format!(
+        "{} may stand: the link to its name failed (Input/output error) and its name cannot be \
+         compared with the file the judge wrote (the name reads as {reads} while the file's link \
+         count of {count} shows a link), so the link's outcome is not known and it is no judged \
+         record",
+        record.display()
+    )
+}
+
+/// After the link creates `record.json`, the test removes the created file's dot-prefixed name,
+/// leaving `record.json` as the file's only link. The missing dot-prefixed name sets the
+/// link-count allowance to 0, so `Absent` conflicts with the remaining link and `write_record`
+/// reports a record that may stand.
+#[test]
+fn a_made_link_whose_own_name_is_gone_may_stand_beside_a_link_count_of_1() {
+    let scratch = Scratch::new("gameday-record");
+    let root = held_dir();
+    let record = scratch.0.join("record.json");
+    let target = check_target(root.as_os_str(), record.as_os_str(), &Disk).expect("checked");
+    let top = scratch.0.clone();
+    let fake = Fake {
+        link: LinkStep::MadeThenFails(libc::EIO),
+        look: LookStep::Answers(Standing::Absent),
+        after_link: edit(true, move || {
+            fs::remove_file(temporary_in(&top)).expect("removed");
+        }),
+        ..Fake::default()
+    };
+    let unrecorded = write_record(&target, b"x\n", &fake).expect_err("the link failed");
+    assert_eq!(
+        unrecorded.line().to_string(),
+        disagreeing(&record, "absent", 1)
+    );
+    assert!(unrecorded.written());
+    assert_eq!(names_in(&scratch.0), ["record.json"]);
+}
+
+/// The later lookup finds the dot-prefixed name absent, so that name cannot account for the
+/// remaining link. The remaining link therefore conflicts with `Standing::Absent` for
+/// `record.json`.
+#[test]
+fn an_own_name_removed_at_the_count_read_leaves_a_record_that_may_stand() {
+    let scratch = Scratch::new("gameday-record");
+    let root = held_dir();
+    let record = scratch.0.join("record.json");
+    let target = check_target(root.as_os_str(), record.as_os_str(), &Disk).expect("checked");
+    let top = scratch.0.clone();
+    let fake = Fake {
+        link: LinkStep::MadeThenFails(libc::EIO),
+        look: LookStep::Answers(Standing::Absent),
+        before_count: edit(true, move || {
+            fs::remove_file(temporary_in(&top)).expect("removed");
+        }),
+        ..Fake::default()
+    };
+    let unrecorded = write_record(&target, b"x\n", &fake).expect_err("the link failed");
+    assert_eq!(
+        unrecorded.line().to_string(),
+        disagreeing(&record, "absent", 1)
+    );
+    assert!(unrecorded.written());
+    assert_eq!(names_in(&scratch.0), ["record.json"]);
+}
+
+#[test]
+fn a_failed_look_at_the_own_name_leaves_a_record_that_may_stand() {
+    let unlooked = Fake {
+        link: LinkStep::Fails(libc::EIO),
+        failing_own_look: true,
+        ..Fake::default()
+    };
+    let (line, written, names, counted, scratch) = counted_write(&unlooked);
+    assert_eq!(
+        line,
+        format!(
+            "{} may stand: the link to its name failed (Input/output error) and its name cannot \
+             be compared with the file the judge wrote (Permission denied), so the link's outcome \
+             is not known and it is no judged record",
+            scratch.0.join("record.json").display()
+        )
+    );
+    assert_eq!((written, counted), (true, 1));
+    assert!(names.is_empty(), "{names:?}");
+}
+
+#[test]
+fn another_file_at_the_own_name_accounts_for_no_link_of_the_record() {
+    let scratch = Scratch::new("gameday-record");
+    let root = held_dir();
+    let record = scratch.0.join("record.json");
+    let target = check_target(root.as_os_str(), record.as_os_str(), &Disk).expect("checked");
+    let top = scratch.0.clone();
+    let fake = Fake {
+        link: LinkStep::MadeThenFails(libc::EIO),
+        look: LookStep::Answers(Standing::Absent),
+        before_count: edit(true, move || {
+            let own = temporary_in(&top);
+            fs::remove_file(&own).expect("removed");
+            fs::write(&own, b"another writer's file\n").expect("written");
+        }),
+        ..Fake::default()
+    };
+    let unrecorded = write_record(&target, b"x\n", &fake).expect_err("the link failed");
+    assert_eq!(
+        unrecorded.line().to_string(),
+        disagreeing(&record, "absent", 1)
+    );
+    assert!(unrecorded.written());
+    assert_eq!(fs::read(&record).expect("the record reads"), b"x\n");
+}
+
+#[test]
+fn a_write_whose_link_returns_success_reads_the_held_files_identity_once() {
+    let scratch = Scratch::new("gameday-record");
+    let root = held_dir();
+    let record = scratch.0.join("record.json");
+    let target = check_target(root.as_os_str(), record.as_os_str(), &Disk).expect("checked");
+    let fake = Fake::default();
+    assert_eq!(write_record(&target, b"x\n", &fake), Ok(()));
+    assert_eq!((fake.ids.get(), fake.counted.get()), (1, 0));
+    assert!(!fake.order.borrow().contains(&"look"));
+}
+
+/// The created file's link count is 1 with no link to the record's name and 2 with one. A look
+/// that answers `Absent` beside a count of 2 ends the write
+/// as a record that may stand, with both readings in its line, and the record the link made stays.
+/// The control arms plant the same answer behind a link that made nothing: the count is 1, and the
+/// line is the unwritten record's for `EIO` and the appeared entry's for `EEXIST`.
+#[test]
+fn a_name_read_as_absent_beside_a_link_count_of_2_says_that_the_record_may_stand() {
+    let look = LookStep::Answers(Standing::Absent);
+    let made = Fake {
+        link: LinkStep::MadeThenFails(libc::EIO),
+        look,
+        ..Fake::default()
+    };
+    let (line, written, names, counted, scratch) = counted_write(&made);
+    let record = scratch.0.join("record.json");
+    assert_eq!(line, disagreeing(&record, "absent", 2));
+    assert_eq!((written, counted), (true, 1));
+    assert_eq!(names, ["record.json"]);
+    assert_eq!(fs::read(&record).expect("the record reads"), b"x\n");
+    for (code, expected) in [
+        (
+            libc::EIO,
+            "the record cannot be written: Input/output error; no record written".to_owned(),
+        ),
+        (libc::EEXIST, String::new()),
+    ] {
+        let unmade = Fake {
+            link: LinkStep::Fails(code),
+            look,
+            ..Fake::default()
+        };
+        let (line, written, names, counted, scratch) = counted_write(&unmade);
+        let appeared = format!(
+            "{} appeared while the judge wrote it; it is left as it stands; no record written",
+            scratch.0.join("record.json").display()
+        );
+        let expected = if code == libc::EEXIST {
+            appeared
+        } else {
+            expected
+        };
+        assert_eq!(line, expected, "{code}");
+        assert_eq!((written, counted), (false, 1), "{code}");
+        assert!(names.is_empty(), "{code}: {names:?}");
+    }
+}
+
+/// With `Standing::Other` and a link count of 1, the judge reports that another entry appeared and
+/// leaves it in place.
+#[test]
+fn a_name_read_as_another_file_beside_a_link_count_of_2_says_that_the_record_may_stand() {
+    let look = LookStep::Answers(Standing::Other);
+    let made = Fake {
+        link: LinkStep::MadeThenFails(libc::EIO),
+        look,
+        ..Fake::default()
+    };
+    let (line, written, names, counted, scratch) = counted_write(&made);
+    assert_eq!(
+        line,
+        disagreeing(&scratch.0.join("record.json"), "another file", 2)
+    );
+    assert_eq!((written, counted), (true, 1));
+    assert_eq!(names, ["record.json"]);
+    let unmade = Fake {
+        link: LinkStep::Fails(libc::EIO),
+        look,
+        ..Fake::default()
+    };
+    let (line, written, names, counted, scratch) = counted_write(&unmade);
+    assert_eq!(
+        line,
+        format!(
+            "{} appeared while the judge wrote it; it is left as it stands; no record written",
+            scratch.0.join("record.json").display()
+        )
+    );
+    assert_eq!((written, counted), (false, 1));
+    assert!(names.is_empty(), "{names:?}");
+}
+
+/// An absent name alone cannot resolve a failed link's outcome. The judge reports both the link
+/// error and the count-read error. A count of 1 confirms that the record is unwritten. A
+/// successful link publishes the record directly; only a link error triggers a count read.
+#[test]
+fn a_link_count_that_cannot_be_read_says_that_the_record_may_stand() {
+    let uncounted = Fake {
+        link: LinkStep::Fails(libc::EIO),
+        failing_count: true,
+        ..Fake::default()
+    };
+    let (line, written, names, counted, scratch) = counted_write(&uncounted);
+    assert_eq!(
+        line,
+        format!(
+            "{} may stand: the link to its name failed (Input/output error) and its name cannot \
+             be compared with the file the judge wrote (Stale file handle), so the link's outcome \
+             is not known and it is no judged record",
+            scratch.0.join("record.json").display()
+        )
+    );
+    assert_eq!((written, counted), (true, 1));
+    assert!(names.is_empty(), "{names:?}");
+    let read = Fake {
+        link: LinkStep::Fails(libc::EIO),
+        ..Fake::default()
+    };
+    let (line, written, _, counted, _scratch) = counted_write(&read);
+    assert_eq!(
+        line,
+        "the record cannot be written: Input/output error; no record written"
+    );
+    assert_eq!((written, counted), (false, 1));
+    let scratch = Scratch::new("gameday-record");
+    let root = held_dir();
+    let record = scratch.0.join("record.json");
+    let target = check_target(root.as_os_str(), record.as_os_str(), &Disk).expect("checked");
+    let linked = Fake {
+        failing_count: true,
+        ..Fake::default()
+    };
+    assert_eq!(write_record(&target, b"x\n", &linked), Ok(()));
+    assert_eq!(linked.counted.get(), 0);
+    assert_eq!(fs::read(&record).expect("the record reads"), b"x\n");
+}
+
 #[test]
 fn the_look_compares_the_records_name_with_the_created_file_and_follows_no_link() {
     let scratch = Scratch::new("gameday-record");
@@ -1513,8 +1874,8 @@ fn the_look_compares_the_records_name_with_the_created_file_and_follows_no_link(
         .expect("the directory opens");
     let (from, to) = (OsStr::new("from"), OsStr::new("to"));
     fs::write(first.join(from), b"the judge's file\n").expect("written");
-    let own = fs::metadata(first.join(from)).expect("the file stands");
-    let created: FileId = (own.dev(), own.ino());
+    let own = File::open(first.join(from)).expect("the file opens");
+    let created = FileId::of(&own).expect("the open file's numbers read");
     let look_at = |name: &OsStr| {
         Disk.standing(&directory, created, name)
             .map_err(|error| (error.kind(), error.raw_os_error()))
@@ -1543,9 +1904,9 @@ fn the_look_compares_the_records_name_with_the_created_file_and_follows_no_link(
     assert_eq!(look(), Ok(Standing::Other));
     fs::remove_file(moved.join(to)).expect("removed");
     symlink(from, moved.join(to)).expect("linked");
-    let through = fs::metadata(moved.join(to)).expect("the link resolves");
+    let through = File::open(moved.join(to)).expect("the link resolves");
     assert_eq!(
-        (through.dev(), through.ino()),
+        FileId::of(&through).expect("the open file's numbers read"),
         created,
         "a look that followed the link would find the judge's file"
     );

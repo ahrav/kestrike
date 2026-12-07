@@ -30,14 +30,20 @@ pub const FIELDS: [&str; 8] = [
     "expected",
     "miss_cause",
 ];
+/// The one field a record may hold beside [`FIELDS`]: the test target of `kestrike` that builds the
+/// proof, where that is another target than the library's.
+pub const TARGET: &str = "target";
+/// The helper's name for the library's test target, which a record without [`TARGET`] names.
+pub const LIBRARY: &str = "lib";
 /// The longest plant id whose proof logs, `plant-<id>.out` and `plant-<id>.err`, fit a file name of 255
 /// bytes, counted in code points.
 const ID_BOUND: usize = 255 - "plant-".len() - ".out".len();
 /// The `git apply --summary` lines that do more than change a file's contents.
 const ODD: [&str; 4] = ["rename ", "copy ", "mode change ", "delete mode "];
 
-/// A plant whose record holds the eight [`FIELDS`] with the values their rules take, in the record's
-/// order, and whose patch bytes equal the head commit's.
+/// A plant whose record holds the eight [`FIELDS`], and [`TARGET`] where its proof builds in another
+/// test target than the library's, with the values their rules take, in the record's order, and whose
+/// patch bytes equal the head commit's.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Plant {
     record: Object,
@@ -102,6 +108,17 @@ impl Plant {
     /// The proof's test id: UTF-8 text without NUL.
     pub fn proof(&self) -> &Text {
         string(&self.record, "proof")
+    }
+
+    /// The rerun the plant asks for: its proof's test target, [`LIBRARY`] where the record holds none,
+    /// and its proof.
+    pub fn rerun(&self) -> (Text, Text) {
+        let target = match self.record.get(TARGET) {
+            Some(Value::String(target)) => target.clone(),
+            Some(_) => panic!("a checked record's target is text"),
+            None => Text::from(LIBRARY),
+        };
+        (target, self.proof().clone())
     }
 
     pub fn expected(&self) -> Vec<&Text> {
@@ -190,7 +207,24 @@ fn files_and_record(
 
 /// `rules` returns the nine field checks in evaluation order and pairs each result with the sentence
 /// its refusal states.
-fn rules(name: &Text, record: &Object) -> [(bool, String); 9] {
+/// `target_name` holds for the name of a test target a record may hold: ASCII letters, digits, `_` and
+/// `-` behind a first letter or digit, so the helper reads the name as no option, and another name than
+/// [`LIBRARY`], which a record names by holding no target, so each target has one spelling.
+fn target_name(value: &Value) -> bool {
+    let Value::String(name) = value else {
+        return false;
+    };
+    let Some(name) = name.to_str() else {
+        return false;
+    };
+    name != LIBRARY
+        && name.starts_with(|first: char| first.is_ascii_alphanumeric())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+fn rules(name: &Text, record: &Object) -> [(bool, String); 10] {
     let [fix, files, expected, miss] =
         ["fix", "files", "expected", "miss_cause"].map(|key| field(record, key));
     [
@@ -227,6 +261,12 @@ fn rules(name: &Text, record: &Object) -> [(bool, String); 9] {
         (
             argument(field(record, "proof")),
             "proof holds no NUL and is UTF-8 text a process takes as an argument".to_owned(),
+        ),
+        (
+            record.get(TARGET).is_none_or(target_name),
+            "target names a test target in letters, digits, `_` and `-` behind a first letter or digit, \
+             and a proof of the library's target holds none"
+                .to_owned(),
         ),
         (
             strings(expected)
@@ -362,12 +402,21 @@ pub(super) fn load_plant(
     let name = Text::from_os(directory.file_name().unwrap_or_default());
     let (record_path, patch_path) = (directory.join("plant.json"), directory.join("plant.patch"));
     let (data, patch, value) = files_and_record(&name, &record_path, &patch_path)?;
+    let fields = |record: &Object| {
+        let held = record.get(TARGET).map(|_| TARGET);
+        let wanted: Vec<&str> = FIELDS.iter().copied().chain(held).collect();
+        keys(record, &wanted)
+    };
     let record = match value {
-        Value::Object(record) if keys(&record, &FIELDS) => record,
+        Value::Object(record) if fields(&record) => record,
         _ => {
             return Err(rejected(
                 &name,
-                format!("plant.json holds exactly the fields {}", FIELDS.join(", ")),
+                format!(
+                    "plant.json holds exactly the fields {}, and {TARGET} where its proof builds in \
+                     another test target than the library's",
+                    FIELDS.join(", ")
+                ),
             ));
         }
     };
