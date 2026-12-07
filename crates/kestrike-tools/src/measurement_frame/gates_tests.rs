@@ -95,15 +95,21 @@ impl Built {
 }
 
 /// `confined` panics unless `path`, behind an optional `<above>/`, is relative and each of its
-/// components is non-empty and other than `.` and `..`. The panic names the case and `member`.
+/// components is non-empty and other than `.`, `..` and `.git`. It also panics where the path
+/// stands in the scratch directory, behind `<above>/` or as the case's `tree`, and its first
+/// component is `cargo` or `rust`, the two directories of the stand-ins. The panic names the case
+/// and `member`.
 fn confined(name: &Text, member: &str, path: &[u8]) {
-    let rest = path.strip_prefix(b"<above>/").unwrap_or(path);
-    let inside = rest
-        .split(|byte| *byte == b'/')
-        .all(|part| !part.is_empty() && part != b"." && part != b"..");
+    let above = path.strip_prefix(b"<above>/");
+    let mut parts = above.unwrap_or(path).split(|byte| *byte == b'/');
+    let inside = parts
+        .clone()
+        .all(|part| !part.is_empty() && part != b"." && part != b".." && part != b".git");
+    let first = parts.next().unwrap_or_default();
+    let stand_in = (above.is_some() || member == "tree") && (first == b"cargo" || first == b"rust");
     assert!(
-        inside,
-        "{name}: {member} holds {:?}, which leaves the scratch tree",
+        inside && !stand_in,
+        "{name}: {member} holds {:?}, which leaves the scratch tree or names a stand-in or `.git`",
         String::from_utf8_lossy(path)
     );
 }
@@ -112,10 +118,9 @@ fn built(name: &str, files: &[(Vec<u8>, Vec<u8>)]) -> Built {
     built_from(spec(name), files)
 }
 
-/// `built_from` makes the scratch tree of the recorded case `case` with `files` as its files. It
-/// checks the case's `tree`, each path of `files` and each path of the case's `links`, `dirs`,
-/// `gone` and `modes` with [`confined`] before it makes the scratch directory.
-fn built_from(case: &Object, files: &[(Vec<u8>, Vec<u8>)]) -> Built {
+/// `destinations` checks the `tree` of the recorded case `case`, each path of `files` and each
+/// path of the case's `links`, `dirs`, `gone` and `modes` with [`confined`].
+fn destinations(case: &Object, files: &[(Vec<u8>, Vec<u8>)]) {
     let Some(Value::String(name)) = case.get("name") else {
         panic!("a recorded case is named");
     };
@@ -140,6 +145,18 @@ fn built_from(case: &Object, files: &[(Vec<u8>, Vec<u8>)]) -> Built {
     for (path, _) in modes(case) {
         confined(name, "modes", &path);
     }
+}
+
+/// `built_from` makes the scratch tree of the recorded case `case` with `files` as its files. It
+/// runs [`destinations`] before it makes the scratch directory.
+fn built_from(case: &Object, files: &[(Vec<u8>, Vec<u8>)]) -> Built {
+    destinations(case, files);
+    let Some(Value::String(tree)) = case.get("tree") else {
+        panic!("tree is a text");
+    };
+    let Some(Value::Object(links)) = case.get("links") else {
+        panic!("links is an object");
+    };
     let scratch = Scratch::new("gates");
     let root = scratch.0.join(os(&bytes(tree)));
     fs::create_dir(&root).expect("the tree is made");
@@ -2704,6 +2721,7 @@ fn a_recorded_path_that_leaves_the_scratch_tree_is_refused_ahead_of_any_change()
     let files = recorded_files("plain_line");
     let text = |path: &Text| Value::String(path.clone());
     let mut refusals = 0;
+    let digest = hexdigest(b"mod a;\n");
     for path in [
         absolute,
         Text::from("../escaped"),
@@ -2712,6 +2730,11 @@ fn a_recorded_path_that_leaves_the_scratch_tree_is_refused_ahead_of_any_change()
         Text::from("src//a.rs"),
         Text::from("./a.rs"),
         Text::new(),
+        Text::from("<above>/cargo/cargo"),
+        Text::from(format!("<above>/rust/{digest}")),
+        Text::from(".git"),
+        Text::from("<above>/.git"),
+        Text::from("src/.git/config"),
     ] {
         let mut held = Object::new();
         held.insert(path.clone(), Value::Integer(0_u64.into()));
@@ -2748,6 +2771,22 @@ fn a_recorded_path_that_leaves_the_scratch_tree_is_refused_ahead_of_any_change()
             assert_eq!(names, ["kept"], "{member}");
         }
     }
-    assert_eq!(refusals, 42);
+    assert_eq!(refusals, 72);
+    let Value::Array(cases) = recorded("parent_gates") else {
+        panic!("the recorded cases are an array");
+    };
+    for case in cases {
+        let Value::Object(case) = case else {
+            panic!("a recorded case is an object");
+        };
+        let Some(Value::String(name)) = case.get("name") else {
+            panic!("a recorded case is named");
+        };
+        destinations(
+            case,
+            &recorded_files(name.to_str().expect("a name is UTF-8")),
+        );
+    }
+    assert_eq!(cases.len(), 237);
     assert!(built_from(plain, &files).root.is_dir());
 }
