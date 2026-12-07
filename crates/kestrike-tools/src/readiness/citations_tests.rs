@@ -7,12 +7,12 @@ use std::process::{Command, Stdio};
 use std::sync::LazyLock;
 
 use super::{
-    BLOCK, CLOSER_BYTES, CLOSER_SEARCHES, CLOSERS, COMMENT_SEARCHES, Citations, DEFINED, DELIMITER,
+    BLOCK, CLOSER_BYTES, CLOSER_SEARCHES, COMMENT_SEARCHES, Citations, DEFINED, DELIMITER,
     EXTENSION, LOCAL, MARKS_READ, OPENED, PARTS_WALKED, PATH_BYTES, PATHS_TAKEN, QUOTING,
     QUOTING_AT, RAW, READINGS, RUN, Reading, SOURCE, SPANNING, SPANNING_AT, SPANNING_TAG,
-    SPANNING_TAG_AT, SPELLED, STARTS_BUILT, STOPS_BUILT, Stops, TAG, TAG_ONLY, TAIL_BYTES,
-    TAILS_COPIED, TAILS_READ, Tails, cells, cited_readings, cited_sources, crossed, decoded,
-    hidden, line_ends, linked, linked_source, matched, named, named_sources, production,
+    SPANNING_TAG_AT, SPELLED, STARTS_BUILT, STOPS_BUILT, Stops, TABLE_SCANS, TAG, TAG_ONLY,
+    TAIL_BYTES, TAILS_COPIED, TAILS_READ, Tails, cells, cited_readings, cited_sources, crossed,
+    decoded, hidden, line_ends, linked, linked_source, matched, named, named_sources, production,
     rendered_source, source_citations, source_files, sourced, strip_str, table_rows,
     unopened_ahead, untagged, urlsplit,
 };
@@ -99,11 +99,10 @@ fn each_form_compiles() {
         &RUN,
         &BLOCK,
         &DELIMITER,
-        &RAW,
     ] {
         LazyLock::force(form);
     }
-    LazyLock::force(&CLOSERS);
+    LazyLock::force(&RAW);
 }
 
 fn optional_text(found: Option<regex::Match<'_>>) -> Value {
@@ -2518,6 +2517,7 @@ fn read_beside(label: &str, texts: &[String]) -> Vec<Outcome> {
 #[test]
 fn a_table_row_with_a_link_inside_a_span_that_crosses_a_cell_is_unread() {
     let six = "| A | B | C | D | E | F |\n| --- | --- | --- | --- | --- | --- |\n";
+    let four = "| A | B | C | D |\n| --- | --- | --- | --- |\n";
     let rows = [
         (
             "a tracked name behind the decoder",
@@ -2564,6 +2564,56 @@ fn a_table_row_with_a_link_inside_a_span_that_crosses_a_cell_is_unread() {
             format!("{THREE}| ` \\| {HIDDEN} | ` |\n"),
             3,
         ),
+        (
+            "the header row",
+            format!("| ` | {HIDDEN} | ` |\n| --- | --- | --- |\n"),
+            1,
+        ),
+        (
+            "two backslashes ahead of the closing bracket",
+            format!("{THREE}| ` | [r\\\\](../../../scripts/missing.p&#1;y) | ` |\n"),
+            3,
+        ),
+        (
+            "a crossing span that shifts the pairing behind it",
+            format!("{THREE}| ` | ` x `{HIDDEN}` | c |\n"),
+            3,
+        ),
+        (
+            "the link in the cell where the crossing span closes",
+            format!("{THREE}| ` | {HIDDEN} ` | c |\n"),
+            3,
+        ),
+        (
+            "an untracked link in a later cell",
+            format!("{four}| ` | {HIDDEN} | ` | [u](../../../scripts/absent.py) |\n"),
+            3,
+        ),
+        (
+            "a table below a fenced block",
+            format!("```\ncode\n```\n\n{THREE}| ` | {HIDDEN} | ` |\n"),
+            7,
+        ),
+        (
+            "a row below a row of two hyphens",
+            format!("{THREE}--\n| ` | {HIDDEN} | ` |\n"),
+            4,
+        ),
+        (
+            "a row below a row led by a footnote reference",
+            format!("{THREE}[^n] x\n| ` | {HIDDEN} | ` |\n"),
+            4,
+        ),
+        (
+            "a row below a row of a form feed",
+            format!("{THREE}\x0c\n| ` | {HIDDEN} | ` |\n"),
+            4,
+        ),
+        (
+            "a delimiter row padded with a vertical tab and a form feed",
+            format!("| A | B | C |\n|\x0b---\x0c| --- | --- |\n| ` | {HIDDEN} | ` |\n"),
+            3,
+        ),
     ];
     let texts: Vec<String> = rows.iter().map(|(_, text, _)| text.clone()).collect();
     let outcomes = read_beside("citations-crossed", &texts);
@@ -2572,15 +2622,16 @@ fn a_table_row_with_a_link_inside_a_span_that_crosses_a_cell_is_unread() {
     }
 }
 
-/// A line is read where its span holds no unescaped separator, holds no inline link, or stands
-/// outside the rows [`table_rows`] returns. The page shows the span of the first, third and fourth
-/// texts as code inside one cell. The second text's span crosses the cells of its row and holds no
-/// link, so the row is read as the span scan reads it and cites nothing. The test expects each
-/// other text to cite the file its decoded text names on the stated zero-based line, with every
-/// line read.
+/// The reader accepts a line when each inline link in a span also lies in a span within its own
+/// cell, when the span contains no inline link, or when the line falls outside the rows
+/// [`table_rows`] returns. The page shows a span that holds no unescaped separator as code inside
+/// one cell. The second text's span crosses cells but contains no link, so the span scan yields no
+/// citations. For each other text, the reader cites the file its decoded text names on the stated
+/// zero-based line, with every line read.
 #[test]
 fn a_span_inside_one_cell_or_outside_a_table_row_is_read() {
     let nothing = || vec![(Vec::new(), Citations::default())];
+    let four = "| A | B | C | D |\n| --- | --- | --- | --- |\n";
     let rows = [
         (
             "the link in a code span of one cell",
@@ -2594,7 +2645,17 @@ fn a_span_inside_one_cell_or_outside_a_table_row_is_read() {
         ),
         (
             "a crossing span with no link ahead of a link in a span of one cell",
-            format!("{THREE}| ` | a | ` | `{HIDDEN}` |\n"),
+            format!("{four}| ` | a | ` | `{HIDDEN}` |\n"),
+            credited(2),
+        ),
+        (
+            "a span of one cell inside a crossing span",
+            format!("{THREE}| ` | ``{HIDDEN}`` | ` |\n"),
+            credited(2),
+        ),
+        (
+            "three backslashes ahead of the closing bracket",
+            format!("{THREE}| ` | [r\\\\\\](../../../scripts/missing.p&#1;y) | ` |\n"),
             credited(2),
         ),
         (
@@ -2664,13 +2725,13 @@ fn a_span_inside_one_cell_or_outside_a_table_row_is_read() {
         ),
         (
             "a fenced block",
-            format!("```\n{THREE}| ` | {HIDDEN} | ` |\n```\n"),
-            credited(3),
+            format!("```\n\n{THREE}| ` | {HIDDEN} | ` |\n```\n"),
+            credited(4),
         ),
         (
             "a fenced block of a text with a comment",
-            format!("<!-- c -->\n\n```\n{THREE}| ` | {HIDDEN} | ` |\n```\n"),
-            credited(5),
+            format!("<!-- c -->\n\n```\n\n{THREE}| ` | {HIDDEN} | ` |\n```\n"),
+            credited(6),
         ),
     ];
     let texts: Vec<String> = rows.iter().map(|(_, text, _)| text.clone()).collect();
@@ -2734,7 +2795,11 @@ fn a_row_of_a_table_that_the_scan_passes_over_is_read() {
 /// Each reader of the span scan takes a span that crosses a table's cells as it takes a span of one
 /// cell. [`unopened_ahead`] finds a label end inside the crossing span, so the row is unread.
 /// [`linked`] passes over a link that starts inside the crossing span: it returns the row as
-/// written and preserves `held` and `links`.
+/// written and preserves `held` and `links`. The text with the crossing span's two sides joined
+/// holds `][`, so the first of the last three texts is unread with no link in its span. The tag
+/// that opens inside the second text's crossing span and closes on the next line contributes the
+/// file citation from its `title` attribute. The third text has two readings, and its row is
+/// unread in each.
 #[test]
 fn each_reader_of_the_span_scan_takes_a_span_across_cells_as_code() {
     let labelled = "| ` | b]: c | ` | scripts/missing.py |";
@@ -2762,6 +2827,16 @@ fn each_reader_of_the_span_scan_takes_a_span_across_cells_as_code() {
     assert_eq!(cut.as_deref(), Some("| a | [r]() | c |"));
     assert_eq!(held, ["held", "scripts/missing.py"]);
     assert_eq!(links, seeded().1);
+    let texts = [
+        format!("{THREE}| [a]` scripts/missing.py | `[b] |\n"),
+        format!("{THREE}| ` | <a title=\"scripts/missing.py | ` |\n\">x</a> |\n"),
+        format!("`x`<a id=\"t\"></a>\n~~~\ncode\n~~~\n\n{THREE}| ` | {HIDDEN} | ` |\n"),
+    ];
+    let outcomes = read_beside("citations-crossing-gates", &texts);
+    assert_eq!(outcomes[0], unread_alone(3));
+    assert_eq!(outcomes[1], credited(2));
+    let both: Outcome = unread_alone(8).into_iter().chain(unread_alone(8)).collect();
+    assert_eq!(outcomes[2], both);
 }
 
 /// [`table_rows`] returns the lines below a header and its delimiter row through the last line
@@ -2773,52 +2848,111 @@ fn each_reader_of_the_span_scan_takes_a_span_across_cells_as_code() {
 #[test]
 fn the_table_scan_takes_the_rows_below_a_header_and_its_delimiter_row() {
     let rows = |text: &str| -> Vec<usize> { table_rows(text).into_iter().collect() };
+    let wide = |cells: usize| format!("{}|\n{}|\n", "|a".repeat(cells), "|-".repeat(cells));
     for (text, expected) in [
-        (format!("{THREE}r\nr\n"), &[2, 3][..]),
-        (format!("{THREE}r"), &[2][..]),
-        (format!("words\n\n{THREE}r\n"), &[4][..]),
-        (format!("words\n \t\n{THREE}r\n"), &[4][..]),
+        (format!("{THREE}r\nr\n"), &[0, 2, 3][..]),
+        (format!("{THREE}r"), &[0, 2][..]),
+        (THREE.to_owned(), &[0][..]),
+        (format!("words\n\n{THREE}r\n"), &[2, 4][..]),
+        (format!("words\n \t\n{THREE}r\n"), &[2, 4][..]),
         (format!("words\n{THREE}r\n"), &[][..]),
         (format!("words\n\x0c\n{THREE}r\n"), &[][..]),
         (format!(" {THREE}r\n"), &[][..]),
         (
             "| A | B | C |\r\n| --- | --- | --- |\r\nr\r\n".to_owned(),
-            &[2][..],
+            &[0, 2][..],
         ),
-        ("| A | B | C |\n|:-|-:|:-:|\nr\n".to_owned(), &[2][..]),
+        ("| A | B | C |\n|:-|-:|:-:|\nr\n".to_owned(), &[0, 2][..]),
         (
             "| A | B | C |\n   | - | - | - |  \t\nr\n".to_owned(),
-            &[2][..],
+            &[0, 2][..],
+        ),
+        (
+            "| A | B | C |\n|\x0b-\x0c|\x0c-\x0b| - |\x0b\nr\n".to_owned(),
+            &[0, 2][..],
         ),
         ("| A | B | C |\n    | - | - | - |\nr\n".to_owned(), &[][..]),
         ("| A | B | C |\n \t| - | - | - |\nr\n".to_owned(), &[][..]),
         ("| A | B | C |\n| - | - |\nr\n".to_owned(), &[][..]),
         ("| A | B | C |\n| - |  | - |\nr\n".to_owned(), &[][..]),
         ("| A | B | C | |\n| - | - | - |\nr\n".to_owned(), &[][..]),
-        ("| A \\| B | C |\n| - | - |\nr\n".to_owned(), &[2][..]),
+        ("| A \\| B | C |\n| - | - |\nr\n".to_owned(), &[0, 2][..]),
         ("| A \\| B | C |\n| - | - | - |\nr\n".to_owned(), &[][..]),
-        ("A | B | C\n-|-|-\nr\n".to_owned(), &[2][..]),
+        ("A | B | C\n-|-|-\nr\n".to_owned(), &[0, 2][..]),
         ("A | B | C\n- | - | -\nr\n".to_owned(), &[][..]),
-        ("A\n:--\nr\n".to_owned(), &[2][..]),
+        ("A\n:--\nr\n".to_owned(), &[0, 2][..]),
         ("A\n---\nr\n".to_owned(), &[][..]),
+        ("A\n--\nr\n".to_owned(), &[][..]),
         ("- A | B | C\n- | - | -\nr\n".to_owned(), &[][..]),
         ("# A | B | C\n--- | --- | ---\nr\n".to_owned(), &[][..]),
-        (format!("```\n{THREE}r\n```\n"), &[][..]),
+        (format!("```\n\n{THREE}r\n```\n"), &[][..]),
         (format!("<!--\n\n{THREE}r\n-->\n"), &[][..]),
-        (format!("<pre>x</pre>\n\n{THREE}r\n"), &[4][..]),
-        (format!("<pre>\n</style>\n\n{THREE}r\n"), &[5][..]),
-        (format!("words <pre>\n\n{THREE}r\n"), &[4][..]),
-        (format!("<!x\n\n{THREE}r\n"), &[4][..]),
-        (format!("<![cdata[\n\n{THREE}r\n"), &[4][..]),
-        (format!("```\n<pre>\n```\n\n{THREE}r\n"), &[6][..]),
+        (format!("<pre>x</pre>\n\n{THREE}r\n"), &[2, 4][..]),
+        (format!("<pre>\n</style>\n\n{THREE}r\n"), &[3, 5][..]),
+        (format!("<pre>\n</\u{17f}tyle>\n\n{THREE}r\n"), &[][..]),
+        (format!("<\u{17f}cript>\n\n{THREE}r\n"), &[2, 4][..]),
+        (format!("<pre\x0c\n\n{THREE}r\n"), &[][..]),
+        (format!("<pre\x0b\n\n{THREE}r\n"), &[][..]),
+        (format!("words <pre>\n\n{THREE}r\n"), &[2, 4][..]),
+        (format!("<!x\n\n{THREE}r\n"), &[2, 4][..]),
+        (format!("<![cdata[\n\n{THREE}r\n"), &[][..]),
+        (
+            format!("<?x\n>\n\n{THREE}r\n?>\n\n{THREE}r\n"),
+            &[8, 10][..],
+        ),
+        (
+            format!("<![CDATA[\n>\n\n{THREE}r\n]]>\n\n{THREE}r\n"),
+            &[8, 10][..],
+        ),
+        (format!("```\n<pre>\n```\n\n{THREE}r\n"), &[4, 6][..]),
         (format!("<pre>\n```\n</pre>\n```\n\n{THREE}r\n"), &[][..]),
         (
             format!("<pre>\n<!--\n</pre>\n```\n-->\n\n{THREE}r\n```\n"),
             &[][..],
         ),
+        (format!("<div>\ntext\n</div>\n\n{THREE}r\n"), &[4, 6][..]),
+        (format!("<div>\n```\n</div>\n\n```\n\n{THREE}r\n"), &[][..]),
+        (format!("<div>\n<!--\n</div>\n\n-->\n\n{THREE}r\n"), &[][..]),
+        (format!("<div>\n<pre>\n</div>\n\n{THREE}r\n"), &[][..]),
+        (
+            format!("<!-- c -->\n```\ncode\n```\n\n{THREE}r\n"),
+            &[5, 7][..],
+        ),
+        (
+            format!("- x\n  ```\n  code\n  ```\n\n{THREE}r\n"),
+            &[5, 7][..],
+        ),
+        (
+            format!("- x\n  ```\n\ntext\n<pre>\n```\n\n{THREE}r\n"),
+            &[][..],
+        ),
+        (
+            format!("- x\n  <pre>\n\ntext\n</pre>\n\n{THREE}r\n"),
+            &[][..],
+        ),
+        (format!("\u{feff}{THREE}r\n"), &[0, 2][..]),
+        (format!("\u{feff}\u{feff}{THREE}r\n"), &[][..]),
+        ("\u{feff}| A | B |\n| - | - | - |\nr\n".to_owned(), &[][..]),
+        (
+            "\u{feff}# A | B | C\n| - | - | - |\nr\n".to_owned(),
+            &[][..],
+        ),
+        (format!("\u{feff}<pre>\n\n{THREE}r\n"), &[][..]),
+        (format!("\u{feff}```\n\n{THREE}r\n```\n"), &[][..]),
+        (format!("{}r\n", wide(65_536)), &[][..]),
+        (
+            format!("| A |\n| - |\n{}|\nr\n", "|a".repeat(65_536)),
+            &[0][..],
+        ),
     ] {
-        assert_eq!(rows(&text), expected, "{text:?}");
+        assert_eq!(rows(&text), expected, "{text:.200?}");
     }
+    assert_eq!(rows(&format!("{}r\n", wide(65_535))), [0, 2]);
+    let padded = rows(&format!("{}{}", wide(1_024), "x\n".repeat(515)));
+    assert_eq!(
+        padded,
+        std::iter::once(0).chain(2..=514).collect::<Vec<_>>()
+    );
     for (line, interrupts) in [
         ("", true),
         (" \t", true),
@@ -2835,6 +2969,7 @@ fn the_table_scan_takes_the_rows_below_a_header_and_its_delimiter_row() {
         ("***", true),
         ("- - -", true),
         ("_ _ _", true),
+        ("--  -", true),
         ("<div>", true),
         ("<a id=\"s\"></a> r", true),
         ("[^n]: t", true),
@@ -2843,35 +2978,43 @@ fn the_table_scan_takes_the_rows_below_a_header_and_its_delimiter_row() {
         ("  \tr", true),
         ("|", true),
         ("   | \x0b\x0c", true),
-        ("\x0c", true),
+        ("\x0c", false),
+        ("\x0b", false),
         ("#T", false),
         ("####### T", false),
         ("-i", false),
+        ("--", false),
+        ("**", false),
+        ("*-*", false),
         ("7.i", false),
         ("1234567890. i", false),
         ("===", false),
         ("``", false),
+        ("``` a ` b", false),
+        ("[^n] t", false),
+        ("[^ n]: t", false),
         ("||", false),
         ("   r", false),
         ("| D | E | F |", false),
         ("| --- | --- | --- |", false),
     ] {
         let text = format!("{THREE}r\n{line}\nr\n");
-        let expected: &[usize] = if interrupts { &[2] } else { &[2, 3, 4] };
+        let expected: &[usize] = if interrupts { &[0, 2] } else { &[0, 2, 3, 4] };
         assert_eq!(rows(&text), expected, "{line:?}");
     }
     for (opener, closer) in [
         ("<pre>", "</pre>"),
-        ("  <PRE lang=\"x\">", "x</Pre>x"),
+        ("<PRE lang=\"x\">", "x</Pre>x"),
         ("<script>", "</style>"),
         ("<style", "</textarea>"),
         ("<textarea\t", "</script>"),
         ("<?x", "?>"),
         ("<!X", ">"),
         ("<![CDATA[", "]]>"),
+        ("<![cdata[", "]]>"),
     ] {
         let text = format!("{opener}\n\n{THREE}r\n{closer}\n\n{THREE}r\n");
-        assert_eq!(rows(&text), [9], "{opener:?}");
+        assert_eq!(rows(&text), [7, 9], "{opener:?}");
     }
 }
 
@@ -2899,16 +3042,26 @@ fn a_line_s_cells_are_counted_by_its_unescaped_separators() {
     }
 }
 
-/// [`crossed`] reads the rows of a text on its first call that finds a span with a separator and a
-/// link, then caches them for later calls. Until the first match, `rows` remains `None`.
+/// [`crossed`] reads the rows of a text on its first call that finds a link inside a span, then
+/// caches them for later calls. Until the first match, `rows` remains `None`, and `TABLE_SCANS`
+/// rises by one over two rows that each hold such a link.
 #[test]
 fn the_rows_of_a_text_are_read_once_a_line_holds_a_crossing_link() {
-    let text = format!("{THREE}| `a` | b |\n| ` | [r](x.py) | ` |\n");
-    let lines = lines(&text);
+    let row = "| ` | [r](x.py) | ` |";
+    let text = format!("{THREE}| `a` | b |\n{row}\n{row}\n");
+    let held = lines(&text);
+    let scans = || TABLE_SCANS.with(std::cell::Cell::get);
+    let before = scans();
     let mut rows = None;
-    assert!(!crossed(lines[2], 2, &text, &mut rows));
-    assert_eq!(rows, None);
-    assert!(crossed(lines[3], 3, &text, &mut rows));
-    assert_eq!(rows, Some(BTreeSet::from([2, 3])));
-    assert!(!crossed(lines[3], 1, &text, &mut rows));
+    assert!(!crossed(held[2], 2, &text, &mut rows));
+    assert_eq!((&rows, scans() - before), (&None, 0));
+    assert!(crossed(held[3], 3, &text, &mut rows));
+    assert_eq!(rows, Some(BTreeSet::from([0, 2, 3, 4])));
+    assert_eq!(scans() - before, 1);
+    assert!(crossed(held[4], 4, &text, &mut rows));
+    assert_eq!(scans() - before, 1);
+    let prose = format!("Run `a | b [r](x.py) | c` now.\n\n{THREE}");
+    let mut rows = None;
+    assert!(!crossed(lines(&prose)[0], 0, &prose, &mut rows));
+    assert_eq!(rows, Some(BTreeSet::from([2])));
 }

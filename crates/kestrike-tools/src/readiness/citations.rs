@@ -108,47 +108,52 @@ static SOURCE: LazyLock<Regex> = LazyLock::new(|| {
 static RUN: LazyLock<Regex> =
     LazyLock::new(|| classes::compiled(r"\A {0,3}(?:`{3,}[^`]*|~{3,}.*)\z"));
 /// `BLOCK` matches lines that interrupt table parsing: a line of spaces and tabs alone; a line led
-/// by four spaces, or by a tab behind at most three spaces; a line that starts, behind at most three
-/// spaces, with `>`, with `<`, with `[^`, with one to six `#` followed by a space, a tab or the
-/// line's end, with three backticks or tildes, or with a list marker ahead of a space, a tab or the
-/// line's end; a line of `-`, `*`, `_`, spaces and tabs alone; and a line consisting of up to three
-/// leading spaces, an optional `|`, and any sequence of spaces, tabs, vertical tabs and form feeds.
+/// by four spaces, or by a tab behind at most three spaces; and a line that starts, behind at most
+/// three spaces, with `>`, with `<`, with a footnote definition's `[^`, label and `]:`, with one to
+/// six `#` followed by a space, a tab or the line's end, or with a list marker ahead of a space, a
+/// tab or the line's end. It also matches, behind at most three spaces, a thematic break (three or
+/// more of one of `*`, `-` and `_`, with spaces and tabs among them, to the line's end) and a `|`
+/// followed to the line's end by spaces, tabs, vertical tabs and form feeds alone.
 static BLOCK: LazyLock<Regex> = LazyLock::new(|| {
     classes::compiled(concat!(
-        r"\A(?: {0,3}(?:[\t><]|\[\^|#{1,6}(?:[ \t]|\z)|`{3}|~{3}",
-        r"|(?:[-+*]|[0-9]{1,9}[.)])(?:[ \t]|\z)|\|?[ \t\x0b\x0c]*\z)",
-        r"| {4}|[-*_ \t]*\z)",
+        r"\A(?:[ \t]*\z| {4}| {0,3}(?:[\t><]|\[\^[^\] \r\n\x00\t]+\]:|#{1,6}(?:[ \t]|\z)",
+        r"|(?:[-+*]|[0-9]{1,9}[.)])(?:[ \t]|\z)",
+        r"|(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})\z",
+        r"|\|[ \t\x0b\x0c]*\z))",
     ))
 });
 /// `DELIMITER` matches a table's delimiter row: an optional leading `|` may follow up to three
 /// spaces; the row contains one or more cells of hyphens, each with an optional colon on either
-/// side and optional spaces or tabs around the cell. A `|` separates adjacent cells. Spaces or tabs
-/// may follow the optional trailing `|`.
+/// side and optional spaces, tabs, vertical tabs or form feeds around the cell. A `|` separates
+/// adjacent cells. The same four characters may follow the optional trailing `|`.
 static DELIMITER: LazyLock<Regex> = LazyLock::new(|| {
-    classes::compiled(r"\A {0,3}\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*\z")
-});
-/// `RAW` matches the opening line of an HTML block that extends through the first line matching its
-/// closer. `RAW` capture group `n` selects `CLOSERS[n - 1]`. The groups identify these openers:
-/// `<pre`, `<script`, `<style` or `<textarea`, in any letter case, ahead of a space, a tab, `>` or
-/// the line's end; `<?`; `<![CDATA[`; and `<!` ahead of an uppercase ASCII letter. Each opener
-/// follows up to three spaces.
-static RAW: LazyLock<Regex> = LazyLock::new(|| {
     classes::compiled(concat!(
-        r"\A {0,3}<(?:((?i:pre|script|style|textarea)(?:[ \t>]|\z))",
-        r"|(\?)|(!\[CDATA\[)|(![A-Z]))",
+        r"\A {0,3}\|?[ \t\x0b\x0c]*:?-+:?[ \t\x0b\x0c]*",
+        r"(?:\|[ \t\x0b\x0c]*:?-+:?[ \t\x0b\x0c]*)*\|?[ \t\x0b\x0c]*\z",
     ))
 });
-/// [`RAW`] capture group `n` selects `CLOSERS[n - 1]`. The patterns match, respectively, an end tag
-/// of any of the four elements in any letter case, `?>`, `]]>` and `>`.
-static CLOSERS: LazyLock<[Regex; 4]> = LazyLock::new(|| {
+/// Each pair of `RAW` holds the opener of an HTML block that extends through the first line
+/// matching its closer, and that closer. The openers follow up to three spaces: `<pre`, `<script`,
+/// `<style` or `<textarea`, in any ASCII letter case, ahead of a space, a tab, a vertical tab, a
+/// form feed, `>` or the line's end, closed by an end tag of any of the four in any ASCII letter
+/// case; `<?`, closed by `?>`; `<![CDATA[` in any ASCII letter case, closed by `]]>`; and `<!` ahead
+/// of an uppercase ASCII letter, closed by `>`.
+static RAW: LazyLock<[(Regex, Regex); 4]> = LazyLock::new(|| {
     [
-        r"(?i)</(?:pre|script|style|textarea)>",
-        r"\?>",
-        r"\]\]>",
-        ">",
+        (
+            r"\A {0,3}<(?i-u:pre|script|style|textarea)(?:[ \t\x0b\x0c>]|\z)",
+            r"(?i-u:</(?:pre|script|style|textarea)>)",
+        ),
+        (r"\A {0,3}<\?", r"\?>"),
+        (r"\A {0,3}<!\[(?i-u:CDATA)\[", r"\]\]>"),
+        (r"\A {0,3}<![A-Z]", ">"),
     ]
-    .map(classes::compiled)
+    .map(|(opener, closer)| (classes::compiled(opener), classes::compiled(closer)))
 });
+/// `COLUMNS` limits the number of cells in one line of a table.
+const COLUMNS: usize = 65_535;
+/// `PADDING` limits the total number of cells a table's rows can leave empty before the table ends.
+const PADDING: usize = 524_288;
 
 #[cfg(test)]
 thread_local! {
@@ -361,9 +366,12 @@ fn unopened_ahead(line: &str, end: usize) -> bool {
             .any(|span| span.start < end && UNOPENED.is_match(&line[span]))
 }
 
-fn unescaped(text: &str, mark: &str) -> bool {
+/// `unescaped` returns, in order, the byte offset of each `mark` of `text` that has no backslash
+/// directly ahead of it.
+fn unescaped<'a>(text: &'a str, mark: &'a str) -> impl Iterator<Item = usize> + 'a {
     text.match_indices(mark)
-        .any(|(at, _)| !text[..at].ends_with('\\'))
+        .map(|(at, _)| at)
+        .filter(move |&at| !text[..at].ends_with('\\'))
 }
 
 /// `cells` returns the count of cells of a table's line: one more than its count of `|` with no
@@ -374,74 +382,140 @@ fn cells(line: &str) -> usize {
     let line = line
         .trim_start_matches(' ')
         .trim_end_matches([' ', '\t', '\x0b', '\x0c']);
-    let ends = line.ends_with('|') && !line.ends_with("\\|");
-    let pipes = line
-        .match_indices('|')
-        .filter(|&(at, _)| !line[..at].ends_with('\\'))
-        .count();
+    let (pipes, last) =
+        unescaped(line, "|").fold((0usize, None), |(pipes, _), at| (pipes + 1, Some(at)));
+    let ends = last.is_some_and(|last| last + 1 == line.len());
     (pipes + 1).saturating_sub(usize::from(line.starts_with('|')) + usize::from(ends))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Per thread, `TABLE_SCANS` counts the calls of [`table_rows`].
+    static TABLE_SCANS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 /// `table_rows` returns the zero-based numbers of the lines of `content` that the page reads as
-/// rows of a table. A table opens at a header line and the delimiter row ([`DELIMITER`]) directly
-/// below it when both have the same cell count ([`cells`]). The header starts at its line's first
+/// rows of a table: the header row and the rows below the delimiter row. A table opens at a header
+/// line and the delimiter row ([`DELIMITER`]) directly below it when both have the same cell count
+/// ([`cells`]), at most [`COLUMNS`], and the delimiter row holds a `|` or a `:`; a row of hyphens
+/// alone below a paragraph's line makes that line a heading. The header starts at its line's first
 /// byte, and stands first in `content` or directly below a line of spaces and tabs alone, so it
 /// starts a paragraph outside each block quote and each list item. Each line below the delimiter
 /// row counts as a row until a line interrupts the table. A line interrupts the table when
-/// [`blocked`] assigns it a block, [`BLOCK`] matches it, or it falls inside a raw HTML block: such
-/// a block opens at a line [`RAW`] matches where [`blocked`] assigns that line no block, and lasts
-/// through the first line, from that line on, that holds its closer ([`CLOSERS`]). The header and
-/// delimiter row must pass the same three tests as a row. The page reads the lines of a raw HTML
-/// block as text, so once [`blocked`] assigns a block to a line inside one, its blocks and the
-/// page's can differ, and `table_rows` returns no line from that line on.
+/// [`blocked`] assigns it a block, [`BLOCK`] matches it, it holds more than [`COLUMNS`] cells, the
+/// rows above it leave more than [`PADDING`] cells of the table's columns empty, or it falls inside
+/// a raw HTML block: such a block opens at a line an opener of [`RAW`] matches where [`blocked`]
+/// assigns that line no block, and lasts through the first line, from that line on, that holds its
+/// closer. The header and delimiter row must pass the same tests of [`blocked`], [`BLOCK`] and the
+/// raw HTML block as a row. One byte order mark that leads `content` stands outside its first line.
+///
+/// `table_rows` stops before the first line where the blocks of [`blocked`] and of this scan can
+/// differ from the page's. These are a line that [`blocked`] assigns a block inside a raw HTML
+/// block, whose lines the page reads as text; a line of either kind of block in a run of nonblank
+/// lines below a line led by `<` after at most three spaces, provided that earlier line lies
+/// outside both kinds of block and its `<` does not start `<!--`, where the page can read an HTML
+/// block that a blank line ends; and a line that starts at its first byte inside a block whose
+/// fence run or `<` stands behind spaces, where the page can end a list item and its block.
 fn table_rows(content: &str) -> BTreeSet<usize> {
+    #[cfg(test)]
+    counted(&TABLE_SCANS, 1);
+    let content = content.strip_prefix('\u{feff}').unwrap_or(content);
     let mut rows = BTreeSet::new();
-    let (mut raw, mut open, mut mixed): (Option<&Regex>, bool, bool) = (None, false, false);
+    let mut raw: Option<&Regex> = None;
+    // `open` holds the open table's count of columns and the cells its rows leave empty.
+    let mut open: Option<(usize, usize)> = None;
     // `header` holds the previous line if it qualifies as a table header; `blank` is true at the
     // start of input or after a line containing only spaces and tabs.
     let (mut header, mut blank): (Option<&str>, bool) = (None, true);
+    // An uncoded line sets `html` when `<` follows zero to three leading spaces, except when
+    // `<!--` starts there. A blank line clears `html`. `inset` is true inside a block whose fence
+    // run or `<` stands behind spaces.
+    let (mut html, mut inset) = (false, false);
     for (at, line, block) in blocked(content) {
-        let closer = raw.take().or_else(|| {
-            let opener = RAW.captures(line).filter(|_| block.is_none())?;
-            (1..=CLOSERS.len())
-                .find(|&group| opener.get(group).is_some())
-                .map(|group| &CLOSERS[group - 1])
+        let lead = line.trim_start_matches(' ');
+        let indented = lead.len() < line.len();
+        let empty = lead.trim_matches([' ', '\t']).is_empty();
+        let closer = raw.or_else(|| {
+            let pair = RAW
+                .iter()
+                .find(|(opener, _)| block.is_none() && opener.is_match(line))?;
+            Some(&pair.1)
         });
-        if let Some(closer) = closer
-            && !closer.is_match(line)
-        {
-            raw = Some(closer);
+        let coded = block.is_some() || closer.is_some();
+        if coded && (raw.is_some() && block.is_some() || html || inset && !empty && !indented) {
+            break;
         }
-        mixed = mixed || closer.is_some() && block.is_some();
-        let plain = !mixed && block.is_none() && closer.is_none() && !BLOCK.is_match(line);
-        if open && plain {
-            rows.insert(at);
-        } else {
-            open = plain
+        raw = closer.filter(|closer| !closer.is_match(line));
+        inset = coded && (inset || indented && (RUN.is_match(line) || lead.starts_with('<')));
+        let led = line.len() - lead.len() <= 3 && lead.starts_with('<');
+        html = !empty && (html || !coded && led && !lead.starts_with("<!--"));
+        let plain = !coded && !BLOCK.is_match(line);
+        let width = if plain { cells(line) } else { 0 };
+        open = match open {
+            Some((columns, padding)) if plain && width <= COLUMNS && padding <= PADDING => {
+                rows.insert(at);
+                Some((columns, padding + columns.saturating_sub(width)))
+            }
+            _ if plain
+                && width <= COLUMNS
+                && line.contains(['|', ':'])
                 && DELIMITER.is_match(line)
-                && header.is_some_and(|header| cells(header) == cells(line));
-        }
-        header = (plain && blank && !line.starts_with(' ')).then_some(line);
-        blank = line.trim_matches([' ', '\t']).is_empty();
+                && header.is_some_and(|header| cells(header) == width) =>
+            {
+                rows.insert(at - 1);
+                Some((width, 0))
+            }
+            _ => None,
+        };
+        header = (plain && blank && !indented).then_some(line);
+        blank = empty;
     }
     rows
 }
 
 /// `crossed` returns whether line `at` of `content`, whose text is `line`, is a row of a table
-/// ([`table_rows`]) on which a single span from [`spans`] contains both of these markers: a `|`
-/// with no backslash directly ahead of it, and a `]` directly followed by `(` with no backslash
-/// directly ahead of the `]`. The page splits a table's row into its cells ahead of the code spans,
-/// so the backtick runs fall in separate cells and can expose link syntax. `rows` holds the rows of
-/// `content` once a call has read them, so the lines of one text are scanned once.
+/// ([`table_rows`]) with an inline link that the span scan reads as code and the page reads as a
+/// link: a `]` directly followed by `(`, behind an even count of backslashes, that stands inside a
+/// span [`spans`] gives for the line and outside every span it gives for the link's own cell. A
+/// cell ends at a `|` with no backslash directly ahead of it. The page splits a table's row into
+/// its cells ahead of the code spans, so it pairs the backtick runs of each cell by themselves.
+/// `rows` holds the rows of `content` after the first scan; subsequent calls reuse the cached set.
 fn crossed(line: &str, at: usize, content: &str, rows: &mut Option<BTreeSet<usize>>) -> bool {
-    line.contains('`')
-        && spans(line).into_iter().any(|span| {
-            let code = &line[span];
-            unescaped(code, "|") && unescaped(code, "](")
+    if !(line.contains('`') && line.contains('|') && line.contains("](")) {
+        return false;
+    }
+    let within = |spans: &[Range<usize>], at: usize| {
+        let next = spans.partition_point(|span| span.end <= at);
+        spans.get(next).is_some_and(|span| span.start <= at)
+    };
+    let whole = spans(line);
+    let links: Vec<usize> = line
+        .match_indices("](")
+        .map(|(at, _)| at)
+        .filter(|&at| {
+            let ahead = line[..at].bytes().rev();
+            ahead.take_while(|&byte| byte == b'\\').count() % 2 == 0 && within(&whole, at)
         })
-        && rows
+        .collect();
+    if links.is_empty()
+        || !rows
             .get_or_insert_with(|| table_rows(content))
             .contains(&at)
+    {
+        return false;
+    }
+    let (mut from, mut link) = (0, 0);
+    for end in unescaped(line, "|").chain([line.len()]) {
+        let own = spans(&line[from..end]);
+        while let Some(&at) = links.get(link).filter(|&&at| at < end) {
+            if !within(&own, at - from) {
+                return true;
+            }
+            link += 1;
+        }
+        from = end + 1;
+    }
+    false
 }
 
 /// `escaped` writes each character of `target` from U+0000 to U+0020 as a percent escape of two
@@ -972,7 +1046,8 @@ fn suffixed(listed: &[Text], normal: &str, rest: &[&str], ats: Range<usize>) -> 
 /// sorted. `shared` holds the citations that name more than one production source, `unread` the
 /// one-based numbers of lines that name a source file outside plain text, hold a link whose
 /// destination [`rendered_source`] resolves otherwise than [`linked_source`], or are rows of a table
-/// with an inline link inside a code span that holds a cell separator ([`crossed`]), `unplaced` the
+/// with an inline link that stands inside a code span of the line and outside the code spans of its
+/// own cell ([`crossed`]), `unplaced` the
 /// refusal messages from [`production`], and `links` the local link paths that name no tracked file.
 /// Each list is sorted.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -1172,7 +1247,8 @@ fn built(
 /// normalized path into `links`. `reading` passes each entry of `held` to [`named_sources`]. A line
 /// with a link whose destination [`rendered_source`] resolves otherwise than [`linked_source`]
 /// gives no citation and no link, and its one-based number goes to `unread`. So does a row of a
-/// table on which one code span holds a cell separator and an inline link ([`crossed`]).
+/// table with an inline link inside a code span of the line and outside the code spans of its own
+/// cell ([`crossed`]).
 /// A fence run enables fence handling; `<!--` or an inset fence run disables it. On a visible line
 /// containing `<`, fence handling requires [`tagged`] to accept the text left after removing code
 /// spans. `source_citations` checks both the written and decoded forms of fenced lines. Every other
@@ -1351,7 +1427,7 @@ fn reading<'a>(
                 None => !(stripped.contains("]:") || unopened(line)),
             }
         {
-            // A row of a table with an inline link inside a code span that crosses a cell is unread.
+            // A row of a table with an inline link that the span scan alone reads as code is unread.
             if crossed(line, at, content, &mut rows) {
                 unread.insert(at + 1);
                 continue;
