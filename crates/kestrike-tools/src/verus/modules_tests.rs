@@ -1,13 +1,14 @@
 use std::collections::BTreeSet;
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, Read, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, symlink};
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
 use sha1::Sha1;
 
-use super::{Sources, check_items, module_files};
+use super::{Sources, check_items, module_files, shown};
 use crate::genmc::refusal::{Code, Error};
 use crate::json::{self, Object, Value};
 use crate::paths::resolve;
@@ -81,7 +82,7 @@ fn relative(name: &str) -> &Path {
     path
 }
 
-fn place(path: &Path, spec: &Value) {
+fn place(top: &Path, path: &Path, spec: &Value) {
     let parent = path.parent().expect("a placed file has a parent");
     DirBuilder::new()
         .recursive(true)
@@ -89,7 +90,8 @@ fn place(path: &Path, spec: &Value) {
         .create(parent)
         .expect("the parents are made");
     if let Value::Object(link) = spec {
-        symlink(utf8(at(link, "link")), path).expect("the link is made");
+        let target = utf8(at(link, "link")).replace("{top}", &top.display().to_string());
+        symlink(target, path).expect("the link is made");
         return;
     }
     let mut file = OpenOptions::new()
@@ -137,7 +139,10 @@ fn sources(top: &Path, row: &Object) -> Sources {
         .map(|path| {
             let text = source_text(&path).unwrap_or_else(|error| panic!("{error}"));
             let code = code_text(&text, &path).unwrap_or_else(|error| panic!("{error}"));
-            (resolve(&path).expect("a source resolves"), code)
+            (
+                resolve(&path).expect("a source resolves").into_os_string(),
+                code,
+            )
         })
         .collect()
 }
@@ -147,41 +152,56 @@ enum Seen {
     Map(Vec<(String, String)>),
     Passed,
     Refused(String),
+    /// A recorded refusal whose words hold a lone surrogate, written with its backslash escape.
+    Surrogate(String),
     Raised(String),
 }
 
 const UNRESOLVED: &str = " does not resolve: ";
 
-/// Where `cut` holds, `stated` keeps a refusal's text through the first [`UNRESOLVED`], since the
-/// interpreter supplies the rest of the script's words.
-fn stated(seen: Seen, cut: bool) -> Seen {
+/// Where `differs` is `Some("r")`, `stated` keeps a refusal's text through the first [`UNRESOLVED`],
+/// since the interpreter supplies the rest of the script's words. Where it is `Some("s")`, `stated`
+/// turns `Seen::Surrogate(words)` into `Seen::Refused(words)`, the escape the Rust reason writes.
+fn stated(seen: Seen, differs: Option<&str>) -> Seen {
     match seen {
-        Seen::Refused(words) if cut => Seen::Refused(match words.find(UNRESOLVED) {
-            Some(at) => words[..at + UNRESOLVED.len()].to_owned(),
-            None => words,
-        }),
+        Seen::Refused(words) if differs == Some("r") => {
+            Seen::Refused(match words.find(UNRESOLVED) {
+                Some(at) => words[..at + UNRESOLVED.len()].to_owned(),
+                None => words,
+            })
+        }
+        Seen::Surrogate(words) if differs == Some("s") => Seen::Refused(words),
         other => other,
     }
 }
 
 fn recorded(observation: &Value) -> Seen {
     let observation = members(observation);
-    if let Some(map) = observation.get("map") {
-        let pairs = members(map).iter();
-        return Seen::Map(
-            pairs
+    let keys: Vec<&str> = observation
+        .iter()
+        .map(|(key, _)| key.to_str().expect("a key is UTF-8"))
+        .collect();
+    match (keys.as_slice(), observation.get("refused")) {
+        (["map"], _) => Seen::Map(
+            members(at(observation, "map"))
+                .iter()
                 .map(|(name, file)| (name.to_string(), utf8(file).to_owned()))
                 .collect(),
-        );
+        ),
+        (["passed"], _) if *at(observation, "passed") == Value::Bool(true) => Seen::Passed,
+        (["refused", "code"], Some(Value::String(words)))
+            if *at(observation, "code") == Value::Integer(2_u64.into()) =>
+        {
+            match words.to_str() {
+                Some(words) => Seen::Refused(words.to_owned()),
+                None => Seen::Surrogate(words.to_string()),
+            }
+        }
+        (["raised", "words"], _) if matches!(at(observation, "words"), Value::String(_)) => {
+            Seen::Raised(utf8(at(observation, "raised")).to_owned())
+        }
+        _ => panic!("an observation of no recorded shape: {observation:?}"),
     }
-    if observation.get("passed").is_some() {
-        return Seen::Passed;
-    }
-    if let Some(Value::String(words)) = observation.get("refused") {
-        assert_eq!(*at(observation, "code"), Value::Integer(2_u64.into()));
-        return Seen::Refused(words.to_string());
-    }
-    Seen::Raised(utf8(at(observation, "raised")).to_owned())
 }
 
 /// `seen` reads a tool failure by its reason, [`Error::Runtime`] as `RuntimeError`, and every other
@@ -197,28 +217,44 @@ fn seen<T>(result: Result<T, Error>, value: impl FnOnce(T) -> Seen) -> Seen {
     }
 }
 
-/// `mismatch` places the row's files under a fresh top, calls `module_files` and `check_items` once
-/// each on the sources [`sources`] reads there, and returns the row's name with each observation that
-/// differs from the recorded one, or `None` where both agree.
-fn mismatch(row: &Object) -> Option<String> {
-    let scratch = Scratch::new("verus-modules");
+/// `placed` builds the row's files under a fresh top inside `parent` and reads the sources there.
+/// It then overwrites each file whose spec is a text, so a function that reads an overwritten file in
+/// place of its entry of the sources gives another result.
+fn placed(row: &Object, parent: &Path) -> (Scratch, PathBuf, Sources) {
+    let scratch = Scratch::under(parent, "verus-modules");
     let top = scratch.0.join("top");
-    for (name, spec) in members(at(row, "files")).iter() {
+    let files = members(at(row, "files"));
+    for (name, spec) in files.iter() {
         let name = name.to_str().expect("a file name is UTF-8");
-        place(&top.join(relative(name)), spec);
+        place(&top, &top.join(relative(name)), spec);
     }
-    let (shown_top, shown_parent) = (top.display().to_string(), scratch.0.display().to_string());
+    let sources = sources(&top, row);
+    for (name, spec) in files.iter() {
+        if let Value::String(_) = spec {
+            let name = name.to_str().expect("a file name is UTF-8");
+            fs::write(top.join(relative(name)), "pub mod other;\nfn other() {}\n")
+                .expect("the file is written again");
+        }
+    }
+    (scratch, top, sources)
+}
+
+/// `observed` returns what `module_files` and `check_items` give on the row under `parent`, each path
+/// written as the functions write one, with `{top}` for the row's top and `{parent}` for the
+/// directory that holds it.
+fn observed(row: &Object, parent: &Path) -> [(&'static str, Seen); 2] {
+    let (scratch, top, sources) = placed(row, parent);
+    let (shown_top, shown_parent) = (shown(&top).to_string(), shown(&scratch.0).to_string());
     // The top's path starts with the parent's, so `{top}` replaces first.
-    let placed = |text: String| {
+    let placeholders = |text: String| {
         text.replace(&shown_top, "{top}")
             .replace(&shown_parent, "{parent}")
     };
-    let sources = sources(&top, row);
     let mapped = seen(module_files(&top, &sources), |modules| {
         Seen::Map(
             modules
                 .iter()
-                .map(|(name, file)| (name.clone(), placed(file.display().to_string())))
+                .map(|(name, file)| (name.clone(), shown(file).to_string()))
                 .collect(),
         )
     });
@@ -226,15 +262,36 @@ fn mismatch(row: &Object) -> Option<String> {
         check_items(&top, members(at(row, "tests")), &sources),
         |()| Seen::Passed,
     );
-    let cut = row.get("differs").map(utf8) == Some("r");
-    let mut found = Vec::new();
-    for (function, ours) in [("module_files", mapped), ("check_items", checked)] {
-        let ours = match ours {
-            Seen::Refused(words) => Seen::Refused(placed(words)),
+    [("module_files", mapped), ("check_items", checked)].map(|(function, seen)| {
+        let seen = match seen {
+            Seen::Refused(words) => Seen::Refused(placeholders(words)),
+            Seen::Map(pairs) => Seen::Map(
+                pairs
+                    .into_iter()
+                    .map(|(name, file)| (name, placeholders(file)))
+                    .collect(),
+            ),
             other => other,
         };
-        let ours = stated(ours, cut);
-        let script = stated(recorded(at(row, function)), cut);
+        (function, seen)
+    })
+}
+
+/// `mismatch` returns the row's name with each observation of [`observed`] that differs from the
+/// recorded one, or `None` where both agree.
+fn mismatch(row: &Object) -> Option<String> {
+    mismatch_under(row, &std::env::temp_dir().canonicalize().expect("resolves"))
+}
+
+fn mismatch_under(row: &Object, parent: &Path) -> Option<String> {
+    let differs = row.get("differs").map(utf8);
+    let mut found = Vec::new();
+    for (function, ours) in observed(row, parent) {
+        let ours = stated(ours, differs);
+        let script = match differs {
+            Some("u") => rust_side(function),
+            _ => stated(recorded(at(row, function)), differs),
+        };
         if ours != script {
             found.push(format!(
                 "{function}: {ours:?} where the script gives {script:?}"
@@ -244,8 +301,92 @@ fn mismatch(row: &Object) -> Option<String> {
     (!found.is_empty()).then(|| format!("{}: {}", utf8(at(row, "name")), found.join("; ")))
 }
 
-/// `RULES` pairs each rule's case name with its row names. A case named for a self-test case holds
-/// the rows of that case's assertions.
+/// `rust_side` returns what the functions give on the row of the stated difference `u`, where the
+/// crate's lexer reads the raw string's prefix behind U+0870 as part of an identifier.
+fn rust_side(function: &str) -> Seen {
+    let outside = "{top}/verification/verus/src/arithmetic.rs";
+    match function {
+        "module_files" => Seen::Map(vec![
+            ("arithmetic".to_owned(), outside.to_owned()),
+            (
+                "proof".to_owned(),
+                "{top}/verification/verus/src/proof.rs".to_owned(),
+            ),
+        ]),
+        _ => Seen::Refused(format!(
+            "arithmetic::extent_counts names {outside}, outside the scanned sources"
+        )),
+    }
+}
+
+#[test]
+fn the_raw_prefix_behind_a_later_letter_differs_as_stated() {
+    let row = row("map-later-letter-ahead-of-a-raw-prefix");
+    assert_eq!(mismatch(row), None);
+    for function in ["module_files", "check_items"] {
+        assert_ne!(
+            recorded(at(row, function)),
+            rust_side(function),
+            "{function}"
+        );
+    }
+}
+
+#[test]
+fn the_stated_rows_give_the_module_s_own_words() {
+    let parent = std::env::temp_dir().canonicalize().expect("resolves");
+    let unresolved = |words: &str| {
+        let words = format!("module arithmetic names a path that does not resolve: {words}");
+        [
+            ("module_files", Seen::Refused(words.clone())),
+            ("check_items", Seen::Refused(words)),
+        ]
+    };
+    assert_eq!(
+        observed(row("map-looping-path"), &parent),
+        unresolved("symlink loop from {top}/verification/verus/src/looped")
+    );
+    assert_eq!(
+        observed(row("map-change-08"), &parent),
+        unresolved("embedded null byte")
+    );
+    let (_scratch, top, sources) = placed(row("map-looping-root"), &parent);
+    let Err(Error::Runtime(words)) = module_files(&top, &sources) else {
+        panic!("a looping root is an error of the class Runtime");
+    };
+    assert_eq!(
+        words,
+        format!(
+            "symlink loop from {}",
+            top.join("verification/verus/src/lib.rs").display()
+        )
+    );
+}
+
+#[test]
+fn a_path_outside_utf8_is_written_as_the_functions_write_it() {
+    let scratch = Scratch::new("verus-modules-spelling");
+    let parent = scratch.0.join(std::ffi::OsStr::from_bytes(b"p\xff"));
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&parent)
+        .expect("the parent is made");
+    for name in ["map-missing-root", "names-base-package-passes"] {
+        assert_eq!(mismatch_under(row(name), &parent), None, "{name}");
+    }
+}
+
+#[test]
+fn a_row_altered_in_one_observation_fails() {
+    let mut altered = row("names-missing-module").clone();
+    assert_eq!(mismatch(&altered), None);
+    let mut passed = Object::new();
+    passed.insert("passed", Value::Bool(true));
+    altered.insert("check_items", Value::Object(passed));
+    assert!(mismatch(&altered).is_some());
+}
+
+/// `RULES` pairs each rule's case name with its row names.
 const RULES: &[(&str, &[&str])] = &[
     (
         "a_credited_name_needs_its_module_a_scanned_file_and_a_function",
@@ -296,7 +437,7 @@ const RULES: &[(&str, &[&str])] = &[
     ),
     (
         "a_missing_package_root_is_refused_by_name",
-        &["map-missing-root"],
+        &["map-missing-root", "map-missing-root-with-empty-tests"],
     ),
     (
         "a_looping_root_is_an_error_of_its_own_class",
@@ -334,6 +475,10 @@ const RULES: &[(&str, &[&str])] = &[
             "map-inner-attributes-whose-strings-hold-cfg-and-path",
             "map-inner-attribute-between-an-outer-one-and-its-module",
             "map-words-that-only-hold-path-and-cfg",
+            "map-root-ends-with-an-admitted-inner-attribute",
+            "map-root-of-inner-attributes-alone",
+            "map-apostrophe-in-a-string-of-an-outer-attribute",
+            "map-inner-cfg-attr-naming-no-path",
         ],
     ),
     (
@@ -351,6 +496,7 @@ const RULES: &[(&str, &[&str])] = &[
             "map-word-path-in-a-module-attribute",
             "map-path-attribute-with-a-trailing-word",
             "map-path-attribute-with-a-leading-word",
+            "map-path-attribute-with-a-second-string",
         ],
     ),
     (
@@ -370,12 +516,17 @@ const RULES: &[(&str, &[&str])] = &[
             "map-module-as-mod-rs",
             "map-module-with-both-files",
             "map-two-spellings-of-one-file",
-            "map-candidate-outside-the-package-undeclared",
+            "names-module-file-outside-the-sources",
             "map-candidate-outside-the-package-and-the-top",
             "names-module-with-neither-file",
             "names-base-package-passes",
             "map-path-through-a-regular-file",
             "map-path-with-a-long-component",
+            "map-second-default-candidate-does-not-resolve",
+            "map-candidate-resolves-under-a-double-slash-root",
+            "map-nul-behind-a-self-link-that-a-later-step-cancels",
+            "map-nul-behind-a-self-link-that-stays",
+            "map-nul-ahead-of-a-self-link",
         ],
     ),
     (
@@ -404,7 +555,6 @@ const RULES: &[(&str, &[&str])] = &[
         &[
             "names-module-file-outside-the-sources",
             "names-module-with-neither-file",
-            "map-candidate-outside-the-package-undeclared",
             "map-candidate-outside-the-package-and-the-top",
         ],
     ),
@@ -448,6 +598,9 @@ const RULES: &[(&str, &[&str])] = &[
             "names-superscript-two-ahead-of-fn",
             "map-combining-mark-in-a-module-name",
             "map-superscript-two-in-a-module-name",
+            "names-name-starting-outside-ascii",
+            "names-name-starting-with-a-letter-of-unicode-14",
+            "map-later-letter-ahead-of-a-raw-prefix",
         ],
     ),
     (
@@ -464,6 +617,7 @@ const RULES: &[(&str, &[&str])] = &[
             "map-separator-ahead-of-an-item",
             "map-stray-item-behind-a-separator-line",
             "names-file-separator-ahead-of-the-bracket",
+            "map-white-space-before-the-semicolon",
         ],
     ),
 ];
@@ -588,9 +742,10 @@ fn a_stated_difference_cuts_the_interpreter_s_words_alone() {
     let ours = "module a names a path that does not resolve: the path holds a NUL";
     let script = "module a names a path that does not resolve: embedded null byte";
     let other = "module b names a path that does not resolve: embedded null byte";
-    assert_eq!(stated(refused(ours), true), stated(refused(script), true));
-    assert_ne!(stated(refused(ours), true), stated(refused(other), true));
-    assert_ne!(stated(refused(ours), false), stated(refused(script), false));
+    let r = Some("r");
+    assert_eq!(stated(refused(ours), r), stated(refused(script), r));
+    assert_ne!(stated(refused(ours), r), stated(refused(other), r));
+    assert_ne!(stated(refused(ours), None), stated(refused(script), None));
 }
 
 #[test]
@@ -608,16 +763,19 @@ fn the_document_names_its_recording_and_each_stated_difference() {
         .iter()
         .map(|(letter, _)| letter.to_str().expect("UTF-8"))
         .collect();
-    assert_eq!(letters, ["r", "t"]);
+    assert_eq!(letters, ["r", "t", "u", "s"]);
     let marked: Vec<(&str, &str)> = rows()
         .filter_map(|row| Some((utf8(at(row, "name")), utf8(row.get("differs")?))))
         .collect();
     assert_eq!(
         marked,
         [
-            ("map-change-08", "r"),
+            ("names-surrogate-in-the-module", "s"),
+            ("names-surrogate-in-the-function", "s"),
             ("map-looping-root", "t"),
-            ("map-looping-path", "r")
+            ("map-looping-path", "r"),
+            ("map-second-default-candidate-does-not-resolve", "r"),
+            ("map-later-letter-ahead-of-a-raw-prefix", "u"),
         ]
     );
 }
