@@ -89,9 +89,9 @@ line that names the option more than once, in any spelling rustc takes (`-C code
 `--C=codegen-units`, `--codegen codegen-units` or `codegen_units`), counts as none at one unit. A spelling
 counts where it opens an argument, behind a space: `-C`, `--C` or `--codegen` with the value behind one space
 or one equals sign, or the short form with the value joined to it. The option's text inside a path, behind
-another character than a space, is not counted. The arguments start behind the line's ` --crate-name kestrike `,
-which Cargo puts first, so the program's path ahead of it is not read for the option, and a line that holds
-that text twice counts as none at one unit. The check reads
+another character than a space, is not counted. The arguments start behind the line's
+` --crate-name kestrike `, which Cargo puts first, so the program's path ahead of it is not read for the
+option, and a line that holds that text twice counts as none at one unit. The check reads
 the options the printed line shows; an option from an argument file or a compiler wrapper stands outside that
 line. A build that Cargo reports fresh prints no such line, and the block ends there. `units` also ends the block
 where the output holds no `Executable` line or more than one, and where that line's path holds a quote, a
@@ -668,8 +668,8 @@ below that bound. It copies both files into
 either digest is not the value the pair file names. Behind that check and under the same lock it compares the
 count file `$kind/measure-<T>-<H>.units` with one line, the digest the check verified for the measure copy and
 `codegen-units=1`: it ends, with both copies removed and then a message, where the count file's bytes are not
-that line, so a message that cannot be written leaves no copy. A pair beside a count file that a failed rename left from another build ends there, and a pair
-that stands with no count file ends ahead of the copy. On a pass it prints that line, last. It takes `trees`
+that line, so a message that cannot be written leaves no copy. A pair beside a count file that a failed
+rename left from another build ends there, and a pair that stands with no count file ends ahead of the copy. On a pass it prints that line, last. It takes `trees`
 as two object ids, each of 40 or 64 lowercase hexadecimal digits, joined by `-`, and ends with a message,
 ahead of any name it makes from the value, where `trees` has another form. It takes `into` as
 given: a relative value names a directory under the block's working directory, and the block puts `./` ahead
@@ -731,8 +731,8 @@ says nothing of a run's staged files, which a later run or a caller may remove.
   commit, made and taken back between the two reads is not seen and may be in the measure executable or the
   binder. A later build's reads list no ignored file but `.cargo/config` at the checkout's root, and the
   first block lists ignored files at the start tree's first read alone, so what an earlier build left in a
-  later tree's target directory enters by Cargo's own freshness check alone. A block therefore rests on its caller, who runs it in a clone or
-  worktree made for that run that no other process writes. A later build made in a fresh private checkout of
+  later tree's target directory enters by Cargo's own freshness check alone. A block therefore rests on its
+  caller, who runs it in a clone or worktree made for that run that no other process writes. A later build made in a fresh private checkout of
   the captured commit closes this limit; the blocks make none.
 - The functions `warmed`, `install_run` and `install_tick` reach the start checkout as the file
   `cell/warmed.patch`, a diff against the start commit's `storage/volume/warm_cycle_tests.rs`: 59 added lines. The test build's

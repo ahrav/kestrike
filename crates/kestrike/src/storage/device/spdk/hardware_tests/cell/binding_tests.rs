@@ -3962,6 +3962,54 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
             assert_eq!(ran(&repo, restore, &[]).0, Some(0), "{row}");
         }
     }
+
+    let configured = [
+        strict,
+        "export GIT_NO_REPLACE_OBJECTS=1\nroot=\"$(pwd -P)\" head=\"$(git rev-parse HEAD)\"\n",
+        function(later, "configured"),
+    ]
+    .concat();
+    let committed = "rm -f .cargo/config.toml\ngit checkout -q -- .cargo/config.toml\n";
+    let linked = "cp .cargo/config.toml ../kept.toml\nln -sf ../kept.toml .cargo/config.toml\n";
+    let entry = " reads\n.cargo/config\n";
+    let other = " reads\n.cargo/config.toml, not the blob of ";
+    for (row, setup, restore, told) in [
+        ("the committed file", "", "", None),
+        (
+            "a directory at .cargo/config",
+            "mkdir .cargo/config\n",
+            "rmdir .cargo/config\n",
+            Some(entry),
+        ),
+        (
+            "a link to the committed bytes at .cargo/config.toml",
+            linked,
+            committed,
+            Some(other),
+        ),
+        (
+            "no .cargo/config.toml",
+            "rm .cargo/config.toml\n",
+            committed,
+            Some(other),
+        ),
+        (
+            "a line added to .cargo/config.toml",
+            "echo more >> .cargo/config.toml\n",
+            committed,
+            Some(other),
+        ),
+    ] {
+        let (code, output) = ran(&repo, &[&configured, setup, "configured\n"].concat(), &[]);
+        let wanted = match told {
+            Some(_) => Some(1),
+            None => Some(0),
+        };
+        assert_eq!(code, wanted, "{row}: {output}");
+        let named = told.is_none_or(|told| output.contains("clean: ") && output.contains(told));
+        assert!(named, "{row}: {output}");
+        assert_eq!(ran(&repo, restore, &[]).0, Some(0), "{row}");
+    }
 }
 
 #[test]
