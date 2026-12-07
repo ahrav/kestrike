@@ -376,9 +376,37 @@ fn an_overlay_keeps_its_base_order_replaces_a_name_in_place_and_appends_a_new_on
         .map(|(name, value)| (name.to_str().unwrap().into(), text(value).into()))
         .collect();
     let over: Vec<(&str, &str)> = over.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
-    let made = overlay(&settings(base), &over);
+    let base = settings(base);
+    let position = |name: &str| base.entries().iter().position(|(key, _)| key == name);
+    let replaced: Vec<_> = over
+        .iter()
+        .filter_map(|(name, text)| position(name).map(|at| (at, *name, *text)))
+        .collect();
+    let appended: Vec<_> = over
+        .iter()
+        .filter(|(name, _)| position(name).is_none())
+        .collect();
+    assert!(!replaced.is_empty() && !appended.is_empty(), "{over:?}");
+    let made = overlay(&base, &over);
     assert_eq!(made, settings(rows[0].get("value").unwrap()));
     assert_eq!(made.entries().len(), 3);
+    for (at, name, text) in replaced {
+        assert_ne!(base.entries()[at].1, text, "{name}");
+        assert_eq!(made.entries()[at], (name.into(), text.into()));
+    }
+    let (name, text) = appended[0];
+    assert_eq!(
+        made.entries()[base.entries().len()],
+        ((*name).into(), (*text).into())
+    );
+    let ahead = overlay(
+        &overlay(&Settings::default(), &[("CAP", "1"), ("ROLES", "2")]),
+        &[("CAP", "3")],
+    );
+    assert_eq!(
+        ahead.entries(),
+        [("CAP".into(), "3".into()), ("ROLES".into(), "2".into())]
+    );
 }
 
 #[test]
