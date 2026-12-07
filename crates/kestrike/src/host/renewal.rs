@@ -271,18 +271,7 @@ impl<'c> Renewal<'c> {
 
 #[cfg(test)]
 pub(crate) fn read_naming<P: Platform, D: Disk>(volume: &mut Volume<'_, '_, P, D>) {
-    let session = volume.tenure();
-    let (shard, target, active) = (session.shard(), session.target(), session.active());
-    let record = ShardRecord {
-        shard,
-        generation: target.generation,
-        owner: target.owner,
-        attempts: target.attempts,
-        active,
-        ..crate::storage::store_tests::record()
-    };
-    let record = crate::storage::store_tests::instance_reach(record);
-    let store = crate::storage::store_tests::planted(&record);
+    let store = crate::storage::store_tests::naming_store(volume.tenure());
     let mut client = crate::storage::store_tests::client(&store);
     Renewal::new(&mut client)
         .read(volume, 0)
