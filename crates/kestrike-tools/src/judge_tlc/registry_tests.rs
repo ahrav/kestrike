@@ -976,27 +976,28 @@ fn refusal(sentence: String) -> Object {
     found
 }
 
-/// The mode-0 target separates the refusal of the link at `tla` from a permission error of the target.
+/// The mode-0 folder above the link's target separates the refusal of the link at `tla` from a
+/// permission error of the target.
 #[test]
 fn a_link_at_tla_is_refused_before_its_target_is_read() {
     let scratch = Scratch::new("judge-tlc");
     build(
         &scratch.0,
         &[
-            json::parse(r#"{"path": "real/check.py", "text": "c\n"}"#).expect("an entry"),
-            json::parse(r#"{"path": "top/tla", "link": "../real"}"#).expect("an entry"),
-            json::parse(r#"{"path": "real", "mode": 0}"#).expect("an entry"),
+            json::parse(r#"{"path": "outer/real/check.py", "text": "c\n"}"#).expect("an entry"),
+            json::parse(r#"{"path": "top/tla", "link": "../outer/real"}"#).expect("an entry"),
+            json::parse(r#"{"path": "outer", "mode": 0}"#).expect("an entry"),
         ],
     );
     let linked = outcome(model_digests(&scratch.0.join("top")).map(|_| Value::Null));
-    fs::set_permissions(scratch.0.join("real"), Permissions::from_mode(0o700))
+    fs::set_permissions(scratch.0.join("outer"), Permissions::from_mode(0o700))
         .expect("the mode is cleared");
     assert_eq!(
         linked,
         refusal("a committed model is unreadable: tla is a symbolic link".to_owned())
     );
     fs::remove_file(scratch.0.join("top/tla")).expect("the link leaves");
-    fs::rename(scratch.0.join("real"), scratch.0.join("top/tla")).expect("the folder moves");
+    fs::rename(scratch.0.join("outer/real"), scratch.0.join("top/tla")).expect("the folder moves");
     let named = model_digests(&scratch.0.join("top")).expect("the folder reads");
     assert_eq!(
         named
