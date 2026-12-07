@@ -664,7 +664,7 @@ fn the_entry_holds_every_composed_row() {
 
 /// `CENSUS` gives the count of rows of each stated difference; `-` counts the rows with none.
 const CENSUS: [(&str, usize); 8] = [
-    ("-", 152),
+    ("-", 153),
     ("o", 8),
     ("p", 5),
     ("t", 5),

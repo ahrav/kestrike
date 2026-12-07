@@ -344,13 +344,18 @@ impl Evidence {
         )
     }
 
-    /// `exists` returns `false` for an absent entry and `Err(linked_out(name))` for
-    /// [`Found::Outside`], whatever the target.
+    /// `exists` returns `false` for an absent entry, the error of a failed lookup, and `true` for a
+    /// regular file, a directory and a special entry. For [`Found::Outside`] it returns
+    /// `Err(linked_out(name))` where the target is a regular file and `true` otherwise, so the refusal
+    /// of a FIFO, a socket or a device outside stays with its read.
     fn exists(&self, name: &str) -> Result<bool, Error> {
+        let path = self.path(name);
         self.read(name, |found| match found {
             Found::Absent => Ok(false),
             Found::Unknown(error) => Err(Error::Os(again(error))),
-            Found::Outside => Err(linked_out(name)),
+            Found::Outside if fs::metadata(&path).is_ok_and(|target| target.is_file()) => {
+                Err(linked_out(name))
+            }
             _ => Ok(true),
         })
     }
