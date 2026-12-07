@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check session, detector, route, tenure, prefix, coverage, capture, preserve, suffix, saturation, key-operation, fill, watchdog, burst, join, binder, creation, standbys and loss types, reachability, safety, controls and Rust replay.
+"""Check session, detector, route, tenure, prefix, coverage, capture, preserve, suffix, saturation, key-operation, fill, watchdog, burst, join, binder, creation, binding-end, standbys and loss types, reachability, safety, controls and Rust replay.
 
 Session cases import `session.qnt`; detector, route, tenure, prefix, coverage, capture, preserve, suffix, saturation, key-operation, fill, watchdog, burst, binder and standbys cases import
 their model, apply their mutations and may restrict the scheduler to a legal
@@ -12,7 +12,7 @@ route replay
 regenerate their committed traces, require them to equal the fixtures and
 replay them against the Rust cores; the key-operation replay does the same
 against `Storage` and the history oracle, the binder replay against two
-binder processes, the creation, standbys and loss replays against `Reconciler`, the tenure replay against the
+binder processes, the creation, binding-end, standbys and loss replays against `Reconciler`, the tenure replay against the
 fencer's sequences and `ServingAuthority`, and the detect
 witness replay against the detector and arbiter cores; Connect replay uses
 Sessions. Detector
@@ -225,6 +225,11 @@ if _spec is None or _spec.loader is None:
     raise RuntimeError("cannot load creation_check.py")
 creation_checks = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(creation_checks)
+_spec = importlib.util.spec_from_file_location("endbind_checks", Path(__file__).resolve().parent / "endbind_check.py")
+if _spec is None or _spec.loader is None:
+    raise RuntimeError("cannot load endbind_check.py")
+endbind_checks = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(endbind_checks)
 
 _spec = importlib.util.spec_from_file_location("standbys_checks", Path(__file__).resolve().parent / "standbys_check.py")
 if _spec is None or _spec.loader is None:
@@ -321,6 +326,11 @@ if _spec is None or _spec.loader is None:
     raise RuntimeError("cannot load creation_fixtures.py")
 creation_fixtures = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(creation_fixtures)
+_spec = importlib.util.spec_from_file_location("endbind_fixtures", Path(__file__).resolve().parent / "endbind_fixtures.py")
+if _spec is None or _spec.loader is None:
+    raise RuntimeError("cannot load endbind_fixtures.py")
+endbind_fixtures = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(endbind_fixtures)
 
 _spec = importlib.util.spec_from_file_location("standbys_fixtures", Path(__file__).resolve().parent / "standbys_fixtures.py")
 if _spec is None or _spec.loader is None:
@@ -499,6 +509,7 @@ def cases():
     yield from allowance_checks.cases(Case)
     yield from report_checks.cases(Case)
     yield from creation_checks.cases(Case)
+    yield from endbind_checks.cases(Case)
     yield from standbys_checks.cases(Case)
     for name, projection in standbys_checks.PROJECTIONS.items():
         yield from projection_cases("standbys", name, projection)
@@ -626,6 +637,8 @@ def replay_traces(case):
         return binder_checks.FIXTURES, "binder", binder_checks.fixtures()
     if family is creation_checks:
         return creation_fixtures.FIXTURES, "creation", creation_fixtures.fixtures()
+    if family is endbind_checks:
+        return endbind_fixtures.FIXTURES, "endbind", endbind_fixtures.fixtures()
     if family is standbys_checks:
         return standbys_fixtures.FIXTURES, "standbys", standbys_fixtures.fixtures()
     if family is loss_checks:
@@ -906,7 +919,7 @@ def constants(case):
 
 
 def family_checks(case):
-    """Return the module that declares the case's family: `binder_checks` for binder, `tenure_checks` for tenure, `prefix_checks` for prefix, `coverage_checks` for coverage, `capture_checks` for capture, `preserve_checks` for preserve, `suffix_checks` for suffix, `saturation_checks` for saturation, `keyops_checks` for keyops, `fill_checks` for fill, `watchdog_checks` for watchdog, `burst_checks` for burst, `creation_checks` for creation, `standbys_checks` for standbys, `loss_checks` for loss, `join_checks` for join, `detect_route_checks` for
+    """Return the module that declares the case's family: `binder_checks` for binder, `tenure_checks` for tenure, `prefix_checks` for prefix, `coverage_checks` for coverage, `capture_checks` for capture, `preserve_checks` for preserve, `suffix_checks` for suffix, `saturation_checks` for saturation, `keyops_checks` for keyops, `fill_checks` for fill, `watchdog_checks` for watchdog, `burst_checks` for burst, `creation_checks` for creation, `endbind_checks` for endbind, `standbys_checks` for standbys, `loss_checks` for loss, `join_checks` for join, `detect_route_checks` for
     detect and route, and None for session; any other family raises ValueError."""
     if case.family == "tenure":
         return tenure_checks
@@ -976,6 +989,8 @@ def family_checks(case):
         return report_checks
     if case.family == "creation":
         return creation_checks
+    if case.family == "endbind":
+        return endbind_checks
     if case.family == "standbys":
         return standbys_checks
     if case.family == "parked":

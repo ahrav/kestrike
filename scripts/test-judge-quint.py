@@ -45,6 +45,7 @@ EXPECTED = json.loads((ROOT / "verification/quint/expected.json").read_text())
 CHECK = judge_quint.runner()
 CASES = {case.name: case for case in CHECK.cases()}
 CREATION_FIXTURES = CHECK.creation_fixtures
+ENDBIND_FIXTURES = CHECK.endbind_fixtures
 STANDBYS_FIXTURES = CHECK.standbys_fixtures
 LOSS_FIXTURES = CHECK.loss_fixtures
 TENURE_FIXTURES = CHECK.tenure_fixtures
@@ -57,6 +58,7 @@ CORE_REPLAYS = {
     "route-replay": "failover::detect_route_replay_tests::generated_route_traces_replay",
     "detect-witness-replay": "failover::detect_route_replay_tests::witness::generated_detect_witness_traces_replay",
     "creation-replay": "failover::reconcile_tests::creation_replay::generated_creation_traces_replay",
+    "endbind-replay": "failover::reconcile_tests::endbind_replay::generated_endbind_traces_replay",
     "standbys-replay": "failover::reconcile_tests::standbys_replay::generated_standbys_traces_replay",
     "loss-replay": "failover::reconcile_tests::loss_replay::generated_loss_traces_replay",
     "tenure-replay": "failover::tenure_replay_tests::generated_tenure_traces_replay",
@@ -228,6 +230,9 @@ class JudgeQuint(unittest.TestCase):
         seeded = [CREATION_FIXTURES.STEPS] * len(CREATION_FIXTURES.SEEDS)
         self.assertEqual(sorted(CHECK.replay_steps(CASES["creation-replay"])),
                          sorted([*map(len, CREATION_FIXTURES.RECIPES.values()), *seeded]))
+        seeded = [ENDBIND_FIXTURES.STEPS for seeds in ENDBIND_FIXTURES.SEEDS.values() for _ in seeds]
+        directed = [len(recipe) for _, recipe in ENDBIND_FIXTURES.RECIPES.values()]
+        self.assertEqual(sorted(CHECK.replay_steps(CASES["endbind-replay"])), sorted([*directed, *seeded]))
         seeded = [steps for _, seeds, steps in STANDBYS_FIXTURES.SEEDED.values() for _ in seeds]
         directed = [len(recipe) for recipe, _ in STANDBYS_FIXTURES.directed().values()]
         self.assertEqual(sorted(CHECK.replay_steps(CASES["standbys-replay"])), sorted([*directed, *seeded]))
@@ -243,6 +248,7 @@ class JudgeQuint(unittest.TestCase):
 
     def test_new_replay_inputs_refuse_a_drifted_declaration(self):
         for name, module, trace in (("creation-replay", CREATION_FIXTURES, "racing_attaches"),
+                                    ("endbind-replay", ENDBIND_FIXTURES, "racing_ends"),
                                     ("standbys-replay", STANDBYS_FIXTURES, "run_enrollOne"),
                                     ("loss-replay", LOSS_FIXTURES, "run_retirement"),
                                     ("tenure-replay", TENURE_FIXTURES, "takeover_reaches_fb"),
@@ -411,6 +417,16 @@ class JudgeQuint(unittest.TestCase):
                                   (('model_sha256', '0' * 64), ('recipe', recipe[::-1]), ('steps', len(recipe) - 1)))
         self.assert_fixtures_bind(directory, 'creation', declared, 'step_2185',
                                   (('model_sha256', '0' * 64), ('seed', '0x2186'), ('steps', 0)))
+
+    def test_endbind_fixtures_bind_model_roots_recipes_seeds_and_lengths(self):
+        declared = ENDBIND_FIXTURES.fixtures()
+        recipe = declared['racing_ends'][1]['recipe']
+        directory = ROOT / ENDBIND_FIXTURES.FIXTURES
+        self.assert_fixtures_bind(directory, 'endbind', declared, 'racing_ends',
+                                  (('model_sha256', '0' * 64), ('root', 'ended'), ('recipe', recipe[::-1]),
+                                   ('steps', len(recipe) - 1)))
+        self.assert_fixtures_bind(directory, 'endbind', declared, 'step_stuck_3155',
+                                  (('model_sha256', '0' * 64), ('root', 'free'), ('seed', '0x3156'), ('steps', 0)))
 
     def test_standbys_fixtures_bind_model_instances_recipes_seeds_and_lengths(self):
         declared = STANDBYS_FIXTURES.fixtures()

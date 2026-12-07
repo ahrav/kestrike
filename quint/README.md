@@ -6914,7 +6914,8 @@ zone loop's reclaim calls the last two and reaches the first through
 that binds its instance. For an entry that binds none it binds the instance
 the zone loop's directory lists for the host in the write that ends the
 entry (END-BINDS in `failover/reconcile.rs`); the model holds no instance
-and no step for that write. The model takes the end in
+and no step for that write, which the binding end model below holds. The
+model takes the end in
 two steps. `endRead(s, h)` decides the end of a live attach whose host the
 shard record names neither owner nor standby at `E > 0`. The decision reads
 no census, as `Reconciler::end_attach` of #264 reads none, so a census entry
@@ -7903,8 +7904,10 @@ traces do not reach or that the driver's fixed inputs make vacuous:
 - `end_attach_bound`'s branch that binds an instance to an entry that binds
   none and ends it in one write, which the zone loop's end takes for such an
   entry where `end_attach` refuses it, and `end_binds`, which admits it: the
-  driver calls `end_attach` and passes no unbound entry, so no model step and
-  no trace holds that write. Its tests are
+  driver calls `end_attach` and passes no unbound entry, so no step of this
+  model and no trace of its replay holds that write. The binding end model
+  below holds it, and its replay runs it against `end_attach_bound`. Its
+  tests beside that replay are
   `reconcile_tests::end_attach_bound_binds_a_free_instance_to_an_unbound_entry_and_ends_it`
   and
   `reconcile_tests::end_binds_admits_an_unbound_attach_for_a_free_instance_and_refuses_where_end_ready_refuses`,
@@ -7947,6 +7950,308 @@ A wider sample: 432 traces, each of the 27 prefix roots of
 above (a reservation or release whose shard read precedes a flip and whose
 volume read follows it, 11; a designation whose census read follows a flip
 and a fresh acquisition, 3).
+
+## Binding end model
+
+[endbind.qnt](endbind.qnt) models the end of a live attach, the detach judge
+and the gone mark over one volume record whose entries bind instances:
+`Reconciler::end_attach_bound` and `end_attach`, `detachable` and
+`release_attach` in `crates/kestrike/src/failover/reconcile.rs`, and the
+instance clause of the volume record's successor rule,
+`VolumeRecord::succeeds` in `failover/records.rs`, one store request per
+step. It restates END-BINDS as that module's documentation states it: every
+entry an end leaves ended names the instance its detach witness and its gone
+mark are judged against. The standby census model above holds the end of an
+entry that binds its instance as one step from the end mark through the
+gone mark, among census, designation and takeover steps, and its state has
+no instance; this model holds the entry between the end mark and the gone
+mark, and claims nothing of the census or of a shard record that moves.
+
+The record is a list of entries, each a host, a kind (`attach`, `detach`,
+`ended` or `gone`) and the instance it binds, 0 for none; an entry's number
+is its place. A host's live attach is its latest entry where that entry is
+an attach. The shard record is fixed: host 1 owns the shard at `E = 1` and
+no host stands by. Two processes each run one operation at a time; `begin`
+starts one and `request` performs its next store request:
+
+- `end(h, lookup)` reads the shard record and the volume record, writes the
+  volume record at the version it read and reads the shard record again.
+  `lookup` is the instance the caller's directory lists for `h`, 0 for no
+  row. At its volume read it refuses a host whose latest entry is neither
+  an attach nor ended (`nolive`), the owner's live attach (`named`), a live
+  attach that binds none with no row for its host (`norow`), and one whose
+  listed instance an attach or ended entry binds (`taken`); a gone entry's
+  instance is free. Over an ended entry it goes to the shard reread with no
+  write (`found`). Otherwise its one write ends the entry: as it stands
+  where it binds an instance, and bound to `lookup` where it binds none.
+- `gone(h)` reads the volume record for the detach witness, which an ended
+  entry takes only where it names an instance no other attach binds
+  (`nowitness` otherwise), reads the record again, and writes the gone mark
+  at the version of that read. The second read returns over the witnessed
+  entry gone (`found`) and refuses where the entry no longer takes a detach
+  or names another instance than the witness (`moved`).
+
+A write commits only at the version its operation read. `unknown` ends an
+operation at its write with no reply: the write commits, is lost, or is
+held, and `deliver` delivers the one held write later. `bind(e, kind,
+inst)` is any other writer: it proposes the instance `inst` for entry `e` in
+a write that keeps the entry's kind or moves it forward to `kind`, and the
+write commits where the successor rule's instance clause admits it: the
+instance stays, or the entry binds none and is its host's live attach.
+
+The constant `ROOT` chooses the record a search starts on:
+
+| Root | Record | Steps |
+|---|---|---|
+| `stuck` | The owner's attach binds instance 1, host 2's binds instance 2 and host 3's binds none. | 9 |
+| `free` | Host 2's gone entry binds instance 2 behind its later attach, which binds none, as host 3's does. | 8 |
+| `stored` | A record no end leaves: host 2's ended entry binds none, and host 3 holds an attach that binds none behind its own detach and a later attach that binds none. | 8 |
+| `ended` | `stuck` once host 2's entry ended as it stood. | 9 |
+
+`safety` is the conjunction of nine invariants. Seven read the entries
+before the last step (`was`) beside the entries after it, every one but
+`EndBinds` and `GoneNamesItsInstance`, which read the root's entries:
+
+| Invariant | Guarantee |
+|---|---|
+| `EndBinds` | Every ended entry that the root did not hold ended names an instance (END-BINDS). |
+| `BindsInTheEndingWrite` | A write of an end changes an entry's instance only as it moves the entry from attach to ended. |
+| `EndBindsAFreeInstance` | The instance a write of an end gives an entry is bound by no other attach or ended entry of the record it lands on. |
+| `NoRowRefuses` | The volume read of an end of a live attach that binds none, with no row, ends the operation there with the record as it was. |
+| `TakenRefuses` | The same where an attach or ended entry binds the listed instance. |
+| `EndedTakesNone` | An ended or gone entry keeps the instance it holds, none included. |
+| `NoLiveAttachTakesNone` | An attach that is not its host's live attach keeps the instance it holds. |
+| `BoundTakesNoSecond` | An entry that binds an instance keeps it. |
+| `GoneNamesItsInstance` | Every gone entry that the root did not hold gone names an instance. |
+
+`EndBinds` and `GoneNamesItsInstance` leave out the entries a root holds
+ended or gone: the `stored` root's ended entry that binds none stands for a
+record written before the rule, and the model claims of it only what its
+readers do. An end over it returns with no write, the detach judge gives no
+witness, no gone mark lands, and no writer gives it an instance.
+
+[endbind_check.py](endbind_check.py) checks `safety` in each root
+(`endbind-<root>-safety`), searching every history of the root's steps, and
+states the family's other cases. Thirty reach cases each find a trace to a
+witness, checked as the inverted invariant `not(<witness>)`, under the root
+that reaches it: each result of an end and of a gone mark, each unknown
+outcome, a delivery that commits and one that refuses, a first instance that
+another writer's proposal gives a live attach as it stays an attach and in
+the write that ends it, a second instance and a lost instance refused, an
+end bound to the instance a gone entry binds, an instance refused on the
+stored ended entry and on the hidden attach, and the hidden attach left as
+it was while the live one ends. Four directed runs are checked with `BOUND`
+set to the recipe's length, each with its reachability case:
+`endbind-run-binding-end`, the change's own history, in which the end of
+host 3's entry refuses with no row and over the instance host 2's live
+attach binds, host 2's entry ends as it stands, the end refuses over the
+instance that ended entry binds and then binds instance 3 in the write that
+ends the entry, a second end finds it ended and the gone mark lands;
+`endbind-run-racing-ends`; `endbind-run-gone-instance-is-free`; and
+`endbind-run-stored-record`.
+
+Mutants of the model, one a case, each a violation of the invariant it names
+at its recipe's last step:
+
+| Case | Mutation | Invariant |
+|---|---|---|
+| `endbind-mutant-end-drops-the-binding` | The binding end's write ends the entry and leaves the instance out. | `EndBinds` |
+| `endbind-mutant-end-without-a-row-ends-unbound` | An end with no row goes on to its write, which ends the entry as it stands. | `EndBinds` |
+| `endbind-mutant-binding-ahead-of-the-end` | The binding end's write binds the entry and leaves it an attach. | `BindsInTheEndingWrite` |
+| `endbind-mutant-end-binds-a-taken-instance-twice` | The end no longer asks whether an attach or ended entry binds the listed instance, and its write lands. | `EndBindsAFreeInstance` |
+| `endbind-mutant-held-end-lands-on-a-moved-record` | A delivered write ignores its version condition, after another writer bound the instance. | `EndBindsAFreeInstance` |
+| `endbind-mutant-end-without-a-row` | The mutation of the second case, at the volume read. | `NoRowRefuses` |
+| `endbind-mutant-end-binds-a-taken-instance` | The mutation of the fourth case, at the volume read. | `TakenRefuses` |
+| `endbind-mutant-rule-binds-an-ended-entry` | The successor rule asks for the host's latest entry and not for an attach. | `EndedTakesNone` |
+| `endbind-mutant-rule-binds-a-hidden-attach` | The successor rule asks for an attach and not for the host's latest entry. | `NoLiveAttachTakesNone` |
+| `endbind-mutant-rule-binds-a-second-instance` | The successor rule no longer asks that the entry binds none. | `BoundTakesNoSecond` |
+| `endbind-mutant-witness-without-an-instance` | The detach judge gives a witness for an ended entry that names none. | `GoneNamesItsInstance` |
+
+`endbind-mutant-end-counts-a-gone-instance`, an end that counts a gone
+entry's instance as taken, refuses more and breaks no invariant: it must
+complete the search of the `free` root with `BoundToAGoneEntrysInstance`
+unreached, the outcome that `endbind-free-reach-BoundToAGoneEntrysInstance`
+refuses.
+
+On a 16-core aarch64 host (61 GiB) with Quint 0.33.0, Apalache 0.62.1,
+Temurin 21.0.12.1 and Node.js v24.22.3 built for aarch64, at eight workers,
+one case at a time with nothing else running:
+
+| Case | Distinct states | Depth | Seconds |
+|---|---|---|---|
+| `endbind-stuck-safety` | 3,989,019 | 10 | 93 |
+| `endbind-free-safety` | 11,689,785 | 9 | 251 |
+| `endbind-stored-safety` | 1,992,174 | 9 | 78 |
+| `endbind-ended-safety` | 3,140,485 | 10 | 74 |
+| `endbind-mutant-end-counts-a-gone-instance` | 10,360,201 | 9 | 209 |
+
+Every other case took under 22 seconds, and the 55 cases that check the
+model took 993 case-seconds. The `free` and `stored` roots hold two entries
+that take an instance, so each of their steps has more successors: at nine
+steps the `free` search had passed 12.5 million distinct states with 7
+million on its queue when it was stopped, and both roots search eight.
+
+Abstractions and what the model leaves out:
+
+- The directory, the survey and the tick. `lookup` is any instance or none,
+  so the invariants hold for every directory a caller could read. Which
+  instance the zone loop passes, its second read of the host's row
+  (`ZoneLoop::binding`, `Wait(Moved)`) and the two rules that read rests on,
+  ONE-IDENTITY (`Directory::succeeds`) and TICK-ORDER (`ZoneLoop::actuate`),
+  lie in `failover/zone_loop` and its tests. A directory file changed on
+  disk that the loop has yet to read is outside the model.
+- The shard record. It names host 1 owner at `E = 1` in every state. A
+  designation or takeover that races an end is the standby census model's,
+  and the end's refusals for `E = 0`, another active volume and another
+  entry number have no model step.
+- Recorded pairs. No entry holds one, so the end's foreign-key clause, the
+  ended-to-gone move under a pair and DETACH-AFTER-DROP are outside the
+  model; the tenure model's reclaim schedule and
+  `records::tests::attachment_entries_move_forward_and_leave_only_when_gone`
+  hold them.
+- Other writers. `bind` stands for any writer at the successor rule's
+  instance clause alone. The rule asks no uniqueness of instances, so a
+  proposal can bind an instance another entry binds;
+  `Reconciler::record_standby` refuses such a successor itself
+  (`bindings_hold`), and its own binding of unbound peers has no model step.
+  `bind` proposes no kind the entry cannot move to, appends no entry and
+  drops none.
+- The detach, the listings and their settle time are one read, and the
+  model has no step for a host's later attach after its gone mark.
+- A stored ended entry that names no instance closes its host's attach
+  (`Closed::OwnEntry`) and is bound through the owner's own lookup; neither
+  is in the model.
+
+These are finite checks at the stated roots and bounds; they establish
+nothing about the Rust code, about progress (that a stuck entry ends) or
+about histories past the bounds. The replay below ties the model to the
+code on the committed traces.
+
+### Replay against the reconciler
+
+`crates/kestrike/src/failover/endbind_replay_tests.rs` replays committed
+traces of [endbind.qnt](endbind.qnt) against `Reconciler::end_attach_bound`,
+`end_attach`, `detachable` and `release_attach` over the simulated store,
+through the shared driver of `failover::reconcile_tests::replay_driver`, as
+the creation replay does: each production operation runs on its own thread
+over a proxy store that parks every request until the trace's step answers
+it. The evidence is sampled: it covers the schedules of the committed traces
+alone.
+
+[endbind_fixtures.py](endbind_fixtures.py) declares the 27 traces committed
+under `crates/kestrike/src/failover/endbind_replay_fixtures`: the recipes
+of the four directed runs, seven recipes of its own, which reach the unknown
+outcomes of the end's write, a held end refused at its delivery after
+another writer bound the entry, other writers' proposals, two racing gone
+marks, a gone mark whose entry comes to share its instance, the gone mark's
+write refused, lost and held, and an end that refuses over an ended entry's
+instance and binds it once that entry is gone, and four seeded runs of 24
+steps of the model's `step` in each root. Each trace records the model's
+digest, its root and its recipe or seed, and generation refuses a trace
+whose states equal another trace's. The `endbind-replay` case regenerates
+every trace with Quint, requires it equal to the committed fixture and
+replays it, and `the_fixture_list_names_every_committed_trace` holds the
+fixture directory to the list the replay names.
+
+Abstraction map. Model host 1 is the owner, host 2 the spare host and host 3
+the host after it, each bound to the tests' instance of that host; model
+instance `i` is the tests' instance of model host `i` and 0 is no instance.
+The volume is the shard's active volume, and the shard record names the
+owner at `E = 1` and no standby. A trace starts on the owner's activated
+volume record with its root's entries. After every step the replay compares,
+read from the stored record, each entry's host, kind and instance in number
+order and the record's version, its commit count, and requires the shard
+record at the version the trace began on. The replay compares no other
+variable: the held write and the fields of a process but the instance of
+its detach witness stay unseen, and the requests and results below stand
+for them. It reads `was` for one mark alone and compares nothing through
+it: a step after which an entry binds an instance where `was` holds it
+with none is marked as giving a first instance, and
+`committed_endbind_traces_replay_and_reach_every_step_choice` pins that
+mark among the outcomes the traces reach.
+
+Action map. Every choice of the model's `step` runs.
+
+| Model action | Production |
+|---|---|
+| `begin` of `end` | `Reconciler::end_attach_bound` with the instance of the step's `lookup`, or `end_attach` where the lookup is 0, for the number of the host's latest entry, which the driver reads from the stored record at this step, standing for the caller's survey |
+| `begin` of `gone` | `Reconciler::detachable` and, under its witness, `release_attach` with two clean listings one time unit apart |
+| `request` | the pending request: a read, or a write under the store's pass arm |
+| `unknown` | the pending write under `Timeout { commit: true }`, `Timeout { commit: false }` or `Hold` |
+| `deliver` | `Shared::release`, whose outcome must equal the step's result |
+| `bind` | the driver's own read of the volume record and `Client::replace` of it with the entry's kind and instance changed, which `VolumeRecord::succeeds` admits or refuses with `StoreError::Successor` |
+
+Atomicity. One production store request falls on each model step, and each
+request must be a read or a write of the record its step names. A `bind`
+step is the driver's read and write back to back.
+
+Results. `Ok` from an end stands for `ended` and `found`, where its witness
+names the step's host and entry and no role; `Conflict` stands for `nolive`,
+`named`, `norow` and `taken`, which the code does not tell apart. A gone
+mark's `nowitness` is the `Conflict` of `detachable` and its `moved` that of
+`release_attach`; its `gone` and `found` are `Ok` under a witness whose
+instance must be the one the model's process holds. The replay test pins the
+results the committed traces reach: every result of the model, the four
+refusals of an end among them, an end's write that gives an entry its first
+instance and one that ends an entry as it stands, and a proposal admitted as
+the entry stays an attach and in the write that ends it and refused for each
+kind it proposes.
+
+What the link credits to the model alone. The directory row never reaches
+the replay: the driver passes the trace's `lookup`, so the zone loop's read
+of the row, its second read and its `Binding` alarm are no property of the
+code through this link. The shard record is the same in every trace, so the
+end's shard reads show only their order, and the `named` bit of its witness
+is `false` throughout. `BindsInTheEndingWrite` and `EndBindsAFreeInstance`
+are compared through the stored record after each write, and a write the
+store loses is compared nowhere. The driver's two listings are clean and
+one time unit apart, so `release_attach`'s listing and settle rules are
+outside the link. `bind` drives the successor rule through one client; a
+writer that reaches the store past `Client::replace` is outside it.
+
+The committed traces hold no schedule on which the code and the model
+differ, and the replay of 27 traces found none. The model admits one history
+no production writer makes: a `bind` that gives a live attach an instance an
+ended entry binds, after which the ended entry takes no detach witness
+(`gone_mark_meets_a_shared_instance`). The successor rule admits that write
+in the code as well; `Reconciler::record_standby` builds no such successor.
+
+Controls. A driver that passes an end its host's own instance where the
+step lists no row fails at that end's volume read with `the operation
+continues, modeled conflict`; one that asks for the entry after the host's
+latest fails where the model's end goes on, with `the operation ended
+conflict`; a gone mark under a witness the driver made, with no
+`detachable` call, fails one read early, where the operation writes; a
+dropped `bind` fails at its state through the record comparison; a held
+write that is lost fails at its `deliver`; a refused write that is
+acknowledged fails where the model ends the operation on its condition; an
+end held to a witness of another entry fails at the first end that returns;
+and a shard record bumped at a `begin` step fails there. A fixture altered
+in one compared field fails at its state through the check that reads it:
+an entry's instance, kind and host, the record's version, an event's result
+at an ending and at a continuing step, its key, its lookup, its host, its
+operation and its process, the instance of a process's witness, a
+proposal's verdict in each direction, its entry, its kind and its instance,
+a delivery's result and the recorded action. A stale model digest, a missing
+state and a root the model does not have are refused before any state
+replays.
+
+Mutants of the production code, one at a time, with this module's three
+tests as the only tests (the runs are not committed). Each fails the
+committed replay at a named step:
+
+| Mutant | Failing step |
+|---|---|
+| `ended_bound` leaves the instance out of the successor | the step's END-BINDS assertion ends the operation: `binding_end: read at 17: the operation issued no request` |
+| the same with the assertion taken out | `binding_end: write at 18`, the stored entry ended with instance 0 where the model's names instance 3 |
+| `end_binds` without its clause on a bound instance | `binding_end: read at 6: the operation continues, modeled conflict` |
+| `end_ready` without its instance clause, the assertion taken out | `binding_end: read at 3: the operation continues, modeled conflict` |
+| `events_follow` without its test of the host's live attach | `stored_record: bind at 1: proposal admitted, modeled refused` |
+
+Code the committed traces do not reach, where a mutant would pass: the
+end's refusals for `E = 0`, another active volume and another entry number;
+its foreign-key clause; the `named` bit of its witness; `detach_ready`'s
+clause on a recorded pair; and `release_attach`'s listing and settle rules.
 
 ## Parked table model
 

@@ -75,7 +75,7 @@ Pull requests and pushes to `main` run, in dependency order:
    those of the test modules `crates/kestrike/src/net/mod.rs` declares
    above its `unit_test!` and those of `client` and `owner`, which define
    their own; and `failover_unit`, which holds the tests of `failover` but
-   those of the seven test modules that define their own `unit_test!`, the
+   those of the eight test modules that define their own `unit_test!`, the
    Quint replays and the two modules of the `isa-aarch64` lane's tests,
    which those lanes run in the library's target by name.
    `crates/kestrike/src/lib.rs` states how, and the
@@ -725,8 +725,8 @@ when the step's test selection or the nightly pin changes.
   `quint/route.qnt`, `quint/tenure.qnt`, `quint/prefix.qnt`,
   `quint/coverage.qnt`, `quint/capture.qnt`, `quint/preserve.qnt`,
   `quint/suffix.qnt`, `quint/saturation.qnt`, `quint/keyops.qnt`,
-  `quint/binder.qnt`, `quint/creation.qnt`, `quint/standbys.qnt`,
-  `quint/loss.qnt` and the composed projections of
+  `quint/binder.qnt`, `quint/creation.qnt`, `quint/endbind.qnt`,
+  `quint/standbys.qnt`, `quint/loss.qnt` and the composed projections of
   `quint/joins.qnt` with the tools that `verification/quint/expected.json`
   pins; `quint/check.py` and
   `scripts/judge-quint.py` state the cases and the credit rule. Its self-tests
@@ -816,6 +816,11 @@ when the step's test selection or the nightly pin changes.
   64 case-seconds one case at a time at eight workers on an 8-vCPU
   Graviton4 (Neoverse V2) host under Quint 0.33.0 and Apalache 0.62.1 with
   that host's aarch64 builds of Node.js v24.22.3 and Temurin 21.0.12.1,
+  the 55 binding-end cases that check the model, which took 993
+  case-seconds one case at a time at eight workers on a 16-core aarch64 host
+  under Quint 0.33.0 and Apalache 0.62.1 with that host's aarch64 builds of
+  Node.js v24.22.3 and Temurin 21.0.12.1, `endbind-free-safety` 251 seconds
+  of them for 11,689,785 distinct states,
   the `creation-replay` and
   `detect-witness-replay` cases, whose tests took 21 and 18 seconds on 16
   cores of a 96-vCPU Graviton4 (Neoverse V2) host under Quint 0.33.0 and

@@ -2654,6 +2654,7 @@ class SelectTests(unittest.TestCase):
     FAILOVER_LIBRARY = {
         "creation_replay_tests.rs": "failover::reconcile_tests::creation_replay::",
         "detect_route_replay_tests.rs": "failover::detect_route_replay_tests::",
+        "endbind_replay_tests.rs": "failover::reconcile_tests::endbind_replay::",
         "loss_replay_tests.rs": "failover::reconcile_tests::loss_replay::",
         "planned/request_tests.rs": "failover::planned::request::tests::",
         "report/sha256_tests.rs": "failover::report::sha256_tests::",

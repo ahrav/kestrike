@@ -1,0 +1,13 @@
+{
+  "id": "contract-change-3077",
+  "kind": "contract-change",
+  "pull_request": 3077,
+  "changed": "A new model under quint/, quint/endbind.qnt, with its cases in quint/endbind_check.py and verification/quint/expected.json, its traces in quint/endbind_fixtures.py and crates/kestrike/src/failover/endbind_replay_fixtures, and their replay in crates/kestrike/src/failover/endbind_replay_tests.rs. No model held the end of an attach entry that binds no instance: quint/standbys.qnt guards such an entry out of its end, takes the end mark through the gone mark as one step and has no instance in its state, so END-BINDS of crates/kestrike/src/failover/reconcile.rs, every entry an end leaves ended names the instance its detach witness and its gone mark are judged against, was stated in no model. The new model holds one volume record whose entries bind instances, under two processes that run the end (Reconciler::end_attach_bound and end_attach) with any instance or none as the directory's row for the host, the detach judge and the gone mark (Reconciler::detachable and release_attach), unknown write outcomes, one held write, and any other writer's proposal of an instance, which commits where the instance clause of VolumeRecord::events_follow admits it. It adds the obligation records binding-end-model and binding-end-trace-correspondence and changes no invariant of an existing record, no rule text and no item that a row of verification/models/links.json cites; the standbys model, its cases and its traces stand as they were.",
+  "property_action": {
+    "action": "added",
+    "place": "model",
+    "model": "quint/endbind.qnt",
+    "reference": "EndBinds",
+    "reason": "EndBinds states END-BINDS over the model's record: every ended entry that the root did not hold ended names an instance. The cases endbind-stuck-safety, endbind-free-safety, endbind-stored-safety and endbind-ended-safety check it, within safety, in every history of each root's steps, and the mutants endbind-mutant-end-drops-the-binding and endbind-mutant-end-without-a-row-ends-unbound each break it. Beside it safety holds BindsInTheEndingWrite, EndBindsAFreeInstance, NoRowRefuses, TakenRefuses, EndedTakesNone, NoLiveAttachTakesNone, BoundTakesNoSecond and GoneNamesItsInstance, each with a mutant that breaks it. failover::reconcile_tests::endbind_replay replays 27 committed traces against the reconciler and the successor rule and reaches the binding end and each refusal of an end."
+  }
+}
