@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-use super::super::{crate_directory, filed, kept};
+use super::super::{Holders, crate_directory, filed, kept};
 use super::*;
 use crate::fixtures::tests::script;
 use crate::hit_gate::Form;
@@ -598,6 +598,67 @@ fn barred(path: &str, query: &str) -> String {
     .to_string()
 }
 
+/// On drop, including during panic unwinding, `Modes` attempts mode 700 on every recorded
+/// directory and ignores permission-setting errors.
+struct Modes(Vec<PathBuf>);
+
+impl Drop for Modes {
+    fn drop(&mut self) {
+        for folder in self.0.iter().rev() {
+            let _ = fs::set_permissions(folder, fs::Permissions::from_mode(0o700));
+        }
+    }
+}
+
+/// `sealed` applies the requested modes and runs `ask`. On return or unwind, cleanup attempts
+/// mode 700 on each recorded directory in reverse order and ignores errors.
+fn sealed<T>(planted: &Planted, folders: &[(&str, u32)], ask: impl FnOnce() -> T) -> T {
+    let mut set = Modes(Vec::new());
+    for (folder, bits) in folders {
+        let folder = planted.root.join(folder);
+        set.0.push(folder.clone());
+        fs::set_permissions(folder, fs::Permissions::from_mode(*bits)).expect("the mode is set");
+    }
+    ask()
+}
+
+fn forbidden(error: io::Error) -> bool {
+    error.kind() == io::ErrorKind::PermissionDenied
+}
+
+fn unlisted(planted: &Planted, folder: &str) -> bool {
+    fs::read_dir(planted.root.join(folder)).is_err_and(forbidden)
+}
+
+fn unsearched(planted: &Planted, path: &str) -> bool {
+    fs::metadata(planted.root.join(path)).is_err_and(forbidden)
+}
+
+/// Like the walk, `unkinded` queries `DirEntry::file_type` on the entry that the listing of its
+/// directory returns. A file system that reports each entry's type in the listing answers that
+/// query whatever the directory's mode.
+fn unkinded(planted: &Planted, path: &str) -> bool {
+    let path = planted.root.join(path);
+    let listing = path.parent().and_then(|parent| fs::read_dir(parent).ok());
+    let mut entries = listing.into_iter().flatten().flatten();
+    entries
+        .find(|entry| entry.path() == path)
+        .is_some_and(|entry| entry.file_type().is_err_and(forbidden))
+}
+
+#[test]
+fn sealed_sets_each_mode_to_700_again_behind_a_panic_of_its_callback() {
+    let planted = checkout(&with(&CRATE, &[ALONE]), &[]);
+    let folders = [("p", 0o300), ("p/src", 0o000)];
+    let ask = || sealed(&planted, &folders, || panic!("the callback panics"));
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(ask));
+    assert!(caught.is_err());
+    for (folder, _) in folders {
+        let status = fs::metadata(planted.root.join(folder)).expect("the directory has a status");
+        assert_eq!(status.permissions().mode() & 0o777, 0o700, "{folder}");
+    }
+}
+
 /// If mode 000 on `vault` makes the metadata lookup for `p/src/linked` return `PermissionDenied`,
 /// the scan refuses the link for its denied status whether Git tracks the link or not. With
 /// `vault` at mode 700 the scan refuses the link as a link to a directory, and without the link
@@ -607,18 +668,13 @@ fn barred(path: &str, query: &str) -> String {
 fn a_link_whose_status_is_denied_refuses_the_lookup_beside_the_same_link_once_its_status_is_read() {
     assert_eq!(asked(&checkout(&with(&CRATE, &[ALONE]), &[])), Ok(Some(7)));
     let planted = checkout(&with(&CRATE, &[ALONE]), &[("p/src/linked", "vault/held")]);
-    let vault = planted.root.join("vault");
-    fs::create_dir_all(vault.join("held")).expect("the link's target is made");
-    let mode = |mode| {
-        fs::set_permissions(&vault, fs::Permissions::from_mode(mode)).expect("the mode is set");
-    };
-    mode(0o000);
-    let status = fs::metadata(planted.root.join("p/src/linked"));
-    let denied = status.is_err_and(|error| error.kind() == io::ErrorKind::PermissionDenied);
-    let untracked = asked(&planted);
-    git(&planted.root, &["add", "--", "p/src/linked"]);
-    let tracked = asked(&planted);
-    mode(0o700);
+    fs::create_dir_all(planted.root.join("vault/held")).expect("the link's target is made");
+    let (denied, untracked, tracked) = sealed(&planted, &[("vault", 0o000)], || {
+        let denied = unsearched(&planted, "p/src/linked");
+        let untracked = asked(&planted);
+        git(&planted.root, &["add", "--", "p/src/linked"]);
+        (denied, untracked, asked(&planted))
+    });
     if denied {
         let refused = Err(barred("p/src/linked", "status"));
         assert_eq!((untracked, tracked), (refused.clone(), refused));
@@ -631,14 +687,13 @@ fn a_link_whose_status_is_denied_refuses_the_lookup_beside_the_same_link_once_it
     assert_eq!(asked(&planted), Err(entered("p/src/linked")));
 }
 
-/// `p/src/again` points to a readable directory; the link named by `sealed` points into `vault`.
-/// The test varies their creation order. The scan refuses `again` ahead of `linked`. When `aaa`
-/// sorts first, the test expects a status refusal if metadata returns `PermissionDenied` and a
+/// The scan refuses `again` ahead of `linked` regardless of creation order. When `aaa` sorts
+/// first, the test expects a status refusal if metadata returns `PermissionDenied` and a
 /// directory-link refusal otherwise.
 #[test]
 fn of_a_readable_linked_directory_and_a_link_whose_status_is_denied_the_scan_refuses_the_first_by_name()
  {
-    for (sealed, first) in [
+    for (shut, first) in [
         ("linked", "linked"),
         ("linked", "again"),
         ("aaa", "aaa"),
@@ -649,7 +704,7 @@ fn of_a_readable_linked_directory_and_a_link_whose_status_is_denied_the_scan_ref
         fs::create_dir_all(vault.join("held")).expect("the denied target is made");
         fs::create_dir_all(planted.root.join("q/held")).expect("the readable target is made");
         let mut links = [
-            (sealed, vault.join("held")),
+            (shut, vault.join("held")),
             ("again", planted.root.join("q/held")),
         ];
         if first == "again" {
@@ -658,22 +713,18 @@ fn of_a_readable_linked_directory_and_a_link_whose_status_is_denied_the_scan_ref
         for (name, target) in links {
             symlink(target, planted.root.join("p/src").join(name)).expect("the link is made");
         }
-        let mode = |mode| {
-            fs::set_permissions(&vault, fs::Permissions::from_mode(mode)).expect("the mode is set");
-        };
-        mode(0o000);
-        let status = fs::metadata(planted.root.join("p/src").join(sealed));
-        let denied = status.is_err_and(|error| error.kind() == io::ErrorKind::PermissionDenied);
-        let found = asked(&planted);
-        mode(0o700);
-        let expected = if sealed == "aaa" && denied {
+        let (denied, found) = sealed(&planted, &[("vault", 0o000)], || {
+            let denied = unsearched(&planted, &format!("p/src/{shut}"));
+            (denied, asked(&planted))
+        });
+        let expected = if shut == "aaa" && denied {
             barred("p/src/aaa", "status")
-        } else if sealed == "aaa" {
+        } else if shut == "aaa" {
             entered("p/src/aaa")
         } else {
             entered("p/src/again")
         };
-        assert_eq!(found, Err(expected), "{sealed} {first}");
+        assert_eq!(found, Err(expected), "{shut} {first}");
     }
 }
 
@@ -687,36 +738,16 @@ const SUB: Edit = (
     ),
 );
 
-/// `sealed` sets the mode of each directory of `folders` below the root, runs `ask` and sets
-/// each mode to 700 again.
-fn sealed<T>(planted: &Planted, folders: &[(&str, u32)], ask: impl FnOnce() -> T) -> T {
-    let mode = |folder: &str, mode: u32| {
-        fs::set_permissions(planted.root.join(folder), fs::Permissions::from_mode(mode))
-            .expect("the mode is set");
-    };
-    for (folder, bits) in folders {
-        mode(folder, *bits);
-    }
-    let found = ask();
-    for (folder, _) in folders.iter().rev() {
-        mode(folder, 0o700);
-    }
-    found
-}
-
-fn unlisted(planted: &Planted, folder: &str) -> bool {
-    fs::read_dir(planted.root.join(folder))
-        .is_err_and(|error| error.kind() == io::ErrorKind::PermissionDenied)
-}
-
 /// Each arm sets a mode intended to deny listing. Mode 300 grants search permission on
 /// `p/src/sub`, on the crate's own directory or on `p/src`, mode 000 grants none, and mode 400
-/// on `p/src/sub` grants read permission only. The test checks whether the process can list
-/// the named directory, which is `p/src/sub/deep` in the mode-400 arm. With every directory
+/// on `p/src/sub` grants read permission only. With every directory
 /// listed, the second `B` of `sub/mod.rs` counts beside the 7 of `layout.rs` and `MIDDLE` has
-/// no value; the `B` of `sub/deep/mod.rs`, which no file declares, leaves 7. The test expects a
-/// `listing` refusal for the directory if `fs::read_dir` returns `PermissionDenied`, with every
-/// file of the tree tracked.
+/// no value; only declared modules contribute, so `MIDDLE` stays 7 with `B` in
+/// `sub/deep/mod.rs`. With the mode set, the test checks listing only if the kind check permits
+/// it. The test expects a `kind` refusal if the kind query returns `PermissionDenied`, which
+/// the mode-400 arm gives on a file system that reports no entry type for `p/src/sub/deep`, and
+/// otherwise a `listing` refusal if `fs::read_dir` returns `PermissionDenied`. Every file of
+/// the tree is tracked.
 #[test]
 fn a_directory_whose_listing_is_denied_refuses_the_lookup_beside_the_same_directory_listed() {
     let arms: [(&'static str, &str, u32, &str, Asked); 5] = [
@@ -747,11 +778,16 @@ fn a_directory_whose_listing_is_denied_refuses_the_lookup_beside_the_same_direct
     for (second, folder, mode, named, listed) in arms {
         let planted = checkout(&with(&CRATE, &[SUB, nine(second)]), &[]);
         assert_eq!(asked(&planted), listed, "{named} {mode:o}");
-        let (denied, found) = sealed(&planted, &[(folder, mode)], || {
-            (unlisted(&planted, named), asked(&planted))
+        let (query, found) = sealed(&planted, &[(folder, mode)], || {
+            let query = if unkinded(&planted, named) {
+                Some("kind")
+            } else {
+                unlisted(&planted, named).then_some("listing")
+            };
+            (query, asked(&planted))
         });
-        if denied {
-            let refused = Err(barred(named, "listing"));
+        if let Some(query) = query {
+            let refused = Err(barred(named, query));
             assert_eq!(found, refused, "{named} {mode:o}");
         } else {
             eprintln!(
@@ -784,9 +820,7 @@ fn a_directory_beside_a_link_whose_status_is_denied_refuses_the_lookup_in_either
             steps[step]();
         }
         let (denied, found) = sealed(&planted, &[("vault", 0o000)], || {
-            let status = fs::metadata(&link);
-            let denied = status.is_err_and(|error| error.kind() == io::ErrorKind::PermissionDenied);
-            (denied, asked(&planted))
+            (unsearched(&planted, "p/src/aaa"), asked(&planted))
         });
         if denied {
             assert_eq!(found, Err(barred("p/src/aaa", "status")), "{first}");
@@ -832,10 +866,8 @@ fn a_rust_name_whose_regular_file_test_is_denied_is_a_fault_ahead_of_a_denied_en
             fs::remove_file(planted.root.join("p/src/held.rs")).expect("the link is removed");
             assert_eq!(asked(&planted), Ok(None));
         }
-        let tested = planted.root.join(named);
         let (denied, found) = sealed(&planted, &[("p/src/aaa", 0o300), (second, mode)], || {
-            let status = fs::metadata(&tested);
-            let denied = status.is_err_and(|error| error.kind() == io::ErrorKind::PermissionDenied);
+            let denied = unsearched(&planted, named);
             let found = (denied && unlisted(&planted, "p/src/aaa")).then(|| faulting(&planted));
             (denied, found)
         });
@@ -921,6 +953,25 @@ fn the_scan_refuses_a_denied_entry_at_its_turn_among_the_crate_s_entries() {
     assert_eq!(sealed(&planted, &shut, || faulting(&planted)), fault);
 }
 
+type Plant<'p> = (&'p str, &'p str, i32);
+
+/// `planted_scan` files the entries of a walk of `p` as the scan does. The walk lists by `list`,
+/// and its query named in a plant fails for the plant's path with the plant's error code.
+fn planted_scan(planted: &Planted, list: Lister, plants: &[Plant]) -> Result<Holders, Refusal> {
+    let (root, shown) = (planted.root.join("p"), planted.path("p"));
+    let hit = |query: &str, path: &Path| {
+        let at = |(asked, target, _): &&Plant| *asked == query && path == planted.root.join(target);
+        match plants.iter().find(at) {
+            Some((_, _, code)) => Err(io::Error::from_raw_os_error(*code)),
+            None => Ok(()),
+        }
+    };
+    let listing = |folder: &Path| hit("listing", folder).and_then(|()| list(folder));
+    let kind = |entry: &fs::DirEntry| hit("kind", &entry.path()).and_then(|()| entry.file_type());
+    let status = |path: PathBuf| hit("status", &path).and_then(|()| fs::metadata(&path));
+    filed(walked(&root, listing, kind, status)?, &shown, READ_LIMIT)
+}
+
 /// For `EACCES` and `EPERM`, in either listing order, the refusal names the entry, the query
 /// and the error. With no denial planted both declarations of `B` stand in the table.
 #[test]
@@ -931,20 +982,6 @@ fn a_denial_planted_at_each_query_of_the_walk_is_the_scan_s_refusal_in_either_li
         ("p/src/note", "p/src/layout.rs"),
     ];
     let planted = checkout(&files, &links);
-    let (root, shown) = (planted.root.join("p"), planted.path("p"));
-    let scan = |list: Lister, planted_at: Option<(&str, &str, i32)>| {
-        let hit = |query: &str, path: &Path| match planted_at {
-            Some((asked, target, code)) if asked == query && path == planted.root.join(target) => {
-                Err(io::Error::from_raw_os_error(code))
-            }
-            _ => Ok(()),
-        };
-        let listing = |folder: &Path| hit("listing", folder).and_then(|()| list(folder));
-        let kind =
-            |entry: &fs::DirEntry| hit("kind", &entry.path()).and_then(|()| entry.file_type());
-        let status = |path: PathBuf| hit("status", &path).and_then(|()| fs::metadata(&path));
-        filed(walked(&root, listing, kind, status)?, &shown, READ_LIMIT)
-    };
     let holders = ["p/src/layout.rs", "p/src/sub/mod.rs"].map(|file| planted.path(file));
     let rows = [
         ("listing", "p"),
@@ -956,11 +993,11 @@ fn a_denial_planted_at_each_query_of_the_walk_is_the_scan_s_refusal_in_either_li
         ("status", "p/src/note"),
     ];
     for list in [sorted, reversed] {
-        let table = scan(list, None).expect("the crate is read");
+        let table = planted_scan(&planted, list, &[]).expect("the crate is read");
         assert_eq!(table.get(&Text::from("B")), Some(&holders.to_vec()));
         for (query, target) in rows {
             for code in [libc::EACCES, libc::EPERM] {
-                let refusal = scan(list, Some((query, target, code)))
+                let refusal = planted_scan(&planted, list, &[(query, target, code)])
                     .expect_err("the scan refuses the denied entry");
                 let sentence = denied(&planted.root.join(target), query, code);
                 assert_eq!(
@@ -970,6 +1007,64 @@ fn a_denial_planted_at_each_query_of_the_walk_is_the_scan_s_refusal_in_either_li
                 );
             }
         }
+    }
+}
+
+/// Reversing the listing order preserves refusal precedence, including when `plants` is empty.
+/// For the same path, a `kind` denial takes precedence over invalid UTF-8.
+#[test]
+fn of_planted_denials_and_sources_that_are_not_utf_8_the_scan_refuses_the_first_by_name() {
+    let files = with(&CRATE, &[SUB, nine("p/src/sub/mod.rs")]);
+    let links = [
+        ("p/src/note", "p/src/layout.rs"),
+        ("p/src/tail", "p/src/layout.rs"),
+    ];
+    let planted = checkout(&files, &links);
+    let refused = |list: Lister, plants: &[Plant]| {
+        let refusal = planted_scan(&planted, list, plants).expect_err("the scan is refused");
+        assert_eq!(refusal.kind(), Kind::Refused);
+        word(&planted.shown(refusal.sentence())).to_owned()
+    };
+    let lost = |path: &str, query: &str, code: i32| {
+        denied(&Path::new("<root>").join(path), query, code).to_string()
+    };
+    let (sub, note, tail) = ("p/src/sub", "p/src/note", "p/src/tail");
+    for list in [sorted, reversed] {
+        for (one, other) in [(libc::EACCES, libc::EPERM), (libc::EPERM, libc::EACCES)] {
+            let plants = [("listing", sub, one), ("status", note, other)];
+            assert_eq!(refused(list, &plants), lost(note, "status", other));
+            let plants = [("listing", sub, one), ("status", tail, other)];
+            assert_eq!(refused(list, &plants), lost(sub, "listing", one));
+            let plants = [
+                ("listing", sub, one),
+                ("status", note, one),
+                ("kind", "p/Cargo.toml", other),
+            ];
+            assert_eq!(refused(list, &plants), lost("p/Cargo.toml", "kind", other));
+        }
+    }
+    let undecoded = |name: &str| {
+        format!("Rust source <root>/p/src/{name}: the bytes are not UTF-8 from byte 3")
+    };
+    let listing = [("listing", sub, libc::EACCES)];
+    fs::write(planted.root.join("p/src/zeta.rs"), b"// \xff\n").expect("the file is written");
+    for list in [sorted, reversed] {
+        assert_eq!(refused(list, &[]), undecoded("zeta.rs"));
+        assert_eq!(refused(list, &listing), lost(sub, "listing", libc::EACCES));
+        let own = [("kind", "p/src/zeta.rs", libc::EPERM)];
+        assert_eq!(
+            refused(list, &own),
+            lost("p/src/zeta.rs", "kind", libc::EPERM)
+        );
+    }
+    fs::write(planted.root.join("p/src/ahead.rs"), b"// \xff\n").expect("the file is written");
+    for list in [sorted, reversed] {
+        assert_eq!(refused(list, &listing), undecoded("ahead.rs"));
+        let own = [("kind", "p/src/ahead.rs", libc::EACCES)];
+        assert_eq!(
+            refused(list, &own),
+            lost("p/src/ahead.rs", "kind", libc::EACCES)
+        );
     }
 }
 

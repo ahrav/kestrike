@@ -543,13 +543,14 @@ fn listed(folder: &Path) -> io::Result<Vec<fs::DirEntry>> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Entry {
+    /// An entry whose `listing`, `kind` or `status` query, the one named, failed with the held
+    /// error code, `EACCES` or `EPERM`. The variant stands first, so it sorts ahead of another
+    /// mark of the same entry.
+    Denied(&'static str, i32),
     /// A name that ends in `.rs` and whose status, links followed, is a regular file.
     Source,
     /// An entry whose own kind is a symbolic link and whose status, links followed, is a directory.
     Linked,
-    /// An entry whose `listing`, `kind` or `status` query, the one named, failed with the held
-    /// error code, `EACCES` or `EPERM`.
-    Denied(&'static str, i32),
 }
 
 fn denied(query: &'static str, error: &io::Error) -> Option<Entry> {
@@ -612,38 +613,39 @@ fn walked(
                 None => return Err(fault(error, &folder)),
             },
         };
-        let mut asking = true;
-        let taken: Vec<_> = entries
-            .into_iter()
-            .map(|entry| {
-                let kind = asking.then(|| kind(&entry));
-                if let Some(Err(error)) = &kind {
-                    asking = crate::ownership::ignored(error) || denied("kind", error).is_some();
-                }
-                (entry.path(), entry.file_name(), kind)
-            })
-            .collect();
+        let mut taken = Vec::new();
+        for entry in entries {
+            let kind = kind(&entry).map_err(|error| ("kind", error));
+            let last = kind.as_ref().is_err_and(|(query, error)| {
+                !crate::ownership::ignored(error) && denied(query, error).is_none()
+            });
+            taken.push((entry.path(), entry.file_name(), kind));
+            if last {
+                break;
+            }
+        }
         for (path, name, kind) in taken {
             let mut inner = names.clone();
             inner.push(Text::from_os(&name));
-            if let Some(kind) = kind {
-                let query = if kind.is_ok() { "status" } else { "kind" };
-                let entering = kind.and_then(|kind| {
-                    if kind.is_dir() {
-                        pending.push((path.clone(), inner.clone()));
-                    } else if kind.is_symlink() && status(path.clone())?.is_dir() {
-                        found.push((inner.clone(), path.clone(), Entry::Linked));
-                    }
-                    Ok(())
-                });
-                match entering {
-                    Ok(()) => {}
-                    Err(error) if crate::ownership::ignored(&error) => {}
-                    Err(error) => match denied(query, &error) {
-                        Some(entry) => found.push((inner.clone(), path.clone(), entry)),
-                        None => return Err(fault(error, &path)),
-                    },
+            let entering = kind.and_then(|kind| {
+                if kind.is_dir() {
+                    pending.push((path.clone(), inner.clone()));
+                } else if kind.is_symlink()
+                    && status(path.clone())
+                        .map_err(|error| ("status", error))?
+                        .is_dir()
+                {
+                    found.push((inner.clone(), path.clone(), Entry::Linked));
                 }
+                Ok(())
+            });
+            match entering {
+                Ok(()) => {}
+                Err((_, error)) if crate::ownership::ignored(&error) => {}
+                Err((query, error)) => match denied(query, &error) {
+                    Some(entry) => found.push((inner.clone(), path.clone(), entry)),
+                    None => return Err(fault(error, &path)),
+                },
             }
             if name.as_encoded_bytes().ends_with(b".rs") && regular(&path)? {
                 found.push((inner, path, Entry::Source));

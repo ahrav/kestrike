@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::{CString, OsStr, OsString};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
@@ -1792,6 +1792,11 @@ fn of_two_faults_in_sibling_directories_the_walk_returns_that_of_the_one_it_foun
     assert_eq!(fault_of(sorted, &["a", "b/c"]).sentence(), &sentence("b/c"));
 }
 
+/// `a_dir` sorts ahead of `lib.rs` and of the link `long.rs`, whose target's name is too long
+/// for a status. With the kind of `a_dir` denied the walk still tests `lib.rs` for a regular
+/// file, and it asks the status of `long.rs`, which is its fault. With the kind of `long.rs`
+/// itself denied, the walk proceeds directly to the regular-file test of `long.rs`, which
+/// fails: the fault carries that test's sentence, which holds the path unquoted.
 #[test]
 fn a_rust_name_behind_a_refused_kind_query_is_still_tested_beside_the_tree_without_it() {
     let scratch = Scratch::new("constants-walk");
@@ -1806,6 +1811,14 @@ fn a_rust_name_behind_a_refused_kind_query_is_still_tested_beside_the_tree_witho
     let (found, asked) = spied(&root, &root, Some((0, libc::EACCES)));
     assert_eq!(asked, ["a_dir", "lib.rs", "long.rs"]);
     assert_eq!(faulted(found), own);
+    let (found, asked) = spied(&root, &root, Some((2, libc::EACCES)));
+    assert_eq!(asked, ["a_dir", "lib.rs", "long.rs"]);
+    let tested = format!(
+        "{}: {}",
+        Text::from_os(root.join("long.rs").as_os_str()),
+        io::Error::from_raw_os_error(libc::ENAMETOOLONG)
+    );
+    assert_eq!(faulted(found), (Kind::Fault, Text::from(tested)));
 }
 
 fn unnamed(link: &Path) -> (Kind, Text) {
@@ -1847,6 +1860,9 @@ fn denied(held: &Path, query: &str, code: i32) -> Text {
     )
 }
 
+/// The planted error answers the first listing of the target alone, and a later listing of it
+/// succeeds, so a walk that lists a denied directory again returns the directory's files; the
+/// case requires exactly one listing of `target`.
 #[test]
 fn a_denied_listing_marks_its_directory_beside_a_listing_that_faults_and_one_that_is_read() {
     let scratch = Scratch::new("constants-walk");
@@ -1863,11 +1879,21 @@ fn a_denied_listing_marks_its_directory_beside_a_listing_that_faults_and_one_tha
         written(&root.join(file), b"");
     }
     let run = |target: &Path, code: Option<i32>| {
-        let list = |folder: &Path| match code {
-            Some(code) if folder == target => Err(io::Error::from_raw_os_error(code)),
-            _ => sorted(folder),
+        let listings = Cell::new(0);
+        let list = |folder: &Path| {
+            if folder == target {
+                listings.set(listings.get() + 1);
+            }
+            match code {
+                Some(code) if folder == target && listings.get() == 1 => {
+                    Err(io::Error::from_raw_os_error(code))
+                }
+                _ => sorted(folder),
+            }
         };
-        parted(walked(&root, list, fs::DirEntry::file_type, fs::metadata))
+        let found = parted(walked(&root, list, fs::DirEntry::file_type, fs::metadata));
+        assert_eq!(listings.get(), 1, "{target:?} {code:?}");
+        found
     };
     assert_eq!(run(&root.join("b"), None), Ok((every.to_vec(), Vec::new())));
     let beside = ["a/inner.rs", "c/inner.rs", "lib.rs"].map(str::to_owned);
@@ -1885,6 +1911,9 @@ fn a_denied_listing_marks_its_directory_beside_a_listing_that_faults_and_one_tha
     }
 }
 
+/// The trace holds the queries the walk makes through its three seams. The regular-file test of
+/// a `.rs` name asks the file system itself, so with a status error planted at `mid/alias.rs`
+/// that test still reads the link's target: the walk returns the link as denied and as a source.
 #[test]
 fn a_link_whose_target_s_status_is_denied_is_marked_and_the_walk_reads_on_beside_a_link_whose_target_is_read()
  {
@@ -2266,38 +2295,30 @@ fn a_link_is_marked_where_its_status_is_a_directory_beside_each_other_status_of_
     }
     let device = fs::metadata(root.join("null.rs")).expect("the device has a status");
     assert!(!device.is_dir() && !device.is_file(), "{device:?}");
-    let run = |list: fn(&Path) -> io::Result<Vec<fs::DirEntry>>, code: Option<i32>| {
+    let run = |list: Lister, code: Option<i32>| {
         let status = |path: PathBuf| match code {
             Some(code) if path == root.join("side") => Err(io::Error::from_raw_os_error(code)),
             _ => fs::metadata(&path),
         };
-        let found = walked(&root, list, fs::DirEntry::file_type, status)?;
-        let denied = found.iter().find_map(|(names, _, entry)| match entry {
-            Entry::Denied(query, code) => Some((Text::join("/", names).to_string(), *query, *code)),
-            _ => None,
-        });
-        Ok((
-            marked(&found, Entry::Linked),
-            marked(&found, Entry::Source),
-            denied,
-        ))
+        parted(walked(&root, list, fs::DirEntry::file_type, status))
     };
-    let all =
-        |names: &[&str]| -> Vec<String> { names.iter().map(|name| (*name).to_owned()).collect() };
-    let files = all(&["lib.rs", "real/inner.rs"]);
+    let files = ["lib.rs", "real/inner.rs"].map(str::to_owned).to_vec();
+    let odd = ("odd.rs".to_owned(), Entry::Linked);
+    let read = |side: Option<Entry>| {
+        let side = side.map(|entry| ("side".to_owned(), entry));
+        let marks: Marks = [Some(odd.clone()), side].into_iter().flatten().collect();
+        Ok((files.clone(), marks))
+    };
     for list in [sorted, reversed] {
-        let both = Ok((all(&["odd.rs", "side"]), files.clone(), None));
-        assert_eq!(run(list, None), both);
+        assert_eq!(run(list, None), read(Some(Entry::Linked)));
         for code in [libc::ENOENT, libc::ENOTDIR, libc::EBADF, libc::ELOOP] {
-            let one = Ok((all(&["odd.rs"]), files.clone(), None));
-            assert_eq!(run(list, Some(code)), one, "{code}");
+            assert_eq!(run(list, Some(code)), read(None), "{code}");
         }
         let fault = queried(&root.join("side"), libc::EIO);
         assert_eq!(faulted(run(list, Some(libc::EIO))), fault);
         for code in [libc::EACCES, libc::EPERM] {
-            let denied = Some(("side".to_owned(), "status", code));
-            let one = Ok((all(&["odd.rs"]), files.clone(), denied));
-            assert_eq!(run(list, Some(code)), one, "{code}");
+            let denied = Entry::Denied("status", code);
+            assert_eq!(run(list, Some(code)), read(Some(denied)), "{code}");
         }
     }
 }
