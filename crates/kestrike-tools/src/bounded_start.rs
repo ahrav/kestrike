@@ -3,12 +3,14 @@
 //! standard output and a bound of one line on standard error, and returns at the first [`Ended`]
 //! condition. [`report`] writes the outcome to this process's streams.
 //!
-//! The supervisor holds the leader's `Child` unreaped, as its only waiter, from the spawn to the reap
+//! [`start`] holds the leader's `Child` unreaped, as its only waiter, from the spawn to the reap
 //! that [`process::stop_group`] makes, so the leader's id names its process group whenever the stop
-//! signals it. Every end that follows a spawn goes through that stop: SIGTERM and then SIGKILL to the
-//! group in immediate succession, and a reap bounded by [`REAP`]. A descendant that moved to a group
-//! or a session of its own is outside the stop.
+//! signals it. Every end behind a spawn goes through that stop, unless the wait found the leader
+//! reaped: SIGTERM and then SIGKILL to the group in immediate succession, and a reap bounded by
+//! [`REAP`]. A descendant that moved to a group or a session of its own is outside the stop.
 
+use std::cell::RefCell;
+use std::collections::TryReserveError;
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -16,8 +18,6 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::OnceLock;
-use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::json::Integer;
@@ -27,11 +27,13 @@ use crate::stream::Unbuffered;
 /// The exit of every end other than a clean one.
 pub const REFUSED: u8 = 125;
 
-/// The opening of the supervisor's line, which tells its exit 125 from a tool's own.
+/// The opening of the supervisor's line, which tells its exit 125 from a tool's own unless the
+/// tool's own line opens with it.
 pub const PREFIX: &str = "bounded-start: ";
 
 /// The most bytes of the one line a clean end passes on from standard error, and of the
-/// supervisor's own line, each counted with its line feed.
+/// supervisor's own line, each counted with its line feed. A line of this length fits the buffer
+/// of a pipe, so the write of it returns while the requester still reads standard output.
 pub const LINE: usize = 4096;
 
 /// The longest wait for the leader's reap behind the group's SIGKILL.
@@ -50,40 +52,48 @@ pub enum Ended {
     },
     /// A refusal ahead of the spawn, or a spawn that failed: no process of the start is left.
     Refused(String),
-    /// Every other end behind a spawn, after the stop of the leader's group.
+    /// Every other end behind a spawn. Where the stop failed, the leader stayed unreaped or
+    /// another waiter reaped it, the reason says that the session may still run.
     Stopped(String),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Bounds {
-    /// `None` is a count of seconds past `u64`, which no reading of the clock can take.
-    seconds: Option<u64>,
-    shown: String,
+    seconds: u64,
     bytes: u64,
 }
 
 impl Bounds {
-    /// `new` takes the limit in whole seconds and the most bytes of standard output. A byte bound
-    /// past `u64` is `u64::MAX`.
+    /// `new` takes the limit in whole seconds and the most bytes of standard output.
     ///
     /// # Errors
     ///
-    /// `new` returns an error when `seconds <= 0` or `bytes < 0`.
+    /// `new` returns an error when `seconds <= 0`, `seconds > u64::MAX`, `bytes < 0` or
+    /// `bytes >= isize::MAX`, the length one past which the captured output cannot hold.
     pub fn new(seconds: &Integer, bytes: &Integer) -> Result<Self, String> {
-        let shown = seconds.to_string();
-        let seconds = match counted(seconds) {
-            Some(Some(0)) | None => return Err(format!("--seconds {shown} is not above zero")),
-            Some(seconds) => seconds,
+        let limit = match counted(seconds) {
+            Some(Some(0)) | None => {
+                return Err(format!("--seconds is not above zero: {seconds}"));
+            }
+            Some(None) => return Err(past_the_clock(seconds)),
+            Some(Some(limit)) => limit,
         };
-        let Some(bytes) = counted(bytes) else {
-            return Err(format!("--bytes {bytes} is below zero"));
-        };
-        Ok(Self {
-            seconds,
-            shown,
-            bytes: bytes.unwrap_or(u64::MAX),
-        })
+        let held = |count: &u64| *count < isize::MAX.unsigned_abs() as u64;
+        match counted(bytes) {
+            None => Err(format!("--bytes is below zero: {bytes}")),
+            Some(count) => match count.filter(held) {
+                Some(count) => Ok(Self {
+                    seconds: limit,
+                    bytes: count,
+                }),
+                None => Err(format!("--bytes is more than a capture holds: {bytes}")),
+            },
+        }
     }
+}
+
+fn past_the_clock(seconds: &dyn std::fmt::Display) -> String {
+    format!("--seconds lies past the range of the monotonic clock: {seconds}")
 }
 
 /// `counted` is `None` for a negative value, `Some(None)` for one past `u64`.
@@ -92,7 +102,7 @@ fn counted(value: &Integer) -> Option<Option<u64>> {
     (!text.starts_with('-')).then(|| text.parse().ok())
 }
 
-/// A `Cut` records why the reader stopped ahead of both streams' end.
+/// A `Cut` records why the capture stopped ahead of both streams' end.
 #[derive(Debug)]
 enum Cut {
     Output,
@@ -120,50 +130,62 @@ impl Cut {
 /// open and sends nothing and `interrupt` records no signal. The child keeps this process's
 /// environment, working directory and resource limits.
 ///
-/// Ahead of the spawn it refuses an ignored SIGCHLD, a limit that the monotonic clock cannot add to
-/// its reading, and a `requester` that polls readable, as at its end or on the null device. That
-/// reading starts the limit. [`process::leader_left_by`] waits for the leader until that reading
-/// plus the limit, at pauses of at most [`POLL`], and returns early once the reader thread records a
-/// [`Cut`] or `interrupt` records a signal.
+/// Before spawning, `start` refuses an ignored SIGCHLD, a limit that the monotonic clock cannot add
+/// to its reading, a capture buffer that cannot be reserved, and a `requester` that polls readable,
+/// as at its end or on the null device. That reading starts the limit. [`process::leader_left_by`]
+/// waits for the leader until that reading plus the limit; between two polls of the leader, at most
+/// [`POLL`] apart, the wait's check drains both pipes, polls `requester` and reads `interrupt`.
+///
+/// Until `start` returns, only the calling thread may start a child of the process: a fork holds a
+/// copy of the pipes' write ends until its `exec`, and the capture reads a pipe with a writer after
+/// the leader exits as held by a process the leader started. `start` must remain the only waiter
+/// eligible to reap the leader; other waiters must select specific children. SIGCHLD keeps the
+/// default action or a handler, with `SA_NOCLDWAIT` clear. The caller must feed `interrupt` through
+/// handlers installed ahead of the call.
 pub fn start(
     program: &Path,
     args: &[OsString],
-    bounds: &Bounds,
+    bounds: Bounds,
     requester: BorrowedFd<'_>,
     interrupt: &Interrupt,
 ) -> Ended {
     if let Err(reason) = process::refuse_ignored_sigchld() {
         return Ended::Refused(reason);
     }
-    let limit = bounds.seconds.map(Duration::from_secs);
-    let Some(cutoff) = limit.and_then(|limit| Instant::now().checked_add(limit)) else {
-        let shown = &bounds.shown;
-        return Ended::Refused(format!(
-            "--seconds {shown} lies past the range of the monotonic clock"
-        ));
+    let limit = Duration::from_secs(bounds.seconds);
+    let Some(cutoff) = Instant::now().checked_add(limit) else {
+        return Ended::Refused(past_the_clock(&bounds.seconds));
     };
-    let mut requested = [watched(requester.as_raw_fd())];
-    let polled = loop {
-        if let Some(found) = readable(&mut requested, 0).transpose() {
-            break found;
+    let mut capture = match Capture::reserved(bounds.bytes, requester) {
+        Ok(capture) => capture,
+        Err(error) => {
+            return Ended::Refused(format!("the capture cannot be reserved: {error}"));
         }
     };
-    match polled {
-        Ok(0) => {}
-        Ok(_) => {
+    capture.watch();
+    match capture.cut.take() {
+        None => {}
+        Some(Cut::Requester) => {
             return Ended::Refused("standard input is at its end or holds a byte".to_owned());
         }
-        Err(error) => {
-            return Ended::Refused(format!("standard input cannot be watched: {error}"));
-        }
+        Some(cut) => return Ended::Refused(cut.reason(bounds.bytes)),
     }
     match spawned(program, args) {
-        Ok(mut child) => supervised(&mut child, bounds, cutoff, requester, interrupt),
-        Err(error) => Ended::Refused(format!("the start failed: {error}")),
+        Ok(mut child) => supervised(&mut child, capture, bounds, cutoff, interrupt),
+        Err(error) => {
+            let floor = match error.raw_os_error() {
+                Some(libc::ENOSYS | libc::EINVAL | libc::EPERM) => {
+                    "; the start marks descriptors close-on-exec through close_range, which \
+                     Linux has from 5.11"
+                }
+                _ => "",
+            };
+            Ended::Refused(format!("the start failed: {error}{floor}"))
+        }
     }
 }
 
-/// `spawned` registers [`process::session`], then [`closed_above_2`], then [`process::exec_last`]
+/// `spawned` calls [`process::session`], then [`closed_above_2`], then [`process::exec_last`]
 /// directly ahead of the spawn, so the child's last hook runs `execve` on `program`.
 fn spawned(program: &Path, args: &[OsString]) -> io::Result<Child> {
     let mut command = Command::new(program);
@@ -182,17 +204,18 @@ fn spawned(program: &Path, args: &[OsString]) -> io::Result<Child> {
 /// starts with descriptors 0, 1 and 2 alone. The standard library's pipe that carries an `execve`
 /// error to the parent is close-on-exec already and stays open until the `execve`.
 fn closed_above_2(command: &mut Command) {
-    // SAFETY: the hook runs in the forked child before `exec` and makes one `close_range` system
-    // call, which takes three integers, touches no memory and is async-signal-safe; the error path
-    // reads `errno` alone.
+    const ZERO: libc::c_long = 0;
+    let first: libc::c_long = 3;
+    let last = libc::c_long::from(libc::c_int::MAX);
+    let flags = libc::c_long::from(libc::CLOSE_RANGE_CLOEXEC as libc::c_int);
+    // SAFETY: the hook runs in the forked child before `exec` and makes the raw system call
+    // `close_range`, which reads `first`, `last` and `flags` as integers, touches no memory and is
+    // async-signal-safe. The call passes six `c_long` words, the number musl's `syscall` reads.
+    // The error path reads `errno` alone.
     unsafe {
-        command.pre_exec(|| {
-            if libc::close_range(
-                3,
-                libc::c_uint::MAX,
-                libc::CLOSE_RANGE_CLOEXEC as libc::c_int,
-            ) == -1
-            {
+        command.pre_exec(move || {
+            let closed = libc::syscall(libc::SYS_close_range, first, last, flags, ZERO, ZERO, ZERO);
+            if closed == -1 {
                 return Err(io::Error::last_os_error());
             }
             Ok(())
@@ -200,138 +223,114 @@ fn closed_above_2(command: &mut Command) {
     }
 }
 
-fn watched(fd: libc::c_int) -> libc::pollfd {
-    libc::pollfd {
-        fd,
+/// `ready` polls `fd` once with no wait and returns whether the poll reports an event on it. A
+/// poll that a signal interrupts reports none, and the caller's next poll asks again.
+fn ready(fd: BorrowedFd<'_>) -> io::Result<bool> {
+    let mut polled = libc::pollfd {
+        fd: fd.as_raw_fd(),
         events: libc::POLLIN,
         revents: 0,
-    }
-}
-
-/// `readable` polls `fds` once for `timeout` milliseconds, `-1` for none, and returns the count of
-/// entries with events, or `None` where a signal interrupted the call. An entry whose descriptor is
-/// negative takes no part.
-fn readable(fds: &mut [libc::pollfd], timeout: libc::c_int) -> io::Result<Option<usize>> {
-    let count = libc::nfds_t::try_from(fds.len()).map_err(io::Error::other)?;
-    // SAFETY: `fds` holds `count` initialized entries, which `poll` writes only during the call.
-    let found = unsafe { libc::poll(fds.as_mut_ptr(), count, timeout) };
-    if let Ok(found) = usize::try_from(found) {
-        return Ok(Some(found));
+    };
+    // SAFETY: `polled` is one initialized entry, which `poll` writes only during the call.
+    if unsafe { libc::poll(&mut polled, 1, 0) } >= 0 {
+        return Ok(polled.revents != 0);
     }
     let error = io::Error::last_os_error();
     if error.kind() == io::ErrorKind::Interrupted {
-        return Ok(None);
+        return Ok(false);
     }
     Err(error)
 }
 
-/// `supervised` reads both streams on a reader thread, waits for the leader on the calling thread,
-/// and passes the outcome to [`finished`], which stops the leader's group.
+/// `nonblocking` sets `O_NONBLOCK` on the open file description of `end` and keeps its other
+/// status flags. The child's write end of a pipe is another description and keeps blocking.
+fn nonblocking(end: BorrowedFd<'_>) -> io::Result<()> {
+    let fd = end.as_raw_fd();
+    // SAFETY: `end` borrows an open descriptor for the whole call, and `F_GETFL` returns its status
+    // flags as an integer.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `end` keeps `fd` open, and `F_SETFL` reads its third argument as an integer of flags.
+    if unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// `supervised` waits for the leader while the wait's check runs [`Capture::watch`], and passes the
+/// outcome to [`finished`], which stops the leader's group. A leader that the wait found reaped
+/// yields [`Ended::Stopped`] immediately: the leader's id may already identify another process.
 fn supervised(
     child: &mut Child,
-    bounds: &Bounds,
+    mut capture: Capture<'_>,
+    bounds: Bounds,
     cutoff: Instant,
-    requester: BorrowedFd<'_>,
     interrupt: &Interrupt,
 ) -> Ended {
-    let (Some(out), Some(err)) = (child.stdout.take(), child.stderr.take()) else {
-        return finished(child, Err("the tool's output has no pipe".to_owned()));
-    };
-    let (out, err) = (
-        File::from(OwnedFd::from(out)),
-        File::from(OwnedFd::from(err)),
-    );
-    let (stop, stopper) = match io::pipe() {
-        Ok(pipe) => pipe,
-        Err(error) => {
+    let streams = [
+        child.stdout.take().map(OwnedFd::from),
+        child.stderr.take().map(OwnedFd::from),
+    ];
+    for (pipe, stream) in capture.pipes.iter_mut().zip(streams) {
+        let Some(stream) = stream else {
             return finished(
                 child,
-                Err(format!("the reader's stop pipe failed: {error}")),
+                Err("the tool's output has no pipe".to_owned()),
+                interrupt,
             );
+        };
+        if let Err(error) = nonblocking(stream.as_fd()) {
+            let reason = format!("the tool's output cannot be read without blocking: {error}");
+            return finished(child, Err(reason), interrupt);
         }
+        *pipe = Some(File::from(stream));
+    }
+    let capture = RefCell::new(capture);
+    let ended = || capture.borrow_mut().watch() || interrupt.recorded().is_some();
+    let waited = process::leader_left_by(child.id(), Some(cutoff), POLL, &ended);
+    let mut capture = capture.into_inner();
+    let exited = match waited {
+        Ok(Leader::Reaped) => {
+            let reason = "another waiter reaped the tool, so the session may still run";
+            return Ended::Stopped(reason.to_owned());
+        }
+        Ok(Leader::Exited) => {
+            capture.watch();
+            Ok(true)
+        }
+        Ok(Leader::Running) => Ok(false),
+        Err(error) => Err(format!("the wait for the tool failed: {error}")),
     };
-    let cut = OnceLock::new();
-    let streams = Streams {
-        out: &out,
-        err: &err,
-        requester,
-        stop: stop.as_fd(),
-        bytes: bounds.bytes,
-        cut: &cut,
+    let outcome = match (interrupt.recorded(), capture.cut.take(), exited) {
+        (Some(signal), ..) => Err(taken(signal)),
+        (None, Some(cut), _) => Err(cut.reason(bounds.bytes)),
+        (None, None, Err(reason)) => Err(reason),
+        (None, None, Ok(false)) => Err(format!("the limit of {} seconds passed", bounds.seconds)),
+        (None, None, Ok(true)) => capture.whole(),
     };
-    thread::scope(|scope| {
-        let reader = match thread::Builder::new().spawn_scoped(scope, move || streams.read()) {
-            Ok(reader) => reader,
-            Err(error) => return finished(child, Err(format!("the reader cannot start: {error}"))),
-        };
-        let ended = || cut.get().is_some() || interrupt.recorded().is_some();
-        let waited = process::leader_left_by(child.id(), Some(cutoff), POLL, &ended);
-        let outcome = match judged(interrupt, &cut, bounds, waited, [&out, &err]) {
-            Some(reason) => Err(reason),
-            None => match reader.join() {
-                Ok(Some(read)) => Ok(read),
-                Ok(None) => Err(cut.get().map_or_else(
-                    || "the reader stopped".to_owned(),
-                    |cut| cut.reason(bounds.bytes),
-                )),
-                Err(_) => Err("the reader thread panicked".to_owned()),
-            },
-        };
-        let ended = finished(child, outcome);
-        drop(stopper);
-        ended
-    })
+    finished(child, outcome, interrupt)
 }
 
-/// `judged` takes a signal recorded in `interrupt` first, then a [`Cut`], then the result of the
-/// leader's wait, and returns `None` for a leader that exited while both `pipes` poll hung up, as a
-/// pipe does once no process holds its write end.
-fn judged(
-    interrupt: &Interrupt,
-    cut: &OnceLock<Cut>,
-    bounds: &Bounds,
-    waited: io::Result<Leader>,
-    pipes: [&File; 2],
-) -> Option<String> {
-    if let Some(signal) = interrupt.recorded() {
-        return Some(format!("took signal {signal}"));
-    }
-    if let Some(cut) = cut.get() {
-        return Some(cut.reason(bounds.bytes));
-    }
-    match waited {
-        Err(error) => Some(format!("the wait for the tool failed: {error}")),
-        Ok(Leader::Running) => Some(format!("the limit of {} seconds passed", bounds.shown)),
-        Ok(Leader::Reaped) => Some("another waiter reaped the tool".to_owned()),
-        Ok(Leader::Exited) => match held_open(pipes) {
-            Ok(None) => None,
-            Ok(Some(name)) => Some(format!(
-                "the tool exited and a process it started holds its {name} open"
-            )),
-            Err(error) => Some(format!("a read of the tool's output failed: {error}")),
-        },
-    }
-}
-
-/// `held_open` takes the standard output's pipe, then the standard error's, and returns `Ok(None)`
-/// when both report that their last writer has closed.
-fn held_open(pipes: [&File; 2]) -> io::Result<Option<&'static str>> {
-    let mut fds = pipes.map(|pipe| watched(pipe.as_raw_fd()));
-    while readable(&mut fds, 0)?.is_none() {}
-    let names = ["standard output", "standard error"];
-    let open = fds
-        .iter()
-        .zip(names)
-        .find(|(fd, _)| fd.revents & libc::POLLHUP == 0);
-    Ok(open.map(|(_, name)| name))
+fn taken(signal: i32) -> String {
+    format!("took signal {signal}")
 }
 
 /// `finished` stops the leader's group through [`process::stop_group`], whose grace of zero sends
 /// the group SIGKILL immediately after SIGTERM. A clean `outcome` is [`Ended::Clean`] only where
-/// the reap gives an exit code.
-fn finished(child: &mut Child, outcome: Result<(Vec<u8>, Vec<u8>), String>) -> Ended {
+/// the reap gives an exit code and `interrupt` holds no signal behind the stop.
+fn finished(
+    child: &mut Child,
+    outcome: Result<(Vec<u8>, Vec<u8>), String>,
+    interrupt: &Interrupt,
+) -> Ended {
     let stop = GroupStop::new(Duration::ZERO, None, Some(REAP), POLL);
     let stopped = process::stop_group(child, &stop);
+    let outcome = match interrupt.recorded() {
+        Some(signal) => outcome.and(Err(taken(signal))),
+        None => outcome,
+    };
     let left = match stopped {
         Ok(GroupStopped::Reaped(status)) => return reaped(status, outcome),
         Ok(GroupStopped::Running) => format!(
@@ -364,82 +363,107 @@ fn reaped(status: ExitStatus, outcome: Result<(Vec<u8>, Vec<u8>), String>) -> En
     }
 }
 
-/// The reader's view of the two pipes, the requester's descriptor and the read end of the stop pipe,
-/// which polls readable once the supervisor drops the write end.
-struct Streams<'a> {
-    out: &'a File,
-    err: &'a File,
-    requester: BorrowedFd<'a>,
-    stop: BorrowedFd<'a>,
+/// Each of `pipes` is `None` ahead of the spawn and again once a read reached its end. `cut`
+/// retains the first [`Cut`] that stops the capture.
+struct Capture<'a> {
+    pipes: [Option<File>; 2],
+    read: [Vec<u8>; 2],
+    chunk: Vec<u8>,
     bytes: u64,
-    cut: &'a OnceLock<Cut>,
+    requester: BorrowedFd<'a>,
+    cut: Option<Cut>,
 }
 
-impl Streams<'_> {
-    /// `read` returns both streams once each reached its end inside its bound. It returns `None`
-    /// once the stop pipe polls readable, and behind the [`Cut`] it records where the requester's
-    /// descriptor polls readable, a stream exceeds its bound, polling or `try_reserve` fails, or a
-    /// read returns an error other than `ErrorKind::Interrupted`.
-    fn read(self) -> Option<(Vec<u8>, Vec<u8>)> {
-        let mut read = [Vec::new(), Vec::new()];
-        let mut open = [true, true];
-        let mut chunk = vec![0; CHUNK];
-        let pipes = [self.out, self.err];
-        while open.contains(&true) {
-            let pipe = |at: usize| watched(if open[at] { pipes[at].as_raw_fd() } else { -1 });
-            let requester = watched(self.requester.as_raw_fd());
-            let mut fds = [pipe(0), pipe(1), requester, watched(self.stop.as_raw_fd())];
-            match readable(&mut fds, -1) {
-                Ok(None) => continue,
-                Ok(Some(_)) => {}
-                Err(error) => return self.cutting(Cut::Fault(error)),
-            }
-            if fds[3].revents != 0 {
-                return None;
-            }
-            if fds[2].revents != 0 {
-                return self.cutting(Cut::Requester);
-            }
-            for at in [0, 1] {
-                if fds[at].revents == 0 {
-                    continue;
-                }
-                let room = self.room(at, read[at].len()).min(CHUNK);
-                let mut stream = pipes[at];
-                match stream.read(&mut chunk[..room]) {
-                    Ok(0) => open[at] = false,
-                    Ok(count) => {
-                        if read[at].try_reserve(count).is_err() {
-                            let error = io::Error::other("the tool's output cannot be held");
-                            return self.cutting(Cut::Fault(error));
-                        }
-                        read[at].extend_from_slice(&chunk[..count]);
-                        if let Some(cut) = self.over(at, &read[at]) {
-                            return self.cutting(cut);
-                        }
-                    }
-                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                    Err(error) => return self.cutting(Cut::Fault(error)),
-                }
-            }
-        }
-        let [stdout, stderr] = read;
-        Some((stdout, stderr))
+impl<'a> Capture<'a> {
+    /// `reserved` holds the read buffer of [`CHUNK`] bytes and room for standard error's bound and
+    /// one extra byte. Only the standard output buffer may need to grow after spawning.
+    fn reserved(bytes: u64, requester: BorrowedFd<'a>) -> Result<Self, TryReserveError> {
+        let mut chunk = Vec::new();
+        chunk.try_reserve_exact(CHUNK)?;
+        chunk.resize(CHUNK, 0);
+        let mut line = Vec::new();
+        line.try_reserve_exact(LINE + 1)?;
+        Ok(Self {
+            pipes: [None, None],
+            read: [Vec::new(), line],
+            chunk,
+            bytes,
+            requester,
+            cut: None,
+        })
     }
 
-    fn room(&self, at: usize, held: usize) -> usize {
-        let bound = if at == 0 {
+    /// `watch` returns `true` immediately for an existing [`Cut`]. Otherwise it polls `requester`
+    /// before reading the pipes. A [`Cut`] stops all reads and makes `watch` return `true`; the
+    /// pipe's end or `WouldBlock` ends the current pipe's turn.
+    fn watch(&mut self) -> bool {
+        if self.cut.is_none() {
+            match ready(self.requester) {
+                Ok(false) => {}
+                Ok(true) => self.cut = Some(Cut::Requester),
+                Err(error) => self.cut = Some(Cut::Fault(error)),
+            }
+        }
+        for at in [0, 1] {
+            while self.cut.is_none() && self.took(at) {}
+        }
+        self.cut.is_some()
+    }
+
+    /// `took` returns `false` for a closed pipe or `WouldBlock`; `true` tells `watch` to recheck
+    /// the pipe and `cut`. [`kept`] cuts at the first byte past a stream's bound, so `read[at]`
+    /// holds at most the bound here, the read asks for one byte or more, and a read of zero bytes
+    /// is the pipe's end.
+    ///
+    /// [`kept`]: Capture::kept
+    fn took(&mut self, at: usize) -> bool {
+        let Some(mut pipe) = self.pipes[at].as_ref() else {
+            return false;
+        };
+        let room = self.bound(at).saturating_add(1) - self.read[at].len();
+        match pipe.read(&mut self.chunk[..room.min(CHUNK)]) {
+            Ok(0) => self.pipes[at] = None,
+            Ok(count) => self.cut = self.kept(at, count),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => return false,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => self.cut = Some(Cut::Fault(error)),
+        }
+        true
+    }
+
+    fn bound(&self, at: usize) -> usize {
+        if at == 0 {
             usize::try_from(self.bytes).unwrap_or(usize::MAX)
         } else {
             LINE
-        };
-        bound.saturating_add(1).saturating_sub(held)
+        }
     }
 
-    fn over(&self, at: usize, held: &[u8]) -> Option<Cut> {
+    /// `kept` appends the first `count` bytes of the read buffer to stream `at`. Standard output
+    /// past its bound triggers `Cut::Output` before allocation. When capacity is insufficient,
+    /// `kept` requests the larger of twice the capacity and `held.len() + count`, capped at the
+    /// bound.
+    fn kept(&mut self, at: usize, count: usize) -> Option<Cut> {
+        let bound = self.bound(at);
+        let held = &mut self.read[at];
         if at == 0 {
-            let count = u64::try_from(held.len()).unwrap_or(u64::MAX);
-            return (count > self.bytes).then_some(Cut::Output);
+            if held.len() + count > bound {
+                return Some(Cut::Output);
+            }
+            if held.capacity() - held.len() < count {
+                let doubled = held.capacity().saturating_mul(2).max(held.len() + count);
+                if held
+                    .try_reserve_exact(doubled.min(bound) - held.len())
+                    .is_err()
+                {
+                    let error = io::Error::other("the tool's output cannot be held");
+                    return Some(Cut::Fault(error));
+                }
+            }
+        }
+        held.extend_from_slice(&self.chunk[..count]);
+        if at == 0 {
+            return None;
         }
         let first = held.iter().position(|&byte| byte == b'\n');
         if first.is_some_and(|first| held.len() > first + 1) {
@@ -448,16 +472,34 @@ impl Streams<'_> {
         (held.len() > LINE).then_some(Cut::Long)
     }
 
-    fn cutting<T>(&self, cut: Cut) -> Option<T> {
-        let _ = self.cut.set(cut);
-        None
+    /// `whole` gives both streams where each pipe reached its end. A pipe that [`Capture::watch`]
+    /// leaves open after the leader exits makes `whole` report an error.
+    fn whole(self) -> Result<(Vec<u8>, Vec<u8>), String> {
+        let names = ["standard output", "standard error"];
+        let open = self
+            .pipes
+            .iter()
+            .zip(names)
+            .find(|(pipe, _)| pipe.is_some());
+        if let Some((_, name)) = open {
+            return Err(format!(
+                "the tool exited and a process it started holds its {name} open"
+            ));
+        }
+        let [stdout, stderr] = self.read;
+        Ok((stdout, stderr))
     }
 }
 
-/// `report` writes a clean end's standard error to `err` before its standard output to `out`, and
-/// returns the tool's exit code where both writes succeed. For [`Ended::Refused`], [`Ended::Stopped`]
-/// or a failed write of a clean end, `report` attempts to write one line of at most [`LINE`] bytes
-/// beginning with [`PREFIX`] to `err` and returns [`REFUSED`].
+/// `report` writes a clean end's standard error to `err` before its standard output to `out`, so a
+/// requester reads standard output to its end and then the line, and returns the tool's exit code
+/// where both writes succeed. For [`Ended::Refused`], [`Ended::Stopped`] or a failed write behind an
+/// empty standard error, `report` attempts to write one line of at most [`LINE`] bytes beginning
+/// with [`PREFIX`] to `err` and returns [`REFUSED`]. A failed write behind a standard error that
+/// holds the tool's line returns [`REFUSED`] with `err` left as that write left it.
+///
+/// The caller catches or ignores SIGXFSZ and ignores SIGPIPE, so a write that fails returns its
+/// error to `report`.
 pub fn report(ended: Ended, out: BorrowedFd<'_>, err: BorrowedFd<'_>) -> u8 {
     let reason = match ended {
         Ended::Clean {
@@ -470,6 +512,7 @@ pub fn report(ended: Ended, out: BorrowedFd<'_>, err: BorrowedFd<'_>) -> u8 {
                 .and_then(|()| Unbuffered(out).write_all(&stdout));
             match written {
                 Ok(()) => return code,
+                Err(_) if !stderr.is_empty() => return REFUSED,
                 Err(error) => format!("a write of the tool's output failed: {error}"),
             }
         }

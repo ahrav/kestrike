@@ -14,7 +14,7 @@ use super::support::{PATIENCE, Scratch, started};
 use crate::process_support::{Pinned, marker};
 
 const RECORDER: &str = r#"for signal in HUP INT QUIT TERM USR1 USR2 ALRM PIPE CONT WINCH TSTP TTIN TTOU URG; do
-  trap "printf '%s\n' $signal >> '$1'" $signal
+  trap "printf '%s\n' $signal >> \"\$1\"" $signal
 done
 printf 'ready\n' >> "$1"
 while :; do
@@ -110,8 +110,7 @@ fn a_start_signals_no_process_outside_the_leader_s_group() {
         Ended::Stopped("the limit of 1 seconds passed".to_owned())
     );
     let (mut holders, fifo) = scratch.holders("holders");
-    let body =
-        "exec 3>\"$1\"\nprintf x >&3\n/bin/sleep 300 >/dev/null 2>&1 &\nexec 3>&-\nprintf out\n";
+    let body = "exec 3>\"$1\"\nprintf x >&3\nprintf out\nexec >/dev/null 2>&1\n/bin/sleep 300 &\n";
     let stays = scratch.stand_in("stays", body);
     let ended = started(&stays, &[fifo.to_str().expect("a UTF-8 path")], 30, 4096);
     let out = Ended::Clean {

@@ -1,13 +1,13 @@
 //! The tests run the built binary's `bounded-start` in a process of its own. The stand-in `git` that
 //! the tool `scan-research-artifacts` starts writes a marker that records its start.
 
-use std::fs;
+use std::fs::File;
 use std::io::{self, Write};
-use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
-use super::support::{Ran, Scratch, finished, supervisor};
-use crate::process_support::Pinned;
+use super::support::{Scratch, supervisor, tool};
+use crate::pre_push_checks::push::{Run, Tool, finished};
+use crate::process_support::{Pinned, marker};
 
 const SCAN: &str = "scan-research-artifacts";
 
@@ -17,29 +17,32 @@ const BOUNDED: [&str; 6] = ["--seconds", "30", "--bytes", "4096", "--", SCAN];
 /// default dispositions before the supervisor installs its handlers.
 const DEFAULTS: [&str; 2] = ["/usr/bin/env", "--default-signal=HUP,INT,TERM"];
 
-fn marking(scratch: &Scratch) -> PathBuf {
-    let ran = scratch.path().join("ran");
-    let body = format!("printf 'ran\\n' >> '{}'\nexit 1\n", ran.display());
-    scratch.stand_in("git", &body);
-    ran
+const MARKING: &str = "printf 'ran\\n' >> \"$BOUNDED_START_SCRATCH/ran\"\nexit 1\n";
+
+fn ran(scratch: &Scratch, name: &str) -> Option<String> {
+    match marker(&scratch.path().join(name)) {
+        Ok(bytes) => Some(String::from_utf8(bytes).expect("the marker is UTF-8")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => panic!("the marker {name}: {error}"),
+    }
 }
 
 /// `held` runs `command` with its standard input on a pipe that the case holds until the exit.
-fn held(mut command: Command) -> Ran {
+fn held(mut command: Command) -> Run {
     let mut child = command
         .stdin(Stdio::piped())
         .spawn()
         .expect("the supervisor starts");
     let input = child.stdin.take();
-    let ran = finished(child);
+    let run = finished(Tool::from(child));
     drop(input);
-    ran
+    run
 }
 
-fn refused(ran: &Ran, reason: &str) {
-    assert_eq!(ran.status.code(), Some(125), "{ran:?}");
-    assert_eq!(ran.stderr, format!("bounded-start: {reason}\n"));
-    assert_eq!(ran.stdout, b"");
+fn refused(run: &Run, reason: &str) {
+    assert_eq!(run.code, Some(125), "{run:?}");
+    assert_eq!(run.stderr, format!("bounded-start: {reason}\n"));
+    assert_eq!(run.stdout, "");
 }
 
 /// The default-SIGCHLD control reaches the stand-in `git`, so the missing marker under the
@@ -47,26 +50,26 @@ fn refused(ran: &Ran, reason: &str) {
 #[test]
 fn an_ignored_sigchld_is_refused_ahead_of_any_start() {
     let rows = [
-        ("--ignore-signal=CHLD", false),
-        ("--default-signal=CHLD", true),
+        ("--ignore-signal=CHLD", None),
+        ("--default-signal=CHLD", Some("ran\n")),
     ];
     for (disposition, starts) in rows {
         let scratch = Scratch::new();
-        let ran = marking(&scratch);
+        scratch.stand_in("git", MARKING);
         let run = held(supervisor(
             &scratch,
             &["/usr/bin/env", disposition],
             &BOUNDED,
         ));
-        if starts {
-            assert_eq!(run.status.code(), Some(2), "{run:?}");
+        if starts.is_some() {
+            assert_eq!(run.code, Some(2), "{run:?}");
         } else {
             refused(
                 &run,
                 "SIGCHLD is ignored, so the child's exit cannot be read",
             );
         }
-        assert_eq!(fs::read(&ran).is_ok(), starts, "{disposition}");
+        assert_eq!(ran(&scratch, "ran").as_deref(), starts, "{disposition}");
     }
 }
 
@@ -75,8 +78,8 @@ fn an_unknown_tool_name_passes_the_binary_s_own_refusal_and_exit_2_on() {
     let scratch = Scratch::new();
     let args = ["--seconds", "30", "--bytes", "4096", "--", "no-such-tool"];
     let run = held(supervisor(&scratch, &[], &args));
-    assert_eq!(run.status.code(), Some(2), "{run:?}");
-    assert_eq!(run.stdout, b"");
+    assert_eq!(run.code, Some(2), "{run:?}");
+    assert_eq!(run.stdout, "");
     let opening = "kestrike-tools: no tool is named no-such-tool; the tools are ";
     let line = run.stderr.strip_prefix(opening);
     assert!(
@@ -85,29 +88,49 @@ fn an_unknown_tool_name_passes_the_binary_s_own_refusal_and_exit_2_on() {
     );
 }
 
-/// The case signals the supervisor through the process descriptor of the child it holds unreaped,
-/// after the stand-in `git` writes its byte to the FIFO.
+/// The stand-in `git` writes the words it is started with, so the marker shows that the words
+/// behind the tool's name reach the tool. Each start through the supervisor gives the exit and
+/// the streams of the same tool started directly.
+#[test]
+fn the_words_behind_the_tool_s_name_reach_the_tool_and_its_end_passes_through() {
+    let scratch = Scratch::new();
+    let body = "printf '%s\\n' \"$*\" >> \"$BOUNDED_START_SCRATCH/ran\"\nexit 1\n";
+    scratch.stand_in("git", body);
+    for words in [
+        &[SCAN, "--head", "some-revision"][..],
+        &[SCAN, "--help"][..],
+    ] {
+        let direct = held(tool(&scratch, &[], words));
+        let args = [&["--seconds", "30", "--bytes", "4096", "--"], words].concat();
+        let through = held(supervisor(&scratch, &[], &args));
+        let ends = |run: &Run| (run.code, run.stdout.clone(), run.stderr.clone());
+        assert_eq!(ends(&through), ends(&direct), "{words:?}");
+    }
+    let asked = "--no-replace-objects rev-parse --verify --end-of-options some-revision^{commit}\n";
+    assert_eq!(ran(&scratch, "ran"), Some(asked.repeat(2)));
+}
+
+/// The FIFO byte confirms that the stand-in's descendant has started before the test signals the
+/// supervisor.
 #[test]
 fn a_signal_the_supervisor_takes_ends_the_tool_and_its_descendants() {
+    let body = "exec 3>\"$BOUNDED_START_SCRATCH/holders\"\n\
+                /bin/sh -c 'printf x >&3; exec /bin/sleep 300' &\nexec /bin/sleep 300\n";
     for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
         let scratch = Scratch::new();
-        let (mut holders, fifo) = scratch.holders("holders");
-        let body = format!(
-            "exec 3>'{}'\nprintf x >&3\n/bin/sleep 300 &\nexec /bin/sleep 300\n",
-            fifo.display()
-        );
-        scratch.stand_in("git", &body);
-        let args = ["--seconds", "120", "--bytes", "4096", "--", SCAN];
+        let (mut holders, _) = scratch.holders("holders");
+        scratch.stand_in("git", body);
+        let args = ["--seconds", "300", "--bytes", "4096", "--", SCAN];
         let mut child = supervisor(&scratch, &DEFAULTS, &args)
             .stdin(Stdio::piped())
             .spawn()
             .expect("the supervisor starts");
         let input = child.stdin.take();
-        assert!(holders.started(), "the stand-in runs");
+        assert!(holders.started(), "the stand-in's descendant runs");
         let pinned = Pinned::child(&child);
         assert!(pinned.signal(signal).expect("the signal is sent"));
         pinned.released();
-        let run = finished(child);
+        let run = finished(Tool::from(child));
         drop(input);
         refused(&run, &format!("took signal {signal}"));
         assert!(holders.ended(), "the tool's group is gone");
@@ -119,14 +142,17 @@ fn a_signal_the_supervisor_takes_ends_the_tool_and_its_descendants() {
 fn a_standard_input_at_its_end_or_holding_a_byte_is_refused_ahead_of_any_start() {
     let closed = ["/bin/sh", "-c", "exec \"$0\" \"$@\" <&-"];
     let at_end = "standard input is at its end or holds a byte";
-    for row in ["closed", "null", "byte", "open"] {
+    for row in ["closed", "null", "byte", "ended", "open"] {
         let scratch = Scratch::new();
-        let ran = marking(&scratch);
+        scratch.stand_in("git", MARKING);
         let wrapper: &[&str] = if row == "closed" { &closed } else { &[] };
         let mut command = supervisor(&scratch, wrapper, &BOUNDED);
-        let (reader, mut writer) = io::pipe().expect("the requester's pipe is made");
-        if row == "byte" {
-            writer.write_all(b"x").expect("the byte is sent");
+        let (reader, writer) = io::pipe().expect("the requester's pipe is made");
+        let mut writer = Some(writer);
+        match (row, writer.as_mut()) {
+            ("byte", Some(writer)) => writer.write_all(b"x").expect("the byte is sent"),
+            ("ended", _) => drop(writer.take()),
+            _ => {}
         }
         match row {
             "null" => command.stdin(Stdio::null()),
@@ -135,26 +161,24 @@ fn a_standard_input_at_its_end_or_holding_a_byte_is_refused_ahead_of_any_start()
         };
         let child = command.spawn().expect("the supervisor starts");
         drop(command);
-        let run = finished(child);
+        let run = finished(Tool::from(child));
         drop(writer);
         if row == "open" {
-            assert_eq!(run.status.code(), Some(2), "{run:?}");
+            assert_eq!(run.code, Some(2), "{run:?}");
         } else {
             refused(&run, at_end);
         }
-        assert_eq!(fs::read(&ran).is_ok(), row == "open", "{row}");
+        let starts = (row == "open").then_some("ran\n");
+        assert_eq!(ran(&scratch, "ran").as_deref(), starts, "{row}");
     }
 }
 
 #[test]
 fn a_byte_from_the_requester_while_the_tool_runs_ends_the_start() {
     let scratch = Scratch::new();
-    let (mut holders, fifo) = scratch.holders("holders");
-    let body = format!(
-        "exec 3>'{}'\nprintf x >&3\nexec /bin/sleep 300\n",
-        fifo.display()
-    );
-    scratch.stand_in("git", &body);
+    let (mut holders, _) = scratch.holders("holders");
+    let body = "exec 3>\"$BOUNDED_START_SCRATCH/holders\"\nprintf x >&3\nexec /bin/sleep 300\n";
+    scratch.stand_in("git", body);
     let mut child = supervisor(&scratch, &[], &BOUNDED)
         .stdin(Stdio::piped())
         .spawn()
@@ -162,7 +186,7 @@ fn a_byte_from_the_requester_while_the_tool_runs_ends_the_start() {
     let mut input = child.stdin.take().expect("standard input is a pipe");
     assert!(holders.started(), "the stand-in runs");
     input.write_all(b"x").expect("the byte is sent");
-    let run = finished(child);
+    let run = finished(Tool::from(child));
     drop(input);
     refused(
         &run,
@@ -175,7 +199,8 @@ fn a_byte_from_the_requester_while_the_tool_runs_ends_the_start() {
 fn the_command_line_s_refusals_start_nothing() {
     let usage =
         "usage: bounded-start [-h] --seconds SECONDS --bytes BYTES -- TOOL [ARGUMENT ...]\n";
-    let rows: [(&[&str], i32, String); 10] = [
+    let clock = "--seconds lies past the range of the monotonic clock: ";
+    let rows: [(&[&str], i32, String); 13] = [
         (
             &["--seconds", "1", "--bytes", "1", "--"],
             2,
@@ -187,9 +212,19 @@ fn the_command_line_s_refusals_start_nothing() {
             "the following arguments are required: --bytes".to_owned(),
         ),
         (
+            &["--bytes", "1", "--", SCAN],
+            2,
+            "the following arguments are required: --seconds".to_owned(),
+        ),
+        (
             &["--seconds", "1", "--bytes", "1", "extra", "--", SCAN],
             2,
             "unrecognized arguments: extra".to_owned(),
+        ),
+        (
+            &["--seconds", "1", "--bytes", "1", SCAN],
+            2,
+            format!("unrecognized arguments: {SCAN}"),
         ),
         (
             &["--seconds", "one", "--bytes", "1", "--", SCAN],
@@ -204,12 +239,12 @@ fn the_command_line_s_refusals_start_nothing() {
         (
             &["--seconds", "0", "--bytes", "1", "--", SCAN],
             125,
-            "--seconds 0 is not above zero".to_owned(),
+            "--seconds is not above zero: 0".to_owned(),
         ),
         (
             &["--seconds=-3", "--bytes", "1", "--", SCAN],
             125,
-            "--seconds -3 is not above zero".to_owned(),
+            "--seconds is not above zero: -3".to_owned(),
         ),
         (
             &[
@@ -221,65 +256,99 @@ fn the_command_line_s_refusals_start_nothing() {
                 SCAN,
             ],
             125,
-            "--seconds 18446744073709551615 lies past the range of the monotonic clock".to_owned(),
+            format!("{clock}18446744073709551615"),
         ),
         (
             &[
                 "--seconds",
-                "99999999999999999999",
+                "18446744073709551616",
                 "--bytes",
                 "1",
                 "--",
                 SCAN,
             ],
             125,
-            "--seconds 99999999999999999999 lies past the range of the monotonic clock".to_owned(),
+            format!("{clock}18446744073709551616"),
         ),
         (
             &["--seconds", "1", "--bytes=-1", "--", SCAN],
             125,
-            "--bytes -1 is below zero".to_owned(),
+            "--bytes is below zero: -1".to_owned(),
+        ),
+        (
+            &[
+                "--seconds",
+                "1",
+                "--bytes",
+                "9223372036854775807",
+                "--",
+                SCAN,
+            ],
+            125,
+            "--bytes is more than a capture holds: 9223372036854775807".to_owned(),
         ),
     ];
     for (args, code, reason) in rows {
         let scratch = Scratch::new();
-        let ran = marking(&scratch);
+        scratch.stand_in("git", MARKING);
         let run = held(supervisor(&scratch, &[], args));
-        assert_eq!(run.status.code(), Some(code), "{args:?}: {run:?}");
+        assert_eq!(run.code, Some(code), "{args:?}: {run:?}");
         let text = if code == 2 {
             format!("{usage}bounded-start: error: {reason}\n")
         } else {
             format!("bounded-start: {reason}\n")
         };
         assert_eq!(run.stderr, text, "{args:?}");
-        assert_eq!(run.stdout, b"", "{args:?}");
-        assert!(fs::read(&ran).is_err(), "{args:?} starts nothing");
+        assert_eq!(run.stdout, "", "{args:?}");
+        assert_eq!(ran(&scratch, "ran"), None, "{args:?} starts nothing");
     }
     let scratch = Scratch::new();
-    let ran = marking(&scratch);
+    scratch.stand_in("git", MARKING);
     let run = held(supervisor(&scratch, &[], &["--help"]));
-    assert_eq!(run.status.code(), Some(0), "{run:?}");
-    assert!(
-        String::from_utf8_lossy(&run.stdout).starts_with(usage),
-        "{run:?}"
-    );
-    assert!(fs::read(&ran).is_err(), "the help starts nothing");
+    assert_eq!(run.code, Some(0), "{run:?}");
+    assert!(run.stdout.starts_with(usage), "{run:?}");
+    assert_eq!(ran(&scratch, "ran"), None, "the help starts nothing");
 }
 
 #[test]
 fn the_supervisor_s_address_space_limit_reaches_the_tool_s_children() {
     let scratch = Scratch::new();
-    let limits = scratch.path().join("limits");
-    let body = format!(
-        "/usr/bin/grep '^Max address space' /proc/self/limits > '{}'\nexit 1\n",
-        limits.display()
-    );
-    scratch.stand_in("git", &body);
+    let body = "/usr/bin/grep '^Max address space' /proc/self/limits > \
+                \"$BOUNDED_START_SCRATCH/limits\"\nexit 1\n";
+    scratch.stand_in("git", body);
     let bound = "68719476736";
     let wrapper = ["/usr/bin/prlimit", "--as=68719476736:68719476736"];
     let run = held(supervisor(&scratch, &wrapper, &BOUNDED));
-    assert_eq!(run.status.code(), Some(2), "{run:?}");
-    let read = fs::read_to_string(&limits).expect("the stand-in wrote its limit");
+    assert_eq!(run.code, Some(2), "{run:?}");
+    let read = ran(&scratch, "limits").expect("the stand-in wrote its limit");
     let words: Vec<&str> = read.split_whitespace().collect();
     assert_eq!(words, ["Max", "address", "space", bound, bound, "bytes"]);
+}
+
+/// Standard output is a file at the soft file size limit of 0 bytes, with SIGXFSZ at its default
+/// action at the supervisor's start, so the write of the tool's output fails with `EFBIG` only
+/// where the supervisor catches the signal.
+#[test]
+fn a_write_past_the_file_size_limit_exits_125_with_the_supervisor_s_line() {
+    let scratch = Scratch::new();
+    let out = scratch.path().join("out");
+    let file = File::create_new(&out).expect("the output file is made");
+    let wrapper = [
+        "/usr/bin/prlimit",
+        "--fsize=0",
+        "/usr/bin/env",
+        "--default-signal=XFSZ",
+    ];
+    let args = ["--seconds", "30", "--bytes", "4096", "--", SCAN, "--help"];
+    let mut command = supervisor(&scratch, &wrapper, &args);
+    let run = held({
+        command.stdout(file);
+        command
+    });
+    let large = io::Error::from_raw_os_error(libc::EFBIG);
+    refused(
+        &run,
+        &format!("a write of the tool's output failed: {large}"),
+    );
+    assert_eq!(ran(&scratch, "out").as_deref(), Some(""));
 }
