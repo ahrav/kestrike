@@ -3,10 +3,9 @@
 //! settling write to the shard record. [`left_out`] returns the sentence that names the first step at
 //! which such a write changes what a later step of the model reads.
 //!
-//! [`left_out`] decodes every state with [`plain`] before its walk begins, so a decoding fault in any
-//! state refuses the trace. Inside the walk, a sentence found at a step returns ahead of a fault in a
-//! member that only a later step reads, and a fault in a member a step reads returns ahead of a later
-//! step's sentence.
+//! [`left_out`] requires `plain` to decode every state successfully before the walk begins. Inside
+//! the walk, a sentence found at a step returns ahead of a fault in a member that only a later step
+//! reads, and a fault in a member a step reads returns ahead of a later step's sentence.
 //!
 //! Values compare, look up and hash as Python's do: `1`, `true` and `1.0` are one value and one key,
 //! map equality ignores the order of entries, sequence equality keeps the order of members, and a map
@@ -33,7 +32,7 @@ const SETTLING: [[&str; 4]; 3] = [
 
 /// A decoded ITF value.
 #[derive(Clone, Debug)]
-pub enum Plain {
+enum Plain {
     /// A JSON text, number, boolean or `null`.
     Atom(Value),
     Seq(Rc<[Plain]>),
@@ -79,7 +78,7 @@ macro_rules! refuse {
 }
 
 /// `plain` interprets single-member `#bigint` and `#map` objects as ITF integers and maps.
-pub fn plain(value: &Value) -> Result<Plain, Refusal> {
+fn plain(value: &Value) -> Result<Plain, Refusal> {
     decode(value, 0)
 }
 
@@ -259,7 +258,7 @@ impl Plain {
         }
     }
 
-    pub fn repr(&self) -> String {
+    fn repr(&self) -> String {
         let (open, close, members) = match self {
             Self::Atom(value) => return python::repr(value),
             Self::Seq(items) if items.len() == 1 => ("(", ",)", vec![items[0].repr()]),

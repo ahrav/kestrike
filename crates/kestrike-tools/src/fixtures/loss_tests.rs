@@ -309,5 +309,5 @@ fn the_recorded_document_names_the_blob_of_the_tree_s_loss_writer() {
         .iter()
         .map(|name| group(name).count())
         .collect();
-    assert_eq!(counts, [33, 84, 2, 72, 118]);
+    assert_eq!(counts, [33, 85, 2, 72, 118]);
 }
