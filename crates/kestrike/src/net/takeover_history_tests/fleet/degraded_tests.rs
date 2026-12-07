@@ -213,6 +213,19 @@ fn plan(report: &mut Report, at: usize, (kind, shard): (Kind, u32), verdict: act
     });
 }
 
+/// Adds an `End` for shard `shard` that the plan of tick `at` of `report` refused, with the outcome row that bears
+/// it out behind the tick's other rows: an `Alarm(Binding)`, the verdict `ZoneLoop::actuate` returns for one.
+fn refuse(report: &mut Report, at: usize, shard: u32) {
+    let tick = &mut report.degraded.ticks[at];
+    tick.refused.push((Kind::End, shard));
+    report.recon.outcomes.push(Stepped {
+        round: tick.round,
+        actor: tick.actor,
+        step: step(Kind::End, shard),
+        verdict: actuate::Verdict::Alarm(Reason::Binding),
+    });
+}
+
 /// Removes each step of `kind` for shard `shard` from the ticks of `report` that satisfy `of`, with the outcome rows
 /// of those steps.
 fn unplan(report: &mut Report, step: (Kind, u32), of: impl Fn(&Tick) -> bool) {
@@ -852,8 +865,9 @@ pub(super) fn a_control_plane_outage_that_never_heals_fails_the_recovery_judgmen
 /// reading the uncounted rule. A call the outage failed or an attach step in the plan of a tick inside the outage
 /// fails the plane-attempt rule, a reservation, a recorded attach, a designation or an attach end in such a plan
 /// fails the plane-repair rule while one more census release that advanced, with its outcome row and its count,
-/// passes, and a status that read a listing complete or a tick with no status fails the plane-status rule. The
-/// outage that never heals runs on the scheduled row
+/// passes, and so does an `End` the plan refused, logged apart from the tick's steps with its outcome row, for
+/// which the loop ran nothing; and a status that read a listing complete or a tick with no status fails the
+/// plane-status rule. The outage that never heals runs on the scheduled row
 /// (`a_control_plane_outage_that_never_heals_fails_the_recovery_judgment_and_is_judged_to_the_end_of_the_run_on`).
 #[test]
 fn each_control_plane_outage_rule_and_the_recovery_judgment_fail_on_an_altered_report_of_the_healed_outage()
@@ -948,6 +962,12 @@ fn each_control_plane_outage_rule_and_the_recovery_judgment_fail_on_an_altered_r
         }),
         None
     );
+    // An `End` the plan refused is no step of the plan and ran nothing: the same tick with one logged apart from
+    // its steps, and the row that bears it out, repaired nothing inside the outage.
+    let mut refusing = legal.clone();
+    refuse(&mut refusing, outage, 1);
+    assert_eq!(refusing.degraded.ticks[outage].refused, [(Kind::End, 1)]);
+    assert_eq!(oracles::degraded(&refusing), None, "a refused `End`");
     for complete in [(true, false), (false, true)] {
         assert_eq!(
             credited(&|report| report.degraded.planes[0].complete[0] = complete),
@@ -2001,17 +2021,14 @@ fn a_dependency_fault_report_is_bound_to_its_script_its_logged_ticks_and_the_rec
     assert_eq!(judged(&widened), Some(oracles::FAULT_BOUND));
 }
 
-/// A refused `End` is a row of its tick and a step of its tick's log. The store-outage run is seeded with a retained
-/// attach entry on s1's volume that binds no instance, of a host the zone's directory does not list, and runs 60
-/// rounds past its script's end, so the entry is stuck inside the run. From then on the zone's reconciler plans no
-/// `End` step for the entry and its actuation returns `Alarm(Binding)` on an `End` of the entry's host
-/// (`Plan::refused`). Each such tick logs that `End` behind its plan's steps, so its steps are its outcome rows and
-/// the unplanned rule passes the run. A tick that logs its plan's steps alone holds a row no step bears out, and
-/// the rule fails the first such tick.
-#[test]
-fn a_tick_logs_a_refused_end_behind_its_plans_steps_and_the_unplanned_rule_passes_it() {
+/// The report of the store-outage run with an entry that the zone's reconciler refuses to end, the entry's `End`
+/// and its volume record's key. The run is seeded with a retained attach entry on s1's volume that binds no
+/// instance, of a host the zone's directory does not list, and runs 60 rounds past its script's end, so the entry
+/// is stuck inside the run. From then on the reconciler plans no `End` step for the entry and its actuation
+/// returns `Alarm(Binding)` on an `End` of the entry's host (`Plan::refused`).
+fn refusing() -> (Report, Step, Key) {
     use crate::failover::records::{AttachmentEvent, ERA, EventKind, Host, VolumeRecord};
-    use crate::storage::store::{Key, Outcome, Store, Write};
+    use crate::storage::store::{Outcome, Store, Write};
     const EXTRA_ROUNDS: usize = 60;
     let config = Config::store_outage(1);
     let mut draws = draws::Draws::record(config.root);
@@ -2046,28 +2063,158 @@ fn a_tick_logs_a_refused_end_behind_its_plans_steps_and_the_unplanned_rule_passe
         Ok(())
     });
     let report = played.expect("a run inside the limits");
-
     let end = Step::End {
         shard,
         host: retained,
     };
+    (report, end, key)
+}
+
+/// A refused `End` is a row of its tick and no step of it. Each tick of the run whose actuation returned
+/// `Alarm(Binding)` on the stuck entry's `End` logs that `End` apart from its plan's steps, and the unplanned rule
+/// reads a tick's steps followed by its refused `End`s as its outcome rows, so it passes the run. The first such
+/// tick logged with its plan's steps alone holds a row nothing bears out, and the rule fails it by the steps and
+/// the rows it read.
+#[test]
+fn a_tick_logs_a_refused_end_apart_from_its_plans_steps_and_the_unplanned_rule_reads_both() {
+    let (report, end, _) = refusing();
     let alarm = actuate::Verdict::Alarm(Reason::Binding);
     let rows = report.recon.outcomes.iter();
     let refused: Vec<&Stepped> = rows.filter(|row| row.step == end).collect();
     assert!(!refused.is_empty(), "the entry is stuck inside the run");
-    assert_eq!(oracles::unplanned(&report), None);
+    assert_eq!(oracles::degraded(&report), None);
     for row in &refused {
         assert_eq!(row.verdict, alarm, "{row:?}");
         let ticks = report.degraded.ticks.iter();
         let mut ticks = ticks.filter(|tick| (tick.round, tick.actor) == (row.round, row.actor));
         let tick = ticks.next().expect("the row's tick");
-        assert_eq!(tick.steps.last(), Some(&row.planned()), "{tick:?}");
+        assert_eq!(tick.refused, [row.planned()], "{tick:?}");
+        assert!(!tick.steps.contains(&row.planned()), "{tick:?}");
+    }
+
+    let (round, actor) = (refused[0].round, refused[0].actor);
+    let first = tick_at(&report, |tick| (tick.round, tick.actor) == (round, actor));
+    let steps = report.degraded.ticks[first].steps.clone();
+    let rows: Vec<(Kind, u32)> = (steps.iter().copied())
+        .chain([refused[0].planned()])
+        .collect();
+    let mut unlogged = report.clone();
+    unlogged.degraded.ticks[first].refused.clear();
+    let unequal = format!(
+        "{}: steps {steps:?}, outcomes {rows:?}",
+        place(&report, first)
+    );
+    assert_eq!(
+        unplanned(&unlogged),
+        Some(unequal),
+        "a row nothing bears out"
+    );
+}
+
+/// A tick's request bound grants an `End` its plan refused no request: the actuation runs nothing for one. The
+/// first tick of the run that logs the stuck entry's refused `End` is inside its bound as the run logged it, and
+/// with one write of s1's volume record more, which an `End` step's row allows, it is over the bound on that key.
+#[test]
+fn a_tick_s_request_bound_grants_a_refused_end_no_request() {
+    let (report, end, key) = refusing();
+    let rows = report.recon.outcomes.iter();
+    let refused: Vec<&Stepped> = rows.filter(|row| row.step == end).collect();
+    assert!(!refused.is_empty(), "the entry is stuck inside the run");
+    let (round, actor) = (refused[0].round, refused[0].actor);
+    let first = tick_at(&report, |tick| (tick.round, tick.actor) == (round, actor));
+    let mut tick = report.degraded.ticks[first].clone();
+    assert_eq!(tick.refused, [(Kind::End, end.shard().get())]);
+    assert_eq!(tick.over(), Ok(None), "the tick as the run logged it");
+    let written = Sent {
+        writes: 1,
+        ..Sent::default()
+    };
+    tick.sent.push((key, written));
+    let over = tick.over().expect("a tick of tabled steps");
+    assert_eq!(over.map(|(key, _)| key), Some(key), "{tick:?}");
+}
+
+/// The judgment of a store window grants a refused `End` no request. The run's report passes, and so does a copy
+/// whose tick of the outage's first recovery window logs a refused `End` of s1 with the row that bears it out,
+/// since the tick sent nothing for it. With one read of s1's record, one read of its volume record or one write of
+/// that record more, that copy fails the heal bound at that tick and key, while each of the three passes on the
+/// same tick where its plan holds the `End` as a step, whose row allows two reads of the shard's record and one
+/// read and one write of its volume record.
+#[test]
+fn a_store_window_s_heal_bound_grants_a_refused_end_no_request() {
+    let (report, end, key) = refusing();
+    let shard = end.shard();
+    assert_eq!(oracles::degraded(&report), None);
+    let window = &report.degraded.windows[0];
+    let healed = window.healed().expect("the heal");
+    let recovery = healed..healed + RECOVERY_ROUNDS;
+    let stepping = tick_at(&report, |tick| recovery.contains(&tick.round));
+    let logged = &report.degraded.ticks[stepping];
+    assert!(logged.actuated && logged.refused.is_empty(), "{logged:?}");
+    assert!(logged.steps.iter().all(|(_, of)| *of != shard.get()));
+    let mut refusing = report.clone();
+    refuse(&mut refusing, stepping, shard.get());
+    assert_eq!(oracles::degraded(&refusing), None, "a refused `End`");
+    let mut ending = report.clone();
+    let advance = actuate::Verdict::Advance;
+    plan(&mut ending, stepping, (Kind::End, shard.get()), advance);
+    assert_eq!(oracles::degraded(&ending), None, "an `End` step");
+    for (key, more) in [(Key::Shard(shard), (1, 0)), (key, (1, 0)), (key, (0, 1))] {
+        let mut stepped = ending.clone();
+        send(&mut stepped, stepping, key, more);
+        assert_eq!(oracles::degraded(&stepped), None, "{key:?} {more:?}");
+        let mut over = refusing.clone();
+        send(&mut over, stepping, key, more);
+        let (rule, at) = failed_at(&over);
+        assert_eq!(rule, oracles::HEAL_BOUND, "{key:?} {more:?}: {at}");
+        let mut sent = over.degraded.ticks[stepping].sent.iter();
+        let (_, sent) = sent.find(|(of, _)| *of == key).expect("the key's row");
+        let place = format!("round {} {key:?}: {sent:?}", logged.round);
+        assert!(at.ends_with(&place), "{at}");
     }
 }
 
+/// The form a report's closing line hashes names a tick's refused `End`s only where the tick holds one. A tick with
+/// none prints the text a derived `Debug` prints for a tick of its eight other fields, so the line of a run whose
+/// plans refuse no `End` reads as it does with no such field. The same tick with a refused `End` of s2 prints that
+/// text with `refused` and its entry between `steps` and `sent`, so two ticks that differ in the field alone print
+/// two forms.
+#[test]
+fn a_tick_s_debug_form_names_its_refused_ends_only_where_it_holds_one() {
+    let volume = crate::failover::records::VolumeId::new("vol-0a1").expect("a volume id");
+    let read = Sent {
+        reads: 1,
+        ..Sent::default()
+    };
+    let plain = Tick {
+        round: 7,
+        actor: 6,
+        zone: 1,
+        shards: vec![1, 2],
+        volumes: vec![(volume, 1)],
+        actuated: true,
+        steps: vec![(Kind::Reserve, 1), (Kind::Designate, 2)],
+        refused: Vec::new(),
+        sent: vec![(Key::Standbys(Zone(1)), read)],
+    };
+    let head = format!(
+        "Tick {{ round: 7, actor: 6, zone: 1, shards: [1, 2], volumes: [({volume:?}, 1)], actuated: true, \
+         steps: [(Reserve, 1), (Designate, 2)]"
+    );
+    let tail = "sent: [(Standbys(Zone(1)), Sent { reads: 1, writes: 0, stopped: 0 })] }";
+    assert_eq!(format!("{plain:?}"), format!("{head}, {tail}"));
+    let refusing = Tick {
+        refused: vec![(Kind::End, 2)],
+        ..plain
+    };
+    let named = format!("{head}, refused: [(End, 2)], {tail}");
+    assert_eq!(format!("{refusing:?}"), named);
+}
+
 /// The steps of a logged tick are the outcomes its actuation returned: the unplanned rule compares the steps of the
-/// ticks of one round and actor, in log order, with the kinds and shards of the outcome rows of that round and
-/// actor. The reports of the store outage, the store latency and the control-plane outage pass it. Each altered
+/// ticks of one round and actor, each tick's followed by its refused `End`s, in log order, with the kinds and
+/// shards of the outcome rows of that round and actor. The reports of the store outage, the store latency and the
+/// control-plane outage pass it. Each altered
 /// copy fails by the rule's text at the altered tick, with the steps and the rows the rule read: a designation, or
 /// two attaches, added to a tick inside the store outage, whose rows of the step table would allow the two more
 /// census reads of the request-storm plant, on the passing run and on the planted one; the same on the heal-burst
@@ -2262,7 +2409,9 @@ fn a_logged_tick_s_steps_are_the_outcome_rows_of_its_round_and_actor_in_plan_ord
 /// first recovery window, logged as not actuated with its steps and their rows as they were, fails the unplanned
 /// rule by its text, and so does a tick inside the outage that gains a designation step and is logged as not
 /// actuated; the same tick with its steps removed and its rows left fails it by the rows the rule read, since the
-/// rule compares the steps and the rows of every tick, actuated or not.
+/// rule compares the steps and the rows of every tick, actuated or not. With those rows removed it passes, and
+/// with an `End` its plan refused and that `End`'s row it fails by its text again, since a survey that is not
+/// actuated returns no outcome of a refused `End` either.
 #[test]
 fn a_tick_that_did_not_actuate_holds_no_step_and_no_outcome_row() {
     let rule = "a reconciler tick's steps are not the outcome rows of its reconciler and round in plan order, a tick that did not actuate holds a step or a row, an outcome row stands outside a tick, or the reconcilers' log counts other reservations or census releases than its outcome rows that advanced";
@@ -2294,6 +2443,15 @@ fn a_tick_that_did_not_actuate_holds_no_step_and_no_outcome_row() {
         unstepped.recon.outcomes.remove(row);
     }
     assert_eq!(oracles::degraded(&unstepped), None, "no step and no row");
+    // A survey that is not actuated returns no outcome, so its tick holds no refused `End` either: the tick with
+    // one, and the row that bears it out, fails by the same clause.
+    refuse(&mut unstepped, late, 1);
+    let held = format!("{at}: did not actuate and holds [(End, 1)]");
+    assert_eq!(
+        unplanned(&unstepped),
+        Some(held),
+        "a refused `End` and its row"
+    );
 
     // A step on a tick of the outage, whose survey read no census and planned nothing.
     let stopped = tick_at(&store, |tick| tick.round >= window.fired);
@@ -3968,8 +4126,9 @@ fn a_when_window_fires_in_the_round_its_predicates_rows_first_make_it_hold() {
     assert_eq!(judged(&unbooted), Some(oracles::UNFIRED));
     let shape = store.config.shape;
     assert_eq!((shape.zones, shape.reconcilers), (1, 1));
-    // The row's tick holds no step, so the unplanned rule passes it logged as not actuated.
-    assert!(store.degraded.ticks[first].steps.is_empty());
+    // The row's tick holds no step and no refused `End`, so the unplanned rule passes it logged as not actuated.
+    let unstepped = &store.degraded.ticks[first];
+    assert!(unstepped.steps.is_empty() && unstepped.refused.is_empty());
     let mut idle = store.clone();
     idle.degraded.ticks[first].actuated = false;
     assert_eq!(judged(&idle), Some(oracles::UNFIRED));

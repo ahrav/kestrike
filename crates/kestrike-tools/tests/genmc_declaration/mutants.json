@@ -1,0 +1,1227 @@
+{
+ "recorder": {
+  "commit": "ebb2c9cbd58873c1aa83248801b29b43e18e3c5c",
+  "interpreter": "3.9.25",
+  "blobs": {
+   "scripts/test-judge-genmc.py": "b89fdc0cdc9ea259f5f74a5706ed700d6e915e67",
+   "scripts/judge-genmc.py": "73aa6e1bcc6fd38f194ab46b798737695c099707",
+   "scripts/judge-rc11.py": "760007728e15658de02779c576dee08de4b85a9a",
+   "verification/genmc/expected.json": "86590aabceb7f91abf75e7ac464b1a590683c230"
+  },
+  "program": "import importlib.util, json, os, platform, shutil, subprocess, sys, tempfile\nfrom pathlib import Path\ndef git(*words):\n    return subprocess.run([\"git\", \"--no-replace-objects\", *words], check=True, capture_output=True).stdout\ncommit = git(\"rev-parse\", \"--verify\", f\"{sys.argv[1]}^{{commit}}\").decode().rstrip(\"\\n\")\nloaded = [\"scripts/test-judge-genmc.py\", \"scripts/judge-genmc.py\", \"scripts/judge-rc11.py\", \"verification/genmc/expected.json\"]\nblobs = {path: git(\"rev-parse\", \"--verify\", f\"{commit}:{path}\").decode().rstrip(\"\\n\") for path in loaded}\ntop = tempfile.mkdtemp()\ntry:\n    for path, blob in blobs.items():\n        os.makedirs(Path(top, path).parent, mode=0o700, exist_ok=True)\n        Path(top, path).write_bytes(git(\"cat-file\", \"blob\", blob))\n    spec = importlib.util.spec_from_file_location(\"test_judge_genmc\", Path(top, loaded[0]))\n    module = importlib.util.module_from_spec(spec)\n    spec.loader.exec_module(module)\nfinally:\n    shutil.rmtree(top)\ntable = [{\"entry\": name, \"mutants\": [{\"kind\": kind, \"file\": path, \"replacements\": [[old, new] for old, new in replacements]}\n                                     for kind, path, replacements in mutants]} for name, mutants in module.MUTANTS.items()]\nrecorder = {\"commit\": commit, \"interpreter\": platform.python_version(), \"blobs\": blobs, \"program\": sys.argv[2]}\nsys.stdout.write(json.dumps({\"recorder\": recorder, \"mutants\": table}, indent=1) + \"\\n\")"
+ },
+ "mutants": [
+  {
+   "entry": "claim-load",
+   "mutants": [
+    {
+     "kind": "moved",
+     "file": "verification/genmc/packages/kernels/src/grace_kernel.rs",
+     "replacements": [
+      [
+       "    if SLOT.claimed.load(S::CLAIM_LOAD) <= record {\n        SLOT.claimed.fetch_max(record + 1, S::CLAIM_RAISE);\n    }\n",
+       "    SLOT.claimed.fetch_max(record + 1, S::CLAIM_RAISE);\n    let _ = SLOT.claimed.load(S::CLAIM_LOAD) <= record;\n"
+      ]
+     ]
+    },
+    {
+     "kind": "weakened",
+     "file": "crates/kestrike/src/storage/register.rs",
+     "replacements": [
+      [
+       "if bound.load(Ordering::SeqCst) <= index {",
+       "if bound.load(Ordering::Acquire) <= index {"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "entry": "claim-raise",
+   "mutants": [
+    {
+     "kind": "weakened",
+     "file": "crates/kestrike/src/storage/register.rs",
+     "replacements": [
+      [
+       "bound.fetch_max(index + 1, Ordering::SeqCst);",
+       "bound.fetch_max(index + 1, Ordering::AcqRel);"
+      ]
+     ]
+    },
+    {
+     "kind": "weakened",
+     "file": "verification/genmc/packages/kernels/src/grace_kernel.rs",
+     "replacements": [
+      [
+       "    const CLAIM_RAISE: Ordering = Ordering::SeqCst;\n    const BOUND_LOAD",
+       "    const CLAIM_RAISE: Ordering = Ordering::AcqRel;\n    const BOUND_LOAD"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "entry": "claim-before-pin",
+   "mutants": [
+    {
+     "kind": "moved",
+     "file": "verification/genmc/packages/kernels/src/grace_kernel.rs",
+     "replacements": [
+      [
+       "    claim(record);\n    check!(\n        pin::<_, S>(&SLOT.era, &SLOT.records[record]).is_ok(),\n        c\"pin refused\"\n    );\n",
+       "    check!(\n        pin::<_, S>(&SLOT.era, &SLOT.records[record]).is_ok(),\n        c\"pin refused\"\n    );\n    claim(record);\n"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "entry": "pass-bound-load",
+   "mutants": [
+    {
+     "kind": "moved",
+     "file": "verification/genmc/packages/kernels/src/grace_kernel.rs",
+     "replacements": [
+      [
+       "    let mut cursor = PassCursor::begin::<_, S>(&SLOT.era);\n    let bound = SLOT.claimed.load(S::BOUND_LOAD);\n",
+       "    let bound = SLOT.claimed.load(S::BOUND_LOAD);\n    let mut cursor = PassCursor::begin::<_, S>(&SLOT.era);\n"
+      ]
+     ]
+    },
+    {
+     "kind": "weakened",
+     "file": "crates/kestrike/src/storage/release.rs",
+     "replacements": [
+      [
+       "eras.claimed_bound.load(Ordering::SeqCst);",
+       "eras.claimed_bound.load(Ordering::Acquire);"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "entry": "sequence-first-load",
+   "mutants": [
+    {
+     "kind": "weakened",
+     "file": "crates/kestrike/src/index/sequence.rs",
+     "replacements": [
+      [
+       "let value = sequence.load(Ordering::SeqCst);",
+       "let value = sequence.load(Ordering::Acquire);"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "entry": "sequence-second-load",
+   "mutants": [
+    {
+     "kind": "weakened",
+     "file": "crates/kestrike/src/index/sequence.rs",
+     "replacements": [
+      [
+       "sequence.load(Ordering::SeqCst) == started",
+       "sequence.load(Ordering::Acquire) == started"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "entry": "sequence-odd-store",
+   "mutants": [
+    {
+     "kind": "missing",
+     "file": "crates/kestrike/src/index/sequence.rs",
+     "replacements": [
+      [
+       "        sequence.store(stable + 1, Ordering::SeqCst);\n        W::fence_release();\n",
+       "        W::fence_release();\n"
+      ]
+     ]
+    },
+    {
+     "kind": "weakened",
+     "file": "crates/kestrike/src/index/sequence.rs",
+     "replacements": [
+      [
+       "sequence.store(stable + 1, Ordering::SeqCst);",
+       "sequence.store(stable + 1, Ordering::Release);"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "entry": "sequence-odd-fence",
+   "mutants": [
+    {
+     "kind": "moved",
+     "file": "crates/kestrike/src/index/sequence.rs",
+     "replacements": [
+      [
+       "        sequence.store(stable + 1, Ordering::SeqCst);\n        W::fence_release();\n",
+       "        W::fence_release();\n        sequence.store(stable + 1, Ordering::SeqCst);\n"
+      ]
+     ]
+    },
+    {
+     "kind": "missing",
+     "file": "crates/kestrike/src/index/sequence.rs",
+     "replacements": [
+      [
+       "        sequence.store(stable + 1, Ordering::SeqCst);\n        W::fence_release();\n",
+       "        sequence.store(stable + 1, Ordering::SeqCst);\n        /* outer /* inner */ W::fence_release(); */\n"
+      ]
+     ]
+    },
+    {
+     "kind": "missing",
+     "file": "crates/kestrike/src/index/sequence.rs",
+     "replacements": [
+      [
+       "        sequence.store(stable + 1, Ordering::SeqCst);\n        W::fence_release();\n",
+       "        sequence.store(stable + 1, Ordering::SeqCst);\n        let _ = \"W::fence_release();\";\n"
+      ]
+     ]
+    },
+    {
+     "kind": "missing",
+     "file": "crates/kestrike/src/index/sequence.rs",
+     "replacements": [
+      [
+       "        sequence.store(stable + 1, Ordering::SeqCst);\n        W::fence_release();\n",
+       "        sequence.store(stable + 1, Ordering::SeqCst);\n        let _ = r#\"\" W::fence_release();\"#;\n"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "entry": "sequence-fence-release",
+   "mutants": [
+    {
+     "kind": "weakened",
+     "file": "crates/kestrike/src/index/sequence.rs",
+     "replacements": [
+      [
+       "$fence(Ordering::Release);",
+       "$fence(Ordering::Relaxed);"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "entry": "sequence-forward-load",
+   "mutants": [
+    {
+     "kind": "masked",
+     "file": "crates/kestrike/src/index/sequence.rs",
+     "replacements": [
+      [
+       "Self::load(self, order)",
+       "Self::load(self, Ordering::Relaxed)"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "entry": "sequence-forward-store",
+   "mutants": [
+    {
+     "kind": "masked",
+     "file": "crates/kestrike/src/index/sequence.rs",
+     "replacements": [
+      [
+       "Self::store(self, value, order);",
+       "Self::store(self, value, Ordering::Relaxed);"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "entry": "sequence-fence-function",
+   "mutants": [
+    {
+     "kind": "masked",
+     "file": "crates/kestrike/src/index/sequence.rs",
+     "replacements": [
+      [
+       "forward_seq_word!(std::sync::atomic::AtomicU64, std::sync::atomic::fence);",
+       "forward_seq_word!(std::sync::atomic::AtomicU64, std::sync::atomic::compiler_fence);"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "entry": "sequence-commit",
+   "mutants": [
+    {
+     "kind": "weakened",
+     "file": "crates/kestrike/src/index/sequence.rs",
+     "replacements": [
+      [
+       "self.sequence.store(committed, Ordering::SeqCst);",
+       "self.sequence.store(committed, Ordering::Release);"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "entry": "sequence-terminal-store",
+   "mutants": [
+    {
+     "kind": "duplicated",
+     "file": "crates/kestrike/src/index/sequence.rs",
+     "replacements": [
+      [
+       "    sequence.store(TERMINAL, Ordering::SeqCst);\n    W::fence_release();\n",
+       "    sequence.store(TERMINAL, Ordering::SeqCst);\n    W::fence_release();\n    sequence.store(TERMINAL, Ordering::SeqCst);\n"
+      ]
+     ]
+    },
+    {
+     "kind": "weakened",
+     "file": "crates/kestrike/src/index/sequence.rs",
+     "replacements": [
+      [
+       "sequence.store(TERMINAL, Ordering::SeqCst);",
+       "sequence.store(TERMINAL, Ordering::Release);"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "entry": "sequence-terminal-fence",
+   "mutants": [
+    {
+     "kind": "missing",
+     "file": "crates/kestrike/src/index/sequence.rs",
+     "replacements": [
+      [
+       "    sequence.store(TERMINAL, Ordering::SeqCst);\n    W::fence_release();\n",
+       "    sequence.store(TERMINAL, Ordering::SeqCst);\n"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "entry": "bucket-control-load",
+   "mutants": [
+    {
+     "kind": "moved",
+     "file": "verification/genmc/packages/kernels/src/terminal_kernel.rs",
+     "replacements": [
+      [
+       "    let copy = FIELD.load(Ordering::SeqCst);\n    if copy == NEW {\n        OBSERVED.store(true, Ordering::SeqCst);\n    }\n    if still(&SEQUENCE, started) {\n",
+       "    if still(&SEQUENCE, started) {\n        let copy = FIELD.load(Ordering::SeqCst);\n"
+      ]
+     ]
+    },
+    {
+     "kind": "weakened",
+     "file": "crates/kestrike/src/index/scan.rs",
+     "replacements": [
+      [
+       "self.control.load(Ordering::SeqCst)",
+       "self.control.load(Ordering::Acquire)"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "entry": "bucket-next-load",
+   "mutants": [
+    {
+     "kind": "weakened",
+     "file": "crates/kestrike/src/index/scan.rs",
+     "replacements": [
+      [
+       "self.next.load(Ordering::SeqCst)",
+       "self.next.load(Ordering::Relaxed)"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "entry": "bucket-identity-load",
+   "mutants": [
+    {
+     "kind": "weakened",
+     "file": "crates/kestrike/src/index/scan.rs",
+     "replacements": [
+      [
+       "self.pairs[pair].word.load(Ordering::SeqCst)",
+       "self.pairs[pair].word.load(Ordering::Acquire)"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "entry": "bucket-bare-pair-store",
+   "mutants": [
+    {
+     "kind": "weakened",
+     "file": "crates/kestrike/src/index/bucket.rs",
+     "replacements": [
+      [
+       "            .store(Identity::new(tag, id).pack(), Ordering::Relaxed);\n        self.control\n            .store(control_with(control, pair, tag), Ordering::Relaxed);\n    }\n\n    /// Stores the overflow link",
+       "            .store(Identity::new(tag, id).pack(), Ordering::Release);\n        self.control\n            .store(control_with(control, pair, tag), Ordering::Relaxed);\n    }\n\n    /// Stores the overflow link"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "entry": "bucket-bare-control-store",
+   "mutants": [
+    {
+     "kind": "masked",
+     "file": "crates/kestrike/src/index/bucket.rs",
+     "replacements": [
+      [
+       "            .store(control_with(control, pair, tag), Ordering::Relaxed);\n    }\n\n    /// Stores the overflow link",
+       "            .store(control_without(control, pair), Ordering::Relaxed);\n    }\n\n    /// Stores the overflow link"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "entry": "retire-stamp",
+   "mutants": [
+    {
+     "kind": "weakened",
+     "file": "verification/genmc/packages/kernels/src/grace_kernel.rs",
+     "replacements": [
+      [
+       "self.fingerprint.store(era, Ordering::Release);",
+       "self.fingerprint.store(era, Ordering::Relaxed);"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "entry": "retire-stamp-before-park",
+   "mutants": [
+    {
+     "kind": "moved",
+     "file": "verification/genmc/packages/kernels/src/grace_kernel.rs",
+     "replacements": [
+      [
+       "    SLOT.record.stamp(stamp.retire_era);\n    check!(\n        park_word(&SLOT.record.ident, 1, ANCHORED),\n        c\"the retirement park failed\"\n    );\n",
+       "    check!(\n        park_word(&SLOT.record.ident, 1, ANCHORED),\n        c\"the retirement park failed\"\n    );\n    SLOT.record.stamp(stamp.retire_era);\n"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "entry": "anchored-park-load",
+   "mutants": [
+    {
+     "kind": "duplicated",
+     "file": "verification/genmc/packages/kernels/src/grace_kernel.rs",
+     "replacements": [
+      [
+       "    let mut current = slot_word.load(Ordering::Relaxed);\n    while let Some(next) = word::parked",
+       "    let mut current = slot_word.load(Ordering::Relaxed);\n    current = slot_word.load(Ordering::Relaxed);\n    while let Some(next) = word::parked"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "entry": "anchored-park",
+   "mutants": [
+    {
+     "kind": "weakened",
+     "file": "verification/genmc/packages/kernels/src/grace_kernel.rs",
+     "replacements": [
+      [
+       "slot_word.compare_exchange(current, next, Ordering::AcqRel, Ordering::Relaxed)",
+       "slot_word.compare_exchange(current, next, Ordering::Release, Ordering::Relaxed)"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "entry": "anchored-retire-update",
+   "mutants": [
+    {
+     "kind": "weakened",
+     "file": "crates/kestrike/src/storage/allocation.rs",
+     "replacements": [
+      [
+       "ident.try_update(Ordering::AcqRel, Ordering::Relaxed, |current| {",
+       "ident.try_update(Ordering::Release, Ordering::Relaxed, |current| {"
+      ]
+     ]
+    },
+    {
+     "kind": "masked",
+     "file": "crates/kestrike/src/storage/allocation.rs",
+     "replacements": [
+      [
+       "                Some((current | set) ^ departure)\n",
+       "                Some(current | set)\n"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "entry": "bucket-pair-publish",
+   "mutants": [
+    {
+     "kind": "lost",
+     "file": "crates/kestrike/src/storage/publish.rs",
+     "replacements": [
+      [
+       "        None => hold.buckets[place.bucket].publish_pair(place.pair, place.control, route.tag(), id),\n",
+       "        None => {}\n"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "entry": "bucket-link-publish",
+   "mutants": [
+    {
+     "kind": "missing",
+     "file": "crates/kestrike/src/storage/publish.rs",
+     "replacements": [
+      [
+       "        hold.buckets[popped.tail].link(popped.link);\n",
+       ""
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "entry": "install-stores-inside-bracket",
+   "mutants": [
+    {
+     "kind": "moved",
+     "file": "crates/kestrike/src/storage/publication.rs",
+     "replacements": [
+      [
+       "            store(&tables.hold, &route, id, &placement);\n            custody.advance(phase::STORED);\n            cut(Cut::MidStores);\n            let sequence = commit(control, busy, &placement);\n",
+       "            custody.advance(phase::STORED);\n            cut(Cut::MidStores);\n            let sequence = commit(control, busy, &placement);\n            store(&tables.hold, &route, id, &placement);\n"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "entry": "removal-clear-inside-bracket",
+   "mutants": [
+    {
+     "kind": "unanchored",
+     "file": "crates/kestrike/src/storage/remove.rs",
+     "replacements": [
+      [
+       "        record.clear_pair(found.place.pair, found.place.control);\n",
+       ""
+      ],
+      [
+       "    let sequence = busy.map_or(TERMINAL, Busy::commit);\n    probe::event(Event::Committed { sequence });\n    Ok(Cleared {",
+       "    let sequence = busy.map_or(TERMINAL, Busy::commit);\n    probe::event(Event::Committed { sequence });\n    if let Some(found) = &found {\n        hold.buckets[found.place.bucket].clear_pair(found.place.pair, found.place.control);\n        let record = &hold.buckets[found.place.bucket];\n        record.clear_pair(found.place.pair, found.place.control);\n    }\n    Ok(Cleared {"
+      ]
+     ]
+    },
+    {
+     "kind": "unanchored",
+     "file": "crates/kestrike/src/storage/remove.rs",
+     "replacements": [
+      [
+       "    let sequence = busy.map_or(TERMINAL, Busy::commit);\n    probe::event(Event::Committed { sequence });\n    Ok(Cleared {",
+       "    Ok(Cleared {"
+      ],
+      [
+       "    if let Some(found) = found {\n        let record = &hold.buckets[found.place.bucket];\n",
+       "    let sequence = busy.map_or(TERMINAL, Busy::commit);\n    probe::event(Event::Committed { sequence });\n    if let Some(found) = found {\n        let record = &hold.buckets[found.place.bucket];\n"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "entry": "removal-carry-link-inside-bracket",
+   "mutants": [
+    {
+     "kind": "moved",
+     "file": "crates/kestrike/src/storage/remove.rs",
+     "replacements": [
+      [
+       "            hold.buckets[prev].link(OverflowLink::from_raw(carried));\n            record.link(OverflowLink::NONE);\n",
+       "            record.link(OverflowLink::NONE);\n"
+      ],
+      [
+       "    let busy = sequence.map(|stable| Busy::begin(&control.sequence, stable));\n",
+       "    if let Some((prev, _, carried)) = recycle {\n        hold.buckets[prev].link(OverflowLink::from_raw(carried));\n    }\n    let busy = sequence.map(|stable| Busy::begin(&control.sequence, stable));\n"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "entry": "removal-forget-link-inside-bracket",
+   "mutants": [
+    {
+     "kind": "moved",
+     "file": "crates/kestrike/src/storage/remove.rs",
+     "replacements": [
+      [
+       "            record.link(OverflowLink::NONE);\n            hold.stack[top] = overflow;\n",
+       "            hold.stack[top] = overflow;\n"
+      ],
+      [
+       "        let record = &hold.buckets[found.place.bucket];\n        record.clear_pair(found.place.pair, found.place.control);\n        if let Some((prev, overflow, carried)) = recycle {\n",
+       "        let record = &hold.buckets[found.place.bucket];\n        record.link(OverflowLink::NONE);\n        record.clear_pair(found.place.pair, found.place.control);\n        if let Some((prev, overflow, carried)) = recycle {\n"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "entry": "claim-link-inside-bracket",
+   "mutants": [
+    {
+     "kind": "moved",
+     "file": "crates/kestrike/src/storage/place_claim.rs",
+     "replacements": [
+      [
+       "        tables.hold.buckets[popped.tail].link(popped.link);\n        busy.commit();\n",
+       "        busy.commit();\n        tables.hold.buckets[popped.tail].link(popped.link);\n"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "entry": "entry-cutoff-load",
+   "mutants": [
+    {
+     "kind": "moved",
+     "file": "crates/kestrike/src/storage/register.rs",
+     "replacements": [
+      [
+       "        let record = self.record();\n        grace::pin::<_, Sequential>(",
+       "        let record = self.record();\n        let _ = self.storage.closed().load(Ordering::SeqCst);\n        grace::pin::<_, Sequential>("
+      ],
+      [
+       "        probe::note(Primitive::Load);\n        if self.storage.closed().load(Ordering::SeqCst) {\n            grace::unpin(&record.pin);",
+       "        probe::note(Primitive::Load);\n        if false {\n            grace::unpin(&record.pin);"
+      ]
+     ]
+    },
+    {
+     "kind": "moved",
+     "file": "verification/genmc/packages/kernels/src/cutoff_kernel.rs",
+     "replacements": [
+      [
+       "    check!(pin::<_, Sequential>(&ERA, &PIN).is_ok(), c\"pin refused\");\n    if CLOSED.load(Ordering::SeqCst) {\n",
+       "    let closed = CLOSED.load(Ordering::SeqCst);\n    check!(pin::<_, Sequential>(&ERA, &PIN).is_ok(), c\"pin refused\");\n    if closed {\n"
+      ]
+     ]
+    },
+    {
+     "kind": "weakened",
+     "file": "crates/kestrike/src/storage/register.rs",
+     "replacements": [
+      [
+       "if self.storage.closed().load(Ordering::SeqCst) {",
+       "if self.storage.closed().load(Ordering::Acquire) {"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "entry": "close-store",
+   "mutants": [
+    {
+     "kind": "weakened",
+     "file": "verification/genmc/packages/kernels/src/cutoff_kernel.rs",
+     "replacements": [
+      [
+       "CLOSED.store(true, Ordering::SeqCst);",
+       "CLOSED.store(true, Ordering::Release);"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "entry": "scan-cutoff-load",
+   "mutants": [
+    {
+     "kind": "weakened",
+     "file": "crates/kestrike/src/storage/reserve.rs",
+     "replacements": [
+      [
+       "self.is_live() && self.closed().load(std::sync::atomic::Ordering::SeqCst)",
+       "self.is_live() && self.closed().load(std::sync::atomic::Ordering::Acquire)"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "entry": "terminal-removal-fence",
+   "mutants": [
+    {
+     "kind": "missing",
+     "file": "verification/genmc/packages/kernels/src/terminal_kernel.rs",
+     "replacements": [
+      [
+       "    #[cfg(fence = \"own\")]\n    std::sync::atomic::fence(Ordering::Release);\n",
+       ""
+      ]
+     ]
+    },
+    {
+     "kind": "weakened",
+     "file": "crates/kestrike/src/storage/remove.rs",
+     "replacements": [
+      [
+       "        fence(Ordering::Release);\n    }\n    if joint.is_some() {",
+       "        fence(Ordering::Relaxed);\n    }\n    if joint.is_some() {"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "entry": "terminal-bare-store",
+   "mutants": [
+    {
+     "kind": "weakened",
+     "file": "verification/genmc/packages/kernels/src/terminal_kernel.rs",
+     "replacements": [
+      [
+       "FIELD.store(NEW, Ordering::Relaxed);",
+       "FIELD.store(NEW, Ordering::Release);"
+      ]
+     ]
+    },
+    {
+     "kind": "weakened",
+     "file": "crates/kestrike/src/index/bucket.rs",
+     "replacements": [
+      [
+       ".store(control_without(control, pair), Ordering::Relaxed);\n    }\n\n    /// Writes raw words",
+       ".store(control_without(control, pair), Ordering::Release);\n    }\n\n    /// Writes raw words"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "entry": "join-record-failure",
+   "mutants": [
+    {
+     "kind": "masked",
+     "file": "crates/kestrike/src/storage/writable.rs",
+     "replacements": [
+      [
+       "self.record.row.record_failure(failure);",
+       "self.record.row.record_failure(FillFailure::Closed);"
+      ]
+     ]
+    },
+    {
+     "kind": "moved",
+     "file": "verification/genmc/packages/kernels/src/join_kernel.rs",
+     "replacements": [
+      [
+       "    ROW.record_failure(FAILURE);\n    #[cfg(not(seam = \"relaxeddepart\"))]\n    let departed = fill::depart(&STATE, ORIGINAL);\n",
+       "    #[cfg(not(seam = \"relaxeddepart\"))]\n    let departed = fill::depart(&STATE, ORIGINAL);\n    ROW.record_failure(FAILURE);\n"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "entry": "join-refusal-failure",
+   "mutants": [
+    {
+     "kind": "masked",
+     "file": "crates/kestrike/src/storage/publication.rs",
+     "replacements": [
+      [
+       "record.row.record_failure(failure);",
+       "record.row.record_failure(FillFailure::Closed);"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "entry": "join-follower-observe",
+   "mutants": [
+    {
+     "kind": "masked",
+     "file": "crates/kestrike/src/storage/join.rs",
+     "replacements": [
+      [
+       "fill::observe(self.state, self.serial.get() + 1)",
+       "fill::observe(self.state, self.serial.get() + 2)"
+      ]
+     ]
+    },
+    {
+     "kind": "missing",
+     "file": "verification/genmc/packages/kernels/src/join_kernel.rs",
+     "replacements": [
+      [
+       "    let record = fill::observe(&STATE, 2);\n",
+       "    let record = fill::decode(STATE.load(Ordering::Acquire), 2);\n"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "entry": "join-follower-terminal",
+   "mutants": [
+    {
+     "kind": "duplicated",
+     "file": "verification/genmc/packages/kernels/src/join_kernel.rs",
+     "replacements": [
+      [
+       "                let terminal = ROW.terminal();",
+       "                let _ = ROW.terminal();\n                let terminal = ROW.terminal();"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "entry": "join-detach",
+   "mutants": [
+    {
+     "kind": "missing",
+     "file": "crates/kestrike/src/storage/join.rs",
+     "replacements": [
+      [
+       "let previous = self.row.detach();",
+       "let previous = 1;"
+      ]
+     ]
+    },
+    {
+     "kind": "moved",
+     "file": "verification/genmc/packages/kernels/src/join_kernel.rs",
+     "replacements": [
+      [
+       "    #[cfg(not(seam = \"relaxedobserve\"))]\n    let record = fill::observe(&STATE, 2);\n",
+       "    #[cfg(not(seam = \"earlydetach\"))]\n    ROW.detach();\n    #[cfg(not(seam = \"relaxedobserve\"))]\n    let record = fill::observe(&STATE, 2);\n"
+      ],
+      [
+       "    }\n    #[cfg(not(seam = \"earlydetach\"))]\n    ROW.detach();\n}\n",
+       "    }\n}\n"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "entry": "join-service-observe",
+   "mutants": [
+    {
+     "kind": "duplicated",
+     "file": "verification/genmc/packages/kernels/src/join_kernel.rs",
+     "replacements": [
+      [
+       "    let departed = matches!(\n        fill::observe(&STATE, NEXT),",
+       "    let _ = fill::observe(&STATE, NEXT);\n    let departed = matches!(\n        fill::observe(&STATE, NEXT),"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "entry": "join-service-observers",
+   "mutants": [
+    {
+     "kind": "missing",
+     "file": "verification/genmc/packages/kernels/src/join_kernel.rs",
+     "replacements": [
+      [
+       "let free = departed && ROW.observers() == 0;",
+       "let free = departed;"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "entry": "join-detach-release",
+   "mutants": [
+    {
+     "kind": "weakened",
+     "file": "crates/kestrike/src/storage/row.rs",
+     "replacements": [
+      [
+       "self.observers.fetch_sub(1, Ordering::Release)",
+       "self.observers.fetch_sub(1, Ordering::Relaxed)"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "entry": "join-observers-acquire",
+   "mutants": [
+    {
+     "kind": "weakened",
+     "file": "crates/kestrike/src/storage/row.rs",
+     "replacements": [
+      [
+       "self.observers.load(Ordering::Acquire)",
+       "self.observers.load(Ordering::Relaxed)"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "entry": "join-regrant-reset",
+   "mutants": [
+    {
+     "kind": "missing",
+     "file": "crates/kestrike/src/storage/attempt.rs",
+     "replacements": [
+      [
+       "    row.reset().map_err(|_| BeginError::Corrupt)?;\n    probe::note(Primitive::Store);\n",
+       "    probe::note(Primitive::Store);\n"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "entry": "retain-current-load",
+   "mutants": [
+    {
+     "kind": "weakened",
+     "file": "verification/genmc/packages/kernels/src/grace_kernel.rs",
+     "replacements": [
+      [
+       "SLOT.record.ident.load(Ordering::Acquire),\n                1",
+       "SLOT.record.ident.load(Ordering::Relaxed),\n                1"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "entry": "publication-anchor",
+   "mutants": [
+    {
+     "kind": "weakened",
+     "file": "verification/genmc/packages/kernels/src/grace_kernel.rs",
+     "replacements": [
+      [
+       "self.ident.fetch_add(REF, Ordering::Release);",
+       "self.ident.fetch_add(REF, Ordering::Relaxed);"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "entry": "publication-install",
+   "mutants": [
+    {
+     "kind": "weakened",
+     "file": "crates/kestrike/src/storage/word.rs",
+     "replacements": [
+      [
+       "slot_word.compare_exchange(current, next, Ordering::Release, Ordering::Relaxed)",
+       "slot_word.compare_exchange(current, next, Ordering::Relaxed, Ordering::Relaxed)"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "entry": "reuse-from-count",
+   "mutants": [
+    {
+     "kind": "masked",
+     "file": "verification/genmc/packages/kernels/src/grace_kernel.rs",
+     "replacements": [
+      [
+       "released_to.unwrap_or(word::refs(sighted))",
+       "released_to.unwrap_or(word::refs(SLOT.record.ident.load(Ordering::Acquire)))"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "entry": "retain-exchange",
+   "mutants": [
+    {
+     "kind": "weakened",
+     "file": "verification/genmc/packages/kernels/src/grace_kernel.rs",
+     "replacements": [
+      [
+       "slot_word.compare_exchange(current, next, Ordering::Relaxed, Ordering::Relaxed)",
+       "slot_word.compare_exchange(current, next, Ordering::Acquire, Ordering::Relaxed)"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "entry": "right-release",
+   "mutants": [
+    {
+     "kind": "weakened",
+     "file": "verification/genmc/packages/kernels/src/grace_kernel.rs",
+     "replacements": [
+      [
+       "SLOT.record.ident.fetch_sub(REF, Ordering::Release);",
+       "SLOT.record.ident.fetch_sub(REF, Ordering::Relaxed);"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "entry": "state-flip",
+   "mutants": [
+    {
+     "kind": "weakened",
+     "file": "crates/kestrike/src/storage/word.rs",
+     "replacements": [
+      [
+       "slot_word.fetch_xor(from.bits() ^ to.bits() ^ policy, Ordering::Relaxed)",
+       "slot_word.fetch_xor(from.bits() ^ to.bits() ^ policy, Ordering::Release)"
+      ]
+     ]
+    },
+    {
+     "kind": "masked",
+     "file": "crates/kestrike/src/storage/word.rs",
+     "replacements": [
+      [
+       "slot_word.fetch_xor(from.bits() ^ to.bits() ^ policy, Ordering::Relaxed)",
+       "slot_word.fetch_xor(from.bits() ^ to.bits(), Ordering::Relaxed)"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "entry": "state-flip-bind",
+   "mutants": [
+    {
+     "kind": "masked",
+     "file": "crates/kestrike/src/storage/allocation.rs",
+     "replacements": [
+      [
+       "word::move_state(ident, SlotState::Filling, SlotState::Resident, linked)",
+       "word::move_state(ident, SlotState::Filling, SlotState::Retired, linked)"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "entry": "bind-fingerprint-store",
+   "mutants": [
+    {
+     "kind": "weakened",
+     "file": "verification/genmc/packages/kernels/src/grace_kernel.rs",
+     "replacements": [
+      [
+       "self.fingerprint.store(!KEY_HASH, Ordering::Relaxed);",
+       "self.fingerprint.store(!KEY_HASH, Ordering::Release);"
+      ]
+     ]
+    },
+    {
+     "kind": "weakened",
+     "file": "crates/kestrike/src/storage/slot.rs",
+     "replacements": [
+      [
+       "self.fingerprint.store(fingerprint, Ordering::Relaxed);",
+       "self.fingerprint.store(fingerprint, Ordering::Release);"
+      ]
+     ]
+    },
+    {
+     "kind": "moved",
+     "file": "verification/genmc/packages/kernels/src/grace_kernel.rs",
+     "replacements": [
+      [
+       "        self.fingerprint.store(!KEY_HASH, Ordering::Relaxed);\n        self.ident.fetch_xor(\n            SlotState::Filling.bits() ^ SlotState::Resident.bits(),\n            Ordering::Relaxed,\n        );\n",
+       "        self.ident.fetch_xor(\n            SlotState::Filling.bits() ^ SlotState::Resident.bits(),\n            Ordering::Relaxed,\n        );\n        self.fingerprint.store(!KEY_HASH, Ordering::Relaxed);\n"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "entry": "bind-fingerprint",
+   "mutants": [
+    {
+     "kind": "moved",
+     "file": "crates/kestrike/src/storage/allocation.rs",
+     "replacements": [
+      [
+       "        record.set_fingerprint(fingerprint);\n        let expires_at_s = deadline_seconds(expires_at_ticks);\n",
+       "        let expires_at_s = deadline_seconds(expires_at_ticks);\n"
+      ],
+      [
+       "        tables.queue().link_with(slot, bind);\n",
+       "        tables.queue().link_with(slot, bind);\n        record.set_fingerprint(fingerprint);\n"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "entry": "anchored-sighting",
+   "mutants": [
+    {
+     "kind": "weakened",
+     "file": "verification/genmc/packages/kernels/src/grace_kernel.rs",
+     "replacements": [
+      [
+       "let sighted = SLOT.record.ident.load(Ordering::Acquire);",
+       "let sighted = SLOT.record.ident.load(Ordering::Relaxed);"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "entry": "retire-era-read",
+   "mutants": [
+    {
+     "kind": "moved",
+     "file": "verification/genmc/packages/kernels/src/grace_kernel.rs",
+     "replacements": [
+      [
+       "    let sighted = SLOT.record.ident.load(Ordering::Acquire);\n",
+       "    let era = SLOT.record.fingerprint.load(Ordering::Relaxed);\n    let sighted = SLOT.record.ident.load(Ordering::Acquire);\n"
+      ],
+      [
+       "releasable(SLOT.record.fingerprint.load(Ordering::Relaxed), certified)",
+       "releasable(era, certified)"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "entry": "anchor-release",
+   "mutants": [
+    {
+     "kind": "weakened",
+     "file": "crates/kestrike/src/storage/release.rs",
+     "replacements": [
+      [
+       "            Ordering::AcqRel,\n            Ordering::Relaxed,\n        ) {\n            Ok(_) => break,",
+       "            Ordering::Release,\n            Ordering::Relaxed,\n        ) {\n            Ok(_) => break,"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "entry": "reserve-return-clear",
+   "mutants": [
+    {
+     "kind": "masked",
+     "file": "crates/kestrike/src/storage/reserve.rs",
+     "replacements": [
+      [
+       "!(FLAGS | VISITED | STATE | POLICY | MARKER),\n        Ordering::Relaxed,",
+       "!(FLAGS | VISITED | STATE | POLICY),\n        Ordering::Relaxed,"
+      ]
+     ]
+    },
+    {
+     "kind": "masked",
+     "file": "verification/genmc/packages/kernels/src/grace_kernel.rs",
+     "replacements": [
+      [
+       "slot_word.fetch_and(\n        !(FLAGS | VISITED | STATE | POLICY | MARKER),",
+       "slot_word.fetch_and(\n        !(FLAGS | VISITED | STATE | POLICY),"
+      ]
+     ]
+    },
+    {
+     "kind": "missing",
+     "file": "verification/genmc/packages/kernels/src/grace_kernel.rs",
+     "replacements": [
+      [
+       "slot_word.fetch_and(\n        !(FLAGS | VISITED | STATE | POLICY | MARKER),\n        Ordering::Relaxed,\n    )",
+       "slot_word.swap(INCARNATION & 1, Ordering::Relaxed)"
+      ]
+     ]
+    },
+    {
+     "kind": "missing",
+     "file": "verification/genmc/packages/kernels/src/grace_kernel.rs",
+     "replacements": [
+      [
+       "    let previous = slot_word.fetch_and(\n        !(FLAGS | VISITED | STATE | POLICY | MARKER),\n        Ordering::Relaxed,\n    );\n",
+       "    // slot_word.fetch_and(!(FLAGS | VISITED | STATE | POLICY | MARKER), Ordering::Relaxed);\n    /* slot_word.fetch_and(!(FLAGS | VISITED | STATE | POLICY | MARKER), Ordering::Relaxed); */\n    let previous = slot_word.swap(1, Ordering::Relaxed);\n"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "entry": "reserve-next-claim",
+   "mutants": [
+    {
+     "kind": "weakened",
+     "file": "verification/genmc/packages/kernels/src/grace_kernel.rs",
+     "replacements": [
+      [
+       "                Ordering::Release,\n                Ordering::Relaxed,\n            )\n            .is_ok(),",
+       "                Ordering::Relaxed,\n                Ordering::Relaxed,\n            )\n            .is_ok(),"
+      ]
+     ]
+    },
+    {
+     "kind": "masked",
+     "file": "verification/genmc/packages/kernels/src/grace_kernel.rs",
+     "replacements": [
+      [
+       "                u64::from(incarnation - 1),\n",
+       "                free,\n"
+      ]
+     ]
+    }
+   ]
+  }
+ ]
+}

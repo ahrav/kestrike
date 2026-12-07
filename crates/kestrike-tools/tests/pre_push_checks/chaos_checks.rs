@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 #[cfg(target_os = "linux")]
 use super::push::directory;
 use super::push::{Fixture, STUB, ZERO};
+use super::sent::tracks_an_unrelated_root;
 
 pub const CONTRACT_CHECK: &str = "validate_contract.py chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md";
 const CONTROLS: &str = "crates/campaign-supervisor/src/campaign/calibration/controls.rs";
@@ -144,6 +145,7 @@ fn a_game_day_input_push_runs_the_isolated_self_test_and_its_failure_blocks() {
         fx.clear();
         if remote == ZERO {
             fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+            tracks_an_unrelated_root(|args| fx.git(args));
         }
         let run = fx.push_with(&[(&tip, remote)], &[("cargo", 1)]);
         assert_eq!(run.code, Some(1), "{}", run.stderr);
@@ -223,6 +225,7 @@ fn a_suite_tool_input_push_runs_its_cases_and_their_failure_blocks() {
         fx.clear();
         if remote == ZERO {
             fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+            tracks_an_unrelated_root(|args| fx.git(args));
         }
         let run = fx.push_with(&[(&tip, remote)], &[("cargo", 1)]);
         assert_eq!(run.code, Some(1), "{}", run.stderr);
@@ -310,6 +313,7 @@ fn a_runner_script_push_runs_the_library_s_cases_and_their_failure_names_the_rec
         fx.clear();
         if remote == ZERO {
             fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+            tracks_an_unrelated_root(|args| fx.git(args));
         }
         let run = fx.push_with(&[(&tip, remote)], &[("cargo", 1)]);
         assert_eq!(run.code, Some(1), "{}", run.stderr);
@@ -545,6 +549,7 @@ fn the_hook_runs_the_host_stop_self_test_only_at_a_tip_that_holds_it() {
     assert!(!run.stderr.contains(&format!("failed: {HOST_STOP_RUN}")));
     assert_eq!(fx.ran(), [HOST_STOP_RUN]);
     fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+    tracks_an_unrelated_root(|args| fx.git(args));
     fx.clear();
     assert_eq!(fx.push(&[(&head, ZERO)]).code, Some(0));
     assert!(
@@ -605,6 +610,7 @@ fn a_new_branch_without_origin_main_runs_the_contract_checks_its_tip_holds() {
         expected.extend(every.iter().chain(&checks).map(|line| (*line).to_owned()));
     }
     fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+    tracks_an_unrelated_root(|args| fx.git(args));
     let run = fx.push(&[(&tips[0], ZERO), (&tips[1], ZERO), (&tips[2], ZERO)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     assert_eq!(fx.ran(), expected);

@@ -24,6 +24,7 @@ mod row_unit;
 mod scanned;
 mod selected;
 mod selection;
+mod sent;
 mod starts;
 mod unread;
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
