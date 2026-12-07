@@ -35,7 +35,8 @@ static PATH: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 pub(super) enum Declaration<'a> {
-    /// An unrecognized path override supplies an empty scope even with components left.
+    /// An unrecognized path override supplies an empty scope even with components left. It takes
+    /// precedence over an unclosed block and gives the empty scope.
     Unknown,
     File(Option<&'a str>),
     Inline(&'a str, Option<&'a str>),

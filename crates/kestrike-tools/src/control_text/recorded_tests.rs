@@ -8,7 +8,7 @@
 use std::fs::{self, File};
 use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{PermissionsExt, symlink};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::json::{self, Object, Value};
 use crate::ownership::PathError;
@@ -183,6 +183,7 @@ fn expected<'a>(top: &Path, same: &'a Value, diff: &'a [Value]) -> &'a Value {
                 "literal crate name"
                     | "Unicode letter added after Python 3.9"
                     | "module depth limit"
+                    | "entry kind asked by an overlong path"
             ) =>
         {
             value
@@ -191,10 +192,28 @@ fn expected<'a>(top: &Path, same: &'a Value, diff: &'a [Value]) -> &'a Value {
     }
 }
 
+/// `padded` makes a directory under `base` and returns it beside a spelling of the same directory
+/// that is `length` bytes long: `./` components fill the spelling ahead of the directory's name.
+pub(super) fn padded(base: &Path, length: usize) -> (PathBuf, PathBuf) {
+    let base = base.to_str().unwrap();
+    let rest = length - base.len() - 1;
+    let name = if rest % 2 == 1 { "t" } else { "tt" };
+    let real = Path::new(base).join(name);
+    fs::create_dir(&real).unwrap();
+    let fill = "./".repeat((rest - name.len()) / 2);
+    let spelled = PathBuf::from(format!("{base}/{fill}{name}"));
+    assert_eq!(spelled.as_os_str().len(), length);
+    (real, spelled)
+}
+
 fn check(tree: &Value, trees: &[Value]) {
     let scratch = Scratch::new("module-scopes");
-    let top = &scratch.0;
-    let tree = if plant(top, tree) {
+    let (planted, top) = match object(tree).get("top") {
+        Some(length) => padded(&scratch.0, usize::try_from(number(length)).unwrap()),
+        None => (scratch.0.clone(), scratch.0.clone()),
+    };
+    let top = &top;
+    let tree = if plant(&planted, tree) {
         trees
             .iter()
             .find(|t| string(field(t, "tree")) == "modes-readable")
@@ -238,60 +257,118 @@ fn checkout() -> &'static Path {
         .unwrap()
 }
 
-fn definition<'a>(script: &'a str, name: &str) -> &'a str {
-    let prefix = format!("def {name}(");
-    let mut starts = script
-        .match_indices(&prefix)
+/// `Pinned` identifies the kind of top-level script item whose text a recorded document pins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Pinned {
+    Function,
+    Assignment,
+    Class,
+}
+
+/// `pinned_text` returns the text of the top-level item `name` of `script`: its first line and
+/// each following indented or blank line.
+/// For functions, `pinned_text` also includes decorator lines directly above the
+/// `def` line. `pinned_text` panics unless exactly one item matches `kind` and `name`.
+pub(super) fn pinned_text<'a>(script: &'a str, kind: Pinned, name: &str) -> &'a str {
+    let heads = match kind {
+        Pinned::Function => vec![format!("def {name}(")],
+        Pinned::Assignment => vec![format!("{name} = ")],
+        Pinned::Class => vec![format!("class {name}("), format!("class {name}:")],
+    };
+    let mut starts = heads
+        .iter()
+        .flat_map(|head| script.match_indices(head.as_str()))
         .map(|(i, _)| i)
         .filter(|&i| i == 0 || script.as_bytes()[i - 1] == b'\n');
     let start = starts
         .next()
-        .unwrap_or_else(|| panic!("missing definition: {name}"));
-    assert!(starts.next().is_none(), "duplicate definition: {name}");
+        .unwrap_or_else(|| panic!("missing {kind:?}: {name}"));
+    assert!(starts.next().is_none(), "duplicate {kind:?}: {name}");
+    let decorators: usize = script[..start]
+        .split_inclusive('\n')
+        .rev()
+        .take_while(|line| kind == Pinned::Function && line.starts_with('@'))
+        .map(str::len)
+        .sum();
     let mut lines = script[start..].split_inclusive('\n');
     let header = lines.next().unwrap();
     let body: usize = lines
         .take_while(|line| line.starts_with([' ', '\t']) || line.trim_ascii().is_empty())
         .map(str::len)
         .sum();
-    &script[start..start + header.len() + body]
+    &script[start - decorators..start + header.len() + body]
 }
 
 #[test]
 fn recorded_scopes_name_the_verifier_functions_they_exercise() {
     let doc = recorded();
     let provenance = field(&doc, "recording");
-    let script = "scripts/verify-receipts.py";
-    assert_eq!(string(field(provenance, "script")), script);
-    let source = fs::read_to_string(checkout().join(script)).unwrap();
-    let functions = object(field(provenance, "functions"));
-    assert_eq!(functions.len(), 16);
-    for (name, digest) in functions.iter() {
-        let body = definition(&source, name.to_str().unwrap());
-        assert_eq!(
-            crate::python::hexdigest(body.as_bytes()),
-            string(digest),
-            "{name}"
-        );
+    let verifier = "scripts/verify-receipts.py";
+    assert_eq!(string(field(provenance, "script")), verifier);
+    let texts = field(provenance, "texts");
+    assert_eq!(object(texts).len(), 3);
+    for (script, counts) in [(verifier, [16, 6, 2]), ("scripts/judge-rc11.py", [1, 2, 0])] {
+        let source = fs::read_to_string(checkout().join(script)).unwrap();
+        let pinned = field(texts, script);
+        let kinds = [
+            ("functions", Pinned::Function),
+            ("assignments", Pinned::Assignment),
+            ("classes", Pinned::Class),
+        ];
+        for ((member, kind), count) in kinds.into_iter().zip(counts) {
+            let digests = object(field(pinned, member));
+            assert_eq!(digests.len(), count, "{script} {member}");
+            for (name, digest) in digests.iter() {
+                let text = pinned_text(&source, kind, name.to_str().unwrap());
+                assert_eq!(
+                    crate::python::hexdigest(text.as_bytes()),
+                    string(digest),
+                    "{script} {name}"
+                );
+            }
+        }
     }
 }
 
 #[test]
 fn a_definition_digest_covers_the_body_up_to_the_next_top_level_line() {
-    let original = "@cache\ndef selected(x):\n    if x:\n        return 1\n\n    return 0\n\ndef other():\n    return 2\n";
-    let body = definition(original, "selected");
+    let original = "LIMIT = 8\n@cache\ndef selected(x=LIMIT):\n    if x:\n        return 1\n\n    return 0\n\n@final\nclass Fault(Exception):\n    pass\ndef other():\n    return 2\nTABLE = (\n    1,\n)\n";
+    let body = pinned_text(original, Pinned::Function, "selected");
     assert_eq!(
         body,
-        "def selected(x):\n    if x:\n        return 1\n\n    return 0\n\n"
+        "@cache\ndef selected(x=LIMIT):\n    if x:\n        return 1\n\n    return 0\n\n"
+    );
+    let changed = |from: &str, to: &str| {
+        pinned_text(&original.replace(from, to), Pinned::Function, "selected").to_owned()
+    };
+    assert_eq!(changed("return 2", "return 3"), body);
+    assert_eq!(changed("LIMIT = 8", "LIMIT = 9"), body);
+    assert_ne!(changed("return 0", "return 3"), body);
+    assert_ne!(changed("@cache", "@lru_cache"), body);
+    assert_eq!(
+        pinned_text(original, Pinned::Assignment, "LIMIT"),
+        "LIMIT = 8\n"
     );
     assert_eq!(
-        definition(&original.replace("return 2", "return 3"), "selected"),
-        body
+        pinned_text(original, Pinned::Class, "Fault"),
+        "class Fault(Exception):\n    pass\n"
     );
-    assert_ne!(
-        definition(&original.replace("return 0", "return 3"), "selected"),
-        body
+    assert_eq!(
+        pinned_text(original, Pinned::Function, "other"),
+        "def other():\n    return 2\n"
     );
+    assert_eq!(
+        pinned_text(original, Pinned::Assignment, "TABLE"),
+        "TABLE = (\n    1,\n"
+    );
+}
+
+#[test]
+#[should_panic(expected = "missing Assignment: selected")]
+fn a_pinned_name_of_another_kind_is_refused() {
+    let script = "def selected():\n    return 0\n";
+    assert_eq!(pinned_text(script, Pinned::Function, "selected"), script);
+    pinned_text(script, Pinned::Assignment, "selected");
 }
 
 #[test]
@@ -330,7 +407,7 @@ fn a_crate_root_keeps_the_line_of_an_include_whose_file_cannot_be_read() {
 fn file_layout_attributes_and_faults_select_the_recorded_scopes() {
     let doc = recorded();
     let trees = array(field(&doc, "trees"));
-    assert_eq!(trees.len(), 22);
+    assert_eq!(trees.len(), 25);
     for tree in trees {
         if !matches!(string(field(tree, "tree")), "declarations" | "includes") {
             check(tree, trees);
@@ -432,6 +509,7 @@ fn a_denied_package_lookup_ends_wildcard_enumeration_in_directory_order() {
     assert_eq!(selected(), complete);
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn wildcard_package_names_can_select_a_single_package_again() {
     use std::ffi::OsStr;

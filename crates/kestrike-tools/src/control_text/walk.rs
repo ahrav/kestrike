@@ -42,19 +42,29 @@ fn packages(top: &Path, crate_name: &OsStr) -> Result<Vec<PathBuf>, PathError> {
         select_packages(
             &crates,
             entries.into_iter().map(|entry| {
+                let name = entry.file_name();
+                // A listed file type can classify an entry even when its joined path is too long
+                // for a status lookup. At `PATH_MAX` bytes or more, `select_packages` checks the
+                // joined path so the caller receives the lookup error.
+                let listed = crates.join(&name).as_os_str().len() < libc::PATH_MAX as usize;
                 let directory = entry
                     .file_type()
                     .ok()
-                    .filter(|ty| !ty.is_symlink())
+                    .filter(|ty| listed && !ty.is_symlink())
                     .map(|ty| ty.is_dir());
-                (entry.file_name(), directory)
+                (name, directory)
             }),
         )
     } else if Path::new(crate_name)
         .file_name()
         .is_some_and(|n| n == crate_name)
     {
-        select_packages(&crates, [(crate_name.into(), None)])
+        match ownership::is_dir(&crates) {
+            Ok(true) => select_packages(&crates, [(crate_name.into(), None)]),
+            Ok(false) => Ok(vec![]),
+            Err(e) if e.error().kind() == io::ErrorKind::PermissionDenied => Ok(vec![]),
+            Err(e) => Err(e),
+        }
     } else {
         Err(PathError::new(
             &crates,
@@ -101,17 +111,22 @@ enum Input {
 
 /// Follows the components before the last `::` in a trusted checkout whose paths stay stable
 /// during the call. Each reached declaration contributes its own scope, in root and source order.
-/// An unrecognized path override contributes empty text even with components left. A missing
-/// declaration or target, an unclosed module or `cfg(any())` contributes no scope.
+/// An unrecognized path override contributes empty text even with components left, also on a
+/// block that never closes. A missing declaration or target, an unclosed module or
+/// `cfg(any())` contributes no scope.
 /// Each scope owns its text; a new lookup reads the tree again.
 ///
-/// `*` searches all packages in name order; any other selector names one directory literally.
+/// `*` searches all packages in name order; any other selector names one directory literally
+/// under a `crates` directory, and an absent or denied `crates` yields no packages.
 /// A denied listing yields no packages, a denied package classification retains the prefix
 /// already found, and a denied `src` lookup skips that package.
 ///
 /// # Errors
 ///
-/// Reaching module depth 128 returns `InvalidData` with the file containing that scope.
+/// Reaching module depth 128 returns `InvalidData` with the file containing that scope; an
+/// unrecognized path override reached as component 128 contributes its empty text.
+/// If a listed entry's joined path exceeds 4,095 bytes, `module_scopes` returns the status
+/// lookup error for that path.
 /// A directory `top` requires `*` or one literal name; other selectors yield `InvalidInput`.
 /// The lookup treats a name containing a NUL as absent. A missing or non-directory `top`
 /// yields no scopes before selector validation. Discovery faults other than the absences
