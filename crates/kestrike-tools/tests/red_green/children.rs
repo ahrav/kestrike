@@ -365,13 +365,14 @@ fn a_missing_runner_or_git_is_one_line_with_exit_1() {
     );
     let binaries = fx.root.join("no-git");
     private_dir(&binaries);
-    for (call, named) in [(
+    let (call, named) = (
         Call {
             env: Some(fx.with_env(&[("PATH", binaries.as_os_str())])),
             ..Call::default()
         },
         "red-green: git: ",
-    )] {
+    );
+    {
         let done = fx.tool(&call);
         assert_eq!(done.code, 1, "{}", done.shown());
         assert_eq!(done.stdout, "", "{}", done.shown());

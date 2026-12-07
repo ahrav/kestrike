@@ -352,7 +352,7 @@ fn replayed(row: &Object) {
             continue;
         };
         let dir = state.marked(&dir.to_string());
-        assert_eq!(made, [dir.clone()], "{label}");
+        assert_eq!(made, std::slice::from_ref(&dir), "{label}");
         let files = object(expected.source.get("files"));
         let names: Vec<String> = files.iter().map(|(file, _)| file.to_string()).collect();
         assert_eq!(names_in(&artifacts.join(&dir)), names, "{label}");

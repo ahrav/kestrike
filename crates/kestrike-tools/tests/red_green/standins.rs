@@ -267,7 +267,7 @@ fn stub() {
     let own = stderr
         .lines()
         .filter_map(|line| line.strip_prefix("artifact: "))
-        .last()
+        .next_back()
         .map(PathBuf::from)
         .expect("the tool names its artifact");
     match mode.as_str() {
@@ -335,7 +335,7 @@ fn fed(artifact: &Path, marker: &Path) {
         .stderr(Stdio::null())
         .process_group(0);
     let start = Start::of(&mut command, FEEDER_STARTED);
-    command.spawn().expect("the feeder starts");
+    drop(command.spawn().expect("the feeder starts"));
     let begun = Instant::now();
     while !start.taken() {
         assert!(begun.elapsed() < WAIT, "the feeder claims its start");
@@ -356,6 +356,7 @@ fn held(state: &Path, err: &File) {
         .spawn()
         .expect("the holder starts");
     fs::write(state.join("holder.pid.new"), holder.id().to_string()).expect("holder.pid");
+    drop(holder);
     fs::rename(state.join("holder.pid.new"), state.join("holder.pid")).expect("holder.pid");
 }
 
