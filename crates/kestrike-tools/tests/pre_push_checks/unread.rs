@@ -14,6 +14,7 @@ use super::admit_base::{SCRIPT, admitted, taught};
 use super::lines::{fixture, line};
 use super::push::{Fixture, LINKS_REGISTRY, STUB, ZERO, directory, finished};
 use super::repository::{Repository, child, id};
+use super::sent::tracks_an_unrelated_root;
 
 const JUDGES: &str = "chaos/tests/test_judges.py";
 const SOURCE: &str = "crates/campaign-supervisor/src/campaign/seeds.rs";
@@ -256,6 +257,7 @@ fn the_entry_at_a_path_and_not_its_bytes_decides_what_a_tip_holds() {
     let directory = repository.commit(&[(&format!("{REGISTRY}/inner"), "x\n")]);
     let under = repository.commit(&[("crates/plain.rs", "again\n")]);
     repository.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+    tracks_an_unrelated_root(|args| repository.git(args));
     lost(
         &repository.top,
         &repository.git(&["rev-parse", &format!("{blob}:{JUDGES}")]),
@@ -417,6 +419,7 @@ fn a_push_ends_where_git_cannot_read_a_tip_s_tree_and_plans_an_absent_file() {
     assert_eq!((run.code, run.stderr.as_str()), (Some(0), ""));
     assert_eq!(fx.lines(".git"), ["remote"]);
     fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+    tracks_an_unrelated_root(|args| fx.git(args));
     fx.clear();
     let run = fx.push(&[(&head, ZERO)]);
     let note = format!(
@@ -546,7 +549,9 @@ fn a_rust_path_that_is_a_directory_at_one_commit_plans_in_both_directions() {
     );
     let refused = format!(
         "{scan}scan-weakened-tests: bundle.rs at {} is not a file\n\
+         pre-push: {}: tool.sh scan-research-artifacts\n\
          pre-push: failed: scripts/tool.sh scan-weakened-tests --base {file} --head {tree}\n",
+        &tree[..12],
         &tree[..12]
     );
     let back = fx.push(&[(&file, &tree)]);
