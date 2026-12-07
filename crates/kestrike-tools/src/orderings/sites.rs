@@ -51,7 +51,7 @@
 //! constant with no mention
 //! takes its op from the pins the caller gives for the file. It reads the op of a pin whose name
 //! [`same_name`] reads as the constant's where every pin of the file whose name may be the
-//! constant's has that op, and is unread
+//! constant's, as written or behind a leading `r#`, has that op, and is unread
 //! otherwise; [`EXTERNAL`] holds the catalog's pins. A constant counts as one only where `const NAME: Ordering =` and its initializer's
 //! `Ordering::` path start on one line at the file's top or directly in a brace group, outside the body
 //! of every repetition; otherwise [`read`] counts that path as an ordinary ordering site.
@@ -2044,13 +2044,14 @@ fn ordered_sites<'t>(
                 let ops = table.mention_ops(name);
                 match ops.len() {
                     0 => {
-                        // A pin whose name `same_name` answers `None` for may name the constant, so
-                        // its op must equal the op of the pin `same_name` answers `Some(true)` for.
                         let named = || {
                             pins.iter().filter(|&&(file, constant, _)| {
-                                file == path && same_name(name, constant) != Some(false)
+                                let bare = constant.strip_prefix("r#").unwrap_or(constant);
+                                file == path && same_name(name, bare) != Some(false)
                             })
                         };
+                        // The op comes from a pin written as the identifier; a pin written with
+                        // `r#` only joins the agreement of `named`.
                         named()
                             .find(|&&(_, constant, _)| same_name(name, constant) == Some(true))
                             .map(|&(_, _, op)| op)
@@ -2194,8 +2195,9 @@ fn dropped_line(source: &str, tokens: &Tokens) -> Option<Range<usize>> {
 }
 
 /// The reading of the scoped file at `path`, the path relative to the checkout's top, whose text is
-/// `text`. A strength constant with no `S::NAME` mention takes its op from the pin in `pins` for `path`
-/// and its name.
+/// `text`. A strength constant with no `S::NAME` mention reads the op of a pin in `pins` for `path`
+/// that names it, where every pin for `path` that names it or may name it has that op, and is
+/// unread otherwise.
 pub fn read(path: &str, text: &str, pins: &[Pin]) -> Reading {
     let analysis = analyzed(text);
     let view = View {

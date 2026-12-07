@@ -561,8 +561,9 @@ fn a_fence_call_holds_its_opening_bracket_and_its_direct_ordering() {
     assert_eq!(found, [(9, 52, Kind::Fence { open: 33 })]);
 }
 
-/// A strength constant with no `S::NAME` mention takes its op from the pin `read` is given for the file
-/// and the constant's name, and is unread without one.
+/// A strength constant with no `S::NAME` mention reads the op of a pin `read` is given for the file
+/// that names the constant, where every pin of the file that names the constant or may name it has
+/// that op, and is `unread` otherwise.
 #[test]
 fn a_strength_constant_takes_its_op_from_the_pin_it_is_given() {
     let text =
@@ -578,6 +579,17 @@ fn a_strength_constant_takes_its_op_from_the_pin_it_is_given() {
     assert_eq!(ops(CREDIT, &[]), ["unread"]);
     assert_eq!(ops(FILL, &[(FILL, "RELOAD", Op::Store)]), ["store"]);
     assert_eq!(ops(FILL, &[(FILL, "OTHER", Op::Store)]), ["unread"]);
+}
+
+fn pinned_ops(declared: &str, pins: &[super::Pin]) -> Vec<&'static str> {
+    let text = format!(
+        "impl Strength for Sequential {{\n    const {declared}: Ordering = Ordering::SeqCst;\n}}\n"
+    );
+    read(FILL, &text, pins)
+        .sites()
+        .iter()
+        .map(Site::op_name)
+        .collect()
 }
 
 /// A pin matches a constant if their names match exactly, or become identical ASCII strings when
@@ -600,13 +612,8 @@ fn a_pin_names_a_constant_under_the_fold_of_both_names() {
         ("CAF\u{c9}\u{212a}", "CAF\u{c9}K", "unread"),
         ("CAF\u{c9}\u{212a}", "CAF\u{c9}\u{212a}", "store"),
     ] {
-        let text = format!(
-            "impl Strength for Sequential {{\n    const {declared}: Ordering = Ordering::SeqCst;\n}}\n"
-        );
-        let reading = read(FILL, &text, &[(FILL, pinned, Op::Store)]);
-        let ops: Vec<&str> = reading.sites().iter().map(Site::op_name).collect();
         assert_eq!(
-            ops,
+            pinned_ops(declared, &[(FILL, pinned, Op::Store)]),
             [op],
             "{} pinned as {}",
             declared.escape_default(),
@@ -619,14 +626,7 @@ fn a_pin_names_a_constant_under_the_fold_of_both_names() {
 /// `unread` in either pin order.
 #[test]
 fn pins_that_name_one_constant_give_their_op_where_they_agree() {
-    let text = "impl Strength for Sequential {\n    const KEY: Ordering = Ordering::SeqCst;\n}\n";
-    let ops = |pins: &[super::Pin]| -> Vec<&'static str> {
-        read(FILL, text, pins)
-            .sites()
-            .iter()
-            .map(Site::op_name)
-            .collect()
-    };
+    let ops = |pins: &[super::Pin]| pinned_ops("KEY", pins);
     let (plain, kelvin) = ((FILL, "KEY", Op::Load), (FILL, "\u{212a}EY", Op::Store));
     assert_eq!(ops(&[plain, kelvin]), ["unread"]);
     assert_eq!(ops(&[kelvin, plain]), ["unread"]);
@@ -635,6 +635,7 @@ fn pins_that_name_one_constant_give_their_op_where_they_agree() {
     assert_eq!(ops(&[plain, (FILL, "XEY", Op::Store)]), ["load"]);
     let agreeing = (FILL, "\u{212a}EY", Op::Load);
     assert_eq!(ops(&[plain, agreeing, kelvin]), ["unread"]);
+    assert_eq!(ops(&[plain, kelvin, agreeing]), ["unread"]);
 }
 
 /// When the pin and declaration names differ and each contains a character other than U+212A
@@ -643,29 +644,53 @@ fn pins_that_name_one_constant_give_their_op_where_they_agree() {
 /// pin order, and the constant reads the spelled pin's op where they agree.
 #[test]
 fn a_pin_that_may_name_a_constant_agrees_with_the_pin_that_names_it() {
-    let text =
-        "impl Strength for Sequential {\n    const CAF\u{c9}K: Ordering = Ordering::SeqCst;\n}\n";
-    let ops = |pins: &[super::Pin]| -> Vec<&'static str> {
-        read(FILL, text, pins)
-            .sites()
-            .iter()
-            .map(Site::op_name)
-            .collect()
-    };
+    let ops = |pins: &[super::Pin]| pinned_ops("CAF\u{c9}K", pins);
     let spelled = (FILL, "CAF\u{c9}K", Op::Load);
     let kelvin = (FILL, "CAF\u{c9}\u{212a}", Op::Store);
     assert_eq!(ops(&[spelled, kelvin]), ["unread"]);
     assert_eq!(ops(&[kelvin, spelled]), ["unread"]);
     assert_eq!(ops(&[spelled]), ["load"]);
     assert_eq!(ops(&[kelvin]), ["unread"]);
-    assert_eq!(
-        ops(&[spelled, (FILL, "CAF\u{c9}\u{212a}", Op::Load)]),
-        ["load"]
-    );
+    let agreeing = (FILL, "CAF\u{c9}\u{212a}", Op::Load);
+    assert_eq!(ops(&[spelled, agreeing]), ["load"]);
     assert_eq!(
         ops(&[spelled, (CREDIT, "CAF\u{c9}\u{212a}", Op::Store)]),
         ["load"]
     );
+    let decomposed = (FILL, "CAFE\u{301}K", Op::Store);
+    assert_eq!(ops(&[spelled, agreeing, decomposed]), ["unread"]);
+    assert_eq!(ops(&[spelled, decomposed]), ["unread"]);
+    let pins = [
+        (FILL, "CAF\u{c9}", Op::Load),
+        (FILL, "NA\u{cf}VE", Op::Store),
+    ];
+    assert_eq!(pinned_ops("CAF\u{c9}", &pins), ["unread"]);
+    assert_eq!(pinned_ops("CAF\u{c9}", &pins[..1]), ["load"]);
+}
+
+/// The compiler reads `KEY` and `r#KEY` as one identifier. A lone `r#KEY` pin leaves the constant
+/// `unread`. Beside a pin that names the constant it leaves the constant `unread` where the two
+/// ops differ, in either pin order and for a declaration written either way, and the constant
+/// reads the other pin's op where they agree.
+#[test]
+fn a_pin_written_with_the_raw_prefix_agrees_with_the_pin_that_names_the_constant() {
+    let (plain, raw) = ((FILL, "KEY", Op::Load), (FILL, "r#KEY", Op::Store));
+    for (declared, pins, op) in [
+        ("r#KEY", &[plain, raw][..], "unread"),
+        ("r#KEY", &[raw, plain], "unread"),
+        ("r#KEY", &[raw, (FILL, "\u{212a}EY", Op::Load)], "unread"),
+        ("r#KEY", &[raw], "unread"),
+        ("r#KEY", &[plain], "load"),
+        ("KEY", &[raw], "unread"),
+        ("KEY", &[plain, raw], "unread"),
+        ("KEY", &[plain, (FILL, "r#KEY", Op::Load)], "load"),
+    ] {
+        assert_eq!(
+            pinned_ops(declared, pins),
+            [op],
+            "{declared} under {pins:?}"
+        );
+    }
 }
 
 #[test]

@@ -324,13 +324,20 @@ name: `RELOAD` of `storage/credit.rs` reaches `record_credits` in
 `storage/lease.rs` as `S::RELOAD`, and both of its `credit::credits` calls
 load with it. A pin names its constant by the comparison a mention
 takes: the two names are spelled alike, or are equal ASCII names once
-each U+212A is read as `K`, in the pin as in the declaration. A pin
-may name the constant where the two names differ and each holds
-another character outside ASCII, since the compiler compares
-identifiers by a normalized form that the reader does not compute. The
-constant reads the op of a pin that names it where every pin of the
-file that names it or may name it has that op, and is unread
-otherwise. Any other constant with no mention is unread. The row's
+each U+212A is read as `K`, in the pin as in the declaration. A pin's
+name is written without the raw prefix `r#`. The reader cannot tell
+two names apart, or as one, where they differ and each holds a
+character outside ASCII other than U+212A, since the compiler compares
+identifiers by a normalized form that the reader does not compute. A
+pin may name the constant where the reader cannot tell its name from
+the declaration's, and where the pin is written with `r#` and the name
+behind the prefix names the constant or may name it; a pin written
+with `r#` gives no op of its own. The constant reads the op of a pin
+that names it where every pin of the file that names it or may name it
+has that op, and is unread otherwise. So two pins of one file whose
+names each hold such a character and differ are told apart by no rule,
+and each constant of the pair is unread where their ops differ. Any
+other constant with no mention is unread. The row's
 `op` must agree with the one the matcher reads.
 
 A row holds `id`, `path`, `find`, text that occurs exactly once in the
@@ -1026,7 +1033,9 @@ a site, and an inner `#![cfg(test)]` of a module file is read as
 production text too. The scope rule reads `mod.rs`, `lib.rs` and
 `main.rs` of the crate's source directory as the crate root; how those
 files include one another is outside it. A constant left with no in-file
-mention and no `EXTERNAL` pin is refused.
+mention and no `EXTERNAL` pin is refused. A constant with no in-file
+mention whose `EXTERNAL` pins of its file do not agree is unread as well
+and is refused.
 
 `run` is an operator command. It needs the workflow's `STABLE` toolchain
 and, for its Cargo configuration read, the `NIGHTLY` toolchain. It refuses
