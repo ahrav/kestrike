@@ -1010,7 +1010,11 @@ const PATTERNS: &str = "    CARGO_PROFILE_* | CARGO_TARGET_*_RUSTFLAGS | CARGO_T
 const REFUSED: &str = r#"      printf 'the environment sets %s\n' "$name" >&2; false ;;"#;
 const SCANNED: &str = r#"done <<<"$exported""#;
 const COUNTED: &str = r#"printf '%s  codegen-units=1\n' "${digest%% *}" >| "$counted""#;
-const PRINTED: &str = r#"printf '%s  codegen-units=1\n' "${counts%% *}""#;
+const PRINTED: &str = concat!(
+    "printf 'trees %s\\n%s  %s\\n%s  %s\\n%s  codegen-units=1\\n' \"${copy##*/measure-}\" \"${digest%% *}\" \"${copy##*/}\" \\",
+    "\n",
+    r#"  "${second%% *}" "${kept##*/}" "${counts%% *}""#,
+);
 const COUNTS: &str = concat!(
     "counts=\"$(sha256sum < \"$copy\")\" && cmp -s -- \"$copy.units\" - <<<\"${counts%% *}  codegen-units=1\" \\",
     "\n",
@@ -1323,6 +1327,7 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
     let counts = COUNTS
         .split_once('\n')
         .expect("the count check's two lines");
+    let printed = PRINTED.split_once('\n').expect("the receipt's two lines");
     let tail = [
         r#"plain "$copy" "$kept" "$pair" "$copy.units""#,
         r#"summed="$(mktemp "$kind/pair.XXXXXX")""#,
@@ -1342,9 +1347,10 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         UNIGNORED,
         counts.0,
         counts.1,
-        PRINTED,
         r#"printf '%s  %s\n' "${digest%% *}" "$copy" "${second%% *}" "$kept""#,
         r#"printf '%s\n' "$sums""#,
+        printed.0,
+        printed.1,
         ")",
     ];
     keys.extend(tail);
@@ -1483,7 +1489,12 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
             key,
         ),
         ("(\nset -e -o pipefail", "set -e -o pipefail", key),
-        ("\"$sums\"\n)", "\"$sums\"", key),
+        ("\"${counts%% *}\"\n)", "\"${counts%% *}\"", key),
+        (
+            " \"${copy##*/measure-}\" \"${digest%% *}\"",
+            " \"$head\" \"${digest%% *}\"",
+            key,
+        ),
         (
             " \\\n  CARGO_RESOLVER_LOCKFILE_PATH=",
             " \\\n  CARGO_HOME=/elsewhere \\\n  CARGO_RESOLVER_LOCKFILE_PATH=",
@@ -2104,16 +2115,20 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         "(",
         "trap '' PIPE",
         "set -e -o pipefail",
-        r#"set -- "$kind" "$trees" "$into""#,
-        "unset -n IFS kind trees into measure binder pair name rows",
-        "unset -v IFS kind trees into measure binder pair name rows",
-        r#"kind="$1" trees="$2" into="$3""#,
-        r#"test -n "$kind"; test -n "$trees"; test -n "$into""#,
+        r#"set -- "$kind" "$trees" "$into" "$receipt""#,
+        "unset -n IFS kind trees into receipt measure binder pair name rows given held",
+        "unset -v IFS kind trees into receipt measure binder pair name rows given held",
+        r#"kind="$1" trees="$2" into="$3" receipt="$4""#,
+        r#"test -n "$kind"; test -n "$trees"; test -n "$into"; test -n "$receipt""#,
         r#"[[ "$trees" =~ ^[0-9a-f]{40}([0-9a-f]{24})?-[0-9a-f]{40}([0-9a-f]{24})?$ ]] || { echo "trees is not two object ids joined by -" >&2; false; }"#,
         r#"case "$into" in /*) ;; *) into="./$into" ;; esac"#,
         r#"test ! -L "$into""#,
         "into=\"$(cd -P -- \"$into\" && pwd -P && echo x)\"; into=\"${into%$'\\n'x}\"",
         r#"test ! -L "$kind"; test -d "$kind"; test -d "$into""#,
+        r#"case "$receipt" in /*) ;; *) receipt="./$receipt" ;; esac"#,
+        r#"test -f "$receipt" && test ! -L "$receipt" || { printf '%s is no regular file\n' "$receipt" >&2; false; }"#,
+        r#"given="$(realpath -e -- "${receipt%/*}/")"; held="$(realpath -e -- "$kind")""#,
+        r#"case "$given/" in "$held"/*) printf '%s stands in %s\n' "$receipt" "$kind" >&2; false ;; esac"#,
         r#"measure="measure-$trees" binder="bind-$trees" pair="pair-$trees.sha256""#,
         r#"for name in "$measure" "$binder"; do test ! -e "$into/$name"; test ! -L "$into/$name"; done"#,
         r#"test -f "$kind/.publish.lock"; test ! -L "$kind/.publish.lock""#,
@@ -2129,6 +2144,9 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         r#"case "$rows" in *$'\001'*) printf '%s holds a NUL or a byte of value 1\n' "$kind/$pair" >&2; false ;; esac"#,
         r#"rows="$(printf '%s' "${rows%x}")""#,
         "test \"$(sed -e 's/^[0-9a-f]\\{64\\}  //' <<<\"$rows\")\" = \"$measure\"$'\\n'\"$binder\"",
+        r#"given="$(head -c 4096 -- "$receipt" | tr '\0' '\001' && printf x)""#,
+        "test \"$given\" = \"trees $trees\"$'\\n'\"$rows\"$'\\n'\"${rows%% *}  codegen-units=1\"$'\\n'x || {",
+        r#"  printf '%s is not the receipt of %s\n' "$receipt" "$kind/$pair" >&2; false; }"#,
         "cp \"$kind/$measure\" \"$kind/$binder\" \"$into/\" && chmod 0755 \"$into/$measure\" \"$into/$binder\" \\",
         r#"  && (cd -- "$into" && sha256sum --strict -c <<<"$rows") || {"#,
         r#"  rm -f -- "$into/$measure" "$into/$binder"; false; }"#,
@@ -2892,6 +2910,15 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     let count_file = kind.join(COUNT);
     let counted = |build: &str| std::fs::read_to_string(&count_file).unwrap() == count_line(build);
     let into = dir.join("into");
+    let kept = dir.join("receipt");
+    let receipt_of = |build: &str| {
+        let measure = sha256_of(format!("{build}-measure\n").as_bytes());
+        let binder = sha256_of(format!("{build}-binder\n").as_bytes());
+        format!(
+            "trees {TREES}\n{measure}  {MEASURE}\n{binder}  {BINDER}\n{measure}  codegen-units=1\n"
+        )
+    };
+    let keep = |build: &str| std::fs::write(&kept, receipt_of(build)).unwrap();
     let quiet = |output: &str| !output.contains("  codegen-units=1\n");
     let read = || {
         let _ = std::fs::remove_dir_all(&into);
@@ -2900,6 +2927,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
             ("kind", kind.as_os_str()),
             ("trees", os(TREES)),
             ("into", into.as_os_str()),
+            ("receipt", kept.as_os_str()),
         ];
         let (code, output) = ran(&renames, &[reader(), "\n"].concat(), &set);
         (code, held_by(&into), output)
@@ -2986,6 +3014,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
             "{build}: {output}"
         );
     }
+    keep("tenth");
     let (code, taken_files, output) = read();
     assert_eq!((code, taken_files), (Some(0), taken("tenth")), "{output}");
     assert!(output.ends_with(&count_line("tenth")), "{output}");
@@ -3011,6 +3040,13 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         verifies(&kind) && output.contains("the earlier pair fails its check"),
         "{output}"
     );
+    let (code, taken_files, output) = read();
+    let unkept = "receipt is not the receipt of ";
+    let found = (code, taken_files, output.contains(unkept));
+    let row = "the twelfth pair read with the tenth's receipt";
+    assert_eq!(found, (Some(1), Vec::new(), true), "{row}: {output}");
+    assert!(quiet(&output), "{row}: {output}");
+    keep("twelfth");
     let (code, taken_files, output) = read();
     assert_eq!((code, taken_files), (Some(0), taken("twelfth")), "{output}");
 
@@ -3086,6 +3122,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
             ("kind", kind.as_os_str()),
             ("trees", os(TREES)),
             ("into", into.as_os_str()),
+            ("receipt", kept.as_os_str()),
             ("READER", os(&text)),
         ];
         let (code, output) = ran(&renames, within, &set);
@@ -3226,6 +3263,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
             ("kind", kind.as_os_str()),
             ("trees", os(TREES)),
             ("into", into.as_os_str()),
+            ("receipt", kept.as_os_str()),
             ("READER", os(&text)),
         ];
         let script = format!("bash -c \"$READER\" {errors}\n");
@@ -3265,6 +3303,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
             ("kind", kind.as_os_str()),
             ("trees", os(TREES)),
             ("into", into.as_os_str()),
+            ("receipt", kept.as_os_str()),
             ("READER", os(&text)),
         ];
         let script = format!("bash -c \"$READER\" > {target}\n");
@@ -3280,6 +3319,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         ("kind", kind.as_os_str()),
         ("trees", os(TREES)),
         ("into", into.as_os_str()),
+        ("receipt", kept.as_os_str()),
         ("READER", os(&text)),
     ];
     let closed = "exec 3> >(exit 0)\nwait $!\nbash -c \"$READER\" >&3\n";
@@ -3297,12 +3337,13 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         ("kind", kind.as_os_str()),
         ("trees", os(TREES)),
         ("into", into.as_os_str()),
+        ("receipt", kept.as_os_str()),
     ];
     let (code, output) = ran(&renames, &[reader(), "\n"].concat(), &set);
     assert_eq!(code, Some(1), "{output}");
     assert!(quiet(&output), "a count line behind a refusal: {output}");
-    let kept = std::fs::read_to_string(into.join(MEASURE)).unwrap();
-    assert_eq!(kept, "the reader's own\n");
+    let standing = std::fs::read_to_string(into.join(MEASURE)).unwrap();
+    assert_eq!(standing, "the reader's own\n");
     let (local, decoy) = (dir.join("local"), dir.join("decoy"));
     for (row, wrong) in [
         ("copies of other bytes", true),
@@ -3323,6 +3364,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
             ("kind", kind.as_os_str()),
             ("trees", os(TREES)),
             ("into", os("into")),
+            ("receipt", kept.as_os_str()),
             ("CDPATH", decoy.as_os_str()),
         ];
         let (code, output) = ran(&local, &[reader(), "\n"].concat(), &set);
@@ -3362,6 +3404,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
             ("kind", kind.as_os_str()),
             ("trees", os(TREES)),
             ("into", through.as_os_str()),
+            ("receipt", kept.as_os_str()),
         ];
         let (code, output) = ran(&renames, &[reader(), "\n"].concat(), &set);
         std::fs::write(kind.join(MEASURE), measure).unwrap();
@@ -3403,6 +3446,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
             ("kind", kind.as_os_str()),
             ("trees", os(TREES)),
             ("into", into.as_os_str()),
+            ("receipt", kept.as_os_str()),
         ];
         let inherited = format!("declare -n {holder}={target}\n{}\n", reader());
         let (code, output) = ran(&referred, &inherited, &set);
@@ -3422,6 +3466,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         ("kind", kind.as_os_str()),
         ("trees", os(TREES)),
         ("into", into.as_os_str()),
+        ("receipt", kept.as_os_str()),
     ];
     let lowered = format!("declare -l rows\n{}\n", reader());
     let (code, output) = ran(&renames, &lowered, &set);
@@ -3433,6 +3478,167 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     );
     assert!(quiet(&output), "{row}: {output}");
     std::fs::write(kind.join(PAIR), &rows).unwrap();
+
+    let stored = |build: &str| {
+        let whole = receipt_of(build);
+        let (_, rest) = whole.split_once('\n').expect("the receipt's first line");
+        let (pair_rows, count) = rest.split_at(rest.len() - count_line(build).len());
+        std::fs::write(kind.join(MEASURE), format!("{build}-measure\n")).unwrap();
+        std::fs::write(kind.join(BINDER), format!("{build}-binder\n")).unwrap();
+        std::fs::write(kind.join(PAIR), pair_rows).unwrap();
+        std::fs::write(&count_file, count).unwrap();
+    };
+    let traced = "cp() { echo a copy starts >&2; command cp \"$@\"; }\n";
+    let asked = |receipt: &std::path::Path, script: &str| {
+        let _ = std::fs::remove_dir_all(&into);
+        std::fs::create_dir(&into).unwrap();
+        let text = [traced, script, "\n"].concat();
+        let set = [
+            ("kind", kind.as_os_str()),
+            ("trees", os(TREES)),
+            ("into", into.as_os_str()),
+            ("receipt", receipt.as_os_str()),
+            ("READER", os(&text)),
+        ];
+        let (code, output) = ran(&renames, within, &set);
+        assert_ne!(code, Some(124), "the reader outlived its limit: {output}");
+        (code, held_by(&into), output)
+    };
+    let compared = concat!(
+        "test \"$given\" = \"trees $trees\"$'\\n'\"$rows\"$'\\n'\"${rows%% *}  codegen-units=1\"$'\\n'x || {\n",
+        "  printf '%s is not the receipt of %s\\n' \"$receipt\" \"$kind/$pair\" >&2; false; }\n",
+    );
+    let uncompared = reader().replacen(compared, "", 1);
+    assert_ne!(uncompared, reader());
+    let refused = |found: &(Option<i32>, Vec<(String, String)>, String), told: &str| {
+        let (code, taken_files, output) = found;
+        *code == Some(1)
+            && taken_files.is_empty()
+            && output.contains(told)
+            && !output.contains("a copy starts")
+            && quiet(output)
+    };
+    stored("other");
+    keep("twelfth");
+    let found = asked(&kept, reader());
+    let row = "a pair of another build under the asked names, read with the asked pair's receipt";
+    assert!(refused(&found, unkept), "{row}: {found:?}");
+    let found = asked(&kept, &uncompared);
+    let row = "that pair and that receipt, read without the receipt's comparison";
+    assert_eq!(
+        (found.0, &found.1),
+        (Some(0), &taken("other")),
+        "{row}: {}",
+        found.2
+    );
+    keep("other");
+    let found = asked(&kept, reader());
+    let row = "that pair read with its own receipt";
+    assert_eq!(
+        (found.0, &found.1),
+        (Some(0), &taken("other")),
+        "{row}: {}",
+        found.2
+    );
+    stored("twelfth");
+    let found = asked(&kept, reader());
+    let row = "the asked pair read with the other build's receipt";
+    assert!(refused(&found, unkept), "{row}: {found:?}");
+    keep("twelfth");
+    let found = asked(&kept, reader());
+    let row = "the asked pair read with its own receipt";
+    assert_eq!(
+        (found.0, &found.1),
+        (Some(0), &taken("twelfth")),
+        "{row}: {}",
+        found.2
+    );
+    let own = receipt_of("twelfth");
+    let (start, head) = TREES.split_once('-').expect("two ids");
+    let other_head = own.replacen(head, &head.replace('0', "1"), 1);
+    let other_binder = {
+        let digest = sha256_of(b"twelfth-binder\n");
+        own.replacen(&digest, &sha256_of(b"other-binder\n"), 1)
+    };
+    for (row, text) in [
+        ("a first line of another recipe commit", other_head),
+        (
+            "a first line of the start commit alone",
+            own.replacen(&format!("-{head}\n"), "\n", 1),
+        ),
+        ("a binder row of another digest", other_binder),
+        (
+            "a count line of sixteen units",
+            own.replacen("=1\n", "=16\n", 1),
+        ),
+        ("no count line", own.replacen(&count_line("twelfth"), "", 1)),
+        ("a trailing empty line", format!("{own}\n")),
+        ("no line end", own.trim_end().to_owned()),
+        ("a NUL behind the last line", format!("{own}\0")),
+        (
+            "empty lines up to the read's bound",
+            format!("{own}{}", "\n".repeat(4096 - own.len())),
+        ),
+        ("an empty file", String::new()),
+    ] {
+        assert_ne!(text, own, "{row}");
+        std::fs::write(&kept, &text).unwrap();
+        let found = asked(&kept, reader());
+        assert!(refused(&found, unkept), "{row}: {found:?}");
+    }
+    assert!(own.contains(start) && own.len() < 4096);
+    keep("twelfth");
+    let placed = dir.join("placed");
+    std::fs::create_dir(&placed).unwrap();
+    symlink(&kept, placed.join("link")).unwrap();
+    symlink(&kind, placed.join("kind")).unwrap();
+    let fifo = "mkfifo \"$PLACED/fifo\"\nmkdir \"$KIND/sub\"\n";
+    let places = [("PLACED", placed.as_os_str()), ("KIND", kind.as_os_str())];
+    assert_eq!(ran(dir, fifo, &places).0, Some(0));
+    for name in ["receipt", "sub/receipt"] {
+        std::fs::write(kind.join(name), &own).unwrap();
+    }
+    let no_file = " is no regular file\n";
+    let inside = " stands in ";
+    for (row, receipt, told) in [
+        ("a link to the receipt", placed.join("link"), no_file),
+        ("a FIFO at the receipt's name", placed.join("fifo"), no_file),
+        ("a directory at the receipt's name", placed.clone(), no_file),
+        (
+            "no file at the receipt's name",
+            placed.join("none"),
+            no_file,
+        ),
+        (
+            "a receipt in the kind's directory",
+            kind.join("receipt"),
+            inside,
+        ),
+        (
+            "a receipt in the kind's directory, named through a link to that directory",
+            placed.join("kind/receipt"),
+            inside,
+        ),
+        (
+            "a receipt in a directory under the kind's",
+            kind.join("sub/receipt"),
+            inside,
+        ),
+    ] {
+        let found = asked(&receipt, reader());
+        assert!(refused(&found, told), "{row}: {found:?}");
+    }
+    for name in ["receipt", "sub/receipt"] {
+        std::fs::remove_file(kind.join(name)).unwrap();
+    }
+    std::fs::remove_dir(kind.join("sub")).unwrap();
+    let found = asked(&kept, reader());
+    assert_eq!(
+        (found.0, &found.1),
+        (Some(0), &taken("twelfth")),
+        "the asked pair read with its own receipt: {}",
+        found.2
+    );
     let execs = dir.join("execs");
     std::fs::create_dir_all(execs.join("kind")).unwrap();
     std::fs::create_dir(execs.join("into")).unwrap();
@@ -3442,8 +3648,10 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         executable(&execs.join("kind").join(name), text);
         receipt += &format!("{}  {name}\n", sha256_of(text.as_bytes()));
     }
-    std::fs::write(execs.join("kind").join(PAIR), receipt).unwrap();
     let count = format!("{}  codegen-units=1\n", sha256_of(starts.as_bytes()));
+    let whole = format!("trees {TREES}\n{receipt}{count}");
+    std::fs::write(execs.join("receipt"), whole).unwrap();
+    std::fs::write(execs.join("kind").join(PAIR), receipt).unwrap();
     std::fs::write(execs.join("kind").join(COUNT), count).unwrap();
     std::fs::write(execs.join("kind/.publish.lock"), "").unwrap();
     let stood = execs.join("kind");
@@ -3451,6 +3659,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         ("kind", stood.as_os_str()),
         ("trees", os(TREES)),
         ("into", os("into")),
+        ("receipt", os("receipt")),
     ];
     let masked = ["umask 0133\n", reader(), "\n"].concat();
     let (code, output) = ran(&execs, &masked, &given);
@@ -3489,10 +3698,13 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     }
     let own = "the reader's own\n";
     std::fs::write(slashed.join("into/A-B"), own).unwrap();
+    let whole = format!("trees x/A-B\n{receipt}{digest}  codegen-units=1\n");
+    std::fs::write(slashed.join("receipt"), whole).unwrap();
     let given = [
         ("kind", nested.as_os_str()),
         ("trees", os("x/A-B")),
         ("into", os("into")),
+        ("receipt", os("receipt")),
     ];
     let (code, output) = ran(&slashed, &[reader(), "\n"].concat(), &given);
     let stood = std::fs::read_to_string(slashed.join("into/A-B")).unwrap();
@@ -3531,7 +3743,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         let found = (code, held_by(&into), output.as_str());
         assert_eq!(found, (Some(1), Vec::new(), malformed), "{row}");
     }
-    for unset in ["kind", "trees", "into"] {
+    for unset in ["kind", "trees", "into", "receipt"] {
         let _ = std::fs::remove_dir_all(&into);
         std::fs::create_dir(&into).unwrap();
         let set = set.map(|(name, value)| match name == unset {
@@ -3561,13 +3773,18 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     ] {
         fresh();
         let good = format!("{build}-good");
-        let (code, output) = published(&good, ":", tail);
+        let (code, output) = published(&good, "exec 2> /dev/null", tail);
         let found = (code, copies(&kind), counted(&good), verifies(&kind));
         assert_eq!(
             found,
             (Some(0), pair(&good), true, true),
             "{build}, a good pair: {output}"
         );
+        assert!(
+            output.ends_with(&format!("\n{}", receipt_of(&good))),
+            "{build}, a good pair: the receipt as the last four lines of the standard output: {output}"
+        );
+        std::fs::write(&kept, &output[output.len() - receipt_of(&good).len()..]).unwrap();
         let (code, taken_files, output) = read();
         assert_eq!(
             (code, taken_files),
@@ -3593,6 +3810,14 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
             (pair(build), true),
             "{build}: the installed copies: {output}"
         );
+        let (code, taken_files, output) = read();
+        let found = (code, taken_files, output.contains(unkept));
+        assert_eq!(
+            found,
+            (Some(1), Vec::new(), true),
+            "{build}, read with the good pair's receipt: {output}"
+        );
+        keep(build);
         let (code, taken_files, output) = read();
         let found = (code, taken_files, output.contains(unread));
         assert_eq!(found, (Some(1), Vec::new(), true), "{build}: {output}");
@@ -3645,6 +3870,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     );
     assert_eq!((one.0, copies(&kind)), (Some(0), pair("one")), "{}", one.1);
     assert!(verifies(&kind));
+    keep("one");
     let (code, taken_files, output) = read();
     assert_eq!((code, taken_files), (Some(0), taken("one")), "{output}");
 

@@ -105,7 +105,8 @@ The count is recorded beside the executable's digest in a file of its own. Each 
 the measure copy's SHA-256 and `codegen-units=1`, the count `units` verified, into `$kind/measure-<T>-<H>.units`
 beside the measure copy, staged under a fresh name and renamed behind both copies and ahead of the pair file.
 It then takes the SHA-256 of the copy under its final name again, ends with an error where the file's bytes
-are not that one line of that digest and the count 1, and prints the file's line. The block of the section
+are not that one line of that digest and the count 1, and prints the file's line as the last line of its
+receipt, which the section "Reading a pair" gives. The block of the section
 "Reading a pair" compares the count file, under the reader's lock, with the line of the digest it verified for
 the measure copy it took and the count 1, and prints that line. Whoever starts a measured run copies the line
 that block printed into the run's notes beside the executable's digest; the measure command's own record holds
@@ -431,9 +432,10 @@ trap - EXIT
 trap - HUP INT QUIT TERM USR1 USR2 ALRM VTALRM PROF XCPU XFSZ PIPE
 counts="$(sha256sum < "$copy")" && cmp -s -- "$copy.units" - <<<"${counts%% *}  codegen-units=1" \
   || { printf '%s does not hold the digest of %s and the count 1\n' "$copy.units" "$copy" >&2; false; }
-printf '%s  codegen-units=1\n' "${counts%% *}"
 printf '%s  %s\n' "${digest%% *}" "$copy" "${second%% *}" "$kept"
 printf '%s\n' "$sums"
+printf 'trees %s\n%s  %s\n%s  %s\n%s  codegen-units=1\n' "${copy##*/measure-}" "${digest%% *}" "${copy##*/}" \
+  "${second%% *}" "${kept##*/}" "${counts%% *}"
 )
 ```
 
@@ -654,32 +656,45 @@ trap - EXIT
 trap - HUP INT QUIT TERM USR1 USR2 ALRM VTALRM PROF XCPU XFSZ PIPE
 counts="$(sha256sum < "$copy")" && cmp -s -- "$copy.units" - <<<"${counts%% *}  codegen-units=1" \
   || { printf '%s does not hold the digest of %s and the count 1\n' "$copy.units" "$copy" >&2; false; }
-printf '%s  codegen-units=1\n' "${counts%% *}"
 printf '%s  %s\n' "${digest%% *}" "$copy" "${second%% *}" "$kept"
 printf '%s\n' "$sums"
+printf 'trees %s\n%s  %s\n%s  %s\n%s  codegen-units=1\n' "${copy##*/measure-}" "${digest%% *}" "${copy##*/}" \
+  "${second%% *}" "${kept##*/}" "${counts%% *}"
 )
 ```
 
 ## Reading a pair
 
+A publishing block that succeeds, the first block or a later build, ends by printing its receipt, the last
+four lines of its standard output: `trees <T>-<H>`, with `<T>` the full commit of the tree built and `<H>` the
+full commit whose recipe ran; the pair file's two rows, the measure copy's SHA-256 and then the binder
+copy's, each ahead of two spaces and the copy's name in `$kind`; and the count file's line, the measure copy's
+SHA-256, two spaces and `codegen-units=1`. Whoever runs a publishing block keeps those four lines, byte for
+byte, in a file outside the kind's directory.
+
 Whoever uses a pair (a measured run, the device-tests check of the cell stack) runs these commands first, as
 a command of its own, with `kind` set to the kind's directory, `trees` to the pair's two commits as
-`<T>-<H>`, and `into` to a directory of its own that holds neither copy's name:
+`<T>-<H>`, `into` to a directory of its own that holds neither copy's name, and `receipt` to the file that
+holds the receipt of that pair's publishing block:
 
 ```bash
 (
 trap '' PIPE
 set -e -o pipefail
-set -- "$kind" "$trees" "$into"
-unset -n IFS kind trees into measure binder pair name rows
-unset -v IFS kind trees into measure binder pair name rows
-kind="$1" trees="$2" into="$3"
-test -n "$kind"; test -n "$trees"; test -n "$into"
+set -- "$kind" "$trees" "$into" "$receipt"
+unset -n IFS kind trees into receipt measure binder pair name rows given held
+unset -v IFS kind trees into receipt measure binder pair name rows given held
+kind="$1" trees="$2" into="$3" receipt="$4"
+test -n "$kind"; test -n "$trees"; test -n "$into"; test -n "$receipt"
 [[ "$trees" =~ ^[0-9a-f]{40}([0-9a-f]{24})?-[0-9a-f]{40}([0-9a-f]{24})?$ ]] || { echo "trees is not two object ids joined by -" >&2; false; }
 case "$into" in /*) ;; *) into="./$into" ;; esac
 test ! -L "$into"
 into="$(cd -P -- "$into" && pwd -P && echo x)"; into="${into%$'\n'x}"
 test ! -L "$kind"; test -d "$kind"; test -d "$into"
+case "$receipt" in /*) ;; *) receipt="./$receipt" ;; esac
+test -f "$receipt" && test ! -L "$receipt" || { printf '%s is no regular file\n' "$receipt" >&2; false; }
+given="$(realpath -e -- "${receipt%/*}/")"; held="$(realpath -e -- "$kind")"
+case "$given/" in "$held"/*) printf '%s stands in %s\n' "$receipt" "$kind" >&2; false ;; esac
 measure="measure-$trees" binder="bind-$trees" pair="pair-$trees.sha256"
 for name in "$measure" "$binder"; do test ! -e "$into/$name"; test ! -L "$into/$name"; done
 test -f "$kind/.publish.lock"; test ! -L "$kind/.publish.lock"
@@ -695,6 +710,9 @@ test "$(printf '%s' "$rows" | wc -c)" -le 4096 || { printf '%s reaches the bound
 case "$rows" in *$'\001'*) printf '%s holds a NUL or a byte of value 1\n' "$kind/$pair" >&2; false ;; esac
 rows="$(printf '%s' "${rows%x}")"
 test "$(sed -e 's/^[0-9a-f]\{64\}  //' <<<"$rows")" = "$measure"$'\n'"$binder"
+given="$(head -c 4096 -- "$receipt" | tr '\0' '\001' && printf x)"
+test "$given" = "trees $trees"$'\n'"$rows"$'\n'"${rows%% *}  codegen-units=1"$'\n'x || {
+  printf '%s is not the receipt of %s\n' "$receipt" "$kind/$pair" >&2; false; }
 cp "$kind/$measure" "$kind/$binder" "$into/" && chmod 0755 "$into/$measure" "$into/$binder" \
   && (cd -- "$into" && sha256sum --strict -c <<<"$rows") || {
   rm -f -- "$into/$measure" "$into/$binder"; false; }
@@ -706,7 +724,7 @@ printf '%s  codegen-units=1\n' "${rows%% *}" || { rm -f -- "$into/$measure" "$in
 ```
 
 The block's subshell inherits the variables of the shell it is pasted into with their attributes. Behind
-`set -e -o pipefail` it takes the values of its three inputs into its positional parameters, unsets `IFS`,
+`set -e -o pipefail` it takes the values of its four inputs into its positional parameters, unsets `IFS`,
 the inputs and every name it assigns, first as a name reference and then as a variable, and sets the inputs
 again from the values it took: a name reference or a lower-case, upper-case or integer attribute that the
 caller's shell declared on one of those names changes no value the block stores, and a read-only one ends the
@@ -740,10 +758,26 @@ that holds a link followed by `..` puts the copies and their digests in one dire
 that strips execute bits; where that fails it removes both and ends. Behind a pass the reader uses the two
 files in `$into`, and a measured run takes the printed line for its notes.
 
+The block takes `receipt` as a required input and has one form. Ahead of the lock it ends where `receipt` is
+empty, and, with a message, where the file is no regular file or is a symbolic link, or where the physical
+path of its directory, read with `realpath`, is the kind's directory or stands under it. Under the lock,
+behind its read of the pair file and ahead of any copy, it reads the receipt once, through `head -c 4096`
+with each NUL turned into a byte of value 1, and ends, with a message, where those bytes are not exactly
+four lines: `trees` and the value of `trees`, the two rows it read from the pair file, and the count line
+of the first row's digest. A pair file whose names carry other commits than the receipt's first line, a row
+whose digest differs from the receipt's and a receipt whose last line is another count line each end there,
+with no copy in `$into`. The count file is compared, behind the copies' check, with that same line.
+
 A pass says that the two files in `$into` hold the bytes whose SHA-256 values the writer recorded in the
 pair file, for as long as those files stand unchanged, and that the count file held, while the reader held
-the lock, the line of the measure copy's digest and the count 1. It does not say which build a copy came
-from. It gives no durability: nothing here is synced, so behind a loss of power the check is run again. It
+the lock, the line of the measure copy's digest and the count 1. It says that the pair file's rows and the
+count line are the ones of the receipt the caller gave, under the two commits of `trees`: where that file
+holds the four lines that the publishing block for those commits printed, kept unchanged outside the kind's
+directory, the copies are the bytes that block installed, so a pair of another build stored under the asked
+names passes no reader. It does not say that the receipt is a publishing block's output: the reader takes the
+caller's file as given, and a caller who writes the receipt from the kind's own files learns nothing from
+the comparison. It says of the build what the publishing block's own checks say, which the sections above
+give with their limits. It gives no durability: nothing here is synced, so behind a loss of power the check is run again. It
 says nothing of a run's staged files, which a later run or a caller may remove. A removal of the copies
 that itself fails leaves a copy, and the block's status is then non-zero: a caller takes any non-zero status
 as no pair.
@@ -912,7 +946,7 @@ as no pair.
 - A `cmp` that fails means the later tree's manifests or its tracked lock file change a package of the
   executable's closure, its source or its features, so that tree cannot be built under the kind's set. Such a
   candidate is built only by a ruling that names each line that differs.
-- Each build ends with three SHA-256 values: the kept file `start-form.lock`, the tree's own lock file (the
+- Each build prints three SHA-256 values ahead of its receipt: the kept file `start-form.lock`, the tree's own lock file (the
   same bytes in a start tree, the tracked file in a later tree) and the kind's listing, `closure.txt`. A later
   build prints two digests of a listing: at its start the digest of its own whole listing, beside its commit,
   and at its end the digest of the kind's listing, which the kind's first build wrote. Whoever starts a
