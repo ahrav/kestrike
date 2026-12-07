@@ -1,0 +1,487 @@
+use std::collections::BTreeSet;
+use std::ffi::{OsStr, OsString};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::os::unix::ffi::OsStringExt;
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+
+use super::cases::{cases, family_cases};
+use super::family::{argv, inputs};
+use super::reduce::{Item, Items, entries, items, mutated, prune};
+use super::tables::{MutantRecipeRow, RecipeRow, RunRow};
+use crate::json::{Object, Value};
+use crate::measure::sha256::hex;
+use crate::paths::tests::Scratch;
+use crate::quint_check::case_tests::{array, fields, object, pairs, settings, text, texts};
+use crate::quint_check::recorded_tests::{blobs, rows};
+use crate::quint_check::{Case, DISPATCH, InputTexts, Refusal};
+use crate::red_green::tree::blob_id;
+use crate::text::newlines;
+
+const RECORDED: &str = include_str!("standbys_recorded.json");
+const MODEL: &str = "quint/standbys.qnt";
+
+fn member(name: &str) -> Vec<Value> {
+    let blob = blob_id::<sha1::Sha1>(include_bytes!("../../../../../quint/check.py"));
+    rows(RECORDED, &blob, name).unwrap()
+}
+
+fn source() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../quint")
+}
+
+static TREE: LazyLock<String> =
+    LazyLock::new(|| newlines(fs::read_to_string(source().join("standbys.qnt")).unwrap()));
+
+static RECORDED_MODEL: LazyLock<bool> = LazyLock::new(|| {
+    let tree = blob_id::<sha1::Sha1>(&fs::read(source().join("standbys.qnt")).unwrap());
+    let recorded = blobs(RECORDED).unwrap();
+    let recorded = recorded.iter().find(|(path, _)| path == MODEL).unwrap();
+    if recorded.1 != tree {
+        eprintln!(
+            "{MODEL} is blob {tree}, recorded {}: the rows that read it are passed over",
+            recorded.1
+        );
+    }
+    recorded.1 == tree
+});
+
+fn passed_over(case: &str, row: &Value) -> bool {
+    if *RECORDED_MODEL {
+        return false;
+    }
+    eprintln!("{case}: passed over the row {}", crate::python::repr(row));
+    true
+}
+
+fn field<'v>(row: &'v Value, key: &str) -> &'v Value {
+    object(row).get(key).unwrap_or(&Value::Null)
+}
+
+fn refusals(op: &str) -> Vec<Value> {
+    member("refusals")
+        .into_iter()
+        .filter(|row| text(field(row, "op")) == op)
+        .collect()
+}
+
+fn stray(row_fields: &Value) -> Case {
+    let mut merged = Object::new();
+    merged.insert("family", Value::String("standbys".into()));
+    merged.insert("invariant", Value::String("safety".into()));
+    if row_fields != &Value::Null {
+        for (key, value) in object(row_fields).iter() {
+            merged.insert(key.clone(), value.clone());
+        }
+    }
+    Case::try_from(fields(&Value::Object(merged))).unwrap()
+}
+
+fn case_rows(values: &Value) -> Vec<Case> {
+    array(values)
+        .iter()
+        .map(|row| Case::try_from(fields(row)).unwrap())
+        .collect()
+}
+
+fn expect<T: PartialEq + std::fmt::Debug>(
+    row: &Value,
+    found: Result<T, Refusal>,
+    value: impl FnOnce(&Value) -> T,
+) {
+    let result = text(field(row, "result"));
+    match found {
+        Ok(found) if result == "ok" => assert_eq!(found, value(field(row, "value")), "{row:?}"),
+        Ok(found) => panic!("{found:?} where the script refuses {result}"),
+        Err(refusal) => assert_eq!(refusal.to_string(), result, "{row:?}"),
+    }
+}
+
+fn leak(text: &str) -> &'static str {
+    Box::leak(text.into())
+}
+
+fn count(value: &Value) -> usize {
+    crate::python::repr(value).parse().unwrap()
+}
+
+fn instance(value: &Value) -> Option<crate::quint_check::Settings> {
+    (value != &Value::Null).then(|| settings(value))
+}
+
+fn made_runs(value: &Value) -> Vec<RunRow> {
+    array(value)
+        .iter()
+        .map(|row| {
+            let [name, recipe, outcome, checks, at] = array(row) else {
+                panic!("a run row holds five parts: {row:?}")
+            };
+            let checks: Vec<(usize, &'static str)> = array(checks)
+                .iter()
+                .map(|check| (count(&array(check)[0]), leak(text(&array(check)[1]))))
+                .collect();
+            let checks: &'static [(usize, &'static str)] = Box::leak(checks.into());
+            (
+                leak(text(name)),
+                texts(recipe),
+                leak(text(outcome)),
+                checks,
+                instance(at),
+            )
+        })
+        .collect()
+}
+
+fn made_mutants(value: &Value) -> Vec<MutantRecipeRow> {
+    array(value)
+        .iter()
+        .map(|row| {
+            let [name, property, recipe, mutations, at] = array(row) else {
+                panic!("a mutant row holds five parts: {row:?}")
+            };
+            let mutations: Vec<(&'static str, &'static str)> = pairs(mutations)
+                .iter()
+                .map(|(old, new)| (leak(old), leak(new)))
+                .collect();
+            let mutations: &'static [(&'static str, &'static str)] = Box::leak(mutations.into());
+            (
+                leak(text(name)),
+                leak(text(property)),
+                texts(recipe),
+                mutations,
+                instance(at),
+            )
+        })
+        .collect()
+}
+
+fn made_recipes(value: &Value) -> Vec<RecipeRow> {
+    array(value)
+        .iter()
+        .map(|row| {
+            let [name, recipe, outcome, at] = array(row) else {
+                panic!("a recipe row holds four parts: {row:?}")
+            };
+            (
+                leak(text(name)),
+                texts(recipe),
+                leak(text(outcome)),
+                instance(at),
+            )
+        })
+        .collect()
+}
+
+fn made<T>(row: &Value, key: &str, build: fn(&Value) -> Vec<T>) -> Vec<T> {
+    match field(row, key) {
+        Value::Null => Vec::new(),
+        value => build(value),
+    }
+}
+
+#[test]
+fn the_recording_names_the_trees_family_module_and_model_by_their_blobs() {
+    let family = blob_id::<sha1::Sha1>(include_bytes!("../../../../../quint/standbys_check.py"));
+    let recorded = blobs(RECORDED).unwrap();
+    let paths: Vec<&str> = recorded.iter().map(|(path, _)| path.as_str()).collect();
+    assert_eq!(paths, ["quint/standbys_check.py", MODEL]);
+    assert_eq!(recorded[0].1, family);
+}
+
+#[test]
+fn the_standbys_cases_equal_their_rows() {
+    let recorded = case_rows(&Value::Array(member("cases")));
+    assert_eq!(recorded.len(), 252);
+    assert_eq!(family_cases().unwrap(), recorded);
+    let listed = DISPATCH.cases(&source()).unwrap();
+    assert_eq!(listed, recorded);
+    let made_rows = refusals("cases");
+    assert_eq!(made_rows.len(), 5);
+    for row in &made_rows {
+        let runs = made(row, "runs", made_runs);
+        let mutants = made(row, "mutants", made_mutants);
+        let recipes = made(row, "recipes", made_recipes);
+        expect(row, cases(&runs, &mutants, &recipes), case_rows);
+    }
+}
+
+fn keep(row: &Value) -> BTreeSet<String> {
+    texts(field(row, "keep")).into_iter().collect()
+}
+
+fn digest(text: &str) -> String {
+    hex(text.as_bytes())
+}
+
+fn prune_row(case: &str, row: &Value) {
+    let Value::String(model) = field(row, "model") else {
+        if passed_over(case, row) {
+            return;
+        }
+        let close = TREE.rfind("\n}").unwrap();
+        let model = format!(
+            "{}{}{}",
+            &TREE[..close],
+            text(field(row, "insert")),
+            &TREE[close..]
+        );
+        let found = prune(&model, &keep(row), "stray").map(|pruned| digest(&pruned));
+        return expect(row, found, |v| text(v).to_owned());
+    };
+    let model = model.to_str().unwrap();
+    expect(row, prune(model, &keep(row), "stray"), |v| {
+        text(v).to_owned()
+    });
+}
+
+fn refuses_the_split(row: &Value) -> bool {
+    let result = text(field(row, "result"));
+    result.starts_with("stray: the model holds ") || result.contains(" ends in a doc comment")
+}
+
+#[test]
+fn prune_keeps_what_a_case_reaches() {
+    let rows: Vec<Value> = refusals("prune")
+        .into_iter()
+        .filter(|row| !refuses_the_split(row))
+        .collect();
+    assert_eq!(rows.len(), 34);
+    for row in &rows {
+        prune_row("prune_keeps_what_a_case_reaches", row);
+    }
+    let Items { head, found, tail } = items(&TREE, "stray").unwrap();
+    let lines = found.iter().flat_map(|item| item.lines.iter().copied());
+    let whole: Vec<&str> = head.iter().copied().chain(lines).chain(tail).collect();
+    assert_eq!(whole.join("\n"), *TREE);
+    let every: BTreeSet<String> = found.iter().map(|item| item.name.into()).collect();
+    assert_eq!(prune(&TREE, &every, "stray").unwrap(), *TREE);
+}
+
+type Split = (Vec<String>, Vec<(String, String, Vec<String>)>, Vec<String>);
+
+fn owned(items: Items<'_>) -> Split {
+    let lines = |lines: &[&str]| lines.iter().map(|line| (*line).to_owned()).collect();
+    let found = items
+        .found
+        .iter()
+        .map(|item: &Item<'_>| (item.kind.into(), item.name.into(), lines(&item.lines)))
+        .collect();
+    (lines(&items.head), found, lines(&items.tail))
+}
+
+fn split_value(value: &Value) -> Split {
+    let [head, found, tail] = array(value) else {
+        panic!("a split holds three parts: {value:?}")
+    };
+    let found = array(found)
+        .iter()
+        .map(|item| {
+            let [kind, name, block] = array(item) else {
+                panic!("an item holds three parts: {item:?}")
+            };
+            (text(kind).into(), text(name).into(), texts(block))
+        })
+        .collect();
+    (texts(head), found, texts(tail))
+}
+
+#[test]
+fn items_refuses_what_it_cannot_split() {
+    let split: Vec<Value> = refusals("prune")
+        .into_iter()
+        .filter(refuses_the_split)
+        .collect();
+    assert_eq!(split.len(), 31);
+    for row in &split {
+        prune_row("items_refuses_what_it_cannot_split", row);
+    }
+    let rows = refusals("items");
+    assert_eq!(rows.len(), 6);
+    for row in &rows {
+        let model = text(field(row, "model"));
+        let found = items(model, "stray");
+        match text(field(row, "result")) {
+            "ValueError" => assert_eq!(
+                found.unwrap_err().to_string(),
+                "stray: the model holds no line that closes its module"
+            ),
+            "StopIteration" => assert_eq!(
+                found.unwrap_err().to_string(),
+                "stray: the model holds no line that opens a module"
+            ),
+            _ => expect(row, found.map(owned), split_value),
+        }
+    }
+}
+
+fn subject(row: &Value) -> Case {
+    let Value::String(name) = field(row, "case") else {
+        return stray(field(row, "fields"));
+    };
+    let name = name.to_str().unwrap();
+    let all = family_cases().unwrap();
+    let case = all.iter().find(|c| c.fields().name == name).unwrap();
+    match field(row, "mutations") {
+        Value::Null => case.clone(),
+        mutations => {
+            let mut f = case.fields().clone();
+            f.mutations = pairs(mutations);
+            Case::try_from(f).unwrap()
+        }
+    }
+}
+
+fn digests(texts: &InputTexts) -> Vec<(String, String)> {
+    texts
+        .iter()
+        .map(|(name, text)| (name.clone(), digest(text)))
+        .collect()
+}
+
+fn named_pairs(value: &Value) -> Vec<(String, String)> {
+    array(value)
+        .iter()
+        .map(|pair| (text(&array(pair)[0]).into(), text(&array(pair)[1]).into()))
+        .collect()
+}
+
+fn inputs_row(label: &str, row: &Value) {
+    let case = subject(row);
+    let Value::String(model) = field(row, "model") else {
+        if field(row, "missing") == &Value::Bool(true) {
+            let root = Scratch::new("standbys-missing");
+            let path = root.0.join("standbys.qnt");
+            let refusal = inputs(&case, &root.0).unwrap_err().to_string();
+            assert_eq!(text(field(row, "result")), "FileNotFoundError");
+            assert!(refusal.starts_with(&format!("{}: No such file", path.display())));
+            return;
+        }
+        if passed_over(label, row) {
+            return;
+        }
+        let found = inputs(&case, &source()).map(|texts| digests(&texts));
+        return expect(row, found, named_pairs);
+    };
+    let root = Scratch::new("standbys-model");
+    let path = root.0.join("standbys.qnt");
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .unwrap();
+    file.write_all(&model.to_os().unwrap().into_vec()).unwrap();
+    drop(file);
+    let found = inputs(&case, &root.0);
+    if text(field(row, "result")) == "UnicodeDecodeError" {
+        let refusal = found.unwrap_err().to_string();
+        assert_eq!(
+            refusal,
+            format!("{}: stream did not contain valid UTF-8", path.display())
+        );
+        return;
+    }
+    expect(row, found, |value| {
+        object(value)
+            .iter()
+            .map(|(name, text)| (name.to_str().unwrap().into(), self::text(text).into()))
+            .collect()
+    });
+}
+
+fn mutates(row: &Value) -> bool {
+    !subject(row).fields().mutations.is_empty()
+}
+
+#[test]
+fn a_case_enters_by_its_own_names() {
+    let rows = refusals("entries");
+    assert_eq!(rows.len(), 8);
+    for row in &rows {
+        let names: Vec<String> = entries(&subject(row)).into_iter().collect();
+        expect(row, Ok(names), texts);
+    }
+    let rows: Vec<Value> = refusals("inputs")
+        .into_iter()
+        .filter(|row| !mutates(row))
+        .collect();
+    assert_eq!(rows.len(), 10);
+    for row in &rows {
+        inputs_row("a_case_enters_by_its_own_names", row);
+    }
+}
+
+#[test]
+fn each_mutation_changes_the_instance() {
+    let rows: Vec<Value> = refusals("inputs").into_iter().filter(mutates).collect();
+    assert_eq!(rows.len(), 10);
+    for row in &rows {
+        inputs_row("each_mutation_changes_the_instance", row);
+    }
+    let rows = refusals("mutated");
+    assert_eq!(rows.len(), 5);
+    for row in &rows {
+        let model = text(field(row, "model"));
+        let mutations = pairs(field(row, "mutations"));
+        expect(row, mutated(model, &mutations, "stray"), |v| text(v).into());
+    }
+}
+
+fn os_texts(argv: &[OsString]) -> Vec<String> {
+    argv.iter()
+        .map(|arg| arg.to_str().unwrap().into())
+        .collect()
+}
+
+#[test]
+fn every_case_gives_its_recorded_argv_and_texts() {
+    let all = family_cases().unwrap();
+    let named = |name: &str| all.iter().find(|c| c.fields().name == name).unwrap();
+    let rows = member("argv");
+    assert_eq!(rows.len(), 252);
+    let (quint, evidence) = (OsStr::new("quint"), Path::new("evidence"));
+    for row in &rows {
+        let [name, recorded] = array(row) else {
+            panic!("an argv row holds a name and its argv: {row:?}")
+        };
+        let found = DISPATCH.command(named(text(name)), quint, evidence, Some(1), None);
+        assert_eq!(os_texts(&found.unwrap()), texts(recorded), "{name:?}");
+    }
+    let rows = member("inputs");
+    assert_eq!(rows.len(), 251);
+    for row in &rows {
+        let [name, recorded] = array(row) else {
+            panic!("an inputs row holds a name and its texts: {row:?}")
+        };
+        let found = digests(&DISPATCH.inputs(named(text(name)), &source()).unwrap());
+        let recorded = named_pairs(recorded);
+        let names =
+            |pairs: &[(String, String)]| pairs.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&found), names(&recorded), "{name:?}");
+        assert_eq!(found[1], recorded[1], "{name:?}");
+        if !passed_over("every_case_gives_its_recorded_argv_and_texts", row) {
+            assert_eq!(found[0], recorded[0], "{name:?}");
+        }
+    }
+    let replay = DISPATCH.inputs(named("standbys-replay"), &source());
+    assert_eq!(
+        replay.unwrap_err().to_string(),
+        "standbys-replay: the standbys replay requires committed traces"
+    );
+    let rows = refusals("command");
+    assert_eq!(rows.len(), 10);
+    for row in &rows {
+        let port = match field(row, "port") {
+            Value::Null => None,
+            port => Some(u16::try_from(count(port)).unwrap()),
+        };
+        let case = stray(field(row, "fields"));
+        let found = argv(&case, quint, evidence, port, None).map(|argv| os_texts(&argv));
+        if array(field(row, "value")).contains(&Value::Null) {
+            let refusal = found.unwrap_err().to_string();
+            assert_eq!(refusal, "stray: the standbys command names no invariant");
+            continue;
+        }
+        expect(row, found, texts);
+    }
+}
