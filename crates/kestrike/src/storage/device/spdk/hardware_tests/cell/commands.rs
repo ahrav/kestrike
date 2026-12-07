@@ -1292,7 +1292,15 @@ pub(crate) fn end_published_by(
         return 1;
     }
     let line = end_record(base, ordinal, Ended::Clean);
-    let read = confirmed(dir, &name, (&pending, &line, Some(&spare)), publish);
+    let held = match held_beside(dir, (&name, &pending)) {
+        Ok(held) => held,
+        Err(error) => {
+            told(format_args!("the state directory: {:?}", error.kind()));
+            return 1;
+        }
+    };
+    let within = within(&held);
+    let read = confirmed(&within, &name, (&pending, &line, Some(&spare)), publish);
     i32::from(read != Held::Confirmed)
 }
 

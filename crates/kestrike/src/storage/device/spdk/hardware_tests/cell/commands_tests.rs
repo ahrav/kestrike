@@ -1193,7 +1193,7 @@ fn a_record_whose_publication_fails_behind_its_rename_reads_failed_or_is_removed
                 return state::publish(dir, name, bytes);
             }
             effect(&dir.join(name));
-            left = Some(tree(dir));
+            left = Some(tree(scratch.path()));
             Err(std::io::Error::other("the clean line"))
         };
         let exit = end_published_by(&base, 1, Ended::Clean, &mut failing);
@@ -1256,7 +1256,7 @@ fn a_clean_end_whose_confirmation_fails_over_other_text_attempts_its_failed_line
             }
             std::fs::remove_file(dir.join(name)).unwrap();
             super::owner_tests::put(&dir.join(name), planted.as_bytes()).unwrap();
-            planted_tree = Some(tree(dir));
+            planted_tree = Some(tree(scratch.path()));
             Err(std::io::Error::other("the clean line"))
         };
         let ended = end_published_by(&base, 2, Ended::Clean, &mut planting);
@@ -6503,29 +6503,51 @@ fn a_ready_record_whose_confirmation_fails_over_other_text_attempts_its_removal_
     }
 }
 
+fn opened_to(dir: &Path) -> usize {
+    let dir = std::fs::canonicalize(dir).unwrap();
+    let fds = std::fs::read_dir("/proc/self/fd").unwrap();
+    let links = fds.filter_map(|fd| std::fs::read_link(fd.ok()?.path()).ok());
+    links.filter(|link| *link == dir).count()
+}
+
 #[test]
-fn a_ready_record_s_removal_behind_a_rebound_state_path_unlinks_in_the_held_state_directory() {
+fn a_ready_record_s_cleanup_behind_a_rebound_state_path_acts_in_the_held_directory_and_syncs_it() {
     use super::binding::{RecordStep, Scripted};
-    let rename = RecordStep::Rename;
+    use std::os::unix::fs::PermissionsExt;
+    let (rename, sync) = (RecordStep::Rename, RecordStep::DirectorySync);
     let cell = Cell::new(Opened::Warm).unannounced();
     let (base, dir) = (&cell.exercise.base, cell.dir());
-    let moved = dir.with_file_name("state.held");
-    let another = ready_record(base, 1, &"0".repeat(64));
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let (held_at, second) = (
+        dir.with_file_name("state.held"),
+        dir.with_file_name("state.second"),
+    );
+    super::owner_tests::private(&second);
     let sentinel = ready_record(base, 1, &"1".repeat(64));
-    let (at, to, kept) = (dir.to_owned(), moved.clone(), sentinel.clone());
-    let (mut renames, mut unlinks) = (0, 0);
+    state::publish(&second, "cell-ready.1", sentinel.as_bytes()).unwrap();
+    let another = ready_record(base, 1, &"0".repeat(64));
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let (synced, at, to, from) = (
+        std::rc::Rc::clone(&seen),
+        dir.to_owned(),
+        held_at.clone(),
+        second,
+    );
+    let (mut renames, mut unlinked) = (0, false);
     let observe = Box::new(move |step: RecordStep| {
         renames += usize::from(step == rename);
-        unlinks += usize::from(step == RecordStep::Unlink);
         let ready = at.join("cell-ready.1");
         if renames == 3 && step == rename {
             std::fs::remove_file(&ready).unwrap();
             super::owner_tests::put(&ready, another.as_bytes()).unwrap();
         }
-        if unlinks == 1 && step == RecordStep::Unlink {
+        if !unlinked && step == RecordStep::Unlink {
+            unlinked = true;
             std::fs::rename(&at, &to).unwrap();
-            std::fs::create_dir(&at).unwrap();
-            super::owner_tests::put(&ready, kept.as_bytes()).unwrap();
+            std::fs::rename(&from, &at).unwrap();
+        }
+        if unlinked && step == sync && synced.borrow().is_none() {
+            *synced.borrow_mut() = Some((opened_to(&to), opened_to(&at)));
         }
     });
     let outcomes = vec![
@@ -6536,23 +6558,90 @@ fn a_ready_record_s_removal_behind_a_rebound_state_path_unlinks_in_the_held_stat
     let announce = || announced(base, 1, &opened(Opened::Warm), &loaded_digest());
     let (announced, reached) = super::owner_tests::scripted(outcomes, observe, announce);
     assert!(!announced, "{reached:?}");
-    let unlinked = reached
-        .iter()
-        .filter(|(step, _)| *step == RecordStep::Unlink);
-    assert_eq!(unlinked.count(), 1, "one removal: {reached:?}");
-    let read = |dir: &Path| state::read(dir, "cell-ready.1").unwrap();
+    let read = |dir: &Path| state::read_bounded(dir, "cell-ready.1", state::TEXT_LIMIT).unwrap();
     assert_eq!(
         read(dir),
-        Some(sentinel),
-        "the replacement's sentinel stands"
+        Some(sentinel.into_bytes()),
+        "the sentinel, byte for byte"
     );
     assert_eq!(
-        read(&moved),
+        read(&held_at),
         None,
-        "the removal is made in the held directory"
+        "the other text is removed from the held directory"
     );
-    let open = state::read(&moved, &record_name("open", 1)).unwrap();
+    let open = state::read(&held_at, &record_name("open", 1)).unwrap();
     assert_eq!(open, Some(open_record(base, 1, &opened(Opened::Warm))));
+    let synced = *seen.borrow();
+    assert_eq!(
+        synced,
+        Some((2, 0)),
+        "the removal's sync opens the held directory: {reached:?}"
+    );
+}
+
+#[test]
+fn a_clean_end_s_failed_line_behind_a_rebound_state_path_lands_in_the_held_directory_and_syncs_it()
+{
+    use super::binding::RecordStep;
+    let scratch = Scratch::new();
+    let root = scratch.path();
+    let (dir, held_at, second) = (
+        root.join("state"),
+        root.join("state.held"),
+        root.join("state.second"),
+    );
+    for made in [&dir, &second] {
+        super::owner_tests::private(made);
+    }
+    let base = super::exercise_tests::base(&dir);
+    let name = record_name("end", 1);
+    let sentinel = end_record(&base, 1, Ended::Clean);
+    state::publish(&second, &name, sentinel.as_bytes()).unwrap();
+    let (at, to) = (dir.clone(), held_at.clone());
+    let mut calls = 0;
+    let mut rebinding = |dir: &Path, name: &str, bytes: &[u8]| {
+        calls += 1;
+        if calls == 2 {
+            std::fs::remove_file(dir.join(name)).unwrap();
+            super::owner_tests::put(&dir.join(name), b"1\n").unwrap();
+            return Err(std::io::Error::other("the clean line"));
+        }
+        if calls == 3 {
+            std::fs::rename(&at, &to).unwrap();
+            std::fs::rename(&second, &at).unwrap();
+        }
+        state::publish(dir, name, bytes)
+    };
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let (synced, held, rebound, mut syncs) =
+        (std::rc::Rc::clone(&seen), held_at.clone(), dir.clone(), 0);
+    let observe = Box::new(move |step: RecordStep| {
+        syncs += usize::from(step == RecordStep::DirectorySync);
+        if syncs == 2 && step == RecordStep::DirectorySync {
+            *synced.borrow_mut() = Some((opened_to(&held), opened_to(&rebound)));
+        }
+    });
+    let end = || end_published_by(&base, 1, Ended::Clean, &mut rebinding);
+    let (ended, reached) = super::owner_tests::scripted(Vec::new(), observe, end);
+    assert_eq!(ended, 1, "{reached:?}");
+    let read = |dir: &Path| state::read_bounded(dir, &name, state::TEXT_LIMIT).unwrap();
+    assert_eq!(
+        read(&dir),
+        Some(sentinel.into_bytes()),
+        "the sentinel, byte for byte"
+    );
+    let failed = end_record(&base, 1, Ended::Failed);
+    assert_eq!(
+        read(&held_at),
+        Some(failed.into_bytes()),
+        "the held directory holds the failed line"
+    );
+    let synced = *seen.borrow();
+    assert_eq!(
+        synced,
+        Some((2, 0)),
+        "the failed line's sync opens the held directory: {reached:?}"
+    );
 }
 
 #[test]
