@@ -6,7 +6,7 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use super::{BOUND, Record, Refusal, walked};
+use super::{BOUND, Record, Refusal};
 use crate::paths::tests::Scratch;
 
 const SOURCES: &str = "crates/kestrike/src";
@@ -35,7 +35,9 @@ fn retimed(link: &Path, time: SystemTime) {
         .expect("a time after 1970");
     let stamp = libc::timespec {
         tv_sec: libc::time_t::try_from(since.as_secs()).expect("the seconds fit"),
-        tv_nsec: since.subsec_nanos().into(),
+        tv_nsec: i32::try_from(since.subsec_nanos())
+            .expect("below a billion")
+            .into(),
     };
     let times = [stamp; 2];
     // SAFETY: `name` is a NUL-terminated path and `times` holds the two times the call reads;
@@ -110,6 +112,24 @@ fn unreadable(top: &Path, path: &Path) -> String {
         Err(Refusal::Unreadable(sentence)) => sentence.to_string(),
         other => panic!("{}: {other:?}", path.display()),
     }
+}
+
+/// `answer` reads a record of `crates/kestrike/src/a.rs` and `listed` against `root`. It returns
+/// `fresh` for a record that lists that source and names itself alone in its line, and `stale`
+/// for a record that omits `crates/kestrike/src/a.rs` and names `listed` as newer after
+/// converting escaped spaces to spaces.
+fn answer(root: &Path, top: &Path, listed: &str) -> &'static str {
+    let a = format!("{SOURCES}/a.rs");
+    let path = record(top, &[&a, listed]);
+    let read = Record::read(root, &path).expect("the record reads");
+    let line = read.line().to_string();
+    let fresh = line == path.to_str().expect("UTF-8");
+    let named = line.contains(&format!("since {} is newer", listed.replace("\\ ", " ")));
+    assert!(
+        read.lists(&a) == fresh && named != fresh,
+        "{listed}: {line}"
+    );
+    if fresh { "fresh" } else { "stale" }
 }
 
 /// `Record::read` includes a listed path only if it resolves inside the crate's source directory.
@@ -512,12 +532,13 @@ fn a_record_older_than_a_source_it_lists_is_stale() {
 }
 
 /// For a listed path spelled outside the crate's source directory, `Record::read` skips the path
-/// if its lexical normal form, joined to the top, lies outside the top: a missing file there
+/// if its lexical normal form, joined to the top, lies outside the top and the kernel places it
+/// outside the top too: a missing file there
 /// leaves the record fresh. `Record::read` checks each remaining path's status using its listed
 /// spelling, and the record's line names the listed path where that status fails: a missing
 /// file, a link loop, a chain of 5 or of 60 links to a name past the system's length limit, and
-/// a `..` behind a removed link. A link to a file outside the checkout keeps the record fresh
-/// until that file is newer than the record.
+/// a `..` behind a removed link. A link to a file outside the checkout, with the link's own time
+/// at the record's, keeps the record fresh until that file or the link is newer than the record.
 #[test]
 fn a_path_outside_the_crate_s_spelling_is_skipped_by_its_text_or_read_by_its_status() {
     let (scratch, top) = checkout("built-status", &["a.rs"]);
@@ -593,38 +614,31 @@ fn a_path_outside_the_crate_s_spelling_is_skipped_by_its_text_or_read_by_its_sta
     fs::remove_file(top.join("cache/into")).expect("removed");
     assert_eq!(line(through), stale(through));
     assert_eq!(line("cache/payload"), fresh);
+    retimed(&top.join("cache/payload"), built(1));
+    assert_eq!(line("cache/payload"), stale("cache/payload"));
+    retimed(&top.join("cache/payload"), built(0));
+    assert_eq!(line("cache/payload"), fresh);
     written(&outside, b"", built(1));
     assert_eq!(line("cache/payload"), stale("cache/payload"));
 }
 
 /// `d` is a link to `sub/deep`, so the listed path `d/../../input.rs` leaves the top by its text
-/// and is the top's `input.rs` by its walk: the record is fresh while that file is as old as the
-/// record and stale once the file is newer, is removed or lies in a missing directory. The same
-/// spellings with one more `..` end outside the top, where a missing and a newer file leave the
-/// record fresh. A top given through a link whose own time is later than the record's gives the
-/// same result for a relative path and an absolute path spelled under that top. An absolute path
-/// spelled through that link and read against the top's own path makes the record stale.
+/// but resolves to the top's `input.rs`: the record is fresh while that file is as
+/// old as the record and stale once the file is newer, is removed or lies in a missing
+/// directory, and where the path names a FIFO. The same spellings with one more `..` end outside
+/// the top, where a missing and a newer file leave the record fresh. A top given through a link
+/// whose own time is later than the record's gives the same result for a relative path and an
+/// absolute path spelled under that top. An absolute path spelled through that link and read
+/// against the top's own path makes the record stale. A record whose only listed path uses
+/// `d/../../` as a relative prefix for the path of a crate source lists that source.
 #[test]
-fn a_path_whose_text_leaves_the_top_is_read_where_its_walk_ends() {
+fn a_path_whose_text_leaves_the_top_is_read_where_the_kernel_places_it() {
     let (scratch, top) = checkout("built-placed", &["a.rs"]);
-    let a = format!("{SOURCES}/a.rs");
     fs::create_dir_all(top.join("sub/deep")).expect("made");
     linked("sub/deep", &top.join("d"));
     let alias = scratch.0.join("alias");
     symlink(&top, &alias).expect("linked");
-    let line = |root: &Path, listed: &str| {
-        let path = record(&top, &[&a, listed]);
-        let read = Record::read(root, &path).expect("the record reads");
-        let line = read.line().to_string();
-        let fresh = line == path.to_str().expect("UTF-8");
-        let used = if fresh { "fresh" } else { "stale" };
-        let named = line.contains(&format!("since {} is newer", listed.replace("\\ ", " ")));
-        assert!(
-            read.lists(&a) == fresh && named != fresh,
-            "{listed}: {line}"
-        );
-        used
-    };
+    retimed(&alias, built(1));
     let under = |root: &Path| format!("{}/d/../../input.rs", spelled(root));
     let rows = [
         (top.as_path(), "d/../../input.rs".to_owned()),
@@ -634,18 +648,65 @@ fn a_path_whose_text_leaves_the_top_is_read_where_its_walk_ends() {
     ];
     for (root, listed) in &rows {
         written(&top.join("input.rs"), b"", built(0));
-        assert_eq!(line(root, listed), "fresh", "{listed}");
+        assert_eq!(answer(root, &top, listed), "fresh", "{listed}");
         written(&top.join("input.rs"), b"", built(1));
-        assert_eq!(line(root, listed), "stale", "{listed}");
+        assert_eq!(answer(root, &top, listed), "stale", "{listed}");
         fs::remove_file(top.join("input.rs")).expect("removed");
-        assert_eq!(line(root, listed), "stale", "{listed}");
+        assert_eq!(answer(root, &top, listed), "stale", "{listed}");
     }
     written(&top.join("input.rs"), b"", built(0));
-    assert_eq!(line(&top, &under(&alias)), "stale");
-    assert_eq!(line(&top, "d/../../gone/input.rs"), "stale");
-    assert_eq!(line(&top, "d/../../../gone/input.rs"), "fresh");
+    assert_eq!(answer(&top, &top, &under(&alias)), "stale");
+    assert_eq!(answer(&top, &top, "d/../../gone/input.rs"), "stale");
+    assert_eq!(answer(&top, &top, "d/../../../gone/input.rs"), "fresh");
     written(&top.with_file_name("input.rs"), b"", built(1));
-    assert_eq!(line(&top, "d/../../../input.rs"), "fresh");
+    assert_eq!(answer(&top, &top, "d/../../../input.rs"), "fresh");
+    let name = CString::new(top.join("pipe").as_os_str().as_bytes()).expect("a path without NUL");
+    // SAFETY: `name` is a NUL-terminated path that outlives the call, which reads it alone.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    assert_eq!(answer(&top, &top, "d/../../pipe"), "stale");
+    let a = format!("{SOURCES}/a.rs");
+    let only = record(&top, &[&format!("d/../../{a}")]);
+    let read = Record::read(&top, &only).expect("the record reads");
+    let line = read.line().to_string();
+    assert!(read.lists(&a) && line == only.to_str().expect("UTF-8"));
+}
+
+/// `d` is a link to `sub/deep`. `d/../../../side/../top/input.rs` passes the directory `side`
+/// beside the top and reads the top's `input.rs`. With `side` removed the record is stale, with
+/// `input.rs` present and with it removed: the kernel places the path's prefix above the top,
+/// and the names behind that prefix lead to the top's `input.rs` by their text.
+/// `d/../../../gone/input.rs` leads outside the top and leaves the record fresh. With `d` made
+/// anew as a link to `sub`, `d/../../input.rs` resolves above the top: the record is stale
+/// while the link's own time is later than the record's and fresh once the link has the
+/// record's modification time. With `d` a regular file the kernel cannot traverse `d` to
+/// resolve `..`, so the record is stale.
+#[test]
+fn a_path_the_kernel_no_longer_follows_into_the_top_makes_the_record_stale() {
+    let (_scratch, top) = checkout("built-moved", &["a.rs"]);
+    fs::create_dir_all(top.join("sub/deep")).expect("made");
+    let d = top.join("d");
+    linked("sub/deep", &d);
+    written(&top.join("input.rs"), b"", built(0));
+    let side = top.with_file_name("side");
+    fs::create_dir(&side).expect("made");
+    let through = "d/../../../side/../top/input.rs";
+    assert_eq!(answer(&top, &top, through), "fresh");
+    fs::remove_dir(&side).expect("removed");
+    assert_eq!(answer(&top, &top, through), "stale");
+    fs::remove_file(top.join("input.rs")).expect("removed");
+    assert_eq!(answer(&top, &top, through), "stale");
+    assert_eq!(answer(&top, &top, "d/../../../gone/input.rs"), "fresh");
+    written(&top.join("input.rs"), b"", built(0));
+    assert_eq!(answer(&top, &top, "d/../../input.rs"), "fresh");
+    fs::remove_file(&d).expect("removed");
+    symlink("sub", &d).expect("linked");
+    retimed(&d, built(1));
+    assert_eq!(answer(&top, &top, "d/../../input.rs"), "stale");
+    retimed(&d, built(0));
+    assert_eq!(answer(&top, &top, "d/../../input.rs"), "fresh");
+    fs::remove_file(&d).expect("removed");
+    written(&d, b"", built(0));
+    assert_eq!(answer(&top, &top, "d/../../input.rs"), "stale");
 }
 
 /// The record is stale where a link that an inspected path passes has a later modification
@@ -653,8 +714,8 @@ fn a_path_whose_text_leaves_the_top_is_read_where_its_walk_ends() {
 /// inside another link's target and a link of a path spelled outside the crate's sources. A
 /// link as old as the record leaves the record fresh, and the record lists the file the link
 /// leads to. A link made under another name at the record's time and renamed into place keeps
-/// that time, so the record stays fresh and lists the new target. A newer link of a path that
-/// ends outside the top leaves the record fresh.
+/// that time, so the record stays fresh and lists the new target. A link with a later time
+/// that lies outside the top, on a path that ends outside the top, leaves the record fresh.
 #[test]
 fn a_link_an_inspected_path_passes_is_held_by_its_own_time() {
     let (scratch, top) = checkout("built-links", &["b.rs", "live/leaf.rs", "only/tested.rs"]);
@@ -690,25 +751,49 @@ fn a_link_an_inspected_path_passes_is_held_by_its_own_time() {
     let alias = sources.join("alias.rs");
     fs::remove_file(&alias).expect("removed");
     symlink("only/tested.rs", &alias).expect("linked");
+    retimed(&alias, built(1));
     assert_eq!(read("SOURCES/alias.rs"), stale);
     linked("only/tested.rs", &sources.join("staged"));
     fs::rename(sources.join("staged"), &alias).expect("renamed");
     assert_eq!(read("SOURCES/alias.rs"), (true, false, true));
     written(&scratch.0.join("outside/out.rs"), b"", built(0));
-    symlink("out.rs", scratch.0.join("outside/late.rs")).expect("linked");
+    let late = scratch.0.join("outside/late.rs");
+    symlink("out.rs", &late).expect("linked");
+    retimed(&late, built(1));
     assert_eq!(read("../../outside/late.rs"), (true, false, false));
 }
 
-/// For each path the kernel places, `walked` ends at the place `fs::canonicalize` gives, with
-/// `differs` and `stale` unset. For each path the kernel gives no place, `walked` stops, or the
-/// status of the path as listed fails. The record's time stands in the year 2106, so each link's
-/// own time is earlier. Relative paths in `placed` start at `alias`, a link to the top, which
-/// the kernel counts among the links it follows: a chain of 39 links is placed through it, and
-/// the kernel resolves a 40-link chain from `top`, but status lookup through `alias` fails. A
-/// call whose `at` resolves to a different entry than the endpoint of the `listed` walk sets
-/// `differs` and `stale`.
+/// `fs::canonicalize` fails for `top/missing/..`, while `fs::metadata` succeeds for the listed
+/// source's absolute path. The record reads stale against that top and names the source, and it
+/// lists the source against the top's own path.
 #[test]
-fn the_walk_ends_where_the_kernel_places_a_path() {
+fn a_top_that_cannot_be_canonicalized_makes_the_record_stale() {
+    let (_scratch, top) = checkout("built-lost", &["a.rs"]);
+    let a = format!("{SOURCES}/a.rs");
+    let absolute = top.join(&a);
+    let path = record(&top, &[&spelled(&absolute)]);
+    let read = Record::read(&top, &path).expect("the record reads");
+    assert!(read.lists(&a));
+    let lost = top.join("missing/..");
+    assert!(fs::canonicalize(&lost).is_err() && fs::metadata(&absolute).is_ok());
+    let read = Record::read(&lost, &path).expect("the record reads");
+    let line = read.line().to_string();
+    let named = format!("since {} is newer", absolute.display());
+    assert!(!read.lists(&a) && line.contains(&named), "{line}");
+}
+
+/// Each `refused` row pairs a path with the prefix where the kernel fails to read metadata,
+/// resolve a link's target or follow a 41st link; `walked` stops at that prefix, and
+/// `fs::metadata` fails for the path. `walked` runs to the end of each
+/// path of `whole`, which the kernel resolves, and of `input.rs/`, which the kernel rejects
+/// because `input.rs` is a file. Resolving a relative path through `alias` follows a link to
+/// the top, which the kernel counts among the links it follows: a chain of 40 links has a
+/// successful `fs::metadata` lookup from the top, while lookup through `alias` fails on link
+/// 41. For a record older than the links, only a link inside the top counts as held.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_walk_stops_at_the_prefix_the_kernel_refuses() {
+    use super::walked;
     let (scratch, top) = checkout("built-walk", &["a.rs"]);
     let top = fs::canonicalize(top).expect("the top's place");
     let later = SystemTime::UNIX_EPOCH + Duration::from_secs(u64::from(u32::MAX));
@@ -726,70 +811,74 @@ fn the_walk_ends_where_the_kernel_places_a_path() {
         ("l0", "input.rs".into()),
     ];
     for (link, target) in links {
-        symlink(target, top.join(link)).expect("linked");
+        linked(target, &top.join(link));
     }
     for at in 1..=40 {
-        symlink(format!("l{}", at - 1), top.join(format!("l{at}"))).expect("linked");
+        linked(format!("l{}", at - 1), &top.join(format!("l{at}")));
     }
     let alias = scratch.0.join("alias");
-    symlink(&top, &alias).expect("linked");
-    let long = "n".repeat(256);
-    let rooted = format!("/..{}/d/../../input.rs", top.display());
-    let placed = [
-        "d/../../input.rs",
-        "d/../..",
-        "sub/../input.rs",
-        "l38",
-        "sub/deep/",
-        "./sub/./deep",
-        "sub//deep",
-        "whole/deep/../../input.rs",
-        "sub/deep/up",
-        "unnamed",
-        rooted.as_str(),
+    linked(&top, &alias);
+    let rooted = Path::new("/..").join(top.strip_prefix("/").expect("an absolute top"));
+    let rooted = rooted.join("d/../../input.rs");
+    let whole = [
+        Path::new("d/../../input.rs"),
+        Path::new("d/../.."),
+        Path::new("sub/../input.rs"),
+        Path::new("l38"),
+        Path::new("sub/deep/"),
+        Path::new("./sub/./deep"),
+        Path::new("sub//deep"),
+        Path::new("whole/deep/../../input.rs"),
+        Path::new("sub/deep/up"),
+        Path::new("unnamed"),
+        rooted.as_path(),
     ];
-    for listed in placed {
-        let at = alias.join(listed);
-        let walk = walked(&top, Path::new(listed), &at, later);
-        let kernel = fs::canonicalize(&at).expect("the kernel places the path");
-        assert_eq!(walk.place, kernel, "{listed}");
-        assert!(!walk.differs && !walk.stale, "{listed}");
+    for listed in whole {
+        let walk = walked(&alias, listed, &top, later);
+        let ran = walk.stopped.is_none() && !walk.stale && !walk.held;
+        assert!(ran, "{}: {:?}", listed.display(), walk.stopped);
+        assert!(fs::canonicalize(alias.join(listed)).is_ok(), "{listed:?}");
     }
-    let chain = walked(&top, Path::new("l39"), &top.join("l39"), later);
-    assert_eq!((chain.place, chain.stale), (top.join("input.rs"), false));
-    let chain = walked(&top, Path::new("l39"), &alias.join("l39"), later);
-    assert!(!chain.stale && fs::metadata(alias.join("l39")).is_err());
-    let elsewhere = top.join("sub/../closed/x.rs");
-    let other = walked(&top, Path::new("sub/../input.rs"), &elsewhere, later);
-    assert_eq!((other.differs, other.stale), (true, true));
+    let chain = walked(&top, Path::new("l39"), &top, later);
+    assert!(chain.stopped.is_none() && fs::metadata(top.join("l39")).is_ok());
+    let chain = walked(&alias, Path::new("l39"), &top, later);
+    assert!(chain.stopped.is_none() && fs::metadata(alias.join("l39")).is_err());
+    let earlier = built(0) - Duration::from_secs(60);
+    let inner = walked(&top, Path::new("d"), &top, earlier);
+    let outer = walked(Path::new("/"), &alias.join("input.rs"), &top, earlier);
+    assert_eq!((inner.stale, inner.held), (true, true));
+    assert_eq!((outer.stale, outer.held), (true, false));
     fs::set_permissions(top.join("closed"), fs::Permissions::from_mode(0o000)).expect("closed");
-    let searched = fs::metadata(top.join("closed/x.rs")).is_ok();
-    let unplaced = [
-        ("d/../../gone.rs", true),
-        ("gone/input.rs", true),
-        ("gone/../input.rs", true),
-        ("input.rs/x", true),
-        ("loop", true),
-        ("dangling", true),
-        (long.as_str(), true),
-        ("closed/x.rs", !searched),
-        ("l40", true),
-        ("input.rs/", false),
-        ("input.rs/..", false),
+    let closed = fs::metadata(top.join("closed/x.rs")).is_err();
+    let long = "n".repeat(256);
+    let refused = [
+        ("d/../../gone.rs", Some("d/../../gone.rs")),
+        ("gone/input.rs", Some("gone")),
+        ("gone/../input.rs", Some("gone")),
+        ("input.rs/x", Some("input.rs/x")),
+        ("input.rs/..", Some("input.rs/..")),
+        ("loop", Some("loop")),
+        ("dangling", Some("dangling")),
+        (long.as_str(), Some(long.as_str())),
+        ("closed/x.rs", closed.then_some("closed/x.rs")),
+        ("closed/..", closed.then_some("closed/..")),
+        ("l40", Some("l40")),
+        ("input.rs/", None),
     ];
-    for (listed, stops) in unplaced {
-        let at = top.join(listed);
-        let walk = walked(&top, Path::new(listed), &at, later);
-        let kernel = fs::canonicalize(&at);
-        assert_eq!(
-            kernel.is_err(),
-            listed != "closed/x.rs" || !searched,
-            "{listed}"
-        );
-        assert_eq!((walk.stale, walk.differs), (stops, false), "{listed}");
-        assert_eq!(fs::metadata(&at).is_err(), kernel.is_err(), "{listed}");
-    }
+    let answers = refused.map(|(listed, _)| {
+        let walk = walked(&top, Path::new(listed), &top, later);
+        (
+            walk.stopped,
+            walk.stale,
+            fs::metadata(top.join(listed)).is_ok(),
+        )
+    });
     fs::set_permissions(top.join("closed"), fs::Permissions::from_mode(0o700)).expect("opened");
+    for ((listed, stop), (stopped, stale, status)) in refused.into_iter().zip(answers) {
+        assert_eq!(stopped, stop.map(|stop| top.join(stop)), "{listed}");
+        assert_eq!(stale, stop.is_some(), "{listed}");
+        assert_eq!(status, stop.is_none() && listed != "input.rs/", "{listed}");
+    }
 }
 
 #[test]

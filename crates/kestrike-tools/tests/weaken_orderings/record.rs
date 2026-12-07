@@ -113,12 +113,12 @@ fn written(path: &Path, text: &str, time: SystemTime) {
     file.set_modified(time).expect("the time is set");
 }
 
-/// `linked` makes `link` a link to `target` and sets the link's own modification time to the
-/// record's, `built(0)`.
-fn linked(target: &str, link: &Path) {
+/// `linked` makes `link` a link to `target` and sets the link's own modification time to
+/// `time` rounded down to a whole second.
+fn linked(target: &str, link: &Path, time: SystemTime) {
     symlink(target, link).expect("linked");
     let name = CString::new(link.as_os_str().as_bytes()).expect("a path without NUL");
-    let since = built(0).duration_since(SystemTime::UNIX_EPOCH);
+    let since = time.duration_since(SystemTime::UNIX_EPOCH);
     let stamp = libc::timespec {
         tv_sec: libc::time_t::try_from(since.expect("a time after 1970").as_secs()).expect("fits"),
         tv_nsec: 0,
@@ -332,7 +332,8 @@ fn a_check_with_no_record_prints_the_classification_s_report() {
 /// A `macro` item stops every exclusion, so the classification counts the leaf as production and
 /// a record that lists the leaf adds only `record` to the report. In the control, the
 /// declarations exclude the leaf, so `check` refuses the leaf under the same record, ahead of the
-/// refusal of the listed file that the check gives with no record.
+/// refusal of the listed file that the check gives with no record. With a source newer than the
+/// record, `check` gives the refusal it gives with no record and the stale record's line.
 #[test]
 fn a_record_under_a_stop_adds_its_member_alone() {
     let tree = Tree::new("record-stop", "live/leaf.rs", true, TRANSCRIBER);
@@ -345,6 +346,15 @@ fn a_record_under_a_stop_adds_its_member_alone() {
     assert_eq!(tree.checked(false), (Some(1), expected));
     let expected = printed(&report(&[&refuted, &lacked], &excluded, None, Some(RECORD)));
     assert_eq!(tree.checked(true), (Some(1), expected));
+    let newer = tree.top.join(SOURCES).join("live/mod.rs");
+    written(&newer, "load!();\n", built(1));
+    let line = format!(
+        "{RECORD}: stale and not used, since {SOURCES}/live/mod.rs is newer than the record or \
+         cannot be inspected"
+    );
+    let expected = printed(&report(&[&lacked], &excluded, None, Some(&line)));
+    assert_eq!(tree.checked(true), (Some(1), expected));
+    written(&newer, "load!();\n", built(0));
     let stopper = tree.top.join(SOURCES).join("stopper.rs");
     written(&stopper, "macro made() {}\n", built(0));
     let stop = format!("{SOURCES}/stopper.rs:1: a `macro` item{PRODUCTION}");
@@ -518,9 +528,9 @@ fn a_record_refuses_each_listed_exclusion_once_and_no_other() {
 fn a_newer_link_or_a_newer_file_behind_a_link_leaves_the_record_unused() {
     let tree = Tree::new("record-links", "live/leaf.rs", false, TRANSCRIBER);
     let alias = tree.top.join("alias.rs");
-    linked(&tree.leaf, &alias);
+    linked(&tree.leaf, &alias, built(0));
     fs::create_dir_all(tree.top.join("sub/deep")).expect("made");
-    linked("sub/deep", &tree.top.join("d"));
+    linked("sub/deep", &tree.top.join("d"), built(0));
     written(&tree.top.join("input.rs"), "", built(0));
     let all = all(TRANSCRIBER);
     let others = all.iter().filter(|path| **path != tree.leaf);
@@ -542,8 +552,45 @@ fn a_newer_link_or_a_newer_file_behind_a_link_leaves_the_record_unused() {
     written(&tree.top.join("input.rs"), "", built(0));
     assert_eq!(tree.checked(true), (Some(1), used));
     fs::remove_file(&alias).expect("removed");
-    symlink(&tree.leaf, &alias).expect("linked");
+    linked(&tree.leaf, &alias, built(1));
     assert_eq!(tree.checked(true), (Some(0), unused("alias.rs")));
+}
+
+/// The record lists the excluded leaf
+/// by an absolute path through `alias`, a link to the top whose own time is later than the
+/// record's, and `check` refuses the leaf with the top given as `alias` from the scratch
+/// directory or as that link's absolute path. With the top given as the
+/// empty string and as `.` from the top itself, `check` refuses the leaf under a record of
+/// relative paths.
+#[test]
+fn a_relative_or_an_empty_top_reads_the_record_as_the_top_s_own_path_does() {
+    let tree = Tree::new("record-tops", "live/leaf.rs", false, TRANSCRIBER);
+    let alias = tree.scratch.0.join("alias");
+    linked("top", &alias, built(1));
+    let all = all(TRANSCRIBER);
+    let others = all.iter().filter(|path| **path != tree.leaf);
+    let mut listed: Vec<&str> = others.map(String::as_str).collect();
+    let spelled = alias.join(&tree.leaf);
+    let spelled = spelled.to_str().expect("UTF-8").replace(' ', "\\ ");
+    listed.push(&spelled);
+    tree.build(&listed);
+    let excluded = [tree.leaf.as_str()];
+    let record = ["check", "--record", RECORD];
+    let expected = printed(&report(&[&tree.refuted()], &excluded, None, Some(RECORD)));
+    for top in [Path::new("alias"), alias.as_path()] {
+        let run = tool(top, &record, &tree.scratch.0);
+        let printed = String::from_utf8(run.stdout).expect("UTF-8");
+        assert_eq!((run.status.code(), printed), (Some(1), expected.clone()));
+    }
+    let listed: Vec<&str> = all.iter().map(String::as_str).collect();
+    tree.build(&listed);
+    let given = format!("../{RECORD}");
+    let expected = printed(&report(&[&tree.refuted()], &excluded, None, Some(&given)));
+    for top in ["", "."] {
+        let run = tool(Path::new(top), &["check", "--record", &given], &tree.top);
+        let printed = String::from_utf8(run.stdout).expect("UTF-8");
+        assert_eq!((run.status.code(), printed), (Some(1), expected.clone()));
+    }
 }
 
 /// `check_built` reads the record against the root it checks. Two checkouts hold the same files,
