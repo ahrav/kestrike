@@ -222,6 +222,23 @@ class PreserveRuns(unittest.TestCase):
             runs.pop("stray", None)
 
 
+class MintRuns(unittest.TestCase):
+    def test_a_reached_run_trace_holds_the_whole_recipe_and_a_witness_trace_stays_inside_the_bound(self):
+        for name, (recipe, *_) in check.mint_checks.RUNS.items():
+            case = CASES[f"{name}-reached"]
+            with self.subTest(run=name):
+                self.assertEqual(check.judge(case, violation(len(recipe) + 1), 1)["trace"], len(recipe) + 1)
+                with self.assertRaisesRegex(RuntimeError, "trace holds"):
+                    check.judge(case, violation(len(recipe)), 1)
+        limit = int(check.mint_checks.CONSTANTS["BOUND"]) + 1
+        for witness in check.mint_checks.WITNESSES:
+            case = CASES[f"mint-reach-{witness}"]
+            with self.subTest(witness=witness):
+                self.assertEqual(check.judge(case, violation(limit), 1)["trace"], limit)
+                with self.assertRaisesRegex(RuntimeError, "trace holds"):
+                    check.judge(case, violation(limit + 1), 1)
+
+
 class StandbysRuns(unittest.TestCase):
     def test_a_run_check_lands_in_its_case_and_a_check_outside_its_recipe_refuses(self):
         runs = check.standbys_checks.RUNS
