@@ -28,6 +28,7 @@ use super::record::Binding;
 use super::sim::Sim;
 use super::state;
 use super::tape::Tape;
+use crate::failover::evidence::Pair;
 use crate::native::EnvConfig;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::test_platform::{Fail, Op};
@@ -1658,7 +1659,13 @@ fn the_measure_rig_and_the_fixture_owner_s_rig_attach_under_the_fixture_pair() {
         "\n    }\n",
     );
     let tenure = body(commands, "\nfn tenure(", "\n}\n");
-    let start = body(device, "\n    fn start(&mut self)", "\n    }\n");
+    let header =
+        "\n    fn start(&mut self, pair: Pair) -> Result<Capped<SpdkDisk<'l>>, Refused> {\n";
+    assert_eq!(device.matches(header).count(), 1);
+    let opened = device.find(header).unwrap() + header.len() - 1;
+    let start = body(&device[opened..], "\n", "\n    }\n");
+    let tried = body(device, "\n    fn try_attach<'s>(", "\n    }\n").concat();
+    let driven = body(device, "\n    fn driver(&mut self)", "\n    }\n").concat();
     for (rig, indent) in [(device, "        "), (commands, "    ")] {
         let opened = format!("\n{indent}let mut rig = Spdk {{\n");
         let literal = &rig[rig.find(&opened).unwrap()..];
@@ -1667,9 +1674,17 @@ fn the_measure_rig_and_the_fixture_owner_s_rig_attach_under_the_fixture_pair() {
         let field = ",pair:crate::storage::gate_fixture::own(),";
         assert_eq!(literal.matches(field).count(), 1, "{literal}");
     }
-    let attach = "letattached=attach(&self.host,self.lock,&mutregistration,requested(self.depth),self.pair,limits,);";
+    let attach = "letattached=attach(&self.host,self.lock,&mutregistration,requested(self.depth),pair,limits,);";
     assert_eq!(start.concat().matches(attach).count(), 1, "{start:?}");
     assert!(!start.contains(&"gate_fixture"), "{start:?}");
+    assert_eq!(start.concat().matches("self.pair").count(), 0, "{start:?}");
+    let compared = "letpair=self.pair;ifsuper::binding::authority_pair(&authority)!=Some(pair){\
+                    returnErr(Refused::new(\"\"));}letdisk=self.start(pair)?;";
+    assert_eq!(tried.matches(compared).count(), 1, "{tried}");
+    assert_eq!(tried.matches("pair").count(), 5, "{tried}");
+    assert!(driven.ends_with("{self.start(self.pair)"), "{driven}");
+    let starts = crate::oracle::guard_tests::tokens(device).concat();
+    assert_eq!(starts.matches(".start(").count(), 2, "{starts}");
     for named in [&over, &tenure, &start] {
         let pairs = named.iter().filter(|token| **token == "pair").count();
         assert_eq!(pairs, 1, "{named:?}");
@@ -1711,11 +1726,17 @@ fn a_rig_whose_pair_differs_from_its_authority_s_is_refused_with_no_driver_made_
     let own = crate::storage::gate_fixture::own();
     let foreign = crate::storage::gate_fixture::foreign();
     let head = include_str!("binding.rs") != include_str!("binding_start.rs");
+    let pair_of = |exhid: Pair, key: Pair| Pair {
+        exhid: exhid.exhid,
+        key: key.key,
+    };
     let rows = [
         (foreign, None, own),
         (own, None, own),
         (own, Some(foreign), foreign),
         (foreign, Some(foreign), foreign),
+        (pair_of(foreign, own), None, own),
+        (pair_of(own, foreign), None, own),
     ];
     for (pair, minted, carried) in rows {
         let authorities = authorities(&mut lock, 1);

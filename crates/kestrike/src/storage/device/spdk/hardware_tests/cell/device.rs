@@ -377,7 +377,7 @@ pub(crate) struct Spdk<'a, 'l> {
     pub(crate) arena: &'a BufferArena<TestPlatform>,
     pub(crate) registration: Option<ArenaRegistration<'a>>,
     pub(crate) authorities: VecDeque<Result<super::binding::Draw, Refused>>,
-    /// The reservation pair `Spdk::start` passes to `binding::attach`. A rig whose `authorities` field holds sessions from `device::authorities` sets `pair` to their reservation pair, `gate_fixture::own()`. `try_attach` starts the driver only when `binding::authority_pair(&authority)` equals `Some(self.pair)`; otherwise it returns `Refused::new("pair")`.
+    /// The reservation pair `Spdk::start` passes to `binding::attach`. A rig whose `authorities` field holds sessions from `device::authorities` sets `pair` to their reservation pair, `gate_fixture::own()`. `try_attach` attaches under the pair it compared: it reads `pair` once, returns `Refused::new("pair")` unless `binding::authority_pair(&authority)` equals that value, and passes the same value to `start`, which reads the field nowhere.
     pub(crate) pair: Pair,
     pub(crate) records: Option<super::binding::Records>,
     pub(crate) failed: Option<String>,
@@ -423,7 +423,7 @@ impl<'a, 'l> Spdk<'a, 'l> {
             .ok_or_else(|| Cut::new("detach"))
     }
 
-    fn start(&mut self) -> Result<Capped<SpdkDisk<'l>>, Refused> {
+    fn start(&mut self, pair: Pair) -> Result<Capped<SpdkDisk<'l>>, Refused> {
         let policy = DmaPolicy {
             allow_no_iommu: no_iommu_allowed(),
         };
@@ -436,7 +436,7 @@ impl<'a, 'l> Spdk<'a, 'l> {
             self.lock,
             &mut registration,
             requested(self.depth),
-            self.pair,
+            pair,
             limits,
         );
         let mut disk = match attached {
@@ -573,10 +573,11 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
         storage: &'s Storage<TestPlatform>,
         authority: ServingAuthority,
     ) -> Result<RigVolume<'s, 'a, Self::Disk>, Refused> {
-        if super::binding::authority_pair(&authority) != Some(self.pair) {
+        let pair = self.pair;
+        if super::binding::authority_pair(&authority) != Some(pair) {
             return Err(Refused::new("pair"));
         }
-        let disk = self.start()?;
+        let disk = self.start(pair)?;
         let reserved = disk
             .reservation_limits()
             .map_or(0, |limits| limits.commands());
@@ -602,7 +603,7 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
     }
 
     fn driver(&mut self) -> Result<Self::Disk, Refused> {
-        self.start()
+        self.start(self.pair)
     }
 
     fn service(&mut self) {}
