@@ -265,6 +265,10 @@ fn extra_blocks(mut extra: &[u8], wide: bool) -> Result<(), Archive> {
     Ok(())
 }
 
+/// `bound` gives the offset the member's data must end at or ahead of: the smallest local offset above
+/// the member's, or the directory's start where none stands above it. Where an earlier entry stands at
+/// the member's offset, the bound is that offset, so a member whose header an earlier entry shares
+/// reads as overlapped.
 fn bound(entries: &[Entry<'_>], at: usize, start: usize) -> i64 {
     let offset = entries[at].offset;
     if entries[..at].iter().any(|entry| entry.offset == offset) {
@@ -455,10 +459,10 @@ fn fixed_codes() -> (Code, Code) {
     let mut literals = [8; 288];
     literals[144..256].fill(9);
     literals[256..280].fill(7);
-    let lengths =
-        Code::new(&literals, true).expect("the fixed literal lengths form a complete code");
-    let distances =
-        Code::new(&[5; 32], true).expect("the fixed distance lengths form a complete code");
+    let lengths = Code::new(&literals, Alphabet::Data)
+        .expect("the fixed literal lengths form a complete code");
+    let distances = Code::new(&[5; 32], Alphabet::Data)
+        .expect("the fixed distance lengths form a complete code");
     (lengths, distances)
 }
 
@@ -546,7 +550,8 @@ fn tables(bits: &mut Bits<'_>) -> Result<(Code, Code), Stop> {
     for &symbol in &LENGTH_ORDER[..counted] {
         order[symbol] = bits.bits(3)? as u8;
     }
-    let code = Code::new(&order, false).ok_or(Stop::Invalid("invalid code lengths set"))?;
+    let code = Code::new(&order, Alphabet::CodeLength);
+    let code = code.ok_or(Stop::Invalid("invalid code lengths set"))?;
     let total = literals + distances;
     let mut lengths = Vec::with_capacity(total);
     while lengths.len() < total {
@@ -577,13 +582,21 @@ fn tables(bits: &mut Bits<'_>) -> Result<(Code, Code), Stop> {
     if lengths[256] == 0 {
         return Err(Stop::Invalid("invalid code -- missing end-of-block"));
     }
-    let literal = Code::new(&lengths[..literals], true);
+    let literal = Code::new(&lengths[..literals], Alphabet::Data);
     let literal = literal.ok_or(Stop::Invalid("invalid literal/lengths set"))?;
-    let distance = Code::new(&lengths[literals..], true);
+    let distance = Code::new(&lengths[literals..], Alphabet::Data);
     Ok((
         literal,
         distance.ok_or(Stop::Invalid("invalid distances set"))?,
     ))
+}
+
+/// The alphabet a [`Code`] decodes: code-length symbols, or literal, length and distance symbols,
+/// whose sets may hold one code of one bit.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Alphabet {
+    CodeLength,
+    Data,
 }
 
 /// A canonical Huffman code: `counts[n]` codes of `n` bits, and `symbols` in the order of their codes.
@@ -594,7 +607,10 @@ struct Code {
 }
 
 impl Code {
-    fn new(lengths: &[u8], single: bool) -> Option<Self> {
+    /// `new` builds the code of `lengths`, each below 16. It returns `None` for an over-subscribed
+    /// set, and for an incomplete set other than an empty one and, under [`Alphabet::Data`], one code
+    /// of one bit.
+    fn new(lengths: &[u8], alphabet: Alphabet) -> Option<Self> {
         let mut counts = [0; 16];
         for &length in lengths {
             counts[usize::from(length)] += 1;
@@ -607,7 +623,7 @@ impl Code {
                 return None;
             }
         }
-        if longest > 0 && left > 0 && !(single && longest == 1) {
+        if longest > 0 && left > 0 && !(alphabet == Alphabet::Data && longest == 1) {
             return None;
         }
         let mut symbols = Vec::with_capacity(lengths.len());
