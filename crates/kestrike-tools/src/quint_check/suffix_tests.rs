@@ -1,4 +1,4 @@
-//! Editing either the family module or the model invalidates its recorded blob ID.
+//! Editing the runner, the family module or the model invalidates the recording's blob IDs.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -272,7 +272,7 @@ fn each_mutant_follows_its_own_recipe_or_its_run_s_with_the_run_s_settings() {
 }
 
 #[test]
-fn a_free_scheduler_run_twin_declares_no_trace_length_and_a_mutant_its_recipe_length_plus_one() {
+fn a_directed_run_twin_declares_no_trace_length_and_a_mutant_its_recipe_length_plus_one() {
     let generated = generated();
     for case in &generated {
         let f = case.fields();
