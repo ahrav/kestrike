@@ -14,8 +14,9 @@ use std::os::unix::fs::{DirBuilderExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use kestrike_tools::json::{self, Object, Value};
+use kestrike_tools::json::{self, Object, Text, Value};
 use kestrike_tools::python::hexdigest;
+use kestrike_tools::shell;
 
 use crate::pre_push_checks::push::{Run, top};
 use crate::restart::executable;
@@ -46,11 +47,6 @@ fn made(path: &Path) {
     }
 }
 
-/// Bash reads the result as one literal word, single quotes of `text` included.
-fn quoted(text: &str) -> String {
-    format!("'{}'", text.replace('\'', r#"'"'"'"#))
-}
-
 /// `checker` gives `program` the lane's environment with `PATH` set to `checker-bin` alone and
 /// `STUB_INSTALLS` naming `installs` in the scratch directory. The command runs in the checkout.
 fn checker(lane: &Lane, program: &Path) -> Command {
@@ -74,6 +70,18 @@ fn checker(lane: &Lane, program: &Path) -> Command {
 /// process's `PATH`, if it cannot create a file in `checker-bin` or remove an existing `herd7`,
 /// and if `installs` exists once the lane has ended.
 fn checker_prerequisite(lane: &Lane, version: Option<&str>, code: i32, words: &str) -> Run {
+    let stub = checker_bin(lane, version, code);
+    let mut command = checker(lane, &stub.join("bash"));
+    command.args([SCRIPT, words]);
+    let step = lane.run(command);
+    assert!(
+        !lane.path("installs").exists(),
+        "a job tried to provision its checker"
+    );
+    step
+}
+
+fn checker_bin(lane: &Lane, version: Option<&str>, code: i32) -> PathBuf {
     let stub = lane.path("checker-bin");
     made(&stub);
     let tools = ["bash", "mkdir", "sha256sum"].map(|name| (name, executable_on(name, &own_path())));
@@ -93,20 +101,12 @@ fn checker_prerequisite(lane: &Lane, version: Option<&str>, code: i32, words: &s
         Err(error) => panic!("{}: {error}", herd.display()),
     }
     if let Some(version) = version {
-        let text = format!(
-            "#!/usr/bin/env bash\nprintf '%s\\n' {}\nexit {code}\n",
-            quoted(version)
-        );
+        let word = shell::join([&Text::from(version)]);
+        let word = word.to_str().expect("the quoted version is UTF-8");
+        let text = format!("#!/usr/bin/env bash\nprintf '%s\\n' {word}\nexit {code}\n");
         executable(&herd, &text);
     }
-    let mut command = checker(lane, &stub.join("bash"));
-    command.args([SCRIPT, words]);
-    let step = lane.run(command);
-    assert!(
-        !lane.path("installs").exists(),
-        "a job tried to provision its checker"
-    );
-    step
+    stub
 }
 
 /// `last_red` asserts that `summary.md` holds `reds` lines and that its last is `- red: ` and
@@ -132,11 +132,18 @@ fn provisioned_herdtools_is_verified_without_installing_anything() {
     let step = checker_prerequisite(&control, None, 0, "herdtools");
     assert_eq!(step.code, Some(1), "{}", step.stderr);
     assert!(control.path("evidence/failure.txt").exists());
-    let mut command = checker(&control, &control.path("checker-bin/bash"));
-    command.args(["-c", "sudo; apt-get; opam"]);
+    let lane_script = read(&top().join(SCRIPT));
+    let opening = "herdtools() {\n  local herd version\n";
+    assert_eq!(lane_script.matches(opening).count(), 1, "{opening:?}");
+    let provisioning = lane_script.replace(opening, &format!("{opening}  sudo true || true\n"));
+    let copy = control.path("provisioning.sh");
+    fs::write(&copy, provisioning).unwrap_or_else(|error| panic!("{}: {error}", copy.display()));
+    let stub = checker_bin(&control, Some("7.58, Rev: provisioned"), 0);
+    let mut command = checker(&control, &stub.join("bash"));
+    command.arg(&copy).arg("herdtools");
     let step = control.run(command);
-    assert_eq!(step.code, Some(91), "{}", step.stderr);
-    assert_eq!(control.read("installs"), "sudo\napt-get\nopam\n");
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    assert_eq!(control.read("installs"), "sudo\n");
 }
 
 #[test]
@@ -209,6 +216,12 @@ struct Fetch {
     headers: Vec<String>,
 }
 
+struct Install {
+    step: Run,
+    entry: PathBuf,
+    calls: Vec<Fetch>,
+}
+
 fn tool_of<'a>(declared: &'a mut Object, tool: &str) -> &'a mut Object {
     match declared.get_mut(tool) {
         Some(Value::Object(object)) => object,
@@ -265,13 +278,12 @@ fn numbered(directory: &Path, prefix: &str, beside: &[&str]) -> usize {
 
 /// `fetches` reads the record of each start of the `curl` stand-in in start order: the arguments,
 /// one a line, and the bytes of each file an argument names behind `@`, copied during that start.
-/// `fetches` returns an empty vector when the `fetches` directory is absent.
-fn fetches(lane: &Lane) -> Vec<Fetch> {
-    let directory = lane.path("fetches");
+/// `fetches` returns an empty vector when `directory` is absent.
+fn fetches(directory: &Path) -> Vec<Fetch> {
     if !directory.exists() {
         return Vec::new();
     }
-    (1..=numbered(&directory, "", &[]))
+    (1..=numbered(directory, "", &[]))
         .map(|n| {
             let record = directory.join(n.to_string());
             let text = read(&record.join("argv"));
@@ -290,12 +302,12 @@ fn fetches(lane: &Lane) -> Vec<Fetch> {
         .collect()
 }
 
-fn tlc_install(
-    lane: &Lane,
-    edit: impl FnOnce(&mut Object),
-    token: Option<&str>,
-) -> (Run, PathBuf, Vec<Fetch>) {
+fn tlc_install(lane: &Lane, edit: impl FnOnce(&mut Object), token: Option<&str>) -> Install {
     let root = lane.path("root");
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&root)
+        .unwrap_or_else(|error| panic!("{}: {error}", root.display()));
     for directory in ["scripts", "verification/tlc"] {
         let path = root.join(directory);
         DirBuilder::new()
@@ -330,13 +342,14 @@ fn tlc_install(
         None => command.env_remove("GH_TOKEN"),
     };
     let step = lane.run(command);
-    (step, entry, fetches(lane))
+    let calls = fetches(&lane.path("fetches"));
+    Install { step, entry, calls }
 }
 
 #[test]
 fn a_tlc_install_matching_its_declared_digests_is_cached() {
     let lane = Lane::new();
-    let (step, entry, _) = tlc_install(&lane, untouched, Some(TOKEN));
+    let Install { step, entry, .. } = tlc_install(&lane, untouched, Some(TOKEN));
     assert_eq!(step.code, Some(0), "{}", step.stderr);
     assert_eq!(read(&entry.join("tla2tools.jar")), "tla2tools.jar\n");
     assert_eq!(listed(&entry), ["jdk", "tla2tools.jar"]);
@@ -345,8 +358,9 @@ fn a_tlc_install_matching_its_declared_digests_is_cached() {
 #[test]
 fn the_tlc_jar_fetch_reads_its_token_from_a_header_file_and_the_jdk_fetch_sends_none() {
     let lane = Lane::new();
-    let (step, _, calls) = tlc_install(&lane, untouched, Some(TOKEN));
+    let Install { step, calls, .. } = tlc_install(&lane, untouched, Some(TOKEN));
     assert_eq!(step.code, Some(0), "{}", step.stderr);
+    assert_eq!(calls.len(), 2);
     let by_output: BTreeMap<String, &Fetch> = calls
         .iter()
         .map(|call| {
@@ -365,6 +379,19 @@ fn the_tlc_jar_fetch_reads_its_token_from_a_header_file_and_the_jdk_fetch_sends_
         let argv = call.argv.join(" ");
         assert!(!argv.contains(TOKEN), "{argv}");
     }
+
+    let mut command = lane.command(lane.bin().join("curl"));
+    let bearer = format!("Authorization: Bearer {TOKEN}");
+    command
+        .args(["-H", &bearer, "-o"])
+        .arg(lane.path("control-out"))
+        .env("STUB_FETCHES", lane.path("control-fetches"));
+    let step = lane.run(command);
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    let control = fetches(&lane.path("control-fetches"));
+    assert_eq!(control.len(), 1);
+    let argv = control[0].argv.join(" ");
+    assert!(argv.contains(TOKEN), "{argv}");
 }
 
 /// The control arm runs the same install under a second [`Lane`] with `GH_TOKEN` set, which
@@ -372,7 +399,7 @@ fn the_tlc_jar_fetch_reads_its_token_from_a_header_file_and_the_jdk_fetch_sends_
 #[test]
 fn a_tlc_install_without_a_token_refuses_the_jar_fetch() {
     let lane = Lane::new();
-    let (step, entry, calls) = tlc_install(&lane, untouched, None);
+    let Install { step, entry, calls } = tlc_install(&lane, untouched, None);
     assert_eq!(step.code, Some(1), "{}", step.stderr);
     let failure = lane.read("evidence/failure.txt");
     assert!(failure.contains("GH_TOKEN"), "{failure}");
@@ -380,7 +407,7 @@ fn a_tlc_install_without_a_token_refuses_the_jar_fetch() {
     assert!(!entry.exists());
 
     let control = Lane::new();
-    let (step, entry, calls) = tlc_install(&control, untouched, Some(TOKEN));
+    let Install { step, entry, calls } = tlc_install(&control, untouched, Some(TOKEN));
     assert_eq!(step.code, Some(0), "{}", step.stderr);
     assert_eq!(calls.len(), 2);
     assert!(entry.exists());
@@ -391,7 +418,7 @@ fn a_tlc_install_without_a_token_refuses_the_jar_fetch() {
 #[test]
 fn a_malformed_tlc_digest_refuses_the_install() {
     let lane = Lane::new();
-    let (step, entry, _) = tlc_install(&lane, truncate, Some(TOKEN));
+    let Install { step, entry, calls } = tlc_install(&lane, truncate, Some(TOKEN));
     assert_eq!(step.code, Some(1), "{}", step.stderr);
     let failure = lane.read("evidence/failure.txt");
     let reason = "a TLC tool archive differs from its declared digest";
@@ -403,9 +430,10 @@ fn a_malformed_tlc_digest_refuses_the_install() {
     let mut partial = entry.clone().into_os_string();
     partial.push(".partial");
     assert!(Path::new(&partial).is_dir(), "{}", step.stderr);
+    assert_eq!(calls.len(), 2);
 
     let control = Lane::new();
-    let (step, entry, _) = tlc_install(&control, untouched, Some(TOKEN));
+    let Install { step, entry, .. } = tlc_install(&control, untouched, Some(TOKEN));
     assert_eq!(step.code, Some(0), "{}", step.stderr);
     assert!(entry.exists());
 }
