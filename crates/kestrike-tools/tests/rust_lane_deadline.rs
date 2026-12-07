@@ -20,7 +20,8 @@ use std::time::{Duration, Instant};
 use kestrike_tools::shell;
 use kestrike_tools::text::Text;
 
-use crate::pre_push_checks::push::{Run, top, which};
+use crate::pre_push_checks::push::{Run, signal, top, which};
+use crate::process_support::Pinned;
 use crate::restart::{executable, waitable};
 use crate::rust_lane::{Lane, led_by, scanned};
 
@@ -727,4 +728,47 @@ fn tracked_lists_a_marked_timer_by_its_command_line() {
         "the second marker lists {pid}"
     );
     drop(shell);
+}
+
+/// A lane started with `COPY_PID` naming a process of the case's own and stopped by `TERM` during
+/// its `toolchains` step ends at 143, and that process still runs. The lane clears an inherited
+/// `COPY_PID` at startup, so the stop handler targets only a copier the lane started. The
+/// `mark`/`go` handshake lets the case send `TERM` during `toolchains`. The pidfd ties the
+/// survival check and the cleanup to the bystander itself, whatever process later takes its id.
+#[test]
+fn a_stop_kills_no_process_an_inherited_copy_pid_names() {
+    let lane = Lane::new();
+    let mut sleeper = Command::new(which("sleep"));
+    sleeper
+        .arg("600")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut bystander = Shell(sleeper.spawn().expect("the bystander starts"));
+    let held = Pinned::child(&bystander.0);
+    executable(
+        &lane.bin().join("rustup"),
+        "#!/usr/bin/env bash\ntouch \"$LANE_MARK\"\n\
+         for _ in $(seq 600); do [ -e \"$LANE_GO\" ] && break; sleep 0.05; done\n",
+    );
+    let root = directory(&lane, "root");
+    let mut command = lane.lane(&root, &top().join("scripts/rust-lane.sh"), &["toolchains"]);
+    command
+        .env("COPY_PID", held.pid.to_string())
+        .env("LANE_MARK", lane.path("mark"))
+        .env("LANE_GO", lane.path("go"));
+    let begun = Instant::now();
+    let running = lane.start(command);
+    while !lane.path("mark").exists() {
+        assert!(begun.elapsed() < HANG, "the stand-in rustup started");
+        thread::sleep(LOOK);
+    }
+    signal(running.pid(), libc::SIGTERM);
+    fs::File::create_new(lane.path("go")).expect("go is made");
+    let (status, stdout, stderr) = running.wait(HANG.saturating_sub(begun.elapsed()));
+    assert_eq!(status.code(), Some(143), "{stdout}{stderr}");
+    assert_eq!(lane.read("evidence/exit.txt"), "143\n");
+    assert!(!held.ended(), "the stop killed the process COPY_PID named");
+    assert_eq!(held.signal(libc::SIGKILL).ok(), Some(true));
+    bystander.0.wait().expect("the bystander is reaped");
 }
