@@ -1726,9 +1726,44 @@ fn the_measure_rig_and_the_fixture_owner_s_rig_attach_under_the_fixture_pair() {
     }
 }
 
+fn rig_under<'a, 'l>(
+    lock: &'l OwnerLock,
+    env: &'a crate::native::Environment,
+    arena: &'a BufferArena<TestPlatform>,
+    plan: &Plan,
+    pair: Pair,
+    authorities: VecDeque<Result<super::binding::Draw, Refused>>,
+) -> Spdk<'a, 'l> {
+    Spdk {
+        lock,
+        host: Host::system(),
+        env,
+        arena,
+        registration: None,
+        authorities,
+        pair,
+        records: None,
+        failed: None,
+        serial: String::new(),
+        run: super::sim::RUN.to_owned(),
+        cycle: super::sim::CYCLE,
+        bytes: plan.shape.bytes,
+        depth: plan.shape.values().table_depth,
+        unstopped: false,
+        io: None,
+        started: Vec::new(),
+    }
+}
+
 #[test]
 fn a_rig_whose_pair_differs_from_its_authority_s_is_refused_with_no_driver_made_and_one_whose_pair_equals_it_reaches_the_registration()
  {
+    #[derive(Debug)]
+    enum Made {
+        Drawn,
+        Under(Pair),
+        Tokenless,
+    }
     let (plan, scratch) = (plan(), BuildScratch::new());
     let (mut lock, _) = stored(&scratch);
     let arena = plan.shape.arena(TestPlatform::heap(4096));
@@ -1742,51 +1777,35 @@ fn a_rig_whose_pair_differs_from_its_authority_s_is_refused_with_no_driver_made_
         key: key.key,
     };
     let rows = [
-        (foreign, None, own),
-        (own, None, own),
-        (own, Some(foreign), foreign),
-        (foreign, Some(foreign), foreign),
-        (pair_of(foreign, own), None, own),
-        (pair_of(own, foreign), None, own),
+        (foreign, Made::Drawn, Some(own)),
+        (own, Made::Drawn, Some(own)),
+        (own, Made::Under(foreign), Some(foreign)),
+        (foreign, Made::Under(foreign), Some(foreign)),
+        (pair_of(foreign, own), Made::Drawn, Some(own)),
+        (pair_of(own, foreign), Made::Drawn, Some(own)),
+        (own, Made::Tokenless, None),
     ];
-    for (pair, minted, carried) in rows {
+    for (pair, made, carried) in rows {
         let authorities = authorities(&mut lock, 1);
-        let mut rig = Spdk {
-            lock: &lock,
-            host: Host::system(),
-            env: &env,
-            arena: &arena,
-            registration: None,
-            authorities,
-            pair,
-            records: None,
-            failed: None,
-            serial: String::new(),
-            run: super::sim::RUN.to_owned(),
-            cycle: super::sim::CYCLE,
-            bytes: plan.shape.bytes,
-            depth: plan.shape.values().table_depth,
-            unstopped: false,
-            io: None,
-            started: Vec::new(),
-        };
-        let authority = match minted {
-            Some(under) => {
+        let mut rig = rig_under(&lock, &env, &arena, &plan, pair, authorities);
+        let authority = match made {
+            Made::Under(under) => {
                 let session = crate::storage::recovery::session_at(3, 0);
                 ServingAuthority::fixture_pair_under(limits().unwrap(), session, under)
             }
-            None => rig.authority().unwrap(),
+            Made::Drawn => rig.authority().unwrap(),
+            Made::Tokenless => ServingAuthority::fixture_standby(),
         };
-        let carried = if head { carried } else { own };
-        assert_eq!(super::binding::authority_pair(&authority), Some(carried));
-        let expected = if carried == pair {
+        let carried = if head { carried } else { Some(own) };
+        assert_eq!(super::binding::authority_pair(&authority), carried);
+        let expected = if carried == Some(pair) {
             "registration"
         } else {
             "pair"
         };
         let refused = rig.try_attach(&storage, authority).err();
         let refused = refused.map(|refused| refused.code);
-        assert_eq!(refused.as_deref(), Some(expected), "{pair:?} {minted:?}");
+        assert_eq!(refused.as_deref(), Some(expected), "{pair:?} {made:?}");
         let driverless = rig.registration.is_none() && rig.io.is_none() && !rig.unstopped;
         assert!(
             driverless && rig.started.is_empty(),
@@ -1804,25 +1823,7 @@ fn the_binding_receives_the_pair_the_admission_accepted_when_the_rig_s_field_cha
     let own = crate::storage::gate_fixture::own();
     let foreign = crate::storage::gate_fixture::foreign();
     let authorities = authorities(&mut lock, 1);
-    let mut rig = Spdk {
-        lock: &lock,
-        host: Host::system(),
-        env: &env,
-        arena: &arena,
-        registration: None,
-        authorities,
-        pair: own,
-        records: None,
-        failed: None,
-        serial: String::new(),
-        run: super::sim::RUN.to_owned(),
-        cycle: super::sim::CYCLE,
-        bytes: plan.shape.bytes,
-        depth: plan.shape.values().table_depth,
-        unstopped: false,
-        io: None,
-        started: Vec::new(),
-    };
+    let mut rig = rig_under(&lock, &env, &arena, &plan, own, authorities);
     let authority = rig.authority().unwrap();
     let accepted = rig.admitted(&authority);
     assert_eq!(accepted, Ok(own));
@@ -1845,6 +1846,51 @@ fn the_binding_receives_the_pair_the_admission_accepted_when_the_rig_s_field_cha
     let refused = refused.err().map(|refused| refused.code);
     assert_eq!(refused.as_deref(), Some("Config"));
     assert!(rig.registration.is_none() && !rig.unstopped);
+}
+
+#[test]
+fn the_binding_receives_the_foreign_pair_the_admission_accepted_when_the_rig_s_field_changes_to_the_own_pair()
+ {
+    let (plan, scratch) = (plan(), BuildScratch::new());
+    let (lock, _) = stored(&scratch);
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let env = crate::native::Environment::detached();
+    let own = crate::storage::gate_fixture::own();
+    let foreign = crate::storage::gate_fixture::foreign();
+    let head = include_str!("binding.rs") != include_str!("binding_start.rs");
+    let mut rig = rig_under(&lock, &env, &arena, &plan, foreign, VecDeque::new());
+    let session = crate::storage::recovery::session_at(3, 0);
+    let authority = ServingAuthority::fixture_pair_under(limits().unwrap(), session, foreign);
+    let accepted = rig.admitted(&authority);
+    let driverless = |rig: &Spdk| rig.registration.is_none() && rig.io.is_none() && !rig.unstopped;
+    if !head {
+        assert_eq!(super::binding::authority_pair(&authority), Some(own));
+        assert_eq!(accepted, Err(Refused::new("pair")));
+        assert!(driverless(&rig) && rig.started.is_empty());
+        return;
+    }
+    assert_eq!(super::binding::authority_pair(&authority), Some(foreign));
+    assert_eq!(accepted, Ok(foreign));
+    rig.pair = own;
+    assert_eq!(rig.admitted(&authority), Err(Refused::new("pair")));
+    let handed = Cell::new(None);
+    let refused = rig.start_by(
+        accepted.unwrap(),
+        |env, arena, _| Ok(crate::native::registration_tests::registered(env, arena)),
+        |_, _, _, _, pair, _| {
+            handed.set(Some(pair));
+            Err(crate::storage::SpdkAttachError::Config)
+        },
+    );
+    let handed = handed.get().map(|pair| (pair.exhid, pair.key));
+    assert_eq!(
+        handed,
+        Some((foreign.exhid, foreign.key)),
+        "the binding's host id and key, against the foreign pair the admission accepted"
+    );
+    let refused = refused.err().map(|refused| refused.code);
+    assert_eq!(refused.as_deref(), Some("Config"));
+    assert!(driverless(&rig));
 }
 
 /// `guard_tests::tokens` drops comments and string literals before `rig_spellings` matches tokens. In a source that
