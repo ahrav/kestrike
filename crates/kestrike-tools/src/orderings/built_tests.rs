@@ -492,7 +492,7 @@ fn a_record_older_than_a_source_it_lists_is_stale() {
     fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).expect("opened");
     let unnamed = top.join(SOURCES).join(OsStr::from_bytes(b"\xff.rs"));
     written(&unnamed, b"", built(1));
-    symlink(&unnamed, top.join(SOURCES).join("alias.rs")).expect("linked");
+    linked(&unnamed, &top.join(SOURCES).join("alias.rs"));
     let alias = format!("{SOURCES}/alias.rs");
     let path = record(&top, &[&a, &alias, &b]);
     let read = Record::read(&top, &path).expect("the record reads");
@@ -501,7 +501,7 @@ fn a_record_older_than_a_source_it_lists_is_stale() {
     let read = Record::read(&top, &path).expect("the record reads");
     assert_eq!(read.line().to_string(), stale(&gone));
     assert!(!read.lists(&a));
-    symlink(&unnamed, top.join("side.rs")).expect("linked");
+    linked(&unnamed, &top.join("side.rs"));
     written(&top.join("Cargo.toml"), b"", built(1));
     let above = format!("{SOURCES}/../../../Cargo.toml");
     for listed in [alias.as_str(), "side.rs", above.as_str()] {
@@ -575,7 +575,7 @@ fn a_path_outside_the_crate_s_spelling_is_skipped_by_its_text_or_read_by_its_sta
         let listed = chain(name, links, &long);
         assert_eq!(line(&listed), stale(&listed));
     }
-    symlink("loop.rs", top.join("loop.rs")).expect("linked");
+    linked("loop.rs", &top.join("loop.rs"));
     assert_eq!(line("loop.rs"), stale("loop.rs"));
     let outside = scratch.0.join("outside/out.rs");
     written(&outside, b"", built(0));
