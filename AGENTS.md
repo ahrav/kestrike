@@ -12,8 +12,10 @@ block device.
   `git ls-files -z --cached --others --exclude-standard '*.rs' | xargs -0 rustfmt && cargo check --workspace && cargo clippy --workspace --all-targets -- -D warnings`,
   then only the tests for the changed code and `/doc-rigor`. Select tests by
   the crate and module touched, for example
-  `cargo test -p kestrike --lib -- net::` for a change under
-  `crates/kestrike/src/net/`, and add the tests of any module whose
+  `cargo test -p kestrike --lib -- storage::` and then
+  `cargo test -p kestrike --test storage_unit -- storage::` for a change under
+  `crates/kestrike/src/storage/` (a change under `net/` or `failover/` runs
+  `--test net_unit` or `--test failover_unit` beside `--lib`), and add the tests of any module whose
   callers the change reaches. Run `cargo test --workspace` only when a change
   crosses crate boundaries, edits a trait, type or config that every module
   consumes, or alters the test harness itself, and state that reason before

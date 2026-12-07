@@ -714,9 +714,7 @@ workspace() {
   # under 8 s. On an aarch64 host of 32 CPUs at two Cargo jobs, from an empty target directory, in such a cgroup
   # with no swap, `check` took 37 s, `clippy` on its one job 451 s and the five build steps 200 s, 427 s, 200 s,
   # 639 s and 618 s. Each build step's deadline holds twice its build and at most three times it, and the
-  # deadlines of `check` and `clippy` hold above four times theirs. The lane's
-  # deadlines, the 60 s of the unheld case's step and the 30 s of the probe of the suite's hold among them, sum
-  # to 202.5 minutes, leaving 7.5 minutes in the workflow's 210-minute step.
+  # deadlines of `check` and `clippy` hold above four times theirs.
   # The `build` step also prints Cargo's artifact messages, which name each unit's files whether the step compiled
   # the unit or found it built. The message of the kernel crate's library built outside `cfg(test)` names its
   # `.rlib`, and the dependency file rustc wrote for that unit stands beside it under the unit's name. The lookup

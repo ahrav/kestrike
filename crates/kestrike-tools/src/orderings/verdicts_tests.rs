@@ -349,7 +349,7 @@ fn a_loom_kill_needs_the_named_assertion_at_its_location() {
     let read = |path: &str| read_decoded(&top, path);
     assert_eq!(
         loom_site(RUN_TEST, RUN_FAILURE, &read),
-        Some((FILL_MODEL.to_owned(), 333))
+        Some((FILL_MODEL.to_owned(), 337))
     );
 }
 

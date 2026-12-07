@@ -1123,7 +1123,8 @@ fn the_default_names_each_unit_test_target_of_the_inventory() {
         named,
         "the default names each unit-test target scripts/test-inventory.json lists for kestrike"
     );
-    names.push("storage_unit".to_owned());
+    assert!(!names.iter().any(|name| name == "index_unit"));
+    names.push("index_unit".to_owned());
     assert_ne!(selectors(&names), named);
 }
 

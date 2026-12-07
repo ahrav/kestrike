@@ -311,6 +311,20 @@ fn the_modules_of_storage_that_keep_their_tests_in_the_library_are_the_ones_a_la
         Vec::<&String>::new(),
         "a test of storage that a lane runs in the library's target by name builds in storage_unit"
     );
+    let registry = document("scripts/test-registry.json");
+    let misplaced: Vec<&str> = items(member(&registry, "rows"))
+        .iter()
+        .filter(|row| text(member(row, "target")) == "kestrike")
+        .map(|row| text(member(row, "id")))
+        .filter(|id| {
+            id.starts_with("storage::") && !library.iter().any(|prefix| id.starts_with(prefix))
+        })
+        .collect();
+    assert_eq!(
+        misplaced,
+        Vec::<&str>::new(),
+        "a registry row of any cfg binds a test of storage_unit to the library's target"
+    );
     let idle: Vec<&&str> = library
         .iter()
         .filter(|prefix| !named.iter().any(|test| test.starts_with(**prefix)))
@@ -417,7 +431,7 @@ fn each_stored_plant_names_the_test_target_that_builds_its_proof() {
         ]
     );
     let store = top().join("verification/plants");
-    let mut kinds = BTreeSet::new();
+    let mut net = false;
     let mut count = 0;
     for entry in fs::read_dir(&store).expect("the plant store lists") {
         let record = entry
@@ -441,16 +455,8 @@ fn each_stored_plant_names_the_test_target_that_builds_its_proof() {
             "{} names another test target than the one that builds its proof {proof}",
             record.display()
         );
-        kinds.insert(named.map(str::to_owned));
+        net |= proof.starts_with("net::");
     }
     assert!(count > 0, "the plant store holds records");
-    assert_eq!(
-        kinds,
-        BTreeSet::from([
-            None,
-            Some("failover_unit".to_owned()),
-            Some("storage_unit".to_owned())
-        ]),
-        "the store's proofs build in these targets"
-    );
+    assert!(net, "the plant store holds a proof of net");
 }

@@ -1220,7 +1220,7 @@ class JudgeKani(unittest.TestCase):
         manifest = (ROOT / "crates/kestrike/Cargo.toml").read_text(encoding="utf-8")
         tree = source(ROOT / "crates/kestrike/src/mod.rs")
         roots = {name: source(ROOT / "crates/kestrike/src" / name) for name in ("lib.rs", *(
-            target["path"].removeprefix("src/") for target in judge_kani.TOML.loads(manifest)["test"] if target["path"].startswith("src/")))}
+            target["path"].removeprefix("src/") for target in judge_kani.TOML.loads(manifest)["test"] if target.get("path", "").startswith("src/")))}
         build = source(ROOT / "crates/kestrike/build.rs")
         listing = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z"], capture_output=True, check=True).stdout
         configs = cargo_configs(listing)

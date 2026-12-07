@@ -141,8 +141,11 @@ Pull requests and pushes to `main` run, in dependency order:
    listing judge requires a job's cited tests of the one target that names
    the job, less those another target of the crate lists. A change that
    has a record of that job cite a test of one of the three adds the test's
-   name to the entry, and `scripts/test-select-tests.py` fails for a name
-   that is missing.
+   name to the entry. `scripts/test-select-tests.py` fails for a missing
+   name of `net_unit` or `failover_unit`, and the Rust case
+   `unit_test_targets::the_modules_of_storage_that_keep_their_tests_in_the_library_are_the_ones_a_lane_names_there`,
+   run by `cargo test -p kestrike-tools --test tools -- unit_test_targets::`,
+   fails for one of `storage_unit`.
 
    Check and clippy link no test binary, so the lane's six build steps,
    `cargo test --locked --workspace --no-run` with `--test sim_worker`, with

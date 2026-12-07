@@ -50,8 +50,12 @@ The run judges the head commit, in this order:
    words of `--tests=ARGS` in their place. On a head whose `kestrike`
    package lacks the `net_unit`, the `failover_unit` or the `storage_unit`
    test target the default fails the baseline;
-   for such a head pass
-   `--tests='--lib -- --skip bind:: --skip native:: --skip soak'`. It sets
+   for such a head keep `--lib` and the `--test NAME` of each of those
+   targets its manifest holds, with the three skips, as
+   `--tests='--lib --test net_unit --test failover_unit -- --skip bind:: --skip native:: --skip soak'`
+   for a head that lacks only `storage_unit`, and pass
+   `--tests='--lib -- --skip bind:: --skip native:: --skip soak'` for a head
+   that holds none of them. It sets
    `CARGO_PROFILE_DEV_OPT_LEVEL=1`, `CARGO_PROFILE_DEV_DEBUG=line-tables-only`,
    `RUSTUP_TOOLCHAIN` to the `STABLE` pin of
    `.github/workflows/agent-checks.yml` (the one line that holds, after
