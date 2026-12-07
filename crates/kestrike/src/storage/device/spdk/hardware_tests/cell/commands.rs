@@ -976,19 +976,29 @@ fn held(dir: &Path, name: &str, (pending, line): (&str, &str)) -> Held {
     }
 }
 
-fn confirmed(dir: &Path, name: &str, (pending, line): (&str, &str), publish: Publish<'_>) -> Held {
+fn confirmed(
+    dir: &Path,
+    name: &str,
+    (pending, line, over): (&str, &str, Option<&str>),
+    publish: Publish<'_>,
+) -> Held {
     let Err(error) = publish(dir, name, line.as_bytes()) else {
         return Held::Confirmed;
     };
     let read = held(dir, name, (pending, line));
+    let cleared = (read == Held::Other).then(|| match over {
+        Some(text) => publish(dir, name, text.as_bytes()),
+        None => state::remove(dir, name),
+    });
     told(format_args!(
-        "{name}'s confirmation: {:?}; {name} holds {read:?}",
+        "{name}'s confirmation: {:?}; {name} held {read:?}",
         error.kind()
     ));
-    if read == Held::Other
-        && let Err(kept) = state::remove(dir, name)
-    {
-        told(format_args!("{name}'s removal: {:?}", kept.kind()));
+    match (cleared, over) {
+        (Some(Ok(())), Some(_)) => told(format_args!("{name} holds the failed record")),
+        (Some(Ok(())), None) => told(format_args!("{name} is removed")),
+        (Some(Err(kept)), _) => told(format_args!("{name} stays: {:?}", kept.kind())),
+        (None, _) => {}
     }
     read
 }
@@ -1254,6 +1264,8 @@ fn served(
 
 /// `end_published` returns 0 when `ended` equals `Ended::Clean` and either the clean line's publication succeeds or a
 /// call to `state::read` after a publication error returns the clean line. Otherwise, `end_published` returns 1.
+/// On `Held::Other`, `end_published` attempts to replace the unexpected text with the failed end line. It returns 1
+/// regardless of the replacement outcome.
 pub(crate) fn end_published(base: &Base, ordinal: u64, ended: Ended) -> i32 {
     end_published_by(base, ordinal, ended, &mut state::publish)
 }
@@ -1278,7 +1290,7 @@ pub(crate) fn end_published_by(
         return 1;
     }
     let line = end_record(base, ordinal, Ended::Clean);
-    let read = confirmed(dir, &name, (&pending, &line), publish);
+    let read = confirmed(dir, &name, (&pending, &line, Some(&spare)), publish);
     i32::from(read != Held::Confirmed)
 }
 
@@ -1832,7 +1844,7 @@ pub(crate) fn announced(
         return false;
     }
     let line = ready_record(base, ordinal, workload_sha256);
-    let read = confirmed(dir, &name, (&pending, &line), &mut state::publish);
+    let read = confirmed(dir, &name, (&pending, &line, None), &mut state::publish);
     matches!(read, Held::Confirmed | Held::Unread(_))
 }
 

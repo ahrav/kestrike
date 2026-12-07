@@ -1203,37 +1203,131 @@ fn a_record_whose_publication_fails_behind_its_rename_reads_failed_or_is_removed
 }
 
 #[test]
-fn a_clean_end_whose_confirmation_fails_removes_other_bytes_and_keeps_its_own_clean_line() {
-    for (what, other, exit) in [
-        ("other bytes", true, 1),
-        ("the owner's own clean line", false, 0),
+fn a_clean_end_whose_confirmation_fails_over_other_text_publishes_its_failed_line_and_keeps_its_own_clean_line()
+ {
+    let scratch = Scratch::new();
+    let base = super::exercise_tests::base(scratch.path());
+    let (clean, failed) = (
+        end_record(&base, 2, Ended::Clean),
+        end_record(&base, 2, Ended::Failed),
+    );
+    let another = end_record(&base, 1, Ended::Clean);
+    let refused = Err("cell-end.2 is no record of this run, cycle and ordinal".to_owned());
+    for (what, planted, spare, exit, stays, status) in [
+        ("other text", "1\n", true, 1, failed.as_str(), Ok(Some(1))),
+        (
+            "the clean line of another start",
+            &another,
+            true,
+            1,
+            &failed,
+            Ok(Some(1)),
+        ),
+        (
+            "other text, its failed line refused",
+            "1\n",
+            false,
+            1,
+            "1\n",
+            refused.clone(),
+        ),
+        (
+            "the owner's own clean line",
+            &clean,
+            true,
+            0,
+            &clean,
+            Ok(Some(0)),
+        ),
     ] {
         let scratch = Scratch::new();
         let (dir, base) = (scratch.path(), super::exercise_tests::base(scratch.path()));
-        let clean = end_record(&base, 1, Ended::Clean);
-        let planted = match other {
-            true => "1\n".to_owned(),
-            false => clean.clone(),
+        state::publish(dir, &record_name("end", 1), another.as_bytes()).unwrap();
+        let name = record_name("end", 2);
+        let (mut calls, mut planted_tree) = (0, None);
+        let mut planting = |dir: &Path, name: &str, bytes: &[u8]| {
+            calls += 1;
+            match calls {
+                1 => return state::publish(dir, name, bytes),
+                3 if spare => return state::publish(dir, name, bytes),
+                3 => return Err(std::io::Error::other("the failed line")),
+                _ => {}
+            }
+            std::fs::remove_file(dir.join(name)).unwrap();
+            super::owner_tests::put(&dir.join(name), planted.as_bytes()).unwrap();
+            planted_tree = Some(tree(dir));
+            Err(std::io::Error::other("the clean line"))
         };
+        let ended = end_published_by(&base, 2, Ended::Clean, &mut planting);
+        let calls_made = 2 + usize::from(exit == 1);
+        assert_eq!((ended, calls), (exit, calls_made), "{what}");
+        let held = state::read(dir, &name).unwrap();
+        assert_eq!(
+            held.as_deref(),
+            Some(stays),
+            "{what}: the name after the owner's end"
+        );
+        assert_eq!(
+            end_status(dir, 2, &base),
+            status,
+            "{what}: the end record's reader"
+        );
+        let others = |tree: Tree| -> Tree {
+            let target = dir.join(&name);
+            tree.into_iter()
+                .filter(|(path, ..)| *path != target)
+                .collect()
+        };
+        let before = others(planted_tree.expect("the plant ran"));
+        assert_eq!(others(tree(dir)), before, "{what}: the other entries");
+        assert_eq!(end_status(dir, 1, &base), Ok(Some(0)), "{what}");
+    }
+}
+
+/// Readers can read the failed end record even while a full error stream blocks the owner's first diagnostic.
+#[test]
+fn a_clean_end_over_other_text_publishes_its_failed_line_ahead_of_a_stalled_diagnostic() {
+    const ROOT: &str = "KESTRIKE_CELL_CASE_STALLED_CONFIRMATION";
+    if let Some(root) = std::env::var_os(ROOT) {
+        let (root, dir) = (Path::new(&root), Path::new(&root).join("state"));
+        let base = super::exercise_tests::base(&dir);
         let mut calls = 0;
         let mut planting = |dir: &Path, name: &str, bytes: &[u8]| {
             calls += 1;
-            if calls == 1 {
+            if calls != 2 {
                 return state::publish(dir, name, bytes);
             }
-            let path = dir.join(name);
-            std::fs::remove_file(&path).unwrap();
-            std::fs::write(&path, &planted).unwrap();
+            std::fs::remove_file(dir.join(name)).unwrap();
+            super::owner_tests::put(&dir.join(name), b"1\n").unwrap();
             Err(std::io::Error::other("the clean line"))
         };
-        let ended = end_published_by(&base, 1, Ended::Clean, &mut planting);
-        assert_eq!((ended, calls), (exit, 2), "{what}");
-        let held = std::fs::read_to_string(dir.join(record_name("end", 1))).ok();
-        let stays = (!other).then_some(clean);
-        assert_eq!(held, stays, "{what}: the name after the owner's end");
-        let status = (!other).then_some(0);
-        assert_eq!(end_status(dir, 1, &base), Ok(status), "{what}");
+        super::owner_tests::put(&root.join("held"), b"").unwrap();
+        let exit = end_published_by(&base, 1, Ended::Clean, &mut planting);
+        super::owner_tests::put(&root.join("ended"), format!("{exit}").as_bytes()).unwrap();
+        return;
     }
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::cell::commands_tests::",
+        "a_clean_end_over_other_text_publishes_its_failed_line_ahead_of_a_stalled_diagnostic",
+    );
+    let scratch = Scratch::new();
+    let (root, state) = (scratch.path(), scratch.path().join("state"));
+    std::fs::create_dir(&state).unwrap();
+    let base = super::exercise_tests::base(&state);
+    let failed = end_record(&base, 1, Ended::Failed);
+    let name = record_name("end", 1);
+    let (text, ended) = stalled(case, (ROOT, root), || match state::read(&state, &name)? {
+        Some(held) if held == failed => Ok(()),
+        held => Err(std::io::Error::other(format!("{name} holds {held:?}"))),
+    });
+    let told = format!(
+        "cell: {name}'s confirmation: Other; {name} held Other\ncell: {name} holds the failed record\n"
+    );
+    assert_eq!(text, told);
+    let code = std::fs::read_to_string(root.join("ended"));
+    assert_eq!(code.as_deref().ok(), Some("1"), "the child's end: {ended}");
+    assert!(ended.success(), "{ended}");
+    assert_eq!(end_status(&state, 1, &base), Ok(Some(1)));
 }
 
 #[test]
@@ -4113,7 +4207,7 @@ fn stalled<L>(
             Ok(lock) => break lock,
             Err(error) => assert!(
                 began.elapsed() < STALL_LIMIT,
-                "{case}: the lock stays held while the diagnostic's write is blocked: {:?}",
+                "{case}: the awaited state stays unreached while the diagnostic's write is blocked: {:?}",
                 error.kind()
             ),
         }
@@ -6135,54 +6229,93 @@ fn a_ready_record_whose_confirmation_fails_ends_the_owner_unless_the_confirmed_t
 }
 
 #[test]
-fn a_ready_record_whose_confirmation_fails_behind_another_file_is_removed_and_start_reads_no_ready_owner()
+fn a_ready_record_whose_confirmation_fails_over_other_text_is_removed_and_start_reads_no_ready_owner()
  {
     use super::binding::{RecordStep, Scripted};
     let rename = RecordStep::Rename;
-    for (what, kept) in [
-        ("other bytes", None),
-        ("the owner's own final bytes", Some(true)),
-        ("the owner's own pending record", Some(false)),
+    let other_workload = "0".repeat(64);
+    assert_ne!(other_workload, loaded_digest());
+    for (what, plant, refused_unlink) in [
+        ("other text", 0, false),
+        ("a ready record of another workload", 1, false),
+        ("other text, its removal refused", 0, true),
+        ("the owner's own final text", 2, false),
+        ("the owner's own pending record", 3, false),
     ] {
         let cell = Cell::new(Opened::Warm).unannounced();
         let (base, dir) = (&cell.exercise.base, cell.dir());
-        let planted = match kept {
-            None => "1\n".to_owned(),
-            Some(true) => ready_record(base, 1, &loaded_digest()),
-            Some(false) => pending_ready_record(base, 1, &loaded_digest()),
+        let planted = match plant {
+            0 => "1\n".to_owned(),
+            1 => ready_record(base, 1, &other_workload),
+            2 => ready_record(base, 1, &loaded_digest()),
+            _ => pending_ready_record(base, 1, &loaded_digest()),
         };
-        let (at, text, mut renames) = (dir.to_owned(), planted.clone(), 0);
+        let (kept, serves) = (plant >= 2 || refused_unlink, plant == 2);
+        let settled = |dir: &Path| -> Tree {
+            let skipped = |path: &std::path::PathBuf| {
+                path.extension() == Some("tmp".as_ref()) || path.ends_with("cell-ready.1")
+            };
+            tree(dir)
+                .into_iter()
+                .filter(|(path, ..)| !skipped(path))
+                .collect()
+        };
+        let left = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let (taken, at, text, mut renames) = (
+            std::rc::Rc::clone(&left),
+            dir.to_owned(),
+            planted.clone(),
+            0,
+        );
         let observe = Box::new(move |step: RecordStep| {
             renames += usize::from(step == rename);
             if renames == 3 && step == rename {
                 let ready = at.join("cell-ready.1");
                 std::fs::remove_file(&ready).unwrap();
-                std::fs::write(&ready, &text).unwrap();
+                super::owner_tests::put(&ready, text.as_bytes()).unwrap();
+                *taken.borrow_mut() = Some(settled(&at));
             }
         });
-        let outcomes = vec![
+        let mut outcomes = vec![
             (rename, Scripted::Pass),
             (rename, Scripted::Pass),
             (rename, Scripted::Errno(libc::EIO)),
         ];
+        if refused_unlink {
+            outcomes.push((RecordStep::Unlink, Scripted::Errno(libc::EACCES)));
+        }
         let announce = || announced(base, 1, &opened(Opened::Warm), &loaded_digest());
         let (announced, reached) = super::owner_tests::scripted(outcomes, observe, announce);
-        assert_eq!(announced, kept == Some(true), "{what}: {reached:?}");
-        let held = std::fs::read_to_string(dir.join("cell-ready.1")).ok();
-        let stays = kept.map(|_| planted);
+        assert_eq!(announced, serves, "{what}: {reached:?}");
+        let failed = reached
+            .iter()
+            .filter(|(_, outcome)| matches!(outcome, Some(Scripted::Errno(_))));
+        assert_eq!(
+            failed.count(),
+            1 + usize::from(refused_unlink),
+            "{what}: {reached:?}"
+        );
+        let held = state::read(dir, "cell-ready.1").unwrap();
+        let stays = kept.then_some(planted);
         assert_eq!(held, stays, "{what}: the name behind announced");
+        let before = left.borrow_mut().take().expect("the plant ran");
+        assert_eq!(settled(dir), before, "{what}: the other entries");
         let mut units = Fake {
             live: Vec::new(),
             stopped: Vec::new(),
             lingering: 0,
         };
         let waited = super::units::awaited((dir, base, 1), &mut units, (&mut counting(), 9));
-        match kept {
-            Some(true) => {
+        match (serves, refused_unlink) {
+            (true, _) => {
                 let (opening, _) = waited.unwrap().expect("start reads the ready owner");
                 assert_eq!(opening.open, Opened::Warm, "{what}");
             }
-            _ => {
+            (false, true) => {
+                let why = waited.expect_err("start reads no ready owner");
+                assert!(why.contains("is no ready record"), "{what}: {why}");
+            }
+            (false, false) => {
                 let why = waited.expect_err("start reads no ready owner");
                 assert!(
                     why.contains("left no ready record behind its open"),
