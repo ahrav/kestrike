@@ -552,11 +552,12 @@ The ends:
   integer reader refuses): the crate's usage refusal on standard error, exit 2, no start.
 - A clean end: the leader exited, both streams reached their end, standard output holds at most
   `--bytes` bytes, standard error is empty or one line of at most 4,096 bytes with its line feed (a last
-  line without a line feed passes as it stands), and the leader exited ahead of the limit. The limit is
-  compared at the wait's polls, at most 20 ms apart, so an end that a poll sees complete is clean
-  whatever the clock reads then: the limit is no upper bound on the tool's run by up to one poll and
-  the scheduler's delay. The supervisor writes that line to its standard error, then the tool's
-  standard output whole to its own, and exits with the tool's exit code, whatever it is.
+  line without a line feed passes as it stands), and the leader exited ahead of the limit. The
+  supervisor reads the leader's state at most 20 ms apart and once more when the clock reads the
+  limit, so an end that a reading sees complete is clean whatever the clock reads then: the limit
+  is no upper bound on the tool's run by up to the scheduler's delay. The supervisor writes that
+  line to its standard error, then the tool's standard output whole to its own, and exits with the
+  tool's exit code, whatever it is.
 - Every other end behind a start writes nothing to standard output and one line
   `bounded-start: <reason>` of at most 4,096 bytes to standard error, and exits 125: the limit passed;
   standard output passed `--bytes`;
@@ -574,23 +575,31 @@ The ends:
   `SA_NOCLDWAIT`; a SIGXFSZ that cannot be caught; a `--seconds` that is
   not above zero, or that the monotonic clock cannot add to its reading; a `--bytes` below zero, or of
   `isize::MAX` or more, which no capture holds; a tool
-  named `bounded-start`; a capture buffer that cannot be reserved; a start that failed, as for a
+  named `bounded-start`; a capture buffer that cannot be reserved; a signal the supervisor took
+  ahead of the start (`took signal <n>`); a host that refuses `pidfd_open` on the supervisor's own
+  id, where the group stop could signal nothing; a start that failed, as for a
   program path that names no file; a standard input that polls readable ahead of the start, as the
   null device, a
   pipe at its end, a pipe that holds a byte and a closed descriptor 0, which the Rust runtime opens on
   the null device, do.
 
-The supervisor drains both pipes, polls its standard input and reads its signal record between two
-polls of the leader, which stand 0.5 ms apart at first and at most 20 ms apart. The limit, the
-requester's end and a signal take effect once the spawn has returned: the time the kernel takes to
-start the program counts toward the limit and is watched by nothing.
+Between two readings of the leader's state, at most 20 ms apart, the supervisor waits in `poll` on
+both pipes and its standard input, reads each pipe as its bytes arrive, up to 32 reads of a pipe
+between two looks at its standard input and its signal record, and returns to the leader at once
+when a pipe reaches its end or the clock reads the limit. Behind the leader's exit, a pipe whose
+read end does not report `POLLHUP` still has a writer, which ends the start as a held stream; a pipe
+that reports it is read to its end. The limit, the requester's end and a signal take effect once
+the spawn has returned: the time the kernel takes to start the program counts toward the limit and
+is watched by nothing.
 
 At every end behind a start, the clean one included, the supervisor stops the leader's process group
 through `stop_group` of `crates/kestrike-tools/src/process.rs` while it holds the leader unreaped as its
 only waiter: SIGTERM and SIGKILL to the group with no grace between them, then a reap within 10
 seconds. At a clean end the group holds no process but a descendant that stayed in it behind closed
 streams, and that descendant ends with the group. A descendant in a group or a session of its own is
-outside the stop. The supervisor signals nothing else, waits for no stream's end behind the kill, and
+outside the stop, and so is a member of the group that the supervisor may not signal, as a
+set-user-ID program it started: the leader's reap shows the leader's end alone, so a requester
+starts through the supervisor only tools that keep its credentials. The supervisor signals nothing else, waits for no stream's end behind the kill, and
 sends nothing behind the reap. A stop that fails or a leader still unreaped behind the reap's 10
 seconds is named in the reason, which then says that the session may still run.
 
@@ -598,10 +607,12 @@ The exit 125 is one that no constant of the crate and no launcher returns; a too
 status on can, and the prefix `bounded-start: ` tells the two apart. A tool whose own one line opens
 with that prefix beside its own exit 125 reads as the supervisor's.
 
-Behind the stop the supervisor sets SIGHUP, SIGINT and SIGTERM back to their default actions and
-then writes its report. A signal its handlers recorded up to that reset turns a clean end into the
-line `took signal <n>` with exit 125. One of the three that arrives during the writes ends the
-supervisor by that signal, with what it had written; the tool's group is stopped by then.
+Behind the stop the supervisor sets each of SIGHUP, SIGINT and SIGTERM whose handler it installed
+back to its default action and then writes its report; a signal ignored at its start stays
+ignored. A signal its handlers recorded up to that reset turns a clean end into the
+line `took signal <n>` with exit 125, and so does a reset that fails. One of the three at its
+default action that arrives during the writes ends the supervisor by that signal, with what it had
+written; the stop of the tool's group has returned by then.
 
 The requester's contract. The requester holds the write end of the supervisor's standard input alone,
 makes it behind any fork of its own and closes it only behind its read, and writes nothing to it: a

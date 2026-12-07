@@ -5,16 +5,24 @@
 pub const NAME: &str = "bounded-start";
 
 #[cfg(target_os = "linux")]
-const USAGE: &str =
-    "usage: bounded-start [-h] --seconds SECONDS --bytes BYTES -- TOOL [ARGUMENT ...]";
+macro_rules! usage {
+    () => {
+        "usage: bounded-start [-h] --seconds SECONDS --bytes BYTES -- TOOL [ARGUMENT ...]"
+    };
+}
+
+#[cfg(target_os = "linux")]
+const USAGE: &str = usage!();
 
 #[cfg(target_os = "linux")]
 const HELP: &str = concat!(
-    "usage: bounded-start [-h] --seconds SECONDS --bytes BYTES -- TOOL [ARGUMENT ...]\n\n",
+    usage!(),
+    "\n\n",
     "Start a tool of this binary in a session of its own under a limit in seconds and a bound on\n",
-    "its standard output in bytes. The limit is compared at polls of the tool at most 20 ms apart:\n",
-    "it bounds the tool's run to within one poll and the scheduler's delay, and a tool that a\n",
-    "poll finds ended with both of its streams at their end has a clean end.\n\n",
+    "its standard output in bytes. The supervisor reads the tool's output as it arrives, and the\n",
+    "tool's state at most 20 ms apart and once more at the limit: a tool that the reading at the\n",
+    "limit finds ended with both of its streams at their end has a clean end, so the limit bounds\n",
+    "the tool's run to within the scheduler's delay.\n\n",
     "optional arguments:\n",
     "  -h, --help         show this help message and exit\n",
     "  --seconds SECONDS\n",
@@ -34,10 +42,12 @@ const SELF_IMAGE: &str = "/proc/self/exe";
 /// of the handlers are refusals of exit 125 with no start; where SIGXFSZ cannot be caught, `run`
 /// attempts to block SIGXFSZ in the calling thread before reporting the refusal.
 ///
-/// Behind the start, `run` sets the three signals back to their default actions, so one of them
-/// ends a supervisor that waits in a write of the report; the tool's group is stopped by then. A
-/// signal the handlers recorded ahead of that reset, or a reset that fails, turns a clean end into
-/// a refusal, and every other end keeps its own reason.
+/// Behind the start, `run` sets each of the three signals whose handler it installed back to its
+/// default action, so one of them ends a supervisor that waits in a write of the report; the tool's
+/// group is stopped by then. A signal ignored at the start stays ignored. A signal the handlers
+/// recorded ahead of that reset, or a reset that fails, turns a clean end into a refusal, and every
+/// other end keeps its own reason. The reset holds for the rest of the process, which runs one tool
+/// and exits with its code.
 #[cfg(target_os = "linux")]
 pub fn run(top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
     use std::io;
@@ -45,7 +55,7 @@ pub fn run(top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
     use std::path::Path;
 
     use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, integer, integer_check, unrecognized};
-    use crate::bounded_start::{Bounds, Ended, report, start};
+    use crate::bounded_start::{Bounds, Ended, report, start, taken};
     use crate::process::{INTERRUPT, child_defaults, handled_set, install_handlers};
     use crate::stream::{block_file_size_signal, catch_file_size_signal, emit};
     use crate::text::Text;
@@ -77,23 +87,26 @@ pub fn run(top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
         return refused(format!("SIGXFSZ cannot be caught: {error}"));
     }
     let reader = Reader::new(NAME, USAGE, HELP, Prefixes::Refuse, &OPTIONS);
-    let usage = |message: String| said(2, &format!("{USAGE}\n{NAME}: error: {message}\n"));
-    let (values, extras) = match reader.parse_known(args) {
+    let parsed = match reader.parse_known(args) {
+        Parsed::Run((values, extras)) => match extras.split_first() {
+            Some((end, words)) if end == "--" => match words.first() {
+                Some(_) => Parsed::Run((values, words.to_vec())),
+                None => reader.refuse("the following arguments are required: TOOL".to_owned()),
+            },
+            None => reader.refuse("the following arguments are required: TOOL".to_owned()),
+            Some(_) => {
+                let ahead = extras.iter().take_while(|extra| *extra != "--");
+                reader.refuse(unrecognized(&ahead.cloned().collect::<Vec<_>>()))
+            }
+        },
+        parsed => parsed,
+    };
+    let (values, words) = match parsed {
         Parsed::Run(read) => read,
         Parsed::Help(text) => return emit(stdout.as_fd(), &text).map_or(120, |()| 0),
         Parsed::Refused { code, text } => return said(code, &text),
     };
-    let words = match extras.split_first() {
-        Some((end, words)) if end == "--" => words,
-        None => &[],
-        Some(_) => {
-            let ahead = extras.iter().take_while(|extra| *extra != "--");
-            return usage(unrecognized(&ahead.cloned().collect::<Vec<_>>()));
-        }
-    };
-    let Some(tool) = words.first() else {
-        return usage("the following arguments are required: TOOL".to_owned());
-    };
+    let tool = &words[0];
     if tool == NAME {
         return refused(format!("the tool {NAME} would start itself"));
     }
@@ -114,7 +127,7 @@ pub fn run(top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
     let ended = start(image, &argv, bounds, io::stdin().as_fd(), &INTERRUPT);
     let reset = child_defaults(&handled_set());
     match (INTERRUPT.recorded(), reset, ended) {
-        (Some(signal), _, Ended::Clean { .. }) => refused(format!("took signal {signal}")),
+        (Some(signal), _, Ended::Clean { .. }) => refused(taken(signal)),
         (None, Err(error), Ended::Clean { .. }) => {
             refused(format!("the signal handlers cannot be reset: {error}"))
         }
