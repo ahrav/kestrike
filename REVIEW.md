@@ -100,10 +100,10 @@ not authorize fixes, commits, pushes, or tracker changes.
   its cause. Report each `select-tests: policy gap:` line that
   `scripts/select-tests.py` prints as a `policy gap`, without blocking the PR.
   A nightly pass or a "not reproduced" result is not evidence of a fix.
-- Report a pull request that adds or changes an entry of
-  `verification/python-exceptions.json`, a removed one restored included. The
-  tool `python-rise` reads that file as the base commit holds it and compares
-  no base list, so it passes a pull request that adds an entry, as
+- Report a pull request that adds, changes or restores an entry of
+  `verification/python-exceptions.json`: `python-rise` reads the base's file
+  and passes it. Report a line that starts Python by a word spelled in
+  pieces (`pyth''on3`) or built at run time: the tool reads text, as
   [the Python rise check](docs/agents/tools.md#the-python-rise-check) states.
 - Read [the TLA+ guide](tla/README.md) when reviewing protocol models. Finite
   safety checks do not establish unbounded correctness, liveness, or

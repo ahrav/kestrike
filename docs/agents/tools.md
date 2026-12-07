@@ -847,7 +847,9 @@ for. A merge commit is compared with its first parent, so what the merge brings 
 parents is judged as the merge's own change. The range to judge for a branch is therefore the merge of
 the branch into its target: the base is the target's tip ahead of the merge, which is the merge's first
 parent, and the head is the merge, made as a trial merge where the branch has not landed. That one
-commit's difference from the target's tip holds the branch's net change. A range along a branch's own
+commit's difference from the target's tip holds the branch's net change. A pull request is judged as
+its merge, in the hosted step and at its landing alike: its inner commits are judged as one, by the
+merge's difference from its first parent. A range along a branch's own
 first-parent line judges each merge of the target into the branch by everything the target changed
 since the branch last met it: such a merge fails for a Python file that the target raised with its row
 file and then shortened, though no commit of the branch changed the file.
@@ -880,7 +882,9 @@ passes the tool, and [the review policy](../../REVIEW.md#tests-and-evidence) has
 In a commit, a path whose name ends in `.py` fails in three cases:
 
 - The commit adds the path. The difference is read with renames turned off, so a renamed file is a
-  deleted path and an added one.
+  deleted path and an added one. A commit that changes the type of the path's entry, as where a link
+  becomes a regular file or a regular file a link, is judged as one that adds the path, whatever lines
+  Git counts for it.
 - The commit adds more lines to the path than it removes, by the counts of
   `git diff-tree --numstat` for the two blobs. Git counts a last line that has no line feed as a line.
 - Git counts no lines for the path, as for a file it reads as binary. No count then shows that the
@@ -918,24 +922,20 @@ regular file into a link or a gitlink or back: the blob at the commit and the bl
 parent, each where the entry is a regular file, and an entry that is none by its path alone. It asks
 Git for one path's blobs at a time and holds them whole, so its memory follows the largest changed
 file and its count of Git children the count of changed paths. A change of a regular file's mode
-alone is not read. A first line starts a program where it opens
-with `#!` and a word follows that does not open with `[`, so the first line `#![...]` of a Rust file
-starts none. The program's name is the last component of that word. Behind `env` it is the last
-component of the first later word that is no option, no operand of `-u`, `-C`, `-P`, `--unset` or
-`--chdir`, which each take the next word, and no assignment, a word that holds `=`; a text joined to
-`-S` or to `--split-string=`, as in `-Sbash`, is read as a word of its own, and from that option on
-the tool drops one pair of matching quotes around a word. The program's name decides whether the file
-is a shell file and whether the tool counts its lines. The third rule below decides a Python first
-line by the line's letters.
+alone is not read. A script is a file whose first line opens with `#!` and a word follows that does not
+open with `[`, whatever program that line names; the first line `#![...]` of a Rust file makes none.
+The tool reads no syntax of `env` or of another program in that line.
 
-- **A new shell file.** A shell file is a path whose name ends in `.sh`, or a regular file whose first
-  line starts `sh`, `bash`, `dash`, `ash`, `zsh`, `ksh`, `mksh`, `csh`, `tcsh` or `fish`. A commit fails
+- **A new shell file.** A shell file is a path whose name ends in `.sh`, or a script whose first line
+  behind `#!`, cut at white space, `/`, `=` and quote marks, has a piece that ends in the letters `sh`:
+  `sh`, `bash`, `zsh` and `dash`, and `-iSbash` behind `env`. A program such as `wish` and an option
+  such as `--flush` make a shell file as well, so the rule fails closed. A commit fails
   for a path that is a shell file at the commit and none at its first parent: a file the commit adds, a
   renamed one included, and a file that gains such a first line. A shell file of the first parent
   changes freely. The base's exceptions file lifts the fault for a path it names.
 - **A line that starts a Python interpreter.** The tool counts such lines in three classes of file: a
   path whose name ends in `.sh`, a path under `.github/` whose name ends in `.yml` or `.yaml`, and a
-  file whose first line starts a program. A commit fails for a path whose count at the commit is above
+  script. A commit fails for a path whose count at the commit is above
   its count at the first parent, where a path the first parent lacks, or holds outside the three
   classes, counts 0. The base's exceptions file lifts the fault for a path it names. The pattern is
   one: a line counts where its first byte that is no space or tab is other than `#`, and it holds
@@ -947,10 +947,9 @@ line by the line's letters.
   `&&`, `sudo` or `env`), as a path (`/usr/bin/python3`), in an assignment (`PYTHON=python3`,
   `${PYTHON:-python3}`) and in an argument or a text (`dnf install python3`, `echo "needs python3"`,
   a comment behind a command on the same line). It leaves a comment line, a longer name (`python-rise`,
-  `setup-python`, `python3-devel`, `python_lines`, `.python-version`, `python.org`), another spelling
-  (`Python`, `pypy3`), and an interpreter that the line reaches by another name: a variable assigned
-  elsewhere, or a program whose own first line names Python, which the next rule holds.
-- **A first line that names a Python interpreter.** A first line names one where it starts a program
+  `setup-python`, `python3-devel`, `python_lines`, `.python-version`, `python.org`) and another
+  spelling (`Python`, `pypy3`).
+- **A first line that names a Python interpreter.** A first line names one where it is a script's
   and holds the letters `python`, in any case, anywhere behind `#!`: in the program's path, in an
   operand or an assignment of `env`, inside quotes, or joined to an option. `#!/opt/pythonista/bin/tool`
   names one as well. A commit fails for a path that does not end in `.py` and whose first line names
@@ -959,8 +958,13 @@ line by the line's letters.
   interpreter at the first parent changes under the rule above alone. An interpreter that a first
   line starts under a name without those letters passes.
 
-The tool reads no line of a file outside these classes, and a new helper written into a shell file of
-the first parent passes it; that stays the reviewer's.
+The tool reads text, and three kinds of line pass it. A command word spelled in pieces, as
+`pyth''on3 a.py` or `p\ython3 a.py`, holds no such word. A command built at run time, from a variable
+assigned elsewhere, a command substitution or `eval`, holds none either. An interpreter started under
+another name or behind another program, as `pypy3` or a program whose own first line names Python, is
+not named by the line. [The review policy](../../REVIEW.md#tests-and-evidence) has a reviewer report a
+line of the first two kinds. The tool reads no line of a file outside these classes, and a new helper
+written into a shell file of the first parent passes it; that stays the reviewer's.
 
 | Exit | Cause | Output |
 | --- | --- | --- |
