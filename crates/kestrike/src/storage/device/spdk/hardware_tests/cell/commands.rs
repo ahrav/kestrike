@@ -1420,43 +1420,43 @@ pub(crate) fn within(held: &std::fs::File) -> std::path::PathBuf {
 
 /// `prelaunch` attempts to restore the volume to its kernel driver after a failed custody mark or a bind refusal with
 /// `Standing::Unrestored` or [`Standing::Misbound`]. For a misbound refusal it passes `release` the record the bind
-/// wrote. `Err` holds `start`'s exit code, 1, after a failed custody mark or any bind refusal.
+/// wrote. `Err` holds `start`'s exit code, 1, after a failed custody mark or any bind refusal. `prelaunch` prints the
+/// reason after `release(None)` returns for a failed custody mark and after `handed_back` returns for a bind refusal.
 pub(crate) fn prelaunch<T>(
     bound: Result<T, (String, Standing)>,
     custody: impl FnOnce() -> Result<(), String>,
     release: impl FnOnce(Option<&Recorded>) -> bool,
 ) -> Result<T, i32> {
-    match bound {
+    let why = match bound {
         Ok(bound) => {
             let Err(why) = custody() else {
                 return Ok(bound);
             };
-            told(format_args!("{why}"));
             release(None);
+            why
         }
         Err((why, standing)) => {
-            told(format_args!("{why}"));
             let _ = handed_back(standing, |wrote| Ok(release(wrote)));
+            why
         }
-    }
+    };
+    told(format_args!("{why}"));
     Err(1)
 }
 
-/// `opened_by` returns `true` exactly when `tagged` writes and flushes the `OPEN` line to `out` successfully and
-/// `opening.open != Opened::Refused`.
 pub(crate) fn opened_by(
     opened: Result<Option<(Opening, String)>, String>,
     out: &mut impl Write,
-) -> bool {
+) -> Result<(), Option<String>> {
     match opened {
         Ok(Some((opening, line))) => match tagged(out, "OPEN", line.trim_end()) {
-            Ok(()) => return opening.open != Opened::Refused,
-            Err(error) => told(format_args!("standard output: {:?}", error.kind())),
+            Ok(()) if opening.open != Opened::Refused => Ok(()),
+            Ok(()) => Err(None),
+            Err(error) => Err(Some(format!("standard output: {:?}", error.kind()))),
         },
-        Ok(None) => told(format_args!("the unit ended with no open record")),
-        Err(error) => told(format_args!("{error}")),
+        Ok(None) => Err(Some("the unit ended with no open record".to_owned())),
+        Err(error) => Err(Some(error)),
     }
-    false
 }
 
 fn start_command(var: Var<'_>) -> i32 {
@@ -1596,7 +1596,7 @@ pub(crate) fn launched(
         }
         Err(error) => return failed(&format!("{LIFECYCLE}: {:?}", error.kind())),
     };
-    let _cycle = match idle_with_room(cycle, units, base) {
+    let cycle = match idle_with_room(cycle, units, base) {
         Ok(cycle) => cycle,
         Err(exit) => return exit,
     };
@@ -1631,19 +1631,30 @@ pub(crate) fn launched(
         Ok(admitted) => admitted,
         Err(exit) => return exit,
     };
-    submitted(
+    let unopened = submitted(
         var,
         binder,
         (base, ordinal, &executable, workload_sha256),
         &admitted,
         units,
         &clock_us,
-    )
+    );
+    drop(cycle);
+    exit_told(unopened)
+}
+
+pub(crate) fn exit_told(unopened: Result<(), Vec<String>>) -> i32 {
+    let Err(reasons) = unopened else {
+        return 0;
+    };
+    for why in reasons {
+        told(format_args!("{why}"));
+    }
+    1
 }
 
 /// `submitted` launches the owner of start `ordinal` as one unit with the kind's variables and waits for its open
-/// record. It returns 0 when [`opened_by`] accepts the record and writes its `OPEN` line. Otherwise `submitted` passes
-/// [`unwound`] a callback that releases the volume against `admitted`, and `submitted` returns 1.
+/// record.
 pub(crate) fn submitted(
     var: Var<'_>,
     binder: &dyn Owner,
@@ -1651,7 +1662,7 @@ pub(crate) fn submitted(
     admitted: &Recorded,
     units: &mut impl Runner,
     clock: &dyn Fn() -> Option<u64>,
-) -> i32 {
+) -> Result<(), Vec<String>> {
     let (dir, serial) = (base.state.as_path(), admitted.serial());
     let mut env = unit_env(var, ordinal);
     env.extend(binder.passed());
@@ -1668,15 +1679,13 @@ pub(crate) fn submitted(
             let clock: Clock<'_> = (&mut || clock(), limit);
             awaited((dir, base, ordinal), workload_sha256, units, clock)
         });
-    if opened_by(opened, &mut std::io::stdout().lock()) {
-        return 0;
-    }
+    let Err(unopened) = opened_by(opened, &mut std::io::stdout().lock()) else {
+        return Ok(());
+    };
     let ceasing = ceasing(ran.as_ref().err(), || units.shows(&unit, dir, ordinal));
     let release = |limit| released(binder, serial, Some(admitted), (&mut || clock(), limit));
-    if let Err(why) = unwound(ceasing, (units, base, ordinal), &mut || clock(), release) {
-        told(format_args!("{why}"));
-    }
-    1
+    let unwound = unwound(ceasing, (units, base, ordinal), &mut || clock(), release);
+    Err(unopened.into_iter().chain(unwound.err()).collect())
 }
 
 fn stop_command(var: Var<'_>) -> i32 {

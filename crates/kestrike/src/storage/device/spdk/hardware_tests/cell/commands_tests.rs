@@ -15,11 +15,12 @@ use super::channel::{Call, Desk, Replied, Reply, SOCKET, Server};
 use super::commands::{
     CHECKED, Hand, LIFECYCLE, Seen, Settle, Unit, Untaken, admitted_start, admitted_workload,
     announced, answering, blank, ceased, ceasing, check_as, checked, custody_exit, custody_held,
-    end_published, end_published_by, entered, fill_as, filled, held_last, last_open, lifecycle,
-    mark_cleared, open_published, opened_by, outside_state, owned, owner_as, patterned, peer,
-    peer_rows, prelaunch, readied, refused_cleared, released_by, relinquished, remote, returned,
-    ruled, ruled_by, settle_of, settle_step, settled_by, start_as, state_held, still_last,
-    stop_run, stopped, taken, unit_env, untaken, unwound, within, within_state, yielded,
+    end_published, end_published_by, entered, exit_told, fill_as, filled, held_last, last_open,
+    lifecycle, mark_cleared, open_published, opened_by, outside_state, owned, owner_as, patterned,
+    peer, peer_rows, prelaunch, readied, refused_cleared, released_by, relinquished, remote,
+    returned, ruled, ruled_by, settle_of, settle_step, settled_by, start_as, state_held,
+    still_last, stop_run, stopped, taken, unit_env, untaken, unwound, within, within_state,
+    yielded,
 };
 use super::exercise::{
     Ended, Exercise, SNAPSHOTS, end_record, end_status, open_record, pending_end_record,
@@ -4024,7 +4025,16 @@ const STALL_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
 
 fn stalled<L>(
     case: &str,
+    env: (&str, &Path),
+    take: impl Fn() -> std::io::Result<L>,
+) -> (String, std::process::ExitStatus) {
+    stalled_with(case, env, std::process::Stdio::null(), take)
+}
+
+fn stalled_with<L>(
+    case: &str,
     (name, root): (&str, &Path),
+    printed: std::process::Stdio,
     take: impl Fn() -> std::io::Result<L>,
 ) -> (String, std::process::ExitStatus) {
     use std::io::{Read, Write};
@@ -4064,7 +4074,7 @@ fn stalled<L>(
     command.args(["--exact", case, "--nocapture", "--test-threads=1"]);
     command.env(name, root).stdin(Stdio::null()).stderr(out);
     let quiet = super::binding::spawn_quiet();
-    let spawned = command.stdout(Stdio::null()).spawn();
+    let spawned = command.stdout(printed).spawn();
     drop(quiet);
     drop(command);
     let mut child = Ended(spawned.unwrap());
@@ -4074,9 +4084,9 @@ fn stalled<L>(
     };
     let began = Instant::now();
     while !root.join("held").exists() {
-        running(&mut child, "ahead of its lock");
+        running(&mut child, "ahead of its mark");
         let waited = began.elapsed() < Duration::from_secs(CHILD_LIMIT_S);
-        assert!(waited, "{case}: the child took no lock");
+        assert!(waited, "{case}: the child left no mark");
         std::thread::sleep(Duration::from_millis(5));
     }
     let began = Instant::now();
@@ -4085,7 +4095,7 @@ fn stalled<L>(
             Ok(lock) => break lock,
             Err(error) => assert!(
                 began.elapsed() < STALL_LIMIT,
-                "{case}: the lock stays held while the diagnostic's write is blocked: {:?}",
+                "{case}: the cleanup waits while the diagnostic's write is blocked: {:?}",
                 error.kind()
             ),
         }
@@ -4093,7 +4103,7 @@ fn stalled<L>(
     };
     running(
         &mut child,
-        "with its lock free and its diagnostic unwritten",
+        "with its cleanup done and its diagnostic unwritten",
     );
     let returned = root.join("ended").exists();
     assert!(!returned, "{case}: the refusal returned past a full pipe");
@@ -6305,7 +6315,7 @@ fn start_locks_the_state_directory_it_opened() {
         .find("let cycle = match lifecycle(&within(&held)) {")
         .unwrap();
     let roomy = launched
-        .find("let _cycle = match idle_with_room(cycle, units, base) {")
+        .find("let cycle = match idle_with_room(cycle, units, base) {")
         .unwrap();
     let admitted = launched.find("admitted_start(base, owner,").unwrap();
     assert!(
@@ -6724,24 +6734,23 @@ fn start_reads_opened_only_for_a_warm_or_cold_open_whose_line_it_printed() {
         Ok(Some((Opening::parse(&line).unwrap(), line)))
     };
     for (record, accepted) in [
-        (opened(Opened::Warm), true),
-        (cold, true),
-        (opened(Opened::Refused), false),
+        (opened(Opened::Warm), Ok(())),
+        (cold, Ok(())),
+        (opened(Opened::Refused), Err(None)),
     ] {
         let mut out = Vec::new();
         assert_eq!(opened_by(stands(&record), &mut out), accepted);
         let line = open_record(&base, 1, &record);
         assert_eq!(String::from_utf8(out).unwrap(), format!("\nOPEN {line}"));
         let mut full: &mut [u8] = &mut [];
-        assert!(!opened_by(stands(&record), &mut full), "an unwritten line");
+        let unwritten = Err(Some("standard output: WriteZero".to_owned()));
+        assert_eq!(opened_by(stands(&record), &mut full), unwritten);
     }
     let mut out = Vec::new();
-    assert!(
-        !opened_by(Ok(None), &mut out),
-        "a unit ended with no record"
-    );
-    let late = Err("the open record did not stand inside the limit".to_owned());
-    assert!(!opened_by(late, &mut out));
+    let ended = Err(Some("the unit ended with no open record".to_owned()));
+    assert_eq!(opened_by(Ok(None), &mut out), ended);
+    let late = "the open record did not stand inside the limit".to_owned();
+    assert_eq!(opened_by(Err(late.clone()), &mut out), Err(Some(late)));
     assert!(out.is_empty());
 }
 
@@ -7232,8 +7241,9 @@ fn start_makes_its_binder_ahead_of_any_write_and_hands_its_admitted_record_to_th
         "letwrote=held_to(device.step,device.bound.as_ref(),bound.as_ref().ok()).cloned();",
         "letrelease=|made:Option<&Recorded>|{lethand=|whole:Option<&Recorded>|handed(handed_serial(&device.serial,made),whole);held_or_kept(made.or(wrote.as_ref()),hand)};",
         "letadmitted=matchprelaunch(bound,custody,release){Ok(admitted)=>admitted,Err(exit)=>returnexit,};",
-        "submitted(var,binder,(base,ordinal,&executable,workload_sha256),&admitted,units,&clock_us,)",
+        "letunopened=submitted(var,binder,(base,ordinal,&executable,workload_sha256),&admitted,units,&clock_us,);drop(cycle);exit_told(unopened)",
     ];
+    assert!(launched.ends_with(order[6]), "{launched}");
     let places: Vec<usize> = order.iter().map(|text| at(text)).collect();
     assert!(
         places.windows(2).all(|pair| pair[0] < pair[1]),
@@ -7504,17 +7514,35 @@ fn a_failed_start_releases_through_unwound_alone_with_ceasing_s_result() {
     let submitted = &source[source.find("\npub(crate) fn submitted(").unwrap()..];
     let submitted = tokens(&submitted[..submitted.find("\n}\n").unwrap()]);
     let behind = &submitted[submitted.find("letran=units.run(&words);").unwrap()..];
+    let ends =
+        "letErr(unopened)=opened_by(opened,&mutstd::io::stdout().lock())else{returnOk(());};";
     let unwinding = concat!(
         "letceasing=ceasing(ran.as_ref().err(),||units.shows(&unit,dir,ordinal));",
         "letrelease=|limit|released(binder,serial,Some(admitted),(&mut||clock(),limit));",
-        "ifletErr(why)=unwound(ceasing,(units,base,ordinal),&mut||clock(),release){",
+        "letunwound=unwound(ceasing,(units,base,ordinal),&mut||clock(),release);",
+        "Err(unopened.into_iter().chain(unwound.err()).collect())",
     );
-    assert_eq!(behind.matches(unwinding).count(), 1, "{behind}");
+    assert!(behind.ends_with(&format!("{ends}{unwinding}")), "{behind}");
     assert_eq!(behind.matches("release").count(), 3, "{behind}");
-    let ends = "ifopened_by(opened,&mutstd::io::stdout().lock()){return0;}";
-    assert_eq!(behind.matches(ends).count(), 1, "{behind}");
+    assert_eq!(behind.matches("opened_by(").count(), 1, "{behind}");
     assert_eq!(behind.matches("return").count(), 1, "{behind}");
-    assert!(behind.ends_with("{told(format_args!(\"\"));}1"), "{behind}");
+    assert_eq!(submitted.matches("told(").count(), 0, "{submitted}");
+    let told = &source[source.find("\npub(crate) fn exit_told(").unwrap()..];
+    let told = tokens(&told[..told.find("\n}\n").unwrap()]);
+    let printing = concat!(
+        "letErr(reasons)=unopenedelse{return0;};",
+        "forwhyinreasons{told(format_args!(\"\"));}1",
+    );
+    assert!(told.ends_with(printing), "{told}");
+    let prelaunch = &source[source.find("\npub(crate) fn prelaunch<").unwrap()..];
+    let prelaunch = tokens(&prelaunch[..prelaunch.find("\n}\n").unwrap()]);
+    let handing = concat!(
+        "release(None);why}",
+        "Err((why,standing))=>{let_=handed_back(standing,|wrote|Ok(release(wrote)));why}};",
+        "told(format_args!(\"\"));Err(1)",
+    );
+    assert!(prelaunch.ends_with(handing), "{prelaunch}");
+    assert_eq!(prelaunch.matches("told(").count(), 1, "{prelaunch}");
 
     let scratch = Scratch::new();
     let base = base(scratch.path());
@@ -7630,7 +7658,7 @@ fn launched_on<'h>(
     let mut units = Recording::new(launch);
     let snapshot = loaded_digest();
     let given = (&base, 1, EXECUTABLE, snapshot.as_str());
-    let exit = submitted(&var, &binder, given, &binding, &mut units, clock);
+    let exit = exit_told(submitted(&var, &binder, given, &binding, &mut units, clock));
     (exit, units)
 }
 
@@ -7810,6 +7838,16 @@ fn owner_confirmed(
     loaded: &str,
     from: u64,
 ) -> (i32, usize, Vec<String>) {
+    let now = std::cell::Cell::new(from);
+    owner_confirmed_on(bound, steps, loaded, &|| stepped(&now))
+}
+
+fn owner_confirmed_on(
+    bound: &Bound,
+    steps: &Steps,
+    loaded: &str,
+    clock: &dyn Fn() -> Option<u64>,
+) -> (i32, usize, Vec<String>) {
     let planted = || {
         let base = base(&bound.state);
         readied(&base, 1, loaded)?;
@@ -7817,8 +7855,7 @@ fn owner_confirmed(
         state::publish(&bound.state, &record_name("open", 1), open.as_bytes())
     };
     let launch = || planted().map_err(|error| Unlaunched::Unknown(format!("{error:?}")));
-    let now = std::cell::Cell::new(from);
-    let (exit, units) = launched_on(bound, steps, &launch, &|| stepped(&now));
+    let (exit, units) = launched_on(bound, steps, &launch, clock);
     (exit, units.shown.len(), units.stopped)
 }
 
@@ -7830,6 +7867,24 @@ fn confirmed_in_child(case: &str, loaded: &str) -> Option<(String, String, Strin
     confirmed_in_child_behind(case, loaded, |_| ())
 }
 
+/// `digest_child_ended` calls `released` once, from the first clock read after `steps` holds a release step.
+fn digest_child_ended(loaded: &str, released: &dyn Fn()) -> String {
+    let _quiet = super::binding::spawn_quiet();
+    let (bound, steps) = (Bound::on("nvme"), Steps::default());
+    let (now, marked) = (std::cell::Cell::new(0), std::cell::Cell::new(false));
+    let clock = || {
+        if !marked.get() && !released_steps(&steps).is_empty() {
+            marked.set(true);
+            released();
+        }
+        stepped(&now)
+    };
+    let (exit, shown, stopped) = owner_confirmed_on(&bound, &steps, loaded, &clock);
+    let released = released_steps(&steps);
+    let standing = bound.record().is_some();
+    format!("{exit} {shown} {stopped:?} {released:?} {standing}")
+}
+
 fn confirmed_in_child_behind(
     case: &str,
     loaded: &str,
@@ -7837,12 +7892,7 @@ fn confirmed_in_child_behind(
 ) -> Option<(String, String, String)> {
     use std::io::{Read, Seek};
     if std::env::var_os(DIGEST_LAUNCH).is_some() {
-        let _quiet = super::binding::spawn_quiet();
-        let (bound, steps) = (Bound::on("nvme"), Steps::default());
-        let (exit, shown, stopped) = owner_confirmed(&bound, &steps, loaded, 0);
-        let released = released_steps(&steps);
-        let standing = bound.record().is_some();
-        let ended = format!("{exit} {shown} {stopped:?} {released:?} {standing}");
+        let ended = digest_child_ended(loaded, &|| ());
         super::measure::tagged(&mut std::io::stdout().lock(), ENDED, &ended).unwrap();
         return None;
     }
@@ -7861,10 +7911,7 @@ fn confirmed_in_child_behind(
     );
     assert!(ended.success(), "{case}: {ended}");
     behind(scratch.path());
-    let prefix = format!("{ENDED} ");
-    let lines = out.lines().filter_map(|line| line.strip_prefix(&prefix));
-    let lines: Vec<&str> = lines.collect();
-    let [ended] = lines[..] else {
+    let [ended] = lines_of(&out, ENDED)[..] else {
         panic!("{case}: one {ENDED} line: {out}")
     };
     let ended = ended.to_owned();
@@ -7876,10 +7923,14 @@ fn confirmed_in_child_behind(
     Some((ended, out, err))
 }
 
+fn lines_of<'o>(out: &'o str, tag: &str) -> Vec<&'o str> {
+    let prefix = format!("{tag} ");
+    let lines = out.lines().filter_map(|line| line.strip_prefix(&prefix));
+    lines.collect()
+}
+
 fn open_lines(out: &str) -> Vec<&str> {
-    out.lines()
-        .filter_map(|line| line.strip_prefix("OPEN "))
-        .collect()
+    lines_of(out, "OPEN")
 }
 
 fn unwound_with_no_open_line((ended, out, err): &(String, String, String)) {
@@ -7930,6 +7981,107 @@ fn a_digest_case_reads_its_child_s_result_from_its_captured_output_and_the_descr
             return;
         };
         unwound_with_no_open_line(&read);
+    }
+}
+
+const RELEASED: &str = "RELEASED";
+
+/// The child of `case` runs with a full pipe as stderr and a file this process created as stdout. The call returns the
+/// child's stdout and stderr after the child exits successfully. A `RELEASED` line in that file marks the release while
+/// the full pipe still blocks the diagnostic's write.
+fn released_ahead_of_a_stalled_diagnostic(case: &str, env: (&str, &Path)) -> (String, String) {
+    use std::io::{Read, Seek};
+    let mut created = std::fs::OpenOptions::new();
+    let created = created.read(true).append(true).create_new(true);
+    let printed = created.open(env.1.join("out")).unwrap();
+    let kept = printed.try_clone().unwrap();
+    let read = || {
+        let (mut kept, mut text) = (&kept, String::new());
+        kept.rewind()?;
+        kept.take(ERR_BYTES).read_to_string(&mut text)?;
+        Ok::<_, std::io::Error>(text)
+    };
+    let released = || match lines_of(&read()?, RELEASED).is_empty() {
+        true => Err(std::io::Error::from(std::io::ErrorKind::NotFound)),
+        false => Ok(()),
+    };
+    let (err, ended) = stalled_with(case, env, printed.into(), released);
+    assert!(ended.success(), "{case}: {ended}");
+    (read().unwrap(), err)
+}
+
+#[test]
+fn a_start_whose_owner_confirms_another_workload_unwinds_ahead_of_a_stalled_diagnostic() {
+    const ROOT: &str = "KESTRIKE_CELL_CASE_STALLED_MISMATCH";
+    if let Some(root) = std::env::var_os(ROOT) {
+        let root = Path::new(&root);
+        super::owner_tests::put(&root.join("held"), b"").unwrap();
+        let printed = |tag: &str, text: &str| {
+            super::measure::tagged(&mut std::io::stdout().lock(), tag, text).unwrap();
+        };
+        let ended = digest_child_ended(&changed_digest(), &|| printed(RELEASED, "whole"));
+        printed(ENDED, &ended);
+        super::owner_tests::put(&root.join("ended"), b"").unwrap();
+        return;
+    }
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::cell::commands_tests::",
+        "a_start_whose_owner_confirms_another_workload_unwinds_ahead_of_a_stalled_diagnostic",
+    );
+    let scratch = Scratch::new();
+    let (out, err) = released_ahead_of_a_stalled_diagnostic(case, (ROOT, scratch.path()));
+    let late = "the volume's block node did not return inside the limit";
+    let said = [
+        format!("{late}; {late}"),
+        "KESTRIKE_CELL_WORKLOAD: the owner of start 1 loaded another workload".to_owned(),
+        format!("the release failed: start did not hand the device of the unit {LAUNCHED} back"),
+    ];
+    let said: String = said.iter().map(|line| format!("cell: {line}\n")).collect();
+    assert_eq!(err, said);
+    let unwound = format!("1 1 [\"{LAUNCHED}\"] [\"release whole\"] false");
+    assert_eq!(lines_of(&out, ENDED), [unwound], "{out}");
+    assert_eq!(lines_of(&out, RELEASED), ["whole"], "{out}");
+    assert_eq!(open_lines(&out), Vec::<&str>::new(), "{out}");
+}
+
+#[test]
+fn a_start_that_cannot_launch_hands_its_volume_back_ahead_of_a_stalled_diagnostic() {
+    const ROOT: &str = "KESTRIKE_CELL_CASE_STALLED_PRELAUNCH";
+    let rows = [
+        ("custody", "cell-unstopped: Other"),
+        ("refused", "bind: refused"),
+    ];
+    if let Some(root) = std::env::var_os(ROOT) {
+        let root = Path::new(&root);
+        let unmarked = root.file_name() == Some(rows[0].0.as_ref());
+        let why = rows[usize::from(!unmarked)].1.to_owned();
+        let (bound, custody) = match unmarked {
+            true => (Ok(()), Err(why)),
+            false => (Err((why, Standing::Unrestored)), Ok(())),
+        };
+        let release = |wrote: Option<&Recorded>| {
+            let whole = wrote.is_some().to_string();
+            super::measure::tagged(&mut std::io::stdout().lock(), RELEASED, &whole).unwrap();
+            true
+        };
+        super::owner_tests::put(&root.join("held"), b"").unwrap();
+        let ended = format!("{:?}", prelaunch(bound, || custody, release));
+        super::measure::tagged(&mut std::io::stdout().lock(), ENDED, &ended).unwrap();
+        super::owner_tests::put(&root.join("ended"), b"").unwrap();
+        return;
+    }
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::cell::commands_tests::",
+        "a_start_that_cannot_launch_hands_its_volume_back_ahead_of_a_stalled_diagnostic",
+    );
+    let scratch = Scratch::new();
+    for (row, why) in rows {
+        let root = scratch.path().join(row);
+        super::owner_tests::private(&root);
+        let (out, err) = released_ahead_of_a_stalled_diagnostic(case, (ROOT, &root));
+        assert_eq!(err, format!("cell: {why}\n"), "{row}");
+        assert_eq!(lines_of(&out, RELEASED), ["false"], "{row}: {out}");
+        assert_eq!(lines_of(&out, ENDED), ["Err(1)"], "{row}: {out}");
     }
 }
 
@@ -8051,9 +8203,14 @@ fn an_unstarted_launch_releases_its_record_where_the_error_stream_is_a_full_devi
         "\npub(crate) fn prelaunch<",
         "\npub(crate) fn opened_by(",
         "\npub(crate) fn submitted(",
+        "\npub(crate) fn exit_told(",
     ];
     for span in spans.map(body) {
-        assert!(span.contains("told(format_args!("), "{span}");
+        let silent = ["opened_by", "submitted"]
+            .iter()
+            .any(|name| span.starts_with(&format!("\npub(crate) fn {name}(")));
+        assert_eq!(span.contains("told(format_args!("), !silent, "{span}");
+        assert_eq!(span.matches("told(").count() == 0, silent, "{span}");
         assert_eq!(
             span.matches("print!(").count() + span.matches("println!(").count(),
             0
@@ -8511,9 +8668,10 @@ fn a_kind_whose_owner_names_its_own_case_launches_its_unit_on_that_case() {
                 let mut units = Recording::new(&launch);
                 let now = std::cell::Cell::new(0);
                 let given = (&base, 1, EXECUTABLE, workload_sha256);
-                let exit = submitted(&var, owner, given, &binding, &mut units, &|| stepped(&now));
+                let clock = || stepped(&now);
+                let unopened = submitted(&var, owner, given, &binding, &mut units, &clock);
                 ran = units.ran;
-                exit
+                exit_told(unopened)
             },
         );
         assert_eq!(exit, 1, "{case}: the wait ends with an absent open record");
