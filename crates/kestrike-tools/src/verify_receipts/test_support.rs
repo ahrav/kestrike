@@ -57,3 +57,51 @@ pub(super) fn execute(args: &[&str], results: Option<&[u8]>) -> (u8, String, Str
         String::from_utf8(err).unwrap(),
     )
 }
+
+pub(super) static SHAPES: LazyLock<Value> =
+    LazyLock::new(|| json::parse(include_str!("shapes_recorded.json")).unwrap());
+
+pub(super) fn recorded_rows(function: &str) -> Vec<&'static Value> {
+    items(field(&SHAPES, "rows"))
+        .iter()
+        .filter(|row| ascii_or_utf8(field(row, "fn")) == function)
+        .collect()
+}
+
+/// `pinned_text` returns the statement of `script` that binds `name` at column 0: a `def`, an
+/// `async def`, a `class`, or an assignment. For every form it includes the consecutive `@` lines
+/// directly above the binding line, the binding line, and all consecutive empty, space-prefixed or
+/// tab-prefixed lines after it, appending a newline to each. It returns `None` where no line or
+/// several lines bind `name`.
+pub(super) fn pinned_text(script: &str, name: &str) -> Option<String> {
+    let lines: Vec<&str> = script.split('\n').collect();
+    let binds = |line: &&str| {
+        let defined = ["def ", "async def ", "class "].iter().any(|word| {
+            line.strip_prefix(word)
+                .and_then(|rest| rest.strip_prefix(name))
+                .is_some_and(|rest| rest.starts_with(['(', ':']))
+        });
+        let assigned = line
+            .strip_prefix(name)
+            .is_some_and(|rest| rest.starts_with(" =") || rest.starts_with(':'));
+        defined || assigned
+    };
+    let mut starts = (0..lines.len()).filter(|&at| binds(&lines[at]));
+    let (Some(at), None) = (starts.next(), starts.next()) else {
+        return None;
+    };
+    let first = at
+        - lines[..at]
+            .iter()
+            .rev()
+            .take_while(|line| line.starts_with('@'))
+            .count();
+    let indented = |line: &&&str| line.is_empty() || line.starts_with([' ', '\t']);
+    let end = at + 1 + lines[at + 1..].iter().take_while(indented).count();
+    Some(
+        lines[first..end]
+            .iter()
+            .flat_map(|line| [*line, "\n"])
+            .collect(),
+    )
+}

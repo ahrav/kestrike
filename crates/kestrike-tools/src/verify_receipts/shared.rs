@@ -1,0 +1,192 @@
+//! The verifier's readers of a file and its rules for single JSON values. A value [`read_json`]
+//! returns nests at most [`READ_DEPTH`] levels, and [`same_json`] and the shape rules take values
+//! within that bound.
+
+use std::borrow::Cow;
+use std::fmt;
+use std::fs::File;
+use std::io::{self, Read};
+use std::path::Path;
+
+use crate::fixtures::close;
+use crate::json::{self, Object, Text, Value};
+use crate::python;
+
+pub(super) const READ_LIMIT: u64 = 1 << 30;
+
+/// The nesting bound of [`read_json`], counted as [`depth`] counts it.
+pub(super) const READ_DEPTH: usize = 256;
+
+/// `Crash` holds the sentence the verifier reports for a failure.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Crash(Text);
+
+impl Crash {
+    pub(super) fn new(sentence: Text) -> Self {
+        Self(sentence)
+    }
+
+    pub fn sentence(&self) -> &Text {
+        &self.0
+    }
+}
+
+impl fmt::Display for Crash {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Unread {
+    Refused(String),
+    System(String),
+}
+
+/// `system` writes an error that carries an OS code as `[Errno N] <text>`, with the standard
+/// library's ` (os error N)` suffix removed, and any other error as its own text. A `name` follows
+/// as `: <name>`.
+fn system(error: &io::Error, name: Option<&str>) -> String {
+    let shown = error.to_string();
+    let mut text = match error.raw_os_error() {
+        Some(code) => format!(
+            "[Errno {code}] {}",
+            shown
+                .strip_suffix(&format!(" (os error {code})"))
+                .unwrap_or(&shown)
+        ),
+        None => shown,
+    };
+    if let Some(name) = name {
+        text.push_str(": ");
+        text.push_str(name);
+    }
+    text
+}
+
+fn read_at_most(mut file: &File, limit: u64) -> io::Result<Option<Vec<u8>>> {
+    let most = limit.saturating_add(1);
+    let size = file.metadata().map_or(0, |info| info.len()).min(most);
+    let mut data = Vec::with_capacity(usize::try_from(size).unwrap_or(0));
+    Read::take(&mut file, most).read_to_end(&mut data)?;
+    Ok((data.len() as u64 <= limit).then_some(data))
+}
+
+/// `depth` counts a scalar as 0, an empty container as 1, and a nonempty container as one plus its
+/// maximum member depth. Its recursion is as deep as `value`, which [`json::try_parse`] bounds at
+/// [`json::MAX_DEPTH`].
+pub(super) fn depth(value: &Value) -> usize {
+    let inner = match value {
+        Value::Array(items) => items.iter().map(depth).max(),
+        Value::Object(members) => members.iter().map(|(_, member)| depth(member)).max(),
+        _ => return 0,
+    };
+    1 + inner.unwrap_or(0)
+}
+
+/// `read_json` opens `path` with [`File::open`], which follows links, reads it once and decodes
+/// the bytes as UTF-8 and then with [`json::try_parse`].
+///
+/// # Errors
+///
+/// `read_json` returns the crash `unreadable <path>: <reason>` when the open, the read or the close
+/// fails, the file holds more than [`READ_LIMIT`] bytes, the UTF-8 decoding or the JSON parse fails,
+/// or the value nests deeper than [`READ_DEPTH`] levels. The reason ends in `: <repr of path>` when
+/// [`File::open`] fails or the read returns `EISDIR`.
+pub fn read_json(path: &Path) -> Result<Value, Crash> {
+    let shown = Text::from_os(path.as_os_str());
+    let crash = |reason: &str| {
+        let mut sentence = Text::from("unreadable ");
+        sentence.push_text(&shown);
+        sentence.push_str(": ");
+        sentence.push_str(reason);
+        Crash(sentence)
+    };
+    let named = |error: &io::Error| crash(&system(error, Some(&shown.repr())));
+    let file = File::open(path).map_err(|error| named(&error))?;
+    let read = read_at_most(&file, READ_LIMIT);
+    let closed = close(file);
+    let bytes = match read {
+        Err(error) if error.raw_os_error() == Some(libc::EISDIR) => return Err(named(&error)),
+        Err(error) => return Err(crash(&system(&error, None))),
+        Ok(bytes) => bytes,
+    };
+    closed.map_err(|error| crash(&system(&error, None)))?;
+    let bytes = bytes.ok_or_else(|| crash(&format!("it holds more than {READ_LIMIT} bytes")))?;
+    let text = str::from_utf8(&bytes).map_err(|error| crash(&error.to_string()))?;
+    let value = json::try_parse(text)
+        .map_err(|unfit| crash(&unfit.to_string()))?
+        .map_err(|error| crash(&error.to_string()))?;
+    if depth(&value) > READ_DEPTH {
+        return Err(crash(&format!("it nests deeper than {READ_DEPTH} levels")));
+    }
+    Ok(value)
+}
+
+/// `bounded_read` reads at most `limit + 1` bytes of `file` and closes it.
+///
+/// # Errors
+///
+/// `Unread::System` holds `[Errno 21] Is a directory` for a directory, and the text of a failed
+/// status call, read or close. `Unread::Refused` holds `it is no regular file` for any other file
+/// that is not regular, and `it holds more than <limit> bytes` when more than `limit` bytes remain
+/// from the regular file's current position. A failed close replaces every other outcome.
+pub fn bounded_read(file: File, limit: u64) -> Result<Vec<u8>, Unread> {
+    let outcome = match file.metadata() {
+        Err(error) => Err(Unread::System(system(&error, None))),
+        Ok(info) if info.is_dir() => Err(Unread::System(system(
+            &io::Error::from_raw_os_error(libc::EISDIR),
+            None,
+        ))),
+        Ok(info) if !info.is_file() => Err(Unread::Refused("it is no regular file".into())),
+        Ok(_) => match read_at_most(&file, limit) {
+            Err(error) => Err(Unread::System(system(&error, None))),
+            Ok(None) => Err(Unread::Refused(format!("it holds more than {limit} bytes"))),
+            Ok(Some(data)) => Ok(data),
+        },
+    };
+    close(file).map_err(|error| Unread::System(system(&error, None)))?;
+    outcome
+}
+
+/// `nonblank` holds for a string that keeps a code point when [`Text::strip`] removes Python's
+/// whitespace from both ends.
+pub fn nonblank(value: &Value) -> bool {
+    matches!(value, Value::String(text) if !text.strip().is_empty())
+}
+
+pub fn positive(value: &Value) -> bool {
+    matches!(value, Value::Integer(count) if *count > json::Integer::from(0u64))
+}
+
+pub fn dict_of(value: &Value) -> Cow<'_, Object> {
+    match value {
+        Value::Object(members) => Cow::Borrowed(members),
+        _ => Cow::Owned(Object::new()),
+    }
+}
+
+/// `same_json` holds where `left` and `right` are of one JSON type at every level and equal: two
+/// objects hold the same set of names and the same value under each name, two arrays the same
+/// values in order, and two scalars compare by [`python::equal`], so `NaN` differs from itself.
+/// Its recursion stops at the first mismatch and goes no deeper than the shallower value;
+/// [`read_json`] returns values of at most [`READ_DEPTH`] levels.
+pub fn same_json(left: &Value, right: &Value) -> bool {
+    match (left, right) {
+        (Value::Object(left), Value::Object(right)) => {
+            right.iter().all(|(name, _)| left.get_text(name).is_some())
+                && left.iter().all(|(name, member)| {
+                    right
+                        .get_text(name)
+                        .is_some_and(|other| same_json(member, other))
+                })
+        }
+        (Value::Array(left), Value::Array(right)) => {
+            left.len() == right.len() && left.iter().zip(right).all(|(a, b)| same_json(a, b))
+        }
+        _ => {
+            std::mem::discriminant(left) == std::mem::discriminant(right)
+                && python::equal(left, right)
+        }
+    }
+}
