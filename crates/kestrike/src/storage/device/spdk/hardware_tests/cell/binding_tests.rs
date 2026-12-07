@@ -2755,6 +2755,16 @@ fn each_block_counts_the_measure_build_s_codegen_units_and_refuses_ambient_flags
             };
             assert_eq!(planted, named, "{name}, the first block: {own}");
         }
+        for name in ["CARGO_INCREMENTAL", "CARGO_BUILD_INCREMENTAL"] {
+            for value in ["0", "false", ""] {
+                let planted = ran(dir, &script, &[(name, os(value))]);
+                let refused = (Some(1), format!("the environment sets {name}\n"));
+                assert_eq!(
+                    planted, refused,
+                    "{name} at the value {value:?}, the first block: {own}"
+                );
+            }
+        }
         for held in [
             "declare -l exported",
             "declare -l name",

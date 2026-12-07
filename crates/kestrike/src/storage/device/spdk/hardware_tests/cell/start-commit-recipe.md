@@ -121,8 +121,9 @@ Each block also ends, ahead of its first build and beside its check of the measu
 environment holds `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_BUILD_RUSTFLAGS`, `CARGO_INCREMENTAL`,
 `CARGO_BUILD_INCREMENTAL`, a variable whose name starts with `CARGO_PROFILE_` or a variable
 `CARGO_TARGET_<TRIPLE>_RUSTFLAGS`, `CARGO_TARGET_<TRIPLE>_LINKER` or `CARGO_TARGET_<TRIPLE>_RUNNER` for any
-target triple, and it names the variable. Under either incremental variable Cargo adds `-C incremental` to
-the release compiler line, which still names one codegen unit once, a target's linker variable names the
+target triple, and it names the variable. Each block refuses either incremental variable at any value; under
+a true value Cargo adds `-C incremental` to the release compiler line, which still names one codegen unit
+once. A target's linker variable names the
 program that links the measured executable, and a target's runner variable names a program under which Cargo
 runs the block's cases. It reads the two incremental names and the names of the four patterns from the list of exported
 names that `compgen -e` prints, and it ends with an error where that list cannot be read, so a failed listing
