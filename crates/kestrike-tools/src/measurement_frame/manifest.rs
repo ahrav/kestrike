@@ -79,26 +79,8 @@ impl Roots {
 ///
 /// `manifest_roots` returns a fault if spawning the reader thread fails.
 pub fn manifest_roots(manifest: &str) -> Result<Roots, Refusal> {
-    roots_on(STACK, manifest)
+    on_stack(STACK, "the manifest's reader thread", || decode(manifest))
 }
-
-/// `roots_on` returns the roots of `manifest`, which [`decode`] reads on a thread that `roots_on`
-/// starts and joins. `roots_on` requests a stack of `stack` bytes for that thread.
-///
-/// # Errors
-///
-/// `roots_on` returns the fault `the manifest's reader thread does not start: <reason>` when the
-/// thread does not start.
-pub(super) fn roots_on(stack: usize, manifest: &str) -> Result<Roots, Refusal> {
-    on_stack(stack, "the manifest's reader thread", || decode(manifest))
-}
-
-/// Each thread that [`on_stack`] started in a test process: the thread that called `on_stack`, the
-/// thread it started and the stack size it requested.
-#[cfg(test)]
-pub(super) static STARTS: std::sync::Mutex<
-    Vec<(std::thread::ThreadId, std::thread::ThreadId, usize)>,
-> = std::sync::Mutex::new(Vec::new());
 
 pub(super) fn on_stack<T: Send>(
     stack: usize,
@@ -112,23 +94,15 @@ pub(super) fn on_stack<T: Send>(
             .map_err(|error| {
                 Refusal::fault(text!(subject, " does not start: ", error.to_string()))
             })?;
-        #[cfg(test)]
-        STARTS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push((std::thread::current().id(), worker.thread().id(), stack));
         Ok(worker
             .join()
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
     })
 }
 
-const STACK: usize = 64 << 20;
+pub(super) const STACK: usize = 64 << 20;
 
-/// [`roots_on`] is the sole caller of `decode` and runs it as the whole work of a thread, so
-/// `decode` has that thread's stack to itself. [`manifest_roots`] requests [`STACK`] bytes for
-/// that thread.
-fn decode(manifest: &str) -> Roots {
+pub(super) fn decode(manifest: &str) -> Roots {
     if manifest.starts_with('\u{feff}') {
         return Roots::none();
     }

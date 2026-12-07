@@ -571,18 +571,6 @@ fn a_thread_that_does_not_start_is_a_fault_that_names_it() {
         super::on_stack(1 << 20, "the case's thread", || 7).ok(),
         Some(7)
     );
-    let Err(refusal) = super::roots_on(1 << 62, "") else {
-        panic!("a stack of 2^62 bytes starts no thread");
-    };
-    assert_eq!(refusal.kind(), crate::hit_gate::Kind::Fault);
-    assert!(
-        refusal.sentence().starts_with(&crate::text::Text::from(
-            "the manifest's reader thread does not start: "
-        )),
-        "{refusal:?}"
-    );
-    assert_eq!(super::roots_on(1 << 20, "").ok(), Some(agreed("empty")));
-    assert_eq!(super::STACK, 64 << 20);
 }
 
 #[test]

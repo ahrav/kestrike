@@ -3,13 +3,10 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
-use super::{
-    READS, Roots, Stopped, WALK_STACK, parent_gates, spelled_gates, started, stopped_gates,
-};
+use super::{READS, Stopped, parent_gates, spelled_gates, stopped_gates};
 use crate::hit_gate::{Kind, Refusal};
 use crate::json::{Object, Value};
 use crate::measurement_frame::Sources;
-use crate::measurement_frame::manifest::{STARTS, manifest_roots, roots_on};
 use crate::measurement_frame::replay::{manifest, recorded, replay};
 use crate::measurement_frame::tracked_tree::{environ, git, output, sources, starts, tracked_tree};
 use crate::paths::tests::Scratch;
@@ -2652,109 +2649,4 @@ fn a_walk_of_more_than_512_entries_on_a_trail_of_two_files_answers() {
     let probe = (Text::from("<root>/d/probe.rs"), Text::from("source"));
     assert_eq!(reads.iter().filter(|read| **read == probe).count(), 513);
     assert_eq!(reads.len(), 515);
-}
-
-fn unstartable(manifest: &str) -> Result<Roots, Refusal> {
-    roots_on(1 << 62, manifest)
-}
-
-/// `on` runs `started` on row `name`. The first tuple member is `Some(refusal.kind())` for
-/// `Err(Stopped::Other(refusal))` and `None` otherwise. The remaining members hold the walk's
-/// outcome and its reads.
-fn on(
-    name: &str,
-    walk: usize,
-    reader: fn(&str) -> Result<Roots, Refusal>,
-) -> (Option<Kind>, Outcome, Vec<(Text, Text)>) {
-    let mut built = built(name, &recorded_files(name));
-    let target = Text::from_os(built.target.as_os_str());
-    let found = started(walk, reader, &mut built.sources, &target);
-    let other = match &found {
-        Err(Stopped::Other(refusal)) => Some(refusal.kind()),
-        _ => None,
-    };
-    let found = outcome(found.map_err(Stopped::refusal), &built.root);
-    (other, found, reads_of(&built.root))
-}
-
-#[test]
-fn a_walk_whose_thread_does_not_start_is_a_fault_ahead_of_every_read() {
-    let (other, found, reads) = on("lib_root", 1 << 62, manifest_roots);
-    assert_eq!(other, Some(Kind::Fault));
-    let Outcome::Raises(sentence) = found else {
-        panic!("a stack of 2^62 bytes starts no thread, not {found:?}");
-    };
-    let prefix = Text::from("the walk's thread does not start: ");
-    assert!(sentence.starts_with(&prefix), "{sentence:?}");
-    assert_eq!(reads, []);
-    let (other, found, reads) = on("lib_root", WALK_STACK, manifest_roots);
-    assert_eq!(other, None);
-    assert_eq!(found, expected("lib_root"));
-    assert_eq!(found, Outcome::Value(false));
-    assert_eq!(reads, recorded_reads("lib_root"));
-}
-
-/// A reader that starts no thread faults the walk of `lib_root` with the manifest's read as its one
-/// read. The same reader leaves the three other walks as recorded: one holds its manifest unread,
-/// one holds an untracked manifest, and one is refused the manifest's read.
-#[test]
-fn a_reader_thread_that_does_not_start_is_a_fault_behind_the_manifest_s_read() {
-    let (other, found, reads) = on("lib_root", WALK_STACK, unstartable);
-    assert_eq!(other, Some(Kind::Fault));
-    let Outcome::Raises(sentence) = found else {
-        panic!("a stack of 2^62 bytes starts no thread, not {found:?}");
-    };
-    let prefix = Text::from("the manifest's reader thread does not start: ");
-    assert!(sentence.starts_with(&prefix), "{sentence:?}");
-    let manifest = [(Text::from("<root>/Cargo.toml"), Text::from("manifest"))];
-    assert_eq!(reads, manifest);
-    assert_eq!(recorded_reads("lib_root"), manifest);
-    for name in [
-        "orphan_beside_manifest",
-        "manifest_untracked",
-        "manifest_over_limit",
-    ] {
-        let (_, found, reads) = on(name, WALK_STACK, unstartable);
-        assert_eq!(found, expected(name), "{name}");
-        assert_eq!(reads, recorded_reads(name), "{name}");
-    }
-}
-
-/// Through `parent_gates`, the calling thread starts one thread with a request of 16 MiB, and
-/// that thread starts one thread with a request of 64 MiB for the manifest it reads in `lib_root`
-/// and none in the three other rows.
-#[test]
-fn a_walk_requests_16_mib_for_its_thread_and_64_mib_for_a_manifest_it_reads() {
-    for (name, readers) in [
-        ("lib_root", 1),
-        ("orphan_beside_manifest", 0),
-        ("manifest_untracked", 0),
-        ("manifest_over_limit", 0),
-    ] {
-        let mut built = built(name, &recorded_files(name));
-        let found = outcome(built.gated(), &built.root);
-        assert_eq!(found, expected(name), "{name}");
-        reads_of(&built.root);
-        let caller = std::thread::current().id();
-        let mut starts = STARTS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let walks: Vec<_> = starts
-            .iter()
-            .filter(|(from, _, _)| *from == caller)
-            .copied()
-            .collect();
-        let [(_, walk, stack)] = walks[..] else {
-            panic!("{name} starts one walk thread, not {walks:?}");
-        };
-        assert_eq!(stack, 16 << 20, "{name}");
-        let sizes: Vec<usize> = starts
-            .iter()
-            .filter(|(from, _, _)| *from == walk)
-            .map(|(_, _, stack)| *stack)
-            .collect();
-        assert_eq!(sizes, vec![64 << 20; readers], "{name}");
-        starts.retain(|(from, _, _)| *from != caller && *from != walk);
-    }
-    assert_eq!(WALK_STACK, 16 << 20);
 }
