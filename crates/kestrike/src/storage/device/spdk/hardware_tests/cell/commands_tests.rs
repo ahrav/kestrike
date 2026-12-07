@@ -298,9 +298,20 @@ fn an_owner_whose_start_is_no_longer_the_last_is_refused_under_its_lock() {
     let _quiet = super::binding::spawn_quiet();
     let scratch = Scratch::new();
     let dir = scratch.path();
+    let last = (
+        super::exercise::last_start(dir).unwrap(),
+        super::exercise::last_start_of_all(dir).unwrap(),
+    );
+    assert_eq!(last, (0, 0), "an empty directory");
     started(dir, 1);
     let lock = OwnerLock::acquire(dir).unwrap();
     assert!(still_last(dir, 1, &lock).is_ok());
+    std::fs::create_dir(dir.join("cell-start.3")).unwrap();
+    let unread = super::exercise::last_start_of_all(dir).map_err(|error| error.kind());
+    let invalid = Err(std::io::ErrorKind::InvalidData);
+    assert_eq!(unread, invalid, "an entry's error beside a start record");
+    assert_eq!(still_last(dir, 1, &lock).unwrap_err().code, "history");
+    std::fs::remove_dir(dir.join("cell-start.3")).unwrap();
     started(dir, 2);
     let refused = still_last(dir, 1, &lock).unwrap_err();
     assert_eq!(refused.code, "superseded");
