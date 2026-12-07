@@ -84,6 +84,8 @@ duplicate that a search would have found.
 A `mod.rs` holds module documentation, `mod` declarations, and `pub use`
 re-exports. It may also hold the single primary type that names the module,
 with its metrics and constants, when no other type lives there.
+In `crates/kestrike-tools`, [the tools guide](tools.md#adding-a-tool) says what
+the `mod.rs` of a tool or of a case directory holds.
 
 A banner comment separating concepts inside a file means the second concept
 needs its own file. The file name is the banner and its `//!` comment is the
