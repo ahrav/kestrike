@@ -636,6 +636,13 @@ fn is_directory(path: &Path) -> Result<bool, Error> {
 
 /// `path_of` is the path a member names: the bytes of a text, or `None` for a missing member, a member
 /// that is no text, and a text with a surrogate that no byte stands for.
+fn path_of(value: Option<&Value>) -> Option<PathBuf> {
+    match value {
+        Some(Value::String(text)) => text.to_os().map(PathBuf::from),
+        _ => None,
+    }
+}
+
 fn streamed(mut file: File) -> Result<String, Error> {
     let mut digest = Sha256::new();
     let mut block = vec![0; 1 << 16];
@@ -658,18 +665,19 @@ fn text_of(value: &Value) -> Option<Text> {
 }
 
 /// `spelled` joins `name` to the path `text`, preserves each retained component's text, skips empty and
-/// `.` components, and preserves a `//` root when the joined text starts with exactly two slashes.
+/// `.` components, and keeps the root of `text`: `//` where `text` starts with exactly two slashes, `/`
+/// where it starts with one or three or more.
 fn spelled(text: &Text, name: &str) -> Text {
-    let mut whole = text.clone();
-    whole.push_str("/");
-    whole.push_str(name);
-    let root = if whole.starts_with(&"//".into()) && !whole.starts_with(&"///".into()) {
+    let root = if text.starts_with(&"//".into()) && !text.starts_with(&"///".into()) {
         "//"
-    } else if whole.starts_with(&"/".into()) {
+    } else if text.starts_with(&"/".into()) {
         "/"
     } else {
         ""
     };
+    let mut whole = text.clone();
+    whole.push_str("/");
+    whole.push_str(name);
     let mut parts: Vec<Text> = Vec::new();
     let mut rest = whole;
     loop {
@@ -685,13 +693,6 @@ fn spelled(text: &Text, name: &str) -> Text {
     let mut spelled = Text::from(root);
     spelled.push_text(&Text::join("/", &parts));
     spelled
-}
-
-fn path_of(value: Option<&Value>) -> Option<PathBuf> {
-    match value {
-        Some(Value::String(text)) => text.to_os().map(PathBuf::from),
-        _ => None,
-    }
 }
 
 /// `pure` is `path` in the form a `pathlib` path takes: empty and `.` components and a trailing slash
