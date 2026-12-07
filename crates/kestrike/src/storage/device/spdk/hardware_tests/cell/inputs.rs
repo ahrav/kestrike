@@ -147,8 +147,9 @@ drained. RECORD counts such gets under gets_reported_from_draining for each of t
 other; a phase with none reads 0 for both. A phase that ran to its end with such a hit is cut behind its closing
 line as `<phase>: <count> of its hits reported from the draining state`: exit 1 and no MEASURE line. A get
 that ended in error that way counts under other and cuts nothing.
-Exit 0: every phase ran and the judge exited 0. Exit 1: the identity record stood linked and unsynced
-(the cut identity-unsynced), the tools binary is above 1 GiB or the kernel refused its sealed copy, the bind
+Exit 0: every phase ran and the judge exited 0. Exit 1: the identity record stood linked and unsynced, or
+linked with the entry at its name unread
+(the cut identity-unsynced in both), the tools binary is above 1 GiB or the kernel refused its sealed copy, the bind
 or the tape was refused, a phase was cut,
 an open or the release was refused, the teardown left a driver or the environment standing, the limit passed,
 the judge exited otherwise, or the record did not sync; no MEASURE line. Exit 1 also where a line of

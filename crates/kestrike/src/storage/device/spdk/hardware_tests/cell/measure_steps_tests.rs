@@ -2151,15 +2151,15 @@ fn an_identity_replaced_at_a_failed_sync_refuses_the_run_and_retires_nothing() {
         begun.map_err(|(why, _)| why)
     };
     let refused = freed(run).unwrap_err();
+    for (name, bytes) in standing {
+        let kept = std::fs::read_to_string(dir.join(name)).ok();
+        assert_eq!(kept.as_deref(), Some(bytes), "{name} survives");
+    }
     assert!(
         refused.starts_with("KESTRIKE_CELL_STATE: ")
             && refused.ends_with("is another entry than the file written"),
         "{refused}"
     );
-    for (name, bytes) in standing {
-        let kept = std::fs::read_to_string(dir.join(name)).ok();
-        assert_eq!(kept.as_deref(), Some(bytes), "{name} survives");
-    }
     let other = std::fs::read_to_string(dir.join("cell-identity")).ok();
     assert_eq!(other.as_deref(), Some("another\n"), "the other entry");
 }
@@ -2208,6 +2208,8 @@ fn a_lookup_that_fails_behind_a_successful_link_leaves_the_identity_and_ends_sta
         why.starts_with("identity-unsynced: ") && why.contains(unread_entry),
         "{why}"
     );
+    let cut = "Exit 1: the identity record stood linked and unsynced, or linked with the entry at its name unread (the cut identity-unsynced in both)";
+    assert!(USAGE.replace('\n', " ").contains(cut), "{cut}");
 }
 
 #[test]
