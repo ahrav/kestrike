@@ -416,9 +416,11 @@ impl<C: Clocks> Lane<'_, C> {
     /// For an open case of this lane, `end` attempts the applicable cleanup steps before it returns
     /// an error. A clock error takes precedence over cleanup errors, and a failed state read or group
     /// check over a later `hold` or reap error. A failed `hold` ends cleanup for the group. A leader
-    /// that another waiter reaped before `end`'s state read, or before its reap, gives `ECHILD`. A
-    /// leader that still runs at the state check that follows the reap's bound stays unreaped and
-    /// gives an error.
+    /// that another waiter reaped before `end`'s state read, or before its reap, gives `ECHILD`. The
+    /// reap's bound limits the wait and leaves the time of the leader's exit open: after the bound
+    /// or the count of turns ends the wait, one state check follows. A leader found ended at that
+    /// check is reaped, and the group probe then decides the step. A leader that still runs at that
+    /// check stays unreaped and gives an error.
     /// If `end` fails for an open case of this lane, [`Lane::supervise`] refuses each later case of
     /// the lane.
     pub fn end(&mut self, supervised: &mut Supervised, entry: &mut Object) -> Result<(), Error> {
@@ -515,7 +517,9 @@ impl<C: Clocks> Lane<'_, C> {
     /// check and before the first sleep. The wait ends where the bound has passed, and after
     /// `REAP / POLL + 1` turns. When either limit ends the wait, `reaped` immediately calls
     /// [`Lane::reap_ended`] once more, which can reap a child that exited during the last sleep.
-    /// `reaped` returns the bound's error when that final check returns `Ok(false)`.
+    /// `reaped` returns the bound's error when that final check returns `Ok(false)`. The final
+    /// check establishes whether the child has exited, not when it exited. `reaped` can therefore
+    /// reap a child that exited after the deadline.
     fn reaped(&mut self, child: &mut Child) -> Result<(), Error> {
         let delivered = Delivered::new();
         let mut record = Record::new(&delivered);
@@ -561,13 +565,16 @@ impl<C: Clocks> Lane<'_, C> {
     /// members in their existing state.
     fn reap_ended(&mut self, child: &mut Child) -> Result<bool, Error> {
         match held(child.id()).map_err(Error::Process)? {
-            Held::Ended(_) if child.try_wait().map_err(Error::Process)?.is_some() => {
+            Held::Ended(_) => {
+                if child.try_wait().map_err(Error::Process)?.is_none() {
+                    return Ok(false);
+                }
                 group_gone(child.id())?;
                 self.guarded = None;
                 Ok(true)
             }
             Held::Gone => Err(Error::Process(io::Error::from_raw_os_error(libc::ECHILD))),
-            Held::Ended(_) | Held::Running => Ok(false),
+            Held::Running => Ok(false),
         }
     }
 }
