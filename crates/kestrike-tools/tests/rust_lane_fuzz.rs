@@ -16,7 +16,7 @@ use kestrike_tools::json::{self, Integer, Object, Value};
 use crate::pre_push_checks::push::{Run, top};
 use crate::restart::{bounded, executable};
 use crate::rust_lane::Lane;
-use crate::rust_lane_loom::{SCRIPT, lines_of, removed, units};
+use crate::rust_lane_loom::{SCRIPT, cleared, lines_of, units};
 
 /// [`campaign_fuzz`] bounds the lane and the count of the frame seeds by this timeout, each on the
 /// monotonic clock from a reading taken before its start.
@@ -39,13 +39,15 @@ esac
 const NM: &str =
     "#!/usr/bin/env bash\nprintf '0000 T __asan_init\\n0000 T LLVMFuzzerRunDriver\\n'\n";
 
-/// A worker the fuzz lane drives, its plan the directory `STUB_FUZZ_PLAN` names. `--seeds TARGET
-/// DIR` writes `DIR/one.input`; the planted control prints its audit and the crash line and exits 1;
-/// a timed run prints the seed-corpus line with the count of entries of the directory its last
-/// argument names, the run line and the plan's `lines/TARGET`; a seed pass prints a counts line
+/// The fuzz worker reads its plan from the directory `STUB_FUZZ_PLAN` names and exits 1 on every
+/// start where that directory is missing. `--seeds TARGET DIR` writes `DIR/one.input`; the planted
+/// control prints its audit and the crash line and exits 1; a timed run exits 1 where its last
+/// argument names no directory, and otherwise prints the seed-corpus line with the count of that
+/// directory's entries, the run line and the plan's `lines/TARGET`; a seed pass prints a counts line
 /// that counts each argument after `--` as both executed and passed. The worker writes every line
 /// to standard error.
 const FUZZ_WORKER: &str = r#"#!/usr/bin/env bash
+[ -d "$STUB_FUZZ_PLAN" ] || exit 1
 if [ "$1" = --seeds ]; then
   printf %s one > "$3/one.input"
   exit 0
@@ -62,6 +64,7 @@ fi
 for argument; do
   case $argument in
     -max_total_time=*)
+      [ -d "${!#}" ] || exit 1
       shopt -s nullglob dotglob
       entries=("${!#}"/*)
       echo "INFO: seed corpus: files: ${#entries[@]} min: 1b max: 1b" >&2
@@ -76,16 +79,16 @@ echo "fuzz: $target executed=$# pass=$# unsuccessful=0 invalid=0 incomplete=0 un
 /// When `frame_runs` is `None`, the frame run reports one run past its seed count. With `worker`,
 /// `bin/sim_worker` holds that text in place of the default worker, which exits `worker_exit` on
 /// `--seeds` and `fuzz_exit` on `--fuzz`.
-struct Campaign<'a> {
+struct Campaign {
     build_exit: i32,
     worker_exit: i32,
     fuzz_exit: i32,
     frame_runs: Option<u64>,
     frame_exit: i32,
-    worker: Option<&'a str>,
+    worker: Option<&'static str>,
 }
 
-const PLAIN: Campaign<'static> = Campaign {
+const PLAIN: Campaign = Campaign {
     build_exit: 0,
     worker_exit: 0,
     fuzz_exit: 0,
@@ -97,7 +100,7 @@ const PLAIN: Campaign<'static> = Campaign {
 /// `campaign_fuzz` runs the fuzz lane past the frame run into its campaign with the stand-ins
 /// `campaign` names and `env` laid over the lane's environment, and returns the lane's run and the
 /// build's record, empty where the build never ran.
-fn campaign_fuzz(lane: &Lane, campaign: &Campaign<'_>, env: &[(&str, &OsStr)]) -> (Run, String) {
+fn campaign_fuzz(lane: &Lane, campaign: &Campaign, env: &[(&str, &OsStr)]) -> (Run, String) {
     let mut listing = Command::new("git");
     listing
         .args(["-C", "crates/kestrike/fuzz", "ls-files", "corpus/frame"])
@@ -153,21 +156,21 @@ fn both(step: &Run) -> String {
 }
 
 fn counts(target: &str, checkpoint: &[&str]) -> String {
-    let head = format!(
+    let mut line = format!(
         "fuzz: {target} executed=500 pass=300 unsuccessful=0 invalid=200 incomplete=0 unsupported=0 failure=0"
     );
-    std::iter::once(head.as_str())
-        .chain(checkpoint.iter().copied())
-        .collect::<Vec<_>>()
-        .join(" ")
+    for word in checkpoint {
+        line.push(' ');
+        line.push_str(word);
+    }
+    line
 }
 
-fn integer(value: u32) -> Value {
-    let digits = value.to_string();
-    Value::Integer(Integer::from_digits(false, &digits).expect("decimal digits"))
+fn integer(value: u64) -> Value {
+    Value::Integer(Integer::from(value))
 }
 
-fn at<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a Value> {
+fn member<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a Value> {
     keys.iter().try_fold(value, |value, key| match value {
         Value::Object(members) => members.get(key),
         _ => None,
@@ -208,40 +211,43 @@ fn a_worker_target_credits_only_with_a_generated_pass() {
             Some("the wire run earned no credit: no generated input passed the oracle"),
         ),
     ];
+    let campaign = Campaign {
+        worker: Some(FUZZ_WORKER),
+        ..PLAIN
+    };
+    let env = [("STUB_FUZZ_PLAN", plan.as_os_str())];
     for (name, replaced, failure) in rows {
-        removed(&lane.path("evidence"));
+        cleared(&lane.path("evidence"));
         for (target, line) in &whole {
             let line = match &replaced {
-                Some((at, other)) if at == target => other,
+                Some((named, other)) if named == target => other,
                 _ => line,
             };
             fs::write(lines.join(target), format!("{line}\n")).expect("the plan's line is written");
         }
-        let campaign = Campaign {
-            worker: Some(FUZZ_WORKER),
-            ..PLAIN
-        };
-        let env = [("STUB_FUZZ_PLAN", plan.as_os_str())];
         let (step, _) = campaign_fuzz(&lane, &campaign, &env);
-        let Some(failure) = failure else {
-            assert_eq!(step.code, Some(0), "{name}: {}", both(&step));
-            let text = lane.read("evidence/fuzz.json");
-            let recorded = json::parse(&text).unwrap_or_else(|error| panic!("{name}: {error:?}"));
-            let campaign = at(&recorded, &["campaign", "nonseed_pass"]);
-            assert_eq!(campaign, Some(&integer(3)), "{name}: {text}");
-            let record = at(&recorded, &["parsers", "record", "nonseed_pass"]);
-            assert_eq!(record, Some(&integer(7)), "{name}: {text}");
-            continue;
-        };
-        assert_eq!(step.code, Some(1), "{name}: {}", both(&step));
-        assert_eq!(
-            lane.read("evidence/failure.txt"),
-            format!("{failure}\n"),
-            "{name}"
-        );
+        match failure {
+            None => {
+                assert_eq!(step.code, Some(0), "{name}: {}", both(&step));
+                let text = lane.read("evidence/fuzz.json");
+                let recorded =
+                    json::parse(&text).unwrap_or_else(|error| panic!("{name}: {error:?}"));
+                let passes = member(&recorded, &["campaign", "nonseed_pass"]);
+                assert_eq!(passes, Some(&integer(3)), "{name}: {text}");
+                let passes = member(&recorded, &["parsers", "record", "nonseed_pass"]);
+                assert_eq!(passes, Some(&integer(7)), "{name}: {text}");
+            }
+            Some(failure) => {
+                assert_eq!(step.code, Some(1), "{name}: {}", both(&step));
+                let recorded = lane.read("evidence/failure.txt");
+                assert_eq!(recorded, format!("{failure}\n"), "{name}");
+            }
+        }
     }
 }
 
+/// The two arms differ in `frame_exit` alone: at 1 the lane fails at the frame run and the build
+/// record stays empty, and at 0 the lane reaches the build, which writes the record.
 #[test]
 fn the_frame_run_passes_the_tracked_dictionary_and_its_nonzero_exit_fails_the_lane() {
     let lane = Lane::new();
@@ -258,13 +264,13 @@ fn the_frame_run_passes_the_tracked_dictionary_and_its_nonzero_exit_fails_the_la
     let dicts: Vec<(usize, &str)> = lines
         .iter()
         .enumerate()
-        .filter_map(|(at, arg)| arg.strip_prefix("-dict=").map(|path| (at, path)))
+        .filter_map(|(index, arg)| arg.strip_prefix("-dict=").map(|path| (index, path)))
         .collect();
     assert_eq!(dicts.len(), 1, "{dicts:?}");
-    let (at, path) = dicts[0];
-    let separator = lines.iter().position(|arg| *arg == "--");
+    let (index, path) = dicts[0];
+    let separator = lines.iter().position(|arg| arg == "--");
     let separator = separator.unwrap_or_else(|| panic!("{lines:?} holds --"));
-    assert!(at > separator, "{lines:?}");
+    assert!(index > separator, "{lines:?}");
     let path = Path::new(path);
     assert!(path.is_absolute(), "{}", path.display());
     assert!(path.exists(), "{}", path.display());
@@ -281,8 +287,13 @@ fn the_frame_run_passes_the_tracked_dictionary_and_its_nonzero_exit_fails_the_la
     let failure = "the fuzz run exited 1; crash inputs are in artifacts/\n";
     assert_eq!(lane.read("evidence/failure.txt"), failure);
     assert_eq!(recorded, "", "the campaign build never starts");
+    let control = [("STUB_FRAME_ARGS", args.as_os_str())];
+    let (step, recorded) = campaign_fuzz(&lane, &PLAIN, &control);
+    assert!(!recorded.is_empty(), "{}", both(&step));
 }
 
+/// The two arms differ in `frame_runs` alone: at `None` the lane fails at the frame run and the
+/// build record stays empty, and at 1000 runs the lane reaches the build, which writes the record.
 #[test]
 fn a_frame_run_with_no_input_past_its_seeds_fails_the_lane() {
     let lane = Lane::new();
@@ -298,6 +309,8 @@ fn a_frame_run_with_no_input_past_its_seeds_fails_the_lane() {
         "{failure}"
     );
     assert_eq!(recorded, "", "the campaign build never starts");
+    let (step, recorded) = campaign_fuzz(&lane, &PLAIN, &[]);
+    assert!(!recorded.is_empty(), "{}", both(&step));
 }
 
 #[test]
@@ -339,7 +352,7 @@ fn the_instrumented_worker_builds_at_the_lanes_unit_count_and_the_pins_name_it()
     );
     let unit = format!("units=[{}]", units[0]);
     let lines = lines_of(&recorded);
-    assert_eq!(lines.get(1..), Some(&[unit.as_str()][..]), "{recorded}");
+    assert_eq!(lines.get(1..), Some(&[unit][..]), "{recorded}");
     let pins = lane.read("evidence/pins.txt");
     let named = format!(
         "- release codegen units {} (CARGO_PROFILE_RELEASE_CODEGEN_UNITS), the instrumented worker build\n",

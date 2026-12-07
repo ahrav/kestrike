@@ -14,34 +14,23 @@ use std::process::Command;
 use crate::pre_push_checks::push::top;
 use crate::restart::bounded;
 use crate::rust_lane::{LIMIT, Lane};
+use kestrike_tools::text::Text;
 
 pub(crate) const SCRIPT: &str = "scripts/rust-lane.sh";
 
-/// The breaks at which `str.splitlines` of Python 3 splits a text: `\r\n` as one break, then each of
-/// these characters alone.
-const BREAKS: [char; 10] = [
-    '\n', '\r', '\x0b', '\x0c', '\x1c', '\x1d', '\x1e', '\u{85}', '\u{2028}', '\u{2029}',
-];
+pub(crate) fn lines_of(text: &str) -> Vec<String> {
+    Text::from(text)
+        .splitlines()
+        .iter()
+        .map(|line| line.to_str().expect("a line of a str is a str").to_owned())
+        .collect()
+}
 
-/// `lines_of` splits `text` at each of [`BREAKS`], counts `\r\n` as one break, and omits the empty
-/// line behind a break that ends the text.
-pub(crate) fn lines_of(text: &str) -> Vec<&str> {
-    let mut lines = Vec::new();
-    let mut rest = text;
-    while let Some(at) = rest.find(BREAKS) {
-        lines.push(&rest[..at]);
-        let tail = &rest[at..];
-        let width = if tail.starts_with("\r\n") {
-            2
-        } else {
-            tail.chars().next().map_or(1, char::len_utf8)
-        };
-        rest = &tail[width..];
-    }
-    if !rest.is_empty() {
-        lines.push(rest);
-    }
-    lines
+fn calls_of(text: &str, needles: &[&str]) -> Vec<String> {
+    lines_of(text)
+        .into_iter()
+        .filter(|line| needles.iter().any(|needle| line.contains(needle)))
+        .collect()
 }
 
 pub(crate) fn units() -> Vec<String> {
@@ -52,9 +41,9 @@ pub(crate) fn units() -> Vec<String> {
         .collect()
 }
 
-/// `removed` recursively removes a directory and removes any other entry. It treats `NotFound` as
+/// `cleared` recursively removes a directory and removes any other entry. It treats `NotFound` as
 /// success and panics on other removal errors.
-pub(crate) fn removed(path: &Path) {
+pub(crate) fn cleared(path: &Path) {
     let removal = if path.is_dir() {
         fs::remove_dir_all(path)
     } else {
@@ -76,10 +65,13 @@ fn loom(lane: &Lane, module: &str, env: &[(&str, &OsStr)]) -> Command {
 
 /// For each line containing `=`, `env_dump` maps the name before the first `=` to the value after
 /// it; a later line of a name replaces an earlier one.
-fn env_dump(text: &str) -> HashMap<&str, &str> {
+fn env_dump(text: &str) -> HashMap<String, String> {
     lines_of(text)
         .into_iter()
-        .filter_map(|line| line.split_once('='))
+        .filter_map(|line| {
+            let (name, value) = line.split_once('=')?;
+            Some((name.to_owned(), value.to_owned()))
+        })
         .collect()
 }
 
@@ -90,8 +82,8 @@ fn the_loom_lane_builds_the_crate_that_holds_its_module() {
     let lane = Lane::new();
     let calls = lane.path("cargo-calls");
     for (module, krate) in [("credit_model", "kestrike"), ("kept_model", "kept-threads")] {
-        removed(&calls);
-        removed(&lane.path("evidence"));
+        cleared(&calls);
+        cleared(&lane.path("evidence"));
         let env = [
             ("STUB_EXIT", OsStr::new("0")),
             ("STUB_ENV", calls.as_os_str()),
@@ -100,29 +92,20 @@ fn the_loom_lane_builds_the_crate_that_holds_its_module() {
         command.env_remove("CARGO_ENCODED_RUSTFLAGS");
         lane.run(command);
         let text = lane.read("cargo-calls");
-        let lines = lines_of(&text);
-        let trees: Vec<&str> = lines
-            .iter()
-            .copied()
-            .filter(|line| line.contains(" tree "))
-            .collect();
         let tree = format!(
             "encoded unset +1.99.0 tree --locked -p {krate} -i loom --target all --depth 0 --prefix none"
         );
-        assert_eq!(trees, [tree.as_str()], "{module}");
-        let listings: Vec<&str> = lines
-            .iter()
-            .copied()
-            .filter(|line| line.contains(" test "))
-            .collect();
+        assert_eq!(calls_of(&text, &[" tree "]), [tree], "{module}");
         let listed = format!(
             "encoded unset +1.99.0 test --locked -p {krate} --lib --release {module} -- --list"
         );
         let ignored = format!("{listed} --ignored");
-        assert_eq!(listings, [listed.as_str(), ignored.as_str()], "{module}");
+        assert_eq!(calls_of(&text, &[" test "]), [listed, ignored], "{module}");
     }
 }
 
+/// The two arms differ in the module alone: `absent_model` fails ahead of every `tree` and `test`
+/// call, and `credit_model` reaches them.
 #[test]
 fn the_loom_lane_refuses_a_module_no_crate_holds() {
     let lane = Lane::new();
@@ -139,11 +122,12 @@ fn the_loom_lane_refuses_a_module_no_crate_holds() {
         "{failure}"
     );
     let text = lane.read("cargo-calls");
-    let built: Vec<&str> = lines_of(&text)
-        .into_iter()
-        .filter(|line| line.contains(" test ") || line.contains(" tree "))
-        .collect();
+    let built = calls_of(&text, &[" test ", " tree "]);
     assert!(built.is_empty(), "{built:?}");
+    let control = lane.run(loom(&lane, "credit_model", &env));
+    let text = lane.read("cargo-calls");
+    let built = calls_of(&text, &[" test ", " tree "]);
+    assert!(!built.is_empty(), "{}", control.stderr);
 }
 
 /// Under `STUB_EXIT=124` the stand-in Cargo fails the first listing, the lane's first release
@@ -164,8 +148,10 @@ fn the_loom_lane_builds_at_its_unit_count_and_names_it_in_its_pins() {
     let text = lane.read("cargo-env.txt");
     let build = env_dump(&text);
     let pair = (
-        build.get("RUSTFLAGS").copied(),
-        build.get("CARGO_PROFILE_RELEASE_CODEGEN_UNITS").copied(),
+        build.get("RUSTFLAGS").map(String::as_str),
+        build
+            .get("CARGO_PROFILE_RELEASE_CODEGEN_UNITS")
+            .map(String::as_str),
     );
     assert_eq!(pair, (Some("--cfg loom"), Some("16")));
     let pins = lane.read("evidence/pins.txt");
