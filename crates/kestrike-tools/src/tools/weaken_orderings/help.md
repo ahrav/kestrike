@@ -698,25 +698,81 @@ reads it through that one descriptor. A listed path is read from the
 checkout's top, where Cargo starts the compiler, and is taken by the
 place it leads to, each link followed; the reading of the record opens
 no listed file and reads names, link targets and file status. A path
-whose text does not start with `crates/kestrike/src/` is not inspected
-where that text, each `..` taken by name from the top, leaves the
-checkout; inside it by its text, a path the kernel cannot give a regular
-file for makes the record stale. A path whose text
+whose text starts with `crates/kestrike/src/` is inspected, and so is
+every other path whose text, each `..` taken by name from the top, stays
+inside the checkout. A path whose text leaves the checkout is inspected
+where its place, each link followed, stands under the place the top
+leads to; a place is what the C library's `realpath` gives. Where the
+path has no place, or a place outside the top's and no status, as a
+path with `..` behind a directory that cannot be searched has, it is
+inspected where the longest leading part of
+the listed path that has a place, the directory of the entry at
+which `check`'s reading of the path's links stopped, or the spelling
+that reading ends with where it reaches the path's end, stands under the
+top's place,
+itself or with the names behind it taken by name. A path that has a
+status, each link followed, and no place is inspected too. Such a path is also
+inspected where it passes a link whose own modification time is later
+than FILE's, or cannot be read, and whose directory stands under the
+top's place, and where `check`'s own spelling of the path passes the
+kernel's path length limit. No other path is
+inspected, though `check` asks the status of each leading part of every
+listed path, so names and link targets outside the checkout are looked
+up. An inspected path the
+kernel cannot give a regular file for makes the record stale. A path whose text
 starts with `crates/kestrike/src/` ends the check with exit 2 where it
 leaves the checkout, by `..` or through a link, where it ends in a link
-loop, and where a component of it cannot be inspected, as a name past
-the system's length limit cannot. Paths are compared as text once their
+loop, and where it holds a name the reader's own walk of its names
+cannot inspect, as a name past the system's length limit. A path whose
+names that walk follows and whose status the kernel then refuses, other
+than a loop or more than 40 links, which end the check, makes the
+record stale, as one with `..` behind a directory that cannot be
+searched does. Paths are compared as text once their
 links are followed, so on a file system that folds case a file the
-record spells in another case than the classification is no match.
+record spells in another case than the classification is no match, and
+a path spelled in another case than the top is outside it by its text.
 
-A record is stale where a path it lists inside the checkout, read by
+A record is stale where an inspected path, read by
 the spelling the record gives it, is a file with a later modification
 time than FILE's own, is no regular file or cannot be inspected, as a
-source removed since the build cannot. A stale record is not used: the
+source removed since the build cannot, or passes a link whose own
+modification time is later than FILE's: the path's last name, a
+directory of the path and a link inside another link's target each
+count, up to the 40 links the kernel follows for one path. `check`
+learns the links from the kernel: it asks the status of each leading
+part of the path as listed, from the first name to the whole path,
+without following that part's last name, and reads a link's target in
+the link's place, from the link's directory, so `check` asks the
+kernel for every name it can spell,
+each `..` among them; a link of procfs whose target text is no path is
+one the kernel follows and `check` cannot. A relative path is asked from the top as its
+caller gave it, and an absolute path spelled under that top from its own
+leading part as the record spells it; every
+other absolute path and an absolute link target are asked from `/`. A
+link in the top's own path is therefore the caller's and is not held
+behind a path listed under the top, and it is held where an absolute
+link target or another absolute path passes it. The record is also
+stale where the kernel refuses a leading part of an inspected path its
+status or a link its target, a directory outside the checkout that can
+no longer be searched included where the names behind it lead back
+under the top, where the path passes more than 40 links,
+and where the C library's `realpath` gives the top no place. `check`
+reads a path's links through a spelling of its own, the listed path
+with each link replaced by the link's target, and that spelling can
+pass the kernel's path length limit where the listed path does not,
+behind long link targets or behind a listed path near the limit: where
+`check`'s own spelling of a path passes that limit, the path is
+inspected and the record reads stale. A
+stale record is not used: the
 check gives the classification's answer, and the report names the first
-such file. The time compared is FILE's own, so FILE is the file rustc
+such path. The time compared is FILE's own, so FILE is the file rustc
 wrote or a copy that keeps its time; a copy made later reads as fresh.
-That comparison is all `check` knows of the record's freshness. The
+A link made under another name before FILE's time and renamed into
+place keeps its earlier time, as a file so renamed does, so the rename
+alone leaves the record fresh. `check` reads the tree as it stands: a
+writer that changes it during the check is outside what the record
+decides.
+These times are all `check` knows of the record's freshness. The
 rest is Cargo's: `check` does not see the variables the record names
 under `# env-dep:`, the crates the library depends on, a manifest the
 record does not list,
@@ -944,8 +1000,9 @@ unrun rows, the site count, the excluded files, `stop`, present only
 where a construct stops every exclusion, as one line with the
 construct's place and name, `record`, present only where `--record`
 names one, as the record's path as given, followed for a stale record
-by `: stale and not used, since`, the first listed file that is
-newer than the record or cannot be inspected and those words, and
+by `: stale and not used, since`, the first listed path that makes the
+record stale, whatever the cause, and the words `is newer than the
+record or cannot be inspected`, and
 `credited`, true
 exactly when `check` refuses nothing, no row is unrun and the files hold
 at least one site. Exit 0 is a catalog without refusals, unrun rows
