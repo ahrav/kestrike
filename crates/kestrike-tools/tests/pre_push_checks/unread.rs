@@ -381,7 +381,8 @@ fn a_file_absent_at_the_tip_or_at_its_base_plans_as_an_absent_file() {
 /// tree above the registry's path gone it ends at the registry's listing ahead of the note. With every
 /// object back, the first push started from a subdirectory runs the test. A listing that exits 0 and is
 /// no single well-formed record at the asked path ends the push with exit 2 and the form's sentence:
-/// one without a NUL or a tab, a record at another path, two records for the asked path, a mode without
+/// one without a NUL or a tab, a record at another path, a record at a path of the one byte 0xff, two
+/// records for the asked path, a mode without
 /// a kind, a short object id, a full record with no NUL at its end, a submodule's mode with a blob's
 /// kind, and two submodule's records for the asked path.
 #[test]
@@ -493,6 +494,7 @@ fn a_push_ends_where_git_cannot_read_a_tip_s_tree_and_plans_an_absent_file() {
         "echo x",
         r"printf 'x\000'",
         r#"printf '100644 blob %s\tother\000' "$6""#,
+        r#"printf '100644 blob %s\t\377\000' "$6""#,
         r#"printf '100644 blob %s\t%s\000100644 blob %s\t%s\000' "$6" "$path" "$6" "$path""#,
         r#"printf '160000 broken\t%s\000' "$path""#,
         r#"printf '100644 blob %s\t%s\000' short "$path""#,
