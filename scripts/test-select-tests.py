@@ -2812,7 +2812,7 @@ class SelectTests(unittest.TestCase):
                          "cites: `anchors` of crates/kestrike/src/net/terminal_tests.rs reads no anchor of this entry")
 
     def test_each_stored_plant_names_the_test_target_that_builds_its_proof(self):
-        """`scripts/plant-runner.py` reruns a plant's proof by name in the test target its record names as `target`,
+        """The tool `plant-runner` reruns a plant's proof by name in the test target its record names as `target`,
         and in the library's where the record names none; the helper rejects a name its target does not list, and
         the plant then has no verdict. A test of `failover` builds in `failover_unit` unless its module defines its
         own `unit_test!` (`FAILOVER_LIBRARY`), and a test of `net` in `net_unit` unless `net/mod.rs` declares its
