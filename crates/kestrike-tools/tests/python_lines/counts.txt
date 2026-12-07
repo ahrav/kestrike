@@ -95,7 +95,7 @@
 2216 scripts/test-quint-check.py
 820 scripts/test-reproduce-test.py
 295 scripts/test-run-receipt-selftests.py
-7957 scripts/test-rust-lane.py
+7687 scripts/test-rust-lane.py
 375 scripts/test-scan-barriers.py
 873 scripts/test-scan-tag-compare.py
 4092 scripts/test-select-tests.py
