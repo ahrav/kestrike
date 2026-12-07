@@ -336,7 +336,8 @@ fn utf8_closed(
 const BLOCK: usize = 1 << 16;
 
 /// `read_whole` reads `file` to its end through one block of [`BLOCK`] bytes, so each read offers a
-/// pipe in packet mode room for a whole packet, which the pipe gives at most `PIPE_BUF` bytes.
+/// pipe in packet mode room for a whole packet: a packet holds at most one page, and 64 KiB is the
+/// largest page a Linux kernel is built with.
 fn read_whole(file: &mut File) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     let mut block = vec![0; BLOCK];

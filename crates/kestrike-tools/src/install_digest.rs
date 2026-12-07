@@ -114,9 +114,11 @@ fn hashed_file(path: &Path, regular: bool, block: &mut [u8]) -> io::Result<(bool
 /// `hashed_through` returns `ENXIO` for an entry whose `lstat` named a FIFO, a socket or a device, ahead
 /// of any open. It opens a regular file through `open` with `O_NONBLOCK`. Where that open fails with
 /// `EWOULDBLOCK`, as under another process's write lease, and the entry's `lstat` still names a regular
-/// file, `hashed_through` calls `open(0)`, which waits until the holder releases the lease or the kernel
-/// breaks it; where `lstat` names another kind, the entry gives `ENXIO` unopened. A FIFO renamed over
-/// the entry between that `lstat` and `open(0)` makes the open wait for a writer. `fstat` of the opened
+/// file, `hashed_through` calls `open(0)`, which waits until the holder releases or downgrades the
+/// lease or the kernel breaks it; with `fs.lease-break-time` at 0 or below the kernel sets no deadline,
+/// and the wait lasts until the holder acts. Where `lstat` names another kind, the entry gives `ENXIO`
+/// unopened. A FIFO renamed over the entry between that `lstat` and `open(0)` makes the open wait for a
+/// writer. `fstat` of the opened
 /// descriptor decides: another kind of file gives `ENXIO`; for a regular file, the result is whether
 /// any execute bit is set and the hex SHA-256 digest of the bytes read from that descriptor. `close`
 /// then closes the descriptor, and its error takes the place of the result.
@@ -256,9 +258,11 @@ fn below<'a>(path: &'a Path, root: &Path) -> &'a Path {
 ///
 /// Each file's first open passes `O_NONBLOCK`. On Linux, an open that conflicts with another process's
 /// write lease makes the kernel notify the lease holder; where that open fails with `EWOULDBLOCK`,
-/// `install_digest` retries the open once, and the retried open waits until the holder releases the
-/// lease or the kernel breaks it, which `fs.lease-break-time` bounds where it is positive (45 seconds
-/// by default). The call returns once every hashing thread has returned.
+/// `install_digest` opens it once more where `lstat` still names a regular file, and that open waits
+/// until the holder releases or downgrades the lease or the kernel breaks it, which
+/// `fs.lease-break-time` bounds where it is positive (45 seconds by default); at 0 or below the kernel
+/// sets no deadline, and the wait lasts until the holder acts. The call returns once every hashing
+/// thread has returned.
 ///
 /// # Errors
 ///

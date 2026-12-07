@@ -984,9 +984,11 @@ fn the_lowest_failing_index_is_returned_whichever_failure_ends_first() {
         }
         Err(io::Error::from_raw_os_error(libc::EACCES))
     });
-    if started.load(Ordering::SeqCst) == 2 {
-        assert_eq!(later.load(Ordering::SeqCst), 1, "both files hash");
-    }
+    assert_eq!(
+        later.load(Ordering::SeqCst),
+        usize::from(started.load(Ordering::SeqCst) == 2),
+        "f1 hashes exactly where a second call starts"
+    );
     match found {
         Err(DigestError::Entry(error)) => assert_eq!(
             (error.path(), error.error().raw_os_error()),
@@ -1218,6 +1220,18 @@ fn a_tree_with_a_malformed_later_entry_is_refused_before_any_entry_is_made() {
         tree_entries(&over).is_err(),
         "a tree past {TREE_BYTES} bytes"
     );
+    let exact = parsed_json(&format!(
+        "[{valid}, [\"tree/a\", \"file\", 420, {wide}], [\"tree/b\", \"file\", 420, {wide}]]"
+    ));
+    let taken = tree_entries(&exact).expect("a tree of exactly the bound is taken");
+    let held: usize = taken
+        .iter()
+        .map(|entry| match &entry.kind {
+            Kind::File(_, bytes) => bytes.len(),
+            _ => 0,
+        })
+        .sum();
+    assert_eq!(held, TREE_BYTES);
     let pairs = [
         r#"["tree/a", "file", 420, "x"], ["tree/a", "socket", null, null]"#,
         r#"["tree/s", "file", 420, "x"], ["tree/sock", "socket", null, null]"#,
