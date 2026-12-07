@@ -9,12 +9,13 @@ use super::super::coverage::tests::{
 use super::super::{CaseFields, DISPATCH};
 use super::*;
 use crate::json::Value;
-use crate::measure::sha256::hex;
+use crate::python::hexdigest as hex;
 
 static RECORDED: LazyLock<Recorded> = LazyLock::new(|| {
     recorded(
         include_str!("preserve_recorded.json"),
         include_bytes!("../../../../quint/preserve_check.py"),
+        &["preserve.qnt"],
     )
 });
 
@@ -41,7 +42,7 @@ fn every_case_gives_the_recorded_fields_argv_and_instance_and_its_model_copy_whi
 fn a_command_without_its_invariant_refuses_where_the_script_leaves_a_hole() {
     assert_eq!(
         recorded_commands_give_the_scripts_argv_or_refuse(&RECORDED),
-        7
+        9
     );
 }
 
