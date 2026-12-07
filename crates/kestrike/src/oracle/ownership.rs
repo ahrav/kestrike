@@ -119,6 +119,7 @@
 
 use super::ids::{CutId, OpId, Tenure};
 use super::obligation::Obligation;
+use super::outcome::LoadCause;
 use super::row::Field;
 use super::verdict::{Inconclusive, Verdict, Violation};
 
@@ -156,11 +157,19 @@ pub(crate) enum Step {
         tenure: Tenure,
         cut: Option<CutId>,
     },
+    /// `tenure`'s write cleared the checkpoint of `cut` from the shard record.
+    Dropped {
+        tenure: Tenure,
+        cut: CutId,
+        cause: LoadCause,
+    },
 }
 
 struct Fence {
     tenure: Tenure,
     durable: Option<CutId>,
+    expected: Option<CutId>,
+    recovered: bool,
     /// The latest `Commands` count of this tenure, zero before its first `Commands` step.
     accepted: u64,
     /// The accepted count when the first later tenure fenced.
@@ -181,6 +190,10 @@ pub(crate) fn judge(steps: &[Step]) -> Result<(), Verdict> {
         }));
     }
     let mut fences: Vec<Fence> = Vec::new();
+    // When `kept` holds a cut, a `Fenced` step with `durable: None` uses that cut as the expected
+    // `Recovered.cut` for its tenure.
+    let mut kept: Option<CutId> = None;
+    let mut retired: Vec<CutId> = Vec::new();
     let mut first = None;
     for (at, step) in steps.iter().enumerate() {
         let op = OpId(u32::try_from(at).unwrap_or(u32::MAX));
@@ -206,10 +219,15 @@ pub(crate) fn judge(steps: &[Step]) -> Result<(), Verdict> {
                 fences.push(Fence {
                     tenure: *tenure,
                     durable: *durable,
+                    expected: durable.or(kept),
+                    recovered: false,
                     accepted: 0,
                     floor: None,
                     withdrawn: None,
                 });
+                if durable.is_some_and(|cut| !retired.contains(&cut)) {
+                    kept = None;
+                }
             }
             Step::Commands {
                 tenure,
@@ -235,9 +253,25 @@ pub(crate) fn judge(steps: &[Step]) -> Result<(), Verdict> {
             }
             Step::Recovered { tenure, cut } => {
                 let fence = fenced(&mut fences, *tenure).ok_or(malformed)?;
-                if *cut != fence.durable {
+                let recovered = match cut {
+                    Some(cut) => fence.durable == Some(*cut) && !retired.contains(cut),
+                    None => fence.expected.is_none(),
+                };
+                fence.recovered |= recovered && cut.is_some();
+                if !recovered {
                     first.get_or_insert(violation(O3));
                 }
+            }
+            Step::Dropped { tenure, cut, cause } => {
+                let latest = fences.last_mut().ok_or(malformed)?;
+                let observed = latest.tenure == *tenure && latest.durable == Some(*cut);
+                if observed && latest.recovered && !retired.contains(cut) && cause.counts() {
+                    kept = None;
+                    retired.push(*cut);
+                } else {
+                    kept = kept.or(latest.expected);
+                }
+                fenced(&mut fences, *tenure).ok_or(malformed)?;
             }
         }
     }

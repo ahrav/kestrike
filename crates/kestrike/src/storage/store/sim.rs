@@ -69,7 +69,13 @@ pub(crate) struct SimStore {
     arms: VecDeque<Arm>,
     held: VecDeque<(Key, Write)>,
     parked: VecDeque<(Key, Write)>,
+    /// `held_serials[i]` is the serial of `held[i]`, and `parked_serials[i]` of `parked[i]`.
+    held_serials: VecDeque<u64>,
+    parked_serials: VecDeque<u64>,
+    received: u64,
     history: BTreeMap<Key, Vec<Item>>,
+    /// `writers[key][i]` is the serial of the write that committed `history[key][i]`.
+    writers: BTreeMap<Key, Vec<u64>>,
     /// The outcome of every held write a later request applied, in order.
     pub(crate) drained: Vec<Outcome>,
     pub(crate) replied: BTreeMap<Key, usize>,
@@ -93,7 +99,11 @@ impl SimStore {
             arms: VecDeque::new(),
             held: VecDeque::new(),
             parked: VecDeque::new(),
+            held_serials: VecDeque::new(),
+            parked_serials: VecDeque::new(),
+            received: 0,
             history: BTreeMap::new(),
+            writers: BTreeMap::new(),
             drained: Vec::new(),
             replied: BTreeMap::new(),
             acknowledged: BTreeMap::new(),
@@ -132,10 +142,25 @@ impl SimStore {
     /// Applies every parked write in its order and returns each outcome.
     pub(crate) fn release(&mut self) -> Vec<Outcome> {
         let parked: Vec<_> = self.parked.drain(..).collect();
-        parked
-            .iter()
-            .map(|(key, write)| self.apply(key, write, false))
+        let serials: Vec<_> = self.parked_serials.drain(..).collect();
+        (parked.iter().zip(serials))
+            .map(|((key, write), serial)| self.apply(key, write, serial, false))
             .collect()
+    }
+
+    /// `delay_parked` appends parked writes to `held` in queue order.
+    pub(crate) fn delay_parked(&mut self) {
+        self.held.extend(self.parked.drain(..));
+        self.held_serials.extend(self.parked_serials.drain(..));
+    }
+
+    pub(crate) fn received(&self) -> u64 {
+        self.received
+    }
+
+    /// `writer` returns the serial of the write that committed `key`'s version at commit position `at`, from zero.
+    pub(crate) fn writer(&self, key: &Key, at: usize) -> Option<u64> {
+        self.writers.get(key)?.get(at).copied()
     }
 
     /// The parked writes, in the order [`SimStore::release`] applies them.
@@ -170,7 +195,11 @@ impl SimStore {
         let arm = self.arms.pop_front().unwrap_or(Arm::Pass);
         if !matches!(arm, Arm::Delay | Arm::Reorder | Arm::Hold) {
             while let Some((key, write)) = self.held.pop_front() {
-                let outcome = self.apply(&key, &write, false);
+                let serial = self
+                    .held_serials
+                    .pop_front()
+                    .expect("a held write's serial");
+                let outcome = self.apply(&key, &write, serial, false);
                 self.drained.push(outcome);
             }
         }
@@ -178,7 +207,7 @@ impl SimStore {
     }
 
     /// Applies `write` when its condition holds, or regardless when `force`; returns the committed version.
-    fn apply(&mut self, key: &Key, write: &Write, force: bool) -> Outcome {
+    fn apply(&mut self, key: &Key, write: &Write, serial: u64, force: bool) -> Outcome {
         let current = self.current(key).cloned();
         let next = current
             .as_ref()
@@ -219,6 +248,7 @@ impl SimStore {
             version: next,
             value,
         });
+        self.writers.entry(*key).or_default().push(serial);
         Outcome::Committed(next)
     }
 }
@@ -244,6 +274,7 @@ impl Store for SimStore {
 
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
         *self.requests.entry(*key).or_default() += 1;
+        self.received += 1;
         let before = self.commit_count(key);
         let outcome = self.reply(key, write);
         if let Outcome::Committed(version) = outcome {
@@ -265,26 +296,31 @@ impl Store for SimStore {
 
 impl SimStore {
     fn reply(&mut self, key: &Key, write: &Write) -> Outcome {
+        let serial = self.received;
         match self.arm() {
             Arm::Delay => {
                 self.held.push_back((*key, write.clone()));
+                self.held_serials.push_back(serial);
                 Outcome::Unknown
             }
             Arm::Reorder => {
                 self.held.push_front((*key, write.clone()));
+                self.held_serials.push_front(serial);
                 Outcome::Unknown
             }
             Arm::Hold => {
                 self.parked.push_back((*key, write.clone()));
+                self.parked_serials.push_back(serial);
                 Outcome::Unknown
             }
             Arm::Duplicate => {
                 self.held.push_back((*key, write.clone()));
-                self.apply(key, write, false)
+                self.held_serials.push_back(serial);
+                self.apply(key, write, serial, false)
             }
             Arm::Timeout { commit } | Arm::Failure { commit } => {
                 if commit {
-                    self.apply(key, write, false);
+                    self.apply(key, write, serial, false);
                 }
                 Outcome::Unknown
             }
@@ -295,8 +331,8 @@ impl SimStore {
                     .map_or(Some(Version::FIRST), |item| item.version.next());
                 next.map_or(Outcome::Unknown, Outcome::Committed)
             }
-            Arm::DoubleWin => self.apply(key, write, true),
-            Arm::Pass => self.apply(key, write, false),
+            Arm::DoubleWin => self.apply(key, write, serial, true),
+            Arm::Pass => self.apply(key, write, serial, false),
             arm @ (Arm::StaleRead | Arm::StaleCurrentRead) => {
                 panic!("{arm:?} scheduled on a write of {key:?}")
             }
