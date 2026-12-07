@@ -1,8 +1,8 @@
 //! [`parent_gates`] decides whether a Rust file is test-only: every `mod` line that declares it
-//! carries a `test` gate, on the line or on a module above it. The walk takes each declaring
-//! line's gate independently from that row's build: a chain of lines whose rows the lister leaves
-//! ungated answers ungated where it reaches a crate root, whatever `cfg` conditions the lines of
-//! the chain carry.
+//! carries a `test` gate, on the line or on a module above it. The walk reads each declaring
+//! line's gate from the build field of that line's own row: a chain of lines whose rows the lister
+//! leaves ungated answers ungated where it reaches a crate root, whatever `cfg` conditions the
+//! lines of the chain carry.
 //!
 //! The walk reads the tracked files above the target (`mod.rs`, `lib.rs`, `main.rs` and the file
 //! named for the directory) and the tracked Rust files beside it, and recurses into each file whose

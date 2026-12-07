@@ -36,10 +36,38 @@ static RECORDED: LazyLock<Object> = LazyLock::new(|| {
     match json::parse_unique(include_str!("recorded_gates.json"))
         .expect("the recorded document is JSON")
     {
-        Value::Object(document) => document,
+        Value::Object(document) => {
+            named_once(&document);
+            document
+        }
         other => panic!("the recorded document is an object, not {other:?}"),
     }
 });
+
+/// `named_once` panics if two rows of `manifest_roots` or two cases of `parent_gates` in
+/// `document` have the same name, or if one of them has no text as its name.
+fn named_once(document: &Object) {
+    for member in ["manifest_roots", "parent_gates"] {
+        let Some(Value::Array(rows)) = document.get(member) else {
+            panic!("the recorded {member} are an array");
+        };
+        let mut names = std::collections::BTreeSet::new();
+        for row in rows {
+            let name = match row {
+                Value::Array(row) => row.first(),
+                Value::Object(case) => case.get("name"),
+                _ => None,
+            };
+            let Some(Value::String(name)) = name else {
+                panic!("a row of the recorded {member} is named, not {row:?}");
+            };
+            assert!(
+                names.insert(name),
+                "the recorded {member} hold two rows named {name:?}"
+            );
+        }
+    }
+}
 
 pub(crate) fn recorded(name: &str) -> &'static Value {
     RECORDED
@@ -48,7 +76,8 @@ pub(crate) fn recorded(name: &str) -> &'static Value {
 }
 
 /// `manifest` returns the text and roots from the first `manifest_roots` row whose name matches
-/// `name`.
+/// `name`. The roots are the four recorded members, or the one member `raises` with the class of
+/// the exception recorded for that text.
 ///
 /// # Panics
 ///
@@ -101,7 +130,7 @@ pub(crate) fn replay(directory: &Path) -> PathBuf {
 /// # Panics
 ///
 /// `replayed` panics before creating directories if a key in either member is not exactly 64
-/// lowercase hexadecimal digits or a reply is not a string.
+/// lowercase hexadecimal digits, a reply is not a string or one digest is a key in both members.
 fn replayed(directory: &Path, document: &Object) -> PathBuf {
     for program in ["sha256sum", "cat"] {
         assert!(
@@ -110,6 +139,7 @@ fn replayed(directory: &Path, document: &Object) -> PathBuf {
         );
     }
     let mut replies = Vec::new();
+    let mut digests = std::collections::BTreeSet::new();
     for (member, suffix) in [("rows", ""), ("refused", ".refused")] {
         let Some(Value::Object(recorded)) = document.get(member) else {
             panic!("the recorded {member} are an object");
@@ -118,6 +148,10 @@ fn replayed(directory: &Path, document: &Object) -> PathBuf {
             assert!(
                 DIGEST.fullmatch(digest),
                 "the recorded {member} are keyed by SHA-256 digests, not {digest:?}"
+            );
+            assert!(
+                digests.insert(digest),
+                "the recorded rows and the recorded refused both hold {digest:?}"
             );
             let Value::String(reply) = reply else {
                 panic!("a recorded reply is a text");

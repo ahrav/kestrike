@@ -3,7 +3,7 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use super::{recorded, replay, replayed};
+use super::{named_once, recorded, replay, replayed};
 use crate::json::{self, Object, Value};
 use crate::measurement_frame::lister::rust_declarations;
 use crate::measurement_frame::tracked_tree::{sources, starts};
@@ -135,14 +135,15 @@ fn a_reply_keyed_by_another_text_than_a_digest_is_written_nowhere() {
         directory
     };
     let (upper, letters) = (digest.to_uppercase(), "g".repeat(64));
+    let outside = scratch.0.join("escaped");
     let keys = [
         "../escaped",
-        "/escaped",
+        outside.to_str().expect("the scratch path is UTF-8"),
         &digest[1..],
         upper.as_str(),
         letters.as_str(),
     ];
-    let mut malformed = Vec::new();
+    let mut malformed = vec![document(&[&digest], &[&digest])];
     for key in keys {
         malformed.push(document(&[key], &[]));
         malformed.push(document(&[], &[key]));
@@ -170,5 +171,36 @@ fn a_reply_keyed_by_another_text_than_a_digest_is_written_nowhere() {
         replayed(&directory, &document(rows, refused));
         let reply = fs::read(directory.join("rust").join(name));
         assert_eq!(reply.expect("the reply stands"), b"reply\n");
+    }
+}
+
+#[test]
+fn a_recorded_document_with_two_rows_of_one_name_is_refused() {
+    let document = |manifests: &[&str], cases: &[&str]| {
+        let manifests = manifests.iter().map(|name| {
+            Value::Array(vec![
+                Value::String(Text::from(*name)),
+                Value::String(Text::new()),
+                Value::Object(Object::new()),
+            ])
+        });
+        let cases = cases.iter().map(|name| {
+            let mut case = Object::new();
+            case.insert("name", Value::String(Text::from(*name)));
+            Value::Object(case)
+        });
+        let mut document = Object::new();
+        document.insert("manifest_roots", Value::Array(manifests.collect()));
+        document.insert("parent_gates", Value::Array(cases.collect()));
+        document
+    };
+    named_once(&document(&["one", "two"], &["one", "two"]));
+    for (manifests, cases) in [
+        (&["one", "two", "one"][..], &["one"][..]),
+        (&["one"][..], &["two", "two"][..]),
+    ] {
+        let repeated = document(manifests, cases);
+        let caught = std::panic::catch_unwind(|| named_once(&repeated));
+        assert!(caught.is_err(), "{repeated:?}");
     }
 }

@@ -94,12 +94,53 @@ impl Built {
     }
 }
 
+/// `confined` panics unless `path`, behind an optional `<above>/`, is relative and each of its
+/// components is non-empty and other than `.` and `..`. The panic names the case and `member`.
+fn confined(name: &Text, member: &str, path: &[u8]) {
+    let rest = path.strip_prefix(b"<above>/").unwrap_or(path);
+    let inside = rest
+        .split(|byte| *byte == b'/')
+        .all(|part| !part.is_empty() && part != b"." && part != b"..");
+    assert!(
+        inside,
+        "{name}: {member} holds {:?}, which leaves the scratch tree",
+        String::from_utf8_lossy(path)
+    );
+}
+
 fn built(name: &str, files: &[(Vec<u8>, Vec<u8>)]) -> Built {
-    let case = spec(name);
-    let scratch = Scratch::new("gates");
+    built_from(spec(name), files)
+}
+
+/// `built_from` makes the scratch tree of the recorded case `case` with `files` as its files. It
+/// checks the case's `tree`, each path of `files` and each path of the case's `links`, `dirs`,
+/// `gone` and `modes` with [`confined`] before it makes the scratch directory.
+fn built_from(case: &Object, files: &[(Vec<u8>, Vec<u8>)]) -> Built {
+    let Some(Value::String(name)) = case.get("name") else {
+        panic!("a recorded case is named");
+    };
     let Some(Value::String(tree)) = case.get("tree") else {
         panic!("tree is a text");
     };
+    let Some(Value::Object(links)) = case.get("links") else {
+        panic!("links is an object");
+    };
+    confined(name, "tree", &bytes(tree));
+    for (path, _) in files {
+        confined(name, "files", path);
+    }
+    for (link, _) in links.iter() {
+        confined(name, "links", &bytes(link));
+    }
+    for member in ["dirs", "gone"] {
+        for path in paths(case, member) {
+            confined(name, member, &path);
+        }
+    }
+    for (path, _) in modes(case) {
+        confined(name, "modes", &path);
+    }
+    let scratch = Scratch::new("gates");
     let root = scratch.0.join(os(&bytes(tree)));
     fs::create_dir(&root).expect("the tree is made");
     let tools = replay(&scratch.0);
@@ -115,9 +156,6 @@ fn built(name: &str, files: &[(Vec<u8>, Vec<u8>)]) -> Built {
     for (path, data) in files {
         fs::write(place(path), data).expect("the file is written");
     }
-    let Some(Value::Object(links)) = case.get("links") else {
-        panic!("links is an object");
-    };
     for (link, target) in links.iter() {
         let Value::String(target) = target else {
             panic!("a link's target is a text");
@@ -2649,4 +2687,67 @@ fn a_walk_of_more_than_512_entries_on_a_trail_of_two_files_answers() {
     let probe = (Text::from("<root>/d/probe.rs"), Text::from("source"));
     assert_eq!(reads.iter().filter(|read| **read == probe).count(), 513);
     assert_eq!(reads.len(), 515);
+}
+
+#[test]
+fn a_recorded_path_that_leaves_the_scratch_tree_is_refused_ahead_of_any_change() {
+    let sentinel = Scratch::new("gates-sentinel");
+    let kept = sentinel.0.join("kept");
+    fs::write(&kept, b"kept\n").expect("the sentinel is written");
+    let mode = |path: &Path| {
+        let status = fs::symlink_metadata(path).expect("the sentinel stands");
+        status.permissions().mode()
+    };
+    let before = mode(&kept);
+    let absolute = Text::from_os(kept.as_os_str());
+    let plain = spec("plain_line");
+    let files = recorded_files("plain_line");
+    let text = |path: &Text| Value::String(path.clone());
+    let mut refusals = 0;
+    for path in [
+        absolute,
+        Text::from("../escaped"),
+        Text::from("src/../../escaped"),
+        Text::from("<above>/../escaped"),
+        Text::from("src//a.rs"),
+        Text::from("./a.rs"),
+        Text::new(),
+    ] {
+        let mut held = Object::new();
+        held.insert(path.clone(), Value::Integer(0_u64.into()));
+        let mut linked = Object::new();
+        linked.insert(path.clone(), Value::String(Text::from("target")));
+        let mut planted = files.clone();
+        planted.push((bytes(&path), b"planted\n".to_vec()));
+        let members = [
+            ("tree", text(&path), None),
+            ("files", Value::Null, Some(&planted)),
+            ("links", Value::Object(linked), None),
+            ("dirs", Value::Array(vec![text(&path)]), None),
+            ("gone", Value::Array(vec![text(&path)]), None),
+            ("modes", Value::Object(held), None),
+        ];
+        for (member, value, given) in members {
+            let mut case = plain.clone();
+            if given.is_none() {
+                case.insert(member, value);
+            }
+            let given = given.unwrap_or(&files);
+            let caught = std::panic::catch_unwind(|| built_from(&case, given).root);
+            let payload = caught.expect_err("a path that leaves the tree panics");
+            let message = payload.downcast_ref::<String>().expect("a message");
+            let prefix = format!("plain_line: {member} holds ");
+            assert!(message.starts_with(&prefix), "{message}");
+            refusals += 1;
+            assert_eq!(fs::read(&kept).expect("the sentinel stands"), b"kept\n");
+            assert_eq!(mode(&kept), before, "{member}");
+            let names: Vec<_> = fs::read_dir(&sentinel.0)
+                .expect("the sentinel's directory is listed")
+                .map(|entry| entry.expect("an entry").file_name())
+                .collect();
+            assert_eq!(names, ["kept"], "{member}");
+        }
+    }
+    assert_eq!(refusals, 42);
+    assert!(built_from(plain, &files).root.is_dir());
 }
