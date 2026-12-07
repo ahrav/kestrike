@@ -149,6 +149,7 @@ fn a_lane_command_sets_the_scratch_paths_and_the_marker_and_removes_the_fixed_na
         "SHELLOPTS",
         "BASHOPTS",
         "BASH_XTRACEFD",
+        "POSIXLY_CORRECT",
         "PYTHONPYCACHEPREFIX",
         "COPY_PID",
     ] {
@@ -207,9 +208,15 @@ fn a_lane_refuses_a_command_of_no_lane_and_of_another_lane() {
         command.arg(&ran);
         command
     };
-    for name in ["bare", "another lane's"] {
+    let elsewhere = other.path("evidence");
+    for name in ["bare", "another lane's", "redirected"] {
         let command = || match name {
             "bare" => touch(Command::new("/usr/bin/touch")),
+            "redirected" => {
+                let mut command = touch(lane.command("/usr/bin/touch"));
+                command.env("EVIDENCE", &elsewhere);
+                command
+            }
             _ => touch(other.command("/usr/bin/touch")),
         };
         let run = catch_unwind(AssertUnwindSafe(|| lane.run(command())));

@@ -9,14 +9,15 @@
 //!
 //! The lane's environment is the test process's own, with `PATH` led by `bin/`, the twelve pins,
 //! a `RUNNER_TRACKING_ID` drawn for each [`Lane`] and `PYTHONDONTWRITEBYTECODE` set to `1`.
-//! `EVIDENCE`, `GITHUB_STEP_SUMMARY` and `STUB_PIDS` name files inside the scratch directory and
-//! `TMPDIR` its directory `tmp`, so a lane's evidence, its summary, the stand-ins' process ids and
-//! the files Bash makes for its here-documents land there, and
-//! `PYTHONDONTWRITEBYTECODE` suppresses `.pyc` writes during imports by the lane's `python3`.
-//! [`Lane::command`] takes out `WEAKEN_BUILD_RECORD`, `PYTHONPYCACHEPREFIX`, `COPY_PID`, the Bash
-//! controls `BASH_ENV`, `SHELLOPTS`, `BASHOPTS` and `BASH_XTRACEFD`, and each inherited name
-//! matching [`removed`], so the lane's Bash starts with its default options and the functions its
-//! script defines, and a stand-in reads the `STUB_` values of [`Lane::new`] and of the case alone.
+//! `EVIDENCE`, `GITHUB_STEP_SUMMARY` and `STUB_PIDS` name the evidence directory, the summary file
+//! and the pids file inside the scratch directory and `TMPDIR` its directory `tmp`, so a lane's
+//! evidence, its summary, the stand-ins' process ids and the files Bash makes for its
+//! here-documents land there, and `PYTHONDONTWRITEBYTECODE` suppresses `.pyc` writes during
+//! imports by the lane's `python3`. [`Lane::command`] takes out `WEAKEN_BUILD_RECORD`,
+//! `PYTHONPYCACHEPREFIX`, `COPY_PID`, the Bash controls `BASH_ENV`, `SHELLOPTS`, `BASHOPTS`,
+//! `BASH_XTRACEFD` and `POSIXLY_CORRECT`, and each inherited name matching [`removed`], so the
+//! lane's Bash starts with its default options and the functions its script defines, and a
+//! stand-in reads the `STUB_` values of [`Lane::new`] and of the case alone.
 //! Clearing `COPY_PID` restricts the lane's stop handler to a copier the lane itself starts.
 
 #![cfg(target_os = "linux")]
@@ -211,6 +212,7 @@ impl Lane {
             .env_remove("SHELLOPTS")
             .env_remove("BASHOPTS")
             .env_remove("BASH_XTRACEFD")
+            .env_remove("POSIXLY_CORRECT")
             .env_remove("PYTHONPYCACHEPREFIX")
             .env_remove("COPY_PID");
         command
