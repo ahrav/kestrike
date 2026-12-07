@@ -8,12 +8,20 @@ use crate::text::{Text, strip_str};
 use regex::Regex;
 use std::sync::LazyLock;
 
-/// A valid literal outside the signed 128-bit range refuses the site. Malformed literals name no immediate.
+/// A decimal literal of more than 4,300 digits names no immediate. Other bases have no digit-count limit.
+/// A syntactically valid literal within its digit limit must fit a signed 128-bit integer.
 pub fn immediate(operand: &Text) -> Result<Option<i128>, End> {
     let Some(text) = operand.to_str() else {
         return Ok(None);
     };
-    let body = ascii_digits(strip_str(text).trim_start_matches('#'));
+    let body = strip_str(text).trim_start_matches('#');
+    let normalized;
+    let body = if body.is_ascii() {
+        body
+    } else {
+        normalized = ascii_digits(body);
+        &normalized
+    };
     let body = body.trim_matches(|c| int_space(u32::from(c)));
     let negative = body.starts_with('-');
     let unsigned = body.strip_prefix(['+', '-']).unwrap_or(body);
@@ -58,19 +66,29 @@ pub fn immediate(operand: &Text) -> Result<Option<i128>, End> {
 
 static UNASSIGNED: LazyLock<Regex> = LazyLock::new(|| compiled(r"[\p{Cn}\P{age:13.0}]"));
 
-/// A syntax refusal quotes the original operand, including surrounding whitespace.
-pub fn signed(text: &Text, negative: bool) -> Result<i128, End> {
-    let value = immediate(text)?.ok_or_else(|| {
-        let quoted = text.repr();
-        let quoted = UNASSIGNED.replace_all(&quoted, |c: &regex::Captures<'_>| {
+fn quoted_operand(text: &Text) -> String {
+    UNASSIGNED
+        .replace_all(&text.repr(), |c: &regex::Captures<'_>| {
             let code = u32::from(c[0].chars().next().expect("one unassigned scalar"));
             if code <= 0xffff {
                 format!("\\u{code:04x}")
             } else {
                 format!("\\U{code:08x}")
             }
-        });
-        End::Refused(format!("an operand {quoted} that names no immediate"))
+        })
+        .into_owned()
+}
+
+/// A syntax refusal quotes the original operand, including surrounding whitespace.
+pub fn signed(text: &Text, negative: bool) -> Result<i128, End> {
+    let value = immediate(text)?.ok_or_else(|| {
+        End::Refused(
+            format!(
+                "an operand {} that names no immediate",
+                quoted_operand(text)
+            )
+            .into(),
+        )
     })?;
     if negative {
         value.checked_neg().ok_or_else(End::range)

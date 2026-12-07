@@ -17,8 +17,8 @@ mod readers_tests;
 mod recorded_support;
 
 pub use abi::*;
-pub use dependency::{Dependency, FULL, INPUTS, NONE, TAG_LEN, describe, masked, union};
+pub use dependency::{Dependency, FULL, INPUTS, Mask, NONE, TAG_LEN, describe, masked, union};
 pub use end::{Class, End};
 pub use immediate::{immediate, signed};
 pub use operands::{Location, locate, memory, split_operands};
-pub use register::{A64_LANE, element, lane, register};
+pub use register::{element, lane, register};

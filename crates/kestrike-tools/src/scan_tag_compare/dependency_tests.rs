@@ -5,7 +5,7 @@ use super::*;
 use crate::json::Value;
 
 fn pairs(v: &Value) -> Vec<(usize, usize)> {
-    array(v)
+    let pairs: Vec<_> = array(v)
         .iter()
         .map(|p| {
             let a = array(p);
@@ -14,7 +14,9 @@ fn pairs(v: &Value) -> Vec<(usize, usize)> {
                 num(&a[1]).try_into().unwrap(),
             )
         })
-        .collect()
+        .collect();
+    assert!(pairs.windows(2).all(|p| p[0] < p[1]));
+    pairs
 }
 fn dep(v: &Value) -> Dependency {
     union(
@@ -30,7 +32,13 @@ fn deps(v: &Value) -> Vec<Dependency> {
 
 #[test]
 fn union_keeps_each_contributing_byte() {
-    for r in rows("union") {
+    assert_eq!(Dependency::byte(1, TAG_LEN), None);
+    assert_eq!(Dependency::byte(INPUTS.len(), 15), None);
+    assert_eq!(
+        Dependency::byte(1, 15).unwrap().pairs().collect::<Vec<_>>(),
+        [(1, 15)]
+    );
+    for r in rows("union", 5) {
         let a = array(r);
         assert_eq!(
             union(&deps(&a[0])).pairs().collect::<Vec<_>>(),
@@ -41,9 +49,17 @@ fn union_keeps_each_contributing_byte() {
 
 #[test]
 fn fixed_mask_bytes_end_the_dependency() {
-    for r in rows("masked") {
+    for r in rows("masked", 20) {
         let a = array(r);
-        let result = masked(&deps(&a[0]), num(&a[1]), num(&a[2]).try_into().unwrap());
+        let Value::Integer(n) = &a[1] else {
+            panic!("mask must be an integer")
+        };
+        let n = n.to_string();
+        let mask = n
+            .parse()
+            .map(Mask::Immediate)
+            .unwrap_or_else(|_| Mask::Pattern(n.parse().unwrap()));
+        let result = masked(&deps(&a[0]), mask, num(&a[2]).try_into().unwrap());
         assert_eq!(
             result
                 .iter()
@@ -57,7 +73,7 @@ fn fixed_mask_bytes_end_the_dependency() {
 
 #[test]
 fn descriptions_group_consecutive_bytes_per_input() {
-    for r in rows("describe") {
+    for r in rows("describe", 7) {
         let a = array(r);
         assert_eq!(describe(dep(&a[0])), string(&a[1]));
     }
@@ -105,7 +121,10 @@ fn machines_register_tables_and_input_bytes() {
         assert_eq!(num(field(widths, key)), n);
     }
     let lane = string(field(t, "A64_LANE")).replace(r"\d", &crate::python::DIGIT);
-    assert_eq!(A64_LANE.as_str(), format!(r"\A(?:{lane})\z"));
+    assert_eq!(
+        super::register::A64_LANE.as_str(),
+        format!(r"\A(?:{lane})\z")
+    );
     let aliases = object(field(t, "X86_ALIASES"));
     assert_eq!(X86_ALIASES.len(), aliases.len());
     for (key, v) in aliases.iter() {

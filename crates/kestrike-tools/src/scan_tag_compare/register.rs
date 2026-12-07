@@ -5,13 +5,22 @@ use crate::classes::compiled;
 use crate::python::{DIGIT, decimal};
 use crate::text::{Text, strip_str};
 use regex::Regex;
+use std::borrow::Cow;
 use std::sync::LazyLock;
+
+fn lower(s: &str) -> Cow<'_, str> {
+    if s.bytes().any(|b| b.is_ascii_uppercase()) {
+        Cow::Owned(s.to_ascii_lowercase())
+    } else {
+        Cow::Borrowed(s)
+    }
+}
 
 fn pattern(form: &str) -> Regex {
     compiled(&format!(r"\A(?:{})\z", form.replace(r"\d", &DIGIT)))
 }
 
-pub static A64_LANE: LazyLock<Regex> = LazyLock::new(|| pattern(r"v\d+\.([bhsd])\[(\d+)\]"));
+pub(super) static A64_LANE: LazyLock<Regex> = LazyLock::new(|| pattern(r"v\d+\.([bhsd])\[(\d+)\]"));
 static ELEMENT: LazyLock<Regex> = LazyLock::new(|| pattern(r"v\d+\.\d*([bhsd])|([bhsd])\d+"));
 static REGISTER: LazyLock<Regex> = LazyLock::new(|| pattern(r"([xwqdshbv])(\d+)"));
 static SHAPE: LazyLock<Regex> = LazyLock::new(|| pattern(r"(\d+)([bhsd])"));
@@ -39,29 +48,30 @@ fn byte_count(digits: &str, size: i128) -> Result<i128, End> {
 
 /// The default element occupies one byte, including for an unrecognized operand.
 pub fn element(operand: &Text) -> i128 {
-    operand
-        .to_str()
-        .and_then(|s| {
-            ELEMENT
-                .captures(&strip_str(s).to_ascii_lowercase())
-                .map(|c| {
-                    width(
-                        c.get(1)
-                            .or(c.get(2))
-                            .expect("one element alternative matched")
-                            .as_str(),
-                    )
-                })
-        })
-        .unwrap_or(1)
+    let Some(text) = operand.to_str() else {
+        return 1;
+    };
+    let text = lower(strip_str(text));
+    let Some(c) = ELEMENT.captures(&text) else {
+        return 1;
+    };
+    width(
+        c.get(1)
+            .or(c.get(2))
+            .expect("one element alternative matched")
+            .as_str(),
+    )
 }
 
-/// Lane offsets are byte offsets from the start of the register.
+/// A matching lane gives (first byte, byte count), even beyond byte 15. More than 4,300 index digits raises `ValueError`; a byte offset outside `i128` refuses the operand.
 pub fn lane(operand: &Text) -> Result<Option<(i128, i128)>, End> {
     let Some(text) = operand.to_str() else {
         return Ok(None);
     };
-    let text = strip_str(text).to_ascii_lowercase();
+    if !text.contains('[') {
+        return Ok(None);
+    }
+    let text = lower(strip_str(text));
     let Some(c) = A64_LANE.captures(&text) else {
         return Ok(None);
     };
@@ -69,20 +79,21 @@ pub fn lane(operand: &Text) -> Result<Option<(i128, i128)>, End> {
     Ok(Some((byte_count(&c[2], size)?, size)))
 }
 
-/// The arrangement after the first dot sets the width only for a vector register with a count and an element kind.
+/// A match gives (canonical name, width in bytes). Both zero registers have the name `zero`.
+/// A vector arrangement may specify zero bytes or more than sixteen. Its count has the same digit and arithmetic limits as a lane index.
+/// `x86-64` selects the alias table. `aarch64` and every other architecture text select the AArch64 forms.
 pub fn register(arch: &str, operand: &Text) -> Result<Option<(String, i128)>, End> {
-    let operand = operand.strip();
     if arch == "x86-64" {
         return Ok(operand
             .to_str()
-            .and_then(|s| X86_ALIASES.get(&s.to_ascii_lowercase()))
+            .and_then(|s| X86_ALIASES.get(lower(strip_str(s)).as_ref()))
             .cloned());
     }
-    let (name, arrangement) = operand.partition(b'.');
+    let (name, arrangement) = operand.strip().partition(b'.');
     let Some(name) = name.to_str() else {
         return Ok(None);
     };
-    let name = name.to_ascii_lowercase();
+    let name = lower(name);
     let special = match &*name {
         "sp" | "wsp" => Some(("sp", 8)),
         "xzr" => Some(("zero", 8)),
@@ -102,7 +113,7 @@ pub fn register(arch: &str, operand: &Text) -> Result<Option<(String, i128)>, En
     let mut size = width(kind);
     if kind == "v"
         && let Some(arrangement) = arrangement.to_str()
-        && let Some(shape) = SHAPE.captures(&arrangement.to_ascii_lowercase())
+        && let Some(shape) = SHAPE.captures(&lower(arrangement))
     {
         size = byte_count(&shape[1], width(&shape[2]))?;
     }

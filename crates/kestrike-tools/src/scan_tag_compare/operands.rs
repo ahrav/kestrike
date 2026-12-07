@@ -3,6 +3,7 @@
 use super::End;
 use crate::text::Text;
 
+/// An empty field before a separator is positional. Whitespace after the final separator contributes no field.
 pub fn split_operands(text: &Text) -> Vec<Text> {
     let mut parts = Vec::new();
     let mut start = 0;
@@ -29,6 +30,7 @@ pub fn split_operands(text: &Text) -> Vec<Text> {
     parts
 }
 
+/// Brackets after a register can select a lane on `aarch64`. Other architecture names use the `x86-64` memory syntax.
 pub fn memory(arch: &str, operand: &Text) -> bool {
     if arch == "aarch64" {
         operand.as_bytes().starts_with(b"[")
@@ -37,14 +39,21 @@ pub fn memory(arch: &str, operand: &Text) -> bool {
     }
 }
 
+/// An argument offset is relative to that input's first byte. A stack offset is relative to the entry stack pointer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Location {
-    Argument { input: usize, offset: i128 },
+    Argument {
+        input: usize,
+        offset: i128,
+    },
     Stack(i128),
+    /// Read-only data at an address independent of either input.
     Const,
+    /// The address itself depends on the input bytes.
     Selected,
 }
 
+/// Only argument and stack locations carry byte offsets. An offset sum outside `i128` refuses the site.
 pub fn locate(pointer: Option<Location>, disp: i128) -> Result<Option<Location>, End> {
     let moved = |n: i128| n.checked_add(disp).ok_or_else(End::range);
     Ok(match pointer {

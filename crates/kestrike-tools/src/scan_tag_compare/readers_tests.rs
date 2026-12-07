@@ -6,8 +6,7 @@ use crate::json::Value;
 use crate::text::Text;
 
 fn operands() -> impl Iterator<Item = (&'static Text, &'static Value)> {
-    let data = rows("operands");
-    assert_eq!(data.len(), 417);
+    let data = rows("operands", 441);
     data.iter().map(|r| (text(field(r, "text")), r))
 }
 
@@ -26,6 +25,7 @@ fn lane_byte_ranges() {
             field(r, "lane"),
             |v| optional(v, |v| (num(&array(v)[0]), num(&array(v)[1]))),
             s,
+            None,
         );
     }
 }
@@ -39,6 +39,7 @@ fn register_names_and_widths() {
                 &array(field(r, "register"))[i],
                 |v| optional(v, |v| (string(&array(v)[0]).into(), num(&array(v)[1]))),
                 s,
+                None,
             );
         }
     }
@@ -56,8 +57,7 @@ fn operand_list_boundaries() {
     for (s, r) in operands() {
         check(s, field(r, "split"));
     }
-    let lists = rows("lists");
-    assert_eq!(lists.len(), 384);
+    let lists = rows("lists", 342);
     for row in lists {
         let a = array(row);
         check(text(&a[0]), &a[1]);
@@ -67,7 +67,13 @@ fn operand_list_boundaries() {
 #[test]
 fn immediate_values() {
     for (s, r) in operands() {
-        outcome(immediate(s), field(r, "immediate"), |v| optional(v, num), s);
+        outcome(
+            immediate(s),
+            field(r, "immediate"),
+            |v| optional(v, num),
+            s,
+            None,
+        );
     }
 }
 
@@ -75,8 +81,29 @@ fn immediate_values() {
 fn signed_values_and_refusals() {
     for (s, r) in operands() {
         for (i, negative) in [false, true].into_iter().enumerate() {
-            outcome(signed(s, negative), &array(field(r, "signed"))[i], num, s);
+            outcome(
+                signed(s, negative),
+                &array(field(r, "signed"))[i],
+                num,
+                s,
+                negative.then(|| field(r, "immediate")),
+            );
         }
+    }
+}
+
+#[test]
+fn unrecognized_architecture_uses_each_readers_default() {
+    for r in rows("arch_fallback", 1) {
+        let a = array(r);
+        let arch = string(&a[0]);
+        let operand = text(&a[1]);
+        let expected = array(&a[2]);
+        assert_eq!(
+            register(arch, operand),
+            Ok(Some((string(&expected[0]).into(), num(&expected[1]))))
+        );
+        assert_eq!(Value::Bool(memory(arch, operand)), a[3]);
     }
 }
 
@@ -98,7 +125,11 @@ fn location(v: &Value) -> Option<Location> {
         let a = array(v);
         match string(&a[0]) {
             "arg" => Location::Argument {
-                input: num(&a[1]).try_into().unwrap(),
+                input: {
+                    let i = usize::try_from(num(&a[1])).unwrap();
+                    assert!(i < INPUTS.len());
+                    i
+                },
                 offset: num(&a[2]),
             },
             "stack" => Location::Stack(num(&a[1])),
@@ -111,13 +142,22 @@ fn location(v: &Value) -> Option<Location> {
 
 #[test]
 fn location_offsets() {
-    for row in rows("locations") {
+    let places = rows("locations", 11);
+    assert_eq!(
+        places
+            .iter()
+            .filter(|r| matches!(&array(r)[2], Value::Object(_)))
+            .count(),
+        2
+    );
+    for row in places {
         let a = array(row);
         outcome(
             locate(location(&a[0]), num(&a[1])),
             &a[2],
             location,
             &Text::from(format!("{row:?}")),
+            None,
         );
     }
 }

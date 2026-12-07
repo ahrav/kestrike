@@ -10,6 +10,7 @@ pub const FULL: Dependency = Dependency(u32::MAX);
 pub const NONE: Dependency = Dependency(0);
 
 impl Dependency {
+    /// Pairs are ordered by input and then byte offset.
     pub fn pairs(self) -> impl Iterator<Item = (usize, usize)> {
         (0..u32::BITS as usize)
             .filter(move |&bit| self.0 & (1 << bit) != 0)
@@ -25,10 +26,18 @@ pub fn union(values: &[Dependency]) -> Dependency {
     Dependency(values.iter().fold(0, |bits, value| bits | value.0))
 }
 
-/// The least significant mask byte applies to the first value. Wider lists use the sign extension of the constant.
-pub fn masked(values: &[Dependency], constant: i128, fixed: u8) -> Vec<Dependency> {
-    let bytes = constant.to_le_bytes();
-    let extension = if constant < 0 { 0xff } else { 0 };
+/// Signed immediates sign-extend beyond byte 15; assembled vector patterns zero-extend.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mask {
+    Immediate(i128),
+    Pattern(u128),
+}
+
+pub fn masked(values: &[Dependency], constant: Mask, fixed: u8) -> Vec<Dependency> {
+    let (bytes, extension) = match constant {
+        Mask::Immediate(n) => (n.to_le_bytes(), if n < 0 { 0xff } else { 0 }),
+        Mask::Pattern(n) => (n.to_le_bytes(), 0),
+    };
     values
         .iter()
         .enumerate()
@@ -45,22 +54,21 @@ pub fn masked(values: &[Dependency], constant: i128, fixed: u8) -> Vec<Dependenc
 pub fn describe(depends: Dependency) -> String {
     let mut inputs = Vec::new();
     for (i, name) in INPUTS.iter().enumerate() {
-        let present = |at| depends.0 & (1u32 << (i * TAG_LEN + at)) != 0u32;
+        let mut offsets = depends
+            .pairs()
+            .filter_map(|(input, at)| (input == i).then_some(at))
+            .peekable();
         let mut runs = Vec::new();
-        let mut at = 0;
-        while at < TAG_LEN {
-            let first = at;
-            at += 1;
-            if present(first) {
-                while at < TAG_LEN && present(at) {
-                    at += 1;
-                }
-                if at == first + 1 {
-                    runs.push(first.to_string());
-                } else {
-                    runs.push(format!("{first}-{}", at - 1));
-                }
+        while let Some(first) = offsets.next() {
+            let mut last = first;
+            while let Some(next) = offsets.next_if(|&at| at == last + 1) {
+                last = next;
             }
+            runs.push(if first == last {
+                first.to_string()
+            } else {
+                format!("{first}-{last}")
+            });
         }
         if !runs.is_empty() {
             inputs.push(format!("{name}[{}]", runs.join(",")));

@@ -52,6 +52,7 @@ pub const X86_CLOBBERED: [&str; 25] = [
 ];
 pub const A64_ARGS: [&str; 2] = ["x0", "x1"];
 pub const A64_CALL_ARGS: [&str; 8] = ["x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7"];
+/// For these vector registers a call preserves bytes 0 through 7. Dependencies in bytes 8 through 15 may be clobbered.
 pub const A64_HALF_KEPT: [&str; 8] = ["v8", "v9", "v10", "v11", "v12", "v13", "v14", "v15"];
 pub const A64_CLOBBERED: [&str; 44] = [
     "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14",
