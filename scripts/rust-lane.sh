@@ -2471,7 +2471,7 @@ PLANTS_RUN_MINUTES=210
 # with `work: `. The lane takes the directory's path from that line's text, so a work directory whose path holds
 # a line feed or bytes outside UTF-8 reaches the judge altered: the judge reads no record there and the lane is
 # red. The judge's call of the launcher stands outside the runner's deadline and waits only on a build that
-# another process holds in the same checkout. The lane is
+# another process holds in the same checkout or on Cargo's package cache lock, which a process of any checkout can hold. The lane is
 # green when the score names HEAD and holds exactly the selected plants, a plant named twice counting once, each
 # proof exits 0 on the head and 1 on its plant by the score and by the rerun's record, which the score names with
 # its SHA-256, each plant is caught or is missed with the cause its record declares, and the runner exits 0. The
