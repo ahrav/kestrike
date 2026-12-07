@@ -45,7 +45,7 @@ pub enum End {
         errno: Option<i32>,
     },
     /// The rejected entry identifies which traversal reached the depth limit.
-    GlobDepth(Text),
+    GlobDepth { entry: Text, limit: usize },
     /// An entry without object members ends iteration after any earlier refusals.
     WordEntry,
 }
@@ -88,6 +88,7 @@ pub fn flat(text: &str) -> String {
 thread_local! {
     pub(super) static OPENS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static FAIL_CLOSE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(super) static READ_ERROR: std::cell::Cell<Option<io::Error>> = const { std::cell::Cell::new(None) };
 }
 
 fn close_source(file: File) -> io::Result<()> {
@@ -119,14 +120,22 @@ fn read(top: &Path, name: &Text) -> Result<Option<Source>, End> {
     let path = pure_bytes(os.as_bytes());
     #[cfg(test)]
     OPENS.set(OPENS.get() + 1);
-    let Ok(mut file) = File::open(top.join(OsStr::from_bytes(&path))) else {
+    let Ok(file) = File::open(top.join(OsStr::from_bytes(&path))) else {
         return Ok(None);
     };
+    read_opened(file)
+}
+
+pub(super) fn read_opened(mut file: File) -> Result<Option<Source>, End> {
     let mut bytes = Vec::new();
     let read = file.metadata().and_then(|meta| {
         if meta.is_dir() {
             Err(io::ErrorKind::IsADirectory.into())
         } else {
+            #[cfg(test)]
+            if let Some(err) = READ_ERROR.take() {
+                return Err(err);
+            }
             file.read_to_end(&mut bytes)
         }
     });
@@ -144,7 +153,12 @@ fn read(top: &Path, name: &Text) -> Result<Option<Source>, End> {
 impl Store {
     pub fn new(top: &Path) -> Self {
         Self {
-            top: OsStr::from_bytes(&pure_bytes(top.as_os_str().as_bytes())).into(),
+            top: if top.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                top
+            }
+            .into(),
             files: HashMap::new(),
             other: Vec::new(),
             globs: HashMap::new(),

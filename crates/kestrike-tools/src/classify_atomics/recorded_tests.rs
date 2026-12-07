@@ -40,7 +40,8 @@ fn checked_call<'a>(
         ("seen", [])
         | ("load" | "text" | "code" | "scanned" | "spans", [_])
         | ("holds", [_, _, Bool(_)])
-        | ("globbed" | "ascii_glob" | "atomics", [Array(_)])
+        | ("globbed" | "atomics", [Array(_)])
+        | ("ascii_views", [Array(_), Str(_)])
         | ("visible", [Str(_), Str(_)])
         | ("glob_from", [Str(_), Array(_)])
         | ("permission_listing", [Array(_), Bool(_)])
@@ -48,7 +49,7 @@ fn checked_call<'a>(
         | ("flat" | "long_atomics" | "enclosing_fns", [Str(_)]) => true,
         ("long_listing", [Integer(n), Str(pat)]) => {
             matches!(n.to_string().as_str(), "16" | "0")
-                && matches!(pat.to_str(), Some("*" | "*/*"))
+                && matches!(pat.to_str(), Some("*" | "*/*" | "**"))
         }
         ("innermost", [Str(_), Integer(n)]) => n.to_string().parse::<usize>().is_ok(),
         ("masked" | "production", [Str(_), Array(pieces), Str(_)]) => {
@@ -69,7 +70,10 @@ fn checked_call<'a>(
         let valid = match key.to_str().unwrap() {
             "return" | "end" | "raised" | "refusals" => true,
             "joined_errno" => {
-                op == "long_listing" && a == [int(0), val("*/*")] && value == &val("ENAMETOOLONG")
+                op == "long_listing"
+                    && a[0] == int(0)
+                    && a[1] != val("*")
+                    && value == &val("ENAMETOOLONG")
             }
             "privileged" => {
                 op == "glob_from"
@@ -100,14 +104,16 @@ fn checked_call<'a>(
                     (label, op),
                     ("byte masks", "load")
                         | ("span offsets", "enclosing_fns")
-                        | ("filesystem codec", "ascii_glob")
+                        | ("filesystem codec", "ascii_views")
                 ) && (op != "enclosing_fns" || string(&a[0]).contains('\u{11f02}'))
                     && matches!(value, Array(_))
                     && want.get("return").is_some()
             }
             "rust_end" => {
                 op == "globbed"
-                    && (label.starts_with("selector depth ") || label.starts_with("walk depth "))
+                    && (label.starts_with("selector depth ")
+                        || label.starts_with("walk depth ")
+                        || label == "ascent at depth zero")
                     && member(value, "code") == &val("GlobDepth")
                     && list(&a[0]) == [member(value, "entry").clone()]
             }
@@ -177,7 +183,11 @@ fn run(
             seen.sort_by_cached_key(python::repr);
             Value::Array(seen)
         }
-        "globbed" | "ascii_glob" => names(store.globbed(list(&a[0]))?),
+        "globbed" => names(store.globbed(list(&a[0]))?),
+        "ascii_views" => Value::Array(vec![
+            names(store.globbed(list(&a[0]))?),
+            store.text(&a[1])?.map_or(Value::Null, val),
+        ]),
         "glob_from" => names(Store::new(&store.top.join(string(&a[0]))).globbed(list(&a[1]))?),
         "long_listing" => {
             let extra = python::repr(&a[0]).parse::<usize>().unwrap();
@@ -337,10 +347,11 @@ fn replay(expected: usize, accept: impl Fn(&str) -> bool) {
                     );
                 } else if let Some(end) = want.get("rust_end") {
                     assert_eq!(member(end, "code"), &val("GlobDepth"));
-                    let End::GlobDepth(entry) = actual.unwrap_err() else {
+                    let End::GlobDepth { entry, limit } = actual.unwrap_err() else {
                         panic!("{label}: expected a glob depth end")
                     };
                     assert_eq!(&Value::String(entry), member(end, "entry"), "{label}");
+                    assert_eq!(&int(limit), member(end, "limit"), "{label}");
                 } else if let Some(privileged) = want.get("privileged")
                     && top
                         .join(string(&args[0]))
@@ -411,7 +422,7 @@ fn replay(expected: usize, accept: impl Fn(&str) -> bool) {
 
 #[test]
 fn source_paths_spans_visibility_and_words_match_their_rows() {
-    replay(33, |s| {
+    replay(36, |s| {
         !s.starts_with("production: ") && !s.starts_with("masked: ")
     });
 }

@@ -17,7 +17,10 @@ mod tests;
 const GLOB_DEPTH: usize = 128;
 
 fn depth_end(entry: &Text) -> End {
-    End::GlobDepth(entry.clone())
+    End::GlobDepth {
+        entry: entry.clone(),
+        limit: GLOB_DEPTH,
+    }
 }
 
 enum Selector {
@@ -206,10 +209,13 @@ fn expand(top: &Path, entry: &Text) -> Result<Vec<Text>, End> {
         };
         if i < selectors.len()
             && rel.len() >= GLOB_DEPTH
-            && rel
-                .len()
-                .saturating_sub(2 * rel.iter().filter(|p| *p == &"..").count())
-                >= GLOB_DEPTH
+            && rel.iter().fold(0usize, |depth, p| {
+                if p == &".." {
+                    depth.saturating_sub(1)
+                } else {
+                    depth + 1
+                }
+            }) >= GLOB_DEPTH
         {
             return Err(depth_end(entry));
         }

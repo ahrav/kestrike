@@ -50,7 +50,91 @@ fn an_empty_top_reads_the_current_directory_for_both_globs_and_sources() {
             .unwrap()
             .contains(&Text::from("Cargo.toml"))
     );
+    assert_eq!(
+        store.globbed(&[val("Cargo.tom*")]).unwrap(),
+        Store::new(std::path::Path::new("."))
+            .globbed(&[val("Cargo.tom*")])
+            .unwrap()
+    );
     assert!(store.load(&val("Cargo.toml")).unwrap().is_some());
+    let top = std::path::Path::new("sub//./dir/../");
+    assert_eq!(Store::new(top).top.as_os_str(), top.as_os_str());
+}
+
+#[test]
+fn a_source_read_failure_reaches_the_word_as_an_end_or_a_refusal() {
+    let dir = Scratch::new("word-read");
+    File::create_new(dir.0.join("src"))
+        .unwrap()
+        .write_all(b"static X: AtomicU8 = 0;")
+        .unwrap();
+    for alloc in [true, false] {
+        let mut store = Store::new(&dir.0);
+        super::store::READ_ERROR.set(Some(if alloc {
+            std::io::ErrorKind::OutOfMemory.into()
+        } else {
+            std::io::Error::from_raw_os_error(libc::ENOMEM)
+        }));
+        let mut refs = Vec::new();
+        let result = store.atomics(&[static_word("src", "X")], |code, r| refs.push((code, r)));
+        assert!(super::store::READ_ERROR.take().is_none());
+        if alloc {
+            assert_eq!(result, Err(super::End::SourceMemory));
+            assert!(refs.is_empty());
+        } else {
+            assert!(result.unwrap().is_empty());
+            assert_eq!(
+                refs,
+                [(
+                    "missing-source",
+                    Text::from(
+                        "words entry {'path': 'src', 'static': 'X'} names no readable declaration"
+                    )
+                )]
+            );
+        }
+    }
+}
+
+#[test]
+fn an_open_directory_is_rejected_before_the_source_read() {
+    let dir = Scratch::new("word-dir");
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(dir.0.join("directory"))
+        .unwrap();
+    std::os::unix::fs::symlink("directory", dir.0.join("link")).unwrap();
+    File::create_new(dir.0.join("file")).unwrap();
+    let mut store = Store::new(&dir.0);
+    super::store::READ_ERROR.set(Some(std::io::ErrorKind::OutOfMemory.into()));
+    assert!(store.load(&val("link")).unwrap().is_none());
+    assert!(matches!(
+        store.load(&val("file")),
+        Err(super::End::SourceMemory)
+    ));
+    assert!(super::store::READ_ERROR.take().is_none());
+}
+
+#[test]
+fn a_nonblocking_prefix_becomes_source_only_after_eof() {
+    use std::{os::fd::OwnedFd, os::unix::net::UnixStream};
+    let (r, mut writer) = UnixStream::pair().unwrap();
+    r.set_nonblocking(true).unwrap();
+    let reader = File::from(OwnedFd::from(r));
+    for bytes in [b"".as_slice(), b"static X: AtomicU8 = 0;", b"\xff"] {
+        writer.write_all(bytes).unwrap();
+        assert!(
+            super::store::read_opened(reader.try_clone().unwrap())
+                .unwrap()
+                .is_none()
+        );
+    }
+    writer.write_all(b"static X: AtomicU8 = 0;").unwrap();
+    drop(writer);
+    assert_eq!(
+        super::store::read_opened(reader).unwrap().unwrap().original,
+        "static X: AtomicU8 = 0;"
+    );
 }
 
 #[test]
