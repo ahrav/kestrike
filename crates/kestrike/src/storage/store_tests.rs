@@ -110,6 +110,18 @@ pub(crate) fn seeded_under(session: &crate::storage::Session) -> Shared {
     store
 }
 
+pub(crate) fn naming_store(session: &crate::storage::Session) -> Shared {
+    let target = session.target();
+    planted(&instance_reach(ShardRecord {
+        shard: session.shard(),
+        generation: target.generation,
+        owner: target.owner,
+        attempts: target.attempts,
+        active: session.active(),
+        ..record()
+    }))
+}
+
 /// One attempt: read the shard record, refuse unless `host` owns it, and bump `E`.
 pub(crate) fn attempt(
     client: &mut Client<Shared, MemLog>,

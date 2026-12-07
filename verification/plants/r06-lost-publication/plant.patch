@@ -25,3 +25,11 @@ index 40ca14cff..5b17a20cf 100644
          if !self.authority_current(volume) {
              return Err(self.refuse(FillPublishError::Closed));
          }
+@@ -364,7 +360,6 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
+             volume
+                 .admit_authority(crate::failover::serving::Operation::Fill, authority)
+                 .is_ok()
+-                && !volume.is_lost()
+         })
+     }
+ }

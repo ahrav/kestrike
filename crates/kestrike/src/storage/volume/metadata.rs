@@ -342,7 +342,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         &mut self,
         fill: impl FnOnce(&mut [u8; 16]) -> Result<(), EntropyError>,
     ) -> Result<(), MetadataOutcome> {
-        if !self.format_admitted() {
+        if self.observe_loss() || !self.format_admitted() {
             return Err(self.metadata.outcome);
         }
         let Ok(format) = nonce_from(fill) else {

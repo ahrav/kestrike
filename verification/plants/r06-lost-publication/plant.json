@@ -9,7 +9,7 @@
     "crates/kestrike/src/net/put.rs",
     "crates/kestrike/src/storage/publication.rs"
   ],
-  "restores": "`WritableFill::publish` no longer refuses a ready fill's publication on a lost volume, and the put service no longer records the loss from a `Lost` refusal.",
+  "restores": "`WritableFill::publish` no longer refuses a ready fill's publication on a lost volume, at its precheck or inside its visibility bracket, and the put service no longer records the loss from a `Lost` refusal.",
   "proof": "storage::hit_tests::a_lost_volume_refuses_a_ready_fills_publication",
   "expected": [
     "upload",
