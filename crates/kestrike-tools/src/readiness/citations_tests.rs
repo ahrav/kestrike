@@ -701,6 +701,11 @@ fn a_line_whose_destination_the_two_readings_resolve_differently_is_unread() {
             "../../../absent/scripts/hit-gate&#46;py",
             untracked("absent/scripts/hit-gate.py"),
         ),
+        (
+            "../../../scripts/gone.p&#1;y",
+            "../../../scripts/gone.p&#9;y",
+            (Vec::new(), Citations::default()),
+        ),
     ];
     for (destination, control, expected) in rows {
         let content = format!("Read [r].\n\n[r]: {destination}\n");
@@ -717,6 +722,23 @@ fn a_line_whose_destination_the_two_readings_resolve_differently_is_unread() {
     both.links = vec!["absent/x.py".to_owned()];
     assert_eq!(read(&format!("Read {others}")), [(loose, both)]);
     assert_eq!(starts(&tools.log), Vec::<String>::new());
+}
+
+#[test]
+fn a_tab_inside_or_after_the_suffix_resolves_to_none_under_both_readings() {
+    let rows = [
+        ("scripts/gone.p&#9;y", None),
+        ("scripts/gone.py&#9;", None),
+        ("scripts/gone.p%09y", None),
+        ("scripts/gone.py%09", None),
+        ("scripts/gone&#9;.py", Some("scripts/gone\t.py")),
+    ];
+    for (destination, path) in rows {
+        let path = path.map(|path| format!("{FOLDER}/{path}"));
+        let prose = linked_source(destination, FOLDER).expect("the destination is read");
+        let page = rendered_source(destination, FOLDER).expect("the destination is read");
+        assert_eq!((&prose, &page), (&path, &path), "{destination:?}");
+    }
 }
 
 fn bucket(name: &str, paths: &[&str]) -> BTreeMap<Text, Vec<Text>> {
