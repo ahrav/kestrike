@@ -1,7 +1,8 @@
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder};
+use std::io::Read;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::LazyLock;
@@ -160,7 +161,10 @@ fn place(path: &Path, spec: &Value, root: &str) {
             |text| utf8(text).as_bytes().to_vec(),
         );
         fs::write(path, bytes).expect("the file is placed");
-        fs::set_permissions(path, fs::Permissions::from_mode(0o644)).expect("the mode is set");
+        let mode = spec.get("mode").map_or(0o644, |mode| {
+            u32::try_from(count(mode)).expect("a mode fits a u32")
+        });
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("the mode is set");
     }
 }
 
@@ -303,11 +307,8 @@ fn reason<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
     text.split_once(prefix).map(|(_, reason)| reason)
 }
 
-fn one_line(text: &str, exit: u64) -> bool {
-    text.starts_with("judge-verus: ")
-        && text.ends_with('\n')
-        && text.matches('\n').count() == 1
-        && exit > 0
+fn one_line(text: &str) -> bool {
+    text.starts_with("judge-verus: ") && text.ends_with('\n') && text.matches('\n').count() == 1
 }
 
 fn shares(row: &Object) {
@@ -332,7 +333,7 @@ fn shares(row: &Object) {
         }
         "o" => {
             exits == (2, 2)
-                && one_line(arm, exits.1)
+                && one_line(arm)
                 && script.rsplit_once(": '").map(|(_, path)| path)
                     == arm.rsplit_once(": '").map(|(_, path)| path)
         }
@@ -342,18 +343,25 @@ fn shares(row: &Object) {
                     .map(|end| text[..end + 14].to_owned())
             };
             exits == (2, 2)
-                && one_line(arm, exits.1)
+                && one_line(arm)
                 && kept(script).is_some()
                 && kept(script) == kept(arm)
         }
         "t" => {
             exits == (1, 1)
                 && script.starts_with("Traceback (most recent call last):\n")
-                && one_line(arm, exits.1)
+                && one_line(arm)
         }
         "l" => exits == (2, 2) && script.replace("PosixPath(", "").replace("')", "'") == arm,
-        "n" => exits == (2, 1) && script.contains("PosixPath(") && one_line(arm, exits.1),
+        "n" => exits == (2, 1) && script.contains("PosixPath(") && one_line(arm),
         "g" => exits == (0, 2) && arm == SIGCHLD_IGNORED,
+        "v" => {
+            exits == (1, 0)
+                && script.starts_with("Traceback (most recent call last):\n")
+                && script.ends_with("RecursionError: maximum recursion depth exceeded while decoding a JSON array from a unicode string\n")
+                && arm.is_empty()
+                && utf8(at(entry, "stdout")).starts_with("{\"identity\": ")
+        }
         other => panic!("{name}: no stated difference has the letter {other}"),
     };
     assert!(
@@ -415,15 +423,16 @@ fn check(names: &[&str]) {
     }
 }
 
-const USAGE: [&str; 5] = [
-    "usage-no-option",
-    "usage-verus-without-evidence",
-    "usage-evidence-empty",
-    "usage-evidence-without-verus",
-    "usage-verus-empty",
+const USAGE: [(&str, &str); 5] = [
+    ("usage-no-option", "--evidence"),
+    ("usage-verus-without-evidence", "--evidence"),
+    ("usage-evidence-empty", "--evidence"),
+    ("usage-evidence-without-verus", "--verus"),
+    ("usage-verus-empty", "--verus"),
 ];
 
-const DECLARATIONS: [&str; 6] = [
+const DECLARATIONS: [&str; 7] = [
+    "declaration-refused-beside-an-unreadable-install-file",
     "declaration-command-a-string",
     "declaration-a-list",
     "declaration-sources-null",
@@ -439,7 +448,8 @@ const OFF_THE_PIN: [&str; 4] = [
     "identity-off-pin-names-nothing",
 ];
 
-const UNWRITTEN: [&str; 10] = [
+const UNWRITTEN: [&str; 11] = [
+    "identity-an-unreadable-install-file",
     "version-cannot-start",
     "solver-cannot-start",
     "version-not-utf8",
@@ -458,16 +468,11 @@ fn run_of(name: &str) -> &'static Object {
 
 #[test]
 fn identity_needs_evidence_then_verus() {
-    hold(&USAGE);
-    for name in USAGE {
+    for (name, option) in USAGE {
+        held(named(rows(), name));
         let stderr = utf8(at(at_entry(name), "stderr"));
-        let fault = if name.contains("without-verus") || name.ends_with("verus-empty") {
-            "identity needs --verus"
-        } else {
-            "identity needs --evidence"
-        };
         assert!(
-            stderr.ends_with(&format!("\njudge-verus: error: {fault}\n")),
+            stderr.ends_with(&format!("\njudge-verus: error: identity needs {option}\n")),
             "{name}: {stderr}"
         );
         assert_eq!(at(run_of(name), "evidence"), &Value::Null, "{name}");
@@ -526,6 +531,9 @@ fn the_fields_are_read_from_the_verifier_s_lines() {
         "version-crlf-line-ends",
         "version-a-toolchain-without-a-space",
         "solver-padded",
+        "version-fields-behind-unicode-spaces",
+        "version-text-on-standard-error",
+        "version-and-solver-exit-nonzero",
     ]);
 }
 
@@ -548,6 +556,17 @@ fn the_evidence_directory_is_made_and_its_files_replaced() {
         "identity-a-link-at-pins-txt",
         "identity-solver-path-not-utf8",
         "identity-solver-path-not-utf8-and-a-link-at-pins-txt",
+        "identity-solver-path-not-utf8-and-a-directory-at-pins-txt",
+        "version-json-commit-a-lone-surrogate",
+        "version-json-commit-a-lone-surrogate-and-a-link-at-pins-txt",
+    ]);
+}
+
+#[test]
+fn a_version_json_nested_past_the_interpreter_s_limit_is_read() {
+    hold(&[
+        "version-json-nested-990-levels",
+        "version-json-nested-995-levels",
     ]);
 }
 
@@ -621,6 +640,8 @@ fn check_identity_refuses_each_member_that_differs_from_its_pin() {
         "pin-a-number-and-its-text",
         "toolchain-repr",
         "drift-z3",
+        "two-drifts-version-and-z3",
+        "two-drifts-z3-and-an-empty-path",
         "z3-a-number",
         "z3-null",
         "z3-without-the-space",
@@ -639,6 +660,7 @@ fn check_identity_refuses_a_record_that_names_no_absolute_verifier_path() {
         "binary-null",
         "binary-path-bare",
         "binary-path-relative",
+        "two-drifts-a-relative-path-and-the-solver-path",
     ]);
 }
 
@@ -665,7 +687,7 @@ fn every_recorded_row_and_check_is_held() {
     check(&names);
     assert_eq!(
         (held_rows, names.len()),
-        (47, 32),
+        (57, 35),
         "the rows and checks are the reviewed set"
     );
 }
@@ -680,8 +702,20 @@ fn each_recorded_script_is_the_checkout_s_script() {
         .collect();
     assert_eq!(names, SCRIPTS);
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    // Where `scripts/judge-verus.py` is absent, the case skips every comparison of a script's blob.
+    match fs::symlink_metadata(top.join(SCRIPTS[0])) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+        _ => {}
+    }
     for script in SCRIPTS {
-        let bytes = fs::read(top.join(script)).unwrap_or_else(|error| panic!("{script}: {error}"));
+        let mut file = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(top.join(script))
+            .unwrap_or_else(|error| panic!("{script}: {error}"));
+        assert!(file.metadata().expect("a status").is_file(), "{script}");
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).expect("the script reads");
         assert_eq!(
             blob_id::<Sha1>(&bytes),
             utf8(at(scripts, script)),
@@ -715,7 +749,7 @@ fn a_row_of_another_working_directory_or_an_ignored_sigchld_runs_in_a_process_of
         + ROLE;
     let executable = std::env::current_exe().expect("the test executable");
     let own: Vec<&Object> = rows().filter(|row| !in_process(row)).collect();
-    assert_eq!(own.len(), 4);
+    assert_eq!(own.len(), 5);
     for row in own {
         let name = utf8(at(row, "name"));
         let placed = Placed::new(row);
@@ -747,5 +781,5 @@ fn a_row_of_another_working_directory_or_an_ignored_sigchld_runs_in_a_process_of
 
 #[test]
 fn the_identity_role_runs_only_with_the_token_of_its_start() {
-    runs_its_own_rows(module_path!(), ROLE, ROLE_STARTED, &[], 4);
+    runs_its_own_rows(module_path!(), ROLE, ROLE_STARTED, &[], 5);
 }

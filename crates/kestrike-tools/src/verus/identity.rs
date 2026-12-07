@@ -53,8 +53,8 @@ pub(crate) fn identity(
     check_declaration(&expected)?;
     let verus = pure_os(verus.as_bytes());
     let program = PathBuf::from(OsStr::from_bytes(&verus));
-    let directory = PathBuf::from(OsStr::from_bytes(&parent_os(&verus)));
-    let install = install_digest(&directory).map_err(digested)?;
+    let installed = parent_os(&verus);
+    let install = install_digest(Path::new(OsStr::from_bytes(&installed))).map_err(digested)?;
     let solver = environ::get(environ, "VERUS_Z3_PATH");
     let mut record = Object::new();
     record.insert("binary", members([("path", os_text(&verus))]));
@@ -69,15 +69,16 @@ pub(crate) fn identity(
         "z3_path",
         solver.map_or(Value::Null, |path| Value::String(Text::from_os(path))),
     );
-    if matches!(pin(pins(&expected)?, "install")?, Value::String(pin) if *pin == install.sha256()) {
+    let declared = pin(pins(&expected)?, "install")?;
+    if matches!(declared, Value::String(pin) if *pin == install.sha256()) {
         refuse_ignored_sigchld().map_err(refused)?;
         let version = version_text(&program, environ)?;
         let mut fields = HashMap::new();
         for found in FIELD.captures_iter(&version) {
             fields.insert(found[1].to_owned(), found[2].to_owned());
         }
-        let z3 = strip_str(&version_text(&beside(&verus, b"z3"), environ)?).to_owned();
-        let commit = commit(&read_json(&beside(&verus, b"version.json"))?)?;
+        let z3 = strip_str(&version_text(&joined(&installed, b"z3"), environ)?).to_owned();
+        let commit = commit(&read_json(&joined(&installed, b"version.json"))?)?;
         let field = |name: &str| fields.get(name).map_or(Value::Null, |value| string(value));
         record.insert("version", field("Version"));
         record.insert("platform", field("Platform"));
@@ -89,17 +90,17 @@ pub(crate) fn identity(
         record.insert("commit", commit);
     }
     let evidence = pure_os(evidence.as_bytes());
-    let directory = PathBuf::from(OsStr::from_bytes(&evidence));
-    fs::create_dir_all(&directory).map_err(|error| os_error(error, &directory))?;
-    let mut text = json::indented_by_nonfinite(&Value::Object(record.clone()), 2);
+    let evidence_directory = PathBuf::from(OsStr::from_bytes(&evidence));
+    fs::create_dir_all(&evidence_directory)
+        .map_err(|error| os_error(error, &evidence_directory))?;
+    let pins = pins_text(&record, &install);
+    let record = Value::Object(record);
+    let mut text = json::indented_by_nonfinite(&record, 2);
     text.push('\n');
     let written = joined(&evidence, b"identity.json");
     write(&written, &text)?;
-    write(
-        &joined(&evidence, b"pins.txt"),
-        &pins_text(&record, &install)?,
-    )?;
-    check_identity(&expected, &Value::Object(record))?;
+    write(&joined(&evidence, b"pins.txt"), &pins?)?;
+    check_identity(&expected, &record)?;
     let mut line = json::line(&members([(
         "identity",
         os_text(written.as_os_str().as_bytes()),
@@ -111,7 +112,8 @@ pub(crate) fn identity(
 /// `check_identity` judges `record` against the `verus` pins of `expected`, a declaration that
 /// [`check_declaration`] admits, in order: the record is an object; its `install` is an object whose
 /// `sha256` is the declared `install`; its `version`, `commit`, `toolchain` and `platform` each equal
-/// their pins by [`python::equal`]; its `z3` is a text that opens with `Z3 version <pin> `.
+/// their pins by [`python::equal`]; its `z3` is a text that opens with `Z3 version <pin> `; it names a
+/// verifier path, absolute; and its `z3_path` is the file `z3` beside that path.
 ///
 /// # Errors
 ///
@@ -158,13 +160,16 @@ pub fn check_identity(expected: &Value, record: &Value) -> Result<(), Error> {
         Value::Object(binary) => binary.get("path"),
         _ => None,
     };
-    let Some(Value::String(path)) =
-        path.filter(|path| !matches!(path, Value::String(text) if text.is_empty()))
-    else {
+    let Some(Value::String(path)) = path else {
         return Err(refused(
             "the identity record names no verifier path".to_owned(),
         ));
     };
+    if path.is_empty() {
+        return Err(refused(
+            "the identity record names no verifier path".to_owned(),
+        ));
+    }
     if path.as_bytes().first() != Some(&b'/') {
         return Err(refused(format!(
             "the verifier path {} is not absolute, so its solver would resolve from PATH",
@@ -305,10 +310,6 @@ fn joined(directory: &[u8], name: &'static [u8]) -> PathBuf {
     PathBuf::from(OsStr::from_bytes(&[root, &names.join(&b'/')].concat()))
 }
 
-fn beside(path: &[u8], name: &'static [u8]) -> PathBuf {
-    joined(&parent_os(path), name)
-}
-
 fn write(path: &Path, text: &str) -> Result<(), Error> {
     write_receipt(path, text).map_err(|refusal| refused(refusal.to_string()))
 }
@@ -325,6 +326,10 @@ fn os_error(error: io::Error, path: &Path) -> Error {
 fn digested(error: DigestError) -> Error {
     match error {
         DigestError::NameNotUtf8 { .. } => Error::Value(error.to_string()),
+        DigestError::Entry(entry) => {
+            let path = entry.path().to_path_buf();
+            os_error(entry.into_error(), &path)
+        }
         error => Error::Os(io::Error::other(error.to_string())),
     }
 }

@@ -73,11 +73,13 @@ fn usage(help: &str) -> &str {
 /// process's standard output, standard error and environment. The declaration is
 /// `verification/verus/expected.json` under `top`. `run` returns:
 ///
-/// - 0 with the help text or the declared command on standard output and nothing on standard error;
+/// - 0 with the help text, the declared command or the line of `identity` on standard output and
+///   nothing on standard error;
 /// - 2 with a usage fault, or with the one line `judge-verus: <words>` of a refused declaration, on
-///   standard error;
-/// - 1 with one line `judge-verus: <statement>` on standard error for an [`Error`] of the reader other
-///   than a refusal, as for a declaration nested past the reader's bound;
+///   standard error, and for `identity` also with that line for a refused install or record, a
+///   system error and a `version.json` without `verus`;
+/// - 1 with one line `judge-verus: <statement>` on standard error for an [`Error`] of another class,
+///   as for a declaration nested past the reader's bound;
 /// - 120 where a write to standard output returns an error or makes no progress, or a write to
 ///   standard error returns an error. `run` writes the error of a failed write to standard output to
 ///   standard error, and the result of that write leaves the exit at 120.
@@ -120,7 +122,7 @@ pub(crate) fn command(
         }
     };
     if values.get("command").is_some_and(|word| word == "identity") {
-        return identify(&reader, top, &values, environ, out, err);
+        return identify(top, &values, environ, out, err);
     }
     match declared(top) {
         Ok(text) => printed(out, err, &text),
@@ -130,7 +132,8 @@ pub(crate) fn command(
 }
 
 /// `parse` checks, in order, for an unknown command found by [`word_at`] where every argument ahead of
-/// the first `--` reads, help or a reader fault, an unknown parsed command and leftover arguments.
+/// the first `--` reads, help or a reader fault, an unknown parsed command, leftover arguments, and for
+/// `identity` an absent or empty `--evidence` and then an absent or empty `--verus`.
 fn parse(reader: &Reader, args: &[OsString]) -> Parsed {
     let classified = || {
         args.iter()
@@ -151,6 +154,14 @@ fn parse(reader: &Reader, args: &[OsString]) -> Parsed {
     }
     if !extras.is_empty() {
         return reader.refuse(unrecognized(&extras));
+    }
+    let given = |name: &str| values.get(name).is_some_and(|value| !value.is_empty());
+    if word == "identity" {
+        for option in ["--evidence", "--verus"] {
+            if !given(option) {
+                return reader.refuse(format!("identity needs {option}"));
+            }
+        }
     }
     Parsed::Run(values)
 }
@@ -204,36 +215,25 @@ fn written(stream: &mut dyn Write, bytes: &[u8]) -> io::Result<()> {
     stream.flush()
 }
 
-/// `identify` refuses a missing or empty `--evidence`, then a missing or empty `--verus`, as usage
-/// faults before it calls `identity`. It ends with 2 for an `Error::Refusal`, an `Error::Os` or an
-/// `Error::Key` of `identity`, and with 1 for each other error that `identity` returns.
 fn identify(
-    reader: &Reader,
     top: &Path,
     values: &Values,
     environ: &Environ,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> u8 {
-    let given = |name: &str| values.get(name).filter(|value| !value.is_empty());
-    let fault = match (given("--evidence"), given("--verus")) {
-        (None, _) => "identity needs --evidence",
-        (_, None) => "identity needs --verus",
-        (Some(evidence), Some(verus)) => {
-            return match identity(&top.join(EXPECTED), verus, evidence, environ) {
-                Ok(line) => printed(out, err, &line),
-                Err(error @ (Error::Refusal(_) | Error::Os(_) | Error::Key(_))) => {
-                    refused(err, 2, &error.to_string())
-                }
-                Err(error) => refused(err, 1, &error.to_string()),
-            };
+    let given = |name: &str| values.get(name).unwrap_or_default();
+    match identity(
+        &top.join(EXPECTED),
+        given("--verus"),
+        given("--evidence"),
+        environ,
+    ) {
+        Ok(line) => printed(out, err, &line),
+        Err(error @ (Error::Refusal(_) | Error::Os(_) | Error::Key(_))) => {
+            refused(err, 2, &error.to_string())
         }
-    };
-    match reader.refuse::<()>(fault.to_owned()) {
-        Parsed::Refused { code, text } => {
-            written(err, text.as_bytes()).map_or(STREAM_FAILED, |()| code)
-        }
-        Parsed::Run(()) | Parsed::Help(_) => 2,
+        Err(error) => refused(err, 1, &error.to_string()),
     }
 }
 
