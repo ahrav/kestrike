@@ -2200,8 +2200,8 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
             "    && blob=\"$(git -C \"$1\" rev-parse --verify \"$2:.cargo/config.toml\")\" \\",
             "    && test \"$(git hash-object --no-filters -- \"$1/.cargo/config.toml\")\" = \"$blob\" || {",
             r#"    printf 'clean: %s reads\n.cargo/config.toml, not the blob of %s\n' "$1" "$2" >&2; return 1; }"#,
-            "  awk '/^[[[:space:]\"\\047]*include([^A-Za-z0-9_-]|$)/ { held = 1 } END { exit held }' \"$1/.cargo/config.toml\" || {",
-            r#"    printf 'clean: %s reads\n.cargo/config.toml, which holds the key include\n' "$1" >&2; return 1; }"#,
+            "  LC_ALL=C awk '/include/ || /\\\\/ || (NR == 1 && /^\\357\\273\\277/) { held = 1 } END { exit held }' \"$1/.cargo/config.toml\" || {",
+            r#"    printf 'clean: %s reads\n.cargo/config.toml, which holds include, a backslash or a byte order mark\n' "$1" >&2; return 1; }"#,
             "}",
         ],
     );
@@ -5032,23 +5032,74 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         assert!(named, "{row}: {output}");
         assert_eq!(ran(&repo, restore, &[]).0, Some(0), "{row}");
     }
-    let included = concat!(
-        "set -e\nprintf 'include = [\"extra.toml\"]\\n[build]\\n' > .cargo/config.toml\n",
-        "mkdir -p .git/info\nprintf '.cargo/extra.toml\\n' >> .git/info/exclude\n",
+    let ignored = concat!(
+        "set -e\nmkdir -p .git/info\nprintf '.cargo/extra.toml\\n' >> .git/info/exclude\n",
         "printf '[build]\\nincremental = true\\n' > .cargo/extra.toml\n",
-        "git -c user.name=n -c user.email=e@e -c commit.gpgsign=false commit -q -a -m included\n",
+    );
+    assert_eq!(ran(&repo, ignored, &[]).0, Some(0));
+    let tracked = concat!(
+        "set -e\n",
+        "git -c user.name=n -c user.email=e@e -c commit.gpgsign=false commit -q -a -m configured\n",
         "test -z \"$(git status --porcelain --untracked-files=all -- .cargo)\"\n",
     );
-    let script = [included, &configured, "configured \"$root\" \"$head\"\n"].concat();
-    let (code, output) = ran(&repo, &script, &[]);
-    let row = "a tracked .cargo/config.toml that includes an ignored file that stands";
-    let told = " reads\n.cargo/config.toml, which holds the key include\n";
-    assert_eq!(code, Some(1), "{row}: {output}");
-    assert!(
-        output.contains("clean: ") && output.contains(told),
-        "{row}: {output}"
+    let script = [tracked, &configured, "configured \"$root\" \"$head\"\n"].concat();
+    let told =
+        " reads\n.cargo/config.toml, which holds include, a backslash or a byte order mark\n";
+    let rows: [(&str, &[u8], bool); 8] = [
+        (
+            "the plain key",
+            b"include = [\"extra.toml\"]\n[build]\n",
+            true,
+        ),
+        (
+            "a quoted key with its first letter as the escape of four digits",
+            b"\"\\u0069nclude\" = [\"extra.toml\"]\n[build]\n",
+            true,
+        ),
+        (
+            "a quoted key with its first letter as the escape of eight digits",
+            b"\"\\U00000069nclude\" = [\"extra.toml\"]\n[build]\n",
+            true,
+        ),
+        (
+            "a quoted key with its first letter as the escape of two digits",
+            b"\"\\x69nclude\" = [\"extra.toml\"]\n[build]\n",
+            true,
+        ),
+        (
+            "the plain key behind a byte order mark",
+            b"\xef\xbb\xbfinclude = [\"extra.toml\"]\n[build]\n",
+            true,
+        ),
+        (
+            "a byte order mark ahead of a file with no such key",
+            b"\xef\xbb\xbf[build]\n",
+            true,
+        ),
+        (
+            "the key as an array of tables behind another table",
+            b"[build]\nincremental = false\n[[include]]\npath = \"extra.toml\"\n",
+            true,
+        ),
+        ("a file that holds none of the three", b"[build]\n", false),
+    ];
+    let mut observed = Vec::new();
+    let mut expected = Vec::new();
+    for (row, bytes, refused) in rows {
+        std::fs::write(repo.join(".cargo/config.toml"), bytes).unwrap();
+        let (code, output) = ran(&repo, &script, &[]);
+        let named = output.contains("clean: ") && output.contains(told);
+        observed.push((row, code, named));
+        expected.push(match refused {
+            true => (row, Some(1), true),
+            false => (row, Some(0), false),
+        });
+    }
+    assert_eq!(
+        observed, expected,
+        "each tracked .cargo/config.toml beside an ignored file that stands"
     );
-    assert!(repo.join(".cargo/extra.toml").is_file(), "{row}");
+    assert!(repo.join(".cargo/extra.toml").is_file());
 }
 
 #[test]

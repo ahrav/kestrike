@@ -136,9 +136,12 @@ refusal reads the environment. The configuration of the tree a block builds is i
 `.cargo/config.toml`: at both of its reads a later block holds that file in its checkout to the blob of the
 captured commit, and the first block holds it in the start tree to the blob of the start commit. Each refuses
 an entry `.cargo/config` at that tree's root, which Cargo reads ahead of that file and an ignore rule hides
-from the status. It also refuses a `.cargo/config.toml` that holds a line whose first word is `include`, behind spaces,
-brackets or a quote: Cargo loads the files that key names, and an ignore rule hides such a file from the
-status. A Cargo configuration file outside the tree, in a parent directory or in Cargo's home, is the
+from the status. It also refuses a `.cargo/config.toml` that holds the letters `include` or a backslash in any
+line, or whose first three bytes are a byte order mark, read by `awk` under `LC_ALL=C`: Cargo loads the files
+that the key `include` names, and an ignore rule hides such a file from the status. Cargo 1.99.0 loaded
+the named file for the plain key, for a quoted key with its first letter written as the escape `\u0069`,
+`\U00000069` or `\x69`, and for the plain key behind a byte order mark, in one run each. The commit's file
+holds none of the three in the start commit and in this one. A Cargo configuration file outside the tree, in a parent directory or in Cargo's home, is the
 operator's to keep empty.
 
 ## Commands
@@ -336,8 +339,8 @@ configured() {
     && blob="$(git -C "$1" rev-parse --verify "$2:.cargo/config.toml")" \
     && test "$(git hash-object --no-filters -- "$1/.cargo/config.toml")" = "$blob" || {
     printf 'clean: %s reads\n.cargo/config.toml, not the blob of %s\n' "$1" "$2" >&2; return 1; }
-  awk '/^[[[:space:]"\047]*include([^A-Za-z0-9_-]|$)/ { held = 1 } END { exit held }' "$1/.cargo/config.toml" || {
-    printf 'clean: %s reads\n.cargo/config.toml, which holds the key include\n' "$1" >&2; return 1; }
+  LC_ALL=C awk '/include/ || /\\/ || (NR == 1 && /^\357\273\277/) { held = 1 } END { exit held }' "$1/.cargo/config.toml" || {
+    printf 'clean: %s reads\n.cargo/config.toml, which holds include, a backslash or a byte order mark\n' "$1" >&2; return 1; }
 }
 clean "$root"
 
@@ -589,8 +592,8 @@ configured() {
     && blob="$(git -C "$1" rev-parse --verify "$2:.cargo/config.toml")" \
     && test "$(git hash-object --no-filters -- "$1/.cargo/config.toml")" = "$blob" || {
     printf 'clean: %s reads\n.cargo/config.toml, not the blob of %s\n' "$1" "$2" >&2; return 1; }
-  awk '/^[[[:space:]"\047]*include([^A-Za-z0-9_-]|$)/ { held = 1 } END { exit held }' "$1/.cargo/config.toml" || {
-    printf 'clean: %s reads\n.cargo/config.toml, which holds the key include\n' "$1" >&2; return 1; }
+  LC_ALL=C awk '/include/ || /\\/ || (NR == 1 && /^\357\273\277/) { held = 1 } END { exit held }' "$1/.cargo/config.toml" || {
+    printf 'clean: %s reads\n.cargo/config.toml, which holds include, a backslash or a byte order mark\n' "$1" >&2; return 1; }
 }
 root="$(pwd -P)"
 export CARGO_TARGET_DIR="$root/target" CARGO_BUILD_BUILD_DIR="$root/target" \
@@ -845,8 +848,8 @@ as no pair.
   finds a listed file or a marked entry prints what it read. Beside each read of a later build the function
   `configured`, given the checkout and the captured commit, ends the block, through the read's message, where
   an entry `.cargo/config` stands at the checkout's root, a file, a directory or a link, where `.cargo/config.toml` is no regular file, is a link
-  or holds other bytes, taken without filters, than the commit's blob, and where that file holds the key
-  `include` as the first word of a line or cannot be read for it. The first block ends at its first read
+  or holds other bytes, taken without filters, than the commit's blob, and where that file holds the letters
+  `include` or a backslash in a line, starts with a byte order mark, or cannot be read for them. The first block ends at its first read
   on the conditions of a later build's read of the status, the index and `HEAD` for the checkout it started in.
   At its second read it ends where that checkout, read by its
   path, fails the same read, or where the start tree reads another `HEAD` than the start commit or fails the
