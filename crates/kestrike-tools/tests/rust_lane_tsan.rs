@@ -369,7 +369,7 @@ fn tsan_lane<'a>(lane: &'a Lane, options: &Tsan) -> Ran<'a> {
         fs::canonicalize(&made).unwrap_or_else(|error| panic!("{}: {error}", made.display()));
     for path in [&made, &physical] {
         assert!(
-            !utf8(path).contains(|c: char| c.is_whitespace() || matches!(c, ',' | ':' | '%')),
+            !utf8(path).contains([' ', '\t', '\n', '\x0b', '\x0c', '\r', ',', ':', '%']),
             "{}: the TSan rows need a scratch path with no whitespace, comma, colon or percent sign, which TSAN_OPTIONS cannot carry in log_path",
             path.display()
         );
