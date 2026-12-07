@@ -582,7 +582,7 @@ fn fixture(name: &str) -> &'static str {
 /// Every committed trace replays with each request, each result and the stored volume record equal to the model's
 /// at every state. The directed traces alone reach `init` and every event `act` the five actions of the model's
 /// `step` record, `request` as `read` and `write` and `unknown` as `commit`, `lost` and `hold`; they end each
-/// operation with every result the model reaches for it, the four refusals of an end among them; an end's write
+/// operation with every result the committed traces hold for it, the four refusals of an end among them; an end's write
 /// gives an entry its first instance (the binding end) and ends one as it stands; a held write of each operation
 /// is delivered and refused; and another writer's proposal is admitted as the entry stays an attach and in the
 /// write that ends it, and refused for each kind it proposes. The gone mark's `moved` is absent from the pinned
