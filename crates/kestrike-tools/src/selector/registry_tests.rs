@@ -582,7 +582,7 @@ fn a_class_outside_the_classes_is_an_inventory_mismatch() {
 
 #[test]
 fn a_flaky_quarantine_row_s_cause_states_flakiness() {
-    assert_eq!(holds("load_registry", load_rule, "flakiness"), 6);
+    assert_eq!(holds("load_registry", load_rule, "flakiness"), 7);
 }
 
 #[test]
