@@ -18,7 +18,9 @@ const KILL_WAIT_SECONDS: f64 = 10.0;
 impl<C: Clocks> Lane<'_, C> {
     /// After a supervision stop or withheld kill, a declared close gets SIGTERM and its grace
     /// on the lane clock if `entry` contains `ready`, including null. A clean exit with an empty
-    /// group completes the close; otherwise containment follows the stop proof. `grace` records the
+    /// group completes the close; otherwise containment follows the stop proof. The grace starts
+    /// with a 1 ms pause and doubles each pause up to the smaller of [`POLL`] and the remaining
+    /// grace. `grace` records the
     /// outcome or reason for skipping SIGTERM. `close_requested` dates the request. The caller owns
     /// the stop reason, supplies the original checked declaration and its unmodified entry, and calls
     /// [`Lane::end`] on success or error. The claim remains spent if a later clock read or send fails.
@@ -58,7 +60,12 @@ impl<C: Clocks> Lane<'_, C> {
                 Value::Float(crate::fis_controller::seconds(now)),
             );
             send(&leader, libc::SIGTERM).map_err(Error::Custody)?;
-            exit = wait(&mut self.clocks, case.grace, || status(child.id()))?;
+            exit = wait(
+                &mut self.clocks,
+                case.grace,
+                Duration::from_millis(1),
+                || status(child.id()),
+            )?;
             if exit.is_some() {
                 "exited within grace"
             } else {
@@ -163,7 +170,7 @@ impl<C: Clocks> Lane<'_, C> {
         if acknowledged {
             status(child.id())?;
             send(&leader, libc::SIGKILL).map_err(Error::Custody)?;
-            wait(&mut self.clocks, KILL_WAIT_SECONDS, || {
+            wait(&mut self.clocks, KILL_WAIT_SECONDS, POLL, || {
                 Ok((status(child.id())?.is_some()
                     && !group_alive(&leader, &self.proc).map_err(Error::Processes)?)
                 .then_some(()))
@@ -225,6 +232,7 @@ fn status(pid: u32) -> Result<Option<i32>, Error> {
 fn wait<T>(
     clocks: &mut impl Clocks,
     seconds: f64,
+    mut interval: Duration,
     mut observed: impl FnMut() -> Result<Option<T>, Error>,
 ) -> Result<Option<T>, Error> {
     let start = clocks.monotonic_ns().map_err(Error::Clock)?;
@@ -239,7 +247,8 @@ fn wait<T>(
         if left <= 0.0 {
             return Ok(None);
         }
-        let pause = Duration::from_secs_f64(left.min(POLL.as_secs_f64()));
+        let pause = Duration::from_secs_f64(left.min(interval.as_secs_f64()));
+        interval = (pause * 2).min(POLL);
         clocks
             .sleep(&mut record, pause.max(Duration::from_nanos(1)))
             .map_err(Error::Sleep)?;

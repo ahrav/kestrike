@@ -25,6 +25,7 @@ const KEY: &str = "KESTRIKE_CLOSE_START";
 const ROLE: &str = "hardware_run::close::tests::child_role";
 const OUTER: &str = "KESTRIKE_CLOSE_ROWS";
 const LIMIT: Duration = Duration::from_secs(15);
+const CLOSE_NS: u64 = 1_570_000_000;
 
 fn rows(name: &str) -> Object {
     let Value::Object(mut doc) = json::parse(include_str!("close_recorded.json")).unwrap() else {
@@ -180,7 +181,7 @@ fn child_role() {
     let handler = match name.as_str() {
         "clean" | "survivor" | "withheld" => clean as extern "C" fn(i32) as libc::sighandler_t,
         "failed" => failed as extern "C" fn(i32) as libc::sighandler_t,
-        "slow" => libc::SIG_IGN,
+        "slow" | "brief-member" => libc::SIG_IGN,
         _ => libc::SIG_DFL,
     };
     if matches!(name.as_str(), "survivor" | "natural-survivor") {
@@ -206,6 +207,10 @@ fn child_role() {
         println!("READY");
     }
     fs::write(root.join("armed"), "").unwrap();
+    if name == "brief-member" {
+        until(|| root.join("leave").exists());
+        std::process::exit(0);
+    }
     if name.starts_with("natural-") {
         std::process::exit(0);
     }
@@ -277,6 +282,8 @@ fn status_of(pid: u32) -> char {
 
 struct Clock<'a> {
     now: u64,
+    pauses: Vec<Duration>,
+    after_pause: Option<Box<dyn FnMut(u64) + 'a>>,
     token: &'a Token,
     interrupt: &'a Interrupt,
     stop: bool,
@@ -304,7 +311,11 @@ impl Clocks for Clock<'_> {
             until(|| self.token.place().join("armed").exists());
             self.interrupt.record(libc::SIGTERM);
         }
+        self.pauses.push(pause);
         self.now += u64::try_from(pause.as_nanos()).unwrap();
+        if let Some(update) = self.after_pause.as_mut() {
+            update(self.now);
+        }
         thread::sleep(if self.synthetic {
             Duration::from_millis(1)
         } else {
@@ -718,6 +729,7 @@ fn close_receipts_and_group_disposition() {
         ("clean", "clean", true, "ack"),
         ("failed", "failed", true, "ack"),
         ("survivor", "survivor", true, "none"),
+        ("brief-member", "survivor", true, "none"),
         ("slow", "slow", true, "wrong"),
         ("disabled", "disabled", false, "clear"),
         ("unready", "unready", true, "clear"),
@@ -764,7 +776,7 @@ fn close_row(name: &str, row: &Value, closes: bool, answer: &str) {
     let token = Token::new(KEY);
     mode(&token, name);
     let mut entry = entry();
-    let grace = if name == "slow" { 0.1 } else { 5.0 };
+    let grace = if name == "slow" { 0.125 } else { 5.0 };
     let mut manifest = entry.clone();
     manifest.insert("deadline", Value::Float(120.0));
     manifest.insert("closes_on_sigterm", Value::Bool(closes));
@@ -772,11 +784,16 @@ fn close_row(name: &str, row: &Value, closes: bool, answer: &str) {
     manifest.insert("restoration", json::parse(r#"["repair",null]"#).unwrap());
     let case = Case::new(&manifest).unwrap();
     assert_eq!(case.grace, grace);
-    let synthetic = matches!(name, "not-stopped" | "late-member" | "short-stat");
+    let synthetic = matches!(
+        name,
+        "not-stopped" | "late-member" | "short-stat" | "brief-member"
+    );
     let replying = Token::new(KEY);
     let interrupt = Interrupt::new();
     let clocks = Clock {
         now: 1_000_000_000,
+        pauses: Vec::new(),
+        after_pause: None,
         token: &token,
         interrupt: &interrupt,
         stop: name != "withheld" && !name.starts_with("natural-"),
@@ -885,10 +902,10 @@ fn close_row(name: &str, row: &Value, closes: bool, answer: &str) {
         if name == "late-member" {
             std::os::unix::fs::symlink(format!("/proc/{pid}"), proc.join(pid.to_string())).unwrap();
         }
-        let (member, state) = if name == "not-stopped" {
-            (pid, "R")
-        } else {
-            (pid + 1, "Z")
+        let (member, state) = match name {
+            "not-stopped" => (pid, "R"),
+            "brief-member" => (pid + 1, "T"),
+            _ => (pid + 1, "Z"),
         };
         let dir = proc.join(member.to_string());
         fs::create_dir(&dir).unwrap();
@@ -897,6 +914,18 @@ fn close_row(name: &str, row: &Value, closes: bool, answer: &str) {
             format!("{member} (case) {state} 1 {pid} {}", "0 ".repeat(17)),
         )
         .unwrap();
+        if name == "brief-member" {
+            let leave = token.place().join("leave");
+            lane.clocks.after_pause = Some(Box::new(move |now| {
+                if now >= CLOSE_NS + 2_000_000 && !leave.exists() {
+                    fs::write(&leave, "").unwrap();
+                    until(|| held(pid).unwrap() == Held::Ended(0));
+                }
+                if now >= CLOSE_NS + 20_000_000 && dir.exists() {
+                    fs::remove_dir_all(&dir).unwrap();
+                }
+            }));
+        }
     }
     let cmd = match answer {
         "none" => None,
@@ -904,7 +933,8 @@ fn close_row(name: &str, row: &Value, closes: bool, answer: &str) {
         _ => Some(controller(&replying, answer)),
     };
     let seconds = if name == "timeout" { 0.1 } else { 5.0 };
-    lane.clocks.now = 1_570_000_000;
+    lane.clocks.now = CLOSE_NS;
+    lane.clocks.pauses.clear();
     assert_eq!(entry.get("ready").is_some(), name != "unready");
     if name == "disabled" {
         let before = entry.clone();
@@ -973,12 +1003,28 @@ fn close_row(name: &str, row: &Value, closes: bool, answer: &str) {
             lane.contain_or_hold(&case, e, &handle, Some(&reply), seconds)
         });
     }
-    let elapsed = lane.clocks.now - 1_570_000_000;
+    let elapsed = lane.clocks.now - CLOSE_NS;
+    if name == "brief-member" {
+        for key in ["descendants", "stopped", "containment"] {
+            assert!(entry.get(key).is_some(), "brief member: missing {key}");
+        }
+        assert_eq!(lane.clocks.pauses, [1, 2].map(Duration::from_millis));
+        let delivered = Delivered::new();
+        lane.clocks
+            .sleep(&mut Record::new(&delivered), Duration::from_millis(17))
+            .unwrap();
+    }
     if name == "not-stopped" {
         assert_eq!(elapsed, 10_000_000_000);
     }
     if name == "slow" {
-        assert!((100_000_000..5_000_000_000).contains(&elapsed));
+        let grace = [1, 2, 4, 8, 16, 32, 50, 12].map(Duration::from_millis);
+        assert!(
+            lane.clocks.pauses.starts_with(&grace),
+            "{:?}",
+            lane.clocks.pauses
+        );
+        assert!((125_000_000..5_000_000_000).contains(&elapsed));
     }
     assert_eq!(entry.get("stop"), stop.as_ref());
     assert_eq!(entry.get("custody"), None);
@@ -990,6 +1036,9 @@ fn close_row(name: &str, row: &Value, closes: bool, answer: &str) {
     let Value::Object(mut expected) = json::parse(&expected).unwrap() else {
         unreachable!()
     };
+    if name == "brief-member" {
+        expected.remove("custody");
+    }
     if name.starts_with("natural-") {
         expected.remove("close_requested");
         expected.remove("grace");
@@ -1014,6 +1063,7 @@ fn close_row(name: &str, row: &Value, closes: bool, answer: &str) {
         expected.insert("close_requested", Value::Float(1.57));
     }
     if name == "late-member" {
+        assert!(lane.clocks.pauses.iter().all(|&pause| pause == POLL));
         assert_eq!(
             lane.clocks.now - lane.clocks.after_request.get().unwrap(),
             10_000_000_000
@@ -1078,7 +1128,8 @@ fn check_end(
         until(|| status_of(pid) == 'T');
     } else {
         let code = match name {
-            "clean" | "withheld" | "survivor" | "natural-clean" | "natural-survivor" => 0,
+            "clean" | "withheld" | "survivor" | "brief-member" | "natural-clean"
+            | "natural-survivor" => 0,
             "failed" => 7,
             _ => -libc::SIGKILL,
         };
