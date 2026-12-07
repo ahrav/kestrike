@@ -67,6 +67,7 @@ Required variables:
                              below 160 on a bound volume
   KESTRIKE_CELL_WC_MANIFEST  the write-combining manifest a bind checks
   KESTRIKE_CELL_WORKLOAD     the workload file, for its sizes and weights: a regular file of 1 MiB at most.
+                             Keep the file unchanged from start's read through the owner's open.
                              The owner records the SHA-256 of the file it loaded in its ready record, which
                              stays pending until the owner confirms it. start's wait fails on a confirmed
                              record of another digest than the file start read, and fill and check
