@@ -8,8 +8,8 @@
 #![cfg(target_os = "linux")]
 
 use std::collections::BTreeMap;
-use std::fs::{self, DirBuilder};
-use std::io;
+use std::fs::{self, DirBuilder, File, FileType};
+use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -18,10 +18,9 @@ use kestrike_tools::json::{self, Object, Text, Value};
 use kestrike_tools::python::hexdigest;
 use kestrike_tools::shell;
 
-use crate::pre_push_checks::push::{Run, top};
+use crate::pre_push_checks::push::{Run, directory, top, which};
 use crate::restart::executable;
-use crate::rust_lane::{Lane, own_path};
-use crate::scratch_support::executable_on;
+use crate::rust_lane::Lane;
 
 const SCRIPT: &str = "scripts/rust-lane.sh";
 
@@ -37,14 +36,45 @@ const WRONG: [(&str, i32); 6] = [
     ("7.58, Rev: broken", 1),
 ];
 
-/// `made` creates `path` with mode 0700 or keeps the directory there, so a row reuses the
-/// `checker-bin` of the row before it.
-fn made(path: &Path) {
-    match DirBuilder::new().mode(0o700).create(path) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists && path.is_dir() => {}
+/// `absent` holds where no entry stands at `path`; a dangling link is an entry.
+///
+/// # Panics
+///
+/// `absent` panics where the lookup fails for a reason other than a missing entry.
+fn absent(path: &Path) -> bool {
+    match fs::symlink_metadata(path) {
+        Ok(_) => false,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => true,
         Err(error) => panic!("{}: {error}", path.display()),
     }
+}
+
+/// `kind` reads a link at `path` as a link.
+fn kind(path: &Path) -> FileType {
+    fs::symlink_metadata(path)
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+        .file_type()
+}
+
+/// `shown` is the message of a failed exit assertion: both streams of `step` and the last
+/// `failure.txt` in `lane`'s evidence directory, where the lane's `fail` writes its reason.
+fn shown(lane: &Lane, step: &Run) -> String {
+    let failure = fs::read_to_string(lane.path("evidence/failure.txt"))
+        .unwrap_or_else(|error| format!("({error})"));
+    format!(
+        "stdout:\n{}\nstderr:\n{}\nlast failure.txt:\n{failure}",
+        step.stdout, step.stderr
+    )
+}
+
+/// # Panics
+///
+/// `created` panics where an entry already stands at `path`, a link included, so `text` lands in
+/// a file `created` made.
+fn created(path: &Path, text: &str) {
+    File::create_new(path)
+        .and_then(|mut file| file.write_all(text.as_bytes()))
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
 }
 
 /// `checker` gives `program` the lane's environment with `PATH` set to `checker-bin` alone and
@@ -58,36 +88,41 @@ fn checker(lane: &Lane, program: &Path) -> Command {
     command
 }
 
-/// `checker_prerequisite` fills `checker-bin` and starts `<checker-bin>/bash scripts/rust-lane.sh
-/// <words>` under [`checker`]. `checker-bin` links `bash`, `mkdir` and `sha256sum` to the programs
-/// the test process's `PATH` names, holds stand-ins for `sudo`, `apt-get` and `opam`, and holds a
-/// `herd7` that prints `version` and exits with `code` when `version` is `Some`; with `None` the
-/// lookup of `herd7` on [`checker`]'s `PATH` fails.
+/// `checker_prerequisite` fills `checker-bin` through [`checker_bin`] and starts
+/// `<checker-bin>/bash scripts/rust-lane.sh <words>` under [`checker`].
 ///
 /// # Panics
 ///
-/// `checker_prerequisite` panics if it cannot find `bash`, `mkdir` or `sha256sum` on the test
-/// process's `PATH`, if it cannot create a file in `checker-bin` or remove an existing `herd7`,
-/// and if `installs` exists once the lane has ended.
+/// `checker_prerequisite` panics where [`checker_bin`] or [`Lane::run`] panics, and if
+/// `installs` exists once the lane has ended.
 fn checker_prerequisite(lane: &Lane, version: Option<&str>, code: i32, words: &str) -> Run {
     let stub = checker_bin(lane, version, code);
     let mut command = checker(lane, &stub.join("bash"));
     command.args([SCRIPT, words]);
     let step = lane.run(command);
     assert!(
-        !lane.path("installs").exists(),
+        absent(&lane.path("installs")),
         "a job tried to provision its checker"
     );
     step
 }
 
+/// `checker_bin` ensures `checker-bin` exists in `lane`'s scratch directory, links each of
+/// `bash`, `mkdir` and `sha256sum` it lacks to that program on the test process's `PATH`, writes
+/// the stand-ins `sudo`, `apt-get` and `opam`, and removes `herd7`. With `version` as `Some`, it
+/// writes a `herd7` that prints `version` and exits with `code`.
+///
+/// # Panics
+///
+/// `checker_bin` panics if the test process's `PATH` lacks `bash`, `mkdir` or `sha256sum`, or if
+/// it cannot make `checker-bin`, create a file in it or remove an existing `herd7`.
 fn checker_bin(lane: &Lane, version: Option<&str>, code: i32) -> PathBuf {
     let stub = lane.path("checker-bin");
-    made(&stub);
-    let tools = ["bash", "mkdir", "sha256sum"].map(|name| (name, executable_on(name, &own_path())));
+    directory(&stub, 0o700);
+    let tools = ["bash", "mkdir", "sha256sum"].map(|name| (name, which(name)));
     for (name, found) in &tools {
         let link = stub.join(name);
-        if !link.exists() {
+        if absent(&link) {
             symlink(found, &link).unwrap_or_else(|error| panic!("{}: {error}", link.display()));
         }
     }
@@ -109,10 +144,14 @@ fn checker_bin(lane: &Lane, version: Option<&str>, code: i32) -> PathBuf {
     stub
 }
 
-/// `last_red` asserts that `summary.md` holds `reds` lines and that its last is `- red: ` and
-/// `failure.trim_end_matches('\n')`. Each failing start appends one such line, so a row's
-/// `failure.txt` is tied to that row's own start where the rows of a case share the scratch
-/// directory.
+fn stale(lane: &Lane) {
+    let failure = lane.path("evidence/failure.txt");
+    if !absent(&failure) {
+        fs::write(&failure, "stale\n")
+            .unwrap_or_else(|error| panic!("{}: {error}", failure.display()));
+    }
+}
+
 fn last_red(lane: &Lane, reds: usize, failure: &str) {
     let summary = lane.read("summary.md");
     let lines: Vec<&str> = summary.lines().collect();
@@ -121,29 +160,37 @@ fn last_red(lane: &Lane, reds: usize, failure: &str) {
     assert_eq!(lines.last().copied(), Some(red.as_str()), "{summary}");
 }
 
+/// The control arm runs under a second [`Lane`]: a start with no `herd7` writes `failure.txt`, and
+/// a scratch copy of the lane script whose `herdtools` first calls `sudo`, `apt-get` and `opam`
+/// leaves all three names in `installs`.
 #[test]
 fn provisioned_herdtools_is_verified_without_installing_anything() {
     let lane = Lane::new();
     let step = checker_prerequisite(&lane, Some("7.58, Rev: provisioned"), 0, "herdtools");
-    assert_eq!(step.code, Some(0), "{}", step.stderr);
-    assert!(!lane.path("evidence/failure.txt").exists());
+    assert_eq!(step.code, Some(0), "{}", shown(&lane, &step));
+    assert!(absent(&lane.path("evidence/failure.txt")));
 
     let control = Lane::new();
     let step = checker_prerequisite(&control, None, 0, "herdtools");
-    assert_eq!(step.code, Some(1), "{}", step.stderr);
-    assert!(control.path("evidence/failure.txt").exists());
+    assert_eq!(step.code, Some(1), "{}", shown(&control, &step));
+    assert!(!absent(&control.path("evidence/failure.txt")));
     let lane_script = read(&top().join(SCRIPT));
-    let opening = "herdtools() {\n  local herd version\n";
-    assert_eq!(lane_script.matches(opening).count(), 1, "{opening:?}");
-    let provisioning = lane_script.replace(opening, &format!("{opening}  sudo true || true\n"));
+    let opening = "\nherdtools() {\n";
+    assert_eq!(
+        lane_script.matches(opening).count(),
+        1,
+        "the installer calls go behind {opening:?}, which the lane script holds once"
+    );
+    let calls = "  sudo true || true\n  apt-get install herdtools7 || true\n  opam install herdtools7 || true\n";
+    let provisioning = lane_script.replace(opening, &format!("{opening}{calls}"));
     let copy = control.path("provisioning.sh");
-    fs::write(&copy, provisioning).unwrap_or_else(|error| panic!("{}: {error}", copy.display()));
+    created(&copy, &provisioning);
     let stub = checker_bin(&control, Some("7.58, Rev: provisioned"), 0);
     let mut command = checker(&control, &stub.join("bash"));
     command.arg(&copy).arg("herdtools");
     let step = control.run(command);
-    assert_eq!(step.code, Some(0), "{}", step.stderr);
-    assert_eq!(control.read("installs"), "sudo\n");
+    assert_eq!(step.code, Some(0), "{}", shown(&control, &step));
+    assert_eq!(control.read("installs"), "sudo\napt-get\nopam\n");
 }
 
 #[test]
@@ -151,8 +198,9 @@ fn missing_herdtools_fails_both_prerequisite_and_lane_without_installing() {
     let lane = Lane::new();
     let mut reds = 0;
     for words in ["herdtools", "rc11"] {
+        stale(&lane);
         let step = checker_prerequisite(&lane, None, 0, words);
-        assert_eq!(step.code, Some(1), "{words}: {}", step.stderr);
+        assert_eq!(step.code, Some(1), "{words}: {}", shown(&lane, &step));
         let failure = lane.read("evidence/failure.txt");
         let reason = "herd7 is missing from PATH; provision herdtools7 7.58 on the runner";
         assert!(failure.contains(reason), "{words}: {failure}");
@@ -168,8 +216,9 @@ fn wrong_or_unusable_herdtools_fails_without_installing() {
     for (version, code) in WRONG {
         for words in ["herdtools", "rc11"] {
             let row = format!("{version:?} exit {code} in {words}");
+            stale(&lane);
             let step = checker_prerequisite(&lane, Some(version), code, words);
-            assert_eq!(step.code, Some(1), "{row}: {}", step.stderr);
+            assert_eq!(step.code, Some(1), "{row}: {}", shown(&lane, &step));
             let failure = lane.read("evidence/failure.txt");
             assert!(failure.contains("herdtools7 7.58"), "{row}: {failure}");
             let reason = if code != 0 {
@@ -188,8 +237,13 @@ const DECLARATION: &str = "verification/tlc/expected.json";
 
 const TOKEN: &str = "lane-token";
 
-const TAR: &str = "#!/usr/bin/env bash\nexit 0\n";
+const TAR: &str = "#!/usr/bin/env bash\nprintf '%s\\n' \"$*\" >> \"$STUB_UNPACKS\"\nexit 0\n";
 
+/// `CURL` records each start in `$STUB_FETCHES/<n>`, `n` the first number whose exclusive `mkdir`
+/// succeeds: `argv` holds the arguments one a line, and `header.<k>` the bytes of the `k`th file an
+/// argument names behind `@`, copied while the start runs, since the lane removes its header file
+/// once the fetch returns. It writes the base name of the path behind the first `-o` and a line
+/// feed to that path; [`tlc_install`] declares the digests of those bytes.
 const CURL: &str = r#"#!/usr/bin/env bash
 mkdir -p "$STUB_FETCHES" || exit 1
 n=1
@@ -216,10 +270,22 @@ struct Fetch {
     headers: Vec<String>,
 }
 
+/// `Install` holds the lane's run, the cache entry the written declaration names, each start of
+/// [`CURL`] in start order, the declared URL by output name, and the lines [`TAR`] wrote, `None`
+/// where it never started.
 struct Install {
     step: Run,
     entry: PathBuf,
     calls: Vec<Fetch>,
+    urls: BTreeMap<String, String>,
+    unpacks: Option<String>,
+}
+
+/// The `java.sha256` [`tlc_install`] declares: the JDK archive's digest whole, or its first 63
+/// digits.
+enum JavaDigest {
+    Whole,
+    Cut,
 }
 
 fn tool_of<'a>(declared: &'a mut Object, tool: &str) -> &'a mut Object {
@@ -229,22 +295,15 @@ fn tool_of<'a>(declared: &'a mut Object, tool: &str) -> &'a mut Object {
     }
 }
 
-fn digest_of(declared: &Object, tool: &str) -> String {
-    let digest = match declared.get(tool) {
-        Some(Value::Object(object)) => object.get("sha256"),
+fn text_of(declared: &Object, tool: &str, key: &str) -> String {
+    let text = match declared.get(tool) {
+        Some(Value::Object(object)) => object.get(key),
         _ => None,
     };
-    match digest {
-        Some(Value::String(text)) => text.to_str().expect("the digest is UTF-8").to_owned(),
-        _ => panic!("the declaration's {tool}.sha256 is a string"),
+    match text {
+        Some(Value::String(text)) => text.to_str().expect("the text is UTF-8").to_owned(),
+        _ => panic!("the declaration's {tool}.{key} is a string"),
     }
-}
-
-fn untouched(_: &mut Object) {}
-
-fn truncate(declared: &mut Object) {
-    let java: String = digest_of(declared, "java").chars().take(63).collect();
-    tool_of(declared, "java").insert("sha256", Value::String(java.into()));
 }
 
 fn read(path: &Path) -> String {
@@ -263,27 +322,14 @@ fn listed(directory: &Path) -> Vec<String> {
     names
 }
 
-/// `numbered` counts the entries `<prefix>1` to `<prefix>n` of `directory` beside the names of
-/// `beside`, and panics on any other entry, so a record lost between two numbers fails the case.
-fn numbered(directory: &Path, prefix: &str, beside: &[&str]) -> usize {
-    let names: Vec<String> = listed(directory)
-        .into_iter()
-        .filter(|name| !beside.contains(&name.as_str()))
-        .collect();
-    let mut expected: Vec<String> = (1..=names.len()).map(|n| format!("{prefix}{n}")).collect();
-    expected.sort();
-    assert_eq!(names, expected, "{}", directory.display());
-    names.len()
-}
-
-/// `fetches` reads the record of each start of the `curl` stand-in in start order: the arguments,
-/// one a line, and the bytes of each file an argument names behind `@`, copied during that start.
-/// `fetches` returns an empty vector when `directory` is absent.
+/// `fetches` reads the records `1` to `n` of `directory`, `n` its entry count, each with `argv`
+/// and `header.1` to `header.m`, `m` one less than the record's entry count, so a gap or an entry
+/// of another name fails a read. `fetches` returns an empty vector where `directory` is absent.
 fn fetches(directory: &Path) -> Vec<Fetch> {
-    if !directory.exists() {
+    if absent(directory) {
         return Vec::new();
     }
-    (1..=numbered(directory, "", &[]))
+    (1..=listed(directory).len())
         .map(|n| {
             let record = directory.join(n.to_string());
             let text = read(&record.join("argv"));
@@ -294,7 +340,7 @@ fn fetches(directory: &Path) -> Vec<Fetch> {
                     Vec::new()
                 }
             };
-            let headers = (1..=numbered(&record, "header.", &["argv"]))
+            let headers = (1..listed(&record).len())
                 .map(|k| read(&record.join(format!("header.{k}"))))
                 .collect();
             Fetch { argv, headers }
@@ -302,19 +348,24 @@ fn fetches(directory: &Path) -> Vec<Fetch> {
         .collect()
 }
 
-fn tlc_install(lane: &Lane, edit: impl FnOnce(&mut Object), token: Option<&str>) -> Install {
+/// `tlc_install` makes `root` in `lane`'s scratch directory with a copy of the lane script and of
+/// the committed declaration, and sets each `sha256` there to the digest of [`CURL`]'s output for
+/// that tool; [`JavaDigest::Cut`] truncates `java.sha256` to 63 digits. It runs
+/// `bash scripts/rust-lane.sh tlctools` in `root` with `HOME=../home`, a value with the same bytes
+/// in every scratch directory.
+///
+/// # Panics
+///
+/// `tlc_install` panics if `root` already exists, if the declaration lacks `java` or `jar` objects
+/// with UTF-8 string `url` fields, and where [`Lane::run`] panics.
+fn tlc_install(lane: &Lane, java: JavaDigest, token: Option<&str>) -> Install {
     let root = lane.path("root");
     DirBuilder::new()
         .mode(0o700)
         .create(&root)
         .unwrap_or_else(|error| panic!("{}: {error}", root.display()));
-    for directory in ["scripts", "verification/tlc"] {
-        let path = root.join(directory);
-        DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&path)
-            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    for name in ["scripts", "verification/tlc"] {
+        directory(&root.join(name), 0o700);
     }
     fs::copy(top().join(SCRIPT), root.join(SCRIPT)).expect("the lane script is copied");
     let mut declared =
@@ -322,44 +373,74 @@ fn tlc_install(lane: &Lane, edit: impl FnOnce(&mut Object), token: Option<&str>)
     let Value::Object(object) = &mut declared else {
         panic!("the declaration is an object");
     };
+    let mut prefixes = Vec::new();
+    let mut urls = BTreeMap::new();
     for (tool, name) in [("java", "jdk.tar.gz"), ("jar", "tla2tools.jar")] {
-        let digest = hexdigest(format!("{name}\n").as_bytes());
+        let mut digest = hexdigest(format!("{name}\n").as_bytes());
+        if tool == "java" && matches!(java, JavaDigest::Cut) {
+            digest.truncate(63);
+        }
+        prefixes.push(digest[..16].to_owned());
         tool_of(object, tool).insert("sha256", Value::String(digest.into()));
+        urls.insert(name.to_owned(), text_of(object, tool, "url"));
     }
-    edit(object);
-    let prefix = |tool| digest_of(object, tool).chars().take(16).collect::<String>();
-    let name = format!("{}-{}", prefix("java"), prefix("jar"));
-    let entry = lane.path("home/.cache/kestrike-tlc").join(name);
+    let entry = lane
+        .path("home/.cache/kestrike-tlc")
+        .join(prefixes.join("-"));
     fs::write(root.join(DECLARATION), json::line(&declared)).expect("the declaration is written");
     executable(&lane.bin().join("curl"), CURL);
     executable(&lane.bin().join("tar"), TAR);
     let mut command = lane.lane(&root, Path::new(SCRIPT), &["tlctools"]);
     command
-        .env("HOME", lane.path("home"))
-        .env("STUB_FETCHES", lane.path("fetches"));
+        .env("HOME", "../home")
+        .env("STUB_FETCHES", lane.path("fetches"))
+        .env("STUB_UNPACKS", lane.path("unpacks"));
     match token {
         Some(token) => command.env("GH_TOKEN", token),
         None => command.env_remove("GH_TOKEN"),
     };
     let step = lane.run(command);
     let calls = fetches(&lane.path("fetches"));
-    Install { step, entry, calls }
+    let unpacks = lane.path("unpacks");
+    let unpacks = (!absent(&unpacks)).then(|| read(&unpacks));
+    Install {
+        step,
+        entry,
+        calls,
+        urls,
+        unpacks,
+    }
 }
 
 #[test]
 fn a_tlc_install_matching_its_declared_digests_is_cached() {
     let lane = Lane::new();
-    let Install { step, entry, .. } = tlc_install(&lane, untouched, Some(TOKEN));
-    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    let Install {
+        step,
+        entry,
+        unpacks,
+        ..
+    } = tlc_install(&lane, JavaDigest::Whole, Some(TOKEN));
+    assert_eq!(step.code, Some(0), "{}", shown(&lane, &step));
     assert_eq!(read(&entry.join("tla2tools.jar")), "tla2tools.jar\n");
     assert_eq!(listed(&entry), ["jdk", "tla2tools.jar"]);
+    assert!(kind(&entry.join("jdk")).is_dir());
+    assert!(kind(&entry.join("tla2tools.jar")).is_file());
+    let name = entry.file_name().expect("the entry has a name");
+    let staging = format!("../home/.cache/kestrike-tlc/{}.partial", name.display());
+    let unpack = format!("-xzf {staging}/jdk.tar.gz -C {staging}/jdk --strip-components=1\n");
+    assert_eq!(unpacks.as_deref(), Some(unpack.as_str()));
 }
 
+/// The control arm passes `Authorization: Bearer {TOKEN}` to [`CURL`] as the argument after `-H`,
+/// so [`CURL`]'s recorded arguments hold the token.
 #[test]
 fn the_tlc_jar_fetch_reads_its_token_from_a_header_file_and_the_jdk_fetch_sends_none() {
     let lane = Lane::new();
-    let Install { step, calls, .. } = tlc_install(&lane, untouched, Some(TOKEN));
-    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    let Install {
+        step, calls, urls, ..
+    } = tlc_install(&lane, JavaDigest::Whole, Some(TOKEN));
+    assert_eq!(step.code, Some(0), "{}", shown(&lane, &step));
     assert_eq!(calls.len(), 2);
     let by_output: BTreeMap<String, &Fetch> = calls
         .iter()
@@ -379,6 +460,16 @@ fn the_tlc_jar_fetch_reads_its_token_from_a_header_file_and_the_jdk_fetch_sends_
         let argv = call.argv.join(" ");
         assert!(!argv.contains(TOKEN), "{argv}");
     }
+    for (name, call) in &by_output {
+        assert!(call.argv.contains(&urls[name]), "{name}: {:?}", call.argv);
+        let mut previous = None;
+        for arg in &call.argv {
+            if arg.starts_with('@') {
+                assert_eq!(previous, Some("-H"), "{name}: {:?}", call.argv);
+            }
+            previous = Some(arg.as_str());
+        }
+    }
 
     let mut command = lane.command(lane.bin().join("curl"));
     let bearer = format!("Authorization: Bearer {TOKEN}");
@@ -387,7 +478,7 @@ fn the_tlc_jar_fetch_reads_its_token_from_a_header_file_and_the_jdk_fetch_sends_
         .arg(lane.path("control-out"))
         .env("STUB_FETCHES", lane.path("control-fetches"));
     let step = lane.run(command);
-    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    assert_eq!(step.code, Some(0), "{}", shown(&lane, &step));
     let control = fetches(&lane.path("control-fetches"));
     assert_eq!(control.len(), 1);
     let argv = control[0].argv.join(" ");
@@ -399,41 +490,59 @@ fn the_tlc_jar_fetch_reads_its_token_from_a_header_file_and_the_jdk_fetch_sends_
 #[test]
 fn a_tlc_install_without_a_token_refuses_the_jar_fetch() {
     let lane = Lane::new();
-    let Install { step, entry, calls } = tlc_install(&lane, untouched, None);
-    assert_eq!(step.code, Some(1), "{}", step.stderr);
+    let Install {
+        step, entry, calls, ..
+    } = tlc_install(&lane, JavaDigest::Whole, None);
+    assert_eq!(step.code, Some(1), "{}", shown(&lane, &step));
     let failure = lane.read("evidence/failure.txt");
     assert!(failure.contains("GH_TOKEN"), "{failure}");
     assert!(calls.is_empty(), "{} fetches", calls.len());
-    assert!(!entry.exists());
+    assert!(absent(&entry));
 
     let control = Lane::new();
-    let Install { step, entry, calls } = tlc_install(&control, untouched, Some(TOKEN));
-    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    let Install {
+        step, entry, calls, ..
+    } = tlc_install(&control, JavaDigest::Whole, Some(TOKEN));
+    assert_eq!(step.code, Some(0), "{}", shown(&control, &step));
     assert_eq!(calls.len(), 2);
-    assert!(entry.exists());
+    assert!(!absent(&entry));
 }
 
-/// The refused install leaves its staging directory `<entry>.partial`. The control arm runs the
-/// install under a second [`Lane`] with the declared digest whole, which publishes the entry.
+/// The install stops before extraction and leaves `<entry>.partial` in place. The control arm runs
+/// the install under a second [`Lane`] with the declared digest whole, which reaches `tar` and
+/// publishes the entry.
 #[test]
 fn a_malformed_tlc_digest_refuses_the_install() {
     let lane = Lane::new();
-    let Install { step, entry, calls } = tlc_install(&lane, truncate, Some(TOKEN));
-    assert_eq!(step.code, Some(1), "{}", step.stderr);
+    let Install {
+        step,
+        entry,
+        calls,
+        unpacks,
+        ..
+    } = tlc_install(&lane, JavaDigest::Cut, Some(TOKEN));
+    assert_eq!(step.code, Some(1), "{}", shown(&lane, &step));
     let failure = lane.read("evidence/failure.txt");
     let reason = "a TLC tool archive differs from its declared digest";
     assert!(failure.contains(reason), "{failure}");
     assert!(
-        !entry.exists(),
+        absent(&entry),
         "an unverified JDK was published as the cached install"
     );
     let mut partial = entry.clone().into_os_string();
     partial.push(".partial");
-    assert!(Path::new(&partial).is_dir(), "{}", step.stderr);
+    assert!(Path::new(&partial).is_dir(), "{}", shown(&lane, &step));
     assert_eq!(calls.len(), 2);
+    assert_eq!(unpacks, None);
 
     let control = Lane::new();
-    let Install { step, entry, .. } = tlc_install(&control, untouched, Some(TOKEN));
-    assert_eq!(step.code, Some(0), "{}", step.stderr);
-    assert!(entry.exists());
+    let Install {
+        step,
+        entry,
+        unpacks,
+        ..
+    } = tlc_install(&control, JavaDigest::Whole, Some(TOKEN));
+    assert_eq!(step.code, Some(0), "{}", shown(&control, &step));
+    assert!(!absent(&entry));
+    assert!(unpacks.is_some());
 }
