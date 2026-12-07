@@ -3386,21 +3386,26 @@ require:
   a tip that holds `crates/kestrike-tools/tests/suite_with_selection/mod.rs`.
   On a host other than Linux the row prints that the cases run on Linux alone
   and runs nothing;
-- the unit cases of the TLC runner's library module,
-  `cargo test --locked --package kestrike-tools --lib -- tla_check::`,
+- the unit cases of the TLC runner's library module and of the TLC judge's,
+  `cargo test --locked --package kestrike-tools --lib -- tla_check:: judge_tlc::`,
   built into `target/tools` as the host stop controller's row above is, last
-  in the run order. Each recorded document of the module
+  in the run order. Each recorded document of the runner's module
   (`case_recorded.json`, `configuration_recorded.json` and
   `log_recorded.json` under `crates/kestrike-tools/src/tla_check/`) names the
   blob of `tla/check.py` it was recorded from, and of each other file its
   rows read, and the cases refuse a tree that holds another blob, so an edit
-  of the script fails them until each document is recorded again. A change
-  at or under `crates/kestrike-tools/src/tla_check/`, which holds the module,
-  its cases and the recorded documents, runs them at any tip; at a tip that
+  of the script fails them until each document is recorded again. Each
+  recorded document of the judge's module (`registry_recorded.json` under
+  `crates/kestrike-tools/src/judge_tlc/`) names under `blobs` the blob of
+  `scripts/judge-tlc.py` and of `tla/check.py`, and its cases refuse a tree
+  that holds another blob of either. A change
+  at or under `crates/kestrike-tools/src/tla_check/` or
+  `crates/kestrike-tools/src/judge_tlc/`, which hold the two modules,
+  their cases and the recorded documents, runs them at any tip; at a tip that
   holds the tools crate and lacks the cases, the library's test executable
   builds and the filter matches no case, and at a tip cut before the crate
   the row fails, as each Cargo row that runs at any tip does. A change to
-  `tla/check.py`, to
+  `scripts/judge-tlc.py`, to `tla/check.py`, to
   one of the four base configurations the generated configurations start
   from (`tla/Device.cfg`, `tla/Identity.cfg`, `tla/Lifecycle.cfg`,
   `tla/Recovery.cfg`) or to `verification/tlc/expected.json`, the checker's
@@ -3409,7 +3414,7 @@ require:
   module runs nothing for this row. Where the row's command exits other than
   0, its entry in the list of failures holds the command and behind it what a
   change of the script owes:
-  `pre-push: failed: cargo test --locked --package kestrike-tools --lib -- tla_check::: a change of tla/check.py records each *_recorded.json under crates/kestrike-tools/src/tla_check/ again, with the recorder that document's head holds under command (python3 -I -B, from the top of a clean checkout); where a row's answer changes, the Rust module owes the same change in this pull request`.
+  `pre-push: failed: cargo test --locked --package kestrike-tools --lib -- tla_check:: judge_tlc::: a change of tla/check.py records each *_recorded.json under crates/kestrike-tools/src/tla_check/ again, with the recorder that document's head holds under command (python3 -I -B, from the top of a clean checkout); where a row's answer changes, the Rust module owes the same change in this pull request`.
   The recorder of a document is the string its head holds as
   `recorded.command`, decoded from the JSON and saved alone as a file outside
   the checkout. A writer commits the script's change and runs each of the

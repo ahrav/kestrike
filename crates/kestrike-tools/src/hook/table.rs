@@ -215,6 +215,7 @@ pub const ORDER: [Row; 12] = [
             "--lib",
             "--",
             "tla_check::",
+            "judge_tlc::",
         ],
         held: Some(TLA_CHECK),
         tools_target: true,
@@ -389,14 +390,20 @@ const SUITE_READS: [&str; 4] = [
     "verification/obligations.json",
 ];
 
-/// The directory of the TLC runner's library module, which holds its unit cases and the recorded
-/// documents they replay. A change at or under it runs the module's cases at any tip.
-const TLA_CHECK_OWN: [&str; 1] = ["crates/kestrike-tools/src/tla_check/"];
+/// The directories of the TLC runner's library module and of the TLC judge's, which hold their unit
+/// cases and the recorded documents they replay. A change at or under one runs the cases of both at any
+/// tip.
+const TLA_CHECK_OWN: [&str; 2] = [
+    "crates/kestrike-tools/src/judge_tlc/",
+    "crates/kestrike-tools/src/tla_check/",
+];
 
-/// The files of the tree the module's cases read: the runner script, whose blob id each recorded
-/// document names and the cases compare with the tree's, the four base configurations that the
-/// generated configurations start from, and the checker's declaration of its cases.
-const TLA_CHECK_READS: [&str; 6] = [
+/// The files of the tree the cases of both modules read: the judge script and the runner script, whose
+/// blob ids the recorded documents name and the cases compare with the tree's, the four base
+/// configurations that the generated configurations start from, and the checker's declaration of its
+/// cases.
+const TLA_CHECK_READS: [&str; 7] = [
+    "scripts/judge-tlc.py",
     "tla/check.py",
     "tla/Device.cfg",
     "tla/Identity.cfg",
@@ -405,8 +412,8 @@ const TLA_CHECK_READS: [&str; 6] = [
     "verification/tlc/expected.json",
 ];
 
-/// `tla_check_own` holds for a path at or under the directory of [`TLA_CHECK_OWN`], a change to which
-/// runs the module's cases at any tip.
+/// `tla_check_own` holds for a path at or under a directory of [`TLA_CHECK_OWN`], a change to which
+/// runs the cases of both modules at any tip.
 pub(super) fn tla_check_own(path: &str) -> bool {
     at_or_under(&TLA_CHECK_OWN, path)
 }

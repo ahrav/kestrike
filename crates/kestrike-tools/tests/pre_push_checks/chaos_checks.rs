@@ -270,14 +270,15 @@ const TLA_CHECK_CASES: &str = "crates/kestrike-tools/src/tla_check/mod.rs";
 
 /// The line the stand-in `cargo` logs for the row of the TLC runner library's cases.
 #[cfg(target_os = "linux")]
-const TLA_CHECK_RUN: &str = "cargo test --locked --package kestrike-tools --lib -- tla_check::";
+const TLA_CHECK_RUN: &str =
+    "cargo test --locked --package kestrike-tools --lib -- tla_check:: judge_tlc::";
 
 /// A push that changes the TLC runner script runs the cases of its library module only at a tip that
 /// holds the module, with a base or with none, in the launcher's target directory under the checkout's
 /// top, while the checkout stands at a commit that lacks the module. Their failure fails the push, and
 /// its line in the list of failures, the push's last, holds the command and behind it what a change of
-/// the script owes. A passing run prints no such line. Each of the five other files the cases read
-/// runs the row at that tip when it alone changes. A push that changes a file under the module's
+/// the script owes. Only a failing run prints the failure line. Each other file the cases read selects
+/// the row at that tip when it alone changes. A push that changes a file under the module's
 /// directory runs the row at a tip that lacks the module's root; that push selects the links check as
 /// well, which fails on the fixture's tree without a registry. A push that changes a model, which the
 /// cases do not read, runs no row.
@@ -341,6 +342,7 @@ fn a_runner_script_push_runs_the_library_s_cases_and_their_failure_names_the_rec
     fx.git(&["checkout", "-q", "--detach", &tip]);
     let mut parent = tip;
     for input in [
+        "scripts/judge-tlc.py",
         "tla/Device.cfg",
         "tla/Identity.cfg",
         "tla/Lifecycle.cfg",
