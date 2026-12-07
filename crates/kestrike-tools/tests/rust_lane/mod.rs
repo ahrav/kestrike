@@ -282,7 +282,7 @@ impl Drop for Lane {
 
 /// `scanned` scans `/proc` once and returns the id of each process whose `environ` holds the entry
 /// `RUNNER_TRACKING_ID=<marker>` and whose `stat` state is no `Z`. `scanned` skips processes with
-/// unreadable `environ` or `stat` records.
+/// unreadable `environ`, `stat` or `cmdline` records.
 ///
 /// # Errors
 ///
@@ -316,7 +316,7 @@ pub(crate) fn scanned(marker: &str) -> io::Result<Vec<libc::pid_t>> {
         let Ok(Some(stat)) = Stat::read(pid) else {
             continue;
         };
-        if stat.state == b'Z' {
+        if stat.state == b'Z' || fs::read(entry.path().join("cmdline")).is_err() {
             continue;
         }
         found.push(pid);
