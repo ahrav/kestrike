@@ -1022,13 +1022,15 @@ fn rows_replay_under_a_top_whose_path_needs_quoting() {
     }
 }
 
-/// Python decodes the byte FF of a name as U+DCFF and sorts it ahead of U+E000, so `tree` reaches the
-/// name outside UTF-8 first and refuses it before it opens the unreadable file named U+E000.
+/// Python decodes the name of bytes EE 80 80 FE as U+E000 U+DCFE and the name of the byte FF as U+DCFF,
+/// so by code points the byte FF's name sorts first, where by bytes the other one does; `tree` refuses
+/// the first name outside UTF-8 it reaches, and its error quotes the byte FF's name.
 #[test]
 fn tree_orders_names_by_their_decoded_code_points() {
     let scratch = Scratch::new("genmc-identity-tree");
     let root = fs::canonicalize(&scratch.0).expect("the scratch directory resolves");
-    for name in [&b"\xff"[..], "\u{e000}".as_bytes()] {
+    let (first, second) = (&b"\xff"[..], &b"\xee\x80\x80\xfe"[..]);
+    for name in [first, second] {
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -1037,14 +1039,13 @@ fn tree_orders_names_by_their_decoded_code_points() {
             .expect("the file is made");
         file.write_all(b"x\n").expect("the file is written");
     }
-    let private = root.join("\u{e000}");
-    fs::set_permissions(&private, Permissions::from_mode(0o000)).expect("the mode is set");
-    if File::open(&private).is_ok() {
-        println!("tree's order is not checked: a file of mode 0 opens under this process");
-        return;
-    }
+    let quoted = |name: &[u8]| Text::from_os(std::ffi::OsStr::from_bytes(name)).repr();
+    let refused = match super::tree(&root) {
+        Err(Error::Value(refused)) => refused,
+        other => panic!("a name outside UTF-8 is refused, not {other:?}"),
+    };
     assert!(
-        matches!(super::tree(&root), Err(Error::Value(_))),
-        "the name outside UTF-8 fails ahead of the unreadable file"
+        refused.contains(&quoted(first)) && !refused.contains(&quoted(second)),
+        "the byte FF's name is refused first: {refused}"
     );
 }

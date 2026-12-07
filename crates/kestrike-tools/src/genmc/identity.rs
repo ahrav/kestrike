@@ -491,8 +491,8 @@ pub fn tree(root: &Path) -> Result<String, Error> {
 /// the `rustc` release, commit and LLVM version. `pin_lines` formats nontext values like Python's `str`.
 /// The patch lines follow the record's order, where `identity.json` sorts the keys, so the two files can
 /// list the patches in different orders. A text that holds a line boundary of Python's `str.splitlines`,
-/// in `cxx`, `clang` or another pinned member, stands in `pins.txt` as it is, so that file then holds
-/// more lines than `pin_lines` returns.
+/// in `cxx`, `clang` or another pinned member, stands in `pins.txt` as it is, so the lines that a split
+/// of that file reads then differ from the lines `pin_lines` returns.
 ///
 /// # Errors
 ///
