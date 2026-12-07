@@ -50,8 +50,10 @@ pub(super) fn later_exact(t: &Decimal, mark: &Decimal, error: &Decimal) -> Optio
 ///
 /// # Panics
 ///
-/// When `time` is `Some(t)`, `ends_observation` panics if `t` is not a finite JSON number or `p` lacks
-/// its run window or `clock_error_seconds`.
+/// When `time` is `Some(t)`, `ends_observation` panics if `t` is not a finite JSON number, if `p`
+/// lacks `run` or `clock_error_seconds`, if `run` is not an object with a `start` field, or if
+/// `run.start` or `clock_error_seconds` is not a finite JSON number. When `run.start <= t`,
+/// `ends_observation` also panics if `run.end` is missing or is not a finite JSON number.
 pub fn ends_observation(p: &Object, time: Option<&Value>) -> bool {
     let Some(time) = time else {
         return false;
@@ -61,6 +63,21 @@ pub fn ends_observation(p: &Object, time: Option<&Value>) -> bool {
     let error = number(checked_member(p, "clock_error_seconds"));
     number(checked_field(run, "start")) <= time
         && &time - &error < number(checked_field(run, "end"))
+}
+
+/// `must_be_sealed` holds for a restoration of package `p` stamped `time` where `time` less
+/// `clock_error_seconds` is before the run window's end. The seal is dated at or after that end, so
+/// such a restoration may have stood when the seal was written, and the seal check refuses evidence
+/// whose seal leaves it out.
+///
+/// # Panics
+///
+/// `must_be_sealed` panics if `time` is not a finite JSON number, if `p` lacks `run` or
+/// `clock_error_seconds`, if `run` is not an object that holds `end`, or if `run.end` or
+/// `clock_error_seconds` is not a finite JSON number.
+pub fn must_be_sealed(p: &Object, time: &Value) -> bool {
+    let end = number(checked_field(checked_member(p, "run"), "end"));
+    &number(time) - &number(checked_member(p, "clock_error_seconds")) < end
 }
 
 /// `check_order` returns the anchors of [`check_roles`] for package `p` and its parsed `files`.

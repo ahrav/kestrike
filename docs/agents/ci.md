@@ -1558,7 +1558,8 @@ no judged record: one that stood before the run, one another writer made
 during it (the message says it appeared), or this run's record whose removal
 after a failed directory sync is not known to be durable, or whose link
 returned an error behind which the tool could not compare FILE's name with the
-file it wrote (in both
+file it wrote, or read FILE's name as absent or as another file while that
+file's link count showed a link (in each
 the message says it may stand). These statements assume a local file system
 with POSIX file and directory sync: the look behind a link error tells files
 apart by device and inode number and reads an absent name as the
@@ -1651,7 +1652,9 @@ line feed. The reason ends in `; no record written` except in two cases, in
 each of which this run's record may stand at FILE: the record was linked at
 FILE, the directory sync failed and the record's removal is not known to be
 durable; or the link to FILE's name returned an error and the tool could not
-compare FILE's name with the file it wrote, so the link's outcome is not known.
+compare FILE's name with the file it wrote, or read FILE's name as absent or as
+another file while that file's link count showed a link, so the link's outcome
+is not known.
 The tool publishes the record as a new file of a random name in FILE's
 directory, synced, then linked to FILE's name, which fails where an entry
 stands there, and the directory synced. Behind an error of that link the tool
@@ -1662,7 +1665,13 @@ where they are equal the link was made and the publication goes on; where
 FILE's name is absent the run ends with the error's line, which for the error
 "the name exists" is the line of an entry that appeared; where another file
 stands there it is left as it stands, and the run ends with the line of an
-entry that appeared. The look tells files apart by device and inode number, so
+entry that appeared. Ahead of either of those two ends the tool reads the link
+count of the file it wrote, which is 1 under its random name alone and 2 with
+the link made, and looks at the random name: a count above the one link that
+name accounts for (above 0 where the file no longer stands there), or a count
+or a look that cannot be read, leaves the link's
+outcome unknown, and the run ends naming the record that may stand. The look
+tells files apart by device and inode number, so
 on a network file system whose client folds inode numbers or serves a name
 from its cache it can read another writer's file as this run's record. Three arguments serve
 the tools `readiness` and `readiness-admission`, each of which starts the tool for its
@@ -1828,7 +1837,9 @@ match, a span widened after it, or an abort or restoration mark removed, added o
 seal names, and the judge refuses it. A restoration dated at or after the run window's end plus
 `clock_error_seconds` may stand unsealed. The seal itself is a file
 of DIR, checked for shape: a seal removed and written again over changed files, by the controller or another writer,
-reads to the judge as the first one does. The record carries the seal's SHA-256 and time, and `seal` prints that digest.
+reads to the judge as the first one does. The record carries the SHA-256 and time of the seal the judge read, and a
+`seal` that wrote that mark printed the same digest; the digest `seal` prints for a mark that may stand is of the bytes
+of that attempt.
 The inputs file of `readiness judge` pins the printed digest as GD-2's `seal_sha256`, outside DIR, and `judge`
 refuses a record or a directory whose seal differs from it, so a second seal over changed files is told from the first
 there, and a record of the judge run alone establishes no origin of DIR. The run's producers write every file of DIR,
@@ -2066,8 +2077,11 @@ if an entry appeared there) and the directory synced. Behind an error of that li
 the descriptor, with no link followed, and compares it with the device and inode number of the file it wrote, which it
 keeps open through that read: the same file is a link that was made, and the publication goes on to the directory sync;
 an absent name ends with the error's line, which for the error "the name exists" is the line of an entry that appeared;
-another file is left as it stands, with the line of an entry that appeared; a read that fails exits 2 naming the record
-that may stand. When that sync fails the record is removed and the directory
+another file is left as it stands, with the line of an entry that appeared; ahead of either of those two ends the judge
+reads the link count of the file it wrote, 1 under its random name alone, and looks at that name: a count above the
+one link the random name accounts for (above 0 where the file no longer stands there), or a failed read of either,
+exits 2 naming the record that may stand, as a failed read of the name does. When that sync fails the record is removed
+and the directory
 synced again; when the removal or that sync fails too, the judge exits 2 naming the record that may stand, which is no
 judged record. A failed close of the directory after these steps leaves the outcome, and a standard error that cannot
 be written leaves exit 2. The descriptor keeps the record in the directory that was checked; it does not stop another
@@ -2106,7 +2120,8 @@ path attempts `abort.json` and sends no call that changes an instance; a write
 of `abort.json` that fails is named on standard error, and the run still
 exits 1. The abort
 path starts once `roles.json` counts as written, which is once its write
-returns with the mark standing: a failure of a run that has made
+returns with the mark standing; a mark that may stand behind a link of unknown
+outcome counts as unwritten. A failure of a run that has made
 `injection/`, before that, ends as a
 refusal, so the controller writes `abort.json` only beside `roles.json`. A
 failure the controller did not foresee between the mark's link and the return
@@ -2157,8 +2172,12 @@ covers a change made outside the controller. `seal --operator F --evidence DIR`,
 has ended and every collection named in `DIR/coverage.json` is in DIR, writes
 `collected.json`: the SHA-256 of `coverage.json`, of each collected file and
 of each mark under `injection/`, dated by the wall clock at its start, and prints the mark's own SHA-256,
-also for a mark it linked whose sync then failed (exit 1), since that mark
-stands or may stand again after a crash. It makes no AWS call. It lists DIR, `records/` and `injection/` as the judge
+also for a mark it linked whose sync then failed (exit 1), whether that mark is
+removed with the removal synced, removed with the removal unsynced or left
+standing, and for a mark whose link's outcome is
+unknown (exit 1, on the line
+`host-stop-controller: the mark that may stand: injection/collected.json sha256 <digest>`):
+in each the digest is of the bytes the seal passed to its link, and the error's sentence names which outcome holds. It makes no AWS call. It lists DIR, `records/` and `injection/` as the judge
 does and refuses an entry outside the layout before it reads any file but
 `package.json`. It reads each file relative to the descriptor of its
 directory, following no link, syncs each file and reads it again past the
@@ -2180,7 +2199,9 @@ before any call, refuses a package other than the approval's and any evidence
 the judge's loader refuses of the directory as it stands (a seal that leaves
 out a collected file, `coverage.json` or a standing mark, a sealed file that
 is missing or holds other bytes, a file outside the layout), and writes
-the restoration with its true time; one that ends observation exits 1, and
+the restoration with its true time; one dated less than `clock_error_seconds`
+after the run window's end exits 1, since the seal must name it (the judge's
+`must_be_sealed`), and
 the judge refuses the evidence while that unsealed mark stands. `seal` also refuses a
 package other than the approval's, a package of kind other than `staging` (a
 simulation export seals its own files), a second seal, a held lock and a time
