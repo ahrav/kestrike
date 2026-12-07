@@ -22,7 +22,9 @@ use crate::text::{Text, text};
 /// with other than one match or a second with more than one refuses with `<repr of id> matched <n>
 /// listed and <m> ignored tests` ([`REJECTED`]). A call ahead of [`Run::open`] or [`Run::resolve`], a
 /// test ID or a package root that cannot be encoded, an executable that cannot start, a failed read
-/// and a failed save are faults. `select` propagates the refusals and faults of `within`.
+/// and a failed save are faults. Each listing runs as [`supervise()`](super::supervise()) runs a child,
+/// and `select` returns its refusals as they stand, with `ignored` unset and the record unsaved: a
+/// refused output file ([`REJECTED`]) and a recorded signal ([`INTERRUPTED`](super::INTERRUPTED)).
 pub fn select(run: &mut Run<'_>, executable: &Path) -> Result<bool, Stop> {
     let test = run.request().test.clone();
     let root = package_root(run, "select")?;
@@ -47,7 +49,10 @@ pub fn select(run: &mut Run<'_>, executable: &Path) -> Result<bool, Stop> {
         let (status, out) = within(run, name, &argv, &root, None)?;
         let status = status.expect("a wait with no limit ends with a status");
         if status != 0 {
-            let words: Vec<Text> = argv.iter().map(|word| Text::from_os(word)).collect();
+            let mut words: Vec<Text> = argv.iter().map(|word| Text::from_os(word)).collect();
+            if let Some(last) = words.last_mut() {
+                *last = test.clone();
+            }
             return Err(Stop::refused(
                 REJECTED,
                 text!(Text::join(" ", &words), " exited ", status),
@@ -76,10 +81,10 @@ pub fn select(run: &mut Run<'_>, executable: &Path) -> Result<bool, Stop> {
 }
 
 fn counted(output: &Text, wanted: &Text) -> usize {
+    let bytes = output.as_bytes();
     output
-        .splitlines()
-        .iter()
-        .filter(|line| *line == wanted)
+        .line_ranges()
+        .filter(|range| bytes[range.clone()] == *wanted.as_bytes())
         .count()
 }
 
@@ -97,4 +102,4 @@ pub(super) fn package_root(run: &Run<'_>, step: &str) -> Result<PathBuf, Stop> {
 
 #[cfg(test)]
 #[path = "select_tests.rs"]
-mod tests;
+pub(super) mod tests;

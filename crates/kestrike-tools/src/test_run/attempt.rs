@@ -46,10 +46,14 @@ pub fn attempt(
         argv.push("--ignored".into());
     }
     let started = now();
+    let mut words: Vec<Value> = argv
+        .iter()
+        .map(|word| Value::String(Text::from_os(word)))
+        .collect();
+    words[2] = Value::String(test.clone());
     let mut entry = Object::new();
     entry.insert("attempt", Value::Integer(Integer::from(number)));
-    let words = argv.iter().map(|word| Value::String(Text::from_os(word)));
-    entry.insert("command", Value::Array(words.collect()));
+    entry.insert("command", Value::Array(words));
     entry.insert("started", Value::Float(started));
     let index = joined(run, &step, entry)?;
     let waitable = watchdog * 1e9 <= LONGEST_WAIT;
@@ -59,6 +63,7 @@ pub fn attempt(
         Duration::ZERO
     };
     let ran = within(run, &step, &argv, &root, Some(limit));
+    let entry = entry_at(run, index);
     let seconds = || elapsed(started, now());
     let (status, out) = match ran {
         Ok(_) if !waitable => {
@@ -75,11 +80,8 @@ pub fn attempt(
         }
         Ok((Some(status), out)) => (status, out),
         Ok((None, _)) => {
-            update(
-                run,
-                index,
-                [("seconds", seconds()), ("status", string("watchdog"))],
-            );
+            entry.insert("seconds", seconds());
+            entry.insert("status", string("watchdog"));
             return Err(Stop::refused(
                 WATCHDOG,
                 text!(
@@ -92,31 +94,37 @@ pub fn attempt(
             ));
         }
         Err(refusal @ Stop::Refused { .. }) => {
-            update(
-                run,
-                index,
-                [("seconds", seconds()), ("status", string("interrupted"))],
-            );
+            entry.insert("seconds", seconds());
+            entry.insert("status", string("interrupted"));
             return Err(refusal);
         }
         Err(fault) => return Err(fault),
     };
-    update(
-        run,
-        index,
-        [
-            ("seconds", seconds()),
-            ("exit", Value::Integer(integer(status))),
-        ],
-    );
-    let lines = decoded(&read(&step, &out)?).splitlines();
-    let opening = Text::from("test result:");
-    let summary: Vec<&Text> = lines
-        .iter()
-        .filter(|line| line.starts_with(&opening))
+    entry.insert("seconds", seconds());
+    entry.insert("exit", Value::Integer(integer(status)));
+    judged(entry, &step, number, &test, status, &out)
+}
+
+fn judged(
+    entry: &mut Object,
+    step: &str,
+    number: usize,
+    test: &Text,
+    status: i32,
+    out: &Path,
+) -> Result<(), Stop> {
+    let output = decoded(&read(step, out)?);
+    let whole = output
+        .to_str()
+        .expect("a lossy UTF-8 decoding holds no surrogate");
+    let summary: Vec<Text> = output
+        .line_ranges()
+        .map(|range| &whole[range])
+        .filter(|line| line.starts_with("test result:"))
+        .map(Text::from)
         .collect();
-    let listed = texts(summary.iter().copied());
-    update(run, index, [("summary", listed.clone())]);
+    let listed = texts(&summary);
+    entry.insert("summary", listed.clone());
     if status < 0 {
         return Err(crash(text!(
             "attempt ",
@@ -151,7 +159,7 @@ pub fn attempt(
             python::repr(&listed)
         )));
     }
-    let parsed = match parse_summaries(&Text::join("\n", &lines)) {
+    let parsed = match parse_summaries(&output) {
         Ok(parsed) => parsed,
         Err(selector::Error::Refused(refusal)) => {
             return Err(crash(text!(
@@ -178,7 +186,7 @@ pub fn attempt(
     outcomes.insert("ok", texts(&ok));
     outcomes.insert("FAILED", texts(&failures));
     outcomes.insert("ignored_names", texts(&skipped));
-    update(run, index, [("outcomes", Value::Object(outcomes))]);
+    entry.insert("outcomes", Value::Object(outcomes));
     if ok != [test.clone()] || !failures.is_empty() || !skipped.is_empty() {
         return Err(crash(text!(
             "attempt ",
@@ -239,18 +247,16 @@ fn joined(run: &mut Run<'_>, step: &str, entry: Object) -> Result<usize, Stop> {
     }
 }
 
-/// `update` sets `members` on the entry that [`joined`] placed at `index`. `attempt` holds the run
-/// mutably from that call to this one, so the entry stands at `index`.
-fn update<const N: usize>(run: &mut Run<'_>, index: usize, members: [(&str, Value); N]) {
+/// `entry_at` returns the entry that [`joined`] placed at `index`. `attempt` holds the run mutably from
+/// that call to this one, so the entry stands at `index`.
+fn entry_at<'a>(run: &'a mut Run<'_>, index: usize) -> &'a mut Object {
     let Some(Value::Array(attempts)) = run.record_mut().get_mut("attempts") else {
         unreachable!("the record's attempts stay a list within one attempt");
     };
     let Some(Value::Object(entry)) = attempts.get_mut(index) else {
         unreachable!("the entry stays at its index within one attempt");
     };
-    for (key, value) in members {
-        entry.insert(key, value);
-    }
+    entry
 }
 
 /// `passed` returns `true` when `line` starts with `test result: ok. 1 passed; 0 failed; 0 ignored;
