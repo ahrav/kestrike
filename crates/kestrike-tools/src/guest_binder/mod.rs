@@ -17,6 +17,7 @@ mod log;
 mod outcome;
 mod record;
 mod run;
+mod supervise;
 mod witnesses;
 
 #[cfg(test)]
@@ -47,4 +48,5 @@ pub use log::log_console;
 pub use outcome::{Ended, OUTCOMES, Outcome, RunFault, Stop};
 pub use record::{Input, Record};
 pub use run::{Environment, Finished, Run, remove_tree, wall_seconds};
+pub use supervise::Supervision;
 pub use witnesses::{REPORTS, namespace_gaps, ordered};
