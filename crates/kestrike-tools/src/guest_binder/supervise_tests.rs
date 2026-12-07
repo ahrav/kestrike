@@ -231,8 +231,10 @@ fn supervision_row() {
                 );
                 stop.outcome()
             }
-            (Ok(code), _, _) => code,
-            (Err(stop), _, _) => panic!("{stop:?}"),
+            (Ok(code), FLOOD | LATE | INTERRUPTED, mode) if mode != "linger" => code,
+            (other, case, mode) => {
+                panic!("unexpected supervision result for {case}/{mode}: {other:?}")
+            }
         };
         check_row(row, &record, &dir, code);
         if case == LATE {
@@ -513,18 +515,15 @@ fn group_member(dir: &Path, args: &Args, sup: &Supervision<'_>) {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     adopt();
-    for refused in [false, true] {
+    for (refused, ending) in [(false, "exit 0"), (false, "wait"), (true, "wait")] {
         let mut record = Record::new(args);
         let mut settings = Settings {
             grace: Duration::from_millis(50),
             ..NORMAL
         };
-        let ending = if refused {
+        if refused {
             settings.stop = |_, _| Err(io::Error::from_raw_os_error(libc::EPERM));
-            "wait"
-        } else {
-            "exit 0"
-        };
+        }
         let body = format!(
             "trap '' TERM; cd -- \"$FAKE_STATE\" || exit 41; /usr/bin/mkfifo go || exit 42; exec 3<>go; (read -r -t 30 <&3 && exit 23; exit 24) >/dev/null 2>&1 & echo $! > member; exec >&- 2>&-; {ending}"
         );
@@ -548,6 +547,9 @@ fn group_member(dir: &Path, args: &Args, sup: &Supervision<'_>) {
                 .unwrap()
                 .write_all(b"done\n")
                 .unwrap();
+        } else if ending == "wait" {
+            assert_eq!(result.unwrap_err().outcome(), Outcome::Deadline);
+            assert_eq!(record.qemu_exit, Some(-libc::SIGKILL));
         } else {
             assert_eq!(result, Ok(Outcome::Handshake));
             assert_eq!(record.qemu_exit, Some(0));
