@@ -937,7 +937,8 @@ fn a_granted_buffer_of_many_pages_reads_as_zero_with_its_pages_untouched() {
     let (bytes, asked) = heap::asked(|| zeroed(length));
     let bytes = bytes.expect("the buffer is granted");
     assert_eq!(asked, length);
-    let page = 4096;
+    // SAFETY: `sysconf` takes a name constant and reads no memory of the caller.
+    let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).expect("a page size");
     let start = (bytes.as_ptr() as usize).next_multiple_of(page);
     let span = (bytes.as_ptr() as usize + length - start) / page * page;
     let mut resident = vec![0u8; span / page];
