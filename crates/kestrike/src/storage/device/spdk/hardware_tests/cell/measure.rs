@@ -454,6 +454,9 @@ pub(crate) fn claim_kind(
         Ok(()) => Unclaimed::Refused(format!(
             "{name} was linked, unsynced and removed again: {unsynced}"
         )),
+        Err(left) if state::replaced(&left) => Unclaimed::Refused(format!(
+            "{name} was linked and unsynced, and another entry stands at its name: {unsynced}; {left}"
+        )),
         Err(left) => Unclaimed::Left(format!(
             "{name} was linked and unsynced, and its removal is unproven: {unsynced}; {left}"
         )),

@@ -1985,13 +1985,20 @@ pub(crate) type Planted = std::rc::Rc<Cell<Option<(u64, u64)>>>;
 pub(crate) fn replaced_at_a_sync(
     named: PathBuf,
 ) -> (Box<dyn FnMut(super::binding::RecordStep)>, Planted) {
+    replaced_at_a_sync_by(named, b"another\n".to_vec())
+}
+
+pub(crate) fn replaced_at_a_sync_by(
+    named: PathBuf,
+    bytes: Vec<u8>,
+) -> (Box<dyn FnMut(super::binding::RecordStep)>, Planted) {
     let planted = Planted::default();
     let held = std::rc::Rc::clone(&planted);
     let observe = Box::new(move |at| {
         let synced = at == super::binding::RecordStep::DirectorySync;
         if synced && named.exists() && held.get().is_none() {
             let side = named.with_file_name("side");
-            std::fs::write(&side, "another\n").unwrap();
+            std::fs::write(&side, &bytes).unwrap();
             std::fs::rename(&side, &named).unwrap();
             held.set(Some(identity_of(&named)));
         }
@@ -2084,19 +2091,63 @@ fn an_identity_replaced_at_a_failed_directory_sync_is_left_in_place() {
     assert_eq!(kept.as_deref(), Some("another\n"), "replaced at the link");
     assert_eq!(Some(identity_of(&named)), planted.get(), "at the link");
 
+    for (bytes, what) in [
+        ("another\n", "other bytes"),
+        (line.as_str(), "the claim's bytes"),
+    ] {
+        let scratch = Scratch::new();
+        let dir = scratch.path().to_owned();
+        let named = dir.join("cell-identity");
+        let (observe, planted) = replaced_at_a_sync_by(named.clone(), bytes.into());
+        let claim = || super::measure::claimed_by(&dir, &line, super::ledger::linked);
+        let (refused, reached) = super::owner_tests::scripted(unsynced(), observe, claim);
+        let unsynced = "was linked and unsynced, and another entry stands at its name: ";
+        assert!(
+            matches!(&refused, Err(Unclaimed::Refused(why))
+                if why.contains(unsynced) && why.ends_with(&mismatch(&dir))),
+            "an identity replaced during the failed sync, {what}: {refused:?}, {reached:?}"
+        );
+        let kept = std::fs::read_to_string(&named).ok();
+        assert_eq!(kept.as_deref(), Some(bytes), "{what}");
+        assert_eq!(Some(identity_of(&named)), planted.get(), "{what}");
+    }
+}
+
+#[test]
+fn an_identity_replaced_at_a_failed_sync_refuses_the_run_and_retires_nothing() {
+    use super::binding::{RecordStep, Scripted};
+    let _quiet = super::binding::spawn_quiet();
     let scratch = Scratch::new();
-    let dir = scratch.path().to_owned();
-    let named = dir.join("cell-identity");
-    let (observe, planted) = replaced_at_a_sync(named.clone());
-    let claim = || super::measure::claimed_by(&dir, &line, super::ledger::linked);
-    let (refused, reached) = super::owner_tests::scripted(unsynced(), observe, claim);
+    let (dir, inputs) = (scratch.path(), inputs(scratch.path()));
+    let user = owner(dir);
+    let standing = [("cell-record", "a record\n"), ("cell-samples", "samples\n")];
+    for (name, bytes) in standing {
+        std::fs::write(dir.join(name), bytes).unwrap();
+    }
+    let fresh = |_: &OwnerLock| Ok(device(&inputs, Binding::Bind));
+    let replaced = |state: &Path, line: &str| {
+        let (observe, _) = replaced_at_a_sync(state.join("cell-identity"));
+        let unsynced = vec![(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))];
+        let claim = || super::measure::claimed_by(state, line, super::ledger::linked);
+        super::owner_tests::scripted(unsynced, observe, claim).0
+    };
+    let run = || {
+        let admitted = admit_by(&inputs.base(), user, fresh, replaced)?;
+        let begun = begun(dir, &admitted.device, admitted.left);
+        begun.map_err(|(why, _)| why)
+    };
+    let refused = freed(run).unwrap_err();
     assert!(
-        matches!(&refused, Err(Unclaimed::Left(why)) if why.ends_with(&mismatch(&dir))),
-        "an identity replaced during the failed sync: {refused:?}, {reached:?}"
+        refused.starts_with("KESTRIKE_CELL_STATE: ")
+            && refused.ends_with("is another entry than the file written"),
+        "{refused}"
     );
-    let kept = std::fs::read_to_string(&named).ok();
-    assert_eq!(kept.as_deref(), Some("another\n"), "during the failed sync");
-    assert_eq!(Some(identity_of(&named)), planted.get(), "during the sync");
+    for (name, bytes) in standing {
+        let kept = std::fs::read_to_string(dir.join(name)).ok();
+        assert_eq!(kept.as_deref(), Some(bytes), "{name} survives");
+    }
+    let other = std::fs::read_to_string(dir.join("cell-identity")).ok();
+    assert_eq!(other.as_deref(), Some("another\n"), "the other entry");
 }
 
 #[test]
