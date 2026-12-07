@@ -137,6 +137,39 @@ fn a_publish_refuses_an_entry_at_its_name_that_is_not_the_file_it_wrote() {
     assert!(!super::state::replaced(&other), "{other}");
 }
 
+#[test]
+fn a_cleanup_unlinks_a_name_only_where_it_reads_there_the_bytes_it_wrote() {
+    use super::state::{remove_written, replaced};
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    remove_written(dir, "record", b"one\n").unwrap();
+    publish(dir, "record", b"one\n").unwrap();
+    for (bytes, what) in [
+        (&b"two\n"[..], "other bytes"),
+        (b"one", "a prefix of the file"),
+        (b"one\n\n", "the file as a prefix"),
+        (b"", "no bytes"),
+    ] {
+        let refused = remove_written(dir, "record", bytes).unwrap_err();
+        let named = dir.join("record").display().to_string();
+        assert!(replaced(&refused), "{what}: {refused}");
+        assert!(refused.to_string().starts_with(&named), "{what}: {refused}");
+        assert_eq!(read(dir, "record").unwrap().as_deref(), Some("one\n"));
+    }
+    remove_written(dir, "record", b"one\n").unwrap();
+    assert_eq!(read(dir, "record").unwrap(), None, "the bytes written");
+    std::fs::write(dir.join("target"), "one\n").unwrap();
+    std::os::unix::fs::symlink(dir.join("target"), dir.join("link")).unwrap();
+    std::fs::create_dir(dir.join("taken")).unwrap();
+    for name in ["link", "taken"] {
+        let refused = remove_written(dir, name, b"one\n").unwrap_err();
+        let named = dir.join(name).display().to_string();
+        assert!(refused.to_string().starts_with(&named), "{refused}");
+        assert!(std::fs::symlink_metadata(dir.join(name)).is_ok(), "{name}");
+    }
+    assert_eq!(std::fs::read(dir.join("target")).unwrap(), b"one\n");
+}
+
 fn names_a_record_writer(text: &str) -> bool {
     let tokens = crate::oracle::guard_tests::tokens(text);
     (tokens.iter()).any(|token| matches!(*token, "write_kept" | "write_bytes"))

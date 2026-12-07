@@ -1340,7 +1340,7 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "a check of a cut or of a replace finds a pattern line under its open's session",
         "below 160 on a bound volume",
         "or standard output refuses RESULT or CLOCK",
-        "A record that stop reads and refuses ends stop with 1 behind the unit's end and the release: stop reads the names of the start, open, end, tenure, took and ready records, each tenure record, the open record of each ready record, and the last start's start, open and end records",
+        "A record that stop reads and refuses ends stop with 1 behind the unit's end and the release, a refused release included: stop reads the names of the start, open, end, tenure, took and ready records, each tenure record, the open record of each ready record, and the last start's start, open and end records",
         "start refuses a state directory that does not exist with exit 2 and creates none",
         "2 for a unit of the cycle still active or a start or stop of the state directory still running",
         "start exits 1 too where the units' listing, the start record, the bind, the custody check, the launch or the wait for the open record fails, and where an identity record that start wrote stays behind a failed sync of the state directory; a failed sync behind a standing identity record is a refused state directory, exit 2",
@@ -1357,13 +1357,15 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         assert!(unwrapped.contains(sentence), "{sentence}");
     }
     let words = USAGE.split_whitespace().collect::<Vec<_>>().join(" ");
+    let unnamed = "107 bytes at most; for start, on a file system that gives an unnamed file (O_TMPFILE), with /proc mounted: start links the identity record from such a file and takes its lifecycle lock through /proc/self/fd; a scan of its records";
+    assert!(words.contains(unnamed), "{unnamed}");
     let scan = format!(
-        "a scan of its records counts each of its entries and refuses past {}: start, fill and check then exit 2, and stop exits 1 behind the unit's end and the release",
+        "a scan of its records counts each of its entries but its two lock files, cell-lifecycle.lock and bind.lock, and refuses past {}: start, fill and check then exit 2, and stop exits 1 behind the unit's end and the release, a refused release included",
         super::exercise::SCAN_ENTRIES
     );
     assert!(words.contains(&scan), "{scan}");
     let reserve = format!(
-        "and the release; start, fill and check also exit 2, writing nothing, where the entries and the command's reserve ({} for start, {} for fill, {} for check) pass {}",
+        "and the release, a refused release included; start, fill and check also exit 2, writing nothing, where the entries and the command's reserve ({} for start, {} for fill, {} for check) pass {}",
         super::exercise::START_RESERVE,
         super::exercise::FILL_RESERVE,
         super::exercise::CHECK_RESERVE,
@@ -1371,8 +1373,9 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
     );
     assert!(words.contains(&reserve), "{reserve}");
     let unbounded = format!(
-        "check) pass {}; the owner's checks that its start is still the last, behind its attach and at its handback, read the start records with no such bound, so that an owner that stopped cleanly past the bound still clears its custody mark and hands the device back",
-        super::exercise::SCAN_ENTRIES
+        "check) pass {budget}; the owner refuses its entry with the code history where the entries and its reserve of {} (the tenure, took, open, ready and end records and the custody mark, and a staging name for each) pass {budget}, and refuses behind its attach where the entries pass {budget}; its check at its handback that its start is still the last reads the start records with no such bound, so that an owner that stopped cleanly past the bound still clears its custody mark and hands the device back",
+        super::exercise::OWNER_RESERVE,
+        budget = super::exercise::SCAN_ENTRIES
     );
     assert!(words.contains(&unbounded), "{unbounded}");
     let unspelled = "failed(\"the test executable's path is unreadable or not UTF-8\")";

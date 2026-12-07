@@ -7,7 +7,7 @@ use super::super::AbortOnUnwind;
 use super::binding::{Binder, Host, Manifest, OwnerLock, Recorded};
 use super::channel::{Call, Remote, SOCKET, dial};
 use super::device::{Spdk, arena, authorities, finish, no_iommu_allowed, reported, unbound};
-use super::exercise::{CHECK_RESERVE, FILL_RESERVE, START_RESERVE, reserved};
+use super::exercise::{CHECK_RESERVE, FILL_RESERVE, OWNER_RESERVE, START_RESERVE, reserved};
 use super::exercise::{
     Ended, Exercise, Scene, USAGE, blank_book, clean, end_record, end_status, identity_serial,
     in_host_time, last_start, last_start_of_all, open_record, opening, record_name, serial_held,
@@ -831,6 +831,10 @@ pub(crate) fn entered(base: &Base, ordinal: u64, _lock: &OwnerLock) -> Result<()
     let dir = base.state.as_path();
     is_last(last_start(dir), ordinal)?;
     unentered(dir, ordinal).map_err(|_| Refused::new("entered"))?;
+    reserved(dir, "the owner", OWNER_RESERVE).map_err(|reason| {
+        told(format_args!("{reason}"));
+        Refused::new("history")
+    })?;
     let line = tenure_record(base, ordinal);
     state::publish(dir, &record_name("tenure", ordinal), line.as_bytes())
         .map_err(|_| Refused::new("entry"))
@@ -857,7 +861,7 @@ pub(crate) fn held_last<E>(
     (lock, env): (OwnerLock, E),
     teardown: impl FnOnce(E) -> Result<(), String>,
 ) -> Option<(OwnerLock, E)> {
-    let Err(refused) = still_last(&base.state, ordinal, &lock) else {
+    let Err(refused) = is_last(last_start(&base.state), ordinal) else {
         return Some((lock, env));
     };
     open_published(base, ordinal, &refusal(&refused.code), &mut state::publish);
@@ -1254,6 +1258,13 @@ pub(crate) fn end_published_by(
     i32::from(read != Held::Confirmed)
 }
 
+/// Under the lifecycle lock, `idle_with_room` repeats start's two preflight checks: no unit of the cycle is
+/// active, and the state directory's entries and start's reserve stay within the scan budget.
+pub(crate) fn idle_with_room(units: &mut dyn Units, base: &Base) -> Result<(), i32> {
+    idle(units, base)?;
+    reserved(&base.state, "start", START_RESERVE).map_err(|reason| usage(&reason))
+}
+
 fn idle(units: &mut dyn Units, base: &Base) -> Result<(), i32> {
     let Some(limit) = window(&mut clock_us, base.limit_s) else {
         return Err(failed("the clock"));
@@ -1546,7 +1557,7 @@ fn launched(
         }
         Err(error) => return failed(&format!("{LIFECYCLE}: {:?}", error.kind())),
     };
-    if let Err(exit) = idle(units, base) {
+    if let Err(exit) = idle_with_room(units, base) {
         return exit;
     }
     let (device, lock, ordinal) =
@@ -1775,9 +1786,7 @@ pub(crate) fn announced(
     let pending = super::units::pending_ready_record(base, ordinal, workload_sha256);
     if let Err(error) = state::publish(dir, &name, pending.as_bytes()) {
         told(format_args!("the ready record: {:?}", error.kind()));
-        if !state::replaced(&error)
-            && let Err(kept) = state::remove(dir, &name)
-        {
+        if let Err(kept) = state::remove(dir, &name) {
             told(format_args!(
                 "the ready record's removal: {:?}",
                 kept.kind()

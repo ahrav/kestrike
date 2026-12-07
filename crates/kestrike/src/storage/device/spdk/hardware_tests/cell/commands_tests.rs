@@ -298,9 +298,20 @@ fn an_owner_whose_start_is_no_longer_the_last_is_refused_under_its_lock() {
     let _quiet = super::binding::spawn_quiet();
     let scratch = Scratch::new();
     let dir = scratch.path();
+    let last = (
+        super::exercise::last_start(dir).unwrap(),
+        super::exercise::last_start_of_all(dir).unwrap(),
+    );
+    assert_eq!(last, (0, 0), "an empty directory");
     started(dir, 1);
     let lock = OwnerLock::acquire(dir).unwrap();
     assert!(still_last(dir, 1, &lock).is_ok());
+    std::fs::create_dir(dir.join("cell-start.3")).unwrap();
+    let unread = super::exercise::last_start_of_all(dir).map_err(|error| error.kind());
+    let invalid = Err(std::io::ErrorKind::InvalidData);
+    assert_eq!(unread, invalid, "an entry's error beside a start record");
+    assert_eq!(still_last(dir, 1, &lock).unwrap_err().code, "history");
+    std::fs::remove_dir(dir.join("cell-start.3")).unwrap();
     started(dir, 2);
     let refused = still_last(dir, 1, &lock).unwrap_err();
     assert_eq!(refused.code, "superseded");
@@ -1921,6 +1932,60 @@ fn a_stop_past_the_scan_budget_ends_the_cycle_s_units_and_releases_the_device_an
     };
     let exit = stop_run(&base, &mut units, &mut clock, release, (Some(BOOT), false));
     assert_eq!((exit, released.len(), units.stopped.len()), (1, 1, 1));
+}
+
+#[test]
+fn a_stop_at_the_scan_budget_ends_as_one_under_it_and_its_lock_files_refuse_no_later_scan() {
+    use super::exercise::{OWNER_LOCK, SCAN_ENTRIES};
+    let _quiet = super::binding::spawn_quiet();
+    let run = |entries: usize, locked: bool| {
+        let scratch = Scratch::new();
+        let (dir, base) = (scratch.path(), base(scratch.path()));
+        identified(dir);
+        if locked {
+            drop(lifecycle(dir).unwrap());
+        }
+        let held = std::fs::read_dir(dir).unwrap().count();
+        for entry in held..entries {
+            std::fs::File::create_new(dir.join(format!("foreign-{entry}"))).unwrap();
+        }
+        let ahead = std::fs::read_dir(dir).unwrap().count();
+        assert_eq!(ahead, entries, "the entries ahead of the stop");
+        let stop = || {
+            let mut units = Fake {
+                live: Vec::new(),
+                stopped: Vec::new(),
+                lingering: 0,
+            };
+            let mut now = 0_u64;
+            let mut clock = || {
+                now += 1;
+                Some(now)
+            };
+            let release = |_: &str, _| OwnerLock::acquire(dir).is_ok();
+            stop_run(&base, &mut units, &mut clock, release, (Some(BOOT), false))
+        };
+        let first = stop();
+        let made = [LIFECYCLE, OWNER_LOCK].map(|lock| dir.join(lock).is_file());
+        assert_eq!(made, [true, true], "stop's two lock files stand");
+        let behind = std::fs::read_dir(dir).unwrap().count();
+        assert_eq!(
+            behind,
+            entries + 2 - usize::from(locked),
+            "no lock file is removed"
+        );
+        let scan = super::exercise::last_start(dir).map_err(|error| error.kind());
+        (first, stop(), scan)
+    };
+    let under = run(SCAN_ENTRIES - 1, false);
+    assert_eq!(under, (0, 0, Ok(0)), "one entry under the budget");
+    for locked in [false, true] {
+        let at = run(SCAN_ENTRIES, locked);
+        assert_eq!(at, under, "at the budget, a lifecycle lock stood: {locked}");
+    }
+    let quota = Err(std::io::ErrorKind::QuotaExceeded);
+    let past = run(SCAN_ENTRIES + 1, false);
+    assert_eq!(past, (1, 1, quota), "one entry past the budget");
 }
 
 /// When `last_start` returns `QuotaExceeded`, the last start's owner clears its custody mark before release after
@@ -3779,15 +3844,19 @@ fn an_unproven_stop_whose_mark_is_unwritten_holds_the_owner_under_its_lock_until
 
 /// When `/dev/full` rejects the diagnostic for `Stopped::Unproven`, `yielded` still calls `hold(dir)`, so the stop
 /// mark stands when the owner's process ends. A child whose hold reads no boot id cannot write the mark: its pause
-/// panics at the first failed write, so the child ends with a failed status and no mark.
+/// exits with `PAUSED` on the first failed mark attempt, identifying the `unwritten` path.
 #[test]
 fn an_owner_whose_error_stream_is_a_full_device_reaches_its_hold_behind_an_unproven_stop() {
     const STATE: &str = "KESTRIKE_CELL_CASE_UNPROVEN_STATE";
     const UNMARKED: &str = "KESTRIKE_CELL_CASE_UNPROVEN_UNMARKED";
+    const PAUSED: i32 = 86;
     if let Some(dir) = std::env::var_os(STATE) {
         let dir = Path::new(&dir);
         let lock = OwnerLock::acquire(dir).unwrap();
         let unwritten = || {
+            if std::env::var_os(UNMARKED).is_some() {
+                std::process::exit(PAUSED);
+            }
             panic!(
                 "an_owner_whose_error_stream_is_a_full_device_reaches_its_hold_behind_an_unproven_stop: the stop mark's write failed"
             )
@@ -3850,8 +3919,8 @@ fn an_owner_whose_error_stream_is_a_full_device_reaches_its_hold_behind_an_unpro
     });
     assert_eq!(
         (ended.code(), custody_held(unmarked.path(), BOOT)),
-        (Some(101), false),
-        "a child whose stop mark cannot be written ends by itself, failed and with no mark: {ended}"
+        (Some(PAUSED), false),
+        "a child whose stop mark cannot be written ends from its pause, with that status and no mark: {ended}"
     );
     let source = include_str!("commands.rs");
     let body = |name: &str| {
@@ -4765,6 +4834,88 @@ fn start_fill_and_check_keep_their_reserve_of_the_scan_budget_and_write_nothing_
     assert_eq!(absent, unlisted, "a state directory that cannot be listed");
 }
 
+#[test]
+fn an_owner_enters_within_its_reserve_and_is_refused_behind_its_attach_past_the_scan_budget() {
+    use super::exercise::{OWNER_LOCK, OWNER_RESERVE, SCAN_ENTRIES};
+    let _quiet = super::binding::spawn_quiet();
+    let counted = |dir: &Path| {
+        let lock = |name: std::ffi::OsString| name == OWNER_LOCK || name == LIFECYCLE;
+        let entries = std::fs::read_dir(dir).unwrap();
+        (entries.filter(|entry| !lock(entry.as_ref().unwrap().file_name()))).count()
+    };
+    let filled_to = |dir: &Path, entries: usize| {
+        for entry in counted(dir)..entries {
+            std::fs::File::create_new(dir.join(format!("foreign-{entry}"))).unwrap();
+        }
+        assert_eq!(counted(dir), entries);
+    };
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    started(dir, 1);
+    let lock = OwnerLock::acquire(dir).unwrap();
+    let tenure = dir.join(record_name("tenure", 1));
+    filled_to(dir, SCAN_ENTRIES - OWNER_RESERVE + 1);
+    let refused = entered(&base, 1, &lock).unwrap_err();
+    assert_eq!(refused.code, "history", "one entry past the reserve");
+    assert!(!tenure.exists(), "a refused owner writes no tenure record");
+    assert_eq!(counted(dir), SCAN_ENTRIES - OWNER_RESERVE + 1);
+    assert!(dir.join(OWNER_LOCK).is_file(), "the owner lock's file");
+    std::fs::remove_file(dir.join(format!("foreign-{}", SCAN_ENTRIES - OWNER_RESERVE))).unwrap();
+    assert!(entered(&base, 1, &lock).is_ok(), "at the reserve");
+    assert!(tenure.is_file(), "the tenure record");
+
+    filled_to(dir, SCAN_ENTRIES + 1);
+    let teardowns = std::cell::Cell::new(0);
+    let teardown = |()| -> Result<(), String> {
+        let held = OwnerLock::acquire(dir).map(drop);
+        assert!(held.is_err(), "the lock is held at the teardown");
+        teardowns.set(teardowns.get() + 1);
+        Ok(())
+    };
+    assert!(held_last(&base, 1, (lock, ()), teardown).is_none());
+    assert_eq!(teardowns.get(), 1, "one teardown");
+    let published = super::exercise::opening(dir, 1, &base).unwrap();
+    let published = published.map(|(opening, _)| (opening.open, opening.reason_code));
+    assert_eq!(published, Some((Opened::Refused, "history".to_owned())));
+    assert!(OwnerLock::acquire(dir).is_ok(), "the lock is free");
+    assert!(!custody_held(dir, BOOT), "no custody mark");
+}
+
+#[test]
+fn a_start_whose_directory_grows_behind_its_preflight_is_refused_under_the_lifecycle_lock() {
+    use super::commands::idle_with_room;
+    use super::exercise::{SCAN_ENTRIES, START_RESERVE};
+    struct Growing(std::path::PathBuf, usize);
+    impl Units for Growing {
+        fn active(&mut self, _: &str, _: u64) -> Result<Vec<Live>, String> {
+            for entry in 0..self.1 {
+                std::fs::File::create_new(self.0.join(format!("late-{entry}"))).unwrap();
+            }
+            Ok(Vec::new())
+        }
+
+        fn stop(&mut self, _: &str, _: u64) -> Result<Stopped, String> {
+            panic!("start stopped a unit")
+        }
+    }
+    for (late, exit) in [(0, Ok(())), (1, Err(2))] {
+        let scratch = Scratch::new();
+        let (dir, base) = (scratch.path(), base(scratch.path()));
+        for entry in 0..SCAN_ENTRIES - START_RESERVE {
+            std::fs::File::create_new(dir.join(format!("foreign-{entry}"))).unwrap();
+        }
+        let preflight = super::exercise::reserved(dir, "start", START_RESERVE);
+        assert_eq!(preflight, Ok(()), "the preflight admits the directory");
+        let _cycle = lifecycle(dir).unwrap();
+        let mut units = Growing(dir.to_owned(), late);
+        let row = format!("entries behind the preflight: {late}");
+        assert_eq!(idle_with_room(&mut units, &base), exit, "{row}");
+        let records = ["cell-start.1", super::record::IDENTITY];
+        let written = records.iter().filter(|name| dir.join(name).exists());
+        assert_eq!(written.count(), 0, "{row}: no record is written");
+    }
+}
+
 /// A command's reserve refusal goes to its error stream, which a case in this process cannot read, so this case
 /// reads the three calls from the commands' source: each command passes its own name with its own reserve.
 #[test]
@@ -4774,10 +4925,12 @@ fn start_fill_and_check_each_ask_for_their_own_reserve_under_their_own_name() {
         r#"reserved(&exercise.base.state, "start", START_RESERVE)?;"#,
         r#"reserved(&exercise.base.state, "fill", FILL_RESERVE)?;"#,
         r#"reserved(&base.state, "check", CHECK_RESERVE)?;"#,
+        r#"reserved(dir, "the owner", OWNER_RESERVE).map_err("#,
+        r#"reserved(&base.state, "start", START_RESERVE).map_err("#,
     ] {
         assert_eq!(source.matches(call).count(), 1, "{call}");
     }
-    assert_eq!(source.matches("reserved(").count(), 3, "calls of reserved");
+    assert_eq!(source.matches("reserved(").count(), 5, "calls of reserved");
 }
 
 #[test]
@@ -5371,24 +5524,44 @@ fn a_ready_record_whose_directory_sync_fails_is_removed_and_start_reads_no_ready
 }
 
 #[test]
-fn a_ready_record_that_another_file_replaced_is_left_in_place_and_the_announcement_fails() {
+fn a_ready_record_that_another_file_replaced_is_removed_and_start_reads_no_ready_owner() {
     use super::binding::RecordStep;
     let cell = Cell::new(Opened::Warm).unannounced();
     let (base, dir) = (&cell.exercise.base, cell.dir());
-    let staged = dir.join("cell-ready.1.tmp");
+    let (staged, confirmed) = (
+        dir.join("cell-ready.1.tmp"),
+        ready_record(base, 1, &loaded_digest()),
+    );
     let observe = Box::new(move |at| {
         if at == RecordStep::Rename && staged.exists() {
             std::fs::remove_file(&staged).unwrap();
-            std::fs::write(&staged, "another\n").unwrap();
+            std::fs::write(&staged, &confirmed).unwrap();
         }
     });
     let announce = || announced(base, 1, &opened(Opened::Warm), &loaded_digest());
     let (announced, reached) = super::owner_tests::scripted(Vec::new(), observe, announce);
     assert!(!announced, "{reached:?}");
+    let renames = reached.iter().filter(|(at, _)| *at == RecordStep::Rename);
+    assert_eq!(
+        renames.count(),
+        2,
+        "the open record and the pending ready record: {reached:?}"
+    );
     let (opening, _) = super::exercise::opening(dir, 1, base).unwrap().unwrap();
     assert_eq!(opening.open, Opened::Warm, "the open record stands");
-    let kept = std::fs::read_to_string(dir.join("cell-ready.1")).ok();
-    assert_eq!(kept.as_deref(), Some("another\n"), "the other file is kept");
+    assert!(!dir.join("cell-ready.1").exists(), "the name is gone");
+    assert_eq!(ready_digest(dir, 1, base), Ok(None), "no ready record");
+    let mut units = Fake {
+        live: Vec::new(),
+        stopped: Vec::new(),
+        lingering: 0,
+    };
+    let waited = super::units::awaited((dir, base, 1), &mut units, (&mut counting(), 9));
+    let why = waited.expect_err("start reads the unit's end");
+    assert!(
+        why.contains("left no ready record behind its open"),
+        "{why}"
+    );
 }
 
 /// While the unit is live, `start` waits until its deadline at the pending record's directory sync and at the
@@ -5761,8 +5934,14 @@ fn start_locks_the_state_directory_it_opened() {
     let locked = launched
         .find("let _cycle = match lifecycle(&within(&held)) {")
         .unwrap();
+    let roomy = launched
+        .find("if let Err(exit) = idle_with_room(units, base) {")
+        .unwrap();
     let admitted = launched.find("admitted_start(base, 0,").unwrap();
-    assert!(held < locked && locked < admitted, "{launched}");
+    assert!(
+        held < locked && locked < roomy && roomy < admitted,
+        "{launched}"
+    );
     assert_eq!(launched.matches("lifecycle(").count(), 1, "{launched}");
     assert!(!launched.contains("settled("), "{launched}");
 }

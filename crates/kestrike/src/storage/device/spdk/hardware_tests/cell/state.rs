@@ -21,6 +21,7 @@ pub(crate) fn sync_directory(dir: &Path) -> io::Result<()> {
 /// `publish` replaces a regular file in full and returns an error if `dir/name` is a directory or a symbolic link.
 /// It reports success only where the entry at `dir/name` after the rename has the device and inode of the file
 /// it wrote. On a device or inode mismatch, `publish` returns an error and leaves the target entry in place.
+/// Callers use `replaced` to distinguish that mismatch from other `publish` errors.
 pub(crate) fn publish(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     let target = dir.join(name);
     if let Ok(meta) = fs::symlink_metadata(&target)
@@ -63,10 +64,34 @@ impl fmt::Display for Replaced {
 
 impl std::error::Error for Replaced {}
 
-/// If `replaced` returns true, cleanup must preserve the entry at the published name: `installed` observed there
-/// an entry distinct from the file the caller wrote.
+/// `replaced` returns true for the device or inode mismatch reported by `installed`.
 pub(crate) fn replaced(error: &io::Error) -> bool {
     (error.get_ref()).is_some_and(|payload| payload.is::<Replaced>())
+}
+
+fn holds(
+    dir: &Path,
+    name: &str,
+    limit: usize,
+    own: impl FnOnce(&[u8]) -> bool,
+) -> io::Result<bool> {
+    let path = dir.join(name);
+    let unread =
+        |error: io::Error| io::Error::new(error.kind(), format!("{}: {error}", path.display()));
+    match read_bounded(dir, name, limit).map_err(unread)? {
+        None => Ok(false),
+        Some(held) if own(&held) => Ok(true),
+        Some(_) => Err(io::Error::other(Replaced(path))),
+    }
+}
+
+/// The read by `holds` and the unlink by `remove` are separate steps, so an entry that replaces `dir/name`
+/// between them is unlinked.
+pub(crate) fn remove_written(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    match holds(dir, name, bytes.len(), |held| held == bytes)? {
+        true => remove(dir, name),
+        false => sync_directory(dir),
+    }
 }
 
 pub(crate) fn read_bounded(dir: &Path, name: &str, limit: usize) -> io::Result<Option<Vec<u8>>> {
