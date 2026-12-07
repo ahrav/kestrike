@@ -1,3 +1,5 @@
+//! This module exports the Quint judge's readers only on Linux.
+
 #[cfg(target_os = "linux")]
 mod readers;
 

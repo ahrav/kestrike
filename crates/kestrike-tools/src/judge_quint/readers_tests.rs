@@ -1,6 +1,7 @@
 use std::ffi::{CString, OsString};
 use std::fs::{self, File};
 use std::io::{self, Read as _, Write as _};
+use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{OpenOptionsExt, symlink};
 use std::path::{Path, PathBuf};
@@ -8,7 +9,10 @@ use std::sync::LazyLock;
 
 use sha1::Sha1;
 
-use super::readers::{finite, read_below, read_bounded, read_json, resolved, write_output};
+use super::readers::{
+    finite, read_below, read_bounded, read_json, read_sized, resolved, resolved_by, retried,
+    write_output,
+};
 use crate::genmc::refusal::{Code, Error};
 use crate::hit_gate::READ_LIMIT;
 use crate::json::{self, Object, Value};
@@ -125,7 +129,12 @@ fn created(path: &Path) -> File {
 
 fn made(scratch: &Path, files: &Value) {
     for entry in array(files).iter().map(object) {
-        let path = scratch.join(string(get(entry, "path")));
+        let name = string(get(entry, "path"));
+        assert!(
+            name.split('/').all(|part| !matches!(part, "" | "." | "..")),
+            "{name} is no relative path of plain names"
+        );
+        let path = scratch.join(name);
         match string(get(entry, "kind")) {
             "directory" => fs::create_dir(&path).expect("the directory is made"),
             "file" => {
@@ -142,6 +151,8 @@ fn made(scratch: &Path, files: &Value) {
             "fifo" => fifo(&path),
             "sparse" => {
                 let size = u64::try_from(integer(get(entry, "size"))).expect("a size");
+                crate::fixtures::fits(usize::try_from(size).expect("a size in memory"))
+                    .expect("the soft RLIMIT_FSIZE admits the sparse file");
                 created(&path)
                     .set_len(size)
                     .expect("the file takes its size");
@@ -217,13 +228,25 @@ fn outcome(row: &Object, scratch: &Path) -> Value {
             ])),
             Err(error) => raised(&error),
         },
-        "read_below" => match read_below(&path("directory"), &path("below")) {
-            Ok(read) => {
-                assert_eq!(hexdigest(read.bytes()), read.digest());
-                returned(members(vec![("digest", text_value(read.digest()))]))
+        "read_below" => {
+            let fifo = arguments.get("fifo_writes").map(|writes| {
+                let mut held = held_open(&path("directory").join(argument("below")));
+                let bytes = string(writes).as_bytes().to_vec();
+                held.write_all(&bytes).expect("the FIFO takes the bytes");
+                (held, bytes)
+            });
+            let found = match read_below(&path("directory"), &path("below")) {
+                Ok(read) => {
+                    assert_eq!(hexdigest(read.bytes()), read.digest());
+                    returned(members(vec![("digest", text_value(read.digest()))]))
+                }
+                Err(error) => raised(&error),
+            };
+            if let Some((mut held, bytes)) = fifo {
+                assert_eq!(drained(&mut held), bytes, "the FIFO's bytes stay unread");
             }
-            Err(error) => raised(&error),
-        },
+            found
+        }
         "resolved" => match resolved(&path("path")) {
             Ok(resolved) => returned(spelled(&resolved)),
             Err(error) => raised(&error),
@@ -250,10 +273,15 @@ fn state(path: &Path) -> Value {
             members(vec![kind("link"), ("target", spelled(&target))])
         }
         Ok(found) if found.is_dir() => members(vec![kind("directory")]),
-        Ok(_) => {
+        Ok(found) if found.is_file() => {
             let text = fs::read_to_string(path).expect("the file reads");
             members(vec![kind("file"), ("text", text_value(text))])
         }
+        Ok(found) => panic!(
+            "{}: an entry of type {:?}",
+            path.display(),
+            found.file_type()
+        ),
     }
 }
 
@@ -314,8 +342,20 @@ fn replay(row: &Object) {
     let library = !matches!(row.get("library"), None | Some(Value::Null));
     let difference = match row.get("difference") {
         Some(Value::String(said)) => said.to_str(),
-        _ => None,
+        Some(Value::Null) | None => None,
+        Some(other) => panic!("{label}: the difference {other:?} is no text"),
     };
+    assert!(
+        matches!(
+            difference,
+            None | Some("words" | "read" | "verdict" | "writer" | "repr" | "fault")
+        ),
+        "{label}: {difference:?} is no stated difference"
+    );
+    assert!(
+        row.get("returned").is_some() != row.get("raised").is_some(),
+        "{label}: a row holds the script's result once"
+    );
     assert!(
         !library || difference.is_some(),
         "{label}: a library result stands as a stated difference"
@@ -343,10 +383,11 @@ fn replay(row: &Object) {
                 assert_eq!(get(found, key), get(wanted, key), "{label}: {key}");
             }
             let sentence = string(get(found, "sentence"));
-            let script = string(get(wanted, "sentence"));
+            let recorded = string(get(object(get(row, "raised")), "sentence"));
+            let lead = filled(lead(recorded), &scratch.0);
             assert!(
-                sentence.starts_with(lead(script)),
-                "{label}: {sentence} for {script}"
+                sentence.starts_with(&lead) && sentence.len() > lead.len(),
+                "{label}: {sentence} for {recorded}"
             );
         }
         _ => assert_eq!(found, wanted, "{label}"),
@@ -666,4 +707,185 @@ fn a_fifo_with_no_writer_is_refused_without_waiting() {
         .recv_timeout(std::time::Duration::from_secs(30))
         .expect("read_below returns within 30 seconds");
     assert!(refused);
+}
+
+struct Counted<'d> {
+    data: &'d [u8],
+    reads: usize,
+}
+
+impl io::Read for Counted<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.reads += 1;
+        self.data.read(buffer)
+    }
+}
+
+fn larger() -> Error {
+    crate::genmc::refusal::tool_failure("larger".to_owned())
+}
+
+#[test]
+fn a_reported_size_above_the_bound_is_refused_before_any_read() {
+    let mut reader = Counted {
+        data: b"fives",
+        reads: 0,
+    };
+    assert!(matches!(
+        read_sized(&mut reader, 5, 4, larger),
+        Err(Error::Refusal(_))
+    ));
+    assert_eq!(reader.reads, 0);
+    let mut reader = Counted {
+        data: b"four",
+        reads: 0,
+    };
+    assert_eq!(
+        read_sized(&mut reader, 4, 4, larger).expect("four bytes"),
+        b"four"
+    );
+    assert!(reader.reads > 0);
+}
+
+#[test]
+fn a_stream_longer_than_its_reported_size_stops_past_the_bound() {
+    let found = read_sized(&mut io::repeat(b'x'), 0, 4, larger);
+    assert!(matches!(found, Err(Error::Refusal(_))), "{found:?}");
+}
+
+#[test]
+fn a_failed_reservation_is_an_out_of_memory_error() {
+    let bytes = vec![b' '; 1 << 16];
+    let found = crate::heap::limited(1 << 12, || {
+        read_sized(&mut &bytes[..], 1 << 16, READ_LIMIT, larger)
+    });
+    assert!(
+        matches!(&found, Err(Error::Os(error)) if error.kind() == io::ErrorKind::OutOfMemory),
+        "{found:?}"
+    );
+    let read = read_sized(&mut &bytes[..], 1 << 16, READ_LIMIT, larger).expect("the bytes read");
+    assert_eq!(read.len(), 1 << 16);
+}
+
+#[test]
+fn resolved_walks_again_where_the_first_walk_finds_no_entry() {
+    let calls = std::cell::Cell::new(0);
+    let walk = |_: &Path| {
+        calls.set(calls.get() + 1);
+        if calls.get() == 1 {
+            Err(io::ErrorKind::NotFound.into())
+        } else {
+            Ok(PathBuf::from("/again"))
+        }
+    };
+    let found = resolved_by(Path::new("x"), walk).expect("the second walk's path");
+    assert_eq!((found, calls.get()), (PathBuf::from("/again"), 2));
+    let scratch = Scratch::new("judge-quint-readers");
+    let missing = scratch.0.join("missing");
+    let calls = std::cell::Cell::new(0);
+    let walk = |_: &Path| {
+        calls.set(calls.get() + 1);
+        Ok(if calls.get() == 1 {
+            missing.clone()
+        } else {
+            PathBuf::from("/again")
+        })
+    };
+    let found = resolved_by(Path::new("x"), walk).expect("the second walk's path");
+    assert_eq!((found, calls.get()), (PathBuf::from("/again"), 2));
+    let walk = |_: &Path| Err(io::ErrorKind::NotFound.into());
+    let found = resolved_by(Path::new("x"), walk);
+    assert!(matches!(found, Err(Error::Os(_))), "{found:?}");
+}
+
+#[test]
+fn retried_opens_again_after_an_interrupted_open() {
+    let calls = std::cell::Cell::new(0);
+    let opened = retried(|| {
+        calls.set(calls.get() + 1);
+        if calls.get() == 1 {
+            Err(io::ErrorKind::Interrupted.into())
+        } else {
+            File::open("/dev/null").map(OwnedFd::from)
+        }
+    });
+    assert!(opened.is_ok() && calls.get() == 2);
+    let calls = std::cell::Cell::new(0);
+    let opened = retried(|| {
+        calls.set(calls.get() + 1);
+        Err(io::Error::from_raw_os_error(libc::EACCES))
+    });
+    assert!(opened.is_err() && calls.get() == 1);
+}
+
+#[test]
+fn an_empty_directory_is_the_working_directory() {
+    let here = read_below(Path::new("."), Path::new("Cargo.toml")).expect("the manifest reads");
+    let empty = read_below(Path::new(""), Path::new("Cargo.toml")).expect("the manifest reads");
+    assert_eq!(empty, here);
+    let (_, digest) = read_json(Path::new(""), Path::new("Cargo.toml"))
+        .map(|_| ((), String::new()))
+        .unwrap_or_else(|error| ((), error.to_string()));
+    assert!(digest.starts_with("unreadable Cargo.toml: "), "{digest}");
+}
+
+#[test]
+fn a_nul_in_the_directory_is_a_value_error() {
+    let directory = Path::new("a\0b");
+    match read_below(directory, Path::new("f")) {
+        Err(Error::Value(said)) => assert_eq!(said, "embedded null byte"),
+        other => panic!("{other:?}"),
+    }
+    match read_json(directory, Path::new("f")) {
+        Err(Error::Refusal(refusal)) => {
+            assert_eq!(refusal.reason(), "unreadable a\0b/f: embedded null byte");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+fn unreadable(directory: &str, below: &str) -> String {
+    match read_json(Path::new(directory), Path::new(below)) {
+        Err(Error::Refusal(refusal)) => refusal.reason().to_owned(),
+        other => panic!("{directory} {below}: {other:?}"),
+    }
+}
+
+#[test]
+fn read_json_names_the_path_as_pathlib_joins_it() {
+    let name = "kestrike-judge-quint-readers-no-such-entry";
+    let lead = |path: &str| format!("unreadable {path}: ");
+    assert!(unreadable("/", name).starts_with(&lead(&format!("/{name}"))));
+    assert!(unreadable("//", name).starts_with(&lead(&format!("//{name}"))));
+    assert!(unreadable("/./", name).starts_with(&lead(&format!("/{name}"))));
+    assert!(unreadable(".", name).starts_with(&lead(name)));
+    assert_eq!(
+        unreadable("/evidence", "/input.json"),
+        "unreadable /input.json: /input.json is no relative path of plain names"
+    );
+}
+
+#[test]
+fn a_join_of_path_max_bytes_is_too_long_to_open() {
+    let scratch = Scratch::new("judge-quint-readers");
+    let base = scratch.0.as_os_str().len() + 1;
+    let below = |total: usize| {
+        let mut names = Vec::new();
+        let mut left = total - base;
+        while left > 0 {
+            let take = left.min(200);
+            let name = "n".repeat(if left > take { take - 1 } else { take });
+            left -= name.len() + usize::from(left > take);
+            names.push(name);
+        }
+        PathBuf::from(names.join("/"))
+    };
+    for (total, errno) in [(4096, libc::ENAMETOOLONG), (4095, libc::ENOENT)] {
+        let below = below(total);
+        assert_eq!(base + below.as_os_str().len(), total);
+        match read_below(&scratch.0, &below) {
+            Err(Error::Os(error)) => assert_eq!(error.raw_os_error(), Some(errno), "{total}"),
+            other => panic!("{total}: {other:?}"),
+        }
+    }
 }

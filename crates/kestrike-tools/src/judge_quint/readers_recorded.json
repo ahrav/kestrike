@@ -395,6 +395,30 @@
     {
      "path": "input.json",
      "kind": "file",
+     "hex": "7b2261223a2022ff227d"
+    }
+   ],
+   "arguments": {
+    "directory": "<scratch>",
+    "below": "input.json"
+   },
+   "difference": "words",
+   "library": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "unreadable <scratch>/input.json: 'utf-8' codec can't decode byte 0xff in position 7: invalid start byte"
+   }
+  },
+  {
+   "function": "read_json",
+   "case": "composed",
+   "rule": "unreadable",
+   "files": [
+    {
+     "path": "input.json",
+     "kind": "file",
      "text": "{\"a\": \"x\ty\"}"
     }
    ],
@@ -475,6 +499,40 @@
     "code": 2,
     "completion": "tool failure",
     "sentence": "unreadable <scratch>/a\u0000b: embedded null byte"
+   }
+  },
+  {
+   "function": "read_json",
+   "case": "composed",
+   "rule": "read",
+   "files": [
+    {
+     "path": "real.json",
+     "kind": "file",
+     "text": "{\"a\": 1}"
+    },
+    {
+     "path": "l.json",
+     "kind": "link",
+     "target": "real.json"
+    }
+   ],
+   "arguments": {
+    "directory": "<scratch>",
+    "below": "l.json"
+   },
+   "difference": "read",
+   "library": {
+    "raised": {
+     "class": "Refusal",
+     "code": 2,
+     "completion": "tool failure",
+     "sentence": "unreadable <scratch>/l.json: l.json is a symbolic link"
+    }
+   },
+   "returned": {
+    "value": "{\"a\": 1}",
+    "digest": "f9d86028c6e0d64e225186f96acb69338b2c59764df79162107f5c4bb34d1310"
    }
   },
   {
@@ -1918,7 +1976,7 @@
    },
    "raised": {
     "class": "FileNotFoundError",
-    "sentence": "[Errno 2] No such file or directory: '<scratch>/missing/.report.json.b8di3y28'",
+    "sentence": "[Errno 2] No such file or directory: '<scratch>/missing/.report.json.cqbb2190'",
     "errno": 2
    },
    "after": [
@@ -1942,6 +2000,31 @@
    "raised": {
     "class": "ValueError",
     "sentence": "embedded null byte"
+   },
+   "after": []
+  },
+  {
+   "function": "write_output",
+   "case": "composed",
+   "rule": "fault",
+   "files": [],
+   "arguments": {
+    "path": "<scratch>/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx/a\u0000b",
+    "text": "{}\n",
+    "after": []
+   },
+   "difference": "fault",
+   "library": {
+    "raised": {
+     "class": "OSError",
+     "sentence": "--output '<scratch>/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx/a\\x00b' is not written: the directory's status: File name too long",
+     "errno": null
+    }
+   },
+   "raised": {
+    "class": "OSError",
+    "sentence": "[Errno 36] File name too long: '<scratch>/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'",
+    "errno": 36
    },
    "after": []
   },
