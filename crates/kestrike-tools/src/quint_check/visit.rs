@@ -4,6 +4,10 @@ use super::dispatch::{Family, Module};
 use super::extent::{Run, argv, groups, mutant, texts};
 use super::{Case, InputTexts, Refusal, Settings};
 
+#[cfg(test)]
+#[path = "visit_tests.rs"]
+mod tests;
+
 const CONSTANTS: &[(&str, &str)] = &[("BOUND", "8")];
 
 pub(super) const FAMILY: Family = Family {

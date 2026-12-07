@@ -35,6 +35,67 @@ pub(super) fn rows(document: &str, blob: &str, member: &str) -> Result<Vec<Value
     }
 }
 
+/// `blobs` returns `(repository path, Git blob ID)` pairs from `recorded.blobs` in document order, and
+/// `None` when `recorded.blobs` is absent.
+pub(super) fn blobs(document: &str) -> Result<Option<Vec<(String, String)>>, String> {
+    let Value::Object(doc) = json::parse_unique(document).map_err(|e| e.to_string())? else {
+        return Err("the recording must be an object".into());
+    };
+    let Some(Value::Object(head)) = doc.get("recorded") else {
+        return Err("missing recorded head".into());
+    };
+    let Some(member) = head.get("blobs") else {
+        return Ok(None);
+    };
+    let Value::Object(member) = member else {
+        return Err("recorded.blobs must be an object".into());
+    };
+    let mut pairs = Vec::new();
+    for (path, id) in member.iter() {
+        let path = path
+            .to_str()
+            .ok_or("recorded.blobs names a path that is no text")?;
+        match id {
+            Value::String(id)
+                if id
+                    .to_str()
+                    .is_some_and(|id| id.len() == 40 && crate::git::is_object_id(id)) =>
+            {
+                pairs.push((path.to_owned(), id.to_str().unwrap_or_default().to_owned()));
+            }
+            _ => return Err(format!("recorded.blobs of {path} must be a Git object id")),
+        }
+    }
+    Ok(Some(pairs))
+}
+
+#[test]
+fn blobs_give_the_recorded_pairs_in_order_and_none_where_absent() {
+    const ID: &str = "0123456789abcdef0123456789abcdef01234567";
+    let make = |blobs: &str| format!(r#"{{"recorded":{{"commit":"{ID}"{blobs}}},"rows":[]}}"#);
+    assert_eq!(blobs(&make("")).unwrap(), None);
+    let two = format!(r#","blobs":{{"quint/z.py":"{ID}","quint/a.qnt":"{ID}"}}"#);
+    assert_eq!(
+        blobs(&make(&two)).unwrap().unwrap(),
+        [
+            ("quint/z.py".to_owned(), ID.to_owned()),
+            ("quint/a.qnt".to_owned(), ID.to_owned())
+        ]
+    );
+    assert_eq!(
+        blobs(&make(r#","blobs":[]"#)).unwrap_err(),
+        "recorded.blobs must be an object"
+    );
+    for bad in [r#""short""#, "7", &format!("\"{}\"", "A".repeat(40))] {
+        assert_eq!(
+            blobs(&make(&format!(r#","blobs":{{"quint/x.py":{bad}}}"#))).unwrap_err(),
+            "recorded.blobs of quint/x.py must be a Git object id"
+        );
+    }
+    assert_eq!(blobs("[]").unwrap_err(), "the recording must be an object");
+    assert_eq!(blobs("{}").unwrap_err(), "missing recorded head");
+}
+
 #[test]
 fn rows_require_the_head_and_select_the_named_member() {
     const ID: &str = "0123456789abcdef0123456789abcdef01234567";

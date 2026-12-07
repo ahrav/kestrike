@@ -30,6 +30,10 @@ pub(super) type MutantRow = (
     (&'static str, &'static str),
 );
 
+#[cfg(test)]
+#[path = "extent_tests.rs"]
+pub(super) mod tests;
+
 const BOUND: &str = "15";
 
 pub(super) const FAMILY: Family = Family {

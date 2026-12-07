@@ -4,6 +4,10 @@ use super::dispatch::{Family, Module};
 use super::extent::{MutantRow, Run, argv, groups, mutant, texts, witnesses};
 use super::{Case, InputTexts, Refusal};
 
+#[cfg(test)]
+#[path = "pool_tests.rs"]
+mod tests;
+
 const BOUND: &str = "11";
 
 pub(super) const FAMILY: Family = Family {

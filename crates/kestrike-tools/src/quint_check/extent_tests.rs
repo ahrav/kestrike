@@ -1,0 +1,195 @@
+//! Each family's cases, texts and commands equal the rows recorded from its Python module, and every
+//! recorded blob ID must match the corresponding working-tree file.
+
+use std::ffi::OsStr;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use super::super::case_tests::{array, fields as recorded_fields, object, text};
+use super::super::recorded_tests;
+use super::super::{Case, DISPATCH, InputTexts, forms};
+use crate::json::{Object, Value};
+use crate::paths::tests::Scratch;
+use crate::red_green::tree::blob_id;
+
+const DOCUMENT: &str = include_str!("extent_recorded.json");
+
+fn top() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn source() -> PathBuf {
+    top().join("quint")
+}
+
+pub(in super::super) fn member(family: &str, document: &str, name: &str) -> Vec<Value> {
+    let read = |path: &str| fs::read(top().join(path)).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let pairs = recorded_tests::blobs(document)
+        .unwrap()
+        .expect("the recording names its blobs");
+    let paths: Vec<&str> = pairs.iter().map(|(path, _)| path.as_str()).collect();
+    assert_eq!(paths, ["quint/check.py", &format!("quint/{family}.qnt")]);
+    for (path, id) in &pairs {
+        assert_eq!(&blob_id::<sha1::Sha1>(&read(path)), id, "{path}");
+    }
+    let module = blob_id::<sha1::Sha1>(&read(&format!("quint/{family}_check.py")));
+    recorded_tests::rows(document, &module, name).unwrap()
+}
+
+fn strings(value: &Value) -> Vec<String> {
+    array(value).iter().map(|v| text(v).to_owned()).collect()
+}
+
+fn get<'a>(row: &'a Object, key: &str) -> &'a Value {
+    row.get(key)
+        .unwrap_or_else(|| panic!("the row holds {key}"))
+}
+
+fn same_texts(found: &InputTexts, row: &Object) {
+    let recorded = array(get(row, "inputs"));
+    assert_eq!(found.len(), recorded.len(), "{row:?}");
+    for ((name, content), pair) in found.iter().zip(recorded) {
+        let [file, digest] = array(pair) else {
+            panic!("expected a name and a digest: {pair:?}")
+        };
+        assert_eq!(name, text(file));
+        assert_eq!(
+            crate::python::hexdigest(content.as_bytes()),
+            text(digest),
+            "{name}"
+        );
+    }
+    let instance = found.iter().find(|(name, _)| name == "case.qnt");
+    assert_eq!(
+        instance.map(|(_, t)| t.as_str()),
+        Some(text(get(row, "case")))
+    );
+}
+
+pub(in super::super) fn cases_follow(family: &str, document: &str, count: usize) {
+    let rows = member(family, document, "cases");
+    let generated: Vec<Case> = DISPATCH
+        .cases(&source())
+        .unwrap()
+        .into_iter()
+        .filter(|case| case.fields().family == family)
+        .collect();
+    assert_eq!((generated.len(), rows.len()), (count, count));
+    for (case, row) in generated.iter().zip(&rows) {
+        let row = object(row);
+        let declared = Case::try_from(recorded_fields(get(row, "fields"))).unwrap();
+        assert_eq!(case, &declared);
+        same_texts(&DISPATCH.inputs(case, &source()).unwrap(), row);
+        let quint = OsStr::new("quint");
+        let argv = DISPATCH.command(case, quint, Path::new("/evidence"), Some(9999), None);
+        let argv: Vec<String> = argv
+            .unwrap()
+            .iter()
+            .map(|a| a.to_str().unwrap().into())
+            .collect();
+        assert_eq!(argv, strings(get(row, "argv")), "{}", case.fields().name);
+    }
+}
+
+pub(in super::super) fn refusals_follow(family: &str, document: &str) {
+    let rows = member(family, document, "refusals");
+    assert_eq!(rows.len(), 13);
+    let model = format!("{family}.qnt");
+    let missing = Scratch::new("family-missing-model");
+    let undecoded = Scratch::new("family-undecoded-model");
+    fs::write(undecoded.0.join(&model), [0xff]).unwrap();
+    for row in &rows {
+        let row = object(row);
+        let mut fields = recorded_fields(get(row, "fields"));
+        fields.family = family.into();
+        let case = Case::try_from(fields).unwrap();
+        let result = text(get(row, "result"));
+        let difference = row.get("difference").map(text);
+        let source = match difference {
+            Some("missing model") => missing.0.clone(),
+            Some("model not UTF-8") => undecoded.0.clone(),
+            _ => source(),
+        };
+        match (text(get(row, "op")), difference) {
+            ("inputs", Some(_)) => {
+                let refusal = DISPATCH.inputs(&case, &source).unwrap_err().to_string();
+                let cause = match result {
+                    "FileNotFoundError" => "No such file or directory",
+                    "UnicodeDecodeError" => "stream did not contain valid UTF-8",
+                    other => panic!("unexpected exception {other}"),
+                };
+                let path = source.join(&model);
+                assert!(
+                    refusal.starts_with(&format!("{}: ", path.display()))
+                        && refusal.contains(cause),
+                    "{refusal}"
+                );
+            }
+            (op @ ("inputs" | "module inputs"), None) => {
+                let found = if op == "inputs" {
+                    DISPATCH.inputs(&case, &source)
+                } else {
+                    (DISPATCH.family_checks(&case).unwrap().inputs)(&case, &source)
+                };
+                match found {
+                    Ok(found) => {
+                        assert_eq!(result, "ok", "{row:?}");
+                        same_texts(&found, row);
+                    }
+                    Err(refusal) => assert_eq!(refusal.to_string(), result),
+                }
+            }
+            ("command", difference) => {
+                let quint = OsStr::new("quint");
+                let argv = DISPATCH.command(&case, quint, Path::new("/evidence"), None, None);
+                if difference == Some("no invariant") {
+                    assert_eq!(array(get(row, "argv")).last(), Some(&Value::Null));
+                    assert_eq!(
+                        argv.unwrap_err().to_string(),
+                        format!("stray: the {family} command names no invariant")
+                    );
+                } else {
+                    let argv: Vec<String> = argv
+                        .unwrap()
+                        .iter()
+                        .map(|a| a.to_str().unwrap().into())
+                        .collect();
+                    assert_eq!(argv, strings(get(row, "argv")));
+                }
+            }
+            other => panic!("unexpected row {other:?}"),
+        }
+    }
+}
+
+pub(in super::super) fn witnesses_follow(family: &str, document: &str) {
+    let rows = member(family, document, "witnesses");
+    assert_eq!(rows.len(), 3);
+    let any = forms::safety(family).unwrap();
+    for row in &rows {
+        let row = object(row);
+        let model = Some(text(get(row, "model")));
+        let names: Vec<String> = DISPATCH
+            .family_cases(&any, model)
+            .unwrap()
+            .into_iter()
+            .map(|case| case.fields().name.clone())
+            .collect();
+        assert_eq!(names, strings(get(row, "names")));
+    }
+}
+
+#[test]
+fn the_extent_cases_texts_and_commands_are_the_recorded_rows() {
+    cases_follow("extent", DOCUMENT, 29);
+}
+
+#[test]
+fn the_extent_refusals_settings_and_reads_are_the_recorded_rows() {
+    refusals_follow("extent", DOCUMENT);
+}
+
+#[test]
+fn the_extent_witnesses_of_made_models_are_the_recorded_names() {
+    witnesses_follow("extent", DOCUMENT);
+}
