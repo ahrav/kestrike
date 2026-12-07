@@ -758,9 +758,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         order
     }
 
-    /// The live, unenrolled entries the plan treats as stuck at `now_us`, read from the shards of `Shared` reach
-    /// alone: a survey that reads a shard of `Instance` or `Attached` reach finds no entry in it and ends every
-    /// clock kept for one. An entry with a request time is stuck once its
+    /// The live, unenrolled entries the plan treats as stuck at `now_us`. An entry with a request time is stuck once its
     /// last attach request is `attach_stuck_us` old. An entry with no request time is stuck `attach_stuck_us` after
     /// its first sighting: a survey in which a listing row of its volume shows its instance, or which finds the
     /// entry in any state but waiting for its first attach request. That is the shard's census slot on another host
@@ -807,12 +805,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 let Some(records) = records else {
                     continue;
                 };
-                // The reconciler records no standby attach under a record of `Instance` or `Attached` reach, and
-                // the plan ends no entry of its volume (`reclaimable` in `plan`), so the walk finds no entry
-                // there and keeps no clock for one.
-                if records.record.reach != Reach::Shared {
-                    continue;
-                }
                 let volume = &records.active;
                 let slot = census.and_then(|census| census.slot(held.shard));
                 for (seq, host) in volume.live_attaches() {
