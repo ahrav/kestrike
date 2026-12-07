@@ -14,7 +14,7 @@ use regex::Regex;
 
 use super::refusal::{
     Code, Error, Refusal, lines, listed, lookup, member, open_file, openable, read_error,
-    read_json, replaced, single, string, strings, tool_failure,
+    read_json, replaced, single, string, strings, tool_failure, unordered,
 };
 use crate::classes::{NONSPACE, SPACE, compiled};
 use crate::json::{Integer, Text, Value};
@@ -23,7 +23,7 @@ use crate::ownership::status;
 use crate::paths::{confined, plain, pure_bytes};
 use crate::python::{DIGIT, decimal, equal, repr, sorted, str_of};
 
-const EXPECTED: &str = "verification/genmc/expected.json";
+pub(super) const EXPECTED: &str = "verification/genmc/expected.json";
 
 static ABORTS: LazyLock<Regex> = LazyLock::new(|| {
     compiled(
@@ -277,13 +277,7 @@ fn integer(digits: &str) -> Result<Integer, Error> {
 /// Python cannot order: an object, null, or members of two kinds among text, number and array, here or
 /// inside arrays. The sentence names the later member of the pair first.
 fn sorted_values(value: &Value, what: &str) -> Result<Vec<Value>, Error> {
-    sorted(listed(value, what)?.into_owned()).map_err(|unordered| {
-        Error::Type(format!(
-            "{what} cannot be sorted: {} and {} have no order",
-            repr(&unordered.later),
-            repr(&unordered.earlier)
-        ))
-    })
+    sorted(listed(value, what)?.into_owned()).map_err(|pair| unordered(what, &pair))
 }
 
 /// The result of one complete case run whose text, exit and graph match `declared`, a case's
