@@ -92,8 +92,12 @@ fn tables(args: &[OsString], limit: u64) -> Result<(), String> {
         .map_err(|error| error.to_string())
         .and_then(|file| read_text(file, limit))
         .map_err(|reason| format!("cannot read {}: {reason}", shown(bindings)))?;
-    if let Some(index) = text.split('\n').position(continues_outside) {
-        return Err(continued(bindings, index));
+    let mut start = 0;
+    for (index, line) in text.split('\n').enumerate() {
+        if continues_outside(line, &text[start..]) {
+            return Err(continued(bindings, index));
+        }
+        start += line.len() + 1;
     }
     let (bodies, index) = structures(&text);
     let mut entries: Vec<Entry> = Vec::new();
@@ -172,10 +176,10 @@ fn tables(args: &[OsString], limit: u64) -> Result<(), String> {
 /// Returns `true` when a candidate struct, union, alias or member name has an optional ASCII
 /// word prefix followed by a non-white-space character above `0x7f`. The name continues up to
 /// white space or an ASCII character other than a letter, a digit or `_`. A member requires `:`
-/// behind the name; a struct or union requires ` {` at the end of the line behind optional
-/// `<…>` text, or a `<` without `>` on the line; an alias requires ` = ` followed by an
-/// empty suffix or a suffix whose first character differs from `;`.
-fn continues_outside(line: &str) -> bool {
+/// behind the name; a struct or union requires ` {` and a line feed behind optional `<…>` text;
+/// an alias requires ` = ` followed by a nonempty value and `;`. `rest` is the text from the
+/// start of `line` to the end of the file.
+fn continues_outside(line: &str, rest: &str) -> bool {
     let named = |rest: &str, form: Form| {
         let ascii = word_len(rest);
         let ends =
@@ -186,16 +190,16 @@ fn continues_outside(line: &str) -> bool {
     let structure = |after: &str| match after.strip_prefix('<') {
         Some(generic) => generic
             .split_once('>')
-            .is_none_or(|(_, after)| after == " {"),
-        None => after == " {",
+            .is_some_and(|(_, after)| after.starts_with(" {\n")),
+        None => after.starts_with(" {\n"),
     };
     let alias = |after: &str| {
-        let value = after.strip_prefix(" = ");
-        value.is_some_and(|value| !value.starts_with(';'))
+        let value = after.strip_prefix(" = ").unwrap_or_default();
+        value.find(';').is_some_and(|end| end > 0)
     };
     let item = |(item, form): &(&str, Form)| {
         let mut found = line.match_indices(*item);
-        found.any(|(at, _)| named(&line[at + item.len()..], *form))
+        found.any(|(at, _)| named(&rest[at + item.len()..], *form))
     };
     let member = |after: &str| after.starts_with(':');
     let items: [(&str, Form); 3] = [

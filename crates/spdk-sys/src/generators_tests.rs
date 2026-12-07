@@ -209,8 +209,18 @@ fn every_recorded_row_of_both_scripts_holds_for_its_program() {
         if row.join("program").exists() && !row.join("program/difference").is_file() {
             problems.push(format!("{}: program/ names no difference", row.display()));
         }
-        for problem in row_problems(row, None) {
-            problems.push(format!("{}: {problem}", row.display()));
+        // A row whose program does not return within 60 s is a problem of its own; its thread
+        // and the row's child go on until the child's own end.
+        let (send, results) = std::sync::mpsc::channel();
+        let owned = row.clone();
+        std::thread::spawn(move || send.send(row_problems(&owned, None)));
+        match results.recv_timeout(std::time::Duration::from_secs(60)) {
+            Ok(found) => {
+                for problem in found {
+                    problems.push(format!("{}: {problem}", row.display()));
+                }
+            }
+            Err(_) => problems.push(format!("{}: no result within 60 s", row.display())),
         }
     }
     assert!(problems.is_empty(), "{problems:#?}");
@@ -963,6 +973,13 @@ fn a_name_that_continues_outside_ascii_is_refused_at_its_item_member_or_alias_li
     refused(&format!("{plain}pub type café = u32;\n"), "^(caf.*)$", 4);
     let prose = format!("{plain}// pub union café of the guide\n// pub type café is one word\n");
     assert_eq!(layout(&prose, NO_ENUM).0.len(), 2);
+    let unclosed = format!("{plain}pub type café = u32\n");
+    assert_eq!(layout(&unclosed, "^(caf.*)$").0.len(), 2);
+    refused(
+        &format!("{plain}pub type café = \n    u32;\n"),
+        "^(caf.*)$",
+        4,
+    );
 }
 
 #[test]

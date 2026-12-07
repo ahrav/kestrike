@@ -4,4 +4,4 @@ kept.h
 ^(WANT)$
 sh
 -c
-trap '' PIPE; cat >/dev/null; head -c 300000 /dev/zero | tr '\000' ' ' || while :; do sleep 1; done; printf '\n"WANT" 1\n'
+trap '' PIPE; cat >/dev/null; head -c 300000 /dev/zero | tr '\000' ' ' || { sleep 90; exit 3; }; printf '\n"WANT" 1\n'
