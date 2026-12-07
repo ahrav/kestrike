@@ -1,6 +1,7 @@
 //! Projection declarations share a root prefix. Depth counts the initial state as well as each action.
 
-use std::collections::HashSet;
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 use super::{Case, CaseFields, Depth, Expected, ProjectionSettings, Refusal};
@@ -16,21 +17,42 @@ pub struct Mutant {
     pub mutations: Vec<(String, String)>,
 }
 
-/// Witnesses and mutants appear in declaration order; each mutant name denotes one entry.
+/// A later declaration of the same mutant name takes its original position.
+#[derive(Clone, Debug, Default)]
+pub struct Mutants(Vec<Mutant>);
+
+impl FromIterator<Mutant> for Mutants {
+    fn from_iter<I: IntoIterator<Item = Mutant>>(iter: I) -> Self {
+        let mut positions = HashMap::new();
+        let mut mutants = Vec::new();
+        for mutant in iter {
+            match positions.entry(mutant.name.clone()) {
+                Entry::Occupied(entry) => mutants[*entry.get()] = mutant,
+                Entry::Vacant(entry) => {
+                    entry.insert(mutants.len());
+                    mutants.push(mutant);
+                }
+            }
+        }
+        Self(mutants)
+    }
+}
+
+/// Witness and mutant cases follow declaration order.
 #[derive(Clone, Debug)]
 pub struct Projection {
     pub settings: ProjectionSettings,
     pub prefix: Vec<String>,
     pub step: String,
     pub witnesses: Vec<String>,
-    pub mutants: Vec<Mutant>,
+    pub mutants: Mutants,
 }
 
 /// Returns the safety case, then each witness and mutant. A refusal anywhere discards the whole list.
 ///
 /// # Errors
 ///
-/// The bound must be a decimal integer larger than the prefix length. Mutant identities must be
+/// The bound must be a decimal integer of at most 4,300 digits and exceed the prefix length. Mutant identities must be
 /// distinct, each trigger must name a declared witness, and every resulting case must be valid.
 pub fn projection_cases(family: &str, name: &str, p: &Projection) -> Result<Vec<Case>, Refusal> {
     let base = format!("{family}-{name}");
@@ -59,7 +81,7 @@ pub fn projection_cases(family: &str, name: &str, p: &Projection) -> Result<Vec<
         step = "component";
     }
     let mut identities = HashSet::new();
-    for m in &p.mutants {
+    for m in &p.mutants.0 {
         if !identities.insert((&m.property, &m.mutations)) {
             return Err(Refusal(format!(
                 "{base}: two mutants check one property under one mutation list"
@@ -91,7 +113,7 @@ pub fn projection_cases(family: &str, name: &str, p: &Projection) -> Result<Vec<
             ..violation.clone()
         })?);
     }
-    for m in &p.mutants {
+    for m in &p.mutants.0 {
         let name = format!("{base}-mutant-{}", m.name);
         if !p.witnesses.contains(&m.witness) {
             return Err(Refusal(format!(

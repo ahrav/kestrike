@@ -10,5 +10,5 @@ mod case_tests;
 mod recorded_tests;
 
 pub use case::{Case, CaseFields, Command, Depth, Expected, Refusal};
-pub use projection::{Mutant, Projection, projection_cases};
+pub use projection::{Mutant, Mutants, Projection, projection_cases};
 pub use settings::{ProjectionSettings, Settings};

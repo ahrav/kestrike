@@ -224,6 +224,44 @@ fn every_recorded_call_has_its_declared_result() {
 }
 
 #[test]
+fn replacing_a_mutant_name_preserves_its_position_before_validation() {
+    let mutant = |name: &str, property: &str, witness: &str| Mutant {
+        name: name.into(),
+        property: property.into(),
+        witness: witness.into(),
+        mutations: vec![],
+    };
+    let p = Projection {
+        settings: Settings::default().with_bound("1".into()),
+        prefix: vec![],
+        step: "step".into(),
+        witnesses: vec!["w".into()],
+        mutants: [
+            mutant("m", "nProp", "missing"),
+            mutant("n", "nProp", "w"),
+            mutant("m", "mProp", "w"),
+        ]
+        .into_iter()
+        .collect(),
+    };
+    let cases = projection_cases("join", "root", &p).unwrap();
+    let mutants: Vec<_> = cases[2..]
+        .iter()
+        .map(|case| {
+            let f = case.fields();
+            (f.name.as_str(), f.invariant.as_deref())
+        })
+        .collect();
+    assert_eq!(
+        mutants,
+        [
+            ("join-root-mutant-m", Some("mProp")),
+            ("join-root-mutant-n", Some("nProp"))
+        ]
+    );
+}
+
+#[test]
 fn the_largest_action_bound_includes_the_initial_state() {
     let mut p = projection(
         object(
