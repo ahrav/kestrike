@@ -5,7 +5,9 @@ use std::fmt;
 
 use crate::text::{Piece, Text};
 
-/// The derived order compares the year, then the month, then the day, which is the order of the calendar.
+/// `Day` is a day of the proleptic Gregorian calendar from the first day of year 1 through [`Day::LAST`],
+/// which [`Day::parse`] reads from and `Display` writes as the ten ASCII bytes `YYYY-MM-DD`. The derived
+/// order compares the year, then the month, then the day, which is the order of the calendar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Day {
     year: u16,

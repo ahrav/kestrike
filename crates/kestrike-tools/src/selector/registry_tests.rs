@@ -17,7 +17,7 @@ use std::sync::LazyLock;
 
 use sha1::Sha1;
 
-use super::{Registry, judge_registry, load_registry, policy_gaps};
+use super::{Key, Registry, judge_registry, load_registry, policy_gaps};
 use crate::json::{self, Integer, Object, Value};
 use crate::paths::tests::Scratch;
 use crate::red_green::tree::blob_id;
@@ -94,12 +94,23 @@ fn raised(row: &Value) -> Option<&str> {
     member(script(row), "raised").map(str_of)
 }
 
-fn committed() -> &'static [Value] {
-    static ROWS: LazyLock<Value> = LazyLock::new(|| {
+/// `committed_document` is the committed registry of `fixtures`, whose bytes the case holds to the blob that
+/// the head's `loaded` names for `scripts/test-registry.json`.
+fn committed_document() -> &'static Value {
+    static DOCUMENT: LazyLock<Value> = LazyLock::new(|| {
         let text = text_of(at(at(&RECORDED, "fixtures"), "committed registry"));
+        let named = array(at(at(&RECORDED, "recorded"), "loaded"))
+            .iter()
+            .find(|file| str_of(at(file, "path")) == "scripts/test-registry.json")
+            .expect("the head names the registry's blob");
+        assert_eq!(str_of(at(named, "blob")), blob_id::<Sha1>(text.as_bytes()));
         json::parse(text.to_str().expect("scalar values")).expect("the committed registry is JSON")
     });
-    array(at(&ROWS, "rows"))
+    &DOCUMENT
+}
+
+fn committed() -> &'static [Value] {
+    array(at(committed_document(), "rows"))
 }
 
 fn index(value: &Value) -> usize {
@@ -193,7 +204,10 @@ fn load(row: &Value) -> Loaded {
             path
         }
         "absent" => scratch.0.join(name),
-        other => PathBuf::from(other),
+        "a\0b" => PathBuf::from(name),
+        other => panic!(
+            "a row reads a path of its scratch directory or the NUL-byte path, not {other:?}"
+        ),
     };
     let result = load_registry(&path, str_of(at(row, "baseline")));
     Loaded {
@@ -270,16 +284,16 @@ fn agrees(row: &Value, found: &Value, expected: &Value) {
     let name = str_of(at(row, "name"));
     match stated(row) {
         None => assert_eq!(found, expected, "the row {name}"),
-        Some(WORDS) => {
+        Some(stated @ (WORDS | READ | NUL)) => {
+            let (ours, theirs) = match stated {
+                WORDS => ("unreadable registry ", "unreadable registry "),
+                READ => ("unreadable input ", "unreadable input "),
+                _ => ("unreadable input ", "unreadable registry "),
+            };
             assert_eq!(code_of(found), TOOL_FAILURE, "the row {name}");
             assert_eq!(code_of(expected), TOOL_FAILURE, "the row {name}");
-            let words = reason_of(expected).partition(b':').0;
-            let ours = reason_of(found).partition(b':').0;
-            assert_eq!(ours, words, "the row {name}: {found:?}");
-            assert!(
-                ours.starts_with(&Text::from("unreadable registry ")),
-                "the row {name}"
-            );
+            let (path, _) = path_and_words(reason_of(found), ours, name);
+            assert_eq!(path, path_and_words(reason_of(expected), theirs, name).0);
         }
         Some(FAULT) => {
             assert!(
@@ -298,25 +312,19 @@ fn agrees(row: &Value, found: &Value, expected: &Value) {
             assert!(member(found, "rows").is_some(), "the row {name}: {found:?}");
             assert_eq!(raised(row), Some("RecursionError"), "the row {name}");
         }
-        Some(READ | NUL) => {
-            assert_eq!(code_of(found), TOOL_FAILURE, "the row {name}");
-            assert_eq!(code_of(expected), TOOL_FAILURE, "the row {name}");
-            let input = Text::from("unreadable input ");
-            let theirs = if stated(row) == Some(NUL) {
-                Text::from("unreadable registry ")
-            } else {
-                input.clone()
-            };
-            let named = reason_of(found).partition(b':').0;
-            let script_named = reason_of(expected)
-                .partition(b':')
-                .0
-                .replace(&theirs, &input);
-            assert_eq!(named, script_named, "the row {name}: {found:?}");
-            assert!(named.starts_with(&input), "the row {name}: {found:?}");
-        }
         Some(other) => panic!("the row {name} states a difference no case reads: {other}"),
     }
+}
+
+/// `path_and_words` splits a refusal `<lead><path>: <words>` and asserts that words follow the path.
+fn path_and_words<'a>(reason: &'a Text, lead: &str, name: &str) -> (&'a str, &'a str) {
+    let reason = reason.to_str().expect("a reason of scalar values");
+    let (path, words) = reason
+        .strip_prefix(lead)
+        .and_then(|rest| rest.split_once(": "))
+        .unwrap_or_else(|| panic!("the row {name}: {reason:?} after {lead:?}"));
+    assert!(!words.is_empty(), "the row {name}: {reason:?}");
+    (path, words)
 }
 
 /// `holds_the_document_s_rows` asserts that `registry` holds the rows of the document at `path` in order,
@@ -333,7 +341,11 @@ fn holds_the_document_s_rows(path: &Path, registry: &Registry) {
         };
         assert_eq!(loaded.object(), object);
         let field = |name: &str| text_of(at(row, name)).clone();
-        let key = (field("cfg"), field("target"), field("id"));
+        let key = Key {
+            cfg: field("cfg"),
+            target: field("target"),
+            id: field("id"),
+        };
         assert_eq!(*loaded.key(), key);
         assert_eq!(registry.get(&key), Some(loaded));
         assert_eq!(loaded.class(), str_of(at(row, "class")));
@@ -366,9 +378,7 @@ fn day(row: &Value) -> Day {
 /// `quarantined` loads the rows of a row of `policy_gaps` under the committed registry's baseline.
 fn quarantined(row: &Value, scratch: &Scratch) -> Registry {
     let path = scratch.0.join("registry.json");
-    let committed = text_of(at(at(&RECORDED, "fixtures"), "committed registry"));
-    let committed = json::parse(committed.to_str().expect("scalar values")).expect("JSON");
-    let baseline = at(&committed, "baseline");
+    let baseline = at(committed_document(), "baseline");
     let members = [
         Value::Array(vec![
             Value::String(Text::from("baseline")),
@@ -534,7 +544,7 @@ fn a_text_that_is_no_json_or_lacks_rows_or_baseline_is_an_unreadable_registry() 
 
 #[test]
 fn a_baseline_of_another_form_is_a_malformed_registry() {
-    assert_eq!(holds("load_registry", load_rule, "malformed"), 11);
+    assert_eq!(holds("load_registry", load_rule, "malformed"), 13);
 }
 
 #[test]
@@ -550,8 +560,9 @@ fn rows_that_are_a_number_a_boolean_or_null_are_a_fault() {
     assert!(matches!(loaded.result, Err(Error::Fault(found)) if found == sentence));
 }
 
-/// The script reads a registry nested as deep as the head's `script levels` and raises one level deeper;
-/// the library reads one nested 1000 levels and faults at 1001.
+/// The recorder's call of the script, seven frames below its program, reads a registry nested as deep as
+/// the head's `script levels` and raises one level deeper; the library reads one nested 1000 levels and
+/// faults at 1001.
 #[test]
 fn a_registry_nested_past_the_reader_s_depth_is_a_fault() {
     assert_eq!(holds("load_registry", load_rule, "nesting"), 4);
@@ -569,7 +580,7 @@ fn a_registry_nested_past_the_reader_s_depth_is_a_fault() {
 
 #[test]
 fn a_row_without_cfg_target_id_or_cause_text_is_a_tool_failure() {
-    assert_eq!(holds("load_registry", load_rule, "fields"), 23);
+    assert_eq!(holds("load_registry", load_rule, "fields"), 24);
 }
 
 #[test]
@@ -588,8 +599,58 @@ fn a_flaky_quarantine_row_s_cause_states_flakiness() {
 #[test]
 fn a_key_listed_twice_is_an_inventory_mismatch() {
     assert_eq!(holds("load_registry", load_rule, "twice"), 4);
-    let three = registry_of("one id under two targets and two cfgs");
-    assert_eq!(three.rows().len(), 3);
+}
+
+/// Parsing the `rows` array requires a single allocation larger than the thread's limit of `4 * text.len()`.
+/// The file buffer fits within the limit, so `Error::Fault` identifies the parser's allocation failure; the
+/// control calls `load_registry` with no limit.
+#[test]
+fn a_parse_that_the_allocator_refuses_is_a_fault() {
+    let scratch = Scratch::new("selector-registry");
+    let path = scratch.0.join("registry.json");
+    let baseline = str_of(at(committed_document(), "baseline"));
+    let zeros = vec!["0"; 100_000].join(",");
+    let text = format!("{{\"baseline\": \"{baseline}\", \"rows\": [{zeros}]}}");
+    write_new(&path, text.as_bytes());
+    let refused = crate::heap::limited(4 * text.len(), || load_registry(&path, baseline));
+    let Err(Error::Fault(sentence)) = refused else {
+        panic!("the parse is refused: {refused:?}");
+    };
+    let words = crate::text::text!("the registry ", path, " is refused by the allocator: ");
+    assert!(sentence.starts_with(&words), "{sentence:?}");
+    assert!(matches!(
+        load_registry(&path, baseline),
+        Err(Error::Refused(_))
+    ));
+}
+
+/// `load_registry` requests at most 4096 bytes beyond the cost of reading and parsing the file.
+#[test]
+fn rows_that_are_a_string_or_an_object_are_judged_by_their_first_member() {
+    let scratch = Scratch::new("selector-registry");
+    let baseline = str_of(at(committed_document(), "baseline"));
+    let keys: Vec<String> = (0..100_000).map(|at| format!("\"k{at}\": 0")).collect();
+    for (name, rows, first) in [
+        ("string", format!("\"{}\"", "x".repeat(1_000_000)), "'x'"),
+        ("object", format!("{{{}}}", keys.join(", ")), "'k0'"),
+    ] {
+        let path = scratch.0.join(name);
+        let text = format!("{{\"baseline\": \"{baseline}\", \"rows\": {rows}}}");
+        write_new(&path, text.as_bytes());
+        let (parsed, parse) = crate::heap::asked(|| {
+            let read = crate::selector::read(&path).expect("the file reads");
+            json::try_parse(read.to_str().expect("scalar values")).map(|parsed| parsed.is_ok())
+        });
+        assert_eq!(parsed, Ok(true));
+        let (loaded, load) = crate::heap::asked(|| load_registry(&path, baseline));
+        let reason = format!("registry row {first} needs cfg, target, id and cause text");
+        assert_eq!(
+            loaded.map_err(|error| error.to_string()),
+            Err(reason),
+            "{name}"
+        );
+        assert!(load <= parse + 4096, "{name}: {load} bytes against {parse}");
+    }
 }
 
 /// The refusal of `read` reaches the caller unchanged; the script gives its own words for the absent
@@ -622,7 +683,7 @@ fn a_quarantine_row_lacking_text_for_a_field_is_a_gap() {
 
 #[test]
 fn a_date_or_expiry_that_is_no_calendar_day_is_a_gap() {
-    assert_eq!(holds("policy_gaps", policy_rule, "form"), 19);
+    assert_eq!(holds("policy_gaps", policy_rule, "form"), 23);
 }
 
 #[test]
@@ -632,12 +693,12 @@ fn a_date_after_today_is_a_gap() {
 
 #[test]
 fn an_expiry_before_the_date_is_a_gap() {
-    assert_eq!(holds("policy_gaps", policy_rule, "before"), 1);
+    assert_eq!(holds("policy_gaps", policy_rule, "before"), 2);
 }
 
 #[test]
 fn an_expiry_before_today_is_a_gap() {
-    assert_eq!(holds("policy_gaps", policy_rule, "expired"), 1);
+    assert_eq!(holds("policy_gaps", policy_rule, "expired"), 3);
 }
 
 #[test]
@@ -670,12 +731,12 @@ fn a_date_whose_limit_passes_the_last_day_is_a_fault() {
 
 #[test]
 fn an_ignored_test_without_a_row_is_an_inventory_mismatch() {
-    assert_eq!(holds("judge_registry", judge_rule, "missing"), 16);
+    assert_eq!(holds("judge_registry", judge_rule, "missing"), 18);
 }
 
 #[test]
 fn the_first_cfg_whose_key_the_registry_holds_gives_a_test_s_row() {
-    assert_eq!(holds("judge_registry", judge_rule, "found"), 27);
+    assert_eq!(holds("judge_registry", judge_rule, "found"), 29);
 }
 
 #[test]
@@ -732,9 +793,33 @@ fn a_day_counts_from_the_first_day_of_year_one_and_writes_its_text() {
         "2026-04-31",
         "2026-1-01",
         "2026-10-01 ",
+        "2026:10-01",
+        "2026-10:01",
+        "2026-+1-01",
+        "2026-10-0a",
     ] {
         assert_eq!(Day::parse(text), None, "{text}");
     }
+}
+
+/// Python's `date.toordinal` gives the first day of 2023 the ordinal 738,521. The loop skips the texts that
+/// `Day::parse` refuses, so a missing month-end day shows at the next parsed day or in the final count.
+#[test]
+fn each_day_of_two_years_counts_one_past_the_day_before_it() {
+    let mut ordinal = 738_520;
+    for year in [2023, 2024] {
+        for month in 1..=12 {
+            for day in 1..=31 {
+                let text = format!("{year:04}-{month:02}-{day:02}");
+                let Some(parsed) = Day::parse(&text) else {
+                    continue;
+                };
+                ordinal += 1;
+                assert_eq!(parsed.ordinal(), ordinal, "{text}");
+            }
+        }
+    }
+    assert_eq!(ordinal, 738_521 + 365 + 366 - 1);
 }
 
 /// When `scripts/select-tests.py` exists, the case compares its Git blob id with the `blob` that the

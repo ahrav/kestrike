@@ -26,10 +26,11 @@ pub const CLASSES: [&str; 9] = [
     "search-bound",
 ];
 
-/// The members a `flaky-quarantine` row holds as nonempty strings.
+/// The members that [`policy_gaps`] requires of a `flaky-quarantine` row as nonempty strings;
+/// [`load_registry`] keeps these members in the row's object for that check.
 pub const QUARANTINE_FIELDS: [&str; 5] = ["ticket", "date", "expiry", "recipe", "first_failure"];
 
-/// The most days a quarantine's `expiry` lies after its `date`.
+/// The most days after its `date` that [`policy_gaps`] admits for a quarantine's `expiry`.
 pub const MAX_QUARANTINE_DAYS: u32 = 90;
 
 const QUARANTINE: &str = "flaky-quarantine";
@@ -37,8 +38,12 @@ const MALFORMED: &str = ": the baseline must be a 40-digit lowercase hexadecimal
 const NEEDS: &str = " needs cfg, target, id and cause text";
 const FLAKY: &str = " is flaky-quarantine but its cause states no flakiness";
 
-/// A row's cfg, target and id.
-pub type Key = (Text, Text, Text);
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Key {
+    pub cfg: Text,
+    pub target: Text,
+    pub id: Text,
+}
 
 /// `Row` holds a registry object whose `cfg`, `target` and `id` are strings, whose `class` is one of
 /// [`CLASSES`], and whose `cause` is truthy in Python.
@@ -89,7 +94,8 @@ impl Registry {
 /// `baseline`, the baseline's form, the baseline's value, whether `rows` is iterable, and then each row
 /// before its key, and returns the first error:
 ///
-/// - [`Error::Fault`] for a text nested past [`json::MAX_DEPTH`] levels.
+/// - [`Error::Fault`] for a text whose parse the allocator refuses, and for a text nested past
+///   [`json::MAX_DEPTH`] levels.
 /// - [`Error::Refused`] with [`TOOL_FAILURE`]: `unreadable registry <path>: ` for invalid JSON or a
 ///   document missing `rows` or `baseline`, and `malformed registry <path>: ` for a baseline other than 40
 ///   lower-case hexadecimal digits.
@@ -98,12 +104,25 @@ impl Registry {
 /// - For a row: [`Error::Refused`] with [`TOOL_FAILURE`], `registry row <the row's repr> needs cfg, target,
 ///   id and cause text`; with [`INVENTORY_MISMATCH`], a class outside [`CLASSES`] or a `flaky-quarantine`
 ///   row whose cause does not start with `flaky`; and with [`INVENTORY_MISMATCH`], a key met twice.
+///
+/// `load_registry` requires a truthy `cause`, of any JSON type; for `flaky-quarantine`, the cause must also
+/// start with `flaky`. A `rows` member that is an empty string or an empty object loads as no rows.
+///
+/// The global allocator handles the copies of row texts, the index's growth and the reasons; a refusal of
+/// one of those allocations aborts the process, and a refusal during the parse is [`Error::Fault`].
 pub fn load_registry(path: &Path, baseline: &str) -> Result<Registry, Error> {
     let text = read(path)?;
-    let content = text
-        .to_str()
-        .ok_or_else(|| unreadable(path, "a lone surrogate"))?;
-    let document = json::parse(content).map_err(|error| {
+    // `read` decodes the file's bytes as UTF-8, so its text holds no lone surrogate.
+    let content = text.to_str().expect("a text decoded from UTF-8");
+    let parsed = json::try_parse(content).map_err(|unfit| {
+        Error::Fault(text!(
+            "the registry ",
+            path,
+            " is refused by the allocator: ",
+            unfit.to_string()
+        ))
+    })?;
+    let document = parsed.map_err(|error| {
         if error.reason() == json::DEPTH_REASON {
             let depth = json::MAX_DEPTH;
             Error::Fault(text!(
@@ -117,11 +136,11 @@ pub fn load_registry(path: &Path, baseline: &str) -> Result<Registry, Error> {
             unreadable(path, &error.to_string())
         }
     })?;
-    let Value::Object(document) = document else {
+    let Value::Object(mut document) = document else {
         return Err(unreadable(path, "the document is no object"));
     };
     let rows = document
-        .get("rows")
+        .remove("rows")
         .ok_or_else(|| unreadable(path, "the document holds no rows"))?;
     let recorded = document
         .get("baseline")
@@ -140,17 +159,32 @@ pub fn load_registry(path: &Path, baseline: &str) -> Result<Registry, Error> {
             text!(words, ", the inventory ", baseline),
         ));
     }
-    let kind = python::type_name(rows);
-    let rows = python::iterated(rows)
-        .ok_or_else(|| Error::Fault(text!("the registry ", path, " holds rows of type ", kind)))?;
+    let kind = python::type_name(&rows);
+    let rows = match rows {
+        Value::Array(items) => items,
+        Value::String(text) => first(
+            text.code_points()
+                .next()
+                .and_then(|code| Text::from_code_points([code])),
+        ),
+        Value::Object(object) => first(object.into_members().next().map(|(key, _)| key)),
+        _ => {
+            return Err(Error::Fault(text!(
+                "the registry ",
+                path,
+                " holds rows of type ",
+                kind
+            )));
+        }
+    };
     let mut registry = Registry {
         rows: Vec::new(),
         index: HashMap::new(),
     };
-    for row in rows.iter() {
+    for row in rows {
         let row = checked(row)?;
         if registry.index.contains_key(&row.key) {
-            let (_, target, id) = &row.key;
+            let Key { target, id, .. } = &row.key;
             let words = text!("registry lists ", id, " in ", target, " twice");
             return Err(refused(INVENTORY_MISMATCH, words));
         }
@@ -168,28 +202,31 @@ fn revision_like(revision: &Text) -> bool {
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+/// For a string or an object `rows`, `first` keeps only the string's first code point or the object's first
+/// key: [`checked`] refuses every row that is no object, so that member decides the result.
+fn first(member: Option<Text>) -> Vec<Value> {
+    member.map(Value::String).into_iter().collect()
+}
+
 /// `checked` requires an object with string `cfg`, `target` and `id` and a truthy `cause` before it checks
-/// `class`; for `flaky-quarantine`, it then requires that Python's `str` of `cause` start with `flaky`.
-fn checked(row: &Value) -> Result<Row, Error> {
-    let incomplete = || {
-        refused(
-            TOOL_FAILURE,
-            text!("registry row ", python::repr(row), NEEDS),
-        )
-    };
-    let Value::Object(object) = row else {
-        return Err(incomplete());
+/// `class`; for `flaky-quarantine`, it then requires a string `cause` that starts with `flaky`.
+fn checked(row: Value) -> Result<Row, Error> {
+    let object = match row {
+        Value::Object(object) => object,
+        other => return Err(incomplete(&other)),
     };
     let string = |name: &str| match object.get(name) {
         Some(Value::String(text)) => Some(text.clone()),
         _ => None,
     };
-    let (Some(cfg), Some(target), Some(id)) = (string("cfg"), string("target"), string("id"))
-    else {
-        return Err(incomplete());
-    };
-    let Some(cause) = object.get("cause").filter(|cause| python::truthy(cause)) else {
-        return Err(incomplete());
+    let flaky = |cause: &Value| matches!(cause, Value::String(text) if text.starts_with(&Text::from("flaky")));
+    let cause = object
+        .get("cause")
+        .filter(|cause| python::truthy(cause))
+        .map(flaky);
+    let fields = (string("cfg"), string("target"), string("id"), cause);
+    let (Some(cfg), Some(target), Some(id), Some(flaky)) = fields else {
+        return Err(incomplete(&Value::Object(object)));
     };
     let class = match object.get("class") {
         Some(Value::String(class)) => CLASSES.iter().copied().find(|name| *class == *name),
@@ -211,17 +248,24 @@ fn checked(row: &Value) -> Result<Row, Error> {
             text!("registry row ", id, words),
         ));
     };
-    if class == QUARANTINE && !python::str_of(cause).starts_with(&Text::from("flaky")) {
+    if class == QUARANTINE && !flaky {
         return Err(refused(
             INVENTORY_MISMATCH,
             text!("registry row ", id, FLAKY),
         ));
     }
     Ok(Row {
-        key: (cfg, target, id),
+        key: Key { cfg, target, id },
         class,
-        object: object.clone(),
+        object,
     })
+}
+
+fn incomplete(row: &Value) -> Error {
+    refused(
+        TOOL_FAILURE,
+        text!("registry row ", python::repr(row), NEEDS),
+    )
 }
 
 /// `policy_gaps` returns one sentence for each `flaky-quarantine` row of `rows` that has a gap, in the
@@ -251,7 +295,7 @@ pub fn policy_gaps<'a>(
 }
 
 fn gap_of(row: &Row, today: Day) -> Result<Option<Text>, Error> {
-    let (_, _, id) = &row.key;
+    let id = &row.key.id;
     let missing: Vec<&str> = QUARANTINE_FIELDS
         .into_iter()
         .filter(
@@ -292,7 +336,8 @@ fn gap_of(row: &Row, today: Day) -> Result<Option<Text>, Error> {
 /// `judge_registry` processes the tests of `ignored`, the parsed `--ignored` listing, by target and then by
 /// name, selecting the first matching row in `cfgs` order. The key's parts are the cfg, then `module` for
 /// `loom` or the test's target for another cfg, then the test's name; `judge_registry` skips `loom` when
-/// `module` is `None`. It returns the result of [`policy_gaps`] on the selected rows sorted by key.
+/// `module` is `None`. It returns the result of [`policy_gaps`] on the selected rows sorted by key, one row
+/// for each ignored test, so a row that two tests select gives its gap twice.
 ///
 /// # Errors
 ///
@@ -320,7 +365,12 @@ pub fn judge_registry(
     for (target, name) in tests {
         let place = |cfg: &str| if cfg == "loom" { module } else { Some(target) };
         let row = cfgs.iter().find_map(|&cfg| {
-            registry.get(&(Text::from(cfg), Text::from(place(cfg)?), Text::from(name)))
+            let key = Key {
+                cfg: Text::from(cfg),
+                target: Text::from(place(cfg)?),
+                id: Text::from(name),
+            };
+            registry.get(&key)
         });
         match (row, cfgs.first()) {
             (Some(row), _) => found.push(row),
