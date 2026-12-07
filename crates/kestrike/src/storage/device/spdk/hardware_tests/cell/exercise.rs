@@ -105,7 +105,8 @@ visible during each tenure and between successive tenures of the device, across 
 ancestor and no host mount that redirects or hides either. The cell does not detect a breach of that precondition,
 and the claim holds only while it is kept. Every build that runs a tenure on the device must hold the
 authorization: a tenure that a build without it runs in another state directory revokes nothing, and the first
-directory then opens warm behind it. The first clean stop creates the device
+directory's next open then attempts a warm load behind it; the load's own checks of the session and of the
+checkpoint it reads from the medium decide whether that open is warm. The first clean stop creates the device
 directory at the staging name /var/lib/.kestrike-cell.staging.<pid> of its own process, while it holds the lock of
 the file /var/lib/.kestrike-cell.staging.lock, which it creates with mode 0600 and leaves in place, and removes
 only that staging name, where it is an empty directory of the cell's user; a file or a non-empty directory there,
