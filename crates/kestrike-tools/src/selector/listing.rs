@@ -35,7 +35,8 @@ static FOOTER: LazyLock<Regex> =
     LazyLock::new(|| compiled(&format!(r"\A({d}+) tests?, {d}+ benchmarks?\z", d = *DIGIT)));
 
 /// `parse_listing` returns the targets in the order of their first line, each with its test names in
-/// listing order.
+/// listing order. Where every line decodes as UTF-8 and none is a test line, a footer or a header,
+/// `parse_listing` returns an empty vector: the checks judge the targets that the text's lines name.
 ///
 /// # Errors
 ///
@@ -48,10 +49,10 @@ static FOOTER: LazyLock<Regex> =
 /// once the checks reach that target.
 pub fn parse_listing(text: &Text, source: &str) -> Result<Vec<(String, Vec<String>)>, Error> {
     let mut listing = Listing::default();
-    let mut current = DEFAULT_TARGET.to_owned();
-    let mut at = None;
+    let mut at: Option<usize> = None;
     for range in text.line_ranges() {
         let Ok(line) = std::str::from_utf8(&text.as_bytes()[range.clone()]) else {
+            let current = at.map_or(DEFAULT_TARGET, |at| listing.targets[at].name.as_str());
             return Err(Error::Fault(text!(
                 source,
                 " holds a lone surrogate in ",
@@ -63,22 +64,22 @@ pub fn parse_listing(text: &Text, source: &str) -> Result<Vec<(String, Vec<Strin
         if line.len() > LISTED.len()
             && let Some(name) = line.strip_suffix(LISTED)
         {
-            let place = *at.get_or_insert_with(|| listing.place(&current));
+            let place = *at.get_or_insert_with(|| listing.place(DEFAULT_TARGET));
             listing.targets[place].names.push(name.to_owned());
         } else if let Some(footer) = FOOTER.captures(line) {
-            let place = *at.get_or_insert_with(|| listing.place(&current));
+            let place = *at.get_or_insert_with(|| listing.place(DEFAULT_TARGET));
             let target = &mut listing.targets[place];
-            if !matches!(target.footer, Footer::Missing) && !current.starts_with(DOC_PREFIX) {
+            if !matches!(target.footer, Footer::Missing) && !target.name.starts_with(DOC_PREFIX) {
                 return Err(refused(
                     TOOL_FAILURE,
-                    text!(source, " prints two test count footers for ", current),
+                    text!(source, " prints two test count footers for ", target.name),
                 ));
             }
             let count = python::decimal(&footer[1]).map_err(|error| {
                 Error::Fault(text!(
                     source,
                     " counts the tests of ",
-                    current,
+                    target.name,
                     " in no integer: ",
                     error
                 ))
@@ -86,7 +87,6 @@ pub fn parse_listing(text: &Text, source: &str) -> Result<Vec<(String, Vec<Strin
             target.footer = target.footer.add(&count);
         } else if let Some(header) = target_of(strip_str(line)) {
             at = Some(listing.place(&header));
-            current = header;
         }
     }
     listing.judged(source)
@@ -97,14 +97,20 @@ fn refused(code: i32, reason: Text) -> Error {
 }
 
 /// `line_at` builds the line of `text` at the byte `range` from its code points, each counted by the
-/// length that [`Text`] encodes it in: a scalar value's UTF-8 length and 3 bytes for a surrogate.
+/// length that [`Text`] encodes it in: a scalar value's UTF-8 length and 3 bytes for a surrogate. The walk
+/// ends at the first code point whose byte offset is at least `range.end`, or at the end of `text`.
 fn line_at(text: &Text, range: Range<usize>) -> Text {
     let mut at = 0;
-    let codes = text.code_points().filter(move |&code| {
-        let start = at;
-        at += char::from_u32(code).map_or(3, char::len_utf8);
-        range.contains(&start)
-    });
+    let codes = text
+        .code_points()
+        .map(move |code| {
+            let start = at;
+            at += char::from_u32(code).map_or(3, char::len_utf8);
+            (start, code)
+        })
+        .take_while(|&(start, _)| start < range.end)
+        .filter(|&(start, _)| start >= range.start)
+        .map(|(_, code)| code);
     Text::from_code_points(codes).unwrap_or_default()
 }
 

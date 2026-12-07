@@ -13,6 +13,7 @@ use std::sync::LazyLock;
 use sha1::Sha1;
 
 use super::parse_listing;
+use crate::heap;
 use crate::json::{self, Integer, Object, Value};
 use crate::red_green::tree::blob_id;
 use crate::selector::{Error, INVENTORY_MISMATCH, TOOL_FAILURE};
@@ -51,6 +52,7 @@ const RULES: [(&str, &[&str]); 10] = [
             "a footer with leading zeros",
             "a footer whose benchmark count is no decimal",
             "a footer whose benchmark count passes 4300 digits",
+            "a footer whose benchmark count is a digit assigned after Unicode 13.0",
             "a footer of 4300 digits",
             "two doc-tests footers that sum to 4300 digits",
         ],
@@ -76,6 +78,7 @@ const RULES: [(&str, &[&str]); 10] = [
             "a doc-tests header with no crate",
             "the asan listing",
             "the asan ignored listing",
+            "an earlier target met again behind another",
         ],
     ),
     (
@@ -139,6 +142,23 @@ const RULES: [(&str, &[&str]); 10] = [
             "a loom ignored listing of one name",
             "the ordinary ignored listing of the registry cases",
             "one name once in each of two targets",
+            "an empty miri ignored listing",
+            "the miri listing",
+            "the miri ignored listing",
+            "a miri ignored listing with a selected id",
+            "the asan listing without native::chain_tests::real::the_real_case_inventory_is_frozen",
+            "the asan listing with native::chain_tests::real::the_real_case_inventory_is_frozen ignored",
+            "the asan ignored listing with native::chain_tests::real::the_real_case_inventory_is_frozen",
+            "the asan listing without native::chain_tests::real::the_native_judge_accepts_exact_boundaries_and_rejects_changed_custody",
+            "the asan listing with native::chain_tests::real::the_native_judge_accepts_exact_boundaries_and_rejects_changed_custody ignored",
+            "the asan ignored listing with native::chain_tests::real::the_native_judge_accepts_exact_boundaries_and_rejects_changed_custody",
+            "the asan listing without native::chain_tests::real::the_native_judge_refuses_aggregate_completion_missing_boundaries_and_duplicates",
+            "the asan listing with native::chain_tests::real::the_native_judge_refuses_aggregate_completion_missing_boundaries_and_duplicates ignored",
+            "the asan ignored listing with native::chain_tests::real::the_native_judge_refuses_aggregate_completion_missing_boundaries_and_duplicates",
+            "the asan listing without native::chain_tests::the_invalid_contract_judge_requires_a_fatal_asan_report_and_the_free_shim_frame",
+            "the asan listing with native::chain_tests::the_invalid_contract_judge_requires_a_fatal_asan_report_and_the_free_shim_frame ignored",
+            "the asan ignored listing with native::chain_tests::the_invalid_contract_judge_requires_a_fatal_asan_report_and_the_free_shim_frame",
+            "a loom listing of one name",
         ],
     ),
     (
@@ -150,6 +170,7 @@ const RULES: [(&str, &[&str]); 10] = [
             "a lone surrogate in a name",
             "a lone surrogate in a header",
             "a lone surrogate in a line no rule takes",
+            "a lone surrogate behind characters of each width",
         ],
     ),
 ];
@@ -419,6 +440,10 @@ fn a_line_that_holds_a_lone_surrogate_is_a_fault() {
             "a lone surrogate in a line no rule takes",
             r"--list holds a lone surrogate in kestrike: '\udfff'",
         ),
+        (
+            "a lone surrogate behind characters of each width",
+            "--list holds a lone surrogate in kestrike: 'bad\u{e9}\u{6c34}\u{1f600}\\udfff!'",
+        ),
     ] {
         targets(at(row(name), "script"));
         assert_eq!(parsed(name), fault(sentence), "{name}");
@@ -455,5 +480,31 @@ fn an_unassigned_code_point_is_written_as_it_is_in_a_list_of_names() {
             *refusal.reason(),
             reason.replace("{}", "'\u{378}'").as_str()
         );
+    }
+}
+
+#[test]
+fn an_early_refusal_or_fault_asks_the_same_memory_whatever_follows_it() {
+    let texts = |suffix: &str| {
+        let mut refused = Text::from("a: test\n1 test, 0 benchmarks\n1 test, 0 benchmarks\n");
+        refused.push_str(suffix);
+        let mut faulted = Text::from("a: test\nb");
+        faulted
+            .push_code_point(0xdfff)
+            .expect("a surrogate is a code point");
+        faulted.push_str("\n");
+        faulted.push_str(suffix);
+        [refused, faulted]
+    };
+    let short = texts(&"x\n".repeat(10));
+    let long = texts(&"x\n".repeat(10_000));
+    for (short, long) in short.iter().zip(&long) {
+        let warmed = parse_listing(short, "--list");
+        let (found_short, asked_short) = heap::asked(|| parse_listing(short, "--list"));
+        let (found_long, asked_long) = heap::asked(|| parse_listing(long, "--list"));
+        assert!(found_short.is_err(), "{found_short:?}");
+        assert_eq!(found_short, warmed);
+        assert_eq!(found_short, found_long);
+        assert_eq!(asked_short, asked_long);
     }
 }
