@@ -103,6 +103,10 @@ fn held(volume: &mut RigVolume<'_, '_, Capped<SimDisk>>, time: &Time) {
 /// Advancing the held clock by `READ_DUE_US` makes the tenancy's next shard read due.
 const READ_DUE_US: u64 = 1_000_000;
 
+const OTHER_ROOT_READS: usize = crate::failover::records::ROOT_UNITS as usize - 2;
+
+const _: () = assert!(OTHER_ROOT_READS == 6);
+
 /// If the window expires while the warm open waits at `waiting`, a shard read on the final allowed poll reopens the window and the open returns `Opened::Warm`.
 fn a_window_reopens_on_the_warm_wait_s_last_poll(waiting: crate::storage::Readiness) {
     let _assumed = crate::storage::device::assume_supplies(crate::bind::DeviceKind::Nvme);
@@ -533,7 +537,7 @@ fn a_single_reach_rig_zeroes_behind_an_enrolled_tenure_and_the_next_open_enrolls
 #[test]
 fn a_damaged_warm_load_that_ends_on_the_wait_s_last_poll_takes_the_cold_fallback() {
     let _assumed = crate::storage::device::assume_supplies(crate::bind::DeviceKind::Nvme);
-    const LOAD_POLLS: usize = 13;
+    const LOAD_POLLS: usize = 13 + OTHER_ROOT_READS;
     let _gated = crate::storage::gated();
     let mut setup = crate::bind::authority_tests::Setup::new();
     let scratch = Scratch::new();
@@ -877,7 +881,7 @@ fn a_read_step_failure_under_a_fill_s_outstanding_writes_closes_admission_and_se
     );
     assert_eq!(
         whole.steps.len(),
-        77,
+        77 + OTHER_ROOT_READS,
         "a run with no failure steps the rig as often as it did, its open included"
     );
     assert!(

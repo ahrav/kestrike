@@ -61,19 +61,24 @@ pub(crate) fn arena_with(read: u32, receive: u32) -> BufferArena<TestPlatform> {
     arena_sized(read, BUFFER, receive)
 }
 
-/// An arena of `read` read-response buffers of `read_len` bytes, `receive` receive-write buffers of [`BUFFER`] bytes and one maintenance buffer of [`unit`] bytes.
+/// An arena of `read` read-response buffers of `read_len` bytes, `receive` receive-write buffers of [`BUFFER`] bytes and one maintenance buffer of [`maintenance_len`] bytes.
 pub(crate) fn arena_sized(read: u32, read_len: u32, receive: u32) -> BufferArena<TestPlatform> {
     arena_sized_on(TestPlatform::heap(4096), read, read_len, receive)
 }
 
-/// [`arena_sized`] over `platform`, with a maintenance buffer of [`unit`] bytes.
+/// [`arena_sized`] uses the test heap; this variant uses the supplied `platform`.
 pub(crate) fn arena_sized_on<P: super::os::Platform>(
     platform: P,
     read: u32,
     read_len: u32,
     receive: u32,
 ) -> BufferArena<P> {
-    pools_on(platform, (read, read_len), (receive, BUFFER), unit())
+    pools_on(
+        platform,
+        (read, read_len),
+        (receive, BUFFER),
+        maintenance_len(),
+    )
 }
 
 /// An arena of four read-response and four receive-write buffers of
@@ -170,7 +175,7 @@ pub(crate) fn facts_for(capacity: u64, max_transfer: u32) -> AttachFacts {
         nawupf: 0,
         nabo: 0,
         nabspf: 0,
-        vendor: None,
+        vendor: (one_block.is_none() && !unit().is_power_of_two()).then_some((awupf, 2, 0)),
         limits: TransferLimits {
             namespace_max: max_transfer,
             boundary: 0,
@@ -219,13 +224,15 @@ thread_local! {
 pub(crate) struct Unit(std::marker::PhantomData<*const ()>);
 
 impl Unit {
-    /// Sets the calling thread's device unit to `bytes`, a power of two from 4096 to [`BUFFER`].
+    /// Sets the calling thread's device unit to `bytes`, a multiple of 4096 from 4096 to [`BUFFER`]. When
+    /// `ONE_BLOCK.get()` is `None` and `bytes` is not a power of two, [`facts_for`] sets `vendor` to
+    /// `Some((awupf, 2, 0))`.
     ///
     /// # Panics
     ///
     /// When `bytes` is outside that range, or when the thread already holds a guard, whatever its unit.
     pub(crate) fn hold(bytes: u32) -> Self {
-        assert!(bytes.is_power_of_two() && (4096..=BUFFER).contains(&bytes));
+        assert!(bytes.is_multiple_of(4096) && (4096..=BUFFER).contains(&bytes));
         assert_eq!(UNIT.get(), None, "the device unit is held once");
         UNIT.set(Some(bytes));
         Self(std::marker::PhantomData)
@@ -238,10 +245,16 @@ impl Drop for Unit {
     }
 }
 
-/// The calling thread's device unit in bytes: the atomic unit [`facts_for`] reports and the maintenance buffer
-/// length [`arena_sized_on`] gives. It is the held [`Unit`]'s, or 4096 while the thread holds none.
+/// The calling thread's device unit in bytes, which [`facts_for`] reports as the atomic unit: the held [`Unit`]'s,
+/// or 4096 while the thread holds none.
 pub(crate) fn unit() -> u32 {
     UNIT.get().unwrap_or(4096)
+}
+
+/// Returns [`unit`] rounded up to a power of two, the length of the maintenance buffers the fixture arenas hold. A
+/// buffer pool admits a power-of-two length, and a buffer of this length holds one block of the unit.
+pub(crate) fn maintenance_len() -> u32 {
+    unit().next_power_of_two()
 }
 
 /// Polls `volume`, over a driver whose commands progress on its own polls, until both RESET roots are persisted, formatting a volume whose root slots both decode invalid.
@@ -648,6 +661,26 @@ fn root_writes(attempts: &[super::device::sim::Attempt], unit: u32) -> Vec<Optio
         }
     }
     writes
+}
+
+pub(crate) fn root_of_unit(
+    unit: u32,
+    format: super::recovery::FormatId,
+    generation: u64,
+    slot: super::recovery::Slot,
+) -> Vec<u8> {
+    let layout = super::recovery::Layout {
+        unit,
+        metadata_units: 96,
+    };
+    let root = super::recovery::Root::reset(
+        generation,
+        crate::storage::TEST_CLOCK.encode(),
+        crate::storage::TEST_FEED.encode(),
+    );
+    let mut block = vec![0; unit as usize];
+    super::recovery::encode(Crc32c::detect(), layout, format, &root, slot, &mut block);
+    block
 }
 
 /// Each root slot of `store` decoded under `layout`, or `None` for a slot that does not decode, whose block the

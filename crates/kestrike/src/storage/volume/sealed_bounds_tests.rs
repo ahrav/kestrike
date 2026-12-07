@@ -3,10 +3,12 @@
 use super::super::device::sim::{Media, media};
 use super::super::device::{BlockWrite, RefusalReason, SubmitRefusal};
 use super::super::recovery::io_share::IGNORE;
-use super::super::recovery::{HostShare, MetadataOutcome, Slot};
-use super::super::volume_fixture::{MEDIA, OneBlock};
+use super::super::recovery::{HostShare, Labeled, MetadataOutcome, ROOT_AREA, Slot};
+use super::super::volume_fixture::{MEDIA, OneBlock, Unit, maintenance_len, unit};
 use super::RecoveryReport;
-use super::bootstrap_tests::{arena, attach, over, read_starts};
+use super::bootstrap_tests::{
+    FORMAT, arena, arena_maintaining, attach_with, over, read_starts, storage_at,
+};
 use super::sealed_older_root_tests::{ADMITTED, older_root, pieces};
 use super::sealed_sim_tests::{CANDIDATES, ROUNDS, constructed_as, planted, refusals, wide_root};
 use super::volume_tests::storage as plain;
@@ -42,26 +44,42 @@ impl Polled {
 /// Attaches cold over `store` under `share` and polls at ticks 1, 2 and so on; the device completes every command it
 /// holds before each poll.
 fn polled(store: &Media, share: HostShare) -> Polled {
-    polled_refusing(store, share, None)
+    polled_with(store, share, Labeled::Shared, None)
 }
 
-fn polled_refusing(store: &Media, share: HostShare, refuse_after: Option<usize>) -> Polled {
-    let mut storage = plain(2);
+fn polled_under(store: &Media, share: HostShare, label: Labeled) -> Polled {
+    polled_with(store, share, label, None)
+}
+
+fn polled_refusing(
+    store: &Media,
+    share: HostShare,
+    label: Labeled,
+    refusal: (usize, RefusalReason),
+) -> Polled {
+    polled_with(store, share, label, Some(refusal))
+}
+
+fn polled_with(
+    store: &Media,
+    share: HostShare,
+    label: Labeled,
+    refusal: Option<(usize, RefusalReason)>,
+) -> Polled {
+    let mut storage = storage_at(unit());
     storage.recovery.io = share;
-    let buffers = arena();
+    let buffers = arena_maintaining(1, maintenance_len());
     let (disk, control) = over(store);
-    let mut volume = attach(&storage, &buffers, disk);
+    let authority = crate::storage::ServingAuthority::fixture().labeled(label);
+    let mut volume = attach_with(&storage, &buffers, disk, authority);
     let mut out = Vec::with_capacity(16);
     let (mut reads, mut allocations, mut refusing) = (Vec::new(), 0, false);
     for now in 1..=ROUNDS as u64 {
         if volume.metadata_outcome() != MetadataOutcome::Bootstrapping {
             break;
         }
-        if refuse_after.is_some_and(|count| count == reads.len() && !refusing) {
-            control.refuse_next(SubmitRefusal {
-                reason: RefusalReason::QueueFull,
-                code: None,
-            });
+        if let Some((_, reason)) = refusal.filter(|&(count, _)| count == reads.len() && !refusing) {
+            control.refuse_next(SubmitRefusal { reason, code: None });
             refusing = true;
         }
         control.tick(64);
@@ -143,52 +161,201 @@ fn a_sealed_cold_bootstrap_charges_each_read_past_its_two_slot_probes_to_the_rec
     );
 }
 
+const DRAIN: u64 = TIGHT.interval / 2;
+
+fn paced(store: &Media, label: Labeled, scan: &[u64]) -> Result<(), String> {
+    let paced = polled_under(store, TIGHT, label);
+    if (paced.outcome, &paced.starts()[..]) != (MetadataOutcome::Open, scan) {
+        return Err(format!("{:?} after {:?}", paced.outcome, paced.reads));
+    }
+    let ticks: Vec<u64> = paced.reads.iter().map(|&(tick, _)| tick).collect();
+    if ticks[1] - ticks[0] >= DRAIN {
+        return Err(format!("slot B's probe waited: {ticks:?}"));
+    }
+    for pair in ticks[2..].windows(2) {
+        if pair[1] - pair[0] < DRAIN {
+            return Err(format!(
+                "a candidate read {} ticks after the read before it: {ticks:?}",
+                pair[1] - pair[0]
+            ));
+        }
+    }
+    if paced.report.io_peak_bytes > 2 * PIECE || paced.report.io_saturated_windows == 0 {
+        return Err(format!("{:?}", paced.report));
+    }
+    Ok(())
+}
+
+fn ignoring(run: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    IGNORE.with(|plant| plant.set(true));
+    let ignored = run();
+    IGNORE.with(|plant| plant.set(false));
+    ignored
+}
+
 /// The share holds two pieces per ten ticks, and its bucket holds one piece of bulk room beside the suffix reserve.
 /// The two slot probes reach the device within one drain span of each other. Each candidate read reaches it at least
 /// five ticks, one piece's drain, after the candidate before it, and the RESET then opens the volume. With the share
 /// ignored the spacing fails.
 #[test]
 fn a_sealed_cold_bootstrap_above_the_recovery_io_share_defers_its_candidate_reads() {
-    const INTERVAL: u64 = 10;
-    const DRAIN: u64 = INTERVAL / 2;
-    let tight = HostShare {
-        bytes: 2 * PIECE,
-        interval: INTERVAL,
-        owners: 1,
-    };
     let _facts = OneBlock::hold(BlockWrite::Sealed);
-    let run = || -> Result<(), String> {
-        let paced = polled(&valid_pair(BlockWrite::Sealed), tight);
-        let scan = [&[0, PIECE][..], &CANDIDATES[..]].concat();
-        if (paced.outcome, paced.starts()) != (MetadataOutcome::Open, scan) {
-            return Err(format!("{:?} after {:?}", paced.outcome, paced.reads));
-        }
-        let ticks: Vec<u64> = paced.reads.iter().map(|&(tick, _)| tick).collect();
-        if ticks[1] - ticks[0] >= DRAIN {
-            return Err(format!("slot B's probe waited: {ticks:?}"));
-        }
-        for pair in ticks[2..].windows(2) {
-            if pair[1] - pair[0] < DRAIN {
-                return Err(format!(
-                    "a candidate read {} ticks after the read before it: {ticks:?}",
-                    pair[1] - pair[0]
-                ));
-            }
-        }
-        if paced.report.io_peak_bytes > 2 * PIECE || paced.report.io_saturated_windows == 0 {
-            return Err(format!("{:?}", paced.report));
-        }
-        Ok(())
-    };
+    let scan = [&[0, PIECE][..], &CANDIDATES[..]].concat();
+    let run = || paced(&valid_pair(BlockWrite::Sealed), Labeled::Shared, &scan);
     assert_eq!(run(), Ok(()));
-    IGNORE.with(|plant| plant.set(true));
-    let ignored = run();
-    IGNORE.with(|plant| plant.set(false));
+    let ignored = ignoring(run);
     assert!(
         ignored
             .as_ref()
             .is_err_and(|error| error.contains("ticks after the read before it")),
         "control: an ignored share issues a candidate read before the bucket drained: {ignored:?}"
+    );
+}
+
+fn root_area_blocks() -> Vec<u64> {
+    (0..ROOT_AREA as u64 / PIECE).map(|n| n * PIECE).collect()
+}
+
+/// With `Labeled::Committed(FORMAT)` or `Labeled::Unlabeled`, an atomic cold bootstrap reads all eight 4096-byte
+/// blocks in the root area. The recovery I/O share exempts the two slot probes and charges 4096 bytes for each
+/// remaining read.
+#[test]
+fn a_labeled_atomic_cold_bootstrap_charges_each_read_past_its_two_slot_probes_to_the_recovery_io_share()
+ {
+    for (label, store, outcome) in [
+        (
+            Labeled::Committed(FORMAT),
+            valid_pair(BlockWrite::Atomic),
+            MetadataOutcome::Open,
+        ),
+        (
+            Labeled::Unlabeled,
+            media(MEDIA),
+            MetadataOutcome::Unformatted,
+        ),
+    ] {
+        let labeled = polled_under(&store, AMPLE, label);
+        assert_eq!(
+            (labeled.outcome, labeled.starts()),
+            (outcome, root_area_blocks()),
+            "{label:?}"
+        );
+        assert_eq!(
+            labeled.report.io_peak_bytes,
+            6 * PIECE,
+            "{label:?}: the six reads behind the two slot probes"
+        );
+    }
+}
+
+#[test]
+fn a_labeled_atomic_cold_bootstrap_at_a_12288_byte_unit_charges_its_third_block_s_whole_length() {
+    const BLOCK: u64 = 12_288;
+    let _unit = Unit::hold(BLOCK as u32);
+    for (label, outcome) in [
+        (Labeled::Unlabeled, MetadataOutcome::Unformatted),
+        (Labeled::Pending(FORMAT), MetadataOutcome::Unformatted),
+        (Labeled::Committed(FORMAT), MetadataOutcome::BlankDevice),
+    ] {
+        let labeled = polled_under(&media(MEDIA), AMPLE, label);
+        assert_eq!(
+            (labeled.outcome, labeled.starts()),
+            (outcome, vec![0, BLOCK, 2 * BLOCK]),
+            "{label:?}"
+        );
+        assert_eq!(
+            labeled.report.io_peak_bytes, BLOCK,
+            "{label:?}: the read at byte 24,576 charges its 12,288 bytes, of which 8,192 lie in the root area"
+        );
+    }
+}
+
+#[test]
+fn an_atomic_scan_read_the_device_refuses_at_its_submit_returns_its_charge_to_the_recovery_io_share()
+ {
+    let label = Labeled::Committed(FORMAT);
+    let store = valid_pair(BlockWrite::Atomic);
+    let full = polled_refusing(&store, AMPLE, label, (2, RefusalReason::QueueFull));
+    assert_eq!(
+        (full.outcome, full.starts(), full.refused),
+        (MetadataOutcome::Open, root_area_blocks(), 1),
+        "one queue-full refusal ahead of the first scan read's submit"
+    );
+    assert_eq!(
+        full.report.io_peak_bytes,
+        6 * PIECE,
+        "the refused submit's charge was returned: six scan reads, 24,576 bytes"
+    );
+    let gone = polled_refusing(&store, AMPLE, label, (2, RefusalReason::InvalidRange));
+    assert_eq!(
+        (gone.outcome, gone.starts(), gone.refused),
+        (
+            MetadataOutcome::SlotUnreadable { slot: Slot::B },
+            vec![0, PIECE],
+            1
+        ),
+        "a scan read refused for good at its submit ends the bootstrap"
+    );
+    assert_eq!(
+        gone.report.io_peak_bytes, 0,
+        "the refused submit's charge was returned"
+    );
+}
+
+fn refused_read_reaches_the_next_poll(store: &Media, label: Labeled) {
+    let paced = polled_under(store, TIGHT, label);
+    let refused = polled_refusing(store, TIGHT, label, (2, RefusalReason::QueueFull));
+    assert_eq!(
+        (paced.outcome, refused.outcome, refused.refused),
+        (MetadataOutcome::Open, MetadataOutcome::Open, 1)
+    );
+    assert_eq!(refused.starts(), paced.starts());
+    let tick = |polled: &Polled, read: usize| polled.reads[read].0;
+    assert_eq!(
+        tick(&refused, 2),
+        tick(&paced, 2) + 1,
+        "the refused read reaches the device one poll behind its refusal, so the bucket holds no charge for it"
+    );
+    assert_eq!(
+        tick(&refused, 3) - tick(&refused, 2),
+        tick(&paced, 3) - tick(&paced, 2),
+        "the next charged read keeps its spacing behind the read the device accepted"
+    );
+}
+
+#[test]
+fn an_atomic_scan_read_refused_queue_full_under_a_tight_share_reaches_the_device_at_the_next_poll()
+{
+    refused_read_reaches_the_next_poll(&valid_pair(BlockWrite::Atomic), Labeled::Committed(FORMAT));
+}
+
+#[test]
+fn a_sealed_candidate_read_refused_queue_full_under_a_tight_share_reaches_the_device_at_the_next_poll()
+ {
+    let _facts = OneBlock::hold(BlockWrite::Sealed);
+    refused_read_reaches_the_next_poll(&valid_pair(BlockWrite::Sealed), Labeled::Shared);
+}
+
+/// The share drains one piece every five ticks. A labeled atomic cold bootstrap's two slot probes reach the device
+/// less than five ticks apart. Each read of the root area's other six blocks reaches it at least five ticks after
+/// the preceding read. Ignoring the share produces a gap shorter than five ticks between consecutive reads.
+#[test]
+fn a_labeled_atomic_cold_bootstrap_above_the_recovery_io_share_defers_its_reads_of_the_root_area() {
+    let scan = root_area_blocks();
+    let run = || {
+        paced(
+            &valid_pair(BlockWrite::Atomic),
+            Labeled::Committed(FORMAT),
+            &scan,
+        )
+    };
+    assert_eq!(run(), Ok(()));
+    let ignored = ignoring(run);
+    assert!(
+        ignored
+            .as_ref()
+            .is_err_and(|error| error.contains("ticks after the read before it")),
+        "control: an ignored share issues a read of the root area before the bucket drained: {ignored:?}"
     );
 }
 
@@ -225,6 +392,95 @@ fn each_tick_of_a_sealed_cold_bootstrap_makes_zero_heap_allocations() {
     let atomic = polled(&valid_pair(BlockWrite::Atomic), AMPLE);
     assert_eq!(atomic.outcome, MetadataOutcome::Open);
     assert_eq!(atomic.allocations, 0, "an atomic area: a tick allocated");
+}
+
+#[test]
+fn each_tick_of_a_labeled_atomic_cold_bootstrap_makes_zero_heap_allocations_and_attach_charges_its_root_area()
+ {
+    for (label, store, outcome) in [
+        (
+            Labeled::Committed(FORMAT),
+            valid_pair(BlockWrite::Atomic),
+            MetadataOutcome::Open,
+        ),
+        (
+            Labeled::Pending(FORMAT),
+            valid_pair(BlockWrite::Atomic),
+            MetadataOutcome::Open,
+        ),
+        (
+            Labeled::Unlabeled,
+            media(MEDIA),
+            MetadataOutcome::Unformatted,
+        ),
+        (
+            Labeled::Pending(FORMAT),
+            media(MEDIA),
+            MetadataOutcome::Unformatted,
+        ),
+    ] {
+        let labeled = polled_under(&store, AMPLE, label);
+        assert_eq!(labeled.outcome, outcome, "{label:?}");
+        assert_eq!(
+            labeled.starts().len(),
+            8,
+            "{label:?}: the scan read the root area"
+        );
+        assert_eq!(labeled.allocations, 0, "{label:?}: a tick allocated");
+    }
+    let storage = plain(2);
+    let buffers = arena();
+    let clock = crate::storage::portable::scripted::ScriptedClock::trusted();
+    let charge = |disk: &_, label| {
+        super::attach::Volume::attach_charge(
+            &storage,
+            &buffers,
+            disk,
+            &*clock,
+            &crate::storage::ServingAuthority::fixture().labeled(label),
+            super::super::volume_fixture::DEPTH,
+            super::super::volume_fixture::TICK,
+        )
+        .expect("a charge")
+    };
+    let labels = [
+        Labeled::Unlabeled,
+        Labeled::Pending(FORMAT),
+        Labeled::Committed(FORMAT),
+    ];
+    let copy = |label| {
+        let storage = plain(2);
+        let (disk, _control) = over(&media(MEDIA));
+        let authority = crate::storage::ServingAuthority::fixture().labeled(label);
+        let volume = attach_with(&storage, &buffers, disk, authority);
+        volume
+            .metadata
+            .copies
+            .root_area
+            .as_ref()
+            .map(|copy| copy.len())
+    };
+    let (disk, _control) = over(&media(MEDIA));
+    let shared = charge(&disk, Labeled::Shared);
+    assert_eq!(copy(Labeled::Shared), None, "the shared label");
+    for label in labels {
+        assert_eq!(charge(&disk, label), shared + ROOT_AREA, "{label:?}");
+        assert_eq!(copy(label), Some(ROOT_AREA), "{label:?}");
+    }
+    let _facts = OneBlock::hold(BlockWrite::Sealed);
+    let (sealed, _control) = over(&media(MEDIA));
+    for label in [Labeled::Shared].into_iter().chain(labels) {
+        assert_eq!(
+            charge(&sealed, label),
+            shared,
+            "{label:?}: a sealed area's attach charges the 4,096-byte atomic area's shared amount"
+        );
+        assert_eq!(
+            copy(label),
+            None,
+            "{label:?}: a sealed area's attach holds no root-area copy"
+        );
+    }
 }
 
 fn lay(store: &Media, at: u64, block: &[u8]) {
@@ -322,7 +578,12 @@ fn a_sealed_cold_bootstrap_above_the_recovery_io_share_defers_each_piece_of_a_wh
 fn a_candidate_read_the_device_refuses_at_its_submit_returns_its_charge_to_the_recovery_io_share() {
     let _facts = OneBlock::hold(BlockWrite::Sealed);
     let scan = [&[0, PIECE][..], &CANDIDATES[..]].concat();
-    let refused = polled_refusing(&valid_pair(BlockWrite::Sealed), AMPLE, Some(2));
+    let refused = polled_refusing(
+        &valid_pair(BlockWrite::Sealed),
+        AMPLE,
+        Labeled::Shared,
+        (2, RefusalReason::QueueFull),
+    );
     assert_eq!(
         (refused.outcome, refused.starts(), refused.refused),
         (MetadataOutcome::Open, scan, 1),
@@ -362,7 +623,12 @@ fn a_candidate_read_the_device_refuses_at_its_submit_returns_its_charge_to_the_p
     let _facts = OneBlock::hold(BlockWrite::Sealed);
     let scan = [&[0, PIECE][..], &CANDIDATES[..]].concat();
     let clean = polled(&valid_pair(BlockWrite::Sealed), TIGHT);
-    let refused = polled_refusing(&valid_pair(BlockWrite::Sealed), TIGHT, Some(2));
+    let refused = polled_refusing(
+        &valid_pair(BlockWrite::Sealed),
+        TIGHT,
+        Labeled::Shared,
+        (2, RefusalReason::QueueFull),
+    );
     assert_eq!(
         (clean.outcome, clean.starts(), clean.refused),
         (MetadataOutcome::Open, scan.clone(), 0)
@@ -409,7 +675,12 @@ fn continuation_refused(share: HostShare) -> (Polled, Polled, usize) {
     let nth = pieces(UNIT, 0).len() + 1;
     assert_eq!(reads[nth], 20_480);
     let clean = polled(&whole_pair(), share);
-    let refused = polled_refusing(&whole_pair(), share, Some(nth));
+    let refused = polled_refusing(
+        &whole_pair(),
+        share,
+        Labeled::Shared,
+        (nth, RefusalReason::QueueFull),
+    );
     assert_eq!(
         (clean.outcome, clean.starts(), clean.refused),
         (MetadataOutcome::FormatMismatch, reads.clone(), 0),

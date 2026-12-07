@@ -1405,6 +1405,23 @@ fn staged_fill(scene: &mut Scene<'_, '_, '_, '_>) -> Option<crate::storage::devi
     None
 }
 
+/// Returns the token of a staged fill that has exactly one outstanding command.
+fn staged_fill_of_one_write(
+    scene: &mut Scene<'_, '_, '_, '_>,
+) -> Option<crate::storage::device::CommandToken> {
+    for _ in 0..CONFIG.keys.get() {
+        let token = staged_fill(scene)?;
+        let fill = scene.soak.filling.as_ref()?;
+        if fill.fill.outstanding_commands(&scene.soak.volume) == 1 {
+            return Some(token);
+        }
+        if !scene.until(400, |soak| soak.filling.is_none()) {
+            return None;
+        }
+    }
+    None
+}
+
 fn close_by_an_unavailable_read(scene: &mut Scene<'_, '_, '_, '_>, lock: &OwnerLock) {
     shard_mode(lock, 0o644);
     scene.now.set(PERIOD);
@@ -2459,8 +2476,24 @@ fn a_closed_storage_at_a_closed_window_fails_the_run_at_its_read_and_its_fill() 
 #[test]
 fn a_pending_label_waits_for_the_record_window_and_formats_behind_the_next_renewal() {
     let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    // `readings` counts the serving clock's samples from the `STEP_AT` assignment until the metadata outcome is
+    // `Open`, in a run where `STEP_AT` stays unfired. The loop below closes the window at each of those samples in
+    // turn.
+    let (state, mut lock) = scratch("reach-format-window-readings");
+    let device = media(MEDIA);
+    let mut readings = 0;
+    let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
+        STEP_AT.set(Some((u32::MAX, WINDOW)));
+        let open = |soak: &SimSoak<'_, '_>| soak.metadata_outcome() == MetadataOutcome::Open;
+        assert!(scene.until(400, open), "premise: the run opens");
+        let left = STEP_AT.take().map_or(0, |(left, _)| left);
+        readings = u32::MAX - left;
+    });
+    drop(run.unwrap());
+    drop(lock);
+    remove(&state);
     let mut waited = Vec::new();
-    for n in 1..=40 {
+    for n in 1..=readings {
         let (state, mut lock) = scratch(&format!("reach-format-window-{n}"));
         let device = media(MEDIA);
         let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
@@ -3772,7 +3805,7 @@ fn an_unmarked_fill_whose_failed_write_the_close_s_first_poll_collects(old: bool
         let live = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Live;
         assert!(scene.until(400, live));
         let control = scene.soak.device.clone().unwrap();
-        let token = staged_fill(scene).expect("a staged fill's write");
+        let token = staged_fill_of_one_write(scene).expect("a staged fill's write");
         key = scene.soak.filling.as_ref().map(|fill| fill.key);
         control.hold(token);
         control.fault(token, failed_write(-5));
@@ -3840,7 +3873,7 @@ fn a_fill_whose_write_is_outstanding_at_the_close_s_bound_fails_the_run_and_leav
             let live = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Live;
             assert!(scene.until(400, live));
             let control = scene.soak.device.clone().unwrap();
-            let token = staged_fill(scene).expect("a staged fill's write");
+            let token = staged_fill_of_one_write(scene).expect("a staged fill's write");
             key = scene.soak.filling.as_ref().map(|fill| fill.key);
             control.hold(token);
             if marked {
