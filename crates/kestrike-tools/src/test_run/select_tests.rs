@@ -25,7 +25,7 @@ fn a_listed_line_counts_where_it_equals_the_wanted_line_alone() {
     }
 }
 
-fn request() -> Request {
+pub(crate) fn request() -> Request {
     Request {
         test: Text::from("t"),
         package: Text::from("p"),

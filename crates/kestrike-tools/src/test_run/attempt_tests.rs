@@ -1,7 +1,7 @@
 use super::*;
 use crate::environ::Environ;
 use crate::process::Interrupt;
-use crate::test_run::Request;
+use crate::test_run::select::tests::request;
 
 #[test]
 fn the_summary_patterns_match_as_the_python_patterns_match() {
@@ -36,6 +36,18 @@ fn the_summary_patterns_match_as_the_python_patterns_match() {
             false,
         ),
         (
+            "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured;  filtered out;",
+            false,
+        ),
+        (
+            "test result: ok. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out;",
+            false,
+        ),
+        (
+            "test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out;",
+            false,
+        ),
+        (
             "test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;",
             false,
         ),
@@ -56,6 +68,7 @@ fn the_summary_patterns_match_as_the_python_patterns_match() {
         ("test result: FAILED. 0 passed; 1\u{661} failed;", true),
         ("test result: FAILED. \u{660} passed; 1 failed;", true),
         ("test result: FAILED. 0 passed; 1 failed", false),
+        ("test result: FAILED.  passed; 1 failed;", false),
         ("test result: ok. 0 passed; 1 failed;", false),
     ];
     for (line, wanted) in failing {
@@ -78,17 +91,6 @@ fn seconds_are_the_difference_rounded_to_three_places() {
             Value::Float(wanted),
             "{ended} - {started}"
         );
-    }
-}
-
-fn request() -> Request {
-    Request {
-        test: Text::from("t"),
-        package: Text::from("p"),
-        cargo: "cargo".into(),
-        artifacts: "/nonexistent".into(),
-        run_id: None,
-        lane: "lane".to_owned(),
     }
 }
 
