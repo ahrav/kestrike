@@ -14,6 +14,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+use crate::classes::compiled;
 use crate::genmc::refusal::{Code, Refusal};
 use crate::json::{Object, Value};
 use crate::paths;
@@ -30,14 +31,15 @@ pub const SHARD_INPUTS: [&str; 5] = [
 ];
 pub const CI_RUN: [&str; 2] = ["GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT"];
 pub const HOST_RUN: &str = "QUINT_HOST_RUN";
+/// The minutes `scripts/rust-lane.sh` gives a shard's runner. [`check_start`] admits a start
+/// through this many minutes behind a host run's second, plus [`HOST_CLOCK_SLACK_MINUTES`].
 pub const SHARD_DEADLINE_MINUTES: i64 = 360;
 /// The minutes by which the clock of a host that runs a shard may differ from the clock of the
 /// host that minted the run's name.
 pub const HOST_CLOCK_SLACK_MINUTES: i64 = 5;
 
-static HOST_NAME: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\Ahost-([0-9]{8}T[0-9]{6})Z-[0-9a-f]{8}\z").expect("the host name's pattern")
-});
+static HOST_NAME: LazyLock<Regex> =
+    LazyLock::new(|| compiled(r"\Ahost-([0-9]{8}T[0-9]{6})Z-[0-9a-f]{8}\z"));
 
 const MICROS: i64 = 1_000_000;
 const DAY: i64 = 86_400;
@@ -66,19 +68,18 @@ pub struct HostRun {
 }
 
 impl Run {
-    pub fn github(&self) -> Option<(&str, &str)> {
+    pub fn kind(&self) -> RunKind<'_> {
         match &self.0 {
-            Kind::Github { id, attempt } => Some((id, attempt)),
-            Kind::Host(_) => None,
+            Kind::Github { id, attempt } => RunKind::Github { id, attempt },
+            Kind::Host(host) => RunKind::Host(host),
         }
     }
+}
 
-    pub fn host(&self) -> Option<&HostRun> {
-        match &self.0 {
-            Kind::Host(host) => Some(host),
-            Kind::Github { .. } => None,
-        }
-    }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunKind<'a> {
+    Github { id: &'a str, attempt: &'a str },
+    Host(&'a HostRun),
 }
 
 impl HostRun {
@@ -113,12 +114,12 @@ pub fn shard_run(
                 beside.join(" and ")
             )));
         }
-        return match (host.to_str(), minted(host)) {
-            (Some(name), Some(second)) => Ok(Run(Kind::Host(HostRun {
+        return match parsed(host) {
+            Some((name, second)) => Ok(Run(Kind::Host(HostRun {
                 name: name.to_owned(),
                 second,
             }))),
-            _ => Err(refused(format!(
+            None => Err(refused(format!(
                 "{HOST_RUN} holds {}, which is no host run's name",
                 host.repr()
             ))),
@@ -147,7 +148,12 @@ fn numbered(value: Option<&Text>) -> Option<String> {
 /// second lies from `0001-01-01T00:05:00` through `9999-12-31T17:54:59`, so both ends of its
 /// window are seconds of the calendar.
 pub fn minted(name: &Text) -> Option<i64> {
-    let digits = HOST_NAME.captures(name.to_str()?)?.get(1)?.as_str();
+    parsed(name).map(|(_, second)| second)
+}
+
+fn parsed(name: &Text) -> Option<(&str, i64)> {
+    let name = name.to_str()?;
+    let digits = HOST_NAME.captures(name)?.get(1)?.as_str();
     let field = |range: std::ops::Range<usize>| -> i64 {
         digits[range]
             .parse()
@@ -157,7 +163,7 @@ pub fn minted(name: &Text) -> Option<i64> {
     let (hour, minute, second) = (field(9..11), field(11..13), field(13..15));
     let stated = calendar_second(year, month, day, hour, minute, second)?;
     let (earliest, latest) = window(stated);
-    (earliest >= FIRST_SECOND && latest <= LAST_SECOND).then_some(stated)
+    (earliest >= FIRST_SECOND && latest <= LAST_SECOND).then_some((name, stated))
 }
 
 /// `calendar_second` returns the Unix second of a valid date of years 1 to 9999 when
@@ -199,36 +205,39 @@ fn civil(year: i64, month: i64, day: i64) -> bool {
 const fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     let year = if month <= 2 { year - 1 } else { year };
     let era = year.div_euclid(400);
-    let of_era = year - era * 400;
+    let year_of_era = year - era * 400;
     let shifted = if month > 2 { month - 3 } else { month + 9 };
-    let of_year = (153 * shifted + 2) / 5 + day - 1;
-    let of_cycle = of_era * 365 + of_era / 4 - of_era / 100 + of_year;
-    era * 146_097 + of_cycle - 719_468
+    let day_of_year = (153 * shifted + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
 }
 
 /// The proleptic Gregorian date `days` days from the Unix epoch (Hinnant, `civil_from_days`).
 const fn civil_from_days(days: i64) -> (i64, i64, i64) {
     let days = days + 719_468;
     let era = days.div_euclid(146_097);
-    let of_era = days - era * 146_097;
-    let of_cycle = (of_era - of_era / 1460 + of_era / 36_524 - of_era / 146_096) / 365;
-    let of_year = of_era - (365 * of_cycle + of_cycle / 4 - of_cycle / 100);
-    let shifted = (5 * of_year + 2) / 153;
-    let day = of_year - (153 * shifted + 2) / 5 + 1;
+    let day_of_era = days - era * 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let shifted = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * shifted + 2) / 5 + 1;
     let month = if shifted < 10 {
         shifted + 3
     } else {
         shifted - 9
     };
-    let year = of_cycle + era * 400 + if month <= 2 { 1 } else { 0 };
+    let year = year_of_era + era * 400 + if month <= 2 { 1 } else { 0 };
     (year, month, day)
 }
 
 /// The members `ci` and `host` a record of `run` holds, with a null for each variable the run
 /// leaves unnamed.
 pub fn run_record(run: &Run) -> Value {
-    let (id, attempt) = run.github().unzip();
-    Value::Object(members(id, attempt, run.host().map(HostRun::name)))
+    Value::Object(match run.kind() {
+        RunKind::Github { id, attempt } => members(Some(id), Some(attempt), None),
+        RunKind::Host(host) => members(None, None, Some(host.name())),
+    })
 }
 
 fn members(id: Option<&str>, attempt: Option<&str>, host: Option<&str>) -> Object {
@@ -260,6 +269,7 @@ pub fn named_run(record: &Object) -> Value {
 }
 
 /// The name of the directory a join of `run` reads shard `index` from, under `shards/`.
+/// `index` may lie outside [`SHARDS`]; the name holds it as given.
 pub fn shard_name(index: usize, run: &Run) -> String {
     match &run.0 {
         Kind::Github { id, attempt } => format!("quint-shard-{index}-{id}-{attempt}"),
@@ -271,7 +281,8 @@ pub fn shard_name(index: usize, run: &Run) -> String {
 /// `YYYYMMDDTHHMMSS`, `Z-` and the bytes as eight lower-case hexadecimal digits.
 ///
 /// `host_run_name` returns `None` outside the years 1000 through 9999, so each name it returns
-/// spells its year in exactly four decimal digits.
+/// spells its year in exactly four decimal digits. A name for a second past
+/// `9999-12-31T17:54:59` is one [`minted`] refuses, since its window passes the calendar's end.
 pub fn host_run_name(second: i64, random: [u8; 4]) -> Option<String> {
     let (year, month, day) = civil_from_days(second.div_euclid(DAY));
     let of_day = second.rem_euclid(DAY);
@@ -291,7 +302,8 @@ pub fn host_run_name(second: i64, random: [u8; 4]) -> Option<String> {
 ///
 /// A value that is no text, or a text with a carriage return, a line feed or a NUL, is invalid. A
 /// text whose root is other than one `/`, whose pathlib spelling differs from it, or that holds a
-/// `..` component is not normalized.
+/// `..` component is not normalized. The result equals `value`'s text, so a caller compares that
+/// [`Text`] with an argument's [`Text`].
 pub fn producer_path(value: &Value) -> Result<Text, Refusal> {
     let path = match value {
         Value::String(path) if !path.as_bytes().iter().any(|b| b"\r\n\0".contains(b)) => path,
@@ -318,9 +330,10 @@ pub fn producer_path(value: &Value) -> Result<Text, Refusal> {
 /// clock slack, through the runner's deadline behind that second, plus the slack, both ends
 /// included. `check_start` compares instants at microsecond precision.
 ///
-/// `date` is the results record's member, or a null where the record lacks it. A `date` that is
-/// no text, or that `started` cannot parse as a time with a UTC offset, yields a refusal that
-/// holds the value's `repr`.
+/// `date` is the results record's member, or a null where the record lacks it. A start is
+/// `YYYY-MM-DD`, one separator character, a time such as `HH:MM:SS` or `HH:MM:SS.ffffff`, and an
+/// offset such as `+00:00` or `-05:30:15`; a start ending in `Z` or `+0000` is refused. A `date`
+/// that is no text, or no time of that form, yields a refusal that holds the value's `repr`.
 pub fn check_start(shard: usize, date: &Value, run: &HostRun) -> Result<(), Refusal> {
     let start = match date {
         Value::String(text) => started(text).map(|instant| (text, instant)),
@@ -332,13 +345,13 @@ pub fn check_start(shard: usize, date: &Value, run: &HostRun) -> Result<(), Refu
             python::repr(date)
         )));
     };
-    let (earliest, latest) = window(run.second);
+    let (earliest, latest) = window(run.second());
     if !(earliest * MICROS..=latest * MICROS).contains(&instant) {
         return Err(refused(format!(
             "Quint shard {shard}'s runner started at {text}, outside the {SHARD_DEADLINE_MINUTES} \
              minutes behind the second its run's name {} states and the \
              {HOST_CLOCK_SLACK_MINUTES}-minute clock slack",
-            run.name
+            run.name()
         )));
     }
     Ok(())
@@ -355,18 +368,7 @@ pub fn check_start(shard: usize, date: &Value, run: &HostRun) -> Result<(), Refu
 /// lies strictly within a day of zero, and zero whole seconds are UTC whatever the fraction.
 /// `started` accepts a lone surrogate only at index 10 and treats it as `T`.
 fn started(text: &Text) -> Option<i64> {
-    let mut codes: Vec<u32> = text.code_points().collect();
-    if codes
-        .get(10)
-        .is_some_and(|code| (0xd800..=0xdfff).contains(code))
-    {
-        codes[10] = u32::from(b'T');
-    }
-    let clean: String = codes
-        .into_iter()
-        .map(char::from_u32)
-        .collect::<Option<_>>()?;
-    let bytes = clean.as_bytes();
+    let bytes = text.as_bytes();
     let mut at = 0;
     let year = digits(bytes, &mut at, 4)?;
     hyphen(bytes, &mut at)?;

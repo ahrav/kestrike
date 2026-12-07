@@ -2,6 +2,7 @@
 //! returned value or the refusal the script gave, and hold the library's function to every row. A
 //! row's `difference` names the one way the library's result may differ from the script's.
 
+use std::ffi::OsString;
 use std::fs;
 use std::path::Path;
 use std::sync::LazyLock;
@@ -9,19 +10,15 @@ use std::sync::LazyLock;
 use sha1::Sha1;
 
 use super::run::{
-    HOST_RUN, Run, check_start, host_run_name, minted, named_run, producer_path, run_record,
-    shard_name, shard_run,
+    CI_RUN, HOST_CLOCK_SLACK_MINUTES, HOST_RUN, Run, RunKind, SHARD_DEADLINE_MINUTES, SHARD_INPUTS,
+    SHARDS, check_start, host_run_name, minted, named_run, producer_path, run_record, shard_name,
+    shard_run,
 };
 use crate::genmc::refusal::{Code, Refusal};
 use crate::json::{self, Object, Value};
 use crate::python;
 use crate::red_green::tree::blob_id;
 use crate::text::Text;
-
-const RULES: [&str; 11] = [
-    "artifact", "calendar", "each", "kind", "members", "minting", "name", "none", "offset",
-    "producer", "window",
-];
 
 const FUNCTIONS: [&str; 8] = [
     "check_start",
@@ -34,13 +31,12 @@ const FUNCTIONS: [&str; 8] = [
     "shard_run",
 ];
 
-static DOCUMENT: LazyLock<Object> =
-    LazyLock::new(
-        || match json::parse_unique(include_str!("run_recorded.json")) {
-            Ok(Value::Object(document)) => document,
-            other => panic!("the recorded document is no JSON object: {other:?}"),
-        },
-    );
+const RECORDED: &str = include_str!("run_recorded.json");
+
+static DOCUMENT: LazyLock<Object> = LazyLock::new(|| match json::parse_unique(RECORDED) {
+    Ok(Value::Object(document)) => document,
+    other => panic!("the recorded document is no JSON object: {other:?}"),
+});
 
 fn get<'a>(object: &'a Object, key: &str) -> &'a Value {
     object.get(key).unwrap_or_else(|| {
@@ -120,13 +116,12 @@ fn run_of(variables: &Value) -> Run {
 /// or `HOST_RUN` alone for a host run.
 fn run_value(run: &Run) -> Value {
     let mut members = Object::new();
-    match (run.github(), run.host()) {
-        (Some((id, attempt)), None) => {
+    match run.kind() {
+        RunKind::Github { id, attempt } => {
             members.insert("GITHUB_RUN_ID", Value::String(id.into()));
             members.insert("GITHUB_RUN_ATTEMPT", Value::String(attempt.into()));
         }
-        (None, Some(host)) => members.insert(HOST_RUN, Value::String(host.name().into())),
-        other => panic!("a run is of one kind: {other:?}"),
+        RunKind::Host(host) => members.insert(HOST_RUN, Value::String(host.name().into())),
     }
     Value::Object(members)
 }
@@ -162,7 +157,9 @@ fn replay(row: &Object) -> Result<Value, Refusal> {
             let run = shard_run(None, None, Some(text(argument("name"))))
                 .expect("a recorded name is a host run's name");
             let shard = usize::try_from(integer(argument("shard"))).expect("a shard index");
-            let host = run.host().expect("a host run");
+            let RunKind::Host(host) = run.kind() else {
+                panic!("a host run: {run:?}");
+            };
             check_start(shard, argument("date"), host).map(|()| Value::Null)
         }
         "producer_path" => producer_path(argument("value")).map(Value::String),
@@ -267,59 +264,58 @@ fn holds(rule: &str) {
     }
 }
 
-#[test]
-fn each_kind_of_run_is_read_from_its_own_variables() {
-    holds("kind");
+macro_rules! rule_cases {
+    ($($rule:literal => $case:ident,)*) => {
+        const RULES: &[&str] = &[$($rule),*];
+        $(
+            #[test]
+            fn $case() {
+                holds($rule);
+            }
+        )*
+    };
+}
+
+rule_cases! {
+    "artifact" => a_shards_artifact_is_named_for_its_index_and_its_run,
+    "calendar" => a_name_whose_window_leaves_the_calendar_is_no_host_runs_name,
+    "ci" => a_host_runs_name_in_a_ci_variable_is_refused,
+    "each" => an_environment_that_names_a_run_of_each_kind_is_refused,
+    "kind" => each_kind_of_run_is_read_from_its_own_variables,
+    "members" => a_records_run_members_are_read_and_written_as_the_script_does,
+    "minting" => a_host_runs_name_is_minted_from_its_second_and_four_random_bytes,
+    "name" => a_value_of_another_form_in_the_host_variable_is_refused,
+    "none" => an_environment_that_names_no_run_is_refused_with_both_ways_to_name_one,
+    "offset" => a_host_shard_whose_results_state_no_start_with_an_offset_is_refused,
+    "producer" => a_producer_path_is_a_normalized_absolute_text,
+    "window" => a_host_shard_started_outside_the_window_its_runs_name_opens_is_refused,
 }
 
 #[test]
-fn an_environment_that_names_no_run_is_refused_with_both_ways_to_name_one() {
-    holds("none");
-}
-
-#[test]
-fn an_environment_that_names_a_run_of_each_kind_is_refused() {
-    holds("each");
-}
-
-#[test]
-fn a_value_of_another_form_in_the_host_variable_is_no_host_runs_name() {
-    holds("name");
-}
-
-#[test]
-fn a_name_or_a_start_at_the_calendars_ends_is_held_as_the_script_holds_it() {
-    holds("calendar");
-}
-
-#[test]
-fn a_host_shard_started_outside_the_window_its_runs_name_opens_is_refused() {
-    holds("window");
-}
-
-#[test]
-fn a_host_shard_whose_results_state_no_start_with_an_offset_is_refused() {
-    holds("offset");
-}
-
-#[test]
-fn a_shards_artifact_is_named_for_its_index_and_its_run() {
-    holds("artifact");
-}
-
-#[test]
-fn a_producer_path_is_a_normalized_absolute_text() {
-    holds("producer");
-}
-
-#[test]
-fn a_records_run_members_are_read_and_written_as_the_script_does() {
-    holds("members");
-}
-
-#[test]
-fn a_host_runs_name_is_minted_from_its_second_and_four_random_bytes() {
-    holds("minting");
+fn each_constant_holds_the_scripts_value() {
+    let constants = object(get(&DOCUMENT, "constants"));
+    let texts = |key| {
+        array(get(constants, key))
+            .iter()
+            .map(string)
+            .collect::<Vec<_>>()
+    };
+    let shards: Vec<usize> = array(get(constants, "SHARDS"))
+        .iter()
+        .map(|index| usize::try_from(integer(index)).expect("a shard index"))
+        .collect();
+    assert_eq!(shards, SHARDS);
+    assert_eq!(texts("SHARD_INPUTS"), SHARD_INPUTS);
+    assert_eq!(texts("CI_RUN"), CI_RUN);
+    assert_eq!(string(get(constants, "HOST_RUN")), HOST_RUN);
+    assert_eq!(
+        integer(get(constants, "SHARD_DEADLINE_MINUTES")),
+        SHARD_DEADLINE_MINUTES
+    );
+    assert_eq!(
+        integer(get(constants, "HOST_CLOCK_SLACK_MINUTES")),
+        HOST_CLOCK_SLACK_MINUTES
+    );
 }
 
 /// Every row names one of the rules and functions the cases replay, so each row is held by one
@@ -353,7 +349,8 @@ fn a_second_past_the_calendar_names_no_host_run() {
     assert_eq!(host_run_name(first_of_10000, [0; 4]), None);
 }
 
-/// Each `*_recorded.json` file names the script's blob in `recorded.blobs`. When
+/// Each `*_recorded.json` file names the script's blob in `recorded.blobs`, and `run_recorded.json`
+/// holds the bytes the cases replay. When
 /// `scripts/judge-quint.py` exists, the test fails if its blob ID differs from a recorded ID.
 #[test]
 fn every_recorded_document_names_the_blob_of_the_script() {
@@ -365,23 +362,34 @@ fn every_recorded_document_names_the_blob_of_the_script() {
     };
     let blob = blob_id::<Sha1>(&script);
     let directory = manifest.join("src/judge_quint");
-    let mut names: Vec<String> = fs::read_dir(&directory)
+    let mut names: Vec<OsString> = fs::read_dir(&directory)
         .expect("the module's directory lists")
         .map(|entry| entry.expect("the module's directory lists").file_name())
-        .filter_map(|name| name.into_string().ok())
-        .filter(|name| name.ends_with("_recorded.json"))
+        .filter(|name| name.as_encoded_bytes().ends_with(b"_recorded.json"))
         .collect();
     names.sort();
     assert!(
-        names.iter().any(|name| name == "run_recorded.json"),
+        names
+            .iter()
+            .any(|name| name.as_os_str() == "run_recorded.json"),
         "{names:?}"
     );
     for name in names {
         let content = fs::read_to_string(directory.join(&name)).expect("a recorded document reads");
+        if name.as_os_str() == "run_recorded.json" {
+            assert!(
+                content == RECORDED,
+                "{name:?} differs from the replayed rows"
+            );
+        }
         let Ok(Value::Object(document)) = json::parse_unique(&content) else {
-            panic!("{name} is no JSON object");
+            panic!("{name:?} is no JSON object");
         };
         let blobs = object(get(object(get(&document, "recorded")), "blobs"));
-        assert_eq!(string(get(blobs, "scripts/judge-quint.py")), blob, "{name}");
+        assert_eq!(
+            string(get(blobs, "scripts/judge-quint.py")),
+            blob,
+            "{name:?}"
+        );
     }
 }

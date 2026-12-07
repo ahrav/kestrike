@@ -1,12 +1,32 @@
 {
  "recorded": {
-  "commit": "c42fd1a5e720d20c8c741e397158322467b70c20",
+  "commit": "d0e039800202ea052a8eb6d062d7429bc222924a",
   "python": "3.9.25",
-  "command": "python3 -I -B record.py > crates/kestrike-tools/src/judge_quint/run_recorded.json, run in the top level of a checkout at member commit, with record.py the recorder the pull request's body gives",
+  "command": "python3 -I -B record.py > run_recorded.json, run in the top level of a checkout at member commit with record.py the recorder the pull request's body gives; the output is the file crates/kestrike-tools/src/judge_quint/run_recorded.json",
   "method": "each row calls the script's function directly; shard_run under an environment replaced by the row's three values, an absent value unset; host_run_name rows run main(['host-run']) with the module's clock giving the row's second and microsecond and os.urandom giving the row's four bytes; minted returns the second the name states counted from 1970-01-01T00:00:00 UTC; the producer path of the self-test's layout case is fixed at /work/producer/quint and the draws of its minting case at 0000002a and 9f2c61ab",
   "blobs": {
    "scripts/judge-quint.py": "7997036c0b6744b36bc84054f818203bc8f183a7"
   }
+ },
+ "constants": {
+  "SHARDS": [
+   0,
+   1
+  ],
+  "SHARD_INPUTS": [
+   "identity.json",
+   "quint.argv",
+   "quint.exit",
+   "quint.txt",
+   "results.json"
+  ],
+  "CI_RUN": [
+   "GITHUB_RUN_ID",
+   "GITHUB_RUN_ATTEMPT"
+  ],
+  "HOST_RUN": "QUINT_HOST_RUN",
+  "SHARD_DEADLINE_MINUTES": 360,
+  "HOST_CLOCK_SLACK_MINUTES": 5
  },
  "rows": [
   {
@@ -43,7 +63,7 @@
   {
    "function": "shard_run",
    "case": "a_host_runs_name_in_a_ci_variable_is_refused",
-   "rule": "none",
+   "rule": "ci",
    "arguments": {
     "GITHUB_RUN_ID": "host-20261204T112307Z-9f2c61ab",
     "GITHUB_RUN_ATTEMPT": "1",
@@ -61,7 +81,7 @@
   {
    "function": "shard_run",
    "case": "a_host_runs_name_in_a_ci_variable_is_refused",
-   "rule": "none",
+   "rule": "ci",
    "arguments": {
     "GITHUB_RUN_ID": "42",
     "GITHUB_RUN_ATTEMPT": "host-20261204T112307Z-9f2c61ab",
@@ -79,7 +99,7 @@
   {
    "function": "shard_run",
    "case": "a_host_runs_name_in_a_ci_variable_is_refused",
-   "rule": "none",
+   "rule": "ci",
    "arguments": {
     "GITHUB_RUN_ID": "host-20261204T112307Z-9f2c61ab",
     "GITHUB_RUN_ATTEMPT": "host-20261204T112307Z-9f2c61ab",
@@ -613,7 +633,7 @@
   {
    "function": "shard_run",
    "case": "a_join_under_no_one_run_writes_the_lanes_refused_receipt",
-   "rule": "none",
+   "rule": "ci",
    "arguments": {
     "GITHUB_RUN_ID": "host-20261204T112307Z-9f2c61ab",
     "GITHUB_RUN_ATTEMPT": "host-20261204T112307Z-9f2c61ab",
@@ -829,7 +849,7 @@
   {
    "function": "shard_run",
    "case": "composed",
-   "rule": "none",
+   "rule": "kind",
    "arguments": {
     "GITHUB_RUN_ID": "99999999999999999999999999999999999999999999999999",
     "GITHUB_RUN_ATTEMPT": "3",
@@ -845,7 +865,7 @@
   {
    "function": "shard_run",
    "case": "composed",
-   "rule": "none",
+   "rule": "kind",
    "arguments": {
     "GITHUB_RUN_ID": "42",
     "GITHUB_RUN_ATTEMPT": "99999999999999999999999999999999999999999999999999",
@@ -1063,6 +1083,42 @@
    "arguments": {
     "GITHUB_RUN_ID": "42",
     "GITHUB_RUN_ATTEMPT": "4x2",
+    "QUINT_HOST_RUN": null
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shards require a GitHub run and attempt in GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT, or a host run's name in QUINT_HOST_RUN, which `python3 scripts/judge-quint.py host-run` mints"
+   }
+  },
+  {
+   "function": "shard_run",
+   "case": "composed",
+   "rule": "none",
+   "arguments": {
+    "GITHUB_RUN_ID": "1\uff11",
+    "GITHUB_RUN_ATTEMPT": "3",
+    "QUINT_HOST_RUN": null
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shards require a GitHub run and attempt in GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT, or a host run's name in QUINT_HOST_RUN, which `python3 scripts/judge-quint.py host-run` mints"
+   }
+  },
+  {
+   "function": "shard_run",
+   "case": "composed",
+   "rule": "none",
+   "arguments": {
+    "GITHUB_RUN_ID": "42",
+    "GITHUB_RUN_ATTEMPT": "1\uff11",
     "QUINT_HOST_RUN": null
    },
    "difference": null,
@@ -1498,6 +1554,270 @@
    "rule": "calendar",
    "arguments": {
     "name": "host-20261204T112307z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "minted",
+   "case": "composed",
+   "rule": "calendar",
+   "arguments": {
+    "name": "host-20260131T123456Z-01234567"
+   },
+   "difference": null,
+   "returned": 1769862896,
+   "raised": null
+  },
+  {
+   "function": "minted",
+   "case": "composed",
+   "rule": "calendar",
+   "arguments": {
+    "name": "host-20260132T123456Z-01234567"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "minted",
+   "case": "composed",
+   "rule": "calendar",
+   "arguments": {
+    "name": "host-20260228T123456Z-01234567"
+   },
+   "difference": null,
+   "returned": 1772282096,
+   "raised": null
+  },
+  {
+   "function": "minted",
+   "case": "composed",
+   "rule": "calendar",
+   "arguments": {
+    "name": "host-20260229T123456Z-01234567"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "minted",
+   "case": "composed",
+   "rule": "calendar",
+   "arguments": {
+    "name": "host-20260331T123456Z-01234567"
+   },
+   "difference": null,
+   "returned": 1774960496,
+   "raised": null
+  },
+  {
+   "function": "minted",
+   "case": "composed",
+   "rule": "calendar",
+   "arguments": {
+    "name": "host-20260332T123456Z-01234567"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "minted",
+   "case": "composed",
+   "rule": "calendar",
+   "arguments": {
+    "name": "host-20260430T123456Z-01234567"
+   },
+   "difference": null,
+   "returned": 1777552496,
+   "raised": null
+  },
+  {
+   "function": "minted",
+   "case": "composed",
+   "rule": "calendar",
+   "arguments": {
+    "name": "host-20260431T123456Z-01234567"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "minted",
+   "case": "composed",
+   "rule": "calendar",
+   "arguments": {
+    "name": "host-20260531T123456Z-01234567"
+   },
+   "difference": null,
+   "returned": 1780230896,
+   "raised": null
+  },
+  {
+   "function": "minted",
+   "case": "composed",
+   "rule": "calendar",
+   "arguments": {
+    "name": "host-20260532T123456Z-01234567"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "minted",
+   "case": "composed",
+   "rule": "calendar",
+   "arguments": {
+    "name": "host-20260630T123456Z-01234567"
+   },
+   "difference": null,
+   "returned": 1782822896,
+   "raised": null
+  },
+  {
+   "function": "minted",
+   "case": "composed",
+   "rule": "calendar",
+   "arguments": {
+    "name": "host-20260631T123456Z-01234567"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "minted",
+   "case": "composed",
+   "rule": "calendar",
+   "arguments": {
+    "name": "host-20260731T123456Z-01234567"
+   },
+   "difference": null,
+   "returned": 1785501296,
+   "raised": null
+  },
+  {
+   "function": "minted",
+   "case": "composed",
+   "rule": "calendar",
+   "arguments": {
+    "name": "host-20260732T123456Z-01234567"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "minted",
+   "case": "composed",
+   "rule": "calendar",
+   "arguments": {
+    "name": "host-20260831T123456Z-01234567"
+   },
+   "difference": null,
+   "returned": 1788179696,
+   "raised": null
+  },
+  {
+   "function": "minted",
+   "case": "composed",
+   "rule": "calendar",
+   "arguments": {
+    "name": "host-20260832T123456Z-01234567"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "minted",
+   "case": "composed",
+   "rule": "calendar",
+   "arguments": {
+    "name": "host-20260930T123456Z-01234567"
+   },
+   "difference": null,
+   "returned": 1790771696,
+   "raised": null
+  },
+  {
+   "function": "minted",
+   "case": "composed",
+   "rule": "calendar",
+   "arguments": {
+    "name": "host-20260931T123456Z-01234567"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "minted",
+   "case": "composed",
+   "rule": "calendar",
+   "arguments": {
+    "name": "host-20261031T123456Z-01234567"
+   },
+   "difference": null,
+   "returned": 1793450096,
+   "raised": null
+  },
+  {
+   "function": "minted",
+   "case": "composed",
+   "rule": "calendar",
+   "arguments": {
+    "name": "host-20261032T123456Z-01234567"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "minted",
+   "case": "composed",
+   "rule": "calendar",
+   "arguments": {
+    "name": "host-20261130T123456Z-01234567"
+   },
+   "difference": null,
+   "returned": 1796042096,
+   "raised": null
+  },
+  {
+   "function": "minted",
+   "case": "composed",
+   "rule": "calendar",
+   "arguments": {
+    "name": "host-20261131T123456Z-01234567"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "minted",
+   "case": "composed",
+   "rule": "calendar",
+   "arguments": {
+    "name": "host-20261231T123456Z-01234567"
+   },
+   "difference": null,
+   "returned": 1798720496,
+   "raised": null
+  },
+  {
+   "function": "minted",
+   "case": "composed",
+   "rule": "calendar",
+   "arguments": {
+    "name": "host-20261232T123456Z-01234567"
    },
    "difference": null,
    "returned": null,
@@ -2294,24 +2614,6 @@
    "rule": "offset",
    "arguments": {
     "shard": 1,
-    "date": "2026-12-04T11:24:07",
-    "name": "host-20261204T112307Z-9f2c61ab"
-   },
-   "difference": null,
-   "returned": null,
-   "raised": {
-    "class": "Refusal",
-    "code": 2,
-    "completion": "tool failure",
-    "sentence": "Quint shard 1's results record the start '2026-12-04T11:24:07', no time with a UTC offset"
-   }
-  },
-  {
-   "function": "check_start",
-   "case": "composed",
-   "rule": "offset",
-   "arguments": {
-    "shard": 1,
     "date": "2026-12-04T12x",
     "name": "host-20261204T112307Z-9f2c61ab"
    },
@@ -2830,19 +3132,6 @@
    "rule": "window",
    "arguments": {
     "shard": 1,
-    "date": "2026-12-04T17:28:07+00:00",
-    "name": "host-20261204T112307Z-9f2c61ab"
-   },
-   "difference": null,
-   "returned": null,
-   "raised": null
-  },
-  {
-   "function": "check_start",
-   "case": "composed",
-   "rule": "window",
-   "arguments": {
-    "shard": 1,
     "date": "2026-12-04T17:28:07.000001+00:00",
     "name": "host-20261204T112307Z-9f2c61ab"
    },
@@ -3165,6 +3454,554 @@
     "completion": "tool failure",
     "sentence": "Quint shard 1's results record the start '2026-12-04T16:54:07+05:30:15.12345', no time with a UTC offset"
    }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T11:18:07.000001+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T17:28:06.999999+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-03T23:18:07.000001-12:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-05T05:28:06.999999+12:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T12:18:07+00:60",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T12:18:06+00:60",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's runner started at 2026-12-04T12:18:06+00:60, outside the 360 minutes behind the second its run's name host-20261204T112307Z-9f2c61ab states and the 5-minute clock slack"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T18:28:07+00:60",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T18:28:08+00:60",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's runner started at 2026-12-04T18:28:08+00:60, outside the 360 minutes behind the second its run's name host-20261204T112307Z-9f2c61ab states and the 5-minute clock slack"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T11:19:07+00:00:60",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T11:19:06+00:00:60",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's runner started at 2026-12-04T11:19:06+00:00:60, outside the 360 minutes behind the second its run's name host-20261204T112307Z-9f2c61ab states and the 5-minute clock slack"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "offset",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T11:24:07+23:59:60",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's results record the start '2026-12-04T11:24:07+23:59:60', no time with a UTC offset"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "offset",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T11:24:07+23:60",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's results record the start '2026-12-04T11:24:07+23:60', no time with a UTC offset"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T17:28:06.999999-00:00:00.000999",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04 11:24:07+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04x11:24:07+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T11:18:06.999+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's runner started at 2026-12-04T11:18:06.999+00:00, outside the 360 minutes behind the second its run's name host-20261204T112307Z-9f2c61ab states and the 5-minute clock slack"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T11:18:07.001+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T17:28:06.999+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T17:28:07.001+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's runner started at 2026-12-04T17:28:07.001+00:00, outside the 360 minutes behind the second its run's name host-20261204T112307Z-9f2c61ab states and the 5-minute clock slack"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T11:18:06:999999+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's runner started at 2026-12-04T11:18:06:999999+00:00, outside the 360 minutes behind the second its run's name host-20261204T112307Z-9f2c61ab states and the 5-minute clock slack"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T17:28:07:000001+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's runner started at 2026-12-04T17:28:07:000001+00:00, outside the 360 minutes behind the second its run's name host-20261204T112307Z-9f2c61ab states and the 5-minute clock slack"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T11:18:08+00:00:01:000001",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's runner started at 2026-12-04T11:18:08+00:00:01:000001, outside the 360 minutes behind the second its run's name host-20261204T112307Z-9f2c61ab states and the 5-minute clock slack"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "offset",
+   "arguments": {
+    "shard": 1,
+    "date": "2026x12-04T11:24:07+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's results record the start '2026x12-04T11:24:07+00:00', no time with a UTC offset"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "offset",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12x04T11:24:07+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's results record the start '2026-12x04T11:24:07+00:00', no time with a UTC offset"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "offset",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T11x24:07+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's results record the start '2026-12-04T11x24:07+00:00', no time with a UTC offset"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "offset",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T11:24x07+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's results record the start '2026-12-04T11:24x07+00:00', no time with a UTC offset"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "offset",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T11:24:07+05x30",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's results record the start '2026-12-04T11:24:07+05x30', no time with a UTC offset"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "offset",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04T11:24:07+05:30x15",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "Quint shard 1's results record the start '2026-12-04T11:24:07+05:30x15', no time with a UTC offset"
+   }
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04\u008011:24:07+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04\u07ff11:24:07+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04\u080011:24:07+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04\uffff11:24:07+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04\ud800\udc0011:24:07+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04\udbff\udfff11:24:07+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04\udc0011:24:07+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
+  },
+  {
+   "function": "check_start",
+   "case": "composed",
+   "rule": "window",
+   "arguments": {
+    "shard": 1,
+    "date": "2026-12-04\udfff11:24:07+00:00",
+    "name": "host-20261204T112307Z-9f2c61ab"
+   },
+   "difference": null,
+   "returned": null,
+   "raised": null
   },
   {
    "function": "check_start",
@@ -4014,6 +4851,50 @@
    },
    "difference": null,
    "returned": "quint-shard-10-host-20261204T112307Z-9f2c61ab",
+   "raised": null
+  },
+  {
+   "function": "shard_name",
+   "case": "composed",
+   "rule": "artifact",
+   "arguments": {
+    "index": 1,
+    "run": {
+     "GITHUB_RUN_ID": "43",
+     "GITHUB_RUN_ATTEMPT": "3"
+    }
+   },
+   "difference": null,
+   "returned": "quint-shard-1-43-3",
+   "raised": null
+  },
+  {
+   "function": "shard_name",
+   "case": "composed",
+   "rule": "artifact",
+   "arguments": {
+    "index": 1,
+    "run": {
+     "GITHUB_RUN_ID": "42",
+     "GITHUB_RUN_ATTEMPT": "4"
+    }
+   },
+   "difference": null,
+   "returned": "quint-shard-1-42-4",
+   "raised": null
+  },
+  {
+   "function": "shard_name",
+   "case": "composed",
+   "rule": "artifact",
+   "arguments": {
+    "index": 1,
+    "run": {
+     "QUINT_HOST_RUN": "host-20261204T112307Z-00000000"
+    }
+   },
+   "difference": null,
+   "returned": "quint-shard-1-host-20261204T112307Z-00000000",
    "raised": null
   },
   {
@@ -4890,6 +5771,118 @@
    "returned": "host-10101T000500Z-ffffffff",
    "raised": null,
    "minted": null
+  },
+  {
+   "function": "host_run_name",
+   "case": "composed",
+   "rule": "minting",
+   "arguments": {
+    "second": 1773578096,
+    "microsecond": 0,
+    "random": "01234567"
+   },
+   "difference": null,
+   "returned": "host-20260315T123456Z-01234567",
+   "raised": null,
+   "minted": 1773578096
+  },
+  {
+   "function": "host_run_name",
+   "case": "composed",
+   "rule": "minting",
+   "arguments": {
+    "second": 1776256496,
+    "microsecond": 0,
+    "random": "01234567"
+   },
+   "difference": null,
+   "returned": "host-20260415T123456Z-01234567",
+   "raised": null,
+   "minted": 1776256496
+  },
+  {
+   "function": "host_run_name",
+   "case": "composed",
+   "rule": "minting",
+   "arguments": {
+    "second": 1778848496,
+    "microsecond": 0,
+    "random": "01234567"
+   },
+   "difference": null,
+   "returned": "host-20260515T123456Z-01234567",
+   "raised": null,
+   "minted": 1778848496
+  },
+  {
+   "function": "host_run_name",
+   "case": "composed",
+   "rule": "minting",
+   "arguments": {
+    "second": 1781526896,
+    "microsecond": 0,
+    "random": "01234567"
+   },
+   "difference": null,
+   "returned": "host-20260615T123456Z-01234567",
+   "raised": null,
+   "minted": 1781526896
+  },
+  {
+   "function": "host_run_name",
+   "case": "composed",
+   "rule": "minting",
+   "arguments": {
+    "second": 1784118896,
+    "microsecond": 0,
+    "random": "01234567"
+   },
+   "difference": null,
+   "returned": "host-20260715T123456Z-01234567",
+   "raised": null,
+   "minted": 1784118896
+  },
+  {
+   "function": "host_run_name",
+   "case": "composed",
+   "rule": "minting",
+   "arguments": {
+    "second": 1786797296,
+    "microsecond": 0,
+    "random": "01234567"
+   },
+   "difference": null,
+   "returned": "host-20260815T123456Z-01234567",
+   "raised": null,
+   "minted": 1786797296
+  },
+  {
+   "function": "host_run_name",
+   "case": "composed",
+   "rule": "minting",
+   "arguments": {
+    "second": 1789475696,
+    "microsecond": 0,
+    "random": "01234567"
+   },
+   "difference": null,
+   "returned": "host-20260915T123456Z-01234567",
+   "raised": null,
+   "minted": 1789475696
+  },
+  {
+   "function": "host_run_name",
+   "case": "composed",
+   "rule": "minting",
+   "arguments": {
+    "second": 1792067696,
+    "microsecond": 0,
+    "random": "01234567"
+   },
+   "difference": null,
+   "returned": "host-20261015T123456Z-01234567",
+   "raised": null,
+   "minted": 1792067696
   }
  ]
 }
