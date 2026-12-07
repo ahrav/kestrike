@@ -29,7 +29,7 @@ pub(super) fn factor(name: &str) -> u32 {
         .iter()
         .find(|(deadline, _)| *deadline == name)
         .map(|(_, factor)| *factor)
-        .expect("FACTORS holds a factor for each name of DEADLINES")
+        .expect("each deadline and step kind names a factor")
 }
 
 /// `unmeasured_seconds` returns the seconds to add after scaling the measured seconds: 0 for every
@@ -215,7 +215,7 @@ pub fn deadline_gaps(
 /// `least` returns the ceiling of the floating-point quotient `(seconds * factor + added) / 60`, or
 /// `None` if the exact numerator exceeds the digit capacity of [`Integer`] or the quotient is infinite,
 /// as it is where `added` converts to an infinity in the float branch. `seconds` must be a positive
-/// integer or float below 2⁵³, as a basis holds.
+/// integer or float below 2⁵³.
 pub(super) fn least(seconds: &Value, factor: u32, added: &Integer) -> Option<Integer> {
     let quotient = match seconds {
         Value::Integer(seconds) => {
@@ -230,7 +230,7 @@ pub(super) fn least(seconds: &Value, factor: u32, added: &Integer) -> Option<Int
                 .expect("an integer's digits parse as a double");
             (seconds * f64::from(factor) + added) / f64::from(SECONDS_PER_MINUTE)
         }
-        _ => panic!("a figure of a basis is an integer or a float"),
+        _ => panic!("seconds must be an integer or a float"),
     };
     if quotient.is_infinite() {
         return None;

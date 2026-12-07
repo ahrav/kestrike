@@ -6,6 +6,7 @@ use crate::json::{Integer, Value};
 use crate::python::{less, repr};
 use crate::text::{Text, text};
 
+/// A (lane, step) selects its measured figure and a key in the deadline factor table.
 pub(super) const STEPS: &[(Domain, &str, &str, &str)] = &[(
     Domain::Asan,
     "build-failover",
@@ -13,6 +14,8 @@ pub(super) const STEPS: &[(Domain, &str, &str, &str)] = &[(
     "build",
 )];
 
+/// Step checks report the first failure in order: unknown step, absent figure, value other
+/// than a positive number, then value at or above `FIGURE_BOUND`.
 pub(super) fn step_minutes(basis: Basis<'_>, step: &Text) -> Result<Integer, Refusal> {
     let domain = basis.domain();
     let Some(&(_, _, figure, kind)) = STEPS

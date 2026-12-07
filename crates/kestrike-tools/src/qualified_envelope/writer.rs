@@ -8,7 +8,7 @@ use crate::json::{self, Integer, Object, Value};
 use crate::python::type_name;
 use crate::text::{Text, newlines, text};
 
-use super::deadline::{FACTORS, deadline_gaps};
+use super::deadline::{deadline_gaps, factor};
 use super::host::{guest_resource_gaps, host_gaps};
 use super::measurement::{Basis, Domain};
 use super::records::{
@@ -212,16 +212,12 @@ fn core(shared: Shared<'_>, top: &Path, run: &Run, basis: &Basis<'_>) -> Result<
 }
 
 /// `deadlines` pairs `minutes` with the deadline names in the domain's order and looks up each name
-/// in [`FACTORS`]. If [`deadline_gaps`] reports gaps, `deadlines` returns the first as
+/// in [`super::FACTORS`]. If [`deadline_gaps`] reports gaps, `deadlines` returns the first as
 /// `Refusal::Sentence`.
 fn deadlines(basis: &Basis<'_>, minutes: [&Integer; 2], top: &Path) -> Result<Value, Refusal> {
     let mut written = Object::new();
     for (name, minutes) in basis.domain().deadlines().into_iter().zip(minutes) {
-        let factor = FACTORS
-            .iter()
-            .find(|(deadline, _)| *deadline == name)
-            .map(|(_, factor)| *factor)
-            .expect("FACTORS holds a factor for each name of DEADLINES");
+        let factor = factor(name);
         written.insert(format!("{name}_minutes"), Value::Integer(minutes.clone()));
         written.insert(
             format!("{name}_factor"),
