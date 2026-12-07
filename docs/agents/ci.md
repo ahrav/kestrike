@@ -3588,27 +3588,40 @@ hold an item of another shape than the selector reads, runs the links check
 on any change; and a
 changed Rust path that holds a line feed runs the selection and admission
 checks. The first two apply on any nonempty diff from the comparison base,
-whatever path changed, and the third to `.rs` paths alone. The tool reads the
-inventory, the registry and the admission script each with one
-`git cat-file blob TIP:PATH`, and the Rust files a line changes with one
-`git cat-file --batch`. Where `git cat-file blob` exits nonzero, or the batch
-gives no bytes for a file, the tool lists the entry at the file's path in
-that commit's tree with `git ls-tree -z --full-tree COMMIT -- :(literal)PATH`:
-one listing behind each `git cat-file blob` that exits nonzero, and for the
-Rust files one listing for each commit with every such path, or one for each
-65,536 bytes of those paths. A tree with no blob at the path reads as an
-absent file, and a directory at the path of the inventory or the registry
-runs that file's check on any change, while a listed blob that Git fails to
-print, which ends the push with the `git cat-file blob` command and Git's
-error, a listing that exits nonzero, Git
+whatever path changed, and the third to `.rs` paths alone. A line with a
+comparison base reads the inventory and the registry each with one
+`git -c core.precomposeUnicode=false cat-file blob TIP:PATH`. A line whose
+checks hold the admission reads the admission script, and a line with a
+comparison base the Rust files it changes, with one `git cat-file --batch`
+each. Where `git cat-file blob` exits nonzero, or the batch gives no bytes for
+a file, the tool lists the entry at the file's path in that commit's tree with
+`git -c core.precomposeUnicode=false ls-tree -z --full-tree COMMIT -- :(literal)PATH`.
+The inventory, the registry and the admission script each get a listing of
+their own; the Rust files get one listing for each of the line's two commits
+with every such path of that commit, the base's ahead of the tip's, and where
+those paths pass 65,536 bytes one listing for each run of paths within that
+count. Both commands carry `core.precomposeUnicode=false`, so Git on macOS
+asks for a path in the spelling the batch read's name has. A path with no
+entry in that tree reads as an absent file, and so do a submodule's entry
+whose id names no blob of this clone and a directory at the path of the
+admission script or of a Rust file; a submodule's entry whose id names a blob
+of this clone reads as that blob, since both reads print by the entry's id. A
+directory at the path of the inventory or the registry gives no bytes, on
+which a line with a nonempty diff selects reconciliation or the links check.
+A listed blob that Git fails to print ends the push with the
+`git cat-file blob` command and Git's error, and a listing that exits
+nonzero, Git
 that cannot start,
-output that cannot be read and a recorded signal end the plan: an absent inventory names no
+output that cannot be read and a recorded signal end the plan too: an absent inventory names no
 source, an absent registry names the registry alone at every tip, an absent
 admission script admits with no base, and an absent Rust file reads as an
-empty text. A push so starts one more Git command for each of the inventory,
-the registry and the admission script that a tip lacks, and one more for each
-of a line's two commits that lacks a Rust file the line changes, as where the
-push adds or removes one. The
+empty text. A line so starts one more Git command for each file it reads this
+way that the commit lacks: the inventory and the registry on a line with a
+comparison base, the admission script on a line whose checks hold the
+admission, and for the Rust files one for each of the line's two commits that
+lacks one, as where the push adds or removes one. A line with no comparison
+base lists the registry once and reads neither file's bytes, and a changed
+Rust path that holds a line feed selects the checks ahead of the batch read. The
 selector reads no further schema:
 an inventory with no `sources`, or whose `sources` is an object or a string,
 names the keys or the code points it iterates to, and a number, a Boolean or
@@ -3687,12 +3700,12 @@ the suite tool's cases and the cases of the TLC runner's library module each
 only at a tip that holds it; it also
 guards that tip's chaos records. A deleted ref needs no check, and a blank
 line is skipped. The tool asks whether a tip holds a row's file with
-`git ls-tree -z --full-tree TIP -- :(literal)PATH`, which reads the trees on
-the way to the path and counts a blob or a tree there, and where Git exits
-nonzero, as in a clone that lacks the tip's commit or one of those trees, the
-push ends with exit 2 and
-`pre-push: git ls-tree -z --full-tree TIP -- :(literal)PATH: ` before Git's
-error, ahead of every scan and check.
+`git -c core.precomposeUnicode=false ls-tree -z --full-tree TIP -- :(literal)PATH`,
+which reads the trees on the way to the path and counts a blob or a tree
+there, and where Git exits nonzero, as in a clone that lacks the tip's commit
+or one of those trees, the push ends with exit 2 and
+`pre-push: git -c core.precomposeUnicode=false ls-tree -z --full-tree TIP -- :(literal)PATH: `
+before Git's error, ahead of every scan and check.
 
 The tool prints each failure as `pre-push: failed: FAILURE` at the end. Exit 0
 passes; 1 is a failed check or a failed step of the tool's own (reading the
@@ -3731,8 +3744,8 @@ failed checks. The presence test of a line's remote commit,
 `git cat-file -e REMOTE^{commit}`, that exits nonzero reads as a commit this
 clone lacks, the ordinary state of a push over a remote branch that moved, and
 the line then compares against the tip's merge base with `origin/main`; a
-`git cat-file blob` that exits nonzero reads as an absent file where the
-listing of the commit's tree holds no blob at its path, a `git merge-base`
+`git cat-file blob` that exits nonzero ends no push where the listing of the
+commit's tree holds no blob at its path, a `git merge-base`
 of `refs/remotes/origin/main` and a tip that exits 1 with no output names no
 base where the listing holds that name, and a
 removal that
