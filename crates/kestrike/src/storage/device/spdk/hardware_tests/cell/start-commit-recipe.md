@@ -119,10 +119,11 @@ the digest and no count. A digest alone is no proof of the count.
 Each block also ends, ahead of its first build and beside its check of the measure variable, where its
 environment holds `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_BUILD_RUSTFLAGS`, `CARGO_INCREMENTAL`,
 `CARGO_BUILD_INCREMENTAL`, a variable whose name starts with `CARGO_PROFILE_` or a variable
-`CARGO_TARGET_<TRIPLE>_RUSTFLAGS` or `CARGO_TARGET_<TRIPLE>_LINKER` for any target triple, and it names the
-variable. Under either incremental variable Cargo adds `-C incremental` to the release compiler line, which
-still names one codegen unit once, and a target's linker variable names the program that links the measured
-executable. It reads the two incremental names and the names of the three patterns from the list of exported
+`CARGO_TARGET_<TRIPLE>_RUSTFLAGS`, `CARGO_TARGET_<TRIPLE>_LINKER` or `CARGO_TARGET_<TRIPLE>_RUNNER` for any
+target triple, and it names the variable. Under either incremental variable Cargo adds `-C incremental` to
+the release compiler line, which still names one codegen unit once, a target's linker variable names the
+program that links the measured executable, and a target's runner variable names a program under which Cargo
+runs the block's cases. It reads the two incremental names and the names of the four patterns from the list of exported
 names that `compgen -e` prints, and it ends with an error where that list cannot be read, so a failed listing
 never reads as an empty one.
 It excepts the names it sets itself as command prefixes, whose
@@ -188,7 +189,7 @@ exported="$(compgen -e)" || { echo "the environment's names cannot be listed" >&
 while IFS= read -r name; do
   case "$name" in
     CARGO_PROFILE_DEV_OPT_LEVEL | CARGO_PROFILE_DEV_DEBUG | CARGO_PROFILE_RELEASE_CODEGEN_UNITS) ;;
-    CARGO_PROFILE_* | CARGO_TARGET_*_RUSTFLAGS | CARGO_TARGET_*_LINKER | CARGO_INCREMENTAL | CARGO_BUILD_INCREMENTAL)
+    CARGO_PROFILE_* | CARGO_TARGET_*_RUSTFLAGS | CARGO_TARGET_*_LINKER | CARGO_TARGET_*_RUNNER | CARGO_INCREMENTAL | CARGO_BUILD_INCREMENTAL)
       printf 'the environment sets %s\n' "$name" >&2; false ;;
   esac
 done <<<"$exported"
@@ -483,7 +484,7 @@ exported="$(compgen -e)" || { echo "the environment's names cannot be listed" >&
 while IFS= read -r name; do
   case "$name" in
     CARGO_PROFILE_DEV_OPT_LEVEL | CARGO_PROFILE_DEV_DEBUG) ;;
-    CARGO_PROFILE_* | CARGO_TARGET_*_RUSTFLAGS | CARGO_TARGET_*_LINKER | CARGO_INCREMENTAL | CARGO_BUILD_INCREMENTAL)
+    CARGO_PROFILE_* | CARGO_TARGET_*_RUSTFLAGS | CARGO_TARGET_*_LINKER | CARGO_TARGET_*_RUNNER | CARGO_INCREMENTAL | CARGO_BUILD_INCREMENTAL)
       printf 'the environment sets %s\n' "$name" >&2; false ;;
   esac
 done <<<"$exported"
