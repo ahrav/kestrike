@@ -704,7 +704,8 @@ impl Fleet<'_> {
         (self.faulted()).then(|| self.faults.store.borrow().sent_by(actor))
     }
 
-    /// Logs a tick of reconciler `r` that started at the counts `before`, with the steps of the plan it actuated.
+    /// Logs a tick of reconciler `r` that started at the counts `before`, with the steps of the plan it actuated and,
+    /// behind them, the `End`s that plan refused.
     pub(super) fn ticked(
         &mut self,
         r: usize,

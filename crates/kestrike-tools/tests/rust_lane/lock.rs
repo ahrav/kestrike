@@ -26,6 +26,10 @@ const MARKED: Duration = Duration::from_secs(30);
 /// The pause between two looks for `mark`.
 const LOOK: Duration = Duration::from_millis(50);
 
+/// A stand-in `sha256sum` that prints the digest line of `# tracked\n`, the starting lock's text.
+const DIGEST: &str =
+    "echo \"f6ce14bf8c72af68a4fa77418111a3c126671ecca06b91951a168d09c668721c  -\"\n";
+
 /// `lock` is the starting directory `name`'s `Cargo.lock` at the lane's start: a regular file,
 /// none, or a link to the regular file `target.lock` beside that directory. `stubs` are further
 /// stand-ins of `lock-bin`, each a name and a body. With `stop`, the case sends `SIGTERM` to the
@@ -37,7 +41,6 @@ struct Start<'a> {
     stubs: &'a [(&'a str, &'a str)],
 }
 
-#[derive(Clone, Copy)]
 enum Lock {
     Regular,
     Absent,
@@ -90,13 +93,20 @@ fn lock_lane(lane: &Lane, cargo: &str, start: &Start<'_>) -> (Run, PathBuf) {
     }
     let begun = Instant::now();
     let running = lane.start(command);
-    while !lane.path("mark").exists() && begun.elapsed() < MARKED {
+    let marked = loop {
+        let seen = lane.path("mark").exists();
+        let looked = begun.elapsed();
+        if seen || looked >= MARKED {
+            break seen && looked < MARKED;
+        }
         std::thread::sleep(LOOK);
-    }
-    assert!(lane.path("mark").exists(), "the stand-in Cargo started");
+    };
+    assert!(marked, "the stand-in Cargo started within {MARKED:?}");
     signal(running.pid(), libc::SIGTERM);
     File::create_new(lane.path("go")).expect("go is made");
     let (status, stdout, stderr) = running.wait(LIMIT.saturating_sub(begun.elapsed()));
+    let spent = begun.elapsed();
+    assert!(spent < LIMIT, "the lane ended {spent:?} after its start");
     let run = Run {
         code: status.code(),
         stdout,
@@ -352,10 +362,11 @@ fn removed(path: &Path) {
 fn a_lane_whose_starting_digest_fails_or_prints_nothing_ends_ahead_of_the_dispatch() {
     let lane = Lane::new();
     let cargo = format!("touch \"$LOCK_MARK\"\n{VERSION}");
+    let digested = format!("{DIGEST}exit 1\n");
     let rows = [
         ("fails", "exit 1\n"),
         ("prints nothing", "exit 0\n"),
-        ("prints a digest and fails", "echo \"0000  -\"\nexit 1\n"),
+        ("prints a digest and fails", digested.as_str()),
     ];
     for (case, body) in rows {
         for entry in ["evidence", "lock-bin", "root"] {
@@ -384,4 +395,32 @@ fn a_lane_whose_starting_digest_fails_or_prints_nothing_ends_ahead_of_the_dispat
     assert_eq!(step.code, Some(0), "{}{}", step.stdout, step.stderr);
     assert!(control.path("mark").exists(), "the stand-in Cargo started");
     assert!(control.path("evidence/toolchains.txt").exists());
+}
+
+/// The stand-in `sha256sum` prints the starting lock's digest line in both calls; only the closing
+/// call exits 1, so its exit status accounts for [`LOCK_REASON`].
+/// The control uses a stand-in that exits 0 in both calls, and the lane passes.
+#[test]
+fn a_lock_check_whose_closing_digest_fails_counts_as_changed() {
+    let lane = Lane::new();
+    let cargo = format!("touch \"$LOCK_MARK\"\n{VERSION}");
+    let closing = format!("{DIGEST}[ ! -e \"$LOCK_MARK\" ]\n");
+    let start = Start {
+        stubs: &[("sha256sum", closing.as_str())],
+        ..PLAIN
+    };
+    let (step, root) = lock_lane(&lane, &cargo, &start);
+    assert_eq!(lock_text(&root), "# tracked\n");
+    assert!(lane.path("mark").exists(), "the stand-in Cargo started");
+    assert_eq!(step.code, Some(1), "{}{}", step.stdout, step.stderr);
+    assert_eq!(failure(&lane), format!("{LOCK_REASON}\n"));
+
+    let control = Lane::new();
+    let start = Start {
+        stubs: &[("sha256sum", DIGEST)],
+        ..PLAIN
+    };
+    let (step, _) = lock_lane(&control, &cargo, &start);
+    assert_eq!(step.code, Some(0), "{}{}", step.stdout, step.stderr);
+    assert!(unfailed(&control));
 }

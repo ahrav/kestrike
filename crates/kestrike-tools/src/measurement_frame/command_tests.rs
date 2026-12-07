@@ -16,7 +16,7 @@ use crate::environ::set;
 use crate::fixtures::tests::script;
 use crate::hardware_lane::ENVELOPE;
 use crate::heap::limited;
-use crate::hit_gate::run_support::{Arranged, EPISODE, text as gate_text};
+use crate::hit_gate::run_support::{Arranged, EPISODE, client_named, text as gate_text};
 use crate::hit_gate::test_support::{CANDIDATE, DIGEST, MAIN, REQUESTS, UNFIT_LIMIT, padded, top};
 use crate::hit_gate::{Form, Lane, ObligationIds, READ_LIMIT, Refusal, read_document, render};
 use crate::json::{self, Object, Value};
@@ -839,6 +839,73 @@ fn a_manifest_whose_large_object_ceiling_leaves_r6_is_refused() {
     }
     assert_eq!(tree.unread(), Vec::<String>::new());
     assert!(!starts.lines().is_empty());
+}
+
+#[test]
+fn each_command_refuses_a_client_role_named_toolchain_or_dependencies_ahead_of_a_refused_record() {
+    let scratch = Scratch::new("command-role-names");
+    let tree = Tree::committed(&[], &[]);
+    let mut sources = tree.sources();
+    let records = scratch.0.join("absent");
+    let records = records.to_str().expect("a scratch path is UTF-8");
+    let commands: [&[&str]; 4] = [
+        &["check"],
+        &["floors", "--requests", "10"],
+        &["report", "--campaign", "absent.json"],
+        &[
+            "ticket",
+            "--campaign",
+            "absent.json",
+            "--receipt",
+            "absent.json",
+            "--gate-head",
+            "HEAD",
+        ],
+    ];
+    let mut ran_over = |name: &str| {
+        let (mut manifest, _) =
+            read_document(&top().join("scripts/hardware-profiles.json"), Form::Text)
+                .expect("the committed manifest reads");
+        client_named(&mut manifest, name);
+        let path = scratch.0.join(format!("{name}.json"));
+        written(&path, self_test_text(&manifest).as_bytes());
+        let path = path.to_str().expect("a scratch path is UTF-8");
+        commands.map(|command| {
+            let args: Vec<&str> = command
+                .iter()
+                .copied()
+                .chain(["--manifest", path, "--records", records])
+                .collect();
+            ran(&args, &mut sources)
+        })
+    };
+    for name in ["toolchain", "dependencies"] {
+        for (found, command) in ran_over(name).into_iter().zip(commands) {
+            assert_eq!(
+                found,
+                Ran {
+                    exit: 2,
+                    out: String::new(),
+                    err: format!(
+                        "measurement-frame: refused: malformed qualification: role {name} has the \
+                         name of the gate's own record in a cell's identity\n"
+                    ),
+                },
+                "{name}: {command:?}"
+            );
+        }
+    }
+    for (found, command) in ran_over("driver").into_iter().zip(commands) {
+        assert_eq!((found.exit, found.out.as_str()), (2, ""), "{command:?}");
+        assert!(
+            found
+                .err
+                .starts_with("measurement-frame: refused: frame PosixPath('")
+                && found.err.contains("/absent/frame.json') is unreadable: "),
+            "{command:?}: {}",
+            found.err
+        );
+    }
 }
 
 #[test]
