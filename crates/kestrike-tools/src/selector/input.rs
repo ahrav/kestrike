@@ -5,16 +5,16 @@
 //! A symlink at the last component fails the open. A FIFO opens without a writer, and [`read`] refuses it
 //! before reading. Path resolution follows symlinks in directory components, so [`read`] trusts those
 //! directories. On the open descriptor, [`read`] takes its status, refuses `not a regular file`, refuses
-//! `over <bound> bytes` before reading, makes one read that requests `size + 1` bytes, and refuses `it grew
-//! while it was read` if the extra byte arrives. If the file ends early, [`read`] keeps the bytes it
-//! received. [`read`] then closes the descriptor, and a close error takes precedence over the result of
-//! the checks and the read. On success, [`read`] decodes the bytes as UTF-8, replaces `\r\n` and then `\r`
-//! with `\n`, and removes the terminal control sequences of [`without_ansi`] in one pass.
+//! `over <bound> bytes` before reading, reads through [`in_blocks`], and refuses `it grew while it was
+//! read` if more than `size` bytes arrive. If the file ends early, [`read`] keeps the bytes it received.
+//! [`read`] then closes the descriptor, and a close error takes precedence over the result of the checks
+//! and the read. On success, [`read`] decodes the bytes as UTF-8, replaces `\r\n` and then `\r` with `\n`,
+//! and removes the terminal control sequences of [`without_ansi`] in one pass.
 
 use std::fmt::Display;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
 use super::summaries::{Error, Refusal, TOOL_FAILURE};
@@ -23,6 +23,11 @@ use crate::text::{self, Text, text};
 
 /// The size in bytes of the largest file that [`read`] returns.
 pub const READ_BYTES: u64 = 256 << 20;
+
+/// The block size of [`in_blocks`] for a file whose status gives a block size of 1 byte or less.
+const DEFAULT_BLOCK: usize = 8192;
+
+type Reader<'a> = Box<dyn Read + 'a>;
 
 /// # Errors
 ///
@@ -35,13 +40,24 @@ pub fn read(path: &Path) -> Result<Text, Error> {
 
 /// `read_within` applies `bound` where [`read`] applies [`READ_BYTES`].
 fn read_within(path: &Path, bound: u64) -> Result<Text, Error> {
+    read_through(path, bound, |file| Box::new(file), close)
+}
+
+/// `read_through` reads the open file through the reader that `through` makes of it and closes the file
+/// through `closing`. [`read_within`] supplies the file itself as the reader and `close` as `closing`.
+fn read_through(
+    path: &Path,
+    bound: u64,
+    through: impl for<'a> FnOnce(&'a File) -> Reader<'a>,
+    closing: impl FnOnce(File) -> io::Result<()>,
+) -> Result<Text, Error> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
         .open(path)
         .map_err(|error| unreadable(path, error))?;
-    let outcome = bytes_of(path, &file, bound);
-    let bytes = closed(path, outcome, close(file))?;
+    let outcome = bytes_of(path, &file, bound, through);
+    let bytes = closed(path, outcome, closing(file))?;
     let decoded = String::from_utf8(bytes).map_err(|error| unreadable(path, error.utf8_error()))?;
     Ok(Text::from(without_ansi(text::newlines(decoded))))
 }
@@ -88,7 +104,12 @@ fn ansi_length(bytes: &[u8]) -> Option<usize> {
 }
 
 /// `bytes_of` refuses the file if the read yields more bytes than the size its status reports.
-fn bytes_of(path: &Path, file: &File, bound: u64) -> Result<Vec<u8>, Error> {
+fn bytes_of<'a>(
+    path: &Path,
+    file: &'a File,
+    bound: u64,
+    through: impl FnOnce(&'a File) -> Reader<'a>,
+) -> Result<Vec<u8>, Error> {
     let status = file.metadata().map_err(|error| unreadable(path, error))?;
     if !status.is_file() {
         return Err(refused(path, "not a regular file"));
@@ -97,21 +118,64 @@ fn bytes_of(path: &Path, file: &File, bound: u64) -> Result<Vec<u8>, Error> {
     if size > bound {
         return Err(refused(path, &format!("over {bound} bytes")));
     }
+    let block = usize::try_from(status.blksize())
+        .ok()
+        .filter(|&block| block > 1)
+        .unwrap_or(DEFAULT_BLOCK);
     let mut bytes = Vec::new();
-    usize::try_from(size.saturating_add(1))
-        .map_err(|error| unreadable(path, error))
-        .and_then(|capacity| {
-            bytes
-                .try_reserve_exact(capacity)
-                .map_err(|error| unreadable(path, error))
-        })?;
-    file.take(size.saturating_add(1))
-        .read_to_end(&mut bytes)
+    let wanted =
+        usize::try_from(size.saturating_add(1)).map_err(|error| unreadable(path, error))?;
+    bytes
+        .try_reserve_exact(wanted)
+        .map_err(|error| unreadable(path, error))?;
+    in_blocks(&mut through(file), wanted, block, &mut bytes)
         .map_err(|error| unreadable(path, error))?;
     if u64::try_from(bytes.len()).map_or(true, |read| read > size) {
         return Err(refused(path, "it grew while it was read"));
     }
     Ok(bytes)
+}
+
+/// `in_blocks` appends at most `wanted` bytes of `reader` to `bytes`, whose capacity holds them. While
+/// `wanted` leaves at least `block` bytes to read, each request asks for the largest multiple of `block`
+/// that the bytes left hold. The rest goes through a buffer of `block` bytes, each request asking for the
+/// buffer's unfilled part. `in_blocks` stops on a zero-byte read and retries reads that return
+/// `io::ErrorKind::Interrupted`.
+fn in_blocks(
+    reader: &mut impl Read,
+    wanted: usize,
+    block: usize,
+    bytes: &mut Vec<u8>,
+) -> io::Result<()> {
+    while wanted - bytes.len() >= block {
+        let (start, left) = (bytes.len(), wanted - bytes.len());
+        bytes.resize(start + left - left % block, 0);
+        let got = retried(|| reader.read(&mut bytes[start..]));
+        bytes.truncate(start + got.as_ref().map_or(0, |&got| got));
+        if got? == 0 {
+            return Ok(());
+        }
+    }
+    let (mut buffer, mut filled) = (vec![0; block], 0);
+    while bytes.len() < wanted && filled < block {
+        let got = retried(|| reader.read(&mut buffer[filled..]))?;
+        if got == 0 {
+            break;
+        }
+        let kept = got.min(wanted - bytes.len());
+        bytes.extend_from_slice(&buffer[filled..filled + kept]);
+        filled += got;
+    }
+    Ok(())
+}
+
+fn retried(mut read: impl FnMut() -> io::Result<usize>) -> io::Result<usize> {
+    loop {
+        match read() {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            other => return other,
+        }
+    }
 }
 
 fn closed(

@@ -1,5 +1,5 @@
 //! [`parse_listing`] reads the text of `cargo test -- --list` into its targets, each with the names of its
-//! tests. Malformed input gives [`Error::Refused`] or [`Error::Fault`].
+//! tests.
 //!
 //! [`Text::splitlines`] splits the text, and the current target starts as `<listing>`. For each line the
 //! first rule that holds decides. A line longer than `: test` that ends with it names a test of the
@@ -48,22 +48,25 @@ static FOOTER: LazyLock<Regex> =
 pub fn parse_listing(text: &Text, source: &str) -> Result<Vec<(String, Vec<String>)>, Error> {
     let mut listing = Listing::default();
     let mut current = DEFAULT_TARGET.to_owned();
-    for spelled in text.splitlines() {
-        let Some(line) = spelled.to_str() else {
+    let mut at = None;
+    for (index, range) in text.line_ranges().enumerate() {
+        let Ok(line) = std::str::from_utf8(&text.as_bytes()[range]) else {
             return Err(Error::Fault(text!(
                 source,
                 " holds a lone surrogate in ",
                 current,
                 ": ",
-                spelled.repr()
+                text.splitlines()[index].repr()
             )));
         };
         if line.len() > LISTED.len()
             && let Some(name) = line.strip_suffix(LISTED)
         {
-            listing.target(&current).names.push(name.to_owned());
+            let place = *at.get_or_insert_with(|| listing.place(&current));
+            listing.targets[place].names.push(name.to_owned());
         } else if let Some(footer) = FOOTER.captures(line) {
-            let target = listing.target(&current);
+            let place = *at.get_or_insert_with(|| listing.place(&current));
+            let target = &mut listing.targets[place];
             if !matches!(target.footer, Footer::Missing) && !current.starts_with(DOC_PREFIX) {
                 return Err(refused(
                     TOOL_FAILURE,
@@ -81,7 +84,7 @@ pub fn parse_listing(text: &Text, source: &str) -> Result<Vec<(String, Vec<Strin
             })?;
             target.footer = target.footer.add(&count);
         } else if let Some(header) = target_of(strip_str(line)) {
-            listing.target(&header);
+            at = Some(listing.place(&header));
             current = header;
         }
     }
@@ -132,10 +135,10 @@ struct Listing {
 }
 
 impl Listing {
-    /// `target` returns the entry for `name`. On the first lookup of `name`, `target` appends the entry to
-    /// `targets`.
-    fn target(&mut self, name: &str) -> &mut Target {
-        let at = match self.index.get(name).copied() {
+    /// `place` returns the position in `targets` of the entry for `name`. On the first lookup of `name`,
+    /// `place` appends the entry to `targets`.
+    fn place(&mut self, name: &str) -> usize {
+        match self.index.get(name).copied() {
             Some(at) => at,
             None => {
                 self.index.insert(name.to_owned(), self.targets.len());
@@ -146,8 +149,7 @@ impl Listing {
                 });
                 self.targets.len() - 1
             }
-        };
-        &mut self.targets[at]
+        }
     }
 
     fn judged(self, source: &str) -> Result<Vec<(String, Vec<String>)>, Error> {

@@ -11,15 +11,19 @@ use std::ffi::CString;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Read, Seek, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, symlink};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, OpenOptionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
 
-use super::{READ_BYTES, bytes_of, closed, read, read_within, unreadable, without_ansi};
+use super::{READ_BYTES, bytes_of, in_blocks, read, read_through, read_within, without_ansi};
 use crate::classes::compiled;
+use crate::fixtures::close;
 use crate::json::{self, Integer, Object, Value};
 use crate::paths::tests::Scratch;
-use crate::selector::{Error, TOOL_FAILURE};
+use crate::selector::Error;
 use crate::text::Text;
 
 static RECORDED: LazyLock<Value> = LazyLock::new(|| {
@@ -221,17 +225,40 @@ fn script_words(row: &Value) -> &str {
 }
 
 fn refusal_at(path: &Path, words: &str) -> Value {
-    written(&Err(unreadable(path, words)))
+    let mut reason = Text::from("unreadable input ");
+    reason.push_text(&Text::from_os(path.as_os_str()));
+    reason.push_str(": ");
+    reason.push_str(words);
+    let mut refused = Object::new();
+    refused.insert("code", Value::Integer(Integer::from(2u64)));
+    refused.insert("reason", Value::String(reason));
+    let mut out = Object::new();
+    out.insert("refused", Value::Object(refused));
+    Value::Object(out)
 }
 
 fn expected(row: &Value, path: &Path) -> Value {
     let script = at(row, "script");
     match member(script, "refused") {
         Some(refused) => {
-            assert_eq!(number(at(refused, "code")), TOOL_FAILURE);
+            assert_eq!(number(at(refused, "code")), 2);
             refusal_at(path, script_words(row))
         }
         None => script.clone(),
+    }
+}
+
+/// The recorder ran on Linux, so the error numbers of the rows are Linux's; `native` maps each of them to
+/// the host's number.
+fn native(linux: i32) -> i32 {
+    match linux {
+        2 => libc::ENOENT,
+        5 => libc::EIO,
+        9 => libc::EBADF,
+        20 => libc::ENOTDIR,
+        21 => libc::EISDIR,
+        40 => libc::ELOOP,
+        other => panic!("no row names the Linux error {other}"),
     }
 }
 
@@ -242,7 +269,7 @@ fn errno(words: &str) -> i32 {
         .and_then(|rest| rest.split_once(']'))
         .unwrap_or_else(|| panic!("an operating-system error in {words:?}"))
         .0;
-    code.parse().expect("a code of digits")
+    native(code.parse().expect("a code of digits"))
 }
 
 fn result_of(row: &Value, path: &Path) -> Result<Text, Error> {
@@ -295,28 +322,83 @@ fn holds_stated(row: &Value, path: &Path, found: &Result<Text, Error>) {
 fn step_error(fails: &Value, step: &str) -> Option<i32> {
     match at(fails, step) {
         Value::Null => None,
-        code => Some(number(code)),
+        code => Some(native(number(code))),
     }
 }
 
-/// `holds_closed` builds the read and close errors from `fails`, calls `bytes_of` on the row's file where
-/// `fails.read` is null, and expects from `closed` the error of the step whose code the script reports.
+/// After a successful read of the file, `Failing` leaves the bytes in the buffer and returns the error of
+/// `code` in place of the count where `code` is `Some`.
+struct Failing<'a> {
+    file: &'a File,
+    code: Option<i32>,
+}
+
+impl Read for Failing<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let mut file = self.file;
+        let got = file.read(buffer)?;
+        self.code
+            .map_or(Ok(got), |code| Err(io::Error::from_raw_os_error(code)))
+    }
+}
+
+/// `holds_closed` reads the row's file through `read_through` with a reader and a close that fail as
+/// `fails` names, the descriptor closed in either case, and expects the error of the step whose code the
+/// script reports.
 fn holds_closed(row: &Value, path: &Path) {
     let fails = at(row, "fails");
     let (read_error, close_error) = (step_error(fails, "read"), step_error(fails, "close"));
-    let file = File::open(path).expect("the row's file opens");
     let bound = member(row, "bound").map_or(READ_BYTES, |bound| {
         u64::try_from(number(bound)).expect("a bound")
     });
-    let outcome = match read_error {
-        Some(code) => Err(unreadable(path, io::Error::from_raw_os_error(code))),
-        None => bytes_of(path, &file, bound),
-    };
-    let close = close_error.map_or(Ok(()), |code| Err(io::Error::from_raw_os_error(code)));
-    let found = closed(path, outcome, close).map(|_| Text::new());
+    let found = read_through(
+        path,
+        bound,
+        |file| {
+            Box::new(Failing {
+                file,
+                code: read_error,
+            })
+        },
+        |file| {
+            close(file)?;
+            close_error.map_or(Ok(()), |code| Err(io::Error::from_raw_os_error(code)))
+        },
+    );
     let reported = errno(script_words(row));
     assert_eq!(Some(reported), close_error.or(read_error), "{row:?}");
     assert_eq!(written(&found), refusal_at(path, &os_words(reported)));
+}
+
+/// `DEADLINE` bounds the wait for a row's read; the opens of a FIFO's two ends that follow a missed
+/// deadline can extend the case beyond it.
+const DEADLINE: Duration = Duration::from_secs(10);
+
+/// `deadline_read` runs `read_row` on a thread of its own and fails the case where no result arrives within
+/// `DEADLINE`. If the wait yields no result and `path` names a FIFO, `deadline_read` opens the read end and
+/// then the write end, both without blocking, so that an open blocked for a writer returns and the thread
+/// is joined.
+fn deadline_read(
+    path: &Path,
+    read_row: impl FnOnce() -> Result<Text, Error> + Send + 'static,
+) -> Result<Text, Error> {
+    let (sender, receiver) = mpsc::channel();
+    let reader = thread::spawn(move || {
+        let _ = sender.send(read_row());
+    });
+    if let Ok(found) = receiver.recv_timeout(DEADLINE) {
+        reader.join().expect("the reading thread ends");
+        return found;
+    }
+    if fs::symlink_metadata(path).is_ok_and(|status| status.file_type().is_fifo()) {
+        let rescue = (open_fifo(path, false), open_fifo(path, true));
+        let _ = reader.join();
+        drop(rescue);
+    }
+    panic!(
+        "the read of {} gave no result within {DEADLINE:?}",
+        path.display()
+    );
 }
 
 /// `holds` checks each row of the rule `name` in a scratch directory of its own, and counts the rows that
@@ -331,7 +413,10 @@ fn holds(name: &str) -> usize {
             holds_closed(row, &path);
             continue;
         }
-        let found = result_of(row, &path);
+        let found = deadline_read(&path, {
+            let path = path.clone();
+            move || result_of(row, &path)
+        });
         if member(row, "stated").is_some() {
             holds_stated(row, &path, &found);
         } else {
@@ -382,6 +467,7 @@ fn each_ansi_sequence_is_removed_in_one_pass() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
 fn a_file_that_grows_while_it_is_read_is_refused() {
     assert_eq!(holds("growth"), 1);
 }
@@ -428,7 +514,7 @@ fn a_file_at_the_bound_reads_and_one_past_it_is_refused_before_a_byte_is_read() 
     );
     let mut file = File::open(&past).expect("the file opens");
     assert_eq!(
-        written(&bytes_of(&past, &file, READ_BYTES).map(|_| Text::new())),
+        written(&bytes_of(&past, &file, READ_BYTES, |file| Box::new(file)).map(|_| Text::new())),
         refusal_at(&past, "over 268435456 bytes")
     );
     assert_eq!(file.stream_position().expect("the offset reads"), 0);
@@ -442,7 +528,7 @@ fn the_offset_shows_whether_bytes_of_read_the_file() {
     fs::write(&path, b"abcde").expect("the file is made");
     for (bound, offset) in [(4, 0), (5, 5)] {
         let mut file = File::open(&path).expect("the file opens");
-        let found = bytes_of(&path, &file, bound);
+        let found = bytes_of(&path, &file, bound, |file| Box::new(file));
         assert_eq!(found.is_ok(), bound == 5, "{found:?}");
         assert_eq!(file.stream_position().expect("the offset reads"), offset);
     }
@@ -487,6 +573,7 @@ fn a_fifo_is_refused_with_its_bytes_left_unread() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
 fn a_file_that_ends_short_of_its_size_reads_as_it_ends() {
     let path = Path::new("/sys/devices/system/cpu/online");
     let held = fs::read_to_string(path).expect("the file reads");
@@ -527,5 +614,53 @@ fn without_ansi_removes_what_the_pattern_matches() {
                 "{text:?}"
             );
         }
+    }
+}
+
+/// `Recording` serves `data` in reads of at most `most` bytes each, after one interrupted read where
+/// `interrupt` holds, and keeps the length of each request.
+struct Recording {
+    data: Vec<u8>,
+    at: usize,
+    most: usize,
+    interrupt: bool,
+    asked: Vec<usize>,
+}
+
+impl Read for Recording {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.asked.push(buffer.len());
+        if std::mem::take(&mut self.interrupt) {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        let got = buffer.len().min(self.most).min(self.data.len() - self.at);
+        buffer[..got].copy_from_slice(&self.data[self.at..self.at + got]);
+        self.at += got;
+        Ok(got)
+    }
+}
+
+#[test]
+fn in_blocks_asks_for_whole_blocks_and_keeps_at_most_the_bytes_wanted() {
+    for (wanted, block, length, most, interrupt, asked, kept) in [
+        (1, 1024, 50, usize::MAX, false, &[1024][..], 1),
+        (2500, 1024, 3000, usize::MAX, false, &[2048, 1024], 2500),
+        (300, 1024, 1000, 100, false, &[1024, 924, 824], 300),
+        (2500, 1024, 10, usize::MAX, false, &[2048, 2048], 10),
+        (1, 1024, 0, usize::MAX, true, &[1024, 1024], 0),
+        (1025, 1024, 5000, usize::MAX, false, &[1024, 1024], 1025),
+    ] {
+        let data: Vec<u8> = (0..length).map(|at| (at % 251) as u8).collect();
+        let mut reader = Recording {
+            data: data.clone(),
+            at: 0,
+            most,
+            interrupt,
+            asked: Vec::new(),
+        };
+        let mut bytes = Vec::with_capacity(wanted);
+        in_blocks(&mut reader, wanted, block, &mut bytes).expect("the reads succeed");
+        assert_eq!(reader.asked, asked, "{wanted} wanted from {length}");
+        assert_eq!(bytes, data[..kept], "{wanted} wanted from {length}");
     }
 }
