@@ -396,6 +396,40 @@ def violation(line=None, file=None, case="wrap_falsifier"):
     ])
 
 
+LSE_CONFIG = '{"target":{"cfg(target_arch = \\"aarch64\\")":{"rustdocflags":["-C","target-feature=+lse"],"rustflags":["-C","target-feature=+lse"]}}}\n'
+
+
+def lse_target_variants(config=LSE_CONFIG):
+    """Each altered form of the admitted `target` table of `config`, a captured `cargo config get` output, and the
+    admitted table beside or under another shaping table, with the entry the judge refuses for it."""
+    key = 'cfg(target_arch = "aarch64")'
+    admitted = json.loads(config)["target"]
+
+    def altered(change):
+        target = copy.deepcopy(admitted)
+        change(target)
+        return {"target": target}, "target"
+    return [
+        ("a second target key", *altered(lambda t: t.update({"x86_64-unknown-linux-gnu": {"rustflags": ["-C", "target-feature=+lse"]}}))),
+        ("a linker", *altered(lambda t: t[key].update({"linker": "/usr/bin/ld"}))),
+        ("a changed flag", *altered(lambda t: t[key].update({"rustflags": ["-C", "target-feature=+lse,+rcpc"]}))),
+        ("a changed rustdoc flag", *altered(lambda t: t[key].update({"rustdocflags": ["-C", "target-feature=+lse,+rcpc"]}))),
+        ("an added flag", *altered(lambda t: t[key]["rustdocflags"].extend(["-C", "opt-level=3"]))),
+        ("an added rustc flag", *altered(lambda t: t[key]["rustflags"].extend(["-C", "opt-level=3"]))),
+        ("target-cpu", *altered(lambda t: t[key].update({"rustflags": ["-C", "target-cpu=neoverse-v2"]}))),
+        ("rustflags missing", *altered(lambda t: t[key].pop("rustflags"))),
+        ("rustdocflags missing", *altered(lambda t: t[key].pop("rustdocflags"))),
+        ("the admitted value under another key", {"target": {"cfg(all())": admitted[key]}}, "target"),
+        ("the admitted value under two keys", {"target": {**admitted, "cfg(all())": admitted[key]}}, "target"),
+        ("a reversed flag list", *altered(lambda t: t[key]["rustflags"].reverse())),
+        ("beside a profile", {"target": admitted, "profile": {"dev": {"opt-level": 3}}}, "profile"),
+        ("beside a debug-assertions profile", {"target": admitted, "profile": {"dev": {"debug-assertions": False}}}, "profile"),
+        ("beside a build flag", {"target": admitted, "build": {"rustflags": ["--cfg", "loom"]}}, "build.rustflags"),
+        ("beside an env entry", {"target": admitted, "env": {"RUSTFLAGS": "--cfg loom"}}, "env.RUSTFLAGS"),
+        ("the admitted value under unstable", {"unstable": admitted}, "unstable"),
+    ]
+
+
 class JudgeGenmc(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="kestrike-genmc-")
@@ -673,6 +707,22 @@ class JudgeGenmc(unittest.TestCase):
         self.assertEqual(JUDGE.transcription_drift(narrowed, read_repo),
                          [f"{name}: {REGISTER} is not among the transcribed files"
                           for name in ("claim-load", "claim-raise", "entry-cutoff-load")])
+
+    def test_drift_refuses_as_its_own_class_before_any_case_is_adjudicated(self):
+        self.assertEqual(self.admit().returncode, 0)
+        self.write_runs()
+        path, replacements = MUTANTS["reserve-return-clear"][1][1:]
+        changed = mutated(path, replacements)
+        original = JUDGE.read_source
+        with unittest.mock.patch.dict(os.environ, self.env):
+            with unittest.mock.patch.object(JUDGE, "read_source", lambda other: changed if other == path else original(other)):
+                report, receipt = JUDGE.derive(self.evidence, "0" * 40, "pr", toolchain=self.toolchain)
+            healthy, _ = JUDGE.derive(self.evidence, "0" * 40, "pr", toolchain=self.toolchain)
+        self.assertEqual((report["code"], report["verdict"], report["credited"], report["cases"]),
+                         (2, "correspondence drift", False, {}), report)
+        self.assertTrue(report["reason"].startswith("correspondence drift: reserve-return-clear: "), report["reason"])
+        self.assertEqual((receipt["completion"], receipt["executed"]), ("correspondence drift", []))
+        self.assertEqual((healthy["code"], healthy["verdict"]), (0, "credited"), healthy)
 
     def test_another_command_environment_or_case_set_is_refused(self):
         self.assertEqual(self.admit().returncode, 0)
