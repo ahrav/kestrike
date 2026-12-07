@@ -433,7 +433,8 @@ fn the_checkout_s_exceptions_file_is_one_the_tool_reads_and_names_entries_of_the
         .expect("git starts");
     let staged = String::from_utf8(staged.stdout).expect("git writes UTF-8");
     assert!(
-        staged.starts_with("100644 ") && staged.ends_with(&format!(" 0\t{EXCEPTIONS}\n")),
+        (staged.starts_with("100644 ") || staged.starts_with("100755 "))
+            && staged.ends_with(&format!(" 0\t{EXCEPTIONS}\n")),
         "the index holds the exceptions file as one regular file: {staged:?}"
     );
     let held = std::fs::read(file).expect("the exceptions file is read");
@@ -559,14 +560,22 @@ fn an_exceptions_file_that_is_a_link_fails_at_its_commit_and_is_refused_as_a_bas
     repo.git(&["rm", "-q", "--cached", "--", EXCEPTIONS]);
     let tree = repo.commit(&[
         ("verification/python-exceptions.json/inner", "[]\n"),
+        ("verification/python-exceptions.json/a.py", ""),
         ("verification/python-exceptions.jsonx", "[]\n"),
     ]);
+    let no_file = "the commit leaves the exceptions file as no regular file";
     assert_eq!(
         faults(&repo, &base, &tree)[4..],
-        [format!(
-            "{tree} {EXCEPTIONS}/inner: the commit leaves the exceptions file as no regular file"
-        )],
-        "a directory at the path fails for the file it holds, and a longer name beside it passes"
+        [
+            format!(
+                "{tree} {EXCEPTIONS}/a.py: +0 -0 lines: the commit adds the file{}",
+                unnamed(&format!("{EXCEPTIONS}/a.py"))
+            ),
+            format!("{tree} {EXCEPTIONS}/a.py: {no_file}"),
+            format!("{tree} {EXCEPTIONS}/inner: {no_file}"),
+        ],
+        "a directory at the path fails for each file it holds, a Python file among them, and a \
+         longer name beside it passes"
     );
     let last = repo.commit(&[("notes.txt", "y\n")]);
     assert_eq!(

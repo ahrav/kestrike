@@ -380,6 +380,13 @@ fn judged(
         .filter(set)
         .partition(|(path, _)| path.ends_with(b".py"));
     let mut found = Vec::new();
+    for (path, entry) in changed.iter().filter(set) {
+        let below = path.strip_prefix(EXCEPTIONS.as_bytes());
+        if below.is_some_and(|rest| rest.first().map_or(!entry.regular, |byte| *byte == b'/')) {
+            let fault = "the commit leaves the exceptions file as no regular file";
+            found.push((path.clone(), format!("{}: {fault}", shown(path))));
+        }
+    }
     let counted = match python.is_empty() {
         true => HashMap::new(),
         false => counts(environ, parent, commit)?,
@@ -409,11 +416,6 @@ fn judged(
         .filter(|(_, entry)| entry.old != entry.new || entry.was != entry.regular)
         .filter(|(path, _)| !rowed(path).is_some_and(|python| named.contains(python)));
     for (path, entry) in rest {
-        let below = path.strip_prefix(EXCEPTIONS.as_bytes());
-        if below.is_some_and(|rest| rest.first().map_or(!entry.regular, |byte| *byte == b'/')) {
-            let fault = "the commit leaves the exceptions file as no regular file";
-            found.push((path.clone(), format!("{}: {fault}", shown(path))));
-        }
         let added = entry.status == b'A';
         let mut ids = Vec::new();
         ids.extend(entry.regular.then(|| entry.new.clone()));
