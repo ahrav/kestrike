@@ -310,7 +310,17 @@ fn supervised(
             return Ended::Stopped(reason.to_owned());
         }
         Ok(Leader::Exited) => {
-            capture.watch();
+            // Unless `capture.watch()` reports a cut, `interrupt` records a signal, or `cutoff` has
+            // passed, the loop watches again after a byte gain to drain output buffered beyond one
+            // watch's reads.
+            let mut held = None;
+            while held != Some(capture.held()) {
+                held = Some(capture.held());
+                let cut = capture.watch();
+                if cut || interrupt.recorded().is_some() || Instant::now() >= cutoff {
+                    break;
+                }
+            }
             Ok(true)
         }
         Ok(Leader::Running) => Ok(false),
@@ -446,6 +456,10 @@ impl<'a> Capture<'a> {
             Err(error) => self.cut = Some(Cut::Fault(error)),
         }
         true
+    }
+
+    fn held(&self) -> usize {
+        self.read[0].len() + self.read[1].len()
     }
 
     fn bound(&self, at: usize) -> usize {
