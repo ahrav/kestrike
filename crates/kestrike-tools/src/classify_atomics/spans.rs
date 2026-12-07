@@ -7,12 +7,17 @@ use regex::Regex;
 use crate::classes::{SPACE, WORD, compiled};
 use crate::production_text::closing;
 
+pub(super) static VIS: LazyLock<String> =
+    LazyLock::new(|| format!(r"[ \t]*(?:pub(?:\([^)]*\))?{SPACE}+)?"));
+
 static HEADER: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(
-        r#"(?m)^[ \t]*(?:pub(?:\([^)]*\))?{SPACE}+)?(?:const{SPACE}+)?(?:unsafe{SPACE}+)?(?:extern{SPACE}+"C"{SPACE}+)?fn{SPACE}+({WORD}+)"#
+        r#"(?m)^{}(?:const{SPACE}+)?(?:unsafe{SPACE}+)?(?:extern{SPACE}+"C"{SPACE}+)?fn{SPACE}+({WORD}+)"#,
+        *VIS
     ))
 });
 
+/// Half-open range of source bytes, with `body` at the opening brace and `end` just past its mate.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Span {
     pub start: usize,
@@ -21,15 +26,20 @@ pub struct Span {
     pub name: String,
 }
 
+pub(super) fn body_start(text: &str, after: usize) -> Option<usize> {
+    let open = after + text[after..].find(['{', ';'])?;
+    (text.as_bytes()[open] == b'{').then_some(open)
+}
+
+/// Matching an `extern` header requires the literal ABI string `"C"` in `text`.
 pub fn enclosing_fns(text: &str) -> Vec<Span> {
+    #[cfg(test)]
+    super::store_tests::PARSES.set(super::store_tests::PARSES.get() + 1);
     HEADER
         .captures_iter(text)
         .filter_map(|cap| {
-            let header = cap.get(0)?;
-            let body = header.end() + text[header.end()..].find(['{', ';'])?;
-            if text.as_bytes()[body] == b';' {
-                return None;
-            }
+            let header = cap.get_match();
+            let body = body_start(text, header.end())?;
             Some(Span {
                 start: header.start(),
                 body,

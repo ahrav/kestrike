@@ -9,8 +9,22 @@ use std::sync::LazyLock;
 use crate::json::{self, Value};
 use crate::text::Text;
 
-pub(super) static RECORD: LazyLock<Value> =
-    LazyLock::new(|| json::parse_unique(include_str!("recorded.json")).unwrap());
+pub(super) static RECORD: LazyLock<Value> = LazyLock::new(|| {
+    let record = json::parse_unique(include_str!("recorded.json")).unwrap();
+    let meta = member(&record, "recorded");
+    for (key, path) in [
+        ("blob", "scripts/classify-atomics.py"),
+        ("helper_blob", "scripts/judge-rc11.py"),
+    ] {
+        let bytes = std::fs::read(top().join(path)).unwrap();
+        assert_eq!(
+            crate::red_green::tree::blob_id::<sha1::Sha1>(&bytes),
+            string(member(meta, key)),
+            "{path}"
+        );
+    }
+    record
+});
 pub(super) fn member<'a>(row: &'a Value, key: &str) -> &'a Value {
     let Value::Object(row) = row else {
         panic!("expected a record: {row:?}")
@@ -36,52 +50,91 @@ pub(super) fn top() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-pub(crate) fn write_tree(top: &Path, files: &Value) {
-    for entry in list(files) {
-        let [name, kind, data] = list(entry) else {
-            panic!("expected a file triple")
-        };
-        let Value::String(name) = name else {
-            panic!("expected a filename")
-        };
-        let os = name.to_os().unwrap();
-        let name = Path::new(&os);
-        assert!(
-            name.components()
-                .all(|p| matches!(p, std::path::Component::Normal(_)))
-        );
-        let dest = top.join(name);
-        DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(dest.parent().unwrap())
-            .unwrap();
-        let data = string(data);
-        match string(kind) {
-            "dir" => DirBuilder::new().mode(0o700).create(dest).unwrap(),
-            "link" => symlink(data, dest).unwrap(),
-            kind => {
-                let mut file = File::create_new(dest).unwrap();
-                match kind {
-                    "closed" | "text" => file.write_all(data.as_bytes()).unwrap(),
-                    "hex" => {
-                        let (pairs, remainder) = data.as_bytes().as_chunks::<2>();
-                        assert!(remainder.is_empty());
-                        for pair in pairs {
-                            file.write_all(&[u8::from_str_radix(
-                                std::str::from_utf8(pair).unwrap(),
-                                16,
-                            )
-                            .unwrap()])
-                                .unwrap();
-                        }
-                    }
-                    _ => panic!("unknown file kind {kind}"),
+pub(super) fn long_name() -> String {
+    "A".repeat(1 << 20)
+}
+
+enum Entry<'a> {
+    Directory,
+    ClosedDirectory,
+    Link(&'a str),
+    File(Vec<u8>, bool),
+}
+
+pub(crate) fn write_tree(top: &Path, files: &Value) -> bool {
+    let mut denied_readable = false;
+    let entries: Vec<_> = list(files)
+        .iter()
+        .map(|entry| {
+            let [name, kind, data] = list(entry) else {
+                panic!("expected a file triple")
+            };
+            let Value::String(name) = name else {
+                panic!("expected a filename")
+            };
+            let os = name.to_os().unwrap();
+            let name = Path::new(&os);
+            assert!(
+                name.components()
+                    .all(|p| matches!(p, std::path::Component::Normal(_)))
+            );
+            let data = string(data);
+            let entry = match string(kind) {
+                "dir" => Entry::Directory,
+                "closed-dir" => Entry::ClosedDirectory,
+                "link" => Entry::Link(data),
+                "text" => Entry::File(data.as_bytes().to_vec(), false),
+                "closed" => Entry::File(data.as_bytes().to_vec(), true),
+                "long-struct" => {
+                    Entry::File(data.replace("<NAME>", &long_name()).into_bytes(), false)
                 }
-                if kind == "closed" {
+                "hex" => {
+                    let (pairs, remainder) = data.as_bytes().as_chunks::<2>();
+                    assert!(remainder.is_empty());
+                    Entry::File(
+                        pairs
+                            .iter()
+                            .map(|pair| {
+                                u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap()
+                            })
+                            .collect(),
+                        false,
+                    )
+                }
+                kind => panic!("unknown file kind {kind}"),
+            };
+            (name.to_path_buf(), entry)
+        })
+        .collect();
+    for (name, entry) in entries {
+        let mut parent = top.to_path_buf();
+        for part in name.parent().unwrap().components() {
+            parent.push(part);
+            if let Err(e) = DirBuilder::new().mode(0o700).create(&parent) {
+                assert!(
+                    e.kind() == std::io::ErrorKind::AlreadyExists
+                        && parent.symlink_metadata().unwrap().is_dir(),
+                    "{}: {e}",
+                    parent.display()
+                );
+            }
+        }
+        let dest = top.join(&name);
+        match entry {
+            Entry::Directory => DirBuilder::new().mode(0o700).create(dest).unwrap(),
+            Entry::ClosedDirectory => DirBuilder::new().mode(0o000).create(dest).unwrap(),
+            Entry::Link(data) => symlink(data, dest).unwrap(),
+            Entry::File(data, closed) => {
+                let mut file = File::create_new(&dest).unwrap();
+                file.write_all(&data).unwrap();
+                if closed {
                     file.set_permissions(Permissions::from_mode(0o000)).unwrap();
+                    if name == Path::new("denied") {
+                        denied_readable = File::open(dest).is_ok();
+                    }
                 }
             }
         }
     }
+    denied_readable
 }

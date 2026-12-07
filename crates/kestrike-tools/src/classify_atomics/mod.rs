@@ -1,4 +1,5 @@
-//! Source readings for a census of atomic declarations. The caller supplies a trusted checkout.
+//! The caller trusts both its source tree and the census that names files. Absolute names, links and
+//! parent components can select sources outside the checkout.
 
 mod files;
 mod pattern;
@@ -14,5 +15,5 @@ mod store_tests;
 pub(crate) mod test_support;
 
 pub use spans::{Span, enclosing_fns, innermost};
-pub use store::{End, Source, Store, flat};
+pub use store::{End, Source, Store, View, flat};
 pub use words::Fields;

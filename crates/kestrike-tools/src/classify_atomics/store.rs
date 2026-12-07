@@ -3,9 +3,11 @@
 use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::ffi::OsStr;
-use std::fs;
+use std::fs::File;
+use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::json::Value;
 use crate::paths::pure_bytes;
@@ -15,21 +17,33 @@ use crate::text::{Text, newlines, words};
 
 use super::spans::{Span, enclosing_fns};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A terminal census error. Any refusals delivered before the error remain in the sink.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum End {
+    /// An array or object cannot enter the set of requested paths.
     UnhashablePath,
+    /// A surrogate in a source name has no filesystem byte representation.
     PathEncoding,
     PathNul,
+    /// The source file contains invalid UTF-8.
     SourceEncoding,
+    /// Span lookup requires a readable source, including for an empty span list.
     MissingSpanSource,
+    /// The requested list of paths contains a non-text glob entry.
     GlobEntry,
     AbsoluteGlob,
     GlobPattern,
-    GlobIo,
+    GlobIo {
+        path: PathBuf,
+        kind: io::ErrorKind,
+        errno: Option<i32>,
+    },
+    /// The diagnostic contains the whole glob entry and the component limit.
+    GlobDepth(Text),
     WordEntry,
-    PatternSize,
 }
 
+/// Newline-normalized UTF-8 source and its byte-aligned production and scanned views.
 pub struct Source {
     pub original: String,
     pub analysis: Analysis,
@@ -43,11 +57,20 @@ impl Source {
     }
 }
 
+/// One census over caller-trusted paths, including absolute paths, links and paths outside the top.
+/// A source read continues to EOF.
 pub struct Store {
     pub(super) top: PathBuf,
     files: HashMap<Text, Result<Option<Source>, End>>,
-    other: Vec<Value>,
-    pub(super) globs: HashMap<Vec<Text>, Vec<Text>>,
+    other: HashMap<String, Vec<Value>>,
+    pub(super) globs: HashMap<Vec<Text>, Arc<[Text]>>,
+}
+
+/// Production text includes comments and literals; scanned text blanks their bytes.
+#[derive(Clone, Copy)]
+pub enum View {
+    Production,
+    Scanned,
 }
 
 pub fn flat(text: &str) -> String {
@@ -60,9 +83,23 @@ fn read(top: &Path, name: &Text) -> Result<Option<Source>, End> {
         return Err(End::PathNul);
     }
     let path = pure_bytes(os.as_bytes());
-    let Ok(bytes) = fs::read(top.join(OsStr::from_bytes(&path))) else {
+    #[cfg(test)]
+    super::store_tests::OPENS.set(super::store_tests::OPENS.get() + 1);
+    let Ok(file) = File::open(top.join(OsStr::from_bytes(&path))) else {
         return Ok(None);
     };
+    read_source(file, crate::fixtures::close)
+}
+
+pub(super) fn read_source(
+    mut file: File,
+    close: impl FnOnce(File) -> io::Result<()>,
+) -> Result<Option<Source>, End> {
+    let mut bytes = Vec::new();
+    let read = file.read_to_end(&mut bytes);
+    if close(file).is_err() || read.is_err() {
+        return Ok(None);
+    }
     let original = newlines(String::from_utf8(bytes).map_err(|_| End::SourceEncoding)?);
     Ok(Some(Source {
         analysis: analyzed(&original),
@@ -76,32 +113,46 @@ impl Store {
         Self {
             top: top.into(),
             files: HashMap::new(),
-            other: Vec::new(),
+            other: HashMap::new(),
             globs: HashMap::new(),
         }
     }
 
+    /// Set members have no defined order. Text paths retain their original spellings.
     pub fn seen(&self) -> impl Iterator<Item = Value> + '_ {
         self.files
             .keys()
             .cloned()
             .map(Value::String)
-            .chain(self.other.iter().cloned())
+            .chain(self.other.values().flatten().cloned())
     }
 
+    /// The first reading of a spelling, including an unreadable file, lasts for this census.
     pub fn load(&mut self, path: &Value) -> Result<Option<&Source>, End> {
         match path {
-            Value::String(name) => self
-                .files
-                .entry(name.clone())
-                .or_insert_with(|| read(&self.top, name))
-                .as_ref()
-                .map(Option::as_ref)
-                .map_err(|e| *e),
+            Value::String(name) => {
+                if !self.files.contains_key(name) {
+                    self.files.insert(name.clone(), read(&self.top, name));
+                }
+                self.files[name]
+                    .as_ref()
+                    .map(Option::as_ref)
+                    .map_err(Clone::clone)
+            }
             Value::Object(_) | Value::Array(_) => Err(End::UnhashablePath),
             _ => {
-                if !self.other.iter().any(|v| python::same(v, path)) {
-                    self.other.push(path.clone());
+                let key = match path {
+                    Value::Bool(_) => python::int(path)
+                        .expect("a boolean is integral")
+                        .to_string(),
+                    Value::Float(f) if f.fract() == 0.0 => python::int(path)
+                        .expect("a whole float is integral")
+                        .to_string(),
+                    _ => python::repr(path),
+                };
+                let values = self.other.entry(key).or_default();
+                if !values.iter().any(|v| python::same(v, path)) {
+                    values.push(path.clone());
                 }
                 Ok(None)
             }
@@ -121,11 +172,11 @@ impl Store {
         let source = self.load(path)?.ok_or(End::MissingSpanSource)?;
         Ok(source.spans())
     }
-    pub fn holds(&mut self, path: &Value, needle: &Value, scanned: bool) -> Result<bool, End> {
-        let source = if scanned {
-            self.code(path)?
-        } else {
-            self.text(path)?
+    /// Tests a nonblank needle after folding whitespace in both texts. Scanned text masks literals and comments.
+    pub fn holds(&mut self, path: &Value, needle: &Value, view: View) -> Result<bool, End> {
+        let source = match view {
+            View::Production => self.text(path)?,
+            View::Scanned => self.code(path)?,
         };
         let Value::String(s) = needle else {
             return Ok(false);

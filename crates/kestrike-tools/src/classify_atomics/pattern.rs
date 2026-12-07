@@ -2,7 +2,15 @@
 
 use crate::text::Text;
 
-#[derive(Debug)]
+use super::End;
+
+const STAR: u32 = b'*' as u32;
+const ANY: u32 = b'?' as u32;
+const OPEN: u32 = b'[' as u32;
+const CLOSE: u32 = b']' as u32;
+const NOT: u32 = b'!' as u32;
+const RANGE: u32 = b'-' as u32;
+
 enum Part {
     Star,
     Any,
@@ -12,43 +20,52 @@ enum Part {
 
 pub(super) struct Pattern(Vec<Part>);
 
+fn class(rest: &[u32]) -> Result<Option<(Part, &[u32])>, End> {
+    let negated = rest.first() == Some(&NOT);
+    let begin = usize::from(negated);
+    let search = begin + usize::from(rest.get(begin) == Some(&CLOSE));
+    let Some(end) = rest[search..].iter().position(|&c| c == CLOSE) else {
+        return Ok(None);
+    };
+    let end = search + end;
+    let mut contents = &rest[begin..end];
+    let mut ranges = Vec::new();
+    while let Some((&lo, tail)) = contents.split_first() {
+        if let [RANGE, hi, tail @ ..] = tail {
+            if lo > *hi {
+                return Err(End::GlobPattern);
+            }
+            ranges.push((lo, *hi));
+            contents = tail;
+        } else {
+            ranges.push((lo, lo));
+            contents = tail;
+        }
+    }
+    Ok(Some((Part::Set(negated, ranges), &rest[end + 1..])))
+}
+
 impl Pattern {
-    pub(super) fn new(pattern: &Text) -> Self {
+    pub(super) fn new(pattern: &Text) -> Result<Self, End> {
         let codes: Vec<_> = pattern.code_points().collect();
         let mut rest = codes.as_slice();
         let mut parts = Vec::new();
         while let Some((&first, tail)) = rest.split_first() {
             rest = tail;
             parts.push(match first {
-                42 => Part::Star,
-                63 => Part::Any,
-                91 => {
-                    let negated = rest.first() == Some(&33);
-                    let begin = usize::from(negated);
-                    let search = begin + usize::from(rest.get(begin) == Some(&93));
-                    if let Some(end) = rest[search..].iter().position(|&c| c == 93) {
-                        let end = search + end;
-                        let mut class = &rest[begin..end];
-                        let mut ranges = Vec::new();
-                        while let Some((&c, tail)) = class.split_first() {
-                            if let [45, upper, tail @ ..] = tail {
-                                ranges.push((c, *upper));
-                                class = tail;
-                            } else {
-                                ranges.push((c, c));
-                                class = tail;
-                            }
-                        }
-                        rest = &rest[end + 1..];
-                        Part::Set(negated, ranges)
-                    } else {
-                        Part::Char(first)
+                STAR => Part::Star,
+                ANY => Part::Any,
+                OPEN => match class(rest)? {
+                    Some((part, tail)) => {
+                        rest = tail;
+                        part
                     }
-                }
+                    None => Part::Char(first),
+                },
                 _ => Part::Char(first),
             });
         }
-        Self(parts)
+        Ok(Self(parts))
     }
 
     pub(super) fn matches(&self, name: &Text) -> bool {

@@ -1,21 +1,27 @@
 //! Atomic fields retain declaration order. Repeated declarations merge visible paths; a static of the same name replaces the path list.
 
 use regex::Regex;
-use std::sync::LazyLock;
+use std::{collections::HashMap, sync::LazyLock};
 
-use super::{End, Store};
+use super::{
+    End, Store,
+    spans::{VIS, body_start},
+};
 use crate::classes::{SPACE, WORD, compiled, is_word};
 use crate::json::Value;
 use crate::production_text::closing;
 use crate::python::{repr, truthy};
-use crate::text::{Text, text};
+use crate::text::{Text, is_space, text};
 
-static VIS: LazyLock<String> = LazyLock::new(|| format!(r"[ \t]*(?:pub(?:\([^)]*\))?{SPACE}+)?"));
+static STRUCT: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"(?m)^({})struct", *VIS)));
+static STATIC: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"(?m)^({})static", *VIS)));
 static ATOMIC: LazyLock<String> =
-    LazyLock::new(|| format!(r"{SPACE}*:{SPACE}*(?:[\p{{L}}\p{{N}}_:]*::)?Atomic{WORD}+"));
+    LazyLock::new(|| format!(r"{SPACE}*:{SPACE}*(?:[{WORD}:]*::)?Atomic{WORD}+"));
+static STATIC_TYPE: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"^{}", *ATOMIC)));
 static FIELD: LazyLock<Regex> =
     LazyLock::new(|| compiled(&format!(r"(?m)^({})({WORD}+){}", *VIS, *ATOMIC)));
 
+// A refusal escapes code points outside the assigned set of Unicode 13.0.
 static UNASSIGNED: LazyLock<Regex> = LazyLock::new(|| compiled(r"[\P{age:13.0}\p{Cn}]"));
 
 fn entry_repr(word: &Value) -> String {
@@ -33,56 +39,67 @@ fn entry_repr(word: &Value) -> String {
 
 pub type Fields = Vec<(Text, Vec<Text>)>;
 
-fn declarations(
-    source: &str,
-    name: &Text,
-    is_static: bool,
-) -> Result<Option<Vec<(Text, String)>>, End> {
-    let Some(literal) = name.to_str().filter(|s| source.contains(s)) else {
-        return Ok(None);
-    };
-    let quoted = regex::escape(literal);
-    let item = if is_static { "static" } else { "struct" };
-    let tail = if is_static { ATOMIC.as_str() } else { "" };
-    let re = Regex::new(&format!(r"(?m)^({}){item}{SPACE}+{quoted}{tail}", *VIS))
-        .map_err(|_| End::PatternSize)?;
-    for cap in re.captures_iter(source) {
-        if is_static {
-            return Ok(Some(vec![(name.clone(), cap[1].to_owned())]));
+fn named<'a, T>(
+    source: &'a str,
+    literal: &str,
+    prefix: &Regex,
+    mut tail: impl FnMut(&'a str, usize) -> Option<T>,
+) -> Option<T> {
+    let mut at = 0;
+    while let Some(cap) = prefix.captures_at(source, at) {
+        let hit = cap.get_match();
+        let after = &source[hit.end()..];
+        let space = |c| is_space(u32::from(c));
+        let spaces = &after[..after.len() - after.trim_start_matches(space).len()];
+        for (start, c) in spaces.char_indices().rev() {
+            let start = start + c.len_utf8();
+            if after[start..].starts_with(literal)
+                && let Some(found) = tail(cap.get(1)?.as_str(), hit.end() + start + literal.len())
+            {
+                return Some(found);
+            }
+            if !literal.is_empty() && !literal.starts_with(space) {
+                break;
+            }
         }
-        let after = cap.get(0).expect("the whole match").end();
-        if source[..after].chars().next_back().is_some_and(is_word)
-            == source[after..].chars().next().is_some_and(is_word)
-        {
-            continue;
-        }
-        let Some(i) = source[after..].find(['{', ';']) else {
-            continue;
-        };
-        let open = after + i;
-        if source.as_bytes()[open] == b';' {
-            continue;
-        }
-        let Some(end) = closing(source, open) else {
-            break;
-        };
-        return Ok(Some(
-            FIELD
-                .captures_iter(&source[open + 1..end - 1])
-                .map(|c| (Text::from(&c[2]), c[1].to_owned()))
-                .collect(),
-        ));
+        at = hit.start() + 1;
     }
-    Ok(None)
+    None
+}
+
+fn static_header<'a>(source: &'a str, name: &Text) -> Option<&'a str> {
+    named(source, name.to_str()?, &STATIC, |header, end| {
+        STATIC_TYPE.is_match(&source[end..]).then_some(header)
+    })
+}
+
+fn struct_fields(source: &str, name: &Text) -> Option<Vec<(Text, String)>> {
+    let open = named(source, name.to_str()?, &STRUCT, |_, after| {
+        let word = |c: Option<char>| c.is_some_and(is_word);
+        if word(source[..after].chars().next_back()) == word(source[after..].chars().next()) {
+            return None;
+        }
+        body_start(source, after)
+    })?;
+    let end = closing(source, open)?;
+    Some(
+        FIELD
+            .captures_iter(&source[open + 1..end - 1])
+            .map(|c| (Text::from(&c[2]), c[1].to_owned()))
+            .collect(),
+    )
 }
 
 impl Store {
+    /// Word entries must come from a census with at most 256 levels of nesting, since a refusal
+    /// formats the whole entry recursively. The sink receives each refusal before the next entry.
     pub fn atomics(
         &mut self,
         words: &[Value],
         mut refuse: impl FnMut(&'static str, Text),
     ) -> Result<Fields, End> {
         let mut fields = Fields::new();
+        let mut positions = HashMap::new();
         for word in words {
             let Value::Object(entry) = word else {
                 return Err(End::WordEntry);
@@ -109,13 +126,26 @@ impl Store {
                 );
                 continue;
             };
-            let is_static = entry.get("static").is_some();
-            let Some(declared) = declarations(source, name, is_static)? else {
-                let kind = if is_static { "atomic static" } else { "struct" };
-                refuse(
-                    "missing-source",
-                    text!(path, " declares no ", kind, " ", name),
-                );
+            if entry.get("static").is_some() {
+                if let Some(header) = static_header(source, name) {
+                    let header = header.to_owned();
+                    let paths = self.visible(path, &header)?;
+                    let i = *positions.entry(name.clone()).or_insert(fields.len());
+                    if i == fields.len() {
+                        fields.push((name.clone(), paths));
+                    } else {
+                        fields[i].1 = paths;
+                    }
+                } else {
+                    refuse(
+                        "missing-source",
+                        text!(path, " declares no atomic static ", name),
+                    );
+                }
+                continue;
+            }
+            let Some(declared) = struct_fields(source, name) else {
+                refuse("missing-source", text!(path, " declares no struct ", name));
                 continue;
             };
             if declared.is_empty() {
@@ -126,18 +156,16 @@ impl Store {
             }
             for (field, header) in declared {
                 let reachable = self.visible(path, &header)?;
-                if let Some((_, files)) = fields.iter_mut().find(|(key, _)| *key == field) {
-                    if is_static {
-                        *files = reachable;
-                    } else {
-                        for file in reachable {
-                            if !files.contains(&file) {
-                                files.push(file);
-                            }
+                let i = *positions.entry(field.clone()).or_insert(fields.len());
+                if i == fields.len() {
+                    fields.push((field, reachable));
+                } else {
+                    let files = &mut fields[i].1;
+                    for file in reachable {
+                        if !files.contains(&file) {
+                            files.push(file);
                         }
                     }
-                } else {
-                    fields.push((field, reachable));
                 }
             }
         }
