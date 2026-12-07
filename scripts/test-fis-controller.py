@@ -765,6 +765,25 @@ class SignalsNoted:
         return signal.signal(number, noted)
 
 
+@contextlib.contextmanager
+def runner_keeps_its_signals(module):
+    """The signals of a call into the controller `module` in the test's own process. The module's `signal` becomes
+    a `SignalsNoted`. Behind the call, whichever way it ends, the test runner has its `SIGTERM` and `SIGINT`
+    handlers and its signal mask as ahead of it, as a parent has them behind a process's end, and then each signal
+    the controller took is raised again for the runner."""
+    handlers = {number: signal.getsignal(number) for number in (signal.SIGTERM, signal.SIGINT)}
+    mask = signal.pthread_sigmask(signal.SIG_BLOCK, ())
+    module.signal = noted = SignalsNoted(handlers)
+    try:
+        yield
+    finally:
+        for number, handler in handlers.items():
+            signal.signal(number, handler)
+        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+        for number in noted.taken:
+            signal.raise_signal(number)
+
+
 class Controller(unittest.TestCase):
     def setUp(self):
         self.host_custody_existed = Path("/var/tmp/kestrike-hardware-custody").exists()
@@ -868,33 +887,29 @@ class Controller(unittest.TestCase):
             raise EpisodeHung(f"the controller ran {seconds} s more in the test's own process")
 
         module.lane.reserve_host = reserved
-        handlers = {number: signal.getsignal(number) for number in (signal.SIGTERM, signal.SIGINT, signal.SIGALRM)}
-        mask = signal.pthread_sigmask(signal.SIG_BLOCK, ())
-        module.signal = noted = SignalsNoted(handlers)
         out, err = io.StringIO(), io.StringIO()
-        signal.signal(signal.SIGALRM, hung)
-        begun = time.monotonic()
-        left, interval = signal.setitimer(signal.ITIMER_REAL, seconds, seconds)
-        try:
-            with unittest.mock.patch.dict(os.environ, env, clear=True), contextlib.redirect_stdout(out), \
-                    contextlib.redirect_stderr(err):
-                try:
-                    code = module.main(argv)
-                except SystemExit as stop:
-                    code = stop.code
-        finally:
-            signal.setitimer(signal.ITIMER_REAL, 0)
-            for number, handler in handlers.items():
-                signal.signal(number, handler)
-            signal.pthread_sigmask(signal.SIG_SETMASK, mask)
-            if left:
-                # A timer whose seconds ran out inside the episode fires now.
-                signal.setitimer(signal.ITIMER_REAL, max(left - (time.monotonic() - begun), 1e-6), interval)
-            for reservation in reservations:
-                if reservation is not None:
-                    os.close(reservation)
-            for number in noted.taken:
-                signal.raise_signal(number)
+        # The timer, its handler and the reservations are given back inside, so a signal the controller took
+        # reaches the runner behind all of them.
+        with runner_keeps_its_signals(module):
+            alarm = signal.signal(signal.SIGALRM, hung)
+            begun = time.monotonic()
+            left, interval = signal.setitimer(signal.ITIMER_REAL, seconds, seconds)
+            try:
+                with unittest.mock.patch.dict(os.environ, env, clear=True), contextlib.redirect_stdout(out), \
+                        contextlib.redirect_stderr(err):
+                    try:
+                        code = module.main(argv)
+                    except SystemExit as stop:
+                        code = stop.code
+            finally:
+                signal.setitimer(signal.ITIMER_REAL, 0)
+                signal.signal(signal.SIGALRM, alarm)
+                if left:
+                    # A timer whose seconds ran out inside the episode fires now.
+                    signal.setitimer(signal.ITIMER_REAL, max(left - (time.monotonic() - begun), 1e-6), interval)
+                for reservation in reservations:
+                    if reservation is not None:
+                        os.close(reservation)
         return code or 0, out.getvalue(), err.getvalue()
 
     def readiness_grade(self, rewrite=None, pinned=None):
@@ -1320,7 +1335,13 @@ class Controller(unittest.TestCase):
     def test_a_signal_during_the_receipt_s_write_is_recorded_in_the_receipt(self):
         """A signal that arrives while the receipt is being written is pending once the write ends; the controller
         takes it into the outcome and writes the receipt again, so the durable text carries the interruption the
-        exit code reports."""
+        exit code reports. The signal was the test runner's, which gets it behind the episode: the case holds a
+        handler of its own for it and unblocks it for the delivery."""
+        got = []
+        self.addCleanup(signal.signal, signal.SIGTERM,
+                        signal.signal(signal.SIGTERM, lambda signum, _frame: got.append(signum)))
+        self.addCleanup(signal.pthread_sigmask, signal.SIG_SETMASK,
+                        signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM}))
         spec = importlib.util.spec_from_file_location("fis_controller", SCRIPT)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
@@ -1340,7 +1361,9 @@ class Controller(unittest.TestCase):
                 os.kill(os.getpid(), signal.SIGTERM)
 
         module.write_file = signalled_write
-        code, section = module.episode(args, self.loaded, "fis-read-latency", self.operator)
+        with runner_keeps_its_signals(module):
+            code, section = module.episode(args, self.loaded, "fis-read-latency", self.operator)
+        self.assertEqual(got, [signal.SIGTERM], "the runner's handler got the signal behind the episode")
         self.assertEqual(code, 5, section)
         on_disk = json.loads((self.state / "artifacts" / "fis-fis-read-latency-unit.json").read_text())["fis"]
         self.assertEqual(on_disk["verdict"], "INCONCLUSIVE")
@@ -1622,7 +1645,8 @@ class Controller(unittest.TestCase):
                                   lane="true", manifest="")
         (self.state / "custody" / "fis-unit.json").mkdir(parents=True)
         module.Episode.cleanup = lambda self: None
-        code, section = module.episode(args, self.loaded, "fis-read-latency", self.operator)
+        with runner_keeps_its_signals(module):
+            code, section = module.episode(args, self.loaded, "fis-read-latency", self.operator)
         self.assertEqual(code, 4, section)
         self.assertIn("stays", section["quarantine"])
         self.assertTrue((self.state / "custody" / "fis-unit.json").is_dir())
@@ -1648,7 +1672,8 @@ class Controller(unittest.TestCase):
             raise OSError("no space left for the receipt")
 
         module.write_file = partial_write
-        code, section = module.episode(args, self.loaded, "fis-read-latency", self.operator)
+        with runner_keeps_its_signals(module):
+            code, section = module.episode(args, self.loaded, "fis-read-latency", self.operator)
         self.assertEqual((code, section["verdict"]), (1, "INCONCLUSIVE"), section)
         self.assertIn("could not be written", section["first_failure"])
         self.assertFalse((self.state / "artifacts" / "fis-fis-read-latency-unit.json").exists(),
@@ -1697,7 +1722,8 @@ class Controller(unittest.TestCase):
 
         module.Episode.cleanup = held_cleanup
         module.write_file = lambda path, text: (_ for _ in ()).throw(OSError("no space left for the receipt"))
-        code, section = module.episode(args, self.loaded, "fis-read-latency", self.operator)
+        with runner_keeps_its_signals(module):
+            code, section = module.episode(args, self.loaded, "fis-read-latency", self.operator)
         self.assertEqual(code, 4, section)
         self.assertFalse((self.state / "artifacts" / "fis-fis-read-latency-unit.json").exists())
 
@@ -2156,6 +2182,35 @@ class Controller(unittest.TestCase):
         self.assertEqual((noted.taken, got), ([signal.SIGTERM], []), "the signal is noted and reaches no handler")
         noted.signal(signal.SIGTERM, signal.SIG_DFL)
         self.assertIs(signal.getsignal(signal.SIGTERM), runner, "the runner's handler stands for the default action")
+
+    def test_a_case_that_calls_episode_itself_leaves_the_runner_its_handlers_and_its_mask(self):
+        """`episode()` ends with `SIGTERM` and `SIGINT` at their default action and unblocked, which a process's end
+        takes with it. A case that calls it on a module it loaded runs it in the test runner's process. Each such
+        case of this class, found by its call, is run here under handlers of this case's own and with both signals
+        blocked, so that each differs from what `episode()` leaves; behind the case the handlers and the mask
+        stand as ahead of it."""
+        cases = sorted({
+            function.name for owner in ast.parse(Path(__file__).read_text()).body
+            if isinstance(owner, ast.ClassDef) and owner.name == "Controller"
+            for function in owner.body if isinstance(function, ast.FunctionDef) and function.name.startswith("test_")
+            for call in ast.walk(function)
+            if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute) and call.func.attr == "episode"})
+        self.assertTrue(cases, "no case calls `episode()` itself")
+        signals = (signal.SIGTERM, signal.SIGINT)
+        own = [lambda _signum, _frame: None for _ in signals]
+        self.addCleanup(signal.pthread_sigmask, signal.SIG_SETMASK, signal.pthread_sigmask(signal.SIG_BLOCK, ()))
+        for number in signals:
+            self.addCleanup(signal.signal, number, signal.getsignal(number))
+        for name in cases:
+            with self.subTest(name):
+                for number, handler in zip(signals, own):
+                    signal.signal(number, handler)
+                signal.pthread_sigmask(signal.SIG_BLOCK, signals)
+                result = unittest.TestResult()
+                Controller(name).run(result)
+                self.assertEqual(result.failures + result.errors, [], "the case passes")
+                self.assertEqual([signal.getsignal(number) for number in signals], own)
+                self.assertEqual(signal.pthread_sigmask(signal.SIG_BLOCK, ()) & set(signals), set(signals))
 
     def test_a_start_retry_checks_the_targets_again(self):
         """The first start is accepted but its response lost; the volume loses its disposable tag before the
@@ -2735,7 +2790,8 @@ class Controller(unittest.TestCase):
             raise OSError("no space left for the abandonment mark")
 
         module.Episode.cleanup = broken_cleanup
-        code, section = module.episode(args, self.loaded, "fis-read-latency", self.operator)
+        with runner_keeps_its_signals(module):
+            code, section = module.episode(args, self.loaded, "fis-read-latency", self.operator)
         self.assertEqual(code, 4, "a case still alive after a failed cleanup is unknown custody: " + json.dumps(section))
         self.assertIn("may still hold the devices", section["custody_unknown"])
         self.assertEqual(section["status"], "CONTROLLER_LOST")
@@ -2753,7 +2809,8 @@ class Controller(unittest.TestCase):
             raise OSError("no space left for the abandonment mark")
 
         module.Episode.cleanup = broken_before_any_start
-        code, section = module.episode(args, self.loaded, "fis-read-latency", self.operator)
+        with runner_keeps_its_signals(module):
+            code, section = module.episode(args, self.loaded, "fis-read-latency", self.operator)
         self.assertEqual(code, 4, json.dumps(section))
         self.assertNotIn("fault_end_unconfirmed", section)
         self.assertTrue(Path(section["quarantine"]).exists(), "the orphaned lane may still start its case")
@@ -2772,7 +2829,8 @@ class Controller(unittest.TestCase):
             raise OSError("no space left for the deletion")
 
         module.Episode.cleanup = broken_with_a_template
-        code, section = module.episode(args, self.loaded, "fis-read-latency", self.operator)
+        with runner_keeps_its_signals(module):
+            code, section = module.episode(args, self.loaded, "fis-read-latency", self.operator)
         self.assertNotEqual(code, 0, json.dumps(section))
         self.assertTrue(section["fault_end_unconfirmed"], "the template may remain")
         record = json.loads(Path(section["quarantine"]).read_text())
@@ -2785,7 +2843,8 @@ class Controller(unittest.TestCase):
             raise OSError("no space left for the receipt line")
 
         module.Episode.cleanup = broken_after_the_deletion
-        code, section = module.episode(args, self.loaded, "fis-read-latency", self.operator)
+        with runner_keeps_its_signals(module):
+            code, section = module.episode(args, self.loaded, "fis-read-latency", self.operator)
         self.assertNotEqual(code, 0, json.dumps(section))
         self.assertNotIn("fault_end_unconfirmed", section, "the template was confirmed gone before the failure")
         self.assertNotIn("quarantine", section)
@@ -3933,7 +3992,8 @@ class Controller(unittest.TestCase):
                 settled.clear()
                 module.Episode.run, module.Episode.cleanup = run, cleanup or original
                 module.Episode.reconcile = broken or reconcile
-                code, section = module.episode(args, self.loaded, "fis-read-latency", self.operator)
+                with runner_keeps_its_signals(module):
+                    code, section = module.episode(args, self.loaded, "fis-read-latency", self.operator)
                 written = json.loads(receipt.read_text())["fis"]
                 self.assertEqual((code, written["verdict"], written["status"]), (1, "INCONCLUSIVE", "CONTROLLER_LOST"))
                 self.assertIn(kind, written.get("cleanup_failure") or written["first_failure"])

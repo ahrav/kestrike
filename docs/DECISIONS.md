@@ -3554,4 +3554,25 @@ every figure of spend.
   two custody directories and the check cannot see which roles share a host.
   A profile that needs two kills lifts this rule in the change that names
   the marker by role.
+- 2026-12-07 08:22. A case of `scripts/test-fis-controller.py` that calls the controller's
+  `episode()` on a module it loaded makes the call under
+  `runner_keeps_its_signals`, the means by which `in_this_process` gives the
+  runner its signals back: the module's `signal` is a `SignalsNoted`, the
+  runner's `SIGTERM` and `SIGINT` handlers and its signal mask stand behind
+  the call as ahead of it, and a signal the controller took is raised again
+  for the runner. `setUp` registers no cleanup for the handlers or the mask.
+  A case that sends the process a signal inside such a call holds a handler
+  of its own for it and unblocks it, since the signal reaches the runner
+  behind the call. One case finds every case of the class that holds such a
+  call by the call itself, runs each under handlers of its own with both
+  signals blocked, and reads both behind it, so a call to come outside the
+  means reads red. Reason: `episode()` ends with both signals at their
+  default action and unblocked, and nine calls in six cases left the runner
+  so, with `SIGINT` at the default action from the first of them on, where a
+  `SIGINT` ends the runner with no `KeyboardInterrupt` and no cleanup.
+  Cleanups in `setUp` would give the handlers and the mask back behind each
+  of the class's cases, of which six hold such a call; they would not pass on
+  a signal the controller took inside one, and they would give the state back
+  behind a call to come that is made outside the means, so that the case
+  which reads the state would read nothing of it.
 <!-- fold: lines 1 to 920 stand as written (SHA-256 70b77ce7e2858621e3f3c57ce6d4dd5637bc4dc298829e9984594be0899f7c13). scripts/fold-decisions.py writes every line after them from the files under docs/decisions/: add an entry as a file there and leave this file as it is. -->
