@@ -3,11 +3,12 @@
 //! Usage: `macro_closure <header> <output> <allowlist pattern> <preprocessor command...>`
 //!
 //! The output keeps the header's line numbers and copies every header line except a discarded
-//! `#define`, which becomes an empty line. `macro_closure` keeps a macro when the pattern
-//! matches its whole name, when a kept definition names it, or when a `#pragma` line names it,
-//! and keeps every `#undef`. It discards each other `#define` and each definition under a line
-//! marker of `<built-in>` or `<command line>`; the preprocessor command supplies the built-in
-//! and command-line definitions again.
+//! `#define` or `#undef`, which becomes an empty line. `macro_closure` keeps a macro when the
+//! pattern matches its whole name, when a kept definition names it, or when a `#pragma` line
+//! names it, and keeps `#undef` directives outside `<built-in>` and `<command line>` regions.
+//! It discards each other `#define`, and each `#define` and `#undef` under a line marker of
+//! `<built-in>` or `<command line>`; the preprocessor command supplies the built-in and
+//! command-line definitions again.
 //!
 //! Before the output is opened, the preprocessor command expands each kept macro twice: behind
 //! the header's kept definitions and behind the header's full set of definitions, each
@@ -197,10 +198,11 @@ fn preprocessed(cpp: &[OsString], input: &[u8], limit: u64) -> Result<String, St
         .map_err(|error| format!("cannot start the preprocessor {}: {error}", shown(program)))?;
     let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
     let (fed, stdout, stderr) = thread::scope(|scope| {
-        let fed = scope.spawn(move || feed(stdin, input));
-        let stderr = scope.spawn(move || stream(stderr, "standard error", limit));
+        let fed = thread::Builder::new().spawn_scoped(scope, move || feed(stdin, input));
+        let stderr = thread::Builder::new()
+            .spawn_scoped(scope, move || stream(stderr, "standard error", limit));
         let stdout = stream(stdout, "standard output", limit);
-        (joined(fed.join()), stdout, joined(stderr.join()))
+        (joined(fed), stdout, joined(stderr))
     });
     let status = child
         .wait()
@@ -215,19 +217,19 @@ fn preprocessed(cpp: &[OsString], input: &[u8], limit: u64) -> Result<String, St
     Ok(stdout)
 }
 
-fn joined<T>(result: thread::Result<Result<T, String>>) -> Result<T, String> {
-    result.unwrap_or_else(|_| Err("a thread of the preprocessor's run panicked".into()))
+/// A thread that failed to start has dropped its closure, and with it the pipe the closure held.
+fn joined<T>(
+    thread: io::Result<thread::ScopedJoinHandle<'_, Result<T, String>>>,
+) -> Result<T, String> {
+    let thread = thread.map_err(|error| format!("cannot start a thread: {error}"))?;
+    let panicked = |_| Err("a thread of the preprocessor's run panicked".into());
+    thread.join().unwrap_or_else(panicked)
 }
 
 fn feed(stdin: Option<impl Write>, input: &[u8]) -> Result<(), String> {
     let mut stdin = stdin.ok_or("cannot write to the preprocessor: its input is no pipe")?;
     match stdin.write_all(input) {
-        Err(error)
-            if !matches!(
-                error.kind(),
-                io::ErrorKind::BrokenPipe | io::ErrorKind::InvalidInput
-            ) =>
-        {
+        Err(error) if error.kind() != io::ErrorKind::BrokenPipe => {
             Err(format!("cannot write to the preprocessor: {error}"))
         }
         _ => Ok(()),
@@ -257,8 +259,6 @@ fn quoted(text: &str) -> String {
         match c {
             '\\' => out.push_str("\\\\"),
             '\t' => out.push_str("\\t"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
             c if c == quote => {
                 out.push('\\');
                 out.push(c);

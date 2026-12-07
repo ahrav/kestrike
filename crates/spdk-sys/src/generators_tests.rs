@@ -65,6 +65,17 @@ fn expected(row: &Path, name: &str) -> Option<Vec<u8>> {
     row_file(row, &format!("program/{name}")).or_else(|| row_file(row, name))
 }
 
+fn want_stderr(row: &Path, program: &str) -> String {
+    if let Some(line) = row_file(row, "program/stderr") {
+        return String::from_utf8(line).unwrap();
+    }
+    let script = String::from_utf8(row_file(row, "stderr").unwrap()).unwrap();
+    match script.strip_prefix(&format!("{program}.py: ")) {
+        Some(rest) => format!("{program}: {rest}"),
+        None => script,
+    }
+}
+
 /// Runs the row's program on copies of the row's inputs in a new directory, with each relative
 /// file argument under it, and returns each way its result differs from the row's.
 fn row_problems(row: &Path) -> Vec<String> {
@@ -100,14 +111,7 @@ fn row_problems(row: &Path) -> Vec<String> {
             exit.trim()
         ));
     }
-    let script = String::from_utf8(row_file(row, "stderr").unwrap()).unwrap();
-    let want = match row_file(row, "program/stderr") {
-        Some(line) => String::from_utf8(line).unwrap(),
-        None => match script.strip_prefix(&format!("{program}.py: ")) {
-            Some(rest) => format!("{program}: {rest}"),
-            None => script,
-        },
-    };
+    let want = want_stderr(row, program);
     if stderr != want {
         problems.push(format!(
             "standard error {stderr:?}, where the row records {want:?}"
@@ -152,7 +156,7 @@ fn every_recorded_row_of_both_scripts_holds_for_its_program() {
         .filter(|path| path.is_dir())
         .collect();
     rows.sort();
-    assert!(rows.len() >= 60, "{} rows", rows.len());
+    assert_eq!(rows.len(), 78);
     let mut problems = Vec::new();
     for row in &rows {
         if row.join("program").exists() && !row.join("program/difference").is_file() {
@@ -524,37 +528,57 @@ fn the_c_table_stays_where_the_rust_table_cannot_be_written() {
     assert_eq!((code, c, rust), (1, None, None));
 }
 
-fn regenerate_enums() -> String {
+fn regenerate_pattern(variable: &str) -> String {
     let script = fs::read_to_string(crate_dir().join("regenerate.sh")).unwrap();
+    let (first, more) = (format!("{variable}='"), format!("{variable}+='"));
     let parts: String = script
         .lines()
-        .filter_map(|line| {
-            line.strip_prefix("enums='")
-                .or(line.strip_prefix("enums+='"))
-        })
+        .filter_map(|line| line.strip_prefix(&first).or(line.strip_prefix(&more)))
         .map(|part| part.strip_suffix('\'').unwrap())
         .collect();
-    assert!(parts.starts_with("spdk_nvme_reservation_"), "{parts}");
+    assert!(!parts.is_empty(), "regenerate.sh composes no {variable}");
     format!("^({parts})$")
 }
 
 #[test]
-fn every_committed_output_s_layout_inc_is_the_program_s_c_table_of_its_bindings() {
+fn both_patterns_regenerate_sh_composes_compile_and_match_a_name_of_their_lists() {
+    for (variable, name, other) in [
+        ("vars", "RTE_ETH_RX_OFFLOAD_CHECKSUM", "RTE_ETH_RX_OFFLOAD"),
+        (
+            "enums",
+            "spdk_nvme_reservation_type",
+            "spdk_nvme_reservation_types",
+        ),
+    ] {
+        let pattern = Pattern::compile(&regenerate_pattern(variable)).unwrap();
+        assert!(pattern.full_match(name), "{variable} on {name}");
+        assert!(!pattern.full_match(other), "{variable} on {other}");
+    }
+}
+
+#[test]
+fn every_committed_output_s_tables_are_the_program_s_tables_of_its_bindings() {
     let outputs = crate_dir().join("src/generated/outputs");
     let mut checked = 0;
     for output in fs::read_dir(outputs).unwrap() {
         let output = output.unwrap().path();
         let bindings = fs::read_to_string(output.join("bindings.rs")).unwrap();
-        let (code, stderr, c, _) = layout_at(
-            &bindings,
-            &regenerate_enums(),
-            "layout.inc",
-            "layout_table.rs",
-        );
+        let enums = regenerate_pattern("enums");
+        let (code, stderr, c, rust) = layout_at(&bindings, &enums, "layout.inc", "table");
         assert_eq!((code, stderr.as_str()), (0, ""), "{}", output.display());
         let committed = fs::read_to_string(output.join("layout.inc")).unwrap();
         assert!(
             c.as_deref() == Some(committed.as_str()),
+            "{}",
+            output.display()
+        );
+        let unformatted = |table: String| {
+            let tokens: String = table.split(is_space).collect();
+            tokens.replace(",)", ")")
+        };
+        let committed = fs::read_to_string(output.join("layout_table.rs")).unwrap();
+        assert!(
+            unformatted(rust.unwrap()) == unformatted(committed),
             "{}",
             output.display()
         );
@@ -564,11 +588,11 @@ fn every_committed_output_s_layout_inc_is_the_program_s_c_table_of_its_bindings(
 }
 
 #[test]
-fn both_programs_compile_as_regenerate_sh_compiles_them_and_refuse_a_recorded_row() {
+fn both_programs_compile_as_regenerate_sh_compiles_them_and_hold_a_recorded_row_of_each_exit() {
     let dir = scratch("compiled");
-    for (stem, row) in [
-        ("macro_closure", "case-empty-allowlist"),
-        ("layout_table", "layout-cycle"),
+    for (stem, rows) in [
+        ("macro_closure", ["case-empty-allowlist", "case-kept"]),
+        ("layout_table", ["layout-cycle", "layout-rules"]),
     ] {
         let binary = dir.join(stem);
         let built = Command::new(env!("SPDK_SYS_RUSTC"))
@@ -583,31 +607,41 @@ fn both_programs_compile_as_regenerate_sh_compiles_them_and_refuse_a_recorded_ro
             built.status.success() && built.stderr.is_empty(),
             "{stem}: {warnings}"
         );
-        let row = rows_dir().join(row);
-        let run = dir.join(format!("{stem}-run"));
-        fs::DirBuilder::new().mode(0o700).create(&run).unwrap();
-        for entry in fs::read_dir(row.join("in")).unwrap() {
-            let entry = entry.unwrap();
-            fs::copy(entry.path(), run.join(entry.file_name())).unwrap();
-        }
-        let args = fs::read_to_string(row.join("args")).unwrap();
-        let ran = Command::new(&binary)
-            .current_dir(&run)
-            .args(args.lines().skip(1))
-            .output()
-            .unwrap();
-        let stderr = String::from_utf8(ran.stderr).unwrap();
-        let want = match row_file(&row, "program/stderr") {
-            Some(line) => String::from_utf8(line).unwrap(),
-            None => {
-                let script = fs::read_to_string(row.join("stderr")).unwrap();
-                script.replacen(&format!("{stem}.py: "), &format!("{stem}: "), 1)
+        for row in rows {
+            let row = rows_dir().join(row);
+            let run = scratch("compiled-run");
+            for entry in fs::read_dir(row.join("in")).unwrap() {
+                let entry = entry.unwrap();
+                fs::copy(entry.path(), run.join(entry.file_name())).unwrap();
             }
-        };
-        assert_eq!(
-            (ran.status.code(), ran.stdout, stderr),
-            (Some(1), vec![], want)
-        );
+            let args = fs::read_to_string(row.join("args")).unwrap();
+            let ran = Command::new(&binary)
+                .current_dir(&run)
+                .args(args.lines().skip(1))
+                .output()
+                .unwrap();
+            let exit = fs::read_to_string(row.join("exit")).unwrap();
+            let stderr = String::from_utf8(ran.stderr).unwrap();
+            assert_eq!(
+                (ran.status.code(), ran.stdout, stderr),
+                (exit.trim().parse().ok(), vec![], want_stderr(&row, stem)),
+                "{}",
+                row.display()
+            );
+            let left = fs::read_to_string(row.join("left")).unwrap();
+            for name in left.lines() {
+                let want = fs::read(row.join("out").join(name));
+                let want = want
+                    .or_else(|_| fs::read(row.join("in").join(name)))
+                    .unwrap();
+                assert!(
+                    fs::read(run.join(name)).unwrap() == want,
+                    "{}: {name}",
+                    row.display()
+                );
+            }
+            fs::remove_dir_all(&run).unwrap();
+        }
     }
     fs::remove_dir_all(&dir).unwrap();
 }

@@ -10,9 +10,11 @@ case-failed-preprocessor/in/all.h 61ebac9ccff9a36bc02f1a5ff1902d235aa6a645
 case-kept/in/all.h 61ebac9ccff9a36bc02f1a5ff1902d235aa6a645
 case-pasted-accepted/in/all.h 61ebac9ccff9a36bc02f1a5ff1902d235aa6a645
 case-pasted-refused/in/all.h 61ebac9ccff9a36bc02f1a5ff1902d235aa6a645
+command-line-gcc-spelling/in/all.h d2d413b34cf76904a5cde99afb2f763ee596ae24
 command-line-refused/in/all.h 4896fb28ecc345534590d1485175132e56c1b00d
 command-line-supplied/in/all.h 27a04583f6fcb36c2e7a63841c54f5c5a2e0f028
 digit-non-ascii-marker/in/all.h 2b3594a47ae7a5f9dc08a30bb4e29ca154f0090d
+expansions-differ-many/in/all.h 1d4534fc12842bc4e6dc1b5766f6fae11729d365
 expansions-differ-non-ascii/in/all.h c66cd6fd0c870d3faaf8712c20f16455678c8078
 expansions-differ/in/all.h 706d52d42a8bce69ce9f0189a960a92c9f8655cc
 header-at-limit/in/all.h 61ebac9ccff9a36bc02f1a5ff1902d235aa6a645
@@ -39,12 +41,14 @@ layout-too-few-arguments/in/bindings 3425407ed1266cd47e7fb4f524a23de81c98c833
 layout-word-non-ascii/in/bindings 086f1d86f58628642579a820b6fe0ab7bea3e2e3
 locale-latin-1/in/all.h 3471edd12807ae7dc00733c3c058523654cdbe50
 no-preprocessor/in/all.h 61ebac9ccff9a36bc02f1a5ff1902d235aa6a645
+output-before-input-is-read/in/all.h a9428d0382fc59a138ba06539fd4e2e0b779d82b
 output-in-missing-directory/in/all.h 61ebac9ccff9a36bc02f1a5ff1902d235aa6a645
 output-kept-on-refusal/in/all.h 61ebac9ccff9a36bc02f1a5ff1902d235aa6a645
 output-kept-on-refusal/in/kept.h d166c7017967b79646e944e134d9d1bab5f884bc
 output-replaced/in/all.h 61ebac9ccff9a36bc02f1a5ff1902d235aa6a645
 output-replaced/in/kept.h b4a4b394c00b41548381de4173cd381f13b097c3
 output-to-full-device/in/all.h 61ebac9ccff9a36bc02f1a5ff1902d235aa6a645
+output-to-null-device/in/all.h 61ebac9ccff9a36bc02f1a5ff1902d235aa6a645
 pattern-brace/in/all.h 61ebac9ccff9a36bc02f1a5ff1902d235aa6a645
 pattern-caret-inside/in/all.h 61ebac9ccff9a36bc02f1a5ff1902d235aa6a645
 pattern-class/in/all.h 61ebac9ccff9a36bc02f1a5ff1902d235aa6a645
@@ -53,6 +57,8 @@ pattern-closing-bracket/in/all.h 61ebac9ccff9a36bc02f1a5ff1902d235aa6a645
 pattern-dollar-inside/in/all.h 61ebac9ccff9a36bc02f1a5ff1902d235aa6a645
 pattern-escape/in/all.h 61ebac9ccff9a36bc02f1a5ff1902d235aa6a645
 pattern-group-flag/in/all.h 61ebac9ccff9a36bc02f1a5ff1902d235aa6a645
+pattern-nesting-at/in/all.h 9ed27cb57c5e918fcae3e59e6700e7c3117f16b3
+pattern-nesting-below/in/all.h 9ed27cb57c5e918fcae3e59e6700e7c3117f16b3
 pattern-plus/in/all.h 61ebac9ccff9a36bc02f1a5ff1902d235aa6a645
 pattern-question/in/all.h 61ebac9ccff9a36bc02f1a5ff1902d235aa6a645
 pattern-refused-multiple-repeat/in/all.h 61ebac9ccff9a36bc02f1a5ff1902d235aa6a645
@@ -71,8 +77,11 @@ preprocessor-not-utf8/in/all.h 61ebac9ccff9a36bc02f1a5ff1902d235aa6a645
 preprocessor-output-over-limit/in/all.h 9ed27cb57c5e918fcae3e59e6700e7c3117f16b3
 preprocessor-signal/in/all.h 61ebac9ccff9a36bc02f1a5ff1902d235aa6a645
 preprocessor-stderr-at-exit-0/in/all.h 61ebac9ccff9a36bc02f1a5ff1902d235aa6a645
+preprocessor-stderr-over-limit-at-exit-0/in/all.h 9ed27cb57c5e918fcae3e59e6700e7c3117f16b3
+preprocessor-stderr-over-limit/in/all.h 9ed27cb57c5e918fcae3e59e6700e7c3117f16b3
 preprocessor-white-space/in/all.h 9ed27cb57c5e918fcae3e59e6700e7c3117f16b3
 too-few-arguments/in/all.h 61ebac9ccff9a36bc02f1a5ff1902d235aa6a645
 word-non-ascii-pragma/in/all.h b48380b36b7bd88cb3bea1f2c7c60eac31d741a0
 In a traceback the directory of the interpreter's library reads <python library>.
 The rows layout-depth-below and layout-depth-at hold chains of 994 and 995 nested anonymous members: under Python 3.9.25 at its default recursion limit of 1000 the script reads 994 and ends in a RecursionError at 995, the depth the layout program refuses.
+The rows pattern-nesting-below and pattern-nesting-at hold patterns of 495 and 496 nested groups: under Python 3.9.25 at its default recursion limit of 1000 the script compiles 495 and ends in a RecursionError at 496, the depth the programs refuse.

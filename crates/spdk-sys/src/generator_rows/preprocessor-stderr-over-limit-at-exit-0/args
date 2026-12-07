@@ -1,0 +1,7 @@
+macro_closure
+all.h
+kept.h
+^(WANT)$
+sh
+-c
+cat >/dev/null; i=0; while [ $i -lt 50 ]; do printf 'warn\n' >&2; i=$((i+1)); done; printf '"WANT" 1\n'

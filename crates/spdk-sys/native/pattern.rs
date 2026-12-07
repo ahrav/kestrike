@@ -1,6 +1,11 @@
 /// The most bytes [`read_text`] takes from one source.
 pub const LIMIT: u64 = 256 << 20;
 
+/// The count of nested groups at which [`Pattern::compile`] refuses a pattern: the first depth at
+/// which `re.compile` under Python 3.9's default recursion limit of 1,000 frames ends in a
+/// `RecursionError`.
+const GROUPS: usize = 496;
+
 enum Node {
     Char(char),
     /// `.`: any character but a line feed.
@@ -35,6 +40,9 @@ impl Pattern {
             let group = open.last_mut().expect("the outermost group stays open");
             let branch = group.last_mut().expect("a group holds a branch");
             match c {
+                '(' if depth >= GROUPS => {
+                    return Err(refused(&std::format!("groups that nest {GROUPS} deep"), at));
+                }
                 '(' => open.push(std::vec![std::vec::Vec::new()]),
                 ')' if depth > 1 => {
                     let closed = open.pop().expect("an inner group is open");

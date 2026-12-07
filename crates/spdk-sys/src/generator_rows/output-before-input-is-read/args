@@ -1,0 +1,7 @@
+macro_closure
+all.h
+kept.h
+^(WANT)$
+sh
+-c
+i=0; while [ $i -lt 7000 ]; do printf '         \n'; i=$((i+1)); done; cat >/dev/null; printf '"WANT" 1\n'
