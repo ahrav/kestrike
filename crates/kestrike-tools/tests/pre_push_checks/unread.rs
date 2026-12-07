@@ -12,7 +12,7 @@ use kestrike_tools::hook::{Check, Failure, Plan};
 
 use super::admit_base::{SCRIPT, admitted, taught};
 use super::lines::{fixture, line};
-use super::push::{Fixture, LINKS_REGISTRY, STUB, ZERO, directory, finished};
+use super::push::{Fixture, LINKS_REGISTRY, STUB, ZERO, directory, finished, spawn_with_input};
 use super::repository::{Repository, child, id};
 use super::sent::tracks_an_unrelated_root;
 
@@ -580,6 +580,8 @@ fn a_push_lists_the_rust_files_it_adds_in_runs_of_bounded_length() {
 /// entry below it, the two paths the batch read gave no bytes for, Git lists each entry of the
 /// directory, and the records of the two files that were not asked are passed over. The push back to the file passes with no check. The push forward to the directory
 /// plans no check either, and ends with exit 1 on the scan's refusal of a Rust path that is no file.
+/// The push back passes too from a commit whose directory holds one more entry, an empty tree named
+/// by the one byte 0xff, which no diff names and the listing gives as a record below the asked path.
 /// Where the clone lacks the blob of the Rust file below the directory, or the blob of the file at the
 /// directory's path, the push back ends with exit 2 and the `git cat-file blob` command for that path.
 #[test]
@@ -617,6 +619,33 @@ fn a_rust_path_that_is_a_directory_at_one_commit_plans_in_both_directions() {
     assert_eq!((forward.code, forward.stderr), (Some(1), refused));
     assert!(vectors(&fx).contains(&asked), "{:?}", vectors(&fx));
     assert!(fx.ran().is_empty(), "{:?}", fx.ran());
+    let made = |entries: &[u8]| {
+        let mut git = fx.command("git");
+        let tree = finished(spawn_with_input(git.args(["mktree", "-z"]), entries));
+        assert_eq!(tree.code, Some(0), "{}", tree.stderr);
+        tree.stdout.trim().to_owned()
+    };
+    let empty = fx.git(&["hash-object", "-t", "tree", "-w", "/dev/null"]);
+    let below = format!("{tree}:bundle.rs");
+    let mut entries = fx.git(&["ls-tree", "-z", &below]).into_bytes();
+    entries.extend(format!("040000 tree {empty}\t").bytes());
+    entries.extend([0xff, 0]);
+    let top = fx.git(&["ls-tree", "-z", &tree]);
+    let top = top.replace(&fx.git(&["rev-parse", &below]), &made(&entries));
+    let message = ["-m", "a name of one byte"];
+    let odd = fx.git(
+        &[
+            &["commit-tree", &made(top.as_bytes()), "-p", &file],
+            &message[..],
+        ]
+        .concat(),
+    );
+    fx.clear();
+    let run = fx.push(&[(&file, &odd)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert!(fx.ran().is_empty(), "{:?}", fx.ran());
+    let asked = listed(&odd, &["bundle.rs", "bundle.rs/vendor.rs"]);
+    assert!(vectors(&fx).contains(&asked), "{:?}", vectors(&fx));
     for (commit, path) in [(&tree, "bundle.rs/inner.rs"), (&file, "bundle.rs")] {
         let [blob, away] = lost(
             &fx.repo,

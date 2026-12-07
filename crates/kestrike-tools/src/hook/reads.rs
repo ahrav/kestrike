@@ -79,13 +79,15 @@ enum Entry {
 /// another path of `paths`, and where its record is a submodule's, whose object belongs to another
 /// repository. For a tree that holds another path of `paths` Git lists each entry below the tree, and
 /// `entries` passes over the records of the entries that `paths` leaves out. The listing starts with
-/// [`AS_WRITTEN`], so Git on macOS asks for each path in the spelling the batch read's name has.
+/// [`AS_WRITTEN`], so Git on macOS asks for each path in the spelling the batch read's name has. The
+/// listing preserves path bytes. `entries` compares each record's path with `paths` byte for byte and
+/// skips a record below a requested path only if the record's own path is unrequested, regardless of
+/// its encoding.
 ///
 /// # Errors
 ///
 /// A listing that exits nonzero, as it does where this clone lacks `commit` or a tree on the way to a
-/// path, is [`Failure::Git`] with the command, which names `commit` and each path, and Git's error, and
-/// a listing whose bytes are no UTF-8 is [`Failure::Git`] with the library's sentence for such output. A
+/// path, is [`Failure::Git`] with the command, which names `commit` and each path, and Git's error. A
 /// listing is [`Failure::Form`] unless each of its records ends in a NUL and is a mode, a kind and a
 /// full object id, a tab and a path, the mode and the kind those of a blob, a tree or a submodule, and
 /// the path one of `paths`, each at most once, or a path below one of `paths`. Git that cannot start or
@@ -100,16 +102,22 @@ fn entries(reads: Reads<'_>, commit: &Text, paths: &[&str]) -> Result<Vec<Option
         "--".into(),
     ]);
     args.extend(paths.iter().map(|path| format!("{LITERAL}{path}").into()));
-    let listed = git(reads, &args)?;
-    let other = || form("ls-tree", commit, &listed);
+    let shown = output(reads, &args)?;
+    if !shown.status.success() {
+        return Err(library::failed(&args, &shown.stderr).into());
+    }
+    let listed = shown.stdout;
+    let other = || form("ls-tree", commit, &String::from_utf8_lossy(&listed));
     let mut found: Vec<Option<Option<Entry>>> = vec![None; paths.len()];
-    let records = match listed.strip_suffix('\0') {
-        Some(records) => records.split('\0').collect(),
+    let records: Vec<&[u8]> = match listed.strip_suffix(b"\0") {
+        Some(records) => records.split(|byte| *byte == 0).collect(),
         None if listed.is_empty() => Vec::new(),
         None => return Err(other()),
     };
     for record in records {
-        let (meta, name) = record.split_once('\t').ok_or_else(other)?;
+        let tab = record.iter().position(|byte| *byte == b'\t');
+        let (meta, name) = record.split_at(tab.ok_or_else(other)?);
+        let (meta, name) = (str::from_utf8(meta).map_err(|_| other())?, &name[1..]);
         let fields: Vec<&str> = meta.split(' ').collect();
         let entry = match fields.as_slice() {
             ["100644" | "100755" | "120000", "blob", id] if is_object_id(id) => Some(Entry::Blob),
@@ -117,10 +125,10 @@ fn entries(reads: Reads<'_>, commit: &Text, paths: &[&str]) -> Result<Vec<Option
             ["160000", "commit", id] if is_object_id(id) => None,
             _ => return Err(other()),
         };
-        let at = paths.iter().position(|path| *path == name);
+        let at = paths.iter().position(|path| path.as_bytes() == name);
         let below = |path: &&str| {
-            name.strip_prefix(*path)
-                .is_some_and(|rest| rest.starts_with('/'))
+            name.strip_prefix(path.as_bytes())
+                .is_some_and(|rest| rest.starts_with(b"/"))
         };
         match at.map(|at| &mut found[at]) {
             Some(slot @ None) => *slot = Some(entry),
