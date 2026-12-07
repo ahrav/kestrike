@@ -4,6 +4,7 @@
 #![cfg(target_os = "linux")]
 
 mod attempts;
+mod endings;
 mod fixture;
 mod recorded;
 mod signals;
