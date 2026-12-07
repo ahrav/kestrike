@@ -33,6 +33,35 @@ fn printing(tip: &str, path: &str) -> String {
     format!("{AS_WRITTEN} cat-file blob {tip}:{path}")
 }
 
+/// The shell text of a stand-in Git that logs each argument of a command on a line of its own and an
+/// empty line behind the command, so two arguments and one argument that holds a space log differently.
+const VECTORS: &str = r#"printf '%s\n' "$@" '' >> "$STUB_LOG.git""#;
+
+/// `vectors` is the argument vector of each Git command that the stand-in of [`VECTORS`] logged.
+fn vectors(fx: &Fixture) -> Vec<Vec<String>> {
+    fx.lines(".git")
+        .split(String::is_empty)
+        .filter(|command| !command.is_empty())
+        .map(<[String]>::to_vec)
+        .collect()
+}
+
+fn listed(commit: &str, paths: &[&str]) -> Vec<String> {
+    let mut vector: Vec<String> = AS_WRITTEN
+        .split(' ')
+        .chain(["ls-tree", "-z", "--full-tree", commit, "--"])
+        .map(str::to_owned)
+        .collect();
+    vector.extend(paths.iter().map(|path| format!(":(literal){path}")));
+    vector
+}
+
+fn lists(command: &[String]) -> bool {
+    command
+        .windows(2)
+        .any(|pair| pair[0] == "ls-tree" && pair[1] == "-z")
+}
+
 fn lost(top: &Path, object: &str) -> [PathBuf; 2] {
     let hex = object.bytes().all(|byte| byte.is_ascii_hexdigit());
     assert!(hex && matches!(object.len(), 40 | 64), "{object:?}");
@@ -483,15 +512,22 @@ fn a_push_ends_where_git_cannot_read_a_tip_s_tree_and_plans_an_absent_file() {
 
 /// A push that adds Rust files whose path arguments together pass 65,536 bytes passes with no check and
 /// starts two listings of its base, which together name each added path once, in the order of the
-/// paths. The control is the push of
-/// the case above that adds one Rust file and starts one listing.
+/// paths. Each path lies below two directories named with a two-byte letter, so its bytes outnumber
+/// its characters. 90 paths of 655 bytes and 22 of 507 follow in Git's order, each counted with its
+/// `:(literal)` prefix: the first 100 take 65,020 bytes, and the next path would take the run to
+/// 65,537, one byte past the bound, so it starts the second listing. Over a base that holds a path of
+/// the second listing as a blob this clone lacks, the hook lists the same two path groups at that base
+/// and the push exits with status 2 and reports the `git cat-file blob` command for that path. The
+/// single-file control is the case above, which adds one Rust file and starts one listing.
 #[test]
 fn a_push_lists_the_rust_files_it_adds_in_runs_of_bounded_length() {
     let fx = Fixture::new();
-    let long = "d".repeat(200);
-    let names: Vec<String> = (0..110)
-        .map(|at| format!("crates/{long}/{long}/{long}{at:03}.rs"))
-        .collect();
+    let wide = "\u{e9}".repeat(100);
+    let below = format!("crates/{wide}/{wide}");
+    let long = (0..90).map(|at| format!("{below}/{}{at:03}.rs", "a".repeat(240)));
+    let short = (0..22).map(|at| format!("{below}/{}{at:03}.rs", "b".repeat(92)));
+    let names: Vec<String> = long.chain(short).collect();
+    let seed = fx.commit(&[(&names[105], "fn g() {}\n")]);
     for name in &names {
         let path = fx.repo.join(name);
         directory(path.parent().expect("a file has a parent"), 0o755);
@@ -499,22 +535,43 @@ fn a_push_lists_the_rust_files_it_adds_in_runs_of_bounded_length() {
     }
     fx.git(&["add", "--", "crates"]);
     let head = fx.commit(&[]);
-    fx.wrap_git_around(r#"printf '%s\n' "$*" >> "$STUB_LOG.git""#);
+    fx.wrap_git_around(VECTORS);
+    let named = |commit: &str| -> Vec<Vec<String>> {
+        let asked = listed(commit, &[]);
+        let mut runs = vectors(&fx);
+        runs.retain(|command| lists(command) && command.iter().any(|word| word.contains(&wide)));
+        let paths = runs.iter().map(|command| {
+            let paths = command
+                .strip_prefix(&asked[..])
+                .expect("the commit is listed");
+            let literal = paths.iter().map(|word| word.strip_prefix(":(literal)"));
+            literal.map(|path| path.expect("a path is literal").to_owned())
+        });
+        paths.map(Iterator::collect).collect()
+    };
     let run = fx.push(&[(&head, &fx.base)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     assert!(fx.ran().is_empty(), "{:?}", fx.ran());
-    let mut listed = fx.lines(".git");
-    listed.retain(|read| read.contains(" ls-tree -z ") && read.contains(&long));
-    let base = format!("{AS_WRITTEN} ls-tree -z --full-tree {} --", fx.base);
-    let named: Vec<Vec<&str>> = listed
-        .iter()
-        .map(|read| {
-            let paths = read.strip_prefix(&base).expect("the base is listed");
-            paths.split(" :(literal)").skip(1).collect()
-        })
-        .collect();
-    assert_eq!(named.iter().map(Vec::len).collect::<Vec<_>>(), [104, 6]);
-    assert_eq!(named.concat(), names);
+    let runs = named(&fx.base);
+    assert_eq!(runs.iter().map(Vec::len).collect::<Vec<_>>(), [100, 12]);
+    assert_eq!(runs.concat(), names);
+    let taken = |paths: &[String]| -> usize {
+        let bytes = paths.iter().map(|path| ":(literal)".len() + path.len());
+        bytes.sum()
+    };
+    assert_eq!(runs.iter().map(|run| taken(run)).max(), Some(65_020));
+    assert_eq!(taken(&runs[0]) + taken(&runs[1][..1]), 65_536 + 1);
+    let held = fx.git(&["rev-parse", &format!("{seed}:{}", names[105])]);
+    let [blob, away] = lost(&fx.repo, &held);
+    let unprinted = sentence(fx.command("git"), &printing(&seed, &names[105]));
+    fx.clear();
+    let run = fx.push(&[(&head, &seed)]);
+    assert_eq!(
+        (run.code, run.stderr),
+        (Some(2), format!("pre-push: {unprinted}\n"))
+    );
+    assert_eq!(named(&seed).concat(), names);
+    fs::rename(&away, &blob).expect("the blob is put back");
 }
 
 /// A Rust path that is a file at one commit of a line and a directory at the other plans in both
@@ -537,11 +594,8 @@ fn a_rust_path_that_is_a_directory_at_one_commit_plans_in_both_directions() {
         ("bundle.rs/inner.rs", "fn i() {}\n"),
     ]);
     fx.git(&["checkout", "-q", "--detach", &fx.base]);
-    fx.wrap_git_around(r#"printf '%s\n' "$*" >> "$STUB_LOG.git""#);
-    let asked = format!(
-        "{AS_WRITTEN} ls-tree -z --full-tree {tree} -- :(literal)bundle.rs \
-         :(literal)bundle.rs/vendor.rs"
-    );
+    fx.wrap_git_around(VECTORS);
+    let asked = listed(&tree, &["bundle.rs", "bundle.rs/vendor.rs"]);
     let scan = format!(
         "pre-push: {}: tool.sh scan-weakened-tests --base {}\n",
         &tree[..12],
@@ -556,11 +610,12 @@ fn a_rust_path_that_is_a_directory_at_one_commit_plans_in_both_directions() {
     );
     let back = fx.push(&[(&file, &tree)]);
     assert_eq!(back.code, Some(0), "{}", back.stderr);
-    assert!(fx.lines(".git").contains(&asked), "{:?}", fx.lines(".git"));
+    assert!(fx.ran().is_empty(), "{:?}", fx.ran());
+    assert!(vectors(&fx).contains(&asked), "{:?}", vectors(&fx));
     fx.clear();
     let forward = fx.push(&[(&tree, &file)]);
     assert_eq!((forward.code, forward.stderr), (Some(1), refused));
-    assert!(fx.lines(".git").contains(&asked), "{:?}", fx.lines(".git"));
+    assert!(vectors(&fx).contains(&asked), "{:?}", vectors(&fx));
     assert!(fx.ran().is_empty(), "{:?}", fx.ran());
     for (commit, path) in [(&tree, "bundle.rs/inner.rs"), (&file, "bundle.rs")] {
         let [blob, away] = lost(
@@ -592,43 +647,54 @@ fn a_line_that_adds_and_removes_rust_files_lists_its_base_and_then_its_tip_once_
         ("crates/a1.rs", "fn c() {}\n"),
         ("crates/a2.rs", "fn d() {}\n"),
     ]);
-    fx.wrap_git_around(r#"printf '%s\n' "$*" >> "$STUB_LOG.git""#);
+    fx.wrap_git_around(VECTORS);
     let run = fx.push(&[(&tip, &two)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     assert!(fx.ran().is_empty(), "{:?}", fx.ran());
-    let mut listed = fx.lines(".git");
-    listed.retain(|read| read.contains(" ls-tree -z "));
-    let both = |commit: &str, one: &str, other: &str| {
-        format!("{} :(literal){other}", listing(commit, one))
-    };
+    let mut asked = vectors(&fx);
+    asked.retain(|command| lists(command));
     let expected = [
-        listing(&tip, REGISTRY),
-        both(&two, "crates/a1.rs", "crates/a2.rs"),
-        both(&tip, "crates/r1.rs", "crates/r2.rs"),
+        listed(&tip, &[REGISTRY]),
+        listed(&two, &["crates/a1.rs", "crates/a2.rs"]),
+        listed(&tip, &["crates/r1.rs", "crates/r2.rs"]),
     ];
-    assert_eq!(listed, expected);
+    assert_eq!(asked, expected);
 }
 
 /// The bytes of the second read reach the selector: where the batch read answers `missing` for the
 /// tip's Rust file, which holds a new ignore attribute, and `git cat-file blob` prints the file, the
-/// push runs the selection checks.
+/// push runs the selection checks. The batch read also misses a later tip whose
+/// file gains a function and keeps its ignore span: `git cat-file blob` prints it, and the push plans
+/// no check.
 #[test]
 fn a_rust_file_the_batch_read_misses_is_read_again_and_its_ignore_selects_the_checks() {
     let fx = Fixture::new();
     let tip = fx.commit(&[("crates/plain.rs", IGNORED)]);
-    fx.wrap_git_around(&format!(
-        "if [ \"$1 $2\" = 'cat-file --batch' ]; then\n\
-         while IFS= read -r name; do\n\
-         if [ \"$name\" = '{tip}:crates/plain.rs' ]; then printf '%s missing\\n' \"$name\"\n\
-         else printf '%s\\n' \"$name\" | \"${{0%/*}}/../delegate/git\" cat-file --batch; fi\n\
-         done; exit 0; fi"
-    ));
-    let run = fx.push(&[(&tip, &fx.base)]);
-    assert_eq!(run.code, Some(0), "{}", run.stderr);
-    assert_eq!(
-        fx.ran(),
-        ["test-select-tests.py", "verify-receipts.py admit"]
-    );
+    let equal = fx.commit(&[("crates/plain.rs", &format!("{IGNORED}fn u() {{}}\n"))]);
+    let selection = ["test-select-tests.py", "verify-receipts.py admit"];
+    for (tip, base, ran) in [
+        (&tip, &fx.base, &selection[..]),
+        (&equal, &tip, &selection[..0]),
+    ] {
+        fx.wrap_git_around(&format!(
+            "printf '%s\\n' \"$*\" >> \"$STUB_LOG.git\"\n\
+             if [ \"$1 $2\" = 'cat-file --batch' ]; then\n\
+             while IFS= read -r name; do\n\
+             if [ \"$name\" = '{tip}:crates/plain.rs' ]; then\n\
+             printf '%s missing\\n' \"$name\" | tee -a \"$STUB_LOG.git\"\n\
+             else printf '%s\\n' \"$name\" | \"${{0%/*}}/../delegate/git\" cat-file --batch; fi\n\
+             done; exit 0; fi"
+        ));
+        fx.clear();
+        let run = fx.push(&[(tip, base)]);
+        assert_eq!(run.code, Some(0), "{}", run.stderr);
+        assert_eq!(fx.ran(), ran);
+        let log = fx.lines(".git");
+        let at = |line: String| log.iter().position(|logged| *logged == line);
+        let missed = at(format!("{tip}:crates/plain.rs missing"));
+        let again = at(printing(tip, "crates/plain.rs"));
+        assert!(missed.is_some() && missed < again, "{log:?}");
+    }
 }
 
 /// `stored` is `bytes` as a zlib stream of one stored block, the form of a loose object's file.
