@@ -86,7 +86,12 @@ build's compiler output and the executable's path, which `-v` prints between bac
 `Executable`: it ends the block unless the output holds exactly one compiler line of the library
 test target of `kestrike` (`--crate-name kestrike` with `--test`) and that line reads `-C codegen-units=1`. A
 line that names the option more than once, in any spelling rustc takes (`-C codegen-units`, `-Ccodegen-units`,
-`--C=codegen-units`, `--codegen codegen-units` or `codegen_units`), counts as none at one unit. The check reads
+`--C=codegen-units`, `--codegen codegen-units` or `codegen_units`), counts as none at one unit. A spelling
+counts where it opens an argument, behind a space: `-C`, `--C` or `--codegen` with the value behind one space
+or one equals sign, or the short form with the value joined to it. The option's text inside a path, behind
+another character than a space, is not counted. The arguments start behind the line's ` --crate-name kestrike `,
+which Cargo puts first, so the program's path ahead of it is not read for the option, and a line that holds
+that text twice counts as none at one unit. The check reads
 the options the printed line shows; an option from an argument file or a compiler wrapper stands outside that
 line. A build that Cargo reports fresh prints no such line, and the block ends there. `units` also ends the block
 where the output holds no `Executable` line or more than one, and where that line's path holds a quote, a
@@ -184,7 +189,9 @@ built() {
 }
 units() {
   awk '{ print > "/dev/stderr" }
-    /^ *Running `/ && / --crate-name kestrike / && / --test / { n++; s = $0; if (gsub(/(-[A-Za-z]*C[ =]*|--codegen[ =])codegen[-_]units=/, "", s) == 1 && / -C codegen-units=1[ `]/) one++ }
+    /^ *Running `/ && / --crate-name kestrike / && / --test / { n++; a = $0
+      if (gsub(/ --crate-name kestrike /, "&", a) == 1 && sub(/^.* --crate-name kestrike /, " ", a) == 1) { s = a
+        if (gsub(/ ((-[A-Za-z]*C|--C|--codegen)[ =]|-[A-Za-z]*C)codegen[-_]units=/, "", s) == 1 && a ~ / -C codegen-units=1[ `]/) one++ } }
     /^ *Executable `/ { e++; path = $0; sub(/^ *Executable `/, "", path)
       if (sub(/`$/, "", path) != 1 || path ~ /[[:space:]\047"`]/) { print "units: line " NR " names a path with a quote, a backtick or white space, or no closing backtick: " $0 > "/dev/stderr"; bad++ } }
     END { ok = n == 1 && one == 1 && e == 1 && !bad
@@ -440,7 +447,9 @@ built() {
 }
 units() {
   awk '{ print > "/dev/stderr" }
-    /^ *Running `/ && / --crate-name kestrike / && / --test / { n++; s = $0; if (gsub(/(-[A-Za-z]*C[ =]*|--codegen[ =])codegen[-_]units=/, "", s) == 1 && / -C codegen-units=1[ `]/) one++ }
+    /^ *Running `/ && / --crate-name kestrike / && / --test / { n++; a = $0
+      if (gsub(/ --crate-name kestrike /, "&", a) == 1 && sub(/^.* --crate-name kestrike /, " ", a) == 1) { s = a
+        if (gsub(/ ((-[A-Za-z]*C|--C|--codegen)[ =]|-[A-Za-z]*C)codegen[-_]units=/, "", s) == 1 && a ~ / -C codegen-units=1[ `]/) one++ } }
     /^ *Executable `/ { e++; path = $0; sub(/^ *Executable `/, "", path)
       if (sub(/`$/, "", path) != 1 || path ~ /[[:space:]\047"`]/) { print "units: line " NR " names a path with a quote, a backtick or white space, or no closing backtick: " $0 > "/dev/stderr"; bad++ } }
     END { ok = n == 1 && one == 1 && e == 1 && !bad

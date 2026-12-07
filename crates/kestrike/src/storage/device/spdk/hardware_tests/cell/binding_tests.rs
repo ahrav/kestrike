@@ -2183,6 +2183,43 @@ fn each_block_counts_the_measure_build_s_codegen_units_and_refuses_ambient_flags
             None,
         ),
         (
+            "one unit beside an out-dir that holds a whole option-shaped part",
+            format!("{test} -C codegen-units=1 --out-dir /x/-Ccodegen-units=16/t`\n{executable}"),
+            true,
+            None,
+        ),
+        (
+            "one unit beside an out-dir that holds the long form with its value",
+            format!(
+                "{test} -C codegen-units=1 --out-dir /x/--codegen=codegen-units=16/t`\n{executable}"
+            ),
+            true,
+            None,
+        ),
+        (
+            "a compiler program path that holds the option's text and no such argument",
+            format!(
+                "{}{executable}",
+                test.replacen("`rustc ", "`/opt/a -C codegen-units=1 b/rustc ", 1)
+                    + " -C opt-level=3`\n"
+            ),
+            false,
+            Some(refusal(1, 0, 1)),
+        ),
+        (
+            "a compiler program path that holds the crate's name and the option's text",
+            format!(
+                "{}{executable}",
+                test.replacen(
+                    "`rustc ",
+                    "`/opt/a --crate-name kestrike -C codegen-units=1 b/rustc ",
+                    1
+                ) + " -C opt-level=3`\n"
+            ),
+            false,
+            Some(refusal(1, 0, 1)),
+        ),
+        (
             "one unit at the line's end",
             format!("{test} -C codegen-units=1`\n{executable}"),
             true,
