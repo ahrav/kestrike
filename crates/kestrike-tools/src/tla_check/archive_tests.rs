@@ -115,7 +115,7 @@ fn every_member_row_gives_its_recorded_bytes_or_class() {
             }
         }
     }
-    assert_eq!(rows.len(), 119, "the count of rows of member");
+    assert_eq!(rows.len(), 129, "the count of rows of member");
 }
 
 /// A row of `member_refused` holds what the expression gives for an archive whose form the reader
@@ -141,11 +141,11 @@ fn every_member_refused_row_is_refused() {
             "{label}: {found:?}"
         );
     }
-    assert_eq!(rows.len(), 17, "the count of rows of member_refused");
+    assert_eq!(rows.len(), 18, "the count of rows of member_refused");
     let functions: std::collections::BTreeSet<&str> =
         ROWS.iter().map(|row| row.function.as_str()).collect();
     assert_eq!(functions, ["member", "member_refused"].into());
-    assert_eq!(ROWS.len(), 136, "the count of rows");
+    assert_eq!(ROWS.len(), 147, "the count of rows");
 }
 
 /// The recorded archive of fixed codes holds one entry with its local header at offset 0. Each proper

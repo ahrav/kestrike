@@ -289,11 +289,11 @@ fn local<'a>(archive: &'a [u8], entry: &Entry<'_>, bound: i64) -> Result<&'a [u8
             entry.offset.unsigned_abs()
         )));
     }
-    let header = usize::try_from(entry.offset)
-        .ok()
-        .and_then(|offset| archive.get(offset..offset.checked_add(LOCAL)?))
+    let offset = usize::try_from(entry.offset).map_err(|_| bad("Truncated file header"))?;
+    let header = offset
+        .checked_add(LOCAL)
+        .and_then(|end| archive.get(offset..end))
         .ok_or_else(|| bad("Truncated file header"))?;
-    let offset = entry.offset as usize;
     if !header.starts_with(LOCAL_SIGNATURE) {
         return Err(bad("Bad magic number for file header"));
     }
@@ -332,7 +332,7 @@ fn local<'a>(archive: &'a [u8], entry: &Entry<'_>, bound: i64) -> Result<&'a [u8
     if entry.flags & ENCRYPTED != 0 {
         return Err(uncaught("the member is encrypted (flag bit 0)"));
     }
-    let stop = usize::try_from(end).map_or(archive.len(), |end| end.min(archive.len()));
+    let stop = end.min(archive.len() as i64) as usize;
     Ok(&archive[start..stop])
 }
 
