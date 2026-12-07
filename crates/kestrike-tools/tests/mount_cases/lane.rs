@@ -7,6 +7,7 @@ use super::{Ran, Scratch, body, declaration, lane_script, listed, ran, top};
 
 const STABLE: &str = "1.99.0";
 const LISTINGS: [&str; 3] = ["list.txt", "ignored.txt", "selection.json"];
+const EARLIER: [&str; 2] = ["pins.txt", "build.txt"];
 const FUNCTIONS: [&str; 7] = [
     "deadline",
     "fail",
@@ -24,7 +25,12 @@ const STAND_IN_CARGO: &str = r#"#!/bin/bash
   for argument in "$@"; do printf 'arg\t%s\n' "$argument"; done
 } >> "$STAND_IN_CALLS"
 cat "$STAND_IN_OUTPUT"
-if [ -n "${STAND_IN_REPLACES-}" ]; then echo planted > "$EVIDENCE/$STAND_IN_REPLACES"; fi
+for name in ${STAND_IN_REPLACES-}; do echo planted > "$EVIDENCE/$name"; done
+for name in ${STAND_IN_REMOVES-}; do rm "$EVIDENCE/$name"; done
+if [ -n "${STAND_IN_LINKS-}" ]; then
+  mv "$EVIDENCE/$STAND_IN_LINKS" "$EVIDENCE/$STAND_IN_LINKS.aside"
+  ln -s "$EVIDENCE/$STAND_IN_LINKS.aside" "$EVIDENCE/$STAND_IN_LINKS"
+fi
 exit "$STAND_IN_EXIT"
 "#;
 
@@ -71,7 +77,8 @@ struct Plan<'p> {
     declared: Option<String>,
     output: String,
     exit: i32,
-    replaces: Option<&'p str>,
+    act: Option<(&'p str, &'p str)>,
+    lacking: Option<&'p str>,
     before: Option<&'p dyn Fn(&Path)>,
 }
 
@@ -81,7 +88,8 @@ impl Plan<'_> {
             declared: None,
             output,
             exit: 0,
-            replaces: None,
+            act: None,
+            lacking: None,
             before: None,
         }
     }
@@ -115,12 +123,14 @@ fn lane(plan: &Plan<'_>) -> Lane {
     fs::set_permissions(at("bin/cargo"), fs::Permissions::from_mode(0o755))
         .expect("the stand-in cargo is made executable");
     fs::create_dir(at("evidence")).expect("the evidence directory is made");
-    for listing in LISTINGS {
-        fs::write(
-            at("evidence").join(listing),
-            format!("{listing} as the listings left it\n"),
-        )
-        .expect("a listing is written");
+    for name in LISTINGS.into_iter().chain(EARLIER) {
+        if plan.lacking != Some(name) {
+            fs::write(
+                at("evidence").join(name),
+                format!("{name} as its step left it\n"),
+            )
+            .expect("a file of the evidence is written");
+        }
     }
     fs::write(at("output"), &plan.output).expect("the stand-in's output is written");
     if let Some(before) = plan.before {
@@ -140,6 +150,8 @@ fn lane(plan: &Plan<'_>) -> Lane {
         .current_dir(&scratch.0)
         .env_remove("KESTRIKE_REQUIRE_BODY")
         .env_remove("STAND_IN_REPLACES")
+        .env_remove("STAND_IN_REMOVES")
+        .env_remove("STAND_IN_LINKS")
         .env("PATH", std::env::join_paths(paths).expect("the paths join"))
         .env("STABLE", STABLE)
         .env("EVIDENCE", at("evidence"))
@@ -148,8 +160,8 @@ fn lane(plan: &Plan<'_>) -> Lane {
         .env("STAND_IN_CALLS", at("calls"))
         .env("STAND_IN_OUTPUT", at("output"))
         .env("STAND_IN_EXIT", plan.exit.to_string());
-    if let Some(listing) = plan.replaces {
-        command.env("STAND_IN_REPLACES", listing);
+    if let Some((act, names)) = plan.act {
+        command.env(format!("STAND_IN_{act}"), names);
     }
     let ran = ran(&mut command, &scratch.0);
     Lane { scratch, ran }
@@ -231,10 +243,10 @@ fn the_five_cases_run_once_with_the_body_required_and_the_lines_behind_the_run_s
     assert_eq!(lane.read("summary.md"), Some(lines));
     assert!(lane.started(), "the lines behind the run did not start");
     assert_eq!(lane.read("evidence/failure.txt"), None);
-    for listing in LISTINGS {
+    for name in LISTINGS.into_iter().chain(EARLIER) {
         assert_eq!(
-            lane.read(&format!("evidence/{listing}")),
-            Some(format!("{listing} as the listings left it\n"))
+            lane.read(&format!("evidence/{name}")),
+            Some(format!("{name} as its step left it\n"))
         );
     }
     let mut words = vec!["required\t1".to_owned(), "runners\t0".to_owned()];
@@ -386,23 +398,75 @@ fn a_run_that_passes_another_case_as_well_fails_the_lane_with_the_count_of_lines
 }
 
 #[test]
-fn a_run_that_changes_a_listing_fails_the_lane_with_five_passing_cases() {
+fn a_run_that_changes_removes_or_replaces_a_standing_file_fails_the_lane_with_five_passing_cases() {
     let cases = cases();
     let green = output(&passing(&cases), &cases);
-    let plan = Plan {
-        replaces: Some("ignored.txt"),
-        ..Plan::printing(green.clone())
-    };
-    let mut lane = lane(&plan);
-    lane.ran.out = behind_the_run_s_line(&lane.ran.out).to_owned();
-    let reason = "the run of the cases that mount outside the hold changed, removed or replaced \
-                  ignored.txt in the evidence";
-    assert_fails_ahead_of_the_suite(&lane, reason, "");
-    assert_eq!(lane.read("evidence/unheld.txt"), Some(green));
-    assert_eq!(
-        lane.read("evidence/ignored.txt").as_deref(),
-        Some("planted\n")
-    );
+    let rows = [
+        ("REPLACES", "ignored.txt", "ignored.txt", Some("planted\n")),
+        ("REPLACES", "pins.txt", "pins.txt", Some("planted\n")),
+        (
+            "REPLACES",
+            "pins.txt ignored.txt",
+            "ignored.txt, pins.txt",
+            Some("planted\n"),
+        ),
+        ("REMOVES", "pins.txt", "pins.txt", None),
+        ("REMOVES", "build.txt list.txt", "build.txt, list.txt", None),
+        (
+            "LINKS",
+            "pins.txt",
+            "pins.txt",
+            Some("pins.txt as its step left it\n"),
+        ),
+    ];
+    for (act, names, gone, left) in rows {
+        let plan = Plan {
+            act: Some((act, names)),
+            ..Plan::printing(green.clone())
+        };
+        let mut lane = lane(&plan);
+        lane.ran.out = behind_the_run_s_line(&lane.ran.out).to_owned();
+        let reason = format!(
+            "the run of the cases that mount outside the hold changed, removed or replaced {gone} in the \
+             evidence"
+        );
+        assert_fails_ahead_of_the_suite(&lane, &reason, "");
+        assert_eq!(
+            lane.read("evidence/unheld.txt"),
+            Some(green.clone()),
+            "{act} {names}"
+        );
+        for name in names.split(' ') {
+            assert_eq!(
+                lane.read(&format!("evidence/{name}")).as_deref(),
+                left,
+                "{act} {name}"
+            );
+            let linked = fs::symlink_metadata(lane.evidence().join(name))
+                .is_ok_and(|entry| entry.is_symlink());
+            assert_eq!(linked, act == "LINKS", "{act} {name}");
+        }
+    }
+}
+
+#[test]
+fn a_listing_that_does_not_stand_ahead_of_the_run_fails_the_lane_ahead_of_it() {
+    let cases = cases();
+    let reason = "the listings are not in the evidence ahead of the run of the cases that mount outside the hold";
+    for listing in LISTINGS {
+        let plan = Plan {
+            lacking: Some(listing),
+            ..Plan::printing(output(&passing(&cases), &cases))
+        };
+        let lane = lane(&plan);
+        assert_fails_ahead_of_the_suite(&lane, reason, "");
+        assert_eq!(
+            lane.read("calls"),
+            None,
+            "the stand-in cargo started without {listing}"
+        );
+        assert_eq!(lane.read("evidence/unheld.txt"), None);
+    }
 }
 
 #[test]
