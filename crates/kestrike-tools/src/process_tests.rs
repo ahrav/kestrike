@@ -4096,32 +4096,41 @@ fn a_leader_that_runs_behind_an_empty_group_is_killed_ahead_of_an_unbounded_reap
 /// If adding the grace or reap bound to the monotonic clock reading overflows, the stop returns
 /// `InvalidInput` ahead of SIGTERM. The stop's cleanup then sends `SIGKILL` to the group and to the
 /// leader. Here the group's signal reports success and delivers nothing, so the leader's status comes
-/// from the `SIGKILL` sent to its PID, and cleanup reaps the leader.
+/// from the `SIGKILL` sent to its PID, and cleanup reaps the leader. The cleanup's wait under a
+/// refused reap's bound lasts until the leader ends, so each stop runs under a watchdog of
+/// [`WAIT`] that closes the leader's pipe.
 #[test]
 fn a_bound_past_the_clock_s_range_is_refused_ahead_of_the_first_signal() {
     for (name, grace, reap) in [
         ("grace", Duration::MAX, WAIT),
         ("reap", WAIT, Duration::MAX),
     ] {
-        let (mut child, _alive) = lingerer();
+        let (mut child, mut alive) = lingerer();
         let _second = beside(&child);
         let pinned = Pinned::child(&child);
-        let (mut sent, mut kills) = (Vec::new(), 0);
-        let mut send = |_: libc::pid_t, signal: i32| {
-            sent.push(signal);
-            Ok(true)
-        };
         let leader = identity(&child);
-        let mut ask = |asked| leader.state(asked);
-        let mut kill = || {
-            kills += 1;
-            leader.kill()
-        };
-        let stop = super::GroupStop::new(grace, None, Some(reap), PAUSE);
-        let procfs = Path::new("/proc");
-        let stopped = super::stop_with(&mut child, &stop, procfs, &mut send, &mut ask, &mut kill);
+        let handle = &mut child.child;
+        let returned = under_a_watchdog(&mut alive, WAIT, || {
+            let (mut sent, mut kills) = (Vec::new(), 0);
+            let mut send = |_: libc::pid_t, signal: i32| {
+                sent.push(signal);
+                Ok(true)
+            };
+            let mut ask = |asked| leader.state(asked);
+            let mut kill = || {
+                kills += 1;
+                leader.kill()
+            };
+            let stop = super::GroupStop::new(grace, None, Some(reap), PAUSE);
+            let procfs = Path::new("/proc");
+            let stopped = super::stop_with(handle, &stop, procfs, &mut send, &mut ask, &mut kill);
+            (stopped, sent, kills)
+        });
         let reaped = pinned.reaped();
         pinned.released();
+        let Some((stopped, sent, kills)) = returned else {
+            panic!("{name}: the stop ran past {WAIT:?} and the watchdog released it");
+        };
         let error = stopped.expect_err(name);
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{name}");
         assert_eq!((sent, kills), (vec![libc::SIGKILL], 1), "{name}");
