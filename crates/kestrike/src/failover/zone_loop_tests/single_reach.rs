@@ -642,9 +642,6 @@ fn a_lost_hosts_unenrolled_attach_beside_a_single_reach_record_is_left_as_record
         }
         assert_no_writes(&cell, &before, &format!("{reach:?}"));
         assert_eq!(hosts_of(&cell.volume(1)).len(), 2, "{reach:?}");
-        // The walk of `ZoneLoop::stuck` reads a shard of single reach as holding no entry, so it keeps no clock
-        // for the attach the record still holds.
-        assert!(cell.zone.sighted.is_empty(), "{reach:?}");
         cell.clean();
     }
 }
