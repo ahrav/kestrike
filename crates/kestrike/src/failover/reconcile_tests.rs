@@ -10426,7 +10426,9 @@ fn end_attach_bound_binds_a_free_instance_to_an_unbound_entry_and_ends_it() {
     assert_eq!((event.kind, event.instance), (EventKind::Ended, Some(own)));
     assert!(!held.bound_by_lookup(host(third)));
     assert!(held.instances_beside(host(OWNER)).any(|id| *id == own));
-    let witness = reconciler(&store).detachable(active, host(third)).unwrap();
+    let witness = reconciler(&store)
+        .detachable(&shard_held(&store), active, host(third))
+        .unwrap();
     assert_eq!((witness.seq(), witness.instance()), (entry, own));
     assert_eq!(end(third, Some(third)), Ok(()));
     assert_eq!(end(third, None), Ok(()));
@@ -10456,7 +10458,7 @@ fn an_ended_entry_that_names_no_instance_takes_no_witness_no_gone_mark_and_no_in
     let own = instance_of_host(host(third));
     let before = commits(&store, Key::Volume(active));
 
-    let witness = reconciler(&store).detachable(active, host(third));
+    let witness = reconciler(&store).detachable(&shard_held(&store), active, host(third));
     assert_eq!(witness.map(drop), Err(ReconcileError::Conflict));
     let forged = Detachable::forged(active, host(third), entry, own);
     let clean = |at: u64| Listing { at, instances: &[] };
@@ -10465,7 +10467,8 @@ fn an_ended_entry_that_names_no_instance_takes_no_witness_no_gone_mark_and_no_in
         settle: 300,
     };
     let two = [clean(400), clean(700)];
-    let released = reconciler(&store).release_attach(&gate, &forged, &two, timing);
+    let released =
+        reconciler(&store).release_attach(&gate, &shard_held(&store), &forged, &two, timing);
     assert_eq!(released.map(drop), Err(ReconcileError::Conflict));
     for lookup in [None, Some(own)] {
         let ended =
