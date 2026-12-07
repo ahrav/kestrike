@@ -1,4 +1,4 @@
-//! A usage fault precedes the role's observer, including when the fault follows a valid episode.
+//! A role's options choose the manifest and input paths. Usage faults precede its observer.
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -54,10 +54,10 @@ const OPTIONS: &[Opt] = &[
     option(&["--run-id"], false, any),
 ];
 
-#[cfg_attr(not(test), expect(dead_code))]
 pub(super) struct Options {
     pub manifest: PathBuf,
     pub artifacts: PathBuf,
+    #[cfg_attr(not(test), expect(dead_code))]
     pub custody: PathBuf,
     pub cargo: OsString,
     pub platform: Option<Text>,
@@ -67,6 +67,7 @@ pub(super) struct Options {
     pub observer: OsString,
     pub controller: Option<Text>,
     pub environment: Option<PathBuf>,
+    #[cfg_attr(not(test), expect(dead_code))]
     pub controller_seconds: f64,
     pub run_id: Option<Text>,
 }
@@ -79,7 +80,11 @@ pub(super) fn local_episode(now: SystemTime, pid: u32) -> OsString {
     format!("local-{pid}-{ns}").into()
 }
 
-pub(super) fn read(top: &Path, arguments: &[OsString]) -> Parsed<Options> {
+pub(super) fn read(
+    top: &Path,
+    arguments: &[OsString],
+    identity: impl FnOnce() -> (SystemTime, u32),
+) -> Parsed<Options> {
     Reader::new(TOOL, USAGE, HELP, Prefixes::Select, OPTIONS)
         .parse(arguments)
         .map(|v| {
@@ -98,7 +103,10 @@ pub(super) fn read(top: &Path, arguments: &[OsString]) -> Parsed<Options> {
                 profile: text("--profile").expect("required profile"),
                 role: text("--role").expect("required role"),
                 episode: v.get("--episode").map_or_else(
-                    || local_episode(SystemTime::now(), std::process::id()),
+                    || {
+                        let (now, pid) = identity();
+                        local_episode(now, pid)
+                    },
                     OsStr::to_owned,
                 ),
                 observer: v.get("--observer").unwrap_or_default().into(),

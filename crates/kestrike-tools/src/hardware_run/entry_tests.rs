@@ -45,10 +45,24 @@ fn role_args(profile: &str, role: &str) -> Vec<OsString> {
     words(&["--profile", profile, "--role", role, "--platform", PLATFORM])
 }
 fn given(args: &[OsString]) -> Options {
-    let Parsed::Run(args) = read(&top(), args) else {
+    let Parsed::Run(args) = read(&top(), args, || {
+        (std::time::UNIX_EPOCH + Duration::new(7, 13), 41)
+    }) else {
         panic!("expected valid options")
     };
     args
+}
+
+fn xfsz_handler() -> libc::sighandler_t {
+    let mut action = std::mem::MaybeUninit::<libc::sigaction>::zeroed();
+    // SAFETY: a null new action queries SIGXFSZ. A successful call initializes `action` before the read.
+    unsafe {
+        assert_eq!(
+            libc::sigaction(libc::SIGXFSZ, std::ptr::null(), action.as_mut_ptr()),
+            0
+        );
+        action.assume_init().sa_sigaction
+    }
 }
 
 fn in_role(name: &str, run_case: impl FnOnce()) {
@@ -60,12 +74,14 @@ fn in_role(name: &str, run_case: impl FnOnce()) {
     {
         assert_eq!(std::env::var("KESTRIKE_MAPPINGS").unwrap(), "ambient");
         crate::process::ignore_file_size_signal().unwrap();
+        assert_eq!(xfsz_handler(), libc::SIG_IGN);
         run_case();
     } else {
         let work = Scratch::new("input-child");
         let mut command = Command::new(std::env::current_exe().unwrap());
         command
             .current_dir(&work.0)
+            .env("TMPDIR", work.0.parent().unwrap())
             .env_remove("KESTRIKE_EMPTY")
             .env("KESTRIKE_X", "pinned")
             .env("KESTRIKE_B", "ambient-b")
@@ -79,6 +95,10 @@ fn in_role(name: &str, run_case: impl FnOnce()) {
             command.env("KESTRIKE_HARDWARE_PLATFORM", PLATFORM);
         }
         rerun(command, module_path!(), name, TOKEN);
+        println!(
+            "launcher has default SIGXFSZ: {}",
+            xfsz_handler() == libc::SIG_DFL
+        );
     }
 }
 
@@ -187,7 +207,12 @@ impl Place {
     fn end(&self, profile: &str, role: &str) {
         let log = self.log().expect("observer log");
         assert_eq!(log.lines().count(), 1);
+        assert!(log.ends_with('\n'));
         let event = parsed(&log);
+        assert_eq!(object(&event).len(), 9);
+        for k in ["host", "monotonic_ns", "wall_diagnostic"] {
+            field(&event, k);
+        }
         for (k, v) in [
             ("episode", "sample"),
             ("profile", profile),
@@ -256,7 +281,7 @@ fn usage_faults_and_help_end_at_the_option_reader() {
                     .split_once(": error: ")
                     .unwrap()
                     .1
-                    .replace(r"\u0378", "͸"),
+                    .replace(r"\u0378", "\u{378}"),
                 "{args:?}"
             );
         }
@@ -381,6 +406,18 @@ fn the_wait_counts_every_predecessor_case_deadline_and_its_observer_waits() {
             json::text(seconds).parse::<f64>().unwrap()
         );
     }
+    let roles = parsed(
+        r#"{"client":{"after":"owner"},"owner":{"cases":[{"deadline":1e308},{"deadline":1e308}]}}"#,
+    );
+    assert_eq!(
+        readiness_wait(
+            &Text::from("p"),
+            &Text::from("client"),
+            object(&roles),
+            field(&roles, "client")
+        ),
+        f64::INFINITY
+    );
 }
 
 #[test]
@@ -401,106 +438,85 @@ fn a_refused_role_file_still_records_the_role_s_end() {
     });
 }
 
+fn file_args(p: &Place, row: &Value) -> (PathBuf, Vec<OsString>) {
+    let path = PathBuf::from(p.expand(string(field(row, "path"))));
+    if let Value::String(content) = field(row, "content") {
+        fs::write(&path, content.to_str().unwrap()).unwrap();
+    }
+    if path.ends_with("fifo") {
+        let c = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+        // SAFETY: `c` owns the terminated pathname throughout `mkfifo`.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+    }
+    if path.ends_with("directory") {
+        fs::create_dir(&path).unwrap();
+    }
+    if path.ends_with("private") {
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+    }
+    let mut args = role_args("spdk-containment", "owner");
+    args.extend(["--environment".into(), path.clone().into()]);
+    (path, args)
+}
+
 #[test]
 fn recorded_role_files_require_their_own_inputs() {
     in_role("recorded_role_files_require_their_own_inputs", || {
-        file_rows(false)
+        let data = parsed(DATA);
+        let rows = list(field(&data, "environment"));
+        assert_eq!(rows.len(), 9);
+        for row in rows.iter().filter(|r| object(r).get("pairs").is_none()) {
+            let p = Place::new();
+            let (path, args) = file_args(&p, row);
+            if path.ends_with("private") && fs::File::open(&path).is_ok() {
+                let line = format!(
+                    "rejected input: role environment {} line 1 is not an KESTRIKE_ assignment\n",
+                    path.display()
+                );
+                assert_eq!(p.call(&args), (2, line, String::new()));
+                p.end("spdk-containment", "owner");
+            } else {
+                let result = field(row, "result");
+                assert_eq!(
+                    format!("rejected input: {}\n", string(field(row, "reason"))),
+                    string(&list(result)[1])
+                );
+                p.rejected(&args, result);
+            }
+        }
     });
 }
 
 #[test]
 fn prepared_inputs_use_the_recorded_pairs_and_digest() {
     in_role("prepared_inputs_use_the_recorded_pairs_and_digest", || {
-        file_rows(true)
-    });
-}
-
-fn file_rows(passing: bool) {
-    let rows = parsed(DATA);
-    let docs = manifest();
-    let profile = "spdk-containment";
-    let role = object(field(
-        field(field(field(&docs, "profiles"), profile), "roles"),
-        "owner",
-    ));
-    let rows = list(field(&rows, "environment"));
-    assert_eq!(rows.len(), 7);
-    assert_eq!(
-        rows.iter()
-            .filter(|r| object(r).get("pairs").is_some())
-            .count(),
-        1
-    );
-    for row in rows
-        .iter()
-        .filter(|r| object(r).get("pairs").is_some() == passing)
-    {
+        let data = parsed(DATA);
+        let mut passing = list(field(&data, "environment"))
+            .iter()
+            .filter(|r| object(r).get("pairs").is_some());
+        let row = passing.next().unwrap();
+        assert!(passing.next().is_none());
         let p = Place::new();
-        let path = p.expand(string(field(row, "path")));
-        let path = Path::new(&path);
-        if let Value::String(content) = field(row, "content") {
-            fs::write(path, content.to_str().unwrap()).unwrap();
-        }
-        if path.ends_with("directory") {
-            fs::create_dir(path).unwrap();
-        }
-        if path.ends_with("private") {
-            fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
-        }
-        let mut args = role_args(profile, "owner");
-        args.push("--environment".into());
-        args.push(path.into());
-        if path.ends_with("private") && fs::File::open(path).is_ok() {
-            let line = format!(
-                "rejected input: role environment {} line 1 is not an KESTRIKE_ assignment\n",
-                path.display()
-            );
-            assert_eq!(p.call(&args), (2, line, String::new()));
-            p.end(profile, "owner");
-            continue;
-        }
-        let loaded = assignments(path, role, &Text::from("spdk-containment/owner"));
-        if !passing {
-            let reason = loaded.err().expect("recorded refusal");
-            let result = field(row, "result");
-            assert_eq!(
-                format!("rejected input: {}\n", string(field(row, "reason"))),
-                string(&list(result)[1])
-            );
-            assert_eq!(
-                format!("rejected input: {reason}\n"),
-                p.rejected(&args, result)
-            );
-            continue;
-        }
-        let loaded = loaded.unwrap();
-        assert_eq!(loaded.digest, string(field(row, "sha256")));
-        let expect = object(field(row, "pairs"));
-        assert_eq!(loaded.pairs.len(), expect.len());
-        for (k, v) in expect.iter() {
-            assert_eq!(loaded.pairs[k.to_str().unwrap()], string(v));
-        }
+        let (path, mut args) = file_args(&p, row);
         args.extend(words(&["--episode", "fixed"]));
         let opts = given(&args);
         let interrupt = Interrupt::new();
-        let ambient: Environ = std::env::vars_os().collect();
-        let lane = prepare(&opts, &interrupt, || &ambient).unwrap();
-        assert_eq!(
-            environ::get(&lane.environment, "KESTRIKE_EMPTY").unwrap(),
-            ""
-        );
-        for (k, v) in &ambient {
-            if !k.to_str().is_some_and(|k| loaded.pairs.contains_key(k)) {
-                assert!(lane.environment.contains(&(k.clone(), v.clone())));
-            }
+        let ambient = OnceCell::new();
+        let lane = prepare(&opts, &interrupt, &ambient).unwrap();
+        let snapshot = ambient.get().unwrap();
+        let mut expected = snapshot.clone();
+        for (k, v) in object(field(row, "pairs")).iter() {
+            let name = k.to_str().unwrap();
+            expected.retain(|(n, _)| n != name);
+            expected.push((name.into(), string(v).into()));
         }
+        expected.sort();
+        let mut actual = lane.environment;
+        actual.sort();
+        assert_eq!(actual, expected);
         assert_eq!(
             lane.run.record().get("package"),
             Some(&parsed("\"kestrike\""))
-        );
-        assert_eq!(
-            environ::get(&lane.environment, "KESTRIKE_MAPPINGS").unwrap(),
-            " =second= "
         );
         assert_eq!(lane.run.record().get("test_id"), Some(&parsed("\"owner\"")));
         let manifest_hash = crate::python::hexdigest(&fs::read(&opts.manifest).unwrap());
@@ -510,10 +526,10 @@ fn file_rows(passing: bool) {
             json::text_sorted(&receipt)
         );
         assert_eq!(
-            environ::get(&ambient, "KESTRIKE_MAPPINGS").unwrap(),
+            environ::get(snapshot, "KESTRIKE_MAPPINGS").unwrap(),
             "ambient"
         );
-    }
+    });
 }
 
 #[test]
@@ -529,8 +545,15 @@ fn a_prepared_role_ends_before_opening_its_run() {
             "'with spaces'",
             "--environment=",
         ]);
+        assert_eq!(
+            given(&words(&["--profile=p", "--role=r", "--platform=explicit"]))
+                .platform
+                .unwrap(),
+            "explicit"
+        );
         assert_eq!(p.call(&args), (2, END.to_owned(), String::new()));
         p.end("host-pair", "client");
+        check_refusal_writer("owner", END);
         let after = p
             .unchanged(|| {
                 fs::create_dir(p.at("artifacts/run")).unwrap();
@@ -560,14 +583,7 @@ fn an_empty_platform_variable_names_the_empty_row() {
                 && opts.run_id.is_none()
                 && opts.observer.is_empty()
         );
-        let prefix = format!("local-{}-", std::process::id());
-        let ns = opts
-            .episode
-            .to_str()
-            .unwrap()
-            .strip_prefix(&prefix)
-            .unwrap();
-        assert!(ns.parse::<i128>().is_ok());
+        assert_eq!(opts.episode, "local-41-7000000013");
         let opts = given(&words(&[
             "--profile=p",
             "--role=r",
@@ -645,8 +661,7 @@ fn runtime_refusals_pin_the_stream_exit_and_end_event() {
                 fs::remove_file(p.at("loop")).unwrap();
                 std::os::unix::fs::symlink("artifacts", p.at("loop")).unwrap();
                 let opts = given(&p.arguments(&args, true));
-                let ambient = Vec::new();
-                prepare(&opts, &Interrupt::new(), || &ambient)
+                prepare(&opts, &Interrupt::new(), &OnceCell::new())
                     .expect("repair reaches the prepared role");
                 assert_eq!(p.call(&args).0, 2);
                 p.end("spdk-volume", "owner");
@@ -662,6 +677,38 @@ fn an_observer_failure_preserves_the_input_refusal() {
         let p = Place::new();
         let ok = p.call(&args);
         p.end("p", "r");
+        fs::remove_file(p.at("obs/sample.jsonl")).unwrap();
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: getrlimit writes to `limit`; each setrlimit reads a live initialized rlimit in this child.
+        let limited = unsafe {
+            assert_eq!(libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit), 0);
+            let zero = libc::rlimit {
+                rlim_cur: 0,
+                ..limit
+            };
+            assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &zero), 0);
+            let result = p.call(&args);
+            assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &limit), 0);
+            result
+        };
+        assert_eq!(limited, ok);
+        assert_eq!(p.log().as_deref(), Some(""));
+        let table = parsed(DATA);
+        let [row] = list(field(&table, "depth")) else {
+            panic!("one nesting row")
+        };
+        assert_eq!(field(row, "depth"), &parsed("1200"));
+        assert_eq!(field(row, "exit"), &parsed("1"));
+        assert_eq!(string(field(row, "stdout")), "");
+        assert!(string(field(row, "error")).starts_with("RecursionError:"));
+        assert_eq!(field(row, "unchanged"), &Value::Bool(true));
+        let deep = format!("{}0{}\n", "[".repeat(1200), "]".repeat(1200));
+        fs::write(p.at("obs/sample.jsonl"), &deep).unwrap();
+        assert_eq!(p.call(&args), ok);
+        assert_eq!(p.log().unwrap(), deep);
         fs::remove_dir_all(p.at("obs")).unwrap();
         fs::write(p.at("obs"), "occupied").unwrap();
         assert_eq!(p.call(&args), ok);
@@ -717,47 +764,46 @@ impl<F: FnMut() -> io::Result<()>> Write for Sink<F> {
     }
 }
 
+fn check_refusal_writer(role: &str, want: &str) {
+    let p = Place::new();
+    let args = role_args("host-pair", role);
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let contents = crate::paths::tests::names_in(&p.0.0);
+    let cwd = std::env::current_dir().unwrap();
+    let before = crate::paths::tests::names_in(&cwd);
+    assert_eq!(
+        p.invoke(&p.arguments(&args, false), &mut out, &mut err)
+            .unwrap(),
+        2
+    );
+    assert_eq!(out, want.as_bytes());
+    assert!(err.is_empty());
+    assert_eq!(crate::paths::tests::names_in(&p.0.0), contents);
+    assert_eq!(crate::paths::tests::names_in(&cwd), before);
+    let mut called = false;
+    let mut refusing = Sink(|| {
+        p.end("host-pair", role);
+        called = true;
+        Err(io::ErrorKind::BrokenPipe.into())
+    });
+    assert_eq!(
+        p.invoke(&p.arguments(&args, true), &mut refusing, &mut err)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::BrokenPipe
+    );
+    assert!(called);
+}
+
 #[test]
 fn end_precedes_output_and_the_caller_gets_the_stream_error() {
     in_role(
         "end_precedes_output_and_the_caller_gets_the_stream_error",
         || {
-            for (role, want) in [
-                ("owner", END),
-                (
-                    "absent",
-                    "rejected input: no role 'absent' in profile 'host-pair'\n",
-                ),
-            ] {
-                let p = Place::new();
-                let args = role_args("host-pair", role);
-                let (mut out, mut err) = (Vec::new(), Vec::new());
-                let contents = crate::paths::tests::names_in(&p.0.0);
-                let cwd = std::env::current_dir().unwrap();
-                let before = crate::paths::tests::names_in(&cwd);
-                assert_eq!(
-                    p.invoke(&p.arguments(&args, false), &mut out, &mut err)
-                        .unwrap(),
-                    2
-                );
-                assert_eq!(out, want.as_bytes());
-                assert!(err.is_empty());
-                assert_eq!(crate::paths::tests::names_in(&p.0.0), contents);
-                assert_eq!(crate::paths::tests::names_in(&cwd), before);
-                let mut called = false;
-                let mut refusing = Sink(|| {
-                    p.end("host-pair", role);
-                    called = true;
-                    Err(io::ErrorKind::BrokenPipe.into())
-                });
-                assert_eq!(
-                    p.invoke(&p.arguments(&args, true), &mut refusing, &mut err)
-                        .unwrap_err()
-                        .kind(),
-                    io::ErrorKind::BrokenPipe
-                );
-                assert!(called);
-            }
+            check_refusal_writer(
+                "absent",
+                "rejected input: no role 'absent' in profile 'host-pair'\n",
+            );
             let p = Place::new();
             let mut wrote = false;
             let mut flush_fault = Sink(|| {
@@ -778,8 +824,13 @@ fn compare_encoding(kind: &str, code: u8, out: &[u8]) {
     let rows = list(field(&table, "encoding"));
     assert_eq!(rows.len(), 4);
     let hex = out.iter().map(|b| format!("{b:02x}")).collect::<String>();
-    for row in rows.iter().filter(|r| string(field(r, "kind")) == kind) {
-        if kind == "path" && string(field(row, "handler")) == "strict" {
+    for handler in ["strict", "surrogateescape"] {
+        let mut matching = rows
+            .iter()
+            .filter(|r| string(field(r, "kind")) == kind && string(field(r, "handler")) == handler);
+        let row = matching.next().expect("recorded input and handler");
+        assert!(matching.next().is_none());
+        if kind == "path" && handler == "strict" {
             assert_eq!(field(row, "code"), &parsed("1"));
             assert_eq!(string(field(row, "stdout_hex")), "");
         } else {
@@ -798,47 +849,96 @@ fn encoding_faults_and_nul_in_artifacts_follow_the_end_attempt() {
         "encoding_faults_and_nul_in_artifacts_follow_the_end_attempt",
         || {
             use std::os::unix::ffi::OsStringExt;
-            for (option, argument, expected) in [
-                (
-                    "--environment",
-                    OsString::from_vec(vec![255]),
-                    &b"rejected input: role environment \xff is not an absolute path\n"[..],
-                ),
-                (
-                    "--artifacts",
-                    OsString::from_vec(b"part\0/../dir".to_vec()),
-                    &b"rejected input: the artifacts path contains NUL\n"[..],
-                ),
-            ] {
+            let p = Place::new();
+            let mut args = role_args("host-pair", "owner");
+            args.extend(["--environment".into(), OsString::from_vec(vec![255])]);
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            assert_eq!(
+                p.invoke(&p.arguments(&args, true), &mut out, &mut err)
+                    .unwrap(),
+                2
+            );
+            assert_eq!(
+                out,
+                b"rejected input: role environment \xff is not an absolute path\n"
+            );
+            compare_encoding("path", 2, &out);
+            assert!(err.is_empty());
+            p.end("host-pair", "owner");
+            let table = parsed(DATA);
+            let locale = list(field(&table, "locale"));
+            assert_eq!(locale.len(), 2);
+            for (row, (enc, exit)) in locale.iter().zip([("ascii", 1), ("latin-1", 2)]) {
                 let p = Place::new();
-                let mut args = role_args("host-pair", "owner");
-                args.push(option.into());
-                args.push(argument);
-                let (mut out, mut err) = (Vec::new(), Vec::new());
+                let (code, out, err) = p.call(&role_args("spdk-volume", "café"));
+                assert_eq!((code, err.as_str()), (2, ""));
                 assert_eq!(
-                    p.invoke(&p.arguments(&args, true), &mut out, &mut err)
-                        .unwrap(),
-                    2
+                    out,
+                    "rejected input: no role 'café' in profile 'spdk-volume'\n"
                 );
-                assert_eq!(out, expected);
-                if option == "--environment" {
-                    compare_encoding("path", 2, &out);
-                } else {
-                    let earlier = Place::new();
-                    args.extend(words(&["--environment", "relative"]));
-                    assert_eq!(
-                        earlier.call(&args),
-                        (
-                            2,
-                            "rejected input: role environment relative is not an absolute path\n"
-                                .into(),
-                            String::new()
-                        )
+                p.end("spdk-volume", "café");
+                assert_eq!(string(field(row, "encoding")), enc);
+                assert_eq!(field(row, "ends"), &parsed("[2]"));
+                assert_eq!(field(row, "code"), &parsed(&exit.to_string()));
+                let hex = if exit == 1 {
+                    assert!(
+                        string(&list(field(row, "error"))[0]).starts_with("UnicodeEncodeError:")
                     );
-                    earlier.end("host-pair", "owner");
-                }
-                assert!(err.is_empty());
-                p.end("host-pair", "owner");
+                    String::new()
+                } else {
+                    assert!(list(field(row, "error")).is_empty());
+                    out.chars()
+                        .map(|c| format!("{:02x}", u8::try_from(u32::from(c)).unwrap()))
+                        .collect()
+                };
+                assert_eq!(string(field(row, "stdout_hex")), hex);
+            }
+            let rows = list(field(&table, "nul"));
+            assert_eq!(rows.len(), 3);
+            for (row, (script, ends, suffix)) in rows.iter().zip([
+                (
+                    r#"[2,"rejected input: ValueError: embedded null byte\n",""]"#,
+                    "[2]",
+                    "part\0/../dir",
+                ),
+                (
+                    r#"[1,"","RuntimeError: Symlink loop from '{root}/loop'\n"]"#,
+                    "[]",
+                    "loop/part\0/..",
+                ),
+                (
+                    r#"[1,"spdk-volume/owner: not credited: fixture\n",""]"#,
+                    "[1]",
+                    "loop/part\0/../../artifacts",
+                ),
+            ]) {
+                let p = Place::new();
+                std::os::unix::fs::symlink("loop", p.at("loop")).unwrap();
+                assert_eq!(field(row, "result"), &parsed(script));
+                assert_eq!(field(row, "ends"), &parsed(ends));
+                let mut args = p.args(row);
+                assert_eq!(given(&args).artifacts.as_os_str(), p.at(suffix).as_os_str());
+                assert_eq!(
+                    p.call(&args),
+                    (
+                        2,
+                        "rejected input: the artifacts path contains NUL\n".into(),
+                        String::new()
+                    )
+                );
+                p.end("spdk-volume", "owner");
+                fs::remove_file(p.at("obs/sample.jsonl")).unwrap();
+                args.extend(words(&["--environment", "relative"]));
+                assert_eq!(
+                    p.call(&args),
+                    (
+                        2,
+                        "rejected input: role environment relative is not an absolute path\n"
+                            .into(),
+                        String::new()
+                    )
+                );
+                p.end("spdk-volume", "owner");
             }
             let p = Place::new();
             let mut m = manifest();
@@ -866,6 +966,22 @@ fn encoding_faults_and_nul_in_artifacts_follow_the_end_attempt() {
                 )
             );
             p.end("spdk-volume", "owner");
+            let second = Place::new();
+            let mut called = false;
+            let mut sink = Sink(|| {
+                second.end("spdk-volume", "owner");
+                called = true;
+                Err(io::ErrorKind::BrokenPipe.into())
+            });
+            let mut out = Vec::new();
+            assert_eq!(
+                second
+                    .invoke(&second.arguments(&args, true), &mut out, &mut sink)
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::BrokenPipe
+            );
+            assert!(called && out.is_empty());
         },
     );
 }
@@ -891,7 +1007,10 @@ fn each_preflight_process_case_claims_its_own_start() {
     ] {
         crate::restart::runs_its_own_rows(module_path!(), name, TOKEN, &["KESTRIKE_MAPPINGS"], 1);
     }
-    let mut command = Command::new(std::env::current_exe().unwrap());
+    let mut command = Command::new("/usr/bin/env");
+    command
+        .arg("--default-signal=XFSZ")
+        .arg(std::env::current_exe().unwrap());
     let start = crate::restart::Start::of(&mut command, TOKEN);
     command.env("KESTRIKE_MAPPINGS", "unclaimed").args([
         "--exact",
@@ -904,6 +1023,7 @@ fn each_preflight_process_case_claims_its_own_start() {
         "{}",
         String::from_utf8_lossy(&result.stdout)
     );
+    assert!(String::from_utf8_lossy(&result.stdout).contains("launcher has default SIGXFSZ: true"));
     assert!(!start.taken());
     assert!(
         String::from_utf8_lossy(&result.stdout)
@@ -973,7 +1093,8 @@ fn a_prepared_client_keeps_the_checked_manifest_and_its_build_inputs() {
     assert_eq!(req.run_id.unwrap(), "stamp");
     let ambient = vec![("EXAMPLE".into(), "retained".into())];
     let interrupt = Interrupt::new();
-    let state = prepare(&opts, &interrupt, || &ambient).unwrap();
+    let snapshot = OnceCell::from(ambient.clone());
+    let state = prepare(&opts, &interrupt, &snapshot).unwrap();
     assert_eq!(state.wait, 58.5);
     assert_eq!(state.environment, ambient);
     let section = object(state.receipt.get("hardware").unwrap());
@@ -993,22 +1114,11 @@ fn the_artifact_resolver_identifies_loops_and_its_nesting_limit() {
         || {
             crate::paths::tests::on_main_thread_stack(|| {
                 let p = Place::new();
-                std::os::unix::fs::symlink("loop", p.at("loop")).unwrap();
-                for at in 0..=paths::DEPTH {
+                for at in 0..paths::DEPTH {
                     std::os::unix::fs::symlink((at + 1).to_string(), p.at(&at.to_string()))
                         .unwrap();
                 }
-                for (name, opening) in [
-                    ("loop", "symlink loop from "),
-                    ("0", "links nest more than "),
-                ] {
-                    let e = paths::resolve(&p.at(name)).unwrap_err();
-                    assert_eq!(e.kind(), io::ErrorKind::Other);
-                    assert!(e.to_string().starts_with(opening));
-                    assert!(
-                        matches!(artifact_error(e),Failure::ResolutionFault(s) if s.starts_with(opening))
-                    );
-                }
+                std::os::unix::fs::symlink("artifacts", p.at(&paths::DEPTH.to_string())).unwrap();
                 assert!(matches!(
                     artifact_error(io::Error::from_raw_os_error(libc::ELOOP)),
                     Failure::ResolutionFault(_)
@@ -1041,9 +1151,16 @@ fn the_artifact_resolver_identifies_loops_and_its_nesting_limit() {
                     )
                 );
                 assert!(p.log().is_none());
-                *args.last_mut().unwrap() = p.at("1").into();
-                assert_eq!(p.call(&args), (2, END.to_owned(), String::new()));
+                let mut earlier = args.clone();
+                earlier.extend(words(&["--environment", "relative"]));
+                assert!(p.call(&earlier).1.ends_with("is not an absolute path\n"));
                 p.end("host-pair", "owner");
+                *args.last_mut().unwrap() = p.at("1").into();
+                let opts = given(&args);
+                let prepared = p
+                    .unchanged(|| prepare(&opts, &Interrupt::new(), &OnceCell::new()).map(drop))
+                    .unwrap();
+                prepared.expect("exactly DEPTH links resolve to the watched artifacts directory");
             })
         },
     );

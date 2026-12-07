@@ -526,8 +526,10 @@ fn closes_on_sigterm(cases: &Value) -> Result<bool, Fault> {
 }
 
 /// Start with `role`, the entry for `name`. Each successful `after` lookup visits the predecessor
-/// in chain order. A cycle returns `None` after `roles.len()` visits, including repeated entries.
-/// A failed lookup or field read names the profile and current role; earlier visits still count.
+/// in chain order. `Some(n)` counts the predecessors; a cycle returns `None` after `roles.len()` visits.
+///
+/// # Errors
+/// A failed lookup or field read names the profile and current role. Earlier visits have already run.
 pub(crate) fn predecessors<'a>(
     profile: &Text,
     roles: &'a Object,

@@ -1,3 +1,6 @@
+//! [`run`] checks a role before case supervision. A refusal names the requested role even when the
+//! manifest has no matching entry.
+//!
 //! Each hardware case runs as a child of the caller's process. [`Lane::supervise`] guards the host
 //! with the custody sentinel and the group's marker, starts the case as the leader of a session of its
 //! own, records its readiness and its observations in the observer log, and returns why the case ended

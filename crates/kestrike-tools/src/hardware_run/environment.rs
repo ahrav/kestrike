@@ -28,6 +28,7 @@ pub(super) fn assignments(path: &Path, role: &Object, label: &Text) -> Result<As
     let unreadable = |e: io::Error| text!(&at, " is unreadable: ", e.to_string());
     let mut file = OpenOptions::new()
         .read(true)
+        // Open a writerless FIFO promptly for the type check and preserve the caller's controlling terminal.
         .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
         .open(path)
         .map_err(|e| {

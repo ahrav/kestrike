@@ -1,11 +1,11 @@
 //! Role preflight records refusals under the requested identity even when the manifest lacks that role.
 
-use std::cell::LazyCell;
+use std::cell::OnceCell;
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use super::environment::assignments;
 use super::options::{Options, read};
@@ -21,7 +21,7 @@ use crate::test_run::{Request, Run};
 use crate::text::{Text, text};
 use crate::{paths, shell};
 
-/// Supply mount directories for `proc_root` and `sys_root` and a file path for `boot`.
+/// `boot` names the file containing the boot identity. Preflight accepts these paths before host inspection.
 #[derive(Clone, Copy, Debug)]
 pub struct RoleHost<'a> {
     pub proc_root: &'a Path,
@@ -69,7 +69,7 @@ fn readiness_wait(profile: &Text, name: &Text, roles: &Object, role: &Value) -> 
             .map(|case| {
                 let seconds = object(case)
                     .get("deadline")
-                    .and_then(|d| crate::measurement_frame::finite(d, false))
+                    .and_then(super::lane::seconds_of)
                     .expect("checked finite deadline");
                 seconds + OBSERVER_OPERATIONS_PER_CASE * hl::OBSERVER_SECONDS
             })
@@ -107,13 +107,17 @@ fn receipt(args: &Options, manifest: Text, file: Value) -> Object {
     ])
 }
 
-#[cfg_attr(not(test), expect(dead_code))]
 struct Prepared<'a> {
+    #[cfg_attr(not(test), expect(dead_code))]
     wait: f64,
+    #[cfg_attr(not(test), expect(dead_code))]
     environment: Environ,
+    #[cfg_attr(not(test), expect(dead_code))]
     run: Run<'a>,
     observer: Observer,
+    #[cfg_attr(not(test), expect(dead_code))]
     receipt: Object,
+    #[cfg_attr(not(test), expect(dead_code))]
     manifest: Object,
 }
 
@@ -129,7 +133,6 @@ impl From<Text> for Failure {
     }
 }
 
-/// A resolver fault carries `Other`; its opening words distinguish a link loop or a nesting limit from a refused input.
 fn artifact_error(error: io::Error) -> Failure {
     let reason = error.to_string();
     if error.raw_os_error() == Some(libc::ELOOP) {
@@ -152,7 +155,7 @@ fn artifact_error(error: io::Error) -> Failure {
 fn prepare<'a>(
     args: &Options,
     interrupt: &'a Interrupt,
-    ambient: impl FnOnce() -> &'a Environ,
+    ambient: &'a OnceCell<Environ>,
 ) -> Result<Prepared<'a>, Failure> {
     let (document, digest) = hl::read_checked(&args.manifest, close).map_err(|e| match e {
         hl::Error::System(err) => text!(
@@ -162,7 +165,7 @@ fn prepare<'a>(
             err.to_string()
         ),
         hl::Error::Refused(reason) => reason,
-        other => Text::from(other.to_string()),
+        hl::Error::NoNumber => Text::from(e.to_string()),
     })?;
     let roles = object(document.get("profiles").expect("checked profiles"))
         .get_text(&args.profile)
@@ -204,7 +207,7 @@ fn prepare<'a>(
         }
     }
     let wait = readiness_wait(&args.profile, &args.role, roles, role);
-    let ambient = ambient();
+    let ambient = ambient.get_or_init(|| std::env::vars_os().collect());
     let mut environment = ambient.clone();
     let file = match &args.environment {
         Some(path) => {
@@ -250,7 +253,10 @@ fn written(stream: &mut dyn Write, bytes: &[u8], code: u8) -> io::Result<u8> {
 }
 
 /// Pass the words after `run`. Help returns 0 on `out`; usage faults return 2 on `err`.
-/// Artifact resolution requires a calling stack large enough for [`paths::DEPTH`] nested links.
+/// `top` supplies the default manifest; relative artifacts resolve from the working directory.
+/// The platform defaults from the environment and the episode from wall time and PID.
+/// Appending `end` can create its directory and log. Allow an 8 MiB calling stack for
+/// [`paths::DEPTH`] nested links. A stack overflow aborts the process before `end`.
 /// A resolver loop or nesting fault returns 1 on `err`. Other preparation errors attempt an `end`
 /// with status 2. An encodable refusal then returns 2 on `out`; an unencodable one returns 1 on `err`.
 /// The manifest, role file and existing observer log must fit in memory. The caller trusts their
@@ -268,14 +274,15 @@ pub fn run<E>(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> io::Result<u8> {
-    let args = match read(top, arguments) {
+    const REJECTED: u8 = 2;
+    let args = match read(top, arguments, || (SystemTime::now(), std::process::id())) {
         Parsed::Run(args) => args,
         Parsed::Help(help) => return written(out, help.as_bytes(), 0),
         Parsed::Refused { code, text } => return written(err, text.as_bytes(), code),
     };
-    let ambient = LazyCell::new(|| std::env::vars_os().collect());
+    let ambient = OnceCell::new();
     let interrupt = Interrupt::new();
-    let (observer, reason) = match prepare(&args, &interrupt, || &ambient) {
+    let (observer, reason) = match prepare(&args, &interrupt, &ambient) {
         Ok(lane) => (
             lane.observer,
             Text::from("this library does not run a role past its lane yet"),
@@ -285,7 +292,7 @@ pub fn run<E>(
             return written(err, format!("hardware-lane: {reason}\n").as_bytes(), 1);
         }
     };
-    let status = fields([("status", Value::Integer(2_u64.into()))]);
+    let status = fields([("status", Value::Integer(u64::from(REJECTED).into()))]);
     let _ = observer.append(
         &mut System,
         &mut Record::new(&Delivered::new()),
@@ -294,7 +301,7 @@ pub fn run<E>(
     );
     let line = text!("rejected input: ", reason, "\n");
     match line.to_os() {
-        Some(bytes) => written(out, bytes.as_bytes(), 2),
+        Some(bytes) => written(out, bytes.as_bytes(), REJECTED),
         None => written(
             err,
             b"hardware-lane: the refusal line is not encodable\n",
