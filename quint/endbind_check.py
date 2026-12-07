@@ -37,6 +37,10 @@ BOUND_NOW = "st.was[e].inst == 0 and st.entries[e].inst != 0"
 LISTED = 'st.entries.indices().exists(e => st.entries[e].kind == "{}" and st.entries[e].inst == st.ev.lookup)'
 # The entry a `bind` step named, before the step.
 NAMED = "st.was[st.ev.seq]"
+# A `bind` step proposed an instance for its host's live attach that binds none, and an entry of the given kind
+# binds that instance.
+OVER = ('st.ev.act == "bind" and st.ev.res == "{}" and first(st.was, st.ev.seq) and '
+        'st.was.indices().exists(o => st.was[o].kind == "{}" and st.was[o].inst == st.ev.inst)')
 # Each witness names a state the model must reach from the root it stands under: an outcome of a request, of a
 # delivery or of another writer's proposal.
 WITNESSES = {
@@ -60,11 +64,13 @@ WITNESSES = {
         "FirstInstanceInTheWriteThatEndsIt": 'st.ev.act == "bind" and st.ev.res == "admitted" and st.ev.kind == "ended"',
         "SecondInstanceRefused": f'st.ev.act == "bind" and st.ev.res == "refused" and {NAMED}.inst != 0 and st.ev.inst != 0',
         "LostInstanceRefused": f'st.ev.act == "bind" and st.ev.res == "refused" and {NAMED}.inst != 0 and st.ev.inst == 0',
+        "FirstInstanceRefusedOverALiveAttachsInstance": OVER.format("refused", "attach"),
     },
     "free": {
         "BoundToAGoneEntrysInstance": 'st.ev.act == "write" and st.ev.op == "end" and st.entries.indices().exists(e => '
         f'{BOUND_NOW} and st.entries.indices().exists(g => st.entries[g].kind == "gone" and '
         "st.entries[g].inst == st.entries[e].inst))",
+        "FirstInstanceAGoneEntryHeld": OVER.format("admitted", "gone"),
     },
     "stored": {
         "InstanceRefusedOnAnEndedEntry": f'st.ev.act == "bind" and st.ev.res == "refused" and {NAMED}.kind == "ended" '
@@ -82,7 +88,7 @@ WITNESSES = {
         "EndRefusedWithNoLiveEntry": ends("read", "end", "nolive"),
         "GoneMarked": ends("write", "gone", "gone"),
         "GoneFound": ends("read", "gone", "found"),
-        "GoneRefusedOverASharedInstance": ends("read", "gone", "moved"),
+        "FirstInstanceRefusedOverAnEndedEntrysInstance": OVER.format("refused", "ended"),
         "GoneWriteRefused": ends("write", "gone", "condition"),
     },
 }
@@ -114,6 +120,8 @@ RUNS = {
         + holds(4, 3, "ended", 3) + " and st.ver == 2"),
 }
 FIRST = "es[e].inst == 0 and live(es, es[e].host) == e"
+# The successor rule's clause on the instance a live attach takes, and the rule without it.
+FREE = ("(first(es, e) and not(taken(es, inst)))", "first(es, e)")
 BINDS = '    else {...p, pc: 2, ver: s.ver, seq: last, kind: "ended", inst: p.lookup}\n'
 NO_ROW = ('    else if (p.lookup == 0) ended(p, "norow")\n',
           '    else if (p.lookup == 0) {...p, pc: 2, ver: s.ver, seq: last, kind: "ended", inst: 0}\n')
@@ -136,16 +144,21 @@ MUTANTS = {
                                    (FIRST, 'es[e].inst == 0 and es[e].kind == "attach"')),
     "rule-binds-a-second-instance": ("stuck", "BoundTakesNoSecond", ['bind(1, "attach", 3)'],
                                      (FIRST, "live(es, es[e].host) == e")),
+    "rule-binds-an-ended-entrys-instance": ("ended", "OneEntryBindsAnInstance", ['bind(2, "attach", 2)'], FREE),
+    "rule-binds-a-live-attachs-instance": ("stuck", "OneEntryBindsAnInstance", ['bind(2, "ended", 2)'], FREE),
+    "rule-moves-a-witnessed-entry": ("ended", "WitnessHolds",
+                                     gone(0, 2, 1) + ['bind(2, "attach", 2)', "request(0)"], FREE),
     "witness-without-an-instance": (
         "stored", "GoneNamesItsInstance", gone(0, 2, 3),
         ('    else if (es[last].kind != "ended" or es[last].inst == 0) -1\n',
          '    else if (es[last].kind != "ended") -1\n    else if (es[last].inst == 0) last\n')),
 }
-# A model that refuses more breaks no invariant: an end that counts a gone entry's instance as taken must complete
-# the search of the `free` root with `BoundToAGoneEntrysInstance` unreached.
+# A model that refuses more breaks no invariant: an end and a rule that count a gone entry's instance as taken must
+# complete the search of the `free` root with `BoundToAGoneEntrysInstance` and `FirstInstanceAGoneEntryHeld`
+# unreached.
 BLOCKED = {
     "end-counts-a-gone-instance": (
-        "free", "BoundToAGoneEntrysInstance",
+        "free", ("BoundToAGoneEntrysInstance", "FirstInstanceAGoneEntryHeld"),
         ('es[e].inst == inst and (es[e].kind == "attach" or es[e].kind == "ended"))', "es[e].inst == inst)")),
 }
 
@@ -168,10 +181,11 @@ def cases(Case):
     for name, (root, invariant, recipe, mutation) in MUTANTS.items():
         yield Case(f"endbind-mutant-{name}", invariant=invariant, expected="violation", family="endbind", recipe=recipe,
                    settings={"BOUND": str(len(recipe)), "ROOT": ROOTS[root]}, mutations=[mutation])
-    for name, (root, witness, mutation) in BLOCKED.items():
+    for name, (root, witnesses, mutation) in BLOCKED.items():
+        reached = " or ".join(f"({WITNESSES[root][witness]})" for witness in witnesses)
         yield Case(f"endbind-mutant-{name}", invariant="unreached", family="endbind",
                    settings={"BOUND": BOUNDS[root], "ROOT": ROOTS[root]}, mutations=[mutation],
-                   extra=f"  val unreached = not({WITNESSES[root][witness]})\n")
+                   extra=f"  val unreached = not({reached})\n")
 
 
 def inputs(case, source):

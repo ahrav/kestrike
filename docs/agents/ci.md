@@ -816,11 +816,11 @@ when the step's test selection or the nightly pin changes.
   64 case-seconds one case at a time at eight workers on an 8-vCPU
   Graviton4 (Neoverse V2) host under Quint 0.33.0 and Apalache 0.62.1 with
   that host's aarch64 builds of Node.js v24.22.3 and Temurin 21.0.12.1,
-  the 55 binding-end cases that check the model, which took 993
+  the 60 binding-end cases that check the model, which took 604
   case-seconds one case at a time at eight workers on a 16-core aarch64 host
   under Quint 0.33.0 and Apalache 0.62.1 with that host's aarch64 builds of
-  Node.js v24.22.3 and Temurin 21.0.12.1, `endbind-free-safety` 251 seconds
-  of them for 11,689,785 distinct states,
+  Node.js v24.22.3 and Temurin 21.0.12.1, `endbind-free-safety` 121 seconds
+  of them for 4,546,105 distinct states,
   the `creation-replay` and
   `detect-witness-replay` cases, whose tests took 21 and 18 seconds on 16
   cores of a 96-vCPU Graviton4 (Neoverse V2) host under Quint 0.33.0 and

@@ -1,8 +1,8 @@
 diff --git a/crates/kestrike/src/failover/reconcile.rs b/crates/kestrike/src/failover/reconcile.rs
-index b447085a4bc3..e691cb268cb1 100644
+index 0d90a5c289d5..93678919c378 100644
 --- a/crates/kestrike/src/failover/reconcile.rs
 +++ b/crates/kestrike/src/failover/reconcile.rs
-@@ -532,12 +532,7 @@ pub fn enroll_standby<S: Store, L: WatermarkLog>(
+@@ -540,12 +540,7 @@ pub fn enroll_standby<S: Store, L: WatermarkLog>(
          .enroll(holder.host, pair, bounds)
          .map_err(StandbyRefusal::Enrollment)?
      {
@@ -16,15 +16,16 @@ index b447085a4bc3..e691cb268cb1 100644
      }
      Ok(pair)
  }
-@@ -866,10 +861,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
-             return Err(ReconcileError::Conflict);
-         }
-         let next = standby_successor(held, host, era, binding).ok_or(ReconcileError::Conflict)?;
--        let written = self.client.replace(&read, next)?;
+@@ -879,11 +874,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
+         // itself and refuses as it does for a record whose own entries share an instance.
+         let shared =
+             || standby_successor(held, host, era, binding).is_none_or(|next| !bindings_hold(&next));
+-        let written = (self.client.replace(&read, next))
++        (self.client.replace(&read, next))
+             .map_err(|refused| binding_refusal(refused, shared))?;
 -        if !standby_serving(&mut self.client, shard, written.value(), host)? {
 -            return Err(ReconcileError::Conflict);
 -        }
-+        self.client.replace(&read, next)?;
          Ok(StandbyRecorded { volume, host })
      }
  

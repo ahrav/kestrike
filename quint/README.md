@@ -7993,11 +7993,13 @@ starts one and `request` performs its next store request:
 
 A write commits only at the version its operation read. `unknown` ends an
 operation at its write with no reply: the write commits, is lost, or is
-held, and `deliver` delivers the one held write later. `bind(e, kind,
-inst)` is any other writer: it proposes the instance `inst` for entry `e` in
-a write that keeps the entry's kind or moves it forward to `kind`, and the
+held, and `deliver` delivers the one held write later. `bind(e, kind, inst)`
+is any other writer: it proposes the instance `inst` for entry `e` in a
+write that keeps the entry's kind or moves it forward to `kind`, and the
 write commits where the successor rule's instance clause admits it: the
-instance stays, or the entry binds none and is its host's live attach.
+instance stays, or the entry binds none and is its host's live attach and no
+attach or ended entry binds the instance. A gone entry's instance is free
+there too.
 
 The constant `ROOT` chooses the record a search starts on:
 
@@ -8008,9 +8010,10 @@ The constant `ROOT` chooses the record a search starts on:
 | `stored` | A record no end leaves: host 2's ended entry binds none, and host 3 holds an attach that binds none behind its own detach and a later attach that binds none. | 8 |
 | `ended` | `stuck` once host 2's entry ended as it stood. | 9 |
 
-`safety` is the conjunction of nine invariants. Seven read the entries
-before the last step (`was`) beside the entries after it, every one but
-`EndBinds` and `GoneNamesItsInstance`, which read the root's entries:
+`safety` is the conjunction of eleven invariants. Seven read the entries
+before the last step (`was`) beside the entries after it; `EndBinds`,
+`GoneNamesItsInstance` and `OneEntryBindsAnInstance` read the root's
+entries, and `WitnessHolds` reads the last step's event:
 
 | Invariant | Guarantee |
 |---|---|
@@ -8023,6 +8026,8 @@ before the last step (`was`) beside the entries after it, every one but
 | `NoLiveAttachTakesNone` | An attach that is not its host's live attach keeps the instance it holds. |
 | `BoundTakesNoSecond` | An entry that binds an instance keeps it. |
 | `GoneNamesItsInstance` | Every gone entry that the root did not hold gone names an instance. |
+| `OneEntryBindsAnInstance` | No two attach or ended entries bind one instance, from a root whose record held no such two. All four roots hold none. |
+| `WitnessHolds` | No gone mark's second read refuses over a moved entry: the entry a detach witness names stays as the witness left it until it is gone. |
 
 `EndBinds` and `GoneNamesItsInstance` leave out the entries a root holds
 ended or gone: the `stored` root's ended entry that binds none stands for a
@@ -8032,13 +8037,16 @@ witness, no gone mark lands, and no writer gives it an instance.
 
 [endbind_check.py](endbind_check.py) checks `safety` in each root
 (`endbind-<root>-safety`), searching every history of the root's steps, and
-states the family's other cases. Thirty reach cases each find a trace to a
-witness, checked as the inverted invariant `not(<witness>)`, under the root
-that reaches it: each result of an end and of a gone mark, each unknown
-outcome, a delivery that commits and one that refuses, a first instance that
-another writer's proposal gives a live attach as it stays an attach and in
-the write that ends it, a second instance and a lost instance refused, an
-end bound to the instance a gone entry binds, an instance refused on the
+states the family's other cases. Thirty-two reach cases each find a trace to
+a witness, checked as the inverted invariant `not(<witness>)`, under the
+root that reaches it: each result of an end and each result of a gone mark
+but `moved`, which `WitnessHolds` rules out, each unknown outcome, a
+delivery that commits and one that refuses, a first instance that another
+writer's proposal gives a live attach as it stays an attach and in the write
+that ends it, a first instance refused over the instance a live attach
+binds and over the instance an ended entry binds and admitted on the
+instance a gone entry held, a second instance and a lost instance refused,
+an end bound to the instance a gone entry binds, an instance refused on the
 stored ended entry and on the hidden attach, and the hidden attach left as
 it was while the live one ends. Four directed runs are checked with `BOUND`
 set to the recipe's length, each with its reachability case:
@@ -8065,13 +8073,16 @@ at its recipe's last step:
 | `endbind-mutant-rule-binds-an-ended-entry` | The successor rule asks for the host's latest entry and not for an attach. | `EndedTakesNone` |
 | `endbind-mutant-rule-binds-a-hidden-attach` | The successor rule asks for an attach and not for the host's latest entry. | `NoLiveAttachTakesNone` |
 | `endbind-mutant-rule-binds-a-second-instance` | The successor rule no longer asks that the entry binds none. | `BoundTakesNoSecond` |
+| `endbind-mutant-rule-binds-an-ended-entrys-instance` | The successor rule no longer asks that no attach or ended entry binds the instance a live attach takes: a proposal gives host 3's live attach the instance host 2's ended entry binds. | `OneEntryBindsAnInstance` |
+| `endbind-mutant-rule-binds-a-live-attachs-instance` | The same mutation: a proposal ends host 3's live attach bound to the instance host 2's live attach binds. | `OneEntryBindsAnInstance` |
+| `endbind-mutant-rule-moves-a-witnessed-entry` | The same mutation, between a gone mark's witness and its second read: the proposal gives a live attach the witnessed instance, and the mark refuses. | `WitnessHolds` |
 | `endbind-mutant-witness-without-an-instance` | The detach judge gives a witness for an ended entry that names none. | `GoneNamesItsInstance` |
 
-`endbind-mutant-end-counts-a-gone-instance`, an end that counts a gone
-entry's instance as taken, refuses more and breaks no invariant: it must
-complete the search of the `free` root with `BoundToAGoneEntrysInstance`
-unreached, the outcome that `endbind-free-reach-BoundToAGoneEntrysInstance`
-refuses.
+`endbind-mutant-end-counts-a-gone-instance`, an end and a successor rule
+that count a gone entry's instance as taken, refuses more and breaks no
+invariant: it must complete the search of the `free` root with
+`BoundToAGoneEntrysInstance` and `FirstInstanceAGoneEntryHeld` unreached,
+the outcomes that the two reach cases of the `free` root refuse.
 
 On a 16-core aarch64 host (61 GiB) with Quint 0.33.0, Apalache 0.62.1,
 Temurin 21.0.12.1 and Node.js v24.22.3 built for aarch64, at eight workers,
@@ -8079,17 +8090,16 @@ one case at a time with nothing else running:
 
 | Case | Distinct states | Depth | Seconds |
 |---|---|---|---|
-| `endbind-stuck-safety` | 3,989,019 | 10 | 93 |
-| `endbind-free-safety` | 11,689,785 | 9 | 251 |
-| `endbind-stored-safety` | 1,992,174 | 9 | 78 |
-| `endbind-ended-safety` | 3,140,485 | 10 | 74 |
-| `endbind-mutant-end-counts-a-gone-instance` | 10,360,201 | 9 | 209 |
+| `endbind-stuck-safety` | 1,732,929 | 10 | 48 |
+| `endbind-free-safety` | 4,546,105 | 9 | 121 |
+| `endbind-stored-safety` | 1,466,845 | 9 | 62 |
+| `endbind-ended-safety` | 1,436,945 | 10 | 40 |
+| `endbind-mutant-end-counts-a-gone-instance` | 1,266,663 | 9 | 41 |
 
-Every other case took under 22 seconds, and the 55 cases that check the
-model took 993 case-seconds. The `free` and `stored` roots hold two entries
-that take an instance, so each of their steps has more successors: at nine
-steps the `free` search had passed 12.5 million distinct states with 7
-million on its queue when it was stopped, and both roots search eight.
+Every other case took under 15 seconds, and the 60 cases that check the
+model took 604 case-seconds. The `free` and `stored` roots hold two entries
+that take an instance, so each of their steps has more successors, and both
+roots search eight steps.
 
 Abstractions and what the model leaves out:
 
@@ -8110,14 +8120,21 @@ Abstractions and what the model leaves out:
   `records::tests::attachment_entries_move_forward_and_leave_only_when_gone`
   hold them.
 - Other writers. `bind` stands for any writer at the successor rule's
-  instance clause alone. The rule asks no uniqueness of instances, so a
-  proposal can bind an instance another entry binds;
-  `Reconciler::record_standby` refuses such a successor itself
-  (`bindings_hold`), and its own binding of unbound peers has no model step.
-  `bind` proposes no kind the entry cannot move to, appends no entry and
-  drops none.
+  instance clause alone, one entry a write. It proposes no kind the entry
+  cannot move to, appends no entry and drops none, so two moves the rule
+  judges have no model step: a new attach event that arrives bound, and two
+  entries that take one instance in one write.
+  `records::tests::no_write_gives_an_entry_an_instance_another_attach_or_ended_entry_binds`
+  holds both over the rule itself, beside a record that already holds two
+  entries on one instance, which no root here is.
+  `Reconciler::record_standby`'s own binding of unbound peers has no model
+  step.
 - The detach, the listings and their settle time are one read, and the
-  model has no step for a host's later attach after its gone mark.
+  model has no step for a host's later attach, behind its ended entry or
+  after its gone mark. `Reconciler::release_attach` refuses a witness whose
+  host holds a later entry; the model's `moved` is that refusal and the one
+  over a witnessed instance an attach came to bind, and with no later entry
+  and the rule's clause no state reaches either (`WitnessHolds`).
 - A stored ended entry that names no instance closes its host's attach
   (`Closed::OwnEntry`) and is bound through the owner's own lookup; neither
   is in the model.
@@ -8143,15 +8160,16 @@ under `crates/kestrike/src/failover/endbind_replay_fixtures`: the recipes
 of the four directed runs, seven recipes of its own, which reach the unknown
 outcomes of the end's write, a held end refused at its delivery after
 another writer bound the entry, other writers' proposals, two racing gone
-marks, a gone mark whose entry comes to share its instance, the gone mark's
-write refused, lost and held, and an end that refuses over an ended entry's
-instance and binds it once that entry is gone, and four seeded runs of 24
-steps of the model's `step` in each root. Each trace records the model's
-digest, its root and its recipe or seed, and generation refuses a trace
-whose states equal another trace's. The `endbind-replay` case regenerates
-every trace with Quint, requires it equal to the committed fixture and
-replays it, and `the_fixture_list_names_every_committed_trace` holds the
-fixture directory to the list the replay names.
+marks, a gone mark whose witnessed instance another writer proposes for a
+live attach, the gone mark's write refused, lost and held, and an end that
+refuses over an ended entry's instance and binds it once that entry is gone,
+and four seeded runs of 24 steps of the model's `step` in each root. Each
+trace records the model's digest, its root and its recipe or seed, and
+generation refuses a trace whose states equal another trace's. The
+`endbind-replay` case regenerates every trace with Quint, requires it equal
+to the committed fixture and replays it, and
+`the_fixture_list_names_every_committed_trace` holds the fixture directory
+to the list the replay names.
 
 Abstraction map. Model host 1 is the owner, host 2 the spare host and host 3
 the host after it, each bound to the tests' instance of that host; model
@@ -8191,11 +8209,11 @@ names the step's host and entry and no role; `Conflict` stands for `nolive`,
 mark's `nowitness` is the `Conflict` of `detachable` and its `moved` that of
 `release_attach`; its `gone` and `found` are `Ok` under a witness whose
 instance must be the one the model's process holds. The replay test pins the
-results the committed traces reach: every result of the model, the four
-refusals of an end among them, an end's write that gives an entry its first
-instance and one that ends an entry as it stands, and a proposal admitted as
-the entry stays an attach and in the write that ends it and refused for each
-kind it proposes.
+results the committed traces reach: every result the model reaches, the four
+refusals of an end among them and the gone mark's `moved` not, an end's
+write that gives an entry its first instance and one that ends an entry as
+it stands, and a proposal admitted as the entry stays an attach and in the
+write that ends it and refused for each kind it proposes.
 
 What the link credits to the model alone. The directory row never reaches
 the replay: the driver passes the trace's `lookup`, so the zone loop's read
@@ -8210,11 +8228,13 @@ outside the link. `bind` drives the successor rule through one client; a
 writer that reaches the store past `Client::replace` is outside it.
 
 The committed traces hold no schedule on which the code and the model
-differ, and the replay of 27 traces found none. The model admits one history
-no production writer makes: a `bind` that gives a live attach an instance an
-ended entry binds, after which the ended entry takes no detach witness
-(`gone_mark_meets_a_shared_instance`). The successor rule admits that write
-in the code as well; `Reconciler::record_standby` builds no such successor.
+differ, and the replay of 27 traces found none. A `bind` that proposes, for
+a live attach, an instance an attach or ended entry binds is refused in the
+model and by the successor rule in the code:
+`gone_mark_meets_a_shared_instance` holds four such proposals between a gone
+mark's witness and its mark, over the witnessed instance and over the
+owner's, as the attach stays and as it ends, and then the same instance
+admitted once its entry is gone.
 
 Controls. A driver that passes an end its host's own instance where the
 step lists no row fails at that end's volume read with `the operation

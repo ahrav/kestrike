@@ -47,10 +47,13 @@ RECIPES.update({
                                           'bind(2, "gone", 1)'] + end(0, 1, 1, 2) + gone(0, 3, 3) + end(0, 3, 3, 2)),
     # Two gone marks of one entry: the second finds it gone, and a third takes no witness.
     "racing_gone_marks": ("ended", gone(0, 2, 1) + gone(1, 2, 3) + ["request(0)"] + gone(0, 2, 1)),
-    # A gone mark's entry comes to share its instance with a live attach between the witness and the mark: the
-    # mark refuses, and so does the next witness.
-    "gone_mark_meets_a_shared_instance": ("ended", gone(0, 2, 1) + ['bind(2, "attach", 2)', "request(0)"]
-                                          + gone(0, 2, 1)),
+    # Between a gone mark's witness and its mark another writer proposes, for a live attach that binds none, the
+    # witnessed instance, which the ended entry binds, and the instance the owner's live attach binds, each as the
+    # attach stays and in the write that ends it: the rule refuses all four. The mark lands, and the instance,
+    # now a gone entry's, is the live attach's to take.
+    "gone_mark_meets_a_shared_instance": ("ended", gone(0, 2, 1) + ['bind(2, "attach", 2)', 'bind(2, "ended", 2)',
+                                                                    'bind(2, "attach", 1)', 'bind(2, "ended", 1)']
+                                          + ["request(0)"] * 2 + ['bind(2, "attach", 2)'] + gone(0, 2, 1)),
     # The gone mark's write: held and refused at its delivery after the record moved, lost, and, of two marks that
     # read the record, one held and delivered and the other refused on its condition.
     "gone_write_outcomes": ("ended", gone(0, 2, 2) + ['unknown(0, "hold")', 'bind(2, "attach", 3)', "deliver"]
