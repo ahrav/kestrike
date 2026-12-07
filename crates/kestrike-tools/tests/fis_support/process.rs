@@ -325,7 +325,7 @@ pub(crate) fn spawn(mut command: Command) -> Running {
             Ok(())
         });
     }
-    let mut child = command
+    let child = command
         .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -339,15 +339,18 @@ pub(crate) fn spawn(mut command: Command) -> Running {
             bytes
         })
     };
-    let stdout = drain(Box::new(child.stdout.take().expect("piped")));
-    let stderr = drain(Box::new(child.stderr.take().expect("piped")));
-    Running {
+    let mut running = Running {
         id: child.id(),
         child: Some(child),
-        stdout: Some(stdout),
-        stderr: Some(stderr),
+        stdout: None,
+        stderr: None,
         shown,
-    }
+    };
+    let child = running.child.as_mut().expect("the child is held");
+    let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+    running.stdout = Some(drain(Box::new(stdout.expect("piped"))));
+    running.stderr = Some(drain(Box::new(stderr.expect("piped"))));
+    running
 }
 
 pub(crate) struct Fixture {
