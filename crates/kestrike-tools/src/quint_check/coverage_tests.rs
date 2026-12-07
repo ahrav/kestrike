@@ -197,16 +197,35 @@ pub(in crate::quint_check) fn recorded_commands_give_the_scripts_argv_or_refuse(
             Some(1),
             None,
         );
-        let script = array(row.get("result").unwrap());
-        if script.contains(&Value::Null) || script.contains(&Value::String(Text::from(""))) {
-            let missing = if declared.invariant.as_deref().unwrap_or_default().is_empty() {
-                "invariant"
-            } else {
-                "step"
-            };
+        let no_invariant = format!("stray: the {} command names no invariant", declared.family);
+        let script = match row.get("result").unwrap() {
+            Value::Array(script) => script,
+            dropped => {
+                assert_eq!(
+                    text(dropped),
+                    format!(
+                        "stray: the {} command drops the case's step next",
+                        declared.family
+                    )
+                );
+                assert_eq!(result.unwrap_err().to_string(), no_invariant, "{row:?}");
+                continue;
+            }
+        };
+        let after = |flag: &str| {
+            let at = script
+                .iter()
+                .position(|v| v == &Value::String(Text::from(flag)));
+            at.and_then(|at| script.get(at + 1))
+        };
+        let empty = Value::String(Text::from(""));
+        if matches!(after("--invariant"), Some(v) if v == &Value::Null || v == &empty) {
+            assert!(declared.invariant.as_deref().unwrap_or_default().is_empty());
+            assert_eq!(result.unwrap_err().to_string(), no_invariant, "{row:?}");
+        } else if after("--step") == Some(&Value::Null) {
             assert_eq!(
                 result.unwrap_err().to_string(),
-                format!("stray: the {} command names no {missing}", declared.family),
+                format!("stray: the {} command names no step", declared.family),
                 "{row:?}"
             );
         } else {
@@ -239,7 +258,7 @@ fn every_case_gives_the_recorded_fields_argv_and_instance_and_its_model_copy_whi
 fn a_command_without_its_invariant_refuses_where_the_script_leaves_a_hole() {
     assert_eq!(
         recorded_commands_give_the_scripts_argv_or_refuse(&RECORDED),
-        7
+        9
     );
 }
 
