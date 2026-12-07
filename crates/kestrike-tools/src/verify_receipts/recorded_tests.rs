@@ -1,6 +1,6 @@
 //! Each row compares the exit and the two streams independently.
 
-use super::test_support::*;
+use super::test_support::{DOCUMENT, ascii_or_utf8, execute, field, items, object};
 use crate::json::Value;
 use std::collections::BTreeSet;
 
@@ -30,6 +30,10 @@ fn every_recorded_command_has_its_exit_and_streams() {
             (Some(reason), Some(tool)) => {
                 assert!(!ascii_or_utf8(reason).is_empty(), "{name}");
                 assert_ne!(tool, reference, "{name}");
+                assert!(
+                    byte(field(reference, "code")) == 0 || byte(field(tool, "code")) != 0,
+                    "{name} changes a refusal to a pass"
+                );
                 tool
             }
             _ => panic!("incomplete difference in {name}"),
@@ -46,7 +50,7 @@ fn every_recorded_command_has_its_exit_and_streams() {
             "{name}: stderr"
         );
     }
-    assert_eq!(names.len(), 67);
+    assert_eq!(names.len(), 106);
 }
 
 #[test]
@@ -66,6 +70,19 @@ fn recorder_identifies_the_script_and_its_inputs() {
         blob
     );
     assert_eq!(ascii_or_utf8(field(header, "python")), "3.9.25");
+    for (input, id) in [
+        ("scripts/verify-receipts.py", blob),
+        (
+            "scripts/test-inventory.json",
+            "1f2cbda455125d9f6ae4ee1ec1dea054e6effdb6",
+        ),
+        (
+            "scripts/rust-lane.sh",
+            "6317962a640b27c4fd9409834ab7e61f0e76aa01",
+        ),
+    ] {
+        assert_eq!(ascii_or_utf8(field(field(header, "inputs"), input)), id);
+    }
     let command = ascii_or_utf8(field(header, "command"));
     assert!(
         command

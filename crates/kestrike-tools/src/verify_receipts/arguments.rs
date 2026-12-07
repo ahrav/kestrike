@@ -2,7 +2,8 @@
 
 use std::ffi::OsString;
 
-use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Reads, Values, any, unrecognized};
+use super::report::TOOL;
+use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Reads, Values, any};
 use crate::text::Text;
 
 const USAGE: &str = "usage: verify-receipts [options] gate";
@@ -47,7 +48,7 @@ const OPTIONS: &[Opt] = &[
 ];
 
 pub(super) fn parse(args: &[OsString]) -> Parsed<Values> {
-    let reader = Reader::new("verify-receipts", USAGE, HELP, Prefixes::Select, OPTIONS);
+    let reader = Reader::new(TOOL, USAGE, HELP, Prefixes::Select, OPTIONS);
     for arg in args {
         match reader.reads(arg) {
             Ok(Reads::End) => break,
@@ -56,24 +57,27 @@ pub(super) fn parse(args: &[OsString]) -> Parsed<Values> {
         }
     }
     for end in 1..=args.len() {
-        if let Parsed::Run((values, _)) = reader.parse_known(&args[..end]) {
-            let word = values
-                .get("command")
-                .expect("command is a required positional");
-            if word != "gate" {
-                return reader.refuse(format!(
-                    "argument command: invalid choice: {} (choose from 'gate')",
-                    Text::from_os(word).repr()
-                ));
+        match reader.parse_known(&args[..end]) {
+            Parsed::Help(_) => break,
+            Parsed::Refused { .. } => continue,
+            Parsed::Run((values, _)) => {
+                let word = values
+                    .get("command")
+                    .expect("command is a required positional");
+                if word != "gate" {
+                    return reader.refuse(format!(
+                        "argument command: invalid choice: {} (choose from 'gate')",
+                        Text::from_os(word).repr()
+                    ));
+                }
+                break;
             }
-            break;
         }
     }
-    match reader.parse_known(args) {
-        Parsed::Run((_, extras)) if !extras.is_empty() => reader.refuse(unrecognized(&extras)),
-        Parsed::Run((values, _)) if values.get("--base").is_some() => {
+    match reader.parse(args) {
+        Parsed::Run(values) if values.get("--base").is_some() => {
             reader.refuse("--base names the commit admit compares the catalog with".into())
         }
-        parsed => parsed.map(|(values, _)| values),
+        parsed => parsed,
     }
 }

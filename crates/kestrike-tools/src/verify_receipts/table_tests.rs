@@ -1,6 +1,6 @@
 //! A second top-level definition makes the table comparison ambiguous.
 
-use super::policy::*;
+use super::policy::{ADVISORY_JOBS, EVENT_HEAVY, FAST_JOBS, HEAVY_JOBS, PENDING_JOBS};
 use crate::json::{self, Object, Value};
 
 const SOURCE: &str = include_str!("../../../../scripts/verify-receipts.py");
@@ -8,19 +8,70 @@ const PAIR: &str =
     "scripts/verify-receipts.py and crates/kestrike-tools/src/verify_receipts/policy.rs";
 
 fn definition<'a>(src: &'a str, name: &str) -> Option<&'a str> {
-    let mut starts = src
-        .match_indices(name)
-        .filter(|(at, _)| src[..*at].ends_with('\n') || *at == 0)
-        .filter_map(|(at, _)| {
-            let rest = &src[at + name.len()..];
-            (!rest.starts_with(|c: char| c.is_alphanumeric() || c == '_')).then_some(rest)
-        });
-    let rhs = starts
-        .next()?
-        .trim_start_matches([' ', '\t'])
-        .strip_prefix('=')?
-        .trim_start_matches([' ', '\t']);
-    starts.next().is_none().then_some(rhs)
+    let bytes = src.as_bytes();
+    let (mut i, mut depth, mut rhs) = (0, 0usize, None);
+    while let Some(&b) = bytes.get(i) {
+        match b {
+            b'#' => {
+                i += bytes[i..]
+                    .iter()
+                    .position(|&c| c == b'\n')
+                    .unwrap_or(bytes.len() - i)
+            }
+            b'\'' | b'"' => {
+                let width = if bytes[i..].starts_with(&[b; 3]) {
+                    3
+                } else {
+                    1
+                };
+                let end = &bytes[i..i + width];
+                i += width;
+                while !bytes.get(i..)?.starts_with(end) {
+                    i += if *bytes.get(i)? == b'\\' { 2 } else { 1 };
+                }
+                i += width;
+            }
+            b'(' | b'[' | b'{' => {
+                depth += 1;
+                i += 1;
+            }
+            b')' | b']' | b'}' => {
+                depth = depth.checked_sub(1)?;
+                i += 1;
+            }
+            _ if b.is_ascii_alphanumeric() || b == b'_' || !b.is_ascii() => {
+                let start = i;
+                while bytes
+                    .get(i)
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_' || !c.is_ascii())
+                {
+                    i += 1;
+                }
+                if depth != 0 || &src[start..i] != name {
+                    continue;
+                }
+                let rest = src[i..].trim_start_matches([' ', '\t']);
+                if let Some(value) = rest.strip_prefix('=').filter(|s| !s.starts_with('=')) {
+                    if (start != 0 && bytes[start - 1] != b'\n') || rhs.is_some() {
+                        return None;
+                    }
+                    rhs = Some(value.trim_start_matches([' ', '\t']));
+                } else if [
+                    "+=", "-=", "*=", "/=", "//=", "%=", "**=", "@=", "&=", "|=", "^=", "<<=",
+                    ">>=", ":=",
+                ]
+                .iter()
+                .any(|op| rest.starts_with(op))
+                    || (rest.starts_with([':', ','])
+                        && rest.lines().next().is_some_and(|line| line.contains('=')))
+                {
+                    return None;
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    rhs
 }
 
 fn take(src: &mut &str, token: char) -> bool {
@@ -125,8 +176,16 @@ fn five_policy_literals_agree_with_the_checkout() {
 fn absent_redefined_and_computed_tables_name_both_sources() {
     let expected = json::parse("[\"x\"]").unwrap();
     compare("JOBS = ('x',)", "JOBS", &expected).unwrap();
+    compare("# JOBS = 1\nJOBS = ('x',)\nmsg = \"\"\"\nJOBS = 1\n\"\"\"\nf(JOBS=1)\nMY_JOBS = ()\nif JOBS == x: pass", "JOBS", &expected).unwrap();
     for src in [
         "",
+        "JOBS = ('x',)\nflag=0; JOBS = ()",
+        "JOBS = ('x',)\nflag = JOBS = ()",
+        "JOBS = ('x',)\nJOBS: tuple = ()",
+        "JOBS = ('x',)\nJOBS += ('y',)",
+        "JOBS = ('x',)\nif flag:\n    JOBS = ()",
+        "call(\nJOBS = ('x',)\n)",
+        "msg = '''\nJOBS = ('x',)\n'''",
         "JOBS = ('x',)\nJOBS = ('x',)",
         "JOBS = ('x')",
         "JOBS = ('x',) + ()",

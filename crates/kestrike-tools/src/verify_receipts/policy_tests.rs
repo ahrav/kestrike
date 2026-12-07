@@ -1,6 +1,6 @@
 //! The tests vary one lane at a time while all other lanes retain results that the event policy accepts.
 
-use super::test_support::*;
+use super::test_support::{ascii_or_utf8, event_jobs, execute, field};
 use crate::json::{self, Object, Value};
 
 const EVENTS: [(&str, &str); 4] = [
@@ -33,7 +33,14 @@ fn lane(
     } else {
         jobs.remove(name).unwrap();
     }
-    let (code, _, err) = verdict(event, action, jobs);
+    let (code, out, err) = verdict(event, action, jobs);
+    if pass {
+        let doc = json::parse(&out).unwrap();
+        assert_eq!(field(&doc, "credited"), &Value::Bool(true));
+        for (key, repr) in [("actual", actual), ("expected", expected)] {
+            assert_eq!(crate::python::repr(field(field(&doc, key), name)), repr);
+        }
+    }
     assert_eq!(
         code,
         u8::from(!pass),
@@ -133,6 +140,17 @@ fn gate_rejects_missing_extra_or_invalid_events() {
                 None,
                 "None",
                 &format!("'{}'", ascii_or_utf8(field(member, "result"))),
+                false,
+            );
+        }
+        for raw in ["null", "{}", r#"{"result":null}"#] {
+            lane(
+                event,
+                action,
+                "unexpected",
+                Some(json::parse(raw).unwrap()),
+                "None",
+                "None",
                 false,
             );
         }

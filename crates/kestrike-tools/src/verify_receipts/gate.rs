@@ -1,9 +1,13 @@
-//! A missing job and a job with a missing result both have state null in a refusal.
+//! Compare job states to the event policy. A missing job and a job with a missing
+//! result both have state null in a refusal.
 
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsStr;
 
-use super::policy::*;
+use super::policy::{
+    ADVISORY_JOBS, ADVISORY_RESULTS, EVENT_HEAVY, FAST_JOBS, HEAVY_JOBS, PENDING_JOBS,
+    PULL_REQUEST_ACTIONS, selected_jobs,
+};
 use super::report::{Output, Refusal, string};
 use super::results;
 use crate::json::{Object, Text, Value};
@@ -81,18 +85,18 @@ fn lanes(event: &str, heavy: bool, jobs: Object) -> Output {
     let mut refused = vec![];
     for (name, (want, present)) in states {
         let result = present.as_ref().unwrap_or(&Value::Null);
+        // Policy jobs require a hashable state; an unlisted job gets a refusal for any value.
         if want.is_some() && matches!(result, Value::Object(_) | Value::Array(_)) {
-            return Output::diagnostic(
-                1,
-                format!(
-                    "verify-receipts: unhashable result of type '{}'\n",
-                    python::type_name(result)
-                ),
-            );
+            return Output::ended(format_args!(
+                "unhashable result of type '{}'",
+                python::type_name(result)
+            ));
         }
         let admissible = match (want, result) {
-            (Some("success"), Value::String(s))
-                if name.to_str().is_some_and(|n| ADVISORY_JOBS.contains(&n)) =>
+            (Some(_), Value::String(s))
+                if name
+                    .to_str()
+                    .is_some_and(|n| selected.contains(n) && ADVISORY_JOBS.contains(&n)) =>
             {
                 s.to_str().is_some_and(|r| ADVISORY_RESULTS.contains(&r))
             }

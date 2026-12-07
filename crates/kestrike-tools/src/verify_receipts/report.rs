@@ -1,6 +1,10 @@
-//! A crash has an empty refusal list and code 2. Only code 0 earns credit.
+//! Both JSON documents carry the exit code. A crash has an empty refusal list,
+//! while a refused report also names each reason on stderr.
 
-use std::fmt::Write as _;
+use std::fmt::{Display, Write as _};
+
+pub(super) const TOOL: &str = "verify-receipts";
+const CRASH: u8 = 2;
 
 use crate::json::{self, Object, Text, Value};
 
@@ -38,11 +42,15 @@ impl Output {
         }
     }
 
+    pub fn ended(reason: impl Display) -> Self {
+        Self::diagnostic(1, format!("{TOOL}: {reason}\n"))
+    }
+
     pub fn crash(reason: String) -> Self {
-        let mut doc = header(2, vec![]);
+        let mut doc = header(CRASH, vec![]);
         doc.insert("crash", Value::String(reason.into()));
         Self {
-            code: 2,
+            code: CRASH,
             stdout: json::line(&Value::Object(doc)) + "\n",
             stderr: String::new(),
         }
@@ -54,7 +62,7 @@ impl Output {
         let rows = refusals
             .into_iter()
             .map(|r| {
-                writeln!(stderr, "verify-receipts: {}: {}", r.code, r.reason)
+                writeln!(stderr, "{TOOL}: {}: {}", r.code, r.reason)
                     .expect("a String takes formatted text");
                 let mut row = Object::new();
                 row.insert("code", string(r.code));

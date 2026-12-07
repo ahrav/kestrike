@@ -70,6 +70,59 @@ fn the_python_3_9_25_nesting_limit_counts_containers_only_before_syntax_errors()
 }
 
 #[test]
+fn shallow_siblings_close_their_arrays_and_objects() {
+    for item in ["[]", "{}"] {
+        let raw = format!("[{}{}]", format!("{item},").repeat(995), item);
+        let (code, out, err) = execute(&["gate", "--event", "push"], Some(raw.as_bytes()));
+        assert_eq!(code, 2);
+        assert!(out.contains("AttributeError: 'list' object has no attribute 'items'"));
+        assert_eq!(err, "");
+    }
+}
+
+#[test]
+fn brackets_and_backslashes_in_strings_leave_the_depth_unchanged() {
+    for first in [r#""]}""#, r#""\\""#] {
+        let raw = format!("[{first},{}{}]", "[".repeat(993), "]".repeat(993));
+        let (code, out, err) = execute(&["gate", "--event", "push"], Some(raw.as_bytes()));
+        assert_eq!((code, out), (1, String::new()));
+        assert!(err.contains("nesting reaches 994"));
+    }
+}
+
+#[test]
+fn the_nesting_limit_precedes_a_later_reservation() {
+    let tail = format!("\"{}\"", "a".repeat(1 << 20));
+    for (depth, diagnostic) in [
+        (993, "more bytes do not fit in memory"),
+        (994, "nesting reaches 994 at byte 993"),
+    ] {
+        let raw = format!("{}{tail}{}", "[".repeat(depth), "]".repeat(depth));
+        let (code, out, err) = limited(256 << 10, || {
+            execute(&["gate", "--event", "push"], Some(raw.as_bytes()))
+        });
+        assert_eq!((code, out), (1, String::new()));
+        assert!(err.contains(diagnostic), "{err}");
+    }
+}
+
+#[test]
+fn pending_and_unselected_lanes_end_the_judgment_on_container_results() {
+    for job in ["barriers", "loom"] {
+        let raw = format!(r#"{{"{job}":{{"result":[]}}}}"#);
+        let (code, out, err) = execute(&["gate", "--event", "push"], Some(raw.as_bytes()));
+        assert_eq!(
+            (code, out, err),
+            (
+                1,
+                String::new(),
+                "verify-receipts: unhashable result of type 'list'\n".into()
+            )
+        );
+    }
+}
+
+#[test]
 fn a_failed_reader_reservation_ends_the_judgment_with_one_line() {
     let raw = format!("\"{}\"", "a".repeat(65536));
     let go = || execute(&["gate", "--event", "push"], Some(raw.as_bytes()));

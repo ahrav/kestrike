@@ -1,3 +1,4 @@
+//! Judge each CI job by the `result` member of its entry in a JSON object keyed by job name.
 //! The caller supplies the arguments after the tool name, the bytes of `RESULTS` (or `None`
 //! for an unset variable), and the two output streams.
 
@@ -10,6 +11,8 @@ mod results;
 
 pub use entry::run;
 
+#[cfg(test)]
+mod delivery_tests;
 #[cfg(test)]
 mod entry_tests;
 #[cfg(test)]
