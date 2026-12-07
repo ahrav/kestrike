@@ -81,6 +81,56 @@ fn first<T>(items: &[T], count: usize) -> &[T] {
     &items[..items.len().min(count)]
 }
 
+const CALLS: &str = "\
+on:
+  push:
+    paths:
+      - scripts/rust-lane.sh
+jobs:
+  herd:
+    steps:
+      # scripts/rust-lane.sh has the lanes
+      - name: Herd tools
+        run: >-
+          exec timeout --kill-after=60s 5m
+          bash scripts/rust-lane.sh herdtools
+         # scripts/rust-lane.sh stands in a comment
+      - name: Loom
+        run: bash scripts/rust-lane.sh toolchains && bash scripts/rust-lane.sh loom \"$MODULE\"
+      - run: bash scripts/rust-lane.sh summary workspace
+      - name: Sanitizer
+        run: |
+          grep -c lane scripts/rust-lane.sh
+          bash scripts/rust-lane.sh tsan; echo done
+      - name: Litmus
+        run: bash scripts/rust-lane.sh  litmus
+";
+
+/// `unknown_calls` returns the first argument of each `scripts/rust-lane.sh` call of `text` that names no
+/// lane of [`LANES`], step of [`ADDED_STEPS`] or command of [`AUXILIARY`]. A call is the script's path,
+/// spaces or tabs, and an argument that runs to white space or one of the shell's `;&|()<>`.
+/// `unknown_calls` searches each line whose first character behind its spaces is not `#`, and takes the
+/// first call of each [`run_values`] value, where a folded block's line break between the path and the
+/// argument reads as a space.
+fn unknown_calls(text: &str) -> BTreeSet<String> {
+    let call = compiled(r"scripts/rust-lane\.sh[ \t]+([^\s;&|()<>]+)");
+    let added: Vec<&str> = ADDED_STEPS
+        .iter()
+        .flat_map(|(_, steps)| steps.iter().map(|(step, _)| *step))
+        .collect();
+    let values = run_values(text);
+    let firsts = values
+        .iter()
+        .filter_map(|value| groups(&call, value).into_iter().next());
+    text.lines()
+        .filter(|line| !line.trim_start_matches(' ').starts_with('#'))
+        .flat_map(|line| groups(&call, line))
+        .chain(firsts)
+        .filter(|word| !(LANES.contains(word) || added.contains(word) || AUXILIARY.contains(word)))
+        .map(str::to_owned)
+        .collect()
+}
+
 #[test]
 fn every_lane_step_execs_its_deadline() {
     let text = read(WORKFLOW) + &read(HARDWARE_WORKFLOW);
@@ -96,17 +146,53 @@ fn every_lane_step_execs_its_deadline() {
             "lane {lane}: {command}"
         );
     }
-    let added: Vec<&str> = ADDED_STEPS
-        .iter()
-        .flat_map(|(_, steps)| steps.iter().map(|(step, _)| *step))
-        .collect();
-    for value in run_values(&text) {
-        if let Some(word) = lane_calls(&value).next() {
-            assert!(
-                LANES.contains(&word) || added.contains(&word) || AUXILIARY.contains(&word),
-                "a step starts scripts/rust-lane.sh {word}, which names no lane: {value}"
-            );
-        }
+    assert_eq!(
+        unknown_calls(&text),
+        BTreeSet::new(),
+        "a workflow starts scripts/rust-lane.sh with a first argument that names no lane, step or helper command"
+    );
+    assert_eq!(unknown_calls(CALLS), BTreeSet::new());
+    for delimiter in [';', '&', '|', '(', ')', '<', '>'] {
+        let line = format!("run: bash scripts/rust-lane.sh summary{delimiter} workspace");
+        assert_eq!(unknown_calls(&line), BTreeSet::new(), "{line}");
+    }
+    for (stands, changed, unknown) in [
+        ("summary workspace", "lane-typo", "lane-typo"),
+        ("rust-lane.sh tsan", "rust-lane.sh lane-typo", "lane-typo"),
+        (
+            "rust-lane.sh  litmus",
+            "rust-lane.sh  lane-typo",
+            "lane-typo",
+        ),
+        (
+            "rust-lane.sh herdtools",
+            "rust-lane.sh herdtools.bak",
+            "herdtools.bak",
+        ),
+        (
+            "rust-lane.sh toolchains",
+            "rust-lane.sh lane-typo",
+            "lane-typo",
+        ),
+        ("rust-lane.sh loom", "rust-lane.sh lane-typo", "lane-typo"),
+        (
+            "rust-lane.sh herdtools",
+            "rust-lane.sh\n          lane-typo",
+            "lane-typo",
+        ),
+        (
+            "summary workspace",
+            "summary workspace # scripts/rust-lane.sh old",
+            "old",
+        ),
+        ("loom \"$MODULE\"", "\"$MODULE\"", "\"$MODULE\""),
+    ] {
+        assert_eq!(CALLS.matches(stands).count(), 1, "{stands}");
+        assert_eq!(
+            unknown_calls(&CALLS.replace(stands, changed)),
+            BTreeSet::from([unknown.to_owned()]),
+            "{changed}"
+        );
     }
 }
 
