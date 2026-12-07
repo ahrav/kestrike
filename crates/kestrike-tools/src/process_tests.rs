@@ -5427,8 +5427,8 @@ fn admitted_bound() -> Duration {
 
 /// After an entry refusal and the reap of that attempt's leader, a row starts another attempt only
 /// while less than `ADMITS` has elapsed since the row's start. The entry accepts a bound whose clock
-/// reading is less than a second old. The two rows' allowances and their last attempts together stay
-/// under the 120 seconds that the restarted run of the case is given.
+/// reading is less than a second old. The two rows' allowances and their last attempts, each under
+/// [`HELD`], together stay under the 120 seconds that the restarted run of the case is given.
 const ADMITS: Duration = Duration::from_secs(30);
 
 /// `ending_at_term` starts a shell that leads a process group of its own and blocks in `read` on a
@@ -5441,6 +5441,7 @@ fn ending_at_term() -> Held {
     sole_waiter();
     let leader = Command::new("/usr/bin/env")
         .args(["--default-signal=TERM", "sh", "-c", "read line"])
+        .env_remove("TMOUT")
         .stdin(std::process::Stdio::piped())
         .process_group(0)
         .spawn();
@@ -5473,9 +5474,11 @@ fn ending_at_term() -> Held {
 /// success. On the second `ask` call after the SIGKILL request, `ask` sends SIGKILL through
 /// `leader` and waits for the leader to exit. If the reap reaches its second state query, it
 /// reaps the leader; a reap that ends at its first check of the time returns `Running`.
-fn stopped_at_a_fresh_bound(
-    by: i32,
-) -> (std::io::Result<super::GroupStopped>, Vec<(i32, bool)>, bool) {
+///
+/// The stop runs under [`under_a_watchdog`] with [`HELD`] as the limit and the writer of the
+/// leader's pipe as its release: `None` as the first value is a stop that the watchdog released.
+/// The check panics where its SIGTERM fails.
+fn stopped_at_a_fresh_bound(by: i32) -> (Option<FreshStop>, bool) {
     use std::os::fd::AsFd;
     let graced = by == libc::SIGTERM;
     let mut child = if graced {
@@ -5483,48 +5486,61 @@ fn stopped_at_a_fresh_bound(
     } else {
         held_ignoring_term()
     };
+    let mut alive = child.stdin.take();
     let leader = identity(&child);
-    let (child, pinned) = (&mut child.child, &child.pinned);
+    let (handle, pinned) = (&mut child.child, &child.pinned);
     let bound = admitted_bound();
-    let (mut sent, asked) = (Vec::new(), std::cell::Cell::new(None::<usize>));
-    let mut send = |_: libc::pid_t, signal: i32| {
-        sent.push((signal, Instant::now().checked_add(bound).is_some()));
-        while Instant::now().checked_add(bound).is_some() {
-            std::thread::sleep(PAUSE);
-        }
-        if signal == libc::SIGKILL && graced {
-            return pinned.signal(libc::SIGKILL);
-        }
-        if signal == libc::SIGKILL {
-            asked.set(Some(0));
-        }
-        Ok(true)
-    };
-    let mut ask = |when| {
-        if let Some(count) = asked.get() {
-            asked.set(Some(count + 1));
-            if count == 1 {
-                leader.kill()?;
-                let ended = readable(pinned.as_fd(), WAIT);
-                assert!(ended, "the leader ends at its SIGKILL within {WAIT:?}");
+    let returned = under_a_watchdog(&mut alive, HELD, || {
+        let (mut sent, asked) = (Vec::new(), std::cell::Cell::new(None::<usize>));
+        let mut send = |_: libc::pid_t, signal: i32| {
+            sent.push((signal, Instant::now().checked_add(bound).is_some()));
+            while Instant::now().checked_add(bound).is_some() {
+                std::thread::sleep(PAUSE);
             }
-        }
-        leader.state(when)
-    };
-    let ends = || {
-        let _ = pinned.signal(libc::SIGTERM);
-        false
-    };
-    let stop = if graced {
-        super::GroupStop::new(bound, Some(&ends), Some(WAIT), PAUSE)
-    } else {
-        super::GroupStop::new(Duration::from_millis(50), None, Some(bound), PAUSE)
-    };
-    let procfs = Path::new("/proc");
-    let mut kill = || leader.kill();
-    let stopped = super::stop_with(child, &stop, procfs, &mut send, &mut ask, &mut kill);
-    (stopped, sent, pinned.reaped())
+            if signal == libc::SIGKILL && graced {
+                return pinned.signal(libc::SIGKILL);
+            }
+            if signal == libc::SIGKILL {
+                asked.set(Some(0));
+            }
+            Ok(true)
+        };
+        let mut ask = |when| {
+            if let Some(count) = asked.get() {
+                asked.set(Some(count + 1));
+                if count == 1 {
+                    leader.kill()?;
+                    let ended = readable(pinned.as_fd(), WAIT);
+                    assert!(ended, "the leader ends at its SIGKILL within {WAIT:?}");
+                }
+            }
+            leader.state(when)
+        };
+        let ends = || {
+            let signalled = pinned.signal(libc::SIGTERM);
+            signalled.expect("the check's SIGTERM goes through the pin");
+            false
+        };
+        let stop = if graced {
+            super::GroupStop::new(bound, Some(&ends), Some(WAIT), PAUSE)
+        } else {
+            super::GroupStop::new(Duration::from_millis(50), None, Some(bound), PAUSE)
+        };
+        let procfs = Path::new("/proc");
+        let mut kill = || leader.kill();
+        let stopped = super::stop_with(handle, &stop, procfs, &mut send, &mut ask, &mut kill);
+        (stopped, sent)
+    });
+    (returned, pinned.reaped())
 }
+
+/// What one stop of [`stopped_at_a_fresh_bound`] returned: its result and its `sent`.
+type FreshStop = (std::io::Result<super::GroupStopped>, Vec<(i32, bool)>);
+
+/// [`under_a_watchdog`] waits `HELD` for one stop of [`stopped_at_a_fresh_bound`] before closing
+/// the pipe writer. A clock reading two seconds after the bound's calculation overflows when
+/// added to the bound. The sender resumes when a poll observes overflow.
+const HELD: Duration = Duration::from_secs(20);
 
 /// With a bound from a fresh clock reading as the grace period, the stop reaps the leader with
 /// `SIGTERM` status. With such a bound as the reap's limit, a leader that ignores `SIGTERM` outlives
@@ -5538,13 +5554,16 @@ fn stopped_at_a_fresh_bound(
 /// reading after a rightful refusal is, and that the cleanup reaped the leader. If elapsed time is
 /// below [`ADMITS`], the row runs again with a new leader and a new bound; otherwise the row fails.
 /// Every other result is the row's result, so `InvalidInput` after a recorded `SIGTERM` fails the
-/// row.
+/// row. If the watchdog releases the stop, the row panics with its name and [`HELD`].
 #[test]
 fn a_bound_the_clock_held_at_the_start_holds_to_the_stop_s_end() {
     for (name, by) in [("grace", libc::SIGTERM), ("reap", libc::SIGKILL)] {
         let begun = Instant::now();
         let (stopped, sent, reaped) = loop {
-            let (stopped, sent, reaped) = stopped_at_a_fresh_bound(by);
+            let (returned, reaped) = stopped_at_a_fresh_bound(by);
+            let Some((stopped, sent)) = returned else {
+                panic!("{name}: the stop ran past {HELD:?} and the watchdog released it");
+            };
             let refused =
                 matches!(&stopped, Err(error) if error.kind() == std::io::ErrorKind::InvalidInput);
             if !(refused && matches!(sent[..], [(libc::SIGKILL, _)])) {
