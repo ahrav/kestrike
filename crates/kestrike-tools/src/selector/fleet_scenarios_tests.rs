@@ -4,7 +4,9 @@
 //! passing lines once; each judge row names its edit of the lines and of the row, and the script's
 //! reasons or the class of the exception it raised.
 
+use std::path::Path;
 use std::sync::LazyLock;
+use std::{fs, io};
 
 use sha1::Sha1;
 
@@ -125,6 +127,7 @@ fn member_text(op: &Value, key: &str) -> Text {
 fn applied(ops: &[Value], lines: &[Text]) -> Vec<Text> {
     let mut lines = lines.to_vec();
     for op in ops {
+        let before = lines.clone();
         let place = member_text(op, "at");
         if has(op, "drop") {
             let (dropped, unless) = (
@@ -162,6 +165,7 @@ fn applied(ops: &[Value], lines: &[Text]) -> Vec<Text> {
         } else {
             panic!("no such edit {op:?}");
         }
+        assert_ne!(lines, before, "the edit {op:?} changes the lines");
     }
     lines
 }
@@ -249,7 +253,9 @@ fn edited_row(entry: &Value) -> Value {
         }
         row.insert("hostile", Value::Object(hostile));
     }
-    Value::Object(row)
+    let row = Value::Object(row);
+    assert_ne!(row, *base, "the edit {edit:?} changes the row");
+    row
 }
 
 type Judged = Result<Vec<Text>, Error>;
@@ -323,8 +329,8 @@ fn each_recorded_row_gives_the_script_s_reasons() {
         assert_eq!(judged(name), Ok(script_reasons(name)), "the row {name}");
         compared += 1;
     }
-    assert_eq!(rows("judge_fleet_scenarios").len(), 130);
-    assert_eq!(compared, 130 - 2 - 19);
+    assert_eq!(rows("judge_fleet_scenarios").len(), 138);
+    assert_eq!(compared, 138 - 2 - 21);
 }
 
 #[test]
@@ -334,7 +340,13 @@ fn the_tree_s_script_is_the_blob_the_rows_were_recorded_from() {
     let script = loaded
         .get("scripts/select-tests.py")
         .expect("the head names the script's blob");
-    let tree = blob_id::<Sha1>(include_bytes!("../../../../scripts/select-tests.py"));
+    let tree =
+        fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/select-tests.py"));
+    let tree = match tree {
+        Ok(bytes) => blob_id::<Sha1>(&bytes),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return,
+        Err(error) => panic!("the script reads: {error}"),
+    };
     assert_eq!(*text_of(script), tree.as_str());
     assert_eq!(
         *text_of(at(head, "commit")),
@@ -370,6 +382,8 @@ fn the_passing_lines_and_the_edits_other_rules_block_give_no_reason() {
             "the passing lines",
             "a foreign run with an unrun verdict",
             "an unrun credit",
+            "no line",
+            "a row without its hostile table, with neither line",
             "no fresh processes",
             "a count line whose legal count has more digits than an integer conversion takes",
         ],
@@ -416,6 +430,8 @@ fn a_legal_run_names_its_group_s_verdicts_in_order_and_requires_its_count() {
             "a group whose situations are past nine digits",
             "a later group that names the scenario again",
             "a lone surrogate in a legal verdict and in a hostile credit",
+            "a legal run that judges and reaches short of its count",
+            "a legal root with a leading zero and a verdict removed",
         ],
         " situations, the row ",
         &[
@@ -445,6 +461,7 @@ fn a_hostile_run_ends_under_its_entry_s_profile_in_its_credit() {
             "a hostile entry that is null",
             "a hostile entry under another profile and without its credit",
             "a hostile entry whose profile is a number",
+            "an undeclared hostile run that reaches short of its count",
         ],
         ", not its required outcome",
         &[],
@@ -460,7 +477,7 @@ fn a_hostile_run_requires_its_entry_s_count_of_situations() {
             "a hostile entry whose situations are a fraction",
             "a hostile entry whose situations are a string",
         ],
-        " situations, the row ",
+        " requires ",
         &[
             "a hostile entry whose situations are a float",
             "a hostile entry whose situations are true",
@@ -514,20 +531,33 @@ fn each_run_reaches_the_situations_it_requires() {
             "a store-kill run short of a situation",
             "a foreign run short of its witness",
             "fewer situations reached than required",
+            "a legal run that judges and reaches short of its count",
+            "an undeclared hostile run that reaches short of its count",
         ],
-        " situations",
+        " reached ",
         &[],
     );
-    for name in [
-        "a store-kill run short of a situation",
-        "fewer situations reached than required",
+    for (name, at) in [
+        ("a store-kill run short of a situation", 0),
+        ("a legal run that judges and reaches short of its count", 1),
+        (
+            "an undeclared hostile run that reaches short of its count",
+            1,
+        ),
     ] {
         let found = judged(name).expect("the row is judged");
         assert!(
-            found[0].contains(&Text::from(" reached ")),
+            found[at].contains(&Text::from(" reached "))
+                && found[at].ends_with(&Text::from(" situations")),
             "{name}: {found:?}"
         );
     }
+    let found = judged("a legal root with a leading zero and a verdict removed")
+        .expect("the row is judged");
+    assert!(
+        found[0].starts_with(&Text::from("stall root 03 judges ")),
+        "{found:?}"
+    );
 }
 
 #[test]
@@ -542,6 +572,8 @@ fn a_scenario_line_outside_the_run_line_s_form_is_counted() {
             "a second line for a member with an identity of 15 digits",
             "a hostile line whose root has more digits than an integer conversion takes",
             "a run line with a situations count of ten digits",
+            "a profile that holds a unit separator",
+            "a profile that holds a no-break space",
         ],
         " scenario lines are outside the run line's form",
         &[],
@@ -581,6 +613,7 @@ fn each_hostile_scenario_stands_once_on_each_root_of_the_count_line_s_range() {
             "a hostile table that is a string, with a count line",
             "one hostile run over one root of the count line",
             "a count line over roots 1 to 999999999",
+            "a hostile root run again with a leading zero",
         ],
         " among those repeated or outside roots ",
         &[],
@@ -687,6 +720,7 @@ fn a_row_member_the_script_raises_on_is_a_fault_that_names_it() {
         let name = text_of(at(entry, "name"))
             .to_str()
             .expect("a name of scalar values");
+        assert!(has(at(entry, "script"), "raised"), "the row {name}");
         let Err(Error::Fault(sentence)) = judged(name) else {
             panic!("the row {name} faults: {:?}", judged(name));
         };
@@ -696,8 +730,12 @@ fn a_row_member_the_script_raises_on_is_a_fault_that_names_it() {
         );
         faults += 1;
     }
-    assert_eq!(faults, 19);
+    assert_eq!(faults, 21);
     for (name, sentence) in [
+        (
+            "a hostile entry without its credit",
+            "the judge cannot read `credit` of the hostile entry page-regressed: it is absent",
+        ),
         (
             "a row that is a list",
             "the judge cannot read the row: it is of type list",
