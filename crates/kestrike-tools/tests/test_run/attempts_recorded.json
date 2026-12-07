@@ -1,6 +1,6 @@
 {
  "recorded": {
-  "commit": "251762d36f405c6ee31bceac4b59ac8ee803c4c8",
+  "commit": "94d8229c436688b742dd106ab29d82942bad463d",
   "python": "3.9.25",
   "loaded": {
    "scripts/reproduce-test.py": "628a70ce01803ebde8059e9edd6e02b53981e88a",
@@ -48,7 +48,7 @@
     "exit": 0
    }
   },
-  "recorder": "import importlib.util, json, os, platform, shutil, signal, subprocess, sys, tempfile, threading, time, types\nfrom pathlib import Path\n\nROOT = Path.cwd()\nSCRATCH = Path(tempfile.mkdtemp(prefix=\"attempts-recorder-\", dir=os.path.realpath(sys.argv[1])))\nOUT = Path(sys.argv[2])\nLOADED = [\"scripts/reproduce-test.py\", \"scripts/select-tests.py\", \"scripts/test-reproduce-test.py\",\n          \".github/workflows/agent-checks.yml\"]\n\n\ndef load(name, path):\n    spec = importlib.util.spec_from_file_location(name, ROOT / path)\n    module = importlib.util.module_from_spec(spec)\n    spec.loader.exec_module(module)\n    return module\n\n\nscript = load(\"reproduce_test\", \"scripts/reproduce-test.py\")\nselftest = load(\"test_reproduce_test\", \"scripts/test-reproduce-test.py\")\nTEST, LISTED = selftest.TEST, selftest.LISTED\nPASSED, FAILED, ZERO = selftest.PASSED, selftest.FAILED, selftest.ZERO\nLANE = \"hardware-p-role-a\"\nNODE = platform.uname().node\nPLANNED = r'''#!/bin/sh\nstate=$FAKE_STATE\ncase \" $* \" in\n*\" --list \"*)\n  echo \"cwd=$(pwd -P)\" >> \"$state/lists.txt\"\n  case \" $* \" in *\" --ignored \"*) call=list-ignored ;; *) call=list ;; esac ;;\n*)\n  if [ -e \"$state/pause\" ]; then /usr/bin/sleep \"$(cat \"$state/pause\")\"; fi\n  n=$(( $(cat \"$state/runs.txt\" 2>/dev/null | wc -l) + 1 ))\n  printf '%s %s cwd=%s\\n' \"${0##*/}\" \"$*\" \"$(pwd -P)\" >> \"$state/runs.txt\"\n  call=attempt-$n ;;\nesac\nplan=\"$state/answers/$call\"\nif [ -e \"$plan.stdout\" ]; then cat \"$plan.stdout\"; fi\nif [ -e \"$plan.stderr\" ]; then cat \"$plan.stderr\" >&2; fi\nend=$(cat \"$plan.end\" 2>/dev/null)\ncase \"$end\" in\nkill) kill -s KILL $$ ;;\nexit*) exit ${end#exit } ;;\nesac\nexit 0\n'''\nENDS = {\"fail\": {\"exit\": 101}, \"crash\": {\"signal\": 11}, \"hang\": {\"hang\": \"hang\"}, \"stubborn\": {\"hang\": \"stubborn\"},\n        \"stray\": {\"hang\": \"stray\"}}\n\n\ndef git(tree, *words):\n    env = {\"PATH\": \"/usr/bin:/bin\", \"HOME\": str(tree.parent), \"GIT_CONFIG_NOSYSTEM\": \"1\",\n           \"GIT_CONFIG_GLOBAL\": \"/dev/null\", \"GIT_AUTHOR_DATE\": \"2026-01-01T00:00:00Z\",\n           \"GIT_COMMITTER_DATE\": \"2026-01-01T00:00:00Z\"}\n    command = [\"git\", \"-c\", \"user.name=t\", \"-c\", \"user.email=t@t\", \"-c\", \"init.defaultBranch=main\", \"-C\", str(tree)]\n    return subprocess.run([*command, *words], env=env, stdin=subprocess.DEVNULL, capture_output=True,\n                          check=True).stdout.decode().strip()\n\n\ndef bytes_of(raw, marks):\n    try:\n        return {\"text\": marked(raw.decode(\"utf-8\"), marks)}\n    except UnicodeDecodeError:\n        return {\"hex\": raw.hex()}\n\n\ndef marked(text, marks):\n    for value, marker in marks:\n        text = text.replace(value, marker)\n    return text\n\n\ndef marked_value(value, marks):\n    return json.loads(marked(json.dumps(value), marks))\n\n\ndef called(step, marks):\n    try:\n        value = step()\n    except script.Stop as stop:\n        return {\"code\": stop.code, \"reason\": marked(str(stop), marks)}\n    except Exception as error:\n        return {\"raised\": marked(f\"{type(error).__name__}: {error}\", marks)}\n    return \"ok\" if value is None else {\"returned\": value}\n\n\ndef interrupter(state):\n    main = threading.main_thread().ident\n\n    def watch():\n        for _ in range(1200):\n            if (state / \"grandchild.pid\").exists():\n                time.sleep(0.2)\n                signal.pthread_kill(main, signal.SIGTERM)\n                return\n            time.sleep(0.05)\n    threading.Thread(target=watch, daemon=True).start()\n\n\ndef row(name, test=TEST, plan=None, planned=None, attempts=0, watchdog=30.0, interrupt=None, chmod=None, pause=None,\n        block=None):\n    state = Path(tempfile.mkdtemp(prefix=\"row-\", dir=SCRATCH))\n    (state / \"pkg\").mkdir()\n    (state / \"bin\").mkdir()\n    for path, text in ((state / \"cargo\", selftest.CARGO), (state / \"bin\" / \"rustc\", selftest.RUSTC),\n                       (state / \"kestrike\", selftest.EXECUTABLE if planned is None else PLANNED)):\n        path.write_text(text)\n        path.chmod(0o755)\n    (state / \"plan.json\").write_text(json.dumps({\n        \"outcomes\": [\"pass\"], \"listed\": [LISTED], \"ignored\": [], \"passed\": PASSED, \"failed\": FAILED, \"zero\": ZERO,\n        \"artifacts\": [[\"kestrike\", \"lib\"], [\"store_history\", \"test\"], [\"other_suite\", \"test\"]], **(plan or {})}))\n    if planned is not None:\n        (state / \"answers\").mkdir()\n        for call, answer in planned.items():\n            for part in (\"stdout\", \"stderr\", \"end\"):\n                if part in answer:\n                    raw = answer[part]\n                    (state / \"answers\" / f\"{call}.{part}\").write_bytes(raw if isinstance(raw, bytes) else raw.encode())\n    if pause is not None:\n        (state / \"pause\").write_text(pause)\n    tree = state / \"tree\"\n    tree.mkdir()\n    (tree / \"tracked.txt\").write_text(\"one\\n\")\n    git(tree, \"init\", \"-q\")\n    git(tree, \"add\", \"tracked.txt\")\n    git(tree, \"commit\", \"-q\", \"-m\", \"init\")\n    revision = git(tree, \"rev-parse\", \"HEAD\")\n    os.environ.clear()\n    os.environ.update(PATH=f\"{state}/bin:/usr/bin:/bin\", GIT_DIR=f\"{state}/tree/.git\", GIT_WORK_TREE=f\"{state}/tree\",\n                      GIT_CONFIG_NOSYSTEM=\"1\", GIT_CONFIG_GLOBAL=\"/dev/null\", HOME=str(state),\n                      TEST_RUN_SENTINEL=\"given\", FAKE_STATE=str(state))\n    args = types.SimpleNamespace(test=test, package=\"kestrike\", target=\"lib\", attempts=1, watchdog=None,\n                                 release=False, artifacts=str(state / \"artifacts\"), run_id=\"ci-7\", lane=LANE,\n                                 cargo=str(state / \"cargo\"))\n    run = script.Run(args)\n    signal.signal(signal.SIGTERM, run.interrupt)\n    run.open()\n    run.resolve()\n    executable = script.build(run)\n    marks = [(str(state), \"<state>\"), (revision, \"<revision>\"), (run.record[\"executable\"][\"sha256\"], \"<sha256>\"),\n             (NODE, \"<node>\")]\n    done = []\n    if chmod == \"select\":\n        executable.chmod(0o644)\n    if block is not None and block.startswith(\"list\"):\n        (run.dir / block).mkdir()\n    if interrupt == \"select\":\n        interrupter(state)\n    outcome = called(lambda: script.select(run, executable), marks)\n    done.append({\"step\": \"select\", \"outcome\": outcome,\n                 \"after\": marked((run.dir / \"artifact.json\").read_text(), marks)})\n    ignored = outcome.get(\"returned\") if isinstance(outcome, dict) else None\n    if isinstance(ignored, bool) and attempts:\n        run.args.watchdog = watchdog\n        if chmod == \"attempt\":\n            executable.chmod(0o644)\n        if block is not None and block.startswith(\"attempt\"):\n            (run.dir / block).mkdir()\n        if interrupt == \"attempt\":\n            interrupter(state)\n        for number in range(1, attempts + 1):\n            outcome = called(lambda: script.attempt(run, executable, number, ignored), marks)\n            entry = dict(run.record[\"attempts\"][number - 1])\n            clocks = [key for key in (\"started\", \"seconds\") if key in entry]\n            for key in clocks:\n                assert isinstance(entry.pop(key), float)\n            done.append({\"step\": \"attempt\", \"number\": number, \"outcome\": outcome,\n                         \"entry\": marked_value(entry, marks), \"clocks\": clocks})\n            if outcome != \"ok\":\n                break\n    time.sleep(0.5)\n    while True:\n        try:\n            if os.waitpid(-1, os.WNOHANG)[0] == 0:\n                break\n        except ChildProcessError:\n            break\n    planned_plan = json.loads((state / \"plan.json\").read_text())\n    answers = {}\n    for step in done:\n        calls = ([\"list\", \"list-ignored\"] if step[\"step\"] == \"select\" else [f\"attempt-{step['number']}\"])\n        for call in calls:\n            if not (run.dir / f\"{call}.stdout\").is_file():\n                continue\n            if call.startswith(\"list\"):\n                args = [str(executable), \"--list\", \"--exact\", *([\"--ignored\"] if call == \"list-ignored\" else []), test]\n            else:\n                args = list(run.record[\"attempts\"][step[\"number\"] - 1][\"command\"])\n            if planned is not None:\n                answer = planned.get(call, {})\n                end = answer.get(\"end\", \"exit 0\")\n                stdout, stderr = answer.get(\"stdout\", b\"\"), answer.get(\"stderr\", b\"\")\n                stdout = stdout if isinstance(stdout, bytes) else stdout.encode()\n                stderr = stderr if isinstance(stderr, bytes) else stderr.encode()\n                ending = {\"signal\": 9} if end == \"kill\" else {\"exit\": int(end.split()[1])}\n            else:\n                stdout = (run.dir / f\"{call}.stdout\").read_bytes()\n                stderr = (run.dir / f\"{call}.stderr\").read_bytes()\n                if call.startswith(\"list\"):\n                    ending = {\"hang\": \"hang\"} if planned_plan.get(\"list_hang\") else {\"exit\": 0}\n                else:\n                    number = step[\"number\"]\n                    kind = planned_plan[\"outcomes\"][min(number, len(planned_plan[\"outcomes\"])) - 1]\n                    if (\"--ignored\" in args) != bool(planned_plan.get(\"ignored\")):\n                        kind = \"zero\"\n                    ending = ENDS.get(kind, {\"exit\": 0})\n            answers[call] = {\"args\": marked_value(args, marks), \"stdout\": bytes_of(stdout, marks),\n                             \"stderr\": bytes_of(stderr, marks), \"end\": ending,\n                             **({\"pause\": float(pause)} if pause is not None and call.startswith(\"attempt\") else {})}\n    names = sorted(os.listdir(run.dir))\n    files = {name: bytes_of((run.dir / name).read_bytes(), marks) for name in names\n             if name.startswith((\"list\", \"attempt-\")) and (run.dir / name).is_file()}\n    logs = {log: [marked(line, marks) for line in (state / f\"{log}.txt\").read_text().splitlines()]\n            if (state / f\"{log}.txt\").exists() else [] for log in (\"lists\", \"runs\")}\n    cargo = {call: {\"stdout\": bytes_of((run.dir / f\"{stem}.stdout\").read_bytes(), marks),\n                    \"stderr\": bytes_of((run.dir / f\"{stem}.stderr\").read_bytes(), marks), \"exit\": 0}\n             for call, stem in ((\"version\", \"cargo\"), (\"metadata\", \"metadata\"), (\"build\", \"build\"), (\"rustc\", \"rustc\"))}\n    recorded = {\"name\": name, \"test\": test, \"watchdog\": watchdog, **({\"chmod\": chmod} if chmod else {}),\n                **({\"block\": block} if block else {}),\n                \"done\": done, \"answers\": answers,\n                \"files\": names, \"bytes\": files, \"logs\": logs}\n    host = {\"uname\": marked(run.record[\"host\"][\"uname\"], marks), \"cpu\": run.record[\"host\"][\"cpu\"]}\n    return recorded, cargo, host\n\n\ndef ran(text, end=\"exit 0\"):\n    return {\"list\": {\"stdout\": f\"{LISTED}\\n\\n1 tests, 0 benchmarks\\n\"},\n            \"attempt-1\": {\"stdout\": f\"running 1 test\\n{text}\\n\", \"stderr\": \"attempt stderr\\n\", \"end\": end}}\n\n\nESCAPED = 'it\\'s\\tthe \"one\"'\nOK = f\"test {TEST} ... ok\"\nLONG = \"test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; \" + \"1\" * 4301 + \" filtered out; finished in 0.00s\"\nROWS = [\n    (\"rejects_bad_selections_and_bounds_before_any_attempt, no listed line\", {\"plan\": {\"listed\": []}}),\n    (\"rejects_bad_selections_and_bounds_before_any_attempt, two listed lines\", {\"plan\": {\"listed\": [LISTED, LISTED]}}),\n    (\"rejects_bad_selections_and_bounds_before_any_attempt, two ignored lines\",\n     {\"plan\": {\"ignored\": [LISTED, LISTED]}}),\n    (\"a_selected_ignored_test_runs_and_a_zero_test_attempt_never_passes, ignored\",\n     {\"plan\": {\"ignored\": [LISTED]}, \"attempts\": 1}),\n    (\"a_selected_ignored_test_runs_and_a_zero_test_attempt_never_passes, plain\", {\"attempts\": 1}),\n    (\"a_selected_ignored_test_runs_and_a_zero_test_attempt_never_passes, zero\",\n     {\"plan\": {\"outcomes\": [\"zero\"]}, \"attempts\": 1}),\n    (\"a listing that exits 3\", {\"planned\": {\"list\": {\"stdout\": LISTED + \"\\n\", \"end\": \"exit 3\"}}}),\n    (\"a listing that a signal ends\", {\"planned\": {\"list\": {\"stdout\": LISTED + \"\\n\"},\n                                                   \"list-ignored\": {\"stderr\": \"dying\\n\", \"end\": \"kill\"}}}),\n    (\"lines that only resemble the listed line count nothing\",\n     {\"planned\": {\"list\": {\"stdout\": f\"{LISTED} \\n {LISTED}\\n{TEST}: bench\\n{TEST}:test\\n{LISTED.upper()}\\n\"}}}),\n    (\"lines split as splitlines splits them each count\",\n     {\"planned\": {\"list\": {\"stdout\": f\"{LISTED}\\x0bjunk\\n\"}, \"list-ignored\": {\"stdout\": f\"x\\u2028{LISTED}\\r\\n\"}}}),\n    (\"a carriage return and a file separator split two listed lines\",\n     {\"planned\": {\"list\": {\"stdout\": f\"junk\\r{LISTED}\\x1c{LISTED}\"}}}),\n    (\"an ID that repr escapes\", {\"test\": ESCAPED, \"planned\": {\"list\": {\"stdout\": f\"{ESCAPED}: test\\n\" * 2}}}),\n    (\"listing output that is no UTF-8\",\n     {\"planned\": {\"list\": {\"stdout\": b\"\\xff\\xfe\\n\" + LISTED.encode() + b\"\\n\\xe2\\x80\" + LISTED.encode() + b\"\\n\"}}}),\n    (\"a listing that cannot start\", {\"chmod\": \"select\"}),\n    (\"an_interruption_during_the_listing_stops_the_listing_group\", {\"plan\": {\"list_hang\": True}, \"interrupt\": \"select\"}),\n    (\"an_attempt_passes_only_on_the_requested_id_s_own_ok_outcome, genuine\", {\"attempts\": 1}),\n    *((f\"an_attempt_passes_only_on_the_requested_id_s_own_ok_outcome, {kind}\",\n       {\"plan\": {\"outcomes\": [kind]}, \"attempts\": 1})\n      for kind in (\"unrelated\", \"missing\", \"duplicate\", \"beside-ignored\", \"beside-ok\", \"beside-failed\")),\n    (\"the_first_failure_stops_the_run_and_a_later_pass_keeps_its_evidence\",\n     {\"plan\": {\"outcomes\": [\"pass\", \"fail\", \"pass\"]}, \"attempts\": 3}),\n    (\"build_failure_crash_and_watchdog_have_distinct_codes, crash\", {\"plan\": {\"outcomes\": [\"crash\"]}, \"attempts\": 1}),\n    (\"an exit of 101 beside a passing summary\", {\"planned\": ran(f\"{OK}\\n\\n{PASSED}\", \"exit 101\"), \"attempts\": 1}),\n    (\"a failed summary at exit 0\", {\"planned\": ran(f\"test {TEST} ... FAILED\\n\\n{FAILED}\"), \"attempts\": 1}),\n    (\"two summaries\", {\"planned\": ran(f\"{OK}\\n\\n{PASSED}\\n{PASSED}\"), \"attempts\": 1}),\n    (\"a cancel marker beside a passing summary\", {\"planned\": ran(f\"{OK}\\nKilled\\n\\n{PASSED}\"), \"attempts\": 1}),\n    (\"a passing summary whose counts are Arabic-Indic digits\",\n     {\"planned\": ran(f\"{OK}\\n\\n\" + PASSED.replace(\"0 measured\", \"\\u0663 measured\").replace(\"1418\", \"\\u0661\\u0664\")),\n      \"attempts\": 1}),\n    (\"a passing summary with a digit Unicode assigned after 13.0\",\n     {\"planned\": ran(f\"{OK}\\n\\n\" + PASSED.replace(\"0 measured\", \"\\U0001e4f0 measured\")), \"attempts\": 1}),\n    (\"a summary count of more digits than the interpreter converts\", {\"planned\": ran(f\"{OK}\\n\\n{LONG}\"), \"attempts\": 1}),\n    (\"an attempt that cannot start\", {\"chmod\": \"attempt\", \"attempts\": 1}),\n    (\"a watchdog above the interpreter's longest wait\",\n     {\"planned\": ran(f\"{OK}\\n\\n{PASSED}\"), \"pause\": \"1\", \"watchdog\": 1e10, \"attempts\": 1}),\n    (\"a watchdog just short of 2^63 nanoseconds waits\",\n     {\"planned\": ran(f\"{OK}\\n\\n{PASSED}\"), \"pause\": \"1\", \"watchdog\": 9223372036.85, \"attempts\": 1}),\n    (\"a watchdog just past 2^63 nanoseconds is refused\",\n     {\"planned\": ran(f\"{OK}\\n\\n{PASSED}\"), \"pause\": \"1\", \"watchdog\": 9223372036.86, \"attempts\": 1}),\n    *((f\"a watchdog of {value!r} s at the edge of the longest wait\",\n       {\"planned\": ran(f\"{OK}\\n\\n{PASSED}\"), \"pause\": \"1\", \"watchdog\": value, \"attempts\": 1})\n      for value in (9223372036.854773, 9223372036.854774, 9223372036.854776, 9223372036.854778)),\n    (\"two failed summaries at exit 101\",\n     {\"planned\": ran(f\"test {TEST} ... FAILED\\n\\n{FAILED}\\n{FAILED}\", \"exit 101\"), \"attempts\": 1}),\n    (\"a signal beside one failed summary\",\n     {\"planned\": ran(f\"test {TEST} ... FAILED\\n\\n{FAILED}\", \"kill\"), \"attempts\": 1}),\n    (\"a failed and a passing summary at exit 101\",\n     {\"planned\": ran(f\"test {TEST} ... FAILED\\n\\n{FAILED}\\n{PASSED}\", \"exit 101\"), \"attempts\": 1}),\n    (\"an attempt whose output file is a directory\", {\"block\": \"attempt-1.stdout\", \"attempts\": 1}),\n    (\"a listing whose output file is a directory\", {\"block\": \"list.stdout\"}),\n    (\"build_failure_crash_and_watchdog_have_distinct_codes, hang\",\n     {\"plan\": {\"outcomes\": [\"hang\"]}, \"watchdog\": 3.0, \"attempts\": 1}),\n    (\"build_failure_crash_and_watchdog_have_distinct_codes, stubborn\",\n     {\"plan\": {\"outcomes\": [\"stubborn\"]}, \"watchdog\": 3.0, \"attempts\": 1}),\n    (\"a_passing_attempt_leaves_no_group_members_behind\", {\"plan\": {\"outcomes\": [\"stray\", \"pass\"]}, \"attempts\": 2}),\n    (\"an_interruption_stops_the_attempt_and_keeps_its_artifact\",\n     {\"plan\": {\"outcomes\": [\"hang\"]}, \"interrupt\": \"attempt\", \"attempts\": 1}),\n    (\"the_listing_and_attempts_run_from_the_package_root\", {\"attempts\": 2}),\n]\nrows, cargos, hosts = [], [], []\nfor name, options in ROWS:\n    recorded, cargo, host = row(name, **options)\n    rows.append(recorded)\n    cargos.append(cargo)\n    hosts.append(host)\nassert all(cargo == cargos[0] for cargo in cargos) and all(host == hosts[0] for host in hosts)\nhead = {\n    \"commit\": subprocess.run([\"git\", \"-C\", str(ROOT), \"rev-parse\", \"HEAD\"], capture_output=True, text=True,\n                             env={\"PATH\": \"/usr/bin:/bin\"}, check=True).stdout.strip(),\n    \"python\": platform.python_version(),\n    \"loaded\": {path: subprocess.run([\"git\", \"-C\", str(ROOT), \"rev-parse\", f\"HEAD:{path}\"], capture_output=True,\n                                    text=True, env={\"PATH\": \"/usr/bin:/bin\"}, check=True).stdout.strip()\n               for path in LOADED},\n    **hosts[0],\n    \"cargo\": cargos[0],\n    \"recorder\": sys.argv[3],\n}\nOUT.write_text(json.dumps({\"recorded\": head, \"rows\": rows}, indent=1, ensure_ascii=False) + \"\\n\")\nshutil.rmtree(SCRATCH)"
+  "recorder": "import importlib.util, json, os, platform, shutil, signal, subprocess, sys, tempfile, threading, time, types\nfrom pathlib import Path\n\nROOT = Path.cwd()\nSCRATCH = Path(tempfile.mkdtemp(prefix=\"attempts-recorder-\", dir=os.path.realpath(sys.argv[1])))\nOUT = Path(sys.argv[2])\nLOADED = [\"scripts/reproduce-test.py\", \"scripts/select-tests.py\", \"scripts/test-reproduce-test.py\",\n          \".github/workflows/agent-checks.yml\"]\n\n\ndef load(name, path):\n    spec = importlib.util.spec_from_file_location(name, ROOT / path)\n    module = importlib.util.module_from_spec(spec)\n    spec.loader.exec_module(module)\n    return module\n\n\nscript = load(\"reproduce_test\", \"scripts/reproduce-test.py\")\nselftest = load(\"test_reproduce_test\", \"scripts/test-reproduce-test.py\")\nTEST, LISTED = selftest.TEST, selftest.LISTED\nPASSED, FAILED, ZERO = selftest.PASSED, selftest.FAILED, selftest.ZERO\nLANE = \"hardware-p-role-a\"\nNODE = platform.uname().node\nPLANNED = r'''#!/bin/sh\nstate=$FAKE_STATE\ncase \" $* \" in\n*\" --list \"*)\n  echo \"cwd=$(pwd -P)\" >> \"$state/lists.txt\"\n  case \" $* \" in *\" --ignored \"*) call=list-ignored ;; *) call=list ;; esac ;;\n*)\n  if [ -e \"$state/pause\" ]; then /usr/bin/sleep \"$(cat \"$state/pause\")\"; fi\n  n=$(( $(cat \"$state/runs.txt\" 2>/dev/null | wc -l) + 1 ))\n  printf '%s %s cwd=%s\\n' \"${0##*/}\" \"$*\" \"$(pwd -P)\" >> \"$state/runs.txt\"\n  call=attempt-$n ;;\nesac\nplan=\"$state/answers/$call\"\nif [ -e \"$plan.stdout\" ]; then cat \"$plan.stdout\"; fi\nif [ -e \"$plan.stderr\" ]; then cat \"$plan.stderr\" >&2; fi\nend=$(cat \"$plan.end\" 2>/dev/null)\ncase \"$end\" in\nkill) kill -s KILL $$ ;;\nexit*) exit ${end#exit } ;;\nesac\nexit 0\n'''\nENDS = {\"fail\": {\"exit\": 101}, \"crash\": {\"signal\": 11}, \"hang\": {\"hang\": \"hang\"}, \"stubborn\": {\"hang\": \"stubborn\"},\n        \"stray\": {\"hang\": \"stray\"}}\n\n\ndef git(tree, *words):\n    env = {\"PATH\": \"/usr/bin:/bin\", \"HOME\": str(tree.parent), \"GIT_CONFIG_NOSYSTEM\": \"1\",\n           \"GIT_CONFIG_GLOBAL\": \"/dev/null\", \"GIT_AUTHOR_DATE\": \"2026-01-01T00:00:00Z\",\n           \"GIT_COMMITTER_DATE\": \"2026-01-01T00:00:00Z\"}\n    command = [\"git\", \"-c\", \"user.name=t\", \"-c\", \"user.email=t@t\", \"-c\", \"init.defaultBranch=main\", \"-C\", str(tree)]\n    return subprocess.run([*command, *words], env=env, stdin=subprocess.DEVNULL, capture_output=True,\n                          check=True).stdout.decode().strip()\n\n\ndef bytes_of(raw, marks):\n    try:\n        return {\"text\": marked(raw.decode(\"utf-8\"), marks)}\n    except UnicodeDecodeError:\n        return {\"hex\": raw.hex()}\n\n\ndef marked(text, marks):\n    for value, marker in marks:\n        text = text.replace(value, marker)\n    return text\n\n\ndef marked_value(value, marks):\n    return json.loads(marked(json.dumps(value), marks))\n\n\ndef called(step, marks):\n    try:\n        value = step()\n    except script.Stop as stop:\n        return {\"code\": stop.code, \"reason\": marked(str(stop), marks)}\n    except Exception as error:\n        return {\"raised\": marked(f\"{type(error).__name__}: {error}\", marks)}\n    return \"ok\" if value is None else {\"returned\": value}\n\n\ndef interrupter(state):\n    main = threading.main_thread().ident\n\n    def watch():\n        for _ in range(1200):\n            if (state / \"grandchild.pid\").exists():\n                time.sleep(0.2)\n                signal.pthread_kill(main, signal.SIGTERM)\n                return\n            time.sleep(0.05)\n    threading.Thread(target=watch, daemon=True).start()\n\n\ndef row(name, test=TEST, plan=None, planned=None, attempts=0, watchdog=30.0, interrupt=None, chmod=None, pause=None,\n        block=None):\n    state = Path(tempfile.mkdtemp(prefix=\"row-\", dir=SCRATCH))\n    (state / \"pkg\").mkdir()\n    (state / \"bin\").mkdir()\n    for path, text in ((state / \"cargo\", selftest.CARGO), (state / \"bin\" / \"rustc\", selftest.RUSTC),\n                       (state / \"kestrike\", selftest.EXECUTABLE if planned is None else PLANNED)):\n        path.write_text(text)\n        path.chmod(0o755)\n    (state / \"plan.json\").write_text(json.dumps({\n        \"outcomes\": [\"pass\"], \"listed\": [LISTED], \"ignored\": [], \"passed\": PASSED, \"failed\": FAILED, \"zero\": ZERO,\n        \"artifacts\": [[\"kestrike\", \"lib\"], [\"store_history\", \"test\"], [\"other_suite\", \"test\"]], **(plan or {})}))\n    if planned is not None:\n        (state / \"answers\").mkdir()\n        for call, answer in planned.items():\n            for part in (\"stdout\", \"stderr\", \"end\"):\n                if part in answer:\n                    raw = answer[part]\n                    (state / \"answers\" / f\"{call}.{part}\").write_bytes(raw if isinstance(raw, bytes) else raw.encode())\n    if pause is not None:\n        (state / \"pause\").write_text(pause)\n    tree = state / \"tree\"\n    tree.mkdir()\n    (tree / \"tracked.txt\").write_text(\"one\\n\")\n    git(tree, \"init\", \"-q\")\n    git(tree, \"add\", \"tracked.txt\")\n    git(tree, \"commit\", \"-q\", \"-m\", \"init\")\n    revision = git(tree, \"rev-parse\", \"HEAD\")\n    os.environ.clear()\n    os.environ.update(PATH=f\"{state}/bin:/usr/bin:/bin\", GIT_DIR=f\"{state}/tree/.git\", GIT_WORK_TREE=f\"{state}/tree\",\n                      GIT_CONFIG_NOSYSTEM=\"1\", GIT_CONFIG_GLOBAL=\"/dev/null\", HOME=str(state),\n                      TEST_RUN_SENTINEL=\"given\", FAKE_STATE=str(state))\n    args = types.SimpleNamespace(test=test, package=\"kestrike\", target=\"lib\", attempts=1, watchdog=None,\n                                 release=False, artifacts=str(state / \"artifacts\"), run_id=\"ci-7\", lane=LANE,\n                                 cargo=str(state / \"cargo\"))\n    run = script.Run(args)\n    signal.signal(signal.SIGTERM, run.interrupt)\n    run.open()\n    run.resolve()\n    executable = script.build(run)\n    marks = [(str(state), \"<state>\"), (revision, \"<revision>\"), (run.record[\"executable\"][\"sha256\"], \"<sha256>\"),\n             (NODE, \"<node>\")]\n    done = []\n    if chmod == \"select\":\n        executable.chmod(0o644)\n    if block is not None and block.startswith(\"list\"):\n        (run.dir / block).mkdir()\n    if interrupt == \"select\":\n        interrupter(state)\n    outcome = called(lambda: script.select(run, executable), marks)\n    done.append({\"step\": \"select\", \"outcome\": outcome,\n                 \"after\": marked((run.dir / \"artifact.json\").read_text(), marks)})\n    ignored = outcome.get(\"returned\") if isinstance(outcome, dict) else None\n    if isinstance(ignored, bool) and attempts:\n        run.args.watchdog = watchdog\n        if chmod == \"attempt\":\n            executable.chmod(0o644)\n        if block is not None and block.startswith(\"attempt\"):\n            (run.dir / block).mkdir()\n        if interrupt == \"attempt\":\n            interrupter(state)\n        for number in range(1, attempts + 1):\n            outcome = called(lambda: script.attempt(run, executable, number, ignored), marks)\n            entry = dict(run.record[\"attempts\"][number - 1])\n            clocks = [key for key in (\"started\", \"seconds\") if key in entry]\n            for key in clocks:\n                assert isinstance(entry.pop(key), float)\n            done.append({\"step\": \"attempt\", \"number\": number, \"outcome\": outcome,\n                         \"entry\": marked_value(entry, marks), \"clocks\": clocks})\n            if outcome != \"ok\":\n                break\n    time.sleep(0.5)\n    while True:\n        try:\n            if os.waitpid(-1, os.WNOHANG)[0] == 0:\n                break\n        except ChildProcessError:\n            break\n    planned_plan = json.loads((state / \"plan.json\").read_text())\n    answers = {}\n    for step in done:\n        calls = ([\"list\", \"list-ignored\"] if step[\"step\"] == \"select\" else [f\"attempt-{step['number']}\"])\n        for call in calls:\n            if not (run.dir / f\"{call}.stdout\").is_file():\n                continue\n            if call.startswith(\"list\"):\n                args = [str(executable), \"--list\", \"--exact\", *([\"--ignored\"] if call == \"list-ignored\" else []), test]\n            else:\n                args = list(run.record[\"attempts\"][step[\"number\"] - 1][\"command\"])\n            if planned is not None:\n                answer = planned.get(call, {})\n                end = answer.get(\"end\", \"exit 0\")\n                stdout, stderr = answer.get(\"stdout\", b\"\"), answer.get(\"stderr\", b\"\")\n                stdout = stdout if isinstance(stdout, bytes) else stdout.encode()\n                stderr = stderr if isinstance(stderr, bytes) else stderr.encode()\n                ending = {\"signal\": 9} if end == \"kill\" else {\"exit\": int(end.split()[1])}\n            else:\n                stdout = (run.dir / f\"{call}.stdout\").read_bytes()\n                stderr = (run.dir / f\"{call}.stderr\").read_bytes()\n                if call.startswith(\"list\"):\n                    ending = {\"hang\": \"hang\"} if planned_plan.get(\"list_hang\") else {\"exit\": 0}\n                else:\n                    number = step[\"number\"]\n                    kind = planned_plan[\"outcomes\"][min(number, len(planned_plan[\"outcomes\"])) - 1]\n                    if (\"--ignored\" in args) != bool(planned_plan.get(\"ignored\")):\n                        kind = \"zero\"\n                    ending = ENDS.get(kind, {\"exit\": 0})\n            answers[call] = {\"args\": marked_value(args, marks), \"stdout\": bytes_of(stdout, marks),\n                             \"stderr\": bytes_of(stderr, marks), \"end\": ending,\n                             **({\"pause\": float(pause)} if pause is not None and call.startswith(\"attempt\") else {})}\n    names = sorted(os.listdir(run.dir))\n    files = {name: bytes_of((run.dir / name).read_bytes(), marks) for name in names\n             if name.startswith((\"list\", \"attempt-\")) and (run.dir / name).is_file()}\n    logs = {log: [marked(line, marks) for line in (state / f\"{log}.txt\").read_text().splitlines()]\n            if (state / f\"{log}.txt\").exists() else [] for log in (\"lists\", \"runs\")}\n    cargo = {call: {\"stdout\": bytes_of((run.dir / f\"{stem}.stdout\").read_bytes(), marks),\n                    \"stderr\": bytes_of((run.dir / f\"{stem}.stderr\").read_bytes(), marks), \"exit\": 0}\n             for call, stem in ((\"version\", \"cargo\"), (\"metadata\", \"metadata\"), (\"build\", \"build\"), (\"rustc\", \"rustc\"))}\n    recorded = {\"name\": name, \"test\": test, \"watchdog\": watchdog, **({\"chmod\": chmod} if chmod else {}),\n                **({\"block\": block} if block else {}),\n                \"done\": done, \"answers\": answers,\n                \"files\": names, \"bytes\": files, \"logs\": logs}\n    host = {\"uname\": marked(run.record[\"host\"][\"uname\"], marks), \"cpu\": run.record[\"host\"][\"cpu\"]}\n    return recorded, cargo, host\n\n\ndef ran(text, end=\"exit 0\"):\n    return {\"list\": {\"stdout\": f\"{LISTED}\\n\\n1 tests, 0 benchmarks\\n\"},\n            \"attempt-1\": {\"stdout\": f\"running 1 test\\n{text}\\n\", \"stderr\": \"attempt stderr\\n\", \"end\": end}}\n\n\nESCAPED = 'it\\'s\\tthe \"one\"'\nOK = f\"test {TEST} ... ok\"\nWIDE = \"test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; \" + \"9\" * 4300 + \" filtered out; finished in 0.00s\"\nLONG = \"test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; \" + \"1\" * 4301 + \" filtered out; finished in 0.00s\"\nROWS = [\n    (\"rejects_bad_selections_and_bounds_before_any_attempt, no listed line\", {\"plan\": {\"listed\": []}}),\n    (\"rejects_bad_selections_and_bounds_before_any_attempt, two listed lines\", {\"plan\": {\"listed\": [LISTED, LISTED]}}),\n    (\"rejects_bad_selections_and_bounds_before_any_attempt, two ignored lines\",\n     {\"plan\": {\"ignored\": [LISTED, LISTED]}}),\n    (\"a_selected_ignored_test_runs_and_a_zero_test_attempt_never_passes, ignored\",\n     {\"plan\": {\"ignored\": [LISTED]}, \"attempts\": 1}),\n    (\"a_selected_ignored_test_runs_and_a_zero_test_attempt_never_passes, plain\", {\"attempts\": 1}),\n    (\"a_selected_ignored_test_runs_and_a_zero_test_attempt_never_passes, zero\",\n     {\"plan\": {\"outcomes\": [\"zero\"]}, \"attempts\": 1}),\n    (\"a listing that exits 3\", {\"planned\": {\"list\": {\"stdout\": LISTED + \"\\n\", \"end\": \"exit 3\"}}}),\n    (\"a listing that a signal ends\", {\"planned\": {\"list\": {\"stdout\": LISTED + \"\\n\"},\n                                                   \"list-ignored\": {\"stderr\": \"dying\\n\", \"end\": \"kill\"}}}),\n    (\"lines that only resemble the listed line count nothing\",\n     {\"planned\": {\"list\": {\"stdout\": f\"{LISTED} \\n {LISTED}\\n{TEST}: bench\\n{TEST}:test\\n{LISTED.upper()}\\n\"}}}),\n    (\"lines split as splitlines splits them each count\",\n     {\"planned\": {\"list\": {\"stdout\": f\"{LISTED}\\x0bjunk\\n\"}, \"list-ignored\": {\"stdout\": f\"x\\u2028{LISTED}\\r\\n\"}}}),\n    (\"a carriage return and a file separator split two listed lines\",\n     {\"planned\": {\"list\": {\"stdout\": f\"junk\\r{LISTED}\\x1c{LISTED}\"}}}),\n    (\"an ID that repr escapes\", {\"test\": ESCAPED, \"planned\": {\"list\": {\"stdout\": f\"{ESCAPED}: test\\n\" * 2}}}),\n    (\"listing output that is no UTF-8\",\n     {\"planned\": {\"list\": {\"stdout\": b\"\\xff\\xfe\\n\" + LISTED.encode() + b\"\\n\\xe2\\x80\" + LISTED.encode() + b\"\\n\"}}}),\n    (\"a listing that cannot start\", {\"chmod\": \"select\"}),\n    (\"an_interruption_during_the_listing_stops_the_listing_group\", {\"plan\": {\"list_hang\": True}, \"interrupt\": \"select\"}),\n    (\"an_attempt_passes_only_on_the_requested_id_s_own_ok_outcome, genuine\", {\"attempts\": 1}),\n    *((f\"an_attempt_passes_only_on_the_requested_id_s_own_ok_outcome, {kind}\",\n       {\"plan\": {\"outcomes\": [kind]}, \"attempts\": 1})\n      for kind in (\"unrelated\", \"missing\", \"duplicate\", \"beside-ignored\", \"beside-ok\", \"beside-failed\")),\n    (\"the_first_failure_stops_the_run_and_a_later_pass_keeps_its_evidence\",\n     {\"plan\": {\"outcomes\": [\"pass\", \"fail\", \"pass\"]}, \"attempts\": 3}),\n    (\"build_failure_crash_and_watchdog_have_distinct_codes, crash\", {\"plan\": {\"outcomes\": [\"crash\"]}, \"attempts\": 1}),\n    (\"an exit of 101 beside a passing summary\", {\"planned\": ran(f\"{OK}\\n\\n{PASSED}\", \"exit 101\"), \"attempts\": 1}),\n    (\"a failed summary at exit 0\", {\"planned\": ran(f\"test {TEST} ... FAILED\\n\\n{FAILED}\"), \"attempts\": 1}),\n    (\"two summaries\", {\"planned\": ran(f\"{OK}\\n\\n{PASSED}\\n{PASSED}\"), \"attempts\": 1}),\n    (\"a cancel marker beside a passing summary\", {\"planned\": ran(f\"{OK}\\nKilled\\n\\n{PASSED}\"), \"attempts\": 1}),\n    (\"a passing summary whose counts are Arabic-Indic digits\",\n     {\"planned\": ran(f\"{OK}\\n\\n\" + PASSED.replace(\"0 measured\", \"\\u0663 measured\").replace(\"1418\", \"\\u0661\\u0664\")),\n      \"attempts\": 1}),\n    (\"a passing summary with a digit Unicode assigned after 13.0\",\n     {\"planned\": ran(f\"{OK}\\n\\n\" + PASSED.replace(\"0 measured\", \"\\U0001e4f0 measured\")), \"attempts\": 1}),\n    (\"a summary count of more digits than the interpreter converts\", {\"planned\": ran(f\"{OK}\\n\\n{LONG}\"), \"attempts\": 1}),\n    (\"an attempt that cannot start\", {\"chmod\": \"attempt\", \"attempts\": 1}),\n    (\"a watchdog above the interpreter's longest wait\",\n     {\"planned\": ran(f\"{OK}\\n\\n{PASSED}\"), \"pause\": \"5\", \"watchdog\": 1e10, \"attempts\": 1}),\n    (\"an attempt that cannot start under a watchdog past the longest wait\",\n     {\"chmod\": \"attempt\", \"watchdog\": 1e10, \"attempts\": 1}),\n    (\"an attempt whose output file is a directory under a watchdog past the longest wait\",\n     {\"block\": \"attempt-1.stdout\", \"watchdog\": 1e10, \"attempts\": 1}),\n    (\"summary counts that each fit the integer conversion and sum past it\",\n     {\"planned\": ran(f\"{OK}\\n\\n{WIDE}\\n  {WIDE.replace('1 passed', '0 passed')}\"), \"attempts\": 1}),\n    (\"outcomes gathered from two targets in their order\",\n     {\"planned\": ran(f\"     Running unittests src/lib.rs (target/debug/deps/zeta-0123456789abcdef)\\n{OK}\\n\"\n                     f\"     Running tests/alpha.rs (target/debug/deps/alpha-0123456789abcdef)\\n\"\n                     f\"test other::test ... ok\\n\\n{PASSED}\"), \"attempts\": 1}),\n    *((f\"a watchdog of {value!r} s at the edge of Python {platform.python_version()}'s longest wait\",\n       {\"planned\": ran(f\"{OK}\\n\\n{PASSED}\"), \"pause\": \"5\", \"watchdog\": value, \"attempts\": 1})\n      for value in (9223372036.854773, 9223372036.854774, 9223372036.854776, 9223372036.854778)),\n    (\"two failed summaries at exit 101\",\n     {\"planned\": ran(f\"test {TEST} ... FAILED\\n\\n{FAILED}\\n{FAILED}\", \"exit 101\"), \"attempts\": 1}),\n    (\"a signal beside one failed summary\",\n     {\"planned\": ran(f\"test {TEST} ... FAILED\\n\\n{FAILED}\", \"kill\"), \"attempts\": 1}),\n    (\"a failed and a passing summary at exit 101\",\n     {\"planned\": ran(f\"test {TEST} ... FAILED\\n\\n{FAILED}\\n{PASSED}\", \"exit 101\"), \"attempts\": 1}),\n    (\"an attempt whose output file is a directory\", {\"block\": \"attempt-1.stdout\", \"attempts\": 1}),\n    (\"a listing whose output file is a directory\", {\"block\": \"list.stdout\"}),\n    (\"build_failure_crash_and_watchdog_have_distinct_codes, hang\",\n     {\"plan\": {\"outcomes\": [\"hang\"]}, \"watchdog\": 6.0, \"attempts\": 1}),\n    (\"build_failure_crash_and_watchdog_have_distinct_codes, stubborn\",\n     {\"plan\": {\"outcomes\": [\"stubborn\"]}, \"watchdog\": 6.0, \"attempts\": 1}),\n    (\"a_passing_attempt_leaves_no_group_members_behind\", {\"plan\": {\"outcomes\": [\"stray\", \"pass\"]}, \"attempts\": 2}),\n    (\"an_interruption_stops_the_attempt_and_keeps_its_artifact\",\n     {\"plan\": {\"outcomes\": [\"hang\"]}, \"interrupt\": \"attempt\", \"attempts\": 1}),\n    (\"the_listing_and_attempts_run_from_the_package_root\", {\"attempts\": 2}),\n]\nBASE = \"94d8229c436688b742dd106ab29d82942bad463d\"\nassert subprocess.run([\"git\", \"-C\", str(ROOT), \"rev-parse\", \"HEAD\"], capture_output=True, text=True,\n                      env={\"PATH\": \"/usr/bin:/bin\"}, check=True).stdout.strip() == BASE, \"the recorder runs at the base\"\nrows, cargos, hosts = [], [], []\nfor name, options in ROWS:\n    recorded, cargo, host = row(name, **options)\n    rows.append(recorded)\n    cargos.append(cargo)\n    hosts.append(host)\nassert all(cargo == cargos[0] for cargo in cargos) and all(host == hosts[0] for host in hosts)\nhead = {\n    \"commit\": subprocess.run([\"git\", \"-C\", str(ROOT), \"rev-parse\", \"HEAD\"], capture_output=True, text=True,\n                             env={\"PATH\": \"/usr/bin:/bin\"}, check=True).stdout.strip(),\n    \"python\": platform.python_version(),\n    \"loaded\": {path: subprocess.run([\"git\", \"-C\", str(ROOT), \"rev-parse\", f\"HEAD:{path}\"], capture_output=True,\n                                    text=True, env={\"PATH\": \"/usr/bin:/bin\"}, check=True).stdout.strip()\n               for path in LOADED},\n    **hosts[0],\n    \"cargo\": cargos[0],\n    \"recorder\": sys.argv[3],\n}\nOUT.write_text(json.dumps({\"recorded\": head, \"rows\": rows}, indent=1, ensure_ascii=False) + \"\\n\")\nshutil.rmtree(SCRATCH)"
  },
  "rows": [
   {
@@ -1444,14 +1444,11 @@
     "runs": []
    },
    "library": {
-    "steps": [
-     {
-      "index": 0,
-      "outcome": {
-       "fault": "list: <state>/kestrike cannot start: Permission denied (os error 13)"
-      }
+    "step": {
+     "outcome": {
+      "fault": "list: <state>/kestrike cannot start: Permission denied (os error 13)"
      }
-    ]
+    }
    }
   },
   {
@@ -3772,15 +3769,12 @@
     ]
    },
    "library": {
-    "steps": [
-     {
-      "index": 1,
-      "outcome": {
-       "code": 4,
-       "reason": "attempt 1 ended without exactly one passing test: ['test result: ok. 1 passed; 0 failed; 0 ignored; 𞓰 measured; 1418 filtered out; finished in 0.00s']"
-      }
+    "step": {
+     "outcome": {
+      "code": 4,
+      "reason": "attempt 1 ended without exactly one passing test: ['test result: ok. 1 passed; 0 failed; 0 ignored; 𞓰 measured; 1418 filtered out; finished in 0.00s']"
      }
-    ]
+    }
    }
   },
   {
@@ -3925,14 +3919,11 @@
     ]
    },
    "library": {
-    "steps": [
-     {
-      "index": 1,
-      "outcome": {
-       "fault": "attempt-1: the filtered count in <listing> reads as no integer: a string of 4301 digits passes the limit of 4300 for integer conversion"
-      }
+    "step": {
+     "outcome": {
+      "fault": "attempt-1: the filtered count in <listing> reads as no integer: a string of 4301 digits passes the limit of 4300 for integer conversion"
      }
-    ]
+    }
    }
   },
   {
@@ -4071,14 +4062,11 @@
     "runs": []
    },
    "library": {
-    "steps": [
-     {
-      "index": 1,
-      "outcome": {
-       "fault": "attempt-1: <state>/kestrike cannot start: Permission denied (os error 13)"
-      }
+    "step": {
+     "outcome": {
+      "fault": "attempt-1: <state>/kestrike cannot start: Permission denied (os error 13)"
      }
-    ]
+    }
    }
   },
   {
@@ -4165,7 +4153,7 @@
      "end": {
       "exit": 0
      },
-     "pause": 1.0
+     "pause": 5.0
     }
    },
    "files": [
@@ -4217,21 +4205,284 @@
     "runs": []
    },
    "library": {
-    "steps": [
-     {
-      "index": 1,
-      "outcome": {
-       "code": 2,
-       "reason": "attempt 1 cannot wait out the 10000000000.0 s watchdog, which passes the longest wait"
-      }
+    "step": {
+     "outcome": {
+      "code": 2,
+      "reason": "attempt 1 cannot wait out the 10000000000.0 s watchdog, which passes the longest wait"
      }
-    ]
+    }
    }
   },
   {
-   "name": "a watchdog just short of 2^63 nanoseconds waits",
+   "name": "an attempt that cannot start under a watchdog past the longest wait",
    "test": "storage::record::vector_tests::the_boundary_record_ends_on_the_second_window",
-   "watchdog": 9223372036.85,
+   "watchdog": 10000000000.0,
+   "chmod": "attempt",
+   "done": [
+    {
+     "step": "select",
+     "outcome": {
+      "returned": false
+     },
+     "after": "{\n  \"attempts\": [],\n  \"attempts_requested\": 1,\n  \"build\": {\n    \"command\": [\n      \"<state>/cargo\",\n      \"test\",\n      \"-p\",\n      \"kestrike\",\n      \"--lib\",\n      \"--no-run\",\n      \"--message-format=json\"\n    ],\n    \"exit\": 0\n  },\n  \"ci_run\": null,\n  \"dependencies\": [\n    \"kestrike 0.1.0\",\n    \"loom 0.7.2 registry+https://github.com/rust-lang/crates.io-index\"\n  ],\n  \"dirty\": false,\n  \"environment\": {},\n  \"executable\": {\n    \"path\": \"<state>/kestrike\",\n    \"sha256\": \"<sha256>\"\n  },\n  \"exit\": null,\n  \"host\": {\n    \"cpu\": \"CPU implementer 0x41, CPU part 0xd4f\",\n    \"uname\": \"Linux <node> 6.12.116-143.222.amzn2023.aarch64 #1 SMP Tue Dec  1 19:56:10 UTC 2026 aarch64 aarch64\"\n  },\n  \"ignored\": false,\n  \"isolation\": \"one test by exact ID in one executable, attempts run serially in fresh processes\",\n  \"lane\": \"hardware-p-role-a\",\n  \"package\": \"kestrike\",\n  \"package_root\": \"<state>/pkg\",\n  \"release\": false,\n  \"result\": null,\n  \"revision\": \"<revision>\",\n  \"run_attempt\": \"1\",\n  \"run_id\": \"ci-7\",\n  \"target\": \"lib\",\n  \"test_id\": \"storage::record::vector_tests::the_boundary_record_ends_on_the_second_window\",\n  \"toolchain\": {\n    \"cargo\": \"cargo 1.99.0 (5f94df478 2026-08-27)\",\n    \"rustc\": \"rustc 1.99.0 (00000000 2026-01-01)\"\n  },\n  \"untracked\": [],\n  \"watchdog_seconds\": null\n}\n"
+    },
+    {
+     "step": "attempt",
+     "number": 1,
+     "outcome": {
+      "raised": "PermissionError: [Errno 13] Permission denied: '<state>/kestrike'"
+     },
+     "entry": {
+      "attempt": 1,
+      "command": [
+       "<state>/kestrike",
+       "--exact",
+       "storage::record::vector_tests::the_boundary_record_ends_on_the_second_window",
+       "--test-threads=1"
+      ]
+     },
+     "clocks": [
+      "started"
+     ]
+    }
+   ],
+   "answers": {
+    "list": {
+     "args": [
+      "<state>/kestrike",
+      "--list",
+      "--exact",
+      "storage::record::vector_tests::the_boundary_record_ends_on_the_second_window"
+     ],
+     "stdout": {
+      "text": "storage::record::vector_tests::the_boundary_record_ends_on_the_second_window: test\n\n1 tests, 0 benchmarks\n"
+     },
+     "stderr": {
+      "text": ""
+     },
+     "end": {
+      "exit": 0
+     }
+    },
+    "list-ignored": {
+     "args": [
+      "<state>/kestrike",
+      "--list",
+      "--exact",
+      "--ignored",
+      "storage::record::vector_tests::the_boundary_record_ends_on_the_second_window"
+     ],
+     "stdout": {
+      "text": "\n\n0 tests, 0 benchmarks\n"
+     },
+     "stderr": {
+      "text": ""
+     },
+     "end": {
+      "exit": 0
+     }
+    },
+    "attempt-1": {
+     "args": [
+      "<state>/kestrike",
+      "--exact",
+      "storage::record::vector_tests::the_boundary_record_ends_on_the_second_window",
+      "--test-threads=1"
+     ],
+     "stdout": {
+      "text": ""
+     },
+     "stderr": {
+      "text": ""
+     },
+     "end": {
+      "exit": 0
+     }
+    }
+   },
+   "files": [
+    "artifact.json",
+    "attempt-1.stderr",
+    "attempt-1.stdout",
+    "build.stderr",
+    "build.stdout",
+    "cargo.stderr",
+    "cargo.stdout",
+    "git-revision.stderr",
+    "git-revision.stdout",
+    "git-status.stderr",
+    "git-status.stdout",
+    "list-ignored.stderr",
+    "list-ignored.stdout",
+    "list.stderr",
+    "list.stdout",
+    "metadata.stderr",
+    "metadata.stdout",
+    "rustc.stderr",
+    "rustc.stdout"
+   ],
+   "bytes": {
+    "attempt-1.stderr": {
+     "text": ""
+    },
+    "attempt-1.stdout": {
+     "text": ""
+    },
+    "list-ignored.stderr": {
+     "text": ""
+    },
+    "list-ignored.stdout": {
+     "text": "\n\n0 tests, 0 benchmarks\n"
+    },
+    "list.stderr": {
+     "text": ""
+    },
+    "list.stdout": {
+     "text": "storage::record::vector_tests::the_boundary_record_ends_on_the_second_window: test\n\n1 tests, 0 benchmarks\n"
+    }
+   },
+   "logs": {
+    "lists": [
+     "cwd=<state>/pkg",
+     "cwd=<state>/pkg"
+    ],
+    "runs": []
+   },
+   "library": {
+    "step": {
+     "outcome": {
+      "fault": "attempt-1: <state>/kestrike cannot start: Permission denied (os error 13)"
+     }
+    }
+   }
+  },
+  {
+   "name": "an attempt whose output file is a directory under a watchdog past the longest wait",
+   "test": "storage::record::vector_tests::the_boundary_record_ends_on_the_second_window",
+   "watchdog": 10000000000.0,
+   "block": "attempt-1.stdout",
+   "done": [
+    {
+     "step": "select",
+     "outcome": {
+      "returned": false
+     },
+     "after": "{\n  \"attempts\": [],\n  \"attempts_requested\": 1,\n  \"build\": {\n    \"command\": [\n      \"<state>/cargo\",\n      \"test\",\n      \"-p\",\n      \"kestrike\",\n      \"--lib\",\n      \"--no-run\",\n      \"--message-format=json\"\n    ],\n    \"exit\": 0\n  },\n  \"ci_run\": null,\n  \"dependencies\": [\n    \"kestrike 0.1.0\",\n    \"loom 0.7.2 registry+https://github.com/rust-lang/crates.io-index\"\n  ],\n  \"dirty\": false,\n  \"environment\": {},\n  \"executable\": {\n    \"path\": \"<state>/kestrike\",\n    \"sha256\": \"<sha256>\"\n  },\n  \"exit\": null,\n  \"host\": {\n    \"cpu\": \"CPU implementer 0x41, CPU part 0xd4f\",\n    \"uname\": \"Linux <node> 6.12.116-143.222.amzn2023.aarch64 #1 SMP Tue Dec  1 19:56:10 UTC 2026 aarch64 aarch64\"\n  },\n  \"ignored\": false,\n  \"isolation\": \"one test by exact ID in one executable, attempts run serially in fresh processes\",\n  \"lane\": \"hardware-p-role-a\",\n  \"package\": \"kestrike\",\n  \"package_root\": \"<state>/pkg\",\n  \"release\": false,\n  \"result\": null,\n  \"revision\": \"<revision>\",\n  \"run_attempt\": \"1\",\n  \"run_id\": \"ci-7\",\n  \"target\": \"lib\",\n  \"test_id\": \"storage::record::vector_tests::the_boundary_record_ends_on_the_second_window\",\n  \"toolchain\": {\n    \"cargo\": \"cargo 1.99.0 (5f94df478 2026-08-27)\",\n    \"rustc\": \"rustc 1.99.0 (00000000 2026-01-01)\"\n  },\n  \"untracked\": [],\n  \"watchdog_seconds\": null\n}\n"
+    },
+    {
+     "step": "attempt",
+     "number": 1,
+     "outcome": {
+      "code": 2,
+      "reason": "the artifact directory refused <state>/artifacts/ci-7-1-hardware-p-role-a/attempt-1.stdout: [Errno 21] Is a directory: '<state>/artifacts/ci-7-1-hardware-p-role-a/attempt-1.stdout'"
+     },
+     "entry": {
+      "attempt": 1,
+      "command": [
+       "<state>/kestrike",
+       "--exact",
+       "storage::record::vector_tests::the_boundary_record_ends_on_the_second_window",
+       "--test-threads=1"
+      ],
+      "status": "interrupted"
+     },
+     "clocks": [
+      "started",
+      "seconds"
+     ]
+    }
+   ],
+   "answers": {
+    "list": {
+     "args": [
+      "<state>/kestrike",
+      "--list",
+      "--exact",
+      "storage::record::vector_tests::the_boundary_record_ends_on_the_second_window"
+     ],
+     "stdout": {
+      "text": "storage::record::vector_tests::the_boundary_record_ends_on_the_second_window: test\n\n1 tests, 0 benchmarks\n"
+     },
+     "stderr": {
+      "text": ""
+     },
+     "end": {
+      "exit": 0
+     }
+    },
+    "list-ignored": {
+     "args": [
+      "<state>/kestrike",
+      "--list",
+      "--exact",
+      "--ignored",
+      "storage::record::vector_tests::the_boundary_record_ends_on_the_second_window"
+     ],
+     "stdout": {
+      "text": "\n\n0 tests, 0 benchmarks\n"
+     },
+     "stderr": {
+      "text": ""
+     },
+     "end": {
+      "exit": 0
+     }
+    }
+   },
+   "files": [
+    "artifact.json",
+    "attempt-1.stdout",
+    "build.stderr",
+    "build.stdout",
+    "cargo.stderr",
+    "cargo.stdout",
+    "git-revision.stderr",
+    "git-revision.stdout",
+    "git-status.stderr",
+    "git-status.stdout",
+    "list-ignored.stderr",
+    "list-ignored.stdout",
+    "list.stderr",
+    "list.stdout",
+    "metadata.stderr",
+    "metadata.stdout",
+    "rustc.stderr",
+    "rustc.stdout"
+   ],
+   "bytes": {
+    "list-ignored.stderr": {
+     "text": ""
+    },
+    "list-ignored.stdout": {
+     "text": "\n\n0 tests, 0 benchmarks\n"
+    },
+    "list.stderr": {
+     "text": ""
+    },
+    "list.stdout": {
+     "text": "storage::record::vector_tests::the_boundary_record_ends_on_the_second_window: test\n\n1 tests, 0 benchmarks\n"
+    }
+   },
+   "logs": {
+    "lists": [
+     "cwd=<state>/pkg",
+     "cwd=<state>/pkg"
+    ],
+    "runs": []
+   },
+   "library": {
+    "step": {
+     "outcome": {
+      "code": 2,
+      "reason": "the artifact directory refused <state>/artifacts/ci-7-1-hardware-p-role-a/attempt-1.stdout: Is a directory (os error 21)"
+     }
+    }
+   }
+  },
+  {
+   "name": "summary counts that each fit the integer conversion and sum past it",
+   "test": "storage::record::vector_tests::the_boundary_record_ends_on_the_second_window",
+   "watchdog": 30.0,
    "done": [
     {
      "step": "select",
@@ -4254,7 +4505,7 @@
       ],
       "exit": 0,
       "summary": [
-       "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1418 filtered out; finished in 0.00s"
+       "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999 filtered out; finished in 0.00s"
       ],
       "outcomes": {
        "ok": [
@@ -4314,15 +4565,14 @@
       "--test-threads=1"
      ],
      "stdout": {
-      "text": "running 1 test\ntest storage::record::vector_tests::the_boundary_record_ends_on_the_second_window ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1418 filtered out; finished in 0.00s\n"
+      "text": "running 1 test\ntest storage::record::vector_tests::the_boundary_record_ends_on_the_second_window ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999 filtered out; finished in 0.00s\n  test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999 filtered out; finished in 0.00s\n"
      },
      "stderr": {
       "text": "attempt stderr\n"
      },
      "end": {
       "exit": 0
-     },
-     "pause": 1.0
+     }
     }
    },
    "files": [
@@ -4351,7 +4601,7 @@
      "text": "attempt stderr\n"
     },
     "attempt-1.stdout": {
-     "text": "running 1 test\ntest storage::record::vector_tests::the_boundary_record_ends_on_the_second_window ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1418 filtered out; finished in 0.00s\n"
+     "text": "running 1 test\ntest storage::record::vector_tests::the_boundary_record_ends_on_the_second_window ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999 filtered out; finished in 0.00s\n  test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999 filtered out; finished in 0.00s\n"
     },
     "list-ignored.stderr": {
      "text": ""
@@ -4374,12 +4624,32 @@
     "runs": [
      "kestrike --exact storage::record::vector_tests::the_boundary_record_ends_on_the_second_window --test-threads=1 cwd=<state>/pkg"
     ]
+   },
+   "library": {
+    "step": {
+     "outcome": {
+      "fault": "attempt-1: the filtered count in <listing> sums past 4300 digits"
+     },
+     "entry": {
+      "attempt": 1,
+      "command": [
+       "<state>/kestrike",
+       "--exact",
+       "storage::record::vector_tests::the_boundary_record_ends_on_the_second_window",
+       "--test-threads=1"
+      ],
+      "exit": 0,
+      "summary": [
+       "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999 filtered out; finished in 0.00s"
+      ]
+     }
+    }
    }
   },
   {
-   "name": "a watchdog just past 2^63 nanoseconds is refused",
+   "name": "outcomes gathered from two targets in their order",
    "test": "storage::record::vector_tests::the_boundary_record_ends_on_the_second_window",
-   "watchdog": 9223372036.86,
+   "watchdog": 30.0,
    "done": [
     {
      "step": "select",
@@ -4392,7 +4662,8 @@
      "step": "attempt",
      "number": 1,
      "outcome": {
-      "raised": "OverflowError: timestamp too large to convert to C _PyTime_t"
+      "code": 4,
+      "reason": "attempt 1 passed ['storage::record::vector_tests::the_boundary_record_ends_on_the_second_window', 'other::test'], failed [] and ignored [], not exactly 'storage::record::vector_tests::the_boundary_record_ends_on_the_second_window' once"
      },
      "entry": {
       "attempt": 1,
@@ -4401,10 +4672,23 @@
        "--exact",
        "storage::record::vector_tests::the_boundary_record_ends_on_the_second_window",
        "--test-threads=1"
-      ]
+      ],
+      "exit": 0,
+      "summary": [
+       "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1418 filtered out; finished in 0.00s"
+      ],
+      "outcomes": {
+       "ok": [
+        "storage::record::vector_tests::the_boundary_record_ends_on_the_second_window",
+        "other::test"
+       ],
+       "FAILED": [],
+       "ignored_names": []
+      }
      },
      "clocks": [
-      "started"
+      "started",
+      "seconds"
      ]
     }
    ],
@@ -4452,15 +4736,14 @@
       "--test-threads=1"
      ],
      "stdout": {
-      "text": "running 1 test\ntest storage::record::vector_tests::the_boundary_record_ends_on_the_second_window ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1418 filtered out; finished in 0.00s\n"
+      "text": "running 1 test\n     Running unittests src/lib.rs (target/debug/deps/zeta-0123456789abcdef)\ntest storage::record::vector_tests::the_boundary_record_ends_on_the_second_window ... ok\n     Running tests/alpha.rs (target/debug/deps/alpha-0123456789abcdef)\ntest other::test ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1418 filtered out; finished in 0.00s\n"
      },
      "stderr": {
       "text": "attempt stderr\n"
      },
      "end": {
       "exit": 0
-     },
-     "pause": 1.0
+     }
     }
    },
    "files": [
@@ -4486,10 +4769,10 @@
    ],
    "bytes": {
     "attempt-1.stderr": {
-     "text": ""
+     "text": "attempt stderr\n"
     },
     "attempt-1.stdout": {
-     "text": ""
+     "text": "running 1 test\n     Running unittests src/lib.rs (target/debug/deps/zeta-0123456789abcdef)\ntest storage::record::vector_tests::the_boundary_record_ends_on_the_second_window ... ok\n     Running tests/alpha.rs (target/debug/deps/alpha-0123456789abcdef)\ntest other::test ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1418 filtered out; finished in 0.00s\n"
     },
     "list-ignored.stderr": {
      "text": ""
@@ -4509,22 +4792,13 @@
      "cwd=<state>/pkg",
      "cwd=<state>/pkg"
     ],
-    "runs": []
-   },
-   "library": {
-    "steps": [
-     {
-      "index": 1,
-      "outcome": {
-       "code": 2,
-       "reason": "attempt 1 cannot wait out the 9223372036.86 s watchdog, which passes the longest wait"
-      }
-     }
+    "runs": [
+     "kestrike --exact storage::record::vector_tests::the_boundary_record_ends_on_the_second_window --test-threads=1 cwd=<state>/pkg"
     ]
    }
   },
   {
-   "name": "a watchdog of 9223372036.854773 s at the edge of the longest wait",
+   "name": "a watchdog of 9223372036.854773 s at the edge of Python 3.9.25's longest wait",
    "test": "storage::record::vector_tests::the_boundary_record_ends_on_the_second_window",
    "watchdog": 9223372036.854773,
    "done": [
@@ -4617,7 +4891,7 @@
      "end": {
       "exit": 0
      },
-     "pause": 1.0
+     "pause": 5.0
     }
    },
    "files": [
@@ -4672,7 +4946,7 @@
    }
   },
   {
-   "name": "a watchdog of 9223372036.854774 s at the edge of the longest wait",
+   "name": "a watchdog of 9223372036.854774 s at the edge of Python 3.9.25's longest wait",
    "test": "storage::record::vector_tests::the_boundary_record_ends_on_the_second_window",
    "watchdog": 9223372036.854774,
    "done": [
@@ -4755,7 +5029,7 @@
      "end": {
       "exit": 0
      },
-     "pause": 1.0
+     "pause": 5.0
     }
    },
    "files": [
@@ -4807,19 +5081,16 @@
     "runs": []
    },
    "library": {
-    "steps": [
-     {
-      "index": 1,
-      "outcome": {
-       "code": 2,
-       "reason": "attempt 1 cannot wait out the 9223372036.854774 s watchdog, which passes the longest wait"
-      }
+    "step": {
+     "outcome": {
+      "code": 2,
+      "reason": "attempt 1 cannot wait out the 9223372036.854774 s watchdog, which passes the longest wait"
      }
-    ]
+    }
    }
   },
   {
-   "name": "a watchdog of 9223372036.854776 s at the edge of the longest wait",
+   "name": "a watchdog of 9223372036.854776 s at the edge of Python 3.9.25's longest wait",
    "test": "storage::record::vector_tests::the_boundary_record_ends_on_the_second_window",
    "watchdog": 9223372036.854776,
    "done": [
@@ -4912,7 +5183,7 @@
      "end": {
       "exit": 0
      },
-     "pause": 1.0
+     "pause": 5.0
     }
    },
    "files": [
@@ -4966,27 +5237,24 @@
     ]
    },
    "library": {
-    "steps": [
-     {
-      "index": 1,
-      "outcome": {
-       "code": 2,
-       "reason": "attempt 1 cannot wait out the 9223372036.854776 s watchdog, which passes the longest wait"
-      },
-      "entry": {
-       "attempt": 1,
-       "command": [
-        "<state>/kestrike",
-        "--exact",
-        "storage::record::vector_tests::the_boundary_record_ends_on_the_second_window",
-        "--test-threads=1"
-       ]
-      },
-      "clocks": [
-       "started"
+    "step": {
+     "outcome": {
+      "code": 2,
+      "reason": "attempt 1 cannot wait out the 9223372036.854776 s watchdog, which passes the longest wait"
+     },
+     "entry": {
+      "attempt": 1,
+      "command": [
+       "<state>/kestrike",
+       "--exact",
+       "storage::record::vector_tests::the_boundary_record_ends_on_the_second_window",
+       "--test-threads=1"
       ]
-     }
-    ],
+     },
+     "clocks": [
+      "started"
+     ]
+    },
     "bytes": {
      "attempt-1.stderr": {
       "text": ""
@@ -5017,7 +5285,7 @@
    }
   },
   {
-   "name": "a watchdog of 9223372036.854778 s at the edge of the longest wait",
+   "name": "a watchdog of 9223372036.854778 s at the edge of Python 3.9.25's longest wait",
    "test": "storage::record::vector_tests::the_boundary_record_ends_on_the_second_window",
    "watchdog": 9223372036.854778,
    "done": [
@@ -5100,7 +5368,7 @@
      "end": {
       "exit": 0
      },
-     "pause": 1.0
+     "pause": 5.0
     }
    },
    "files": [
@@ -5152,15 +5420,12 @@
     "runs": []
    },
    "library": {
-    "steps": [
-     {
-      "index": 1,
-      "outcome": {
-       "code": 2,
-       "reason": "attempt 1 cannot wait out the 9223372036.854778 s watchdog, which passes the longest wait"
-      }
+    "step": {
+     "outcome": {
+      "code": 2,
+      "reason": "attempt 1 cannot wait out the 9223372036.854778 s watchdog, which passes the longest wait"
      }
-    ]
+    }
    }
   },
   {
@@ -5709,15 +5974,12 @@
     "runs": []
    },
    "library": {
-    "steps": [
-     {
-      "index": 1,
-      "outcome": {
-       "code": 2,
-       "reason": "the artifact directory refused <state>/artifacts/ci-7-1-hardware-p-role-a/attempt-1.stdout: Is a directory (os error 21)"
-      }
+    "step": {
+     "outcome": {
+      "code": 2,
+      "reason": "the artifact directory refused <state>/artifacts/ci-7-1-hardware-p-role-a/attempt-1.stdout: Is a directory (os error 21)"
      }
-    ]
+    }
    }
   },
   {
@@ -5758,21 +6020,18 @@
     "runs": []
    },
    "library": {
-    "steps": [
-     {
-      "index": 0,
-      "outcome": {
-       "code": 2,
-       "reason": "the artifact directory refused <state>/artifacts/ci-7-1-hardware-p-role-a/list.stdout: Is a directory (os error 21)"
-      }
+    "step": {
+     "outcome": {
+      "code": 2,
+      "reason": "the artifact directory refused <state>/artifacts/ci-7-1-hardware-p-role-a/list.stdout: Is a directory (os error 21)"
      }
-    ]
+    }
    }
   },
   {
    "name": "build_failure_crash_and_watchdog_have_distinct_codes, hang",
    "test": "storage::record::vector_tests::the_boundary_record_ends_on_the_second_window",
-   "watchdog": 3.0,
+   "watchdog": 6.0,
    "done": [
     {
      "step": "select",
@@ -5786,7 +6045,7 @@
      "number": 1,
      "outcome": {
       "code": 6,
-      "reason": "attempt 1 exceeded the 3.0 s watchdog"
+      "reason": "attempt 1 exceeded the 6.0 s watchdog"
      },
      "entry": {
       "attempt": 1,
@@ -5912,7 +6171,7 @@
   {
    "name": "build_failure_crash_and_watchdog_have_distinct_codes, stubborn",
    "test": "storage::record::vector_tests::the_boundary_record_ends_on_the_second_window",
-   "watchdog": 3.0,
+   "watchdog": 6.0,
    "done": [
     {
      "step": "select",
@@ -5926,7 +6185,7 @@
      "number": 1,
      "outcome": {
       "code": 6,
-      "reason": "attempt 1 exceeded the 3.0 s watchdog"
+      "reason": "attempt 1 exceeded the 6.0 s watchdog"
      },
      "entry": {
       "attempt": 1,
