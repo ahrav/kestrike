@@ -41,6 +41,11 @@ pub const REAP: Duration = Duration::from_secs(10);
 
 const CHUNK: usize = 64 * 1024;
 
+/// The most reads of one pipe in one watch, and the most polls of one probe. The reads of one watch
+/// take up to 2 MiB of a pipe, above the 1 MiB that Linux lets an unprivileged process set as a
+/// pipe's capacity.
+const TRIES: usize = 32;
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Ended {
     /// The leader exited by itself inside the limit, both streams reached their end inside their
@@ -223,21 +228,29 @@ fn closed_above_2(command: &mut Command) {
     }
 }
 
-/// `ready` polls `fd` once with no wait and returns whether the poll reports an event on it. A
-/// poll that a signal interrupts reports none, and the caller's next poll asks again.
+/// `ready` polls `fd` with no wait and returns whether the poll reports an event on it. It polls
+/// again after an interruption, up to [`TRIES`] polls in total.
+///
+/// # Errors
+///
+/// `ready` returns the first poll error other than `Interrupted`, or the last `Interrupted` error
+/// if all [`TRIES`] polls are interrupted.
 fn ready(fd: BorrowedFd<'_>) -> io::Result<bool> {
     let mut polled = libc::pollfd {
         fd: fd.as_raw_fd(),
         events: libc::POLLIN,
         revents: 0,
     };
-    // SAFETY: `polled` is one initialized entry, which `poll` writes only during the call.
-    if unsafe { libc::poll(&mut polled, 1, 0) } >= 0 {
-        return Ok(polled.revents != 0);
-    }
-    let error = io::Error::last_os_error();
-    if error.kind() == io::ErrorKind::Interrupted {
-        return Ok(false);
+    let mut error = io::Error::from(io::ErrorKind::Interrupted);
+    for _ in 0..TRIES {
+        // SAFETY: `polled` is one initialized entry, which `poll` writes only during the call.
+        if unsafe { libc::poll(&mut polled, 1, 0) } >= 0 {
+            return Ok(polled.revents != 0);
+        }
+        error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            break;
+        }
     }
     Err(error)
 }
@@ -393,19 +406,23 @@ impl<'a> Capture<'a> {
         })
     }
 
-    /// `watch` returns `true` immediately for an existing [`Cut`]. Otherwise it polls `requester`
-    /// before reading the pipes. A [`Cut`] stops all reads and makes `watch` return `true`; the
-    /// pipe's end or `WouldBlock` ends the current pipe's turn.
+    /// `watch` returns `true` immediately for an existing [`Cut`]. Otherwise it makes up to
+    /// [`TRIES`] read attempts per open pipe. It then polls `requester` if `cut` is still `None`.
+    /// A [`Cut`] stops all reads and makes `watch` return `true`; the pipe's end or `WouldBlock`
+    /// ends the current pipe's turn.
     fn watch(&mut self) -> bool {
+        for at in [0, 1] {
+            let mut reads = 0;
+            while self.cut.is_none() && reads < TRIES && self.took(at) {
+                reads += 1;
+            }
+        }
         if self.cut.is_none() {
             match ready(self.requester) {
                 Ok(false) => {}
                 Ok(true) => self.cut = Some(Cut::Requester),
                 Err(error) => self.cut = Some(Cut::Fault(error)),
             }
-        }
-        for at in [0, 1] {
-            while self.cut.is_none() && self.took(at) {}
         }
         self.cut.is_some()
     }
@@ -456,8 +473,7 @@ impl<'a> Capture<'a> {
                     .try_reserve_exact(doubled.min(bound) - held.len())
                     .is_err()
                 {
-                    let error = io::Error::other("the tool's output cannot be held");
-                    return Some(Cut::Fault(error));
+                    return Some(Cut::Fault(io::ErrorKind::OutOfMemory.into()));
                 }
             }
         }

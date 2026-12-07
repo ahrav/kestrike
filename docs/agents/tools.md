@@ -554,7 +554,8 @@ The ends:
   `--bytes` bytes, standard error is empty or one line of at most 4,096 bytes with its line feed (a last
   line without a line feed passes as it stands), and the leader exited ahead of the limit. The limit is
   compared at the wait's polls, at most 20 ms apart, so an end that a poll sees complete is clean
-  whatever the clock reads then. The supervisor writes that line to its standard error, then the tool's
+  whatever the clock reads then: the limit is no upper bound on the tool's run by up to one poll and
+  the scheduler's delay. The supervisor writes that line to its standard error, then the tool's
   standard output whole to its own, and exits with the tool's exit code, whatever it is.
 - Every other end behind a start writes nothing to standard output and one line
   `bounded-start: <reason>` of at most 4,096 bytes to standard error, and exits 125: the limit passed;

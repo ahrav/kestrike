@@ -200,7 +200,12 @@ fn the_command_line_s_refusals_start_nothing() {
     let usage =
         "usage: bounded-start [-h] --seconds SECONDS --bytes BYTES -- TOOL [ARGUMENT ...]\n";
     let clock = "--seconds lies past the range of the monotonic clock: ";
-    let rows: [(&[&str], i32, String); 13] = [
+    let rows: [(&[&str], i32, String); 14] = [
+        (
+            &["--seconds", "1", "--bytes", "1"],
+            2,
+            "the following arguments are required: TOOL".to_owned(),
+        ),
         (
             &["--seconds", "1", "--bytes", "1", "--"],
             2,

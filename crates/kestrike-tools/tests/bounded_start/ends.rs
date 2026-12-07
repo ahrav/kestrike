@@ -102,7 +102,7 @@ fn a_descendant_in_a_session_of_its_own_outlives_the_stop() {
         .open(&freed)
         .expect("the release FIFO opens");
     let then = format!(
-        "/usr/bin/setsid /bin/sh -c 'exec 4>\"$0\"; printf x >&4; read -r line <\"$1\"' \"$3\" \"$4\" </dev/null >/dev/null 2>&1 3>&- &\n{STALL}"
+        "/usr/bin/setsid /bin/sh -c 'exec 5<\"$1\" 4>\"$0\"; printf x >&4; read -r line <&5' \"$3\" \"$4\" </dev/null >/dev/null 2>&1 3>&- &\n{STALL}"
     );
     let paths = [&alone, &freed].map(|path| path.to_str().expect("a UTF-8 path"));
     let mut isolated = staged.isolated(&then, &paths, 1, 4096, Stdio::piped());

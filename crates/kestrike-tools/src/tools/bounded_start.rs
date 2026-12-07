@@ -29,11 +29,13 @@ const SELF_IMAGE: &str = "/proc/self/exe";
 /// of [`crate::bounded_start::report`] for the start. `run` returns 0 behind the help on standard
 /// output, the parser's refusal code behind its refusal on standard error, and 120 where either
 /// write fails. A tool named `bounded-start`, a SIGXFSZ that cannot be caught and a failed install
-/// of the handlers are refusals of exit 125 with no start.
+/// of the handlers are refusals of exit 125 with no start; where SIGXFSZ cannot be caught, `run`
+/// attempts to block SIGXFSZ in the calling thread before reporting the refusal.
 ///
 /// Behind the start, `run` sets the three signals back to their default actions, so one of them
 /// ends a supervisor that waits in a write of the report; the tool's group is stopped by then. A
-/// signal the handlers recorded ahead of that reset turns a clean end into the signal's refusal.
+/// signal the handlers recorded ahead of that reset, or a reset that fails, turns a clean end into
+/// a refusal, and every other end keeps its own reason.
 #[cfg(target_os = "linux")]
 pub fn run(top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
     use std::io;
@@ -43,7 +45,7 @@ pub fn run(top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
     use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, integer, integer_check, unrecognized};
     use crate::bounded_start::{Bounds, Ended, report, start};
     use crate::process::{INTERRUPT, child_defaults, handled_set, install_handlers};
-    use crate::stream::{catch_file_size_signal, emit};
+    use crate::stream::{block_file_size_signal, catch_file_size_signal, emit};
     use crate::text::Text;
 
     const NUMBER: Kind = Kind::Value {
@@ -69,6 +71,7 @@ pub fn run(top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
     let refused = |reason: String| reported(Ended::Refused(reason));
     let said = |code: u8, text: &str| emit(stderr.as_fd(), text).map_or(120, |()| code);
     if let Err(error) = catch_file_size_signal() {
+        let _ = block_file_size_signal();
         return refused(format!("SIGXFSZ cannot be caught: {error}"));
     }
     let reader = Reader::new(NAME, USAGE, HELP, Prefixes::Refuse, &OPTIONS);
@@ -80,7 +83,8 @@ pub fn run(top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
     };
     let words = match extras.split_first() {
         Some((end, words)) if end == "--" => words,
-        _ => {
+        None => &[],
+        Some(_) => {
             let ahead = extras.iter().take_while(|extra| *extra != "--");
             return usage(unrecognized(&ahead.cloned().collect::<Vec<_>>()));
         }
@@ -106,12 +110,13 @@ pub fn run(top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
     argv.extend(words.iter().cloned());
     let image = Path::new(SELF_IMAGE);
     let ended = start(image, &argv, bounds, io::stdin().as_fd(), &INTERRUPT);
-    if let Err(error) = child_defaults(&handled_set()) {
-        return refused(format!("the signal handlers cannot be reset: {error}"));
-    }
-    match (INTERRUPT.recorded(), ended) {
-        (Some(signal), Ended::Clean { .. }) => refused(format!("took signal {signal}")),
-        (_, ended) => reported(ended),
+    let reset = child_defaults(&handled_set());
+    match (INTERRUPT.recorded(), reset, ended) {
+        (Some(signal), _, Ended::Clean { .. }) => refused(format!("took signal {signal}")),
+        (None, Err(error), Ended::Clean { .. }) => {
+            refused(format!("the signal handlers cannot be reset: {error}"))
+        }
+        (_, _, ended) => reported(ended),
     }
 }
 
