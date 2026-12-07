@@ -5,11 +5,13 @@
 //! stand in the order of their paths compared component by component, each component by code point with
 //! a byte outside UTF-8 read as its surrogate, so `a/b` stands ahead of `a-b`. A space or a line feed in
 //! a name or a link target reads as a field or line boundary of the manifest, so two trees can share a
-//! manifest and its digest. [`walk`] trusts the root its caller names, and a digest describes the tree
-//! only while no other process changes it during the call.
+//! manifest and its digest. [`walk`] trusts the root its caller names. A digest describes the tree
+//! only while the tree, its root's resolution and the working directory stay unchanged for the whole
+//! call, by every thread and process: `O_NOFOLLOW` guards the last component of each open, and the walk
+//! stops at each entry its `lstat` named a link.
 
 use std::fmt;
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -19,6 +21,7 @@ use std::thread;
 
 use sha2::{Digest, Sha256};
 
+use crate::fixtures::close;
 use crate::genmc::sources::walk;
 use crate::ownership::PathError;
 use crate::python;
@@ -49,10 +52,11 @@ impl InstallDigest {
 
 #[derive(Debug)]
 pub enum DigestError {
-    /// The error [`walk`] returns for a listing under the root.
+    /// The error [`walk`] returns for a listing under the root; `root` is the walked root, also where
+    /// the failing listing stands below it.
     Walk { root: PathBuf, error: io::Error },
-    /// The lookup of the root or of an entry, the link read, the open or the read of the entry at the
-    /// error's path failed, or that entry's lookup named a FIFO, a socket or a device, which
+    /// The lookup of the root or of an entry, the link read, the open, the read or the close of the
+    /// entry at the error's path failed, or that entry's lookup named a FIFO, a socket or a device, which
     /// `install_digest` refuses with `ENXIO` before any open.
     Entry(PathError),
     /// The manifest line of the entry at `path` holds a name or a link target outside UTF-8.
@@ -96,24 +100,41 @@ fn utf8(path: &Path, part: &Path) -> Result<(), DigestError> {
         })
 }
 
-/// `hashed_file` returns `ENXIO` for an entry whose `lstat` named a FIFO, a socket or a device, ahead of
-/// any open. It opens a regular file with `O_NOFOLLOW`, `O_NONBLOCK` and `O_NOCTTY`. Where that open
-/// fails with `EWOULDBLOCK`, as under another process's write lease, and the entry's `lstat` still
-/// names a regular file, the second open drops `O_NONBLOCK` and waits until the lease breaks; where
-/// `lstat` names another kind, the entry gives `ENXIO` unopened. `fstat` of the opened descriptor
-/// decides: another kind of file gives `ENXIO`; for a regular file, `hashed_file` returns whether any
-/// execute bit is set and the hex SHA-256 digest of the bytes read from that descriptor.
+fn opened(path: &Path, flags: libc::c_int) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(flags | libc::O_NOFOLLOW | libc::O_NOCTTY)
+        .open(path)
+}
+
 fn hashed_file(path: &Path, regular: bool, block: &mut [u8]) -> io::Result<(bool, String)> {
+    hashed_through(path, regular, block, |flags| opened(path, flags), close)
+}
+
+/// `hashed_through` returns `ENXIO` for an entry whose `lstat` named a FIFO, a socket or a device, ahead
+/// of any open. It opens a regular file through `open` with `O_NONBLOCK`. Where that open fails with
+/// `EWOULDBLOCK`, as under another process's write lease, and the entry's `lstat` still names a regular
+/// file, `hashed_through` calls `open(0)`, which waits until the kernel breaks the lease; where `lstat`
+/// names another kind, the entry gives `ENXIO` unopened. A FIFO renamed over the entry between that
+/// `lstat` and `open(0)` makes the open wait for a writer. `fstat` of the opened descriptor decides:
+/// another kind of file gives `ENXIO`; for a regular file, the result is whether any execute bit is set
+/// and the hex SHA-256 digest of the bytes read from that descriptor. `close` then closes the
+/// descriptor, and its error takes the place of the result.
+fn hashed_through<O, C>(
+    path: &Path,
+    regular: bool,
+    block: &mut [u8],
+    open: O,
+    close: C,
+) -> io::Result<(bool, String)>
+where
+    O: Fn(libc::c_int) -> io::Result<File>,
+    C: FnOnce(File) -> io::Result<()>,
+{
     let special = || io::Error::from_raw_os_error(libc::ENXIO);
     if !regular {
         return Err(special());
     }
-    let open = |flags| {
-        OpenOptions::new()
-            .read(true)
-            .custom_flags(flags | libc::O_NOFOLLOW | libc::O_NOCTTY)
-            .open(path)
-    };
     let mut file = match open(libc::O_NONBLOCK) {
         Err(error) if error.raw_os_error() == Some(libc::EWOULDBLOCK) => {
             match fs::symlink_metadata(path) {
@@ -124,9 +145,15 @@ fn hashed_file(path: &Path, regular: bool, block: &mut [u8]) -> io::Result<(bool
         }
         opened => opened?,
     };
+    let hashed = digested(&mut file, block);
+    close(file)?;
+    hashed
+}
+
+fn digested(file: &mut File, block: &mut [u8]) -> io::Result<(bool, String)> {
     let status = file.metadata()?;
     if !status.is_file() {
-        return Err(special());
+        return Err(io::Error::from_raw_os_error(libc::ENXIO));
     }
     let mut digest = Sha256::new();
     loop {
@@ -185,19 +212,16 @@ where
         .collect()
 }
 
+/// `walked` maps the error [`walk`] gives for a failed lookup of its root, which wraps a [`PathError`],
+/// to [`DigestError::Entry`], and every other error to [`DigestError::Walk`].
 fn walked(root: &Path, error: io::Error) -> DigestError {
-    if !error.get_ref().is_some_and(|inner| inner.is::<PathError>()) {
-        return DigestError::Walk {
+    match error.downcast::<PathError>() {
+        Ok(error) => DigestError::Entry(error),
+        Err(error) => DigestError::Walk {
             root: root.to_path_buf(),
             error,
-        };
+        },
     }
-    let inner = error.into_inner().expect("the error wraps a PathError");
-    DigestError::Entry(
-        *inner
-            .downcast::<PathError>()
-            .expect("the error wraps a PathError"),
-    )
 }
 
 /// `decoded` maps each component of `path` through [`Text::from_os`], which reads a byte outside UTF-8
@@ -208,34 +232,43 @@ fn decoded(path: &Path) -> Vec<Text> {
         .collect()
 }
 
+/// The root `install_digest` walks and strips from each entry's path: `.` for the empty path, as
+/// Python's `Path("")` reads it, and `root` as spelled otherwise.
+fn spelled_root(root: &Path) -> &Path {
+    if root.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        root
+    }
+}
+
 /// `install_digest` sorts the entries [`walk`] lists under `root`, reads each link's target and each
-/// file's hash, and digests the manifest. The empty path names the working directory, as Python's
-/// `Path("")` does; every other spelling of `root` is walked as given. A `root` that is no directory
-/// gives the digest of the empty text and the count 0.
+/// file's hash, and digests the manifest. A `root` that is no directory gives the digest of the empty
+/// text and the count 0. The digest describes the tree while the tree, the resolution of `root` and,
+/// for a relative `root`, the working directory stay unchanged by every thread and process for the
+/// whole call, since each open guards only the last component of its path.
+///
+/// Each file's first open passes `O_NONBLOCK`. On Linux, an open that conflicts with another process's
+/// write lease makes the kernel notify the lease holder; where that open fails with `EWOULDBLOCK`,
+/// `install_digest` retries the open once and waits for the lease to clear, a wait the kernel's
+/// `fs.lease-break-time` bounds. The call returns once every hashing thread has returned.
 ///
 /// # Errors
 ///
 /// `install_digest` returns [`DigestError::Entry`] for a failed lookup of `root` and
-/// [`DigestError::Walk`] for another error of [`walk`]. It then looks up every entry and reads every
-/// link in sorted order, returning the first failure. It then hashes the files concurrently and returns
-/// the first hashing error in sorted file order. If hashing succeeds, it returns
-/// [`DigestError::NameNotUtf8`] for the first line outside UTF-8.
+/// [`DigestError::Walk`], naming `root`, for another error of [`walk`], a failed listing below the root
+/// among them. It then looks up every entry and reads every link in sorted order, returning the first
+/// failure. It then hashes the files concurrently and returns the first hashing error in sorted file
+/// order. If hashing succeeds, it returns [`DigestError::NameNotUtf8`] for the first line outside UTF-8.
 pub fn install_digest(root: &Path) -> Result<InstallDigest, DigestError> {
-    let root = if root.as_os_str().is_empty() {
-        Path::new(".")
-    } else {
-        root
-    };
+    let root = spelled_root(root);
     let mut paths = walk(root).map_err(|error| walked(root, error))?;
-    // UTF-8 bytes order as their code points, so `Path`'s order of components is the decoded order.
-    if paths
-        .iter()
-        .all(|path| std::str::from_utf8(path.as_os_str().as_bytes()).is_ok())
-    {
-        paths.sort();
-    } else {
-        paths.sort_by_cached_key(|path| decoded(path));
-    }
+    paths.sort_by_cached_key(|path| {
+        decoded(
+            path.strip_prefix(root)
+                .expect("walk joins each name to the path of its directory, which starts at root"),
+        )
+    });
     let mut entries = Vec::with_capacity(paths.len());
     for path in paths {
         let found = fs::symlink_metadata(&path).map_err(|error| entry(&path, error))?;
