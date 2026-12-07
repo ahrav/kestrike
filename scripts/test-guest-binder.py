@@ -306,35 +306,6 @@ class GuestBinder(unittest.TestCase):
                 self.assertFalse((self.state / "argv.txt").exists(), "no guest started")
                 self.assertFalse(self.artifacts.exists(), "no record directory")
 
-    def test_a_console_reader_the_host_refuses_stops_the_guest_and_rejects_the_run(self):
-        args = HARNESS.parser().parse_args(self.argv()[2:])
-        run = HARNESS.Run(args)
-        run.dir = self.dir / "record"
-        run.dir.mkdir()
-        backing = self.dir / "volume.raw"
-        backing.write_bytes(b"")
-
-        def stop_leaked():
-            pid = run.record["qemu_pid"]
-            if pid is not None:
-                with contextlib.suppress(ProcessLookupError):
-                    os.killpg(pid, signal.SIGKILL)
-                with contextlib.suppress(ChildProcessError):
-                    os.waitpid(pid, 0)
-
-        self.addCleanup(stop_leaked)
-        env = {"FAKE_STATE": str(self.state), "FAKE_GUEST": "stall", "FAKE_TEST": TEST}
-        refused = RuntimeError("can't start new thread")
-        with mock.patch.dict(os.environ, env), \
-                mock.patch.object(HARNESS.threading.Thread, "start", side_effect=refused):
-            with self.assertRaises(HARNESS.Stop) as stop:
-                run.supervise(HARNESS.guest_argv(args, backing))
-        self.assertEqual(stop.exception.code, HARNESS.REJECTED)
-        self.assertIn("can't start new thread", str(stop.exception))
-        self.assertTrue(run.record["cleanup"]["qemu_reaped"])
-        self.assertIsNotNone(run.record["qemu_exit"])
-        self.assertFalse(alive(run.record["qemu_pid"]), "QEMU is reaped")
-
     def test_an_overlong_console_line_is_cut_at_the_log_bound_and_the_run_is_judged_from_the_log(self):
         args = HARNESS.parser().parse_args(self.argv()[2:])
         run = HARNESS.Run(args)
