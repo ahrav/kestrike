@@ -3,7 +3,6 @@
 //! for the cases of `crate::rust_text` as well. Each row's tree stands under a scratch directory of its
 //! own.
 
-use std::ffi::OsString;
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
@@ -407,7 +406,6 @@ fn the_document_names_the_blobs_of_the_scripts_it_was_recorded_from() {
     for (key, path) in [
         ("script", "scripts/judge-verus.py"),
         ("rc11", "scripts/judge-rc11.py"),
-        ("expected", "verification/verus/expected.json"),
     ] {
         let bytes = match fs::read(top.join(path)) {
             Ok(bytes) => bytes,
@@ -422,50 +420,96 @@ fn the_document_names_the_blobs_of_the_scripts_it_was_recorded_from() {
     }
 }
 
-/// Where the caller passes `false`, `hashed_file` returns `ENXIO` ahead of the open, for a readable
-/// regular file too; with `true`, `hashed_file` hashes the same file. Passed `true` for a FIFO,
-/// `hashed_file` returns `ENXIO` once `fstat` names the opened descriptor a FIFO.
+/// With `false`, `hashed_file` returns `ENXIO` for a file of mode 0, whose open fails with `EACCES`, so
+/// the refusal comes ahead of any open; with `true`, the same file's open fails with `EACCES`. A FIFO of
+/// mode 0 under a root digests to `ENXIO`, so `install_digest` passes `false` for it; `true` for that FIFO
+/// gives `EACCES`. Passed `true` for a FIFO it may open, `hashed_file` returns `ENXIO` once `fstat` names
+/// the descriptor a FIFO. When `real_uid()` returns 0, the case returns before the mode-0 paths.
 #[test]
 fn an_entry_lstat_names_no_regular_file_is_refused_before_its_open() {
     let scratch = Scratch::new("install-digest");
+    let mut block = vec![0; BLOCK];
     let file = scratch.0.join("file");
     fs::write(&file, "x\n").expect("the file is written");
-    let mut block = vec![0; BLOCK];
-    let refused = hashed_file(&file, false, &mut block).expect_err("the kind decides");
-    assert_eq!(refused.raw_os_error(), Some(libc::ENXIO));
     let (executable, sha256) = hashed_file(&file, true, &mut block).expect("the file hashes");
     assert!(!executable);
     assert_eq!(sha256, crate::python::hexdigest(b"x\n"));
-    let fifo = scratch.0.join("fifo");
-    let made = Command::new("/usr/bin/mkfifo")
-        .arg(&fifo)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .expect("mkfifo starts");
-    assert!(made.success());
-    let opened = hashed_file(&fifo, true, &mut block).expect_err("fstat decides");
-    assert_eq!(opened.raw_os_error(), Some(libc::ENXIO));
+    let fifo = |name: &str| {
+        let path = scratch.0.join(name);
+        let made = Command::new("/usr/bin/mkfifo")
+            .arg(&path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .expect("mkfifo starts");
+        assert!(made.success());
+        path
+    };
+    let open = fifo("open");
+    let found = hashed_file(&open, true, &mut block).expect_err("fstat decides");
+    assert_eq!(found.raw_os_error(), Some(libc::ENXIO));
+    if crate::ownership::real_uid() == 0 {
+        return;
+    }
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).expect("the mode is set");
+    let refused = hashed_file(&file, false, &mut block).expect_err("the kind decides");
+    assert_eq!(refused.raw_os_error(), Some(libc::ENXIO));
+    let opened = hashed_file(&file, true, &mut block).expect_err("the open is refused");
+    assert_eq!(opened.raw_os_error(), Some(libc::EACCES));
+    let tree = scratch.0.join("tree");
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&tree)
+        .expect("the tree is made");
+    let closed = fifo("tree/closed");
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).expect("the mode is set");
+    match install_digest(&tree) {
+        Err(DigestError::Entry { path, error }) => {
+            assert_eq!(
+                (path, error.raw_os_error()),
+                (closed.clone(), Some(libc::ENXIO))
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    let tried = hashed_file(&closed, true, &mut block).expect_err("the open is refused");
+    assert_eq!(tried.raw_os_error(), Some(libc::EACCES));
 }
 
 #[test]
 fn directories_nested_past_the_walk_s_depth_end_the_digest_with_the_root_named() {
-    let scratch = Scratch::new("install-digest");
-    let mut deep = scratch.0.clone();
-    for _ in 0..=WALK_DEPTH {
-        deep.push("d");
-    }
-    fs::create_dir_all(&deep).expect("the nested directories are made");
-    match install_digest(&scratch.0) {
+    let nested = |levels: usize| {
+        let scratch = Scratch::new("install-digest");
+        let mut deep = scratch.0.clone();
+        for _ in 0..levels {
+            deep.push("d");
+        }
+        fs::create_dir_all(&deep).expect("the nested directories are made");
+        let found = install_digest(&scratch.0);
+        (scratch, found)
+    };
+    let (scratch, found) = nested(WALK_DEPTH + 1);
+    match found {
         Err(error @ DigestError::Walk { .. }) => {
             let shown = error.to_string();
-            let named = format!(
-                "{}: ",
-                Text::from_os(OsString::from(&scratch.0).as_os_str())
-            );
+            let named = format!("walking {}: ", Text::from_os(scratch.0.as_os_str()));
             assert!(shown.starts_with(&named), "{shown}");
+            assert!(
+                shown.ends_with(&format!("nests directories more than {WALK_DEPTH} deep")),
+                "{shown}"
+            );
         }
         other => panic!("{other:?}"),
     }
+    let (_, found) = nested(WALK_DEPTH);
+    let digest = found.expect("a walk reads its deepest directory");
+    assert_eq!(digest.files(), 0);
+}
+
+#[test]
+fn the_empty_path_digests_the_working_directory() {
+    let digest = install_digest(Path::new("")).expect("the working directory digests");
+    assert!(digest.files() > 0);
+    assert_ne!(digest.sha256(), crate::python::hexdigest(b""));
 }

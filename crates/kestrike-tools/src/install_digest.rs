@@ -58,7 +58,7 @@ impl fmt::Display for DigestError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Walk { root, error } => {
-                write!(f, "{}: {error}", Text::from_os(root.as_os_str()))
+                write!(f, "walking {}: {error}", Text::from_os(root.as_os_str()))
             }
             Self::Entry { path, error } => {
                 write!(f, "{}: {error}", Text::from_os(path.as_os_str()))
@@ -162,7 +162,7 @@ fn hashed(files: &[(&Path, bool)]) -> Vec<Hashed> {
 
 /// `install_digest` sorts the entries [`walk`] lists under `root`, reads each link's target and each
 /// file's hash, and digests the manifest. A `root` that is no directory gives the digest of the empty
-/// text and the count 0.
+/// text and the count 0, and the empty path names the working directory, as Python's `Path("")` does.
 ///
 /// # Errors
 ///
@@ -171,6 +171,11 @@ fn hashed(files: &[(&Path, bool)]) -> Vec<Hashed> {
 /// the first failure in sorted order, and last returns [`DigestError::NameNotUtf8`] for the first line
 /// outside UTF-8.
 pub fn install_digest(root: &Path) -> Result<InstallDigest, DigestError> {
+    let root = if root.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        root
+    };
     let mut paths = walk(root).map_err(|error| DigestError::Walk {
         root: root.to_path_buf(),
         error,

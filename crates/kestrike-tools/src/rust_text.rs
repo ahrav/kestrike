@@ -172,7 +172,8 @@ fn push_spaced(view: &mut String, span: &str) {
 }
 
 /// `text` with each comment of [`lexemes`] blanked and every other byte kept, so line numbers of the
-/// result are the source's.
+/// result are the source's. A byte offset of the result matches `text`'s only up to the first blanked
+/// character outside ASCII.
 ///
 /// # Errors
 ///
@@ -256,6 +257,16 @@ pub enum Unreadable {
         error: io::Error,
     },
     NotUtf8(NotUtf8),
+}
+
+impl Unreadable {
+    /// The path as the caller passed it.
+    pub fn path(&self) -> &Path {
+        match self {
+            Self::Io { path, .. } => path,
+            Self::NotUtf8(refusal) => refusal.path(),
+        }
+    }
 }
 
 impl fmt::Display for Unreadable {

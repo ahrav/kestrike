@@ -271,7 +271,9 @@ fn reads_as_the_script_reads(
         let shown = |words: std::string::String| {
             words.replace(&tree.root().display().to_string(), "<root>")
         };
-        match (row.expected(), read(&path)) {
+        let found = read(&path);
+        let displayed = found.as_ref().err().map(ToString::to_string);
+        match (row.expected(), found) {
             (Recorded::Text(value), Ok(text)) => {
                 assert_eq!(text, value, "{}", row.name());
                 let bytes = std::fs::read(&path).expect("the file reads");
@@ -313,6 +315,12 @@ fn reads_as_the_script_reads(
             ) => {
                 assert_eq!(error.raw_os_error(), Some(errno), "{}: {error}", row.name());
                 assert_eq!(named, path, "{}", row.name());
+                assert!(
+                    displayed
+                        .is_some_and(|shown| shown.starts_with(&format!("{}: ", path.display()))),
+                    "{}",
+                    row.name()
+                );
                 let shown_path = shown(path.display().to_string());
                 assert!(
                     words.ends_with(&format!(": '{shown_path}'")),
@@ -336,7 +344,7 @@ fn source_text_reads_each_crlf_as_lf_and_keeps_a_lone_cr_as_the_script_does() {
 }
 
 #[test]
-fn an_unclosed_comment_names_a_path_outside_utf8_as_python_writes_it() {
+fn an_unclosed_comment_names_a_path_outside_utf8_as_backslashreplace_writes_it() {
     use std::os::unix::ffi::OsStrExt;
     let path = Path::new(std::ffi::OsStr::from_bytes(b"src/\xff.rs"));
     let refusal = code_text("/* open\n", path).expect_err("the comment never closes");
@@ -395,11 +403,20 @@ fn generated_texts_blank_inside_their_lexemes_alone() {
             .filter(|&(kind, _, _)| kind == Comment)
             .collect();
         match code_text(&text, Path::new("g.rs")) {
-            Ok(view) => assert_eq!(view, spaced(&text, &comments, 0), "{text:?}"),
-            Err(_) => assert!(
-                spans.iter().any(|&(kind, _, _)| kind == Unclosed),
-                "{text:?}"
-            ),
+            Ok(view) => {
+                assert!(
+                    spans.iter().all(|&(kind, _, _)| kind != Unclosed),
+                    "{text:?}"
+                );
+                assert_eq!(view, spaced(&text, &comments, 0), "{text:?}");
+            }
+            Err(refusal) => {
+                let opened = spans
+                    .iter()
+                    .find(|&&(kind, _, _)| kind == Unclosed)
+                    .map(|&(_, start, _)| text[..start].matches('\n').count() + 1);
+                assert_eq!(Some(refusal.line()), opened, "{text:?}");
+            }
         }
     }
 }
