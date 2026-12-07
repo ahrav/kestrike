@@ -1,0 +1,998 @@
+//! The cases read files of the checkout in the test's own process. They hold `scripts/rust-lane.sh` to the
+//! workflow `.github/workflows/agent-checks.yml`, to `verification/asan/measurement.json`, to
+//! `scripts/test-inventory.json`, to `crates/kestrike/src/native/chain_tests/real.rs` and to the guide
+//! `docs/agents/ci.md`; `crates/spdk-sys/native/install.sh` to the workflow and to the build documented in
+//! `crates/spdk-sys/src/lib.rs`; the one `cargo build` of `verification/reach/measure.sh` to a fixed command;
+//! and the roots and module tree under `crates/kestrike/src` to `crates/kestrike/Cargo.toml` and the
+//! inventory.
+//!
+//! The patterns read text by the character classes of Python 3.9's `str` patterns, whose tables are those
+//! of Unicode 13.0: [`DIGIT`], [`WORD`] and [`NAME`] hold the code points of that version, and [`SPACE`]
+//! and [`NONSPACE`] are white space and its complement. A pattern for an end of text that may stand ahead
+//! of one final line feed ends in `\n?\z`, and a pattern for a whole text is anchored by `\A` and `\z`.
+//! [`bounded`] checks a word edge at each end of a match that is a character of [`WORD`].
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+
+use kestrike_tools::classes::{self, Class, NONSPACE, SPACE};
+use kestrike_tools::genmc;
+use kestrike_tools::json::{self, Value};
+use kestrike_tools::python;
+use kestrike_tools::text::{Text, is_space, strip_str, words};
+use regex::{Captures, Regex};
+
+use crate::pre_push_checks::push::top;
+use crate::rust_lane_workflows::workflow::{ADDED_STEPS, WORKFLOW, lines, read, workflow_jobs};
+
+const DIGIT: &str = r"[\d&&\p{Age=V13_0}]";
+const WORD: &str = r"[[\p{L}\p{N}_]&&\p{Age=V13_0}]";
+const NAME: &str = r"[[\p{L}\p{N}_-]&&\p{Age=V13_0}]";
+
+static WORD_CLASS: LazyLock<Class> = LazyLock::new(|| Class::new(WORD));
+
+const LANE_SCRIPT: &str = "scripts/rust-lane.sh";
+
+/// `compiled` compiles `pattern` with [`DIGIT`] in place of each `\d`. The patterns of this file hold no
+/// escaped backslash ahead of a `d`.
+fn compiled(pattern: &str) -> Regex {
+    classes::compiled(&pattern.replace(r"\d", DIGIT))
+}
+
+fn is_word(c: char) -> bool {
+    WORD_CLASS.contains(c)
+}
+
+/// `bounded` returns the matches of `regex` in `text` from left to right whose first and last characters,
+/// where each is a character of [`WORD`], stand beside no such character outside the match. A refused
+/// candidate resumes the search one code point after its start.
+fn bounded<'h>(regex: &Regex, text: &'h str) -> Vec<Captures<'h>> {
+    let word = |c: Option<char>| c.is_some_and(is_word);
+    let mut found = Vec::new();
+    let mut at = 0;
+    while let Some(candidate) = regex.captures_at(text, at) {
+        let whole = candidate.get(0).expect("the whole match");
+        let (start, end) = (whole.start(), whole.end());
+        let inner = &text[start..end];
+        let edges = !(word(inner.chars().next()) && word(text[..start].chars().next_back()))
+            && !(word(inner.chars().next_back()) && word(text[end..].chars().next()));
+        if edges {
+            at = if end == start {
+                end + text[end..].chars().next().map_or(1, char::len_utf8)
+            } else {
+                end
+            };
+            found.push(candidate);
+        } else {
+            at = start + text[start..].chars().next().map_or(1, char::len_utf8);
+        }
+        if at > text.len() {
+            break;
+        }
+    }
+    found
+}
+
+fn matched<'h>(pattern: &str, text: &'h str) -> Captures<'h> {
+    compiled(pattern)
+        .captures(text)
+        .unwrap_or_else(|| panic!("{pattern} matched nothing"))
+}
+
+fn find_all<'h>(pattern: &str, text: &'h str) -> Vec<&'h str> {
+    find_all_with(&compiled(pattern), text)
+}
+
+fn int(digits: &str) -> i128 {
+    assert!(
+        compiled(r"\A\d+\z").is_match(digits),
+        "{digits:?} is a run of decimal digits of Unicode 13.0"
+    );
+    let value = python::decimal(digits).unwrap_or_else(|error| panic!("{error}"));
+    value
+        .to_string()
+        .parse()
+        .unwrap_or_else(|error| panic!("{value} reads as an i128: {error}"))
+}
+
+fn times(left: i128, right: i128) -> i128 {
+    left.checked_mul(right).expect("the product fits in i128")
+}
+
+fn total(values: &[i128]) -> i128 {
+    values
+        .iter()
+        .try_fold(0_i128, |sum, value| sum.checked_add(*value))
+        .expect("the sum fits in i128")
+}
+
+/// `function` returns the text behind the first `\n<name>() {` of `script`, up to the first `\n}\n` behind
+/// it or to the end of `script`.
+///
+/// # Panics
+///
+/// `function` panics with `name` when `script` holds no `\n<name>() {`.
+fn function<'s>(script: &'s str, name: &str) -> &'s str {
+    let (_, rest) = script
+        .split_once(&format!("\n{name}() {{"))
+        .unwrap_or_else(|| panic!("{LANE_SCRIPT} defines no function {name} at column 0"));
+    rest.split_once("\n}\n").map_or(rest, |(body, _)| body)
+}
+
+fn job(name: &str) -> String {
+    workflow_jobs(&read(WORKFLOW)).get(name).to_owned()
+}
+
+fn budgets(body: &str) -> Vec<i128> {
+    find_all(r"--kill-after=\d+s (\d+)m", body)
+        .into_iter()
+        .map(int)
+        .collect()
+}
+
+fn second(budgets: &[i128], job: &str) -> i128 {
+    *budgets.get(1).unwrap_or_else(|| {
+        panic!(
+            "the job {job} holds {} matches of --kill-after=<seconds>s <minutes>m, short of two",
+            budgets.len()
+        )
+    })
+}
+
+fn measured_run(script: &str, lane: &str) -> i128 {
+    int(&matched(
+        &format!(r"(?m)((?:^#.*\n)+){lane}_MEASURED_SECONDS=(\d+)$"),
+        script,
+    )[2])
+}
+
+fn tlc_allowance(script: &str) -> i128 {
+    let factor = int(&matched(
+        r#"\n  allowance=\$\(\((\d+) \* TLC_MEASURED_SECONDS\)\)\n  limit=\$\(\(allowance - began\)\)s\n  deadline "\$limit" "\$\{argv\[@\]\}" > "\$EVIDENCE/tlc\.txt""#,
+        script,
+    )[1]);
+    times(factor, measured_run(script, "TLC"))
+}
+
+/// The TLC step's `timeout` is the lane's allowance and five minutes: the allowance counts from the lane's
+/// start, and the five minutes are the stop's and the judgment's.
+#[test]
+fn the_tlc_run_deadline_ends_five_minutes_before_its_workflow_step() {
+    let step = int(&matched(
+        &format!(r"--kill-after=\d+s (\d+)m{SPACE}+bash scripts/rust-lane\.sh tlc "),
+        &job("tlc"),
+    )[1]);
+    assert_eq!(
+        tlc_allowance(&read(LANE_SCRIPT))
+            .checked_add(5 * 60)
+            .expect("the sum fits in i128"),
+        times(step, 60)
+    );
+}
+
+fn without_closing_comments(text: &str) -> String {
+    let comments = compiled(&format!(r"((?:\n{SPACE}*#.*)+)\n?\z"));
+    match comments.captures(text).and_then(|found| found.get(1)) {
+        Some(lines) => format!("{}{}", &text[..lines.start()], &text[lines.end()..]),
+        None => text.to_owned(),
+    }
+}
+
+fn indices(steps: &[String], keep: impl Fn(&str) -> bool) -> Vec<usize> {
+    (0..steps.len()).filter(|at| keep(&steps[*at])).collect()
+}
+
+/// A step beside a job's lane runs after the lane and ahead of the job's evidence upload, unless the job was
+/// cancelled, writes its own subdirectory of the job's evidence, and has a budget at least five minutes above
+/// the deadlines its lane function sets.
+#[test]
+fn each_added_step_keeps_its_own_evidence_and_budget() {
+    let jobs = workflow_jobs(&read(WORKFLOW));
+    let lane_script = read(LANE_SCRIPT);
+    for (job, added) in ADDED_STEPS {
+        let body = jobs.get(job);
+        assert!(
+            body.contains("    env:\n      EVIDENCE: ${{ github.workspace }}/evidence\n"),
+            "job {job}: {body}"
+        );
+        let steps: Vec<String> = body
+            .split("\n      - ")
+            .skip(1)
+            .map(without_closing_comments)
+            .collect();
+        let mut directories: BTreeSet<&str> = BTreeSet::new();
+        for (step, constants) in added {
+            let call = format!("bash scripts/rust-lane.sh {step}");
+            let at = indices(&steps, |text| text.ends_with(&call));
+            assert_eq!(at.len(), 1, "job {job}, step {step}: {steps:?}");
+            let found = steps[at[0]].as_str();
+            let own = format!("bash scripts/rust-lane.sh {job}");
+            let lane = indices(&steps, |text| text.ends_with(&own));
+            assert_eq!(lane.len(), 1, "job {job}, step {step}: {steps:?}");
+            assert!(
+                at[0] > lane[0],
+                "job {job}, step {step}: the added step runs after the job's lane"
+            );
+            let upload = indices(&steps, |text| text.starts_with("name: Evidence\n"));
+            assert_eq!(upload.len(), 1, "job {job}, step {step}: {steps:?}");
+            assert!(
+                steps[upload[0]].contains("\n          path: evidence\n"),
+                "job {job}, step {step}: {}",
+                steps[upload[0]]
+            );
+            assert!(
+                at[0] < upload[0],
+                "job {job}, step {step}: the job's evidence upload holds the added step's evidence"
+            );
+            assert!(
+                found.contains("\n        if: ${{ !cancelled() }}\n"),
+                "job {job}, step {step}: {found}"
+            );
+            assert!(
+                !found.contains("continue-on-error"),
+                "job {job}, step {step}: {found}"
+            );
+            assert!(
+                compiled(&format!(
+                    r"\n        run: >-\n          exec timeout --kill-after=60s \d+m\n          bash scripts/rust-lane\.sh {step}\n?\z"
+                ))
+                .is_match(found),
+                "job {job}, step {step}: {found}"
+            );
+            let body_of = compiled(&format!(r"(?s)\n{step}\(\) \{{\n(.*?)\n\}}\n"))
+                .captures(&lane_script)
+                .unwrap_or_else(|| panic!("job {job}: {LANE_SCRIPT} defines no function {step}"));
+            let calls = find_all(
+                &format!(r"(?m)^{SPACE}*(?:step {WORD}+ )?deadline{SPACE}+({NONSPACE}+)"),
+                body_of.get(1).expect("group 1 matched").as_str(),
+            );
+            let minute = compiled(&format!(r#"\A"\$\{{({WORD}+)\}}m"\z"#));
+            let used: Vec<Option<&str>> = calls
+                .iter()
+                .map(|call| {
+                    minute
+                        .captures(call)
+                        .map(|found| found.get(1).expect("group 1 matched").as_str())
+                })
+                .collect();
+            assert!(
+                !used.contains(&None),
+                "job {job}, step {step}: each deadline in the step's function names a minute constant: {calls:?}"
+            );
+            let used: Vec<&str> = used.into_iter().flatten().collect();
+            let distinct: BTreeSet<&str> = used.iter().copied().collect();
+            let mut covered: Vec<&str> = constants.to_vec();
+            covered.sort_unstable();
+            assert_eq!(
+                distinct.into_iter().collect::<Vec<_>>(),
+                covered,
+                "job {job}, step {step}: the budget covers every deadline the step's function sets"
+            );
+            let evidence = find_all(
+                &format!(
+                    r"\n          EVIDENCE: \$\{{\{{ github\.workspace \}}\}}/evidence/({NAME}+)\n"
+                ),
+                found,
+            );
+            assert_eq!(evidence.len(), 1, "job {job}, step {step}: {found}");
+            assert!(
+                directories.insert(evidence[0]),
+                "job {job}, step {step}: each added step writes its own evidence subdirectory"
+            );
+            let budget = int(&matched(r"--kill-after=\d+s (\d+)m", found)[1]);
+            let minutes: BTreeMap<&str, i128> = constants
+                .iter()
+                .map(|name| {
+                    (
+                        *name,
+                        int(&matched(&format!(r"(?m)^{name}=(\d+)$"), &lane_script)[1]),
+                    )
+                })
+                .collect();
+            let spent: Vec<i128> = used.iter().map(|name| minutes[name]).collect();
+            assert!(
+                budget - total(&spent) >= 5,
+                "job {job}, step {step}: {budget} minutes for {used:?}"
+            );
+        }
+    }
+}
+
+/// The Kani step's second budget is five minutes above the deadlines of `kani_setup` and `kani` and the
+/// scheduled total in whole minutes, rounded up.
+#[test]
+fn the_kani_step_budget_holds_a_cold_provision_the_listing_and_the_scheduled_run() {
+    let script = read(LANE_SCRIPT);
+    let lane = [function(&script, "kani_setup"), function(&script, "kani")].concat();
+    let mut nested: Vec<i128> = find_all(r"deadline (\d+)m ", &lane)
+        .into_iter()
+        .map(int)
+        .collect();
+    let factor = int(&matched(
+        r#"KANI_TOTAL:-\$\(\((\d+) \* KANI_MEASURED_SECONDS\)\)s\}"\n  fi"#,
+        &lane,
+    )[1]);
+    let seconds = times(factor, measured_run(&script, "KANI"));
+    nested.push(-(-seconds).div_euclid(60));
+    assert_eq!(nested.len(), 3, "{nested:?}");
+    let budgets = budgets(&job("kani"));
+    assert_eq!(
+        second(&budgets, "kani") - total(&nested),
+        5,
+        "{budgets:?} {nested:?}"
+    );
+}
+
+fn member<'v>(value: &'v Value, key: &str) -> &'v Value {
+    match value {
+        Value::Object(members) => members
+            .get(key)
+            .unwrap_or_else(|| panic!("the object holds no member {key}")),
+        other => panic!("{other:?} is no object, so it holds no member {key}"),
+    }
+}
+
+fn document(path: &str) -> Value {
+    json::parse(&read(path)).unwrap_or_else(|error| panic!("{path} reads as JSON: {error:?}"))
+}
+
+/// The Miri step's second budget is at least five minutes above the interpreter's setup, the two listings,
+/// the judged run and one control run for each control of the inventory.
+#[test]
+fn the_miri_step_budget_holds_the_setup_the_listings_the_corpus_and_the_controls() {
+    let script = read(LANE_SCRIPT);
+    let setup: Vec<i128> = find_all(r"deadline (\d+)m ", function(&script, "interpreter"))
+        .into_iter()
+        .map(int)
+        .collect();
+    let lane = function(&script, "miri");
+    let listing = int(&matched(r"LIST=\(deadline (\d+)m ", lane)[1]);
+    let judged = int(&matched(r"judge (\d+)m --cfg miri", lane)[1]);
+    let control = int(&matched(r"deadline (\d+)m ", function(&script, "miri_controls"))[1]);
+    let inventory = document("scripts/test-inventory.json");
+    let listed = member(member(&inventory, "miri"), "controls");
+    let controls = python::len(listed).unwrap_or_else(|| panic!("{listed:?} has no length"));
+    let mut nested = setup.clone();
+    nested.extend([listing, listing, judged]);
+    nested.extend(std::iter::repeat_n(control, controls));
+    assert_eq!(setup.len(), 1, "{nested:?}");
+    assert!(controls >= 1, "{nested:?}");
+    let budgets = budgets(&job("miri"));
+    assert!(
+        second(&budgets, "miri") - total(&nested) >= 5,
+        "{budgets:?} {nested:?}"
+    );
+}
+
+/// The install script's SPDK and DPDK commits are the workflow's pins, its `CONFIGURE` options are the
+/// documented configure options other than the install prefix, and its make variables stand in the
+/// documented make line.
+#[test]
+fn the_controlled_build_pins_the_workflow_commits_and_the_documented_options() {
+    let script = read("crates/spdk-sys/native/install.sh");
+    let workflow = read(WORKFLOW);
+    for name in ["SPDK_COMMIT", "DPDK_COMMIT"] {
+        let pinned = &matched(&format!(r"(?m)^{name}=({WORD}+)$"), &script)[1];
+        assert!(
+            workflow.contains(&format!("  {name}: {pinned}\n")),
+            "{name}"
+        );
+    }
+    let documented = read("crates/spdk-sys/src/lib.rs");
+    let block = &matched(
+        r"(?s)//! \./configure (.*?)//! sudo make install",
+        &documented,
+    )[1];
+    let block_lines = lines(block);
+    let joined: Vec<&str> = block_lines
+        .iter()
+        .map(|line| strip_str(line.strip_prefix("//!").unwrap_or(line)).trim_end_matches('\\'))
+        .collect();
+    let block_words = words(&joined.join(" ")).collect::<Vec<_>>().join(" ");
+    let options = matched(r"(?s)CONFIGURE=\((.*?)\)\n", &script);
+    let configure: BTreeSet<&str> =
+        words(options.get(1).expect("group 1 matched").as_str()).collect();
+    let documented_options: BTreeSet<&str> = words(&block_words)
+        .filter(|token| token.starts_with("--") && *token != "--prefix=/usr/local")
+        .collect();
+    assert_eq!(configure, documented_options);
+    let variables = matched(
+        &format!(r#"MAKE_VARIABLES=\(({NONSPACE}+){SPACE}+"DPDK_DRIVERS=([^"]*)"\)"#),
+        &script,
+    );
+    let make = format!("make {} DPDK_DRIVERS=\"{}\"", &variables[1], &variables[2]);
+    assert!(
+        block_words.contains(&make),
+        "{make} not found in {block_words}"
+    );
+}
+
+/// `check --locked` is the workspace lane's first Cargo step that resolves the dependencies, so a manifest
+/// that asks for more than the tracked `Cargo.lock` holds ends the lane there, and the reach build resolves
+/// under `--locked` too.
+#[test]
+fn the_workspace_lane_s_first_cargo_step_and_the_reach_build_refuse_a_lock_file_the_manifests_have_outgrown()
+ {
+    let script = read(LANE_SCRIPT);
+    let cargo = find_all(
+        r#""\$\{STABLE_CARGO\[@\]\}" ([^\n]*)"#,
+        function(&script, "workspace"),
+    );
+    assert_eq!(
+        &cargo[..cargo.len().min(2)],
+        ["fmt --all -- --check", "check --locked --workspace"],
+        "{cargo:?}"
+    );
+    let measure = read("verification/reach/measure.sh");
+    let builds: Vec<&str> = bounded(&compiled(r"cargo build [^|\n]*"), &measure)
+        .into_iter()
+        .map(|found| found.get(0).expect("the whole match").as_str())
+        .collect();
+    assert_eq!(
+        builds,
+        [
+            "cargo build --locked --release -p campaign-supervisor --message-format=json-render-diagnostics "
+        ]
+    );
+}
+
+/// The build override's debug level follows the ordinary one, so the workspace lane's last build step finds
+/// the targets of the steps ahead of it built, and `clippy` checks on one Cargo job, so no two whole-tree
+/// checks run at once.
+#[test]
+fn the_workspace_lane_builds_overrides_at_the_ordinary_debug_level_and_lints_on_one_job() {
+    let script = read(LANE_SCRIPT);
+    let lane = function(&script, "workspace");
+    assert!(
+        lane.contains(
+            "\n  export CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG=$CARGO_PROFILE_DEV_DEBUG\n"
+        ),
+        "{lane}"
+    );
+    assert!(
+        compiled(
+            r#"\n  step clippy deadline \d+m "\$\{STABLE_CARGO\[@\]\}" clippy --locked --workspace --all-targets --jobs 1 -- -D warnings\n"#
+        )
+        .is_match(lane),
+        "{lane}"
+    );
+}
+
+struct Judged {
+    line: String,
+    starts: Vec<(String, Option<String>)>,
+}
+
+/// `start` matches `"${STABLE_CARGO[@]}"`, or `cargo` with an optional `"+$NIGHTLY"` or `+%s`, then an
+/// optional `miri` and one of the subcommands `test`, `check`, `clippy`, `build` and `tree`. Group 1 is
+/// optional and captures the space after the subcommand and the token behind that space. [`bounded`]
+/// checks the outer edges of the whole match.
+fn start() -> Regex {
+    compiled(&format!(
+        r#"(?:"\$\{{STABLE_CARGO\[@\]\}}"|cargo(?: "\+\$NIGHTLY"| \+%s)?)(?: miri)? (?:test|check|clippy|build|tree)( {NONSPACE}+)?"#
+    ))
+}
+
+const MESSAGE: &str = "sys.exit(f\"cargo check reported ";
+
+fn judged(start: &Regex, text: &str) -> Vec<Judged> {
+    lines(text)
+        .into_iter()
+        .filter(|line| {
+            !line
+                .trim_start_matches(|c: char| is_space(u32::from(c)))
+                .starts_with('#')
+                && !line.contains(MESSAGE)
+        })
+        .map(|line| {
+            let starts = bounded(start, &line)
+                .iter()
+                .map(|found| {
+                    (
+                        found[0].to_owned(),
+                        found.get(1).map(|flag| flag.as_str().to_owned()),
+                    )
+                })
+                .collect();
+            Judged { line, starts }
+        })
+        .collect()
+}
+
+fn unflagged(start: &Regex, text: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    for judged in judged(start, text) {
+        for (_, flag) in &judged.starts {
+            if flag.as_deref() != Some(" --locked") {
+                lines.push(judged.line.clone());
+            }
+        }
+    }
+    lines
+}
+
+#[test]
+fn each_resolving_cargo_command_of_the_lane_script_passes_locked_behind_its_subcommand() {
+    let start = start();
+    let script = read(LANE_SCRIPT);
+    assert_eq!(unflagged(&start, &script), Vec::<String>::new());
+    let mut spellings: BTreeMap<&str, usize> = BTreeMap::new();
+    for (whole, _) in judged(&start, &script)
+        .iter()
+        .flat_map(|judged| &judged.starts)
+    {
+        let spelling = if whole.contains("STABLE_CARGO") {
+            "STABLE_CARGO"
+        } else if whole.contains("NIGHTLY") {
+            "NIGHTLY"
+        } else if whole.contains("+%s") {
+            "+%s"
+        } else {
+            "cargo"
+        };
+        *spellings.entry(spelling).or_default() += 1;
+    }
+    assert_eq!(
+        spellings,
+        BTreeMap::from([
+            ("+%s", 2),
+            ("NIGHTLY", 8),
+            ("STABLE_CARGO", 23),
+            ("cargo", 1)
+        ]),
+        "starts of \"${{STABLE_CARGO[@]}}\", of cargo \"+$NIGHTLY\", of the printed cargo +%s miri replay lines \
+         and of the GenMC arm's bare cargo check"
+    );
+    let rows = [
+        (
+            r#"  step check deadline 9m "${STABLE_CARGO[@]}" check --locked --workspace"#,
+            r#"  step check deadline 9m "${STABLE_CARGO[@]}" check --workspace"#,
+        ),
+        (
+            r#"  "${STABLE_CARGO[@]}" test --locked -p kestrike --lib"#,
+            r#"  "${STABLE_CARGO[@]}" test -p kestrike --lib"#,
+        ),
+        (
+            r#"  "${STABLE_CARGO[@]}" test --locked -p kestrike --lib"#,
+            r#"  "${STABLE_CARGO[@]}" test -p kestrike --locked --lib"#,
+        ),
+        (
+            r#"  "${STABLE_CARGO[@]}" test --locked registry_tests"#,
+            r#"  "${STABLE_CARGO[@]}" test registry_tests"#,
+        ),
+        (
+            r#"  cargo "+$NIGHTLY" miri test --locked -p kestrike"#,
+            r#"  cargo "+$NIGHTLY" miri test -p kestrike"#,
+        ),
+        (
+            "  printf 'cargo +%s miri test --locked -p kestrike'",
+            "  printf 'cargo +%s miri test -p kestrike'",
+        ),
+        (
+            "  cargo check --locked --manifest-path x",
+            "  cargo check --manifest-path x",
+        ),
+    ];
+    for (flagged, bare) in rows {
+        assert_eq!(
+            unflagged(&start, flagged),
+            Vec::<String>::new(),
+            "{flagged}"
+        );
+        assert_eq!(unflagged(&start, bare), [bare], "{bare}");
+    }
+    for edge in [
+        "  xcargo test -p kestrike",
+        "  cargo tests -p kestrike",
+        r#"  "${STABLE_CARGO[@]}" checks x"#,
+    ] {
+        assert_eq!(unflagged(&start, edge), Vec::<String>::new(), "{edge}");
+    }
+}
+
+fn sources(directory: &Path) -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = genmc::walk(directory)
+        .unwrap_or_else(|error| panic!("{} lists: {error}", directory.display()))
+        .into_iter()
+        .filter(|path| {
+            path.file_name()
+                .is_some_and(|name| name.as_encoded_bytes().ends_with(b".rs"))
+        })
+        .collect();
+    found.sort_by_cached_key(|path| {
+        path.components()
+            .map(|part| Text::from_os(part.as_os_str()))
+            .collect::<Vec<_>>()
+    });
+    found
+}
+
+fn read_source(path: &Path) -> String {
+    genmc::read_text(path)
+        .unwrap_or_else(|error| panic!("{} reads as UTF-8: {error}", path.display()))
+}
+
+fn file_name(path: &Path) -> OsString {
+    path.file_name()
+        .unwrap_or_else(|| panic!("{} has a file name", path.display()))
+        .to_owned()
+}
+
+/// The deepest nesting of `all`, `any` and `not` that [`holds`] judges; a deeper predicate fails the case
+/// before the recursion can exhaust the test thread's stack.
+const NESTING: usize = 490;
+
+static FORM: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?s)\A(all|any|not)\((.*)\)\z"));
+
+fn holds(predicate: &str, clippy: bool) -> bool {
+    nested_holds(predicate, clippy, 0)
+}
+
+fn nested_holds(predicate: &str, clippy: bool, level: usize) -> bool {
+    let predicate = strip_str(predicate);
+    if predicate == "test" || predicate == "clippy" {
+        return predicate == "test" || clippy;
+    }
+    assert!(
+        level < NESTING,
+        "the cfg predicate nests more than {NESTING} levels of all, any and not"
+    );
+    let form = FORM.captures(predicate).unwrap_or_else(|| {
+        panic!("the cfg predicate {predicate:?} is test, clippy, all, any or not")
+    });
+    let (operator, inner) = (
+        form.get(1).expect("group 1 matched").as_str(),
+        form.get(2).expect("group 2 matched").as_str(),
+    );
+    let mut parts = Vec::new();
+    let (mut depth, mut start) = (0_i64, 0);
+    for (at, c) in inner.char_indices() {
+        depth += i64::from(c == '(') - i64::from(c == ')');
+        if c == ',' && depth == 0 {
+            parts.push(&inner[start..at]);
+            start = at + c.len_utf8();
+        }
+    }
+    parts.push(&inner[start..]);
+    let values: Vec<bool> = parts
+        .into_iter()
+        .filter(|part| !strip_str(part).is_empty())
+        .map(|part| nested_holds(part, clippy, level + 1))
+        .collect();
+    match operator {
+        "not" => !*values
+            .first()
+            .unwrap_or_else(|| panic!("the predicate {predicate:?} gives not() no operand")),
+        "all" => values.into_iter().all(|value| value),
+        _ => values.into_iter().any(|value| value),
+    }
+}
+
+#[test]
+fn the_patterns_read_digits_and_word_characters_of_unicode_13() {
+    let budget = compiled(r"--kill-after=\d+s (\d+)m");
+    assert!(!budget.is_match("--kill-after=6\u{1ccf0}s 5m"));
+    let found = budget
+        .captures("--kill-after=6\u{660}s 5\u{663}m")
+        .expect("Arabic-Indic digits are digits of Unicode 13.0");
+    assert_eq!(int(&found[1]), 53);
+    assert_eq!(int(&format!("{}5", "0".repeat(4299))), 5);
+    let overlong = format!("{}5", "0".repeat(4300));
+    assert!(std::panic::catch_unwind(|| int(&overlong)).is_err());
+    let start = start();
+    assert_eq!(
+        unflagged(&start, "\u{1c89}cargo check x"),
+        ["\u{1c89}cargo check x"]
+    );
+    assert_eq!(
+        unflagged(&start, "\u{e9}cargo check x"),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        find_all(&format!("{NAME}+"), "a\u{e9}-x\u{1c89}b"),
+        ["a\u{e9}-x", "b"]
+    );
+}
+
+#[test]
+fn the_cfg_predicate_reader_judges_its_forms_and_refuses_the_rest() {
+    let rows = [
+        ("test", true, true),
+        ("clippy", false, true),
+        ("not(clippy)", true, false),
+        ("all(test, clippy)", false, true),
+        ("any(test, clippy)", true, true),
+        ("any(not(test), clippy)", false, true),
+        (" all( test , any(clippy, not(test)) ) ", false, true),
+        ("all()", true, true),
+        ("any()", false, false),
+        ("not(clippy, test)", true, false),
+    ];
+    for (predicate, without, with) in rows {
+        assert_eq!(
+            holds(predicate, false),
+            without,
+            "{predicate:?} without Clippy"
+        );
+        assert_eq!(holds(predicate, true), with, "{predicate:?} under Clippy");
+    }
+    for refused in [
+        "feature = \"x\"",
+        "not()",
+        "any(test, unix)",
+        "all(clippy, unix)",
+        "not(test, unix)",
+        "all(test",
+        "test,",
+    ] {
+        assert!(
+            std::panic::catch_unwind(|| holds(refused, false)).is_err(),
+            "{refused:?}"
+        );
+    }
+    let nested = |levels: usize| format!("{}test{}", "all(".repeat(levels), ")".repeat(levels));
+    assert!(holds(&nested(490), false));
+    let empty = |levels: usize| format!("{}all(){}", "all(".repeat(levels), ")".repeat(levels));
+    assert!(holds(&empty(489), false));
+    let deepest = empty(490);
+    assert!(std::panic::catch_unwind(|| holds(&deepest, false)).is_err());
+    let deeper = nested(491);
+    assert!(std::panic::catch_unwind(|| holds(&deeper, false)).is_err());
+}
+
+/// Every `unit_test!` of the kernel crate's module tree hands its tests to one root macro, and for each group
+/// exactly one root that brings in the attribute keeps the group's tests, with and without Clippy.
+#[test]
+fn each_unit_test_of_the_kestrike_builds_in_exactly_one_target() {
+    let source = top().join("crates/kestrike/src");
+    let paths = sources(&source);
+    let relative = |path: &Path| {
+        path.strip_prefix(&source)
+            .expect("a source lies under the crate's src")
+            .to_owned()
+    };
+    assert!(
+        paths
+            .iter()
+            .any(|path| relative(path).components().count() > 1),
+        "the walk reaches the sources below the top of crates/kestrike/src"
+    );
+    let texts: Vec<(PathBuf, String)> = paths
+        .into_iter()
+        .map(|path| {
+            let text = read_source(&path);
+            (path, text)
+        })
+        .collect();
+    let mut roots: BTreeMap<OsString, &str> = BTreeMap::new();
+    for (path, text) in &texts {
+        if text.contains("\nextern crate unit_test_attribute;\n") {
+            roots.insert(file_name(path), text);
+        }
+    }
+    let manifest = read("crates/kestrike/Cargo.toml");
+    let harnessed: Vec<&str> = compiled(&format!(
+        r#"(?m)^path = "src/({WORD}+\.rs)"\n(harness = false\n)?"#
+    ))
+    .captures_iter(&manifest)
+    .filter(|found| found.get(2).is_none())
+    .map(|found| found.get(1).expect("group 1 matched").as_str())
+    .collect();
+    let mut expected: Vec<OsString> = ["lib.rs"]
+        .into_iter()
+        .chain(harnessed.iter().copied())
+        .map(OsString::from)
+        .collect();
+    expected.sort_unstable();
+    assert_eq!(
+        roots.keys().cloned().collect::<Vec<_>>(),
+        expected,
+        "the library's root and each harnessed test target of its sources bring in the attribute"
+    );
+    let definition = compiled(r"(?ms)^ *macro_rules! unit_test \{\n(.*?)\n *\}$");
+    let hand = compiled(&format!(
+        r"\A *\(\$\(\$test:tt\)\*\) => \{{ \$crate::({WORD}+)! \{{ \$\(\$test\)\* \}} \}};\z"
+    ));
+    let mut groups: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
+    for (path, text) in &texts {
+        for body in guarded(&definition, "macro_rules! unit_test {\n", text) {
+            let handed = hand.captures(body).unwrap_or_else(|| {
+                panic!(
+                    "{}: a `unit_test!` hands its tests whole to one root macro: {body:?}",
+                    path.display()
+                )
+            });
+            groups
+                .entry(handed.get(1).expect("group 1 matched").as_str().to_owned())
+                .or_default()
+                .push(relative(path));
+        }
+    }
+    assert!(
+        groups
+            .values()
+            .flatten()
+            .any(|path| path == Path::new("mod.rs")),
+        "the tree's own `unit_test!` stands in mod.rs"
+    );
+    let keep = " #[::core::prelude::v1::test] $($test)* ";
+    let attribute = compiled(&format!(
+        r"#\[{SPACE}*(?:::)?(?:core|std)::prelude::{WORD}+::test{SPACE}*\]"
+    ));
+    assert!(
+        !guarded(&attribute, "::prelude::", keep).is_empty(),
+        "the attribute pattern finds the roots' own keeping form"
+    );
+    let around: BTreeMap<PathBuf, Vec<&str>> = texts
+        .iter()
+        .filter(|(path, _)| !roots.contains_key(&file_name(path)))
+        .map(|(path, text)| (relative(path), guarded(&attribute, "::prelude::", text)))
+        .filter(|(_, found)| !found.is_empty())
+        .collect();
+    assert_eq!(
+        around,
+        BTreeMap::new(),
+        "a test attribute written by its path skips the tree's `#[test]`"
+    );
+    let inventory = document("scripts/test-inventory.json");
+    let unit_tests = member(
+        member(member(&inventory, "ordinary"), "kestrike"),
+        "unit_tests",
+    );
+    let targets = Value::Array(
+        ["kestrike"]
+            .into_iter()
+            .chain(
+                harnessed
+                    .iter()
+                    .map(|name| name.strip_suffix(".rs").unwrap_or(name)),
+            )
+            .map(|name| Value::String(name.into()))
+            .collect(),
+    );
+    assert!(
+        python::equal(unit_tests, &targets),
+        "the inventory names the library's target and each harnessed target of its sources as unit_tests: \
+         {unit_tests:?} against {targets:?}"
+    );
+    let patterns: BTreeMap<&str, (Regex, Regex)> = groups
+        .keys()
+        .map(|group| {
+            let root_macro = compiled(&format!(
+                r"(?m)^(?:#\[cfg\((.*)\)\]\n)?macro_rules! {group} \{{\n    \(\$\(\$test:tt\)\*\) => \{{(.*)\}};\n\}}$"
+            ));
+            let path_use = compiled(&format!(
+                r"(?m)^(?:#\[cfg\(test\)\]\n)?pub\(crate\) use {group};$"
+            ));
+            (group.as_str(), (root_macro, path_use))
+        })
+        .collect();
+    for clippy in [false, true] {
+        for (group, paths) in &groups {
+            let (root_macro, path_use) = &patterns[group.as_str()];
+            let mut kept = Vec::new();
+            for (root, text) in &roots {
+                let name = Path::new(root).display();
+                let found: Vec<(&str, &str)> = root_macro
+                    .captures_iter(text)
+                    .map(|found| {
+                        (
+                            found.get(1).map_or("", |predicate| predicate.as_str()),
+                            found.get(2).expect("group 2 matched").as_str(),
+                        )
+                    })
+                    .collect();
+                let bodies: Vec<&str> = found
+                    .iter()
+                    .filter(|(predicate, _)| predicate.is_empty() || holds(predicate, clippy))
+                    .map(|(_, body)| *body)
+                    .collect();
+                assert_eq!(
+                    bodies.len(),
+                    1,
+                    "{name} defines {group}! once for clippy={clippy}: {found:?}"
+                );
+                assert!(
+                    bodies[0] == keep || bodies[0].is_empty(),
+                    "{name} keeps the tests of {group}! as standard tests or drops them"
+                );
+                if bodies[0] == keep {
+                    kept.push(root.clone());
+                }
+                assert!(
+                    path_use.is_match(text),
+                    "{name} gives {group}! the path the tree names it by"
+                );
+                let include = text
+                    .find("\n::core::include!(\"mod.rs\");\n")
+                    .unwrap_or_else(|| panic!("{name} includes the module tree"));
+                let extern_crate = text
+                    .find("\nextern crate unit_test_attribute;\n")
+                    .unwrap_or_else(|| panic!("{name} brings in the attribute"));
+                assert!(
+                    include < extern_crate,
+                    "{name} brings in the attribute behind the include of the module tree"
+                );
+            }
+            assert_eq!(
+                kept.len(),
+                1,
+                "exactly one root keeps the tests {paths:?} hand to {group}! for clippy={clippy}; these keep them: \
+                 {kept:?}"
+            );
+        }
+    }
+}
+
+fn find_all_with<'h>(regex: &Regex, text: &'h str) -> Vec<&'h str> {
+    let group = usize::from(regex.captures_len() > 1);
+    regex
+        .captures_iter(text)
+        .map(|found| found.get(group).map_or("", |part| part.as_str()))
+        .collect()
+}
+
+#[test]
+fn the_asan_builds_take_the_job_count_their_measurement_was_taken_at() {
+    let script = read(LANE_SCRIPT);
+    let lane = function(&script, "asan");
+    let jobs = find_all(r"(?m)^ASAN_BUILD_JOBS=(\d+)$", &script);
+    assert_eq!(jobs, ["2"]);
+    let named = find_all(
+        &format!(
+            r#"\n  step ({NONSPACE}+) deadline "\$\{{{WORD}+\}}m" "\$\{{sanitized\[@\]\}}" --jobs "\$ASAN_BUILD_JOBS" "#
+        ),
+        lane,
+    );
+    assert_eq!(named, ["build", "build-net", "build-failover"]);
+    let measured = document("verification/asan/measurement.json");
+    let count = python::decimal(jobs[0]).unwrap_or_else(|error| panic!("{error}"));
+    let build_jobs = member(&measured, "build_jobs");
+    assert!(
+        python::equal(build_jobs, &Value::Integer(count.clone())),
+        "build_jobs of the measurement is {build_jobs:?}, the lane's {count}"
+    );
+}
+
+#[test]
+fn the_asan_options_read_alike_in_the_lane_the_hardware_cases_and_the_guide() {
+    let script = read(LANE_SCRIPT);
+    let lane = function(&script, "asan");
+    let found = matched(
+        &format!(r#"(?m)^  export RUSTFLAGS="\$ASAN_RUSTFLAGS" ASAN_OPTIONS=({NONSPACE}+)$"#),
+        lane,
+    );
+    let options = found.get(1).expect("group 1 matched").as_str();
+    assert_eq!(options, "detect_leaks=0:allocator_may_return_null=1");
+    assert_eq!(
+        find_all(&format!(r"ASAN_OPTIONS=({NONSPACE}+)"), lane),
+        [options, "$ASAN_OPTIONS\"", "%s"],
+        "the pin line and the replay line print the exported variable"
+    );
+    let real = read("crates/kestrike/src/native/chain_tests/real.rs");
+    assert_eq!(
+        find_all(
+            &format!(r#"std::env::var\("ASAN_OPTIONS"\)\.as_deref\(\),{SPACE}*Ok\("([^"]*)"\)"#),
+            &real
+        ),
+        [options]
+    );
+    let guide = words(&read("docs/agents/ci.md"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let sentence = format!("`ASAN_OPTIONS={options}`, as `scripts/rust-lane.sh asan` sets them.");
+    assert!(
+        guide.contains(&sentence),
+        "{sentence} not found in docs/agents/ci.md"
+    );
+}
+
+fn guarded<'h>(regex: &Regex, literal: &str, text: &'h str) -> Vec<&'h str> {
+    if text.contains(literal) {
+        find_all_with(regex, text)
+    } else {
+        Vec::new()
+    }
+}

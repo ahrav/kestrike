@@ -1,6 +1,6 @@
 //! This module reads input files for the GenMC judge and provides access to JSON values.
 
-use std::borrow::Cow;
+use std::borrow::{Borrow, Cow};
 use std::fs::File;
 use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
@@ -10,6 +10,7 @@ use super::refusal::Error;
 use crate::genmc::read_text;
 use crate::json::{self, Text, Value};
 use crate::ownership::{Opened, PathError, open_regular};
+use crate::python::{Unordered, repr, same};
 use crate::text::newlines;
 
 /// `read_error` maps invalid UTF-8 to [`Error::Value`] and other read failures to [`Error::Os`].
@@ -124,6 +125,35 @@ pub(crate) fn listed<'v>(value: &'v Value, what: &str) -> Result<Cow<'v, [Value]
     crate::python::iterated(value).ok_or_else(|| Error::Type(format!("{what} is not iterable")))
 }
 
+/// `contains` is Python's `needle in container` for JSON values: an array's member by [`same`], an
+/// object's key, or a substring of a text.
+///
+/// # Errors
+///
+/// [`Error::Type`] `{container_what} are not iterable` for a number, a boolean or null as the
+/// container, `{needle_what} is unhashable` for an array or an object as the needle of an object, and
+/// `'in <string>' requires string as left operand` for a non-string needle in a string.
+pub(crate) fn contains(
+    container: &Value,
+    container_what: &str,
+    needle: &Value,
+    needle_what: &str,
+) -> Result<bool, Error> {
+    match (container, needle) {
+        (Value::Array(items), _) => Ok(items.iter().any(|item| same(item, needle))),
+        (Value::Object(_), Value::Array(_) | Value::Object(_)) => {
+            Err(Error::Type(format!("{needle_what} is unhashable")))
+        }
+        (Value::Object(object), Value::String(key)) => Ok(object.get_text(key).is_some()),
+        (Value::Object(_), _) => Ok(false),
+        (Value::String(text), Value::String(part)) => Ok(text.contains(part)),
+        (Value::String(_), _) => Err(Error::Type(
+            "'in <string>' requires string as left operand".into(),
+        )),
+        _ => Err(Error::Type(format!("{container_what} are not iterable"))),
+    }
+}
+
 /// The texts of the members [`listed`] gives for `value`, which `what` names in an error: an array's
 /// elements, an object's keys or a text's code points, each with every lone surrogate it holds.
 ///
@@ -135,6 +165,14 @@ pub(crate) fn texts(value: &Value, what: &str) -> Result<Vec<Text>, Error> {
         .iter()
         .map(|item| text(item, what).cloned())
         .collect()
+}
+
+pub(crate) fn unordered<T: Borrow<Value>>(what: &str, pair: &Unordered<T>) -> Error {
+    Error::Type(format!(
+        "{what} cannot be sorted: {} and {} have no order",
+        repr(pair.later.borrow()),
+        repr(pair.earlier.borrow())
+    ))
 }
 
 pub(crate) fn lines(text: &str) -> Vec<String> {
