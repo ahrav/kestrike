@@ -1,4 +1,5 @@
-//! Standbys prefix roots use these tables.
+//! Standbys prefix roots use these tables. Every map keeps its insertion
+//! order; an overlay updates existing names in place and appends new names.
 
 use std::sync::LazyLock;
 
@@ -59,6 +60,8 @@ fn times(texts: &[&str], count: usize) -> Vec<String> {
     vec![acts(texts); count].concat()
 }
 
+/// `op` returns the begin action for reconciler `r`'s operation `name` on
+/// shard `s` and host `h`, followed by `requests` request actions of `r`.
 pub fn op(r: u32, name: &str, s: u32, h: u32, requests: usize) -> Vec<String> {
     let mut actions = vec![format!(r#"begin({r}, "{name}", {s}, {h})"#)];
     actions.extend(std::iter::repeat_n(format!("request({r})"), requests));
@@ -240,8 +243,14 @@ pub static OVERTAKEN: Recipe =
     LazyLock::new(|| chain(&[&acts(&["suspect(1, 2)"]), &release(1, 1), &acts(&["request(0)"])]));
 pub static UNCOVERED: Recipe = LazyLock::new(|| chain(&[&DESIGNATING, &OVERTAKEN]));
 
+/// A `MutantRow` holds a mutant's name, property, witness and the ordered
+/// `(old, new)` replacements of the model's text.
 pub type MutantRow<'a> = (&'a str, &'a str, &'a str, &'a [(&'a str, &'a str)]);
 
+/// `root` returns a root's projection. Its `BOUND` is the prefix's length
+/// plus `steps`, which defaults to 6; `settings` defaults to an empty map.
+/// `root` updates `BOUND` in place if `settings` contains it; otherwise,
+/// `root` appends `BOUND`.
 pub fn root(
     prefix: Vec<String>,
     witnesses: &[&str],
@@ -371,6 +380,13 @@ pub static PROJECTIONS: LazyLock<Vec<(&str, Projection)>> = LazyLock::new(|| vec
     ], &[], Some(&CROSS_END), Some(12))),
 ]);
 
+/// `root_cases` returns the cases of every root of [`PROJECTIONS`] in table
+/// order.
+///
+/// # Errors
+///
+/// `root_cases` returns the first error from [`projection_cases`] and
+/// discards any cases collected so far.
 pub fn root_cases() -> Result<Vec<Case>, Refusal> {
     let mut cases = Vec::new();
     for (name, root) in PROJECTIONS.iter() {
