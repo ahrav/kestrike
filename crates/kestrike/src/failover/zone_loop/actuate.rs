@@ -73,6 +73,7 @@
 //!   values of the calls that made them, doubles the wait after each refusal up to `attach_stuck_us`, and requests
 //!   only while the volume's listing omits the instance.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::failover::attachments::{ControlPlane, InstanceId, Peer, Unlisted};
@@ -143,7 +144,10 @@ pub enum Reason {
     AttachRefused(AttachRefusal),
     /// The host's live entry binds no instance or an instance other than the directory entry's, the volume record
     /// the attach step reads fails `reconcile::bindings_hold`, or the survey's listing
-    /// shows the host's instance while the volume record holds no live entry of the host.
+    /// shows the host's instance while the volume record holds no live entry of the host. For an `End`: the
+    /// host's live entry binds no instance and the end has none to bind to it, because the directory lists no
+    /// entry for the host or an attach or ended entry of the record binds the instance it lists (END-BINDS). The
+    /// plan refuses such an end and holds no step for it (`Plan::refused`).
     Binding,
     /// The host's accepted report names a binary era below [`MIN_ERA`].
     Era,
@@ -175,7 +179,8 @@ pub enum Reason {
     Attacher,
 }
 
-/// A step's verdict. `Wait(Unknown)`, `Wait(Moved)` and every `Alarm` stop the shard's later steps in this tick.
+/// A step's verdict. `Wait(Unknown)`, `Wait(Moved)` and every `Alarm` of a step stop the shard's later steps in
+/// this tick. The `Alarm` of an `End` the plan refused (`Plan::refused`) is no step's and stops none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
     /// The step produced or observed its effect. The next survey plans the next phase.
@@ -201,14 +206,14 @@ pub struct Outcome {
 /// The reclaim result an [`Outcome`] reports for an `End`, `Detach`, `ReleaseAttach` or `RecordAttach` step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reclaim {
-    /// `Reconciler::end_attach` recorded the host's live entry ended, or found it ended.
+    /// `Reconciler::end_attach_bound` recorded the host's live entry ended, or found it ended.
     Ended,
-    /// `Reconciler::end_attach` returned an ended entry of a host its reread names owner or standby. The step waits
-    /// `Moved` and the tick's loss evidence leaves the host out.
+    /// `Reconciler::end_attach_bound` returned an ended entry of a host its reread names owner or standby. The step
+    /// waits `Moved` and the tick's loss evidence leaves the host out.
     EndedNamed,
-    /// `Reconciler::end_attach` refused the end and the shard record names the host owner.
+    /// `Reconciler::end_attach_bound` refused the end and the shard record names the host owner.
     RefusedOwner,
-    /// `Reconciler::end_attach` refused the end and the shard record names the host standby.
+    /// `Reconciler::end_attach_bound` refused the end and the shard record names the host standby.
     RefusedStandby,
     /// The step sent a detach request and the control plane accepted it or reported the instance already detached.
     DetachRequested,
@@ -380,7 +385,8 @@ impl Listed {
     }
 }
 
-/// What one survey found of a live, unenrolled entry of `shard`: whether it starts the entry's sighting (`starts`),
+/// What one survey found of a live, unenrolled entry of `shard`: whether it starts the entry's sighting (`starts`:
+/// a row shows the entry's instance, or the entry does not wait),
 /// finds the entry waiting for its first attach request (`waits`: the attach open, the shard's census slot on the
 /// entry's host at the record's target, and a record that passes [`requestable`] for the instance the directory
 /// lists for that host, the one the plan requests), what the volume's listing says of the entry's instance
@@ -388,7 +394,8 @@ impl Listed {
 /// listing's answer is one field so the value stays eight bytes wide: the survey's map holds eleven to a leaf.
 struct Found {
     shard: Shard,
-    starts: bool,
+    /// Cleared by the survey that keeps a sighting of the entry, which then needs none inserted.
+    starts: Cell<bool>,
     waits: bool,
     listed: Listed,
     displacing: bool,
@@ -487,7 +494,8 @@ impl Tick<'_> {
 }
 
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
-    /// Runs `survey`'s plan at `now_us`, the loop's elapsed clock, and returns each step's outcome in plan order.
+    /// Runs `survey`'s plan at `now_us`, the loop's elapsed clock, and returns each step's outcome in plan order,
+    /// and behind them an `Alarm(Binding)` for each `End` the plan refused (`Plan::refused`).
     ///
     /// # Errors
     ///
@@ -599,7 +607,16 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             });
         }
         self.deploy(survey, now_us, effects);
-        Ok(outcomes.into_iter().flatten().collect())
+        // END-BINDS: an `End` the plan refused reports alone. It names the host of a stuck entry whose end has no
+        // instance to bind; no step ran for it, so it took no write and stops no step of its shard.
+        let refused = survey.plan.refused.iter().map(|&step| Outcome {
+            step,
+            verdict: Verdict::Alarm(Reason::Binding),
+            reply: None,
+            reclaim: None,
+            replaced: None,
+        });
+        Ok(outcomes.into_iter().flatten().chain(refused).collect())
     }
 
     /// Feeds a `Reconciler` step's error to the status's events and returns its verdict.
@@ -743,8 +760,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
 
     /// The live, unenrolled entries the plan treats as stuck at `now_us`. An entry with a request time is stuck once its
     /// last attach request is `attach_stuck_us` old. An entry with no request time is stuck `attach_stuck_us` after
-    /// its first sighting: a survey in which a listing row of its volume shows its instance, the shard's census slot
-    /// is on another host or absent, or `Attach::of` returns `Closed` for the entry, so the plan withholds its attach.
+    /// its first sighting: a survey in which a listing row of its volume shows its instance, or which finds the
+    /// entry in any state but waiting for its first attach request. That is the shard's census slot on another host
+    /// or absent, `Attach::of` returning `Closed` for the entry, so the plan withholds its attach, and, on the
+    /// entry's own slot, each state in which the entry can take no request, named below. An entry that can never
+    /// get a request has no request time to count from, so every such state starts the clock that ends it
+    /// (`Zone::ends` in `plan`) or returns its slot's unit (`Zone::holds_slot`).
     /// From then on the sighting ages through every survey that reads the shard, in every state but one. A survey
     /// that finds the entry waiting for its first attach request ends the sighting where the volume's listing, read
     /// whole as the plan reads it ([`ZoneView::listing`]), omits the instance. The entry waits where its attach is
@@ -755,10 +776,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// unit (`Zone::holds_slot` in `plan`). Where the entry waits so and the listing read whole cannot tell, whether
     /// or not one of its rows shows the instance, the survey keeps the sighting and leaves the entry out of the set
     /// it returns: the next listing that reads ends the sighting or shows the instance, and until then the slot
-    /// keeps its unit. An entry that can take no request keeps its sighting judged: a slot at an earlier target,
-    /// which an owner bump leaves, where the plan starts the shard anew through `Zone::choose`, and a record the
-    /// attach step refuses by [`Unrequestable`], which no survey can tell from the step otherwise. While a
-    /// census slot host
+    /// keeps its unit. An entry that can take no request gets its sighting on its own slot and keeps it judged: a
+    /// slot at an earlier target, which an owner bump leaves, where the plan starts the shard anew through
+    /// `Zone::choose`; a record the attach step refuses by [`Unrequestable`], which no survey can tell from the
+    /// step otherwise; and a host the directory does not list, for which the step has no instance to request.
+    /// While a census slot host
     /// displaces a live named standby (SLOT-HOST in `plan`), its entry with no request time is stuck `attach_stuck_us`
     /// after the first survey in the run that observes the displacement; a survey that reads the shard and finds the
     /// entry outside that state ends the run. An entry is also stuck once a
@@ -798,7 +820,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                         })
                     });
                     let withheld = Attach::of(volume, host, self.bounds.bounds()) == Attach::Closed;
-                    let starts = shown || withheld || slot.is_none_or(|slot| slot.host != host);
                     // The plan requests the attach of the instance the directory lists for the host
                     // (`Zone::listed`) on a slot at the record's target (`Zone::enroll`), and the attach step
                     // sends it only for a record that passes `requestable`.
@@ -811,6 +832,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                             .is_some_and(|entry| requestable(volume, host, entry.instance).is_ok())
                     };
                     let waits = !withheld && own && requested();
+                    // An entry that does not wait gets no request as the survey finds things, so its sighting
+                    // starts here and is its clock.
+                    let starts = shown || !waits;
                     let displacing = displaced(records, slot, live) == Some(host);
                     let whole = view.listing(volume.volume);
                     let omits = instance.is_some_and(|instance| {
@@ -824,7 +848,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     };
                     let found = Found {
                         shard: held.shard,
-                        starts,
+                        starts: Cell::new(starts),
                         waits,
                         listed,
                         displacing,
@@ -841,7 +865,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             (self.sighted).retain(|entry, (shard, _, unjudged)| match read.get(shard) {
                 Some(true) => (waiting.get(entry)).is_some_and(|found| {
                     *unjudged = found.unjudged();
-                    found.shard == *shard && !(found.waits && found.listed == Listed::Omitted)
+                    let kept =
+                        found.shard == *shard && !(found.waits && found.listed == Listed::Omitted);
+                    if kept {
+                        found.starts.set(false);
+                    }
+                    kept
                 }),
                 Some(false) => true,
                 None => false,
@@ -859,7 +888,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             });
             for (entry, found) in waiting {
                 let since = (found.shard, now_us);
-                if found.starts {
+                if found.starts.get() {
                     let sighting = (found.shard, now_us, found.unjudged());
                     self.sighted.entry(entry).or_insert(sighting);
                 }
