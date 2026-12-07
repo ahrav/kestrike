@@ -84,7 +84,7 @@ fn our_schedule(schedule: Schedule) -> (String, Vec<(String, String)>) {
 
 #[test]
 fn the_recording_names_the_tree_s_blobs() {
-    LazyLock::force(&TABLES);
+    recorded_tests::rows(DOCUMENT, &SCRIPT_BLOB, "tables").unwrap();
     assert_eq!(
         recorded_tests::blobs(DOCUMENT).unwrap(),
         [
