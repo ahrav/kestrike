@@ -69,6 +69,15 @@ fn definition<'a>(src: &'a str, name: &str) -> Option<&'a str> {
         let indent = line[..line.len() - stmt.len()]
             .bytes()
             .fold(0, |n, c| if c == b'\t' { n + 8 - n % 8 } else { n + 1 });
+        if stmt.split([';', ':']).any(|part| {
+            let mut words = part
+                .trim()
+                .split(|c: char| !unicode_ident::is_xid_continue(c))
+                .filter(|s| !s.is_empty());
+            words.next() == Some("global") && words.any(|word| word == name)
+        }) {
+            return None;
+        }
         if local.is_some_and(|n| indent > n) {
             continue;
         }
@@ -81,17 +90,36 @@ fn definition<'a>(src: &'a str, name: &str) -> Option<&'a str> {
         if local.is_some() {
             continue;
         }
+        let mut suite = matches!(
+            stmt.split(|c: char| !unicode_ident::is_xid_continue(c))
+                .next(),
+            Some(
+                "if" | "elif"
+                    | "else"
+                    | "while"
+                    | "for"
+                    | "try"
+                    | "except"
+                    | "finally"
+                    | "with"
+                    | "match"
+                    | "case"
+            )
+        );
         let (mut target, mut grouped) = (0, 0);
         for (at, c) in line.char_indices() {
             if !outer(c, &mut grouped) {
                 continue;
             }
-            if c == ';' {
+            if c == ';' || (suite && c == ':' && !line[at + 1..].starts_with('=')) {
                 target = at + 1;
+                suite = false;
             }
             if c != '='
                 || line[at + 1..].starts_with('=')
-                || line[..at].ends_with(['!', '<', '>', '='])
+                || line[..at].ends_with(['!', '='])
+                || (line[..at].ends_with(['<', '>'])
+                    && !(line[..at].ends_with("<<") || line[..at].ends_with(">>")))
             {
                 continue;
             }
@@ -220,6 +248,7 @@ fn absent_redefined_and_computed_tables_name_both_sources() {
         &expected,
     )
     .unwrap();
+    compare("JOBS = ('x',)\nif JOBS: enabled = True", "JOBS", &expected).unwrap();
     for src in [
         "",
         "JOBS = ('x',)\nflag=0; JOBS = ()",
@@ -227,6 +256,9 @@ fn absent_redefined_and_computed_tables_name_both_sources() {
         "JOBS = ('x',)\n(\nJOBS\n) = ()",
         "JOBS = ('x',)\nJOBS: tuple = ()",
         "JOBS = ('x',)\nJOBS += ('y',)",
+        "JOBS = ('x',)\nJOBS <<= 1",
+        "JOBS = ('x',)\nJOBS >>= 1",
+        "JOBS = ('x',)\nclass C:\n    global JOBS\n    JOBS = ()",
         "JOBS = ('x',)\nif flag:\n    JOBS = ()",
         "call(\nJOBS = ('x',)\n)",
         "msg = '''\nJOBS = ('x',)\n'''",
