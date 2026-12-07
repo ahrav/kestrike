@@ -270,6 +270,33 @@ fn the_attach_of_either_form_is_one_forward_to_the_driver_s_attach() {
     }
 }
 
+#[test]
+fn the_authority_pair_of_the_head_form_is_the_gate_fixture_s_read_and_of_the_start_form_the_fixture_pair()
+ {
+    let stated = |body: &str| {
+        format!(
+            "pub(crate) fn authority_pair(authority: &crate::storage::ServingAuthority) -> Option<Pair> {{\n\
+             {body}}}\n"
+        )
+    };
+    let read = stated("    crate::storage::gate_fixture::token_pair(authority)\n");
+    let fixture = stated("    let _ = authority;\n    Some(crate::storage::gate_fixture::own())\n");
+    let pair_of = |source: &'static str| {
+        let from = source.find("pub(crate) fn authority_pair(").unwrap();
+        let end = source[from..].find("\n}\n").unwrap() + "\n}\n".len();
+        source[from..from + end].to_owned()
+    };
+    let expected = match include_str!("binding.rs") == include_str!("binding_start.rs") {
+        true => &fixture,
+        false => &read,
+    };
+    assert_eq!(&pair_of(include_str!("binding.rs")), expected);
+    assert_eq!(pair_of(include_str!("binding_start.rs")), fixture);
+    for source in [include_str!("binding.rs"), include_str!("binding_start.rs")] {
+        assert_eq!(source.matches("fn authority_pair(").count(), 1);
+    }
+}
+
 fn group_entries(group: &str) -> Vec<&str> {
     let (mut depth, mut from, mut entries) = (0usize, 0usize, Vec::new());
     for (at, c) in group.char_indices() {
@@ -535,7 +562,7 @@ const SOAK_START: &str = concat!(
 );
 
 /// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's single-reach forward and its test; `soak` covers the soak items the start commit lacks and the head form's macro.
-const REPLACEMENTS: [(&str, &str, &str); 38] = [
+const REPLACEMENTS: [(&str, &str, &str); 39] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -577,6 +604,14 @@ const REPLACEMENTS: [(&str, &str, &str); 38] = [
         ATTACH,
         "    SpdkDisk::attach_without_authority(&host.0, &lock.0, registration, config, own, limits)\n",
         "    SpdkDisk::attach_qualification(&host.0, &lock.0, registration, config, own, limits)\n",
+    ),
+    (
+        ATTACH,
+        "    crate::storage::gate_fixture::token_pair(authority)\n",
+        concat!(
+            "    let _ = authority;\n",
+            "    Some(crate::storage::gate_fixture::own())\n",
+        ),
     ),
     (
         VERDICT,

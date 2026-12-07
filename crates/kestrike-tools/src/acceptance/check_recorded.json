@@ -3120,6 +3120,22 @@
    }
   },
   {
+   "row": "282 version 2 to the 64",
+   "edits": [
+    [
+     "set",
+     [
+      "record",
+      "version"
+     ],
+     18446744073709551616
+    ]
+   ],
+   "expected": {
+    "refused": "malformed acceptance record: record kind and version"
+   }
+  },
+  {
    "row": "284 a parent that is no object",
    "edits": [
     [
@@ -11979,6 +11995,173 @@
    ],
    "expected": {
     "raised": "KeyError"
+   }
+  },
+  {
+   "row": "order 345 before the manifest exclusions' walk",
+   "edits": [
+    [
+     "set",
+     [
+      "record",
+      "excluded"
+     ],
+     []
+    ],
+    [
+     "set",
+     [
+      "ctx",
+      "document",
+      "packages",
+      "excluded"
+     ],
+     5
+    ]
+   ],
+   "expected": {
+    "refused": "malformed acceptance record: excluded classes keep every manifest exclusion and its owner and the staging owners, apart from the classes"
+   }
+  },
+  {
+   "row": "order 321 before the policy family's walk",
+   "edits": [
+    [
+     "set",
+     [
+      "record",
+      "quantitative",
+      "conservation"
+     ],
+     {
+      "held_capacity": 1,
+      "peak_ram": 1
+     }
+    ],
+    [
+     "set",
+     [
+      "ctx",
+      "records",
+      "policy",
+      0,
+      "family"
+     ],
+     5
+    ]
+   ],
+   "expected": {
+    "refused": "malformed acceptance record: the quantitative map is no member list per column"
+   }
+  },
+  {
+   "row": "order 345's text rule before the manifest exclusions' walk",
+   "edits": [
+    [
+     "set",
+     [
+      "record",
+      "excluded",
+      "fis"
+     ],
+     ""
+    ],
+    [
+     "set",
+     [
+      "ctx",
+      "document",
+      "packages",
+      "excluded"
+     ],
+     5
+    ]
+   ],
+   "expected": {
+    "refused": "malformed acceptance record: excluded classes keep every manifest exclusion and its owner and the staging owners, apart from the classes"
+   }
+  },
+  {
+   "row": "order 345's class rule before the manifest exclusions' walk",
+   "edits": [
+    [
+     "set",
+     [
+      "record",
+      "excluded",
+      "host-loss"
+     ],
+     "x"
+    ],
+    [
+     "set",
+     [
+      "ctx",
+      "document",
+      "packages",
+      "excluded"
+     ],
+     5
+    ]
+   ],
+   "expected": {
+    "refused": "malformed acceptance record: excluded classes keep every manifest exclusion and its owner and the staging owners, apart from the classes"
+   }
+  },
+  {
+   "row": "order the manifest exclusions' walk before 345's staging rule",
+   "edits": [
+    [
+     "set",
+     [
+      "ctx",
+      "document",
+      "packages",
+      "excluded"
+     ],
+     5
+    ],
+    [
+     "delete",
+     [
+      "record",
+      "excluded",
+      "staging"
+     ]
+    ]
+   ],
+   "expected": {
+    "raised": "TypeError"
+   }
+  },
+  {
+   "row": "order 321 before the policy family's read",
+   "edits": [
+    [
+     "set",
+     [
+      "record",
+      "quantitative",
+      "conservation"
+     ],
+     {
+      "held_capacity": 1,
+      "peak_ram": 1
+     }
+    ],
+    [
+     "delete",
+     [
+      "ctx",
+      "records",
+      "policy",
+      0,
+      "family"
+     ]
+    ]
+   ],
+   "expected": {
+    "refused": "malformed acceptance record: the quantitative map is no member list per column"
    }
   },
   {

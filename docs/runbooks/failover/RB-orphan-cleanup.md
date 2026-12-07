@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 19 |
+| Revision | 21 |
 | Status | DRAFT |
 | Outcome | Each orphan that carries a token tag and each retired volume is found and proven by its tag and by the store's records, and is deleted under two-person control once the delete step names its command; until then the procedure ends with the proof recorded. A tagged volume left `Provisioning` is found and proven the same way, and joins the retired volumes once its record reads retired: by step 4 under two-person control, which names no command yet, or by [RB-volume-unnamed](RB-volume-unnamed.md) for one that lists impaired or lost. |
 | Applies to / excludes | A cache volume that no volume record or receipt records (an orphan), a tagged volume whose record still reads `Provisioning` as its create wrote it, which no shard record names and no pending receipt records (a volume left `Provisioning`), and a volume whose record reads retired. Excludes a displaced volume still recorded active ([RB-volume-unnamed](RB-volume-unnamed.md)); the retirement of a volume left `Provisioning` that lists impaired or lost, which the same runbook holds, so that such a volume enters here once its record reads retired; and an untagged volume that no volume record holds: neither its tag nor a record ties it to this cache, so step 1 records it and escalates. |
@@ -25,18 +25,19 @@
   records the attempt as `Issued` before the create call and the volume after it (CREATE-AFTER-ISSUE in
   `failover/loss.rs`).
 - A forgotten create token: when `CreateVolume` succeeded and its reply was lost, the receipt stays `Issued` and the
-  loop repeats the token. EC2 states no time for which it keeps a client token; once it drops the token the repeat
-  makes a second volume (IDEMPOTENT-PROVISIONING). The receipt records the second; the first is recorded nowhere
-  and carries the same token value. Nothing alarms on it; detecting it in the loop is a condition of activation,
-  not built.
+  loop repeats the token. EC2 states no time for which it keeps a client token; each time it drops the token the next
+  repeat can make one more volume (IDEMPOTENT-PROVISIONING). The receipt records at most one of the token's volumes;
+  each other one carries the same token value and no receipt records it. Nothing alarms on it; detecting it in the
+  loop is a condition of activation, not built.
 - A create whose receipt write does not commit: the create step (`create_at` in `failover/reconcile.rs`, which
   `Reconciler::create_replacement` and `Reconciler::create_attempt` run) writes the volume's record after the
   provider's reply, `Provisioning` with no attachment event (`Reconciler::provision`), and only then records the
   volume in the receipt by an exact-version write. A process that stops between the two writes, or a receipt write
   that loses its version condition to a hold latched during the create, leaves a tagged volume with a `Provisioning`
   record that no receipt records. While EC2 keeps the token, the repeat finds that record and writes the receipt.
-  Once EC2 has dropped the token, the repeat's second volume takes the receipt and the first keeps its
-  `Provisioning` record; a stale attempt's repeat leaves its volume the same way. The loop retires only a volume its
+  Once EC2 has dropped the token, the next repeat can make another volume; the receipt records at most one of the
+  token's volumes, and each other one whose record was written keeps its `Provisioning` record; a stale attempt's
+  repeat leaves its volume the same way. The loop retires only a volume its
   receipt records as created or one of its own flips displaced (`reject`, `abandon`, `promote` and
   `retire_displaced` in `failover/zone_loop/replace.rs`), so no step of it retires such a volume.
 - A volume left `Provisioning` that lists impaired or lost counts as unnamed. `count_unnamed` and `look_up` in
@@ -76,9 +77,11 @@
   record and escalated, recorded short of retired, or listed as a retired candidate, so the scan does not read
   complete while step 2 blocks one of those.
 - **Timeout:** none.
-- **Deviation:** two volumes under one token value: a forgotten token. Once the receipt has recorded one of them,
-  the other is the candidate: an orphan when no volume record names it, a volume left `Provisioning` when its
-  record reads so (step 2). A stale attempt's repeat makes a volume under a token of its own, which no receipt
+- **Deviation:** two or more volumes under one token value: a forgotten token. Once the receipt has recorded one of
+  them, each other one is a candidate: an orphan when no volume record names it, a volume left `Provisioning` when its
+  record reads so (step 2). A volume under its token, alone or beside others, is a candidate the same way where the
+  receipt of its token's shard reads `Created` at the token's own generation and attempt with another volume.
+  A stale attempt's repeat makes a volume under a token of its own, which no receipt
   records: a token whose generation is below the receipt's, or whose attempt is below the receipt's current attempt
   at the same generation, marks such a candidate. A volume alone under its token is a candidate too where the
   receipt of its token's shard records it as created, that receipt is superseded (its generation is at or below
@@ -131,8 +134,8 @@
 - **Expected invariant:** the candidate is one of three, each shown by the records of this step:
   - An orphan: no volume record; no shard record of the table (active, spare) and no receipt of the table (created
     volume) names it; and the receipt of the token's shard has moved past the candidate's token: its generation is
-    above the token's, or at the token's generation its attempt is above the token's, or it reads `Created` with the
-    other volume of the token's pair.
+    above the token's, or at the token's generation its attempt is above the token's, or it reads `Created` at the
+    token's generation and attempt with another volume.
   - A volume left `Provisioning`: it carries a token tag; its own record reads `Provisioning` with no attachment
     event and no pair, as `Reconciler::provision` wrote it; no shard record of the table names it active or spare;
     no receipt of the table records it while pending; and the receipt of the token's shard has moved past the
