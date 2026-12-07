@@ -12,6 +12,10 @@ Pull requests and pushes to `main` run, in dependency order:
    cancellation tests, and pinned stable rustfmt over every tracked Rust file,
    including the Verus, GenMC, and fuzz sources outside the workspace. The
    review workflow's contract cases run in the workspace suite of step 3.
+   The lane script's cases of the tools crate, under
+   `crates/kestrike-tools/tests/rust_lane/` and the entries `rust_lane_*`
+   beside it, run in the workspace suite of step 3, and the cases still in
+   `scripts/test-rust-lane.py` are step 1's lane cancellation tests.
 2. The small RC11 checker after step 1. Native preflight starts independently
    on the build runners, so a busy fast runner does not leave them idle.
 3. The workspace after native preflight: format, check, clippy, the build
