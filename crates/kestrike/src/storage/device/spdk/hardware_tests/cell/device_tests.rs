@@ -1005,6 +1005,9 @@ fn a_link_at_the_device_directory_s_name_and_a_directory_inside_it_are_refused()
     std::fs::write(device.join("entry"), b"kept\n").unwrap();
     let admitted = admitted_device_dir(&device, own_uid(), &same);
     assert_eq!(admitted.map(Path::to_owned), Ok(device.clone()));
+    std::os::unix::fs::symlink(&target, device.join("linked")).unwrap();
+    let holding = admitted_device_dir(&device, own_uid(), &same);
+    assert_eq!(holding.map(Path::to_owned), Ok(device.clone()), "a link");
     made(&device.join("inner"));
     let held = admitted_device_dir(&device, own_uid(), &same);
     assert_eq!(held, refusal("entry directory"));

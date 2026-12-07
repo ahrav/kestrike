@@ -116,7 +116,7 @@ A clean stop publishes cell-owner-scope, one line that holds the run, the cycle,
 of the owner line, ahead of the owner file cell-owner. The owner line holds 128 bits drawn at that stop: a later
 clean stop draws its own 128 bits, so its owner line differs from an earlier one's unless the two draws are equal.
 A failed draw cuts the stop with `owner-nonce` ahead of the warm-envelope charge and of the checkpoint's writes:
-the owner file, its scope line and the authorization stay as they stood. The stop still shuts the volume.
+the owner file, its scope line and the authorization stay as they stood. The stop still runs the volume's shutdown.
 For an owner file that is not canonical or names another
 device, an open goes on to a cold attach and removes the file ahead of it. An open refuses a canonical owner file
 naming this device whose cell-owner-scope is absent or not canonical (owner-unbound), cannot be read (owner-file)

@@ -7788,7 +7788,6 @@ fn an_owner_file_behind_a_zeroing_opens_cold_where_a_later_clean_stop_repeats_it
     stop(&mut rig, tenure).unwrap();
 }
 
-/// A failed nonce draw cuts the clean stop with `owner-nonce` before the warm-envelope charge and every write, preserving the prior state for the next warm open.
 #[test]
 fn a_clean_stop_whose_draw_fails_is_cut_with_the_owner_file_its_scope_line_and_the_authorization_as_they_stood()
  {
@@ -8224,7 +8223,7 @@ fn both_usage_texts_state_the_device_directory_and_the_authorization_s_limits() 
         "a file or a non-empty directory there, or a lock file that is no private regular file of the cell's user, cuts the stop (owner-authorization)",
         "while it holds the lock of the file /var/lib/.kestrike-cell.staging.lock, which it creates with mode 0600 and leaves in place",
         "The owner line holds 128 bits drawn at that stop: a later clean stop draws its own 128 bits, so its owner line differs from an earlier one's unless the two draws are equal",
-        "A failed draw cuts the stop with `owner-nonce` ahead of the warm-envelope charge and of the checkpoint's writes: the owner file, its scope line and the authorization stay as they stood. The stop still shuts the volume",
+        "A failed draw cuts the stop with `owner-nonce` ahead of the warm-envelope charge and of the checkpoint's writes: the owner file, its scope line and the authorization stay as they stood. The stop still runs the volume's shutdown",
     ];
     for usage in [super::exercise::USAGE, super::inputs::USAGE] {
         let usage = folded(usage);

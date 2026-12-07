@@ -72,7 +72,7 @@ SHA-256 of the owner line, ahead of the owner file cell-owner. The owner line ho
 a later clean stop draws its own 128 bits, so its owner line differs from an earlier one's unless the two draws
 are equal. A failed draw cuts the stop with `owner-nonce` ahead of the warm-envelope charge and of the
 checkpoint's writes: the owner file, its scope line and the authorization stay as they stood. The stop still
-shuts the volume.
+runs the volume's shutdown.
 A shape has a warm guard where the bitmaps a warm
 load keeps take at most 2^26 bytes, as the measure's usage text sizes them; for such a shape the clean stop first
 charges the warm attach of its checkpoint against the budget of one attach, 2^28 bytes, and, where that charge
