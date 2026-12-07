@@ -14,7 +14,7 @@ mod log;
 mod recovery;
 
 #[cfg(test)]
-mod recorded_support;
+pub(crate) mod recorded_support;
 
 pub use case::{
     COMPLETED, Case, EXIT_STATUS, PROFILES, Settings, cases, completes, exit_status, killing,
