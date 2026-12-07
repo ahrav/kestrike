@@ -177,7 +177,7 @@ pub enum Error {
     /// An observer error that `Lane::supervise` leaves to the ending step, or one of `wait_after`'s
     /// reads and append.
     Observer(ObserverError),
-    /// A custody marker's census, the group's admission as a leader or its hold failed.
+    /// A custody census, leader check, group signal or stop proof failed.
     Custody(StopError),
     /// A read of the process table failed.
     Processes(CustodyError),

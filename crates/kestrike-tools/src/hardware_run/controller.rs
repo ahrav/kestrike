@@ -1,8 +1,7 @@
 //! One request per controller session. The caller reserves the child's wait status until cleanup.
 
-use std::fs::File;
 use std::io::{self, Read};
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -21,12 +20,15 @@ const REAP: Duration = Duration::from_secs(10);
 /// request as trailing arguments. The caller supplies a request within the JSON nesting limit
 /// and reserves the child's wait status until cleanup, including against any-child waits on other
 /// threads. SIGCHLD must keep the child waitable throughout the call. A controller that splits
-/// to zero words returns `unavailable` before spawn.
+/// to zero words, malformed quoting, an unencodable word or a non-waitable SIGCHLD action
+/// gives `unavailable` before spawn.
 ///
 /// The finite, nonnegative window starts after `spawn` returns successfully. A helper can keep a
 /// pipe open past the leader's exit. A reply carries the signed status and replacement-decoded
-/// stdout; a timeout or failure carries `None` and its reason. Cleanup signals the group and waits
-/// for the leader. A failed cleanup invalidates a collected reply.
+/// stdout; a timeout or failure carries `None` and its reason. A remaining pipe window above
+/// `i32::MAX` milliseconds fails after spawn. Loss of the wait status ends ownership immediately.
+/// Otherwise cleanup signals the group with the pipe readers open. A successful send allows ten
+/// seconds for the reap; a failed send allows one status sample. A cleanup error withholds the reply.
 pub fn ask(controller: Text, seconds: f64, verb: Text, request: Object) -> (Option<i32>, String) {
     let unavailable = |reason: String| (None, format!("unavailable: {reason}"));
     if !seconds.is_finite() || seconds < 0.0 {
@@ -85,23 +87,42 @@ pub fn ask(controller: Text, seconds: f64, verb: Text, request: Object) -> (Opti
         held,
         std::thread::sleep,
     );
-    let observed = held(child.id());
-    let cleaned = cleanup(&mut child, observed, kill_controller, |child, limit| {
-        process::exited_within(child, limit, None).map(|status| status.is_some())
-    });
-    reply(answer, cleaned, seconds)
+    reply(
+        answer,
+        || {
+            let observed = held(child.id());
+            cleanup(&mut child, observed, kill_controller, |child, limit| {
+                process::exited_within(child, limit, None).map(|status| status.is_some())
+            })
+        },
+        seconds,
+    )
 }
 
 pub(super) fn reply(
     answer: io::Result<Option<(i32, Vec<u8>)>>,
-    cleaned: Result<(), String>,
+    clean: impl FnOnce() -> Result<(), String>,
     seconds: f64,
 ) -> (Option<i32>, String) {
-    if let Err(reason) = cleaned {
-        return (None, format!("unavailable: {reason}"));
+    if let Err(error) = &answer
+        && error.raw_os_error() == Some(libc::ECHILD)
+    {
+        return (None, format!("unavailable: {error}"));
+    }
+    if let Err(reason) = clean() {
+        let details = match &answer {
+            Ok(Some(_)) => reason,
+            Ok(None) => format!("no answer within {} s; {reason}", repr_float(seconds)),
+            Err(error) => format!("{error}; {reason}"),
+        };
+        return (None, format!("unavailable: {details}"));
     }
     match answer {
-        Ok(Some((status, bytes))) => (Some(status), String::from_utf8_lossy(&bytes).into_owned()),
+        Ok(Some((status, bytes))) => (
+            Some(status),
+            String::from_utf8(bytes)
+                .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()),
+        ),
         Ok(None) => (None, format!("no answer within {} s", repr_float(seconds))),
         Err(error) => (None, format!("unavailable: {error}")),
     }
@@ -110,7 +131,12 @@ pub(super) fn reply(
 pub(super) fn kill_controller(child: &Child) -> Result<(), String> {
     Leader::new(child)
         .and_then(|leader| send(&leader, libc::SIGKILL))
-        .map_err(|error| error.to_string())
+        .map_err(|error| match error {
+            crate::hardware_host::StopError::Signal(_, cause) => {
+                format!("SIGKILL to the controller's process group failed: {cause}")
+            }
+            other => other.to_string(),
+        })
 }
 
 pub(super) fn cleanup(
@@ -119,11 +145,7 @@ pub(super) fn cleanup(
     stop: impl FnOnce(&Child) -> Result<(), String>,
     wait: impl FnOnce(&mut Child, Duration) -> io::Result<bool>,
 ) -> Result<(), String> {
-    if matches!(observed, Ok(Held::Gone))
-        || observed
-            .as_ref()
-            .is_err_and(|e| e.raw_os_error() == Some(libc::ECHILD))
-    {
+    if matches!(observed, Ok(Held::Gone)) {
         return Err(io::Error::from_raw_os_error(libc::ECHILD).to_string());
     }
     let mut errors = Vec::new();
@@ -159,33 +181,20 @@ pub(super) fn collect(
     mut status: impl FnMut(u32) -> io::Result<Held>,
     pause: impl Fn(Duration),
 ) -> io::Result<Option<(i32, Vec<u8>)>> {
-    let stdout = OwnedFd::from(child.stdout.take().expect("controller stdout was piped"));
-    let stderr = OwnedFd::from(child.stderr.take().expect("controller stderr was piped"));
-    let mut pipes = [Some(File::from(stdout)), Some(File::from(stderr))];
+    let stdout = child.stdout.as_mut().expect("controller stdout was piped");
+    let stderr = child.stderr.as_mut().expect("controller stderr was piped");
+    let mut fds = [stdout.as_raw_fd(), stderr.as_raw_fd()].map(|fd| libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    });
     let mut output = Vec::new();
     let mut buf = [0; 8192];
-    loop {
-        let drained = pipes.iter().all(Option::is_none);
-        if drained {
-            match status(child.id())? {
-                Held::Ended(code) => return Ok(Some((code, output))),
-                Held::Gone => return Err(io::Error::from_raw_os_error(libc::ECHILD)),
-                Held::Running => {}
-            }
-        }
+    while fds.iter().any(|fd| fd.fd >= 0) {
         let remaining = left();
         if remaining <= 0.0 {
             return Ok(None);
         }
-        if drained {
-            pause(Duration::from_secs_f64(remaining.min(0.001)));
-            continue;
-        }
-        let mut fds = pipes.each_ref().map(|pipe| libc::pollfd {
-            fd: pipe.as_ref().map_or(-1, AsRawFd::as_raw_fd),
-            events: libc::POLLIN,
-            revents: 0,
-        });
         let millis = poll_millis(remaining)?;
         // SAFETY: both poll entries are initialized and writable until the call returns.
         if unsafe { libc::poll(fds.as_mut_ptr(), 2, millis) } < 0 {
@@ -195,22 +204,40 @@ pub(super) fn collect(
             }
             return Err(error);
         }
-        for (index, fd) in fds.iter().enumerate() {
+        if left() <= 0.0 {
+            return Ok(None);
+        }
+        for (index, fd) in fds.iter_mut().enumerate() {
             if fd.revents == 0 {
                 continue;
             }
-            if left() <= 0.0 {
-                return Ok(None);
-            }
-            let reader = pipes[index].as_mut().expect("poll ignores closed entries");
-            match reader.read(&mut buf) {
-                Ok(0) => pipes[index] = None,
+            let read = if index == 0 {
+                stdout.read(&mut buf)
+            } else {
+                stderr.read(&mut buf)
+            };
+            match read {
+                Ok(0) => fd.fd = -1,
                 Ok(n) if index == 0 => output.extend_from_slice(&buf[..n]),
                 Ok(_) => {}
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(error) => return Err(error),
             }
         }
+    }
+    let mut interval = 0.001_f64;
+    loop {
+        match status(child.id())? {
+            Held::Ended(code) => return Ok(Some((code, output))),
+            Held::Gone => return Err(io::Error::from_raw_os_error(libc::ECHILD)),
+            Held::Running => {}
+        }
+        let remaining = left();
+        if remaining <= 0.0 {
+            return Ok(None);
+        }
+        pause(Duration::from_secs_f64(remaining.min(interval)));
+        interval = (interval * 2.0).min(0.05);
     }
 }
 

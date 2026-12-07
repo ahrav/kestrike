@@ -13,6 +13,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::process::Child;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use super::held::{Held, held};
@@ -47,8 +48,7 @@ pub enum Ended {
     /// The leader exited with `status`, its exit code or the negated number of the signal that ended
     /// it; `descendants` is true if another group member remained after the leader exited.
     Exited { status: i32, descendants: bool },
-    /// The entry's `stop` gives the reason supervision ended. `supervise` leaves the group's handling
-    /// to [`Lane::end`].
+    /// The caller uses [`Lane::close`] for the entry's `stop` before [`Lane::end`].
     Stopped(Text),
     /// The role reached its kill point after becoming ready.
     Kill,
@@ -61,7 +61,8 @@ pub enum Ended {
 pub struct Supervised {
     child: Child,
     case_id: Text,
-    close_started: std::cell::Cell<bool>,
+    // The caller holds the exclusive lane borrow across the claim, so relaxed ordering suffices.
+    close_started: AtomicBool,
     started: Option<u64>,
     ended: Result<Ended, Error>,
     ending: Ending,
@@ -97,7 +98,7 @@ impl Supervised {
                 "the case or entry belongs to another supervision",
             )));
         }
-        if self.close_started.replace(true) {
+        if self.close_started.swap(true, Ordering::Relaxed) {
             return Err(Error::refused(Text::from(
                 "the case already had a close or containment attempt",
             )));
@@ -126,13 +127,14 @@ impl<C: Clocks> Lane<'_, C> {
     /// reads the clock once and polls every [`POLL`] while the leader runs: it notes the readiness
     /// line, relays the observations, sets the entry's `stop` to `deadline` past the case's deadline
     /// or to `lane signal <n>` on a recorded signal and returns, and returns at the role's kill point;
-    /// [`Lane::end`] handles group signaling. After the leader exits, `supervise` checks readiness
+    /// the caller handles a stop through [`Lane::close`] before [`Lane::end`]. On exit, `supervise` checks readiness
     /// and relays observations once more, then checks whether another group member remains. Every
     /// return of a started case holds the leader unreaped. After the child starts, `supervise` catches
     /// supervision panics, keeps the leader unreaped, and reports the panic as [`Error::Panicked`] in
     /// [`Supervised::ended`].
     ///
-    /// The caller passes the case's receipt entry, whose `id` the group's marker records as its
+    /// A `ready` member present before the start refuses the entry before the sentinel: only this
+    /// start can establish readiness. The group's marker records the entry's `id` as its
     /// `case`; an entry without `id` fails the marker, and the started case goes to the ending step
     /// unwatched. If the census or marker write fails, `supervise` keeps the sentinel. If the entry
     /// holds no `custody`, the failure's sentence becomes the role's first failure, and the case
@@ -164,6 +166,12 @@ impl<C: Clocks> Lane<'_, C> {
             let sentinel_stands =
                 " cannot start while the custody sentinel guards an earlier case's group";
             return Err(Error::refused(text!(&case.id, sentinel_stands)));
+        }
+        if entry.get("ready").is_some() {
+            return Err(Error::refused(text!(
+                &case.id,
+                "'s entry already holds readiness before its start"
+            )));
         }
         let own = std::process::id();
         let sentinel = format!("starting-{own}");
@@ -206,7 +214,7 @@ impl<C: Clocks> Lane<'_, C> {
         Ok(Supervised {
             child,
             case_id: case.id.clone(),
-            close_started: std::cell::Cell::new(false),
+            close_started: AtomicBool::new(false),
             started,
             ended,
             ending: Ending::Open,
