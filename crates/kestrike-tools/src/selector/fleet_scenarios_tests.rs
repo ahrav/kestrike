@@ -1,8 +1,9 @@
 //! These tests check `judge_fleet_scenarios`, `closing_line` and `counts_of` against the rows of
 //! `fleet_scenarios_recorded.json`. Its head names the commit, the interpreter's release, the machine, the
 //! recorder's command and each file the recorder loaded with its blob. The document holds the row and its
-//! passing lines once; each judge row names its edit of the lines and of the row, and the script's
-//! reasons or the class of the exception it raised.
+//! passing lines once. Each judge row gives its lines whole under `given` or as edits of the passing lines
+//! under `lines`, which an empty list leaves as they are, and may edit the row under `row`; it holds the
+//! script's reasons or the class of the exception it raised.
 
 use std::path::Path;
 use std::sync::LazyLock;

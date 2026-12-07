@@ -117,7 +117,6 @@ pub fn judge_fleet_scenarios(row: &Value, lines: &[Text]) -> Result<Vec<Text>, E
         let (name, root) = (group(1).as_str(), group(2).as_str());
         let run = format!("{name} root {root}");
         let (hit, required) = (digits(group(6).as_str()), digits(group(7).as_str()));
-        let credit = line.piece(group(5).range());
         reached += u128::from(hit);
         if group(3).as_str() == "legal" {
             legal += 1;
@@ -151,11 +150,12 @@ pub fn judge_fleet_scenarios(row: &Value, lines: &[Text]) -> Result<Vec<Text>, E
         } else {
             *hostile.entry((name.to_owned(), digits(root))).or_default() += 1;
             let profile = line.piece(group(3).range());
+            let credit = line.piece(group(5).range());
             let want = hostile_entry(row, name)?;
             reasons.extend(hostile_reason(
                 want,
                 &line,
-                &run,
+                (name, &run),
                 &profile,
                 &credit,
                 required,
@@ -199,16 +199,13 @@ pub fn judge_fleet_scenarios(row: &Value, lines: &[Text]) -> Result<Vec<Text>, E
 fn hostile_reason(
     want: Option<&Object>,
     line: &Line<'_>,
-    run: &str,
+    (name, run): (&str, &str),
     profile: &Text,
     credit: &Text,
     required: u32,
     verdicts: Range<usize>,
 ) -> Result<Option<Text>, Error> {
-    let owner = format!(
-        "the hostile entry {}",
-        run.split_once(" root ").map_or(run, |(name, _)| name)
-    );
+    let owner = format!("the hostile entry {name}");
     let want = match want {
         Some(want)
             if equal(
