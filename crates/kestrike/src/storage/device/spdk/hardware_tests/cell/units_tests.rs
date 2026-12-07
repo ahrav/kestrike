@@ -903,8 +903,6 @@ fn awaited_keeps_a_refusal_published_as_the_unit_ended() {
 fn awaited_ends_on_a_confirmed_ready_record_of_another_digest_than_start_s_snapshot() {
     let scratch = Scratch::new();
     let (dir, base) = (scratch.path(), base(scratch.path()));
-    let warm = open_record(&base, 1, &record(Opened::Warm));
-    publish(dir, "open", 1, &warm);
     let live = || Fake {
         live: vec![unit_name(&base, 1)],
         ..Fake::default()
@@ -913,6 +911,10 @@ fn awaited_ends_on_a_confirmed_ready_record_of_another_digest_than_start_s_snaps
     let other = "cd".repeat(32);
     publish(dir, "ready", 1, &ready_record(&base, 1, &other));
     let loaded = "KESTRIKE_CELL_WORKLOAD: the owner of start 1 loaded another workload";
+    assert!(
+        !dir.join(record_name("open", 1)).try_exists().unwrap(),
+        "the mismatch rows publish their own open records"
+    );
     for open in [Opened::Warm, Opened::Cold, Opened::Refused] {
         publish(dir, "open", 1, &open_record(&base, 1, &record(open)));
         for (mut units, unit) in [(live(), "a live unit"), (Fake::default(), "an ended unit")] {
@@ -930,6 +932,7 @@ fn awaited_ends_on_a_confirmed_ready_record_of_another_digest_than_start_s_snaps
             "{open:?}: no census and no clock"
         );
     }
+    let warm = open_record(&base, 1, &record(Opened::Warm));
     publish(dir, "open", 1, &warm);
     publish(dir, "ready", 1, &ready_record(&base, 1, SNAPSHOT));
     for (mut units, unit) in [(live(), "a live unit"), (Fake::default(), "an ended unit")] {
