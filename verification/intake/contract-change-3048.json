@@ -1,0 +1,12 @@
+{
+  "id": "contract-change-3048",
+  "kind": "contract-change",
+  "pull_request": 3048,
+  "changed": "The rule texts of crates/kestrike/src/net/world_tests/narrate/rules.rs: array MIXED gains one text, \"a lost session's CANCEL was sent under its successor\", which the histories of net/world_tests/histories/restarted_owners.rs judge under the isolation obligation. No other text, no invariant of verification/obligations.json, no model and no item a row of verification/models/links.json cites changes.",
+  "property_action": {
+    "action": "added",
+    "place": "rule",
+    "reference": "a lost session's CANCEL was sent under its successor",
+    "reason": "The text states the invariant of the obligation record a-frame-of-an-ended-session-goes-unsent for a sweep: a CANCEL queued under an ended session and still queued at the poll whose READY activates a restarted owner's new session goes unsent. The history ro1-cancel-across-an-owner-restart closes its owner, has client 0 admit a GET under the session it holds, restarts the owner under that client (Mixed::relaunch_under_client), and in one step has the client open a session, carries the handshake until the restarted owner's READY waits at the client, and has the client cancel the GET and poll: a CANCEL the link carries toward the owner from that poll on breaks the rule. The lost session and its successor carry one epoch number there. Its sibling ro1-cancel-across-a-renumbered-restart gives the lost session another epoch number and passes under the same judgment; the control ro1-cancel-across-an-owner-restart-judged-as-sent hands the judgment a sent CANCEL and ends in the rule's violation; and four falsifiers each leave one premise unformed and end unsuccessful under it: ro1-cancel-ahead-of-the-handshake (the cancel's poll activated a session), ro1-cancel-across-a-renumbered-restart-judged-as-same and ro1-cancel-across-an-owner-restart-judged-as-renumbered (the epoch number), and ro1-cancel-repeated-across-an-owner-restart (the activating poll handed a frame out). The cache's behavior is as it was: the change adds the check that a sweep runs and the world part that forms its frame."
+  }
+}

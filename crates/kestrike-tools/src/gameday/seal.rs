@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::constants::MARKS;
-use super::package::number;
+use super::order::must_be_sealed;
 use super::refusal::{Refusal, need, said};
 use super::schema::{checked_field, checked_member, checked_object, checked_text};
 use crate::json::{Object, Value};
@@ -18,7 +18,7 @@ const RESTORATION: &str = "injection/restoration.json";
 /// `observed` identifies the collected files in `files`; `values` holds each file parsed. A restoration
 /// may stand unsealed when its time less the package's `clock_error_seconds` is at or after the run
 /// window's end, since the restore may run after the seal. `check_seal` refuses an unsealed restoration
-/// dated earlier.
+/// for which [`must_be_sealed`] holds.
 ///
 /// # Errors
 ///
@@ -34,8 +34,8 @@ const RESTORATION: &str = "injection/restoration.json";
 /// # Panics
 ///
 /// `check_seal` panics if `values` lacks `injection/collected.json` or if it reaches a present,
-/// unsealed `injection/restoration.json` that `values` lacks, whose `time` is no finite JSON number, or
-/// whose package lacks its run window's end or `clock_error_seconds`.
+/// unsealed `injection/restoration.json` that `values` lacks, that holds no `time`, or for whose
+/// `time` and package [`must_be_sealed`] panics.
 pub(super) fn check_seal(
     p: &Object,
     values: &BTreeMap<Text, Value>,
@@ -77,8 +77,7 @@ pub(super) fn check_seal(
         let restoration = values.get(&rel).expect("a mark that stands is parsed");
         let at = checked_field(restoration, "time");
         let end = checked_field(checked_member(p, "run"), "end");
-        let error = number(checked_member(p, "clock_error_seconds"));
-        need(&number(at) - &error >= number(end), || {
+        need(!must_be_sealed(p, at), || {
             said!(
                 rel,
                 " stands unsealed and dates ",

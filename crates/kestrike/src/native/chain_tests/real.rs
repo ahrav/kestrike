@@ -413,7 +413,7 @@ fn held(case: Case) -> BTreeSet<usize> {
 fn execute(case: Case, invalid: bool) {
     assert_eq!(
         std::env::var("ASAN_OPTIONS").as_deref(),
-        Ok("detect_leaks=0")
+        Ok("detect_leaks=0:allocator_may_return_null=1")
     );
     // SAFETY: sched_getcpu reads the calling thread's processor.
     let core = u32::try_from(unsafe { libc::sched_getcpu() }).unwrap();

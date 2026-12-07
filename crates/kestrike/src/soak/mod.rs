@@ -33,6 +33,8 @@ mod acceptance;
 mod acceptance_tests;
 mod bound;
 mod monitor;
+mod open;
+mod policy;
 
 use monitor::{Publication, Read};
 #[cfg(test)]
@@ -41,6 +43,8 @@ mod bound_tests;
 mod full_ledger_tests;
 #[cfg(test)]
 mod monitor_tests;
+#[cfg(test)]
+mod reach_tests;
 mod receipt;
 mod store;
 #[cfg(all(test, target_os = "linux"))]
@@ -48,10 +52,14 @@ mod writer_tests;
 
 pub use acceptance::{Judged, device_acceptance, exit_status};
 pub use bound::{BoundConfig, SMOKE_BOUND, allows_no_iommu, names_mappings, soak_bound};
+#[cfg(test)]
+pub(crate) use open::{begin_replay, format, read_step, window_open};
 pub use receipt::open_receipt;
 pub use store::STORE_DIR;
 #[cfg(test)]
-pub(crate) use store::{recorded_tenure_authority, tenure_authority};
+pub(crate) use store::{
+    Draw, Records, Tenancy, draw, recorded_tenure_authority, tenancy, tenure_authority,
+};
 
 use std::io::Write;
 use std::num::NonZeroU8;
@@ -59,13 +67,15 @@ use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
+use crate::host::renewal::Renewal;
 use crate::sim::action::ActionKind as Action;
 use crate::sim::choice::{Candidate, Chooser, Domain, Site};
 use crate::storage::{
     BeginError, Decision, Disk, ExtentLease, FillPublishError, FillReserveError, InvalidateError,
-    LookupError, MaintainError, MaintainReport, MetadataOutcome, Platform, QuiesceProgress,
-    ReadEvent, ReadOp, ReadRefusal, ReadStatus, ReceiveError, Refusal, RefusalReason, Registration,
-    RemovedMember, Storage, SubmitRefusal, Volume, WorkBudget, WritableFill,
+    LookupError, MaintainError, MaintainReport, MetadataOutcome, OpenReason, Platform,
+    QuiesceProgress, ReadEvent, ReadOp, ReadRefusal, ReadStatus, ReceiveError, Refusal,
+    RefusalReason, Registration, RemovedMember, Storage, SubmitRefusal, Volume, WorkBudget,
+    WritableFill,
 };
 
 /// The actions the soak draws among, in code order, the order the chooser's candidates require.
@@ -84,6 +94,35 @@ fn candidate(action: Action) -> Candidate {
     Candidate(bytes)
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static PLANT_NO_READ: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static CLOSE_AT_LOOKUP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static AT_ADVANCE: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const { std::cell::RefCell::new(None) };
+    pub(crate) static ABORTED: std::cell::Cell<Option<Aborted>> = const { std::cell::Cell::new(None) };
+    pub(crate) static AT_ENTRY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static AGE_FILL: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+    pub(crate) static IN_BUDGET: std::cell::RefCell<Vec<bool>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AbortSite {
+    Entry,
+    Poll,
+    FinalTake,
+}
+
+/// The test build records an `Aborted` where the soak aborts a fill: `failed` is whether a failed write terminal was applied, `outstanding` counts the fill's write commands still awaiting a terminal, and `site` is the close's entry, a poll's pause step or the close's final take.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Aborted {
+    pub(crate) key: u8,
+    pub(crate) failed: bool,
+    pub(crate) outstanding: u32,
+    pub(crate) site: AbortSite,
+}
+
 const ACTOR: u16 = 1;
 const fn site(site: u16) -> Site {
     Site {
@@ -98,6 +137,10 @@ const LENGTH: Site = site(3);
 const TRIES: usize = 4;
 /// Steps a window holds at most; each step records up to three decisions.
 pub const STEPS_PER_WINDOW: u32 = 4096;
+
+/// [`SoakFailure::Unrenewed`] requires [`CLOSED_READS`] consecutive due shard-record reads that return
+/// [`open::Step::Closed`].
+pub const CLOSED_READS: u32 = 3;
 
 #[derive(Debug, Clone, Copy)]
 pub struct SoakConfig {
@@ -153,10 +196,17 @@ pub fn content(n: u8, generation: u32, len: usize) -> Vec<u8> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SoakFailure {
     /// A complete read of key `key` returned bytes other than its generation's content.
-    Bytes { key: u8, generation: u32 },
+    Bytes {
+        key: u8,
+        generation: u32,
+    },
     /// A Cancelled terminal; the soak authorizes one through its own
     /// accepted `cancel_read` request on that exact read.
-    Cancelled { run: u64, id: u64, op: ReadOp },
+    Cancelled {
+        run: u64,
+        id: u64,
+        op: ReadOp,
+    },
     /// A live read whose deadline sweep recorded an overdue verdict.
     /// `deadline` is microseconds since the run began.
     Stalled {
@@ -166,30 +216,50 @@ pub enum SoakFailure {
         deadline: u64,
     },
     /// A missing publication whose residency obligation still holds.
-    Missing { key: u8, generation: u32 },
+    Missing {
+        key: u8,
+        generation: u32,
+    },
     /// A read of a published key ended neither complete nor cancelled.
-    Read { key: u8, status: ReadStatus },
+    Read {
+        key: u8,
+        status: ReadStatus,
+    },
     /// The volume refused a read of a published key with `refusal`;
     /// exhausted read operations, exhausted response buffers, a full command
     /// table and a full device queue are the refusals the soak absorbs.
-    Refused { key: u8, refusal: ReadRefusal },
+    Refused {
+        key: u8,
+        refusal: ReadRefusal,
+    },
     /// The storage refused to begin a fill of key `key` with `error`. A
     /// key's attempt in progress and full fill slots are the refusals the
     /// soak retries later; the soak's one thread holds no gate between its
     /// calls, so a contended gate is a poisoned one.
-    Begin { key: u8, error: BeginError },
+    Begin {
+        key: u8,
+        error: BeginError,
+    },
     /// A fill's admission, reservation, receive or publication was refused,
     /// its write failed, or it did not finish within the patience. A full
     /// volume, a full table or pool, the lease limit and a full index are
     /// the refusals the soak retries later.
-    Fill { key: u8 },
+    Fill {
+        key: u8,
+    },
     /// A lookup of a published key failed with `error`. The lease and retain
     /// limits are refusals a later step retries. A Missing lookup is judged
     /// against the publication's residency obligation.
-    Lookup { key: u8, error: LookupError },
+    Lookup {
+        key: u8,
+        error: LookupError,
+    },
     /// An invalidation of a published key failed with `error`; an unpaid
     /// budget is the refusal a later step retries.
-    Invalidate { key: u8, error: InvalidateError },
+    Invalidate {
+        key: u8,
+        error: InvalidateError,
+    },
     /// A coverage advance to the last assigned feed position refused with `error` while the storage was open.
     Coverage {
         error: crate::storage::CoverageError,
@@ -205,7 +275,9 @@ pub enum SoakFailure {
     /// The ledger was full; the run proves nothing past that point.
     Inconclusive,
     /// The volume's bootstrap refused, its format failed, or a metadata write failed for good, with this outcome.
-    Metadata { outcome: MetadataOutcome },
+    Metadata {
+        outcome: MetadataOutcome,
+    },
     /// The volume reached `Readiness::Withheld` while storage admission remained open, ending the soak.
     Withheld,
     /// The serving authority never reached `Serving`, so the volume admitted no fill or read and the run proves
@@ -226,6 +298,31 @@ pub enum SoakFailure {
     Interrupted,
     /// The receipt could not be written.
     Receipt,
+    /// `cause` identifies why the owner withdrew.
+    Withdrawn {
+        cause: crate::failover::serving::Cause,
+    },
+    /// The store returned an error of class `class` during a shard-record read.
+    Records {
+        class: crate::failover::report::StoreClass,
+        error: crate::storage::store::StoreError,
+    },
+    /// [`CLOSED_READS`] consecutive due reads each answered [`open::Step::Closed`]. `store` comes from the final
+    /// [`open::Step::Closed`] response.
+    Unrenewed {
+        reads: u32,
+        store: Option<crate::failover::report::StoreClass>,
+    },
+    Label,
+}
+
+macro_rules! format_mismatch {
+    ($($tail:literal)?) => {
+        concat!(
+            "the volume's root slots record another metadata layout or format. Zeroing the root area, the volume's first 32768 bytes, where every layout of this build puts both root slots, discards its recovery state and every object its payload holds, so zero it only for a volume whose contents may go, while kestrike-bind --release has returned it to its kernel driver, and only under the soak store that last attached the volume: the next run formats it under that store's next session, which is above every session its leftover payload records carry. A volume this store did not last attach is replaced, and its replacement takes a new state directory"
+            $(, $tail)?
+        )
+    };
 }
 
 impl SoakFailure {
@@ -255,17 +352,30 @@ impl SoakFailure {
             | Self::NeverServing
             | Self::Maintenance { .. }
             | Self::Interrupted
-            | Self::Receipt => false,
+            | Self::Receipt
+            | Self::Withdrawn { .. }
+            | Self::Records { .. }
+            | Self::Unrenewed { .. }
+            | Self::Label => false,
         }
     }
 
     /// The operator step a failure needs before another run on the same volume can pass.
-    pub fn remedy(&self) -> Option<&'static str> {
+    pub fn remedy(&self, reach: crate::failover::records::Reach) -> Option<&'static str> {
+        let single = reach != crate::failover::records::Reach::Shared;
         match self {
             Self::Metadata {
                 outcome: MetadataOutcome::FormatMismatch,
-            } => Some(
-                "the volume's root slots record another metadata layout or format. Zeroing the root area, the volume's first 32768 bytes, where every layout of this build puts both root slots, discards its recovery state and every object its payload holds, so zero it only for a volume whose contents may go, while kestrike-bind --release has returned it to its kernel driver, and only under the soak store that last attached the volume: the next run formats it under that store's next session, which is above every session its leftover payload records carry. A volume this store did not last attach is replaced, and its replacement takes a new state directory",
+            } if single => Some(format_mismatch!(
+                ". On a single-reach device whose soak store holds a committed label, the zeroed volume then ends BlankDevice, whose step follows that refusal"
+            )),
+            Self::Metadata {
+                outcome: MetadataOutcome::FormatMismatch,
+            } => Some(format_mismatch!()),
+            Self::Metadata {
+                outcome: MetadataOutcome::BlankDevice,
+            } if single => Some(
+                "the volume's root slots are blank while the soak store in the state directory's soak-store directory holds a committed label of this volume, as a zeroing behind that label leaves it. The label stays with the store: restore the volume the store last attached, or replace the volume, and its replacement takes a new state directory; zeroing the root slots leaves its payload records under sessions a new store would issue again",
             ),
             Self::Metadata {
                 outcome: MetadataOutcome::StaleSession,
@@ -291,6 +401,8 @@ struct Filling<'s, 'a, P: Platform> {
     taken: usize,
     bytes: Vec<u8>,
     begun: Instant,
+    /// When `pause()` finds an open fill, `paused` preserves pause handling after renewal: a write-set failure returns to `pause()` if `terminal_failed` is false.
+    paused: bool,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -362,6 +474,16 @@ pub struct Soak<'s, 'a, P: Platform, D: Disk, W: Write> {
     cancelled: u64,
     stalled: u64,
     missing: u64,
+    formatted: bool,
+    live: bool,
+    enrolled: bool,
+    closed_reads: u32,
+    closed_store: Option<crate::failover::report::StoreClass>,
+    closures: u64,
+    paused_turns: u64,
+    closed_total: u64,
+    was_paused: bool,
+    closing: bool,
     #[cfg(test)]
     clock: Option<u64>,
     #[cfg(test)]
@@ -428,6 +550,16 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             cancelled: 0,
             stalled: 0,
             missing: 0,
+            formatted: false,
+            live: false,
+            enrolled: false,
+            closed_reads: 0,
+            closed_store: None,
+            closures: 0,
+            paused_turns: 0,
+            closed_total: 0,
+            was_paused: false,
+            closing: false,
             #[cfg(test)]
             clock: None,
             #[cfg(test)]
@@ -523,21 +655,35 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
     /// fails as [`SoakFailure::Inconclusive`], since it proves nothing past
     /// that point.
     pub fn step(&mut self) -> Result<(), Inconclusive> {
-        let action = self
-            .chooser
-            .index(ACTION, 0, &WORKLOAD.map(candidate))
-            .map_or(Action::Read, |at| WORKLOAD[at]);
-        let n = self.choose(KEY, u64::from(self.config.keys.get())) as u8;
-        let outcome = match action {
-            Action::Fill => self.fill(n),
-            Action::Read => self.read(n),
-            Action::Acquire => self.acquire(n),
-            Action::Release => self.release(1),
-            Action::Invalidate => self.invalidate(n),
-            _ => self.pressure(n),
+        self.step_with(None)
+    }
+
+    pub(crate) fn step_with(
+        &mut self,
+        mut records: Option<&mut Renewal<'_>>,
+    ) -> Result<(), Inconclusive> {
+        if let Some(records) = records.as_deref_mut() {
+            self.enrolled |= records.enrolled().is_some();
+            if self.renew(records) {
+                let _ = self.volume.close();
+                self.stepped += 1;
+                return Ok(());
+            }
+        }
+        let paused = self.observed_pause();
+        let outcome = if paused {
+            self.paused_turns += 1;
+            self.pause();
+            Ok(())
+        } else {
+            self.act()
         };
-        self.poll();
-        self.stepped += 1;
+        self.poll_with(records);
+        if self.volume.window_basis() == Some(crate::storage::Basis::Record) {
+            self.witnesses.served |=
+                self.volume.authority_state() == crate::failover::serving::State::Serving;
+        }
+        self.stepped += u32::from(!paused);
         if outcome.is_err() {
             self.refused += 1;
             self.fail(SoakFailure::Inconclusive);
@@ -549,6 +695,84 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             self.checkpoint();
         }
         outcome
+    }
+
+    fn act(&mut self) -> Result<(), Inconclusive> {
+        let action = self
+            .chooser
+            .index(ACTION, 0, &WORKLOAD.map(candidate))
+            .map_or(Action::Read, |at| WORKLOAD[at]);
+        let n = self.choose(KEY, u64::from(self.config.keys.get())) as u8;
+        match action {
+            Action::Fill => self.fill(n),
+            Action::Read => self.read(n),
+            Action::Acquire => self.acquire(n),
+            Action::Release => self.release(1),
+            Action::Invalidate => self.invalidate(n),
+            _ => self.pressure(n),
+        }
+    }
+
+    /// A terminal failure records `SoakFailure::Fill`, but outstanding commands keep the fill open while `filling.begun.elapsed() <= self.config.patience`. During close, the soak checks an open fill's write terminals before applying the drain deadline.
+    fn pause(&mut self) {
+        let Some(mut filling) = self.filling.take() else {
+            return;
+        };
+        filling.paused = true;
+        #[cfg(test)]
+        if self.closing {
+            let inside = filling.begun.elapsed() <= self.config.patience;
+            IN_BUDGET.with_borrow_mut(|seen| seen.push(inside));
+        }
+        let outstanding = filling.fill.outstanding_commands(&self.volume) > 0;
+        let waits =
+            outstanding && (self.closing || filling.begun.elapsed() <= self.config.patience);
+        if filling.fill.terminal_failed(&self.volume) || (outstanding && !waits) {
+            self.fail(SoakFailure::Fill { key: filling.key });
+        }
+        if waits {
+            self.filling = Some(filling);
+            return;
+        }
+        #[cfg(test)]
+        self.aborts(
+            &filling,
+            match AT_ENTRY.get() {
+                true => AbortSite::Entry,
+                false => AbortSite::Poll,
+            },
+        );
+        filling.fill.abort();
+        self.aborted_fill = true;
+        self.settled += 1;
+    }
+
+    #[cfg(test)]
+    fn aborts(&self, filling: &Filling<'s, 'a, P>, site: AbortSite) {
+        ABORTED.set(Some(Aborted {
+            key: filling.key,
+            failed: filling.fill.terminal_failed(&self.volume),
+            outstanding: filling.fill.outstanding_commands(&self.volume),
+            site,
+        }));
+    }
+
+    /// A record-basis turn pauses when withdrawal is absent and the record window reads closed. A pause blocks
+    /// workload actions; polling continues.
+    fn paused(&mut self) -> bool {
+        self.volume.window_basis() == Some(crate::storage::Basis::Record)
+            && self.volume.authority_withdrawal().is_none()
+            && !self.volume.record_window_open()
+    }
+
+    /// Each turn and each poll with a live read or an open fill calls `observed_pause()`. If the poll observes an
+    /// open-to-closed transition, `closures` differs from the read's admission count even if renewal reopens the
+    /// window before the next turn.
+    fn observed_pause(&mut self) -> bool {
+        let paused = self.paused();
+        self.closures += u64::from(paused && !self.was_paused);
+        self.was_paused = paused;
+        paused
     }
 
     pub(crate) fn fill(&mut self, n: u8) -> Result<(), Inconclusive> {
@@ -608,6 +832,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             taken: 0,
             bytes: content(n, generation, len),
             begun: Instant::now(),
+            paused: false,
         });
         Ok(())
     }
@@ -617,7 +842,22 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         let Some(mut filling) = self.filling.take() else {
             return;
         };
+        #[cfg(test)]
+        if let Some(mut hook) = AT_ADVANCE.take() {
+            hook();
+        }
+        #[cfg(test)]
+        if let Some(age) = AGE_FILL.take() {
+            filling.begun = Instant::now().checked_sub(age).unwrap_or(filling.begun);
+        }
         let progress = filling.fill.progress(&self.volume);
+        if filling.paused
+            || (progress.failed && !filling.fill.terminal_failed(&self.volume) && self.paused())
+        {
+            self.filling = Some(filling);
+            self.pause();
+            return;
+        }
         if progress.failed || filling.begun.elapsed() > self.config.patience {
             self.fail(SoakFailure::Fill { key: filling.key });
             filling.fill.abort();
@@ -638,6 +878,11 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                         | ReceiveError::Bootstrapping
                         | ReceiveError::Budget(_),
                     ) => {}
+                    Err(ReceiveError::Closed) if !self.storage.is_closed() && self.paused() => {
+                        self.filling = Some(filling);
+                        self.pause();
+                        return;
+                    }
                     Err(_) => {
                         self.fail(SoakFailure::Fill { key: filling.key });
                         filling.fill.abort();
@@ -672,6 +917,9 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                 }
             }
             Err(FillPublishError::IndexFull) => {}
+            Err(FillPublishError::Closed) if !self.storage.is_closed() && self.paused() => {
+                self.aborted_fill = true;
+            }
             Err(_) => self.fail(SoakFailure::Fill { key: n }),
         }
         self.settled += 1;
@@ -726,6 +974,10 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         let Some(lease) = self.lookup(n) else {
             return Ok(());
         };
+        #[cfg(test)]
+        if CLOSE_AT_LOOKUP.take() {
+            self.storage.close();
+        }
         match self.volume.read(lease, u64::MAX) {
             Ok(op) => {
                 let id = self.admit();
@@ -743,6 +995,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                     generation,
                     len,
                     bytes: Vec::with_capacity(len),
+                    closures: self.closures,
                 });
             }
             Err(refused) => match refused.refusal {
@@ -755,6 +1008,8 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                         ..
                     }),
                 ) => {}
+                ReadRefusal::Closed | ReadRefusal::Submit(Refusal::Closed)
+                    if !self.storage.is_closed() && self.paused() => {}
                 refusal => self.fail(SoakFailure::Refused { key: n, refusal }),
             },
         }
@@ -829,7 +1084,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         self.volume.metadata_outcome()
     }
 
-    fn check_metadata(&mut self) {
+    fn check_metadata(&mut self, records: Option<&mut Renewal<'_>>) {
         if self.volume.readiness() == crate::storage::Readiness::Withheld
             && !self.storage.is_closed()
             && !self.volume.is_lost()
@@ -838,13 +1093,16 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             return;
         }
         let outcome = match self.volume.metadata_outcome() {
-            MetadataOutcome::Unformatted => self.volume.format().err(),
+            MetadataOutcome::Unformatted if records.is_none() && self.enrolled => None,
+            MetadataOutcome::Unformatted => {
+                self.format(records);
+                None
+            }
             // The soak subscribes to its storage's own feed from its first position once the RESET path's load completes.
             MetadataOutcome::Open
                 if self.volume.readiness() == crate::storage::Readiness::Loaded =>
             {
-                let feed = self.volume.storage().feed_contract();
-                let _ = self.volume.begin_replay(feed, 0);
+                self.replay(records);
                 None
             }
             MetadataOutcome::Bootstrapping | MetadataOutcome::Open => None,
@@ -855,7 +1113,77 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         }
     }
 
+    fn format(&mut self, records: Option<&mut Renewal<'_>>) {
+        match open::format(&mut self.volume, records) {
+            Ok(()) => {
+                self.formatted |= self.volume.metadata_outcome() != MetadataOutcome::Unformatted
+            }
+            Err(failure) => self.fail(failure),
+        }
+    }
+
+    fn replay(&mut self, records: Option<&mut Renewal<'_>>) {
+        if records.is_none() && self.enrolled {
+            return;
+        }
+        if let Err(failure) = open::begin_replay(&mut self.volume, records) {
+            self.fail(failure);
+        }
+    }
+
+    fn renew(&mut self, records: &mut Renewal<'_>) -> bool {
+        #[cfg(test)]
+        if PLANT_NO_READ.get() {
+            return false;
+        }
+        let step = open::read_step(&mut self.volume, records);
+        if let (Ok(_), Some(cause)) = (&step, self.volume.authority_withdrawal()) {
+            self.fail(SoakFailure::Withdrawn { cause });
+            return true;
+        }
+        match step {
+            Ok(open::Step::Idle) => false,
+            Ok(open::Step::Renewed) => {
+                self.closed_reads = 0;
+                self.closed_store = None;
+                false
+            }
+            Ok(open::Step::Closed { store }) => {
+                self.closed_reads = self.closed_reads.saturating_add(1);
+                self.closed_total = self.closed_total.saturating_add(1);
+                self.closed_store = store;
+                let ended = self.closed_reads >= CLOSED_READS;
+                if ended {
+                    self.fail(SoakFailure::Unrenewed {
+                        reads: self.closed_reads,
+                        store,
+                    });
+                }
+                ended
+            }
+            Err(failure) => {
+                self.fail(failure);
+                true
+            }
+        }
+    }
+
+    fn reason(&self) -> OpenReason {
+        match self.failure {
+            _ if self.live && self.formatted => OpenReason::OpenedFresh,
+            _ if self.live => OpenReason::OpenedCold,
+            Some(SoakFailure::Records { error, .. }) => OpenReason::SingleReach(
+                crate::failover::single_reach::SingleReachCheck::Records(error),
+            ),
+            _ => OpenReason::Metadata(self.volume.metadata_outcome()),
+        }
+    }
+
     pub fn poll(&mut self) {
+        self.poll_with(None);
+    }
+
+    fn poll_with(&mut self, records: Option<&mut Renewal<'_>>) {
         #[cfg(test)]
         if let Some(device) = &self.device {
             device.tick(64);
@@ -904,7 +1232,16 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             }
         }
         self.events = events;
-        self.check_metadata();
+        let closed = (!self.reads.is_empty() || self.filling.is_some()) && self.observed_pause();
+        if self
+            .filling
+            .as_ref()
+            .is_some_and(|filling| closed || filling.paused)
+        {
+            self.pause();
+        }
+        self.check_metadata(records);
+        self.live |= self.volume.readiness() == crate::storage::Readiness::Live;
         // Terminals retire obligations before the same boundary sweeps deadlines.
         self.overdue(now);
     }
@@ -982,6 +1319,9 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             }
             ReadStatus::Complete => self.fail(SoakFailure::Bytes { key, generation }),
             ReadStatus::Cancelled => {}
+            ReadStatus::Quiesced
+                if self.volume.authority_withdrawal().is_none()
+                    && (self.paused() || read.closures != self.closures) => {}
             status => self.fail(SoakFailure::Read { key, status }),
         }
         self.settled += 1;
@@ -1035,23 +1375,48 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
     /// cancellation of every live read and drains them, then closes the
     /// volume until it quiesces within a fresh `patience` window, and writes
     /// the final lifecycle line, which names the remaining logical records
-    /// and physical commands.
+    /// and physical commands. A fill that `pause()` marked stays open until
+    /// its write terminals arrive or `patience` passes; a failed or
+    /// unfinished write triggers [`SoakFailure::Fill`]. On the record basis
+    /// an unmarked fill whose device write failed triggers
+    /// [`SoakFailure::Fill`] before its abort.
     pub fn close(mut self) -> Ended<'s, 'a, P, D, W> {
-        if self.stepped > 0 {
+        if self.witnesses.served && self.failure.is_none() && self.paused() {
+            self.fail(SoakFailure::Unrenewed {
+                reads: self.closed_reads,
+                store: self.closed_store,
+            });
+        }
+        if self.stepped > 0 || self.settled > 0 {
             self.checkpoint();
         }
         let _ = self.release(self.leases.len());
-        if let Some(filling) = self.filling.take() {
-            filling.fill.abort();
-            self.aborted_fill = true;
-        }
+        self.closing = true;
+        #[cfg(test)]
+        AT_ENTRY.set(true);
+        self.pause();
+        #[cfg(test)]
+        AT_ENTRY.set(false);
         self.poll();
         for at in 0..self.reads.len() {
             self.cancel(at);
         }
         let begun = Instant::now();
-        while !self.reads.is_empty() && begun.elapsed() < self.config.patience {
+        while (!self.reads.is_empty() || self.filling.is_some())
+            && begun.elapsed() < self.config.patience
+        {
             self.poll();
+        }
+        if let Some(filling) = self.filling.take() {
+            if filling.fill.terminal_failed(&self.volume)
+                || filling.fill.outstanding_commands(&self.volume) > 0
+            {
+                self.fail(SoakFailure::Fill { key: filling.key });
+            }
+            #[cfg(test)]
+            self.aborts(&filling, AbortSite::FinalTake);
+            filling.fill.abort();
+            self.aborted_fill = true;
         }
         let begun = Instant::now();
         let quiesced = loop {
@@ -1075,8 +1440,16 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         let lifecycle = if drained { "drained" } else { "retained" };
         let table = self.volume.table_report();
         let clock = self.volume.report().clock;
+        let record = match self.volume.window_basis() {
+            Some(crate::storage::Basis::Record) => format!(
+                ", \"paused_turns\": {}, \"closed_reads\": {}, \"closures\": {}",
+                self.paused_turns, self.closed_total, self.closures
+            ),
+            _ => String::new(),
+        };
         let line = format!(
-            "{{\"envelope\": {{\"version\": 1, \"section\": \"soak\"}}, \"soak\": {{\"lifecycle\": \"{lifecycle}\", \"session\": {}, \"tenure_session\": {}, \"windows\": {}, \"refused\": {}, \"aborted_fill\": {}, \"unsettled\": {}, \"reads\": {}, \"commands_pending\": {}, \"commands_abandoned\": {}, \"clock_trust\": \"{:?}\", \"absent_expiry\": {}, \"failure\": \"{:?}\", \"witnesses\": \"{:?}\", \"cancelled\": {}, \"stalled\": {}, \"missing\": {}}}}}",
+            "{{\"envelope\": {{\"version\": 1, \"section\": \"soak\"}}, \"soak\": {{\"lifecycle\": \"{lifecycle}\", \"reason_code\": \"{}\", \"session\": {}, \"tenure_session\": {}, \"windows\": {}, \"refused\": {}, \"aborted_fill\": {}, \"unsettled\": {}, \"reads\": {}, \"commands_pending\": {}, \"commands_abandoned\": {}, \"clock_trust\": \"{:?}\", \"absent_expiry\": {}, \"failure\": \"{:?}\", \"witnesses\": \"{:?}\", \"cancelled\": {}, \"stalled\": {}, \"missing\": {}{record}}}}}",
+            self.reason(),
             self.volume.session(),
             self.volume.tenure_session(),
             self.window,

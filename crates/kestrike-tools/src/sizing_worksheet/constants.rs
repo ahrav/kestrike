@@ -383,6 +383,11 @@ pub fn declared(
 /// refuses with `Rust source <file>: the entry is a symbolic link, and the scan of a crate reads
 /// regular files alone` and the link's target stays unopened. Every other failure of that open
 /// gives the refusal the read of that file gives, or a fault if that read then succeeds.
+/// `crate_constants` refuses an entry that [`walked`] returns as [`Entry::Linked`] with `Rust
+/// source <file>: the entry is a symbolic link to a directory, and the scan of a crate descends
+/// directories alone`, at the link's turn in the order of the names. [`walked`] calls `status`
+/// for each symlink kind result it holds, ahead of and behind the end of a directory's descent.
+/// An entry listed behind a kind query that failed with `EACCES` or `EPERM` has no kind result.
 fn crate_constants(
     sources: &mut Sources,
     constants: &mut Constants,
@@ -397,17 +402,27 @@ fn crate_constants(
     }
     let named = Text::from("Rust source");
     let mut holders = Holders::new();
-    for (names, file) in walked(&directory, listed, fs::DirEntry::file_type, fs::metadata)? {
+    for (names, file, entry) in walked(&directory, listed, fs::DirEntry::file_type, fs::metadata)? {
         let mut held = shown.clone();
         for name in &names {
             held.push_str("/");
             held.push_text(name);
         }
         let limit = Some(sources.blob_limit());
-        let opened = fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
-            .open(&file);
+        let opened = match entry {
+            Entry::Source => fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+                .open(&file),
+            Entry::Linked => {
+                return Err(Refusal::refused(text!(
+                    "Rust source ",
+                    &held,
+                    ": the entry is a symbolic link to a directory, and the scan of a crate \
+                     descends directories alone"
+                )));
+            }
+        };
         let data = match opened {
             Ok(opened) => read_open(opened, &file, Form::Path, &named, limit)?,
             Err(error) if error.raw_os_error() == Some(libc::ELOOP) => {
@@ -503,8 +518,17 @@ fn listed(folder: &Path) -> io::Result<Vec<fs::DirEntry>> {
     fs::read_dir(folder)?.collect()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Entry {
+    /// A name that ends in `.rs` and whose status, links followed, is a regular file.
+    Source,
+    /// An entry whose own kind is a symbolic link and whose status, links followed, is a directory.
+    Linked,
+}
+
 /// `walked` returns each regular file, links followed, whose name ends in `.rs` in `directory`
-/// and in the directories below it, with its names below `directory`, sorted by those names.
+/// and in the directories below it, and each entry there that is a symbolic link to a directory,
+/// each with its names below `directory` and its [`Entry`], sorted together by those names.
 /// `list` returns the entries of a directory, `kind` reports a symlink as a symlink, and `status`
 /// returns a path's status, links followed. The walk takes one pending directory at a time and
 /// makes two passes over its entries, each in the order `list` returned them. The first pass
@@ -513,10 +537,13 @@ fn listed(folder: &Path) -> io::Result<Vec<fs::DirEntry>> {
 /// first pass drops each `DirEntry` as it consumes it, which closes the directory stream the
 /// entries hold, so each call to `status` and each regular-file test runs with the listed
 /// directory closed. The second pass adds each entry whose kind is a directory to the pending
-/// directories, asks `status` for an entry whose kind is a symlink and stays out of that entry,
+/// directories, asks `status` for an entry whose kind is a symlink, returns that entry as
+/// [`Entry::Linked`] where the status is a directory and stays out of it,
 /// and tests each `.rs` name for a regular file. An error of `kind`, or of `status` for a symlink,
-/// that is `EACCES` or `EPERM` ends the descent of that directory: after it, the second pass
-/// skips the remaining kind results, errors included, and continues testing `.rs` names. If
+/// that is `EACCES` or `EPERM` ends the descent of that directory. After it, the second pass
+/// skips each remaining kind result that is a directory or an error. For a remaining kind result
+/// that is a symlink it calls `status` and returns the entry as [`Entry::Linked`] if that call
+/// succeeds with a directory. It continues testing `.rs` names. If
 /// listing a directory fails with `EACCES` or `EPERM`, the walk skips that directory. The walk takes
 /// next the directory it found last, depth first, and returns the first fault it meets in that order.
 ///
@@ -531,7 +558,7 @@ fn walked(
     list: impl Fn(&Path) -> io::Result<Vec<fs::DirEntry>>,
     kind: impl Fn(&fs::DirEntry) -> io::Result<fs::FileType>,
     status: impl Fn(PathBuf) -> io::Result<fs::Metadata>,
-) -> Result<Vec<(Vec<Text>, PathBuf)>, Refusal> {
+) -> Result<Vec<(Vec<Text>, PathBuf, Entry)>, Refusal> {
     let fault = |error: io::Error, path: &Path| {
         Refusal::fault(text!(
             Text::from_os(path.as_os_str()).repr(),
@@ -564,23 +591,29 @@ fn walked(
             inner.push(Text::from_os(&name));
             if descending && let Some(kind) = kind {
                 let entering = kind.and_then(|kind| {
-                    if kind.is_symlink() {
-                        status(path.clone())?;
+                    if kind.is_dir() {
+                        pending.push((path.clone(), inner.clone()));
+                    } else if kind.is_symlink() && status(path.clone())?.is_dir() {
+                        found.push((inner.clone(), path.clone(), Entry::Linked));
                     }
-                    Ok(kind.is_dir())
+                    Ok(())
                 });
                 match entering {
-                    Ok(true) => pending.push((path.clone(), inner.clone())),
-                    Ok(false) => {}
+                    Ok(()) => {}
                     Err(error) if crate::ownership::ignored(&error) => {}
                     Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
                         descending = false;
                     }
                     Err(error) => return Err(fault(error, &path)),
                 }
+            } else if let Some(Ok(kind)) = kind
+                && kind.is_symlink()
+                && status(path.clone()).is_ok_and(|status| status.is_dir())
+            {
+                found.push((inner.clone(), path.clone(), Entry::Linked));
             }
             if name.as_encoded_bytes().ends_with(b".rs") && regular(&path)? {
-                found.push((inner, path));
+                found.push((inner, path, Entry::Source));
             }
         }
     }
@@ -917,7 +950,9 @@ fn value(
 /// refusal of a read of a crate's file passes through unchanged. While `constant` builds a
 /// crate's table, it refuses a file the walk returned whose own name is a symbolic link with
 /// `Rust source <file>: the entry is a symbolic link, and the scan of a crate reads regular files
-/// alone`; later lookups with the same `Constants` reuse the table.
+/// alone`, and an entry that is a symbolic link to a directory with `Rust source <file>: the entry
+/// is a symbolic link to a directory, and the scan of a crate descends directories alone`; later
+/// lookups for the same crate reuse its table after `Constants` caches a successful scan.
 /// `constant` refuses a file of the
 /// crate whose bytes are not UTF-8 with `Rust source <file>: the bytes are not UTF-8 from byte
 /// <offset>`, and likewise a file whose constants it collects. A refusal that [`resolve`] meets

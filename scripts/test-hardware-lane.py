@@ -74,10 +74,16 @@ NO_SIGNAL = "the case's parent is no role supervisor of the sweep this test star
 # with `sys.executable` naming STAND-IN, so each process the script starts as `sys.executable` starts through it.
 THROUGH = ("import runpy, sys; sys.executable = sys.argv[1]; del sys.argv[:2]; "
            "runpy.run_path(sys.argv[0], run_name='__main__')")
+# The seconds a case's deadline gives a fake that ends by itself, where the test judges how it ended, and the
+# seconds a test waits for an event it then judges. The figure bounds a hang. A lane run whose case has the figure
+# as its deadline gets it on top of the 120 s of `Lane.lane`, so the lane reports a hung case at any load that
+# leaves its other work inside the 120 s. No case passes or fails by how long the fake or the event took within
+# the figure.
+HANG = 100
 
 EXECUTABLE = textwrap.dedent('''\
     #!/usr/bin/env python3
-    import json, os, signal, subprocess, sys, time
+    import ctypes, json, os, signal, subprocess, sys, time
     from pathlib import Path
     state = Path(os.environ["FAKE_STATE"])
     plan = json.loads((state / "plan.json").read_text())
@@ -136,10 +142,23 @@ EXECUTABLE = textwrap.dedent('''\
             signal.signal(signal.SIGTERM, signal.SIG_IGN)
         child = subprocess.Popen([sys.executable, "-c",
             "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(600)"])
-        (state / f"{test}.grandchild").write_text(str(child.pid))
+        # The helper is recorded once the kernel reports that it ignores SIGTERM, and the record appears whole, so
+        # whoever reads the record finds a helper that a SIGTERM to the group leaves alive.
+        ignored = lambda: int(Path(f"/proc/{child.pid}/status").read_text().split("SigIgn:")[1].split()[0], 16)
+        while not ignored() >> signal.SIGTERM - 1 & 1:
+            time.sleep(0.01)
+        record = state / f"{test}.recording"
+        record.write_text(str(child.pid))
+        record.replace(state / f"{test}.grandchild")
         if outcome in ("hang", "stubborn"):
             time.sleep(600)
     if outcome == "abort":
+        # An undumpable process dies of the signal with no core dump, so its end waits on no dump helper of the host.
+        # The file holds what the kernel reads as the flag (PR_GET_DUMPABLE) ahead of the signal.
+        libc = ctypes.CDLL(None, use_errno=True)
+        if libc.prctl(4, 0, 0, 0, 0) != 0:
+            raise OSError(ctypes.get_errno(), "prctl(PR_SET_DUMPABLE, 0) failed")
+        (state / f"{test}.dumpable").write_text(str(libc.prctl(3, 0, 0, 0, 0)))
         os.kill(os.getpid(), signal.SIGSEGV)
     if outcome == "close":
         signal.signal(signal.SIGTERM, lambda *_: (print("close requested by SIGTERM\\n" + passed), sys.exit(0)))
@@ -161,6 +180,8 @@ EXECUTABLE = textwrap.dedent('''\
         for _ in range(case.get("requests", 1)):
             with open(os.environ["KESTRIKE_CONTROLLER_REQUESTS"], "w") as requests:
                 requests.write(case.get("request", "contain " + os.environ["KESTRIKE_MAPPINGS"]) + case.get("terminator", "\\n"))
+        # The file stands once every request is in the channel.
+        (state / f"{test}.requested").touch()
         with open(os.environ["KESTRIKE_CONTROLLER_ACKS"]) as acks:
             acks.readline()
         if "trailing" in case:
@@ -242,6 +263,16 @@ def alive(pid):
     except OSError:
         return False
     return status != "Z"
+
+
+def ended(pid):
+    """Whether the process ended within `HANG` seconds of the call. A process that took SIGKILL ends once the kernel
+    runs it again, at a span behind the signal that the host's load sets, so one reading right behind the signal can
+    find it alive. The seconds bound the wait for a process that never ends."""
+    limit = time.monotonic() + HANG
+    while alive(pid) and time.monotonic() < limit:
+        time.sleep(0.05)
+    return not alive(pid)
 
 
 def open_files(pid):
@@ -646,9 +677,9 @@ class Lane(unittest.TestCase):
         return subprocess.Popen(argv, cwd=self.checkout, env=self.env, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, text=True)
 
-    def lane(self, *args):
+    def lane(self, *args, timeout=120):
         process = self.start(*args)
-        out, err = process.communicate(timeout=120)
+        out, err = process.communicate(timeout=timeout)
         return process.returncode, out, err
 
     def record_supervisors(self, parent=None):
@@ -1419,7 +1450,7 @@ class Lane(unittest.TestCase):
                 self.assertIn("cut off", section["first_failure"])
                 grandchild = int((self.state / f"{OUTCOME}.grandchild").read_text())
                 if acknowledged:
-                    self.assertFalse(alive(grandchild), "an acknowledged containment lets the lane stop the group")
+                    self.assertTrue(ended(grandchild), "an acknowledged containment lets the lane stop the group")
                     self.assertNotIn("custody", case)
                 else:
                     self.assertEqual(state(grandchild), "T", "an unproven containment leaves the group stopped")
@@ -1428,6 +1459,10 @@ class Lane(unittest.TestCase):
                 self.kill_held()
 
     def test_a_containment_channel_credits_only_one_exchange_the_controller_proves(self):
+        """A fake the controller's answer acknowledges ends by itself, so its deadline bounds a hang alone. A fake
+        the answer leaves unacknowledged waits on the channel until the lane stops it at its deadline, 2 s, and
+        reads "cut off"; it must have written its request by then, and leaves its `requested` file behind the
+        request: the case needs a host that brings the fake there inside those 2 s."""
         mappings = self.env["KESTRIKE_MAPPINGS"]
         proven = "; ".join(f'echo "{word} {mappings}"' for word in
                            ("fenced", "device contained", "host contained", "contained"))
@@ -1440,9 +1475,14 @@ class Lane(unittest.TestCase):
             "census after the request": (proven, {"census": "late"}, 1, "with a census", True),
             "unterminated at exit": (proven, {"trailing": "contain"}, 1, "2 containment exchanges", True),
         }
-        self.manifest["profiles"]["spdk-containment"]["roles"]["owner"]["cases"][0].update(deadline=2, grace=1)
+        declared = self.manifest["profiles"]["spdk-containment"]["roles"]["owner"]["cases"][0]
+        declared.update(grace=1)
+        requested = self.state / f"{CONTAINMENT}.requested"
         for name, (body, fake, code, reason, acknowledged) in controllers.items():
             with self.subTest(name):
+                stopped = reason == "cut off"
+                declared.update(deadline=2 if stopped else HANG)
+                requested.unlink(missing_ok=True)
                 mappings = self.env["KESTRIKE_MAPPINGS"] = str(self.state / ("mappings" + fake.pop("mappings", "")))
                 self.mappings_file(Path(mappings))
                 controller = self.state / f"controller-{len(name)}"
@@ -1458,7 +1498,11 @@ class Lane(unittest.TestCase):
                 role_file = self.state / "owner.env"
                 role_file.write_text(f"KESTRIKE_MAPPINGS={mappings}\n")
                 got, out, err = self.lane("run", "--profile", "spdk-containment", "--role", "owner",
-                                          "--controller", str(controller), "--environment", str(role_file))
+                                          "--controller", str(controller), "--environment", str(role_file),
+                                          timeout=120 + HANG)
+                if stopped:
+                    self.assertTrue(requested.exists(),
+                                    "the fake had not written its request when the lane stopped it at its 2 s deadline")
                 self.assertEqual(got, code, out + err)
                 section, receipt_path = self.receipt(err)
                 run_dir = Path(receipt_path).parent
@@ -1575,6 +1619,7 @@ class Lane(unittest.TestCase):
                 (self.state / "controller.log").unlink(missing_ok=True)
 
     def test_the_relay_ends_at_a_second_exchange(self):
+        """The fake is acknowledged at its first request and ends by itself, so its deadline bounds a hang alone."""
         mappings = self.env["KESTRIKE_MAPPINGS"]
         controller = self.state / "controller"
         controller.write_text(textwrap.dedent(f"""\
@@ -1584,10 +1629,10 @@ class Lane(unittest.TestCase):
             {"; ".join(f'echo "{word} {mappings}"' for word in CONTAINED)}
             """))
         controller.chmod(0o755)
-        self.manifest["profiles"]["spdk-containment"]["roles"]["owner"]["cases"][0].update(deadline=2, grace=1)
+        self.manifest["profiles"]["spdk-containment"]["roles"]["owner"]["cases"][0].update(deadline=HANG, grace=1)
         self.plan({CONTAINMENT: {"outcome": "channel", "requests": 50}})
         code, out, err = self.lane("run", "--profile", "spdk-containment", "--role", "owner",
-                                   "--controller", str(controller))
+                                   "--controller", str(controller), timeout=120 + HANG)
         self.assertEqual(code, 1, out + err)
         section, _ = self.receipt(err)
         exchanges = section["cases"][0]["channel"]
@@ -1608,9 +1653,12 @@ class Lane(unittest.TestCase):
         self.assertFalse((self.state / "runs.txt").exists(), "the case never started")
 
     def test_a_case_that_died_by_a_signal_ends_the_role_without_a_containment_request(self):
-        """A reaped leader holds no memory, so there is nothing to contain; the role's evidence is complete at its defect."""
+        """A reaped leader holds no memory, so there is nothing to contain; the role's evidence is complete at its
+        defect. The role ends at the leader's signal however long the host took to reap the leader, so the case's
+        deadline bounds only a leader that never ends."""
+        self.manifest["profiles"]["spdk-volume-stop"]["roles"]["owner"]["cases"][0].update(deadline=HANG)
         self.plan({CONTRACT: {"outcome": "abort"}})
-        code, out, err = self.lane("run", "--profile", "spdk-volume-stop", "--role", "owner")
+        code, out, err = self.lane("run", "--profile", "spdk-volume-stop", "--role", "owner", timeout=120 + HANG)
         self.assertEqual(code, 1, out + err)
         section, _ = self.receipt(err)
         self.assertIn("exited -11", section["first_failure"])
@@ -1619,10 +1667,33 @@ class Lane(unittest.TestCase):
         for key in ("containment", "custody", "stop"):
             self.assertNotIn(key, section["cases"][0])
 
+    def test_a_fake_case_that_dies_by_a_signal_dumps_no_core(self):
+        """On a host that pipes core dumps to a helper, the kernel reaps a dumping case only once the helper has
+        ended, and a case's deadline counts that span. The fake that dies by SIGSEGV is undumpable, so the kernel
+        reports a kill and no dump. A host that dumps no core for this process's limits reports the same of a
+        dumpable fake, so the fake also records the flag as the kernel reads it ahead of the signal, and that
+        reading holds on every host."""
+        self.plan({CONTRACT: {"outcome": "abort"}})
+        fake = subprocess.Popen([str(self.state / "kestrike-fake"), "--exact", CONTRACT], env=self.env)
+        self.addCleanup(lambda: (fake.kill(), fake.wait()))
+        limit, ended = time.monotonic() + HANG, None
+        while ended is None:
+            self.assertLess(time.monotonic(), limit, "the fake never ended")
+            time.sleep(0.05)
+            ended = os.waitid(os.P_PID, fake.pid, os.WEXITED | os.WNOWAIT | os.WNOHANG)
+        self.assertEqual((ended.si_code, ended.si_status), (os.CLD_KILLED, signal.SIGSEGV),
+                         f"a dump reads {os.CLD_DUMPED}, a kill {os.CLD_KILLED}")
+        self.assertEqual((self.state / f"{CONTRACT}.dumpable").read_text(), "0", "PR_GET_DUMPABLE ahead of the signal")
+
     def test_a_held_group_ends_the_role_before_its_next_case(self):
+        """The role's first case is stopped at its deadline and held, so the role runs no further case. The deadline
+        is 1 s, and the fake must have recorded its run by then: the case needs a host that starts the fake inside
+        that second."""
         self.manifest["profiles"]["spdk-volume-stop"]["roles"]["owner"]["cases"][0].update(deadline=1, grace=1)
         self.plan({CONTRACT: {"outcome": "stubborn"}})
         code, out, err = self.lane("run", "--profile", "spdk-volume-stop", "--role", "owner")
+        self.assertTrue((self.state / "runs.txt").exists(),
+                        "the fake had not recorded its run when the lane stopped it at its 1 s deadline")
         self.assertEqual(code, 4, out + err)
         section, _ = self.receipt(err)
         self.assertEqual([case["id"] for case in section["cases"]], [CONTRACT])
@@ -1666,8 +1737,10 @@ class Lane(unittest.TestCase):
                 break
             time.sleep(0.05)
         self.plan({})
+        # Both cases of this sweep pass and end by themselves, so the first one's deadline bounds a hang alone.
+        self.manifest["profiles"]["spdk-volume-stop"]["roles"]["owner"]["cases"][0].update(deadline=HANG)
         self.env["KESTRIKE_EPISODE"] = "held-2"
-        code, out, _ = self.lane("sweep")
+        code, out, _ = self.lane("sweep", timeout=120 + HANG)
         self.assertEqual(code, 0, out)
         self.assertEqual(sorted((self.state / "custody").glob("*.json")), [], "a marker whose group is gone is removed")
         # A custody directory this account cannot write refuses the sweep before any role; root writes anywhere.
@@ -1722,7 +1795,7 @@ class Lane(unittest.TestCase):
         case = self.receipt(err)[0]["cases"][0]
         self.assertIn("no answer within 1.0 s", case["containment"]["answer"])
         helper = int((self.state / "helper.pid").read_text())
-        self.assertFalse(alive(helper), "the controller's helper ended with the controller's window")
+        self.assertTrue(ended(helper), "the controller's helper ended with the controller's window")
         self.kill_held()
 
     def test_a_case_without_a_close_handler_is_stopped_before_containment_and_never_sent_sigterm(self):
@@ -1759,12 +1832,18 @@ class Lane(unittest.TestCase):
                     self.kill_held()
 
     def test_a_descendant_outliving_its_passing_case_is_stopped_and_contained_before_it_is_killed(self):
-        """A helper the case forked inherits its device descriptors, so it holds custody as the case did."""
+        """A helper the case forked inherits its device descriptors, so it holds custody as the case did.
+
+        A case that passes and exits ends by itself, so its deadline bounds a hang alone. A case that closes on the
+        lane's SIGTERM is closed at its deadline, 1 s, and its fake must have recorded its helper and installed its
+        close handler by then: the fake leaves its `ready` file behind both, and the case needs a host that brings
+        the fake there inside that second."""
         self.manifest["profiles"]["spdk-volume"]["roles"]["owner"].update(ready="owner serving until", closing="close requested by SIGTERM")
-        self.manifest["profiles"]["spdk-volume"]["roles"]["owner"]["cases"][0].update(deadline=1, grace=2)
-        exits = {"passed and exited": ({"outcome": "leave"}, False),
-                 "closed on SIGTERM within grace": ({"outcome": "close", "leave": True}, True)}
-        for exit_name, (plan, closes) in exits.items():
+        declared = self.manifest["profiles"]["spdk-volume"]["roles"]["owner"]["cases"][0]
+        declared.update(grace=2)
+        exits = {"passed and exited": ({"outcome": "leave"}, False, HANG),
+                 "closed on SIGTERM within grace": ({"outcome": "close", "leave": True}, True, 1)}
+        for exit_name, (plan, closes, deadline) in exits.items():
             for name, body, acknowledged in (("no controller", None, False),
                                              ("acknowledged", f'echo "contained {OUTCOME}"', True)):
                 with self.subTest(f"{exit_name}, {name}"):
@@ -1774,9 +1853,15 @@ class Lane(unittest.TestCase):
                         controller.write_text(f"#!/bin/sh\n{body}\n")
                         controller.chmod(0o755)
                         arguments = ["--controller", str(controller)]
-                    self.manifest["profiles"]["spdk-volume"]["roles"]["owner"]["cases"][0]["closes_on_sigterm"] = closes
+                    declared.update(deadline=deadline, closes_on_sigterm=closes)
+                    handler = self.state / f"{OUTCOME}.ready"
+                    handler.unlink(missing_ok=True)
                     self.plan({OUTCOME: plan})
-                    code, out, err = self.lane("run", "--profile", "spdk-volume", "--role", "owner", *arguments)
+                    code, out, err = self.lane("run", "--profile", "spdk-volume", "--role", "owner", *arguments,
+                                               timeout=120 + HANG)
+                    if closes:
+                        self.assertTrue(handler.exists(), "the fake had not installed its close handler when the "
+                                                          "lane closed it at its 1 s deadline")
                     self.assertEqual(code, 1 if acknowledged else 4, out + err)
                     section, _ = self.receipt(err)
                     case = section["cases"][0]
@@ -1790,7 +1875,7 @@ class Lane(unittest.TestCase):
                     self.assertEqual(case["containment"]["acknowledged"], acknowledged)
                     descendant = int((self.state / f"{OUTCOME}.grandchild").read_text())
                     if acknowledged:
-                        self.assertFalse(alive(descendant), "an acknowledged containment lets the lane kill the group")
+                        self.assertTrue(ended(descendant), "an acknowledged containment lets the lane kill the group")
                         self.assertNotIn("custody", case)
                     else:
                         self.assertEqual(state(descendant), "T", "an uncontained descendant stays stopped with its memory")
@@ -2255,18 +2340,30 @@ class Lane(unittest.TestCase):
         self.kill_held()
 
     def test_a_sigterm_to_the_lane_requests_the_close_and_keeps_the_cut_off_output_uncredited(self):
+        """The signal goes to the lane once two records stand. One is the fake's own: its `ready` file, which it
+        leaves behind its close handler, or the record of its helper, which it leaves once the helper ignores
+        SIGTERM. The other is the lane's readiness event in the observer log, which the lane appends once it has
+        read the fake's readiness line. The fake's record alone leaves a window: the lane reads the output at the top
+        of each poll and looks at the signal behind it, so a poll that read the output ahead of the line and then
+        finds the signal closes the case with no close requested. No fixed sleep orders the signal behind the two
+        records: the wait looks for them every 0.05 s and fails once `HANG` seconds pass without both."""
         self.manifest["profiles"]["spdk-volume"]["roles"]["owner"].update(ready="owner serving until", closing="close requested by SIGTERM")
         self.manifest["profiles"]["spdk-volume"]["roles"]["owner"]["cases"][0]["closes_on_sigterm"] = True
-        for outcome, grace in (("close", "exited within grace"), ("hang", "exited within grace")):
+        for outcome, grace, record in (("close", "exited within grace", "ready"),
+                                       ("hang", "exited within grace", "grandchild")):
             with self.subTest(outcome):
                 self.plan({OUTCOME: {"outcome": outcome}})
-                (self.state / "runs.txt").unlink(missing_ok=True)
-                process = self.start("run", "--profile", "spdk-volume", "--role", "owner")
-                for _ in range(400):
-                    if (self.state / "runs.txt").exists():
-                        break
+                reached = self.state / f"{OUTCOME}.{record}"
+                reached.unlink(missing_ok=True)
+                observer = self.state / "observer"
+                log = observer / f"signal-{outcome}.jsonl"
+                process = self.start("run", "--profile", "spdk-volume", "--role", "owner",
+                                     "--episode", f"signal-{outcome}", "--observer", str(observer))
+                limit = time.monotonic() + HANG
+                while not (reached.exists() and log.exists() and '"kind": "ready"' in log.read_text()):
+                    self.assertIsNone(process.poll(), "the lane ended ahead of the two records")
+                    self.assertLess(time.monotonic(), limit, "the fake's record or the lane's readiness event never stood")
                     time.sleep(0.05)
-                time.sleep(0.3)
                 process.send_signal(signal.SIGTERM)
                 out, err = process.communicate(timeout=60)
                 self.assertEqual(process.returncode, 4 if outcome == "hang" else 5, out + err)
@@ -2283,7 +2380,13 @@ class Lane(unittest.TestCase):
                     self.kill_held()
 
     def test_a_signal_during_the_start_record_starts_no_case(self):
-        """A SIGTERM that arrives while the start event waits for the observer lock leaves the case unstarted."""
+        """A SIGTERM that arrives while the start event waits for the observer lock leaves the case unstarted.
+
+        This test holds the lock, and a role with no predecessor opens the log for no record ahead of its first
+        case's start, so a lane that holds the log open waits in that record. The test sends the signal once it
+        sees the log open and releases the lock once the signal is sent. The lane gives the lock
+        `OBSERVER_SECONDS`: the case needs a host on which this test sees the open log and sends the signal inside
+        them."""
         import fcntl
         observer = self.state / "observer"
         log_path = observer / "held-start.jsonl"
@@ -2294,15 +2397,16 @@ class Lane(unittest.TestCase):
         fcntl.flock(log, fcntl.LOCK_EX)
         process = self.start("run", "--profile", "spdk-volume-stop", "--role", "owner", "--episode", "held-start",
                              "--observer", str(observer))
-        for _ in range(400):
-            if (self.state / "builds.txt").exists():
-                break
-            time.sleep(0.05)
-        else:
-            self.fail("the role built")
-        time.sleep(1.0)
+        # The kernel names an open file by its resolved path.
+        opened, limit = str(log_path.resolve()), time.monotonic() + HANG
+        while True:
+            self.assertIsNone(process.poll(), "the lane ended ahead of its start record")
+            self.assertLess(time.monotonic(), limit, "the lane never opened the observer log")
+            with contextlib.suppress(OSError):
+                if opened in open_files(process.pid):
+                    break
+            time.sleep(0.01)
         process.send_signal(signal.SIGTERM)
-        time.sleep(0.3)
         fcntl.flock(log, fcntl.LOCK_UN)
         out, err = process.communicate(timeout=60)
         self.assertEqual(process.returncode, 5, out + err)
@@ -2986,7 +3090,11 @@ class Lane(unittest.TestCase):
 
     def test_a_dependent_role_waits_as_long_as_its_predecessors_may_take_to_report_readiness(self):
         """The wait is the predecessors' case deadlines, so a client with a short deadline of its own still
-        acknowledges an owner that becomes ready late within the owner's deadline."""
+        acknowledges an owner that becomes ready late within the owner's deadline.
+
+        The client's 3 s are the case's subject: the owner reports readiness 5 s in, past them. The client's fake
+        waits 0.6 s of its 3 s and the owner's 7 s of its 20 s, so the case needs a host that starts the client's
+        fake and records its end inside the 2.4 s it has left."""
         self.manifest["profiles"]["host-pair"]["roles"]["client"]["cases"][0]["deadline"] = 3
         self.manifest["profiles"]["host-pair"]["roles"]["owner"]["cases"][0]["deadline"] = 20
         self.plan({OWNER: {"outcome": "serve", "mute": True, "say": "owner serving until", "delay": 5, "seconds": 2},
@@ -2994,6 +3102,8 @@ class Lane(unittest.TestCase):
         self.env.update(KESTRIKE_HARDWARE_ROLES="host-pair/owner host-pair/client", KESTRIKE_EPISODE="late-1",
                         KESTRIKE_HARDWARE_OBSERVER=str(self.state / "observer"))
         code, out, _ = self.lane("sweep")
+        self.assertNotIn("stopped by deadline", out,
+                         "the client's fake had not ended 2.4 s past its own 0.6 s, or the owner's 13 s past its own 7 s")
         self.assertEqual(code, 0, out)
         self.assertIn("host-pair/client: credited", out, "the client's own 3 s deadline does not cut its wait short")
 
@@ -3288,6 +3398,9 @@ class Lane(unittest.TestCase):
         self.assertIn("custody unknown", out)
         self.assertIn("- spdk-volume-stop/owner: unrun; custody is held or unknown", out)
         self.kill_held()
+        # The case's group left its own marker beside the supervisor's, and a sweep removes it only once the group
+        # holds no memory. The cleanup's SIGKILL ends the case a span behind the signal.
+        self.assertTrue(ended(int((self.state / f"{OUTCOME}.grandchild").read_text())), "the cleanup ended the case")
         markers = sorted((self.state / "custody").glob("supervisor-*.json"))
         self.assertEqual(len(markers), 1, "a supervisor lost to a signal leaves a marker with no group")
         marker = json.loads(markers[0].read_text())
@@ -3686,7 +3799,12 @@ class Lane(unittest.TestCase):
         return " ".join(f"host-pair-two-owners/{role}={self.role_env(role, **pairs)}" for role, pairs in files.items())
 
     def test_a_chained_role_waits_one_readiness_window_per_predecessor(self):
-        """owner-a -> owner-b -> clients: every role starts at once, so a client's wait spans both owners' startups."""
+        """owner-a -> owner-b -> clients: every role starts at once, so a client's wait spans both owners' startups.
+
+        The deadlines are the case's subject: the second owner reports readiness 4 s in, past a client's own 3 s,
+        and each owner's 6 s is the window its successor waits. An owner's fake waits 5 s of its 6 s and a client's
+        0.4 s of its 3 s, so the case needs a host that starts a fake and records its end inside the 1 s an owner
+        has left."""
         profile = self.manifest["profiles"]["host-pair-two-owners"]
         for name, role in profile["roles"].items():
             role["cases"][0]["deadline"] = 3 if name.startswith("client") else 6
@@ -3695,6 +3813,8 @@ class Lane(unittest.TestCase):
         self.env.update(KESTRIKE_HARDWARE_ROLES=self.two_owner_roles(), KESTRIKE_EPISODE="chain-1",
                         KESTRIKE_HARDWARE_OBSERVER=str(self.state / "observer"), KESTRIKE_CLIENT="7")
         code, out, _ = self.lane("sweep")
+        self.assertNotIn("stopped by deadline", out,
+                         "an owner's fake had not ended 1 s past its own 5 s, or a client's 2.6 s past its own 0.4 s")
         self.assertEqual(code, 0, out)
         for role in ("owner-a", "owner-b", "client-a", "client-b"):
             self.assertIn(f"\nhost-pair-two-owners/{role}: credited", out)
