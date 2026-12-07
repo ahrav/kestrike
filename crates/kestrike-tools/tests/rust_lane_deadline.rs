@@ -1,9 +1,10 @@
 //! The cases of the lane script's `step`, `deadline`, `stop_group`, `drain_group` and
-//! `on_signal`. Each case cuts those functions out of `scripts/rust-lane.sh`, joins them into a
-//! program for `bash -c` and starts that shell itself, under the environment [`Lane::command`]
-//! gives it. Each case waits for its shell alone; every signal a case logs is one the shell
-//! sends. The [`Lane`] of a case lives until its last assertion, and its drop ends each process
-//! that still carries the case's marker.
+//! `on_signal`. Five cases cut those functions out of `scripts/rust-lane.sh`, join them into a
+//! program for `bash -c` and start that shell under the environment [`Lane::command`] gives it;
+//! each signal those cases log is one their shell sends. The [`Lane`] of a case lives until its
+//! last assertion, and its drop ends each process that still carries the case's marker. The
+//! other cases drive this file's helpers on planted inputs, and one starts the `toolchains` lane
+//! with `COPY_PID` naming an unmarked bystander that the case holds and ends itself.
 
 #![cfg(target_os = "linux")]
 
@@ -11,7 +12,8 @@ use std::ffi::OsString;
 use std::fs::{self, DirBuilder};
 use std::io::{self, Read};
 use std::os::unix::fs::DirBuilderExt;
-use std::os::unix::process::CommandExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread::{self, JoinHandle};
@@ -75,8 +77,13 @@ fn quoted(word: &str) -> String {
     shell::join(&[Text::from(word)]).to_string()
 }
 
+/// `quoted_path` writes `path` as one word of a shell program. It panics where `path` is not
+/// UTF-8, since the program it joins is a `String`.
 fn quoted_path(path: &Path) -> String {
-    shell::join(&[Text::from_os(path.as_os_str())]).to_string()
+    let text = path
+        .to_str()
+        .unwrap_or_else(|| panic!("{} is not UTF-8", path.display()));
+    quoted(text)
 }
 
 /// `lines_of` splits `text` at each line boundary that Python's `str.splitlines` names.
@@ -137,28 +144,22 @@ fn joined(reader: Option<JoinHandle<Vec<u8>>>) -> String {
 }
 
 /// `waited` starts `command` and returns once the shell has exited and both stream readers have
-/// finished. Each poll checks for completion before it compares the time elapsed since a reading
-/// taken before the start with `limit`. When an incomplete poll reaches `limit`, `waited` panics
-/// with `reason`, and the unwinding drops the [`Shell`].
+/// finished. Each poll reads the shell's status and the readers' state and then compares the time
+/// elapsed since a reading taken before the start with `limit`. When a poll reads `limit` as
+/// elapsed, `waited` panics with `reason`, a run that poll found complete included, and the
+/// unwinding drops the [`HeldChild`].
 ///
 /// # Panics
 ///
 /// `waited` panics where [`waitable`] fails, where the shell cannot start or be waited for, where
-/// a stream contains invalid UTF-8, and when a poll finds the run incomplete at `limit`.
+/// a stream contains invalid UTF-8, and when a poll reads `limit` as elapsed.
 fn waited(mut command: Command, streams: Streams, limit: Duration, reason: &str) -> Run {
-    waitable().unwrap_or_else(|why| panic!("the shell is not started: {why}"));
     let (out, err) = match streams {
         Streams::Piped => (Stdio::piped(), Stdio::piped()),
         Streams::Null => (Stdio::null(), Stdio::null()),
     };
     let begun = Instant::now();
-    let mut shell = Shell(
-        command
-            .stdout(out)
-            .stderr(err)
-            .spawn()
-            .expect("the shell starts"),
-    );
+    let mut shell = started(command.stdout(out).stderr(err));
     let child = &mut shell.0;
     let stdout = drained(child.stdout.take());
     let stderr = drained(child.stderr.take());
@@ -167,6 +168,10 @@ fn waited(mut command: Command, streams: Streams, limit: Duration, reason: &str)
         let read = [&stdout, &stderr]
             .iter()
             .all(|reader| reader.as_ref().is_none_or(JoinHandle::is_finished));
+        assert!(
+            begun.elapsed() < limit,
+            "{reason}: the shell's run passed {limit:?}"
+        );
         if let (Some(status), true) = (status, read) {
             return Run {
                 code: status.code(),
@@ -174,25 +179,28 @@ fn waited(mut command: Command, streams: Streams, limit: Duration, reason: &str)
                 stderr: joined(stderr),
             };
         }
-        assert!(
-            begun.elapsed() < limit,
-            "{reason}: the shell's run passed {limit:?}"
-        );
         thread::sleep(LOOK);
     }
 }
 
-/// `Shell` is the shell's sole waiter. On drop, `Shell` attempts to send `SIGKILL` if `try_wait`
-/// returns `Ok(None)`, then calls `wait` regardless of the `try_wait` or `kill` result.
-struct Shell(Child);
+/// `HeldChild` is the waiter of a child the case starts. On drop it sends `SIGKILL` where
+/// `try_wait` returns `Ok(None)`, then calls `wait` whatever `try_wait` or `kill` returned.
+struct HeldChild(Child);
 
-impl Drop for Shell {
+impl Drop for HeldChild {
     fn drop(&mut self) {
         if matches!(self.0.try_wait(), Ok(None)) {
             let _ = self.0.kill();
         }
         let _ = self.0.wait();
     }
+}
+
+/// `started` checks [`waitable`] ahead of the spawn, so the child stays unreaped until its
+/// [`HeldChild`] waits for it.
+fn started(command: &mut Command) -> HeldChild {
+    waitable().unwrap_or_else(|why| panic!("the child is not started: {why}"));
+    HeldChild(command.spawn().expect("the child starts"))
 }
 
 /// `adopting` makes the shell `command` starts the reaper of its orphaned descendants, so the
@@ -215,13 +223,24 @@ fn adopting(command: &mut Command) {
 
 /// `tracked` is each process [`scanned`] finds with `lane`'s marker, with its command line: the
 /// arguments joined by spaces and trimmed by the rules of Python's `str.strip`. `tracked` skips
-/// any id whose `cmdline` it cannot read after the scan.
-fn tracked(lane: &Lane) -> Vec<(libc::pid_t, String)> {
+/// an id whose `cmdline` read fails with `ENOENT` or `ESRCH`, the errors of a process that has
+/// left, and panics on any other read error.
+pub(crate) fn tracked(lane: &Lane) -> Vec<(libc::pid_t, String)> {
     let found = scanned(lane.marker()).expect("/proc lists");
     found
         .into_iter()
         .filter_map(|pid| {
-            let listed = fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+            let path = format!("/proc/{pid}/cmdline");
+            let listed = match fs::read(&path) {
+                Ok(listed) => listed,
+                Err(error)
+                    if error.kind() == io::ErrorKind::NotFound
+                        || error.raw_os_error() == Some(libc::ESRCH) =>
+                {
+                    return None;
+                }
+                Err(error) => panic!("{path}: {error}"),
+            };
             let spaced: Vec<u8> = listed
                 .iter()
                 .map(|&byte| if byte == 0 { b' ' } else { byte })
@@ -236,7 +255,7 @@ fn tracked(lane: &Lane) -> Vec<(libc::pid_t, String)> {
 /// or [`HANG`] has passed on the monotonic clock from its first look. A process sent `TERM` or
 /// `KILL` can stand in `/proc` for as long as the host takes to run it once, so the caller judges
 /// the processes that remain behind this wait.
-fn await_untracked(lane: &Lane) {
+pub(crate) fn await_untracked(lane: &Lane) {
     let begun = Instant::now();
     while !scanned(lane.marker()).expect("/proc lists").is_empty() && begun.elapsed() < HANG {
         thread::sleep(LOOK);
@@ -253,6 +272,10 @@ fn took(line: &str, name: &str, limit: Option<&str>) -> Option<u64> {
     digits.then(|| figure.parse().ok()).flatten()
 }
 
+/// Each step prints its own whole seconds, with its deadline where its command is `deadline`, and
+/// the step whose deadline passes fails the shell with `124` in `exit.txt`. The `EXIT` trap prints
+/// the shell's own `$SECONDS`, so the five figures, read from the same counter, sum to no more
+/// than that last figure, which the case takes as the bound of the sum.
 #[test]
 fn a_step_states_the_seconds_it_took_beside_its_deadline() {
     let lane = Lane::new();
@@ -323,27 +346,26 @@ fn a_step_states_the_seconds_it_took_beside_its_deadline() {
     assert_eq!(lane.read("evidence/exit.txt"), "124\n");
 }
 
-/// `grace` is the figure of the first line `  sleep N &` of `script` that a line `  grace=$!`
-/// follows: the seconds `stop_group` gives its leader.
-fn grace(script: &str) -> &str {
-    let lines: Vec<&str> = script.split('\n').collect();
+/// `grace` is the figure of the first line `  sleep N &` of `stop_group` in `script` that a line
+/// `  grace=$!` follows: the seconds `stop_group` gives its leader.
+fn grace(script: &str) -> String {
+    let body = cut(script, &["stop_group"]);
+    let lines: Vec<&str> = body.split('\n').collect();
     lines
         .windows(2)
         .find_map(|pair| {
             let figure = pair[0].strip_prefix("  sleep ")?.strip_suffix(" &")?;
             let digits = !figure.is_empty() && figure.bytes().all(|byte| byte.is_ascii_digit());
-            (digits && pair[1] == "  grace=$!").then_some(figure)
+            (digits && pair[1] == "  grace=$!").then(|| figure.to_owned())
         })
         .expect("the lane script starts a grace timer")
 }
 
 /// `stopped_lane` runs the shell program `window` with the stand-in `grace/sleep` first on its
-/// `PATH`. When its first argument matches [`grace`], the stand-in sleeps ten times [`HANG`]; for
-/// any other it runs the host's `sleep`. A stop that waits for the grace then holds the shell
-/// past [`HANG`], which fails the case with `reason`.
-fn stopped_lane(lane: &Lane, window: &str, reason: &str) -> Run {
-    let script = lane_script();
-    let grace = grace(&script);
+/// `PATH`. When its first argument is `grace`, the stand-in sleeps ten times [`HANG`]; for any
+/// other it runs the host's `sleep`. A stop that waits for the grace then holds the shell past
+/// [`HANG`], which fails the case with `reason`.
+fn stopped_lane(lane: &Lane, grace: &str, window: &str, reason: &str) -> Run {
     let stand_in = directory(lane, "grace");
     let sleep = quoted_path(&which("sleep"));
     let long = 10 * HANG.as_secs();
@@ -365,19 +387,28 @@ fn stopped_lane(lane: &Lane, window: &str, reason: &str) -> Run {
 #[test]
 fn a_stop_between_a_leader_s_reap_and_its_drain_kills_the_group_at_once() {
     let lane = Lane::new();
-    let bodies = cut(&lane_script(), &["stop_group", "on_signal"]);
+    let script = lane_script();
+    let bodies = cut(&script, &["stop_group", "on_signal"]);
     let evidence = quoted_path(lane.dir());
     let window = format!(
         "EVIDENCE={evidence}\nCHILD= TIMER= STARTING=\n{bodies}trap on_signal TERM INT\n\
          setsid bash -c \"trap '' TERM; sleep 60 &\" &\nCHILD=$!\nwait \"$CHILD\" || true\n\
          kill -TERM $$\nsleep 60\n"
     );
+    let begun = Instant::now();
     let ran = stopped_lane(
         &lane,
+        &grace(&script),
         &window,
         "the stop waited for a leader already reaped",
     );
     assert_eq!(ran.code, Some(143), "{}", ran.stderr);
+    // The member `sleep 60` holds the shell's pipes, so `stopped_lane` returns no sooner than the
+    // member's end.
+    assert!(
+        begun.elapsed() < Duration::from_secs(60),
+        "the group's member ran its sixty seconds: the stop sent its group no KILL"
+    );
     await_untracked(&lane);
     assert_eq!(lane.read("exit.txt"), "143\n");
     assert_eq!(tracked(&lane), [], "the group's member survived the stop");
@@ -387,12 +418,15 @@ fn a_stop_between_a_leader_s_reap_and_its_drain_kills_the_group_at_once() {
 /// for the leader or the grace timer to exit. If the shell reaps the leader after `TERM` but
 /// before that wait, `kill -0` takes the handler to the `KILL` at once. The `DEBUG` trap pauses
 /// the first `stop_group` command after the grace timer starts until the leader exits, then runs
-/// `eval :`. The case expects exit status 143, an empty `tracked` result and a standard error
+/// `eval :`. Once `kill -0` finds the leader reaped, `eval :` makes bash read a new command
+/// string, at which bash drops the leader's finished job from its table ahead of the handler's
+/// `wait -n`. The case expects exit status 143, an empty `tracked` result and a standard error
 /// free of `no such job`; bash may still report the grace timer that the handler killed.
 #[test]
 fn a_stop_whose_term_ends_the_leader_ahead_of_the_wait_for_it_sits_out_no_grace() {
     let lane = Lane::new();
-    let bodies = cut(&lane_script(), &["stop_group", "on_signal"]);
+    let script = lane_script();
+    let bodies = cut(&script, &["stop_group", "on_signal"]);
     let left = quoted(
         "[ \"${FUNCNAME[0]-}\" != stop_group ] || [ -z \"${grace-}\" ] || \
          { while kill -0 \"$leader\" 2>/dev/null; do :; done; eval :; }",
@@ -405,6 +439,7 @@ fn a_stop_whose_term_ends_the_leader_ahead_of_the_wait_for_it_sits_out_no_grace(
     );
     let ran = stopped_lane(
         &lane,
+        &grace(&script),
         &window,
         "the stop sat out the grace for a leader that had left",
     );
@@ -449,6 +484,23 @@ const STARTINGS: [Starting; 3] = [
     },
 ];
 
+/// `slow_sleep` writes at `path` the stand-in `sleep` of the starting case. For the argument
+/// `grace` it touches `grace`; for any argument but `600` it runs the host's `sleep`, whose path
+/// `sleep` holds as a shell word. For `600` it is the deadline's timer: it touches `timing`, waits
+/// for `TERM`, then exits two seconds later.
+fn slow_sleep(path: &Path, sleep: &str, grace: &str) {
+    let trap = quoted(&format!("{sleep} 2; exit 143"));
+    executable(
+        path,
+        &format!(
+            "#!/usr/bin/env bash\n[ \"$1\" != {grace} ] || touch \"$EVIDENCE/grace\"\n\
+             [ \"$1\" = 600 ] || exec {sleep} \"$@\"\n\
+             trap {trap} TERM\ntouch \"$EVIDENCE/timing\"\n\
+             while :; do {sleep} 0.1; done\n"
+        ),
+    );
+}
+
 /// Bash runs a trap between two commands, so a stop can reach the shell behind the start of
 /// `deadline`'s command or of its timer and ahead of the line that names that process to the
 /// handler. The `DEBUG` trap sends the stop behind the first background start, the command's,
@@ -463,14 +515,16 @@ const STARTINGS: [Starting; 3] = [
 /// next row starts.
 #[test]
 fn a_stop_while_a_deadline_starts_its_command_and_its_timer_leaves_neither() {
-    let bodies = cut(&lane_script(), &["stop_group", "on_signal", "deadline"]);
-    assert_eq!(
-        grace(&lane_script()),
-        "30",
-        "the stand-in sleep marks the grace by its seconds"
+    let script = lane_script();
+    let bodies = cut(&script, &["stop_group", "on_signal", "deadline"]);
+    let grace = grace(&script);
+    assert_ne!(
+        grace, "600",
+        "the stand-in sleep tells the grace from the timer by its seconds"
     );
     let sleep = quoted_path(&which("sleep"));
     let setsid = quoted_path(&which("setsid"));
+    let stopping = quoted(&format!("touch \"$EVIDENCE/stopped\"; {sleep} 1; exit 143"));
     for row in &STARTINGS {
         let lane = Lane::new();
         let command = lane.path("command");
@@ -480,20 +534,12 @@ fn a_stop_while_a_deadline_starts_its_command_and_its_timer_leaves_neither() {
              touch \"$EVIDENCE/ready\"\nwhile :; do sleep 0.1; done\n",
         );
         let slow = directory(&lane, "slow");
-        executable(
-            &slow.join("sleep"),
-            &format!(
-                "#!/usr/bin/env bash\n[ \"$1\" != 30 ] || touch \"$EVIDENCE/grace\"\n\
-                 [ \"$1\" = 600 ] || exec {sleep} \"$@\"\n\
-                 trap '{sleep} 2; exit 143' TERM\ntouch \"$EVIDENCE/timing\"\n\
-                 while :; do {sleep} 0.1; done\n"
-            ),
-        );
+        slow_sleep(&slow.join("sleep"), &sleep, &grace);
         let held = directory(&lane, "held");
         executable(
             &held.join("setsid"),
             &format!(
-                "#!/usr/bin/env bash\ntrap 'touch \"$EVIDENCE/stopped\"; {sleep} 1; exit 143' TERM\n\
+                "#!/usr/bin/env bash\ntrap {stopping} TERM\n\
                  touch \"$EVIDENCE/holding\"\nuntil [ -e \"$EVIDENCE/grace\" ]; do {sleep} 0.05; done\n\
                  exec {setsid} \"$@\"\n"
             ),
@@ -526,6 +572,8 @@ fn a_stop_while_a_deadline_starts_its_command_and_its_timer_leaves_neither() {
         let mut shell = bash(&lane, &window);
         shell.env("PATH", path);
         let started = row.started;
+        // A process the lane left would hold a pipe of this case open, so the shell's streams go
+        // to the null device.
         let ran = waited(shell, Streams::Null, HANG, started);
         let timers: Vec<String> = tracked(&lane)
             .into_iter()
@@ -591,6 +639,9 @@ fn deadline_kills(lane: &Lane, command: &str, stop_in_limit: bool) -> Kills {
     );
     let mut shell = bash(lane, &run);
     adopting(&mut shell);
+    // The stopper is a member of the shell's own group, so while it can still send `TERM` to
+    // `$$`, that id stays the group's id and names the shell alone.
+    shell.process_group(0);
     let ran = waited(
         shell,
         Streams::Null,
@@ -602,7 +653,19 @@ fn deadline_kills(lane: &Lane, command: &str, stop_in_limit: bool) -> Kills {
         Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
         Err(error) => panic!("{}: {error}", log.display()),
     };
-    let calls: Vec<(i32, String)> = lines_of(&text)
+    let (group, single) = parsed(&text);
+    (ran.code, group, single)
+}
+
+/// The calls to the batch's group, as (status, signal), and those to a single id, as (status,
+/// arguments).
+type Calls = (Vec<(i32, String)>, Vec<(i32, String)>);
+
+/// `parsed` splits the kill log `text` by target. A call whose arguments hold ` -- -` goes to a
+/// group, which the digits behind its last ` -` name. `parsed` panics on a line with no status,
+/// on a group named by anything but a positive process id, and where two groups are named.
+fn parsed(text: &str) -> Calls {
+    let calls: Vec<(i32, String)> = lines_of(text)
         .into_iter()
         .map(|line| {
             let (code, call) = line
@@ -615,12 +678,20 @@ fn deadline_kills(lane: &Lane, command: &str, stop_in_limit: bool) -> Kills {
         })
         .collect();
     let grouped = |call: &String| call.contains(" -- -");
-    let named: std::collections::BTreeSet<&str> = calls
+    let named: std::collections::BTreeSet<libc::pid_t> = calls
         .iter()
         .filter(|(_, call)| grouped(call))
-        .filter_map(|(_, call)| call.rsplit_once(" -").map(|(_, group)| group))
+        .map(|(_, call)| {
+            let target = call.rsplit_once(" -").map_or("", |(_, group)| group);
+            let digits = !target.is_empty() && target.bytes().all(|byte| byte.is_ascii_digit());
+            digits
+                .then(|| target.parse::<libc::pid_t>().ok())
+                .flatten()
+                .filter(|&id| id > 0)
+                .unwrap_or_else(|| panic!("{call:?} names no process group"))
+        })
         .collect();
-    assert!(named.len() <= 1, "{calls:?}");
+    assert!(named.len() <= 1, "the log names two groups: {calls:?}");
     let group = calls
         .iter()
         .filter(|(_, call)| grouped(call))
@@ -631,7 +702,7 @@ fn deadline_kills(lane: &Lane, command: &str, stop_in_limit: bool) -> Kills {
         .filter(|(_, call)| !grouped(call))
         .cloned()
         .collect();
-    (ran.code, group, single)
+    (group, single)
 }
 
 fn signals(group: &[(i32, String)]) -> Vec<&str> {
@@ -641,8 +712,8 @@ fn signals(group: &[(i32, String)]) -> Vec<&str> {
 /// When the limit passes, `deadline --drain` stops the batch's group with one `TERM` and one
 /// `KILL`, and the leader's reap ends the group's cleanup. When the leader exits first, the drain
 /// stops the remaining members and finishes when a probe finds the group empty. If the lane
-/// stops during the limit's stop, it stops the group a second time and targets only unreaped
-/// ids, the fired timer's included.
+/// stops during the limit's stop, it sends the group a second `TERM` ahead of its `KILL`, and no
+/// call to a single id fails: the fired timer, which the shell has reaped, gets no signal.
 #[test]
 fn each_arm_of_a_drained_deadline_cleans_the_group_once_and_sends_nothing_to_it_once_it_is_empty() {
     let lane = Lane::new();
@@ -698,43 +769,64 @@ fn each_arm_of_a_drained_deadline_cleans_the_group_once_and_sends_nothing_to_it_
     );
 }
 
-/// The check for a timer the lane left reads [`tracked`]'s command lines. A `sleep 600` started
-/// under one [`Lane`]'s marker is listed there with a line that ends in `/sleep 600`, and the
-/// timer's id appears only in the matching lane's results.
+fn present(path: &Path) -> bool {
+    path.try_exists()
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
 #[test]
 fn tracked_lists_a_marked_timer_by_its_command_line() {
     let lane = Lane::new();
     let control = Lane::new();
-    let mut command = lane.command(which("sleep"));
+    let stand_in = directory(&lane, "slow").join("sleep");
+    slow_sleep(
+        &stand_in,
+        &quoted_path(&which("sleep")),
+        &grace(&lane_script()),
+    );
+    let mut command = lane.command(&stand_in);
     command
         .arg("600")
+        .env("EVIDENCE", lane.dir())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    let shell = Shell(command.spawn().expect("the timer starts"));
-    let pid = libc::pid_t::try_from(shell.0.id()).expect("a process id fits pid_t");
+    let mut timer = started(&mut command);
+    let pid = libc::pid_t::try_from(timer.0.id()).expect("a process id fits pid_t");
     let begun = Instant::now();
-    let listed = loop {
-        let found = tracked(&lane).into_iter().find(|&(id, _)| id == pid);
-        if let Some((_, listed)) = found {
-            break listed;
-        }
-        assert!(begun.elapsed() < HANG, "the scan lists {pid}");
-        thread::sleep(LOOK);
+    let running = |timer: &mut HeldChild| {
+        timer
+            .0
+            .try_wait()
+            .expect("the timer is waited for")
+            .is_none()
     };
+    while !present(&lane.path("timing")) {
+        assert!(running(&mut timer), "the timer ended ahead of `timing`");
+        assert!(begun.elapsed() < HANG, "the timer wrote `timing`");
+        thread::sleep(LOOK);
+    }
+    let listed = tracked(&lane)
+        .into_iter()
+        .find(|&(id, _)| id == pid)
+        .map(|(_, listed)| listed)
+        .unwrap_or_else(|| panic!("the scan lists {pid}"));
     assert!(listed.ends_with("/sleep 600"), "{listed:?}");
     assert!(
         tracked(&control).iter().all(|&(id, _)| id != pid),
         "the second marker lists {pid}"
     );
-    drop(shell);
+    assert!(running(&mut timer), "the timer runs through both scans");
+    drop(timer);
 }
 
 /// A lane started with `COPY_PID` naming a process of the case's own and stopped by `TERM` during
 /// its `toolchains` step ends at 143, and that process still runs. The lane clears an inherited
 /// `COPY_PID` at startup, so the stop handler targets only a copier the lane started. The
-/// `mark`/`go` handshake lets the case send `TERM` during `toolchains`. The pidfd ties the
-/// survival check and the cleanup to the bystander itself, whatever process later takes its id.
+/// `mark`/`go` handshake lets the case send `TERM` during `toolchains`. The case sends the
+/// bystander `TERM` through the pidfd and requires its reaped status to name `SIGTERM`: a
+/// `SIGKILL` the stop sent first fixes that status, since the kernel drops a later `TERM` to a
+/// process a fatal signal already ends.
 #[test]
 fn a_stop_kills_no_process_an_inherited_copy_pid_names() {
     let lane = Lane::new();
@@ -744,8 +836,8 @@ fn a_stop_kills_no_process_an_inherited_copy_pid_names() {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    let mut bystander = Shell(sleeper.spawn().expect("the bystander starts"));
-    let held = Pinned::child(&bystander.0);
+    let mut bystander = started(&mut sleeper);
+    let pinned = Pinned::child(&bystander.0);
     executable(
         &lane.bin().join("rustup"),
         "#!/usr/bin/env bash\ntouch \"$LANE_MARK\"\n\
@@ -754,12 +846,21 @@ fn a_stop_kills_no_process_an_inherited_copy_pid_names() {
     let root = directory(&lane, "root");
     let mut command = lane.lane(&root, &top().join("scripts/rust-lane.sh"), &["toolchains"]);
     command
-        .env("COPY_PID", held.pid.to_string())
+        .env("COPY_PID", pinned.pid.to_string())
         .env("LANE_MARK", lane.path("mark"))
         .env("LANE_GO", lane.path("go"));
     let begun = Instant::now();
     let running = lane.start(command);
-    while !lane.path("mark").exists() {
+    let mark = lane.path("mark");
+    loop {
+        let ended = running.ended();
+        if present(&mark) {
+            break;
+        }
+        if ended {
+            let (status, stdout, stderr) = running.wait(HANG.saturating_sub(begun.elapsed()));
+            panic!("the lane ended at {status} ahead of its stand-in rustup: {stdout}{stderr}");
+        }
         assert!(begun.elapsed() < HANG, "the stand-in rustup started");
         thread::sleep(LOOK);
     }
@@ -768,7 +869,122 @@ fn a_stop_kills_no_process_an_inherited_copy_pid_names() {
     let (status, stdout, stderr) = running.wait(HANG.saturating_sub(begun.elapsed()));
     assert_eq!(status.code(), Some(143), "{stdout}{stderr}");
     assert_eq!(lane.read("evidence/exit.txt"), "143\n");
-    assert!(!held.ended(), "the stop killed the process COPY_PID named");
-    assert_eq!(held.signal(libc::SIGKILL).ok(), Some(true));
-    bystander.0.wait().expect("the bystander is reaped");
+    assert!(
+        !pinned.ended(),
+        "the stop killed the process COPY_PID named"
+    );
+    assert_eq!(pinned.signal(libc::SIGTERM).ok(), Some(true));
+    let ended = loop {
+        if let Some(ended) = bystander.0.try_wait().expect("the bystander is waited for") {
+            break ended;
+        }
+        assert!(begun.elapsed() < HANG, "the bystander ended on its TERM");
+        thread::sleep(LOOK);
+    };
+    assert_eq!(
+        ended.signal(),
+        Some(libc::SIGTERM),
+        "the stop killed the process COPY_PID named"
+    );
+    pinned.released();
+}
+
+/// `/proc/thread-self/children` lists the unreaped children of the test's own thread, a zombie
+/// among them, so an equal list behind the panic shows the guard's reap of the shell.
+#[test]
+fn a_shell_past_its_limit_fails_with_its_reason_and_is_reaped() {
+    let lane = Lane::new();
+    let children = || {
+        fs::read_to_string("/proc/thread-self/children").expect("/proc lists the thread's children")
+    };
+    let before = children();
+    let mut command = lane.command(which("sleep"));
+    command.arg("30").stdin(Stdio::null());
+    let begun = Instant::now();
+    let failed = panic::catch_unwind(AssertUnwindSafe(|| {
+        waited(
+            command,
+            Streams::Null,
+            Duration::from_millis(200),
+            "the planted hang",
+        )
+    }));
+    let Err(payload) = failed else {
+        panic!("the shell past its limit fails the wait");
+    };
+    let message = payload
+        .downcast_ref::<String>()
+        .cloned()
+        .unwrap_or_default();
+    assert!(message.starts_with("the planted hang: "), "{message:?}");
+    assert!(
+        begun.elapsed() < Duration::from_secs(30),
+        "the shell ran to its own end"
+    );
+    assert_eq!(children(), before, "the shell past its limit is reaped");
+}
+
+#[test]
+fn cut_takes_each_function_through_its_first_closing_line() {
+    let script = "\nfirst() {\n  one\n}\nsecond() {\n  two\n}\n}\n";
+    assert_eq!(
+        cut(script, &["second", "first"]),
+        "second() {\n  two\n}\nfirst() {\n  one\n}\n"
+    );
+}
+
+#[test]
+#[should_panic(expected = "ends at a line")]
+fn cut_refuses_a_function_with_no_closing_line() {
+    cut("\nfirst() {\n  one\n}\nsecond() {\n  two\n", &["second"]);
+}
+
+#[test]
+fn took_reads_a_step_line_whole() {
+    assert_eq!(took("slept took 5 s", "slept", None), Some(5));
+    assert_eq!(
+        took(
+            "bounded took 0 s of its 20s deadline",
+            "bounded",
+            Some("20s")
+        ),
+        Some(0)
+    );
+    for line in [
+        "slept took 5 s ",
+        " slept took 5 s",
+        "slept took  s",
+        "slept took +5 s",
+        "slept took \u{0665} s",
+        "slept took 5 s of its 20s deadline",
+    ] {
+        assert_eq!(took(line, "slept", None), None, "{line:?}");
+    }
+    assert_eq!(took("bounded took 0 s", "bounded", Some("20s")), None);
+}
+
+#[test]
+fn parsed_splits_the_kill_log_by_its_target() {
+    let (group, single) = parsed("0 -0 -- -41\n0 -TERM -- -41\n1 -0 -- -41\n0 -KILL 77\n");
+    assert_eq!(
+        group,
+        [
+            (0, "-0".to_owned()),
+            (0, "-TERM".to_owned()),
+            (1, "-0".to_owned())
+        ]
+    );
+    assert_eq!(single, [(0, "-KILL 77".to_owned())]);
+}
+
+#[test]
+#[should_panic(expected = "the log names two groups")]
+fn parsed_refuses_a_log_that_names_two_groups() {
+    parsed("0 -TERM -- -41\n0 -KILL -- -42\n");
+}
+
+#[test]
+#[should_panic(expected = "names no process group")]
+fn parsed_refuses_a_group_named_by_no_process_id() {
+    parsed("1 -TERM -- -leader\n");
 }
