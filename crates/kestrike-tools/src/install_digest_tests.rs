@@ -832,8 +832,8 @@ fn the_empty_path_digests_the_working_directory() {
         b"a"
     );
     assert_eq!(
-        install_digest(Path::new("")).expect("the working directory digests"),
-        install_digest(Path::new(".")).expect("the working directory digests")
+        install_digest(Path::new("")).map_err(|error| error.to_string()),
+        install_digest(Path::new(".")).map_err(|error| error.to_string())
     );
 }
 
