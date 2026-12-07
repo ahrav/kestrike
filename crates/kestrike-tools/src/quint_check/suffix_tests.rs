@@ -7,10 +7,11 @@ use std::sync::LazyLock;
 
 use super::*;
 use crate::json::{self, Object, Value};
+use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
 use crate::quint_check::case_tests::{array, fields, object, text};
 use crate::quint_check::dispatch::{Dispatch, Family, Module};
-use crate::quint_check::{DISPATCH, recorded_tests};
+use crate::quint_check::{DISPATCH, names_tests, recorded_tests};
 use crate::red_green::tree::blob_id;
 
 const RECORDED: &str = include_str!("suffix_recorded.json");
@@ -25,11 +26,6 @@ static STATES: LazyLock<Vec<Value>> = LazyLock::new(|| rows("refusals"));
 
 fn source() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../quint")
-}
-
-fn scratch() -> PathBuf {
-    let parent = std::env::var_os("TMPDIR").map_or_else(|| PathBuf::from("/tmp"), PathBuf::from);
-    crate::temp_dir::make_temp_dir("quint-suffix-tests-", &parent).expect("a scratch directory")
 }
 
 fn texts(v: &Value) -> Vec<String> {
@@ -65,6 +61,20 @@ fn generated() -> Vec<Case> {
     cases(None).unwrap()
 }
 
+fn paired() -> Vec<(Case, &'static Object)> {
+    let generated = generated();
+    assert_eq!(generated.len(), CASES.len());
+    generated
+        .into_iter()
+        .zip(CASES.iter().map(object))
+        .map(|(case, row)| {
+            let recorded = object(row.get("case").unwrap());
+            assert_eq!(case.fields().name, text(recorded.get("name").unwrap()));
+            (case, row)
+        })
+        .collect()
+}
+
 #[test]
 fn the_cases_are_the_recorded_cases_in_order() {
     let generated = generated();
@@ -83,18 +93,18 @@ fn the_cases_are_the_recorded_cases_in_order() {
 
 #[test]
 fn each_case_s_input_texts_are_the_recorded_texts() {
-    for (case, row) in generated().iter().zip(CASES.iter()) {
-        let seen = inputs(case, &source()).unwrap();
+    for (case, row) in paired() {
+        let seen = inputs(&case, &source()).unwrap();
         let name = &case.fields().name;
-        assert_texts(&seen, object(object(row).get("inputs").unwrap()), name);
+        assert_texts(&seen, object(row.get("inputs").unwrap()), name);
     }
 }
 
 #[test]
 fn each_case_s_argv_is_the_recorded_argv() {
-    for (case, row) in generated().iter().zip(CASES.iter()) {
-        let recorded = texts(object(row).get("argv").unwrap());
-        assert_eq!(argv(case).unwrap(), recorded, "{}", case.fields().name);
+    for (case, row) in paired() {
+        let recorded = texts(row.get("argv").unwrap());
+        assert_eq!(argv(&case).unwrap(), recorded, "{}", case.fields().name);
     }
 }
 
@@ -117,13 +127,13 @@ fn check(label: &str, expected_count: usize) {
         let case = Case::try_from(fields(args)).unwrap();
         let made = match row.get("model").unwrap() {
             Value::Null => None,
-            model => Some((scratch(), text(model))),
+            model => Some((Scratch::new("quint-suffix-model"), text(model))),
         };
-        let dir = made.as_ref().map_or_else(source, |(dir, _)| dir.clone());
+        let dir = made.as_ref().map_or_else(source, |(dir, _)| dir.0.clone());
         if let Some((dir, model)) = &made
             && *model != "absent"
         {
-            fs::write(dir.join("suffix.qnt"), unhex(model)).unwrap();
+            fs::write(dir.0.join("suffix.qnt"), unhex(model)).unwrap();
         }
         let path = dir.join("suffix.qnt");
         match (
@@ -173,9 +183,6 @@ fn check(label: &str, expected_count: usize) {
             }
             other => panic!("unknown state row {other:?}"),
         }
-        if let Some((dir, _)) = made {
-            fs::remove_dir_all(dir).unwrap();
-        }
     }
     assert_eq!(n, expected_count, "{label}");
 }
@@ -207,38 +214,67 @@ fn a_verify_steps_under_the_recipe_or_a_nonempty_step_and_names_an_invariant() {
 }
 
 #[test]
+fn the_cases_are_the_first_suffix_names_of_the_runner_recording() {
+    let recorded: Vec<String> = names_tests::rows("names")
+        .iter()
+        .map(array)
+        .filter(|row| text(&row[0]) == FAMILY)
+        .map(|row| text(&row[1]).to_owned())
+        .collect();
+    let names: Vec<String> = generated()
+        .iter()
+        .map(|c| c.fields().name.clone())
+        .collect();
+    assert_eq!(recorded[..names.len()], names);
+    assert!(recorded[names.len()].starts_with("suffix-handoff-"));
+}
+
+fn named<'c>(cases: &'c [Case], name: &str) -> &'c CaseFields {
+    cases
+        .iter()
+        .map(Case::fields)
+        .find(|f| f.name == name)
+        .unwrap_or_else(|| panic!("no case {name}"))
+}
+
+#[test]
 fn each_mutant_follows_its_own_recipe_or_its_run_s_with_the_run_s_settings() {
     let generated = generated();
+    let mut own = 0;
     for &(name, run, property, mutations) in MUTANTS {
-        let f = generated
-            .iter()
-            .map(Case::fields)
-            .find(|f| f.name == format!("suffix-mutant-{name}"))
-            .unwrap();
-        let &(_, run_recipe, _) = RUNS.iter().find(|row| row.0 == run).unwrap();
-        let own = MUTANT_RECIPES.iter().find(|row| row.0 == name);
-        let recipe = own.map_or(run_recipe, |row| row.1).concat();
-        assert_eq!(f.recipe, recipe, "{name}");
+        let f = named(&generated, &format!("suffix-mutant-{name}"));
+        let run = named(&generated, &format!("suffix-run-{run}"));
+        match MUTANT_RECIPES.iter().find(|row| row.0 == name) {
+            Some(&(_, recipe)) => {
+                own += 1;
+                assert_eq!(f.recipe, recipe.concat(), "{name}");
+            }
+            None => assert_eq!(f.recipe, run.recipe, "{name}"),
+        }
+        let bound = ("BOUND".to_owned(), f.recipe.len().to_string());
+        assert_eq!(f.settings.entries()[0], bound, "{name}");
         assert_eq!(
-            f.settings,
-            settings(recipe.len(), run_settings(run)),
+            f.settings.entries()[1..],
+            run.settings.entries()[1..],
             "{name}"
         );
         assert_eq!(f.invariant.as_deref(), Some(property), "{name}");
-        assert_eq!(f.mutations.len(), mutations.len(), "{name}");
+        let pairs: Vec<_> = mutations
+            .iter()
+            .map(|&(old, new)| (old.to_owned(), new.to_owned()))
+            .collect();
+        assert_eq!(f.mutations, pairs, "{name}");
     }
-    for &(name, _) in MUTANT_RECIPES {
-        assert!(MUTANTS.iter().any(|row| row.0 == name), "{name}");
-    }
+    assert_eq!(own, MUTANT_RECIPES.len());
     for &(run, _) in RUN_SETTINGS {
         assert!(RUNS.iter().any(|row| row.0 == run), "{run}");
     }
 }
 
 #[test]
-fn a_run_twin_declares_no_trace_length_and_a_mutant_its_recipe_length_plus_one() {
-    let (mut twins, mut mutants) = (0, 0);
-    for case in generated() {
+fn a_free_scheduler_run_twin_declares_no_trace_length_and_a_mutant_its_recipe_length_plus_one() {
+    let generated = generated();
+    for case in &generated {
         let f = case.fields();
         if !f.recipe.is_empty() {
             let bound = &f.settings.entries()[0];
@@ -249,26 +285,25 @@ fn a_run_twin_declares_no_trace_length_and_a_mutant_its_recipe_length_plus_one()
                 f.name
             );
         }
-        if f.name.starts_with("suffix-run-") && f.name.ends_with("-reached") {
-            twins += 1;
-            assert_eq!((&f.trace, &f.after), (&None, &None), "{}", f.name);
-        }
-        if f.name.starts_with("suffix-mutant-") {
-            mutants += 1;
-            assert_eq!(
-                f.trace,
-                Some(Integer::from(f.recipe.len() + 1)),
-                "{}",
-                f.name
-            );
-            assert_eq!(f.after, None, "{}", f.name);
-        }
     }
-    assert_eq!((twins, mutants), (RUNS.len(), MUTANTS.len()));
+    for &(run, _, _) in RUNS {
+        let f = named(&generated, &format!("suffix-run-{run}-reached"));
+        assert_eq!((&f.trace, &f.after), (&None, &None), "{}", f.name);
+    }
+    for &(name, _, _, _) in MUTANTS {
+        let f = named(&generated, &format!("suffix-mutant-{name}"));
+        assert_eq!(
+            f.trace,
+            Some(Integer::from(f.recipe.len() + 1)),
+            "{}",
+            f.name
+        );
+        assert_eq!(f.after, None, "{}", f.name);
+    }
 }
 
 #[test]
-fn the_tree_s_family_module_and_model_have_the_recorded_blobs() {
+fn the_tree_s_runner_family_module_and_model_have_the_recorded_blobs() {
     let Ok(Value::Object(document)) = json::parse_unique(RECORDED) else {
         panic!("the recording is an object")
     };
@@ -277,7 +312,11 @@ fn the_tree_s_family_module_and_model_have_the_recorded_blobs() {
             .get("blobs")
             .unwrap(),
     );
-    let tree: [(&str, &[u8]); 2] = [
+    let tree: [(&str, &[u8]); 3] = [
+        (
+            "quint/check.py",
+            include_bytes!("../../../../quint/check.py"),
+        ),
         (
             "quint/suffix_check.py",
             include_bytes!("../../../../quint/suffix_check.py"),
@@ -311,7 +350,8 @@ fn the_library_answers_suffix_as_a_family_that_is_not_registered() {
     let quint = OsStr::new("quint");
     let argv = DISPATCH.command(case, quint, Path::new("/evidence"), None, None);
     assert_eq!(argv.unwrap_err().to_string(), refusal);
-    assert_eq!(DISPATCH.cases(&source()).unwrap(), []);
+    let listed = DISPATCH.cases(&source()).unwrap();
+    assert!(listed.iter().all(|c| c.fields().family != FAMILY));
 }
 
 static MODULE: Module = Module {
@@ -328,15 +368,20 @@ static ROW: Family = Family {
 static MADE: Dispatch = Dispatch(&[("suffix", &ROW)]);
 
 #[test]
-fn a_dispatch_row_of_the_family_lists_its_cases_and_refuses_another_setting_first() {
+fn a_dispatch_row_of_the_family_gives_its_cases_texts_and_argv_and_refuses_another_setting_first() {
     let loaded = MADE.load_cases(&source()).unwrap();
     assert_eq!(loaded.cases(), generated().as_slice());
+    let quint = OsStr::new("quint");
     for case in loaded.cases() {
-        let quint = OsStr::new("quint");
-        loaded
+        let seen = loaded
             .command(case, quint, Path::new("/evidence"), Some(9999))
             .unwrap();
-        MADE.inputs(case, &source()).unwrap();
+        let seen: Vec<_> = seen.into_iter().map(|a| a.into_string().unwrap()).collect();
+        assert_eq!(seen, argv(case).unwrap());
+        assert_eq!(
+            MADE.inputs(case, &source()).unwrap(),
+            inputs(case, &source()).unwrap()
+        );
     }
     let mut f = CaseFields {
         family: "suffix".into(),
@@ -346,8 +391,10 @@ fn a_dispatch_row_of_the_family_lists_its_cases_and_refuses_another_setting_firs
     f.settings.insert("OTHER".into(), "1".into());
     let case = Case::try_from(f).unwrap();
     assert!(inputs(&case, &source()).is_ok());
+    let empty = Scratch::new("quint-suffix-empty");
+    assert!(inputs(&case, &empty.0).is_err());
     assert_eq!(
-        MADE.inputs(&case, &source()).unwrap_err().to_string(),
+        MADE.inputs(&case, &empty.0).unwrap_err().to_string(),
         "stray: settings ['OTHER'] name no suffix constant"
     );
 }

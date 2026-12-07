@@ -26,6 +26,7 @@ mod tests;
 const FAMILY: &str = "suffix";
 
 pub const CONSTANTS: &[(&str, &str)] = &[("BOUND", "12"), ("UNCERTIFIED", "4")];
+const SEARCH_BOUND: usize = 9;
 
 #[rustfmt::skip]
 const INVARIANTS: &[&str] = &["OneOwner", "ReplayReflectsCut", "NoResurrection", "RecoveredIntact", "Retained",
@@ -210,7 +211,7 @@ fn settings(bound: usize, more: &[(&str, &str)]) -> Settings {
     settings
 }
 
-fn run_settings(run: &str) -> &'static [(&'static str, &'static str)] {
+fn run_settings(run: &str) -> Pairs {
     RUN_SETTINGS
         .iter()
         .find(|(name, _)| *name == run)
@@ -232,12 +233,12 @@ pub fn cases(_witness_model: Option<&str>) -> Result<Vec<Case>, Refusal> {
         } else {
             &[]
         };
-        f.settings = settings(9, tight);
+        f.settings = settings(SEARCH_BOUND, tight);
         cases.push(Case::try_from(f)?);
     }
     for &witness in WITNESSES {
         let mut f = forms::reach(FAMILY, witness)?.fields().clone();
-        f.settings = settings(9, &[]);
+        f.settings = settings(SEARCH_BOUND, &[]);
         cases.push(Case::try_from(f)?);
     }
     for &(name, recipe, outcome) in RUNS {
