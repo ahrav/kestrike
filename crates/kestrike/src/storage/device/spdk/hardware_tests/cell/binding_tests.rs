@@ -3233,18 +3233,45 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     let corrupted =
         r#"chmod() { command chmod "$@"; case "$2" in *units.*) echo other > "$2" ;; esac; }"#;
     let trailed = r#"chmod() { command chmod "$@"; case "$2" in *units.*) echo >> "$2" ;; esac; }"#;
-    for (tail, setup) in [
-        (tails[0], corrupted),
-        (tails[1], corrupted),
-        (tails[1], trailed),
+    for (build, tail, setup, trails) in [
+        ("thirteenth", tails[0], corrupted, false),
+        ("fourteenth", tails[1], corrupted, false),
+        ("fifteenth", tails[0], trailed, true),
+        ("sixteenth", tails[1], trailed, true),
     ] {
-        let (code, output) = published("thirteenth", setup, tail);
-        assert_eq!(code, Some(1), "{setup}: {output}");
-        assert!(output.contains(unread), "{setup}: {output}");
-        assert!(!counted("thirteenth"), "{setup}: {output}");
+        fresh();
+        let good = format!("{build}-good");
+        let (code, output) = published(&good, ":", tail);
+        let found = (code, copies(&kind), counted(&good), verifies(&kind));
+        assert_eq!(
+            found,
+            (Some(0), pair(&good), true, true),
+            "{build}, a good pair: {output}"
+        );
+        let (code, taken_files, output) = read();
+        assert_eq!(
+            (code, taken_files),
+            (Some(0), taken(&good)),
+            "{build}, a good pair: {output}"
+        );
+        let (code, output) = published(build, setup, tail);
+        assert_eq!(code, Some(1), "{build}: {output}");
+        assert!(output.contains(unread), "{build}: {output}");
+        let damaged = match trails {
+            true => format!("{}\n", count_line(build)),
+            false => "other\n".to_owned(),
+        };
+        let held = std::fs::read_to_string(&count_file).unwrap();
+        assert_eq!(held, damaged, "{build}: the count file's bytes");
+        let found = (copies(&kind), verifies(&kind));
+        assert_eq!(
+            found,
+            (pair(build), true),
+            "{build}: the installed copies: {output}"
+        );
         let (code, taken_files, output) = read();
         let found = (code, taken_files, output.contains(unread));
-        assert_eq!(found, (Some(1), Vec::new(), true), "{setup}: {output}");
+        assert_eq!(found, (Some(1), Vec::new(), true), "{build}: {output}");
     }
 
     fresh();
