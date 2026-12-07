@@ -142,7 +142,11 @@ fn check(label: &str, expected_count: usize) {
         let args = row.get("args").unwrap();
         let result = match text(row.get("kind").unwrap()) {
             "case" => Case::try_from(fields(args)).map(|case| vec![case]),
-            "projection" => projection_cases("join", "stray", &projection(args)),
+            "projection" => projection_cases(
+                row.get("family").map_or("join", text),
+                "stray",
+                &projection(args),
+            ),
             kind => panic!("unknown call {kind}"),
         };
         let expected = text(row.get("result").unwrap());
@@ -153,7 +157,20 @@ fn check(label: &str, expected_count: usize) {
                 assert_eq!(seen.len(), want.len(), "{args:?}");
                 for (case, v) in seen.iter().zip(want) {
                     assert_eq!(object(v).len(), 16);
-                    assert_eq!(case.fields(), &fields(v), "{args:?}");
+                    let f = case.fields();
+                    assert_eq!(f, &fields(v), "{args:?}");
+                    let recorded = object(v);
+                    let depth = count(recorded.get("depth").unwrap()).map(|n| n.to_string());
+                    assert_eq!(
+                        f.depth.as_ref().map(Depth::as_str),
+                        depth.as_deref(),
+                        "{args:?}"
+                    );
+                    let settings: Vec<_> = object(recorded.get("settings").unwrap())
+                        .iter()
+                        .map(|(k, v)| (k.to_str().unwrap().to_owned(), text(v).to_owned()))
+                        .collect();
+                    assert_eq!(f.settings.entries(), settings, "{args:?}");
                 }
             }
             (None, message) => assert_eq!(result.unwrap_err().to_string(), message, "{args:?}"),
@@ -210,8 +227,13 @@ fn every_recorded_call_has_its_declared_result() {
         ("property", 9),
         ("two properties", 1),
         ("declaration", 3),
-        ("word", 10),
-        ("truth and order", 13),
+        ("word", 12),
+        ("truth and order", 14),
+        ("command gate", 4),
+        ("trace requirements", 1),
+        ("prefixed mutants", 1),
+        ("short bound", 3),
+        ("overlapping refusals", 6),
         ("conversion", 1),
         ("no prefix", 1),
         ("identity ignores witness", 1),
@@ -221,6 +243,24 @@ fn every_recorded_call_has_its_declared_result() {
     for (label, count) in groups {
         check(label, count);
     }
+}
+
+#[test]
+fn overriding_the_bound_keeps_its_declaration_position() {
+    let mut settings = Settings::default();
+    settings.insert("CAP".into(), "9".into());
+    settings.insert("BOUND".into(), "3".into());
+    settings.insert("A".into(), "1".into());
+    let settings = settings.with_bound("4".into());
+    assert_eq!(settings.bound(), "4");
+    assert_eq!(
+        settings.settings().entries(),
+        &[
+            ("CAP".into(), "9".into()),
+            ("BOUND".into(), "4".into()),
+            ("A".into(), "1".into())
+        ]
+    );
 }
 
 #[test]

@@ -57,29 +57,37 @@ pub struct CaseFields {
     pub settings: Settings,
     pub invariant: Option<String>,
     pub temporal: Option<String>,
+    /// Definitions appended to the instance module.
     pub extra: String,
     pub expected: Expected,
+    /// Requires a loop in the violating trace.
     pub lasso: bool,
     pub family: String,
     pub recipe: Vec<String>,
+    /// Model edits in application order, each a (target, replacement) pair.
     pub mutations: Vec<(String, String)>,
     pub step: Option<String>,
+    /// Exact length of a violating trace in states, including the initial state.
     pub trace: Option<Integer>,
+    /// Required state count for a passing check.
     pub depth: Option<Depth>,
+    /// A violating trace must contain strictly more than this many states.
     pub after: Option<Integer>,
+    /// Time budget in seconds for this case.
     pub deadline: Option<Integer>,
 }
 
 impl CaseFields {
+    /// A passing session declaration needs a named property to become a TLC case.
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
-            command: Command::Tlc,
+            command: Command::default(),
             settings: Settings::default(),
             invariant: None,
             temporal: None,
             extra: String::new(),
-            expected: Expected::Ok,
+            expected: Expected::default(),
             lasso: false,
             family: "session".into(),
             recipe: Vec::new(),
@@ -99,7 +107,7 @@ pub struct Case(CaseFields);
 
 static PROPERTY: LazyLock<Regex> =
     LazyLock::new(|| classes::compiled(&format!(r"\A{}+\z", *python::WORD)));
-static UNASSIGNED: LazyLock<Regex> = LazyLock::new(|| classes::compiled(r"\P{age:13.0}"));
+static UNASSIGNED: LazyLock<Regex> = LazyLock::new(|| classes::compiled(r"[\p{Cn}\P{age:13.0}]"));
 
 fn property_repr(prop: &str) -> String {
     UNASSIGNED
@@ -124,6 +132,10 @@ impl Case {
     }
 }
 
+/// Validation reports the first conflict in this order: depth on a violation, trace or after on
+/// a pass, a step beside a recipe or on a session case, two properties, an invalid TLC property,
+/// then a recipe on a session case. A zero count is set. Empty steps, properties and recipes
+/// count as unset during validation and retain their values in the resulting case.
 impl TryFrom<CaseFields> for Case {
     type Error = Refusal;
 

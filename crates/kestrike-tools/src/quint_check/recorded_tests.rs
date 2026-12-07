@@ -18,12 +18,8 @@ pub(super) fn rows(document: &str, blob: &str, member: &str) -> Result<Vec<Value
         Err(format!("recorded.{key} must be nonempty text"))
     };
     for key in ["commit", "blob"] {
-        let id = field(key)?.as_bytes();
-        if id.len() != 40
-            || !id
-                .iter()
-                .all(|&b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        {
+        let id = field(key)?;
+        if id.len() != 40 || !crate::git::is_object_id(id) {
             return Err(format!("recorded.{key} must be a Git object id"));
         }
     }
@@ -47,30 +43,54 @@ fn rows_require_the_head_and_select_the_named_member() {
     let good = make(&head);
     assert_eq!(rows(&good, ID, "names").unwrap(), [Value::Bool(true)]);
     assert_eq!(rows(&good, ID, "rows").unwrap(), [Value::Bool(false)]);
-    assert!(rows(&good, ID, "absent").unwrap_err().contains("absent"));
-    assert!(
-        rows(&good, "42", "names")
-            .unwrap_err()
-            .contains("expected 42")
+    assert_eq!(
+        rows(&good, ID, "absent").unwrap_err(),
+        "absent must be a row array"
     );
+    let other = "0123456789abcdef0123456789abcdef01234568";
+    assert_eq!(
+        rows(&good, other, "names").unwrap_err(),
+        format!("recorded.blob is {ID}, expected {other}")
+    );
+    let refusal = |document: &str| rows(document, ID, "names").unwrap_err();
+    assert_eq!(refusal("[]"), "the recording must be an object");
     for key in ["commit", "blob", "python", "command"] {
         let missing = make(&head.replace(key, "else"));
-        assert!(rows(&missing, ID, "names").unwrap_err().contains(key));
+        assert_eq!(
+            refusal(&missing),
+            format!("recorded.{key} must be nonempty text")
+        );
     }
-    assert!(
-        rows(&make("null"), ID, "names")
-            .unwrap_err()
-            .contains("head")
+    assert_eq!(refusal(&make("null")), "missing recorded head");
+    for value in [r#""""#, r#""  ""#, "false"] {
+        assert_eq!(
+            refusal(&good.replace(r#""3.9.25""#, value)),
+            "recorded.python must be nonempty text"
+        );
+    }
+    for key in ["commit", "blob"] {
+        for invalid in [
+            "1".repeat(39),
+            "1".repeat(64),
+            "A".repeat(40),
+            "g".repeat(40),
+        ] {
+            let bad = good.replace(
+                &format!(r#""{key}":"{ID}""#),
+                &format!(r#""{key}":"{invalid}""#),
+            );
+            assert_eq!(
+                refusal(&bad),
+                format!("recorded.{key} must be a Git object id")
+            );
+        }
+    }
+    assert_eq!(
+        refusal(&good.replace("[true]", "true")),
+        "names must be a row array"
     );
-    assert!(
-        rows(&make(&head.replace(ID, "x")), ID, "names")
-            .unwrap_err()
-            .contains("object id")
+    assert_eq!(
+        refusal(&good.replace("[true]", "[],\"names\":[true]")),
+        "repeated member names"
     );
-    assert!(
-        rows(&good.replace("[true]", "true"), ID, "names")
-            .unwrap_err()
-            .contains("row array")
-    );
-    assert!(rows(&good.replace("[true]", "[],\"names\":[true]"), ID, "names").is_err());
 }

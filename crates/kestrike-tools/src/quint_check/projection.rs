@@ -52,8 +52,9 @@ pub struct Projection {
 ///
 /// # Errors
 ///
-/// The bound must be a decimal integer of at most 4,300 digits and exceed the prefix length. Mutant identities must be
-/// distinct, each trigger must name a declared witness, and every resulting case must be valid.
+/// `BOUND` must exceed the prefix length and fit the 4,300-digit decimal conversion limit.
+/// Each (`property`, `mutations`) pair must be unique across mutants, each mutant's `witness`
+/// must name a declared witness, and every resulting case must pass validation.
 pub fn projection_cases(family: &str, name: &str, p: &Projection) -> Result<Vec<Case>, Refusal> {
     let base = format!("{family}-{name}");
     let bound = python::int(&Value::String(
