@@ -175,8 +175,10 @@ fn system(sentence: impl std::fmt::Display) -> hardware_lane::Error {
 /// Checks the lane's registry against `profiles` in the caller's working directory. The `python3`
 /// on `environ`'s PATH runs [`REGISTRY`] against the lane file under `root` with the profiles on stdin.
 /// [`host_stop::output`] counts `limit` from spawn to exit and the end of both streams. The caller
-/// remains the child's sole waiter and waits as long as reaping takes. A pending write has a separate
-/// two-second grace. The writer can outlive an interruption or an expired grace; the caller keeps
+/// remains the child's sole waiter and waits as long as reaping takes. An interrupted output wait
+/// returns the signal immediately. After any other output result, the two-second writer grace starts
+/// on entry to `wait_written`; a raised signal ends that wait. The writer can outlive either an
+/// interruption or an expired grace; the caller keeps
 /// SIGPIPE ignored while the writer holds the pipe, including after either return.
 ///
 /// # Errors
@@ -240,8 +242,8 @@ pub fn registry_rows_under(
     })
 }
 
-/// A late receive can take a queued result. The record read after the last receive gives a signal
-/// delivered during that receive priority over the writer's result. `None` means the write succeeded.
+/// A late receive can take a queued result. A signal raised at the record read after the last
+/// receive takes priority over the writer's result. `None` means the write succeeded.
 fn wait_written(
     record: &mut Record<'_>,
     now: impl Fn() -> Instant,
