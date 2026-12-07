@@ -673,6 +673,9 @@ fn the_patterns_read_digits_and_word_characters_of_unicode_13() {
         .captures("--kill-after=6\u{660}s 5\u{663}m")
         .expect("Arabic-Indic digits are digits of Unicode 13.0");
     assert_eq!(int(&found[1]), 53);
+    assert_eq!(int(&format!("{}5", "0".repeat(4299))), 5);
+    let overlong = format!("{}5", "0".repeat(4300));
+    assert!(std::panic::catch_unwind(|| int(&overlong)).is_err());
     let start = start();
     assert_eq!(
         unflagged(&start, "\u{1c89}cargo check x"),
