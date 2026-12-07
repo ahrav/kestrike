@@ -264,8 +264,8 @@ impl Run<'_> {
     /// # Errors
     ///
     /// `Stopped::NoVerdict` for the rerun's own endings and a last line that [`reported`] does not
-    /// count; `Stopped::Halt` for a signal recorded before or during the rerun, which ends the run
-    /// once the child has ended, and for a SIGTERM or a wait after it that fails.
+    /// count; `Stopped::Halt` for a signal recorded before or during the rerun or its judgment, which
+    /// ends the run once the child has ended, and for a SIGTERM or a wait after it that fails.
     fn proof(&self, tree: &Path, rerun: &(Text, Text), label: &str) -> Result<Counted, Stopped> {
         let (target, proof) = rerun;
         let place = self.proof_place();
