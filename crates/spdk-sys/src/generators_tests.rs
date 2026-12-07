@@ -220,7 +220,12 @@ fn every_recorded_row_of_both_scripts_holds_for_its_program() {
                     problems.push(format!("{}: {problem}", row.display()));
                 }
             }
-            Err(_) => problems.push(format!("{}: no result within 60 s", row.display())),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                problems.push(format!("{}: the row's thread panicked", row.display()));
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                problems.push(format!("{}: no result within 60 s", row.display()));
+            }
         }
     }
     assert!(problems.is_empty(), "{problems:#?}");
