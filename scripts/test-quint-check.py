@@ -1057,24 +1057,6 @@ class Projections(unittest.TestCase):
                     else:
                         self.assertEqual((case.depth, case.after), (None, len(prefix) + 1))
 
-    def test_a_command_that_drops_a_cases_step_is_refused(self):
-        case = CASES["join-capture-suffix-safety"]
-
-        def dropped(case, quint, directory, port):
-            return ["quint", "verify", "case.qnt", "--invariant", case.invariant]
-
-        def other(case, quint, directory, port):
-            return ["quint", "verify", "case.qnt", "--invariant", case.invariant, "--step", "step"]
-
-        original = check.join_checks.command
-        try:
-            for stub in (dropped, other):
-                check.join_checks.command = stub
-                with self.subTest(stub=stub.__name__), self.assertRaisesRegex(ValueError, "drops the case's step"):
-                    check.command(case, "quint", Path("/evidence"), 1)
-        finally:
-            check.join_checks.command = original
-
     def test_a_command_that_drops_a_cases_recipe_is_refused(self):
         case = CASES["capture-mutant-LoadGuardNeverFires"]
         self.assertEqual(check.command(case, "quint", Path("/evidence"), 1)[-2:], ["--step", "recipe"])

@@ -9,6 +9,7 @@ pub mod args;
 #[cfg(target_os = "linux")]
 pub mod chaos_replay;
 pub mod classes;
+pub mod control_text;
 pub mod cpuinfo;
 pub mod decimal;
 pub mod environ;
@@ -88,3 +89,4 @@ pub mod text;
 pub mod tla_check;
 pub mod tools;
 pub mod verify_receipts;
+pub mod verus;
