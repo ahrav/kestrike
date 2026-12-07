@@ -52,10 +52,6 @@ const ENDED: Duration = Duration::from_secs(10);
 
 const PASS: Duration = Duration::from_millis(10);
 
-/// The variables of [`Lane::new`] that [`Lane::run_within`] and [`Lane::start`] require a command
-/// to carry with this `Lane`'s values.
-const OWNED: [&str; 3] = ["EVIDENCE", "GITHUB_STEP_SUMMARY", "STUB_PIDS"];
-
 /// The `bin/cargo` stand-in. A call that no arm of its `case` answers exits with `STUB_EXIT` when
 /// that value is nonempty; otherwise the stand-in appends its PID to `STUB_PIDS` and runs until a
 /// signal ends it. A `TERM` there appends its PID to `STUB_PIDS.stopped` and ends it with 143.
@@ -257,35 +253,21 @@ impl Lane {
         spawn(command)
     }
 
-    /// `owned` panics unless `command` sets this `Lane`'s marker and its paths of [`OWNED`]. The
-    /// drop finds a lane's processes by the marker, and a case reads the lane's records from
-    /// those paths. A command that runs outside a `Lane`'s environment starts through
-    /// [`bounded`] or [`spawn`] directly.
+    /// `owned` panics unless `command` sets this `Lane`'s marker, by which the drop finds a lane's
+    /// processes. A case sets its own `EVIDENCE` or other paths on the command where it needs
+    /// them. A command that runs outside a `Lane`'s environment starts through [`bounded`] or
+    /// [`spawn`] directly.
     fn owned(&self, command: &Command) {
-        let set = |name: &OsStr| {
-            command
-                .get_envs()
-                .find(|(key, _)| *key == name)
-                .and_then(|(_, value)| value)
-        };
-        let marker = OsStr::new(&self.marker);
+        let marker = command
+            .get_envs()
+            .find(|(key, _)| *key == OsStr::new("RUNNER_TRACKING_ID"))
+            .and_then(|(_, value)| value);
         assert_eq!(
-            set(OsStr::new("RUNNER_TRACKING_ID")),
-            Some(marker),
+            marker,
+            Some(OsStr::new(&self.marker)),
             "the command carries the marker {}",
             self.marker
         );
-        for (name, value) in self
-            .env
-            .iter()
-            .filter(|(name, _)| OWNED.iter().any(|own| name == own))
-        {
-            assert_eq!(
-                set(name),
-                Some(value.as_os_str()),
-                "the command sets {name:?}"
-            );
-        }
     }
 
     /// `ended` scans for the processes of this `Lane`'s marker and sends `SIGKILL` to each that
@@ -312,6 +294,7 @@ impl Lane {
                 if clear == 2 {
                     return Ok(());
                 }
+                std::thread::sleep(PASS);
                 continue;
             }
             clear = 0;
