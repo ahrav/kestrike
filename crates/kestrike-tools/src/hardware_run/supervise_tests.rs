@@ -554,6 +554,66 @@ fn a_recorded_signal_stops_the_case_and_the_first_of_two_is_kept() {
     held_at_the_end(&mut lane, &mut reaped, &mut entry, (&place, &run), "T");
 }
 
+/// A turn reads the output and then the clock and the recorded signal, so a stop can stand behind
+/// a readiness line that the turn's read did not see. In each run the line and the stop both
+/// land at the clock's read of the second turn. The case stops by that stop, and its entry holds
+/// the readiness event, which a read made behind the stop recorded.
+#[test]
+fn a_signal_or_a_deadline_stops_the_case_with_the_readiness_that_stood_when_it_came() {
+    use std::io::Write;
+    for by_signal in [true, false] {
+        let stop = if by_signal {
+            "lane signal 15"
+        } else {
+            "deadline"
+        };
+        let place = Place::new(if by_signal {
+            "run-ready-at-signal"
+        } else {
+            "run-ready-at-deadline"
+        });
+        let interrupt = Interrupt::new();
+        let run = Run::new(&place, "wait");
+        let (turned, came) = (Cell::new(false), Cell::new(false));
+        let mut clocks = stepped(&place, 50_000_000);
+        clocks.on_sleep = Box::new(|_| turned.set(true));
+        clocks.on_read = Box::new(|_| {
+            if turned.get() && !came.replace(true) {
+                let mut out = fs::OpenOptions::new()
+                    .append(true)
+                    .open(place.stdout())
+                    .expect("the case's output opens");
+                out.write_all(b"READY\n").expect("the line is written");
+                if by_signal {
+                    interrupt.record(libc::SIGTERM);
+                }
+            }
+        });
+        clocks.jump = Box::new(|| {
+            if came.get() && !by_signal {
+                100_000_000_000
+            } else {
+                0
+            }
+        });
+        let declared = role("owner", r#"{"ready": "READY"}"#);
+        let mut lane = live(&place, &place.observer, declared, &interrupt, clocks);
+        let mut entry = entry();
+        let mut reaped = started(&mut lane, &place, &run, "60", &mut entry);
+        assert_eq!(
+            ended(&reaped, Held::Running),
+            Ended::Stopped(Text::from(stop))
+        );
+        let Some(Value::Object(ready)) = entry.get("ready") else {
+            panic!("{stop}: the readiness that stood at the stop is recorded");
+        };
+        assert_eq!(member(ready, "kind"), string("ready"), "{stop}");
+        assert_eq!(member(ready, "case"), string("the::case"), "{stop}");
+        assert_eq!(member(&entry, "stop"), string(stop));
+        held_at_the_end(&mut lane, &mut reaped, &mut entry, (&place, &run), "T");
+    }
+}
+
 #[test]
 fn a_failed_observer_stops_the_case_with_its_leader_running() {
     let place = Place::new("run-observer");

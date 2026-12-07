@@ -1043,6 +1043,10 @@ class Lane:
                     late = time.monotonic() - started > case["deadline"]
                     if late or self.terminated is not None:
                         entry["stop"] = "deadline" if late else f"lane signal {self.terminated}"
+                        # The deadline or the signal may have come behind this poll's read of the output. A readiness
+                        # line the case wrote ahead of them proves its close handler, so the close judges by a read
+                        # made behind them.
+                        note_ready()
                         return self.close(case, entry, process)
                     if "kill" in self.role and ready_at is not None and \
                             time.monotonic() - ready_at >= self.role["kill"]:

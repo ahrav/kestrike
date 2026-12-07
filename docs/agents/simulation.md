@@ -437,8 +437,14 @@ caught, 9 missed with their declared cause`.
 the runner's 28, and `PLANTS_WORK` names the runner's work directory. The
 lane credits no record of `verification/obligations.json`.
 
-No workflow job runs this lane, on a pull request, on a push or at night,
-and no hook does: on a worker of 8 processors the run of the nine plants
+The job `plants` of `.github/workflows/agent-checks.yml` runs this lane over
+the whole store on the schedule and on dispatch, outside the gate. The
+runner's work directory there lies in the runner's temporary directory, which
+goes with the job: a failed run uploads the output and error files its
+reasons name, and the proofs' artifact directories, as the artifact
+`plants-work-<run>-<attempt>`, without the archives and the roots. No job
+runs it on a pull request or on a push, and no hook does: on a worker of 8
+processors the run of the nine plants
 took 52 minutes, 16 of them the proofs' reruns. The check that keeps a
 stored patch applying reads no proof, so this lane's run is the one place
 where a proof shows red on its plant. The lane's selection rule names the

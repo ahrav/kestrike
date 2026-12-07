@@ -95,7 +95,8 @@ impl<C: Clocks> Lane<'_, C> {
     /// and writes the group's marker `<pgid>.json`, whose write removes the sentinel. `supervise` then
     /// reads the clock once and polls every [`POLL`] while the leader runs: it notes the readiness
     /// line, relays the observations, sets the entry's `stop` to `deadline` past the case's deadline
-    /// or to `lane signal <n>` on a recorded signal and returns, and returns at the role's kill point;
+    /// or to `lane signal <n>` on a recorded signal, notes the readiness line once more behind that
+    /// stop and returns, and returns at the role's kill point;
     /// [`Lane::end`] handles group signaling. After the leader exits, `supervise` checks readiness
     /// and relays observations once more, then checks whether another group member remains. Every
     /// return of a started case holds the leader unreaped. After the child starts, `supervise` catches
@@ -291,7 +292,11 @@ impl<C: Clocks> Lane<'_, C> {
             };
             if let Some(reason) = reason {
                 entry.insert("stop", Value::String(reason.clone()));
-                return Ok(Ended::Stopped(reason));
+                // The deadline or the signal may have come behind this turn's read of the output. A
+                // readiness line the case wrote ahead of them proves its close handler, so the
+                // ending step judges by a read made behind them.
+                let failed = self.note_ready(case, entry, start, &mut ready_at)?;
+                return Ok(Ended::Stopped(failed.unwrap_or(reason)));
             }
             if let (Some(kill), Some(ready_at)) = (self.role.kill, ready_at) {
                 let now = self.clocks.monotonic_ns().map_err(Error::Clock)?;
