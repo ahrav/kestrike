@@ -388,6 +388,28 @@ fn the_workspace_lane_s_first_cargo_step_and_the_reach_build_refuse_a_lock_file_
     );
 }
 
+/// The build override's debug level follows the ordinary one, so the workspace lane's last build step finds
+/// the targets of the steps ahead of it built, and `clippy` checks on one Cargo job, so no two whole-tree
+/// checks run at once.
+#[test]
+fn the_workspace_lane_builds_overrides_at_the_ordinary_debug_level_and_lints_on_one_job() {
+    let script = read(LANE_SCRIPT);
+    let lane = function(&script, "workspace");
+    assert!(
+        lane.contains(
+            "\n  export CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG=$CARGO_PROFILE_DEV_DEBUG\n"
+        ),
+        "{lane}"
+    );
+    assert!(
+        compiled(
+            r#"\n  step clippy deadline \d+m "\$\{STABLE_CARGO\[@\]\}" clippy --locked --workspace --all-targets --jobs 1 -- -D warnings\n"#
+        )
+        .is_match(lane),
+        "{lane}"
+    );
+}
+
 struct Found {
     line: String,
     whole: String,
