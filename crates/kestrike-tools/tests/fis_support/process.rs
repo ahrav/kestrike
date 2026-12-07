@@ -144,7 +144,7 @@ pub(crate) struct Running {
 
 /// `report` calls `waitid` for `id` with `options | WNOHANG` and returns the report's code and
 /// status, or `None` while the child has nothing to report.
-fn report(id: u32, options: libc::c_int) -> std::io::Result<Option<(i32, i32)>> {
+pub(crate) fn report(id: u32, options: libc::c_int) -> std::io::Result<Option<(i32, i32)>> {
     // SAFETY: all-zero bytes are a valid `siginfo_t`, which `waitid` writes into alone; with
     // `WNOHANG` it leaves the process id 0 there while the child has nothing to report.
     let (found, pid, code, status) = unsafe {

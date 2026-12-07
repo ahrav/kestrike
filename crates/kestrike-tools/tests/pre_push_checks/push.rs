@@ -329,10 +329,10 @@ pub fn probe_to(root: &Path, remote: &str) -> Run {
     ran
 }
 
-/// `scratch_root()` probes once whether the built tool accepts a `TMPDIR` under `CARGO_TARGET_TMPDIR`.
+/// `probed_root()` probes once whether the built tool accepts a `TMPDIR` under `CARGO_TARGET_TMPDIR`.
 /// The probe identifies a refusal by the `pre-push: the scratch directory ` prefix in stderr and panics
 /// with a message that includes the matching line.
-pub fn scratch_root() -> &'static Path {
+pub fn probed_root() -> &'static Path {
     static CHECKED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
     let root = crate::scratch_support::scratch_root();
     CHECKED.get_or_init(|| {
@@ -431,7 +431,7 @@ impl Fixture {
     /// its `GIT_` and `GITHUB_` variables.
     pub fn with(extra: &[(&str, &str)]) -> Self {
         subreaper();
-        let temp = fresh(scratch_root(), "pre-push-tool-");
+        let temp = fresh(probed_root(), "pre-push-tool-");
         assert!(
             !temp.as_os_str().as_bytes().contains(&b':'),
             "{} holds a colon, so its directories are no single PATH entries",
@@ -961,7 +961,7 @@ pub fn which(program: &str) -> PathBuf {
 fn a_search_passes_a_file_this_process_may_not_execute() {
     use crate::scratch_support::executable_on;
 
-    let scratch = fresh(scratch_root(), "pre-push-along-");
+    let scratch = fresh(probed_root(), "pre-push-along-");
     let (plain, runs) = (scratch.join("plain"), scratch.join("runs"));
     for dir in [&plain, &runs] {
         DirBuilder::new()
