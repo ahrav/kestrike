@@ -1049,9 +1049,9 @@ pub(crate) enum Leader {
     Exited,
     /// A wait outside this module reaped the leader. Outside a stop: the state file is missing or
     /// holds a released task's record and the kernel holds no such child of this process, or the
-    /// record names another parent. Inside [`stop_group`]: the stop's process descriptor answers
-    /// that its process is no unreaped child of this process, whatever the state file holds, or the
-    /// record names another parent.
+    /// record names another parent. Inside [`stop_group`]: the stop's identity answers
+    /// [`Held::Gone`], whatever the state file holds. A record that names another parent while the
+    /// identity reads the leader as running or ended ends the stop with an `InvalidData` error.
     Reaped,
 }
 
@@ -1191,11 +1191,18 @@ pub(crate) enum Held {
 /// [`Held::Ended`] carries the exit code of a child that exited and the negated number of the signal
 /// that ended one. The child's status stays for its reaper, so a wait behind this read returns it.
 ///
-/// `pid` must be the id of a child the caller holds unreaped. Once a wait has reaped that child the
-/// kernel can give its id to another process: `held` then reads [`Held::Gone`], or the state of
-/// another child of this process that took the id. The id alone names the process at each call.
-/// [`stop_group`] asks the same question through a process descriptor it opens at its entry, whose
-/// answer describes the process that stood at the id at that open.
+/// The id alone names the process at each call. The answer describes the caller's child while the
+/// caller holds that child unreaped. Once a wait has reaped that child the kernel can give its id
+/// to another process: `held` then reads [`Held::Gone`], or the state of another child of this
+/// process that took the id. [`stop_group`] asks the same question through a process descriptor
+/// it opens at its entry, whose answer describes the process that stood at the id at that open.
+///
+/// Two calls of the stop pass an id whose child may be reaped: [`Identity::of`] where the open
+/// fails with `ESRCH`, `EINVAL` or `ENOENT`, and [`stop_opened`] where it fails with `EMFILE`,
+/// `ENFILE` or `ENOMEM`. There [`Held::Gone`] shows that no child of this process stands at the
+/// id. Every other answer, a failed one included, counts as a child at the id that may be another
+/// than the leader: [`Identity::of`] refuses the stop, and [`stop_by_id`] requests SIGKILL for the
+/// group the id names.
 ///
 /// # Errors
 ///
@@ -1838,8 +1845,9 @@ enum Signalled {
 ///
 /// `stop_group` runs cleanup on each remaining error: the grace or the reap's bound lies past the
 /// range of the monotonic clock, which the stop checks ahead of its first signal; the check of the
-/// procfs view or a read of the leader's record fails with another error than `EMFILE` or
-/// `ENFILE`, or the record is refused, while the
+/// procfs view fails other than with `EMFILE` or `ENFILE`, the read of the leader's record fails
+/// other than with `ENOENT`, `ESRCH`, `EMFILE` or `ENFILE`, or [`parsed`] refuses the record,
+/// while the
 /// identity reads the leader as running or ended; `getpgid` behind such an `EMFILE` or `ENFILE`
 /// fails or names another group; a signal to the group fails other than at an
 /// empty group; a `child.try_wait()` fails other than with `ECHILD`; or the SIGKILL through the
