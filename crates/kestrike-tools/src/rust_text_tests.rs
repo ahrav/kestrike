@@ -302,7 +302,11 @@ fn reads_as_the_script_reads(
         let shown = |words: std::string::String| words.replace(&root, "<root>");
         let found = read(&path);
         if let Err(refusal) = &found {
-            assert_eq!(refusal.path(), path, "{}", row.name());
+            let named = match refusal {
+                Unreadable::Io(_) => &opened,
+                Unreadable::NotUtf8(_) => &path,
+            };
+            assert_eq!(refusal.path(), named, "{}", row.name());
         }
         let displayed = found.as_ref().err().map(ToString::to_string);
         match (row.script(), found) {
@@ -351,7 +355,7 @@ fn reads_as_the_script_reads(
                     "{}: {error}",
                     row.name()
                 );
-                let spelled = Text::from_os(path.as_os_str());
+                let spelled = Text::from_os(opened.as_os_str());
                 assert!(
                     displayed.is_some_and(|shown| shown.starts_with(&format!("{spelled}: "))),
                     "{}",

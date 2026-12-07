@@ -265,7 +265,8 @@ pub enum Unreadable {
 }
 
 impl Unreadable {
-    /// The path as the caller passed it.
+    /// The path the open named for [`Unreadable::Io`], and the caller's spelling for
+    /// [`Unreadable::NotUtf8`].
     pub fn path(&self) -> &Path {
         match self {
             Self::Io(error) => error.path(),
@@ -310,16 +311,18 @@ fn crlf_as_lf(text: String) -> String {
 
 /// `utf8_text` reads the file at `path` whole, following links, and decodes its bytes with
 /// [`utf8_decoded`]. The open names `path` with its empty and `.` components dropped and its `..`
-/// kept, so `a.rs/` reads the file `a.rs` and the empty path names the working directory; each refusal
-/// names `path` as the caller spelled it. The read of a FIFO waits for a writer.
+/// kept, so `a.rs/` reads the file `a.rs` and the empty path names the working directory as `.`.
+/// [`Unreadable::Io`] names the path the open named, and [`Unreadable::NotUtf8`] names `path` as the
+/// caller spelled it. The read of a FIFO waits for a writer.
 ///
 /// # Errors
 ///
 /// `utf8_text` returns [`Unreadable::Io`] for a failed open or read and [`Unreadable::NotUtf8`] for
 /// invalid UTF-8.
 pub fn utf8_text(path: &Path) -> Result<String, Unreadable> {
-    let opened = OsStr::from_bytes(&pure_bytes(path.as_os_str().as_bytes())).to_owned();
-    let bytes = fs::read(opened).map_err(|error| Unreadable::Io(PathError::new(path, error)))?;
+    let opened = PathBuf::from(OsStr::from_bytes(&pure_bytes(path.as_os_str().as_bytes())));
+    let bytes =
+        fs::read(&opened).map_err(|error| Unreadable::Io(PathError::new(&opened, error)))?;
     utf8_decoded(path, bytes).map_err(Unreadable::NotUtf8)
 }
 
