@@ -1,0 +1,92 @@
+//! `driven` recovers a kept soak store in the directory its owner lock holds, whatever state path its caller hands it.
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+
+use super::super::binding::{Binder, Check, Record, Recorded, spawn_quiet};
+use super::super::device::unmarked;
+use super::super::measure_steps_tests::{freed, made_host};
+use super::super::owner::{KEPT, keep_store};
+use super::super::owner_tests::{Scratch, shape};
+use super::{Tenures, driven};
+use crate::native::Environment;
+
+fn stored(dir: &Path, watermark: &str) {
+    let store = dir.join(crate::soak::STORE_DIR);
+    std::fs::create_dir(&store).unwrap();
+    std::fs::write(store.join("watermark"), watermark).unwrap();
+    for (path, mode) in [(store.clone(), 0o700), (store.join("watermark"), 0o600)] {
+        std::fs::set_permissions(path, PermissionsExt::from_mode(mode)).unwrap();
+    }
+}
+
+fn standing(dir: &Path) -> (Vec<String>, Option<String>, Option<String>) {
+    let entries = std::fs::read_dir(dir).unwrap();
+    let mut names: Vec<String> = entries
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    let watermark = |store: &str| std::fs::read_to_string(dir.join(store).join("watermark")).ok();
+    (names, watermark(crate::soak::STORE_DIR), watermark(KEPT))
+}
+
+#[test]
+fn a_retargeted_ancestor_alias_leaves_the_recovery_in_the_directory_the_lock_holds() {
+    let _quiet = spawn_quiet();
+    let (ours, other, links) = (Scratch::new(), Scratch::new(), Scratch::new());
+    let (locked, elsewhere) = (ours.path().join("state"), other.path().join("state"));
+    for dir in [&locked, &elsewhere] {
+        std::fs::create_dir(dir).unwrap();
+        std::fs::set_permissions(dir, PermissionsExt::from_mode(0o700)).unwrap();
+    }
+    stored(&locked, "the locked run\n");
+    assert_eq!(keep_store(&locked), Ok(()));
+    stored(&elsewhere, "the other volume\n");
+    assert_eq!(keep_store(&elsewhere), Ok(()));
+    stored(&elsewhere, "the other run\n");
+    let before = standing(&elsewhere);
+    let marks = (before.1.as_deref(), before.2.as_deref());
+    assert_eq!(marks, (Some("the other run\n"), Some("the other volume\n")));
+
+    let alias = links.path().join("alias");
+    std::os::unix::fs::symlink(ours.path(), &alias).unwrap();
+    let given = alias.join("state");
+    let mappings = Record::sample();
+    mappings.write(&locked);
+    let (instance, boot) = mappings.pair();
+    let host = made_host(&ours.path().join("now"), instance, boot);
+    let (held, _) = mappings.standing(Check::Current).unwrap();
+    let began = freed(|| {
+        let read = |_: &Path, _: &str| Ok(());
+        let start = |_: &Recorded| Ok(Environment::detached());
+        match unmarked(&host, (&given, boot), &held, read, start) {
+            Err(refused) if refused.why() == "lock" => Err("the owner lock".to_owned()),
+            began => Ok(began),
+        }
+    });
+    let (lock, env) = began.unwrap().unwrap();
+    env.registered();
+    std::fs::remove_file(&alias).unwrap();
+    std::os::unix::fs::symlink(other.path(), &alias).unwrap();
+    let through = std::fs::canonicalize(&given).unwrap();
+    assert_eq!(through, std::fs::canonicalize(&elsewhere).unwrap());
+
+    let shape = shape();
+    let binder = Binder::new(host, given.clone());
+    let of = Tenures {
+        binder: &binder,
+        state: &given,
+        binding: &held,
+        shape: &shape,
+        scope: (super::super::sim::RUN, super::super::sim::CYCLE),
+        limit_us: u64::MAX,
+        boot,
+    };
+    let (mut io, mut custody) = (None, None);
+    let (lock, _) = driven(&of, &mut io, (lock, env), &mut custody, |_| (), |_| None);
+    assert!(lock.is_some());
+
+    let (_, live, kept) = standing(&locked);
+    assert_eq!((live.as_deref(), kept), (Some("the locked run\n"), None));
+    assert_eq!(standing(&elsewhere), before);
+}

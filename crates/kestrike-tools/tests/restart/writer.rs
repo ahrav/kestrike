@@ -447,9 +447,9 @@ mod cases {
         };
         let before = mode(&fifo);
         let limit = Duration::from_millis(300);
-        let begun = Instant::now();
         let writer = started(&fifo, TEXT);
         let environment = environment(writer.id());
+        let begun = Instant::now();
         let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             finished(&fifo, writer, limit);
         }));

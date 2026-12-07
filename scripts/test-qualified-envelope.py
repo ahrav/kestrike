@@ -313,6 +313,61 @@ class QualifiedEnvelope(unittest.TestCase):
         self.assertEqual(envelope.measurement_gaps({**ASAN_MEASURED, "peak_rss_mib": 9007199254740992}, "asan"),
                          ["the measurement records peak_rss_mib as 9007199254740992; a figure below 9007199254740992 is required"])
 
+    def test_a_step_s_minutes_are_its_factor_times_its_measured_seconds_and_an_unmeasured_step_has_none(self):
+        """The sanitized lane holds no constant for its third build step and reads the step's deadline from the
+        measurement: the build's factor times the seconds the record holds for that step, rounded up to whole
+        minutes. A record without the figure gives the step no deadline, and neither does a figure that is no
+        positive number below `FIGURE_BOUND` or a step the lane reads no deadline for; each is a refusal that
+        names what is missing, and the build's own seconds never stand in."""
+        for seconds, minutes in ((1, 1), (15, 1), (16, 2), (240, 16), (241, 17), (931, 63), (0.5, 1), (9007199254740991, 600479950316067)):
+            with self.subTest(seconds=seconds):
+                measured = {**ASAN_MEASURED, "build_failover_seconds": seconds}
+                self.assertEqual(envelope.step_minutes(measured, "asan", "build-failover"), minutes)
+        self.assertEqual(envelope.measurement_gaps({**ASAN_MEASURED, "build_failover_seconds": 241}, "asan"), [],
+                         "a record with the step's figure is a basis for the envelope's two deadlines as before")
+        for name, measured, refusal in (
+            ("no figure", ASAN_MEASURED,
+             "the measurement lacks build_failover_seconds: the build-failover step is unmeasured and has no deadline"),
+            ("zero", {**ASAN_MEASURED, "build_failover_seconds": 0},
+             "the measurement records build_failover_seconds as 0; a positive number is required"),
+            ("a string", {**ASAN_MEASURED, "build_failover_seconds": "241"},
+             "the measurement records build_failover_seconds as '241'; a positive number is required"),
+            ("a truth value", {**ASAN_MEASURED, "build_failover_seconds": True},
+             "the measurement records build_failover_seconds as True; a positive number is required"),
+            ("null", {**ASAN_MEASURED, "build_failover_seconds": None},
+             "the measurement records build_failover_seconds as None; a positive number is required"),
+            ("the bound", {**ASAN_MEASURED, "build_failover_seconds": 9007199254740992},
+             "the measurement records build_failover_seconds as 9007199254740992; a figure below 9007199254740992 is required"),
+            ("an infinite float", {**ASAN_MEASURED, "build_failover_seconds": float("inf")},
+             "the measurement records build_failover_seconds as inf; a figure below 9007199254740992 is required"),
+        ):
+            with self.subTest(figure=name):
+                with self.assertRaises(envelope.Refusal) as refused:
+                    envelope.step_minutes(measured, "asan", "build-failover")
+                self.assertEqual(str(refused.exception), refusal)
+        with self.assertRaises(envelope.Refusal) as refused:
+            envelope.step_minutes({**ASAN_MEASURED, "build_failover_seconds": 241}, "asan", "build")
+        self.assertEqual(str(refused.exception), "the asan lane reads no deadline of a step 'build' from its measurement")
+
+    def test_the_minutes_command_prints_the_committed_record_s_figure_times_its_factor_or_names_the_missing_figure(self):
+        """`minutes asan build-failover` is the lane's question, asked of the committed measurement. Where the record
+        holds the step's seconds the command prints the whole minutes of four times them and nothing else; where it
+        holds none the command prints nothing, exits 1 and names the figure, which is the state the lane stops in."""
+        result = subprocess.run([sys.executable, str(SCRIPT), "minutes", "asan", "build-failover"], capture_output=True, text=True, check=False)
+        committed_record = json.loads(envelope.measurement_path("asan").read_text())
+        if "build_failover_seconds" in committed_record:
+            least = -(-committed_record["build_failover_seconds"] * 4 // 60)
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, f"{int(least)}\n", ""))
+        else:
+            self.assertEqual((result.returncode, result.stdout), (1, ""))
+            self.assertEqual(result.stderr, "qualified-envelope: the measurement lacks build_failover_seconds: the build-failover "
+                                            "step is unmeasured and has no deadline\n")
+        result = subprocess.run([sys.executable, str(SCRIPT), "minutes", "asan", "build"], capture_output=True, text=True, check=False)
+        self.assertEqual((result.returncode, result.stdout), (1, ""))
+        self.assertEqual(result.stderr, "qualified-envelope: the asan lane reads no deadline of a step 'build' from its measurement\n")
+        result = subprocess.run([sys.executable, str(SCRIPT), "minutes", "qemu", "handshake"], capture_output=True, text=True, check=False)
+        self.assertEqual((result.returncode, result.stdout), (2, ""), "a lane that reads no step's deadline is no choice of the command")
+
     def test_the_committed_asan_measurement_supports_the_lane_scripts_deadlines(self):
         lane = (ROOT / "scripts/rust-lane.sh").read_text()
         build = int(lane.partition("ASAN_BUILD_MINUTES=")[2].split()[0])
@@ -371,7 +426,7 @@ class QualifiedEnvelope(unittest.TestCase):
         argv = ["asan", "--record", str(self.record), "--bindings", str(self.bindings), "--target", "x86_64-unknown-linux-gnu",
                 "--rustflags=-Zsanitizer=address", "--sanitizer", "address", "--compilers", "GCC",
                 "--configure", "c" * 64, "--archives", "a" * 64, "--lineage", "unrecorded", "--runtime", str(self.runtime),
-                "--rustc", "rustc (stub)", "--llvm", "22.1.8", "--build-minutes", "15", "--run-minutes", "20"]
+                "--rustc", "rustc (stub)", "--llvm", "22.1.8", "--build-minutes", "63", "--run-minutes", "119"]
         env = {k: v for k, v in os.environ.items() if not k.startswith("GITHUB_")}
         result = subprocess.run([sys.executable, str(SCRIPT), *argv], capture_output=True, text=True, env=env, check=False)
         self.assertEqual(result.returncode, 0, result.stderr)

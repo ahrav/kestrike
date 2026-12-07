@@ -4,7 +4,7 @@
 
 use std::cmp::Ordering;
 
-use super::constants::{ATTACHMENT_MODES, NAME_MAX, TAG_VALUE_MAX};
+use super::constants::{ATTACHMENT_MODES, MULTI_ATTACH_ONE, NAME_MAX, TAG_VALUE_MAX};
 use super::error::Rejected;
 use super::operator::Operator;
 use super::seconds::Seconds;
@@ -16,9 +16,6 @@ use crate::text::{Text, text};
 
 /// The action whose profiles hold direction flags and a latency.
 const LATENCY_ACTION: &str = "aws:ebs:volume-io-latency";
-
-/// The mode of a profile that admits exactly the one declared attachment.
-const MULTI_ATTACH_ONE: &str = ATTACHMENT_MODES[1];
 
 /// A FIS profiles file that [`check_manifest`] admits: an object whose `profiles` is an object of
 /// profiles, each an object whose `attachment` is one of [`ATTACHMENT_MODES`].
@@ -280,7 +277,7 @@ fn listed(name: &Text, action: Option<&Value>, eligible: &Value) -> Result<bool,
         (Value::Object(types), Value::String(action)) => Ok(types.get_text(action).is_some()),
         (Value::Object(_), _) => Ok(false),
         (Value::Array(types), _) => Ok(types.iter().any(|listed| same_item(listed, action))),
-        (Value::String(types), Value::String(action)) => Ok(substring(types, action)),
+        (Value::String(types), Value::String(action)) => Ok(types.contains(action)),
         (Value::String(_), _) => Err(of_profile(
             name,
             text!(
@@ -326,15 +323,6 @@ fn same_item(left: &Value, right: &Value) -> bool {
         },
         _ => false,
     }
-}
-
-fn substring(text: &Text, part: &Text) -> bool {
-    let needle = part.as_bytes();
-    needle.is_empty()
-        || text
-            .as_bytes()
-            .windows(needle.len())
-            .any(|window| window == needle)
 }
 
 fn is_mode(attachment: Option<&Value>) -> bool {
