@@ -2516,6 +2516,32 @@ fn each_block_counts_the_measure_build_s_codegen_units_and_refuses_ambient_flags
             Some(refusal(1, 0, 1)),
         ),
         (
+            "the crate's name twice with one space between the two",
+            format!(
+                "{}{executable}",
+                test.replacen(
+                    " --crate-name kestrike ",
+                    " --crate-name kestrike --crate-name kestrike ",
+                    1
+                ) + " -C codegen-units=1`\n"
+            ),
+            false,
+            Some(refusal(1, 0, 1)),
+        ),
+        (
+            "the crate's name twice with an argument between the two",
+            format!(
+                "{}{executable}",
+                test.replacen(
+                    " --crate-name kestrike ",
+                    " --crate-name kestrike -C codegen-units=16 --crate-name kestrike ",
+                    1
+                ) + " -C codegen-units=1`\n"
+            ),
+            false,
+            Some(refusal(1, 0, 1)),
+        ),
+        (
             "one unit at the line's end",
             format!("{test} -C codegen-units=1`\n{executable}"),
             true,

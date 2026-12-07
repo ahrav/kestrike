@@ -91,7 +91,8 @@ counts where it opens an argument, behind a space: `-C`, `--C` or `--codegen` wi
 or one equals sign, or the short form with the value joined to it. The option's text inside a path, behind
 another character than a space, is not counted. The arguments start behind the line's
 ` --crate-name kestrike `, which Cargo puts first, so the program's path ahead of it is not read for the
-option, and a line that holds that text twice counts as none at one unit. The check reads
+option, and a line that holds that text twice, apart or with one space between the two, counts as none at
+one unit. The check reads
 the options the printed line shows; an option from an argument file or a compiler wrapper stands outside that
 line. A build that Cargo reports fresh prints no such line, and the block ends there. `units` also ends the block
 where the output holds no `Executable` line or more than one, and where that line's path holds a quote, a
@@ -212,8 +213,9 @@ built() {
 }
 units() {
   awk '{ print > "/dev/stderr" }
-    /^ *Running `/ && / --crate-name kestrike / && / --test / { n++; a = $0
-      if (gsub(/ --crate-name kestrike /, "&", a) == 1 && sub(/^.* --crate-name kestrike /, " ", a) == 1) { s = a
+    /^ *Running `/ && / --crate-name kestrike / && / --test / { n++; a = $0; c = 0
+      for (t = a; (i = index(t, " --crate-name kestrike ")) > 0; t = substr(t, i + 1)) c++
+      if (c == 1 && sub(/^.* --crate-name kestrike /, " ", a) == 1) { s = a
         if (gsub(/ ((-[A-Za-z]*C|--C|--codegen)[ =]|-[A-Za-z]*C)codegen[-_]units=/, "", s) == 1 && a ~ / -C codegen-units=1[ `]/) one++ } }
     /^ *Executable `/ { e++; path = $0; sub(/^ *Executable `/, "", path)
       if (sub(/`$/, "", path) != 1 || path ~ /[[:space:]\047"`]/) { print "units: line " NR " names a path with a quote, a backtick or white space, or no closing backtick: " $0 > "/dev/stderr"; bad++ } }
@@ -494,8 +496,9 @@ built() {
 }
 units() {
   awk '{ print > "/dev/stderr" }
-    /^ *Running `/ && / --crate-name kestrike / && / --test / { n++; a = $0
-      if (gsub(/ --crate-name kestrike /, "&", a) == 1 && sub(/^.* --crate-name kestrike /, " ", a) == 1) { s = a
+    /^ *Running `/ && / --crate-name kestrike / && / --test / { n++; a = $0; c = 0
+      for (t = a; (i = index(t, " --crate-name kestrike ")) > 0; t = substr(t, i + 1)) c++
+      if (c == 1 && sub(/^.* --crate-name kestrike /, " ", a) == 1) { s = a
         if (gsub(/ ((-[A-Za-z]*C|--C|--codegen)[ =]|-[A-Za-z]*C)codegen[-_]units=/, "", s) == 1 && a ~ / -C codegen-units=1[ `]/) one++ } }
     /^ *Executable `/ { e++; path = $0; sub(/^ *Executable `/, "", path)
       if (sub(/`$/, "", path) != 1 || path ~ /[[:space:]\047"`]/) { print "units: line " NR " names a path with a quote, a backtick or white space, or no closing backtick: " $0 > "/dev/stderr"; bad++ } }
