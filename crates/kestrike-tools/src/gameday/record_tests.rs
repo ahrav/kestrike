@@ -16,7 +16,7 @@ use crate::gameday::test_support::{
 };
 use crate::gameday::{
     Command, FileId, FleetBounds, RecordFiles, Standing, Unrecorded, check_target, command, encode,
-    load_evidence, read_evidence, run, write_record,
+    link_outcome, load_evidence, read_evidence, run, unknown_outcome, write_record,
 };
 use crate::host_stop::{Disk, Files, Links};
 use crate::json::{Value, parse_strict};
@@ -115,6 +115,7 @@ struct Fake {
     order: RefCell<Vec<&'static str>>,
     kept: Option<OsString>,
     keep_temporary: bool,
+    keep_temporary_once: Cell<bool>,
     failing_close: bool,
     closed: Cell<usize>,
     link: LinkStep,
@@ -172,7 +173,8 @@ impl Files for Fake {
     fn unlink(&self, directory: &File, name: &OsStr) -> io::Result<()> {
         self.order.borrow_mut().push("unlink");
         let temporary = name.as_encoded_bytes().starts_with(b".");
-        if self.kept.as_deref() == Some(name) || (self.keep_temporary && temporary) {
+        let kept = temporary && (self.keep_temporary || self.keep_temporary_once.replace(false));
+        if self.kept.as_deref() == Some(name) || kept {
             return Err(io::Error::from_raw_os_error(libc::EROFS));
         }
         Disk.unlink(directory, name)
@@ -1660,12 +1662,14 @@ fn a_made_link_whose_own_name_is_gone_may_stand_beside_a_link_count_of_1() {
 /// Another writer moves the made record aside before the look, which reads the name as absent.
 /// Just before the count read, the writer removes the dot-prefixed name where it still stands and
 /// moves the record back, so the count reads 1 and `write_record` reports a record that may
-/// stand. In the second row the writer also links the record to the dot-prefixed name once the
-/// count is read; the count read decides, so the line is the same. In the control row the writer
-/// removes the record it moved aside: the count reads 0 and the line is the unwritten record's.
+/// stand. In the `relinked` row the writer also links the record to the dot-prefixed name once
+/// the count is read; the count read decides, so the line is the same. In the `stays` row the
+/// record stays aside through the return, and the aside entry holds the judge's bytes. In the
+/// control row the writer removes the record it moved aside: the count reads 0 and the line is
+/// the unwritten record's. In every row the writer finds the dot-prefixed name already removed.
 #[test]
 fn a_record_moved_aside_for_the_look_and_back_at_the_count_read_may_stand() {
-    for (back, relinked) in [(true, false), (true, true), (false, false)] {
+    for row in ["relinked", "back", "stays", "removed"] {
         let scratch = Scratch::new("gameday-record");
         let root = held_dir();
         let (record, aside) = (scratch.0.join("record.json"), scratch.0.join("aside.json"));
@@ -1675,6 +1679,9 @@ fn a_record_moved_aside_for_the_look_and_back_at_the_count_read_may_stand() {
         let (from, to) = (record.clone(), aside.clone());
         let (moved, home) = (aside.clone(), record.clone());
         let stands = record.clone();
+        let found_gone = Rc::new(Cell::new(None));
+        let links_behind_the_count = Rc::new(Cell::new(None));
+        let (gone, links) = (Rc::clone(&found_gone), Rc::clone(&links_behind_the_count));
         let fake = Fake {
             link: LinkStep::MadeThenFails(libc::EIO),
             after_link: edit(true, move || {
@@ -1683,33 +1690,48 @@ fn a_record_moved_aside_for_the_look_and_back_at_the_count_read_may_stand() {
             }),
             before_count: edit(true, move || {
                 match fs::remove_file(&*own.borrow()) {
-                    Err(error) if error.kind() != io::ErrorKind::NotFound => panic!("{error}"),
-                    _ => {}
+                    Ok(()) => gone.set(Some(false)),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => gone.set(Some(true)),
+                    Err(error) => panic!("{error}"),
                 }
-                if back {
-                    fs::rename(&moved, &home).expect("moved back");
-                } else {
-                    fs::remove_file(&moved).expect("removed");
+                match row {
+                    "stays" => {}
+                    "removed" => fs::remove_file(&moved).expect("removed"),
+                    _ => fs::rename(&moved, &home).expect("moved back"),
                 }
             }),
-            after_count: edit(relinked, move || {
+            after_count: edit(row == "relinked", move || {
                 fs::hard_link(&stands, &*again.borrow()).expect("linked");
+                links.set(Some(
+                    fs::metadata(&stands).expect("the record reads").nlink(),
+                ));
             }),
             ..Fake::default()
         };
         let unrecorded = write_record(&target, b"x\n", &fake).expect_err("the link failed");
-        let row = format!("back {back} relinked {relinked}");
-        if back {
-            let line = unrecorded.line().to_string();
-            assert_eq!(line, disagreeing(&record, "absent", 1), "{row}");
-            assert!(unrecorded.written(), "{row}");
-            assert_eq!(fs::read(&record).expect("the record reads"), b"x\n");
-            assert_eq!(names_in(&scratch.0), ["record.json"], "{row}");
-        } else {
+        if row == "removed" {
             assert_eq!(unrecorded.line().to_string(), UNWRITTEN, "{row}");
             assert!(!unrecorded.written(), "{row}");
             assert!(names_in(&scratch.0).is_empty(), "{row}");
+        } else {
+            let line = unrecorded.line().to_string();
+            assert_eq!(line, disagreeing(&record, "absent", 1), "{row}");
+            assert!(unrecorded.written(), "{row}");
+            let (left, holds) = if row == "stays" {
+                ("aside.json", &aside)
+            } else {
+                ("record.json", &record)
+            };
+            assert_eq!(names_in(&scratch.0), [left], "{row}");
+            assert_eq!(fs::read(holds).expect("the record reads"), b"x\n", "{row}");
         }
+        assert_eq!(
+            found_gone.get(),
+            Some(true),
+            "{row}: the judge removed its own name"
+        );
+        let relinked = (row == "relinked").then_some(2);
+        assert_eq!(links_behind_the_count.get(), relinked, "{row}");
     }
 }
 
@@ -1792,7 +1814,8 @@ fn each_reading_behind_a_link_error_gives_its_line() {
             ),
             _ => (
                 stand(
-                    "the written file's temporary name cannot be removed (Read-only file system)",
+                    "its name reads as absent while the written file's temporary name cannot be \
+                     removed (Read-only file system)",
                 ),
                 true,
                 None,
@@ -1816,10 +1839,12 @@ fn each_reading_behind_a_link_error_gives_its_line() {
 
 /// A removal of the dot-prefixed name that fails with `EROFS` ends the write as a record that may
 /// stand, with the removal's error and before any count read, whether the record's name reads
-/// absent or holds another writer's file. A removal that succeeds, and one that finds the name
-/// already gone, each lead to one count read. The write reports an appeared entry if another
-/// writer's file exists or the link returned `EEXIST`; otherwise it reports `UNWRITTEN`. A
-/// name that holds the judge's file is a record written beside a removal that fails.
+/// absent or holds another writer's file. Where that removal fails once, the line is the same and
+/// `write_record` removes the dot-prefixed name on retry. A removal that succeeds, and one that
+/// finds the name already gone, each lead to one count read. The write reports an appeared entry
+/// if another writer's file exists or the link returned `EEXIST`; otherwise it reports
+/// `UNWRITTEN`. If `record.json` names the judge's file, `write_record` returns `Ok(())` even if
+/// removal of the dot-prefixed name fails.
 #[test]
 fn a_failed_removal_of_the_own_name_leaves_a_record_that_may_stand() {
     let root = held_dir();
@@ -1828,7 +1853,8 @@ fn a_failed_removal_of_the_own_name_leaves_a_record_that_may_stand() {
         (libc::EEXIST, "File exists", false),
         (libc::EIO, "Input/output error", true),
     ] {
-        for removal in ["fails", "made", "gone"] {
+        for removal in ["fails", "fails once", "made", "gone"] {
+            let failed = removal.starts_with("fails");
             let scratch = Scratch::new("gameday-record");
             let record = scratch.0.join("record.json");
             let target =
@@ -1837,6 +1863,7 @@ fn a_failed_removal_of_the_own_name_leaves_a_record_that_may_stand() {
             let fake = Fake {
                 link: LinkStep::Fails(code),
                 keep_temporary: removal == "fails",
+                keep_temporary_once: Cell::new(removal == "fails once"),
                 after_link: edit(true, move || {
                     if other {
                         fs::write(&at, b"another writer's record\n").expect("written");
@@ -1849,11 +1876,13 @@ fn a_failed_removal_of_the_own_name_leaves_a_record_that_may_stand() {
             };
             let unrecorded = write_record(&target, b"x\n", &fake).expect_err("the link failed");
             let path = shown(&record);
-            let expected = if removal == "fails" {
+            let expected = if failed {
+                let reads = if other { "another file" } else { "absent" };
                 format!(
-                    "{path} may stand: the link to its name failed ({link}) and the written \
-                     file's temporary name cannot be removed (Read-only file system), so the \
-                     link's outcome is not known and it is no judged record"
+                    "{path} may stand: the link to its name failed ({link}) and its name reads \
+                     as {reads} while the written file's temporary name cannot be removed \
+                     (Read-only file system), so the link's outcome is not known and it is no \
+                     judged record"
                 )
             } else if other || code == libc::EEXIST {
                 format!(
@@ -1865,8 +1894,8 @@ fn a_failed_removal_of_the_own_name_leaves_a_record_that_may_stand() {
             };
             let row = format!("{code} other {other} removal {removal}");
             assert_eq!(unrecorded.line().to_string(), expected, "{row}");
-            assert_eq!(unrecorded.written(), removal == "fails", "{row}");
-            let counted = usize::from(removal != "fails");
+            assert_eq!(unrecorded.written(), failed, "{row}");
+            let counted = usize::from(!failed);
             assert_eq!(fake.counted.get(), counted, "{row}");
             let names = names_in(&scratch.0);
             let own = names
@@ -1892,6 +1921,103 @@ fn a_failed_removal_of_the_own_name_leaves_a_record_that_may_stand() {
     assert_eq!(write_record(&target, b"x\n", &made), Ok(()));
     assert_eq!(fs::read(&record).expect("the record reads"), b"x\n");
     assert_eq!(made.counted.get(), 0);
+}
+
+/// `link_outcome` refuses an `own` of more than one component before any removal and any count
+/// read. `link_outcome` reports that `own` cannot be removed because it is not one path
+/// component. For `own = "from"`, `link_outcome` removes `from` and returns `Standing::Absent`
+/// when `to` is absent and the held file's link count is 0.
+#[test]
+fn an_own_name_of_more_than_one_component_is_refused_before_any_removal() {
+    let scratch = Scratch::new("gameday-record");
+    let inner = scratch.0.join("inner");
+    fs::create_dir(&inner).expect("made");
+    let directory = Disk
+        .open_directory(&inner, Links::Refuse)
+        .expect("the directory opens");
+    fs::write(inner.join("from"), b"x\n").expect("written");
+    fs::write(scratch.0.join("outside"), b"another file\n").expect("written");
+    let held = File::open(inner.join("from")).expect("the file opens");
+    for own in ["../outside", "from/", "..", ""] {
+        let fake = Fake::default();
+        let created = FileId::of(&held);
+        let to = OsStr::new("to");
+        let refused = link_outcome(&fake, &directory, &held, created, to, Some(OsStr::new(own)))
+            .expect_err("the name is refused");
+        assert_eq!(
+            unknown_outcome(&refused, "the judge wrote"),
+            "its name reads as absent while the written file's temporary name cannot be removed \
+             (it is not one path component)",
+            "{own:?}"
+        );
+        assert_eq!(*fake.order.borrow(), ["look"], "{own:?}");
+        assert_eq!(fake.counted.get(), 0, "{own:?}");
+        assert_eq!(names_in(&scratch.0), ["inner", "outside"], "{own:?}");
+        assert_eq!(names_in(&inner), ["from"], "{own:?}");
+    }
+    let fake = Fake::default();
+    let (to, own) = (OsStr::new("to"), OsStr::new("from"));
+    let outcome = link_outcome(&fake, &directory, &held, FileId::of(&held), to, Some(own));
+    assert_eq!(outcome.expect("decided"), Standing::Absent);
+    assert_eq!(*fake.order.borrow(), ["look", "unlink"]);
+    assert_eq!(fake.counted.get(), 1);
+    assert!(names_in(&inner).is_empty());
+}
+
+/// After the last unlink, `Disk::link` on the held file returns `ENOENT`, the count stays 0 and
+/// the directory stays empty. While the file has its name, `Disk::link` succeeds.
+#[test]
+fn a_named_file_at_a_link_count_of_0_takes_no_link() {
+    let scratch = Scratch::new("gameday-record");
+    let directory = Disk
+        .open_directory(&scratch.0, Links::Refuse)
+        .expect("the directory opens");
+    let (own, again) = (OsStr::new("own"), OsStr::new("again"));
+    let held = Disk.create_new(&directory, own).expect("created");
+    Disk.link(&held, &directory, again)
+        .expect("a file with a name takes a link");
+    assert_eq!(Disk.link_count(&held).expect("counted"), 2);
+    Disk.unlink(&directory, again).expect("removed");
+    Disk.unlink(&directory, own).expect("removed");
+    assert_eq!(Disk.link_count(&held).expect("counted"), 0);
+    let refused = Disk
+        .link(&held, &directory, again)
+        .expect_err("a file at a count of 0 takes no link");
+    assert_eq!(refused.raw_os_error(), Some(libc::ENOENT));
+    assert_eq!(Disk.link_count(&held).expect("counted"), 0);
+    assert!(names_in(&scratch.0).is_empty());
+}
+
+/// The link attempt returns `EIO`, and the written file retains another name after the judge
+/// removes its dot-prefixed name, as on a file system that renames an open file whose last name
+/// is removed. A link count of 1 with `record.json` absent yields a diagnostic that the record
+/// may stand. In the control arm, a link count of 0 yields `UNWRITTEN`.
+#[test]
+fn a_written_file_that_keeps_another_name_behind_the_removal_may_stand() {
+    for hidden in [true, false] {
+        let scratch = Scratch::new("gameday-record");
+        let root = held_dir();
+        let record = scratch.0.join("record.json");
+        let target = check_target(root.as_os_str(), record.as_os_str(), &Disk).expect("checked");
+        let top = scratch.0.clone();
+        let fake = Fake {
+            link: LinkStep::Fails(libc::EIO),
+            after_link: edit(hidden, move || {
+                fs::hard_link(temporary_in(&top), top.join("hidden")).expect("linked");
+            }),
+            ..Fake::default()
+        };
+        let unrecorded = write_record(&target, b"x\n", &fake).expect_err("the link failed");
+        let line = unrecorded.line().to_string();
+        if hidden {
+            assert_eq!(line, disagreeing(&record, "absent", 1));
+            assert_eq!(names_in(&scratch.0), ["hidden"]);
+        } else {
+            assert_eq!(line, UNWRITTEN);
+            assert!(names_in(&scratch.0).is_empty());
+        }
+        assert_eq!((unrecorded.written(), fake.counted.get()), (hidden, 1));
+    }
 }
 
 #[test]

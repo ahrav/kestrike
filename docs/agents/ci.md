@@ -1721,13 +1721,16 @@ FILE's name is absent the run ends with the error's line, which for the error
 "the name exists" is the line of an entry that appeared; where another file
 stands there it is left as it stands, and the run ends with the line of an
 entry that appeared. Ahead of either of those two ends the tool removes the
-random name and then reads the link count of the file it wrote, which is 0 once
+random name, which its message calls the temporary name, and then reads the link count of the file it wrote, which is 0 once
 no name holds the file: a count above 0, a removal that fails for another
 reason than a name already gone, or a count that cannot be read, leaves the link's
-outcome unknown, and the run ends naming the record that may stand. The look
+outcome unknown, and the run ends naming the record that may stand. Behind a removal that fails, the file can stay in FILE's
+directory under that name, a dot, FILE's last component, a dot and 16 hexadecimal digits, and it is no judged record. The look
 tells files apart by device and inode number, so
 on a network file system whose client folds inode numbers or serves a name
-from its cache it can read another writer's file as this run's record. Three arguments serve
+from its cache it can read another writer's file as this run's record. On a file system that keeps an open file under
+another name when its last name is removed, the count stays above 0 behind the removal, and a failed link whose name
+reads absent or as another file ends naming the record that may stand. Three arguments serve
 the tools `readiness` and `readiness-admission`, each of which starts the tool for its
 rerun, and change nothing of the judgment: `--catalog CATALOG`
 and `--profiles PROFILES` name the game-day catalog and the fault-injection
@@ -2132,7 +2135,7 @@ the descriptor, with no link followed, and compares it with the device and inode
 keeps open through that read: the same file is a link that was made, and the publication goes on to the directory sync;
 an absent name ends with the error's line, which for the error "the name exists" is the line of an entry that appeared;
 another file is left as it stands, with the line of an entry that appeared; ahead of either of those two ends the judge
-removes its random name and reads the link count of the file it wrote, 0 once no name holds it: a count above 0, a
+removes its random name, the temporary name of its message, and reads the link count of the file it wrote, 0 once no name holds it: a count above 0, a
 removal that fails for another reason than a name already gone, or a failed read of the count,
 exits 2 naming the record that may stand, as a failed read of the name does. When that sync fails the record is removed
 and the directory

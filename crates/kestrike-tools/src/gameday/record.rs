@@ -77,14 +77,17 @@ pub enum Standing {
 /// name holds the file. Where the name reads absent or as another file, `link_outcome` removes
 /// `own`, the one other name the writer itself gave the file in `directory` (`None` for an unnamed
 /// file), and then reads the file's link count. `Ok(Standing::Absent)` and `Ok(Standing::Other)`
-/// mean the name reads so and the count is 0: no entry holds the file.
+/// mean the name reads so and the count is 0: no entry holds the file. The removal comes first so
+/// that the count holds no link for `own`. Linux refuses a new link to a file that had a name and
+/// whose count is 0; an unnamed file that no link has named can still take its first name.
 ///
 /// # Errors
 ///
-/// `link_outcome` returns the error of a failed identity read, look or count read. For a removal
-/// of `own` that fails with an error other than `ENOENT`, and for a link count above 0 beside a
-/// name that reads absent or as another file, it returns an error whose text states the failed
-/// removal or both readings. A caller reports each error as a link of unknown outcome.
+/// `link_outcome` returns the error of a failed identity read, look or count read. For an `own`
+/// that is not one plain component, for a removal of `own` that fails with an error other than
+/// `ENOENT`, and for a link count above 0 beside a name that reads absent or as another file, it
+/// returns an error whose text states the failed removal or both readings. A caller reports each
+/// error as a link of unknown outcome.
 pub fn link_outcome(
     files: &impl Files,
     directory: &File,
@@ -100,37 +103,45 @@ pub fn link_outcome(
         Standing::Absent => "absent",
         Standing::Other => "another file",
     };
-    if let Some(own) = own
-        && let Err(kept) = files.unlink(directory, own)
-        && kept.raw_os_error() != Some(libc::ENOENT)
-    {
-        return Err(io::Error::other(Undecided::Kept(kept)));
+    if let Some(own) = own {
+        let removed = if crate::paths::single(own) {
+            files.unlink(directory, own)
+        } else {
+            Err(io::Error::other("it is not one path component"))
+        };
+        if let Err(kept) = removed
+            && kept.raw_os_error() != Some(libc::ENOENT)
+        {
+            return Err(io::Error::other(Undecided::Kept(reads, kept)));
+        }
     }
     let count = files.link_count(held)?;
     if count > 0 {
-        return Err(io::Error::other(Undecided::Linked(reads, count)));
+        return Err(io::Error::other(Undecided::Counted(reads, count)));
     }
     Ok(standing)
 }
 
-/// When removal of `own` fails with an error other than `ENOENT`, [`link_outcome`] wraps the
-/// error in `Kept`. For a link count above 0, it wraps how the name reads and the count in
-/// `Linked`. The text of either is its clause in the sentence of a file that may stand.
+/// When `own` is not one plain component or its removal fails with an error other than `ENOENT`,
+/// [`link_outcome`] wraps how the name reads and the error in `Kept`. For a link count above 0,
+/// it wraps how the name reads and the count in `Counted`. The text of either is its clause in
+/// the sentence of a file that may stand.
 #[derive(Debug)]
 enum Undecided {
-    Kept(io::Error),
-    Linked(&'static str, u64),
+    Kept(&'static str, io::Error),
+    Counted(&'static str, u64),
 }
 
 impl std::fmt::Display for Undecided {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Kept(error) => write!(
+            Self::Kept(reads, error) => write!(
                 formatter,
-                "the written file's temporary name cannot be removed ({})",
+                "its name reads as {reads} while the written file's temporary name cannot be \
+                 removed ({})",
                 strerror(error)
             ),
-            Self::Linked(reads, count) => write!(
+            Self::Counted(reads, count) => write!(
                 formatter,
                 "its name reads as {reads} while the written file's link count is {count}"
             ),
@@ -140,10 +151,12 @@ impl std::fmt::Display for Undecided {
 
 impl std::error::Error for Undecided {}
 
-/// `unknown_outcome` returns the clause that names `look`, an error of [`link_outcome`], in the
-/// sentence of a file that may stand: the words of a failed removal, how the name reads beside a
-/// link count above 0, or, for a read that failed, that the name cannot be compared with the file
-/// `wrote` names.
+/// `unknown_outcome` returns the clause for `look` in the sentence of a file that may stand.
+/// `look` is the error that leaves a link's outcome unknown: an error of [`link_outcome`], or of
+/// the step that keeps the written file open for it. A failed removal and a name beside a link
+/// count above 0 give their own words. Every other error gives `its name cannot be compared with
+/// the file <wrote> (<error>)`, where `wrote` is the relative clause that names the writer, such
+/// as `the judge wrote`.
 pub fn unknown_outcome(look: &io::Error, wrote: &str) -> String {
     match look
         .get_ref()
@@ -447,13 +460,9 @@ fn publish(
     let Err(error) = files.link_name(&target.directory, temporary, &target.name) else {
         return Ok(());
     };
-    // `link_name` can create the destination entry and still report an error. `link_outcome`
-    // checks that entry against the `FileId` of the created file. Where the entry reads absent or
-    // as another file, it removes the created file's own name and reads the file's link count,
-    // which is 0 unless an entry still holds the file. An unlink error other than `ENOENT` or a
-    // count above 0 makes `link_outcome` return an error because the destination link's outcome
-    // is unknown. `held` stays open through the check, so the file system keeps that inode number
-    // allocated to the created file.
+    // `link_name` can create the destination entry and still report an error, so `link_outcome`
+    // reads what the link left. `held` stays open through the check, so the file system keeps
+    // that inode number allocated to the created file.
     let exists = error.raw_os_error() == Some(libc::EEXIST);
     let standing = held.and_then(|(created, held)| {
         link_outcome(
