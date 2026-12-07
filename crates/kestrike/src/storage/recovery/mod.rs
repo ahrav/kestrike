@@ -73,7 +73,8 @@ mod load_guard;
 #[cfg(kani)]
 mod load_guard_kani;
 pub use load_guard::{
-    EvictCause, GuardedLoad, LoadEvent, LoadLimits, LoadRefusal, guarded_load, load_guard,
+    EvictCause, GuardedLoad, LoadCause, LoadEvent, LoadLimits, LoadRefusal, guarded_load,
+    load_guard,
 };
 mod block;
 #[cfg(test)]
@@ -85,6 +86,8 @@ pub(crate) mod capture_tests;
 pub(crate) mod capture_trace;
 #[cfg(test)]
 mod capture_unrecorded_leave_tests;
+#[cfg(test)]
+mod cause_tests;
 pub mod checkpoint;
 #[cfg(test)]
 pub(crate) mod checkpoint_tests;

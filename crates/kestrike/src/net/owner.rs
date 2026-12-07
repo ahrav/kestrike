@@ -1695,7 +1695,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// recorded.
     fn retention(&self) -> Option<crate::failover::report::Retention> {
         let decided = self.volume.warm_decided();
-        decided.then(|| crate::failover::report::Retention::of(self.volume.recovery_record()))
+        decided.then(|| crate::failover::report::Retention::of(&self.volume.recovery_record()))
     }
 
     /// Every command the volume accepted with the owner its token was bound to; see `Volume::bound_tokens`.
@@ -2275,7 +2275,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             roll_active: observed.roll_active,
             publication_due: observed.publication_due,
             times: if self.volume.recovery_timed() {
-                RecoveryTimes::of(recovery)
+                RecoveryTimes::of(&recovery)
             } else {
                 RecoveryTimes::UNAVAILABLE
             },
