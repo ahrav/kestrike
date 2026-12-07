@@ -472,13 +472,16 @@ impl Evidence {
         }
     }
 
-    /// `provisioned` parses the regular file at `path` from the bytes of the entry of this directory
-    /// that has its device and inode, as [`read_json`] parses a file; `None` where no looked-up entry
-    /// has them.
+    /// `provisioned` parses the bytes of the looked-up entry that has the device and inode of `path`,
+    /// a regular file, a FIFO, a socket or a device, as [`read_json`] parses a file; `None` where no
+    /// looked-up entry has them.
     fn provisioned(&self, path: &Path) -> Option<Result<Value, Error>> {
         let found = fs::metadata(path).ok()?;
         let key = Key::Inode(found.dev(), found.ino());
-        if !matches!(self.found.borrow().get(&key), Some(Found::File(..))) {
+        if !matches!(
+            self.found.borrow().get(&key),
+            Some(Found::File(..) | Found::Special(_))
+        ) {
             return None;
         }
         let name = self

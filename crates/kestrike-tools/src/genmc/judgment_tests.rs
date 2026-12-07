@@ -1492,34 +1492,65 @@ fn a_positive_case_s_graph_is_never_read_and_a_violation_s_is_released() {
     assert_eq!(bytes_state(&found, "pins.txt"), "read");
 }
 
-#[test]
-fn release_drops_the_bytes_of_a_fifo_and_a_later_read_is_refused() {
-    let scratch = Scratch::new("genmc-judgment-fifo");
-    let evidence = private_directory(&scratch, "evidence");
-    let fifo = evidence.join("genmc-a.txt");
+/// `fifo_at` makes a FIFO of mode 0600 at `path`.
+fn fifo_at(path: &Path) {
     let made = Command::new("/usr/bin/mkfifo")
         .arg("-m")
         .arg("600")
-        .arg(&fifo)
+        .arg(path)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .output()
         .expect("mkfifo starts");
     assert!(made.status.success(), "{made:?}");
-    let found = Evidence::new(evidence.as_os_str()).expect("the evidence lists");
-    let writer = {
-        let fifo = fifo.clone();
-        std::thread::spawn(move || {
+}
+
+/// `Fed` writes its bytes into a FIFO once, on a thread that opens the FIFO for writing.
+struct Fed {
+    fifo: PathBuf,
+    writer: std::thread::JoinHandle<()>,
+}
+
+impl Fed {
+    fn new(fifo: &Path, bytes: &'static [u8]) -> Self {
+        let path = fifo.to_owned();
+        let writer = std::thread::spawn(move || {
             let mut file = fs::OpenOptions::new()
                 .write(true)
-                .open(&fifo)
+                .open(&path)
                 .expect("the FIFO opens for writing");
-            std::io::Write::write_all(&mut file, b"once\n").expect("the FIFO is written");
-        })
-    };
+            std::io::Write::write_all(&mut file, bytes).expect("the FIFO is written");
+        });
+        Self {
+            fifo: fifo.to_owned(),
+            writer,
+        }
+    }
+
+    /// `ended` opens the FIFO for reading without blocking, which lets a writer that no reader met
+    /// open and write, and then waits for the writer.
+    fn ended(self) {
+        let opened = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&self.fifo)
+            .expect("the FIFO opens for reading");
+        self.writer.join().expect("the writer ends");
+        drop(opened);
+    }
+}
+
+#[test]
+fn release_drops_the_bytes_of_a_fifo_and_a_later_read_is_refused() {
+    let scratch = Scratch::new("genmc-judgment-fifo");
+    let evidence = private_directory(&scratch, "evidence");
+    let fifo = evidence.join("genmc-a.txt");
+    fifo_at(&fifo);
+    let found = Evidence::new(evidence.as_os_str()).expect("the evidence lists");
+    let writer = Fed::new(&fifo, b"once\n");
     let read = found.with_bytes("genmc-a.txt", <[u8]>::to_vec);
-    writer.join().expect("the writer ends");
+    writer.ended();
     assert_eq!(read.expect("the FIFO reads"), b"once\n");
     found.release("genmc-a.txt");
     assert_eq!(bytes_state(&found, "genmc-a.txt"), "released");
@@ -1636,6 +1667,26 @@ fn the_provisioned_record_shares_the_read_of_the_evidence_entry_it_leads_to() {
         hexdigest(b"{\"b\": 1}\n")
     );
     assert!(found.provisioned(&toolchain.join("other.json")).is_none());
+}
+
+#[test]
+fn a_provisioned_record_at_a_fifo_of_the_evidence_shares_its_one_read() {
+    let scratch = Scratch::new("genmc-judgment-provisioned-fifo");
+    let evidence = private_directory(&scratch, "evidence");
+    let fifo = evidence.join("identity.json");
+    fifo_at(&fifo);
+    let found = Evidence::new(evidence.as_os_str()).expect("the evidence lists");
+    let writer = Fed::new(&fifo, b"{\"a\": 1}\n");
+    let record = found.record();
+    writer.ended();
+    let record = record.expect("the record parses");
+    assert_eq!(bytes_state(&found, "identity.json"), "read");
+    let shared = found
+        .provisioned(&fifo)
+        .expect("the FIFO is an entry of the evidence")
+        .expect("the record parses");
+    assert_eq!(json::line(&shared), json::line(&record));
+    assert_eq!(json::line(&shared), r#"{"a": 1}"#);
 }
 
 #[test]
