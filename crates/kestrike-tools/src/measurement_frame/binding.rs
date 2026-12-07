@@ -4,9 +4,10 @@
 //! result.
 //!
 //! A digest binds only from a run at arm B outside a null block of a decided cell whose every role
-//! but `toolchain` and `dependencies` ran on an admitted host, and only where the receipt's
+//! ran on an admitted host, and only where the receipt's
 //! `candidate` is the campaign's commit. A digest that two or more runs of the receipt carry binds
-//! none.
+//! none. The members `toolchain` and `dependencies` of a cell's identity are the gate's own records,
+//! every other member is a role, and `client_role` refuses an interface role of either name.
 
 use std::collections::HashMap;
 
@@ -165,12 +166,12 @@ pub fn demote(result: &Value, reasons: &[Text]) -> Result<Value, Refusal> {
 /// first role of the qualification's `interface.roles`, in document order, whose cases hold its
 /// `cell`.
 ///
-/// A receipt of another candidate binds no run and adds its reason. A cell with a role other than
-/// `toolchain` and `dependencies` on an instance that no admitted host names binds none of its runs
-/// and adds a reason for that role. Where two or more hosts of `hosts` hold one instance, the last
-/// of them gives that instance's admission, name and clock. A digest that two or more runs of the
-/// receipt carry binds none, and adds its reason only where a run would bind it. The binding
-/// checks each role other than `toolchain` and `dependencies` of a cell with runs, and adds a
+/// A receipt of another candidate binds no run and adds its reason. A cell with a role on an
+/// instance that no admitted host names binds none of its runs and adds a reason for that role.
+/// Where two or more hosts of `hosts` hold one instance, the last of them gives that instance's
+/// admission, name and clock. A digest that two or more runs of the receipt carry binds none, and
+/// adds its reason only where a run would bind it. The binding checks each role of a cell with
+/// runs, which is each member of the cell's identity outside [`hit_gate::RECORDS`], and adds a
 /// reason where the client role among them ran on an admitted host whose clock differs from
 /// `trusted`.
 ///
@@ -178,7 +179,8 @@ pub fn demote(result: &Value, reasons: &[Text]) -> Result<Value, Refusal> {
 ///
 /// `hit_gate` propagates the read's faults, including a failure to close the campaign file, and
 /// any refusal or fault from [`parse`] or the judgment. It refuses a decided cell with no runs or
-/// one whose run count differs from its schedule. `hit_gate` propagates a fault
+/// one whose run count differs from its schedule, and an interface role named `toolchain` or
+/// `dependencies`. `hit_gate` propagates a fault
 /// where the receipt, the manifest or `hosts` lacks a member the binding reads, and where a member
 /// the binding reads as an object, a list, a text or an integer holds another type. Among these
 /// faults: no client role among the interface's roles, a role's cases that are no list, a samples
@@ -332,6 +334,9 @@ fn client_role(document: &Value) -> Result<(&Object, &Text), Refusal> {
         member(interface, "roles", "the qualification's interface")?,
         "the interface's roles",
     )?;
+    roles
+        .iter()
+        .try_for_each(|(role, _)| hit_gate::unreserved("the interface's ", role))?;
     for (role, cases) in roles.iter() {
         let cell = member(q, "cell", qualification)?;
         let Value::Array(cases) = cases else {
@@ -520,7 +525,7 @@ fn held(
 ) -> Result<bool, Refusal> {
     let mut admitted = true;
     for (role, value) in identity.iter() {
-        if *role == "toolchain" || *role == "dependencies" {
+        if hit_gate::RECORDS.iter().any(|record| *role == *record) {
             continue;
         }
         let what = text!("role ", role, " of hit-gate cell ", key);
