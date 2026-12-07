@@ -593,7 +593,10 @@ fn a_signal_during_the_first_read_of_the_guard_starts_no_later_read() {
     let head = fx.commit(&[("chaos/receipts/run/row.json", r#"{"a": 1}"#)]);
     logging_git(
         &fx,
-        &format!("if [ \"$1\" = ls-tree ]; then {}; fi", signal_tool()),
+        &format!(
+            "if [ \"$1 $2\" = 'ls-tree -r' ]; then {}; fi",
+            signal_tool()
+        ),
     );
     let run = fx.push_signalled(&[(&head, &base)]);
     assert_eq!(run.code, Some(128 + libc::SIGTERM), "{}", run.stderr);

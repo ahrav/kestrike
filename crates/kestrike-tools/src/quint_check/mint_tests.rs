@@ -276,7 +276,7 @@ fn the_model_copy_takes_each_mutation_target_once_and_reads_strict_utf8() {
     let path = root.0.join("mint.qnt");
     let error = std::fs::read_to_string(&path).unwrap_err();
     assert_eq!(invalid, format!("{}: {error}", path.display()));
-    assert!(DISPATCH.cases(&root.0).is_err());
+    assert_eq!(DISPATCH.cases(&root.0).unwrap_err().to_string(), invalid);
     std::fs::remove_file(root.0.join("mint.qnt")).unwrap();
     let entry = DISPATCH.cases(&root.0).unwrap_err().to_string();
     assert!(
