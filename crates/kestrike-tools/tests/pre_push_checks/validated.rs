@@ -176,7 +176,8 @@ pub(crate) fn try_trace(request: libc::c_uint, pid: libc::pid_t, data: usize) ->
 ///
 /// # Panics
 ///
-/// `trace` panics with the request and the kernel's error where the kernel refuses the request.
+/// `trace` panics before the call where `request` is outside [`BY_VALUE`], and with the request
+/// and the kernel's error where the kernel refuses the request.
 pub(crate) fn trace(request: libc::c_uint, pid: libc::pid_t, data: usize) {
     if let Err(error) = try_trace(request, pid, data) {
         panic!("ptrace {request}: {error}");

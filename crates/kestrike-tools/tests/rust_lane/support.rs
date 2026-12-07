@@ -4,7 +4,7 @@
 //! and [`Lane::start`] refuse a command of no `Lane` or of another. [`scanned`] passes over a
 //! process that ended before its read and one whose `environ` is closed to the test process, and
 //! returns the error of a read that found no free descriptor. A dropped [`Lane`] whose scan
-//! failed scans again and kills the process of its marker.
+//! failed before the drop's bound scans again and kills the process of its marker.
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -294,7 +294,9 @@ fn scanned_passes_over_a_process_that_ended_before_its_read_and_one_it_may_not_r
     }
     match unreadable {
         Some(barred) if denied(barred) => {}
-        Some(barred) => println!("skipped: the unreadable process {barred} left during the scans"),
+        Some(barred) => {
+            println!("skipped: the environ of the process {barred} no longer reads as closed")
+        }
         None => println!("skipped: this process may read the environ of every process"),
     }
     drop(forking);
@@ -377,10 +379,11 @@ const GUARD: &str = "KESTRIKE_TOOLS_RUST_LANE_GUARD_FULL";
 /// A separate test process isolates descriptor exhaustion from the test runner. It starts a
 /// sleeper with the `Lane`'s marker and uses [`filled`] to leave one descriptor slot free. The
 /// test saves the result of `scanned(lane.marker())` before starting the release thread and
-/// checks for failure after joining it. A second thread sleeps for 300 ms before releasing the
-/// held descriptors; the test starts that thread before calling `drop(lane)`. After `drop(lane)`
-/// returns and the release thread joins, the test polls the sleeper and requires an exit signal
-/// of `SIGKILL`. The test observes the drop's outcome through the sleeper's exit status.
+/// checks for failure after joining it. A second thread sleeps for 300 ms, samples the clock and
+/// then releases the held descriptors; the test starts that thread before calling `drop(lane)`.
+/// The test requires at least 100 ms between the clock sample taken before `drop(lane)` and the
+/// release thread's sample. After `drop(lane)` returns and the release thread joins, the test
+/// polls the sleeper and requires an exit signal of `SIGKILL`.
 #[test]
 fn a_dropped_lane_scans_again_after_a_failed_scan_and_kills_the_process_of_its_marker() {
     if started_again(GUARD).is_none() {
@@ -394,11 +397,19 @@ fn a_dropped_lane_scans_again_after_a_failed_scan_and_kills_the_process_of_its_m
     let failed = scanned(lane.marker());
     let freed = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(300));
+        let freed = Instant::now();
         drop(held);
+        freed
     });
+    let begun = Instant::now();
     drop(lane);
-    freed.join().expect("the descriptors are freed");
+    let freed = freed.join().expect("the descriptors are freed");
     assert!(failed.is_err(), "a scan beside the full table: {failed:?}");
+    let full = freed.saturating_duration_since(begun);
+    assert!(
+        full >= Duration::from_millis(100),
+        "the table stood full for {full:?} of the drop, too short to show a failed scan"
+    );
     let status = marked.0.try_wait().expect("the sleeper is polled");
     let status = status.expect("the sleeper ended before the drop returned");
     assert_eq!(status.signal(), Some(libc::SIGKILL), "{status}");

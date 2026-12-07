@@ -168,6 +168,13 @@ pub(super) enum Stop {
     Refused(String),
 }
 
+fn within(limit: Instant, name: &str) -> Result<(), String> {
+    if Instant::now() >= limit {
+        return Err(format!("{} seconds passed without {name}", HANG.as_secs()));
+    }
+    Ok(())
+}
+
 /// `awaited` polls `event` and checks the clock after each `Ok` result. A poll that ends at or
 /// after `limit` fails, whether it gave a value or none.
 ///
@@ -182,9 +189,7 @@ fn awaited<T>(
 ) -> Result<T, String> {
     loop {
         let found = event()?;
-        if Instant::now() >= limit {
-            return Err(format!("{} seconds passed without {name}", HANG.as_secs()));
-        }
+        within(limit, name)?;
         if let Some(found) = found {
             return Ok(found);
         }
@@ -241,22 +246,37 @@ fn record(pid: libc::pid_t) -> Result<Option<Stat>, String> {
     Stat::read(pid).map_err(|error| error.to_string())
 }
 
-/// `child_of` parses `record`, the bytes `/proc/<pid>/stat` gave, and returns the record and
+/// `child_of` takes `read`, the result of reading `/proc/<pid>/stat`, and returns the record and
 /// whether its command name is `sleep` where the process is a child of `shell` in the process
 /// group `group`. The name stands between the first `(` and the last `)` of the record.
+/// `child_of` returns `None` for a read that failed with `ENOENT` or `ESRCH`, the errors of a
+/// process that has gone, or with `EACCES` or `EPERM`, the errors of a record closed to the test
+/// process.
 ///
 /// # Errors
 ///
-/// `child_of` returns `Err` if the record fails to parse, names another id than `pid`, or has its
-/// first `(` after its last `)`.
+/// `child_of` returns `Err` if the read failed with another error, or the record fails to parse,
+/// names another id than `pid`, or has its first `(` after its last `)`.
 fn child_of(
     pid: libc::pid_t,
-    record: &[u8],
+    read: io::Result<Vec<u8>>,
     shell: libc::pid_t,
     group: libc::pid_t,
 ) -> Result<Option<(Stat, bool)>, String> {
+    let closed = [libc::ENOENT, libc::ESRCH, libc::EACCES, libc::EPERM];
+    let record = match read {
+        Ok(record) => record,
+        Err(error)
+            if error
+                .raw_os_error()
+                .is_some_and(|code| closed.contains(&code)) =>
+        {
+            return Ok(None);
+        }
+        Err(error) => return Err(format!("/proc/{pid}/stat: {error}")),
+    };
     let malformed = || format!("/proc/{pid}/stat holds no stat record of {pid}");
-    let stat = Stat::parsed(record).filter(|stat| stat.pid == pid);
+    let stat = Stat::parsed(&record).filter(|stat| stat.pid == pid);
     let stat = stat.ok_or_else(malformed)?;
     let open = record.iter().position(|&byte| byte == b'(');
     let close = record.iter().rposition(|&byte| byte == b')');
@@ -269,14 +289,12 @@ fn child_of(
 }
 
 /// `children` scans `/proc` once for the children of `shell` in the process group `group`, each
-/// with whether its command name is `sleep`. `children` skips a process when reading its stat
-/// record returns `ENOENT` or `ESRCH`, the errors of a process that has gone, or `EACCES` or
-/// `EPERM`, the errors of a record closed to the test process.
+/// with a flag indicating whether its command name is `sleep`. `children` reads each stat record
+/// and passes the read result to [`child_of`].
 ///
 /// # Errors
 ///
-/// `children` returns `Err` if listing `/proc` fails, a stat read yields another error, or
-/// [`child_of`] refuses a record.
+/// `children` returns `Err` if listing `/proc` fails or [`child_of`] returns an error.
 fn children(shell: libc::pid_t, group: libc::pid_t) -> Result<Vec<(Stat, bool)>, String> {
     let refused = |error: io::Error| format!("/proc: {error}");
     let mut found = Vec::new();
@@ -287,16 +305,8 @@ fn children(shell: libc::pid_t, group: libc::pid_t) -> Result<Vec<(Stat, bool)>,
         let Some(pid) = digits.and_then(|name| name.parse::<libc::pid_t>().ok()) else {
             continue;
         };
-        let path = format!("/proc/{pid}/stat");
-        let gone = [libc::ENOENT, libc::ESRCH, libc::EACCES, libc::EPERM];
-        match fs::read(&path) {
-            Ok(bytes) => found.extend(child_of(pid, &bytes, shell, group)?),
-            Err(error)
-                if error
-                    .raw_os_error()
-                    .is_some_and(|code| gone.contains(&code)) => {}
-            Err(error) => return Err(format!("{path}: {error}")),
-        }
+        let read = fs::read(format!("/proc/{pid}/stat"));
+        found.extend(child_of(pid, read, shell, group)?);
     }
     Ok(found)
 }
@@ -424,9 +434,10 @@ fn located(lane: &Lane, step: &mut Step, limit: Instant) -> Result<Located, Stri
 ///    rechecks that the paused `step` is the shell's parent. A refusal of the seize with `EPERM`,
 ///    `EACCES` or `ENOSYS` on a shell that still runs is the kernel's refusal of the trace.
 /// 4. The helper interrupts the shell and reads its stop. It opens a pidfd on the timer, reads the
-///    timer again as the stopped shell's child with the start it had, and calls `stop` with the
-///    pidfd. `stop` triggers delivery of `SIGTERM` to the timer while the shell remains stopped.
-///    The helper waits until the timer becomes a zombie that only the shell can reap.
+///    timer again to verify its parent, process group, and start time, and calls `stop` with the
+///    pidfd. The caller must supply a `stop` callback that has `SIGTERM` sent to the timer while
+///    the shell remains stopped. The helper waits until the timer becomes a zombie that only the
+///    shell can reap.
 /// 5. The shell runs from one stop to the next. The helper suppresses `SIGTERM` and forwards every
 ///    other signal to the shell.
 /// 6. At the system call stop where `/proc` shows no process at the timer's id, the exit of the
@@ -495,11 +506,13 @@ pub(super) fn stop_as_the_shell_s_wait_takes_the_timer_s_exit(
     stopped(shell, limit)?;
     let pinned = Pinned::carrying(timer.pid, "RUNNER_TRACKING_ID", marker)
         .map_err(|error| format!("the timer {} is held by a pidfd: {error}", timer.pid))?;
-    let same = |stat: Stat| (stat.parent, stat.group, stat.start) == (shell, group, timer.start);
+    let same = |stat: Stat| {
+        (stat.parent, stat.group, stat.start) == (shell, group, timer.start) && stat.state != b'Z'
+    };
     let sent = match record(timer.pid) {
         Ok(found) if found.is_some_and(same) => stop(&pinned),
         Ok(_) => Err(format!(
-            "the timer {} is no child of the stopped shell {shell}",
+            "the timer {} is no running child of the stopped shell {shell}",
             timer.pid
         )),
         Err(error) => Err(error),
@@ -512,7 +525,9 @@ pub(super) fn stop_as_the_shell_s_wait_takes_the_timer_s_exit(
     loop {
         let code = stopped(shell, limit)?;
         let signal = code & 0xff;
-        if signal == SYSCALL_STOP && record(timer.pid)?.is_none() {
+        let reaped = record(timer.pid)?.is_none();
+        within(limit, "the shell's reap of the timer")?;
+        if signal == SYSCALL_STOP && reaped {
             break;
         }
         let event = code >> 8 != 0;
@@ -556,7 +571,7 @@ fn stat_record(pid: i32, name: &str, parent: i32, group: i32, start: u64) -> Vec
 #[test]
 fn a_stat_record_gives_a_child_of_the_shell_and_its_name_or_is_refused() {
     let found = |pid, name, parent, group| {
-        child_of(pid, &stat_record(pid, name, parent, group, 9), 40, 40)
+        child_of(pid, Ok(stat_record(pid, name, parent, group, 9)), 40, 40)
             .map(|child| child.map(|(stat, sleep)| (stat.pid, stat.start, sleep)))
     };
     assert_eq!(found(41, "sleep", 40, 40), Ok(Some((41, 9, true))));
@@ -566,10 +581,22 @@ fn a_stat_record_gives_a_child_of_the_shell_and_its_name_or_is_refused() {
     assert_eq!(found(41, "sleep", 40, 41), Ok(None), "another group");
     let refused = Err("/proc/41/stat holds no stat record of 41".to_owned());
     let other = stat_record(42, "sleep", 40, 40, 9);
-    assert_eq!(child_of(41, &other, 40, 40), refused, "another id");
-    let reversed = b"41 ) S 40 40 40 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 9 0 0 (\n";
-    assert_eq!(child_of(41, reversed, 40, 40), refused, "`)` before `(`");
-    assert_eq!(child_of(41, b"41 (sleep", 40, 40), refused, "a cut record");
+    assert_eq!(child_of(41, Ok(other), 40, 40), refused, "another id");
+    let reversed = b"41 ) S 40 40 40 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 9 0 0 (\n".to_vec();
+    assert_eq!(
+        child_of(41, Ok(reversed), 40, 40),
+        refused,
+        "`)` before `(`"
+    );
+    let cut = b"41 (sleep".to_vec();
+    assert_eq!(child_of(41, Ok(cut), 40, 40), refused, "a cut record");
+    for code in [libc::ENOENT, libc::ESRCH, libc::EACCES, libc::EPERM] {
+        let read = Err(io::Error::from_raw_os_error(code));
+        assert_eq!(child_of(41, read, 40, 40), Ok(None), "error {code}");
+    }
+    let full = io::Error::from_raw_os_error(libc::EMFILE);
+    let shown = format!("/proc/41/stat: {full}");
+    assert_eq!(child_of(41, Err(full), 40, 40), Err(shown));
 }
 
 #[test]
@@ -577,7 +604,7 @@ fn the_timer_is_the_one_child_named_sleep_that_started_no_earlier_than_the_comma
     let child = |pid, start, sleep| {
         let name = if sleep { "sleep" } else { "bash" };
         let record = stat_record(pid, name, 40, 40, start);
-        child_of(pid, &record, 40, 40)
+        child_of(pid, Ok(record), 40, 40)
             .expect("the record parses")
             .expect("a child of the shell")
     };

@@ -99,15 +99,22 @@ fn left(lane: &Lane) -> Vec<libc::pid_t> {
 
 /// `sysroot_inside` holds for a lane that made its Miri sysroot directory in the scratch
 /// directory's `tmp`, which the case gave the lane as `RUNNER_TEMP`.
+///
+/// # Panics
+///
+/// `sysroot_inside` panics where `tmp` or one of its entries cannot be read.
 fn sysroot_inside(lane: &Lane) -> bool {
     let tmp = lane.path("tmp");
-    let listed =
-        std::fs::read_dir(&tmp).unwrap_or_else(|error| panic!("{}: {error}", tmp.display()));
-    listed.filter_map(Result::ok).any(|entry| {
-        entry
-            .file_name()
-            .as_encoded_bytes()
-            .starts_with(b"miri-sysroot.")
+    let failed = |error: io::Error| -> ! { panic!("{}: {error}", tmp.display()) };
+    let listed = std::fs::read_dir(&tmp).unwrap_or_else(|error| failed(error));
+    listed.into_iter().any(|entry| {
+        let entry = entry.unwrap_or_else(|error| failed(error));
+        let named = entry.file_name();
+        let directory = entry
+            .file_type()
+            .unwrap_or_else(|error| failed(error))
+            .is_dir();
+        directory && named.as_encoded_bytes().starts_with(b"miri-sysroot.")
     })
 }
 
