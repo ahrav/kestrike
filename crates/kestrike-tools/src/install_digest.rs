@@ -2,9 +2,13 @@
 //! the root that [`walk`] lists and that `lstat` names no directory, each line ended by a line feed:
 //! `link <target> <path>` for a symbolic link, whatever it names, `x <sha256> <path>` for a file with a
 //! bit of 0o111 set and `- <sha256> <path>` for one with none, `<path>` relative to the root. The lines
-//! stand in the order of `Path`'s `Ord`, which compares component by component, so `a/b` stands ahead
-//! of `a-b`. [`walk`] trusts the root its caller names.
+//! stand in the order of their paths compared component by component, each component by code point with
+//! a byte outside UTF-8 read as its surrogate, so `a/b` stands ahead of `a-b`. A space or a line feed in
+//! a name or a link target reads as a field or line boundary of the manifest, so two trees can share a
+//! manifest and its digest. [`walk`] trusts the root its caller names, and a digest describes the tree
+//! only while no other process changes it during the call.
 
+use std::ffi::OsStr;
 use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read};
@@ -17,6 +21,8 @@ use std::thread;
 use sha2::{Digest, Sha256};
 
 use crate::genmc::sources::walk;
+use crate::ownership::PathError;
+use crate::paths::pure_bytes;
 use crate::python;
 use crate::text::Text;
 
@@ -45,11 +51,12 @@ impl InstallDigest {
 
 #[derive(Debug)]
 pub enum DigestError {
-    /// The error [`walk`] returns for the listing under the root.
+    /// The error [`walk`] returns for a listing under the root.
     Walk { root: PathBuf, error: io::Error },
-    /// The lookup, the link read, the open or the read of the entry at `path` failed, or the entry is a
-    /// FIFO, a socket or a device, which `install_digest` refuses with `ENXIO` before any open.
-    Entry { path: PathBuf, error: io::Error },
+    /// The lookup of the root or of an entry, the link read, the open or the read of the entry at the
+    /// error's path failed, or that entry's lookup named a FIFO, a socket or a device, which
+    /// `install_digest` refuses with `ENXIO` before any open.
+    Entry(PathError),
     /// The manifest line of the entry at `path` holds a name or a link target outside UTF-8.
     NameNotUtf8 { path: PathBuf },
 }
@@ -60,9 +67,7 @@ impl fmt::Display for DigestError {
             Self::Walk { root, error } => {
                 write!(f, "walking {}: {error}", Text::from_os(root.as_os_str()))
             }
-            Self::Entry { path, error } => {
-                write!(f, "{}: {error}", Text::from_os(path.as_os_str()))
-            }
+            Self::Entry(error) => error.fmt(f),
             Self::NameNotUtf8 { path } => write!(
                 f,
                 "the manifest line of {} is not UTF-8",
@@ -82,10 +87,7 @@ enum Listed {
 }
 
 fn entry(path: &Path, error: io::Error) -> DigestError {
-    DigestError::Entry {
-        path: path.to_path_buf(),
-        error,
-    }
+    DigestError::Entry(PathError::new(path, error))
 }
 
 fn utf8(path: &Path, part: &Path) -> Result<(), DigestError> {
@@ -97,18 +99,26 @@ fn utf8(path: &Path, part: &Path) -> Result<(), DigestError> {
 }
 
 /// `hashed_file` returns `ENXIO` for an entry whose `lstat` named a FIFO, a socket or a device, ahead of
-/// any open. It opens a regular file once with `O_NOFOLLOW`, `O_NONBLOCK` and `O_NOCTTY`, returns `ENXIO`
-/// where `fstat` of that descriptor names another kind of file, and takes the executable bit and the
-/// bytes from the same descriptor.
+/// any open. It opens a regular file with `O_NOFOLLOW`, `O_NONBLOCK` and `O_NOCTTY`. Where that open
+/// fails with `EWOULDBLOCK`, as under another process's write lease, the second open drops
+/// `O_NONBLOCK` and waits until the lease breaks. `fstat` of the opened descriptor decides: another
+/// kind of file gives `ENXIO`; for a regular file, `hashed_file` returns whether any execute bit is set
+/// and the hex SHA-256 digest of the bytes read from that descriptor.
 fn hashed_file(path: &Path, regular: bool, block: &mut [u8]) -> io::Result<(bool, String)> {
     let special = || io::Error::from_raw_os_error(libc::ENXIO);
     if !regular {
         return Err(special());
     }
-    let mut file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
-        .open(path)?;
+    let open = |flags| {
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(flags | libc::O_NOFOLLOW | libc::O_NOCTTY)
+            .open(path)
+    };
+    let mut file = match open(libc::O_NONBLOCK) {
+        Err(error) if error.raw_os_error() == Some(libc::EWOULDBLOCK) => open(0)?,
+        opened => opened?,
+    };
     let status = file.metadata()?;
     if !status.is_file() {
         return Err(special());
@@ -125,12 +135,15 @@ fn hashed_file(path: &Path, regular: bool, block: &mut [u8]) -> io::Result<(bool
     Ok((status.mode() & 0o111 != 0, python::hex(&digest.finalize())))
 }
 
-type Hashed = io::Result<(bool, String)>;
-
-/// `hashed` returns [`hashed_file`]'s result for each of `files` at that file's index. Each thread takes
-/// the next index from one counter, so [`hashed_file`] runs once for each index. A helper thread that
-/// fails to start leaves its share to the others, the calling thread among them.
-fn hashed(files: &[(&Path, bool)]) -> Vec<Hashed> {
+/// `hashed` returns `hash`'s result for each of `files` in their order, or the error of the first file
+/// in that order whose `hash` fails. Each thread takes the next index from one counter. A failure moves
+/// the counter past the last index, so the indices taken form a prefix of `files` holding the failing
+/// index and every index below it. A helper thread that fails to start leaves its share to the others,
+/// the calling thread among them.
+fn hashed<H>(files: &[(&Path, bool)], hash: H) -> Result<Vec<(bool, String)>, DigestError>
+where
+    H: Fn(&Path, bool, &mut [u8]) -> io::Result<(bool, String)> + Sync,
+{
     let next = AtomicUsize::new(0);
     let work = || {
         let mut done = Vec::new();
@@ -140,10 +153,14 @@ fn hashed(files: &[(&Path, bool)]) -> Vec<Hashed> {
             let Some(&(path, regular)) = files.get(at) else {
                 return done;
             };
-            done.push((at, hashed_file(path, regular, &mut block)));
+            let result = hash(path, regular, &mut block);
+            if result.is_err() {
+                next.store(files.len(), Ordering::Relaxed);
+            }
+            done.push((at, result));
         }
     };
-    thread::scope(|scope| {
+    let mut done = thread::scope(|scope| {
         let helpers: Vec<_> = (1..HASHERS.min(files.len()))
             .filter_map(|_| thread::Builder::new().spawn_scoped(scope, work).ok())
             .collect();
@@ -155,32 +172,61 @@ fn hashed(files: &[(&Path, bool)]) -> Vec<Hashed> {
                     .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
             );
         }
-        done.sort_unstable_by_key(|&(at, _)| at);
-        done.into_iter().map(|(_, result)| result).collect()
-    })
+        done
+    });
+    done.sort_unstable_by_key(|&(at, _)| at);
+    done.into_iter()
+        .map(|(at, result)| result.map_err(|error| entry(files[at].0, error)))
+        .collect()
+}
+
+fn walked(root: &Path, error: io::Error) -> DigestError {
+    if !error.get_ref().is_some_and(|inner| inner.is::<PathError>()) {
+        return DigestError::Walk {
+            root: root.to_path_buf(),
+            error,
+        };
+    }
+    let inner = error.into_inner().expect("the error wraps a PathError");
+    DigestError::Entry(
+        *inner
+            .downcast::<PathError>()
+            .expect("the error wraps a PathError"),
+    )
+}
+
+/// `decoded` maps each component of `path` through [`Text::from_os`], which reads a byte outside UTF-8
+/// as U+DC00 plus the byte, so the keys compare by code point.
+fn decoded(path: &Path) -> Vec<Text> {
+    path.components()
+        .map(|part| Text::from_os(part.as_os_str()))
+        .collect()
 }
 
 /// `install_digest` sorts the entries [`walk`] lists under `root`, reads each link's target and each
-/// file's hash, and digests the manifest. A `root` that is no directory gives the digest of the empty
-/// text and the count 0, and the empty path names the working directory, as Python's `Path("")` does.
+/// file's hash, and digests the manifest. `pure_bytes` drops the empty and `.` components of `root`
+/// and keeps its `..`, so the empty path names the working directory. A `root` that is no directory
+/// gives the digest of the empty text and the count 0.
 ///
 /// # Errors
 ///
-/// `install_digest` returns [`DigestError::Walk`] where [`walk`] fails. It then looks up every entry and
-/// reads every link in sorted order, returning the first failure, then hashes every file and returns
-/// the first failure in sorted order, and last returns [`DigestError::NameNotUtf8`] for the first line
-/// outside UTF-8.
+/// `install_digest` returns [`DigestError::Entry`] for a failed lookup of `root` and
+/// [`DigestError::Walk`] for another error of [`walk`]. It then looks up every entry and reads every
+/// link in sorted order, returning the first failure. It then hashes the files concurrently and returns
+/// the first hashing error in sorted file order. If hashing succeeds, it returns
+/// [`DigestError::NameNotUtf8`] for the first line outside UTF-8.
 pub fn install_digest(root: &Path) -> Result<InstallDigest, DigestError> {
-    let root = if root.as_os_str().is_empty() {
-        Path::new(".")
+    let root = PathBuf::from(OsStr::from_bytes(&pure_bytes(root.as_os_str().as_bytes())));
+    let mut paths = walk(&root).map_err(|error| walked(&root, error))?;
+    // UTF-8 bytes order as their code points, so `Path`'s order of components is the decoded order.
+    if paths
+        .iter()
+        .all(|path| std::str::from_utf8(path.as_os_str().as_bytes()).is_ok())
+    {
+        paths.sort();
     } else {
-        root
-    };
-    let mut paths = walk(root).map_err(|error| DigestError::Walk {
-        root: root.to_path_buf(),
-        error,
-    })?;
-    paths.sort();
+        paths.sort_by_cached_key(|path| decoded(path));
+    }
     let mut entries = Vec::with_capacity(paths.len());
     for path in paths {
         let found = fs::symlink_metadata(&path).map_err(|error| entry(&path, error))?;
@@ -200,36 +246,31 @@ pub fn install_digest(root: &Path) -> Result<InstallDigest, DigestError> {
             Listed::Link(_) => None,
         })
         .collect();
-    let mut hashes = Vec::with_capacity(files.len());
-    for (result, &(path, _)) in hashed(&files).into_iter().zip(&files) {
-        hashes.push(result.map_err(|error| entry(path, error))?);
-    }
-    let mut hashes = hashes.into_iter();
-    let mut manifest = Vec::new();
+    let mut hashes = hashed(&files, hashed_file)?.into_iter();
+    let mut manifest = Sha256::new();
     for (path, listed) in &entries {
         let relative = path
-            .strip_prefix(root)
+            .strip_prefix(&root)
             .expect("walk joins each name to the path of its directory, which starts at root");
         match listed {
             Listed::Link(target) => {
                 utf8(path, target)?;
-                manifest.extend_from_slice(b"link ");
-                manifest.extend_from_slice(target.as_os_str().as_bytes());
+                manifest.update(b"link ");
+                manifest.update(target.as_os_str().as_bytes());
             }
             Listed::File { .. } => {
                 let (executable, sha256) = hashes.next().expect("hashed gives one result a file");
-                manifest.push(if executable { b'x' } else { b'-' });
-                manifest.push(b' ');
-                manifest.extend_from_slice(sha256.as_bytes());
+                manifest.update(if executable { b"x " } else { b"- " });
+                manifest.update(sha256.as_bytes());
             }
         }
         utf8(path, relative)?;
-        manifest.push(b' ');
-        manifest.extend_from_slice(relative.as_os_str().as_bytes());
-        manifest.push(b'\n');
+        manifest.update(b" ");
+        manifest.update(relative.as_os_str().as_bytes());
+        manifest.update(b"\n");
     }
     Ok(InstallDigest {
-        sha256: python::hexdigest(&manifest),
+        sha256: python::hex(&manifest.finalize()),
         files: files.len(),
     })
 }

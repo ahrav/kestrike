@@ -3,9 +3,10 @@ use std::path::Path;
 use crate::classes::{is_digit, is_word};
 use crate::install_digest::tests::{Recorded, rows};
 use crate::rust_text::{
-    FUNCTION, IGNORE, Lexeme, Unreadable, blank, code, code_text, lexemes, masked_literals,
-    source_decoded, source_text, utf8_decoded, utf8_text,
+    FUNCTION, IGNORE, Lexeme, UnclosedComment, Unreadable, blank, code, code_text, lexemes,
+    masked_literals, source_decoded, source_text, utf8_decoded, utf8_text,
 };
+use crate::text::Text;
 
 use Lexeme::{Char, Comment, String, Unclosed};
 
@@ -226,15 +227,33 @@ fn word_and_digit_classes_are_unicode() {
 
 #[test]
 fn code_text_blanks_comments_and_refuses_an_unclosed_one_as_the_script_does() {
+    let ends = |found: &Result<std::string::String, UnclosedComment>, recorded: &Recorded| match (
+        recorded, found,
+    ) {
+        (Recorded::Text(value), Ok(text)) => text == value,
+        (Recorded::Raises { class, words, .. }, Err(refusal)) => {
+            class == "Refusal" && refusal.to_string() == *words
+        }
+        _ => false,
+    };
     let rows = rows("code_text");
     for row in &rows {
-        let found = code_text(row.text("text"), &row.path("path"));
-        match (row.expected(), found) {
-            (Recorded::Text(value), Ok(text)) => assert_eq!(text, value, "{}", row.name()),
-            (Recorded::Raises { class, words, .. }, Err(refusal)) if class == "Refusal" => {
-                assert_eq!(refusal.to_string(), words, "{}", row.name());
-            }
-            (expected, found) => panic!("{}: {expected:?} against {found:?}", row.name()),
+        let path = row.path("path");
+        let found = code_text(row.text("text"), &path);
+        assert!(
+            ends(&found, &row.expected()),
+            "{}: {found:?} against {:?}",
+            row.name(),
+            row.expected()
+        );
+        assert_eq!(
+            ends(&found, &row.script()),
+            row.differs().is_none(),
+            "{}",
+            row.name()
+        );
+        if let Err(refusal) = &found {
+            assert_eq!(refusal.path(), path, "{}", row.name());
         }
     }
 }
@@ -256,27 +275,40 @@ fn masked_literals_blanks_each_lexeme_behind_its_first_character_as_the_script_d
 }
 
 /// `reads_as_the_script_reads` passes over the rows `needs_permissions` names where the real user is
-/// root. It checks `read` on each other row of `function`, and `decode` on the bytes of each row that
-/// reads as a text. A refusal of bytes outside UTF-8 agrees through `is not UTF-8: `, and an error of
-/// the operating system carries the script's errno.
+/// root. It checks `read` on each other row of `function` against the script's result, and `decode` on
+/// the bytes of each row that reads as a text. A refusal of bytes outside UTF-8 agrees through
+/// `is not UTF-8: `, and an error of the operating system carries the script's errno and names the
+/// path the script names, which drops the empty and `.` components of the caller's spelling.
 fn reads_as_the_script_reads(
     function: &str,
     read: fn(&Path) -> Result<std::string::String, Unreadable>,
     decode: fn(&Path, Vec<u8>) -> Result<std::string::String, crate::rust_text::NotUtf8>,
 ) {
+    use std::os::unix::ffi::OsStrExt;
     let rows = rows(function);
     for row in rows.iter().filter(|row| !row.skipped_as_root()) {
         let tree = row.build();
-        let path = tree.root().join(row.path("path"));
-        let shown = |words: std::string::String| {
-            words.replace(&tree.root().display().to_string(), "<root>")
+        let spelled = row.path("path");
+        let path = if spelled.as_os_str().is_empty() {
+            spelled
+        } else {
+            tree.root().join(spelled)
         };
+        let opened = Path::new(std::ffi::OsStr::from_bytes(&crate::paths::pure_bytes(
+            path.as_os_str().as_bytes(),
+        )))
+        .to_path_buf();
+        let root = Text::from_os(tree.root().as_os_str()).to_string();
+        let shown = |words: std::string::String| words.replace(&root, "<root>");
         let found = read(&path);
+        if let Err(refusal) = &found {
+            assert_eq!(refusal.path(), path, "{}", row.name());
+        }
         let displayed = found.as_ref().err().map(ToString::to_string);
-        match (row.expected(), found) {
+        match (row.script(), found) {
             (Recorded::Text(value), Ok(text)) => {
                 assert_eq!(text, value, "{}", row.name());
-                let bytes = std::fs::read(&path).expect("the file reads");
+                let bytes = std::fs::read(&opened).expect("the file reads");
                 assert_eq!(decode(&path, bytes).ok(), Some(value), "{}", row.name());
             }
             (Recorded::Raises { class, words, .. }, Err(Unreadable::NotUtf8(refusal)))
@@ -285,7 +317,7 @@ fn reads_as_the_script_reads(
                 let (head, words) = words
                     .split_once(" is not UTF-8: ")
                     .expect("the script's sentence");
-                let found = shown(refusal.to_string());
+                let found = shown(displayed.expect("a refusal displays"));
                 assert!(
                     found.starts_with(&format!("{head} is not UTF-8: ")),
                     "{}: {found}",
@@ -311,24 +343,28 @@ fn reads_as_the_script_reads(
                     words,
                     ..
                 },
-                Err(Unreadable::Io { path: named, error }),
+                Err(Unreadable::Io(error)),
             ) => {
-                assert_eq!(error.raw_os_error(), Some(errno), "{}: {error}", row.name());
-                assert_eq!(named, path, "{}", row.name());
+                assert_eq!(
+                    error.error().raw_os_error(),
+                    Some(errno),
+                    "{}: {error}",
+                    row.name()
+                );
+                let spelled = Text::from_os(path.as_os_str());
                 assert!(
-                    displayed
-                        .is_some_and(|shown| shown.starts_with(&format!("{}: ", path.display()))),
+                    displayed.is_some_and(|shown| shown.starts_with(&format!("{spelled}: "))),
                     "{}",
                     row.name()
                 );
-                let shown_path = shown(path.display().to_string());
+                let shown_path = shown(Text::from_os(opened.as_os_str()).to_string());
                 assert!(
                     words.ends_with(&format!(": '{shown_path}'")),
-                    "{}",
+                    "{}: {words}",
                     row.name()
                 );
             }
-            (expected, found) => panic!("{}: {expected:?} against {found:?}", row.name()),
+            (script, found) => panic!("{}: {script:?} against {found:?}", row.name()),
         }
     }
 }
@@ -348,6 +384,7 @@ fn an_unclosed_comment_names_a_path_outside_utf8_as_backslashreplace_writes_it()
     use std::os::unix::ffi::OsStrExt;
     let path = Path::new(std::ffi::OsStr::from_bytes(b"src/\xff.rs"));
     let refusal = code_text("/* open\n", path).expect_err("the comment never closes");
+    assert_eq!(refusal.path(), path);
     assert_eq!(
         refusal.to_string(),
         "src/\\udcff.rs:1 opens a block comment that never closes"
