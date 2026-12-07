@@ -1,31 +1,40 @@
 #![cfg(target_os = "linux")]
-//! The tools binary runs `acceptance -h` in a child with SIGXFSZ unblocked at its default action. The
-//! limited arm opens standard output for append on a file of `LIMIT` bytes and sets the child's soft
-//! file size limit to `LIMIT`: once the root has caught SIGXFSZ, the help's write returns `EFBIG` and
-//! the binary exits 120 with the failed write's line. The control arm keeps the test process's soft
-//! file size limit and gives the child a new file: the binary exits 0 with the help text.
+//! The `acceptance` root of the tools binary catches SIGXFSZ ahead of its commands. Each case starts
+//! the binary through [`ran`], which passes the child to [`finished`] and returns after [`finished`]
+//! has read its pipes and reaped it. The signal case writes its three stand-ins and their log as
+//! files of a few kilobytes together, within the file size limit the test process holds.
 
 use std::fs::{self, File};
 use std::io;
-use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
-use std::time::{Duration, Instant};
+use std::process::{Command, Stdio};
 
 use kestrike_tools::temp_dir::make_temp_dir;
 
 use crate::pre_push_checks::file_size::started;
-use crate::restart::waitable;
+use crate::pre_push_checks::push::{Run, Tool, finished};
+use crate::restart::{executable, waitable};
 use crate::scratch_support::scratch_root;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
-/// `WITHIN` bounds one run of the binary.
-const WITHIN: Duration = Duration::from_secs(120);
-/// `REAPED` bounds the wait for a child killed past `WITHIN`.
-const REAPED: Duration = Duration::from_secs(10);
-/// `LIMIT` is the length of the limited arm's output file and the child's soft file size limit, in
-/// bytes.
-const LIMIT: u64 = 1 << 20;
+/// `SIGNALS` names the environment variable that holds the path of the stand-in's log.
+const SIGNALS: &str = "KESTRIKE_ACCEPTANCE_SIGNALS";
+
+/// `stand_in` returns a shell script that appends its own `/proc` status to the file the environment
+/// variable named by [`SIGNALS`] points to, then exits 1. The shell opens `/proc/self/status` itself
+/// and `/bin/cat` copies it from that descriptor in one read. The kernel renders the status again
+/// at each seek and a shell's line reads seek, so a line read after an earlier line changed its
+/// length can start inside a line.
+fn stand_in() -> String {
+    format!(
+        r#"#!/bin/sh
+exec 3< /proc/self/status
+/bin/cat <&3 >> "${SIGNALS}"
+exit 1
+"#
+    )
+}
 
 fn tree() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -52,91 +61,142 @@ impl Drop for Scratch {
     }
 }
 
-/// `ran` starts `kestrike-tools <checkout> acceptance -h` with standard output on `out` and standard
-/// error on a new file `err`, and in the child SIGXFSZ unblocked at its default action, a core limit
-/// of 0 and, where `limit` is given, the soft file size limit `limit` under the inherited hard limit.
-/// It returns the exit status and standard error's bytes, and kills the child's process group past
-/// [`WITHIN`].
-fn ran(out: File, err: &Path, limit: Option<u64>) -> (ExitStatus, Vec<u8>) {
+/// `tool` prepares `kestrike-tools <checkout> acceptance` with `args` and, in the child, SIGXFSZ
+/// unblocked at `disposition`, a core limit of 0 and, where `limit` is given, the soft file size
+/// limit `limit` under the inherited hard limit.
+fn tool(args: &[&str], disposition: libc::sighandler_t, limit: Option<u64>) -> Command {
     let mut command = Command::new(BINARY);
+    command.arg(tree()).arg("acceptance").args(args);
+    started(&mut command, disposition, limit);
     command
-        .arg(tree())
-        .args(["acceptance", "-h"])
-        .process_group(0)
-        .stdin(Stdio::null())
-        .stdout(out)
-        .stderr(File::create_new(err).expect("the error file is made"));
-    started(&mut command, libc::SIG_DFL, limit);
-    waitable().unwrap_or_else(|reason| panic!("the run is not started: {reason}"));
-    let mut child = command.spawn().expect("the run starts");
-    let deadline = Instant::now() + WITHIN;
-    let status = loop {
-        if let Some(status) = child.try_wait().expect("the run is waited on") {
-            break status;
-        }
-        if Instant::now() >= deadline {
-            let pid = libc::pid_t::try_from(child.id()).expect("a process id");
-            // SAFETY: `waitable` passed, so SIGCHLD leaves an exited child unreaped, and this thread
-            // is the child's one waiter: `child` stands unreaped and `-pid` names the group it leads.
-            unsafe { libc::kill(-pid, libc::SIGKILL) };
-            let reaped = Instant::now() + REAPED;
-            while matches!(child.try_wait(), Ok(None)) && Instant::now() < reaped {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            panic!("the run ends within {WITHIN:?}");
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    };
-    assert_eq!(status.signal(), None, "a signal ended the run: {status}");
-    (status, fs::read(err).expect("the error file reads"))
 }
 
-/// The limited arm attempts to append the help text to a file of exactly `LIMIT` bytes under a soft
-/// file size limit of `LIMIT` in the child: the binary exits 120, the file keeps its length, and
-/// standard error holds the library's line for a failed write of standard output with the text for
-/// `EFBIG`. The control arm inherits the test process's soft file size limit and writes to a new
-/// empty file: the binary exits 0 with the help text and an empty standard error. A signal that
-/// ends either arm fails the case in `ran`, which names the signal.
+/// `ran` starts `command` with a null standard input, standard output on `out` and standard error on
+/// a pipe. [`finished`] reads the piped streams and waits for the child for at most two minutes. It
+/// kills and reaps a child that is still running then, and the case fails.
+fn ran(mut command: Command, out: Stdio) -> Run {
+    command
+        .stdin(Stdio::null())
+        .stdout(out)
+        .stderr(Stdio::piped());
+    waitable().unwrap_or_else(|reason| panic!("the run is not started: {reason}"));
+    finished(Tool::from(command.spawn().expect("the run starts")))
+}
+
+/// The limited arm gives the child a soft file size limit of 0 and, as standard output, a new empty
+/// file: the help's write returns `EFBIG`, the binary exits 120 with the
+/// `acceptance: standard output: File too large (os error 27)\n` diagnostic on stderr, and the file
+/// stays empty. The control arm inherits the file size limit and reads the help from a pipe: the
+/// binary exits 0 with an empty stderr. A run that a signal ends has no exit code, which fails its
+/// comparison.
 #[test]
 fn help_past_the_file_size_limit_exits_120_and_without_a_limit_exits_0() {
-    let mut bounds = libc::rlimit {
-        rlim_cur: 0,
-        rlim_max: 0,
-    };
-    // SAFETY: `getrlimit` writes the process's file size limits into the local `bounds`.
-    let read = unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &mut bounds) };
-    assert_eq!(read, 0, "{}", io::Error::last_os_error());
-    assert!(
-        bounds.rlim_cur == libc::RLIM_INFINITY || bounds.rlim_cur >= LIMIT,
-        "the soft file size limit of {} bytes is below the {LIMIT} bytes of the limited arm",
-        bounds.rlim_cur
-    );
     let scratch = Scratch::new();
     let limited = scratch.0.join("limited");
-    let full = File::options()
-        .append(true)
-        .create_new(true)
-        .open(&limited)
-        .expect("the limited arm's output file is made");
-    full.set_len(LIMIT)
-        .expect("the limited arm's output file takes its length");
-    let (status, err) = ran(full, &scratch.0.join("limited.err"), Some(LIMIT));
+    let empty = File::create_new(&limited).expect("the limited arm's output file is made");
+    let run = ran(tool(&["-h"], libc::SIG_DFL, Some(0)), empty.into());
     assert_eq!(
-        (status.code(), String::from_utf8_lossy(&err).into_owned()),
+        (run.code, run.stderr.as_str()),
         (
             Some(120),
-            "acceptance: standard output: File too large (os error 27)\n".to_owned()
+            "acceptance: standard output: File too large (os error 27)\n"
         )
     );
     let length = fs::metadata(&limited).expect("the output file's length reads");
-    assert_eq!(length.len(), LIMIT);
-    let control = scratch.0.join("control");
-    let out = File::create_new(&control).expect("the control arm's output file is made");
-    let (status, err) = ran(out, &scratch.0.join("control.err"), None);
-    assert_eq!((status.code(), err), (Some(0), Vec::new()));
-    let help = fs::read_to_string(&control).expect("the help text reads");
+    assert_eq!(length.len(), 0);
+    let run = ran(tool(&["-h"], libc::SIG_DFL, None), Stdio::piped());
+    assert_eq!((run.code, run.stderr.as_str()), (Some(0), ""));
     assert!(
-        help.starts_with("usage: acceptance [-h] {check,judge} ...\n"),
-        "{help}"
+        run.stdout
+            .starts_with("usage: acceptance [-h] {check,judge} ...\n"),
+        "{}",
+        run.stdout
     );
+}
+
+/// `logged` reads and removes the stand-in's log and returns, for each status in order, whether its
+/// `SigBlk` mask and its `SigIgn` mask hold SIGXFSZ. Where the log does not read, the panic holds
+/// the standard error of `run`.
+fn logged(log: &Path, run: &Run) -> Vec<(bool, bool)> {
+    let text = fs::read_to_string(log).unwrap_or_else(|error| {
+        panic!(
+            "the stand-in's log does not read: {error}; the run's standard error: {:?}",
+            run.stderr
+        )
+    });
+    fs::remove_file(log).expect("the log is removed");
+    let held = |line: &str, key: &str| {
+        let mask = line
+            .strip_prefix(key)
+            .unwrap_or_else(|| panic!("{key} stands in its place in {text:?}"));
+        let mask = u64::from_str_radix(mask.trim(), 16).expect("the mask is hexadecimal");
+        mask & (1 << (libc::SIGXFSZ - 1)) != 0
+    };
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|line| line.starts_with("SigBlk:") || line.starts_with("SigIgn:"))
+        .collect();
+    assert!(!lines.is_empty(), "a status holds its masks in {text:?}");
+    lines
+        .chunks(2)
+        .map(|start| match start {
+            [blocked, ignored] => (held(blocked, "SigBlk:"), held(ignored, "SigIgn:")),
+            _ => panic!("each start logs two masks in {text:?}"),
+        })
+        .collect()
+}
+
+/// Both root arms start the binary with SIGXFSZ unblocked, one at its default action and one
+/// ignored. `check` over the checkout's records then starts a stand-in on the run's `PATH` after the
+/// root installs its SIGXFSZ handler, and every stand-in the run starts logs SIGXFSZ unblocked and
+/// unignored: the root's handler replaces an inherited ignore, `execve` resets a handler, and the
+/// root leaves the mask as it finds it. The control arms start the stand-in itself, which logs the
+/// ignore and the block it inherits.
+#[test]
+fn a_child_of_check_starts_with_the_file_size_signal_unblocked_and_unignored() {
+    let scratch = Scratch::new();
+    let (bin, log) = (scratch.0.join("bin"), scratch.0.join("signals"));
+    fs::create_dir(&bin).expect("the stand-ins' directory is made");
+    for name in ["cargo", "git", "python3"] {
+        executable(&bin.join(name), &stand_in());
+    }
+    let path = std::env::join_paths([&bin]).expect("the stand-ins' directory is one entry of PATH");
+    for disposition in [libc::SIG_DFL, libc::SIG_IGN] {
+        let mut command = tool(&["check"], disposition, None);
+        command.env_clear().env("PATH", &path).env(SIGNALS, &log);
+        let run = ran(command, Stdio::piped());
+        assert_eq!(run.code, Some(2), "{disposition}: {}", run.stderr);
+        let mut starts = logged(&log, &run);
+        starts.dedup();
+        assert_eq!(starts, [(false, false)], "{disposition}");
+    }
+    let direct = |disposition: libc::sighandler_t, block: bool| {
+        let mut command = Command::new(bin.join("cargo"));
+        command.env_clear().env(SIGNALS, &log);
+        started(&mut command, disposition, None);
+        if block {
+            // The hook of `started` runs first and unblocks SIGXFSZ, so this hook's block stands
+            // at the exec.
+            // SAFETY: all-zero bytes are a valid `sigset_t`, which `sigemptyset` initializes before
+            // `sigaddset` and `sigprocmask` read it. The three calls are async-signal-safe and act
+            // on the hook's own set, and the error path builds its error from `errno` without a
+            // lock or an allocation.
+            unsafe {
+                command.pre_exec(|| {
+                    let mut set: libc::sigset_t = std::mem::zeroed();
+                    libc::sigemptyset(&mut set);
+                    libc::sigaddset(&mut set, libc::SIGXFSZ);
+                    if libc::sigprocmask(libc::SIG_BLOCK, &set, std::ptr::null_mut()) != 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+        }
+        let run = ran(command, Stdio::piped());
+        assert_eq!(run.code, Some(1), "{}", run.stderr);
+        logged(&log, &run)
+    };
+    assert_eq!(direct(libc::SIG_IGN, false), [(false, true)]);
+    assert_eq!(direct(libc::SIG_DFL, true), [(true, false)]);
 }
