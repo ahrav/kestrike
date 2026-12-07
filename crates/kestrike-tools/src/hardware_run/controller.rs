@@ -15,6 +15,7 @@ use crate::shell;
 use crate::text::Text;
 
 const REAP: Duration = Duration::from_secs(10);
+const PIPE_READ_BYTES: usize = 32_768;
 
 /// `ask` splits `controller` and runs the command in a new session with `verb` and the JSON
 /// request as trailing arguments. The caller supplies a request within the JSON nesting limit
@@ -189,7 +190,7 @@ pub(super) fn collect(
         revents: 0,
     });
     let mut output = Vec::new();
-    let mut buf = [0; 8192];
+    let mut buf = [0; PIPE_READ_BYTES];
     while fds.iter().any(|fd| fd.fd >= 0) {
         let remaining = left();
         if remaining < 0.0 {

@@ -4,7 +4,7 @@
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, Write};
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -12,6 +12,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::*;
+use crate::hardware_host::group_running;
 use crate::hardware_run::lane::tests::{Place, entry, role};
 use crate::hardware_run::{Ended, Start};
 use crate::host_stop::Interrupted;
@@ -85,19 +86,16 @@ fn child_role() {
             && let Some(Value::Integer(id)) = fields.get("pid")
         {
             let pid = id.to_string().parse().unwrap();
+            let all_stopped = || group_running(pid, Path::new("/proc")).unwrap().is_empty();
             if name == "fixture-ack" {
-                until(|| status_of(pid) == 'T');
+                until(|| status_of(pid) == 'T' && all_stopped());
             }
             if name == "clear" {
                 assert_eq!(status_of(pid), 'T');
                 let status = fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
                 assert_eq!(mask(&status, "ShdPnd:") & (1 << (libc::SIGTERM - 1)), 0);
             }
-            assert!(
-                crate::hardware_host::group_running(pid, Path::new("/proc"))
-                    .unwrap()
-                    .is_empty()
-            );
+            assert!(all_stopped());
         }
         fs::write(root.join("request"), request).unwrap();
         let verb = std::env::var("VERB").unwrap();
@@ -542,18 +540,22 @@ fn drained_pipes_leave_one_status_sample_at_expiry() {
     use super::super::controller::collect;
     use std::cell::Cell;
     for ended in [true, false] {
-        let mut child = Command::new("/bin/echo")
-            .arg("answer")
+        let mut child = Command::new("/usr/bin/head")
+            .args(["-c", "32768", "/dev/zero"])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
+        let fd = child.stdout.as_ref().unwrap().as_raw_fd();
+        // SAFETY: `fd` borrows the open pipe; F_SETPIPE_SZ takes its capacity in bytes.
+        assert!(unsafe { libc::fcntl(fd, libc::F_SETPIPE_SZ, 32_768) } >= 32_768);
         until(|| held(child.id()).unwrap() == Held::Ended(0));
         let awake = Cell::new(false);
+        let credit = Cell::new(5);
         let observed = collect(
             &mut child,
-            || if awake.get() { 0.0 } else { 1.0 },
+            || f64::from(credit.replace(credit.get() - 1)) - 0.5,
             |pid| {
                 if awake.get() && ended {
                     held(pid)
@@ -564,6 +566,7 @@ fn drained_pipes_leave_one_status_sample_at_expiry() {
             |_| assert!(!awake.replace(true)),
         )
         .unwrap();
+        assert!(observed == ended.then(|| (0, vec![0; 32_768])));
         for samples in [0, 1] {
             let credit = Cell::new(samples);
             let left = || f64::from(credit.replace(credit.get() - 1));
@@ -571,19 +574,15 @@ fn drained_pipes_leave_one_status_sample_at_expiry() {
             assert_eq!(batch, (samples == 1).then(|| (0, vec![])));
         }
         for errno in [libc::ECHILD, libc::EIO] {
-            let read = |_| {
-                if errno == libc::ECHILD {
-                    Ok(Held::Gone)
-                } else {
-                    Err(io::Error::from_raw_os_error(errno))
-                }
+            let read = |_| match errno {
+                libc::ECHILD => Ok(Held::Gone),
+                _ => Err(io::Error::from_raw_os_error(errno)),
             };
             let err = collect(&mut child, || 1.0, read, |_| unreachable!()).unwrap_err();
             assert_eq!(err.raw_os_error(), Some(errno));
         }
         let reaped = crate::process::exited_within(&mut child, LIMIT, None).unwrap();
         assert!(reaped.unwrap().success());
-        assert_eq!(observed, ended.then(|| (0, b"answer\n".to_vec())));
     }
 }
 

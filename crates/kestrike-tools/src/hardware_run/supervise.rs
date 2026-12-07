@@ -126,8 +126,9 @@ impl<C: Clocks> Lane<'_, C> {
     /// and writes the group's marker `<pgid>.json`, whose write removes the sentinel. `supervise` then
     /// reads the clock once and polls every [`POLL`] while the leader runs: it notes the readiness
     /// line, relays the observations, sets the entry's `stop` to `deadline` past the case's deadline
-    /// or to `lane signal <n>` on a recorded signal and returns, and returns at the role's kill point;
-    /// the caller handles a stop through [`Lane::close`] before [`Lane::end`]. On exit, `supervise` checks readiness
+    /// or to `lane signal <n>` on a recorded signal and returns, and returns at the role's kill point.
+    /// Before [`Lane::end`], the caller uses [`Lane::close`] for a stop or withheld kill and
+    /// [`Lane::contain_or_hold`] for an exit with descendants. On exit, `supervise` checks readiness
     /// and relays observations once more, then checks whether another group member remains. Every
     /// return of a started case holds the leader unreaped. After the child starts, `supervise` catches
     /// supervision panics, keeps the leader unreaped, and reports the panic as [`Error::Panicked`] in
