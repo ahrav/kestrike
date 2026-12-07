@@ -115,7 +115,7 @@ pub fn link_outcome(
 
 /// When removal of `own` fails with an error other than `ENOENT`, [`link_outcome`] wraps the
 /// error in `Kept`. For a link count above 0, it wraps how the name reads and the count in
-/// `Linked`.
+/// `Linked`. The text of either is its clause in the sentence of a file that may stand.
 #[derive(Debug)]
 enum Undecided {
     Kept(io::Error),
@@ -132,7 +132,7 @@ impl std::fmt::Display for Undecided {
             ),
             Self::Linked(reads, count) => write!(
                 formatter,
-                "the name reads as {reads} while the file's link count of {count} shows a link"
+                "its name reads as {reads} while the written file's link count is {count}"
             ),
         }
     }
@@ -145,11 +145,11 @@ impl std::error::Error for Undecided {}
 /// link count above 0, or, for a read that failed, that the name cannot be compared with the file
 /// `wrote` names.
 pub fn unknown_outcome(look: &io::Error, wrote: &str) -> String {
-    match look.get_ref().and_then(|cause| cause.downcast_ref()) {
-        Some(kept @ Undecided::Kept(_)) => kept.to_string(),
-        Some(Undecided::Linked(reads, count)) => {
-            format!("its name reads as {reads} while the written file's link count is {count}")
-        }
+    match look
+        .get_ref()
+        .and_then(|cause| cause.downcast_ref::<Undecided>())
+    {
+        Some(undecided) => undecided.to_string(),
         None => format!(
             "its name cannot be compared with the file {wrote} ({})",
             strerror(look)

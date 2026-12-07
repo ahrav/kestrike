@@ -955,6 +955,34 @@ fn may_stand(
     );
 }
 
+fn disagreeing(
+    failed: &Unwritten,
+    path: &Path,
+    link: (i32, &str),
+    (reads, count): (&str, u64),
+    row: &str,
+) {
+    match failed {
+        Unwritten::MayStand { error, look } => assert_eq!(
+            (error.raw_os_error(), look.raw_os_error()),
+            (Some(link.0), None),
+            "{row}"
+        ),
+        other => panic!("{row}: {other:?}"),
+    }
+    assert!(!failed.linked() && !failed.stands(), "{row}");
+    assert_eq!(
+        failed.sentence(path).to_string(),
+        format!(
+            "{} may stand: the link to its name failed ({}) and its name reads as {reads} while \
+             the written file's link count is {count}, so the link's outcome is not known",
+            Text::from_os(path.as_os_str()),
+            link.1
+        ),
+        "{row}"
+    );
+}
+
 const LINK_ERRORS: [(i32, &str); 2] = [
     (libc::EIO, "Input/output error"),
     (libc::EEXIST, "File exists"),
@@ -1080,9 +1108,7 @@ fn a_link_count_above_0_beside_a_name_read_as_absent_or_another_file_may_stand()
             let failed = publish(&files, &directory, OsStr::new(&name), &bytes_of(mark))
                 .expect_err("the two readings disagree");
             let path = directory.join(&name);
-            let look =
-                format!("the name reads as {reads} while the file's link count of 1 shows a link");
-            may_stand(&failed, &path, link, (None, &look), &row);
+            disagreeing(&failed, &path, link, (reads, 1), &row);
             assert_eq!(from_the_link(&files), ["link"], "{row}");
             assert_eq!(files.count_reads.get(), 1, "{row}");
             assert_eq!(fs::read(&path).expect("the mark reads"), bytes_of(mark));
@@ -1202,10 +1228,8 @@ fn a_planted_link_count_of_2_or_3_beside_a_name_read_as_absent_may_stand() {
             if count == 0 {
                 failed_link(&failed, link.0, &row);
             } else {
-                let look = format!(
-                    "the name reads as absent while the file's link count of {count} shows a link"
-                );
-                may_stand(&failed, &directory.join(&name), link, (None, &look), &row);
+                let path = directory.join(&name);
+                disagreeing(&failed, &path, link, ("absent", count), &row);
             }
             assert_eq!(files.count_reads.get(), 1, "{row}");
             assert_eq!(from_the_link(&files), ["link"], "{row}");
