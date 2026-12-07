@@ -1,5 +1,5 @@
-//! Each frame run gets a fresh worker build record. A record with build flags shows that
-//! the lane reached the worker build even when the lane exits with a failure.
+//! The fuzz lane drives a stand-in Cargo and worker. A build record in a fresh lane shows
+//! that Cargo reached the instrumented build, even if the worker subsequently fails.
 
 #![cfg(target_os = "linux")]
 
@@ -11,15 +11,18 @@ use std::path::Path;
 use std::time::Duration;
 
 use kestrike_tools::json::{self, Value};
+use kestrike_tools::text::newlines;
 
 use crate::fis_support::member;
 use crate::pre_push_checks::push::{Run, top};
 use crate::restart::executable;
 use crate::rust_lane::Lane;
-use crate::rust_lane_loom::library_test_units;
+use crate::rust_lane_loom::{library_test_units, record_lines};
 
 const LIMIT: Duration = Duration::from_secs(120);
 
+/// A target's optional `.seeds` file supplies one name per line; its `.line` file
+/// supplies the timed count. Seed enumeration defaults to the single name `one`.
 const PLANNED: &str = r#"#!/usr/bin/env bash
 set -eu
 if [[ $1 == --seeds ]]; then
@@ -37,9 +40,10 @@ if [[ $target == planted ]]; then
 fi
 for arg do
   if [[ $arg == -max_total_time=* ]]; then
-    shopt -s nullglob dotglob
-    entries=("${!#}"/*)
-    printf 'INFO: seed corpus: files: %s min: 1b max: 1b\nDone 500 runs in 20 second(s)\n' "${#entries[@]}" >&2
+    corpus=${!#}
+    [[ -d $corpus ]] || exit 1
+    entries=$(find -H "$corpus" -mindepth 1 -maxdepth 1 -printf x) || exit 1
+    printf 'INFO: seed corpus: files: %s min: 1b max: 1b\nDone 500 runs in 20 second(s)\n' "${#entries}" >&2
     cat "$STUB_FUZZ_PLAN/$target.line" >&2
     exit 0
   fi
@@ -54,16 +58,22 @@ struct Answers {
     fuzz_exit: u8,
     frame_exit: u8,
     seeds_only: bool,
+    /// A supplied worker sets its own statuses; `worker_exit` and `fuzz_exit` configure the default.
     worker: Option<&'static str>,
 }
 
+/// A missing build record returns an empty string. Each campaign uses the caller's evidence
+/// directory; Git and the lane each receive the full time limit.
 fn campaign(lane: &Lane, answers: Answers, env: &[(&str, &OsStr)]) -> (Run, String) {
     let mut git = lane.command("git");
     git.current_dir(top())
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
         .args(["-C", "crates/kestrike/fuzz", "ls-files", "corpus/frame"]);
     let listed = lane.run_within(git, LIMIT);
     assert_eq!(listed.code, Some(0), "{listed:?}");
-    let seeds = listed.stdout.lines().count();
+    let seeds = record_lines(listed.stdout).len();
     let runs = if answers.seeds_only { seeds + 1 } else { 1000 };
     let run = lane.path("run");
     fs::write(
@@ -103,11 +113,14 @@ esac
     let mut command = lane.lane(top(), Path::new("scripts/rust-lane.sh"), &["fuzz"]);
     command
         .envs(env.iter().copied())
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
         .env("STUB_RUN", run)
         .env("STUB_BUILD_ENV", &record);
     let step = lane.run_within(command, LIMIT);
     let recorded = match fs::read_to_string(&record) {
-        Ok(text) => text,
+        Ok(text) => newlines(text),
         Err(e) if e.kind() == ErrorKind::NotFound => String::new(),
         Err(e) => panic!("{}: {e}", record.display()),
     };
@@ -155,7 +168,7 @@ fn a_worker_target_credits_only_with_a_generated_pass() {
         } else {
             assert_eq!(step.code, Some(1), "{changed}: {step:?}");
             assert_eq!(
-                lane.read("evidence/failure.txt"),
+                newlines(lane.read("evidence/failure.txt")),
                 format!(
                     "the {changed} run earned no credit: no generated input passed the oracle\n"
                 )
@@ -166,78 +179,78 @@ fn a_worker_target_credits_only_with_a_generated_pass() {
 
 #[test]
 fn the_frame_run_passes_the_tracked_dictionary_and_its_nonzero_exit_fails_the_lane() {
-    for frame_exit in [1, 0] {
-        let lane = Lane::new();
-        let args = lane.path("frame-args.txt");
-        let (step, recorded) = campaign(
-            &lane,
+    let frame = |lane: &Lane, frame_exit| {
+        campaign(
+            lane,
             Answers {
                 frame_exit,
                 ..Default::default()
             },
-            &[("STUB_FRAME_ARGS", args.as_os_str())],
-        );
-        if frame_exit == 0 {
-            assert!(!recorded.is_empty(), "{step:?}");
-            continue;
-        }
-        let args = fs::read_to_string(args).unwrap_or_else(|e| panic!("frame args: {e}; {step:?}"));
-        let lines: Vec<_> = args.lines().collect();
-        let dicts: Vec<_> = lines
-            .iter()
-            .enumerate()
-            .filter_map(|(i, arg)| arg.strip_prefix("-dict=").map(|path| (i, Path::new(path))))
-            .collect();
-        assert_eq!(dicts.len(), 1, "{args}");
-        let (at, path) = dicts[0];
-        let separator = lines
-            .iter()
-            .position(|arg| *arg == "--")
-            .expect("frame args contain --");
-        assert!(at > separator, "{args}");
-        assert!(path.is_absolute(), "{path:?}");
-        let stat = fs::metadata(path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
-        let tracked = fs::metadata(top().join("crates/kestrike/fuzz/frame.dict")).unwrap();
-        assert_eq!(
-            (stat.dev(), stat.ino()),
-            (tracked.dev(), tracked.ino()),
-            "{path:?}"
-        );
-        assert_eq!(step.code, Some(1), "{step:?}");
-        assert_eq!(lane.read("evidence/exit.txt"), "1\n");
-        assert_eq!(
-            lane.read("evidence/failure.txt"),
-            "the fuzz run exited 1; crash inputs are in artifacts/\n"
-        );
-        assert_eq!(recorded, "");
-    }
+            &[("STUB_FRAME_ARGS", lane.path("frame-args.txt").as_os_str())],
+        )
+    };
+    let lane = Lane::new();
+    let (step, recorded) = frame(&lane, 1);
+    let args = fs::read_to_string(lane.path("frame-args.txt"))
+        .unwrap_or_else(|e| panic!("frame args: {e}; {step:?}"));
+    let lines = record_lines(args);
+    let dicts: Vec<_> = lines
+        .iter()
+        .enumerate()
+        .filter_map(|(i, arg)| arg.strip_prefix("-dict=").map(|path| (i, Path::new(path))))
+        .collect();
+    assert_eq!(dicts.len(), 1, "{lines:?}");
+    let (at, path) = dicts[0];
+    let separator = lines
+        .iter()
+        .position(|arg| *arg == "--")
+        .expect("frame args contain --");
+    assert!(at > separator, "{lines:?}");
+    assert!(path.is_absolute(), "{path:?}");
+    let stat = fs::metadata(path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
+    let tracked = fs::metadata(top().join("crates/kestrike/fuzz/frame.dict")).unwrap();
+    assert_eq!(
+        (stat.dev(), stat.ino()),
+        (tracked.dev(), tracked.ino()),
+        "{path:?}"
+    );
+    assert_eq!(step.code, Some(1), "{step:?}");
+    assert_eq!(newlines(lane.read("evidence/exit.txt")), "1\n");
+    assert_eq!(
+        newlines(lane.read("evidence/failure.txt")),
+        "the fuzz run exited 1; crash inputs are in artifacts/\n"
+    );
+    assert_eq!(recorded, "");
+    let control = Lane::new();
+    let (step, recorded) = frame(&control, 0);
+    assert!(!recorded.is_empty(), "frame_exit=0: {step:?}");
 }
 
 #[test]
 fn a_frame_run_with_no_input_past_its_seeds_fails_the_lane() {
-    for seeds_only in [true, false] {
-        let lane = Lane::new();
-        let (step, recorded) = campaign(
-            &lane,
-            Answers {
-                seeds_only,
-                ..Default::default()
-            },
-            &[],
-        );
-        if seeds_only {
-            assert_ne!(step.code, Some(0), "{step:?}");
-            assert!(
-                lane.read("evidence/failure.txt")
-                    .contains("the run executed no input past its")
-            );
-            assert_eq!(recorded, "");
-        } else {
-            assert!(!recorded.is_empty(), "{step:?}");
-        }
-    }
+    let lane = Lane::new();
+    let (step, recorded) = campaign(
+        &lane,
+        Answers {
+            seeds_only: true,
+            ..Default::default()
+        },
+        &[],
+    );
+    assert_ne!(step.code, Some(0), "{step:?}");
+    let reason = lane.read("evidence/failure.txt");
+    assert!(
+        reason.contains("the run executed no input past its"),
+        "{reason:?}"
+    );
+    assert_eq!(recorded, "");
+
+    let control = Lane::new();
+    let (step, recorded) = campaign(&control, Answers::default(), &[]);
+    assert!(!recorded.is_empty(), "seeds_only=false: {step:?}");
 }
 
+/// An encoded override takes precedence over the sanitizer flags in `RUSTFLAGS`.
 #[test]
 fn the_instrumented_worker_builds_without_ambient_encoded_rustflags() {
     let lane = Lane::new();
@@ -250,11 +263,12 @@ fn the_instrumented_worker_builds_without_ambient_encoded_rustflags() {
         &[("CARGO_ENCODED_RUSTFLAGS", OsStr::new("--cfg\x1fx"))],
     );
     assert_eq!(step.code, Some(1), "{step:?}");
+    let reason = lane.read("evidence/failure.txt");
     assert!(
-        lane.read("evidence/failure.txt")
-            .contains("the worker wrote no campaign seeds")
+        reason.contains("the worker wrote no campaign seeds"),
+        "{reason:?}"
     );
-    assert!(!recorded.is_empty());
+    assert!(!recorded.is_empty(), "{step:?}");
     assert!(
         recorded.starts_with("encoded unset RUSTFLAGS=[-Zsanitizer=address "),
         "{recorded}"
@@ -274,24 +288,30 @@ fn the_instrumented_worker_builds_at_the_lanes_unit_count_and_the_pins_name_it()
         &[("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", OsStr::new("1"))],
     );
     assert_eq!(step.code, Some(1), "{step:?}");
+    let reason = lane.read("evidence/failure.txt");
     assert!(
-        lane.read("evidence/failure.txt")
-            .contains("the worker wrote no campaign seeds")
+        reason.contains("the worker wrote no campaign seeds"),
+        "{reason:?}"
     );
     assert_eq!(
-        recorded.lines().skip(1).collect::<Vec<_>>(),
+        record_lines(recorded)
+            .into_iter()
+            .skip(1)
+            .collect::<Vec<_>>(),
         [format!("units=[{units}]")]
     );
-    assert!(lane.read("evidence/pins.txt").contains(&format!("- release codegen units {units} (CARGO_PROFILE_RELEASE_CODEGEN_UNITS), the instrumented worker build\n")));
+    let pins = newlines(lane.read("evidence/pins.txt"));
+    assert!(pins.contains(&format!("- release codegen units {units} (CARGO_PROFILE_RELEASE_CODEGEN_UNITS), the instrumented worker build\n")), "{pins:?}");
 }
 
+/// The campaign timeout must replace the successful frame exit in the evidence.
 #[test]
 fn an_interrupted_campaign_step_records_its_exit() {
+    let lane = Lane::new();
     for (build_exit, worker_exit, failure) in [
         (124, 0, "the instrumented worker build exited 124"),
         (0, 124, "the worker wrote no campaign seeds"),
     ] {
-        let lane = Lane::new();
         let (step, _) = campaign(
             &lane,
             Answers {
@@ -301,9 +321,14 @@ fn an_interrupted_campaign_step_records_its_exit() {
             },
             &[],
         );
-        assert_eq!(step.code, Some(1), "{step:?}");
-        assert!(lane.read("evidence/failure.txt").contains(failure));
-        assert_eq!(lane.read("evidence/exit.txt"), "124\n");
+        assert_eq!(step.code, Some(1), "{failure}: {step:?}");
+        let reason = lane.read("evidence/failure.txt");
+        assert!(reason.contains(failure), "{failure}: {reason:?}");
+        assert_eq!(
+            newlines(lane.read("evidence/exit.txt")),
+            "124\n",
+            "{failure}"
+        );
     }
 }
 
@@ -319,9 +344,10 @@ fn a_seed_pass_without_a_counts_line_fails_with_its_exit_code() {
         &[],
     );
     assert_eq!(step.code, Some(1), "{step:?}");
+    let reason = lane.read("evidence/failure.txt");
     assert!(
-        lane.read("evidence/failure.txt")
-            .contains("the campaign seed pass exited 2 without passing all 1 seeds")
+        reason.contains("the campaign seed pass exited 2 without passing all 1 seeds"),
+        "{reason:?}"
     );
-    assert_eq!(lane.read("evidence/exit.txt"), "2\n");
+    assert_eq!(newlines(lane.read("evidence/exit.txt")), "2\n");
 }

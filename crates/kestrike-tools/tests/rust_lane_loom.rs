@@ -1,5 +1,5 @@
-//! The Loom lane selects a library target by module. Its Cargo call record distinguishes a
-//! version query from the two listings, and the last listing's environment gives the build flags.
+//! The Loom lane selects a library target by module. Each Cargo start replaces the environment
+//! dump, so the unit-count case stops at the first listing to inspect that build's flags.
 
 #![cfg(target_os = "linux")]
 
@@ -8,13 +8,20 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-use crate::pre_push_checks::push::top;
+use kestrike_tools::text::{Text, newlines};
+
+use crate::pre_push_checks::push::{Run, top};
 use crate::rust_lane::Lane;
 
 const SCRIPT: &str = "scripts/rust-lane.sh";
 
+/// The spelling of the count is significant in the pins and documented commands.
+///
+/// # Panics
+///
+/// The lane script must be readable and contain exactly one numeric unit-count declaration.
 pub(crate) fn library_test_units() -> String {
-    let script = fs::read_to_string(top().join(SCRIPT)).unwrap();
+    let script = newlines(fs::read_to_string(top().join(SCRIPT)).unwrap());
     let pattern = regex::Regex::new(r"(?m)^LIBRARY_TEST_UNITS=(\d+)$").unwrap();
     let units: Vec<_> = pattern
         .captures_iter(&script)
@@ -24,16 +31,30 @@ pub(crate) fn library_test_units() -> String {
     units.into_iter().next().unwrap()
 }
 
+pub(super) fn record_lines(text: String) -> Vec<String> {
+    Text::from(text)
+        .splitlines()
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect()
+}
+
 fn loom(lane: &Lane, module: &str) -> Command {
     lane.lane(top(), Path::new(SCRIPT), &["loom", module])
 }
 
-fn calls(lane: &Lane, mut command: Command) -> (Option<i32>, String) {
+fn run_recorded(lane: &Lane, mut command: Command) -> Run {
     command
         .env("STUB_EXIT", "0")
         .env("STUB_ENV", lane.path("cargo-calls"));
-    let step = lane.run(command);
-    (step.code, lane.read("cargo-calls"))
+    lane.run(command)
+}
+
+fn calls(lane: &Lane, step: &Run) -> Vec<String> {
+    record_lines(
+        fs::read_to_string(lane.path("cargo-calls"))
+            .unwrap_or_else(|e| panic!("cargo-calls: {e}; {step:?}")),
+    )
 }
 
 #[test]
@@ -42,7 +63,8 @@ fn the_loom_lane_builds_the_crate_that_holds_its_module() {
         let lane = Lane::new();
         let mut command = loom(&lane, module);
         command.env_remove("CARGO_ENCODED_RUSTFLAGS");
-        let (_, record) = calls(&lane, command);
+        let step = run_recorded(&lane, command);
+        let record = calls(&lane, &step);
         let tree = format!(
             "encoded unset +1.99.0 tree --locked -p {package} -i loom --target all --depth 0 --prefix none"
         );
@@ -51,41 +73,46 @@ fn the_loom_lane_builds_the_crate_that_holds_its_module() {
         );
         assert_eq!(
             record
-                .lines()
+                .iter()
+                .map(String::as_str)
                 .filter(|s| s.contains(" tree "))
                 .collect::<Vec<_>>(),
             [tree]
         );
         assert_eq!(
             record
-                .lines()
+                .iter()
+                .map(String::as_str)
                 .filter(|s| s.contains(" test "))
                 .collect::<Vec<_>>(),
-            [&listing, &format!("{listing} --ignored")]
+            [listing.as_str(), &format!("{listing} --ignored")]
         );
     }
 }
 
-/// The search includes the recorded flags: ` test ` in a flag also counts as a build call.
+/// The call record includes flags: ` test ` or ` tree ` in a flag counts as a build call.
 #[test]
 fn the_loom_lane_refuses_a_module_no_crate_holds() {
-    for module in ["absent_model", "credit_model"] {
-        let lane = Lane::new();
-        let (code, record) = calls(&lane, loom(&lane, module));
-        let builds = record
-            .lines()
-            .any(|s| s.contains(" test ") || s.contains(" tree "));
-        if module == "absent_model" {
-            assert_eq!(code, Some(1));
-            assert!(
-                lane.read("evidence/failure.txt")
-                    .contains("no crate holds Loom module absent_model")
-            );
-            assert!(!builds, "{record}");
-        } else {
-            assert!(builds, "{record}");
-        }
-    }
+    let builds = |record: &[String]| {
+        record
+            .iter()
+            .any(|s| s.contains(" test ") || s.contains(" tree "))
+    };
+    let lane = Lane::new();
+    let step = run_recorded(&lane, loom(&lane, "absent_model"));
+    assert_eq!(step.code, Some(1), "absent_model: {step:?}");
+    let reason = lane.read("evidence/failure.txt");
+    assert!(
+        reason.contains("no crate holds Loom module absent_model"),
+        "absent_model: {reason:?}"
+    );
+    let record = calls(&lane, &step);
+    assert!(!builds(&record), "absent_model: {record:?}");
+
+    let control = Lane::new();
+    let step = run_recorded(&control, loom(&control, "credit_model"));
+    let record = calls(&control, &step);
+    assert!(builds(&record), "credit_model: {record:?}; {step:?}");
 }
 
 #[test]
@@ -98,16 +125,22 @@ fn the_loom_lane_builds_at_its_unit_count_and_names_it_in_its_pins() {
         .env("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "1");
     let step = lane.run(command);
     assert_eq!(step.code, Some(1), "{step:?}");
-    assert!(lane.read("evidence/failure.txt").contains("list failed"));
-    let dump = lane.read("cargo-env.txt");
-    let env: HashMap<_, _> = dump.lines().filter_map(|s| s.split_once('=')).collect();
+    let reason = lane.read("evidence/failure.txt");
+    assert!(reason.contains("list failed"), "{reason:?}");
+    let dump = record_lines(lane.read("cargo-env.txt"));
+    // A continuation line of a multiline value can supply the last entry for a name.
+    let env: HashMap<_, _> = dump.iter().filter_map(|s| s.split_once('=')).collect();
     assert_eq!(
-        (env["RUSTFLAGS"], env["CARGO_PROFILE_RELEASE_CODEGEN_UNITS"]),
-        ("--cfg loom", "16")
+        (
+            env.get("RUSTFLAGS"),
+            env.get("CARGO_PROFILE_RELEASE_CODEGEN_UNITS")
+        ),
+        (Some(&"--cfg loom"), Some(&"16"))
     );
+    let pins = newlines(lane.read("evidence/pins.txt"));
     assert!(
-        lane.read("evidence/pins.txt")
-            .contains("- release codegen units 16 (CARGO_PROFILE_RELEASE_CODEGEN_UNITS)\n")
+        pins.contains("- release codegen units 16 (CARGO_PROFILE_RELEASE_CODEGEN_UNITS)\n"),
+        "{pins:?}"
     );
 }
 
@@ -116,16 +149,21 @@ fn every_documented_loom_command_names_the_lanes_unit_count() {
     let units = library_test_units();
     let lane = Lane::new();
     let mut git = lane.command("git");
+    // Git searches this source too; the fragments put the complete pattern only in the binary.
     let pattern = concat!("RUSTFLAGS=", r#""--cfg loom" .*cargo test .*--release"#);
     git.current_dir(top())
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
         .args(["grep", "-n", "-E", pattern, "--", "crates"]);
     let found = lane.run(git);
     assert_eq!(found.code, Some(0), "{found:?}");
-    assert!(found.stdout.lines().count() >= 14, "{found:?}");
+    let lines = record_lines(found.stdout);
+    assert!(lines.len() >= 14, "{lines:?}");
     let expected = format!(
         r#"RUSTFLAGS="--cfg loom" CARGO_PROFILE_RELEASE_CODEGEN_UNITS={units} cargo test "#
     );
-    for line in found.stdout.lines() {
+    for line in lines {
         assert!(line.contains(&expected), "{line}");
     }
 }
