@@ -624,7 +624,14 @@ for name in "$measure" "$binder"; do test ! -e "$into/$name"; test ! -L "$into/$
 test -f "$kind/.publish.lock"; test ! -L "$kind/.publish.lock"
 exec 9< "$kind/.publish.lock"
 flock -n -s 9 || { echo "a run holds $kind" >&2; false; }
-rows="$(cat "$kind/$pair")"
+for name in "$pair" "$measure" "$binder"; do
+  test -f "$kind/$name" && test ! -L "$kind/$name" || { printf '%s is no regular file\n' "$kind/$name" >&2; false; }
+done
+test -f "$kind/$measure.units" && test ! -L "$kind/$measure.units" || {
+  printf '%s does not hold the digest of %s and the count 1\n' "$kind/$measure.units" "$into/$measure" >&2; false; }
+rows="$(head -c 4096 -- "$kind/$pair" && printf x)"
+test "$(printf '%s' "$rows" | wc -c)" -le 4096 || { printf '%s reaches the bound of 4096 bytes\n' "$kind/$pair" >&2; false; }
+rows="$(printf '%s' "${rows%x}")"
 test "$(sed -e 's/^[0-9a-f]\{64\}  //' <<<"$rows")" = "$measure"$'\n'"$binder"
 cp "$kind/$measure" "$kind/$binder" "$into/" && chmod 0755 "$into/$measure" "$into/$binder" \
   && (cd -- "$into" && sha256sum --strict -c <<<"$rows") || {
@@ -639,16 +646,20 @@ printf '%s  codegen-units=1\n' "${rows%% *}"
 The block takes the lock a writer holds on the kind's directory, `flock` on `$kind/.publish.lock`, shared
 and without waiting, ahead of its read of the pair file, and holds it to its end, behind the check of the
 copies: it ends, with a message, while a publishing block, the first block or a later build, holds that
-lock, and a publishing block ends while a reader holds it. Two readers do not refuse each other. It reads
-the pair file once. It ends where the lock file or the pair file is missing, and where the pair file holds
-anything but two rows, the measure copy's final name and then the binder's, each behind a SHA-256 value
-and two spaces; empty lines behind the second row are not read and end nothing. It copies both files into
+lock, and a publishing block ends while a reader holds it. Two readers do not refuse each other. Under the
+lock and ahead of its first read it ends, with a message that names the entry, where the pair file or
+either copy in the kind's directory is missing, is no regular file or is a symbolic link, and, with the
+count's message, where the count file is; no copy stands in `$into` then. It reads the pair file once,
+through `head -c 4096`, and ends, with a message, where that read took 4,096 bytes. It ends where the lock
+file is missing, and where the pair file holds anything but two rows, the measure copy's final name and then
+the binder's, each behind a SHA-256 value and two spaces; empty lines behind the second row end nothing
+below that bound. It copies both files into
 `$into` and takes the SHA-256 of each copy there: it ends, with both copies removed, where a copy fails or
 either digest is not the value the pair file names. Behind that check and under the same lock it compares the
 count file `$kind/measure-<T>-<H>.units` with one line, the digest the check verified for the measure copy and
-`codegen-units=1`: it ends, with a message and both copies removed, where the count file is missing or its
-bytes are not that line. A pair that stands with no count file ends there, and so does one beside a count
-file that a failed rename left from another build. On a pass it prints that line, last. It takes `into` as
+`codegen-units=1`: it ends, with a message and both copies removed, where the count file's bytes are not
+that line. A pair beside a count file that a failed rename left from another build ends there, and a pair
+that stands with no count file ends ahead of the copy. On a pass it prints that line, last. It takes `into` as
 given: a relative value names a directory under the block's working directory, and the block puts `./` ahead
 of it, so that its checks, its copy, its `cd` for the digests and its cleanup name that one directory and `cd`
 searches no `CDPATH`. Behind the copy it sets both copies' mode to 0755, so they start under a caller's umask

@@ -1958,7 +1958,14 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         r#"test -f "$kind/.publish.lock"; test ! -L "$kind/.publish.lock""#,
         r#"exec 9< "$kind/.publish.lock""#,
         r#"flock -n -s 9 || { echo "a run holds $kind" >&2; false; }"#,
-        r#"rows="$(cat "$kind/$pair")""#,
+        r#"for name in "$pair" "$measure" "$binder"; do"#,
+        r#"  test -f "$kind/$name" && test ! -L "$kind/$name" || { printf '%s is no regular file\n' "$kind/$name" >&2; false; }"#,
+        "done",
+        r#"test -f "$kind/$measure.units" && test ! -L "$kind/$measure.units" || {"#,
+        r#"  printf '%s does not hold the digest of %s and the count 1\n' "$kind/$measure.units" "$into/$measure" >&2; false; }"#,
+        r#"rows="$(head -c 4096 -- "$kind/$pair" && printf x)""#,
+        r#"test "$(printf '%s' "$rows" | wc -c)" -le 4096 || { printf '%s reaches the bound of 4096 bytes\n' "$kind/$pair" >&2; false; }"#,
+        r#"rows="$(printf '%s' "${rows%x}")""#,
         "test \"$(sed -e 's/^[0-9a-f]\\{64\\}  //' <<<\"$rows\")\" = \"$measure\"$'\\n'\"$binder\"",
         "cp \"$kind/$measure\" \"$kind/$binder\" \"$into/\" && chmod 0755 \"$into/$measure\" \"$into/$binder\" \\",
         r#"  && (cd -- "$into" && sha256sum --strict -c <<<"$rows") || {"#,
@@ -2806,6 +2813,104 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         };
         assert_eq!((code, taken_files), wanted, "{row}: {output}");
     }
+    let within = "timeout -k 5 20 bash -c \"$READER\"\n";
+    let bounded = |row: &str| {
+        let _ = std::fs::remove_dir_all(&into);
+        std::fs::create_dir(&into).unwrap();
+        let text = [reader(), "\n"].concat();
+        let set = [
+            ("kind", kind.as_os_str()),
+            ("trees", os("T-H")),
+            ("into", into.as_os_str()),
+            ("READER", os(&text)),
+        ];
+        let (code, output) = ran(&renames, within, &set);
+        assert_ne!(
+            code,
+            Some(124),
+            "{row}: the reader outlived its limit of 20 seconds: {output}"
+        );
+        (code, held_by(&into), output)
+    };
+    let no_file = " is no regular file\n";
+    let count_kept = "mv measure-T-H.units ../count.kept\n";
+    let count_back = "rm measure-T-H.units\nmv ../count.kept measure-T-H.units\n";
+    let pair_kept = "mv pair-T-H.sha256 ../pair.kept\n";
+    let pair_back = "rm pair-T-H.sha256\nmv ../pair.kept pair-T-H.sha256\n";
+    for (row, keep, plant, back, told) in [
+        (
+            "a FIFO at the count file's name",
+            count_kept,
+            "mkfifo measure-T-H.units\n",
+            count_back,
+            unread,
+        ),
+        (
+            "a link to a valid count file",
+            count_kept,
+            "ln -s ../count.kept measure-T-H.units\n",
+            count_back,
+            unread,
+        ),
+        (
+            "a FIFO at the pair file's name",
+            pair_kept,
+            "mkfifo pair-T-H.sha256\n",
+            pair_back,
+            no_file,
+        ),
+        (
+            "a link to the pair file",
+            pair_kept,
+            "ln -s ../pair.kept pair-T-H.sha256\n",
+            pair_back,
+            no_file,
+        ),
+        (
+            "a link to the measure copy",
+            "mv measure-T-H ../measure.kept\n",
+            "ln -s ../measure.kept measure-T-H\n",
+            "rm measure-T-H\nmv ../measure.kept measure-T-H\n",
+            no_file,
+        ),
+        (
+            "a link to the binder's copy",
+            "mv bind-T-H ../bind.kept\n",
+            "ln -s ../bind.kept bind-T-H\n",
+            "rm bind-T-H\nmv ../bind.kept bind-T-H\n",
+            no_file,
+        ),
+    ] {
+        let planted = ran(&kind, &[strict, keep, plant].concat(), &[]);
+        assert_eq!(planted.0, Some(0), "{row}: {}", planted.1);
+        let (code, taken_files, output) = bounded(row);
+        let found = (code, taken_files, output.contains(told));
+        assert_eq!(found, (Some(1), Vec::new(), true), "{row}: {output}");
+        let restored = ran(&kind, &[strict, back].concat(), &[]);
+        assert_eq!(restored.0, Some(0), "{row}: {}", restored.1);
+        let (code, taken_files, output) = bounded(row);
+        assert_eq!(
+            (code, taken_files),
+            (Some(0), taken("twelfth")),
+            "{row}, put back: {output}"
+        );
+    }
+    let reached = "pair-T-H.sha256 reaches the bound of 4096 bytes\n";
+    for (row, size, admitted) in [
+        ("a pair file one byte under the bound", 4095, true),
+        ("a pair file at the bound", 4096, false),
+    ] {
+        let padded = format!("{rows}{}", "\n".repeat(size - rows.len()));
+        std::fs::write(kind.join("pair-T-H.sha256"), padded).unwrap();
+        let (code, taken_files, output) = bounded(row);
+        let wanted = match admitted {
+            true => (Some(0), taken("twelfth"), false),
+            false => (Some(1), Vec::new(), true),
+        };
+        let found = (code, taken_files, output.contains(reached));
+        assert_eq!(found, wanted, "{row}: {output}");
+    }
+    std::fs::write(kind.join("pair-T-H.sha256"), &rows).unwrap();
     std::fs::write(into.join("measure-T-H"), "the reader's own\n").unwrap();
     let set = [
         ("kind", kind.as_os_str()),
