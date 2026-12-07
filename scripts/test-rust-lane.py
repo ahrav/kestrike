@@ -4321,9 +4321,9 @@ class LaneCancellation(unittest.TestCase):
 
     def test_the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_the_census_and_the_contract(self):
         """The workspace step's `timeout` holds every deadline the lane may spend in sequence, with the margin the
-        Kani and Miri steps keep, so an overrun stops at the step's own deadline and names that step. The four
+        Kani and Miri steps keep, so an overrun stops at the step's own deadline and names that step. The five
         build steps stand between the lints and the listings, each of the first three naming one target that compiles
-        Kestrike's module tree and the fourth the whole selection, so no two of those targets compile at once
+        Kestrike's module tree, the fourth the library's test target and the fifth the whole selection, so no two of those targets compile at once
         and the listings find every unit built. The deadlines counted in seconds are among them: the unheld case's
         step and the probe of the suite's hold, which the lane runs between the listings and the suite. The protocol
         contract case runs last, under its own cfg and target directory, and the lane requires its passing line."""
@@ -4336,21 +4336,26 @@ class LaneCancellation(unittest.TestCase):
         self.assertEqual((len(listings), len(judged)), (1, 1), lane)
         nested = [*steps, *listings, *listings, *judged]
         self.assertEqual([name for name, _ in named],
-                         ["fmt", "check", "clippy", "build-worker", "build-net", "build-failover", "build", "census", "contract"],
+                         ["fmt", "check", "clippy", "build-worker", "build-net", "build-failover", "build-library", "build", "census", "contract"],
                          nested)
+        # The build override's debug level follows the ordinary one, so `build` finds the three targets of the steps
+        # ahead of it built, and `clippy` checks on one Cargo job, so no two whole-tree checks run at once.
+        self.assertIn("\n  export CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG=$CARGO_PROFILE_DEV_DEBUG\n", lane)
+        self.assertRegex(lane, r'\n  step clippy deadline \d+m "\$\{STABLE_CARGO\[@\]\}" clippy --locked --workspace --all-targets '
+                               r"--jobs 1 -- -D warnings\n")
         cargo = r'"\$\{STABLE_CARGO\[@\]\}" test --locked --workspace'
         # Each build step starts Cargo through the peak runner, which records the step's largest process in a file of
-        # the step's own, and `compiler_bound` reads the four records ahead of the listings.
+        # the step's own, and `compiler_bound` reads the five records ahead of the listings.
         recorded = r'env PEAK_RSS_RECORD="\$EVIDENCE/{}-peak\.txt" "\$\{{built\[@\]\}}"'
         self.assertRegex(lane, rf"\n  step clippy [^\n]*\n(?:  #[^\n]*\n)*"
                                rf"  built=\(python3 scripts/peak-rss\.py run {cargo} --no-run\)\n"
-                               r'  rm -f "\$EVIDENCE/build-worker-peak\.txt" "\$EVIDENCE/build-net-peak\.txt" '
-                               r'"\$EVIDENCE/build-failover-peak\.txt" \\\n    "\$EVIDENCE/build-peak\.txt"\n'
+                               r'  rm -f "\$EVIDENCE/build-worker-peak\.txt" "\$EVIDENCE/build-net-peak\.txt" "\$EVIDENCE/build-failover-peak\.txt" \\\n    "\$EVIDENCE/build-library-peak\.txt" "\$EVIDENCE/build-peak\.txt"\n'
                                rf"  step build-worker deadline \d+m {recorded.format('build-worker')} --test sim_worker\n"
                                rf"  step build-net deadline \d+m {recorded.format('build-net')} --test net_unit\n"
                                rf"  step build-failover deadline \d+m {recorded.format('build-failover')} --test failover_unit\n"
+                               rf"  step build-library deadline \d+m {recorded.format('build-library')} --lib \\\n    --exclude campaign-supervisor --exclude kept-threads --exclude kestrike-aws --exclude kestrike-tools \\\n    --exclude sim-host --exclude source-anchors --exclude spdk-sys --exclude unit-test-attribute\n"
                                rf"  step build deadline \d+m {recorded.format('build')} --message-format=json-render-diagnostics\n"
-                               r"  compiler_bound build-worker build-net build-failover build\n"
+                               r"  compiler_bound build-worker build-net build-failover build-library build\n"
                                r"""  record=\$\(python3 -c '[^']*' "\$EVIDENCE/build\.txt"\) \\\n    \|\| fail "[^\n]*"\n"""
                                r"""  cp -p --remove-destination "\$record" "\$EVIDENCE/build-record\.d" \\\n    \|\| fail "[^\n]*"\n"""
                                r"""  summary "[^\n]*"\n  record=\$EVIDENCE/build-record\.d\n"""
@@ -4456,9 +4461,9 @@ class LaneCancellation(unittest.TestCase):
         calls = (state / "calls").read_text().splitlines() if (state / "calls").exists() else []
         return ran, self.dir / "evidence", calls, spent
 
-    # The stand-in's command lines of the lane's four build steps, in the lane's order.
+    # `BUILDS` lists the Cargo arguments after `+{stable}` in lane execution order.
     BUILDS = ("test --locked --workspace --no-run --test sim_worker", "test --locked --workspace --no-run --test net_unit",
-              "test --locked --workspace --no-run --test failover_unit",
+              "test --locked --workspace --no-run --test failover_unit", "test --locked --workspace --no-run --lib --exclude campaign-supervisor --exclude kept-threads --exclude kestrike-aws --exclude kestrike-tools --exclude sim-host --exclude source-anchors --exclude spdk-sys --exclude unit-test-attribute",
               "test --locked --workspace --no-run --message-format=json-render-diagnostics")
 
     @property
@@ -4477,7 +4482,7 @@ class LaneCancellation(unittest.TestCase):
 
     def test_a_build_longer_than_the_listing_s_deadline_passes_the_workspace_lane_s_listings(self):
         """A runner whose target directory holds no test binary compiles them all in the first Cargo commands that
-        need one. The lane gives that compile steps of its own, the four build steps, each under a deadline of its
+        need one. The lane gives that compile steps of its own, the five build steps, each under a deadline of its
         own, so the listing's deadline bounds a listing and nothing else: with a compile that takes two seconds
         longer than the listing's deadline, the lane's lines pass, the compile's output is in the file of the first
         build step, which meets the selection unbuilt, and each listing holds the lines of a listing that compiled
@@ -4492,13 +4497,13 @@ class LaneCancellation(unittest.TestCase):
                                  f"+{stable} test --locked --workspace -- --list --ignored"])
         finished = "    Finished the test profile\n"
         self.assertEqual((evidence / "build-worker.txt").read_text(), "   Compiling member v0.1.0\n" + finished)
-        self.assertEqual([(evidence / f"{step}.txt").read_text() for step in ("build-net", "build-failover", "build")],
-                         [finished, finished, "".join(f"{message}\n" for message in self.MESSAGES) + finished])
-        for step in ("build-worker", "build-net", "build-failover", "build"):
+        self.assertEqual([(evidence / f"{step}.txt").read_text() for step in ("build-net", "build-failover", "build-library", "build")],
+                         [finished, finished, finished, "".join(f"{message}\n" for message in self.MESSAGES) + finished])
+        for step in ("build-worker", "build-net", "build-failover", "build-library", "build"):
             self.assertRegex((evidence / f"{step}-peak.txt").read_text(), r"\Acargo\texit 0\t\d+\n\Z")
         self.assertRegex((self.dir / "summary.md").read_text(),
-                         r"\A(- the largest process of the build(-worker|-net|-failover)? step, cargo \(exit 0\) peaked at \d+ MiB resident, "
-                         r"within its bound of \d+ MiB\n){4}"
+                         r"\A(- the largest process of the build(-worker|-net|-failover|-library)? step, cargo \(exit 0\) peaked at \d+ MiB resident, "
+                         r"within its bound of \d+ MiB\n){5}"
                          r"- the suite's run of `weaken-orderings check` on the checkout is given build-record\.d in the evidence, "
                          rf"a copy that keeps the time of the build record {re.escape(str(self.record))}\n\Z")
         self.record.write_text("another checkout's build\n")
@@ -4515,7 +4520,7 @@ class LaneCancellation(unittest.TestCase):
         listing's deadline, which its last line names, well inside the build's; the exit record is the deadline's
         124, the reason names the listing, and no process of the listing remains. The lines take the listing's
         deadline or longer and less than the build's: the room between the two is the build's minutes less the
-        listing's at LISTING_MINUTE seconds each, and a host loses it where the four build steps that compile
+        listing's at LISTING_MINUTE seconds each, and a host loses it where the five build steps that compile
         nothing and the stop of the listing take that long."""
         lines, minutes = self.listing_limits()
         stable = self.env["STABLE"]
@@ -4574,8 +4579,8 @@ class LaneCancellation(unittest.TestCase):
     def test_the_workspace_lane_s_output_states_what_each_build_step_and_each_listing_took(self):
         """The workspace lane's build steps and listings run through `step`, so a job's log holds, for the runner that
         ran it, the seconds of each beside the deadline the lane's line sets: the figures a deadline of the lane is a
-        multiple of. With a compile of five seconds the lane's output names the four build steps and the two
-        listings in the lane's order, the first build step's figure holds the compile, and the figures of all six
+        multiple of. With a compile of five seconds the lane's output names the five build steps and the two
+        listings in the lane's order, the first build step's figure holds the compile, and the figures of all seven
         together are no more than the seconds the lines state of themselves at their end: a listing's seconds are
         a listing's. Seconds counted from the lines' start are more: each step behind the first build would hold
         the compile's five again. The case compares the shell's own figures and reads no clock, so a host on which
@@ -4588,7 +4593,7 @@ class LaneCancellation(unittest.TestCase):
         took = [matched(r"\A(\S+) took (\d+) s of its (\d+)s deadline\Z", line, message=ran.stdout).groups()
                 for line in ran.stdout.splitlines() if " took " in line]
         self.assertEqual([(name, int(limit)) for name, _, limit in took],
-                         [(name, limits[name]) for name in ("build-worker", "build-net", "build-failover", "build", "list", "ignored")],
+                         [(name, limits[name]) for name in ("build-worker", "build-net", "build-failover", "build-library", "build", "list", "ignored")],
                          ran.stdout)
         self.assertGreaterEqual(int(took[0][1]), 5, "the first build step's figure holds the compile")
         whole = int((self.dir / "seconds").read_text())
