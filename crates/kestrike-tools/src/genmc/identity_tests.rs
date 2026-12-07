@@ -988,8 +988,28 @@ fn the_observer_refuses_a_special_file_and_a_root_link_out_of_the_top() {
         .expect("the evidence is made");
     assert_eq!(listing(&evidence, &top), Value::Object(Object::new()));
     crate::genmc::case::tests::socket_at(&evidence.join("s"));
+    let words = |observed: std::thread::Result<Value>| {
+        let payload = observed.expect_err("the observer panics");
+        payload
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| {
+                payload
+                    .downcast_ref::<&str>()
+                    .map(|words| (*words).to_owned())
+            })
+            .unwrap_or_default()
+    };
     let observed = std::panic::catch_unwind(|| listing(&evidence, &top));
-    assert!(observed.is_err(), "a socket in the evidence is refused");
+    assert!(
+        words(observed).ends_with("is a special file"),
+        "a socket in the evidence is refused as a special file"
+    );
+    let observed = std::panic::catch_unwind(|| listing(&evidence.join("s"), &top));
+    assert!(
+        words(observed).ends_with("is a special file"),
+        "a socket at the observed path is refused as a special file"
+    );
     let outside = Scratch::new("genmc-identity-outside");
     symlink(&outside.0, top.join("linked")).expect("the link is made");
     let observed = std::panic::catch_unwind(|| listing(&top.join("linked"), &top));
