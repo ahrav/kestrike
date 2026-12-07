@@ -1097,3 +1097,53 @@ fn a_signal_recorded_by_the_limit_refuses_ahead_of_expiry() {
         }
     }
 }
+
+fn reread_in(scratch: &Scratch, reads_again: bool) -> Result<super::Timed, Stop> {
+    let pinned = std::cell::OnceCell::new();
+    let go = scratch.0.join("go");
+    super::timed_with(
+        &Interrupt::new(),
+        &words(&[
+            "/bin/sh",
+            "-c",
+            "until [ -e go ]; do /usr/bin/sleep 0.01; done; exit 7",
+        ]),
+        &scratch.0.join("out"),
+        &scratch.0.join("err"),
+        Some(&scratch.0),
+        &environ(scratch),
+        Some(Duration::ZERO),
+        &mut |child| {
+            pinned
+                .set(Pinned::child(child))
+                .expect("the hook runs once");
+        },
+        &mut |pid| {
+            File::create_new(&go)?;
+            assert!(
+                ends(pinned.get().expect("the hook ran")),
+                "the leader exits"
+            );
+            if reads_again {
+                crate::process::leader(pid)
+            } else {
+                Ok(Leader::Running)
+            }
+        },
+    )
+}
+
+/// The zero limit ends the wait at its first read, while the leader still waits for the file `go`.
+/// The further read creates `go` and waits for the leader's exit before it reads the state, so the
+/// exit falls between the two reads. The control arm waits for the same exit and returns
+/// `Leader::Running` in place of the further read.
+#[test]
+fn a_leader_that_exits_between_the_last_sample_and_the_cutoff_gives_its_exit() {
+    let read = reread_in(&Scratch::new("test-run-reread"), true);
+    assert!(
+        matches!(read, Ok(super::Timed::Within(Supervised::Exited(7)))),
+        "{read:?}"
+    );
+    let sampled = reread_in(&Scratch::new("test-run-sampled"), false);
+    assert!(matches!(sampled, Ok(super::Timed::Expired)), "{sampled:?}");
+}

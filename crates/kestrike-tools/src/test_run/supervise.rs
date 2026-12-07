@@ -83,13 +83,13 @@ pub(crate) fn supervised(
     }
 }
 
-/// The outcome of [`timed`]. `Within` holds what [`supervised`] would return; a wait whose last read
-/// of the leader's state finds it ended gives `Within` whatever the clock reads by then.
+/// The outcome of [`timed`]. `Within` holds what [`supervised`] would return; a wait whose read of the
+/// leader's state behind the limit finds it ended gives `Within` whatever the clock reads by then.
 #[derive(Debug)]
 pub(crate) enum Timed {
     Within(Supervised),
-    /// The wait reached its limit while its last read found the leader running; `timed` then stopped
-    /// the group and reaped the leader.
+    /// The wait reached its limit and a read of the leader's state behind the limit found it running;
+    /// `timed` then stopped the group and reaped the leader.
     Expired,
 }
 
@@ -112,6 +112,33 @@ pub(crate) fn timed(
     limit: Option<Duration>,
     held: &mut dyn FnMut(&Child),
 ) -> Result<Timed, Stop> {
+    timed_with(
+        interrupt,
+        argv,
+        stdout,
+        stderr,
+        cwd,
+        environ,
+        limit,
+        held,
+        &mut process::leader,
+    )
+}
+
+/// `timed_with` is [`timed`] with `reread` as the read of the leader's state that follows a bounded
+/// wait whose last read found the leader running.
+#[allow(clippy::too_many_arguments)]
+fn timed_with(
+    interrupt: &Interrupt,
+    argv: &[OsString],
+    stdout: &Path,
+    stderr: &Path,
+    cwd: Option<&Path>,
+    environ: &Environ,
+    limit: Option<Duration>,
+    held: &mut dyn FnMut(&Child),
+    reread: &mut dyn FnMut(u32) -> io::Result<Leader>,
+) -> Result<Timed, Stop> {
     let mut child = match start_leader(argv, stdout, stderr, cwd, environ)? {
         Ok(child) => child,
         Err(error) => return Ok(Timed::Within(Supervised::Unstarted(error))),
@@ -121,7 +148,12 @@ pub(crate) fn timed(
     let program = argv.first().map(OsString::as_os_str).unwrap_or_default();
     held(&child);
     let ended = || interrupt.recorded().is_some();
-    let waited = process::leader_left_by(child.id(), cutoff, POLL, &ended);
+    let mut waited = process::leader_left_by(child.id(), cutoff, POLL, &ended);
+    // The wait's last read can come ahead of the cutoff; a leader that exits between that read and
+    // the cutoff is an exit, so expiry rests on a read taken once the wait has returned.
+    if cutoff.is_some() && matches!(waited, Ok(Leader::Running)) && !ended() {
+        waited = reread(child.id());
+    }
     let expired = cutoff.is_some() && matches!(waited, Ok(Leader::Running));
     let stop = GroupStop::new(GRACE, None, None, POLL).with_second_grace();
     let stopped = process::stop_group(&mut child, &stop);
