@@ -479,18 +479,21 @@ fn a_value_with_a_line_break_stays_on_one_line_and_a_lone_surrogate_gets_no_judg
     let mut fx = Fixture::new();
     ran(&mut fx, &["p-catch", "p-miss"]);
     let credited = fs::read(&fx.score).expect("the score reads");
-    let lone = || json::parse(r#""half \ud800 of a pair""#).expect("the text parses");
+    fn lone() -> Value {
+        json::parse(r#""half \ud800 of a pair""#).expect("the text parses")
+    }
+    type Change = fn(&Fixture);
     let kept = fx.scratch.join("kept.md");
     let mut option = OsString::from("--summary=");
     option.push(&kept);
-    let rows: [(&str, &dyn Fn(&Fixture)); 3] = [
-        ("plants[0].reason", &|fx| {
+    let rows: [(&str, Change); 3] = [
+        ("plants[0].reason", |fx| {
             rescored(fx, "p-catch", |record| record.insert("reason", lone()));
         }),
-        ("sentence", &|fx| {
+        ("sentence", |fx| {
             altered(fx, |score| score.insert("sentence", lone()));
         }),
-        ("settings.campaign_sha256", &|fx| {
+        ("settings.campaign_sha256", |fx| {
             altered(fx, |score| match score.get_mut("settings") {
                 Some(Value::Object(settings)) => settings.insert("campaign_sha256", lone()),
                 _ => panic!("the score holds its settings"),
