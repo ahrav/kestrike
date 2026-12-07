@@ -499,8 +499,11 @@ the path, or for a table without `path` the one of `tests/<target>.rs` and
 `tests/<target>/main.rs` that is a file; a change of that root file makes
 the plant due, and so does a table of the target whose lines, comments and
 blank lines apart, differ between the merge base and the
-checkout. The command reads a table's `name` where it is a basic string
-alone on its line, as `name = "failover_unit"`, and its `path` where it is a
+checkout. The command reads a table's `name` where the line, blanks around
+it apart, is exactly `name = "<target>"`, as `name = "failover_unit"`: a
+line `name="failover_unit"` with no spaces reads as a table that cannot be
+read, so its plant is due for every change under the crate. It reads the
+table's `path` where it is a
 basic string alone on its line behind a bare or quoted key. Where it finds
 no such table for a record's `target` in the merge base or in the checkout,
 cannot read the table's `path`, finds a `path` or a record's `target` that
