@@ -2064,6 +2064,10 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         "(",
         "trap '' PIPE",
         "set -e -o pipefail",
+        r#"set -- "$kind" "$trees" "$into""#,
+        "unset -n IFS kind trees into measure binder pair name rows",
+        "unset -v IFS kind trees into measure binder pair name rows",
+        r#"kind="$1" trees="$2" into="$3""#,
         r#"test -n "$kind"; test -n "$trees"; test -n "$into""#,
         r#"[[ "$trees" =~ ^[0-9a-f]{40}([0-9a-f]{24})?-[0-9a-f]{40}([0-9a-f]{24})?$ ]] || { echo "trees is not two object ids joined by -" >&2; false; }"#,
         r#"case "$into" in /*) ;; *) into="./$into" ;; esac"#,
@@ -3293,6 +3297,65 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         assert_eq!(quiet(&output), wrong, "{row}: {output}");
         assert_eq!(held_by(&decoy.join("into")), taken("twelfth"), "{row}");
     }
+    let referred = dir.join("referred");
+    let lured = referred.join(concat!("pair-", trees!(), ".sha256"));
+    std::fs::create_dir_all(&lured).unwrap();
+    let mut lure = String::new();
+    for (name, text) in [(MEASURE, "lured-measure\n"), (BINDER, "lured-binder\n")] {
+        std::fs::write(lured.join(name), text).unwrap();
+        lure += &format!("{}  {name}\n", sha256_of(text.as_bytes()));
+    }
+    std::fs::write(lured.join(PAIR), lure).unwrap();
+    let lured_count = format!("{}  codegen-units=1\n", sha256_of(b"lured-measure\n"));
+    std::fs::write(lured.join(COUNT), lured_count).unwrap();
+    std::fs::write(lured.join(".publish.lock"), "").unwrap();
+    for name in [MEASURE, BINDER] {
+        std::fs::create_dir(referred.join(name)).unwrap();
+    }
+    let decoys = || [MEASURE, BINDER, PAIR].map(|name| held_by(&referred.join(name)));
+    let stood = decoys();
+    for (holder, target) in [
+        ("binder", "into"),
+        ("measure", "into"),
+        ("pair", "into"),
+        ("pair", "kind"),
+    ] {
+        let _ = std::fs::remove_dir_all(&into);
+        std::fs::create_dir(&into).unwrap();
+        let set = [
+            ("kind", kind.as_os_str()),
+            ("trees", os(TREES)),
+            ("into", into.as_os_str()),
+        ];
+        let inherited = format!("declare -n {holder}={target}\n{}\n", reader());
+        let (code, output) = ran(&referred, &inherited, &set);
+        let row = format!("an inherited reference from {holder} to {target}");
+        assert_eq!(
+            (code, held_by(&into)),
+            (Some(0), taken("twelfth")),
+            "{row}: {output}"
+        );
+        assert!(output.ends_with(&count_line("twelfth")), "{row}: {output}");
+        assert_eq!(decoys(), stood, "{row}: an entry of a decoy directory");
+    }
+    let _ = std::fs::remove_dir_all(&into);
+    std::fs::create_dir(&into).unwrap();
+    std::fs::write(kind.join(PAIR), rows.to_uppercase()).unwrap();
+    let set = [
+        ("kind", kind.as_os_str()),
+        ("trees", os(TREES)),
+        ("into", into.as_os_str()),
+    ];
+    let lowered = format!("declare -l rows\n{}\n", reader());
+    let (code, output) = ran(&renames, &lowered, &set);
+    let row = "an inherited lower-case attribute on rows and a pair file of upper-case names";
+    assert_eq!(
+        (code, held_by(&into)),
+        (Some(1), Vec::new()),
+        "{row}: {output}"
+    );
+    assert!(quiet(&output), "{row}: {output}");
+    std::fs::write(kind.join(PAIR), &rows).unwrap();
     let execs = dir.join("execs");
     std::fs::create_dir_all(execs.join("kind")).unwrap();
     std::fs::create_dir(execs.join("into")).unwrap();

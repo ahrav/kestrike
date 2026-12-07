@@ -647,6 +647,10 @@ a command of its own, with `kind` set to the kind's directory, `trees` to the pa
 (
 trap '' PIPE
 set -e -o pipefail
+set -- "$kind" "$trees" "$into"
+unset -n IFS kind trees into measure binder pair name rows
+unset -v IFS kind trees into measure binder pair name rows
+kind="$1" trees="$2" into="$3"
 test -n "$kind"; test -n "$trees"; test -n "$into"
 [[ "$trees" =~ ^[0-9a-f]{40}([0-9a-f]{24})?-[0-9a-f]{40}([0-9a-f]{24})?$ ]] || { echo "trees is not two object ids joined by -" >&2; false; }
 case "$into" in /*) ;; *) into="./$into" ;; esac
@@ -676,7 +680,12 @@ printf '%s  codegen-units=1\n' "${rows%% *}" || { rm -f -- "$into/$measure" "$in
 )
 ```
 
-The block takes the lock a writer holds on the kind's directory, `flock` on `$kind/.publish.lock`, shared
+The block's subshell inherits the variables of the shell it is pasted into with their attributes. Behind
+`set -e -o pipefail` it takes the values of its three inputs into its positional parameters, unsets `IFS`,
+the inputs and every name it assigns, first as a name reference and then as a variable, and sets the inputs
+again from the values it took: a name reference or a lower-case, upper-case or integer attribute that the
+caller's shell declared on one of those names changes no value the block stores, and a read-only one ends the
+block at that line. The block takes the lock a writer holds on the kind's directory, `flock` on `$kind/.publish.lock`, shared
 and without waiting, ahead of its read of the pair file, and holds it to its end, behind the check of the
 copies: it ends, with a message, while a publishing block, the first block or a later build, holds that
 lock, and a publishing block ends while a reader holds it. Two readers do not refuse each other. Under the
