@@ -2326,8 +2326,9 @@ class Lane(unittest.TestCase):
 
     def test_a_close_takes_no_more_than_the_seconds_its_bounds_charge(self):
         """Behind a case's grace a close is a stop proof, the controller's window, and then the kill of an
-        acknowledged containment or the stop proof that `hold` repeats. A lane with no controller asks no one, so
-        its close is the stop proof and the proof `hold` repeats. Two bounds charge a case those seconds:
+        acknowledged containment, or else the stop proof that `hold` repeats, which behind a window with no answer
+        follows the lane's wait for the killed controller's pipes and its reap. A lane with no controller asks no
+        one, so its close is the stop proof and the proof `hold` repeats. Two bounds charge a case those seconds:
         `role_seconds`, which a sweep holds against its budget, and `close_seconds` of `scripts/fis-controller.py`,
         the seconds the FIS controller gives the lane before it kills the lane's supervisor. A supervisor killed
         inside its close leaves its group's custody unknown where the lane would have written it, so each bound
@@ -2338,8 +2339,8 @@ class Lane(unittest.TestCase):
         The case hangs past its deadline with a helper in its group, and each part of its close takes its window.
         In the first end the stop proof passes at its window's last poll, the controller acknowledges at its
         window's last moment, no member takes the SIGKILL and the leader outlives both waits of `stop_group`. In
-        the second the controller gives no answer within its window, and a member reads as running through the
-        whole proof of `hold`. In the third no member reads as stopped in either proof, and the controller is
+        the second the controller gives no answer within its window, its pipes close at the last moment of the
+        lane's wait behind its kill, and a member reads as running through the whole proof of `hold`. In the third no member reads as stopped in either proof, and the controller is
         not asked. The fourth and the fifth run the lane with no controller: in the fourth the stop proof passes
         at its window's last poll and a member reads as running through the whole proof of `hold`, and in the
         fifth no member reads as stopped in either proof.
@@ -2347,11 +2348,11 @@ class Lane(unittest.TestCase):
         The test makes the order of events and reads the seconds of the lane's clock; no clock of the host
         decides. It holds the lane's first read of the case's output until the fake has recorded its helper, and
         then moves the lane's clock past the deadline. From the close's first SIGSTOP the lane's clock stands
-        still but for the lane's own waits: a sleep, a wait of `stop_group` for a leader that lives and the wait
-        for the controller's answer each move it by their seconds and take none. The seconds of a close are
-        those from that SIGSTOP to the last write of the group's marker. Each of a path's waits may pass its end
-        by one poll, so a path of three waits is held to its parts' sum within three polls, and to each bound
-        with three polls to spare.
+        still but for the lane's own waits: a sleep, a wait of `stop_group` for a leader that lives, the wait
+        for the controller's answer and the wait behind the controller's kill each move it by their seconds and
+        take none. The seconds of a close are those from that SIGSTOP to the last write of the group's marker. A
+        wait that polls may pass its end by one poll, and no path has more than three of those, so a path is held
+        to its parts' sum within three polls, and to each bound with three polls to spare.
 
         `HANG` bounds the wait for the helper's record, so no span of time decides a case."""
         controller = self.state / "controller-ack"
@@ -2376,7 +2377,7 @@ class Lane(unittest.TestCase):
                 helper.unlink(missing_ok=True)
                 shutil.rmtree(custody, ignore_errors=True)
                 declared.update(deadline=2 * HANG, closes_on_sigterm=False)
-                lane, member, began, marked, reads = lane_module(), [], [], [], []
+                lane, member, began, marked, reads, silent = lane_module(), [], [], [], [], []
                 read, mark, stop_group = lane.read, lane.Lane.mark_custody, lane.reproducer.stop_group
                 group_running = lane.group_running
                 window = round(lane.STOP_SECONDS / lane.POLL)
@@ -2458,12 +2459,14 @@ class Lane(unittest.TestCase):
                 class Asked(subprocess.Popen):
                     """The lane's `Popen`. The wait for the controller's answer takes the controller's whole
                     window of the lane's clock: the answer comes at the window's last moment, or, in the second
-                    end, not within it."""
+                    end, not within it. There the wait behind the controller's kill takes its whole bound of the
+                    lane's clock, and the pipes close at its last moment."""
 
                     def communicate(self, input=None, timeout=None):
                         if timeout is not None and self.args[0] == str(controller):
                             lane.time.moved += timeout
-                            if number == 1:
+                            silent.append(timeout)
+                            if number == 1 and len(silent) == 1:
                                 raise subprocess.TimeoutExpired(self.args, timeout)
                         return super().communicate(input)
 
@@ -2504,8 +2507,10 @@ class Lane(unittest.TestCase):
                 self.assertEqual(case["containment"]["answer"], answer, json.dumps(case))
                 self.assertIn("after the SIGKILL of their acknowledged containment" if number == 0
                               else "still ran after SIGSTOP", case["custody"])
+                self.assertEqual(silent, [[lane.CONTROLLER_SECONDS], [lane.CONTROLLER_SECONDS, lane.REAP_SECONDS],
+                                          [], [], []][number], "the lane's waits for the controller, each with its bound")
                 parts = (lane.STOP_SECONDS + lane.CONTROLLER_SECONDS + lane.KILL_SECONDS,
-                         lane.STOP_SECONDS + lane.CONTROLLER_SECONDS + lane.STOP_SECONDS,
+                         lane.STOP_SECONDS + lane.CONTROLLER_SECONDS + lane.REAP_SECONDS + lane.STOP_SECONDS,
                          lane.STOP_SECONDS + lane.STOP_SECONDS, lane.STOP_SECONDS + lane.STOP_SECONDS,
                          lane.STOP_SECONDS + lane.STOP_SECONDS)[number]
                 taken, spare = marked[-1], 3 * lane.POLL
@@ -2832,6 +2837,360 @@ class Lane(unittest.TestCase):
         self.assertTrue(ended(helper), "the controller's helper ended with the controller's window")
         self.kill_held()
 
+    def silent_controller(self, lane, end, verb="contain"):
+        """Writes a controller that gives no answer within its window where the lane asks it `verb`, in the manner
+        `end` names, and acknowledges any other verb at once; gives `lane` a `subprocess` whose `Popen` stands in
+        for the lane's two waits for the silent controller. Returns the controller's path, the records of the
+        processes that outlive its SIGKILL, and four lists the stand-in fills: the timeouts of the lane's waits,
+        the controller's process ID, its pipes, and an entry once the wait behind the kill is over.
+
+        The silent controller writes its line, and then, by `end`: `helper` starts a helper in a session of its
+        own, which inherits the pipes; `answered` writes its acknowledgement as that line, starts such a helper
+        and exits 0; `unended` and `unended and closed` record the controller's own process ID for a test that
+        keeps the SIGKILL from it, the second with both pipes closed; `closing` and `closing late` only wait.
+
+        No span of time decides a wait. The wait for the answer reads what the controller has written, by waits
+        of a twentieth of a second, until the read holds the controller's line or both pipes have ended, and then
+        takes the controller's whole window of the lane's clock. The wait behind the kill takes its whole bound
+        of the lane's clock: a twentieth of a second shows that the pipes or the controller still stand, and for
+        `closing` the wait is for the real end, which `closing late` reports as a wait that gave up. A wait
+        behind the kill that names no bound would stand for as long as the helper or the controller lives, so
+        the stand-in ends that process by its recorded process ID and records the missing bound. `HANG` bounds
+        each wait of the stand-in for an event."""
+        said, records = self.state / "controller.said", (self.state / "controller.pid", self.state / "controller-helper.pid")
+        for left in (said, *records):
+            left.unlink(missing_ok=True)
+        (self.state / "controller.end").write_text(f"{end}\n{verb}")
+        controller = self.state / "controller-silent"
+        controller.write_text(textwrap.dedent(f'''\
+            #!{sys.executable}
+            import json, os, subprocess, sys, time
+            from pathlib import Path
+            state = Path("{self.state}")
+            end, silent = (state / "controller.end").read_text().split("\\n")
+            contained = "contained " + json.loads(sys.argv[2])["case"]
+            if sys.argv[1] != silent:
+                print(contained)
+                sys.exit(0)
+            def record(name, pid):
+                (state / (name + ".recording")).write_text(str(pid))
+                (state / (name + ".recording")).replace(state / name)
+            if end in ("unended", "unended and closed"):
+                record("controller.pid", os.getpid())
+            print(contained if end == "answered" else "fenced the endpoint", flush=True)
+            if end in ("helper", "answered"):
+                record("controller-helper.pid", subprocess.Popen(["sleep", "600"], start_new_session=True).pid)
+            if end == "unended and closed":
+                os.close(1)
+                os.close(2)
+            record("controller.said", os.getpid())
+            if end != "answered":
+                time.sleep(600)
+            '''))
+        controller.chmod(0o755)
+        waits, asked, pipes, over = [], [], [], []
+
+        class Asked(subprocess.Popen):
+            """The lane's `Popen`, whose waits for the silent controller are the two `silent_controller` states."""
+
+            def read_so_far(self):
+                """Reads the controller's pipes until the read holds its line or both have ended; returns the
+                timeout of the last wait, or None where the controller ended meanwhile."""
+                limit = time.monotonic() + HANG
+                while True:
+                    try:
+                        super().communicate(timeout=0.05)
+                        return None
+                    except subprocess.TimeoutExpired as waited:
+                        closed = self.stdout.closed and self.stderr.closed
+                        if b"\n" in (waited.output or b"") or closed or time.monotonic() >= limit:
+                            return waited
+
+            def communicate(self, input=None, timeout=None):
+                if self.args[:2] != [str(controller), verb]:
+                    return super().communicate(input, timeout)
+                waits.append(timeout)
+                limit = time.monotonic() + HANG
+                if len(waits) == 1:
+                    asked.append(self.pid)
+                    pipes.extend((self.stdout, self.stderr))
+                    while not said.exists() and time.monotonic() < limit:
+                        time.sleep(0.01)
+                    waited = self.read_so_far()
+                    lane.time.moved += timeout
+                    raise waited or AssertionError("the controller ended inside its window")
+                try:
+                    if timeout is None:
+                        for record in records:
+                            if record.exists() and int(record.read_text()) > 1:
+                                os.kill(int(record.read_text()), signal.SIGKILL)
+                        return super().communicate()
+                    lane.time.moved += timeout
+                    if end.startswith("closing"):
+                        answer = super().communicate(timeout=HANG)
+                        if end == "closing late":
+                            raise subprocess.TimeoutExpired(self.args, timeout)
+                        return answer
+                    while end in ("helper", "answered") and state(self.pid) not in ("Z", None) and \
+                            time.monotonic() < limit:
+                        time.sleep(0.01)
+                    return super().communicate(timeout=0.05)
+                finally:
+                    over.append(timeout)
+
+        class Subprocess:
+            """The lane's `subprocess`, with `Asked` as its `Popen`."""
+            Popen = Asked
+
+            def __getattr__(self, name):
+                return getattr(subprocess, name)
+
+        lane.subprocess = Subprocess()
+        return types.SimpleNamespace(path=controller, records=records, waits=waits, asked=asked, pipes=pipes,
+                                     over=over)
+
+    def test_the_wait_for_a_killed_controller_s_pipes_is_bounded_and_the_answer_says_what_outlived_it(self):
+        """Behind a window with no answer the lane kills the controller's group and waits for the controller's pipes
+        to close and for its reap. The SIGKILL reaches the controller's group: a helper that left the controller's
+        session holds the pipes outside it, and a controller in an uninterruptible wait does not end. So that
+        wait has a bound, `REAP_SECONDS`. Where the pipes close and the controller ends inside it, the answer reads
+        as a silent window alone. Where either outlives it, the lane goes on with no acknowledgement, the case's
+        group stays stopped and held, and the answer says what the lane read then: whether the controller had
+        ended and with what status, that its pipes were still open, and what it had written so far. What
+        outlived the bound is no member of the case's group, so a marker with no group holds the host for it
+        until an operator removes it, also once the case's group has ended, and the role's custody lines name it
+        ahead of the group's.
+
+        The case hangs past its deadline, and the controller is silent through its window, in the six ends of
+        `silent_controller`. In the first the controller has written a line and started a helper in a session of
+        its own. In the second the controller has written its acknowledgement and exited 0 beside such a helper:
+        the pipes never end inside the window, so the lane reads no answer, and the record keeps the status and
+        the line. In the third the controller outlives its SIGKILL with its pipes open, and in the fourth with
+        its pipes closed, so that the lane has no reading of what it wrote. In the fifth the controller ends by
+        the SIGKILL and its pipes close. In the sixth they close as the wait gives up.
+
+        The lane's `Popen` stands in for the two waits as `silent_controller` states, on the lane's clock. The
+        lane's `os` is the kernel's, but in the third and fourth ends the SIGKILL to the controller's group
+        reaches no member. `HANG` bounds the wait for the case's helper."""
+        self.manifest["profiles"]["spdk-volume"]["roles"]["owner"].update(ready="owner serving until")
+        declared = self.manifest["profiles"]["spdk-volume"]["roles"]["owner"]["cases"][0]
+        helper, custody = self.state / f"{OUTCOME}.grandchild", self.state / "custody"
+        self.plan({OUTCOME: {"outcome": "hang"}})
+        ends = {"a helper that left the controller's session holds the pipes": "helper",
+                "the controller answered and exited beside such a helper": "answered",
+                "the killed controller does not end": "unended",
+                "the killed controller does not end and its pipes are closed": "unended and closed",
+                "the pipes close inside the bound": "closing",
+                "the pipes close as the wait gives up": "closing late"}
+        for number, (name, end) in enumerate(ends.items()):
+            with self.subTest(name):
+                helper.unlink(missing_ok=True)
+                shutil.rmtree(custody, ignore_errors=True)
+                declared.update(deadline=2 * HANG, closes_on_sigterm=False)
+                lane, member, order = lane_module(), [], []
+                read = lane.read
+                lane.time = Clock()
+                controller = self.silent_controller(lane, end)
+                line = f"contained {OUTCOME}\n" if end == "answered" else "fenced the endpoint\n"
+
+                def read_behind_the_helper(path):
+                    if Path(path).name == f"{lane.artifact_name(OUTCOME)}.stdout" and not member:
+                        limit = time.monotonic() + HANG
+                        while not helper.exists() and time.monotonic() < limit:
+                            time.sleep(0.01)
+                        member.append(int(helper.read_text()))
+                        lane.time.moved = 2 * HANG
+                    return read(path)
+
+                def signal_group(pgid, signum):
+                    """The kernel's `killpg`, but for the SIGKILL to the group of a controller that does not end."""
+                    if signum == signal.SIGKILL and pgid in controller.asked:
+                        order.append("the lane killed the controller's group")
+                        if end.startswith("unended"):
+                            return None
+                    return os.killpg(pgid, signum)
+
+                class Kernel:
+                    """The lane's `os`, with `signal_group` as its `killpg`."""
+                    killpg = staticmethod(signal_group)
+
+                    def __getattr__(self, name):
+                        return getattr(os, name)
+
+                lane.read = read_behind_the_helper
+                lane.os = lane.reproducer.os = Kernel()
+                code, out, err = self.run_in_process(lane, lambda: None, f"reap-{number}", "spdk-volume", "owner",
+                                                     "--controller", str(controller.path))
+                lives = [holds_memory(int(record.read_text())) for record in controller.records if record.exists()]
+                markers = {path.stem: json.loads(path.read_text()) for path in custody.glob("*.json")}
+                self.kill_held()
+                still_held = lane.held_custody(str(custody))
+                section, _ = self.receipt(err)
+                case = section["cases"][0]
+                self.assertNotIn(None, controller.waits, "the lane's wait for the killed controller's pipes and its "
+                                                         "reap names a bound")
+                self.assertEqual(controller.waits, [lane.CONTROLLER_SECONDS, lane.REAP_SECONDS],
+                                 "the window, then the bound")
+                self.assertEqual(order, ["the lane killed the controller's group"], "once, behind the window")
+                silent = f"no answer within {lane.CONTROLLER_SECONDS} s"
+                behind = (f"{lane.REAP_SECONDS} s after the SIGKILL of its process group {controller.asked[0]} the "
+                          f"controller ")
+                held = "its pipes were still open: a process that left the group holds them and may still be at work"
+                left = {"helper": f"{behind}had ended with status -9 and {held}",
+                        "answered": f"{behind}had ended with status 0 and {held}",
+                        "unended": f"{behind}had not ended and may still be at work",
+                        "unended and closed": f"{behind}had not ended and may still be at work"}.get(end)
+                written = "" if end == "unended and closed" else f"; it had written {line!r}"
+                name = f"controller-reap-{number}-{controller.asked[0]}"
+                answer = silent if left is None else \
+                    f"{silent}; {left}{written}; the marker {name}.json holds the host for an operator"
+                self.assertFalse(case["containment"]["acknowledged"], "a window with no answer acknowledges nothing")
+                self.assertEqual([pipe.closed for pipe in controller.pipes], [True, True],
+                                 "the lane holds no end of the controller's pipes behind its wait")
+                self.assertEqual(lives, [] if end.startswith("closing") else [True],
+                                 "the lane's SIGKILL went to the controller's group, and what outlived it lives on")
+                group = next(stem for stem in markers if stem.isdigit())
+                self.assertEqual((code, case.get("custody")),
+                                 (4, f"held: process group {group} stopped until an operator contains it"),
+                                 "the case's group stays stopped and held")
+                # What outlived the bound is no member of the case's group, so a marker of its own holds the host.
+                custody_line = left and f"unknown: {left}; that process is left for an operator"
+                release = "no process of that controller is left on the host"
+                marker = left and {"pgid": None, "episode": f"reap-{number}", "profile": "spdk-volume",
+                                   "role": "owner", "case": OUTCOME, "custody": custody_line, "release": release}
+                self.assertEqual({stem: {key: value for key, value in record.items() if key != "boot"}
+                                  for stem, record in markers.items() if stem != group},
+                                 {name: marker} if left else {},
+                                 "a marker with no group names what outlived the bound, and only then")
+                self.assertEqual([line for line in out.splitlines() if line.startswith("custody ")],
+                                 [f"custody {text}; contain it before releasing its memory"
+                                  for text in (custody_line, case["custody"]) if text],
+                                 "the role's custody lines name it ahead of the case's group")
+                self.assertEqual([line for line in still_held if "controller-" in line],
+                                 [f"an unknown group of spdk-volume/owner (episode reap-{number}): {custody_line}; "
+                                  f"remove {custody / name}.json once {release}"] if left else [],
+                                 "the marker holds the host behind the end of the case's group, and its line names "
+                                 "the controller's process, not the case, as what an operator ends first")
+                self.assertEqual(case["containment"]["answer"], answer, out + err)
+
+    def relay_behind_a_silent_controller(self, lane, episode):
+        """Runs the containment case of `spdk-containment` in `lane` as `episode`: the case writes its request and
+        parks on its channel, and the controller is silent to the relay's `contain-endpoint` in the first end of
+        `silent_controller`, with a helper in a session of its own, and acknowledges the `contain` of the close at
+        once, so the lane ends the case. The lane's `Popen` stands in for the relay's two waits as
+        `silent_controller` states, on the lane's clock, and the lane's clock passes the case's deadline once the
+        relay's wait behind the kill is over. Returns the controller, whether each process that outlived its
+        SIGKILL lived at the role's end, the custody markers the role left, what `held_custody` reads once the
+        test's processes have ended, the role's exit status, its output and its receipt's section."""
+        self.manifest["profiles"]["spdk-containment"]["roles"]["owner"]["cases"][0].update(deadline=2 * HANG, grace=1)
+        self.plan({CONTAINMENT: {"outcome": "channel"}})
+        controller = self.silent_controller(lane, "helper", "contain-endpoint")
+
+        class Moved(Clock):
+            """The lane's clock, which passes the case's deadline once the relay's wait behind the kill is over."""
+
+            def sleep(self, seconds):
+                if controller.over:
+                    self.moved = max(self.moved, 2 * HANG)
+                time.sleep(seconds)
+
+        lane.time = Moved()
+        code, out, err = self.run_in_process(lane, lambda: None, episode, "spdk-containment", "owner",
+                                             "--controller", str(controller.path))
+        lives = [holds_memory(int(record.read_text())) for record in controller.records if record.exists()]
+        custody = self.state / "custody"
+        markers = {path.stem: json.loads(path.read_text()) for path in custody.glob("*.json")}
+        self.kill_held()
+        section, _ = self.receipt(err)
+        return types.SimpleNamespace(controller=controller, lives=lives, markers=markers,
+                                     still_held=lane.held_custody(str(custody)), code=code, out=out,
+                                     section=section, text=out + err + json.dumps(section["cases"][0]))
+
+    def test_the_relay_of_a_containment_channel_leaves_its_wait_for_a_killed_controller_at_the_bound(self):
+        """The relay of a case's containment channel asks the controller through the wait the close uses, and the
+        lane joins the relay behind the close. A controller that is silent to the relay's request beside a helper
+        that left its session would hold the relay, and the lane behind it, for as long as the helper lives. The
+        relay leaves its wait at `REAP_SECONDS`: the exchange is recorded unacknowledged with the answer that
+        names the open pipes and what the controller had written, and the lane's join ends.
+
+        The helper may still be at work on the devices, and it is no member of the case's group: the close's
+        `contain` is acknowledged, the lane ends the case and the group's marker goes. So the lane leaves a marker
+        with no group for it, which holds the host until an operator removes it, and the role exits 4, on which a
+        sweep starts no further role. Containing the case does not end that process, so the marker records its own
+        release condition, and the line a sweep prints for it names that condition in place of the case's.
+
+        `relay_behind_a_silent_controller` states the case and the controller."""
+        lane = lane_module()
+        run = self.relay_behind_a_silent_controller(lane, "relay")
+        controller, case = run.controller, run.section["cases"][0]
+        self.assertNotIn(None, controller.waits, "the relay's wait for the killed controller's pipes and its reap "
+                                                 "names a bound")
+        self.assertEqual(controller.waits, [lane.CONTROLLER_SECONDS, lane.REAP_SECONDS], "the window, then the bound")
+        left = (f"{lane.REAP_SECONDS} s after the SIGKILL of its process group {controller.asked[0]} the controller "
+                f"had ended with status -9 and its pipes were still open: a process that left the group holds them "
+                f"and may still be at work")
+        name = f"controller-relay-{controller.asked[0]}"
+        self.assertEqual([pipe.closed for pipe in controller.pipes], [True, True],
+                         "the lane holds no end of the controller's pipes behind the relay's wait")
+        self.assertEqual(run.lives, [True], "the helper that left the controller's session lives on")
+        self.assertEqual((case["containment"]["acknowledged"], "custody" in case), (True, False),
+                         "the close asked the controller, which acknowledged, and the lane ended the case: " + run.text)
+        custody_line = f"unknown: {left}; that process is left for an operator"
+        self.assertEqual({stem: {key: value for key, value in record.items() if key != "boot"}
+                          for stem, record in run.markers.items()},
+                         {name: {"pgid": None, "episode": "relay", "profile": "spdk-containment", "role": "owner",
+                                 "case": CONTAINMENT, "custody": custody_line,
+                                 "release": "no process of that controller is left on the host"}},
+                         "the case group's marker went with the group, and a marker with no group names the helper")
+        self.assertEqual((run.code, [line for line in run.out.splitlines() if line.startswith("custody ")]),
+                         (4, [f"custody {custody_line}; contain it before releasing its memory"]),
+                         "the role exits 4 and names the custody it left: " + run.text)
+        self.assertEqual(run.still_held,
+                         [f"an unknown group of spdk-containment/owner (episode relay): {custody_line}; remove "
+                          f"{self.state / 'custody' / name}.json once no process of that controller is left on the "
+                          f"host"],
+                         "the marker holds the host until an operator removes it, and its line names the "
+                         "controller's process, not the case, as what the operator ends first")
+        self.assertEqual([(exchange["acknowledged"], exchange["answer"]) for exchange in case["channel"]],
+                         [(False, f"no answer within {lane.CONTROLLER_SECONDS} s; {left}; it had written "
+                                  f"'fenced the endpoint\\n'; the marker {name}.json holds the host for an operator")],
+                         run.text)
+
+    def test_a_controller_marker_that_cannot_be_written_fails_the_role_and_its_lines_say_so(self):
+        """Where the wait for a killed controller passed its bound beside a process that may still be at work, and
+        the marker for it cannot be written, nothing on the host guards it. The role fails with that reason, still
+        exits 4, and the answer and the custody line tell the operator to take the host offline.
+
+        `relay_behind_a_silent_controller` states the case and the controller. The lane's write of a marker
+        refuses the controller's marker alone, as a custody directory that filled up meanwhile does."""
+        lane = lane_module()
+        write, custody = lane.write_custody_marker, self.state / "custody"
+
+        def refuse_the_controller_s_marker(directory, name, **record):
+            if name.startswith("controller-"):
+                raise OSError(28, "No space left on device")
+            return write(directory, name, **record)
+
+        lane.write_custody_marker = refuse_the_controller_s_marker
+        run = self.relay_behind_a_silent_controller(lane, "unmarked")
+        controller, case = run.controller, run.section["cases"][0]
+        left = (f"{lane.REAP_SECONDS} s after the SIGKILL of its process group {controller.asked[0]} the controller "
+                f"had ended with status -9 and its pipes were still open: a process that left the group holds them "
+                f"and may still be at work")
+        unmarked = (f"its marker could not be written under {custody} ([Errno 28] No space left on device), so take "
+                    f"this host offline")
+        self.assertEqual(run.section["first_failure"],
+                         f"{CONTAINMENT}'s controller marker could not be written under {custody}: [Errno 28] No "
+                         f"space left on device", "the role fails with the marker's failure")
+        self.assertEqual((run.code, [line for line in run.out.splitlines() if line.startswith("custody ")]),
+                         (4, [f"custody unknown: {left}; that process is left for an operator; {unmarked}; contain "
+                              f"it before releasing its memory"]),
+                         "the role exits 4 and its custody line says that no marker guards the host: " + run.text)
+        self.assertEqual((run.markers, run.still_held), ({}, []), "no marker was written")
+        self.assertEqual([(exchange["acknowledged"], exchange["answer"]) for exchange in case["channel"]],
+                         [(False, f"no answer within {lane.CONTROLLER_SECONDS} s; {left}; it had written "
+                                  f"'fenced the endpoint\\n'; {unmarked}")], run.text)
+
     def test_a_case_without_a_close_handler_is_stopped_before_containment_and_never_sent_sigterm(self):
         """SIGTERM's default action would end such a case and release its memory before containment."""
         self.manifest["profiles"]["spdk-volume"]["roles"]["owner"].update(ready="owner serving until", closing="close requested by SIGTERM")
@@ -3028,6 +3387,25 @@ class Lane(unittest.TestCase):
         self.assertIn("the::case was starting", marker["custody"])
         lane.mark_dead_supervisor(custody, "p/r", 4343, "e", "unknown; its supervisor died by signal 9")
         self.assertNotIn("case", json.loads((custody / "supervisor-4343.json").read_text()))
+
+    def test_a_marker_with_no_group_is_released_on_its_own_condition_or_else_on_its_case_s_containment(self):
+        """`held_custody` tells the operator when a marker with no group may go. A marker that records a `release`
+        condition, as that of a controller that outlived its kill does, is read on that condition: containing the
+        case does not end the controller's process. A marker that records none, or one that is no text, is read
+        on its case's containment, as a kill point's and a lost supervisor's are."""
+        lane = lane_module()
+        custody = self.state / "custody"
+        contained = "its case is contained"
+        releases = {"controller": ({"release": "no process of that controller is left on the host"},
+                                   "no process of that controller is left on the host"),
+                    "empty": ({"release": ""}, contained), "killed": ({}, contained),
+                    "odd": ({"release": 7}, contained)}
+        for name, (record, _) in releases.items():
+            lane.write_custody_marker(custody, name, pgid=None, episode="e", profile="p", role="r", case="the::case",
+                                      custody="left", **record)
+        self.assertEqual(lane.held_custody(custody),
+                         [f"an unknown group of p/r (episode e): left; remove {custody / name}.json once {condition}"
+                          for name, (_, condition) in releases.items()])
 
     def test_a_spawn_that_fails_removes_the_sentinel(self):
         """A case the kernel refuses to start has no group, so the sentinel written for it guards nothing."""
@@ -4290,7 +4668,8 @@ class Lane(unittest.TestCase):
         self.env["KESTRIKE_ABRUPT_DEATH_EVIDENCE"] = str(evidence)
         self.manifest["profiles"]["host-pair-two-owners-sigkill"]["roles"]["owner-a"]["kill"] = 1
         # This process is the subreaper (PR_SET_CHILD_SUBREAPER above) and never waits, so the SIGKILLed
-        # grandchild stays a zombie member of the case's group, standing in for a member stuck in teardown.
+        # grandchild stays a zombie member of the case's group: the group is killed and not yet reaped, and no
+        # member of it holds memory.
         self.plan({OWNER: {"outcome": "hang"}})
         started = time.monotonic()
         code, out, err = self.lane("run", "--profile", "host-pair-two-owners-sigkill", "--role", "owner-a")
@@ -4298,9 +4677,127 @@ class Lane(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 20, "the grace bounds the wait after the kill")
         section, _ = self.receipt(err)
         self.assertIn("process group outlived its scheduled SIGKILL", section["first_failure"])
-        self.assertIn("held: process group", section["cases"][0]["custody"])
-        self.assertIn("custody held: process group", out)
+        case = section["cases"][0]
+        group = next(path.stem for path in (self.state / "custody").glob("*.json") if path.stem.isdigit())
+        self.assertEqual(case["custody"],
+                         f"unknown: process group {group} not reaped 2 s after the SIGKILL of the role's kill point: "
+                         f"no member holds memory, and each awaits its parent's wait; the group is left for an operator")
+        self.assertNotIn("stopped", case, "the record holds no line of a stop the lane did not ask")
+        self.assertIn(f"custody {case['custody']}; contain it before releasing its memory", out)
         self.kill_held()
+
+    def test_a_member_that_outlives_the_kill_point_s_sigkill_takes_no_stop_and_its_custody_line_names_the_kill(self):
+        """A role's kill point sends SIGKILL to the case's group and gives its members the case's grace to end. A
+        member alive then has the SIGKILL pending: it ends once the kernel runs it again and takes no stop
+        meanwhile, so a stop proof of its group could only run to its limit and report a killed member as one that
+        ran on behind a SIGSTOP. The lane asks no stop of that group. It leaves the group with its marker, and its
+        custody line names the members that still hold memory and the kill that has not completed.
+
+        The owner reports its readiness with a helper in its group, and the lane kills the group at its point.
+        The lane's `os` is the kernel's with two differences, which stand in for that member: the SIGKILL to the
+        case's group ends the leader alone, and a SIGSTOP behind it reaches no member, so the helper reads as
+        sleeping, which a stop proof counts as running, until the test ends it by its own process ID. The helper
+        is the fake's child in the session the lane made for the case, which the test reads of the kernel before
+        the signal.
+
+        The test makes the order of events and reads the seconds of the lane's clock. It holds the lane's first
+        read of the case's output until the fake has recorded its helper. Behind the kill each sleep of the lane
+        moves the lane's clock by its seconds and takes none, and the seconds are those from the kill to the
+        first write of the group's marker behind it: the grace, which may pass its end by one poll. A lane that
+        took a stop proof there would pass the grace by the proof's window.
+
+        `HANG` bounds the wait for the helper's record and for the leader's end, so no span of time decides the
+        case."""
+        evidence = self.state / "evidence.json"
+        evidence.write_text("{}")
+        self.env["KESTRIKE_ABRUPT_DEATH_EVIDENCE"] = str(evidence)
+        owner = self.manifest["profiles"]["host-pair-two-owners-sigkill"]["roles"]["owner-a"]
+        owner["kill"] = 0
+        owner["cases"][0].update(deadline=2 * HANG)
+        grace = owner["cases"][0]["grace"]
+        self.plan({OWNER: {"outcome": "hang"}})
+        helper, custody = self.state / f"{OWNER}.grandchild", self.state / "custody"
+        lane, member, order, killed, held = lane_module(), [], [], [], []
+        read, mark = lane.read, lane.Lane.mark_custody
+
+        class Counted(Clock):
+            """The lane's clock, on which a sleep behind the kill takes its seconds and no time."""
+
+            def sleep(self, seconds):
+                if killed:
+                    self.moved += seconds
+                else:
+                    time.sleep(seconds)
+
+        lane.time = Counted()
+
+        def fields(pid):
+            return Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()
+
+        def read_behind_the_helper(path):
+            if Path(path).name == f"{lane.artifact_name(OWNER)}.stdout" and not member:
+                limit = time.monotonic() + HANG
+                while not helper.exists() and time.monotonic() < limit:
+                    time.sleep(0.01)
+                member.append(int(helper.read_text()))
+            return read(path)
+
+        def signal_group(pgid, signum):
+            """The kernel's `killpg`, but for the group of the helper: its SIGKILL ends the leader alone, and a
+            SIGSTOP behind that SIGKILL reaches no member."""
+            if signum not in (signal.SIGKILL, signal.SIGSTOP) or not member or \
+                    fields(member[0])[2:4] != [str(pgid), str(pgid)]:
+                return os.killpg(pgid, signum)
+            if signum == signal.SIGSTOP:
+                if not killed:
+                    return os.killpg(pgid, signum)
+                order.append("the lane stopped the killed group")
+            elif not killed:
+                # The leader is the child the lane started in this process, and the helper is its child.
+                self.assertGreater(pgid, 1)
+                self.assertEqual((fields(pgid)[1], fields(member[0])[1]), (str(os.getpid()), str(pgid)))
+                os.kill(pgid, signal.SIGKILL)
+                limit = time.monotonic() + HANG
+                while state(pgid) != "Z" and time.monotonic() < limit:
+                    time.sleep(0.01)
+                killed.append((pgid, lane.time.moved))
+                order.append("the lane killed the group")
+            return None
+
+        def mark_custody(supervisor, pgid, entry, *custody):
+            if killed and not held:
+                held.append(lane.time.moved - killed[0][1])
+            return mark(supervisor, pgid, entry, *custody)
+
+        class Kernel:
+            """The lane's `os`, with `signal_group` as its `killpg`."""
+            killpg = staticmethod(signal_group)
+
+            def __getattr__(self, name):
+                return getattr(os, name)
+
+        lane.read, lane.Lane.mark_custody = read_behind_the_helper, mark_custody
+        lane.os = lane.reproducer.os = Kernel()
+        code, out, err = self.run_in_process(lane, lambda: None, "outlived", "host-pair-two-owners-sigkill", "owner-a")
+        markers, lives = sorted(path.name for path in custody.glob("*.json")), holds_memory(member[0])
+        self.kill_held()
+        section, _ = self.receipt(err)
+        case = section["cases"][0]
+        group = killed[0][0]
+        self.assertEqual(len(held), 1, out + err + json.dumps(case))
+        took = f"the lane took {held[0]:.2f} s of its clock from the kill to the group's marker and wrote " \
+               f"{case.get('custody')!r}"
+        self.assertEqual(order, ["the lane killed the group"], f"a killed group is sent no SIGSTOP; {took}")
+        self.assertLessEqual(held[0], grace + lane.POLL, f"no stop proof follows the grace; {took}")
+        self.assertNotIn("stopped", case, "the record holds no line of a stop the lane did not ask")
+        self.assertEqual(case["custody"],
+                         f"unknown: members [{member[0]}] of process group {group} alive {grace} s after the SIGKILL "
+                         f"of the role's kill point: the kill has not completed; the group is left for an operator")
+        self.assertEqual((code, markers, lives), (4, [f"{group}.json", "killed-outlived.json"], True),
+                         out + err + json.dumps(case))
+        self.assertIn(f"custody {case['custody']}; contain it before releasing its memory", out)
+        self.assertIn("process group outlived its scheduled SIGKILL", section["first_failure"])
+        self.assertEqual(case["exit"], -signal.SIGKILL, "the lane reaped the leader its SIGKILL ended")
 
     def test_a_dependent_role_waits_as_long_as_its_predecessors_may_take_to_report_readiness(self):
         """The wait is the predecessors' case deadlines, so a client with a short deadline of its own still
