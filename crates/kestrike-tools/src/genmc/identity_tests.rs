@@ -3,7 +3,7 @@ use std::fs::{self, DirBuilder, OpenOptions, Permissions};
 use std::io::{self, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
 use super::{Host, check_identity};
@@ -115,7 +115,12 @@ fn bytes(spec: &Value, top: &Path) -> Vec<u8> {
 
 /// `place` makes each missing parent of `path` with mode 0700, then the file, directory or link that
 /// `spec` records, with `{top}` replaced in a text and a link's target. A file takes mode 0600, or the
-/// spec's own mode, set after the write.
+/// spec's own mode of 0, 0600, 0644 or 0755, set through its open handle after the write.
+///
+/// # Panics
+///
+/// `place` panics on a link whose target is neither one component nor a path under `top`, and on
+/// another mode.
 fn place(path: &Path, spec: &Value, top: &Path) {
     let parent = path.parent().expect("a placed file has a parent");
     DirBuilder::new()
@@ -125,7 +130,14 @@ fn place(path: &Path, spec: &Value, top: &Path) {
         .expect("the parents are made");
     if let Value::Object(form) = spec {
         if let Some(target) = form.get("link") {
-            let target = OsString::from_vec(with_top(utf8(target).as_bytes(), top));
+            let target = PathBuf::from(OsString::from_vec(with_top(utf8(target).as_bytes(), top)));
+            let under = target
+                .strip_prefix(top)
+                .is_ok_and(|below| relative(below).is_some());
+            assert!(
+                under || (relative(&target).is_some() && target.components().count() == 1),
+                "a recorded link leads to one name or under the top, not {target:?}"
+            );
             symlink(target, path).expect("the link is made");
             return;
         }
@@ -137,6 +149,14 @@ fn place(path: &Path, spec: &Value, top: &Path) {
             return;
         }
     }
+    let mode = match spec {
+        Value::Object(form) if form.get("mode").is_some() => count(at(form, "mode")),
+        _ => 0o600,
+    };
+    assert!(
+        [0, 0o600, 0o644, 0o755].contains(&mode),
+        "a recorded mode is 0, 0600, 0644 or 0755, not {mode:o}"
+    );
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -145,11 +165,17 @@ fn place(path: &Path, spec: &Value, top: &Path) {
         .expect("the file is made");
     file.write_all(&bytes(spec, top))
         .expect("the file is written");
-    let mode = match spec {
-        Value::Object(form) if form.get("mode").is_some() => count(at(form, "mode")),
-        _ => 0o600,
-    };
-    fs::set_permissions(path, Permissions::from_mode(mode)).expect("the mode is set");
+    file.set_permissions(Permissions::from_mode(mode))
+        .expect("the mode is set");
+}
+
+/// `relative` returns `path` where each of its components is a normal name, and `None` for an empty
+/// path, an absolute one, or one with a `.` or `..` component.
+fn relative(path: &Path) -> Option<&Path> {
+    let normal = path
+        .components()
+        .all(|part| matches!(part, Component::Normal(_)));
+    (normal && path.components().next().is_some()).then_some(path)
 }
 
 fn content(bytes: &[u8], top: &Path) -> Value {
@@ -236,7 +262,11 @@ fn entered(row: &Object) -> Run {
         .collect();
     files.sort_unstable_by_key(|(name, _)| *name);
     for (name, spec) in files {
-        place(&top.join(name), spec, &top);
+        place(
+            &top.join(relative(Path::new(name)).expect("a recorded file name is relative")),
+            spec,
+            &top,
+        );
     }
     let args: Vec<OsString> = items(at(row, "args"))
         .iter()
