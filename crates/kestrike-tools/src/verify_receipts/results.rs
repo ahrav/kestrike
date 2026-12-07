@@ -7,7 +7,7 @@ use crate::python;
 
 const PYTHON_3_9_25_NESTING: usize = 994;
 
-fn nesting_limit(bytes: &[u8]) -> Option<std::ops::Range<usize>> {
+fn depth_candidate(bytes: &[u8]) -> Option<std::ops::Range<usize>> {
     let (mut depth, mut string, mut escape) = (0usize, false, false);
     for (offset, &byte) in bytes.iter().enumerate() {
         match byte {
@@ -40,15 +40,13 @@ fn nesting_limit(bytes: &[u8]) -> Option<std::ops::Range<usize>> {
 pub(super) fn jobs(bytes: &[u8]) -> Result<Object, Output> {
     let text =
         str::from_utf8(bytes).map_err(|e| Output::crash(format!("UnicodeDecodeError: {e}")))?;
-    let limit = nesting_limit(bytes);
-    let prefix = limit.as_ref().map_or(text, |r| &text[..r.end]);
+    let candidate = depth_candidate(bytes);
+    let prefix = candidate.as_ref().map_or(text, |range| &text[..range.end]);
     let parsed = json::try_parse(prefix).map_err(Output::ended)?;
-    if let Some(range) = limit
-        && parsed
-            .as_ref()
-            .err()
-            .is_none_or(|e| e.offset() >= range.end)
-    {
+    let consumed = parsed
+        .as_ref()
+        .map_or_else(json::Error::offset, |_| prefix.len());
+    if let Some(range) = candidate.filter(|range| range.end <= consumed) {
         return Err(Output::ended(format_args!(
             "nesting reaches {PYTHON_3_9_25_NESTING} at byte {}",
             range.start

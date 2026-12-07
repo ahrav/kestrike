@@ -7,16 +7,19 @@ const SOURCE: &str = include_str!("../../../../scripts/verify-receipts.py");
 const PAIR: &str =
     "scripts/verify-receipts.py and crates/kestrike-tools/src/verify_receipts/policy.rs";
 
-fn definition<'a>(src: &'a str, name: &str) -> Option<&'a str> {
+fn masked(src: &str) -> Option<String> {
     let bytes = src.as_bytes();
-    let (mut i, mut depth, mut rhs) = (0, 0usize, None);
+    let mut mask = bytes.to_vec();
+    let mut i = 0;
     while let Some(&b) = bytes.get(i) {
+        let start = i;
         match b {
             b'#' => {
                 i += bytes[i..]
                     .iter()
                     .position(|&c| c == b'\n')
-                    .unwrap_or(bytes.len() - i)
+                    .unwrap_or(bytes.len() - i);
+                mask[start..i].fill(b' ');
             }
             b'\'' | b'"' => {
                 let width = if bytes[i..].starts_with(&[b; 3]) {
@@ -30,45 +33,79 @@ fn definition<'a>(src: &'a str, name: &str) -> Option<&'a str> {
                     i += if *bytes.get(i)? == b'\\' { 2 } else { 1 };
                 }
                 i += width;
-            }
-            b'(' | b'[' | b'{' => {
-                depth += 1;
-                i += 1;
-            }
-            b')' | b']' | b'}' => {
-                depth = depth.checked_sub(1)?;
-                i += 1;
-            }
-            _ if b.is_ascii_alphanumeric() || b == b'_' || !b.is_ascii() => {
-                let start = i;
-                while bytes
-                    .get(i)
-                    .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_' || !c.is_ascii())
-                {
-                    i += 1;
-                }
-                if depth != 0 || &src[start..i] != name {
-                    continue;
-                }
-                let rest = src[i..].trim_start_matches([' ', '\t']);
-                if let Some(value) = rest.strip_prefix('=').filter(|s| !s.starts_with('=')) {
-                    if (start != 0 && bytes[start - 1] != b'\n') || rhs.is_some() {
-                        return None;
-                    }
-                    rhs = Some(value.trim_start_matches([' ', '\t']));
-                } else if [
-                    "+=", "-=", "*=", "/=", "//=", "%=", "**=", "@=", "&=", "|=", "^=", "<<=",
-                    ">>=", ":=",
-                ]
-                .iter()
-                .any(|op| rest.starts_with(op))
-                    || (rest.starts_with([':', ','])
-                        && rest.lines().next().is_some_and(|line| line.contains('=')))
-                {
-                    return None;
-                }
+                mask[start..i].fill(b' ');
+                mask[start] = b'~';
             }
             _ => i += 1,
+        }
+    }
+    String::from_utf8(mask).ok()
+}
+
+fn outer(c: char, depth: &mut usize) -> bool {
+    match c {
+        '(' | '[' | '{' => *depth += 1,
+        ')' | ']' | '}' => *depth = depth.saturating_sub(1),
+        _ => return *depth == 0,
+    }
+    false
+}
+
+fn definition<'a>(src: &'a str, name: &str) -> Option<&'a str> {
+    let mask = masked(src)?;
+    let (mut offset, mut depth, mut local, mut rhs) = (0, 0, None, None);
+    let mut continuation = false;
+    for line in mask.split_inclusive(|c| {
+        let split = outer(c, &mut depth) && c == '\n' && !continuation;
+        continuation = c == '\\';
+        split
+    }) {
+        let start = offset;
+        offset += line.len();
+        let stmt = line.trim_start();
+        if stmt.is_empty() {
+            continue;
+        }
+        let indent = line[..line.len() - stmt.len()]
+            .bytes()
+            .fold(0, |n, c| if c == b'\t' { n + 8 - n % 8 } else { n + 1 });
+        if local.is_some_and(|n| indent > n) {
+            continue;
+        }
+        let mut words = stmt.split_whitespace();
+        local = match words.next() {
+            Some("def" | "class") => Some(indent),
+            Some("async") if words.next() == Some("def") => Some(indent),
+            _ => None,
+        };
+        if local.is_some() {
+            continue;
+        }
+        let (mut target, mut grouped) = (0, 0);
+        for (at, c) in line.char_indices() {
+            if !outer(c, &mut grouped) {
+                continue;
+            }
+            if c == ';' {
+                target = at + 1;
+            }
+            if c != '='
+                || line[at + 1..].starts_with('=')
+                || line[..at].ends_with(['!', '<', '>', '='])
+            {
+                continue;
+            }
+            let left = &line[target..at];
+            if left
+                .split(|c: char| !unicode_ident::is_xid_continue(c))
+                .any(|word| word == name)
+            {
+                if rhs.is_some() || target != 0 || left.trim_end() != name {
+                    return None;
+                }
+                rhs = Some(src[start + at + 1..].trim_start_matches([' ', '\t']));
+            }
+            target = at + 1;
         }
     }
     rhs
@@ -177,10 +214,17 @@ fn absent_redefined_and_computed_tables_name_both_sources() {
     let expected = json::parse("[\"x\"]").unwrap();
     compare("JOBS = ('x',)", "JOBS", &expected).unwrap();
     compare("# JOBS = 1\nJOBS = ('x',)\nmsg = \"\"\"\nJOBS = 1\n\"\"\"\nf(JOBS=1)\nMY_JOBS = ()\nif JOBS == x: pass", "JOBS", &expected).unwrap();
+    compare(
+        "def local():\n    JOBS = ()\nclass C:\n    JOBS = ()\nJOBS = ('x',)",
+        "JOBS",
+        &expected,
+    )
+    .unwrap();
     for src in [
         "",
         "JOBS = ('x',)\nflag=0; JOBS = ()",
         "JOBS = ('x',)\nflag = JOBS = ()",
+        "JOBS = ('x',)\n(\nJOBS\n) = ()",
         "JOBS = ('x',)\nJOBS: tuple = ()",
         "JOBS = ('x',)\nJOBS += ('y',)",
         "JOBS = ('x',)\nif flag:\n    JOBS = ()",

@@ -1,4 +1,4 @@
-//! Both JSON documents carry the exit code. A crash has an empty refusal list,
+//! Both JSON documents carry the judgment code before delivery. A crash has an empty refusal list,
 //! while a refused report also names each reason on stderr.
 
 use std::fmt::{Display, Write as _};

@@ -91,6 +91,46 @@ fn brackets_and_backslashes_in_strings_leave_the_depth_unchanged() {
 }
 
 #[test]
+fn a_deep_constant_counts_only_as_a_complete_value_at_the_reader_position() {
+    let args = ["gate", "--event", "push"];
+    for token in ["NaN", "Infinity", "-Infinity"] {
+        let start = "[".repeat(993);
+        let go = |middle: &str| {
+            execute(
+                &args,
+                Some(format!("{start}{middle}{}", "]".repeat(993)).as_bytes()),
+            )
+        };
+        for (value, why) in [
+            (format!("?{token}"), "expected a value at byte 993"),
+            (format!("0 {token}"), "expected ',' or ']' at byte 995"),
+            (
+                token[..token.len() - 1].to_owned(),
+                if token.starts_with('-') {
+                    "expected a digit at byte 994"
+                } else {
+                    "expected a value at byte 993"
+                },
+            ),
+        ] {
+            let (code, out, err) = go(&value);
+            assert_eq!(code, 2);
+            assert!(out.contains(why), "{out}");
+            assert_eq!(err, "");
+        }
+        let (code, out, err) = go(token);
+        assert_eq!(
+            (code, out, err),
+            (
+                1,
+                String::new(),
+                "verify-receipts: nesting reaches 994 at byte 993\n".into()
+            )
+        );
+    }
+}
+
+#[test]
 fn the_nesting_limit_precedes_a_later_reservation() {
     let tail = format!("\"{}\"", "a".repeat(1 << 20));
     for (depth, diagnostic) in [
