@@ -2262,7 +2262,7 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
     let read: Vec<&str> = reader().lines().collect();
     let wanted = [
         "(",
-        "trap '' PIPE",
+        "trap '' PIPE XFSZ",
         "set -e -o pipefail",
         r#"set -- "$kind" "$trees" "$into" "$receipt" IFS kind trees into receipt measure binder pair name rows given held"#,
         r#"unset -n "${@:5}""#,
@@ -3544,6 +3544,26 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     );
     let verified = output.contains(concat!("measure-", trees!(), ": OK"));
     assert!(verified && quiet(&output), "{row}: {output}");
+    let _ = std::fs::remove_dir_all(&into);
+    std::fs::create_dir(&into).unwrap();
+    let filled = dir.join("filled");
+    let set = set
+        .map(|pair| pair)
+        .into_iter()
+        .chain([("OUT", filled.as_os_str())]);
+    let set: Vec<(&str, &std::ffi::OsStr)> = set.collect();
+    let limited =
+        "ulimit -f 1\nhead -c 1024 /dev/zero > \"$OUT\"\nbash -c \"$READER\" >> \"$OUT\"\n";
+    let (ended, output) = ran(&renames, limited, &set);
+    let row = "the last print past a file-size limit";
+    assert_eq!(
+        (ended, held_by(&into)),
+        (Some(1), Vec::new()),
+        "{row}: {output}"
+    );
+    let verified = output.contains(concat!("measure-", trees!(), ": OK"));
+    assert!(verified && quiet(&output), "{row}: {output}");
+    assert_eq!(std::fs::read(&filled).unwrap(), [0; 1024], "{row}");
     std::fs::write(into.join(MEASURE), "the reader's own\n").unwrap();
     let set = [
         ("kind", kind.as_os_str()),

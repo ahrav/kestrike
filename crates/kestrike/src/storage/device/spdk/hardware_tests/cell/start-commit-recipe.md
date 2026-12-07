@@ -699,7 +699,7 @@ holds the receipt of that pair's publishing block:
 
 ```bash
 (
-trap '' PIPE
+trap '' PIPE XFSZ
 set -e -o pipefail
 set -- "$kind" "$trees" "$into" "$receipt" IFS kind trees into receipt measure binder pair name rows given held
 unset -n "${@:5}"
@@ -773,8 +773,8 @@ count file `$kind/measure-<T>-<H>.units` with one line, the digest the check ver
 `codegen-units=1`: it ends, with both copies removed and then a message, where the count file's bytes are not
 that line, so a message that cannot be written leaves no copy. A pair beside a count file that a failed
 rename left from another build ends there, and a pair that stands with no count file ends ahead of the copy. On a pass it prints that line, last, and where that
-print fails it removes both copies and ends; it ignores SIGPIPE from its first line, so a print to a pipe
-whose reader has gone is such a failure. It takes `trees`
+print fails it removes both copies and ends; it ignores SIGPIPE and SIGXFSZ from its first line, so a print
+to a pipe whose reader has gone, or to a file past a file-size limit, is such a failure. It takes `trees`
 as two object ids, each of 40 or 64 lowercase hexadecimal digits, joined by `-`, and ends with a message,
 ahead of any name it makes from the value, where `trees` has another form. A relative `into` names a
 directory under the block's working directory: the block puts `./` ahead of it, so `cd` searches no `CDPATH`.
