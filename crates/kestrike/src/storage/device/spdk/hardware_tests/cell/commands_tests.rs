@@ -15,11 +15,12 @@ use super::channel::{Call, Desk, Replied, Reply, SOCKET, Server};
 use super::commands::{
     CHECKED, Hand, LIFECYCLE, Seen, Settle, Unit, Untaken, admitted_start, admitted_workload,
     announced, answering, blank, ceased, ceasing, check_as, checked, custody_exit, custody_held,
-    end_published, end_published_by, entered, fill_as, filled, held_last, last_open, lifecycle,
-    mark_cleared, open_published, opened_by, outside_state, owned, owner_as, patterned, peer,
-    peer_rows, prelaunch, readied, refused_cleared, released_by, relinquished, remote, returned,
-    ruled, ruled_by, settle_of, settle_step, settled_by, start_as, state_held, still_last,
-    stop_run, stopped, taken, unit_env, untaken, unwound, within, within_state, yielded,
+    end_published, end_published_by, entered, fill_as, filled, held_beside, held_last, last_open,
+    lifecycle, mark_cleared, open_published, opened_by, outside_state, owned, owner_as, patterned,
+    peer, peer_rows, prelaunch, readied, refused_cleared, released_by, relinquished, remote,
+    returned, ruled, ruled_by, settle_of, settle_step, settled_by, start_as, state_held,
+    still_last, stop_run, stopped, taken, unit_env, untaken, unwound, within, within_state,
+    yielded,
 };
 use super::exercise::{
     Ended, Exercise, SNAPSHOTS, end_record, end_status, open_record, pending_end_record,
@@ -1347,6 +1348,40 @@ fn a_clean_end_whose_confirmation_finds_no_record_attempts_its_failed_line() {
             Some("vol0simulated"),
             "{what}: the release"
         );
+    }
+}
+
+#[test]
+fn a_clean_end_whose_pending_record_does_not_read_back_is_refused_ahead_of_its_clean_line() {
+    for (what, planted) in [
+        ("other text at the name", Some("1\n")),
+        ("no record at the name", None),
+    ] {
+        let scratch = Scratch::new();
+        let (dir, base) = (scratch.path(), super::exercise_tests::base(scratch.path()));
+        let name = record_name("end", 1);
+        let mut calls = 0;
+        let mut replacing = |dir: &Path, name: &str, bytes: &[u8]| {
+            calls += 1;
+            state::publish(dir, name, bytes)?;
+            std::fs::remove_file(dir.join(name))?;
+            match planted {
+                Some(text) => super::owner_tests::put(&dir.join(name), text.as_bytes()),
+                None => Ok(()),
+            }
+        };
+        let ended = end_published_by(&base, 1, Ended::Clean, &mut replacing);
+        assert_eq!((ended, calls), (1, 1), "{what}");
+        let held = state::read(dir, &name).unwrap();
+        assert_eq!(
+            held.as_deref(),
+            planted,
+            "{what}: the name behind the owner"
+        );
+        let pending = pending_end_record(&base, 1);
+        let refused = held_beside(dir, (&name, &pending)).map(drop);
+        let told = format!("the state directory: {name} is not the owner's record");
+        assert_eq!(refused, Err(told), "{what}: the refusal's words");
     }
 }
 
@@ -6501,6 +6536,40 @@ fn a_ready_record_whose_confirmation_fails_over_other_text_attempts_its_removal_
             }
         }
     }
+}
+
+#[test]
+fn a_ready_owner_whose_open_record_does_not_read_back_is_refused_with_its_pending_record() {
+    use super::binding::RecordStep;
+    let cell = Cell::new(Opened::Warm).unannounced();
+    let (base, dir) = (&cell.exercise.base, cell.dir());
+    let name = record_name("open", 1);
+    let (open, mut renames) = (dir.join(&name), 0);
+    let observe = Box::new(move |step: RecordStep| {
+        renames += usize::from(step == RecordStep::Rename);
+        if renames == 2 && step == RecordStep::Rename {
+            std::fs::remove_file(&open).unwrap();
+            super::owner_tests::put(&open, b"1\n").unwrap();
+        }
+    });
+    let announce = || announced(base, 1, &opened(Opened::Warm), &loaded_digest());
+    let (announced, reached) = super::owner_tests::scripted(Vec::new(), observe, announce);
+    assert!(!announced, "{reached:?}");
+    let renames = reached.iter().filter(|(at, _)| *at == RecordStep::Rename);
+    assert_eq!(
+        renames.count(),
+        2,
+        "the open record and the pending ready record: {reached:?}"
+    );
+    let pending = pending_ready_record(base, 1, &loaded_digest());
+    let ready = state::read(dir, "cell-ready.1").unwrap();
+    assert_eq!(ready, Some(pending), "the pending record stands");
+    let held = state::read(dir, &name).unwrap();
+    assert_eq!(held.as_deref(), Some("1\n"), "the other text stays");
+    let line = open_record(base, 1, &opened(Opened::Warm));
+    let refused = held_beside(dir, (&name, &line)).map(drop);
+    let told = format!("the state directory: {name} is not the owner's record");
+    assert_eq!(refused, Err(told), "the refusal's words");
 }
 
 fn opened_to(dir: &Path) -> usize {

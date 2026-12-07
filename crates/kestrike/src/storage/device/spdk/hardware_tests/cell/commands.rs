@@ -1294,8 +1294,8 @@ pub(crate) fn end_published_by(
     let line = end_record(base, ordinal, Ended::Clean);
     let held = match held_beside(dir, (&name, &pending)) {
         Ok(held) => held,
-        Err(error) => {
-            told(format_args!("the state directory: {:?}", error.kind()));
+        Err(why) => {
+            told(format_args!("{why}"));
             return 1;
         }
     };
@@ -1442,17 +1442,19 @@ pub(crate) fn within(held: &std::fs::File) -> std::path::PathBuf {
     Path::new("/proc/self/fd").join(held.as_raw_fd().to_string())
 }
 
-fn held_beside(dir: &Path, (name, line): (&str, &str)) -> std::io::Result<std::fs::File> {
+pub(crate) fn held_beside(dir: &Path, (name, line): (&str, &str)) -> Result<std::fs::File, String> {
     use std::os::unix::fs::OpenOptionsExt;
+    let unheld = |error: std::io::Error| format!("the state directory: {:?}", error.kind());
     let held = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-        .open(dir)?;
-    match state::read(&within(&held), name)? {
+        .open(dir)
+        .map_err(unheld)?;
+    match state::read(&within(&held), name).map_err(unheld)? {
         Some(text) if text == line => Ok(held),
-        _ => Err(std::io::Error::other(format!(
-            "{name} is not the owner's record"
-        ))),
+        _ => Err(format!(
+            "the state directory: {name} is not the owner's record"
+        )),
     }
 }
 
@@ -1875,8 +1877,8 @@ pub(crate) fn announced(
     );
     let held = match held_beside(dir, (&open.0, &open.1)) {
         Ok(held) => held,
-        Err(error) => {
-            told(format_args!("the state directory: {:?}", error.kind()));
+        Err(why) => {
+            told(format_args!("{why}"));
             return false;
         }
     };
