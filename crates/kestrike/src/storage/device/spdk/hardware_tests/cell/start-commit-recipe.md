@@ -119,9 +119,11 @@ It excepts the names it sets itself as command prefixes, whose
 prefix overrides an inherited value: in each block the lane's two, `CARGO_PROFILE_DEV_OPT_LEVEL` and
 `CARGO_PROFILE_DEV_DEBUG`, on its lane builds, and in the first block `CARGO_PROFILE_RELEASE_CODEGEN_UNITS` on
 its release builds. A later block refuses that third name, which would override its manifest's line. The
-refusal reads the environment and the tree's own configuration, which is the commit's file under the reads of
-the checkout, and a Cargo configuration file outside the tree, in a parent directory or in Cargo's home, is
-the operator's to keep empty.
+refusal reads the environment. The tree's own configuration is the commit's `.cargo/config.toml` under the
+reads of the checkout: a later block holds that file to the commit's blob at both reads and refuses an entry
+`.cargo/config` at the checkout's root, which Cargo reads ahead of that file and an ignore rule hides from the
+status. A Cargo configuration file outside the tree, in a parent directory or in Cargo's home, is the
+operator's to keep empty.
 
 ## Commands
 
@@ -506,6 +508,15 @@ locked() {
   blob="$(git rev-parse --verify "$head:Cargo.lock")" || return 1
   test "$(git hash-object --no-filters Cargo.lock)" = "$blob"
 }
+configured() {
+  local blob
+  test ! -e .cargo/config && test ! -L .cargo/config || {
+    printf 'clean: %s reads\n.cargo/config\n' "$root" >&2; return 1; }
+  test -f .cargo/config.toml && test ! -L .cargo/config.toml \
+    && blob="$(git rev-parse --verify "$head:.cargo/config.toml")" \
+    && test "$(git hash-object --no-filters .cargo/config.toml)" = "$blob" || {
+    printf 'clean: %s reads\n.cargo/config.toml, not the blob of %s\n' "$root" "$head" >&2; return 1; }
+}
 root="$(pwd -P)"
 export CARGO_TARGET_DIR="$root/target" CARGO_BUILD_BUILD_DIR="$root/target" \
   CARGO_RESOLVER_LOCKFILE_PATH="$root/Cargo.lock"
@@ -513,6 +524,7 @@ test ! -L "$root/target" || { echo "target is a link in $root" >&2; false; }
 kind="$(cd .. && pwd)/kestrike-kind"
 clean "$root"
 locked
+configured
 test ! -L "$kind"
 test -d "$kind"
 plain "$kind/.publish.lock"
@@ -565,6 +577,7 @@ chmod 0755 "$paired"
 second="$(sha256sum < "$paired")"
 clean "$root"
 locked
+configured
 regular "$kind/start-form.lock" "$kind/closure.txt"
 sums="$(sha256sum "$kind/start-form.lock" Cargo.lock "$kind/closure.txt")"
 if regular "$copy" "$kept" "$pair"; then
@@ -677,8 +690,12 @@ says nothing of a run's staged files, which a later run or a caller may remove.
   A later build ends at either read where its checkout, read by its path, reads another `HEAD` than the commit
   it captured, where the status lists a modified, staged or untracked file, ignored files apart, where the
   index marks an entry assume-unchanged or skip-worktree, or where a command of the read fails; a read that
-  finds a listed file or a marked entry prints what it read. The first block ends at its first read on the
-  same conditions for the checkout it started in. At its second read it ends where that checkout, read by its
+  finds a listed file or a marked entry prints what it read. Beside each read of a later build the function
+  `configured` ends the block, through the read's message, where an entry `.cargo/config` stands at the
+  checkout's root, a file, a directory or a link, and where `.cargo/config.toml` is no regular file, is a link
+  or holds other bytes, taken without filters, than the commit's blob. The first block ends at its first read
+  on the conditions of a later build's read of the status, the index and `HEAD` for the checkout it started in.
+  At its second read it ends where that checkout, read by its
   path, fails the same read, or where the start tree reads another `HEAD` than the start commit or fails the
   checks of the overlay, which a later entry gives, run again with ignored files apart. A second read
   that ends a block removes the staged files, so it puts no file under a copy's final name, and an earlier
@@ -689,9 +706,9 @@ says nothing of a run's staged files, which a later run or a caller may remove.
   first Cargo command and behind the block's last build. The name `measure-<T>-<H>` and the printed digests
   say that much, and they do not say that every build read those bytes. An edit, or a switch to another
   commit, made and taken back between the two reads is not seen and may be in the measure executable or the
-  binder. A later build's reads list no ignored file, and the first block lists ignored files at the start
-  tree's first read alone, so what an earlier build left in a later tree's target directory enters by
-  Cargo's own freshness check alone. A block therefore rests on its caller, who runs it in a clone or
+  binder. A later build's reads list no ignored file but `.cargo/config` at the checkout's root, and the
+  first block lists ignored files at the start tree's first read alone, so what an earlier build left in a
+  later tree's target directory enters by Cargo's own freshness check alone. A block therefore rests on its caller, who runs it in a clone or
   worktree made for that run that no other process writes. A later build made in a fresh private checkout of
   the captured commit closes this limit; the blocks make none.
 - The functions `warmed`, `install_run` and `install_tick` reach the start checkout as the file

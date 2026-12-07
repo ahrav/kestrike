@@ -1196,7 +1196,7 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
             "fi",
         ]);
     } else {
-        keys.extend([linked.as_str(), named_kind, read, "locked"]);
+        keys.extend([linked.as_str(), named_kind, read, "locked", "configured"]);
         keys.extend([r#"test ! -L "$kind""#, r#"test -d "$kind""#]);
         keys.extend(held_kind);
         keys.extend([
@@ -1252,7 +1252,7 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
             r#"cmp Cargo.lock "$kind/start-form.lock""#,
         ]);
     } else {
-        keys.extend(["locked", both]);
+        keys.extend(["locked", "configured", both]);
     }
     keys.extend([
         r#"sums="$(sha256sum "$kind/start-form.lock" Cargo.lock "$kind/closure.txt")""#,
@@ -1614,7 +1614,27 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
             key,
         ),
         (later, false, "depends unit-test-attribute ''\n", "", key),
-        (later, false, "\nlocked\ntest ! -L", "\ntest ! -L", key),
+        (
+            later,
+            false,
+            "\nlocked\nconfigured\ntest ! -L",
+            "\nconfigured\ntest ! -L",
+            key,
+        ),
+        (
+            later,
+            false,
+            "\nlocked\nconfigured\ntest ! -L",
+            "\nlocked\ntest ! -L",
+            key,
+        ),
+        (
+            later,
+            false,
+            "\nlocked\nconfigured\nregular",
+            "\nlocked\nregular",
+            key,
+        ),
         (later, false, "regular \"$kind/closure.txt\"\n", "", key),
         (
             later,
@@ -1712,12 +1732,13 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
     let second = "overlaid\ncmp Cargo.lock \"$kind/start-form.lock\"\n";
     assert_eq!(tail(first).matches(LISTING).count(), 1);
     assert_eq!(tail(first).matches(second).count(), 1);
-    assert_eq!(tail(later).matches("\nlocked\n").count(), 1);
+    let own = "\nlocked\nconfigured\n";
+    assert_eq!(tail(later).matches(own).count(), 1);
     assert_eq!(tail(first).matches(UNITS).count(), 4);
     let folded = (tail(first).replacen(LISTING, "", 1).replacen(second, "", 1))
         .replace("$start-$head", "$head-$head")
         .replace(UNITS, "");
-    assert_eq!(folded, tail(later).replacen("\nlocked\n", "\n", 1));
+    assert_eq!(folded, tail(later).replacen(own, "\n", 1));
     let checks = |block: &str, name: &str, keys: &[&str]| {
         let body = function(block, name).lines();
         let found: Vec<&str> = body.filter(|line| keys.contains(line)).collect();
@@ -1842,6 +1863,23 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         ],
     );
     assert_eq!(function(later, "locked").lines().count(), 6);
+    checks(
+        later,
+        "configured",
+        &[
+            "configured() {",
+            "  local blob",
+            "  test ! -e .cargo/config && test ! -L .cargo/config || {",
+            r#"    printf 'clean: %s reads\n.cargo/config\n' "$root" >&2; return 1; }"#,
+            "  test -f .cargo/config.toml && test ! -L .cargo/config.toml \\",
+            "    && blob=\"$(git rev-parse --verify \"$head:.cargo/config.toml\")\" \\",
+            "    && test \"$(git hash-object --no-filters .cargo/config.toml)\" = \"$blob\" || {",
+            r#"    printf 'clean: %s reads\n.cargo/config.toml, not the blob of %s\n' "$root" "$head" >&2; return 1; }"#,
+            "}",
+        ],
+    );
+    assert_eq!(function(later, "configured").lines().count(), 9);
+    assert_eq!(first.matches("configured").count(), 0);
     checks(
         first,
         "reads",
@@ -3075,7 +3113,8 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     let made = concat!(
         "set -e\ngit init -q repo\ncd repo\n",
         "c() { git -c user.name=n -c user.email=e@e -c commit.gpgsign=false commit -q \"$@\"; }\n",
-        "echo real > file\necho kept > Cargo.lock\ngit add file Cargo.lock\nc -m real\n",
+        "echo real > file\necho kept > Cargo.lock\nmkdir .cargo\necho '[build]' > .cargo/config.toml\n",
+        "git add file Cargo.lock .cargo/config.toml\nc -m real\n",
         "real=\"$(git rev-parse HEAD)\"\necho forged > file\nc -a -m forged\n",
         "git replace \"$real\" \"$(git rev-parse HEAD)\"\ngit checkout -q --detach \"$real\"\n",
         "mkdir sub\ncp -r ../repo '../re{po}'\ngit cat-file blob HEAD:file\n",
@@ -3187,9 +3226,9 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     for file in ["start-form.lock", "closure.txt"] {
         std::fs::write(second.join("kind").join(file), "kept\n").unwrap();
     }
-    let at_first = read_once(later, "\nclean \"$root\"\nlocked\n");
+    let at_first = read_once(later, "\nclean \"$root\"\nlocked\nconfigured\n");
     let from = later
-        .rfind("\nclean \"$root\"\nlocked\n")
+        .rfind("\nclean \"$root\"\nlocked\nconfigured\n")
         .expect("the second read")
         + 1;
     let at_second = [
@@ -3197,6 +3236,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         &helpers,
         function(later, "clean"),
         function(later, "locked"),
+        function(later, "configured"),
         locking,
         staging,
         export,
@@ -3205,7 +3245,12 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         "\n",
     ]
     .concat();
-    assert!(later.find("\nclean \"$root\"\nlocked\n").map(|at| at + 1) < Some(from));
+    assert!(
+        later
+            .find("\nclean \"$root\"\nlocked\nconfigured\n")
+            .map(|at| at + 1)
+            < Some(from)
+    );
     let republished = |build: &str| ran(&second, &at_second, &[("BUILD", os(build))]);
     let (code, output) = republished("old");
     let old = pair("old");
@@ -3278,6 +3323,70 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
             "{row}"
         );
         assert_eq!(std::fs::read(&written).unwrap(), b"kept\n", "{row}");
+    }
+    let hidden = concat!(
+        "mkdir -p .git/info\nprintf '.cargo/config\\n' >> .git/info/exclude\n",
+        "printf '[build]\\nincremental = true\\n' > .cargo/config\n",
+    );
+    let dangling = "rm -f .cargo/config\nln -s ../nowhere .cargo/config\n";
+    let converted = concat!(
+        "rm -f .cargo/config .cargo/config.toml\n",
+        "printf '.cargo/config.toml text eol=crlf\\n' > .git/info/attributes\n",
+        "git checkout -q -- .cargo/config.toml\n",
+    );
+    let committed = concat!(
+        "rm -f .git/info/attributes .cargo/config.toml\n",
+        "git checkout -q -- .cargo/config.toml\n",
+    );
+    let unlisted = "test -z \"$(git status --porcelain --untracked-files=all)\"\n";
+    for (row, build, setup, named) in [
+        (
+            "an ignored file .cargo/config",
+            "hidden",
+            hidden,
+            Some(" reads\n.cargo/config\n"),
+        ),
+        (
+            "a dangling link at .cargo/config",
+            "dangling",
+            dangling,
+            Some(" reads\n.cargo/config\n"),
+        ),
+        (
+            "other line ends in .cargo/config.toml that Git reads clean",
+            "converted",
+            converted,
+            Some(" reads\n.cargo/config.toml, not the blob of "),
+        ),
+        (
+            "the commit's .cargo/config.toml alone",
+            "committed",
+            committed,
+            None,
+        ),
+    ] {
+        let listed = ran(&tree, &[setup, unlisted].concat(), &[]);
+        assert_eq!(listed.0, Some(0), "{row}: the status lists an entry");
+        let passes = named.is_none();
+        let told = |output: &str| {
+            named.is_some_and(|named| output.contains("clean: ") && output.contains(named))
+        };
+        let (code, output) = ran(&tree, &at_first, &[]);
+        let found = (code == Some(0), output.contains(marker), told(&output));
+        assert_eq!(found, (passes, passes, !passes), "{row}: {output}");
+        let before = copies(&second.join("kind"));
+        let (code, output) = republished(build);
+        let wanted = match passes {
+            true => (Some(0), pair(build)),
+            false => (Some(1), before),
+        };
+        assert_eq!(
+            (code, copies(&second.join("kind"))),
+            wanted,
+            "{row}: {output}"
+        );
+        assert_eq!(told(&output), !passes, "{row}: {output}");
+        assert!(verifies(&second.join("kind")), "{row}");
     }
     let linked = dir.join("linked");
     std::fs::create_dir_all(linked.join("kind")).unwrap();
