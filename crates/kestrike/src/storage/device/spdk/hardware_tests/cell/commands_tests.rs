@@ -2791,26 +2791,26 @@ fn each_command_exits_2_ahead_of_any_unit_act_or_write_for_each_refused_caller_o
     );
     std::fs::set_permissions(&state, Permissions::from_mode(0o700)).unwrap();
     let run = std::path::PathBuf::from(format!("/run/user/{}", euid()));
-    let alias = run.join(format!("cell-guard-{}", std::process::id()));
-    match std::os::unix::fs::symlink(root, &alias) {
-        Ok(()) => {
-            let unlinked = Unlinked(alias.clone());
-            refused(
-                &alias.join("state"),
-                (0, &host),
-                "outside /run",
-                "a state path spelled under /run through a link to a private directory outside it",
-            );
-            drop(unlinked);
-        }
-        Err(error) => eprintln!(
-            "skipped: a state path spelled under /run through a link, for {} takes no link: {:?}",
-            run.display(),
-            error.kind()
-        ),
-    }
     match super::binding::private_state_dir(&run, euid()) {
         Ok(()) => {
+            let alias = state_guard_alias(&run, &scratch);
+            match std::os::unix::fs::symlink(root, &alias) {
+                Ok(()) => {
+                    let unlinked = Unlinked(alias.clone());
+                    refused(
+                        &alias.join("state"),
+                        (0, &host),
+                        "outside /run",
+                        "a state path spelled under /run through a link to a private directory outside it",
+                    );
+                    drop(unlinked);
+                }
+                Err(error) => eprintln!(
+                    "skipped: a state path spelled under /run through a link, for {} takes no link: {:?}",
+                    run.display(),
+                    error.kind()
+                ),
+            }
             refused(&run, (0, &host), "outside /run", "a place under /run");
             refused(
                 &run.join("fresh"),
@@ -2841,6 +2841,21 @@ fn each_command_exits_2_ahead_of_any_unit_act_or_write_for_each_refused_caller_o
     assert_eq!(exits, reached, "each command passes its guard and acts");
     assert_eq!(runs[0].2.units, 2, "start lists the units");
     assert_eq!(tree(root), before, "the guard writes nothing");
+}
+
+fn state_guard_alias(run: &Path, scratch: &Scratch) -> std::path::PathBuf {
+    run.join(scratch.path().file_name().unwrap())
+}
+
+#[test]
+fn state_guard_aliases_have_distinct_names_in_one_process() {
+    let run = Scratch::new();
+    let (first, second) = (Scratch::new(), Scratch::new());
+    let first = state_guard_alias(run.path(), &first);
+    let second = state_guard_alias(run.path(), &second);
+    assert_eq!(first.parent(), Some(run.path()));
+    assert_eq!(second.parent(), Some(run.path()));
+    assert_ne!(first, second, "each scratch fixture has its own link name");
 }
 
 struct Unlinked(std::path::PathBuf);
