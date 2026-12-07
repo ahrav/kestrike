@@ -88,11 +88,13 @@ fn ran(program: &str, args: &[&OsStr]) -> String {
 }
 
 fn compiled(source: &Path, object: &Path) {
-    let words = [OsStr::new("-c"), source.as_os_str()];
-    ran(
-        "cc",
-        &[&words[..], &[OsStr::new("-o"), object.as_os_str()]].concat(),
-    );
+    let words = [
+        OsStr::new("-c"),
+        source.as_os_str(),
+        OsStr::new("-o"),
+        object.as_os_str(),
+    ];
+    ran("cc", &words);
 }
 
 fn machine() -> String {
@@ -396,9 +398,7 @@ const CONFIGURE: &str = concat!(
 
 /// `install.sh build` exits nonzero on a failed clone and 0 on a successful one, and both runs
 /// leave `TMPDIR` empty. The recorded build's `build-inputs.txt` names its prefix and
-/// `--target-arch=stub`, and the record holds the pinned commits and the digest of that file. The
-/// control run is the failed clone with `BASH_ENV` naming a file that defines `trap` as a function
-/// that does nothing, and its tree stays in `TMPDIR`.
+/// `--target-arch=stub`, and the record holds the pinned commits and the digest of that file.
 #[test]
 fn the_controlled_build_records_its_install_and_leaves_no_tree() {
     let lane = Lane::new();
@@ -475,6 +475,18 @@ fn the_controlled_build_records_its_install_and_leaves_no_tree() {
         none,
         "TMPDIR holds the failed build's tree"
     );
+    let step = build(false, true);
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    let left = entries(&scratch);
+    assert!(
+        !left.is_empty(),
+        "the untrapped recorded build leaves its trees"
+    );
+    for name in &left {
+        removed(&scratch.join(name));
+    }
+    removed(&install);
+    written(&record, record_head(&machine, HEADER_DIGEST));
     let step = build(false, false);
     assert_eq!(step.code, Some(0), "{}", step.stderr);
     assert_eq!(
@@ -505,8 +517,9 @@ fn the_controlled_build_writes_the_lineage_and_only_from_its_own_record() {
     let lane = Lane::new();
     stand_in_install(&lane, &ARCHIVES);
     let krate = scratch_crate(&lane);
-    let record = stub_record(&krate, &machine());
-    let head = record_head(&machine(), HEADER_DIGEST);
+    let machine = machine();
+    let record = stub_record(&krate, &machine);
+    let head = record_head(&machine, HEADER_DIGEST);
     let old = "Source: SPDK old DPDK old\n";
     let gone = format!("Archive: {}  libgone.a\n", "9".repeat(64));
     written(&record, format!("{head}{old}{gone}"));
