@@ -2599,7 +2599,7 @@ def place(plant, tree):
     target, manifest, root, table, held = plant.get("target"), tree / library / "Cargo.toml", None, None, None
     try:
         text = manifest.read_text(encoding="utf-8", errors="replace") if isinstance(target, str) and manifest.is_file() else ""
-        tables = ([line.strip() for line in block.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+        tables = ([line.strip() for line in block.split("\n") if line.strip() and not line.lstrip().startswith("#")]
                   for block in re.split(r"^[ \t]*\[", text, flags=re.M) if block.startswith("[test]]"))
         table = next((lines for lines in tables if f"name = {json.dumps(target)}" in lines), None)
         paths = [line.partition("=")[2].strip() for line in table or () if re.match(r"""["']?path["']?\s*=""", line)]

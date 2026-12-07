@@ -772,3 +772,28 @@ fn a_table_with_a_quoted_key_that_is_no_path_takes_no_default_root() {
         "a change of the library's root beside a default root"
     );
 }
+
+#[test]
+fn a_comment_s_text_behind_a_unicode_line_separator_stays_a_comment() {
+    let noted = MANIFEST
+        .replace("[package]\n", "[package]\nautotests = false\n")
+        .replace(
+            "path = \"src/failover_unit.rs\"",
+            "# a note\u{2028}path = \"tests/shadow.rs\"",
+        );
+    assert!(noted.contains("autotests = false\n") && noted.contains("\u{2028}path = "));
+    let files = [
+        (
+            "crates/kestrike/tests/failover_unit.rs",
+            "#[path = \"../src/a/mod.rs\"]\nmod a;\n",
+        ),
+        (
+            "crates/kestrike/tests/shadow.rs",
+            "mod a {\n    mod unit_tests {}\n}\n",
+        ),
+    ];
+    let checkout = Checkout::holding(&noted, "failover_unit", &files);
+    let test = "#[test]\nfn more() {}\n";
+    let proof = checkout.due(|checkout| checkout.append(TARGET_PROOF, test));
+    assert_eq!(proof, due_plant("p-target", TARGET_PROOF));
+}
