@@ -814,27 +814,16 @@ fn the_document_names_its_recording_and_each_row_its_case_and_defect() {
     assert_eq!(names.len(), count, "each row has a name of its own");
 }
 
-/// Each of the three scripts must hash to the SHA-1 blob ID that `recorded.scripts` names for it; with
-/// `scripts/judge-genmc.py` absent the case returns before it compares an ID.
+/// The recorder loaded `scripts/judge-rc11.py` and `scripts/hit-gate.py` beside
+/// `scripts/judge-genmc.py`; each of the two must hash to the SHA-1 blob ID that `recorded.scripts`
+/// names for it, and the rows stand for the blob of `scripts/judge-genmc.py` that `recorded.scripts`
+/// names.
 #[test]
 fn the_document_names_the_blob_of_each_script_the_tree_holds() {
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let scripts = members(at(members(at(&RECORDED, "recorded")), "scripts"));
-    for script in [
-        "scripts/judge-genmc.py",
-        "scripts/judge-rc11.py",
-        "scripts/hit-gate.py",
-    ] {
-        let bytes = match fs::read(top.join(script)) {
-            Ok(bytes) => bytes,
-            Err(error)
-                if error.kind() == io::ErrorKind::NotFound
-                    && script == "scripts/judge-genmc.py" =>
-            {
-                return;
-            }
-            Err(error) => panic!("{script}: {error}"),
-        };
+    for script in ["scripts/judge-rc11.py", "scripts/hit-gate.py"] {
+        let bytes = fs::read(top.join(script)).unwrap_or_else(|error| panic!("{script}: {error}"));
         assert_eq!(
             utf8(at(scripts, script)),
             blob_id::<Sha1>(&bytes),

@@ -1,12 +1,8 @@
 #!/usr/bin/env python3
 """Check the patched GenMC checker's identity and credit its runs only from complete, matching results.
 
-Usage:
-  judge-genmc.py options
-  judge-genmc.py identity --toolchain PREFIX --evidence DIR
-  judge-genmc.py cases --profile pr|scheduled
-  judge-genmc.py config --evidence DIR
-  judge-genmc.py judge --profile pr|scheduled --toolchain PREFIX --evidence DIR [--revision SHA]
+The tool `judge-genmc` serves the commands; `scripts/verify-receipts.py` and
+`scripts/judge-kani.py` load this file.
 
 The declaration is the committed `verification/genmc/expected.json`: the
 upstream GenMC commit, the LLVM version, the rustc release, commit and LLVM
@@ -103,7 +99,6 @@ records `pins.txt` as UTF-8, with a replacement character for each
 undecodable byte.
 """
 
-import argparse
 import hashlib
 import importlib.util
 import itertools
@@ -111,9 +106,8 @@ import json
 import os
 import re
 import subprocess
-import sys
 from collections import namedtuple
-from functools import cache, partial
+from functools import cache
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -235,18 +229,6 @@ def check_installed(expected, record):
     std = record.get("genmc_std") or {}
     if not Path(std.get("path", "")).is_dir() or tree(std["path"]) != std.get("tree"):
         raise Refusal(TOOL_FAILURE, "the shipped genmc-std changed since the recipe built it")
-
-
-def identity(args):
-    expected = read_json(EXPECTED)
-    record = read_json(Path(args.toolchain) / "identity.json")
-    check_identity(expected, record, toolchain=args.toolchain)
-    evidence = Path(args.evidence)
-    evidence.mkdir(parents=True, exist_ok=True)
-    rc11.write_output(evidence / "identity.json", json.dumps(record, indent=2, sort_keys=True) + "\n")
-    rc11.write_output(evidence / "pins.txt", "\n".join(pin_lines(record)) + "\n")
-    print(json.dumps({"identity": str(evidence / "identity.json")}))
-    return CREDITED
 
 
 def pin_lines(record):
@@ -898,53 +880,3 @@ def derive(evidence, revision, profile, *, host=True, toolchain=None):
               "profile": profile, "cases": results}
     return report, receipt(evidence, revision, profile, completion, code, reason, results)
 
-
-def run_judge(args):
-    evidence = Path(args.evidence)
-    report, derived = derive(evidence, args.revision or rc11.git_revision(), args.profile, toolchain=args.toolchain)
-    rc11.write_output(evidence / "report.json", json.dumps(report, indent=2, sort_keys=True) + "\n")
-    derived["inputs"]["report.json"] = sha256(evidence / "report.json")
-    rc11.write_output(evidence / "receipt.json", json.dumps(derived, indent=2, sort_keys=True) + "\n")
-    print(json.dumps(report, sort_keys=True))
-    if report["reason"]:
-        print(f"judge-genmc: {report['reason']}", file=sys.stderr)
-    return report["code"]
-
-
-def main(argv=None):
-    parser = argparse.ArgumentParser(
-        description="Check the GenMC toolchain identity and judge its case runs.",
-        formatter_class=partial(argparse.HelpFormatter, width=78),
-    )
-    parser.add_argument("command", choices=["options", "cases", "identity", "config", "judge"])
-    parser.add_argument("--profile")
-    parser.add_argument("--toolchain")
-    parser.add_argument("--evidence")
-    parser.add_argument("--revision")
-    args = parser.parse_args(argv)
-    try:
-        if args.command == "options":
-            print("\n".join(read_json(EXPECTED)["options"]))
-            return CREDITED
-        if args.command == "cases":
-            print("\n".join(profile_cases(read_json(EXPECTED), args.profile)))
-            return CREDITED
-        if args.command == "judge" and (not args.profile or not args.toolchain):
-            parser.error("judge needs --profile and --toolchain")
-        if not args.evidence:
-            parser.error(f"{args.command} needs --evidence")
-        if args.command == "identity":
-            if not args.toolchain:
-                parser.error("identity needs --toolchain")
-            return identity(args)
-        if args.command == "config":
-            check_config(Path(args.evidence))
-            return CREDITED
-        return run_judge(args)
-    except (Refusal, OSError, KeyError) as error:
-        print(f"judge-genmc: {error}", file=sys.stderr)
-        return TOOL_FAILURE
-
-
-if __name__ == "__main__":
-    sys.exit(main())
