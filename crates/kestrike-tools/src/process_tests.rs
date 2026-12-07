@@ -4528,10 +4528,6 @@ fn the_error_of_a_failed_identity_names_the_leader_and_the_kernel_the_stop_needs
             super::Cleaned::Gone,
             "and its id names no child of this process, so the stop sent no signal",
         ),
-        (
-            super::Cleaned::Unasked,
-            "and the state of its id could not be read, so the stop sent no signal",
-        ),
     ] {
         let error = super::unheld(7, cleaned, &cause);
         let words = format!(

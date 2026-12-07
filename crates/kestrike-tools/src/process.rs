@@ -1919,15 +1919,22 @@ fn stop_by_id(
     unheld(child.id(), Cleaned::Requested, error)
 }
 
+/// [`unheld`] uses `Cleaned` to report whether [`stop_by_id`] requested SIGKILL.
+enum Cleaned {
+    /// The answer by the id was [`Held::Gone`], so [`stop_by_id`] sent zero signals.
+    Gone,
+    /// [`stop_by_id`] requested SIGKILL for the group and discarded the result.
+    Requested,
+}
+
 /// `unheld` is the error of a stop whose identity `pidfd_open` refused for want of a descriptor or
 /// of memory. It preserves `error.kind()`. The message names the leader `pid` and `error`, and says
 /// what `cleaned` records of the cleanup by the id: that the stop requested SIGKILL for the group,
-/// that the id named no child of this process, or that the state of the id could not be read.
+/// or that the id named no child of this process.
 fn unheld(pid: u32, cleaned: Cleaned, error: &io::Error) -> io::Error {
     let did = match cleaned {
         Cleaned::Requested => "so the stop requested SIGKILL for its group by its id",
         Cleaned::Gone => "and its id names no child of this process, so the stop sent no signal",
-        Cleaned::Unasked => "and the state of its id could not be read, so the stop sent no signal",
     };
     let text = format!(
         "the leader {pid} could not be held by a process descriptor, {did}: pidfd_open: {error}"
@@ -1984,24 +1991,13 @@ fn stop_with(
     Err(error)
 }
 
-enum Cleaned {
-    /// The first question failed, so the cleanup sent zero signals.
-    Unasked,
-    /// The first question answered [`Held::Gone`], so the cleanup sent zero signals.
-    Gone,
-    /// [`cleanup`] requested SIGKILL for the group and discarded the result.
-    Requested,
-}
-
 /// After `Fault::Cleanup` in [`stop_with`], `cleanup` attempts to
 /// kill and reap the leader. It first calls `ask(Asked::Now)` and returns immediately where the
 /// question fails or the answer is [`Held::Gone`]. For a leader that reads running or
 /// ended, `cleanup` requests SIGKILL for `group`, then checks the leader through [`collected`],
 /// which attempts to reap an ended leader, and calls `kill` for one that still runs. Behind a
 /// `kill` that succeeds, `cleanup` calls [`reap`] and discards its result; after `ESRCH` it
-/// finishes; after another error it calls [`collected`] once more. `cleanup` returns
-/// [`Cleaned::Requested`] after requesting the group signal, regardless of the signal or reap
-/// outcomes.
+/// finishes; after another error it calls [`collected`] once more.
 fn cleanup(
     child: &mut Child,
     stop: &GroupStop<'_>,
@@ -2009,11 +2005,10 @@ fn cleanup(
     send: &mut dyn FnMut(libc::pid_t, i32) -> io::Result<bool>,
     ask: Ask<'_>,
     kill: &mut dyn FnMut() -> io::Result<()>,
-) -> Cleaned {
+) {
     match ask(Asked::Now) {
         Ok(Held::Running | Held::Ended(_)) => {}
-        Ok(Held::Gone) => return Cleaned::Gone,
-        Err(_) => return Cleaned::Unasked,
+        Ok(Held::Gone) | Err(_) => return,
     }
     let _ = send(group, libc::SIGKILL);
     if matches!(collected(child, Asked::Now, ask), Ok(GroupStopped::Running)) {
@@ -2023,7 +2018,6 @@ fn cleanup(
             Err(_) => drop(collected(child, Asked::Now, ask)),
         }
     }
-    Cleaned::Requested
 }
 
 /// `collected` asks the identity once and calls `child.try_wait()` only behind an answer of ended, so
