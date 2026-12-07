@@ -56,13 +56,26 @@
 //! end with the failed checks. 2 is every other refusal before the checks, named by a `pre-push: ` line:
 //! a scratch directory that another user can reach by ownership, a write bit or a link, a malformed ref
 //! line, a ref line whose sent commits no bound limits or that takes the push past that count, a
-//! Git read that exits nonzero where the read is not a presence test, Git output
+//! Git read that exits nonzero (subject to the presence-test, `git cat-file blob` and `git merge-base`
+//! rules below, and to the rule above for `git remote get-url origin`), Git output
 //! that is not UTF-8, a tree entry or a raw diff record of a form Git's manual does not give,
 //! and a `git worktree add` that exits nonzero, which exits 1
 //! where Git cannot start for the removal; 2 is also signal handlers that cannot be installed and a
 //! checkout's top that cannot be made absolute, each named by a `pre-push-checks: ` line.
-//! A presence read, and a read of the inventory or the registry, whose Git
-//! command exits nonzero reads as an absent file, and a removal that Git refuses is a warning. The tool
+//! The presence test of a line's remote commit, `git cat-file -e`, reads a nonzero exit as a commit
+//! this clone lacks. The tool then compares the
+//! line against the tip's merge base with `origin/main`. The tool reads the Verus inventory and the
+//! links registry with `git cat-file blob` and changed Rust files with a batch read. If
+//! `git cat-file blob` exits nonzero or the batch returns no bytes for a file,
+//! the tool lists the file's entry in that commit's tree with `git ls-tree`: a path with no entry and a
+//! submodule's entry read as an absent file, and so does a tree at the path of a Rust file. With a
+//! tree at the inventory's or the registry's path the tool selects that file's check on a nonempty
+//! diff. Both reads print by an entry's object id, so a submodule's entry whose id names a blob of
+//! this clone reads as that blob. A listed blob that `git cat-file blob` fails to
+//! print is the refusal with that
+//! command, and a listing that exits nonzero is the refusal with its own command, as it is where the
+//! tool asks whether a tip holds a row's file. The tool warns if `git worktree remove` exits nonzero.
+//! The tool
 //! asks for the merge base of `refs/remotes/origin/main` and a tip where `git for-each-ref` lists a ref
 //! under that name, which matches by prefix, and names the remote-tracking ref in full, so a local
 //! branch or tag named `origin/main` decides nothing. Where the listing holds a line equal to the full
