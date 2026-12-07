@@ -62,13 +62,6 @@
 //! so a gone mark's `begin` reads it from the replay's store and both
 //! calls get that record.
 
-// The tests of this module build in the library's test target, where
-// `failover`'s own `unit_test!` would give them to `failover_unit`, as the
-// tests of the other replay modules do.
-macro_rules! unit_test {
-    ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
-}
-
 use std::collections::BTreeSet;
 
 use serde_json::Value;
