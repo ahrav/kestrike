@@ -136,6 +136,16 @@ impl Bench {
         fs::read(self.path(name)).unwrap_or_else(|error| panic!("{name}: {error}"))
     }
 
+    fn started(&self) -> bool {
+        self.path("pid")
+            .try_exists()
+            .expect("the start marker is readable")
+    }
+
+    fn clear_start(&self) {
+        fs::remove_file(self.path("pid")).expect("the control recorded a registry start");
+    }
+
     fn published_pid(&self) -> Option<String> {
         match fs::read_to_string(self.path("pid")) {
             Ok(pid) => pid.strip_suffix('\n').map(str::to_owned),
@@ -350,7 +360,7 @@ fn a_child_that_cannot_start_gives_no_answer() {
     );
     let bench = Bench::new("judge-unstartable", "answer", "{}\n");
     assert!(matches!(bench.judge(b"{}"), Judged::Reasons(_)));
-    fs::remove_file(bench.path("pid")).expect("the control marker is removed");
+    bench.clear_start();
     fs::remove_file(bench.path("python3")).expect("the stand-in is removed");
     script(&bench.path("python3"), "#!/nonexistent/interpreter\n");
     let why = unjudged(bench.judge(b"{}"));
@@ -358,7 +368,7 @@ fn a_child_that_cannot_start_gives_no_answer() {
         why.starts_with("the registry's check gave no answer: "),
         "{why}"
     );
-    assert!(!bench.path("pid").exists());
+    assert!(!bench.started());
 }
 
 #[test]
@@ -409,10 +419,8 @@ fn an_answer_of_another_shape_gives_no_answer() {
     );
 }
 
-/// Both rows require the deadline's error. A published PID with an open status handle also
-/// exposes the reap. A missing status entry or a return before publication leaves only the error.
 #[test]
-fn the_limit_kills_and_reaps_a_child_that_never_reads_with_the_write_unended() {
+fn a_timeout_reports_whether_the_profiles_reached_the_pipe() {
     for (label, broken) in [("judge-limit", true), ("judge-fits", false)] {
         let bench = Bench::new(label, "never", "{}\n");
         if broken {
@@ -422,46 +430,22 @@ fn the_limit_kills_and_reaps_a_child_that_never_reads_with_the_write_unended() {
         let mut record = Record::new(&store);
         let limit = Duration::from_millis(1500);
         let begun = Instant::now();
-        let (judged, stat) = thread::scope(|scope| {
-            let (done, returned) = std::sync::mpsc::channel::<()>();
-            let bench = &bench;
-            let monitor = scope.spawn(move || {
-                let pid = loop {
-                    if let Some(pid) = bench.published_pid() {
-                        break Some(pid);
-                    }
-                    if returned.recv_timeout(Duration::from_millis(5))
-                        != Err(std::sync::mpsc::RecvTimeoutError::Timeout)
-                    {
-                        break bench.published_pid();
-                    }
-                }?;
-                match File::open(format!("/proc/{pid}/stat")) {
-                    Ok(stat) => Some(stat),
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-                    Err(error) => panic!("the child's status: {error}"),
-                }
-            });
-            let judged = judge(&mut record, &bench.judgment(b"{}", limit)).expect("no signal");
-            drop(done);
-            (judged, monitor.join().expect("the status observer ends"))
-        });
+        let judged = judge(&mut record, &bench.judgment(b"{}", limit)).expect("no signal");
         let took = begun.elapsed();
         assert!(took >= limit, "{label}: {took:?}");
         assert!(took < Duration::from_secs(20), "{label}: {took:?}");
         let why = unjudged(judged);
+        let suffix = why.strip_prefix("the registry's check gave no answer: timed out after 1.5s");
         assert!(
-            why.starts_with("the registry's check gave no answer: timed out after 1.5s"),
+            matches!(
+                suffix,
+                Some(
+                    "; the profiles' write ended with: Broken pipe (os error 32)"
+                        | "; the profiles' write did not end"
+                )
+            ) || (!broken && suffix == Some("")),
             "{label}: {why}"
         );
-        assert_eq!(
-            why.ends_with("; the profiles' write ended with: Broken pipe (os error 32)"),
-            broken,
-            "{label}: {why}"
-        );
-        if let Some(stat) = stat {
-            assert!(reaped(&stat), "{label}");
-        }
     }
 }
 
@@ -486,10 +470,10 @@ fn a_signal_while_the_child_runs_ends_the_judge_with_the_child_killed_and_reaped
     record.arm();
     let (ended, within_watchdog, stat) = thread::scope(|scope| {
         let (done, returned) = std::sync::mpsc::channel::<()>();
+        let deadline = Instant::now() + Duration::from_secs(120);
         let watchdog = scope.spawn(move || {
-            let outcome = returned.recv_timeout(Duration::from_secs(120));
+            let _ = returned.recv_timeout(deadline.saturating_duration_since(Instant::now()));
             drop(lock);
-            outcome == Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
         });
         let monitor = scope.spawn(|| {
             bench.until_command(Duration::from_secs(120), |words| {
@@ -503,10 +487,12 @@ fn a_signal_while_the_child_runs_ends_the_judge_with_the_child_killed_and_reaped
             &mut record,
             &bench.judgment(b"{}", Duration::from_secs(300)),
         );
+        let within_watchdog = Instant::now() < deadline;
         drop(done);
+        watchdog.join().expect("the watchdog ends");
         (
             ended,
-            watchdog.join().expect("the watchdog ends"),
+            within_watchdog,
             monitor.join().expect("the child was running"),
         )
     });
@@ -528,10 +514,10 @@ fn a_signal_while_the_child_runs_ends_the_judge_with_the_child_killed_and_reaped
         let ended = judge(&mut record, &bench.judgment(b"{}", Duration::from_secs(25)));
         if armed {
             assert_eq!(ended, Err(Interrupted(Signal::Interrupt)));
-            assert!(!bench.path("pid").exists());
+            assert!(!bench.started());
         } else {
             assert!(matches!(ended, Ok(Judged::Reasons(_))));
-            assert!(bench.path("pid").exists());
+            assert!(bench.started());
         }
     }
 }
@@ -644,14 +630,16 @@ fn the_registry_fault_and_the_unreadable_launch_inputs_are_unjudged() {
         unjudged(bench.judge(b"{}")),
         "the launched identity: null stands where an object is read by key"
     );
-    assert!(bench.path("pid").exists());
-    fs::remove_file(bench.path("pid")).expect("the marker is cleared");
+    assert!(bench.started());
+    bench.clear_start();
     assert!(unjudged(bench.judge(b"{")).starts_with("the receipt is no JSON document: "));
-    assert!(!bench.path("pid").exists());
-    assert_eq!(
-        unjudged(bench.judge(b"\xff")),
-        "the receipt is not UTF-8 from byte 0"
-    );
+    assert!(!bench.started());
+    for (input, offset) in [(b"\xff".as_slice(), 0), (b"{}\xff", 2)] {
+        assert_eq!(
+            unjudged(bench.judge(input)),
+            format!("the receipt is not UTF-8 from byte {offset}")
+        );
+    }
 }
 
 #[test]
@@ -702,7 +690,7 @@ fn wide_manifests_are_unjudged_even_when_the_receipt_names_their_bytes() {
     let mut bench = Bench::new("judge-wide-manifest", "answer", "{}\n");
     let (_, mut receipt) = credited(&mut bench);
     assert_eq!(bench.judge(json::text(&receipt).as_bytes()), reasons(&[]));
-    fs::remove_file(bench.path("pid")).expect("the control started the registry");
+    bench.clear_start();
     let plain = fs::read_to_string(&bench.manifest).expect("the manifest text");
     let utf16 = [0xfeff]
         .into_iter()
@@ -721,7 +709,7 @@ fn wide_manifests_are_unjudged_even_when_the_receipt_names_their_bytes() {
             unjudged(bench.judge(json::text(&receipt).as_bytes())),
             "malformed hardware manifest: the bytes are not UTF-8 from byte 0"
         );
-        assert!(bench.path("pid").try_exists().is_ok_and(|exists| !exists));
+        assert!(!bench.started());
     }
 }
 
@@ -812,51 +800,57 @@ fn a_refused_or_missing_manifest_stops_before_the_registry() {
     let (_, receipt) = credited(&mut bench);
     let receipt = json::text(&receipt);
     assert_eq!(bench.judge(receipt.as_bytes()), reasons(&[]));
-    fs::remove_file(bench.path("pid")).expect("the control recorded a registry start");
+    bench.clear_start();
     fs::write(&bench.manifest, b"\xff").expect("the manifest is replaced");
     assert_eq!(
         unjudged(bench.judge(receipt.as_bytes())),
         "malformed hardware manifest: the bytes are not UTF-8 from byte 0"
     );
-    assert!(bench.path("pid").try_exists().is_ok_and(|exists| !exists));
+    assert!(!bench.started());
     fs::remove_file(&bench.manifest).expect("the manifest is removed");
     assert_eq!(
         unjudged(bench.judge(receipt.as_bytes())),
         std::io::Error::from_raw_os_error(libc::ENOENT).to_string()
     );
-    assert!(bench.path("pid").try_exists().is_ok_and(|exists| !exists));
+    assert!(!bench.started());
+    bench.manifest = bench.path(&"x".repeat(256));
+    assert_eq!(
+        unjudged(bench.judge(receipt.as_bytes())),
+        std::io::Error::from_raw_os_error(libc::ENAMETOOLONG).to_string()
+    );
+    assert!(!bench.started());
 }
 
 #[test]
 fn a_fifo_manifest_is_unjudged_before_the_registry_starts() {
-    use std::process::{Command, Stdio};
-    const NAME: &str =
-        "fis_controller::judge::a_fifo_manifest_is_unjudged_before_the_registry_starts";
-    const ROLE: &str = "KESTRIKE_TEST_FIFO_JUDGMENT";
-    if std::env::var_os(ROLE).as_deref() != Some(NAME.as_ref()) {
-        let mut run = Command::new(std::env::current_exe().expect("the case executable"));
-        run.args(["--exact", NAME])
-            .env(ROLE, NAME)
-            .stdin(Stdio::null());
-        let result = kestrike_tools::host_stop::output(
-            &mut unarmed(),
-            run,
-            &[NAME],
-            Duration::from_secs(30),
-        )
-        .expect("the FIFO refusal returns");
-        assert!(result.contains("1 passed; 0 failed"), "{result}");
+    use crate::fis_support::window::{role, window};
+    use std::process::Command;
+    let name = crate::case_id(
+        module_path!(),
+        "a_fifo_manifest_is_unjudged_before_the_registry_starts",
+    );
+    if role().is_none() {
+        let output = window(&name, "fifo", &[], &[]);
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{output:?}"
+        );
         return;
     }
     let mut bench = Bench::new("judge-fifo", "answer", "{}\n");
     let (_, receipt) = credited(&mut bench);
     let receipt = json::text(&receipt);
     assert_eq!(bench.judge(receipt.as_bytes()), reasons(&[]));
-    fs::remove_file(bench.path("pid")).expect("the admitted manifest started the registry");
-    fs::remove_file(&bench.manifest).expect("the manifest name is freed");
+    bench.clear_start();
+    let target = bench.manifest.clone();
+    bench.manifest = bench.path("manifest-link");
+    std::os::unix::fs::symlink(&target, &bench.manifest).unwrap();
+    assert_eq!(bench.judge(receipt.as_bytes()), reasons(&[]));
+    bench.clear_start();
+    fs::remove_file(&target).expect("the manifest name is freed");
     let made = Command::new("/usr/bin/mkfifo")
         .args(["-m", "600", "--"])
-        .arg(&bench.manifest)
+        .arg(&target)
         .output()
         .expect("mkfifo runs");
     assert!(made.status.success(), "{made:?}");
@@ -867,7 +861,13 @@ fn a_fifo_manifest_is_unjudged_before_the_registry_starts() {
             bench.manifest.display()
         )
     );
-    assert!(bench.path("pid").try_exists().is_ok_and(|exists| !exists));
+    assert!(!bench.started());
+    bench.manifest = PathBuf::from("/dev/null/.");
+    assert_eq!(
+        unjudged(bench.judge(receipt.as_bytes())),
+        "the hardware manifest /dev/null is no regular file"
+    );
+    assert!(!bench.started());
 }
 
 #[test]

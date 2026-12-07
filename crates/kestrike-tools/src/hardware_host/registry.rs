@@ -172,16 +172,18 @@ fn system(sentence: impl std::fmt::Display) -> hardware_lane::Error {
     hardware_lane::Error::System(io::Error::other(sentence.to_string()))
 }
 
-/// `registry_rows_under` runs the `python3` on `environ`'s PATH in the caller's working directory.
+/// Checks the lane's registry against `profiles` in the caller's working directory. The `python3`
+/// on `environ`'s PATH runs [`REGISTRY`] against the lane file under `root` with the profiles on stdin.
 /// [`host_stop::output`] counts `limit` from spawn to exit and the end of both streams. The caller
-/// waits as long as reaping takes. A writer still reporting its result after an uninterrupted output
-/// wait has a separate grace. The caller remains the child's sole waiter and keeps SIGPIPE ignored
-/// while the writer holds the pipe, including after an interruption.
+/// remains the child's sole waiter and waits as long as reaping takes. A pending write has a separate
+/// two-second grace. The writer can outlive an interruption or an expired grace; the caller keeps
+/// SIGPIPE ignored while the writer holds the pipe, including after either return.
 ///
 /// # Errors
 ///
-/// A raised signal interrupts the caller. The inner result carries the registry's refusal or a
-/// failure to deliver the profiles, obtain the complete reply, or decode it.
+/// A raised signal interrupts the caller. The inner error is [`hardware_lane::Error::Refused`]
+/// for the lane's refusal and [`hardware_lane::Error::System`] for a fault, a child or pipe
+/// failure, or a malformed reply.
 pub fn registry_rows_under(
     record: &mut Record<'_>,
     environ: &Environ,
@@ -226,7 +228,6 @@ pub fn registry_rows_under(
         Ok(answer) => Ok(answer),
     };
     let unwritten = wait_written(record, Instant::now, |wait| written.recv_timeout(wait))?;
-    record.read()?;
     Ok(match (answered, unwritten) {
         (Err(failed), None) => Err(system(failed)),
         (Err(failed), Some(write)) => Err(system(format_args!(
@@ -246,16 +247,18 @@ fn wait_written(
     mut receive: impl FnMut(Duration) -> Result<io::Result<()>, mpsc::RecvTimeoutError>,
 ) -> Result<Option<String>, Interrupted> {
     let end = now() + WRITER_GRACE;
-    loop {
+    let unwritten = loop {
         record.read()?;
         let left = end.saturating_duration_since(now());
         match receive(left.min(SLICE)) {
-            Ok(Ok(())) => return Ok(None),
-            Ok(Err(error)) => return Ok(Some(format!("ended with: {error}"))),
+            Ok(Ok(())) => break None,
+            Ok(Err(error)) => break Some(format!("ended with: {error}")),
             Err(mpsc::RecvTimeoutError::Timeout) if left > SLICE => {}
-            Err(_) => return Ok(Some("did not end".to_owned())),
+            Err(_) => break Some("did not end".to_owned()),
         }
-    }
+    };
+    record.read()?;
+    Ok(unwritten)
 }
 
 #[cfg(test)]

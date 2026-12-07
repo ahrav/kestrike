@@ -168,20 +168,62 @@ fn the_writer_grace_limits_each_receive_and_a_pending_signal_precedes_its_result
         assert_eq!(calls, usize::from(!pending));
     }
 
-    let first = Cell::new(true);
-    assert_eq!(
-        super::wait_written(
-            &mut record,
-            || if first.replace(false) {
-                origin
-            } else {
-                origin + Duration::from_secs(3)
-            },
-            |wait| {
-                assert!(wait.is_zero());
-                Ok(Ok(()))
+    for armed in [false, true] {
+        for (write, expected) in [
+            (Some(Ok(())), None),
+            (
+                Some(Err(std::io::Error::other("short write"))),
+                Some("ended with: short write"),
+            ),
+            (None, Some("did not end")),
+        ] {
+            let (sender, receiver) = std::sync::mpsc::channel();
+            if let Some(write) = write {
+                sender.send(write).unwrap();
             }
-        ),
-        Ok(None)
+            let first = Cell::new(true);
+            let mut waits = Vec::new();
+            let store = Delivered::new();
+            let mut record = Record::new(&store);
+            if armed {
+                record.arm();
+            }
+            let ended = super::wait_written(
+                &mut record,
+                || {
+                    if first.replace(false) {
+                        origin
+                    } else {
+                        origin + Duration::from_secs(3)
+                    }
+                },
+                |wait| {
+                    waits.push(wait);
+                    store.deliver(Signal::Terminate);
+                    receiver.recv_timeout(wait)
+                },
+            );
+            assert_eq!(waits, [Duration::ZERO]);
+            if armed {
+                assert_eq!(ended, Err(Interrupted(Signal::Terminate)));
+            } else {
+                assert_eq!(ended.unwrap().as_deref(), expected);
+            }
+        }
+    }
+    let (sender, receiver) = std::sync::mpsc::channel();
+    drop(sender);
+    let mut calls = 0;
+    let ended = super::wait_written(
+        &mut record,
+        || origin,
+        |wait| {
+            calls += 1;
+            assert_eq!(calls, 1);
+            assert_eq!(wait, Duration::from_millis(50));
+            receiver.recv_timeout(wait)
+        },
     );
+    assert_eq!(ended, Ok(Some("did not end".into())));
+    assert_eq!(calls, 1);
 }
