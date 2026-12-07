@@ -44,8 +44,10 @@ impl Selector {
             .strip_suffix(" }}\"")
             .ok_or_else(|| format!("the selector {selector} does not end with ` }}}}\"`"))?;
         let tokens = tokens(expression).map_err(|reason| format!("{selector}: {reason}"))?;
-        choice(&tokens).ok_or_else(|| {
-            format!("the selector {selector} has another shape than the runner-label grammar")
+        choice(&tokens).map_err(|reason| {
+            format!(
+                "the selector {selector} has another shape than the runner-label grammar: {reason}"
+            )
         })
     }
 
@@ -67,8 +69,10 @@ impl Selector {
     }
 }
 
-fn choice(tokens: &[Token]) -> Option<Selector> {
-    let mut rest = tokens.strip_prefix(&[Token::Open])?;
+fn choice(tokens: &[Token]) -> Result<Selector, &'static str> {
+    let mut rest = tokens
+        .strip_prefix(&[Token::Open])
+        .ok_or("no opening parenthesis")?;
     let mut events = Vec::new();
     loop {
         let [
@@ -79,14 +83,14 @@ fn choice(tokens: &[Token]) -> Option<Selector> {
             tail @ ..,
         ] = rest
         else {
-            return None;
+            return Err("a comparison other than github.event_name == '<word>'");
         };
         events.push(event.clone());
         rest = tail;
         match next {
             Token::Or => {}
             Token::Close => break,
-            _ => return None,
+            _ => return Err("a comparison followed by neither || nor )"),
         }
     }
     let [
@@ -96,9 +100,9 @@ fn choice(tokens: &[Token]) -> Option<Selector> {
         Token::Word(otherwise),
     ] = rest
     else {
-        return None;
+        return Err("a tail other than && '<word>' || '<word>'");
     };
-    Some(Selector::Choice {
+    Ok(Selector::Choice {
         events,
         then: then.clone(),
         otherwise: otherwise.clone(),

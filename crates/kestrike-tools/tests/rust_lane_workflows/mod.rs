@@ -446,15 +446,23 @@ fn the_runner_label_reader_refuses_a_selector_of_another_shape() {
         ),
         (
             wrapped(&accepted.replacen("(", "", 1)),
-            "another shape than the runner-label grammar",
+            "no opening parenthesis",
         ),
         (
-            wrapped(&accepted.replacen("(", "", 1).replacen(")", "", 1)),
-            "another shape than the runner-label grammar",
+            wrapped(&accepted.replacen(" == 'pull_request'", "", 1)),
+            "a comparison other than github.event_name == '<word>'",
+        ),
+        (
+            wrapped(&accepted.replacen(")", " ||)", 1)),
+            "a comparison other than github.event_name == '<word>'",
+        ),
+        (
+            wrapped(&accepted.replacen(")", "", 1)),
+            "a comparison followed by neither || nor )",
         ),
         (
             wrapped(&format!("{accepted} || 'kestrike-vm-build'")),
-            "another shape than the runner-label grammar",
+            "a tail other than && '<word>' || '<word>'",
         ),
         (
             wrapped(
@@ -463,7 +471,11 @@ fn the_runner_label_reader_refuses_a_selector_of_another_shape() {
                     .replacen("||", "&&", 1)
                     .replacen('@', "||", 1),
             ),
-            "another shape than the runner-label grammar",
+            "a tail other than && '<word>' || '<word>'",
+        ),
+        (
+            wrapped(&accepted.replacen("'pull_request'", "'pull request'", 1)),
+            "no quoted word opens",
         ),
         (
             wrapped(&format!(" {accepted}")),
@@ -572,14 +584,41 @@ fn closed_signal_matches_pr_group_without_running_a_job_or_gate() {
     assert_not_in("closed", before(&workflow, "\njobs:\n"));
 }
 
-const SYNTHETIC: &str = "name: synthetic\non:\n  push:\n  pull_request:\njobs:\n  miri:\n    steps:\n      \
-    - name: first\n        run: bash scripts/rust-lane.sh workspace first\n      - name: lane\n        \
-    run: bash scripts/rust-lane.sh miri\n  rc11:\n    steps:\n      - name: other words\n        \
-    run: bash scripts/rust-lane.sh toolchains && bash scripts/rust-lane.sh loom\n      \
-    - run: bash scripts/rust-lane.sh fuzz\n  quint-shard:\n    steps:\n      - name: folded\n        \
-    run: >-\n          exec timeout --kill-after=60s 5m\n\n            bash scripts/rust-lane.sh workspace\n        \
-    env:\n          A: b\n  miri:\n    steps:\n      - name: second\n        \
-    run: bash scripts/rust-lane.sh summary miri\n";
+const SYNTHETIC: &str = concat!(
+    "name: synthetic\n",
+    "on:\n",
+    "  push:\n",
+    "  pull_request:\n",
+    "jobs:\n",
+    "  # note\n",
+    "  quint-shard:\n",
+    "    steps:\n",
+    "      - name: first\n",
+    "        run: bash scripts/rust-lane.sh workspace first\n",
+    "      - name: lane\n",
+    "        run: bash scripts/rust-lane.sh miri\n",
+    "  miri:\n",
+    "    steps:\n",
+    "      - name: dropped\n",
+    "        run: bash scripts/rust-lane.sh summary miri\n",
+    "  rc11:\n",
+    "    steps:\n",
+    "      - name: other words\n",
+    "        run: bash scripts/rust-lane.sh toolchains && bash scripts/rust-lane.sh loom\n",
+    "      - run: bash scripts/rust-lane.sh fuzz\n",
+    "      - name: literal\n",
+    "        run: |\n",
+    "          bash scripts/rust-lane.sh loom\n",
+    "  miri:\n",
+    "    steps:\n",
+    "      - name: folded\n",
+    "        run: >-\n",
+    "          exec timeout --kill-after=60s 5m\n",
+    "\n",
+    "           \tbash scripts/rust-lane.sh workspace\n",
+    "        env:\n",
+    "          A: b\n",
+);
 
 #[test]
 fn the_readers_follow_the_python_rules_on_a_synthetic_workflow() {
@@ -595,15 +634,36 @@ fn the_readers_follow_the_python_rules_on_a_synthetic_workflow() {
             .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
             .collect()
     };
-    let miri =
-        "    steps:\n      - name: second\n        run: bash scripts/rust-lane.sh summary miri";
-    let rc11 = "    steps:\n      - name: other words\n        run: bash scripts/rust-lane.sh toolchains && \
-                bash scripts/rust-lane.sh loom\n      - run: bash scripts/rust-lane.sh fuzz";
-    let shard = "    steps:\n      - name: folded\n        run: >-\n          exec timeout --kill-after=60s 5m\n\n            \
-                 bash scripts/rust-lane.sh workspace\n        env:\n          A: b";
+    let shard = concat!(
+        "    steps:\n",
+        "      - name: first\n",
+        "        run: bash scripts/rust-lane.sh workspace first\n",
+        "      - name: lane\n",
+        "        run: bash scripts/rust-lane.sh miri",
+    );
+    let miri = concat!(
+        "    steps:\n",
+        "      - name: folded\n",
+        "        run: >-\n",
+        "          exec timeout --kill-after=60s 5m\n",
+        "\n",
+        "           \tbash scripts/rust-lane.sh workspace\n",
+        "        env:\n",
+        "          A: b",
+    );
+    let rc11 = concat!(
+        "    steps:\n",
+        "      - name: other words\n",
+        "        run: bash scripts/rust-lane.sh toolchains && bash scripts/rust-lane.sh loom\n",
+        "      - run: bash scripts/rust-lane.sh fuzz\n",
+        "      - name: literal\n",
+        "        run: |\n",
+        "          bash scripts/rust-lane.sh loom",
+    );
+    assert_eq!(entries(workflow_jobs("name: x\n  push:\n")), pairs(&[]));
     assert_eq!(
         entries(workflow_jobs(SYNTHETIC)),
-        pairs(&[("miri", miri), ("rc11", rc11), ("quint-shard", shard)])
+        pairs(&[("quint-shard", shard), ("miri", miri), ("rc11", rc11)])
     );
     assert_eq!(
         entries(lane_commands(SYNTHETIC)),
