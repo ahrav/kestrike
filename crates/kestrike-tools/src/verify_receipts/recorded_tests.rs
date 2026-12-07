@@ -103,3 +103,44 @@ fn recorder_identifies_the_script_and_its_inputs() {
     assert!(command.contains("RESULTS"));
     assert!(ascii_or_utf8(field(header, "program")).contains("'git', '--no-replace-objects'"));
 }
+
+/// A held text runs from the one line that starts with its head to the next line that starts at column 0.
+const HELD: [&str; 12] = [
+    "EVENT_HEAVY = ",
+    "PULL_REQUEST_ACTIONS = ",
+    "FAST_JOBS = ",
+    "HEAVY_JOBS = ",
+    "ADVISORY_JOBS = ",
+    "ADVISORY_RESULTS = ",
+    "PENDING_JOBS = ",
+    "ADMITTED, REFUSED, CRASHED = ",
+    "def selected_jobs(",
+    "def gate_command(",
+    "def emit(",
+    "def main(",
+];
+
+fn held_text(lines: &[&str], head: &str) -> String {
+    let mut starts = (0..lines.len()).filter(|&at| lines[at].starts_with(head));
+    let (Some(at), None) = (starts.next(), starts.next()) else {
+        panic!("{head} starts no line or several")
+    };
+    let indented = |line: &&&str| line.is_empty() || line.starts_with([' ', '\t']);
+    let end = at + 1 + lines[at + 1..].iter().take_while(indented).count();
+    lines[at..end]
+        .iter()
+        .flat_map(|line| [*line, "\n"])
+        .collect()
+}
+
+#[test]
+fn the_checkout_holds_the_gate_text_the_rows_ran_through() {
+    let script = include_str!("../../../../scripts/verify-receipts.py");
+    let lines: Vec<_> = script.split('\n').collect();
+    let joined: String = HELD.iter().map(|head| held_text(&lines, head)).collect();
+    assert_eq!(
+        crate::python::hexdigest(joined.as_bytes()),
+        ascii_or_utf8(field(field(&DOCUMENT, "recorded"), "gate_text")),
+        "a held text of scripts/verify-receipts.py differs from the script the rows ran through"
+    );
+}
