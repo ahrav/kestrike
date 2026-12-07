@@ -344,6 +344,10 @@ the file's row file as it is; the row files are lowered to the tip's counts by a
 `scripts/hit-gate.py` and its
 self-test stay, cut to the items that standing scripts load, until those scripts are ported; the rows
 of its removed rules leave with the cut, and the rows of the staying items stay until the file leaves.
+The two generators of `crates/spdk-sys`, `crates/spdk-sys/native/macro_closure.rs` and
+`crates/spdk-sys/native/layout_table.rs`, with `crates/spdk-sys/native/pattern.rs` that both include,
+are Rust programs outside this crate: `crates/spdk-sys/regenerate.sh` compiles each with `rustc --edition 2024`
+and starts it, and the crate's unit tests run each entry in the test process.
 
 ## Rules held twice
 
