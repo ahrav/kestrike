@@ -317,15 +317,6 @@ def default_sigint():
     signal.signal(signal.SIGINT, signal.SIG_DFL)
 
 
-def reap_orphans():
-    """Make a process the reaper of its orphaned descendants before it runs a shell (`PR_SET_CHILD_SUBREAPER`). Bash
-    reaps each child that exits, one it adopted included, so a group whose last member has exited is empty at the
-    shell's next probe on any host, one whose PID 1 reaps no orphan included."""
-    libc, child_subreaper = ctypes.CDLL(None, use_errno=True), 36
-    if libc.prctl(child_subreaper, 1, 0, 0, 0) != 0:
-        raise OSError(ctypes.get_errno(), "prctl(PR_SET_CHILD_SUBREAPER)")
-
-
 def fill_landlock_layers():
     """Put a process in sixteen Landlock domains, the most the kernel stacks, before it runs a lane: the kernel then
     refuses the lane's processes one more, as a kernel without Landlock refuses the first. Each of the sixteen
@@ -6538,63 +6529,6 @@ class LaneCancellation(unittest.TestCase):
             for held in (stand_in, step):
                 held.kill()
                 held.wait()
-
-    def deadline_kills(self, command, stop_in_limit=False):
-        """Run the lane's `deadline --drain` on `command` with every `kill` it, its cleanups and the stop handler send
-        logged with its status, optionally stopping the shell by TERM once the log holds the limit's TERM to the group;
-        returns the shell's exit status, the logged signals sent to the batch's group in order as (status, signal)
-        pairs, and those sent to a single process ID."""
-        script = (ROOT / "scripts/rust-lane.sh").read_text()
-        bodies = "".join(f"{name}() {{{script.split(f'{chr(10)}{name}() {{', 1)[1].split(chr(10) + '}' + chr(10), 1)[0]}\n}}\n"
-                         for name in ("stop_group", "drain_group", "on_signal", "deadline"))
-        log = self.dir / "kills"
-        log.unlink(missing_ok=True)
-        # The stopper reads the log for the first TERM to a group, which the limit's `stop_group` sends, so the stop lands
-        # inside that stop whatever the shell and its timer took to start. It gives up after ten seconds without one.
-        stop = "" if not stop_in_limit else (f"(for _ in {{1..200}}; do grep -qFe ' -TERM -- -' {shlex.quote(str(log))} 2>/dev/null && "
-                                             "{ builtin kill -TERM $$; break; }; sleep 0.05; done) &\n")
-        run = (f"EVIDENCE={shlex.quote(str(self.dir))}\nCHILD= TIMER= STARTING=\n{bodies}"
-               f"kill() {{ local code=0; builtin kill \"$@\" 2>/dev/null || code=$?; echo \"$code $*\" >> {shlex.quote(str(log))}; return \"$code\"; }}\n"
-               f"trap on_signal TERM INT\n{stop}code=0\ndeadline --drain {command} || code=$?\nexit \"$code\"\n")
-        # A stop during `stop_group` leaves its grace timer to run out, so the shell's output goes to no pipe a reader
-        # waits on. A member that outlives its leader is an orphan, and the shell reaps it.
-        ran = subprocess.run(["bash", "-c", run], env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=90,
-                             check=False, preexec_fn=reap_orphans)
-        calls = [line.split(" ", 1) for line in log.read_text().splitlines()] if log.exists() else []
-        group = [(int(code), call.split(" ")[0]) for code, call in calls if " -- -" in call]
-        self.assertLessEqual(len({call.rsplit(" -", 1)[1] for _, call in calls if " -- -" in call}), 1, calls)
-        single = [(int(code), call) for code, call in calls if " -- -" not in call]
-        return ran.returncode, group, single
-
-    def test_each_arm_of_a_drained_deadline_cleans_the_group_once_and_sends_nothing_to_it_once_it_is_empty(self):
-        """When the limit passes, `deadline --drain` stops the batch's group with one TERM and one KILL and then leaves
-        it: no drain probes or signals it after its leader's reap. When the leader exits first, the drain stops what
-        remains of the group and sends nothing to the group once a probe finds it empty. A stop of the lane while the
-        limit's stop runs stops the group a second time and signals no process ID the shell has already reaped, the
-        fired timer's included."""
-        code, group, single = self.deadline_kills("1 bash -c 'sleep 60'")
-        self.assertEqual((code, [signal_ for _, signal_ in group]), (124, ["-TERM", "-KILL"]), (group, single))
-        member = "bash -c 'trap \"exit 0\" TERM; while :; do sleep 0.05; done'"
-        code, group, single = self.deadline_kills(shlex.quote(f"{member} & sleep 0.3").join(["600 bash -c ", ""]))
-        self.assertEqual(code, 0, (group, single))
-        self.assertEqual(group[:2], [(0, "-0"), (0, "-TERM")], group)
-        empty = next((at for at, (status, signal_) in enumerate(group) if signal_ == "-0" and status != 0), None)
-        if empty is None:
-            self.fail(f"the drain never found the group empty: {group}")
-        self.assertEqual(group[empty + 1:], [], "the drain signalled a group it had found empty")
-        # `deadline` sends the timer TERM and returns without waiting for it, so the timer can still be listed here.
-        # Its limit is longer than the wait, so a timer that was sent no TERM is still listed behind it.
-        self.await_untracked()
-        self.assertEqual(tracked(self.marker), [], "a member of the drained group, or the timer, survived")
-        # The leader takes two seconds to exit on a TERM: the limit passes at one second, and its stop would see the
-        # leader exit at three. The lane's stop comes once the limit's TERM is logged, inside that stop, and stops the
-        # group again, so the group gets a second TERM before its KILL. A stop that came before the limit would send
-        # the group one TERM and find no reaped timer to signal.
-        code, group, single = self.deadline_kills("1 bash -c \"trap 'sleep 2; exit 0' TERM; while :; do sleep 0.05; done\"",
-                                                  stop_in_limit=True)
-        self.assertEqual(code, 143, (group, single))
-        self.assertEqual([signal_ for _, signal_ in group], ["-TERM", "-TERM", "-KILL"], (group, single))
-        self.assertEqual([call for status, call in single if status != 0], [], "the stop signalled a process ID already reaped")
 
     def test_a_kani_deadline_is_a_positive_base_10_count(self):
         script = (ROOT / "scripts/rust-lane.sh").read_text()

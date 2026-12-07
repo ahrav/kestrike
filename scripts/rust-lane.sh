@@ -91,40 +91,106 @@ trap 'on_error "$LINENO" "$BASH_COMMAND"' ERR
 
 CHILD=
 TIMER=
+# The boot clock's reading, in clock ticks, that `drain_group` or `stop_group` took when it found its leader reaped.
+# A `stop_group` that interrupts that drain or stop reads it; each of the two functions empties it on return.
+REAPED=
 # Non-empty while `deadline` starts its command and its timer, and `stopped` once a stop arrived meanwhile.
 STARTING=
 
 # Stops the process group that `leader` leads: TERM, up to 30 seconds for the leader to exit, then KILL. A process
 # that `setsid "$@" &` has forked leads no group until the `setsid` program has called setsid(), so a TERM to a
-# group that does not exist yet goes to the leader's own process ID: the leader is a child this shell has not
-# reaped, and the ID names no other process. The wait is for a leader this shell has not reaped by the time the
-# grace runs, which `kill -0` reads: a leader that the TERM has ended by then has no exit to wait for. Bash keeps
+# group that does not exist yet goes to the leader's own process ID. The wait is for a leader this shell has not
+# reaped by the time the grace runs: a leader that the TERM has ended by then has no exit to wait for. Bash keeps
 # a finished background job in its table until it next reads a command string, a trap's among them, or ends its
 # wait for a foreground command, and `wait -n` on the process ID of a job that is gone waits for the grace alone.
+#
+# Bash reaps an ended child in its SIGCHLD handler, which can run between any two commands, and the kernel can give
+# a reaped leader's number to a new process once no process holds it as its group or session ID. `stop_group`
+# reads the process table ahead of the TERM, the wait and the KILL. A parent ID of `$BASHPID` in
+# `/proc/$leader/stat` shows a child of this shell at the leader's number: the leader, unless a later child of the
+# shell has reused the reaped leader's PID. The kernel can reuse a number between a read and the `kill` behind it.
 stop_group() {
-  local leader=$1 grace
-  kill -TERM -- "-$leader" 2>/dev/null || kill -TERM "$leader" 2>/dev/null || true
+  local leader=$1 grace now record fields held='' IFS=' '
+  if { read -r record < "/proc/$leader/stat" && [[ ${record##*) } == ?" $BASHPID "* ]]; } 2>/dev/null; then
+    REAPED=''
+    kill -TERM -- "-$leader" 2>/dev/null || kill -TERM "$leader" 2>/dev/null || true
+  fi
   sleep 30 &
   grace=$!
-  ! kill -0 "$leader" 2>/dev/null || wait -n "$leader" "$grace" || true
-  kill -KILL -- "-$leader" 2>/dev/null || true
+  ! { read -r record < "/proc/$leader/stat" && [[ ${record##*) } == ?" $BASHPID "* ]]; } 2>/dev/null ||
+    wait -n "$leader" "$grace" || true
+  # Sampling `/proc/uptime` before the leader check keeps the cutoff ahead of a process that takes the number
+  # behind that check. A matching parent ID qualifies the group for the KILL. A record with another parent shows a
+  # later process at the number, and the group gets nothing. With no record at the number, the leader is reaped,
+  # and a process of its group that it left behind keeps the number from reuse. `stop_group` then uses REAPED as
+  # the cutoff, or the sample where REAPED is empty, and sends the KILL only if a process has the leader's number
+  # as its group and session IDs and started at or before the cutoff, in clock ticks. The scan misses a live group
+  # whose members all started after the cutoff, and it matches nothing where the process table cannot be read:
+  # the group then gets no signal.
+  { read -r now _ < /proc/uptime && now=${now/./}; } 2>/dev/null || now=''
+  if read -r record 2>/dev/null < "/proc/$leader/stat"; then
+    [[ ${record##*) } != ?" $BASHPID "* ]] || held=1
+  else
+    [ -n "${REAPED-}" ] || REAPED=$now
+    for record in /proc/[0-9]*/stat; do
+      read -r record < "$record" || continue
+      fields=(${record##*) })
+      if [ "${fields[2]-}" = "$leader" ] && [ "${fields[3]-}" = "$leader" ] && [ "${fields[19]-}" -le "$REAPED" ]; then
+        held=1
+        break
+      fi
+    done 2>/dev/null
+  fi
+  if [ -n "$held" ]; then
+    kill -KILL -- "-$leader" 2>/dev/null || true
+  elif [ ! -r "/proc/$BASHPID/stat" ]; then
+    echo "stop_group: the process table is unreadable; the group of $leader gets no signal" >&2
+  fi
+  REAPED=''
   kill -KILL "$grace" 2>/dev/null || true
   wait "$grace" 2>/dev/null || true
-  wait "$leader" 2>/dev/null || true
+  # An empty `held` means neither the child check nor the group scan matched; waiting could block until an
+  # unsignaled leader exits.
+  [ -z "$held" ] || wait "$leader" 2>/dev/null || true
 }
 
-# Stops what remains of the process group a batch's leader led, once the leader has exited: TERM, up to 30
-# seconds for the group to empty, then KILL. The drain returns on the first probe that finds the group empty.
+# After the batch leader exits, `drain_group` sends its group TERM, waits up to 30 seconds of the boot clock for
+# the group to empty, and then sends KILL. `deadline` has reaped the leader, and a process of its group that it
+# left behind keeps the number from reuse. `drain_group` samples `/proc/uptime` before its first process-table
+# scan. Before each signal, `drain_group` requires a failed read of `/proc/$leader/stat` and a process whose
+# group and session IDs equal `$leader` and whose start time is at or before that sample, in clock ticks. A scan
+# that finds no match ends the drain before its next signal attempt. The scan misses a live group whose members all
+# started after the sample, and it matches nothing where the process table cannot be read: the group then gets no
+# signal. REAPED preserves the sample for a stop that interrupts the drain.
 drain_group() {
-  local leader=$1 waited=0
-  kill -0 -- "-$leader" 2>/dev/null || return 0
-  kill -TERM -- "-$leader" 2>/dev/null || true
-  while [ "$waited" -lt 300 ]; do
-    kill -0 -- "-$leader" 2>/dev/null || return 0
-    sleep 0.1
-    waited=$((waited + 1))
+  local leader=$1 limit='' now sent='' record fields held IFS=' '
+  { read -r REAPED _ < /proc/uptime && REAPED=${REAPED/./} && [[ $REAPED =~ ^[0-9]+$ ]]; } 2>/dev/null || REAPED=''
+  [ -z "$REAPED" ] || limit=$((10#$REAPED + 3000))
+  while :; do
+    held=''
+    ! read -r record 2>/dev/null < "/proc/$leader/stat" || break
+    for record in /proc/[0-9]*/stat; do
+      read -r record < "$record" || continue
+      fields=(${record##*) })
+      if [ "${fields[2]-}" = "$leader" ] && [ "${fields[3]-}" = "$leader" ] && [ "${fields[19]-}" -le "$REAPED" ]; then
+        held=1
+        break
+      fi
+    done 2>/dev/null
+    [ -n "$held" ] || break
+    if [ -z "$sent" ]; then
+      kill -TERM -- "-$leader" 2>/dev/null || true
+      sent=1
+    elif { read -r now _ < /proc/uptime && [ "${now/./}" -lt "$limit" ]; } 2>/dev/null; then
+      sleep 0.1
+    else
+      kill -KILL -- "-$leader" 2>/dev/null || true
+      break
+    fi
   done
-  kill -KILL -- "-$leader" 2>/dev/null || true
+  [ -n "$held" ] || [ -r "/proc/$BASHPID/stat" ] ||
+    echo "drain_group: the process table is unreadable; the group of $leader gets no signal" >&2
+  REAPED=''
 }
 
 # Background children inherit ignored SIGINT, so shutdown sends SIGTERM. The
@@ -158,12 +224,9 @@ on_signal() {
   if [ -n "$TIMER" ]; then
     ! kill "$TIMER" 2>/dev/null || wait "$TIMER" 2>/dev/null || true
   fi
-  # `kill -0` fails for a leader this shell has reaped: the members that remain of its group hold its process ID
-  # as their group ID, so the ID names no other process. Such a leader has no exit to wait for, and a stop kills
-  # what remains of its group at once.
-  if [ -n "$CHILD" ] && ! kill -0 "$CHILD" 2>/dev/null; then
-    kill -KILL -- "-$CHILD" 2>/dev/null || true
-  elif [ -n "$CHILD" ]; then
+  # `stop_group` reads from the process table whether this shell has reaped CHILD's leader: it sends TERM and
+  # runs `wait -n` only behind a parent-ID check that matches `$BASHPID`.
+  if [ -n "$CHILD" ]; then
     stop_group "$CHILD"
   fi
   copier=${COPY_PID-}
