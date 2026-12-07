@@ -6,6 +6,7 @@ use std::ffi::OsString;
 use kestrike_tools::hook::{Check, Failure, Plan};
 
 use super::repository::{Repository, STUB, ZERO, child, id};
+use super::sent::tracks_an_unrelated_root;
 
 /// `fixture` is the self-test's base: the selection, admission and reconciliation scripts as stubs, a
 /// Verus inventory that names `crates/v.rs`, a plain Rust file and the test inventory, with
@@ -202,6 +203,7 @@ fn a_ref_without_a_comparison_base_prints_the_skipped_scan_and_runs_every_check(
     }
     let (repository, _) = fixture("no-base");
     repository.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+    tracks_an_unrelated_root(|args| repository.git(args));
     let head = repository.commit(&[(
         "crates/plain.rs",
         "#[test]\n#[ignore = \"slow\"]\nfn churn() {}\n",
@@ -695,6 +697,7 @@ fn a_ref_line_reads_the_ledger_s_presence_once_and_only_where_the_answer_counts(
         let head = repository.commit(&[(edited, "edited\n")]);
         if !based {
             repository.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+            tracks_an_unrelated_root(|args| repository.git(args));
         }
         let trace = repository.top.join("../trace");
         repository.in_child_with(
