@@ -1467,6 +1467,11 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
     if from.and_then(|from| lines.get(from..from + tail.len())) != Some(&tail[..]) {
         return Err("a command stands between the lines of the tail".to_owned());
     }
+    let counting = |line: &&str| line.contains("codegen-units=1");
+    let summed = |line: &&str| line.starts_with("sums=\"$(sha256sum ");
+    if lines.iter().position(counting) < lines.iter().position(summed) {
+        return Err("a count line stands ahead of the end of the second read".to_owned());
+    }
     let compared = [
         (SECOND, FILTER),
         (r#"  | cmp - "$kind/closure.txt""#, SECOND),
@@ -1743,6 +1748,16 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         (SCANNED, "done <<<\"$(compgen -e)\"", key),
         (COUNTED, "", key),
         (format!("{COUNTS}\n").as_str(), "", key),
+        (
+            "\nsecond=\"$(sha256sum < \"$paired\")\"\nclean \"$root\"\n",
+            "\nsecond=\"$(sha256sum < \"$paired\")\"\nprintf '%s  codegen-units=1\\n' \"${digest%% *}\"\nclean \"$root\"\n",
+            "a count line stands ahead",
+        ),
+        (
+            "\nsums=\"$(sha256sum",
+            "\nprintf '%s  codegen-units=1\\n' \"${digest%% *}\"\nsums=\"$(sha256sum",
+            "a count line stands ahead",
+        ),
         (format!("{PROBED}\n").as_str(), "", key),
         (PROBED, "test \"$counts\" = \"$digest\" || true", key),
         ("mv -f -T \"$counted\" \"$copy.units\"\n", "", key),
@@ -4631,6 +4646,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
             "{row}: {output}"
         );
         assert!(verifies(&second.join("kind")), "{row}");
+        assert_eq!(quiet(&output), !passes, "{row}: {output}");
         assert_eq!(output.contains("clean: "), by_clean, "{row}: {output}");
         let start = dir.join("raw").join(row);
         std::fs::create_dir_all(&start).unwrap();
@@ -4738,6 +4754,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
             "{row}: {output}"
         );
         assert_eq!(told(&output), !passes, "{row}: {output}");
+        assert_eq!(quiet(&output), !passes, "{row}: {output}");
         assert!(verifies(&second.join("kind")), "{row}");
     }
     let linked = dir.join("linked");
@@ -4770,7 +4787,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         output.contains("clean: "),
     );
     assert_eq!(found, (Some(1), pair("old"), false), "{output}");
-    assert!(verifies(&linked.join("kind")), "{output}");
+    assert!(verifies(&linked.join("kind")) && quiet(&output), "{output}");
     let copied = "  (set -C; cat \"$kind/start-form.lock\" > Cargo.lock)\n";
     assert_eq!(first.matches(copied).count(), 1);
     let kept_form = dir.join("kept-form");
