@@ -1034,7 +1034,7 @@ fn confirmed(
             }))
         }
         (Held::Other, None) => Some(state::remove(dir, name).map(|()| "is removed")),
-        _ => None,
+        (Held::Confirmed | Held::Pending | Held::Unread(_), _) | (Held::Absent, None) => None,
     };
     told(format_args!(
         "{name}'s confirmation: {:?}; {name} held {read:?}",

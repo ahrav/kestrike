@@ -5109,12 +5109,9 @@ fn fill_then_check_of_a_warm_owner_exit_0_and_time_only_on_the_hosts_clock() {
 }
 
 fn torn_ledger(cell: &Cell) {
-    drop(Book::create(cell.dir(), &cell.exercise.header()).unwrap());
-    let mut torn = std::fs::OpenOptions::new()
-        .append(true)
-        .open(cell.dir().join(LEDGER))
-        .unwrap();
-    std::io::Write::write_all(&mut torn, b"{\"seq\":0").unwrap();
+    let header = serde_json::to_string(&cell.exercise.header()).unwrap();
+    let torn = format!("{header}\n{{\"seq\":0");
+    super::owner_tests::put(&cell.dir().join(LEDGER), torn.as_bytes()).unwrap();
 }
 
 /// After a warm or cold open, a missing pattern record makes `check` exit 2 before socket access and leaves the state
@@ -5272,7 +5269,8 @@ fn check_and_fill_behind_an_ended_owner_exit_1_without_reaching_the_socket() {
 }
 
 #[test]
-fn fill_check_and_stop_read_the_owner_whose_failed_line_is_refused_over_other_text_as_ended() {
+fn fill_and_check_refuse_the_end_record_and_stop_releases_where_the_failed_line_is_refused_over_other_text()
+ {
     let rows = [false, true]
         .into_iter()
         .flat_map(|torn| [false, true].map(|another| (torn, another)));
@@ -6481,6 +6479,12 @@ fn a_ready_record_whose_confirmation_fails_ends_the_owner_unless_the_confirmed_t
         );
         let after = Some(settled(dir));
         assert_eq!(*left.borrow(), after, "{what}: no write behind the read");
+        let unlinks = reached.iter().filter(|(at, _)| *at == RecordStep::Unlink);
+        assert_eq!(
+            unlinks.count(),
+            0,
+            "{what}: no unlink is attempted: {reached:?}"
+        );
         let read = super::units::ready_state(dir, 1, base);
         assert_eq!(read.is_err(), serves, "{what}: {read:?}");
         let mut units = Fake {
@@ -6510,7 +6514,7 @@ fn a_ready_record_whose_confirmation_fails_over_other_text_attempts_its_removal_
         Some("left no ready record behind its open"),
         Some("is no ready record"),
     );
-    let limit = "a ready record of another workload, its removal refused: the stated limit, start's wait reads the warm open";
+    let limit = "a ready record of another workload, its removal refused: the record stays and start's wait reads the warm open";
     for (what, plant, refused_unlink, refusal) in [
         ("other text", Plant::Other, false, unended),
         (
@@ -6664,7 +6668,6 @@ enum Rebind {
 #[test]
 fn a_ready_record_s_cleanup_behind_a_rebound_state_path_acts_in_the_held_directory_and_syncs_it() {
     use super::binding::{RecordStep, Scripted};
-    use std::os::unix::fs::PermissionsExt;
     let (rename, sync) = (RecordStep::Rename, RecordStep::DirectorySync);
     let refused = vec![
         (rename, Scripted::Pass),
@@ -6696,7 +6699,6 @@ fn a_ready_record_s_cleanup_behind_a_rebound_state_path_acts_in_the_held_directo
     ] {
         let cell = Cell::new(Opened::Warm).unannounced();
         let (base, dir) = (&cell.exercise.base, cell.dir());
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
         let (held_at, second) = (
             dir.with_file_name("state.held"),
             dir.with_file_name("state.second"),
