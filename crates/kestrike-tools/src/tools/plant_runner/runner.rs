@@ -1,4 +1,5 @@
-//! The tool's entry: the checks, the run with its signal handlers, the cleanup and the score.
+//! The runner checks inputs, runs the selected plants with signal handlers, cleans up, and writes the
+//! score. A leading `judge` selects the lane's judgment of a run's score.
 //!
 //! The run reads `GIT_NO_REPLACE_OBJECTS=1` into the environment of every child and changes no variable
 //! of its own process. It installs the handlers of SIGINT, SIGTERM and SIGHUP once its work directory
@@ -16,8 +17,8 @@ use std::os::fd::{AsFd, BorrowedFd, FromRawFd, RawFd};
 use std::path::Path;
 
 use crate::plants::{
-    Halt, Inputs, Outcome, Progress, Run, THREAD_STATUS, UNANNOUNCED, conclude, prepare, progress,
-    publish, said, score, umask,
+    Halt, Inputs, Outcome, Progress, Run, THREAD_STATUS, UNANNOUNCED, conclude, judge_lane,
+    prepare, progress, publish, said, score, umask,
 };
 use crate::process::{INTERRUPT, install_handlers};
 use crate::text::text;
@@ -67,7 +68,8 @@ impl Write for Stream {
     }
 }
 
-/// `run` runs the plants the checks select, from the invoking directory's checkout.
+/// `run` runs the plants the checks select, from the invoking directory's checkout. A first argument
+/// `judge` selects the lane's judgment, which takes the arguments behind it.
 pub fn run(_top: &Path, args: &[OsString]) -> u8 {
     let env = std::env::vars_os().collect();
     let (mut out, mut err) = (
@@ -80,6 +82,11 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
             &text!("plant-runner: SIGXFSZ: ", error.to_string()),
         );
         return 4;
+    }
+    if let Some((word, rest)) = args.split_first()
+        && word == "judge"
+    {
+        return judge_lane(rest, env, std::env::current_dir(), &mut out, &mut err);
     }
     let inputs = match prepare(args, env, std::env::current_dir()) {
         Outcome::Run(inputs) => inputs,

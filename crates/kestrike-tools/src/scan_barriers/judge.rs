@@ -33,7 +33,7 @@ static UNASSIGNED: LazyLock<Codes> = LazyLock::new(|| Codes::new(r"[\p{Cn}\P{age
 
 /// `value` as Python 3.9's `repr` writes it: [`python::repr`] with each [`UNASSIGNED`] code point
 /// written as its `\u` or `\U` escape.
-fn repr(value: &Value) -> String {
+pub(super) fn repr(value: &Value) -> String {
     python::repr(value)
         .chars()
         .map(|c| match u32::from(c) {
