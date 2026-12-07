@@ -1,0 +1,556 @@
+//! `read` returns a model's text with `\r\n` and `\r` read as `\n`. `framed` returns two texts in
+//! order: the model's copy with the case's mutations applied, then `case.qnt`, which imports the
+//! model under `bindings` and adds the case's `extra` and its grouped recipe.
+
+use std::ffi::{OsStr, OsString};
+use std::fs::File;
+use std::io::Read;
+use std::path::Path;
+
+use super::dispatch::{Family, Module};
+use super::{Case, CaseFields, Command, Expected, InputTexts, Refusal, Settings, forms};
+use crate::fixtures::case::{grouped, module};
+use crate::text::newlines;
+
+#[cfg(test)]
+#[path = "coverage_tests.rs"]
+pub(super) mod tests;
+
+/// On open, read, UTF-8 decoding or close failure, `read` returns a `Refusal` containing the path
+/// and the I/O error message; a failed close stands ahead of a failed read.
+pub(super) fn read(source: &Path, name: &str) -> Result<String, Refusal> {
+    let path = source.join(name);
+    let failed = |e| Refusal(format!("{}: {e}", path.display()));
+    let mut file = File::open(&path).map_err(failed)?;
+    let mut text = String::new();
+    let read = file.read_to_string(&mut text);
+    crate::fixtures::close(file).map_err(failed)?;
+    read.map(|_| newlines(text)).map_err(failed)
+}
+
+pub(super) fn framed(
+    case: &Case,
+    source: &Path,
+    model: &str,
+    bindings: &str,
+) -> Result<InputTexts, Refusal> {
+    let file = format!("{model}.qnt");
+    let text = forms::mutate(case, read(source, &file)?)?;
+    let f = case.fields();
+    let recipe: Vec<&str> = f.recipe.iter().map(String::as_str).collect();
+    let extra = format!("{}{}", f.extra, grouped(Some(&recipe)));
+    let instance = module(&format!("{model}Case"), model, bindings, &extra);
+    Ok(vec![(file, text), ("case.qnt".into(), instance)])
+}
+
+pub(super) fn setting<'a>(case: &'a Case, name: &str, default: &'a str) -> &'a str {
+    case.fields()
+        .settings
+        .entries()
+        .iter()
+        .find(|(key, _)| key == name)
+        .map_or(default, |(_, value)| value)
+}
+
+pub(super) fn verify(
+    case: &Case,
+    quint: &OsStr,
+    directory: &Path,
+    port: Option<u16>,
+    main: &str,
+    step: Option<&str>,
+) -> Result<Vec<OsString>, Refusal> {
+    let f = case.fields();
+    let invariant = f.invariant.as_deref().ok_or_else(|| {
+        Refusal(format!(
+            "{}: the {} command names no invariant",
+            f.name, f.family
+        ))
+    })?;
+    Ok(forms::verify_argv(
+        quint, directory, port, main, invariant, step,
+    ))
+}
+
+/// A typecheck checks `<model>.qnt`; any other command verifies `case.qnt` under `<model>Case`.
+pub(super) fn framed_argv(
+    case: &Case,
+    quint: &OsStr,
+    directory: &Path,
+    port: Option<u16>,
+    model: &str,
+    step: Option<&str>,
+) -> Result<Vec<OsString>, Refusal> {
+    if case.fields().command == Command::Typecheck {
+        return Ok(forms::typecheck_argv(quint, &format!("{model}.qnt")));
+    }
+    verify(case, quint, directory, port, &format!("{model}Case"), step)
+}
+
+pub(super) fn steps(actions: &[&str]) -> Vec<String> {
+    actions.iter().map(|&action| action.into()).collect()
+}
+
+pub(super) fn declared(family: &str, name: String) -> CaseFields {
+    CaseFields {
+        family: family.into(),
+        ..CaseFields::new(name)
+    }
+}
+
+/// A mutant's name, the invariant it must violate and its replacements of the model's text.
+pub(super) type Mutant = (
+    &'static str,
+    &'static str,
+    &'static [(&'static str, &'static str)],
+);
+
+const CONSTANTS: &[(&str, &str)] = &[("BOUND", "9"), ("TENURES", "2"), ("FENCED_FIRST", "true")];
+const UNFENCED: (&str, &str) = ("FENCED_FIRST", "false");
+const INVARIANTS: &[&str] = &[
+    "NoAckBeforeAuthoritative",
+    "CoverageNeverDecreases",
+    "FencedCoverageComplete",
+    "NoCoveredResidency",
+    "FenceOrder",
+    "NoAdoptionFromUnknown",
+];
+const WITNESSES: &[&str] = &[
+    "witnessFencedAll",
+    "witnessCarryForward",
+    "witnessConfirmed",
+    "witnessWithdrawn",
+    "witnessCommittedTimeout",
+    "witnessFillRefused",
+    "witnessAck",
+    "witnessSaturated",
+];
+
+const MUTANTS: &[Mutant] = &[
+    (
+        "fence-on-read",
+        "FencedCoverageComplete",
+        &[("val readAdopts = false", "val readAdopts = true")],
+    ),
+    (
+        "fence-on-read-order",
+        "FenceOrder",
+        &[("val readAdopts = false", "val readAdopts = true")],
+    ),
+    (
+        "ack-before-cas",
+        "NoAckBeforeAuthoritative",
+        &[(
+            "acks' = acks, resident' = resident.exclude(Set((t, k, v))),",
+            concat!(
+                "acks' = acks.union(Set({ t: t, k: k, v: v, id: nextId })), ",
+                "resident' = resident.exclude(Set((t, k, v))),"
+            ),
+        )],
+    ),
+    (
+        "adopt-own-fence-on-read",
+        "NoAdoptionFromUnknown",
+        &[("val ownReadAdopts = false", "val ownReadAdopts = true")],
+    ),
+    (
+        "fill-before-fenced",
+        "NoCoveredResidency",
+        &[("val ready = fenced.get(t) == PAGES", "val ready = true")],
+    ),
+    (
+        "cover-after-submit",
+        "NoCoveredResidency",
+        &[(
+            "cov' = cov.set(t, extend(cov.get(t), p, value)),",
+            "cov' = cov,",
+        )],
+    ),
+    (
+        "fence-unconditional",
+        "CoverageNeverDecreases",
+        &[("val newer = pg.fence > t", "val newer = false")],
+    ),
+    (
+        "fence-adopts-empty",
+        "FencedCoverageComplete",
+        &[(
+            "val absorbed = r.value",
+            "val absorbed = { ...r.value, entries: Set() }",
+        )],
+    ),
+    (
+        "invalidate-before-fenced",
+        "NoAckBeforeAuthoritative",
+        &[(
+            "live(t), fenced.get(t) == PAGES, not(awaiting(t, p)), nextId <= REQUESTS, tick,",
+            "live(t), not(awaiting(t, p)), nextId <= REQUESTS, tick,",
+        )],
+    ),
+    (
+        "ack-on-committed-timeout",
+        "NoAckBeforeAuthoritative",
+        &[(
+            "keepFills, withdrawn' = withdrawn,\n    acks' = acks,",
+            concat!(
+                "keepFills, withdrawn' = withdrawn,\n    acks' = if (r.kind == \"cover\" and ",
+                "results.keys().contains(r.id) and results.get(r.id).ok) ",
+                "acks.union(Set({ t: r.t, k: r.k, v: r.v, id: r.id })) else acks,"
+            ),
+        )],
+    ),
+    (
+        "cover-drops-entry",
+        "NoAckBeforeAuthoritative",
+        &[(
+            "else { ...pg, entries: grown, ver: pg.ver + 1 }",
+            "else { ...pg, ver: pg.ver + 1 }",
+        )],
+    ),
+    (
+        "ack-on-failed-reply",
+        "NoAckBeforeAuthoritative",
+        &[(
+            concat!(
+                "withdrawn' = withdrawn, keepCoverage, acks' = acks, adoptions' = adoptions, ",
+                "succeeded' = succeeded,"
+            ),
+            concat!(
+                "withdrawn' = withdrawn, keepCoverage, acks' = if (r.kind == \"cover\") ",
+                "acks.union(Set({ t: r.t, k: r.k, v: r.v, id: r.id })) else acks, ",
+                "adoptions' = adoptions, succeeded' = succeeded.union(Set(r.id)),"
+            ),
+        )],
+    ),
+];
+const MUTANT_SETTINGS: &[&str] = &["fence-unconditional", "invalidate-before-fenced"];
+
+fn fence(t: u32, p: u32, at: u32) -> Vec<String> {
+    vec![
+        format!("fence({t}, {p})"),
+        format!("applyId({at})"),
+        format!("replyId({at})"),
+    ]
+}
+
+fn invalidate(t: u32, k: u32, v: u32, at: u32) -> Vec<String> {
+    vec![
+        format!("invalidate({t}, {k}, {v})"),
+        format!("applyId({at})"),
+        format!("replyId({at})"),
+    ]
+}
+
+fn runs() -> Vec<(&'static str, Vec<String>, &'static str)> {
+    let first = [fence(1, 0, 1), fence(1, 1, 2)].concat();
+    vec![
+        (
+            "successorRefusesAckedFill",
+            [
+                first.clone(),
+                invalidate(1, 1, 1, 3),
+                fence(2, 0, 4),
+                fence(2, 1, 5),
+                steps(&["fill(2, 1, 1)"]),
+            ]
+            .concat(),
+            concat!(
+                "refused == Set((2, 1, 1)) and acks.exists(a => a.t == 1) ",
+                "and covered(cov.get(2), 1, 1)"
+            ),
+        ),
+        (
+            "successorRefusesAckedFillsOnBothPages",
+            [
+                first.clone(),
+                invalidate(1, 1, 1, 3),
+                invalidate(1, 2, 1, 4),
+                fence(2, 0, 5),
+                fence(2, 1, 6),
+                steps(&["fill(2, 1, 1)", "fill(2, 2, 1)"]),
+            ]
+            .concat(),
+            "acks.size() == 2 and refused == Set((2, 1, 1), (2, 2, 1))",
+        ),
+        (
+            "coverLosesToSuccessorFence",
+            [
+                first.clone(),
+                steps(&["invalidate(1, 1, 1)"]),
+                fence(2, 0, 4),
+                fence(2, 1, 5),
+                steps(&["applyId(3)", "replyId(3)", "reread(1, 0)"]),
+            ]
+            .concat(),
+            "withdrawn == Set(1) and acks == Set() and fenced.get(2) == PAGES",
+        ),
+        (
+            "confirmAfterFenceTimeout",
+            steps(&[
+                "fence(1, 0)",
+                "applyId(1)",
+                "timeoutId(1)",
+                "fence(1, 0)",
+                "applyId(2)",
+                "replyId(2)",
+            ]),
+            "timedOut == Set(1) and adoptions == Set({ t: 1, p: 0, basis: 2 })",
+        ),
+        (
+            "newerFenceWithdraws",
+            [fence(2, 0, 1), steps(&["fence(1, 0)"])].concat(),
+            "withdrawn == Set(1) and adoptions.forall(a => a.t == 2)",
+        ),
+        (
+            "saturationCoveredInFlight",
+            [
+                first.clone(),
+                invalidate(1, 1, 1, 3),
+                steps(&["invalidate(1, 3, 1)"]),
+            ]
+            .concat(),
+            concat!(
+                "inflight.exists(r => r.id == 4 and r.value.sat and r.value.entries == Set()) ",
+                "and cov.get(1).sat == Set(0) and not(pages.get(0).sat)"
+            ),
+        ),
+        (
+            "ackBeforeSuccessorFence",
+            [first.clone(), invalidate(1, 1, 1, 3), fence(2, 0, 4)].concat(),
+            "fenced.get(2) == Set(0) and covered(cov.get(2), 1, 1)",
+        ),
+        (
+            "successorFenceBeforeCover",
+            [
+                first.clone(),
+                steps(&[
+                    "invalidate(1, 1, 1)",
+                    "fence(2, 0)",
+                    "applyId(4)",
+                    "applyId(3)",
+                    "replyId(3)",
+                    "reread(1, 0)",
+                    "replyId(4)",
+                ]),
+            ]
+            .concat(),
+            concat!(
+                "withdrawn == Set(1) and acks == Set() and fenced.get(2) == Set(0) ",
+                "and cov.get(2) == { entries: Set(), sat: Set() }"
+            ),
+        ),
+        (
+            "rereadAfterCondition",
+            [
+                first.clone(),
+                steps(&[
+                    "invalidate(1, 1, 1)",
+                    "applyId(3)",
+                    "timeoutId(3)",
+                    "invalidate(1, 1, 1)",
+                    "applyId(4)",
+                    "replyId(4)",
+                    "reread(1, 0)",
+                ]),
+                invalidate(1, 1, 1, 5),
+            ]
+            .concat(),
+            "not(results.get(4).ok) and acks == Set({ t: 1, k: 1, v: 1, id: 5 })",
+        ),
+        (
+            "saturateAfterReject",
+            [
+                first.clone(),
+                steps(&[
+                    "invalidate(1, 1, 1)",
+                    "rejectId(3)",
+                    "replyId(3)",
+                    "saturateId(3)",
+                    "applyId(4)",
+                    "replyId(4)",
+                ]),
+            ]
+            .concat(),
+            concat!(
+                "results.get(3).rejected and pages.get(0) == { fence: 1, ver: 2, entries: Set(), sat: true } ",
+                "and acks == Set({ t: 1, k: 1, v: 1, id: 4 })"
+            ),
+        ),
+        (
+            "carryAfterConfirm",
+            [
+                first.clone(),
+                invalidate(1, 1, 1, 3),
+                steps(&[
+                    "fence(2, 0)",
+                    "applyId(4)",
+                    "timeoutId(4)",
+                    "fence(2, 0)",
+                    "applyId(5)",
+                    "replyId(5)",
+                ]),
+                fence(2, 1, 6),
+                steps(&["fill(2, 1, 1)"]),
+            ]
+            .concat(),
+            concat!(
+                "timedOut == Set(4) and results.get(4).ok and results.get(5).kind == \"confirm\" ",
+                "and adoptions.exists(a => a.t == 2 and a.p == 0 and a.basis == 5) ",
+                "and refused == Set((2, 1, 1))"
+            ),
+        ),
+        (
+            "fenceLosesRace",
+            [
+                first.clone(),
+                steps(&[
+                    "invalidate(1, 1, 1)",
+                    "fence(2, 0)",
+                    "applyId(3)",
+                    "replyId(3)",
+                    "applyId(4)",
+                    "replyId(4)",
+                ]),
+                fence(2, 0, 5),
+                fence(2, 1, 6),
+                steps(&["fill(2, 1, 1)"]),
+            ]
+            .concat(),
+            concat!(
+                "not(results.get(4).ok) and acks == Set({ t: 1, k: 1, v: 1, id: 3 }) ",
+                "and refused == Set((2, 1, 1))"
+            ),
+        ),
+        (
+            "successorRefusesFillOfAckedResident",
+            [
+                first.clone(),
+                steps(&["fill(1, 1, 1)"]),
+                invalidate(1, 1, 1, 3),
+                fence(2, 0, 4),
+                fence(2, 1, 5),
+                steps(&["fill(2, 1, 1)"]),
+            ]
+            .concat(),
+            concat!(
+                "acks.exists(a => a.t == 1 and a.k == 1 and a.v == 1) ",
+                "and not(resident.contains((1, 1, 1))) ",
+                "and refused == Set((2, 1, 1)) and resident.forall(r => r._1 != 2)"
+            ),
+        ),
+        (
+            "successorAdmitsUncoveredKey",
+            [
+                first.clone(),
+                steps(&["fill(1, 2, 1)"]),
+                invalidate(1, 1, 1, 3),
+                fence(2, 0, 4),
+                fence(2, 1, 5),
+                steps(&["fill(2, 2, 1)", "fill(2, 1, 1)"]),
+            ]
+            .concat(),
+            "resident.contains((2, 2, 1)) and refused == Set((2, 1, 1))",
+        ),
+        (
+            "fencedBeforeFirstFill",
+            [
+                first,
+                invalidate(1, 1, 1, 3),
+                fence(2, 0, 4),
+                fence(2, 1, 5),
+                steps(&["fill(2, 1, 1)", "fill(2, 2, 1)"]),
+            ]
+            .concat(),
+            "fenced.get(2) == PAGES and refused == Set((2, 1, 1)) and resident == Set((2, 2, 1))",
+        ),
+    ]
+}
+
+fn unfenced() -> Settings {
+    let mut settings = Settings::default();
+    settings.insert(UNFENCED.0.into(), UNFENCED.1.into());
+    settings
+}
+
+fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
+    let named = |name: String| declared("coverage", name);
+    let mut cases = vec![
+        forms::typecheck("coverage")?,
+        forms::safety("coverage")?,
+        Case::try_from(CaseFields {
+            invariant: Some("safety".into()),
+            settings: unfenced(),
+            ..named("coverage-safety-unfenced".into())
+        })?,
+    ];
+    for name in INVARIANTS {
+        cases.push(Case::try_from(CaseFields {
+            invariant: Some((*name).into()),
+            ..named(format!("coverage-{name}"))
+        })?);
+    }
+    for witness in WITNESSES {
+        cases.push(forms::reach("coverage", witness)?);
+    }
+    for (name, recipe, outcome) in runs() {
+        let len = recipe.len();
+        let mut settings = Settings::default();
+        settings.insert("BOUND".into(), len.to_string());
+        settings.insert(UNFENCED.0.into(), UNFENCED.1.into());
+        cases.push(Case::try_from(CaseFields {
+            invariant: Some("runSafety".into()),
+            recipe,
+            settings,
+            extra: format!("  val runSafety = safety and (turn == {len} implies ({outcome}))\n"),
+            ..named(format!("coverage-run-{name}"))
+        })?);
+    }
+    for &(name, property, mutations) in MUTANTS {
+        cases.push(Case::try_from(CaseFields {
+            invariant: Some(property.into()),
+            expected: Expected::Violation,
+            mutations: mutations
+                .iter()
+                .map(|&(a, b)| (a.into(), b.into()))
+                .collect(),
+            settings: if MUTANT_SETTINGS.contains(&name) {
+                unfenced()
+            } else {
+                Settings::default()
+            },
+            ..named(format!("coverage-mutant-{name}"))
+        })?);
+    }
+    Ok(cases)
+}
+
+fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
+    let bindings = CONSTANTS
+        .iter()
+        .map(|&(name, value)| format!("{name} = {}", setting(case, name, value)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    framed(case, source, "coverage", &bindings)
+}
+
+fn argv(
+    case: &Case,
+    quint: &OsStr,
+    directory: &Path,
+    port: Option<u16>,
+    _model: Option<&str>,
+) -> Result<Vec<OsString>, Refusal> {
+    let step = (!case.fields().recipe.is_empty()).then_some("recipe");
+    framed_argv(case, quint, directory, port, "coverage", step)
+}
+
+pub(super) const FAMILY: Family = Family {
+    constants: CONSTANTS,
+    module: &Module {
+        witness_model: None,
+        cases,
+    },
+    inputs,
+    argv,
+    binds_traces: false,
+};
