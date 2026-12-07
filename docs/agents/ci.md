@@ -356,8 +356,11 @@ when the step's test selection or the nightly pin changes.
   workflow step and the job's `timeout-minutes` move with it. The lane
   script's self-test holds each of the two steps to its lane's deadlines
   and five minutes and no more, so a measure or a step that moves alone, up
-  or down, fails it; it holds a job's `timeout-minutes` to ten minutes or
-  more above the job's steps, so a job's limit raised alone passes. The lane runs
+  or down, fails it. The case
+  `rust_lane_workflows::every_lane_keeps_its_prerequisite_and_run_deadlines`
+  of `crates/kestrike-tools/tests/rust_lane_workflows/` holds a job's
+  `timeout-minutes` to ten minutes or more above the job's steps, so a job's
+  limit raised alone passes. The lane runs
   Kani at two workers for `pr` and four for `scheduled`, or at
   `CARGO_BUILD_JOBS` where that is lower, with two malloc arenas
   (`MALLOC_ARENA_MAX=2`); `KANI_JOBS` sets another count within the bound.
@@ -687,9 +690,13 @@ when the step's test selection or the nightly pin changes.
   and every dependency in the same target directory, so the figure serves
   the step in this lane and no build of the target from an empty
   directory. The six deadlines sum to 270 minutes. The workflow's step
-  holds five minutes beyond them, 275, and the job the toolchain step and
-  ten minutes of margin beyond that, 295; the lane's self-test holds
-  both. A build step stays in the `asan` job while each deadline of the
+  holds five minutes beyond them, 275, and the lane's self-test holds it.
+  The job holds the toolchain step and ten minutes of margin beyond that,
+  295, and the case
+  `rust_lane_workflows::every_lane_keeps_its_prerequisite_and_run_deadlines`
+  of `crates/kestrike-tools/tests/rust_lane_workflows/` holds that margin at
+  ten minutes or more. A build
+  step stays in the `asan` job while each deadline of the
   lane is its factor times a figure the record holds and the job's limit
   holds their sum with those margins; `build-failover` stays by that
   rule. A build leaves the job for a job of its own only with that job's
