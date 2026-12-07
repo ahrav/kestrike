@@ -12,7 +12,8 @@
 //! `\n`.
 
 use std::fmt;
-use std::fs;
+use std::fs::File;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::str::Utf8Error;
 use std::sync::LazyLock;
@@ -20,6 +21,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use crate::classes::{SPACE, WORD, compiled, is_digit, is_word};
+use crate::fixtures::close;
 use crate::ownership::PathError;
 use crate::text::Text;
 
@@ -256,14 +258,14 @@ impl std::error::Error for NotUtf8 {}
 /// Why [`utf8_text`] or [`source_text`] gives no text.
 #[derive(Debug)]
 pub enum Unreadable {
-    /// The open or the read failed with this error of the operating system.
+    /// An open, read or close failed with an operating-system error, or with the standard library's
+    /// `InvalidInput`, which has no errno, for a path that holds a NUL byte.
     Io(PathError),
     NotUtf8(NotUtf8),
 }
 
 impl Unreadable {
-    /// The path the open named for [`Unreadable::Io`], and the caller's spelling for
-    /// [`Unreadable::NotUtf8`].
+    /// The path as the caller spelled it.
     pub fn path(&self) -> &Path {
         match self {
             Self::Io(error) => error.path(),
@@ -308,14 +310,27 @@ fn crlf_as_lf(text: String) -> String {
 
 /// `utf8_text` reads the file at `path` whole, following links, and decodes its bytes with
 /// [`utf8_decoded`]. The open and both refusals name `path` as the caller spelled it, so `a.rs/` names
-/// no file and the empty path fails with `ENOENT`. The read of a FIFO waits for a writer.
+/// no file and the empty path fails with `ENOENT`. Opening a FIFO waits for a writer. `utf8_text`
+/// closes the file after the read, and a close error takes precedence over the read's result.
 ///
 /// # Errors
 ///
-/// `utf8_text` returns [`Unreadable::Io`] for a failed open or read and [`Unreadable::NotUtf8`] for
-/// invalid UTF-8.
+/// `utf8_text` returns [`Unreadable::Io`] for a failed open, read or close and [`Unreadable::NotUtf8`]
+/// for invalid UTF-8.
 pub fn utf8_text(path: &Path) -> Result<String, Unreadable> {
-    let bytes = fs::read(path).map_err(|error| Unreadable::Io(PathError::new(path, error)))?;
+    utf8_closed(path, close)
+}
+
+fn utf8_closed(
+    path: &Path,
+    close: impl FnOnce(File) -> io::Result<()>,
+) -> Result<String, Unreadable> {
+    let failed = |error| Unreadable::Io(PathError::new(path, error));
+    let mut file = File::open(path).map_err(failed)?;
+    let mut bytes = Vec::new();
+    let read = file.read_to_end(&mut bytes);
+    close(file).map_err(failed)?;
+    read.map_err(failed)?;
     utf8_decoded(path, bytes).map_err(Unreadable::NotUtf8)
 }
 
@@ -323,8 +338,8 @@ pub fn utf8_text(path: &Path) -> Result<String, Unreadable> {
 ///
 /// # Errors
 ///
-/// `source_text` returns [`Unreadable::Io`] for a failed open or read and [`Unreadable::NotUtf8`] for
-/// invalid UTF-8.
+/// `source_text` returns [`Unreadable::Io`] for a failed open, read or close and
+/// [`Unreadable::NotUtf8`] for invalid UTF-8.
 pub fn source_text(path: &Path) -> Result<String, Unreadable> {
     utf8_text(path).map(crlf_as_lf)
 }
