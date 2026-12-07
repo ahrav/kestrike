@@ -7,6 +7,7 @@
 //! or both fail, and its case uses `read_through` to make the recorded steps fail. The `stated` member
 //! names the difference between the result of `read` and the script's.
 
+use std::cell::Cell;
 use std::ffi::CString;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Read, Seek, Write};
@@ -464,12 +465,16 @@ fn each_ansi_sequence_is_removed_in_one_pass() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
 fn a_file_that_grows_while_it_is_read_is_refused() {
-    if !Path::new("/proc/self/status").exists() {
-        return;
-    }
-    assert_eq!(holds("growth"), 1);
+    let scratch = Scratch::new("selector-input");
+    let path = scratch.0.join("grows");
+    fs::write(&path, b"").expect("the file is made");
+    let found = changed_at_first_read(&path, |mut file| {
+        file.write_all(b"xyz").expect("the file grows");
+    });
+    let words = script_words(row("a file that grows while it is read"));
+    assert_eq!(words, "it grew while it was read");
+    assert_eq!(written(&found), refusal_at(&path, words));
 }
 
 #[test]
@@ -640,19 +645,66 @@ fn a_fifo_is_refused_with_its_bytes_left_unread() {
     }
 }
 
+/// `changed_at_first_read` reads the file at `path` through `read_through`, and at the read callback's
+/// first call, after the file's status is taken, hands `change` a second handle of the file opened for
+/// appending.
+fn changed_at_first_read(path: &Path, change: impl FnOnce(&File)) -> Result<Text, Error> {
+    let mut change = Some(change);
+    read_through(
+        path,
+        READ_BYTES,
+        |mut file, buffer| {
+            if let Some(change) = change.take() {
+                let other = OpenOptions::new()
+                    .append(true)
+                    .open(path)
+                    .expect("the second handle opens");
+                change(&other);
+            }
+            file.read(buffer)
+        },
+        close,
+    )
+}
+
 #[test]
-#[cfg(target_os = "linux")]
 fn a_file_that_ends_short_of_its_size_reads_as_it_ends() {
-    let path = Path::new("/sys/devices/system/cpu/online");
-    let Ok(held) = fs::read_to_string(path) else {
-        return;
-    };
-    let size = fs::metadata(path).expect("the file has a status").len();
-    assert!(
-        u64::try_from(held.len()).expect("a length fits") < size,
-        "{size}"
-    );
-    assert_eq!(read(path), Ok(Text::from(held)));
+    let scratch = Scratch::new("selector-input");
+    let path = scratch.0.join("shrinks");
+    fs::write(&path, b"abcdefghij").expect("the file is made");
+    let found = changed_at_first_read(&path, |file| {
+        file.set_len(3).expect("the file shrinks");
+    });
+    assert_eq!(found, Ok(Text::from("abc")));
+}
+
+#[test]
+fn a_refused_buffer_is_given_behind_the_close_and_a_failed_close_ahead_of_it() {
+    let scratch = Scratch::new("selector-input");
+    let path = scratch.0.join("large");
+    fs::write(&path, vec![b'x'; 2000]).expect("the file is made");
+    let spelled = path.to_str().expect("a scratch path of UTF-8");
+    for close_error in [None, Some(libc::EBADF)] {
+        let closed = Cell::new(false);
+        let found = heap::limited(1000, || {
+            read_through(
+                &path,
+                READ_BYTES,
+                |mut file, buffer| file.read(buffer),
+                |file| {
+                    close(file)?;
+                    closed.set(true);
+                    close_error.map_or(Ok(()), |code| Err(io::Error::from_raw_os_error(code)))
+                },
+            )
+        });
+        assert!(closed.get(), "{close_error:?}");
+        let expected = match close_error {
+            None => fault_at(spelled, 2001),
+            Some(code) => refusal_at(&path, &os_words(code)),
+        };
+        assert_eq!(written(&found), expected);
+    }
 }
 
 /// `served` answers each request with the next of `answers`, a count of bytes of `b'x'` or an error number,

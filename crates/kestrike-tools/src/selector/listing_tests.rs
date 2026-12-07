@@ -483,8 +483,12 @@ fn an_unassigned_code_point_is_written_as_it_is_in_a_list_of_names() {
     }
 }
 
+/// `SLACK` holds up to two fresh search caches of `FOOTER`, which a thread makes where another thread holds
+/// the shared one.
+const SLACK: usize = 64 << 10;
+
 #[test]
-fn an_early_refusal_or_fault_asks_the_same_memory_whatever_follows_it() {
+fn four_mib_behind_an_early_refusal_ask_at_most_a_slack_and_behind_a_fault_nothing() {
     let texts = |suffix: &str| {
         let mut refused = Text::from("a: test\n1 test, 0 benchmarks\n1 test, 0 benchmarks\n");
         refused.push_str(suffix);
@@ -497,14 +501,21 @@ fn an_early_refusal_or_fault_asks_the_same_memory_whatever_follows_it() {
         [refused, faulted]
     };
     let short = texts(&"x\n".repeat(10));
-    let long = texts(&"x\n".repeat(10_000));
-    for (short, long) in short.iter().zip(&long) {
+    let long = texts(&"x\n".repeat(2 << 20));
+    for (arm, (short, long)) in short.iter().zip(&long).enumerate() {
         let warmed = parse_listing(short, "--list");
         let (found_short, asked_short) = heap::asked(|| parse_listing(short, "--list"));
         let (found_long, asked_long) = heap::asked(|| parse_listing(long, "--list"));
         assert!(found_short.is_err(), "{found_short:?}");
         assert_eq!(found_short, warmed);
         assert_eq!(found_short, found_long);
-        assert_eq!(asked_short, asked_long);
+        if arm == 0 {
+            assert!(
+                asked_long <= asked_short + SLACK,
+                "{asked_long} > {asked_short} + {SLACK}"
+            );
+        } else {
+            assert_eq!(asked_short, asked_long);
+        }
     }
 }
