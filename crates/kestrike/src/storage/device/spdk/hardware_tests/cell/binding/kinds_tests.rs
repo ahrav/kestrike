@@ -820,7 +820,7 @@ fn each_entry_refuses_ebs_and_every_word_but_its_own_two_ahead_of_any_write_of_s
     ordered(
         "\npub(crate) fn start_by<",
         &[
-            "let (word, _, workload_sha256) = worded(&exercise)?;",
+            "let (word, workload_sha256) = worded(&exercise)?;",
             "let binder = kind(binder(&exercise.base), Some(&word))?;",
             "Err(reason) => return usage(&reason),",
             "idle(&mut units, &exercise.base)",

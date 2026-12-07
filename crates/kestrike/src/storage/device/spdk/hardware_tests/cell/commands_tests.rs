@@ -2353,7 +2353,7 @@ fn guarded(
 fn each_command_exits_2_ahead_of_any_unit_act_or_write_for_each_refused_caller_or_state_path() {
     let _quiet = super::binding::spawn_quiet();
     let host = super::binding::Host::system();
-    let scratch = Scratch::new();
+    let scratch = private_scratch();
     let root = scratch.path();
     let foreign = super::binding::Host::rooted(&root.join("foreign"), "i-0", BOOT);
     std::fs::create_dir_all(foreign.proc().join("self/ns")).unwrap();
@@ -2445,7 +2445,6 @@ fn each_command_exits_2_ahead_of_any_unit_act_or_write_for_each_refused_caller_o
         assert_eq!(tree(root), before, "{rows}: nothing written");
     };
     let in_host = host.in_initial_pid_namespace().ok() == Some(true);
-    let premise = super::binding::private_state_dir(root, euid()).is_ok();
     refused(
         &state,
         (1000, &host),
@@ -2471,10 +2470,9 @@ fn each_command_exits_2_ahead_of_any_unit_act_or_write_for_each_refused_caller_o
         NOT_ROOT_WHY,
         "a missing state path and a caller that is not root",
     );
-    if !(in_host && premise) {
+    if !in_host {
         eprintln!(
-            "skipped: the rows of the state path and the controls need the host's PID namespace and a private scratch \
-             directory (host's namespace {in_host}, private {premise})"
+            "skipped: the rows of the state path and the controls need the host's PID namespace"
         );
         return;
     }
@@ -5796,10 +5794,6 @@ fn private_scratch() -> Scratch {
     scratch
 }
 
-fn launchable() -> (Scratch, HashMap<String, String>) {
-    launchable_in(Scratch::new())
-}
-
 fn launchable_in(scratch: Scratch) -> (Scratch, HashMap<String, String>) {
     let (state, inputs) = (scratch.path().join("state"), scratch.path().join("inputs"));
     for dir in [&state, &inputs] {
@@ -5850,15 +5844,11 @@ fn started_as<U: Units>(
 fn start_refuses_each_input_ahead_of_its_units_and_launches_behind_an_idle_cycle_alone() {
     let _quiet = super::binding::spawn_quiet();
     let host = super::binding::Host::system();
-    let (scratch, admitted) = launchable();
+    let (scratch, admitted) = launchable_in(private_scratch());
     let root = scratch.path();
     let in_host = host.in_initial_pid_namespace().ok() == Some(true);
-    let premise = super::binding::private_state_dir(root, euid()).is_ok();
-    if !(in_host && premise) {
-        eprintln!(
-            "skipped: start's rows need the host's PID namespace and a private scratch directory (host's namespace \
-             {in_host}, private {premise})"
-        );
+    if !in_host {
+        eprintln!("skipped: start's rows need the host's PID namespace");
         return;
     }
     let (state, inputs) = (root.join("state"), root.join("inputs"));
@@ -6181,7 +6171,7 @@ fn start_makes_its_binder_ahead_of_any_write_and_hands_its_admitted_record_to_th
         made.find(text).unwrap()
     };
     let ahead = [
-        "let(word,_,workload_sha256)=worded(&exercise)?;",
+        "let(word,workload_sha256)=worded(&exercise)?;",
         "letbinder=kind(binder(&exercise.base),Some(&word))?;",
         "Err(reason)=>returnusage(&reason),",
         "letmutunits=units(&exercise.base);",
@@ -6221,11 +6211,26 @@ fn start_makes_its_binder_ahead_of_any_write_and_hands_its_admitted_record_to_th
     let waited = "awaited((dir,base,ordinal),workload_sha256,units,clock)";
     assert_eq!(submitted.matches(waited).count(), 1, "{submitted}");
     assert_eq!(launched.matches("handed(").count(), 1, "{launched}");
+    let started = body("\npub(crate) fn start_of(");
+    let handed = "|exercise,manifest,units,binder,workload_sha256|{launched(var,binder,(exercise,manifest,workload_sha256),units,(clocks,host_time),)}";
+    assert_eq!(started.matches(handed).count(), 1, "{started}");
+    assert_eq!(started.matches("workload_sha256").count(), 2, "{started}");
+    assert_eq!(launched.matches("workload_sha256").count(), 2, "{launched}");
+    assert_eq!(
+        submitted.matches("workload_sha256").count(),
+        2,
+        "{submitted}"
+    );
+    for forwarded in [&started, &launched, &submitted] {
+        for read in ["snapshot(", "sha256_of(", "kinded("] {
+            assert!(!forwarded.contains(read), "{read}: {forwarded}");
+        }
+    }
     let worded = body("\nfn worded(");
     for read in [
         "letsnapshot=exercise.snapshot()?;",
-        "let(word,_,shape)=exercise.kinded(&snapshot)?;",
-        "Ok((word,shape,sha256_of(&snapshot)))",
+        "let(word,_,_)=exercise.kinded(&snapshot)?;",
+        "Ok((word,sha256_of(&snapshot)))",
     ] {
         assert_eq!(worded.matches(read).count(), 1, "{worded}");
     }
@@ -6779,8 +6784,8 @@ fn owner_confirmed(
 const DIGEST_LAUNCH: &str = "KESTRIKE_CELL_CASE_DIGEST_LAUNCH";
 
 fn confirmed_in_child(case: &str, loaded: &str) -> Option<(String, String, String)> {
-    let quiet = super::binding::spawn_quiet();
     if let Some(dir) = std::env::var_os(DIGEST_LAUNCH) {
+        let _quiet = super::binding::spawn_quiet();
         let (bound, steps) = (Bound::on("nvme"), Steps::default());
         let (exit, shown, stopped) = owner_confirmed(&bound, &steps, loaded, 0);
         let released = released_steps(&steps);
@@ -6789,7 +6794,6 @@ fn confirmed_in_child(case: &str, loaded: &str) -> Option<(String, String, Strin
         super::owner_tests::put(&Path::new(&dir).join("ended"), ended.as_bytes()).unwrap();
         return None;
     }
-    drop(quiet);
     assert_eq!(super::tools::children_awaited(), Ok(()));
     let scratch = Scratch::new();
     let err = std::fs::File::create_new(scratch.path().join("err")).unwrap();
@@ -7324,18 +7328,14 @@ fn start_gives_its_factory_the_workload_s_kind_word_ahead_of_its_first_unit_act(
     use super::binding::{Binder, Host};
     use super::commands::{Owner, start_by};
     let host = Host::system();
-    let scratch = Scratch::new();
+    let scratch = private_scratch();
     let root = scratch.path();
     let state = root.join("state");
     std::fs::create_dir(&state).unwrap();
     std::fs::set_permissions(&state, Permissions::from_mode(0o700)).unwrap();
     let in_host = host.in_initial_pid_namespace().ok() == Some(true);
-    let premise = super::binding::private_state_dir(root, euid()).is_ok();
-    if !(in_host && premise) {
-        eprintln!(
-            "skipped: start's guard needs the host's PID namespace and a private scratch directory (host's \
-             namespace {in_host}, private {premise})"
-        );
+    if !in_host {
+        eprintln!("skipped: start's guard needs the host's PID namespace");
         return;
     }
     let workload = root.join("workload.json");

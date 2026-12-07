@@ -1457,11 +1457,11 @@ pub(crate) fn start_as<U: Units>(
     )
 }
 
-/// `worded` returns the workload's kind word, its shape and the SHA-256 of the one snapshot both were read from.
-fn worded(exercise: &Exercise) -> Result<(String, Shape, String), String> {
+/// `worded` returns the workload's kind word and the SHA-256 of the one snapshot the word was read from.
+fn worded(exercise: &Exercise) -> Result<(String, String), String> {
     let snapshot = exercise.snapshot()?;
-    let (word, _, shape) = exercise.kinded(&snapshot)?;
-    Ok((word, shape, sha256_of(&snapshot)))
+    let (word, _, _) = exercise.kinded(&snapshot)?;
+    Ok((word, sha256_of(&snapshot)))
 }
 
 /// `start_by` passes `launch` the SHA-256 of the workload snapshot whose kind word selected the binder.
@@ -1480,7 +1480,7 @@ pub(crate) fn start_by<U: Units>(
             ("WC_MANIFEST", exercise.base.wc_manifest.as_path()),
         ];
         outside_state(&exercise.base.state, &given)?;
-        let (word, _, workload_sha256) = worded(&exercise)?;
+        let (word, workload_sha256) = worded(&exercise)?;
         let manifest = Manifest::read(&exercise.base.wc_manifest, owner)
             .map_err(|error| format!("{}: {error}", Reader::name("WC_MANIFEST")))?;
         let binder = kind(binder(&exercise.base), Some(&word))?;
@@ -1595,6 +1595,8 @@ fn launched(
 /// `submitted` launches the owner of start `ordinal` as one unit with the kind's variables and waits for its open
 /// record. It returns 0 when [`opened_by`] accepts the record and writes its `OPEN` line. Otherwise `submitted` passes
 /// [`unwound`] a callback that releases the volume against `admitted`, and `submitted` returns 1.
+/// The caller supplies `workload_sha256` as the [`sha256_of`] digest of the workload snapshot whose kind word selected
+/// `binder`.
 pub(crate) fn submitted(
     var: Var<'_>,
     binder: &dyn Owner,
