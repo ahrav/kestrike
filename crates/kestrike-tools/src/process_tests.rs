@@ -6801,7 +6801,8 @@ fn a_candidate_at_the_kernel_s_bound_on_a_path_starts_behind_an_entry_that_ends_
 const USER_TWO: u64 = 1 << (libc::SIGUSR2 - 1);
 
 const REPORT: &str = "read -r _ _ _ _ _ session _ < /proc/$$/stat; echo $$ $session; \
-    while read -r name value; do [ \"$name\" = SigIgn: ] && echo \"$value\"; done < /proc/$$/status; exit 0";
+    exec 3< /proc/$$/status; /bin/cat <&3 | while read -r name value; do \
+    [ \"$name\" = SigIgn: ] && echo \"$value\"; done; exit 0";
 
 /// `reported` returns whether the shell of [`REPORT`] leads its session and whether it ignores
 /// SIGUSR2.
