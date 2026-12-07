@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use super::case_tests::{array, fields, object, text};
 use super::*;
-use crate::json::{self, Value};
+use crate::json::Value;
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
 use crate::red_green::tree::blob_id;
@@ -53,11 +53,14 @@ fn declarations(expected: &[Value], actual: &[Case], same: bool) -> bool {
 fn compare(model: &[u8]) {
     let dir = Scratch::new("session-rows");
     let src = &dir.0;
-    let doc = json::parse_unique(DOCUMENT).unwrap();
-    let models = get(get(&doc, "recorded"), "models");
-    let same = hexdigest(model) == text(get(models, "session.qnt"));
+    let ids: std::collections::BTreeMap<_, _> = recorded_tests::blobs(DOCUMENT)
+        .unwrap()
+        .into_iter()
+        .collect();
+    assert_eq!(ids.len(), 2);
+    let same = blob_id::<sha1::Sha1>(model) == ids["quint/session.qnt"];
     let replay = fs::read(source().join("replay.qnt")).unwrap();
-    assert_eq!(hexdigest(&replay), text(get(models, "replay.qnt")));
+    assert_eq!(blob_id::<sha1::Sha1>(&replay), ids["quint/replay.qnt"]);
     fs::write(src.join("replay.qnt"), replay).unwrap();
     fs::write(src.join("session.qnt"), model).unwrap();
     let cases = rows("cases");

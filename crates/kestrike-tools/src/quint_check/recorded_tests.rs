@@ -35,6 +35,62 @@ pub(super) fn rows(document: &str, blob: &str, member: &str) -> Result<Vec<Value
     }
 }
 
+pub(super) fn blobs(document: &str) -> Result<Vec<(String, String)>, String> {
+    let Value::Object(doc) = json::parse_unique(document).map_err(|e| e.to_string())? else {
+        return Err("the recording must be an object".into());
+    };
+    let Some(Value::Object(head)) = doc.get("recorded") else {
+        return Err("missing recorded head".into());
+    };
+    let Some(Value::Object(blobs)) = head.get("blobs") else {
+        return Err("recorded.blobs must be an object".into());
+    };
+    blobs
+        .iter()
+        .map(|(name, id)| {
+            let path = name
+                .to_str()
+                .filter(|s| !s.is_empty())
+                .ok_or("expected a nonempty blob path")?;
+            if let Value::String(id) = id
+                && let Some(id) = id.to_str()
+                && id.len() == 40
+                && crate::git::is_object_id(id)
+            {
+                Ok((path.to_owned(), id.to_owned()))
+            } else {
+                Err(format!(
+                    "recorded.blobs[{path}] must be a SHA-1 Git object id"
+                ))
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn recorded_blobs_pair_distinct_paths_with_full_lowercase_object_ids() {
+    const ID: &str = "0123456789abcdef0123456789abcdef01234567";
+    let doc = |map: &str| format!(r#"{{"recorded":{{"blobs":{map}}}}}"#);
+    let map = format!(r#"{{"b":"{ID}","a":"{ID}"}}"#);
+    assert_eq!(
+        blobs(&doc(&map)).unwrap(),
+        [("b".into(), ID.into()), ("a".into(), ID.into())]
+    );
+    assert!(blobs(r#"{"recorded":{}}"#).is_err());
+    assert!(blobs(&doc("[]")).is_err());
+    assert!(blobs(&doc(&map.replace(r#""b""#, r#""a""#))).is_err());
+    assert!(blobs(&doc(&map.replace(r#""b""#, r#""""#))).is_err());
+    assert!(blobs(&doc(r#"{"a":true}"#)).is_err());
+    for invalid in [
+        "a".repeat(39),
+        "0".repeat(64),
+        "A".repeat(40),
+        "g".repeat(40),
+    ] {
+        assert!(blobs(&doc(&map.replace(ID, &invalid))).is_err());
+    }
+}
+
 #[test]
 fn rows_require_the_head_and_select_the_named_member() {
     const ID: &str = "0123456789abcdef0123456789abcdef01234567";
