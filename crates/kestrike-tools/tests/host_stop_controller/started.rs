@@ -221,6 +221,14 @@ impl Started {
         command
     }
 
+    /// A copy of the held fixture under the case's scratch directory, without its seal.
+    fn unsealed(&self) -> PathBuf {
+        let copy = self.scratch.0.join("held");
+        super::sealing::copy_tree(&tree().join("scripts/gameday-fixtures/held"), &copy, &[]);
+        fs::remove_file(copy.join("injection/collected.json")).expect("the seal is removed");
+        copy
+    }
+
     /// Runs [`Started::tool`] within [`LIMIT`].
     fn run(&self, top: &Path, path: &Path, args: &[&Path]) -> Output {
         bounded(self.tool(top, path, args), LIMIT)
@@ -763,9 +771,7 @@ fn a_started_seal_writes_the_mark_and_prints_its_digest() {
         "a_started_seal_writes_the_mark_and_prints_its_digest",
         || {
             let started = Started::new("started-seal");
-            let copy = started.scratch.0.join("held");
-            super::sealing::copy_tree(&tree().join("scripts/gameday-fixtures/held"), &copy, &[]);
-            fs::remove_file(copy.join("injection/collected.json")).expect("the seal is removed");
+            let copy = started.unsealed();
             let fixture = tree().join("scripts/host-stop-fixtures/operator.json");
             let args: [&Path; 5] = [
                 Path::new("seal"),
@@ -791,6 +797,81 @@ fn a_started_seal_writes_the_mark_and_prints_its_digest() {
                 "{stdout}"
             );
             assert_eq!(started.calls(), Vec::<String>::new());
+        },
+    );
+}
+
+/// `seal` of a copy of the held fixture, started with `SIGXFSZ` unblocked at its default action
+/// and a soft file size limit of 0, each set in the child between its fork and its exec, ends by
+/// its own exit with the write's `EFBIG` on standard error and no seal: the root ignores
+/// `SIGXFSZ`, so the write past the limit returns its error to the command, where the default
+/// action would end the process by the signal. The control is the same seal of the same copy
+/// without the limit, which writes the mark and exits 0.
+#[test]
+fn a_started_seal_past_the_file_size_limit_ends_with_the_write_s_error() {
+    apart(
+        module_path!(),
+        "a_started_seal_past_the_file_size_limit_ends_with_the_write_s_error",
+        || {
+            let started = Started::new("started-seal-limit");
+            let copy = started.unsealed();
+            let seal = copy.join("injection/collected.json");
+            let fixture = tree().join("scripts/host-stop-fixtures/operator.json");
+            let args: [&Path; 5] = [
+                Path::new("seal"),
+                Path::new("--operator"),
+                &fixture,
+                Path::new("--evidence"),
+                &copy,
+            ];
+            let mut limited = started.tool(&tree(), &started.bin, &args);
+            // SAFETY: the closure runs in the child between fork and exec. `sigemptyset`,
+            // `sigaddset` and `sigprocmask` are async-signal-safe, and `getrlimit` and `setrlimit`
+            // are each a single system call in the C library that takes no lock and allocates
+            // nothing. The closure writes its own locals, which all-zero bytes initialize validly,
+            // and its error paths read `errno` alone.
+            unsafe {
+                limited.pre_exec(|| {
+                    let mut set: libc::sigset_t = std::mem::zeroed();
+                    let mut limit: libc::rlimit = std::mem::zeroed();
+                    if libc::sigemptyset(&mut set) != 0
+                        || libc::sigaddset(&mut set, libc::SIGXFSZ) != 0
+                        || libc::sigprocmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut()) != 0
+                        || libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) != 0
+                    {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    limit.rlim_cur = 0;
+                    if libc::setrlimit(libc::RLIMIT_FSIZE, &limit) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+            let ran = bounded(limited, LIMIT);
+            let (stdout, stderr) = (text(&ran.stdout), text(&ran.stderr));
+            assert_eq!(
+                ran.status.code(),
+                Some(1),
+                "{:?}: {stdout}{stderr}",
+                ran.status
+            );
+            assert_eq!(stdout, "");
+            let named = format!(
+                "host-stop-controller: collected.json is unwritten: [Errno {}] ",
+                libc::EFBIG
+            );
+            assert!(
+                stderr.starts_with(&named) && stderr.ends_with('\n') && stderr.lines().count() == 1,
+                "{stderr}"
+            );
+            assert!(!seal.exists(), "the limited seal wrote no mark");
+            let ran = started.run(&tree(), &started.bin, &args);
+            assert_eq!(ran.status.code(), Some(0), "{ran:?}");
+            assert!(
+                seal.is_file(),
+                "without the limit the same seal writes its mark"
+            );
         },
     );
 }

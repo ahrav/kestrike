@@ -1,8 +1,5 @@
 //! The rules of the hit-latency gate and the inputs they read.
 //!
-//! A rule returns a value or a [`Refusal`], whose [`Kind`] says who words its sentence: the gate's
-//! rules ([`Kind::Refused`]) or the library ([`Kind::Fault`]).
-//!
 //! # The commands
 //!
 //! [`run`] judges the open-loop hit-latency qualification from hardware-lane receipts through the

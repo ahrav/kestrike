@@ -10,6 +10,18 @@
 //! control-plane evidence. The client route preserves `RouteMonotonic` over `(g, a)`: equal-tenure identity conflicts
 //! withhold requests and responses until a higher tenure.
 
+// The tests of every module declared below this macro, and of the modules
+// below those, build in the `failover_unit` test target, whose root keeps
+// what `failover_unit_test!` receives; the library's test target and
+// `net_unit` drop them. A module below that defines its own `unit_test!`
+// decides for itself: the Quint replay modules and the two modules of the
+// `isa-aarch64` lane's tests keep theirs in the library's target, where
+// those lanes run them by name.
+#[cfg(test)]
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::failover_unit_test! { $($test)* } };
+}
+
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod admission;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]

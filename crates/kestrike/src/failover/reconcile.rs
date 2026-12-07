@@ -2462,16 +2462,19 @@ pub(crate) fn bindings_hold(held: &VolumeRecord) -> bool {
         held.event(seq)
             .is_some_and(|event| event.instance.is_some())
     });
-    let mut instances: Vec<InstanceId> = held
-        .events
-        .iter()
-        .filter(|event| matches!(event.kind, EventKind::Attach | EventKind::Ended))
-        .filter_map(|event| event.instance)
-        .collect();
-    let count = instances.len();
-    instances.sort_unstable_by(|a, b| a.as_str().cmp(b.as_str()));
-    instances.dedup();
-    live_bound && instances.len() == count
+    // A record holds at most `MAX_EVENTS` entries, so each binding is compared with the bindings behind it and the
+    // check allocates nothing: the zone loop's survey asks it of a waiting entry's record on every tick.
+    let bound = |at: usize| {
+        let event = &held.events[at];
+        let binds = matches!(event.kind, EventKind::Attach | EventKind::Ended);
+        event.instance.filter(|_| binds)
+    };
+    let entries = held.events.len();
+    let unique = (0..entries).all(|at| {
+        bound(at)
+            .is_none_or(|instance| (at + 1..entries).all(|later| bound(later) != Some(instance)))
+    });
+    live_bound && unique
 }
 
 /// What the shard record `tenure` and the volume record `held` decide of [`enroll_standby`]'s precondition for

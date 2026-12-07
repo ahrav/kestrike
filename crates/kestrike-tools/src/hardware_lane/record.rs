@@ -20,10 +20,10 @@ use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use super::constants::OBSERVED;
-use super::shape::{self, Fault, Item};
+use super::shape::{self, Fault};
 use crate::json::{Object, Value};
 use crate::paths;
-use crate::python::{equal, iterated, less, repr, same, str_of, truthy};
+use crate::python::{self, equal, iterated, repr, same, str_of, truthy};
 use crate::text::{Text, text};
 
 /// The one mappings file format that the binder's mappings reader accepts, which a case's recorded
@@ -65,15 +65,7 @@ pub(super) fn keyed<'a>(object: Option<&'a Object>, key: &str) -> &'a Value {
 }
 
 pub(super) fn string<'a>(value: &'a Value, at: &str) -> Result<&'a Text, Text> {
-    match value {
-        Value::String(text) => Ok(text),
-        other => Err(shaped(
-            at,
-            &Item::Entry(other)
-                .starts_with("")
-                .expect_err("`starts_with` refuses every entry that is no string"),
-        )),
-    }
+    shape::string(value).map_err(|fault| shaped(at, &fault))
 }
 
 /// The items a set built from `value or []` holds before deduplication: none for a falsy `value`,
@@ -100,51 +92,19 @@ pub(super) fn difference<'a>(items: &'a [Value], taken: &[Value]) -> Vec<&'a Val
     kept
 }
 
-/// `sorted(items)` for scalar items: the leading run, reversed where it strictly descends, then a binary
-/// insertion of each later item, the steps by which Python 3.9 sorts a list of fewer than 64 items. `less`
-/// is no total order over a NaN, so the result depends on which pairs are compared, and these steps
-/// compare the pairs Python compares. A list of 64 items or more takes the same steps, where Python
-/// merges the runs of a list that holds more than one. The fault at `at` names the first pair that `less` cannot order, the earlier item first.
-pub(super) fn sorted<'a>(mut items: Vec<&'a Value>, at: &str) -> Result<Vec<&'a Value>, Text> {
-    let below = |later: &Value, earlier: &Value| {
-        less(later, earlier).ok_or_else(|| {
-            text!(
-                at,
-                ": ",
-                repr(earlier),
-                " and ",
-                repr(later),
-                " stand where items are sorted"
-            )
-        })
-    };
-    if items.len() < 2 {
-        return Ok(items);
-    }
-    let mut run = 2;
-    if below(items[1], items[0])? {
-        while run < items.len() && below(items[run], items[run - 1])? {
-            run += 1;
-        }
-        items[..run].reverse();
-    } else {
-        while run < items.len() && !below(items[run], items[run - 1])? {
-            run += 1;
-        }
-    }
-    for placed in run..items.len() {
-        let (mut low, mut high) = (0, placed);
-        while low < high {
-            let middle = low + (high - low) / 2;
-            if below(items[placed], items[middle])? {
-                high = middle;
-            } else {
-                low = middle + 1;
-            }
-        }
-        items[low..=placed].rotate_right(1);
-    }
-    Ok(items)
+/// `sorted(items)` for scalar items, in the order [`python::sorted`] gives them. The fault at `at`
+/// names the first pair that `less` cannot order, the earlier item first.
+pub(super) fn sorted<'a>(items: Vec<&'a Value>, at: &str) -> Result<Vec<&'a Value>, Text> {
+    python::sorted(items).map_err(|unordered| {
+        text!(
+            at,
+            ": ",
+            repr(unordered.earlier),
+            " and ",
+            repr(unordered.later),
+            " stand where items are sorted"
+        )
+    })
 }
 
 pub(super) fn listed(items: &[&Value]) -> Text {

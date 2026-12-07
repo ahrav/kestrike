@@ -69,6 +69,7 @@ WORKER_IGNORED = INVENTORY["ordinary"]["kestrike"]["ignored"]["sim_worker"]
 ORDINARY_IGNORED = INVENTORY["ordinary"]["kestrike"]["ignored"]["kestrike"]
 ASAN_IGNORED = INVENTORY["asan"]["ignored"]["kestrike"]
 ASAN_NET_IGNORED = INVENTORY["asan"]["ignored"]["net_unit"]
+ASAN_FAILOVER_IGNORED = INVENTORY["asan"]["ignored"]["failover_unit"]
 NET_UNIT_HEADER = "     Running src/net_unit.rs (target/debug/deps/net_unit-89abcdef)"
 QUALIFIED_HEADERS = {"campaigns": WORKER_HEADER, "long-run": WORKER_HEADER, "search": NET_UNIT_HEADER, "search-nightly": NET_UNIT_HEADER,
                      "isa-x86-64": ORDINARY_HEADER, "isa-aarch64": ORDINARY_HEADER}
@@ -94,7 +95,7 @@ FLEET_SITUATIONS = (
     "detach-requested", "device-failure-hold", "displaced-volume-stranded", "duty-acknowledged", "duty-store-fault",
     "ends-under-zone-hold", "enrollment-held", "fault-healed", "fence-before-admission-checked",
     "first-owner-request", "first-recovery-request", "first-restart-request", "first-takeover-request",
-    "five-designations", "flips", "fresh-host-designated", "fresh-hosts", "handoff-committed", "held-object-missed",
+    "five-designations", "flip-across-standby-write", "flips", "fresh-host-designated", "fresh-hosts", "handoff-committed", "held-object-missed",
     "held-page-write-stopped", "hit-during-store-fault", "hit-during-store-outage", "hold-latched",
     "hold-latched-at-create", "hold-released", "host-losses", "latency-deferred-ack", "latency-deferred-tick",
     "leftover-entries-ended", "leftover-instances-detached", "leftover-pairs-dropped",
@@ -105,8 +106,8 @@ FLEET_SITUATIONS = (
     "restart-after-heal", "restart-after-stall", "restart-deferred", "restart-refused-in-store-fault",
     "restart-regressed", "retaken-after-repeated-nomination", "retirement-requested", "return-after-commit",
     "return-before-commit", "second-reconciler-after-loss", "self-suspect-blockers", "silent-past-the-window",
-    "slot-moved-inside-designation", "stale-designation-refused", "stall-with-no-takeover", "standby-past-target",
-    "standby-replaced", "standby-takeover-after-held-restart", "standby-wait-after-lost-cas",
+    "slot-moved-inside-designation", "spare-fresh-start", "stale-designation-refused", "stall-with-no-takeover", "standby-past-target",
+    "standby-record-refused", "standby-replaced", "standby-takeover-after-held-restart", "standby-wait-after-lost-cas",
     "store-unavailable-blocker", "successor-stopped-after-preempt", "successor-stopped-before-preempt",
     "takeover-after-heal", "takeover-deferred", "takeover-during-plane-outage", "takeover-hosts",
     "takeover-refused-in-store-outage", "takeovers", "takeovers-of-stalled-shard", "target-lineage-served",
@@ -181,7 +182,7 @@ def fleet_scenario_lines():
         f"fleet: scenarios: {len(FLEET_SCENARIO_KEYS) - hostile} legal runs passed and {hostile} hostile runs ended in their required "
         "outcome on roots 1 to 16, each replayed to an equal report",
         "fleet: situations reached: " + ", ".join(f"{name} {16 if at else first}" for at, name in enumerate(FLEET_SITUATIONS)),
-        "fleet: 122 scenario digests of root 1 reported alike by two fresh processes",
+        "fleet: 123 scenario digests of root 1 reported alike by two fresh processes",
     ]
 
 
@@ -545,40 +546,17 @@ def lane_values(name, arch):
 def cfg_holds(predicate, arch):
     """Whether the cfg predicate `predicate` holds in the workspace lane's test build on a host of `arch`: `all`,
     `any` and `not` over the options of `LANE_OPTIONS`, the key-value options of `LANE_VALUES` and `target_arch`.
-    A predicate that names another option, or that does not parse, raises ValueError."""
-    tokens = re.findall(r'\w+|"[^"]*"|[(),=]|\S', predicate)
-
-    def parse(at):
-        name = tokens[at]
-        if name in ("all", "any", "not") and tokens[at + 1] == "(":
-            values, at = [], at + 2
-            while tokens[at] != ")":
-                value, at = parse(at)
-                values.append(value)
-                if tokens[at] not in (",", ")"):
-                    raise ValueError(f"cfg({predicate}) does not parse")
-                at += tokens[at] == ","
-            if name == "not" and len(values) != 1:
-                raise ValueError(f"not() takes one predicate in cfg({predicate})")
-            return (not values[0] if name == "not" else all(values) if name == "all" else any(values)), at + 1
-        if tokens[at + 1:at + 2] == ["="]:
-            value = tokens[at + 2]
-            if not value.startswith('"'):
-                raise ValueError(f"cfg({predicate}) does not parse")
-            if name != "target_arch" and name not in LANE_VALUES:
-                raise ValueError(f"cfg({predicate}) names {name}, which the workspace lane's build declares no value for")
-            return (value[1:-1] == arch if name == "target_arch" else value[1:-1] in lane_values(name, arch)), at + 3
-        if name not in LANE_OPTIONS:
+    A predicate that names another option, or that does not parse, raises ValueError. The predicate is read by
+    the one parser of `scripts/verify-receipts.py`, which weighs the conditions on the way to a regression test."""
+    def held(named):
+        name, value = named
+        if name not in (LANE_OPTIONS if value is None else (*LANE_VALUES, "target_arch")):
             raise ValueError(f"cfg({predicate}) names {name}, which the workspace lane's build declares no value for")
-        return LANE_OPTIONS[name], at + 1
+        if value is None:
+            return LANE_OPTIONS[name]
+        return value == arch if name == "target_arch" else value in lane_values(name, arch)
 
-    try:
-        value, at = parse(0)
-    except IndexError:
-        raise ValueError(f"cfg({predicate}) does not parse") from None
-    if at != len(tokens):
-        raise ValueError(f"cfg({predicate}) does not parse")
-    return value
+    return RECEIPTS.cfg_truth(RECEIPTS.cfg_formula(predicate), held)
 
 
 def attributes_hold(attributes, arch):
@@ -649,7 +627,8 @@ def lane_compiles(root, directory, test, arch, module=False):
 
 def tree_targets(crate):
     """The `[[test]]` targets of `crate`'s manifest whose root is a file of the library's sources, `src/NAME.rs`:
-    such a target compiles the library's module tree under its own root, as Kestrike's `net_unit` does."""
+    such a target compiles the library's module tree under its own root, as Kestrike's `net_unit` and
+    `failover_unit` do."""
     manifest = (ROOT / "crates" / crate / "Cargo.toml").read_text(encoding="utf-8")
     return set(re.findall(r'(?m)^name = "(\w+)"\npath = "src/\w+\.rs"$', manifest))
 
@@ -2515,55 +2494,67 @@ class SelectTests(unittest.TestCase):
     ASAN_SPDK_HEADER = "     Running unittests src/lib.rs (/tmp/asan/x86_64-unknown-linux-gnu/debug/deps/spdk_sys-b25a6d8b23b3044e)"
     ASAN_CACHE_HEADER = "     Running unittests src/lib.rs (/tmp/asan/x86_64-unknown-linux-gnu/debug/deps/kestrike-9182b89a273caa7d)"
     ASAN_NET_HEADER = "     Running src/net_unit.rs (/tmp/asan/x86_64-unknown-linux-gnu/debug/deps/net_unit-64f1c9a2e07b35d8)"
+    ASAN_FAILOVER_HEADER = "     Running src/failover_unit.rs (/tmp/asan/x86_64-unknown-linux-gnu/debug/deps/failover_unit-3c5d7e9f1a2b4c6d)"
     # A runnable test of `net_unit` in the sanitized build: one of the module the asan entry requires of that target.
     ASAN_NET = ["net::put_tests::a_sanitized_witness"]
+    # A runnable test of `failover_unit` in the sanitized build, of the module the asan entry requires of that target.
+    ASAN_FAILOVER = ["failover::route_tests::a_sanitized_witness"]
 
-    def asan(self, controls=None, witnesses=None, ignored=None, output=None, exit_code=0, net=None):
-        """Judge the sanitized lane's listings of its three targets: the spdk-sys shim `controls` (every required one
+    def asan(self, controls=None, witnesses=None, ignored=None, output=None, exit_code=0, net=None, failover=None):
+        """Judge the sanitized lane's listings of its four targets: the spdk-sys shim `controls` (every required one
         by default), the kestrike `witnesses` (one per required module and every required test by default)
-        beside the lane's ignores, and the runnable tests `net` of `net_unit` (`ASAN_NET` by default) beside that
-        target's ignores; with `net` empty, the listings hold no section of `net_unit`."""
+        beside the lane's ignores, the runnable tests `net` of `net_unit` (`ASAN_NET` by default) beside that
+        target's ignores, and the runnable tests `failover` of `failover_unit` (`ASAN_FAILOVER` by default) beside
+        that target's; with `net` or `failover` empty, the listings hold no section of that target."""
         required = INVENTORY["asan"]["required"]
         controls = required["spdk_sys"]["tests"] if controls is None else controls
         witnesses = [*[f"{m}::a_sanitized_witness" for m in required["kestrike"]["modules"]], *required["kestrike"]["tests"]] if witnesses is None else witnesses
         ignored = ASAN_IGNORED if ignored is None else ignored
         net = self.ASAN_NET if net is None else net
+        failover = self.ASAN_FAILOVER if failover is None else failover
         spdk = [*controls, "registry_tests::a_registry_probe"]
         cache = [*witnesses, *UNRELATED]
         args = [
             "run" if output is not None else "listing", "--cfg", "asan",
             "--list", self.file("list", listing(spdk, self.ASAN_SPDK_HEADER) + listing(cache + ignored, self.ASAN_CACHE_HEADER)
-                                + (listing(net + ASAN_NET_IGNORED, self.ASAN_NET_HEADER) if net else "")),
+                                + (listing(net + ASAN_NET_IGNORED, self.ASAN_NET_HEADER) if net else "")
+                                + (listing(failover + ASAN_FAILOVER_IGNORED, self.ASAN_FAILOVER_HEADER) if failover else "")),
             "--ignored", self.file("ignored", listing([], self.ASAN_SPDK_HEADER) + listing(ignored, self.ASAN_CACHE_HEADER)
-                                   + (listing(ASAN_NET_IGNORED, self.ASAN_NET_HEADER) if net else "")),
+                                   + (listing(ASAN_NET_IGNORED, self.ASAN_NET_HEADER) if net else "")
+                                   + (listing(ASAN_FAILOVER_IGNORED, self.ASAN_FAILOVER_HEADER) if failover else "")),
         ]
         if output is not None:
             args += ["--output", self.file("output", output), "--exit", str(exit_code)]
         return self.select(*args), spdk, cache
 
-    def asan_output(self, spdk, cache, ignored=None, failed=(), spdk_filtered=0, net=None):
+    def asan_output(self, spdk, cache, ignored=None, failed=(), spdk_filtered=0, net=None, failover=None):
         ignored = ASAN_IGNORED if ignored is None else ignored
         net = self.ASAN_NET if net is None else net
+        failover = self.ASAN_FAILOVER if failover is None else failover
         text = f"{self.ASAN_SPDK_HEADER}\n{outcomes(spdk, failed=failed)}{summary(len(spdk) - len(set(spdk) & set(failed)), len(set(spdk) & set(failed)), 0, spdk_filtered)}\n"
         text += f"{self.ASAN_CACHE_HEADER}\n{outcomes(cache, ignored, failed)}{summary(len(cache) - len(set(cache) & set(failed)), len(set(cache) & set(failed)), len(ignored))}\n"
         if net:
             text += f"{self.ASAN_NET_HEADER}\n{outcomes(net, ASAN_NET_IGNORED)}{summary(len(net), 0, len(ASAN_NET_IGNORED))}\n"
+        if failover:
+            text += (f"{self.ASAN_FAILOVER_HEADER}\n{outcomes(failover, ASAN_FAILOVER_IGNORED)}"
+                     f"{summary(len(failover), 0, len(ASAN_FAILOVER_IGNORED))}\n")
         return text
 
-    def test_the_asan_entry_names_the_lanes_three_targets_their_controls_and_the_attributed_modules(self):
+    def test_the_asan_entry_names_the_lanes_four_targets_their_controls_and_the_attributed_modules(self):
         asan = INVENTORY["asan"]
-        self.assertEqual(asan["targets"], ["spdk_sys", "kestrike", "net_unit"])
+        self.assertEqual(asan["targets"], ["spdk_sys", "kestrike", "net_unit", "failover_unit"])
         self.assertEqual(asan["required"]["kestrike"]["modules"], ["bind", "native", "index"])
         self.assertEqual(asan["required"]["net_unit"], {"modules": ["net"], "tests": []})
-        self.assertEqual(sorted(asan["targets"][1:]), sorted(target for target, required in INVENTORY["ordinary"]["kestrike"]["required"].items()
-                                                             if target in ("kestrike", "net_unit")),
-                         "the sanitized lane runs both unit-test targets of Kestrike")
+        self.assertEqual(asan["required"]["failover_unit"], {"modules": ["failover"], "tests": []})
+        self.assertEqual(asan["targets"][1:], COMMITTED["ordinary"]["kestrike"]["unit_tests"],
+                         "the sanitized lane runs every unit-test target of Kestrike")
         self.assertEqual(asan["required"]["spdk_sys"]["tests"], [
             "shim_tests::a_one_byte_header_read_is_reported_at_the_shim_frame",
             "shim_tests::the_golden_header_checksums_to_its_published_value",
         ])
         sanitized = [row["id"] for row in REGISTRY["rows"] if row["cfg"] == "asan" and row["target"] == "kestrike"]
-        self.assertEqual(asan["ignored"], {"spdk_sys": [], "kestrike": ORDINARY_IGNORED + sanitized, "net_unit": SEARCH_IGNORED},
+        self.assertEqual(asan["ignored"], {"spdk_sys": [], "kestrike": ORDINARY_IGNORED + sanitized, "net_unit": SEARCH_IGNORED,
+                                           "failover_unit": []},
                          "the sanitized build ignores what the ordinary and asan registry rows ignore")
         declarations = (ROOT / "crates/kestrike/src/mod.rs").read_text()
         for module in asan["required"]["kestrike"]["modules"]:
@@ -2634,11 +2625,15 @@ class SelectTests(unittest.TestCase):
         self.assertEqual(report["targets"]["kestrike"]["declared_ignored"], len(ASAN_IGNORED))
         self.assertEqual(report["targets"]["net_unit"]["witnesses"]["runnable_modules"], {"net": 1})
         self.assertEqual(report["targets"]["net_unit"]["declared_ignored"], len(ASAN_NET_IGNORED))
+        self.assertEqual(report["targets"]["failover_unit"]["witnesses"]["runnable_modules"], {"failover": 1})
+        self.assertEqual(report["targets"]["failover_unit"]["declared_ignored"], 0)
         (code, report), _, _ = self.asan(output=self.asan_output(spdk, cache))
         self.assertEqual(code, 0, report)
         self.assertEqual(report["targets"]["kestrike"]["witnesses"]["executed_modules"], {"bind": 2, "native": native, "index": 1})
         self.assertEqual((report["targets"]["net_unit"]["witnesses"]["executed_modules"], report["targets"]["net_unit"]["executed"]),
                          ({"net": 1}, 1))
+        self.assertEqual((report["targets"]["failover_unit"]["witnesses"]["executed_modules"], report["targets"]["failover_unit"]["executed"]),
+                         ({"failover": 1}, 1))
         self.assertEqual(report["targets"]["spdk_sys"]["witnesses"]["executed_modules"], {"shim_tests": 2})
         self.assertEqual((report["targets"]["spdk_sys"]["executed"], report["targets"]["kestrike"]["executed"]), (len(spdk), len(cache)))
 
@@ -2661,10 +2656,20 @@ class SelectTests(unittest.TestCase):
         (code, report), _, _ = self.asan(net=["storage::a_sanitized_witness"])
         self.assertEqual(code, 1, report)
         self.assertIn("net_unit lists no runnable test of required modules ['net']", report["reason"])
+        # The same holds of `failover_unit` and the tests of `failover`.
+        (code, report), _, _ = self.asan(failover=[])
+        self.assertEqual(code, 1, report)
+        self.assertIn("declared targets absent from the --list listing ['failover_unit']", report["reason"])
+        (code, report), _, _ = self.asan(failover=["storage::a_sanitized_witness"])
+        self.assertEqual(code, 1, report)
+        self.assertIn("failover_unit lists no runnable test of required modules ['failover']", report["reason"])
         (code, report), spdk, cache = self.asan()
         (code, report), _, _ = self.asan(output=self.asan_output(spdk, cache, net=[]))
         self.assertEqual(code, 4, report)
         self.assertIn("net_unit produced no summary", report["reason"])
+        (code, report), _, _ = self.asan(output=self.asan_output(spdk, cache, failover=[]))
+        self.assertEqual(code, 4, report)
+        self.assertIn("failover_unit produced no summary", report["reason"])
         for name, output, exit_code, reason in (
             ("a filtered run", self.asan_output(spdk, cache, spdk_filtered=1), 0, "spdk_sys filtered out 1 tests"),
             ("a failed control", self.asan_output(spdk, cache, failed=spdk[:1]), 101, "spdk_sys failed 1 tests"),
@@ -2751,17 +2756,107 @@ class SelectTests(unittest.TestCase):
                          "a test of net_unit that a record of the workspace job cites is missing from net_unit's tests "
                          "in scripts/test-inventory.json")
 
+    # The modules of `failover` that define their own `unit_test!` and so keep their tests in the library's target,
+    # each by its file under `crates/kestrike/src/failover` and the path its tests are listed under.
+    FAILOVER_LIBRARY = {
+        "creation_replay_tests.rs": "failover::reconcile_tests::creation_replay::",
+        "detect_route_replay_tests.rs": "failover::detect_route_replay_tests::",
+        "loss_replay_tests.rs": "failover::reconcile_tests::loss_replay::",
+        "planned/request_tests.rs": "failover::planned::request::tests::",
+        "report/sha256_tests.rs": "failover::report::sha256_tests::",
+        "standbys_replay_tests.rs": "failover::reconcile_tests::standbys_replay::",
+        "tenure_replay_tests.rs": "failover::tenure_replay_tests::",
+    }
+
+    def test_each_test_of_failover_unit_that_the_workspace_job_cites_stands_in_its_inventory_entry(self):
+        """The listing judge requires the tests that records of the catalog's `workspace` job cite of the library's
+        target, less those another target's entry holds by name, and it requires each test an entry holds of that
+        entry's target. The tests of `failover` build in `failover_unit` but those of a module that defines its own
+        `unit_test!`, which `FAILOVER_LIBRARY` names: `failover/mod.rs` defines the module's `unit_test!` ahead of
+        its first `mod` line, so no module stays by standing above it. Each cited test among the moved ones stands
+        in `failover_unit`'s entry, and the entry holds no test of a module that stays, which the judge would
+        require of a target that does not list it, and no test that no record cites: the crate's anchors are read
+        from the entries of the library's target and of `net_unit` alone. The modules that stay are the ones a lane runs in the library's
+        target by name: each test of `failover` that the registry ignores in `kestrike`, a Quint replay, and
+        each that a qualified lane of that target names lies in one of them, and each of them holds such a test."""
+        source = ROOT / "crates/kestrike/src/failover"
+        above, macro, below = (source / "mod.rs").read_text(encoding="utf-8").partition("macro_rules! unit_test {")
+        self.assertTrue(macro, "failover/mod.rs defines the `unit_test!` of the modules declared below it")
+        self.assertTrue(below.startswith("\n    ($($test:tt)*) => { $crate::failover_unit_test! { $($test)* } };\n}\n"),
+                        "the `unit_test!` of failover/mod.rs hands its tests to `failover_unit_test!`")
+        self.assertEqual(re.findall(r"(?m)^(?:pub(?:\([^)]*\))? )?mod \w+;", above), [],
+                         "failover/mod.rs declares no module above its `unit_test!`")
+        own = sorted(str(path.relative_to(source)) for path in source.rglob("*.rs")
+                     if path != source / "mod.rs" and "macro_rules! unit_test {" in path.read_text(encoding="utf-8"))
+        self.assertEqual(own, sorted(self.FAILOVER_LIBRARY), "the modules of failover that define their own `unit_test!`")
+        library = tuple(self.FAILOVER_LIBRARY.values())
+        named = {row["id"] for row in REGISTRY["rows"] if row["cfg"] == "ordinary" and row["target"] == "kestrike"}
+        named |= {test for lane in COMMITTED["qualified"].values() if lane.get("target") == "kestrike"
+                  for row in lane["rows"] for test in row["tests"]}
+        named = sorted(test for test in named if test.startswith("failover::"))
+        self.assertEqual([test for test in named if not test.startswith(library)], [],
+                         "a test of failover that a lane runs in the library's target by name builds in failover_unit")
+        self.assertEqual([prefix for prefix in library if not any(test.startswith(prefix) for test in named)], [],
+                         "a module of failover keeps its tests in the library's target and no lane names one there")
+        cited = {test for record in CATALOG["records"] if record.get("job") == "workspace" for test in select_tests.cited_tests(record)}
+        moved = sorted(test for test in cited if test.startswith("failover::") and not test.startswith(library))
+        declared = COMMITTED["ordinary"]["kestrike"]["required"]["failover_unit"]["tests"]
+        self.assertGreater(len(moved), 0)
+        self.assertEqual([test for test in moved if test not in declared], [],
+                         "a test of failover_unit that a record of the workspace job cites is missing from failover_unit's "
+                         "tests in scripts/test-inventory.json")
+        self.assertEqual([test for test in declared if not test.startswith("failover::") or test.startswith(library)], [],
+                         "failover_unit's tests in scripts/test-inventory.json name a test the target does not build")
+        self.assertEqual([test for test in declared if test not in cited], [],
+                         "failover_unit's tests in scripts/test-inventory.json hold a test no record of the workspace job "
+                         "cites: `anchors` of crates/kestrike/src/net/terminal_tests.rs reads no anchor of this entry")
+
+    def test_each_stored_plant_names_the_test_target_that_builds_its_proof(self):
+        """`scripts/plant-runner.py` reruns a plant's proof by name in the test target its record names as `target`,
+        and in the library's where the record names none; the helper rejects a name its target does not list, and
+        the plant then has no verdict. A test of `failover` builds in `failover_unit` unless its module defines its
+        own `unit_test!` (`FAILOVER_LIBRARY`), and a test of `net` in `net_unit` unless `net/mod.rs` declares its
+        module above its `unit_test!` or the module defines its own. Each stored plant's record therefore names the
+        target its proof builds in by those rules, and a proof of the library's target names none. The store holds
+        a proof of each kind: of a module of `net` that stays, of `failover_unit`, and of a module outside both."""
+        net = ROOT / "crates/kestrike/src/net"
+        above, macro, _ = (net / "mod.rs").read_text(encoding="utf-8").partition("macro_rules! unit_test {")
+        self.assertTrue(macro, "net/mod.rs defines the `unit_test!` of the modules declared below it")
+        stays = {f"net::{name}::" for name in re.findall(r"(?m)^(?:pub(?:\([^)]*\))? )?mod (\w+);", above)}
+        stays |= {f"net::{path.stem}::" for path in net.glob("*.rs")
+                  if path.name != "mod.rs" and "macro_rules! unit_test {" in path.read_text(encoding="utf-8")}
+        stays |= set(self.FAILOVER_LIBRARY.values())
+
+        def builds_in(proof):
+            if proof.startswith(tuple(stays)):
+                return None
+            return {"net": "net_unit", "failover": "failover_unit"}.get(proof.split("::", 1)[0])
+
+        self.assertEqual((builds_in("net::put_tests::a_case"), builds_in("net::client::tests::a_case"),
+                          builds_in("failover::route_tests::a_case"), builds_in("failover::report::sha256_tests::a_case"),
+                          builds_in("storage::hit_tests::a_case")), ("net_unit", None, "failover_unit", None, None))
+        records = sorted((ROOT / "verification/plants").glob("*/plant.json"))
+        plants = {path.parent.name: json.loads(path.read_text(encoding="utf-8")) for path in records}
+        self.assertGreater(len(plants), 0)
+        self.assertEqual({name: plant.get("target") for name, plant in plants.items()},
+                         {name: builds_in(plant["proof"]) for name, plant in plants.items()},
+                         "a plant's record names another test target than the one that builds its proof")
+        kinds = {builds_in(plant["proof"]) for plant in plants.values()}
+        self.assertEqual(kinds, {None, "failover_unit"}, "the store's proofs build in these targets")
+        self.assertTrue(any(plant["proof"].startswith("net::") for plant in plants.values()))
+
     def test_a_unit_test_listed_by_two_targets_of_one_module_tree_is_refused(self):
-        """Kestrike's unit tests build in the library's target and in `net_unit` from one module tree, each
-        test in one of the two, and the inventory names the two as the crate's `unit_tests`. A listing in which both
-        hold one name comes from a build that compiled the test into both, as a test whose attribute goes around
-        the tree's `#[test]` is compiled, and the judge refuses it under the test's name and both targets, in the
-        ordinary cfg and in the sanitized lane's. The same name in a target outside `unit_tests` is another test and
+        """Kestrike's unit tests build in the library's target, in `net_unit` and in `failover_unit` from one
+        module tree, each test in one of the three, and the inventory names the three as the crate's `unit_tests`. A
+        listing in which two hold one name comes from a build that compiled the test into both, as a test whose
+        attribute goes around the tree's `#[test]` is compiled, and the judge refuses it under the test's name and
+        both targets, in the ordinary cfg and in the sanitized lane's. The same name in a target outside `unit_tests` is another test and
         is not refused for it. A `unit_tests` list of one target, or with a target the crate does not declare, is a
         malformed inventory."""
-        self.assertEqual(COMMITTED["ordinary"]["kestrike"]["unit_tests"], ["kestrike", "net_unit"])
+        self.assertEqual(COMMITTED["ordinary"]["kestrike"]["unit_tests"], ["kestrike", "net_unit", "failover_unit"])
         shared = "net::put_tests::a_test_that_both_targets_compiled"
-        targets = {"kestrike": [*ORDINARY_RUNNABLE, shared], "net_unit": ["net::put_tests::a_case", shared]}
+        targets = {"kestrike": [*ORDINARY_RUNNABLE, shared], "net_unit": ["net::put_tests::a_case", shared],
+                   "failover_unit": ["failover::route_tests::a_case"]}
         with self.assertRaises(select_tests.Refusal) as refused:
             select_tests.check_one_target(INVENTORY, ["kestrike"], targets, {})
         self.assertEqual(refused.exception.code, 1)
@@ -2773,6 +2868,19 @@ class SelectTests(unittest.TestCase):
         self.assertEqual(code, 1, report)
         self.assertIn("1 unit tests of kestrike are listed by more than one target, native::a_sanitized_witness by "
                       "['kestrike', 'net_unit']", report["reason"])
+        # The rule holds of each pair of the three targets: a name of `failover_unit` beside the library's, and beside
+        # `net_unit`'s.
+        for other in ("kestrike", "net_unit"):
+            with self.subTest(pair=other), self.assertRaises(select_tests.Refusal) as refused:
+                listed = {**targets, "net_unit": ["net::put_tests::a_case"]}
+                select_tests.check_one_target(INVENTORY, ["kestrike"],
+                                              {**listed, other: [*listed[other], "failover::route_tests::a_case"]}, {})
+            self.assertIn(f"1 unit tests of kestrike are listed by more than one target, failover::route_tests::a_case by "
+                          f"['{other}', 'failover_unit']: a unit test builds in one target", str(refused.exception))
+        (code, report), _, _ = self.asan(failover=[*self.ASAN_FAILOVER, "native::a_sanitized_witness"])
+        self.assertEqual(code, 1, report)
+        self.assertIn("1 unit tests of kestrike are listed by more than one target, native::a_sanitized_witness by "
+                      "['kestrike', 'failover_unit']", report["reason"])
         for name, unit_tests in (("one target", ["kestrike"]), ("an undeclared target", ["kestrike", "another_target"]),
                                  ("a repeated target", ["kestrike", "kestrike"]), ("no list", "kestrike")):
             with self.subTest(name):
@@ -2988,7 +3096,7 @@ class SelectTests(unittest.TestCase):
         rows = INVENTORY["qualified"]["long-run"]["rows"]
         others = [line for row in rows if row["id"] != "fleet-scenarios" for line in ROW_LINES[row["id"]]]
         scenarios = ROW_LINES["fleet-scenarios"]
-        self.assertEqual(len(scenarios), 1856 + 80 + 3)
+        self.assertEqual(len(scenarios), 1872 + 80 + 3)
         code, report, blocked = self.blocked("long-run", lines=others + scenarios)
         self.assertEqual((code, blocked), (0, {}), report)
         situations = next(line for line in scenarios if line.startswith("fleet: situations reached: "))
@@ -3098,7 +3206,7 @@ class SelectTests(unittest.TestCase):
             ("an unrun credit", edited(" racing root 9 ", "credit pass", "credit unrun [witness takeovers missing]"), None),
             ("a hostile profile", edited(" settle root 2 ", "profile legal", "profile hostile:store-kill"), None),
             ("an unreached situation", edited(situations, ", veto 16,", ", veto 0,"), None),
-            ("a short legal count", edited("fleet: scenarios: ", "1856 legal runs", "1855 legal runs"), None),
+            ("a short legal count", edited("fleet: scenarios: ", "1872 legal runs", "1871 legal runs"), None),
             ("no fresh processes", [line for line in scenarios if "reported alike by two fresh processes" not in line], None),
             ("a verdict removed", edited(" stall root 3 ", "volume kept pass; ", ""),
              "stall root 3 judges ['one owner per tenure', 'retained set', 'settle or blocker', 'host share', 'untouched shards'] of 3 "
@@ -3124,7 +3232,7 @@ class SelectTests(unittest.TestCase):
             ("a second line for a legal member, under another credit, with the situations line raised to agree",
              [*edited(situations, "veto 16", f"veto {16 + racing_reach}"),
               racing.replace("credit pass", "credit unrun [witness takeovers missing]")],
-             "the count line names 1856 legal and 80 hostile runs, the lines 1857 and 80"),
+             "the count line names 1872 legal and 80 hostile runs, the lines 1873 and 80"),
             ("a second line for a member with an identity of 15 digits",
              [*scenarios, racing.replace(f"identity {'f1' * 8}", "identity " + "f" * 15)],
              "1 scenario lines are outside the run line's form"),
@@ -3132,7 +3240,7 @@ class SelectTests(unittest.TestCase):
              [*scenarios, foreign.replace(" root 2 ", f" root {'7' * 4301} ")],
              "1 scenario lines are outside the run line's form"),
             ("a count line whose legal count has more digits than an integer conversion takes",
-             edited("fleet: scenarios: ", "1856 legal runs", f"{'7' * 4301} legal runs"), None),
+             edited("fleet: scenarios: ", "1872 legal runs", f"{'7' * 4301} legal runs"), None),
             ("a situations line with a count of more digits than an integer conversion takes",
              edited(situations, "veto 16", f"veto {'7' * 4301}"), None),
             ("a count line over roots 1 to 999999999",
@@ -3430,6 +3538,8 @@ class SelectTests(unittest.TestCase):
             ("a verdict removed", edited(" stall root 3 ", "volume kept pass; ", ""), [judges(stall[:1] + stall[2:], 3)]),
             ("another scenario's verdict", edited(" stall root 3 ", "untouched shards pass", "census cap pass"),
              [judges(stall[:5] + ["census cap"], 3)]),
+            ("a legal verdict without its word", edited(" stall root 3 ", "volume kept pass", "volume kept"),
+             unnamed("stall", 3) + [judges([stall[0], None, *stall[2:]], 3)]),
             ("fewer situations reached than required, and counted so",
              edited(" stall root 3 ", "situations 3 of 3", "situations 2 of 3", one_fewer),
              unnamed("stall", 3) + ["stall root 3 reached 2 of 3 situations"]),
