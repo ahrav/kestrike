@@ -1,6 +1,6 @@
 use std::cell::Cell;
 use std::collections::VecDeque;
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -34,24 +34,207 @@ use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::test_platform::{Fail, Op};
 use crate::storage::{BufferArena, CpuSet, ServingAuthority};
 
-pub(crate) struct BuildScratch(PathBuf);
+/// `BuildScratch` holds a directory beside the test executable open from `new` to the drop.
+///
+/// `new` verifies that the held directory is empty, so every entry the cleanup removes entered the directory after the open. The drop writes each line from `cleared` to standard error.
+pub(crate) struct BuildScratch {
+    path: PathBuf,
+    root: std::fs::File,
+    device: u64,
+    inode: u64,
+}
 
 impl BuildScratch {
     pub(crate) fn new() -> Self {
         let executable = std::env::current_exe().unwrap();
         let beside = executable.parent().unwrap();
-        Self(crate::scratch::own_dir(beside, "cell-store", 0o700))
+        let path = crate::scratch::own_dir(beside, "cell-store", 0o700);
+        let root = Self::directory(&path).unwrap();
+        let meta = root.metadata().unwrap();
+        let held = std::fs::read_dir(super::commands::within(&root));
+        let empty = held.map(|mut entries| entries.next().is_none());
+        assert!(matches!(empty, Ok(true)), "{}: {empty:?}", path.display());
+        Self {
+            path,
+            root,
+            device: meta.dev(),
+            inode: meta.ino(),
+        }
     }
 
     pub(crate) fn path(&self) -> &Path {
-        &self.0
+        &self.path
+    }
+
+    fn cleared(&self) -> Vec<String> {
+        let mut left = Vec::new();
+        Self::emptied(&self.root, &self.path, self.device, &mut left);
+        if !left.is_empty() {
+            return left;
+        }
+        let own = (self.device, self.inode);
+        let removed = match std::fs::symlink_metadata(&self.path) {
+            Ok(named) if (named.dev(), named.ino()) == own => {
+                std::fs::remove_dir(&self.path).map_err(|error| error.to_string())
+            }
+            Ok(_) => Err("the name holds another entry, which stays".to_owned()),
+            Err(error) => Err(error.to_string()),
+        };
+        let at = self.path.display();
+        left.extend(removed.err().map(|why| format!("{at}: {why}")));
+        left
+    }
+
+    /// `emptied` resolves child names through `dir` and uses `at` for the diagnostics in `left`. A listing failure reports `at`, and an entry failure reports the path where the cleanup stops.
+    fn emptied(dir: &std::fs::File, at: &Path, device: u64, left: &mut Vec<String>) {
+        let listed = std::fs::read_dir(super::commands::within(dir));
+        let entries = match listed.and_then(|entries| entries.collect::<Result<Vec<_>, _>>()) {
+            Ok(entries) => entries,
+            Err(error) => return left.push(format!("{}: {error}", at.display())),
+        };
+        for entry in entries {
+            let (held, at) = (entry.path(), at.join(entry.file_name()));
+            let removed = match entry.file_type() {
+                Ok(kind) if kind.is_dir() => Self::removed(&held, &at, device, left),
+                Ok(_) => std::fs::remove_file(&held).map_err(|error| error.to_string()),
+                Err(error) => Err(error.to_string()),
+            };
+            left.extend(removed.err().map(|why| format!("{}: {why}", at.display())));
+        }
+    }
+
+    /// `removed` empties and removes the directory `held`, a name inside an open parent directory. `removed` returns `Err` for the caller to report at `at`. `removed` returns `Ok` after removing `held` or when `emptied` recorded a failure at `at` or a descendant in `left`.
+    fn removed(held: &Path, at: &Path, device: u64, left: &mut Vec<String>) -> Result<(), String> {
+        let dir = Self::directory(held).map_err(|error| error.to_string())?;
+        Self::boundary(&dir, device)?;
+        let before = left.len();
+        Self::emptied(&dir, at, device, left);
+        if left.len() != before {
+            return Ok(());
+        }
+        std::fs::remove_dir(held).map_err(|error| error.to_string())
+    }
+
+    /// `removed` propagates a `boundary` error before descending into `dir`.
+    fn boundary(dir: &std::fs::File, device: u64) -> Result<(), String> {
+        let found = dir.metadata().map_err(|error| error.to_string())?.dev();
+        if found != device {
+            return Err(format!(
+                "a file system boundary, device {found} below device {device}"
+            ));
+        }
+        match super::owner::mount_root(dir) {
+            Ok(false) => Ok(()),
+            Ok(true) => Err("a file system boundary, a mount point".to_owned()),
+            Err(error) => Err(format!("the mount state is unread: {error}")),
+        }
+    }
+
+    fn directory(path: &Path) -> std::io::Result<std::fs::File> {
+        let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW;
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true).custom_flags(flags).open(path)
     }
 }
 
 impl Drop for BuildScratch {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        for left in self.cleared() {
+            eprintln!("the build scratch cleanup left {left}");
+        }
     }
+}
+
+fn absent(path: &Path) -> bool {
+    let found = std::fs::symlink_metadata(path).map(drop);
+    found.map_err(|error| error.kind()) == Err(std::io::ErrorKind::NotFound)
+}
+
+#[test]
+fn a_dropped_build_scratch_removes_its_tree_and_its_own_name_and_follows_no_link() {
+    let (scratch, outside) = (BuildScratch::new(), BuildScratch::new());
+    let root = scratch.path().to_owned();
+    std::fs::create_dir_all(root.join("state/soak-store")).unwrap();
+    std::fs::write(root.join("state/soak-store/watermark"), "made").unwrap();
+    std::fs::write(root.join("bind.lock"), "").unwrap();
+    std::fs::write(outside.path().join("kept"), "kept").unwrap();
+    std::os::unix::fs::symlink(outside.path(), root.join("link")).unwrap();
+    drop(scratch);
+    assert!(absent(&root), "the fixture's name behind the drop");
+    let kept = std::fs::read_to_string(outside.path().join("kept"));
+    assert_eq!(kept.ok().as_deref(), Some("kept"), "the link's target");
+}
+
+#[test]
+fn a_build_scratch_whose_name_holds_another_directory_empties_the_directory_it_holds_and_leaves_the_name()
+ {
+    let (scratch, aside) = (BuildScratch::new(), BuildScratch::new());
+    let root = scratch.path().to_owned();
+    std::fs::create_dir(root.join("below")).unwrap();
+    std::fs::write(root.join("below/made"), "made").unwrap();
+    std::fs::write(root.join("made"), "made").unwrap();
+    let moved = aside.path().join("moved");
+    std::fs::rename(&root, &moved).unwrap();
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&root)
+        .unwrap();
+    std::fs::write(root.join("sentinel"), "kept").unwrap();
+    let identity = |path: &Path| {
+        let found = std::fs::symlink_metadata(path);
+        found.map(|meta| (meta.dev(), meta.ino())).ok()
+    };
+    let substitute = identity(&root);
+    assert!(substitute.is_some() && substitute != identity(&moved));
+    let left = scratch.cleared();
+    let sentinel = std::fs::read_to_string(root.join("sentinel"));
+    assert_eq!(
+        sentinel.ok().as_deref(),
+        Some("kept"),
+        "the substitute's file"
+    );
+    assert_eq!(identity(&root), substitute, "the substitute");
+    let held = std::fs::read_dir(&moved).map(|entries| entries.count());
+    assert_eq!(held.ok(), Some(0), "the entries of the held directory");
+    std::fs::remove_file(root.join("sentinel")).unwrap();
+    drop(scratch);
+    assert_eq!(identity(&root), substitute, "the empty substitute");
+    let stays = "the name holds another entry, which stays";
+    assert_eq!(left, [format!("{}: {stays}", root.display())]);
+    std::fs::remove_dir(&root).unwrap();
+}
+
+#[test]
+fn a_build_scratch_leaves_a_directory_on_another_device_and_a_mount_point_whole_and_reports_each() {
+    let mut scratch = BuildScratch::new();
+    let root = scratch.path().to_owned();
+    let below = root.join("below");
+    std::fs::create_dir(&below).unwrap();
+    std::fs::write(below.join("kept"), "kept").unwrap();
+    std::fs::write(root.join("made"), "made").unwrap();
+    let device = scratch.device;
+    scratch.device = device ^ 1;
+    let left = scratch.cleared();
+    let kept = std::fs::read_to_string(below.join("kept"));
+    assert_eq!(
+        kept.ok().as_deref(),
+        Some("kept"),
+        "the file below the boundary"
+    );
+    let other = device ^ 1;
+    let boundary = format!("a file system boundary, device {device} below device {other}");
+    assert_eq!(left, [format!("{}: {boundary}", below.display())]);
+    assert!(absent(&root.join("made")), "the file beside the boundary");
+    let held = BuildScratch::directory(&below).unwrap();
+    assert_eq!(BuildScratch::boundary(&held, device), Ok(()));
+    let mounted = BuildScratch::directory(Path::new("/proc")).unwrap();
+    let on = mounted.metadata().unwrap().dev();
+    let refused = BuildScratch::boundary(&mounted, on);
+    let mount = "a file system boundary, a mount point";
+    assert_eq!(refused, Err(mount.to_owned()));
+    scratch.device = device;
+    drop((held, scratch));
+    assert!(absent(&root), "the fixture's name behind the drop");
 }
 
 #[test]
