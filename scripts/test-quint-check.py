@@ -341,9 +341,6 @@ class StandbysRuns(unittest.TestCase):
 
 
 class LossCases(unittest.TestCase):
-    """The loss family declares a mutant for each statement of each invariant `safety` conjoins, witnesses that reach
-    the states each statement constrains, a reach case for each witness the model defines, and rooted cases that pin
-    each prefix action to its turn before the free steps."""
 
     @classmethod
     def setUpClass(cls):
