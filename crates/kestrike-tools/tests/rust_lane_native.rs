@@ -805,9 +805,13 @@ fn measure_digests_build_inputs_naming_every_input_and_marks_others_stale() {
     let hook = lane.path("no-trap.sh");
     written(&hook, "trap() { :; }\n");
     let hook = hook.to_str().expect("the hook path is UTF-8");
-    let step = measured(&lane, &script, &[("BASH_ENV", hook)]);
+    let tmp = lane.path("tmp");
+    let none: Vec<OsString> = Vec::new();
+    assert_eq!(entries(&tmp), none, "the lane's tmp holds an earlier tree");
+    let untrapped = [("BASH_ENV", "$STUB_HOOK"), ("STUB_HOOK", hook)];
+    let step = measured(&lane, &script, &untrapped);
     assert_eq!(step.code, Some(0), "{}", step.stderr);
-    let left = entries(&lane.path("tmp"));
+    let left = entries(&tmp);
     assert!(
         !left.is_empty(),
         "the untrapped measure left no tree in the lane's tmp"
