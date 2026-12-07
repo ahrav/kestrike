@@ -191,3 +191,28 @@ fn only_literal_atoms_and_greedy_repetitions_of_them_are_admitted() {
         assert!(compile(refused.as_ref()).is_err(), "{refused}");
     }
 }
+
+#[test]
+fn every_descriptor_of_a_built_hold_closes_on_exec() {
+    // SAFETY: a null attribute with size 0 and flag 1 asks the kernel for its Landlock ABI version.
+    let abi = unsafe { libc::syscall(libc::SYS_landlock_create_ruleset, 0usize, 0usize, 1u32) };
+    if abi < 3 {
+        eprintln!("skipped: this kernel offers no Landlock ABI 3, {abi}");
+        return;
+    }
+    let crate_dir =
+        crate::paths::realpath(std::path::Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let directory = crate_dir.join("src");
+    let tmpdir = crate_dir.join("tests");
+    let hold = super::hold::Hold::build(
+        directory.as_os_str().as_encoded_bytes(),
+        Some(tmpdir.as_os_str()),
+        None,
+    )
+    .unwrap_or_else(|reason| panic!("{}", String::from_utf8_lossy(&reason)));
+    for descriptor in hold.descriptors() {
+        // SAFETY: `descriptor` stays open while `hold` lives.
+        let flags = unsafe { libc::fcntl(descriptor, libc::F_GETFD) };
+        assert_eq!(flags & libc::FD_CLOEXEC, libc::FD_CLOEXEC, "{descriptor}");
+    }
+}

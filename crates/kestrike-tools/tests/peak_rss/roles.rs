@@ -2,13 +2,15 @@
 
 use super::PLACE;
 use crate::restart::{role_needs_its_token, started_by_shell};
+use kestrike_tools::peak_rss::{self, Step, Tried, try_create};
 use std::{
     env,
-    ffi::OsString,
+    ffi::{CStr, OsString},
     fs,
     os::unix::ffi::{OsStrExt, OsStringExt},
     path::PathBuf,
     process,
+    time::Duration,
 };
 
 fn arguments(role: &str) -> Option<(PathBuf, Vec<OsString>)> {
@@ -68,6 +70,9 @@ fn runner() {
     }
     if env::var_os("KEEP_DISPOSITION").is_none() {
         kestrike_tools::stream::catch_file_size_signal().unwrap();
+    }
+    if env::var_os("FILL_LANDLOCK").is_some() {
+        fill_landlock_layers();
     }
     let sibling = env::var_os("PEAK_CASE_SIBLING").map(|_| waitable_sibling(&place));
     let code = kestrike_tools::peak_rss::entry(&words);
@@ -148,7 +153,7 @@ fn memory() {
 
 #[test]
 fn only_a_claimed_wrapper_start_reads_its_arguments() {
-    for role in ["runner", "memory"] {
+    for role in ["runner", "memory", "prober", "changer"] {
         role_needs_its_token(
             &format!("peak_rss::roles::{role}"),
             &[PLACE],
@@ -156,4 +161,134 @@ fn only_a_claimed_wrapper_start_reads_its_arguments() {
             "wrapper supplied argument bytes",
         );
     }
+}
+
+/// `fill_landlock_layers` puts this role's process in sixteen Landlock domains, the most the kernel
+/// stacks, each handling only block-device creation, so the kernel refuses a seventeenth.
+fn fill_landlock_layers() {
+    let make_block = 1u64 << 11;
+    let zero: libc::c_ulong = 0;
+    // SAFETY: `prctl` takes integer arguments by value. This role's process is the caller's own.
+    assert_eq!(
+        unsafe {
+            libc::prctl(
+                libc::PR_SET_NO_NEW_PRIVS,
+                1 as libc::c_ulong,
+                zero,
+                zero,
+                zero,
+            )
+        },
+        0
+    );
+    for _ in 0..16 {
+        // SAFETY: `make_block` is the 8-byte attribute the kernel reads during the call.
+        let ruleset = unsafe {
+            libc::syscall(
+                libc::SYS_landlock_create_ruleset,
+                &raw const make_block,
+                8usize,
+                0u32,
+            )
+        };
+        assert!(ruleset >= 0, "{}", std::io::Error::last_os_error());
+        // SAFETY: `ruleset` is the descriptor made above, closed once behind its use.
+        unsafe {
+            assert_eq!(
+                libc::syscall(libc::SYS_landlock_restrict_self, ruleset, 0u32),
+                0
+            );
+            assert_eq!(libc::close(ruleset as libc::c_int), 0);
+        }
+    }
+}
+
+fn pause(_: &CStr) -> Tried {
+    loop {
+        // SAFETY: `pause` takes no argument and returns only on a caught signal.
+        unsafe {
+            libc::pause();
+        }
+    }
+}
+
+/// `record` writes the path it tries to standard output, then tries it as `holds` does.
+fn record(path: &CStr) -> Tried {
+    let line = path.to_bytes_with_nul();
+    // SAFETY: `line` is readable for its length, and descriptor 1 is this role's output.
+    unsafe {
+        libc::write(1, line.as_ptr().cast(), line.len());
+    }
+    try_create(path)
+}
+
+#[test]
+fn prober() {
+    let Some((_, args)) = arguments("prober") else {
+        return;
+    };
+    let [directory, seconds, step] = args.as_slice() else {
+        panic!("prober takes a directory, a bound and a step: {args:?}")
+    };
+    let status = fs::read_to_string("/proc/self/status").unwrap();
+    let threads: usize = status
+        .lines()
+        .find_map(|line| line.strip_prefix("Threads:"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(
+        threads >= 2,
+        "the probe forks beside a second thread: {threads}"
+    );
+    let step: Step = match step.to_str() {
+        Some("pause") => pause,
+        Some("record") => record,
+        _ => panic!("unknown step {step:?}"),
+    };
+    let seconds = seconds.to_str().unwrap().parse().unwrap();
+    // SAFETY: `pause` calls `pause`, and `record` calls `write`, `open` and `unlink`, each
+    // async-signal-safe, and neither allocates.
+    let code = unsafe { peak_rss::probe(directory, Duration::from_secs(seconds), step) };
+    process::exit(i32::from(code));
+}
+
+#[test]
+fn changer() {
+    let Some((_, args)) = arguments("changer") else {
+        return;
+    };
+    let [held, beside] = args.as_slice() else {
+        panic!("changer takes two directories: {args:?}")
+    };
+    let path = |dir: &OsString, name: &str| PathBuf::from(dir).join(name);
+    let (kept, moved) = (path(held, "kept"), path(held, "moved"));
+    let made = |at: PathBuf| fs::File::create_new(at).map(drop);
+    let results = [
+        ("create", made(path(held, "new"))),
+        (
+            "write",
+            fs::OpenOptions::new().write(true).open(&kept).map(drop),
+        ),
+        ("truncate", truncated(&kept)),
+        ("rename", fs::rename(&kept, &moved)),
+        ("beside", made(path(beside, "made"))),
+    ];
+    for (change, result) in results {
+        match result {
+            Ok(()) => println!("{change}: ok"),
+            Err(error) => println!("{change}: {}", error.kind()),
+        }
+    }
+    process::exit(0);
+}
+
+fn truncated(path: &std::path::Path) -> std::io::Result<()> {
+    let name = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+    // SAFETY: `name` is NUL-terminated and outlives the call.
+    if unsafe { libc::truncate(name.as_ptr(), 0) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
 }
