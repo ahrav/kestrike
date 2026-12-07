@@ -997,7 +997,7 @@ fn confirmed(
     match (cleared, over) {
         (Some(Ok(())), Some(_)) => told(format_args!("{name} holds the failed record")),
         (Some(Ok(())), None) => told(format_args!("{name} is removed")),
-        (Some(Err(kept)), _) => told(format_args!("{name} stays: {:?}", kept.kind())),
+        (Some(Err(kept)), _) => told(format_args!("{name}'s cleanup: {:?}", kept.kind())),
         (None, _) => {}
     }
     read
@@ -1834,8 +1834,9 @@ pub(crate) fn announced(
     let (dir, name) = (&base.state, ready_name(ordinal));
     let pending = super::units::pending_ready_record(base, ordinal, workload_sha256);
     if let Err(error) = state::publish(dir, &name, pending.as_bytes()) {
+        let removed = state::remove(dir, &name);
         told(format_args!("the ready record: {:?}", error.kind()));
-        if let Err(kept) = state::remove(dir, &name) {
+        if let Err(kept) = removed {
             told(format_args!(
                 "the ready record's removal: {:?}",
                 kept.kind()
