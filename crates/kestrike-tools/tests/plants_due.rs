@@ -558,6 +558,14 @@ fn a_path_that_is_no_string_leaves_its_target_undecided() {
 }
 
 #[test]
+fn a_library_root_that_drops_the_tree_makes_the_plant_without_a_target_due_alone() {
+    let checkout = Checkout::new(MANIFEST, "failover_unit");
+    let dropped = checkout.due(|checkout| write(&checkout.path("crates/kestrike/src/lib.rs"), ""));
+    let gone = format!("the proof's file was {LIBRARY_PROOF} and is none");
+    assert_eq!(dropped, due_plant("p-library", &gone));
+}
+
+#[test]
 fn a_target_that_is_no_string_is_an_undecided_target() {
     let manifest = manifest_with("[[test]]\nname = 7\n");
     let files = [

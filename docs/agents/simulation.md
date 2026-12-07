@@ -503,11 +503,14 @@ checkout. The command reads a table's `name` where it is a basic string
 alone on its line, as `name = "failover_unit"`, and its `path` where it is a
 basic string alone on its line behind a bare or quoted key. Where it finds
 no such table for a record's `target` in the merge base or in the checkout,
-cannot read the table's `path`, or finds no file at the root, every change
+cannot read the table's `path`, finds a `path` or a record's `target` that
+is no string, or finds no file at the root, every change
 under `crates/kestrike/`
 makes that plant due, and its line says that the manifest's table of the
 target cannot be read; a record with a `target` whose proof the walk reaches
-in neither tree is due for every such change too. The walk follows the first
+in neither tree is due for every such change too. A record with a `target`
+is due by its target's walk alone, so a change of the library's root that
+leaves the target's root and files as they are makes its plant not due. The walk follows the first
 route to the proof's module and weighs no `cfg` on the way, so a change of a
 condition alone, or of another file that a `cfg_attr` names for a module,
 makes no plant due, and neither does a change to a file that supplies a test
