@@ -454,6 +454,9 @@ pub(crate) fn claim_kind(
         Ok(()) => Unclaimed::Refused(format!(
             "{name} was linked, unsynced and removed again: {unsynced}"
         )),
+        Err(left) if state::replaced(&left) => Unclaimed::Refused(format!(
+            "{name} was linked and unsynced, and another entry stands at its name: {unsynced}; {left}"
+        )),
         Err(left) => Unclaimed::Left(format!(
             "{name} was linked and unsynced, and its removal is unproven: {unsynced}; {left}"
         )),
@@ -480,15 +483,27 @@ pub(crate) fn claimed_by(
     let linked = file
         .write_all(line.as_bytes())
         .and_then(|()| file.sync_all())
-        .and_then(|()| link(&file, &named))
-        .and_then(|()| state::installed(&named, &file));
+        .and_then(|()| link(&file, &named));
+    let installed = || state::installed(&named, &file);
+    if linked.is_ok()
+        && let Err(error) = installed()
+    {
+        let absent = error.kind() == io::ErrorKind::NotFound;
+        return Err(match state::replaced(&error) || absent {
+            true => Unclaimed::Refused(error.to_string()),
+            false => Unclaimed::Left(format!(
+                "{} was linked, and the entry at its name is unread: {error}",
+                super::record::IDENTITY
+            )),
+        });
+    }
     let claimed = claim_kind(
         linked,
         || state::sync_directory(state),
-        || state::installed(&named, &file).and_then(|()| fs::remove_file(&named)),
+        || installed().and_then(|()| fs::remove_file(&named)),
     )?;
     match claimed {
-        true => state::installed(&named, &file)
+        true => installed()
             .map(|()| true)
             .map_err(|error| Unclaimed::Refused(error.to_string())),
         false => Ok(false),
@@ -776,10 +791,15 @@ pub(crate) fn custody_begun(state: &Path, boot: &str, early: bool) -> Result<(),
     marked(state, boot).map_err(Untenured::marked)?;
     match early {
         true => mark(state, boot).map_err(|error| {
-            if !state::replaced(&error) {
-                let _ = state::remove_written(state, UNSTOPPED, boot.as_bytes());
-            }
-            Untenured::refused(format!("{UNSTOPPED}: {:?}", error.kind()))
+            let unwritten = format!("{UNSTOPPED}: {:?}", error.kind());
+            let cleaned = match state::replaced(&error) {
+                true => Ok(()),
+                false => state::remove_written(state, UNSTOPPED, boot.as_bytes()),
+            };
+            Untenured::refused(match cleaned {
+                Ok(()) => unwritten,
+                Err(kept) => format!("{unwritten}; {UNSTOPPED} stays: {:?}", kept.kind()),
+            })
         }),
         false => Ok(()),
     }
