@@ -1,4 +1,5 @@
-//! Each mint model line beginning with `  val witness<word> =` contributes one reach case, in file order.
+//! Each mint model line beginning with `  val witness<word> =` contributes one reach case, in file order, where a
+//! word character is one of Python 3.9's `\w` over Unicode 13.0.
 //! Families whose instances import a single model by name share the model-copy and argument-vector builders.
 
 use std::ffi::{OsStr, OsString};
@@ -9,7 +10,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::dispatch::{Family, InputTexts, Module};
+use super::dispatch::{DISPATCH, Family, InputTexts, Module};
 use super::{Case, CaseFields, Command, Depth, Expected, Refusal, Settings, forms};
 use crate::fixtures::case::{module, turned};
 use crate::json::Integer;
@@ -51,7 +52,7 @@ struct Run {
 pub(super) enum Search<'a> {
     /// `after` must be in `1..=BOUND`.
     Free { after: u64 },
-    /// `recipe` must contain at least one nonempty action, and `start` must be 0 or 1.
+    /// `recipe` must hold one action or more, each nonempty, and `start` must be 0 or 1.
     Directed { recipe: &'a [&'a str], start: u64 },
 }
 
@@ -172,6 +173,13 @@ fn declaration(name: String) -> CaseFields {
     }
 }
 
+/// Returns the typecheck, the safety check and the held invariants, `mint-bound`, one reach case for each witness
+/// of `model` in file order, each directed run before its `-reached` twin, and one case for each row of `mutants`.
+///
+/// # Errors
+///
+/// Returns `Refusal` when `model` is `None`, when a row of `mutants` is outside its form (the refusal names the
+/// row), or when a generated case fails its checks. The first refusal ends generation.
 pub(super) fn cases_with(
     model: Option<&str>,
     mutants: &[Mutant<'_>],
@@ -210,17 +218,14 @@ pub(super) fn cases_with(
         let mut settings = Settings::default();
         settings.insert("STARTS".into(), run.starts.into());
         settings.insert("BOUND".into(), len.to_string());
-        for (at, case) in forms::directed("mint", run.name, run.recipe, run.outcome)?
-            .into_iter()
-            .enumerate()
-        {
-            let mut f = case.fields().clone();
-            f.settings = settings.clone();
-            if at == 1 {
-                f.trace = Some(Integer::from(len + 1));
-            }
-            cases.push(Case::try_from(f)?);
-        }
+        let [pass, reached] = forms::directed("mint", run.name, run.recipe, run.outcome)?;
+        let mut pass = pass.fields().clone();
+        pass.settings = settings.clone();
+        cases.push(Case::try_from(pass)?);
+        let mut reached = reached.fields().clone();
+        reached.settings = settings;
+        reached.trace = Some(Integer::from(len + 1));
+        cases.push(Case::try_from(reached)?);
     }
     for m in mutants {
         cases.push(mutant_case(m, bound)?);
@@ -262,13 +267,7 @@ fn mutant_case(m: &Mutant<'_>, bound: u64) -> Result<Case, Refusal> {
 
 fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
     let f = case.fields();
-    let mut bindings = Settings::default();
-    for &(name, value) in CONSTANTS {
-        bindings.insert(name.into(), value.into());
-    }
-    for (name, value) in f.settings.entries() {
-        bindings.insert(name.clone(), value.clone());
-    }
+    let bindings = DISPATCH.constants(case)?;
     let recipe: Vec<&str> = f.recipe.iter().map(String::as_str).collect();
     let extra = format!("{}{}", f.extra, turned(Some(&recipe)));
     model_inputs(case, source, "mint", &bindings, &extra)
@@ -284,7 +283,8 @@ fn step(case: &Case) -> Option<&'static str> {
 /// # Errors
 ///
 /// Open, read, and close errors include the model path. If both reading and closing fail, the close error
-/// takes precedence.
+/// takes precedence. Each mutation requires exactly one match of its target in the text produced by the
+/// earlier mutations; its refusal names the case.
 pub(super) fn model_inputs(
     case: &Case,
     source: &Path,
@@ -293,14 +293,10 @@ pub(super) fn model_inputs(
     extra: &str,
 ) -> Result<InputTexts, Refusal> {
     let file = format!("{model}.qnt");
-    let path = source.join(&file);
-    let failed = |e: io::Error| Refusal(format!("{}: {e}", path.display()));
-    let mut handle = File::open(&path).map_err(failed)?;
-    let mut text = String::new();
-    let read = handle.read_to_string(&mut text);
-    crate::fixtures::close(handle).map_err(failed)?;
-    read.map_err(failed)?;
-    let text = forms::mutate(case, newlines(text))?;
+    let text = forms::mutate(
+        case,
+        read_model(&source.join(&file), crate::fixtures::close)?,
+    )?;
     let bindings = bindings
         .entries()
         .iter()
@@ -309,6 +305,18 @@ pub(super) fn model_inputs(
         .join(", ");
     let instance = module(&format!("{model}Case"), model, &bindings, extra);
     Ok(vec![(file, text), ("case.qnt".into(), instance)])
+}
+
+/// Reads `path` whole as UTF-8 through one descriptor, closes it with `close` and normalizes its line ends.
+/// Open, read, and close errors are `<path>: <error>`; a failed close takes precedence over a failed read.
+fn read_model(path: &Path, close: impl FnOnce(File) -> io::Result<()>) -> Result<String, Refusal> {
+    let failed = |e: io::Error| Refusal(format!("{}: {e}", path.display()));
+    let mut handle = File::open(path).map_err(failed)?;
+    let mut text = String::new();
+    let read = handle.read_to_string(&mut text);
+    close(handle).map_err(failed)?;
+    read.map_err(failed)?;
+    Ok(newlines(text))
 }
 
 /// Returns arguments for typechecking `<model>.qnt` when `command` is `Typecheck`, or for verifying the case's
