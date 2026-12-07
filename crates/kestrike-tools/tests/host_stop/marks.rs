@@ -1181,3 +1181,35 @@ fn a_may_stand_sentence_keeps_a_path_byte_other_than_utf8() {
     );
     assert!(!sentence.contains('\u{fffd}'), "{sentence}");
 }
+
+#[test]
+fn a_planted_link_count_of_2_or_3_beside_a_name_read_as_absent_may_stand() {
+    let scratch = Scratch::new("marks-count-above");
+    let link = LINK_ERRORS[0];
+    for mark in MARKS {
+        let name = file_name(mark);
+        for count in [0, 2, 3] {
+            let row = format!("{mark} count {count}");
+            let directory = scratch.dir(&format!("{mark}-{count}"));
+            let files = Observed {
+                faults: vec![link_fault(link.0)],
+                look_answer: Some(Standing::Absent),
+                count: Some(Ok(count)),
+                ..Observed::default()
+            };
+            let failed = publish(&files, &directory, OsStr::new(&name), &bytes_of(mark))
+                .expect_err("the link returned an error and the name reads absent");
+            if count == 0 {
+                failed_link(&failed, link.0, &row);
+            } else {
+                let look = format!(
+                    "the name reads as absent while the file's link count of {count} shows a link"
+                );
+                may_stand(&failed, &directory.join(&name), link, (None, &look), &row);
+            }
+            assert_eq!(files.count_reads.get(), 1, "{row}");
+            assert_eq!(from_the_link(&files), ["link"], "{row}");
+            assert_eq!(listing(&directory), Vec::<String>::new(), "{row}");
+        }
+    }
+}
