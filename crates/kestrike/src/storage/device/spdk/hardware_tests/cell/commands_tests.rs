@@ -5371,24 +5371,44 @@ fn a_ready_record_whose_directory_sync_fails_is_removed_and_start_reads_no_ready
 }
 
 #[test]
-fn a_ready_record_that_another_file_replaced_is_left_in_place_and_the_announcement_fails() {
+fn a_ready_record_that_another_file_replaced_is_removed_and_start_reads_no_ready_owner() {
     use super::binding::RecordStep;
     let cell = Cell::new(Opened::Warm).unannounced();
     let (base, dir) = (&cell.exercise.base, cell.dir());
-    let staged = dir.join("cell-ready.1.tmp");
+    let (staged, confirmed) = (
+        dir.join("cell-ready.1.tmp"),
+        ready_record(base, 1, &loaded_digest()),
+    );
     let observe = Box::new(move |at| {
         if at == RecordStep::Rename && staged.exists() {
             std::fs::remove_file(&staged).unwrap();
-            std::fs::write(&staged, "another\n").unwrap();
+            std::fs::write(&staged, &confirmed).unwrap();
         }
     });
     let announce = || announced(base, 1, &opened(Opened::Warm), &loaded_digest());
     let (announced, reached) = super::owner_tests::scripted(Vec::new(), observe, announce);
     assert!(!announced, "{reached:?}");
+    let renames = reached.iter().filter(|(at, _)| *at == RecordStep::Rename);
+    assert_eq!(
+        renames.count(),
+        2,
+        "the open record and the pending ready record: {reached:?}"
+    );
     let (opening, _) = super::exercise::opening(dir, 1, base).unwrap().unwrap();
     assert_eq!(opening.open, Opened::Warm, "the open record stands");
-    let kept = std::fs::read_to_string(dir.join("cell-ready.1")).ok();
-    assert_eq!(kept.as_deref(), Some("another\n"), "the other file is kept");
+    assert!(!dir.join("cell-ready.1").exists(), "the name is gone");
+    assert_eq!(ready_digest(dir, 1, base), Ok(None), "no ready record");
+    let mut units = Fake {
+        live: Vec::new(),
+        stopped: Vec::new(),
+        lingering: 0,
+    };
+    let waited = super::units::awaited((dir, base, 1), &mut units, (&mut counting(), 9));
+    let why = waited.expect_err("start reads the unit's end");
+    assert!(
+        why.contains("left no ready record behind its open"),
+        "{why}"
+    );
 }
 
 /// While the unit is live, `start` waits until its deadline at the pending record's directory sync and at the
