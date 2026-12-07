@@ -1,13 +1,14 @@
 //! QEMU leads a session whose group id stays reserved until the group's last signal. The
 //! supervisor trusts the run directory and judges only the console text delivered after a flush.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::{File, OpenOptions};
 use std::io::{self, PipeReader};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -21,11 +22,12 @@ use crate::process::{self, GroupStop, GroupStopped, Interrupt, Leader};
 use crate::python;
 use crate::text::Text;
 
-const READER_WAIT: Duration = Duration::from_secs(10);
-const LINE_WAIT: Duration = Duration::from_millis(100);
+pub(super) const READER_WAIT: Duration = Duration::from_secs(10);
+pub(super) const LINE_WAIT: Duration = Duration::from_millis(100);
 
-/// Both deadlines count from the same instant, before the log opens. `ids` names the inventory's
-/// namespace cases used to judge a closed console.
+/// The caller takes both durations and the record's whole-second bounds from the same checked
+/// inputs. The deadlines measure elapsed monotonic time before and during console polling;
+/// the EOF grace, group stop, untimed reap and reader wait can extend the call past `deadline`.
 pub struct Supervision<'a> {
     pub handshake: Duration,
     pub deadline: Duration,
@@ -34,14 +36,14 @@ pub struct Supervision<'a> {
 }
 
 pub(super) struct Reader {
-    lines: Receiver<String>,
-    end: Receiver<(bool, io::Result<()>)>,
+    pub(super) lines: Receiver<String>,
+    pub(super) end: Receiver<(bool, io::Result<()>)>,
 }
 
 pub(super) struct Settings {
     pub(super) grace: Duration,
     pub(super) limit: usize,
-    pub(super) reader: fn(PipeReader, File, usize) -> io::Result<Reader>,
+    pub(super) reader: fn(Arc<PipeReader>, Arc<File>, usize) -> io::Result<Reader>,
     pub(super) at_grace: fn(&Interrupt),
     pub(super) stop: fn(&mut Child, &GroupStop<'_>) -> io::Result<GroupStopped>,
 }
@@ -68,11 +70,7 @@ fn console(dir: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-fn start(argv: &[OsString]) -> io::Result<(Child, PipeReader)> {
-    let (program, args) = argv
-        .split_first()
-        .ok_or_else(|| io::Error::other("missing QEMU program"))?;
-    process::refuse_ignored_sigchld().map_err(io::Error::other)?;
+fn start(program: &OsStr, args: &[OsString]) -> io::Result<(Child, PipeReader)> {
     let (input, output) = io::pipe()?;
     let mut command = Command::new(program);
     command
@@ -96,15 +94,19 @@ fn start(argv: &[OsString]) -> io::Result<(Child, PipeReader)> {
     Ok((command.spawn()?, input))
 }
 
-fn read_console(input: PipeReader, log: File, limit: usize) -> io::Result<Reader> {
+fn read_console(input: Arc<PipeReader>, log: Arc<File>, limit: usize) -> io::Result<Reader> {
     let (send, lines) = mpsc::channel();
     let (done, end) = mpsc::channel();
     thread::Builder::new().spawn(move || {
-        let result = log_console(input, log, limit, |part| {
-            let _ = send.send(part.trim_end_matches('\n').to_owned());
+        let mut following = true;
+        let result = log_console(&*input, &*log, limit, |part| {
+            if following {
+                following = send.send(part.trim_end_matches('\n').to_owned()).is_ok();
+            }
         });
-        drop(send);
+        drop(log);
         let _ = done.send(result);
+        drop(send);
     })?;
     Ok(Reader { lines, end })
 }
@@ -162,6 +164,10 @@ fn stopped(child: &mut Child, settings: &Settings, record: &mut Record) -> Resul
 }
 
 impl Supervision<'_> {
+    /// `supervise` judges the flushed console, stops QEMU's group and records the leader's exit.
+    /// A pre-start interruption leaves the log and record untouched. The log truncates a regular
+    /// file in place, including its other hard links. A failed spawn can leave the log empty.
+    ///
     /// The caller gives this run sole wait rights to its child and keeps SIGCHLD at a disposition
     /// that preserves wait status. A caller that needs file-size errors to return catches or
     /// ignores SIGXFSZ. QEMU starts with SIGINT, SIGTERM and SIGHUP unblocked. For each of these,
@@ -171,7 +177,8 @@ impl Supervision<'_> {
     /// # Errors
     ///
     /// A resource or console failure refuses the run. A leader that outlives the closed console's
-    /// grace returns a stop with the deadline or interruption outcome.
+    /// grace returns a stop with the deadline or interruption outcome. After a failed group stop,
+    /// `qemu_reaped` reports collection of the leader's status alone. Group members can still run.
     pub fn supervise(
         &self,
         argv: &[OsString],
@@ -181,7 +188,7 @@ impl Supervision<'_> {
         self.run(argv, dir, record, &NORMAL)
     }
 
-    fn follow(
+    pub(super) fn follow(
         &self,
         lines: &Receiver<String>,
         start: Instant,
@@ -191,12 +198,8 @@ impl Supervision<'_> {
             if self.interrupt.recorded().is_some() {
                 return Some(Outcome::Interrupted);
             }
-            let elapsed = start.elapsed();
-            if record.ready.is_none() && elapsed > self.handshake {
-                return Some(Outcome::Handshake);
-            }
-            if elapsed > self.deadline {
-                return Some(Outcome::Deadline);
+            if let Some(code) = self.expiry(start.elapsed(), record.ready.is_some()) {
+                return Some(code);
             }
             match lines.recv_timeout(LINE_WAIT) {
                 Ok(line) => observe(record, &line),
@@ -206,10 +209,20 @@ impl Supervision<'_> {
         }
     }
 
-    fn closed(&self, pid: u32, settings: &Settings) -> Result<Option<Outcome>, Stop> {
+    pub(super) fn expiry(&self, elapsed: Duration, ready: bool) -> Option<Outcome> {
+        if !ready && elapsed > self.handshake {
+            Some(Outcome::Handshake)
+        } else if elapsed > self.deadline {
+            Some(Outcome::Deadline)
+        } else {
+            None
+        }
+    }
+
+    fn closed(&self, pid: u32, settings: &Settings) -> Result<(), Stop> {
         (settings.at_grace)(self.interrupt);
         match process::leader_left_within(pid, settings.grace, process::POLL, &|| false) {
-            Ok(Leader::Exited) => Ok(None),
+            Ok(Leader::Exited) => Ok(()),
             Ok(Leader::Reaped) => Err(Stop::resource(&"QEMU was reaped elsewhere")),
             Ok(Leader::Running) => Err(Stop::new(
                 if self.interrupt.recorded().is_some() {
@@ -238,27 +251,51 @@ impl Supervision<'_> {
         }
         let began = Instant::now();
         let log = console(dir).map_err(|e| Stop::resource(&e))?;
-        let (mut child, pipe) = start(argv).map_err(|e| Stop::resource(&e))?;
+        let launch = || {
+            let (program, args) = argv
+                .split_first()
+                .ok_or_else(|| Stop::resource(&"missing QEMU program"))?;
+            process::refuse_ignored_sigchld().map_err(Stop::rejected)?;
+            start(program, args).map_err(|e| Stop::resource(&e))
+        };
+        let (mut child, pipe) = match launch() {
+            Ok(pair) => pair,
+            Err(stop) => {
+                crate::fixtures::close(log).map_err(|e| Stop::resource(&e))?;
+                return Err(stop);
+            }
+        };
         record.qemu_pid = Some(child.id());
-        let reader = (settings.reader)(pipe, log, settings.limit);
-        let outcome = match &reader {
-            Err(error) => Err(Stop::rejected(format!(
-                "the host refused the console reader: {error}"
-            ))),
-            Ok(reader) => match self.follow(&reader.lines, began, record) {
-                Some(code) => Ok(Some(code)),
-                None => self.closed(child.id(), settings),
-            },
+        let pipe = Arc::new(pipe);
+        let log = Arc::new(log);
+        let (outcome, end) = match (settings.reader)(pipe.clone(), log.clone(), settings.limit) {
+            Err(error) => (
+                Err(Stop::rejected(format!(
+                    "the host refused the console reader: {error}"
+                ))),
+                None,
+            ),
+            Ok(Reader { lines, end }) => {
+                let code = self.follow(&lines, began, record);
+                drop(lines);
+                let outcome = match code {
+                    Some(code) => Ok(Some(code)),
+                    None => self.closed(child.id(), settings).map(|()| None),
+                };
+                (outcome, Some(end))
+            }
         };
         let stop = stopped(&mut child, settings, record);
-        if let Ok(reader) = reader {
-            match reader.end.recv_timeout(READER_WAIT) {
+        drop(pipe);
+        let mut delivery = Ok(());
+        if let Some(end) = end {
+            match end.recv_timeout(READER_WAIT) {
                 Ok((cut, result)) => {
                     record.console_truncated = cut;
                     record.console_error = result.err().map(|error| error.to_string());
                 }
                 Err(RecvTimeoutError::Disconnected) => {
-                    record.console_error = Some("console reader ended without a result".into())
+                    delivery = Err(Stop::rejected("the console reader ended without a result"));
                 }
                 Err(RecvTimeoutError::Timeout) => {}
             }
@@ -268,8 +305,21 @@ impl Supervision<'_> {
             unreachable!("rounding a float gives a float")
         };
         record.seconds = Some(seconds);
+        let close = Arc::try_unwrap(log).map_or(Ok(()), crate::fixtures::close);
         stop?;
+        self.finish(close, outcome, delivery, record)
+    }
+
+    pub(super) fn finish(
+        &self,
+        close: io::Result<()>,
+        outcome: Result<Option<Outcome>, Stop>,
+        delivery: Result<(), Stop>,
+        record: &Record,
+    ) -> Result<Outcome, Stop> {
+        close.map_err(|e| Stop::resource(&e))?;
         let code = outcome?;
+        delivery?;
         if let Some(error) = &record.console_error {
             return Err(Stop::rejected(format!(
                 "the console log refused a write: {error}"
