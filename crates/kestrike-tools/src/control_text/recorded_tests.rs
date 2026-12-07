@@ -1,4 +1,9 @@
 //! Scope rows retain declaration order, including identical text reached from different roots.
+//! Each tree supplies files and two sets of expectations: `(package, roots)` and
+//! `(id, package, scopes)`. Either result may be a fault. A trailing result and reason
+//! identify a difference. `native link limit` selects the alternate on ELOOP and
+//! `native directory traversal` on ENOTDIR. When mode-zero files open, the readable
+//! control supplies expectations for the planted tree.
 
 use std::fs::{self, File};
 use std::io::{ErrorKind, Write};
@@ -51,6 +56,33 @@ fn recorded() -> Value {
     json::parse_unique(include_str!("recorded.json")).unwrap()
 }
 
+fn sparse_file(path: &Path, size: &Value) -> std::io::Result<()> {
+    let length = match size {
+        Value::Integer(value) => value.to_string().parse::<u64>().ok(),
+        _ => None,
+    };
+    let length = length
+        .filter(|&n| n <= (8 << 20) + 1)
+        .ok_or(ErrorKind::InvalidInput)?;
+    File::create_new(path)?.set_len(length)
+}
+
+#[test]
+fn a_sparse_fixture_validates_its_limit_before_creating_the_file() {
+    let scratch = Scratch::new("sparse-fixture");
+    let path = scratch.0.join("file");
+    for value in ["8388610", "-1", "true"] {
+        let size = json::parse_unique(value).unwrap();
+        assert_eq!(
+            sparse_file(&path, &size).unwrap_err().kind(),
+            ErrorKind::InvalidInput
+        );
+        assert_eq!(fs::metadata(&path).unwrap_err().kind(), ErrorKind::NotFound);
+    }
+    sparse_file(&path, &json::parse_unique("8388609").unwrap()).unwrap();
+    assert_eq!(fs::metadata(&path).unwrap().len(), 8388609);
+}
+
 fn plant(top: &Path, tree: &Value) -> bool {
     let mut reads_mode_zero = false;
     for (path, data) in object(field(tree, "files")).iter() {
@@ -79,10 +111,7 @@ fn plant(top: &Path, tree: &Value) -> bool {
                 Err(e) => panic!("mode-zero probe: {e}"),
             };
         } else if let Some(size) = obj.get("length") {
-            File::create_new(path)
-                .unwrap()
-                .set_len(number(size))
-                .unwrap();
+            sparse_file(&path, size).unwrap();
         } else {
             let bytes: Vec<u8> = array(field(data, "bytes"))
                 .iter()
@@ -108,6 +137,14 @@ fn compare(result: Result<Vec<Value>, PathError>, top: &Path, expected: &Value, 
                 "PermissionDenied" => {
                     assert_eq!(e.error().kind(), ErrorKind::PermissionDenied, "{label}")
                 }
+                "DepthLimit" => {
+                    assert_eq!(e.error().kind(), ErrorKind::InvalidData, "{label}");
+                    assert_eq!(
+                        e.error().to_string(),
+                        "module path reaches the depth limit of 128",
+                        "{label}"
+                    );
+                }
                 "ENAMETOOLONG" => assert_eq!(
                     e.error().raw_os_error(),
                     Some(libc::ENAMETOOLONG),
@@ -131,17 +168,34 @@ fn expected<'a>(top: &Path, same: &'a Value, diff: &'a [Value]) -> &'a Value {
                 }
             }
         }
-        [value, _reason] => value,
+        [value, reason] if string(reason) == "native directory traversal" => {
+            match top.join("crates/tree/src/part").canonicalize() {
+                Ok(_) => same,
+                Err(e) => {
+                    assert_eq!(e.raw_os_error(), Some(libc::ENOTDIR));
+                    value
+                }
+            }
+        }
+        [value, reason]
+            if matches!(
+                string(reason),
+                "literal crate name"
+                    | "Unicode letter added after Python 3.9"
+                    | "module depth limit"
+            ) =>
+        {
+            value
+        }
         _ => panic!("bad difference"),
     }
 }
 
-fn check(tree: &Value) {
+fn check(tree: &Value, trees: &[Value]) {
     let scratch = Scratch::new("module-scopes");
     let top = &scratch.0;
-    let doc = recorded();
     let tree = if plant(top, tree) {
-        array(field(&doc, "trees"))
+        trees
             .iter()
             .find(|t| string(field(t, "tree")) == "modes-readable")
             .unwrap()
@@ -254,11 +308,12 @@ fn a_path_attribute_moves_a_test_module_into_its_file() {
 
 fn check_named(name: &str) {
     let doc = recorded();
-    let tree = array(field(&doc, "trees"))
+    let trees = array(field(&doc, "trees"));
+    let tree = trees
         .iter()
         .find(|t| string(field(t, "tree")) == name)
         .unwrap();
-    check(tree);
+    check(tree, trees);
 }
 
 #[test]
@@ -275,10 +330,10 @@ fn a_crate_root_keeps_the_line_of_an_include_whose_file_cannot_be_read() {
 fn file_layout_attributes_and_faults_select_the_recorded_scopes() {
     let doc = recorded();
     let trees = array(field(&doc, "trees"));
-    assert_eq!(trees.len(), 13);
+    assert_eq!(trees.len(), 22);
     for tree in trees {
         if !matches!(string(field(tree, "tree")), "declarations" | "includes") {
-            check(tree);
+            check(tree, trees);
         }
     }
 }
@@ -316,7 +371,8 @@ fn a_path_override_resolves_relative_to_the_file_or_inline_directory() {
     let src = top.join("crates/example/src");
     fs::create_dir_all(&src).unwrap();
     let shared = scratch.0.join("shared");
-    fs::create_dir_all(shared.join("nested")).unwrap();
+    fs::create_dir_all(shared.join("elsewhere/leaf")).unwrap();
+    symlink("elsewhere/leaf", shared.join("nested")).unwrap();
     let target = shared.join("other.rs");
     let body = format!("#[path = \"{}\"] mod entry;\n", target.display());
     File::create_new(src.join("lib.rs"))
@@ -331,9 +387,13 @@ fn a_path_override_resolves_relative_to_the_file_or_inline_directory() {
         .unwrap()
         .write_all(b"end")
         .unwrap();
+    File::create_new(shared.join("elsewhere/end.rs"))
+        .unwrap()
+        .write_all(b"link parent")
+        .unwrap();
     let result = module_scopes(&top, "entry::group::mapped::x", "example".as_ref()).unwrap();
     assert_eq!(result.len(), 1);
-    assert_eq!(result[0].text, "end");
+    assert_eq!(result[0].text, "link parent");
 }
 
 #[test]
@@ -394,12 +454,19 @@ fn wildcard_package_names_can_select_a_single_package_again() {
             .collect::<Vec<_>>(),
         names
     );
-    for scope in all {
+    for scope in &all {
         assert_eq!(
             module_scopes(&scratch.0, "x", &scope.crate_name).unwrap(),
-            [scope]
+            std::slice::from_ref(scope)
         );
     }
+    let literal = scratch.0.join("crates/*/src");
+    fs::create_dir_all(&literal).unwrap();
+    File::create_new(literal.join("main.rs")).unwrap();
+    let both = module_scopes(&scratch.0, "x", "*".as_ref()).unwrap();
+    assert_eq!(both[0].crate_name, "*");
+    assert_eq!(both[0].root, "main.rs");
+    assert_eq!(both[1..], all);
 }
 
 #[test]

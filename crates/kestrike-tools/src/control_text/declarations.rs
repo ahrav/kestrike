@@ -6,7 +6,6 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use crate::classes::{SPACE, WORD, compiled, word_edges};
-use crate::production_text::closing;
 use crate::{rust_text, text};
 
 fn header_prefix() -> String {
@@ -36,6 +35,7 @@ static PATH: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 pub(super) enum Declaration<'a> {
+    /// An unrecognized path override supplies an empty scope even with components left.
     Unknown,
     File(Option<&'a str>),
     Inline(&'a str, Option<&'a str>),
@@ -45,22 +45,18 @@ fn spaces(c: char) -> bool {
     text::is_space(c as u32)
 }
 
+/// A masked byte and its source byte have the same offset. A literal space in a name
+/// consumes one source character, even when its mask occupies several bytes.
 fn after_name<'a>(tail: &'a str, source: &str, name: &str) -> Option<&'a str> {
     let matched = |start: &'a str| {
-        let at = tail.len() - start.len();
-        let end = if name.contains(' ') {
-            let mut pos = at;
-            for expected in name.chars() {
-                if tail[pos..].chars().next()? != expected {
-                    return None;
-                }
-                pos += source.get(pos..)?.chars().next()?.len_utf8();
+        let mut pos = tail.len() - start.len();
+        for expected in name.chars() {
+            if tail[pos..].chars().next()? != expected {
+                return None;
             }
-            &tail[pos..]
-        } else {
-            start.strip_prefix(name)?
-        };
-        let rest = end.trim_start_matches(spaces);
+            pos += source.get(pos..)?.chars().next()?.len_utf8();
+        }
+        let rest = tail[pos..].trim_start_matches(spaces);
         rest.starts_with([';', '{']).then_some(rest)
     };
     let trimmed = tail.trim_start_matches(spaces);
@@ -73,25 +69,53 @@ fn after_name<'a>(tail: &'a str, source: &str, name: &str) -> Option<&'a str> {
     matched(trimmed)
 }
 
+fn inline_spans(code: &str) -> Vec<Range<usize>> {
+    let mut spans: Vec<Range<usize>> = Vec::new();
+    let mut headers = INLINE.find_iter(code).peekable();
+    if headers.peek().is_none() {
+        return spans;
+    }
+    let mut opened = Vec::new();
+    for (i, byte) in code.bytes().enumerate() {
+        match byte {
+            b'{' => opened.push(headers.next_if(|h| h.end() == i + 1).map(|h| {
+                let slot = spans.len();
+                spans.push(h.start()..0);
+                slot
+            })),
+            b'}' => {
+                if let Some(Some(slot)) = opened.pop() {
+                    spans[slot].end = i + 1;
+                }
+            }
+            _ => (),
+        }
+    }
+    // Attribute prefixes can overlap across blocks. Increasing ends retain the first enclosing
+    // span and discard both unfinished headers and bodies wholly inside an earlier span.
+    let mut end = 0;
+    spans.retain(|s| {
+        if s.end <= end {
+            return false;
+        }
+        end = s.end;
+        true
+    });
+    spans
+}
+
 pub(super) fn declarations<'a>(source: &'a str, name: &str) -> Vec<Declaration<'a>> {
     let code = rust_text::code(source);
-    if !name.contains(' ') && !code.contains(name) {
-        return Vec::new();
-    }
-    let mut spans: Vec<Range<usize>> = Vec::new();
-    for header in INLINE.find_iter(&code) {
-        if spans.last().is_some_and(|r| r.contains(&header.start())) {
-            continue;
-        }
-        if let Some(end) = closing(&code, header.end() - 1) {
-            spans.push(header.start()..end)
-        }
-    }
+    let spans = inline_spans(&code);
+    let enclosing = |offset| {
+        spans
+            .get(spans.partition_point(|s| s.end <= offset))
+            .filter(|s| s.contains(&offset))
+    };
     let mut result = Vec::new();
     let mut at = 0;
     while let Some(c) = HEADER.captures_at(&code, at) {
         let header = c.get_match();
-        let span = spans.get(spans.partition_point(|s| s.end <= header.start()));
         let Some(rest) = after_name(&code[header.end()..], &source[header.end()..], name) else {
             let Some(line) = code[header.start()..].find('\n') else {
                 break;
@@ -102,7 +126,9 @@ pub(super) fn declarations<'a>(source: &'a str, name: &str) -> Vec<Declaration<'
         let delimiter = code.len() - rest.len();
         at = delimiter + 1;
         let attrs = c.get(1).expect("the header captures its attributes");
-        if span.is_some_and(|r| r.start < header.start()) || NEVER.is_match(attrs.as_str()) {
+        if enclosing(header.start()).is_some_and(|r| r.start < header.start())
+            || NEVER.is_match(attrs.as_str())
+        {
             continue;
         }
         let path = PATH
@@ -119,10 +145,7 @@ pub(super) fn declarations<'a>(source: &'a str, name: &str) -> Vec<Declaration<'
             result.push(Declaration::Unknown);
         } else if rest.starts_with(';') {
             result.push(Declaration::File(path));
-        } else if let Some(r) = spans
-            .get(spans.partition_point(|r| r.end <= delimiter))
-            .filter(|r| r.contains(&delimiter))
-        {
+        } else if let Some(r) = enclosing(delimiter) {
             result.push(Declaration::Inline(&source[at..r.end - 1], path));
         }
     }

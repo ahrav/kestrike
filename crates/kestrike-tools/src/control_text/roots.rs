@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 
 use crate::classes::compiled;
 use crate::fixtures::close;
-use crate::ownership::{Opened, PathError, open_regular};
+use crate::ownership::{self, PathError};
 use crate::rust_text::{Lexeme, code, lexemes};
 use crate::text::newlines;
 
@@ -21,11 +21,17 @@ fn sibling(path: &Path, under: &Path) -> Option<String> {
     if !resolved.starts_with(under.canonicalize().ok()?) {
         return None;
     }
-    let mut file = File::options()
+    sibling_text(open_sibling(&resolved).ok()?)
+}
+
+pub(super) fn open_sibling(resolved: &Path) -> std::io::Result<File> {
+    File::options()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
         .open(resolved)
-        .ok()?;
+}
+
+pub(super) fn sibling_text(mut file: File) -> Option<String> {
     if !file.metadata().ok()?.is_file() {
         return None;
     }
@@ -46,8 +52,20 @@ fn sibling(path: &Path, under: &Path) -> Option<String> {
         .then_some(text)
 }
 
+pub(super) fn open_source(path: &Path) -> Result<Option<File>, PathError> {
+    if !ownership::is_file(path)? {
+        return Ok(None);
+    }
+    let file = File::open(path).map_err(|e| PathError::new(path, e))?;
+    let regular = file
+        .metadata()
+        .map_err(|e| PathError::new(path, e))?
+        .is_file();
+    Ok(regular.then_some(file))
+}
+
 pub(super) fn read_source(path: &Path) -> Result<Option<String>, PathError> {
-    let Opened::File(mut file) = open_regular(path)? else {
+    let Some(mut file) = open_source(path)? else {
         return Ok(None);
     };
     let mut text = String::new();

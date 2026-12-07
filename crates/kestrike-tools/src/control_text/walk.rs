@@ -15,6 +15,7 @@ use super::roots::{crate_roots, read_source};
 /// The root distinguishes scopes from a package's library and binary even when their text agrees.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Scope {
+    /// The directory name under `crates`, including its original OS bytes.
     pub crate_name: OsString,
     pub root: &'static str,
     pub text: String,
@@ -22,10 +23,10 @@ pub struct Scope {
 
 fn packages(top: &Path, crate_name: &OsStr) -> Result<Vec<PathBuf>, PathError> {
     let crates = top.join("crates");
-    if !ownership::status(top)?.is_some_and(|s| s.is_dir()) {
+    if !ownership::is_dir(top)? {
         return Ok(Vec::new());
     }
-    let names = if crate_name == "*" {
+    if crate_name == "*" {
         let entries = match fs::read_dir(&crates) {
             Ok(entries) => entries,
             Err(e) if ownership::ignored(&e) || e.kind() == io::ErrorKind::PermissionDenied => {
@@ -33,34 +34,48 @@ fn packages(top: &Path, crate_name: &OsStr) -> Result<Vec<PathBuf>, PathError> {
             }
             Err(e) => return Err(PathError::new(&crates, e)),
         };
-        match entries
-            .map(|e| e.map(|entry| entry.file_name()))
-            .collect::<io::Result<Vec<_>>>()
-        {
-            Ok(names) => names,
+        let entries = match entries.collect::<io::Result<Vec<_>>>() {
+            Ok(entries) => entries,
             Err(e) if e.kind() == io::ErrorKind::PermissionDenied => return Ok(vec![]),
             Err(e) => return Err(PathError::new(&crates, e)),
-        }
+        };
+        select_packages(
+            &crates,
+            entries.into_iter().map(|entry| {
+                let directory = entry
+                    .file_type()
+                    .ok()
+                    .filter(|ty| !ty.is_symlink())
+                    .map(|ty| ty.is_dir());
+                (entry.file_name(), directory)
+            }),
+        )
     } else if Path::new(crate_name)
         .file_name()
         .is_some_and(|n| n == crate_name)
     {
-        vec![crate_name.into()]
+        select_packages(&crates, [(crate_name.into(), None)])
     } else {
-        return Err(PathError::new(
+        Err(PathError::new(
             &crates,
             io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "expected one crate directory name",
             ),
-        ));
-    };
+        ))
+    }
+}
+
+pub(super) fn select_packages(
+    crates: &Path,
+    entries: impl IntoIterator<Item = (OsString, Option<bool>)>,
+) -> Result<Vec<PathBuf>, PathError> {
     let mut packages = Vec::new();
-    for name in names {
+    for (name, directory) in entries {
         let package = crates.join(name);
-        match ownership::status(&package) {
-            Ok(Some(s)) if s.is_dir() => (),
-            Ok(_) => continue,
+        match directory.map_or_else(|| ownership::is_dir(&package), Ok) {
+            Ok(true) => (),
+            Ok(false) => continue,
             Err(e) if e.error().kind() == io::ErrorKind::PermissionDenied => break,
             Err(e) => return Err(e),
         }
@@ -75,19 +90,32 @@ fn packages(top: &Path, crate_name: &OsStr) -> Result<Vec<PathBuf>, PathError> {
     Ok(packages)
 }
 
+const DEPTH_LIMIT: usize = 128;
+
 enum Input {
-    Body(String, PathBuf),
+    Body(String, PathBuf, PathBuf),
     Override(PathBuf),
     Conventional { flat: PathBuf, directory: PathBuf },
     Unknown,
 }
 
-/// `module_scopes` trusts the checkout and its module path overrides. Each returned `Scope` owns
-/// the text read during the call.
+/// Follows the components before the last `::` in a trusted checkout whose paths stay stable
+/// during the call. Each reached declaration contributes its own scope, in root and source order.
+/// An unrecognized path override contributes empty text even with components left. A missing
+/// declaration or target, an unclosed module or `cfg(any())` contributes no scope.
+/// Each scope owns its text; a new lookup reads the tree again.
+///
+/// `*` searches all packages in name order; any other selector names one directory literally.
+/// A denied listing yields no packages, a denied package classification retains the prefix
+/// already found, and a denied `src` lookup skips that package.
 ///
 /// # Errors
 ///
-/// A lookup or UTF-8 read that fails for a root or module file returns its path and error.
+/// Reaching module depth 128 returns `InvalidData` with the file containing that scope.
+/// A directory `top` requires `*` or one literal name; other selectors yield `InvalidInput`.
+/// The lookup treats a name containing a NUL as absent. A missing or non-directory `top`
+/// yields no scopes before selector validation. Discovery faults other than the absences
+/// and denials above, and faults checking or reading a root or module file, report their path.
 pub fn module_scopes(top: &Path, test: &str, crate_name: &OsStr) -> Result<Vec<Scope>, PathError> {
     let mut names: Vec<_> = test.split("::").collect();
     names.pop();
@@ -95,7 +123,7 @@ pub fn module_scopes(top: &Path, test: &str, crate_name: &OsStr) -> Result<Vec<S
     for package in packages(top, crate_name)? {
         let source = package.join("src");
         for (root, body) in crate_roots(&package)? {
-            let first = Input::Body(body, source.clone());
+            let first = Input::Body(body, source.clone(), source.join(root));
             for text in walk(first, &names)? {
                 scopes.push(Scope {
                     crate_name: package
@@ -111,26 +139,37 @@ pub fn module_scopes(top: &Path, test: &str, crate_name: &OsStr) -> Result<Vec<S
     Ok(scopes)
 }
 
+fn child_path(base: &Path, child: &str) -> PathBuf {
+    let child = pure(child);
+    if child == "." {
+        base.to_owned()
+    } else {
+        base.join(child)
+    }
+}
+
 fn walk(first: Input, names: &[&str]) -> Result<Vec<String>, PathError> {
+    let total = names.len();
     let mut pending = vec![(first, names)];
     let mut found = Vec::new();
     while let Some((input, names)) = pending.pop() {
-        let (body, directory, attr_dir) = match input {
+        let (body, directory, attr_dir, source) = match input {
             Input::Unknown => {
                 found.push(String::new());
                 continue;
             }
-            Input::Body(text, dir) => (text, dir.clone(), dir),
+            Input::Body(text, dir, source) => (text, dir.clone(), dir, source),
             Input::Override(target) => {
                 let Some(text) = read_source(&target)? else {
                     continue;
                 };
                 let base = target.parent().expect("a file has a parent").to_owned();
-                (text, base.clone(), base)
+                (text, base.clone(), base, target)
             }
             Input::Conventional { flat, directory } => {
                 let nested = directory.join("mod.rs");
                 let has_flat = ownership::is_file(&flat)?;
+                // A fault on either candidate takes precedence over the flat file's text.
                 let has_nested = ownership::is_file(&nested)?;
                 let target = if has_flat {
                     flat
@@ -142,25 +181,37 @@ fn walk(first: Input, names: &[&str]) -> Result<Vec<String>, PathError> {
                 let text = read_source(&target)?
                     .ok_or_else(|| PathError::new(&target, io::ErrorKind::NotFound.into()))?;
                 let base = target.parent().expect("a file has a parent").to_owned();
-                (text, directory, base)
+                (text, directory, base, target)
             }
         };
+        if total - names.len() >= DEPTH_LIMIT {
+            return Err(PathError::new(
+                &source,
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("module path reaches the depth limit of {DEPTH_LIMIT}"),
+                ),
+            ));
+        }
         let Some((&name, rest)) = names.split_first() else {
             found.push(body);
             continue;
         };
+        // Reading each queued file on pop puts its descendants ahead of the next sibling's fault.
         for decl in declarations(&body, name).into_iter().rev() {
             let child = match decl {
                 Declaration::Unknown => Input::Unknown,
                 Declaration::Inline(text, path) => {
-                    let dir =
-                        path.map_or_else(|| directory.join(pure(name)), |p| attr_dir.join(pure(p)));
-                    Input::Body(text.to_owned(), dir)
+                    let dir = path.map_or_else(
+                        || child_path(&directory, name),
+                        |p| child_path(&attr_dir, p),
+                    );
+                    Input::Body(text.to_owned(), dir, source.clone())
                 }
-                Declaration::File(Some(p)) => Input::Override(attr_dir.join(pure(p))),
+                Declaration::File(Some(p)) => Input::Override(child_path(&attr_dir, p)),
                 Declaration::File(None) => Input::Conventional {
-                    flat: directory.join(pure(&format!("{name}.rs"))),
-                    directory: directory.join(pure(name)),
+                    flat: child_path(&directory, &format!("{name}.rs")),
+                    directory: child_path(&directory, name),
                 },
             };
             pending.push((child, rest));
