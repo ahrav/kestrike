@@ -1,9 +1,12 @@
 //! [`module_files`] maps each `pub mod` of the package root `verification/verus/src/lib.rs` under a
-//! top to the file it compiles from, and [`check_items`] checks that each credited name of the
-//! declaration's `tests` names a function in its module's file. Both take every text from the
-//! caller's [`Sources`] and resolve the root and each candidate file through the file system.
+//! top to one resolved candidate path, a missing file or a file outside the package included, and
+//! [`check_items`] checks that each credited name of the declaration's `tests` matches a function's
+//! text in its module's comment-blanked file, a match inside a string literal included. Both take
+//! every text from the caller's [`Sources`] and resolve the root and each candidate file through the
+//! file system.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -11,6 +14,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use crate::classes::{SPACE, compiled};
+use crate::genmc::evidence::resolved;
 use crate::genmc::refusal::{Error, tool_failure};
 use crate::json::Object;
 use crate::paths::resolve;
@@ -20,8 +24,9 @@ use crate::text::{Text, is_space};
 
 const SRC: &str = "verification/verus/src";
 
-/// The scanned sources: each source's resolved path with its comment-blanked text.
-pub type Sources = BTreeMap<PathBuf, String>;
+/// `Sources` maps the exact bytes of each scanned source's resolved path to the file's
+/// comment-blanked text.
+pub type Sources = BTreeMap<OsString, String>;
 
 /// Group 1 captures an attribute with no bracket inside it, and group 2 the name of a `pub mod`
 /// declaration.
@@ -43,15 +48,18 @@ static PATH_ATTRIBUTE: LazyLock<Regex> = LazyLock::new(|| {
 /// order. The root is `verification/verus/src/lib.rs` under `top`, resolved, with the text `sources`
 /// holds for that path. `module_files` matches [`ROOT_ITEM`] repeatedly from the start of the root's
 /// text with its literals masked. It skips each inner attribute that passes its check and keeps each
-/// outer one for the next module. A module's [`PATH_ATTRIBUTE`] value names its file under
-/// `verification/verus/src`; a module with none has the candidates `<name>.rs` and `<name>/mod.rs`
-/// there. The module's file is the candidate that `sources` holds, or else the first candidate.
+/// outer attribute for the next module. `module_files` joins the module's [`PATH_ATTRIBUTE`] value to
+/// `verification/verus/src` and resolves the result; a module with no path attribute has the
+/// candidates `<name>.rs` and `<name>/mod.rs` there. The module's file is the candidate that
+/// `sources` holds, or else the first candidate.
 ///
 /// # Errors
 ///
 /// `module_files` returns [`Error::Runtime`] where [`resolve`] of the root returns an error of kind
-/// [`io::ErrorKind::Other`], and [`Error::Os`] for each other error of that call. It returns a tool
-/// failure where: `sources` has no key for the root; an attribute's masked
+/// [`io::ErrorKind::Other`], as for a link loop at the final lookup or links nested past
+/// [`crate::paths::DEPTH`], and [`Error::Os`] for each other error of that call, as for a link it
+/// cannot read. It returns a tool failure where: `sources` has no key for the root; an attribute's
+/// masked
 /// text holds a `'`, or an inner attribute's holds the word `path`, `cfg` or `cfg_attr`; a kept
 /// attribute other than a path attribute holds one of those words; a module has two path attributes
 /// or a name the map holds; a path value holds a NUL, or [`resolve`] of a candidate returns an error;
@@ -63,7 +71,7 @@ pub fn module_files(top: &Path, sources: &Sources) -> Result<Vec<(String, PathBu
         io::ErrorKind::Other => Error::Runtime(error.to_string()),
         _ => Error::Os(error),
     })?;
-    let Some(code) = sources.get(&root) else {
+    let Some(code) = sources.get(root.as_os_str()) else {
         return Err(tool_failure(format!(
             "the package root {} is outside the scanned sources",
             shown(&root)
@@ -100,9 +108,9 @@ pub fn module_files(top: &Path, sources: &Sources) -> Result<Vec<(String, PathBu
         modules.push((name.to_owned(), file));
         position = end;
     }
-    let rest = &masked[position..];
-    if !rest.trim_matches(spaced).is_empty() {
-        let first = masked.len() - rest.trim_start_matches(spaced).len();
+    let rest = masked[position..].trim_start_matches(spaced);
+    if !rest.is_empty() {
+        let first = masked.len() - rest.len();
         let line = masked[..first].matches('\n').count() + 1;
         return Err(tool_failure(format!(
             "{}:{line} holds an item other than an attribute or a `pub mod` declaration",
@@ -142,38 +150,34 @@ fn module_file(
             "the package root maps module {name} to more than one file"
         )));
     }
-    let unresolved = |words: String| {
+    let unresolved = |error: io::Error| {
         tool_failure(format!(
-            "module {name} names a path that does not resolve: {words}"
+            "module {name} names a path that does not resolve: {error}"
         ))
     };
-    let candidates = match paths.first() {
-        Some(path) if path.contains('\0') => {
-            return Err(unresolved("the path holds a NUL".to_owned()));
+    match paths.first() {
+        Some(path) => resolved(&src.join(path)).map_err(|error| {
+            tool_failure(format!(
+                "module {name} names a path that does not resolve: {error}"
+            ))
+        }),
+        None => {
+            let first = resolve(&src.join(format!("{name}.rs"))).map_err(unresolved)?;
+            let second = resolve(&src.join(name).join("mod.rs")).map_err(unresolved)?;
+            match (
+                sources.contains_key(first.as_os_str()),
+                sources.contains_key(second.as_os_str()),
+            ) {
+                (true, true) => Err(tool_failure(format!(
+                    "module {name} has both {} and {}",
+                    shown(&first),
+                    shown(&second)
+                ))),
+                (false, true) => Ok(second),
+                _ => Ok(first),
+            }
         }
-        Some(path) => vec![src.join(path)],
-        None => vec![
-            src.join(format!("{name}.rs")),
-            src.join(name).join("mod.rs"),
-        ],
-    };
-    let candidates = candidates
-        .iter()
-        .map(|candidate| resolve(candidate))
-        .collect::<io::Result<Vec<PathBuf>>>()
-        .map_err(|error| unresolved(error.to_string()))?;
-    let present: Vec<&PathBuf> = candidates
-        .iter()
-        .filter(|candidate| sources.contains_key(*candidate))
-        .collect();
-    if let [first, second, ..] = present[..] {
-        return Err(tool_failure(format!(
-            "module {name} has both {} and {}",
-            shown(first),
-            shown(second)
-        )));
     }
-    Ok(present.first().copied().unwrap_or(&candidates[0]).clone())
 }
 
 /// `check_items` checks each key of `tests`, in the object's order, against the map that
@@ -200,7 +204,7 @@ pub fn check_items(top: &Path, tests: &Object, sources: &Sources) -> Result<(), 
                 "{item} names missing public module {module}"
             )));
         };
-        let Some(code) = sources.get(path) else {
+        let Some(code) = sources.get(path.as_os_str()) else {
             return Err(tool_failure(format!(
                 "{item} names {}, outside the scanned sources",
                 shown(path)
@@ -244,25 +248,17 @@ fn declares(code: &str, name: &str) -> bool {
     if !chars.next().is_some_and(starts_identifier) || !chars.all(continues_identifier) {
         return false;
     }
-    let mut at = 0;
-    while let Some(offset) = code[at..].find("fn") {
-        let start = at + offset;
-        at = start + 1;
+    code.match_indices("fn").any(|(start, _)| {
         if code[..start].chars().next_back().is_some_and(is_word) {
-            continue;
+            return false;
         }
         let behind = &code[start + 2..];
         let named = behind.trim_start_matches(spaced);
-        if named.len() == behind.len() {
-            continue;
-        }
-        if let Some(tail) = named.strip_prefix(name)
-            && tail.trim_start_matches(spaced).starts_with(['(', '<'])
-        {
-            return true;
-        }
-    }
-    false
+        named.len() != behind.len()
+            && named
+                .strip_prefix(name)
+                .is_some_and(|tail| tail.trim_start_matches(spaced).starts_with(['(', '<']))
+    })
 }
 
 fn names_a_condition(shape: &str) -> bool {

@@ -6,7 +6,7 @@
 //! span and an escape's place count code points of the decoded text.
 
 use std::collections::{HashMap, HashSet};
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
@@ -279,7 +279,7 @@ pub fn check_inventory(top: &Path, declaration: &Document) -> Result<(), Error> 
     let mut scanned = Sources::new();
     for path in scanned_sources(top, expected)? {
         let text = text(&mut texts, &path)?;
-        let resolved = resolve(&path).map_err(os)?;
+        let resolved = resolve(&path).map_err(os)?.into_os_string();
         let code = code_text(text, &path).map_err(|error| tool_failure(error.to_string()))?;
         let quotes = spans.get(&resolved).map_or(&[][..], Vec::as_slice);
         if let Some((start, quoted)) = escape(&code, quotes) {
@@ -375,8 +375,8 @@ fn trusted(
     digests: &Object,
     rows: &[&Object],
     texts: &mut Texts,
-) -> Result<HashMap<PathBuf, Vec<(usize, usize)>>, Error> {
-    let mut spans: HashMap<PathBuf, Vec<(usize, usize)>> = HashMap::new();
+) -> Result<HashMap<OsString, Vec<(usize, usize)>>, Error> {
+    let mut spans: HashMap<OsString, Vec<(usize, usize)>> = HashMap::new();
     for row in rows {
         let (item, class, source) = (
             field(row, "item"),
@@ -416,7 +416,7 @@ fn trusted(
         let start = body[..body.find(quote).unwrap_or_default()].chars().count();
         let end = start + quote.chars().count();
         spans
-            .entry(resolve(&path).map_err(os)?)
+            .entry(resolve(&path).map_err(os)?.into_os_string())
             .or_default()
             .push((start, end));
     }
