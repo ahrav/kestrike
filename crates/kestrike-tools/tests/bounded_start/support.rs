@@ -167,6 +167,8 @@ pub(super) const SIGNALLED: &str = "signalled";
 
 pub(super) const PIDFD_REFUSED: &str = "pidfd-refused";
 
+pub(super) const WAIT_REFUSED: &str = "pidfd-wait-refused";
+
 /// The supervisor runs [`start`] in a separate test process, so only the supervisor's descendants
 /// inherit the start's pipes.
 pub(super) struct Isolated {
@@ -281,30 +283,46 @@ fn assert_childless() {
     );
 }
 
-/// `pidfd_refused` installs a seccomp filter in the calling thread that fails `pidfd_open` with
-/// `EPERM` and allows every other call; the thread's children inherit it.
-fn pidfd_refused() {
+/// `refused` installs a seccomp filter in the calling thread that fails the system call `call` with
+/// `EPERM` and allows every other call; where `pidfd` holds, it fails the call only where its first
+/// argument has `P_PIDFD` in its low 32 bits. The thread's children inherit the filter.
+fn refused(call: libc::c_long, pidfd: bool) {
     let statement = |code: u32, jt: u8, jf: u8, k: u32| libc::sock_filter {
         code: u16::try_from(code).expect("a filter code fits u16"),
         jt,
         jf,
         k,
     };
-    let call = u32::try_from(libc::SYS_pidfd_open).expect("a call number fits u32");
+    let call = u32::try_from(call).expect("a call number fits u32");
     let errno = u32::try_from(libc::EPERM).expect("an errno fits u32");
-    let mut filter = [
-        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0, 0),
-        statement(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, 0, 1, call),
-        statement(
-            libc::BPF_RET | libc::BPF_K,
-            0,
-            0,
-            libc::SECCOMP_RET_ERRNO | errno,
-        ),
-        statement(libc::BPF_RET | libc::BPF_K, 0, 0, libc::SECCOMP_RET_ALLOW),
+    let load = libc::BPF_LD | libc::BPF_W | libc::BPF_ABS;
+    let equal = libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K;
+    let mut filter = vec![
+        statement(load, 0, 0, 0),
+        statement(equal, 0, if pidfd { 3 } else { 1 }, call),
     ];
+    if pidfd {
+        let low = if cfg!(target_endian = "big") { 4 } else { 0 };
+        let first = std::mem::offset_of!(libc::seccomp_data, args) + low;
+        let first = u32::try_from(first).expect("an offset fits u32");
+        let kind = libc::P_PIDFD;
+        filter.push(statement(load, 0, 0, first));
+        filter.push(statement(equal, 0, 1, kind));
+    }
+    filter.push(statement(
+        libc::BPF_RET | libc::BPF_K,
+        0,
+        0,
+        libc::SECCOMP_RET_ERRNO | errno,
+    ));
+    filter.push(statement(
+        libc::BPF_RET | libc::BPF_K,
+        0,
+        0,
+        libc::SECCOMP_RET_ALLOW,
+    ));
     let program = libc::sock_fprog {
-        len: 4,
+        len: u16::try_from(filter.len()).expect("a filter's length fits u16"),
         filter: filter.as_mut_ptr(),
     };
     const ZERO: libc::c_ulong = 0;
@@ -322,8 +340,7 @@ fn pidfd_refused() {
     assert_eq!(private, 0, "{}", io::Error::last_os_error());
     let address = (&raw const program).expose_provenance() as libc::c_ulong;
     // SAFETY: `prctl` reads four `c_ulong` words. The second is the address of `program`, which
-    // points at `filter`, four initialized statements that outlive the call, which the kernel
-    // copies.
+    // points at `filter`, initialized statements that outlive the call, which the kernel copies.
     let filtered = unsafe {
         libc::prctl(
             libc::PR_SET_SECCOMP,
@@ -376,7 +393,10 @@ fn a_started_role_supervises_the_start_its_request_names() {
         interrupt.record(libc::SIGTERM);
     }
     if settings.contains(&PIDFD_REFUSED) {
-        pidfd_refused();
+        refused(libc::SYS_pidfd_open, false);
+    }
+    if settings.contains(&WAIT_REFUSED) {
+        refused(libc::SYS_waitid, true);
     }
     let stdin = io::stdin();
     let begun = Instant::now();

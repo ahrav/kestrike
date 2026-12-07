@@ -156,10 +156,12 @@ impl Cut {
 /// environment, working directory and resource limits.
 ///
 /// Before spawning, `start` refuses an ignored SIGCHLD, a limit that the monotonic clock cannot add
-/// to its reading, a capture buffer that cannot be reserved, a `requester` that polls readable, as
-/// at its end or on the null device, a signal that `interrupt` records, and an error that
-/// [`stoppable`] returns. `start` measures the limit from the monotonic clock reading after the
-/// SIGCHLD check and before the capture's reservation.
+/// to its reading, a capture buffer that cannot be reserved, an error that [`stoppable`] returns, a
+/// command that cannot be prepared, and then, in [`spawned`] directly ahead of the spawn, a
+/// `requester` that polls readable, as at its end or on the null device, and a signal that
+/// `interrupt` records. That last look bounds the refusal with no start: a close of `requester` or
+/// a signal behind it stops the tool at the wait's first turn. `start` measures the limit from the
+/// monotonic clock reading after the SIGCHLD check and before the capture's reservation.
 /// [`process::leader_left_by`] waits for the leader until the cutoff and waits at most [`POLL`]
 /// between two checks of the leader, beside the reads of a watch; between leader checks, the wait
 /// reads from the open pipes, polls `requester` for readiness, and checks `interrupt` for a
@@ -192,25 +194,26 @@ pub fn start(
             return Ended::Refused(format!("the capture cannot be reserved: {error}"));
         }
     };
-    capture.watch();
-    match capture.cut.take() {
-        None => {}
-        Some(Cut::Requester) => {
-            return Ended::Refused("standard input is at its end or holds a byte".to_owned());
+    if let Err(reason) = stoppable() {
+        return Ended::Refused(reason);
+    }
+    let looked = || {
+        capture.watch();
+        match capture.cut.take() {
+            None => {}
+            Some(Cut::Requester) => {
+                return Err("standard input is at its end or holds a byte".to_owned());
+            }
+            Some(cut) => return Err(cut.reason(bounds.bytes)),
         }
-        Some(cut) => return Ended::Refused(cut.reason(bounds.bytes)),
-    }
-    if let Some(signal) = interrupt.recorded() {
-        return Ended::Refused(taken(signal));
-    }
-    if let Err(error) = stoppable() {
-        return Ended::Refused(format!(
-            "a process descriptor cannot be opened, so no stop could signal the tool: {error}"
-        ));
-    }
-    match spawned(program, args) {
+        interrupt
+            .recorded()
+            .map_or(Ok(()), |signal| Err(taken(signal)))
+    };
+    match spawned(program, args, looked) {
         Ok(mut child) => supervised(&mut child, capture, bounds, cutoff, interrupt),
-        Err(error) => {
+        Err(Unspawned::Looked(reason)) => Ended::Refused(reason),
+        Err(Unspawned::Failed(error)) => {
             let floor = match error.raw_os_error() {
                 Some(libc::ENOSYS | libc::EINVAL | libc::EPERM) => {
                     "; the start marks descriptors close-on-exec through close_range, which \
@@ -223,35 +226,75 @@ pub fn start(
     }
 }
 
-/// `stoppable` opens a process descriptor of this process and closes it, ahead of the spawn, since
-/// [`process::stop_group`] holds the leader through such a descriptor. If `pidfd_open` fails with
-/// `EMFILE`, `ENFILE` or `ENOMEM`, `stoppable` returns `Ok(())`, because [`process::stop_group`]
-/// can then signal the leader by its id.
-fn stoppable() -> io::Result<()> {
+/// `stoppable` opens a process descriptor of this process ahead of the spawn and makes through it
+/// the wait that [`process::stop_group`] makes first on the leader's descriptor: `waitid` with
+/// `WEXITED | WNOWAIT | WNOHANG`, which reaps nothing. `ECHILD`, the answer that this process is
+/// no child of itself, shows the host's support. `stoppable` retries `waitid` on `EINTR`, up to
+/// [`TRIES`] attempts, and returns a refusal naming the wait and its last error where every
+/// attempt returns `EINTR` or `waitid` fails with an error other than `ECHILD` or `EINTR`. If
+/// `pidfd_open` fails with `EMFILE`, `ENFILE` or `ENOMEM`, `stoppable` returns `Ok(())`, because
+/// [`process::stop_group`] can then signal the leader by its id.
+fn stoppable() -> Result<(), String> {
     const ZERO: libc::c_long = 0;
+    let unopened = |error| {
+        format!("a process descriptor cannot be opened, so no stop could signal the tool: {error}")
+    };
+    let invalid = |kind: io::ErrorKind| unopened(io::Error::from(kind));
     let own = libc::pid_t::try_from(std::process::id())
-        .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+        .map_err(|_| invalid(io::ErrorKind::InvalidInput))?;
     let own = libc::c_long::from(own);
     // SAFETY: `pidfd_open` reads `own` and its flags as integers and touches no memory. The call
     // passes six `c_long` words, the number musl's `syscall` reads.
     let opened = unsafe { libc::syscall(libc::SYS_pidfd_open, own, ZERO, ZERO, ZERO, ZERO, ZERO) };
-    if opened >= 0 {
-        let fd = libc::c_int::try_from(opened)
-            .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
-        // SAFETY: `fd` is the descriptor that `pidfd_open` returned, and the `OwnedFd` alone owns it.
-        drop(unsafe { OwnedFd::from_raw_fd(fd) });
-        return Ok(());
+    if opened < 0 {
+        let error = io::Error::last_os_error();
+        return match error.raw_os_error() {
+            Some(libc::EMFILE | libc::ENFILE | libc::ENOMEM) => Ok(()),
+            _ => Err(unopened(error)),
+        };
     }
-    let error = io::Error::last_os_error();
-    match error.raw_os_error() {
-        Some(libc::EMFILE | libc::ENFILE | libc::ENOMEM) => Ok(()),
-        _ => Err(error),
+    let fd = libc::c_int::try_from(opened).map_err(|_| invalid(io::ErrorKind::InvalidData))?;
+    // SAFETY: `fd` is the descriptor that `pidfd_open` returned, and the `OwnedFd` alone owns it.
+    let own = unsafe { OwnedFd::from_raw_fd(fd) };
+    let id =
+        libc::id_t::try_from(own.as_raw_fd()).map_err(|_| invalid(io::ErrorKind::InvalidData))?;
+    let options = libc::WEXITED | libc::WNOWAIT | libc::WNOHANG;
+    let mut error = io::Error::from(io::ErrorKind::Interrupted);
+    for _ in 0..TRIES {
+        // SAFETY: all-zero bytes are a valid `siginfo_t`.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        // SAFETY: `info` remains writable and `own` keeps `id` open until `waitid` returns.
+        if unsafe { libc::waitid(libc::P_PIDFD, id, &mut info, options) } == 0 {
+            return Ok(());
+        }
+        error = io::Error::last_os_error();
+        match error.raw_os_error() {
+            Some(libc::ECHILD) => return Ok(()),
+            Some(libc::EINTR) => {}
+            _ => break,
+        }
     }
+    Err(format!(
+        "waitid on a process descriptor failed, so no stop could signal the tool: {error}"
+    ))
 }
 
-/// `spawned` calls [`process::session`], then [`closed_above_2`], then [`process::exec_last`]
-/// directly ahead of the spawn, so the child's last hook runs `execve` on `program`.
-fn spawned(program: &Path, args: &[OsString]) -> io::Result<Child> {
+/// Why [`spawned`] started no process: a refusal of the last look, or the preparation's or the
+/// spawn's error.
+enum Unspawned {
+    Looked(String),
+    Failed(io::Error),
+}
+
+/// `spawned` calls [`process::session`], then [`closed_above_2`], then [`process::exec_last`], so
+/// the child's last hook runs `execve` on `program`. After registering the hooks, `spawned` runs
+/// `looked`, the start's last look at the requester and the signal record, and spawns where
+/// `looked` returns `Ok(())`.
+fn spawned(
+    program: &Path,
+    args: &[OsString],
+    looked: impl FnOnce() -> Result<(), String>,
+) -> Result<Child, Unspawned> {
     let mut command = Command::new(program);
     command
         .args(args)
@@ -260,8 +303,9 @@ fn spawned(program: &Path, args: &[OsString]) -> io::Result<Child> {
         .stderr(Stdio::piped());
     process::session(&mut command);
     closed_above_2(&mut command);
-    process::exec_last(&mut command, Environment::Inherited)?;
-    command.spawn()
+    process::exec_last(&mut command, Environment::Inherited).map_err(Unspawned::Failed)?;
+    looked().map_err(Unspawned::Looked)?;
+    command.spawn().map_err(Unspawned::Failed)
 }
 
 /// `closed_above_2` marks every descriptor above 2 of the child close-on-exec, so the program

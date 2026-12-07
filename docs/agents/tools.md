@@ -580,13 +580,17 @@ The ends:
   `isize::MAX` or more, which no capture holds; a tool
   named `bounded-start`; a capture buffer that cannot be reserved; a signal the supervisor took
   ahead of the start (`took signal <n>`); a host that refuses `pidfd_open` on the supervisor's own
-  id, where the group stop could signal nothing (where the host answers that probe with a lack of
-  descriptors or of memory, the start goes on and the stop signals the leader by its id); a start
-  that failed, as for a
+  id, or that lets the open through and refuses through that descriptor the wait the group stop
+  makes first (`waitid` with `WEXITED | WNOWAIT | WNOHANG`, whose answer `ECHILD` shows the
+  host's support), where the group stop could signal nothing (where the host answers the open
+  with a lack of descriptors or of memory, the start goes on and the stop signals the leader by
+  its id); a start that failed, as for a
   program path that names no file; a standard input that polls readable ahead of the start, as the
   null device, a
   pipe at its end, a pipe that holds a byte and a closed descriptor 0, which the Rust runtime opens on
-  the null device, do.
+  the null device, do. The look at standard input and at the signal record comes last, behind the
+  probe and the command's preparation and directly ahead of the spawn, and bounds the refusal
+  with no start: a close, a byte or a signal behind it stops the tool at the wait's first turn.
 
 Between two readings of the leader's state, at most 20 ms apart, the supervisor waits in `poll` on
 both pipes and its standard input, reads each pipe as its bytes arrive, up to 32 reads of a pipe

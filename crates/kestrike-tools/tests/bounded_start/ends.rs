@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use kestrike_tools::bounded_start::{Ended, REAP, REFUSED, report};
 
-use super::support::{Holders, Isolated, PIDFD_REFUSED, SIGNALLED, Scratch, started};
+use super::support::{Holders, Isolated, PIDFD_REFUSED, SIGNALLED, Scratch, WAIT_REFUSED, started};
 
 /// The opening of a stand-in whose first argument names the holders' FIFO and whose second names a
 /// FIFO of its own: a descendant with both output streams on the null device writes the holders'
@@ -474,8 +474,10 @@ fn the_started_process_leads_a_session_with_descriptors_0_1_and_2_alone_and_the_
 }
 
 /// The stand-in is the start's direct child and writes its marker as its first command. The rows
-/// differ from the control's in one setting of the role: a signal its record holds ahead of the
-/// start, or a filter that fails `pidfd_open`, which the group stop needs.
+/// differ from the control's in the role's settings: a signal its record holds ahead of the start;
+/// a filter that fails `pidfd_open`, which the group stop needs; a filter that lets the open
+/// through and fails `waitid` on a process descriptor, the stop's first wait; and the signal with
+/// the first filter, where the probe's refusal stands ahead of the last look at the signal record.
 #[test]
 fn a_recorded_signal_or_a_refused_process_descriptor_starts_no_stand_in() {
     let scratch = Scratch::new();
@@ -484,20 +486,24 @@ fn a_recorded_signal_or_a_refused_process_descriptor_starts_no_stand_in() {
     let descriptor = format!(
         "a process descriptor cannot be opened, so no stop could signal the tool: {refused}"
     );
-    let rows = [
-        ("control", None, None),
+    let wait = format!(
+        "waitid on a process descriptor failed, so no stop could signal the tool: {refused}"
+    );
+    let rows: [(&str, &[&str], Option<String>); 5] = [
+        ("control", &[], None),
+        ("signalled", &[SIGNALLED], Some("took signal 15".to_owned())),
+        ("refused", &[PIDFD_REFUSED], Some(descriptor.clone())),
+        ("wait-refused", &[WAIT_REFUSED], Some(wait)),
         (
-            "signalled",
-            Some(SIGNALLED),
-            Some("took signal 15".to_owned()),
+            "signalled-and-refused",
+            &[SIGNALLED, PIDFD_REFUSED],
+            Some(descriptor),
         ),
-        ("refused", Some(PIDFD_REFUSED), Some(descriptor)),
     ];
-    for (name, setting, reason) in rows {
+    for (name, settings, reason) in rows {
         let marker = scratch.path().join(name);
         let args = [marker.to_str().expect("a UTF-8 path")];
-        let settings: Vec<&str> = setting.into_iter().collect();
-        let mut isolated = Isolated::with(&tool, &args, 30, 4096, Stdio::piped(), &settings);
+        let mut isolated = Isolated::with(&tool, &args, 30, 4096, Stdio::piped(), settings);
         let held = isolated.input();
         let ended = isolated.ended();
         drop(held);
