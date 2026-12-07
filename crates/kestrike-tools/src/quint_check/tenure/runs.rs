@@ -17,15 +17,14 @@ pub static DEVICE_FAIL_RERUN: LazyLock<Vec<String>> = LazyLock::new(|| [
 pub const RETIRED_V2: &str = "retired.contains(\"v2\")";
 
 #[rustfmt::skip]
-pub static FRESH_H1: LazyLock<Vec<String>> = LazyLock::new(|| {
-    ["start(\"h1\")", "decideAny", "reply(1)", "freshReport(1)"].map(String::from).into()
-});
+pub static FRESH_H1: LazyLock<Vec<String>> = LazyLock::new(|| [
+    "start(\"h1\")", "decideAny", "reply(1)", "freshReport(1)",
+].map(String::from).into());
 
 #[rustfmt::skip]
-pub static CHAIN: LazyLock<Vec<String>> = LazyLock::new(|| {
-    ["nameStandby(\"h3\")", "takeoverStart(\"h3\")", "decideAny", "reply(3)", "takeoverReport1(3)"]
-        .map(String::from).into()
-});
+pub static CHAIN: LazyLock<Vec<String>> = LazyLock::new(|| [
+    "nameStandby(\"h3\")", "takeoverStart(\"h3\")", "decideAny", "reply(3)", "takeoverReport1(3)",
+].map(String::from).into());
 
 #[rustfmt::skip]
 pub static INTERRUPTED: LazyLock<Vec<String>> = LazyLock::new(|| [
@@ -187,8 +186,6 @@ pub const ARM_WITNESSES: [&str; 4] = [
 ];
 pub const SKIPS_REREAD: Replacement = ("val passes = named", "val passes = true");
 
-/// The edit makes `not(q.takeover)` sufficient for [`CONFIRMED`]'s first disjunct at every `q.prkey`. The
-/// initializer leaks the edited text once, so the pair has the `'static` form of every [`Replacement`].
 pub static ARM_REPORT2_SKIPS_TENURE: LazyLock<Replacement> = LazyLock::new(|| {
     let skips = CONFIRMED.replace("(not(q.takeover) and q.prkey == \"\")", "not(q.takeover)");
     (CONFIRMED, skips.leak())

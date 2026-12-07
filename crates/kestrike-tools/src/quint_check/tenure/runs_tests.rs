@@ -51,7 +51,10 @@ fn value(name: &str) -> &'static Value {
 }
 
 fn pair(v: &Value) -> (String, String) {
-    pairs(&Value::Array(vec![v.clone()])).remove(0)
+    let [a, b] = array(v) else {
+        panic!("expected pair: {v:?}")
+    };
+    (text(a).into(), text(b).into())
 }
 
 fn owned(replacement: Replacement) -> (String, String) {
@@ -106,7 +109,7 @@ fn replacements() -> [(&'static str, Replacement); 9] {
 }
 
 #[test]
-fn every_recorded_value_and_run_is_one_the_cases_compare() {
+fn the_recording_holds_the_36_names_in_order_and_the_counts_of_its_tables() {
     let names: Vec<&str> = VALUES.iter().map(|(name, _)| name.as_str()).collect();
     assert_eq!(
         names,
@@ -173,7 +176,6 @@ fn every_recorded_value_and_run_is_one_the_cases_compare() {
         array(value("ARM_ROOT_MUTANTS")).len(),
     ];
     assert_eq!(counts, [38, 9, 2, 4, 2]);
-    assert_eq!(value("ARM_TURNS"), &count(12));
 }
 
 #[test]
@@ -242,6 +244,8 @@ fn the_run_controls_and_the_arm_root_tables_are_the_recorded_rows() {
     let reused = texts(value("REUSED_KEY")).len();
     let lengths: Vec<&Value> = recorded.iter().map(|(_, _, length)| length).collect();
     assert_eq!(lengths, [&count(reused + 1), &count(reused)]);
+    let ours = REUSED_KEY_CONTROLS.map(|(_, _, length)| length);
+    assert_eq!(ours, [REUSED_KEY.len() + 1, REUSED_KEY.len()]);
 
     assert_eq!(value("ARM_TURNS"), &count(ARM_TURNS));
     let constants: Vec<_> = ARM_CONSTANTS.into_iter().map(owned).collect();
@@ -297,23 +301,22 @@ fn the_38_runs_are_the_recorded_rows_in_order() {
         .iter()
         .map(|(name, _)| texts(value(name)))
         .collect();
-    let mut states = [0; 4];
+    let (mut built, mut equal, mut extended, mut other) = (0, 0, 0, 0);
     for (_, recipe, _) in &*RECORDED_RUNS {
-        let state = if builders.contains(recipe) {
-            0
+        if builders.contains(recipe) {
+            built += 1;
         } else if named.contains(recipe) {
-            1
+            equal += 1;
         } else if named
             .iter()
             .any(|n| recipe.len() > n.len() && recipe.starts_with(n))
         {
-            2
+            extended += 1;
         } else {
-            3
-        };
-        states[state] += 1;
+            other += 1;
+        }
     }
-    assert_eq!(states, [6, 7, 22, 3]);
+    assert_eq!((built, equal, extended, other), (6, 7, 22, 3));
 
     let mutated: Vec<&str> = RUN_MUTATIONS.iter().map(|(name, _)| *name).collect();
     let unmutated = recorded
