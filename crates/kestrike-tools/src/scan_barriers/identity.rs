@@ -13,19 +13,26 @@ use crate::json::{Object, Value};
 use crate::text::{Text, text};
 use crate::{fixtures, guest_binder};
 
+/// Reads the file using `path` as spelled, including a final slash.
+///
+/// # Errors
+///
 /// An open, read or close error refuses the digest even if all bytes were read.
 pub fn sha256_of(path: &Path) -> Result<String, Refusal> {
+    digested(path, &Text::from_os(path.as_os_str()), fixtures::close)
+}
+
+pub(super) fn digested(
+    path: &Path,
+    name: &Text,
+    close: impl FnOnce(File) -> std::io::Result<()>,
+) -> Result<String, Refusal> {
     let unreadable = |e: std::io::Error| {
-        Refusal::new(text!(
-            "unreadable executable ",
-            Text::from_os(path.as_os_str()),
-            ": ",
-            e.to_string()
-        ))
+        Refusal::new(text!("unreadable executable ", name, ": ", e.to_string()))
     };
     let mut file = File::open(path).map_err(unreadable)?;
     let digest = guest_binder::sha256(&mut file);
-    fixtures::close(file).map_err(unreadable)?;
+    close(file).map_err(unreadable)?;
     digest.map_err(unreadable)
 }
 
@@ -43,8 +50,14 @@ fn profile_env(environ: &Environ) -> Value {
     Value::Object(profile)
 }
 
-/// `top` and the build paths are trusted caller inputs. A failed revision query refuses before
-/// hashing, but a completed query with no revision gives the executable read error precedence.
+/// The caller supplies trusted build paths, checkout and environment. Relative executables are
+/// looked up and opened against the process working directory. Only [`git_revision`] uses `top`.
+///
+/// # Errors
+///
+/// After the errors of [`super::artifact`], an empty LTO setting or an empty feature list refuses,
+/// in that order. A Git query error refuses before hashing. A completed query with no revision
+/// gives the executable's open, read or close error precedence over the missing revision.
 pub fn identity(
     lines: &[&str],
     features: &OsStr,
@@ -68,7 +81,14 @@ pub fn identity(
         return Err(Refusal::new("the compiler reported no target features").into());
     }
     let revision = git_revision(top, environ)?;
-    let digest = sha256_of(&artifact.path)?;
+    let executable = artifact
+        .message
+        .remove("executable")
+        .expect("selected executable");
+    let Value::String(name) = &executable else {
+        unreachable!("selection admitted a path string")
+    };
+    let digest = digested(&artifact.path, name, fixtures::close)?;
     let revision = revision.ok_or_else(|| Refusal::new("git names no checked-out revision"))?;
     let variable =
         |key| environ::get(environ, key).map_or(Value::Null, |v| Value::String(Text::from_os(v)));
@@ -79,13 +99,7 @@ pub fn identity(
     let mut record = Object::new();
     record.insert("revision", Value::String(revision.into()));
     record.insert("ci", Value::Object(ci));
-    record.insert(
-        "executable",
-        artifact
-            .message
-            .remove("executable")
-            .expect("selected executable"),
-    );
+    record.insert("executable", executable);
     record.insert("sha256", Value::String(digest.into()));
     record.insert("profile", Value::String("test".into()));
     record.insert(

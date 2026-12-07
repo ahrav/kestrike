@@ -8,8 +8,15 @@ use super::Refusal;
 use crate::environ::Environ;
 use crate::{git, text::strip_str};
 
-/// Reads HEAD from the caller's trusted checkout using the supplied environment. Git lookup
-/// failures return `None`; process and UTF-8 errors refuse the read.
+/// Runs `git -C <top> rev-parse --verify --quiet HEAD^{commit}` on trusted inputs. Repository
+/// variables in `environ` can redirect the query. The child receives `GIT_NO_REPLACE_OBJECTS=1`
+/// over any supplied value, reads the null device and returns both streams whole. The caller
+/// supplies any deadline and keeps SIGCHLD waitable with no competing waiter through the exit.
+///
+/// # Errors
+///
+/// An unobservable child status at admission, a start or wait failure, or invalid UTF-8 in either
+/// stream refuses the query. A decodable nonzero exit or an invalid object id gives `None`.
 pub fn git_revision(top: &Path, environ: &Environ) -> Result<Option<String>, Refusal> {
     let args = [
         OsStr::new("-C"),
@@ -19,6 +26,7 @@ pub fn git_revision(top: &Path, environ: &Environ) -> Result<Option<String>, Ref
         OsStr::new("--quiet"),
         OsStr::new("HEAD^{commit}"),
     ];
+    crate::process::refuse_ignored_sigchld().map_err(Refusal::new)?;
     let out = git::output(environ, &args).map_err(|e| Refusal::new(e.to_string()))?;
     let stdout =
         std::str::from_utf8(&out.stdout).map_err(|e| Refusal::new(format!("git stdout: {e}")))?;

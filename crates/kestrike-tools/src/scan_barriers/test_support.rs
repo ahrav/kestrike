@@ -1,6 +1,7 @@
 //! The image builder the barrier cases share: [`elf`] writes a little-endian ELF64 image whose
 //! planted words stand in order from file offset 64, at [`TEXT`] in the address space, ahead of the
-//! cut of `Shape::truncate`, which [`elf`] makes last.
+//! cut of `Shape::truncate`, which [`elf`] makes last. The recorded-value readers [`object`],
+//! [`array`], [`string`] and [`get`] treat a wrong type or missing member as a fixture error.
 
 use super::{EM_AARCH64, ET_DYN, SHF_EXECINSTR, SHT_PROGBITS, SHT_SYMTAB, STT_FUNC};
 

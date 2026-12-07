@@ -1,7 +1,7 @@
 //! The rules govern barrier scans of AArch64 executables. [`judge`] derives each site's verdict solely
-//! from the extents record and the declared sites. File inputs include the declaration and the
-//! selected executable; the build identity queries Git for the revision. A rule returns a [`Refusal`], a
-//! [`Fault`] with the tool's statement, or, for [`judge`], a [`Malformed`].
+//! from the extents record and the declared sites. The rules read the declaration and the selected
+//! executable directly. Only [`git_revision`], also called by [`identity`], starts a child. A rule
+//! that fails returns a [`Refusal`], a [`Fault`] or, for [`judge`], a [`Malformed`].
 
 mod artifact;
 mod declaration;
