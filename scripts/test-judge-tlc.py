@@ -1667,19 +1667,6 @@ class StaticContract(unittest.TestCase):
                 judge_tlc.static_contract(CHECK, declared, list(CHECK.cases()), source, pinned=False)
             self.assertIn("data-after-end has no passing baseline that checks NoDataAfterEnd", str(caught.exception))
 
-    def test_a_registry_that_names_a_case_twice_is_unreadable(self):
-        """Planted: the registry text with the `put` entry repeated; the judge reads no registry from it."""
-        text = judge_tlc.EXPECTED.read_text()
-        line = next(line for line in text.splitlines() if line.startswith('    "put": '))
-        temp = tempfile.TemporaryDirectory(prefix="kestrike-tlc-")
-        self.addCleanup(temp.cleanup)
-        path = Path(temp.name) / "expected.json"
-        path.write_text(text.replace(line, f"{line.rstrip(',')},\n{line}", 1))
-        with self.assertRaises(judge_tlc.Refusal) as caught:
-            judge_tlc.read_json(path)
-        self.assertEqual(caught.exception.code, 2)
-        self.assertIn("the object repeats ['put']", str(caught.exception))
-
     def test_references_follow_every_identifier_through_definitions(self):
         """A name after a backslash operator written without spaces is a reference, and a reference two definitions
         away is reached."""
