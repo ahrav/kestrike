@@ -81,13 +81,13 @@ fn usage(help: &str) -> &str {
 ///   standard error returns an error. `run` writes the error of a failed write to standard output to
 ///   standard error, and the result of that write leaves the exit at 120.
 ///
-/// A write to a pipe that has no reader returns `EPIPE`, and `run` returns 120, where the process
-/// ignores SIGPIPE or catches it with a handler that returns; under SIGPIPE's default action that
-/// write ends the process. A write of a standard stream past the soft file size limit returns `EFBIG`
-/// where the process catches SIGXFSZ with the handler of [`crate::stream::catch_file_size_signal`], and
-/// `run` returns 120; under SIGXFSZ's default action that write ends the process. Where a
-/// standard-stream descriptor is closed at the write, `run` discards the write and returns the
-/// command's exit.
+/// A write to a pipe that has no reader returns `EPIPE`, and `run` returns 120, where the writing
+/// thread ignores, blocks or catches SIGPIPE with a handler that returns; under SIGPIPE's default
+/// action, unblocked, that write ends the process. A write of a standard stream past the soft file
+/// size limit returns `EFBIG` where the process catches SIGXFSZ with the handler of
+/// [`crate::stream::catch_file_size_signal`], and `run` returns 120; under SIGXFSZ's default action
+/// that write ends the process. Where a standard-stream descriptor is closed at the write, `run`
+/// discards the write and returns the command's exit.
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
     let (stdout, stderr) = (io::stdout(), io::stderr());
     let environ: Environ = std::env::vars_os().collect();
