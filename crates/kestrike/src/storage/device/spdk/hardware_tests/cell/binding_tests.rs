@@ -4296,8 +4296,19 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
             ended,
             "{build}: the publisher held at its output outlived TERM by 2 seconds"
         );
+        assert_eq!(
+            ran_out(),
+            "",
+            "{build}: this wait of 120 seconds ran out: {}",
+            one.1
+        );
         let printed = one.1.contains(&kind.join(MEASURE).display().to_string());
         assert_eq!((one.0, printed), (None, false), "{build}: {}", one.1);
+        assert!(
+            quiet(&one.1),
+            "{build}: a count line from a publisher ended at its output: {}",
+            one.1
+        );
         assert_eq!(copies(&kind), pair(build), "{build}: {}", one.1);
         assert!(verifies(&kind), "{build}: {}", one.1);
         let free = "exec 9>> kind/.publish.lock\nflock -n 9\n";
