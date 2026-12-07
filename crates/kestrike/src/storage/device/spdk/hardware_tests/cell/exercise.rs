@@ -84,6 +84,8 @@ too where the units' listing, the start record, the bind, the custody check, the
 open record fails, and where an identity record that start wrote stays behind a failed sync of the state
 directory; a failed sync behind a standing identity record is a refused state directory, exit 2.
 start exits 1 where the test executable's path is unreadable or not UTF-8.
+start's wait for the open record fails where the owner's confirmed ready record holds another digest than the
+SHA-256 of the workload file as start read it; start then prints no OPEN line and exits 1.
 Behind a failed launch or wait, start releases the device only
 where its unit never started or is shown ended; else it releases nothing, names the unit and exits 1, and
 stop ends the unit and releases. start refuses a state directory that does not exist with exit 2

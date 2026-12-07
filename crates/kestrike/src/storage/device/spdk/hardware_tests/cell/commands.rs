@@ -27,10 +27,10 @@ use super::pattern::Pattern;
 use super::record::Released;
 use super::rules::{Case, Event, Opening, Peer};
 use super::state;
-use super::tools::{children_awaited, limits_as_errors, sha256_of};
+use super::tools::{Clock, children_awaited, limits_as_errors, sha256_of};
 use super::units::{
-    OWNER_CASE, POLL, Runner, Systemd, Units, Unlaunched, awaited, cased_words, ended, none_above,
-    prefix, ready_name, ready_record, stop_exit, unit_name,
+    OWNER_CASE, POLL, Runner, Systemd, Units, Unlaunched, awaited, cased_words, ended,
+    loaded_another, none_above, prefix, ready_name, ready_record, stop_exit, unit_name,
 };
 use crate::net::serving::Serving;
 use crate::storage::os::clock_ticks;
@@ -1430,11 +1430,11 @@ pub(crate) fn start_of(var: Var<'_>, kind: Kind<'_>) -> i32 {
         (0, (own_euid(), &host)),
         kind,
         |base| Systemd::new(base.limit_s),
-        |exercise, manifest, units, binder| {
+        |exercise, manifest, units, binder, workload_sha256| {
             launched(
                 var,
                 binder,
-                (exercise, manifest),
+                (exercise, manifest, workload_sha256),
                 units,
                 (clocks, host_time),
             )
@@ -1448,22 +1448,29 @@ pub(crate) fn start_as<U: Units>(
     units: impl FnOnce(&Base) -> U,
     launch: impl FnOnce(&Exercise, &Manifest, &mut U) -> i32,
 ) -> i32 {
-    start_by(var, caller, &ebs, units, |exercise, manifest, units, _| {
-        launch(exercise, manifest, units)
-    })
+    start_by(
+        var,
+        caller,
+        &ebs,
+        units,
+        |exercise, manifest, units, _, _| launch(exercise, manifest, units),
+    )
 }
 
-fn worded(exercise: &Exercise) -> Result<(String, Shape), String> {
-    let (word, _, shape) = exercise.kinded(&exercise.snapshot()?)?;
-    Ok((word, shape))
+/// `worded` returns the workload's kind word, its shape and the SHA-256 of the one snapshot both were read from.
+fn worded(exercise: &Exercise) -> Result<(String, Shape, String), String> {
+    let snapshot = exercise.snapshot()?;
+    let (word, _, shape) = exercise.kinded(&snapshot)?;
+    Ok((word, shape, sha256_of(&snapshot)))
 }
 
+/// `start_by` passes `launch` the SHA-256 of the workload snapshot whose kind word selected the binder.
 pub(crate) fn start_by<U: Units>(
     var: Var<'_>,
     (owner, caller): (u32, (u32, &Host)),
     kind: Kind<'_>,
     units: impl FnOnce(&Base) -> U,
-    launch: impl FnOnce(&Exercise, &Manifest, &mut U, &dyn Owner) -> i32,
+    launch: impl FnOnce(&Exercise, &Manifest, &mut U, &dyn Owner, &str) -> i32,
 ) -> i32 {
     let read = Exercise::read(var).and_then(|exercise| {
         ruled(&exercise.base, owner, caller)?;
@@ -1473,13 +1480,13 @@ pub(crate) fn start_by<U: Units>(
             ("WC_MANIFEST", exercise.base.wc_manifest.as_path()),
         ];
         outside_state(&exercise.base.state, &given)?;
-        let (word, _) = worded(&exercise)?;
+        let (word, _, workload_sha256) = worded(&exercise)?;
         let manifest = Manifest::read(&exercise.base.wc_manifest, owner)
             .map_err(|error| format!("{}: {error}", Reader::name("WC_MANIFEST")))?;
         let binder = kind(binder(&exercise.base), Some(&word))?;
-        Ok((exercise, manifest, binder))
+        Ok((exercise, manifest, binder, workload_sha256))
     });
-    let (exercise, manifest, binder) = match read {
+    let (exercise, manifest, binder, workload_sha256) = match read {
         Ok(read) => read,
         Err(reason) => return usage(&reason),
     };
@@ -1487,7 +1494,7 @@ pub(crate) fn start_by<U: Units>(
     if let Err(exit) = idle(&mut units, &exercise.base) {
         return exit;
     }
-    launch(&exercise, &manifest, &mut units, &*binder)
+    launch(&exercise, &manifest, &mut units, &*binder, &workload_sha256)
 }
 
 type Clocks = (Option<u64>, Option<u64>, Option<u64>);
@@ -1514,7 +1521,7 @@ pub(crate) fn spelled(path: std::io::Result<std::path::PathBuf>) -> Option<Strin
 fn launched(
     var: Var<'_>,
     binder: &dyn Owner,
-    (exercise, manifest): (&Exercise, &Manifest),
+    (exercise, manifest, workload_sha256): (&Exercise, &Manifest, &str),
     units: &mut Systemd,
     ((first, booted, wall), host_time): (Clocks, bool),
 ) -> i32 {
@@ -1578,7 +1585,7 @@ fn launched(
     submitted(
         var,
         binder,
-        (base, ordinal, &executable),
+        (base, ordinal, &executable, workload_sha256),
         &admitted,
         units,
         &clock_us,
@@ -1591,7 +1598,7 @@ fn launched(
 pub(crate) fn submitted(
     var: Var<'_>,
     binder: &dyn Owner,
-    (base, ordinal, executable): (&Base, u64, &str),
+    (base, ordinal, executable, workload_sha256): (&Base, u64, &str, &str),
     admitted: &Recorded,
     units: &mut impl Runner,
     clock: &dyn Fn() -> Option<u64>,
@@ -1608,7 +1615,10 @@ pub(crate) fn submitted(
     let opened = (ran.as_ref())
         .map_err(ToString::to_string)
         .and_then(|()| units.deadline())
-        .and_then(|limit| awaited((dir, base, ordinal), units, (&mut || clock(), limit)));
+        .and_then(|limit| {
+            let clock: Clock<'_> = (&mut || clock(), limit);
+            awaited((dir, base, ordinal), workload_sha256, units, clock)
+        });
     if opened_by(opened, &mut std::io::stdout().lock()) {
         return 0;
     }
@@ -1799,12 +1809,7 @@ pub(crate) fn last_open(exercise: &Exercise, workload: &[u8]) -> Result<(u64, Op
         ));
     }
     match super::units::ready_state(dir, last, base)? {
-        Some((loaded, _)) if loaded != sha256_of(workload) => {
-            let name = Reader::name("WORKLOAD");
-            Err(format!(
-                "{name}: the owner of start {last} loaded another workload"
-            ))
-        }
+        Some((loaded, _)) if loaded != sha256_of(workload) => Err(loaded_another(last)),
         Some((_, true)) => Ok((last, opening)),
         _ if opening.open != Opened::Refused => Err(format!(
             "the owner of start {last} left no ready record behind its open"

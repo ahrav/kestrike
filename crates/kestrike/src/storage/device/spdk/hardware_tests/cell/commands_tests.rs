@@ -3657,14 +3657,21 @@ pub(crate) fn child_of(
     case: &str,
     set: impl FnOnce(&mut std::process::Command),
 ) -> std::process::ExitStatus {
+    child_read(case, set, false).0
+}
+
+fn child_read(
+    case: &str,
+    set: impl FnOnce(&mut std::process::Command),
+    listing: bool,
+) -> (std::process::ExitStatus, String) {
     let mut child = std::process::Command::new(std::env::current_exe().unwrap());
     child.args(["--exact", case, "--nocapture", "--test-threads=1"]);
     set(&mut child);
     let mut clock = super::measure::clock_us;
     let limit = clock().unwrap() + CHILD_LIMIT_S * 1_000_000;
-    let ran = super::units::ran(case, child, false, (&mut clock, limit));
+    let ran = super::units::ran(case, child, listing, (&mut clock, limit));
     ran.unwrap_or_else(|ran| panic!("{case}: {}", String::from(ran)))
-        .0
 }
 
 /// `--nocapture` lets stderr writes reach `/dev/full`; a panic on a failed write gives the child exit code 101.
@@ -4873,7 +4880,12 @@ fn a_ready_record_whose_directory_sync_fails_is_removed_and_start_reads_no_ready
             stopped: Vec::new(),
             lingering: 0,
         };
-        let waited = super::units::awaited((dir, base, 1), &mut units, (&mut counting(), 9));
+        let waited = super::units::awaited(
+            (dir, base, 1),
+            &loaded_digest(),
+            &mut units,
+            (&mut counting(), 9),
+        );
         let why = waited.expect_err("start reads the unit's end");
         assert!(
             why.contains("left no ready record behind its open"),
@@ -4921,7 +4933,12 @@ fn start_waits_across_a_pending_ready_record_until_its_deadline() {
             reads += 1;
             Some(reads)
         };
-        let waited = super::units::awaited((dir, base, 1), &mut live(base), (&mut clock, 9));
+        let waited = super::units::awaited(
+            (dir, base, 1),
+            &loaded_digest(),
+            &mut live(base),
+            (&mut clock, 9),
+        );
         paused.borrow_mut().push((step, held, waited, reads));
     });
     let announce = || announced(base, 1, &opened(Opened::Warm), &loaded_digest());
@@ -4937,7 +4954,12 @@ fn start_waits_across_a_pending_ready_record_until_its_deadline() {
             (RecordStep::Rename, pending.clone(), late.clone(), 9)
         ]
     );
-    let waited = super::units::awaited((dir, base, 1), &mut live(base), (&mut counting(), 9));
+    let waited = super::units::awaited(
+        (dir, base, 1),
+        &loaded_digest(),
+        &mut live(base),
+        (&mut counting(), 9),
+    );
     let (opening, _) = waited.unwrap().expect("start accepts the confirmed record");
     assert_eq!(opening.open, Opened::Warm);
 
@@ -4972,7 +4994,12 @@ fn start_waits_across_a_pending_ready_record_until_its_deadline() {
             unit: super::units::unit_name(base, 1),
             censuses: 0,
         };
-        let waited = super::units::awaited((dir, base, 1), &mut units, (&mut counting(), limit));
+        let waited = super::units::awaited(
+            (dir, base, 1),
+            &loaded_digest(),
+            &mut units,
+            (&mut counting(), limit),
+        );
         assert_eq!(
             units.censuses, 2,
             "the confirmation lands in the wait's second poll"
@@ -6154,12 +6181,12 @@ fn start_makes_its_binder_ahead_of_any_write_and_hands_its_admitted_record_to_th
         made.find(text).unwrap()
     };
     let ahead = [
-        "let(word,_)=worded(&exercise)?;",
+        "let(word,_,workload_sha256)=worded(&exercise)?;",
         "letbinder=kind(binder(&exercise.base),Some(&word))?;",
         "Err(reason)=>returnusage(&reason),",
         "letmutunits=units(&exercise.base);",
         "idle(&mutunits,&exercise.base)",
-        "launch(&exercise,&manifest,&mutunits,&*binder)",
+        "launch(&exercise,&manifest,&mutunits,&*binder,&workload_sha256)",
     ];
     let places: Vec<usize> = ahead.iter().map(|text| made_at(text)).collect();
     assert!(
@@ -6178,7 +6205,7 @@ fn start_makes_its_binder_ahead_of_any_write_and_hands_its_admitted_record_to_th
         "letwrote=held_to(device.step,device.bound.as_ref(),bound.as_ref().ok()).cloned();",
         "letrelease=|made:Option<&Recorded>|{lethand=|whole:Option<&Recorded>|handed(handed_serial(&device.serial,made),whole);held_or_kept(made.or(wrote.as_ref()),hand)};",
         "letadmitted=matchprelaunch(bound,custody,release){Ok(admitted)=>admitted,Err(exit)=>returnexit,};",
-        "submitted(var,binder,(base,ordinal,&executable),&admitted,units,&clock_us,)",
+        "submitted(var,binder,(base,ordinal,&executable,workload_sha256),&admitted,units,&clock_us,)",
     ];
     let places: Vec<usize> = order.iter().map(|text| at(text)).collect();
     assert!(
@@ -6191,10 +6218,18 @@ fn start_makes_its_binder_ahead_of_any_write_and_hands_its_admitted_record_to_th
         assert!(!submitted.contains(absent), "{absent}");
     }
     assert!(!submitted.contains("clock_us"), "{submitted}");
+    let waited = "awaited((dir,base,ordinal),workload_sha256,units,clock)";
+    assert_eq!(submitted.matches(waited).count(), 1, "{submitted}");
     assert_eq!(launched.matches("handed(").count(), 1, "{launched}");
     let worded = body("\nfn worded(");
-    let parsed = "let(word,_,shape)=exercise.kinded(&exercise.snapshot()?)?;";
-    assert_eq!(worded.matches(parsed).count(), 1, "{worded}");
+    for read in [
+        "letsnapshot=exercise.snapshot()?;",
+        "let(word,_,shape)=exercise.kinded(&snapshot)?;",
+        "Ok((word,shape,sha256_of(&snapshot)))",
+    ] {
+        assert_eq!(worded.matches(read).count(), 1, "{worded}");
+    }
+    assert_eq!(worded.matches("snapshot()").count(), 1, "{worded}");
     assert_eq!(tokens(source).matches("Workload::parse(").count(), 0);
 }
 
@@ -6551,7 +6586,8 @@ fn launched_on<'h>(
     let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
     let binder = paired(bound, steps);
     let mut units = Recording::new(launch);
-    let given = (&base, 1, EXECUTABLE);
+    let snapshot = loaded_digest();
+    let given = (&base, 1, EXECUTABLE, snapshot.as_str());
     let exit = submitted(&var, &binder, given, &binding, &mut units, clock);
     (exit, units)
 }
@@ -6703,31 +6739,117 @@ fn start_accepts_an_open_record_read_ahead_of_the_runner_s_deadline_alone() {
     for (from, accepted) in [(7_000_000, true), (8_000_000, false)] {
         let bound = Bound::on("nvme");
         let steps = Steps::default();
-        let planted = || {
-            let base = base(&bound.state);
-            readied(&base, 1, &"a".repeat(64))?;
-            let open = open_record(&base, 1, &opened(Opened::Warm));
-            state::publish(&bound.state, &record_name("open", 1), open.as_bytes())
-        };
-        let launch = || planted().map_err(|error| Unlaunched::Unknown(format!("{error:?}")));
-        let now = std::cell::Cell::new(from);
-        let (exit, units) = launched_on(&bound, &steps, &launch, &|| stepped(&now));
+        let (exit, shown, stopped) = owner_confirmed(&bound, &steps, &loaded_digest(), from);
         let released = released_steps(&steps);
         match accepted {
             true => {
                 assert_eq!(exit, 0, "{from}");
-                assert!(units.shown.is_empty() && units.stopped.is_empty(), "{from}");
+                assert!(shown == 0 && stopped.is_empty(), "{from}");
                 assert!(released.is_empty(), "{:?}", steps.borrow());
                 assert!(bound.record().is_some(), "the owner keeps the record");
             }
             false => {
                 assert_eq!(exit, 1, "the record stands at the deadline");
-                assert_eq!(units.stopped, [LAUNCHED], "{from}");
+                assert_eq!(stopped, [LAUNCHED], "{from}");
                 assert_eq!(released, ["release whole"], "{:?}", steps.borrow());
                 assert_eq!(bound.record(), None, "{from}");
             }
         }
     }
+}
+
+fn owner_confirmed(
+    bound: &Bound,
+    steps: &Steps,
+    loaded: &str,
+    from: u64,
+) -> (i32, usize, Vec<String>) {
+    let planted = || {
+        let base = base(&bound.state);
+        readied(&base, 1, loaded)?;
+        let open = open_record(&base, 1, &opened(Opened::Warm));
+        state::publish(&bound.state, &record_name("open", 1), open.as_bytes())
+    };
+    let launch = || planted().map_err(|error| Unlaunched::Unknown(format!("{error:?}")));
+    let now = std::cell::Cell::new(from);
+    let (exit, units) = launched_on(bound, steps, &launch, &|| stepped(&now));
+    (exit, units.shown.len(), units.stopped)
+}
+
+const DIGEST_LAUNCH: &str = "KESTRIKE_CELL_CASE_DIGEST_LAUNCH";
+
+fn confirmed_in_child(case: &str, loaded: &str) -> Option<(String, String, String)> {
+    let quiet = super::binding::spawn_quiet();
+    if let Some(dir) = std::env::var_os(DIGEST_LAUNCH) {
+        let (bound, steps) = (Bound::on("nvme"), Steps::default());
+        let (exit, shown, stopped) = owner_confirmed(&bound, &steps, loaded, 0);
+        let released = released_steps(&steps);
+        let standing = bound.record().is_some();
+        let ended = format!("{exit} {shown} {stopped:?} {released:?} {standing}");
+        super::owner_tests::put(&Path::new(&dir).join("ended"), ended.as_bytes()).unwrap();
+        return None;
+    }
+    drop(quiet);
+    assert_eq!(super::tools::children_awaited(), Ok(()));
+    let scratch = Scratch::new();
+    let err = std::fs::File::create_new(scratch.path().join("err")).unwrap();
+    let (ended, out) = child_read(
+        case,
+        |child| {
+            child.env(DIGEST_LAUNCH, scratch.path()).stderr(err);
+        },
+        true,
+    );
+    assert!(ended.success(), "{case}: {ended}");
+    let read = |name: &str| std::fs::read_to_string(scratch.path().join(name)).unwrap();
+    Some((read("ended"), out, read("err")))
+}
+
+fn open_lines(out: &str) -> Vec<&str> {
+    out.lines()
+        .filter_map(|line| line.strip_prefix("OPEN "))
+        .collect()
+}
+
+#[test]
+fn start_exits_1_with_no_open_line_where_its_owner_confirms_another_workload_than_start_read() {
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::cell::commands_tests::",
+        "start_exits_1_with_no_open_line_where_its_owner_confirms_another_workload_than_start_read",
+    );
+    let changed = include_str!("fixtures/workload.json").replace("[1, 3]", "[3, 1]");
+    let loaded = super::tools::sha256_of(changed.as_bytes());
+    assert_ne!(loaded, loaded_digest());
+    let Some((ended, out, err)) = confirmed_in_child(case, &loaded) else {
+        return;
+    };
+    let unwound = format!("1 1 [\"{LAUNCHED}\"] [\"release whole\"] false");
+    assert_eq!(ended, unwound, "{err}");
+    assert_eq!(open_lines(&out), Vec::<&str>::new(), "{out}");
+    let named = "KESTRIKE_CELL_WORKLOAD: the owner of start 1 loaded another workload";
+    assert_eq!(err.matches(named).count(), 1, "{err}");
+}
+
+#[test]
+fn start_opens_where_its_owner_confirms_the_workload_start_read() {
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::cell::commands_tests::",
+        "start_opens_where_its_owner_confirms_the_workload_start_read",
+    );
+    let Some((ended, out, err)) = confirmed_in_child(case, &loaded_digest()) else {
+        return;
+    };
+    assert_eq!(ended, "0 0 [] [] true", "{err}");
+    let [line] = open_lines(&out)[..] else {
+        panic!("one OPEN line: {out}")
+    };
+    let opening = Opening::parse(&format!("{line}\n"));
+    assert_eq!(
+        opening.map(|opening| opening.open),
+        Some(Opened::Warm),
+        "{line}"
+    );
+    assert!(!err.contains("loaded another workload"), "{err}");
 }
 
 fn released_steps(steps: &std::rc::Rc<std::cell::RefCell<Vec<&'static str>>>) -> Vec<&'static str> {
@@ -7243,6 +7365,7 @@ fn start_gives_its_factory_the_workload_s_kind_word_ahead_of_its_first_unit_act(
             }
         };
         let mut launched = Vec::new();
+        let read = SNAPSHOTS.get();
         let exit = start_by(
             &var,
             (euid(), (0, &host)),
@@ -7251,17 +7374,18 @@ fn start_gives_its_factory_the_workload_s_kind_word_ahead_of_its_first_unit_act(
                 made.set(made.get() + 1);
                 Counted(0)
             },
-            |_, _, units, binder| {
-                launched.push((units.0, binder.case()));
+            |_, _, units, binder, workload_sha256| {
+                launched.push((units.0, binder.case(), workload_sha256.to_owned()));
                 0
             },
         );
         assert_eq!(tree(root), before, "start's reads write nothing");
+        assert_eq!(SNAPSHOTS.get() - read, 1, "one read of the workload");
         (exit, made.get(), launched)
     };
     assert_eq!(run(Some("kind made-warm: refused")), (2, 0, Vec::new()));
     let case = super::units::OWNER_CASE;
-    assert_eq!(run(None), (0, 1, vec![(1, case)]));
+    assert_eq!(run(None), (0, 1, vec![(1, case, loaded_digest())]));
     let word = Some("made-warm".to_owned());
     assert_eq!(*words.borrow(), [word.clone(), word]);
 }

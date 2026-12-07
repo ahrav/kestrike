@@ -8,7 +8,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
 use std::time::Duration;
 
 use super::exercise::{ending, entered, last_start, opening, ordinals, record_name, started};
-use super::inputs::Base;
+use super::inputs::{Base, Reader};
 use super::measure::{clock_us, inside};
 use super::owner::{FORM, Opened};
 use super::rules::Opening;
@@ -139,6 +139,11 @@ pub(crate) fn ready_digest(
 ) -> Result<Option<String>, String> {
     let read = ready_state(dir, ordinal, base)?;
     Ok(read.and_then(|(digest, confirmed)| confirmed.then_some(digest)))
+}
+
+pub(crate) fn loaded_another(ordinal: u64) -> String {
+    let name = Reader::name("WORKLOAD");
+    format!("{name}: the owner of start {ordinal} loaded another workload")
 }
 
 pub(crate) fn ready_state(
@@ -690,13 +695,20 @@ impl Units for Systemd {
     }
 }
 
+/// `awaited` polls until `limit_us` for the open record of start `ordinal`. It accepts a confirmed ready record that
+/// holds `workload_sha256` and treats a pending record as absent. A confirmed ready record of another digest ends the
+/// wait with the error of [`loaded_another`].
 pub(crate) fn awaited(
     (dir, base, ordinal): (&Path, &Base, u64),
+    workload_sha256: &str,
     units: &mut dyn Units,
     (clock, limit_us): Clock<'_>,
 ) -> Result<Option<(Opening, String)>, String> {
     let unit = unit_name(base, ordinal);
-    let ready = || ready_digest(dir, ordinal, base).map(|digest| digest.is_some());
+    let ready = || match ready_digest(dir, ordinal, base)? {
+        Some(loaded) if loaded != workload_sha256 => Err(loaded_another(ordinal)),
+        loaded => Ok(loaded.is_some()),
+    };
     loop {
         let found = if ready()? {
             Some(opening(dir, ordinal, base)?)

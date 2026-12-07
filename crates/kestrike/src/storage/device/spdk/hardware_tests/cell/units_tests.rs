@@ -22,6 +22,8 @@ use super::units::{
     stop_status, stop_timeout_ms, stop_words, system_tool, unit_name, waited,
 };
 
+const SNAPSHOT: &str = "abababababababababababababababababababababababababababababababab";
+
 #[derive(Default)]
 struct Fake {
     live: Vec<String>,
@@ -592,10 +594,15 @@ fn the_waits_on_a_unit_end_with_the_record_the_units_end_or_the_limit() {
     let unit = unit_name(&base, 1);
     assert_eq!(unit, "made-run-1-4-1");
     let mut units = Fake::default();
-    let waited = awaited((dir, &base, 1), &mut units, (&mut clock(), u64::MAX));
+    let waited = awaited(
+        (dir, &base, 1),
+        SNAPSHOT,
+        &mut units,
+        (&mut clock(), u64::MAX),
+    );
     assert_eq!(waited, Ok(None));
     units.live = vec![unit.clone()];
-    let waited = awaited((dir, &base, 1), &mut units, (&mut clock(), 3));
+    let waited = awaited((dir, &base, 1), SNAPSHOT, &mut units, (&mut clock(), 3));
     assert!(waited.unwrap_err().contains("limit"));
     publish(
         dir,
@@ -603,13 +610,18 @@ fn the_waits_on_a_unit_end_with_the_record_the_units_end_or_the_limit() {
         1,
         &open_record(&base, 1, &record(Opened::Warm)),
     );
-    let waited = awaited((dir, &base, 1), &mut units, (&mut clock(), 3));
+    let waited = awaited((dir, &base, 1), SNAPSHOT, &mut units, (&mut clock(), 3));
     assert!(
         waited.unwrap_err().contains("limit"),
         "a warm open record with no ready record"
     );
     let ended_unit = &mut Fake::default();
-    let waited = awaited((dir, &base, 1), ended_unit, (&mut clock(), u64::MAX));
+    let waited = awaited(
+        (dir, &base, 1),
+        SNAPSHOT,
+        ended_unit,
+        (&mut clock(), u64::MAX),
+    );
     let unready = waited.unwrap_err();
     assert!(unready.contains("left no ready record"), "{unready}");
     let (mut foreign, mut other_run) = (base.clone(), base.clone());
@@ -648,7 +660,7 @@ fn the_waits_on_a_unit_end_with_the_record_the_units_end_or_the_limit() {
     ] {
         publish(dir, "ready", 1, &text);
         for units in [&mut units, &mut *ended_unit] {
-            let refused = awaited((dir, &base, 1), units, (&mut clock(), 9)).unwrap_err();
+            let refused = awaited((dir, &base, 1), SNAPSHOT, units, (&mut clock(), 9)).unwrap_err();
             assert!(refused.contains("cell-ready.1"), "{what}: {refused}");
         }
     }
@@ -667,12 +679,12 @@ fn the_waits_on_a_unit_end_with_the_record_the_units_end_or_the_limit() {
     }
     let mut unread =
         || -> Option<u64> { panic!("a clock read behind a ready record that cannot be read") };
-    let refused = awaited((dir, &base, 1), &mut Unasked, (&mut unread, 9)).unwrap_err();
+    let refused = awaited((dir, &base, 1), SNAPSHOT, &mut Unasked, (&mut unread, 9)).unwrap_err();
     assert!(refused.contains("cell-ready.1"), "a directory: {refused}");
     std::fs::remove_dir(&ready).unwrap();
     publish(dir, "ready", 1, &ready_record(&base, 1, &digest));
     for units in [&mut units, ended_unit] {
-        let waited = awaited((dir, &base, 1), units, (&mut clock(), u64::MAX));
+        let waited = awaited((dir, &base, 1), SNAPSHOT, units, (&mut clock(), u64::MAX));
         assert_eq!(waited.unwrap().unwrap().0.open, Opened::Warm);
     }
 
@@ -702,7 +714,7 @@ fn a_clock_that_cannot_be_read_ends_the_wait_as_past_its_deadline() {
             reads += 1;
             (reads > 1).then_some(u64::MAX)
         };
-        let waited = awaited((dir, &base, 1), units, (&mut unread, u64::MAX));
+        let waited = awaited((dir, &base, 1), SNAPSHOT, units, (&mut unread, u64::MAX));
         (waited, reads)
     };
     assert_eq!(wait(&mut live()), (late.clone(), 1), "a live unit");
@@ -720,7 +732,7 @@ fn a_clock_that_cannot_be_read_ends_the_wait_as_past_its_deadline() {
     for mut units in [live(), Fake::default()] {
         assert_eq!(wait(&mut units), (late.clone(), 1), "a confirmed record");
     }
-    let waited = awaited((dir, &base, 1), &mut live(), (&mut clock(), 9));
+    let waited = awaited((dir, &base, 1), SNAPSHOT, &mut live(), (&mut clock(), 9));
     assert_eq!(waited.unwrap().unwrap().0.open, Opened::Warm);
 }
 
@@ -734,9 +746,88 @@ fn awaited_keeps_a_refusal_published_as_the_unit_ended() {
         published: Some((dir.to_owned(), line.clone())),
         ..Fake::default()
     };
-    let waited = awaited((dir, &base, 1), &mut units, (&mut clock(), u64::MAX));
+    let waited = awaited(
+        (dir, &base, 1),
+        SNAPSHOT,
+        &mut units,
+        (&mut clock(), u64::MAX),
+    );
     let (opening, read) = waited.unwrap().unwrap();
     assert_eq!((opening.open, read), (Opened::Refused, line));
+}
+
+#[test]
+fn awaited_ends_on_a_confirmed_ready_record_of_another_digest_than_start_s_snapshot() {
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    let warm = open_record(&base, 1, &record(Opened::Warm));
+    publish(dir, "open", 1, &warm);
+    let live = || Fake {
+        live: vec![unit_name(&base, 1)],
+        ..Fake::default()
+    };
+    let other = "cd".repeat(32);
+    publish(dir, "ready", 1, &ready_record(&base, 1, &other));
+    let loaded = "KESTRIKE_CELL_WORKLOAD: the owner of start 1 loaded another workload";
+    for (mut units, unit) in [(live(), "a live unit"), (Fake::default(), "an ended unit")] {
+        let waited = awaited(
+            (dir, &base, 1),
+            SNAPSHOT,
+            &mut units,
+            (&mut clock(), u64::MAX),
+        );
+        assert_eq!(waited, Err(loaded.to_owned()), "{unit}");
+        assert!(units.stopped.is_empty(), "{unit}: the wait stops no unit");
+    }
+    publish(dir, "ready", 1, &ready_record(&base, 1, SNAPSHOT));
+    for (mut units, unit) in [(live(), "a live unit"), (Fake::default(), "an ended unit")] {
+        let waited = awaited(
+            (dir, &base, 1),
+            SNAPSHOT,
+            &mut units,
+            (&mut clock(), u64::MAX),
+        );
+        assert_eq!(
+            waited,
+            Ok(Some((
+                super::rules::Opening::parse(&warm).unwrap(),
+                warm.clone()
+            ))),
+            "{unit}"
+        );
+    }
+}
+
+#[test]
+fn a_pending_ready_record_of_start_s_digest_or_another_leaves_the_wait_going() {
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    publish(
+        dir,
+        "open",
+        1,
+        &open_record(&base, 1, &record(Opened::Warm)),
+    );
+    let late = Err("the open record did not stand inside the limit".to_owned());
+    for digest in [SNAPSHOT.to_owned(), "cd".repeat(32)] {
+        publish(dir, "ready", 1, &pending_ready_record(&base, 1, &digest));
+        let mut units = Fake {
+            live: vec![unit_name(&base, 1)],
+            ..Fake::default()
+        };
+        let waited = awaited((dir, &base, 1), SNAPSHOT, &mut units, (&mut clock(), 3));
+        assert_eq!(
+            waited, late,
+            "a live unit over a pending record of {digest}"
+        );
+        let ended = &mut Fake::default();
+        let waited = awaited((dir, &base, 1), SNAPSHOT, ended, (&mut clock(), u64::MAX));
+        let unready = waited.unwrap_err();
+        assert!(
+            unready.contains("left no ready record"),
+            "{digest}: {unready}"
+        );
+    }
 }
 
 #[test]
@@ -1006,9 +1097,14 @@ loaded inactive dead
         "a row of one word is no stop target"
     );
     let dir = scratch.path();
-    let waited = awaited((dir, &base, 2), &mut units, (&mut clock(), 3));
+    let waited = awaited((dir, &base, 2), SNAPSHOT, &mut units, (&mut clock(), 3));
     assert!(waited.unwrap_err().contains("limit"), "an unknown census");
-    let waited = awaited((dir, &base, 2), &mut Fake::default(), (&mut clock(), 3));
+    let waited = awaited(
+        (dir, &base, 2),
+        SNAPSHOT,
+        &mut Fake::default(),
+        (&mut clock(), 3),
+    );
     assert_eq!(waited, Ok(None), "a census with no row");
 
     let jobs = "392338 start waiting\n \n392340 other-4-1.service start running\nstart\n";
@@ -1349,7 +1445,7 @@ fn each_wait_hands_its_own_deadline_to_the_units_it_asks() {
         live: true,
         handed: Vec::new(),
     };
-    let waited = awaited((dir, &base, 1), &mut units, (&mut clock(), 77));
+    let waited = awaited((dir, &base, 1), SNAPSHOT, &mut units, (&mut clock(), 77));
     assert_eq!((waited, units.handed), (Ok(None), vec![77, 77]));
 
     let (live, ended) = (dir.join("live"), dir.join("ended"));
@@ -1395,9 +1491,9 @@ fn a_wait_reads_its_deadline_behind_the_census_or_record_that_ends_it() {
         &open_record(&base, 1, &record(Opened::Warm)),
     );
     publish(dir, "ready", 1, &ready_record(&base, 1, &"ab".repeat(32)));
-    let late = awaited((dir, &base, 1), &mut units, (&mut clock(), 1)).unwrap_err();
+    let late = awaited((dir, &base, 1), SNAPSHOT, &mut units, (&mut clock(), 1)).unwrap_err();
     assert!(late.contains("inside the limit"), "{late}");
-    let waited = awaited((dir, &base, 1), &mut units, (&mut clock(), 2));
+    let waited = awaited((dir, &base, 1), SNAPSHOT, &mut units, (&mut clock(), 2));
     assert_eq!(waited.unwrap().unwrap().0.open, Opened::Warm);
 }
 
@@ -1999,13 +2095,23 @@ fn the_wait_for_the_open_record_ends_with_the_error_of_a_failed_listing() {
     let unit = [unit_name(&base, 1)];
     for listings in [0, 1] {
         let mut units = Unlisted::behind(listings, &unit);
-        let waited = awaited((dir, &base, 1), &mut units, (&mut clock(), u64::MAX));
+        let waited = awaited(
+            (dir, &base, 1),
+            SNAPSHOT,
+            &mut units,
+            (&mut clock(), u64::MAX),
+        );
         assert_eq!(waited, Err(UNLISTED.to_owned()), "listings {listings}");
     }
     let line = open_record(&base, 1, &record(Opened::Refused));
     publish(dir, "open", 1, &line);
     let mut units = Unlisted::behind(0, &[]);
-    let waited = awaited((dir, &base, 1), &mut units, (&mut clock(), u64::MAX));
+    let waited = awaited(
+        (dir, &base, 1),
+        SNAPSHOT,
+        &mut units,
+        (&mut clock(), u64::MAX),
+    );
     assert_eq!(waited, Err(UNLISTED.to_owned()), "an open record unready");
 }
 
