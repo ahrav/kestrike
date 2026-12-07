@@ -163,8 +163,8 @@ fn the_loom_lane_refuses_a_module_no_crate_holds() {
 
 /// The lane's release build of the library test target runs at `LIBRARY_TEST_UNITS` codegen units
 /// whatever count the environment names, and `pins.txt`, which the lane's receipt binds, names the
-/// count. Under `STUB_EXIT=124` the stand-in Cargo fails the first listing, the lane's first release
-/// build, so `cargo-env.txt` holds the environment of that build.
+/// count. Under `STUB_EXIT=124` the stand-in Cargo fails the first listing, the lane's first
+/// release build, so `cargo-env.txt` holds the environment of that build.
 #[test]
 fn the_loom_lane_builds_at_its_unit_count_and_names_it_in_its_pins() {
     let lane = Lane::new();
