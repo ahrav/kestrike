@@ -704,14 +704,16 @@ inside the checkout. A path whose text leaves the checkout is inspected
 where its place, each link followed, stands under the place the top
 leads to; a place is what the C library's `realpath` gives. Where the
 path has no place, it is inspected where the longest leading part of
-the listed path that has a place, or the directory of the entry at
-which `check`'s reading of the path's links stopped, stands under the
+the listed path that has a place, the directory of the entry at
+which `check`'s reading of the path's links stopped, or the spelling
+that reading ends with where it reaches the path's end, stands under the
 top's place,
 itself or with the names behind it taken by name. A path that has a
 status, each link followed, and no place is inspected too. Such a path is also
 inspected where it passes a link whose own modification time is later
 than FILE's, or cannot be read, and whose directory stands under the
-top's place. No other path is
+top's place, and where `check`'s own spelling of the path passes the
+kernel's path length limit. No other path is
 inspected, though `check` asks the status of each leading part of every
 listed path, so names and link targets outside the checkout are looked
 up. An inspected path the
@@ -720,9 +722,10 @@ starts with `crates/kestrike/src/` ends the check with exit 2 where it
 leaves the checkout, by `..` or through a link, where it ends in a link
 loop, and where it holds a name the reader's own walk of its names
 cannot inspect, as a name past the system's length limit. A path whose
-names that walk follows and whose status the kernel then refuses, as
-one with `..` behind a directory that cannot be searched, makes the
-record stale. Paths are compared as text once their
+names that walk follows and whose status the kernel then refuses, other
+than a loop or more than 40 links, which end the check, makes the
+record stale, as one with `..` behind a directory that cannot be
+searched does. Paths are compared as text once their
 links are followed, so on a file system that folds case a file the
 record spells in another case than the classification is no match, and
 a path spelled in another case than the top is outside it by its text.
@@ -753,11 +756,11 @@ no longer be searched included where the names behind it lead back
 under the top, where the path passes more than 40 links,
 and where the C library's `realpath` gives the top no place. `check`
 reads a path's links through a spelling of its own, the listed path
-with each link replaced by the link's target, and behind long link
-targets that spelling can pass the kernel's path length limit where the
-listed path does not: a path `check` then cannot place is not
-inspected, as before this rule, and a newer link of the checkout behind
-such targets is not held. A
+with each link replaced by the link's target, and that spelling can
+pass the kernel's path length limit where the listed path does not,
+behind long link targets or behind a listed path near the limit: where
+`check`'s own spelling of a path passes that limit, the path is
+inspected and the record reads stale. A
 stale record is not used: the
 check gives the classification's answer, and the report names the first
 such path. The time compared is FILE's own, so FILE is the file rustc

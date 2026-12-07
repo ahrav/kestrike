@@ -702,12 +702,55 @@ fn a_path_whose_text_leaves_the_top_is_read_where_the_kernel_places_it() {
     assert_eq!(answer(&top, &top, "d/../../input.rs/"), "stale");
     linked("../top/input.rs", &side.join("alias"));
     assert_eq!(answer(&top, &top, "../side/alias/"), "stale");
+    let a = format!("{SOURCES}/a.rs");
+    let only = record(&top, &[&format!("d/../../{a}")]);
+    let read = Record::read(&top, &only).expect("the record reads");
+    let line = read.line().to_string();
+    assert!(read.lists(&a) && line == only.to_str().expect("UTF-8"));
+}
+
+/// The test assumes a 4,096-byte path limit. With 0 or 3 trailing `/.` components on `top`, or
+/// enough to pad `top` to 3,998 or 3,999 bytes, `Record::read` reports a fresh record for the
+/// absolute source path under `top`. `side/a` and `side/bridge` are links beside the top as old
+/// as the record, and the kernel follows the absolute listed path `BASE/./…/top/../side/a` to
+/// the top's `input.rs`. With that file missing the record is stale for the path spelled with no
+/// `./`, with 3 and with enough to bring the path within 3 bytes of the limit, where `walked`
+/// stops at a spelling of its own past the limit. With the file as old as the record, the two
+/// short spellings are fresh and the long one is stale. `L1/../../outside.rs` passes five links
+/// of the top with targets of 200 pairs of `e/..` and ends at a file beside the top: `walked`
+/// stops at a spelling past the limit and the record is stale. `../side/S1/../../outside.rs` and
+/// `../side/K1/../../outside.rs` pass six links beside the top, with targets of 2 and of 140
+/// pairs of `pad/..`, then `late`, a link of the top, and end at that file beside the top. The
+/// first is fresh while `late` is as old as the record and stale once `late` is newer; the
+/// second is stale for both.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_walk_whose_own_spelling_passes_the_path_limit_makes_the_record_stale() {
+    let (_scratch, top) = checkout("built-limit", &["a.rs"]);
     let long = top.join(format!("{}.rs", "n".repeat(200)));
     written(&long, b"", built(0));
     let padding = 3_999_usize.saturating_sub(top.as_os_str().len()) / 2;
     for dots in [0, 3, padding] {
         let root = PathBuf::from(format!("{}{}", top.display(), "/.".repeat(dots)));
         assert_eq!(answer(&root, &top, &spelled(&long)), "fresh", "{dots}");
+    }
+    fs::create_dir_all(top.join("sub/deep")).expect("made");
+    let base = top.parent().expect("the top stands in a directory");
+    let side = base.join("side");
+    fs::create_dir_all(side.join("pad")).expect("made");
+    linked("bridge/../../input.rs", &side.join("a"));
+    linked("../top/sub/deep", &side.join("bridge"));
+    let tail = "top/../side/a";
+    let padding = (4_094 - base.as_os_str().len() - 1 - tail.len()) / 2;
+    let padded = |dots: usize| format!("{}/{}{tail}", spelled(base), "./".repeat(dots));
+    let whole = base.as_os_str().len() + 1 + 2 * padding + tail.len();
+    assert!((4_093..=4_094).contains(&whole), "{whole}");
+    for dots in [padding, 3, 0] {
+        assert_eq!(answer(&top, &top, &padded(dots)), "stale", "{dots}");
+    }
+    written(&top.join("input.rs"), b"", built(0));
+    for (dots, expected) in [(padding, "stale"), (3, "fresh"), (0, "fresh")] {
+        assert_eq!(answer(&top, &top, &padded(dots)), expected, "{dots}");
     }
     fs::create_dir(top.join("e")).expect("made");
     for at in 1..=5 {
@@ -720,13 +763,24 @@ fn a_path_whose_text_leaves_the_top_is_read_where_the_kernel_places_it() {
             &top.join(format!("L{at}")),
         );
     }
-    written(&top.with_file_name("outside.rs"), b"", built(0));
-    assert_eq!(answer(&top, &top, "L1/../../outside.rs"), "fresh");
-    let a = format!("{SOURCES}/a.rs");
-    let only = record(&top, &[&format!("d/../../{a}")]);
-    let read = Record::read(&top, &only).expect("the record reads");
-    let line = read.line().to_string();
-    assert!(read.lists(&a) && line == only.to_str().expect("UTF-8"));
+    written(&base.join("outside.rs"), b"", built(0));
+    assert_eq!(answer(&top, &top, "L1/../../outside.rs"), "stale");
+    linked("sub", &top.join("late"));
+    for (family, pairs) in [("S", 2), ("K", 140)] {
+        for at in 1..=6 {
+            let next = match at {
+                6 => "../top/late".to_owned(),
+                _ => format!("{family}{}", at + 1),
+            };
+            let target = format!("{}{next}", "pad/../".repeat(pairs));
+            linked(target, &side.join(format!("{family}{at}")));
+        }
+    }
+    for (later, short) in [(0, "fresh"), (1, "stale")] {
+        retimed(&top.join("late"), built(later));
+        assert_eq!(answer(&top, &top, "../side/S1/../../outside.rs"), short);
+        assert_eq!(answer(&top, &top, "../side/K1/../../outside.rs"), "stale");
+    }
 }
 
 /// `d` is a link to `sub/deep`. `d/../../../side/../top/input.rs` passes the directory `side`
@@ -928,6 +982,8 @@ fn the_walk_stops_at_the_prefix_the_kernel_refuses() {
     fs::set_permissions(top.join("closed"), fs::Permissions::from_mode(0o000)).expect("closed");
     let closed = fs::metadata(top.join("closed/x.rs")).is_err();
     let long = "n".repeat(256);
+    let name = walked(&top, Path::new(&long), &top, later);
+    assert!(name.rest.is_some() && !name.overlong);
     let refused = [
         ("d/../../gone.rs", Some("sub/deep/../../gone.rs")),
         ("gone/input.rs", Some("gone")),

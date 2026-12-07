@@ -26,7 +26,8 @@
 //! checkout using names and link targets, following links before processing subsequent `..`
 //! components, and reads the status of each inspected path by the path as listed. A path is
 //! inspected when its text starts with the crate's source directory or stays under the checkout,
-//! when `Walk::held` is set, or when [`placed`] returns `true` for it: `fs::canonicalize` places
+//! when `Walk::held` or `Walk::overlong` is set, or when [`placed`] returns `true` for it:
+//! `fs::canonicalize` places
 //! the path as listed under the canonical checkout root, or, if canonicalization fails, a
 //! canonical prefix from the listed path or the walk lies under the root, or its lexically
 //! normalized extension by the remaining names does.
@@ -59,7 +60,8 @@ pub const BOUND: u64 = 16 * 1024 * 1024;
 const LINKS: usize = 40;
 
 /// Linux `PATH_MAX` includes the terminating NUL; `placed` compares prefix lengths to this
-/// limit before attempting canonicalization.
+/// limit before attempting canonicalization, and [`walked`] compares its own spelling to it where
+/// the kernel refuses a status as a name too long.
 const LONGEST: usize = 4096;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -97,15 +99,21 @@ impl Record {
     /// has a walk that an inspection error stops, `Record::read` returns [`Refusal::Outside`] if
     /// the path's text starts with the crate's source directory. Such a path that
     /// [`reached`] follows by its names and whose status the kernel then refuses, as one with
-    /// `..` behind a directory that cannot be searched, makes the record stale. Every other
+    /// `..` behind a directory that cannot be searched, makes the record stale; a status the
+    /// kernel refuses for a link loop or for more than 40 links returns [`Refusal::Outside`].
+    /// Every other
     /// listed path is
     /// inspected where the lexical normal form of `root.join(path)` lies inside `root`, where
-    /// `Walk::held` is set, or where [`placed`] returns `true`: `fs::canonicalize` of the path as
+    /// `Walk::held` or `Walk::overlong` is set, or where [`placed`] returns `true`:
+    /// `fs::canonicalize` of the path as
     /// listed first determines whether the canonical path starts with `top`. If canonicalization
     /// fails, [`placed`] returns `true` for a path that `fs::metadata` gives a status, and else
     /// checks prefixes of the listed path, then prefixes of the walk's stop.
     /// Each check accepts a canonical prefix under `top` or a joined remainder that [`topped`]
-    /// places under `top`. For an
+    /// places under `top`. `Walk::overlong` is set where [`walked`] stopped because its own
+    /// spelling of the path passes the kernel's path length limit: `Record::read` cannot decide
+    /// where such a path leads, so it inspects the path, and the stopped walk makes the record
+    /// stale. For an
     /// inspected path, the record is stale if the
     /// status as listed fails, names no regular file or is newer than the record, if [`reached`]
     /// reports that an inspection error stopped its walk, if `Walk::stale` is true, or if
@@ -124,7 +132,9 @@ impl Record {
     /// directory. `Record::read` returns [`Refusal::Outside`] for a listed path whose text starts
     /// with the crate's source directory and that leaves `root`, by its `..` components where its
     /// normal form climbs out and else through a link, or that [`reached`] cannot follow. A path
-    /// that [`reached`] follows and whose status the kernel then refuses makes the record stale.
+    /// that [`reached`] follows and whose status the kernel then refuses, other than for a link
+    /// loop or for more than 40 links, makes the record stale; for those two `Record::read`
+    /// returns [`Refusal::Outside`].
     pub fn read(root: &Path, given: &Path) -> Result<Self, Refusal> {
         let refuse = |reason: &str| Refusal::Unreadable(text!(given, " ", reason));
         let failed = |error: &std::io::Error| refuse(&format!("cannot be read: {error}"));
@@ -174,7 +184,7 @@ impl Record {
             let start = start.unwrap_or(given_top);
             let walk = walked(start, below, &top, written);
             let asked = start.join(below);
-            let inside = || walk.held || placed(&top, &asked, &walk);
+            let inside = || walk.held || walk.overlong || placed(&top, &asked, &walk);
             if !homed && !topped(given_top, &asked) && !inside() {
                 continue;
             }
@@ -308,6 +318,11 @@ struct Walk {
     /// A link's own modification time is later than the record's or unreadable, and
     /// `fs::canonicalize` places the link's directory under `top`.
     held: bool,
+    /// [`walked`] stopped where the kernel refused the status of `spelled` as a name too long
+    /// and `spelled` holds at least [`LONGEST`] bytes: the walk's own spelling passes the
+    /// kernel's path length limit, so the walk cannot decide where the path leads.
+    /// [`Record::read`] inspects such a path, and its set `rest` makes the record stale.
+    overlong: bool,
     /// `rest` is set, or a link's own modification time is later than the record's or
     /// unreadable.
     stale: bool,
@@ -319,11 +334,17 @@ struct Walk {
 /// time with `written`, the record's, and replaces the link's name with the names of its target,
 /// so a relative target continues from the link's directory as spelled and an absolute target
 /// from `/`. `walked` stops at an entry whose status the kernel refuses, at a link whose target
-/// cannot be read and at the next link after following [`LINKS`] links.
+/// cannot be read and at the next link after following [`LINKS`] links. Replacing a link with
+/// its target can lengthen `spelled`, and the expanded spelling can exceed the kernel's path
+/// length limit even when the listed path fits. `walked` sets `Walk::overlong` where it stops at
+/// a status the kernel refuses with `ENAMETOOLONG` for a spelling of at least [`LONGEST`] bytes.
+/// For a shorter spelling, `walked` leaves `Walk::overlong` unset even if the kernel returns
+/// `ENAMETOOLONG`; the length check measures the whole spelling.
 fn walked(start: &Path, listed: &Path, top: &Path, written: SystemTime) -> Walk {
     let (mut spelled, mut listed) = (start.to_owned(), listed.iter());
     let mut targets: Vec<OsString> = Vec::new();
     let (mut links, mut held, mut stale) = (0, false, false);
+    let mut overlong = false;
     loop {
         let name = targets.pop().map(Cow::Owned);
         let Some(name) = name.or_else(|| listed.next().map(Cow::Borrowed)) else {
@@ -341,7 +362,11 @@ fn walked(start: &Path, listed: &Path, top: &Path, written: SystemTime) -> Walk 
                 }
                 fs::read_link(&spelled).ok().filter(|_| links < LINKS)
             }
-            Err(_) => None,
+            Err(error) => {
+                overlong = error.raw_os_error() == Some(libc::ENAMETOOLONG)
+                    && spelled.as_os_str().len() >= LONGEST;
+                None
+            }
         };
         let Some(target) = target else {
             let behind = targets.iter().rev().map(OsString::as_os_str);
@@ -349,6 +374,7 @@ fn walked(start: &Path, listed: &Path, top: &Path, written: SystemTime) -> Walk 
                 rest: Some(behind.chain(listed).collect()),
                 spelled,
                 held,
+                overlong,
                 stale: true,
             };
         };
@@ -360,6 +386,7 @@ fn walked(start: &Path, listed: &Path, top: &Path, written: SystemTime) -> Walk 
         spelled,
         rest: None,
         held,
+        overlong,
         stale,
     }
 }
@@ -372,7 +399,9 @@ fn walked(start: &Path, listed: &Path, top: &Path, written: SystemTime) -> Walk 
 /// place joined with the names behind its prefix does. The joined names require lexical
 /// handling because kernel resolution stops at the first unresolved component. `placed` skips
 /// prefixes longer than `PATH_MAX` bytes. It also returns `true` if `fs::canonicalize` gives
-/// `asked` no place while `fs::metadata` gives it a status.
+/// `asked` no place while `fs::metadata` gives it a status. A walk that stopped where its own
+/// spelling passes the path length limit names no entry the path leads to, so [`Record::read`]
+/// inspects a path whose `Walk::overlong` is set whatever `placed` returns for it.
 fn placed(top: &Path, asked: &Path, walk: &Walk) -> bool {
     if let Ok(place) = fs::canonicalize(asked) {
         return place.starts_with(top);
