@@ -157,18 +157,37 @@ fn hold(first: usize, rows: usize, head: &str) {
     }
 }
 
+fn entries(value: &Value) -> Vec<(String, String)> {
+    object(value)
+        .iter()
+        .map(|(name, text_value)| (name.to_str().unwrap().into(), text(text_value).into()))
+        .collect()
+}
+
 fn same(rust: &Projection, recorded: &Value) {
     assert_eq!(object(recorded).len(), 5, "{recorded:?}");
+    let raw = object(recorded).get("settings").unwrap();
+    assert_eq!(rust.settings.settings().entries(), entries(raw));
+    assert_eq!(
+        rust.settings.bound(),
+        text(object(raw).get("BOUND").unwrap())
+    );
     assert_eq!(format!("{rust:?}"), format!("{:?}", projection(recorded)));
 }
 
 fn hold_cases(cases: &[Case], recorded: &[Value]) {
     assert_eq!(cases.len(), recorded.len());
     for (case, row) in cases.iter().zip(recorded) {
-        assert_eq!(object(row).len(), 16, "{row:?}");
+        let raw = object(row);
+        assert_eq!(raw.len(), 16, "{row:?}");
         assert_eq!(case.fields(), &fields(row));
-        let depth = count(object(row).get("depth").unwrap()).map(Depth::from);
-        assert_eq!(case.fields().depth, depth);
+        let depth = count(raw.get("depth").unwrap()).map(|depth| depth.to_string());
+        assert_eq!(
+            case.fields().depth.as_ref().map(Depth::as_str),
+            depth.as_deref()
+        );
+        let settings = entries(raw.get("settings").unwrap());
+        assert_eq!(case.fields().settings.entries(), settings);
     }
 }
 
