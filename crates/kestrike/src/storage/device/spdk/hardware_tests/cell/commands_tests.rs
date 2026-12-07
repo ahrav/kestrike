@@ -3917,8 +3917,9 @@ fn an_owner_whose_error_stream_is_a_full_device_reaches_its_hold_behind_an_unpro
             .env(UNMARKED, "1")
             .stderr(full_device());
     });
+    let mark = std::fs::symlink_metadata(unmarked.path().join("cell-unstopped"));
     assert_eq!(
-        (ended.code(), custody_held(unmarked.path(), BOOT)),
+        (ended.code(), mark.is_ok()),
         (Some(PAUSED), false),
         "a child whose stop mark cannot be written ends from its pause, with that status and no mark: {ended}"
     );
