@@ -733,9 +733,10 @@ fn a_path_whose_text_leaves_the_top_is_read_where_the_kernel_places_it() {
 /// beside the top and reads the top's `input.rs`. With `side` removed the record is stale, with
 /// `input.rs` present and with it removed: the kernel places the path's prefix above the top,
 /// and the names behind that prefix lead to the top's `input.rs` by their text.
-/// `d/../../../gone/input.rs` leads outside the top and leaves the record fresh, and so does
+/// `d/../../../gone/input.rs` leads outside the top and leaves the record fresh.
 /// `d/../../../top/far/x.rs`, where `far` is a link in the top to a missing directory outside
-/// it. `ext` is a link above the top whose target passes the top's `under` and a `..`: the
+/// it, makes the record stale: the longest prefix of the path that the kernel places is the top.
+/// `ext` is a link above the top whose target passes the top's `under` and a `..`: the
 /// record is fresh while `under` is a directory and stale once `under` is a regular file. With
 /// `d` made
 /// anew as a link to `sub`, `d/../../input.rs` resolves to a file above the top as old as the
