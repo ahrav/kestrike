@@ -66,12 +66,7 @@
    "exit": 2,
    "stdout": "",
    "stderr": "usage: judge-verus.py [-h] [--verus VERUS] [--evidence EVIDENCE]\n                      [--revision REVISION]\n                      {command,identity,judge,reconcile}\njudge-verus.py: error: identity needs --evidence\n",
-   "differs": "s",
-   "entry": {
-    "exit": 2,
-    "stdout": "",
-    "stderr": "usage: judge-verus [-h] [--verus VERUS] [--evidence EVIDENCE]\n                   [--revision REVISION]\n                   {command}\njudge-verus: error: argument command: invalid choice: 'identity' (choose from 'command')\n"
-   }
+   "differs": "u"
   },
   {
    "name": "arguments-word-judge",
@@ -86,7 +81,7 @@
    "entry": {
     "exit": 2,
     "stdout": "",
-    "stderr": "usage: judge-verus [-h] [--verus VERUS] [--evidence EVIDENCE]\n                   [--revision REVISION]\n                   {command}\njudge-verus: error: argument command: invalid choice: 'judge' (choose from 'command')\n"
+    "stderr": "usage: judge-verus [-h] [--verus VERUS] [--evidence EVIDENCE]\n                   [--revision REVISION]\n                   {command,identity}\njudge-verus: error: argument command: invalid choice: 'judge' (choose from 'command', 'identity')\n"
    }
   },
   {
@@ -102,7 +97,7 @@
    "entry": {
     "exit": 2,
     "stdout": "",
-    "stderr": "usage: judge-verus [-h] [--verus VERUS] [--evidence EVIDENCE]\n                   [--revision REVISION]\n                   {command}\njudge-verus: error: argument command: invalid choice: 'reconcile' (choose from 'command')\n"
+    "stderr": "usage: judge-verus [-h] [--verus VERUS] [--evidence EVIDENCE]\n                   [--revision REVISION]\n                   {command,identity}\njudge-verus: error: argument command: invalid choice: 'reconcile' (choose from 'command', 'identity')\n"
    }
   },
   {
@@ -478,7 +473,7 @@
    "entry": {
     "exit": 2,
     "stdout": "",
-    "stderr": "usage: judge-verus [-h] [--verus VERUS] [--evidence EVIDENCE]\n                   [--revision REVISION]\n                   {command}\njudge-verus: error: argument -h/--help: ignored explicit argument ''\n"
+    "stderr": "usage: judge-verus [-h] [--verus VERUS] [--evidence EVIDENCE]\n                   [--revision REVISION]\n                   {command,identity}\njudge-verus: error: argument -h/--help: ignored explicit argument ''\n"
    }
   },
   {
@@ -495,7 +490,7 @@
    "entry": {
     "exit": 2,
     "stdout": "",
-    "stderr": "usage: judge-verus [-h] [--verus VERUS] [--evidence EVIDENCE]\n                   [--revision REVISION]\n                   {command}\njudge-verus: error: argument -h/--help: ignored explicit argument ''\n"
+    "stderr": "usage: judge-verus [-h] [--verus VERUS] [--evidence EVIDENCE]\n                   [--revision REVISION]\n                   {command,identity}\njudge-verus: error: argument -h/--help: ignored explicit argument ''\n"
    }
   },
   {
@@ -511,7 +506,7 @@
    "entry": {
     "exit": 2,
     "stdout": "",
-    "stderr": "usage: judge-verus [-h] [--verus VERUS] [--evidence EVIDENCE]\n                   [--revision REVISION]\n                   {command}\njudge-verus: error: argument command: invalid choice: '͸' (choose from 'command')\n"
+    "stderr": "usage: judge-verus [-h] [--verus VERUS] [--evidence EVIDENCE]\n                   [--revision REVISION]\n                   {command,identity}\njudge-verus: error: argument command: invalid choice: '͸' (choose from 'command', 'identity')\n"
    }
   },
   {

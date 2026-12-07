@@ -8,7 +8,8 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use super::declaration::check_declaration;
-use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Reads, any, unrecognized};
+use super::identity::identity;
+use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Reads, Values, any, unrecognized};
 use crate::environ::Environ;
 use crate::genmc::refusal::{Error, read_json};
 use crate::stream::Unbuffered;
@@ -17,15 +18,15 @@ use crate::text::Text;
 const TOOL: &str = "judge-verus";
 const STREAM_FAILED: u8 = 120;
 const EXPECTED: &str = "verification/verus/expected.json";
-const WORDS: [&str; 1] = ["command"];
+const WORDS: [&str; 2] = ["command", "identity"];
 
 const HELP: &str = concat!(
     "usage: judge-verus [-h] [--verus VERUS] [--evidence EVIDENCE]\n",
     "                   [--revision REVISION]\n",
-    "                   {command}\n\n",
+    "                   {command,identity}\n\n",
     "Pin the Verus installation and judge the verification package run.\n\n",
     "positional arguments:\n",
-    "  {command}\n\n",
+    "  {command,identity}\n\n",
     "optional arguments:\n",
     "  -h, --help            show this help message and exit\n",
     "  --verus VERUS\n",
@@ -106,17 +107,20 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
 pub(crate) fn command(
     top: &Path,
     args: &[OsString],
-    _environ: &Environ,
+    environ: &Environ,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> u8 {
     let reader = Reader::new(TOOL, usage(HELP), HELP, Prefixes::Select, &ARGUMENTS);
-    match parse(&reader, args) {
-        Parsed::Run(_) => {}
+    let values = match parse(&reader, args) {
+        Parsed::Run(values) => values,
         Parsed::Help(text) => return printed(out, err, text.as_bytes()),
         Parsed::Refused { code, text } => {
             return written(err, text.as_bytes()).map_or(STREAM_FAILED, |()| code);
         }
+    };
+    if values.get("command").is_some_and(|word| word == "identity") {
+        return identify(&reader, top, &values, environ, out, err);
     }
     match declared(top) {
         Ok(text) => printed(out, err, &text),
@@ -198,6 +202,39 @@ fn declared(top: &Path) -> Result<Vec<u8>, Error> {
 fn written(stream: &mut dyn Write, bytes: &[u8]) -> io::Result<()> {
     stream.write_all(bytes)?;
     stream.flush()
+}
+
+/// `identify` refuses a missing or empty `--evidence`, then a missing or empty `--verus`, as usage
+/// faults before it calls `identity`. It ends with 2 for an `Error::Refusal`, an `Error::Os` or an
+/// `Error::Key` of `identity`, and with 1 for each other error that `identity` returns.
+fn identify(
+    reader: &Reader,
+    top: &Path,
+    values: &Values,
+    environ: &Environ,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> u8 {
+    let given = |name: &str| values.get(name).filter(|value| !value.is_empty());
+    let fault = match (given("--evidence"), given("--verus")) {
+        (None, _) => "identity needs --evidence",
+        (_, None) => "identity needs --verus",
+        (Some(evidence), Some(verus)) => {
+            return match identity(&top.join(EXPECTED), verus, evidence, environ) {
+                Ok(line) => printed(out, err, &line),
+                Err(error @ (Error::Refusal(_) | Error::Os(_) | Error::Key(_))) => {
+                    refused(err, 2, &error.to_string())
+                }
+                Err(error) => refused(err, 1, &error.to_string()),
+            };
+        }
+    };
+    match reader.refuse::<()>(fault.to_owned()) {
+        Parsed::Refused { code, text } => {
+            written(err, text.as_bytes()).map_or(STREAM_FAILED, |()| code)
+        }
+        Parsed::Run(()) | Parsed::Help(_) => 2,
+    }
 }
 
 /// `printed` writes `bytes` to `out` and returns 0, or writes the write's error to `err` and returns

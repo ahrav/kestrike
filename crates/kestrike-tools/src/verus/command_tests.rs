@@ -456,15 +456,15 @@ fn word_refusal(word: &str) -> String {
 }
 
 /// `deferred_held` holds the script's own result for each word it runs and the entry refuses: a usage
-/// fault that asks for `--evidence` for `identity` and `judge`, and the refusal of an absent inventory
-/// for `reconcile`.
+/// fault that asks for `--evidence` for `judge`, and the refusal of an absent inventory for
+/// `reconcile`.
 fn deferred_held(row: &Object, entry: &Ended, recorded: &Ended, top: &Path) -> bool {
     let name = utf8(at(row, "name"));
     let word = name
         .strip_prefix("arguments-word-")
         .unwrap_or_else(|| panic!("{name} names no word"));
     let shown = match word {
-        "identity" | "judge" => usage_fault(&recorded.stderr)
+        "judge" => usage_fault(&recorded.stderr)
             .is_some_and(|(_, reason)| reason == format!("{word} needs --evidence\n").as_bytes()),
         "reconcile" => {
             recorded.stderr
@@ -1101,7 +1101,6 @@ fn a_word_outside_the_list_is_refused_with_the_words_the_entry_holds() {
     for (name, word) in [
         ("arguments-unknown-word", "listing"),
         ("arguments-unknown-word-ahead-of-a-fault", "listing"),
-        ("arguments-word-identity", "identity"),
         ("arguments-word-judge", "judge"),
         ("arguments-word-reconcile", "reconcile"),
     ] {
@@ -1363,9 +1362,9 @@ fn the_document_names_its_recording_and_each_stated_difference() {
                 ("n", 2),
                 ("p", 2),
                 ("r", 2),
-                ("s", 3),
+                ("s", 2),
                 ("t", 2),
-                ("u", 15),
+                ("u", 16),
                 ("v", 7),
                 ("w", 8)
             ]
