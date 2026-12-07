@@ -137,7 +137,12 @@ fn a_row_file_the_commit_raises_to_the_file_s_count_lifts_each_fault() {
 #[test]
 fn a_row_file_the_commit_lowers_to_the_file_s_count_lifts_no_fault_and_is_named() {
     for (added, counts) in failing() {
-        for (before, count) in [("9\n", 9), ("5\n", 5), ("18446744073709551615\n", u64::MAX)] {
+        for (before, count) in [
+            ("9\n", 9),
+            ("5\n", 5),
+            ("4\n", 4),
+            ("18446744073709551615\n", u64::MAX),
+        ] {
             let named = fault(&change(added, counts, changed("4\n", 4, earlier(before))))
                 .expect("the change fails");
             assert!(
