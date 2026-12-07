@@ -4836,7 +4836,7 @@ fn start_fill_and_check_keep_their_reserve_of_the_scan_budget_and_write_nothing_
 
 #[test]
 fn an_owner_enters_within_its_reserve_and_is_refused_behind_its_attach_past_the_scan_budget() {
-    use super::exercise::{OWNER_LOCK, OWNER_RESERVE, SCAN_ENTRIES};
+    use super::exercise::{OWNER_LOCK, OWNER_REMAINDER, OWNER_RESERVE, SCAN_ENTRIES};
     let _quiet = super::binding::spawn_quiet();
     let counted = |dir: &Path| {
         let lock = |name: std::ffi::OsString| name == OWNER_LOCK || name == LIFECYCLE;
@@ -4864,21 +4864,50 @@ fn an_owner_enters_within_its_reserve_and_is_refused_behind_its_attach_past_the_
     assert!(entered(&base, 1, &lock).is_ok(), "at the reserve");
     assert!(tenure.is_file(), "the tenure record");
 
-    filled_to(dir, SCAN_ENTRIES + 1);
-    let teardowns = std::cell::Cell::new(0);
-    let teardown = |()| -> Result<(), String> {
-        let held = OwnerLock::acquire(dir).map(drop);
-        assert!(held.is_err(), "the lock is held at the teardown");
-        teardowns.set(teardowns.get() + 1);
-        Ok(())
-    };
-    assert!(held_last(&base, 1, (lock, ()), teardown).is_none());
-    assert_eq!(teardowns.get(), 1, "one teardown");
-    let published = super::exercise::opening(dir, 1, &base).unwrap();
-    let published = published.map(|(opening, _)| (opening.open, opening.reason_code));
-    assert_eq!(published, Some((Opened::Refused, "history".to_owned())));
-    assert!(OwnerLock::acquire(dir).is_ok(), "the lock is free");
-    assert!(!custody_held(dir, BOOT), "no custody mark");
+    drop(lock);
+    assert_eq!(OWNER_REMAINDER, OWNER_RESERVE - 2, "less the tenure record");
+    for (entries, kept, what) in [
+        (
+            SCAN_ENTRIES - OWNER_REMAINDER,
+            true,
+            "at the remaining reserve",
+        ),
+        (
+            SCAN_ENTRIES - OWNER_REMAINDER + 1,
+            false,
+            "one entry past it",
+        ),
+        (SCAN_ENTRIES, false, "grown to the budget"),
+        (SCAN_ENTRIES + 1, false, "past the budget"),
+    ] {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        let base = super::exercise_tests::base(dir);
+        started(dir, 1);
+        let lock = OwnerLock::acquire(dir).unwrap();
+        entered(&base, 1, &lock).unwrap();
+        filled_to(dir, entries);
+        let teardowns = std::cell::Cell::new(0);
+        let teardown = |()| -> Result<(), String> {
+            let held = OwnerLock::acquire(dir).map(drop);
+            assert!(held.is_err(), "the lock is held at the teardown");
+            teardowns.set(teardowns.get() + 1);
+            Ok(())
+        };
+        let held = held_last(&base, 1, (lock, ()), teardown);
+        assert_eq!(
+            (held.is_some(), teardowns.get()),
+            (kept, u32::from(!kept)),
+            "{what}"
+        );
+        drop(held);
+        let published = super::exercise::opening(dir, 1, &base).unwrap();
+        let published = published.map(|(opening, _)| (opening.open, opening.reason_code));
+        let refusal = (!kept).then(|| (Opened::Refused, "history".to_owned()));
+        assert_eq!(published, refusal, "{what}");
+        assert!(OwnerLock::acquire(dir).is_ok(), "{what}: the lock is free");
+        assert!(!custody_held(dir, BOOT), "{what}: no custody mark");
+    }
 }
 
 #[test]
@@ -4927,10 +4956,11 @@ fn start_fill_and_check_each_ask_for_their_own_reserve_under_their_own_name() {
         r#"reserved(&base.state, "check", CHECK_RESERVE)?;"#,
         r#"reserved(dir, "the owner", OWNER_RESERVE).map_err("#,
         r#"reserved(&base.state, "start", START_RESERVE).map_err("#,
+        r#"reserved(&base.state, "the owner", OWNER_REMAINDER);"#,
     ] {
         assert_eq!(source.matches(call).count(), 1, "{call}");
     }
-    assert_eq!(source.matches("reserved(").count(), 5, "calls of reserved");
+    assert_eq!(source.matches("reserved(").count(), 6, "calls of reserved");
 }
 
 #[test]

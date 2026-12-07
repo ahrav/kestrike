@@ -7,7 +7,9 @@ use super::super::AbortOnUnwind;
 use super::binding::{Binder, Host, Manifest, OwnerLock, Recorded};
 use super::channel::{Call, Remote, SOCKET, dial};
 use super::device::{Spdk, arena, authorities, finish, no_iommu_allowed, reported, unbound};
-use super::exercise::{CHECK_RESERVE, FILL_RESERVE, OWNER_RESERVE, START_RESERVE, reserved};
+use super::exercise::{
+    CHECK_RESERVE, FILL_RESERVE, OWNER_REMAINDER, OWNER_RESERVE, START_RESERVE, reserved,
+};
 use super::exercise::{
     Ended, Exercise, Scene, USAGE, blank_book, clean, end_record, end_status, identity_serial,
     in_host_time, last_start, last_start_of_all, open_record, opening, record_name, serial_held,
@@ -871,7 +873,12 @@ pub(crate) fn held_last<E>(
     (lock, env): (OwnerLock, E),
     teardown: impl FnOnce(E) -> Result<(), String>,
 ) -> Option<(OwnerLock, E)> {
-    let Err(refused) = is_last(last_start(&base.state), ordinal) else {
+    let last = is_last(last_start(&base.state), ordinal).map_err(|refused| (refused, None));
+    let roomy = last.and_then(|()| {
+        let room = reserved(&base.state, "the owner", OWNER_REMAINDER);
+        room.map_err(|reason| (Refused::new("history"), Some(reason)))
+    });
+    let Err((refused, reason)) = roomy else {
         return Some((lock, env));
     };
     open_published(base, ordinal, &refusal(&refused.code), &mut state::publish);
@@ -879,6 +886,9 @@ pub(crate) fn held_last<E>(
         told(format_args!("{unfinished}"));
     }
     drop(lock);
+    if let Some(reason) = reason {
+        told(format_args!("{reason}"));
+    }
     None
 }
 

@@ -53,7 +53,8 @@ Required variables:
                              check) pass 16384; the owner refuses its entry with the code history
                              where the entries and its reserve of 12 (the tenure, took, open, ready
                              and end records and the custody mark, and a staging name for each) pass
-                             16384, and refuses behind its attach where the entries pass 16384; its
+                             16384, and refuses behind its attach where the entries and the 10 of
+                             that reserve it has yet to write pass 16384; its
                              check at its handback that its start is still the last reads the start
                              records with no such bound, so that an owner that stopped cleanly past
                              the bound still clears its custody mark and hands the device back
@@ -335,6 +336,9 @@ pub(crate) const CHECK_RESERVE: usize = 8;
 /// `OWNER_RESERVE` budgets 12 state-directory entries for an owner's tenure: the tenure, took, open, ready and
 /// end records and the custody mark, and a staging name for each.
 pub(crate) const OWNER_RESERVE: usize = 12;
+/// `OWNER_REMAINDER` budgets the entries of `OWNER_RESERVE` that an owner has yet to write behind its attach:
+/// the reserve less the tenure record and its staging name.
+pub(crate) const OWNER_REMAINDER: usize = OWNER_RESERVE - 2;
 
 /// `reserved` returns `Ok(())` when the scan succeeds within `SCAN_ENTRIES.saturating_sub(reserve)` entries.
 ///
