@@ -284,8 +284,15 @@ impl Drop for Lane {
 ///
 /// # Errors
 ///
-/// `scanned` returns the error of a failed listing of `/proc`.
+/// `scanned` returns the error of a failed listing of `/proc`, and `InvalidInput` for an empty
+/// `marker`, which every process with an empty `RUNNER_TRACKING_ID` would match.
 pub(crate) fn scanned(marker: &str) -> io::Result<Vec<libc::pid_t>> {
+    if marker.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "an empty marker",
+        ));
+    }
     let token = format!("RUNNER_TRACKING_ID={marker}").into_bytes();
     let mut found = Vec::new();
     for entry in fs::read_dir("/proc")? {

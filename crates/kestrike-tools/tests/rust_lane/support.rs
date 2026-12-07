@@ -1,10 +1,12 @@
 use std::ffi::OsStr;
+use std::fs;
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
 use super::{Lane, led_by, removed, scanned};
+use crate::process_support::Stat;
 
 /// A child the case holds unreaped. Its drop kills and reaps the child, so a case that fails an
 /// assertion leaves no sleeper running.
@@ -18,8 +20,9 @@ impl Drop for Held {
 }
 
 /// `sleeper` starts `/usr/bin/sleep 30` through `/usr/bin/setsid` under `lane`'s environment and
-/// returns it once [`scanned`] lists its id, since a process inside `execve` shows an empty
-/// `environ`.
+/// returns it once [`scanned`] lists its id, its process group is its own id and its command name
+/// is `sleep`. A process inside `execve` can briefly show an empty `environ`, so `sleeper` waits
+/// until `sleep` has replaced the process image of `setsid` in its own session.
 fn sleeper(lane: &Lane) -> Held {
     let mut command = lane.command("/usr/bin/setsid");
     command
@@ -30,7 +33,15 @@ fn sleeper(lane: &Lane) -> Held {
     let held = Held(command.spawn().expect("the sleeper starts"));
     let pid = libc::pid_t::try_from(held.0.id()).expect("a process id fits pid_t");
     let begun = Instant::now();
-    while !scanned(lane.marker()).expect("/proc lists").contains(&pid) {
+    let settled = || {
+        let led = Stat::read(pid)
+            .ok()
+            .flatten()
+            .is_some_and(|stat| stat.group == pid);
+        let name = fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
+        led && name == "sleep\n" && scanned(lane.marker()).expect("/proc lists").contains(&pid)
+    };
+    while !settled() {
         assert!(
             begun.elapsed() < Duration::from_secs(10),
             "the scan lists {pid}"
