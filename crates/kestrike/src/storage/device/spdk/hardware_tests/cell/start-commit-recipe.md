@@ -659,7 +659,9 @@ kind="$1" trees="$2" into="$3"
 test -n "$kind"; test -n "$trees"; test -n "$into"
 [[ "$trees" =~ ^[0-9a-f]{40}([0-9a-f]{24})?-[0-9a-f]{40}([0-9a-f]{24})?$ ]] || { echo "trees is not two object ids joined by -" >&2; false; }
 case "$into" in /*) ;; *) into="./$into" ;; esac
-test ! -L "$kind"; test -d "$kind"; test ! -L "$into"; test -d "$into"
+test ! -L "$into"
+into="$(cd -P -- "$into" && pwd -P && echo x)"; into="${into%$'\n'x}"
+test ! -L "$kind"; test -d "$kind"; test -d "$into"
 measure="measure-$trees" binder="bind-$trees" pair="pair-$trees.sha256"
 for name in "$measure" "$binder"; do test ! -e "$into/$name"; test ! -L "$into/$name"; done
 test -f "$kind/.publish.lock"; test ! -L "$kind/.publish.lock"
@@ -712,10 +714,11 @@ rename left from another build ends there, and a pair that stands with no count 
 print fails it removes both copies and ends; it ignores SIGPIPE from its first line, so a print to a pipe
 whose reader has gone is such a failure. It takes `trees`
 as two object ids, each of 40 or 64 lowercase hexadecimal digits, joined by `-`, and ends with a message,
-ahead of any name it makes from the value, where `trees` has another form. It takes `into` as
-given: a relative value names a directory under the block's working directory, and the block puts `./` ahead
-of it, so that its checks, its copy, its `cd` for the digests and its cleanup name that one directory and `cd`
-searches no `CDPATH`. Behind the copy it sets both copies' mode to 0755, so they start under a caller's umask
+ahead of any name it makes from the value, where `trees` has another form. A relative `into` names a
+directory under the block's working directory: the block puts `./` ahead of it, so `cd` searches no `CDPATH`.
+It ends where that name is a symbolic link, and then resolves it once, with `cd -P` and `pwd -P`, to its
+physical path. Its checks, its copy, its `cd` for the digests and its cleanup name that one path, so a value
+that holds a link followed by `..` puts the copies and their digests in one directory. Behind the copy it sets both copies' mode to 0755, so they start under a caller's umask
 that strips execute bits; where that fails it removes both and ends. Behind a pass the reader uses the two
 files in `$into`, and a measured run takes the printed line for its notes.
 

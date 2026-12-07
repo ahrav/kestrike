@@ -2073,7 +2073,9 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         r#"test -n "$kind"; test -n "$trees"; test -n "$into""#,
         r#"[[ "$trees" =~ ^[0-9a-f]{40}([0-9a-f]{24})?-[0-9a-f]{40}([0-9a-f]{24})?$ ]] || { echo "trees is not two object ids joined by -" >&2; false; }"#,
         r#"case "$into" in /*) ;; *) into="./$into" ;; esac"#,
-        r#"test ! -L "$kind"; test -d "$kind"; test ! -L "$into"; test -d "$into""#,
+        r#"test ! -L "$into""#,
+        "into=\"$(cd -P -- \"$into\" && pwd -P && echo x)\"; into=\"${into%$'\\n'x}\"",
+        r#"test ! -L "$kind"; test -d "$kind"; test -d "$into""#,
         r#"measure="measure-$trees" binder="bind-$trees" pair="pair-$trees.sha256""#,
         r#"for name in "$measure" "$binder"; do test ! -e "$into/$name"; test ! -L "$into/$name"; done"#,
         r#"test -f "$kind/.publish.lock"; test ! -L "$kind/.publish.lock""#,
@@ -3300,6 +3302,41 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         assert_eq!(held_by(&decoy.join("into")), taken("twelfth"), "{row}");
     }
     let referred = dir.join("referred");
+    let spelled = dir.join("spelled");
+    let (real, aside) = (spelled.join("real"), spelled.join("aside"));
+    std::fs::create_dir_all(real.join("sub")).unwrap();
+    std::fs::create_dir(&aside).unwrap();
+    symlink("../real/sub", aside.join("link")).unwrap();
+    for name in [MEASURE, BINDER] {
+        std::fs::copy(kind.join(name), aside.join(name)).unwrap();
+    }
+    let through = aside.join("link/..");
+    let beside = held_by(&aside);
+    for (row, wrong) in [
+        ("copies of other bytes", true),
+        ("the pair's copies", false),
+    ] {
+        let measure = std::fs::read(kind.join(MEASURE)).unwrap();
+        if wrong {
+            std::fs::write(kind.join(MEASURE), "other bytes\n").unwrap();
+        }
+        let set = [
+            ("kind", kind.as_os_str()),
+            ("trees", os(TREES)),
+            ("into", through.as_os_str()),
+        ];
+        let (code, output) = ran(&renames, &[reader(), "\n"].concat(), &set);
+        std::fs::write(kind.join(MEASURE), measure).unwrap();
+        let mut wanted = vec![("sub".to_owned(), "no regular file".to_owned())];
+        if !wrong {
+            wanted.splice(0..0, taken("twelfth"));
+        }
+        let row = format!("into spelled as a link and two dots, {row}");
+        let found = (code == Some(0), held_by(&real));
+        assert_eq!(found, (!wrong, wanted), "{row}: {output}");
+        assert_eq!(quiet(&output), wrong, "{row}: {output}");
+        assert_eq!(held_by(&aside), beside, "{row}: the directory of the link");
+    }
     let lured = referred.join(concat!("pair-", trees!(), ".sha256"));
     std::fs::create_dir_all(&lured).unwrap();
     let mut lure = String::new();
