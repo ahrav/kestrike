@@ -68,9 +68,10 @@ fn summarized(lane: &Lane, cwd: &Path, words: &[&str]) -> String {
     lane.read("summary.md")
 }
 
-fn failed(lane: &Lane, cwd: &Path, words: &[&str]) {
+fn failed(lane: &Lane, cwd: &Path, words: &[&str], reason: &str) {
     let step = started(lane, cwd, words);
     assert_eq!(step.code, Some(1), "{}", step.stderr);
+    assert!(step.stderr.contains(reason), "{reason:?}: {}", step.stderr);
     let failure = lane.path("evidence/failure.txt");
     assert!(failure.exists(), "{}", step.stderr);
 }
@@ -380,7 +381,12 @@ fn the_loom_summary_reads_inline_models_without_sibling_bounds() {
         &evidence.join("report.json"),
         &loom_report("authority_model", 2),
     );
-    failed(&control, &root, &["loom", "authority_model"]);
+    failed(
+        &control,
+        &root,
+        &["loom", "authority_model"],
+        "expected one source for Loom authority_model, found 2",
+    );
 }
 
 #[test]
@@ -596,5 +602,10 @@ fn the_loom_summary_reads_the_sources_of_the_modules_own_crate() {
     );
     let evidence = self::evidence(&control);
     write(&evidence.join("report.json"), &loom_report("kept_model", 9));
-    failed(&control, &root, &["loom", "kept_model"]);
+    failed(
+        &control,
+        &root,
+        &["loom", "kept_model"],
+        "expected one source for Loom kept_model, found 2",
+    );
 }
