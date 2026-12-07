@@ -341,7 +341,7 @@ fn stand_in_cargo(options: &Tsan, run_dir: &Path, calls: &Path, ready: &str) -> 
             "    [ {build} = 0 ] || {{ touch {ready}; sleep 5; }}\n",
             "    cat {list}; exit {list_exit} ;;\n",
             "  *\" --skip \"*)\n",
-            "    [ {run_report} = 0 ] || printf 'WARNING: ThreadSanitizer: data race\\n' > \"${{TSAN_OPTIONS#*log_path=}}.4242\"\n",
+            "    [ {run_report} = 0 ] || printf 'WARNING: ThreadSanitizer: data race\\n' > \"${{TSAN_OPTIONS##*log_path=}}.4242\"\n",
             "{early}",
             "    [ {run} = 0 ] || {{ touch {ready}; sleep 5; }}\n",
             "    cat {run_dir}/\"$shown\"; exit {run_exit} ;;\n",
@@ -449,7 +449,7 @@ fn tsan_lane<'a>(lane: &'a Lane, options: &Tsan) -> Ran<'a> {
     let texts = options.report.map_or_else(Vec::new, Report::texts);
     for (index, text) in texts.iter().enumerate() {
         let target = match options.report_to {
-            ReportTo::File => format!("\"${{TSAN_OPTIONS#*log_path=}}.{}\"", 4243 + index),
+            ReportTo::File => format!("\"${{TSAN_OPTIONS##*log_path=}}.{}\"", 4243 + index),
             ReportTo::Stderr => "/dev/stderr".to_owned(),
         };
         lines.push(format!("printf '%s' {} > {target}", quoted(text)));
