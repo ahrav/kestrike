@@ -4,7 +4,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io::Read;
+use std::io::{self, Read};
 use std::path::Path;
 
 use super::dispatch::{Family, Module};
@@ -19,12 +19,20 @@ pub(super) mod tests;
 /// On open, read, UTF-8 decoding or close failure, `read` returns a `Refusal` containing the path
 /// and the I/O error message; a failed close stands ahead of a failed read.
 pub(super) fn read(source: &Path, name: &str) -> Result<String, Refusal> {
+    read_closing(source, name, crate::fixtures::close)
+}
+
+fn read_closing(
+    source: &Path,
+    name: &str,
+    close: impl FnOnce(File) -> io::Result<()>,
+) -> Result<String, Refusal> {
     let path = source.join(name);
     let failed = |e| Refusal(format!("{}: {e}", path.display()));
     let mut file = File::open(&path).map_err(failed)?;
     let mut text = String::new();
     let read = file.read_to_string(&mut text);
-    crate::fixtures::close(file).map_err(failed)?;
+    close(file).map_err(failed)?;
     read.map(|_| newlines(text)).map_err(failed)
 }
 
@@ -61,12 +69,16 @@ pub(super) fn verify(
     step: Option<&str>,
 ) -> Result<Vec<OsString>, Refusal> {
     let f = case.fields();
-    let invariant = f.invariant.as_deref().ok_or_else(|| {
-        Refusal(format!(
-            "{}: the {} command names no invariant",
-            f.name, f.family
-        ))
-    })?;
+    let invariant = f
+        .invariant
+        .as_deref()
+        .filter(|p| !p.is_empty())
+        .ok_or_else(|| {
+            Refusal(format!(
+                "{}: the {} command names no invariant",
+                f.name, f.family
+            ))
+        })?;
     Ok(forms::verify_argv(
         quint, directory, port, main, invariant, step,
     ))
@@ -99,7 +111,7 @@ pub(super) fn declared(family: &str, name: String) -> CaseFields {
 }
 
 /// A mutant's name, the invariant it must violate and its replacements of the model's text.
-pub(super) type Mutant = (
+pub(super) type Planted = (
     &'static str,
     &'static str,
     &'static [(&'static str, &'static str)],
@@ -126,7 +138,7 @@ const WITNESSES: &[&str] = &[
     "witnessSaturated",
 ];
 
-const MUTANTS: &[Mutant] = &[
+const MUTANTS: &[Planted] = &[
     (
         "fence-on-read",
         "FencedCoverageComplete",

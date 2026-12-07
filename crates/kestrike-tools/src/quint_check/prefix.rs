@@ -3,7 +3,7 @@
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
-use super::coverage::{Mutant, declared, framed, framed_argv, setting, steps};
+use super::coverage::{Planted, declared, framed, framed_argv, setting, steps};
 use super::dispatch::{Family, Module};
 use super::{Case, CaseFields, Expected, InputTexts, Refusal, Settings, forms};
 
@@ -44,7 +44,7 @@ macro_rules! refusal_frame {
         )
     };
 }
-const MUTANTS: &[Mutant] = &[
+const MUTANTS: &[Planted] = &[
     (
         "placement-ignores-named",
         "NamedSlotHoldsItsCapture",

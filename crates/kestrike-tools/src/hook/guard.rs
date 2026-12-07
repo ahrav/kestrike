@@ -13,7 +13,7 @@ use crate::json::{Value, parse_members};
 use crate::text::Text;
 
 use super::reads::{Probe, Reads, blob_bytes, git};
-use super::{Failure, argument, short, shown};
+use super::{Failure, argument, form, short, shown};
 
 /// The directories that hold chaos records.
 pub(super) const RECORD_DIRS: [&str; 4] = [
@@ -56,15 +56,6 @@ pub struct Record {
     pub commit: Text,
     pub path: String,
     pub oid: String,
-}
-
-/// `form` is the refusal of a Git line of a form its manual does not give.
-fn form(command: &str, commit: &Text, line: &str) -> Failure {
-    Failure::Form(format!(
-        "git {command} at {}: the record {} has another form",
-        short(commit),
-        Text::from(line).repr()
-    ))
 }
 
 /// `tip_records` returns the failures of the chaos tree at `commit` and the records it holds. An entry
