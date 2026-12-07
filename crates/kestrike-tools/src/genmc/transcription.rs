@@ -18,8 +18,8 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use super::refusal::{
-    Error, Refusal, listed, lookup, member, openable, read_error, string, strings, text, texts,
-    tool_failure,
+    Error, Refusal, contains, listed, lookup, member, openable, read_error, string, strings, text,
+    texts, tool_failure,
 };
 use crate::classes::compiled;
 use crate::genmc::{bodies, normalized, read_decoded};
@@ -69,33 +69,6 @@ fn count_is(count: usize, wanted: Option<&Value>) -> bool {
     match wanted {
         Some(wanted) => equal(&count, wanted),
         None => equal(&count, &Value::Integer(Integer::from(1_u64))),
-    }
-}
-
-/// `contains` is Python's `needle in container` for JSON values: an array's member by [`same`], an
-/// object's key, or a substring of a text.
-///
-/// # Errors
-///
-/// [`Error::Type`] for a number, a boolean or null as the container, an array or an object as the needle
-/// of an object, and a needle other than a text in a text.
-fn contains(container: &Value, needle: &Value) -> Result<bool, Error> {
-    match (container, needle) {
-        (Value::Array(items), _) => Ok(items.iter().any(|item| same(item, needle))),
-        (Value::Object(_), Value::Array(_) | Value::Object(_)) => {
-            Err(Error::Type("a transcribed file is unhashable".into()))
-        }
-        (Value::Object(object), Value::String(key)) => Ok(object.get_text(key).is_some()),
-        (Value::Object(_), _) => Ok(false),
-        (Value::String(text), Value::String(part)) => {
-            let (text, part): (Vec<u32>, Vec<u32>) =
-                (text.code_points().collect(), part.code_points().collect());
-            Ok(part.is_empty() || text.windows(part.len()).any(|window| window == part))
-        }
-        (Value::String(_), _) => Err(Error::Type(
-            "'in <string>' requires string as left operand".into(),
-        )),
-        _ => Err(Error::Type("the transcribed files are not iterable".into())),
     }
 }
 
@@ -518,7 +491,14 @@ pub fn transcription_drift(declared: &Value, root: &Path) -> Result<Vec<String>,
                 continue;
             };
             let file = member(site, "file")?;
-            if side == "production" && !contains(member(declared, "transcribed")?, file)? {
+            if side == "production"
+                && !contains(
+                    member(declared, "transcribed")?,
+                    file,
+                    "a transcribed file",
+                    "the transcribed files",
+                )?
+            {
                 drift.push(format!(
                     "{}: {} is not among the transcribed files",
                     str_of(id),

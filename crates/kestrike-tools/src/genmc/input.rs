@@ -10,6 +10,7 @@ use super::refusal::Error;
 use crate::genmc::read_text;
 use crate::json::{self, Text, Value};
 use crate::ownership::{Opened, PathError, open_regular};
+use crate::python::same;
 use crate::text::newlines;
 
 /// `read_error` maps invalid UTF-8 to [`Error::Value`] and other read failures to [`Error::Os`].
@@ -122,6 +123,38 @@ pub(crate) fn openable(path: &Path) -> Result<&Path, Error> {
 /// `listed` returns [`Error::Type`] for a number, a boolean or null, which Python cannot iterate.
 pub(crate) fn listed<'v>(value: &'v Value, what: &str) -> Result<Cow<'v, [Value]>, Error> {
     crate::python::iterated(value).ok_or_else(|| Error::Type(format!("{what} is not iterable")))
+}
+
+/// `contains` is Python's `needle in container` for JSON values: an array's member by [`same`], an
+/// object's key, or a substring of a text.
+///
+/// # Errors
+///
+/// [`Error::Type`] for a number, a boolean or null as the container, an array or an object as the needle
+/// of an object, and a needle other than a text in a text.
+pub(crate) fn contains(
+    container: &Value,
+    needle: &Value,
+    needle_what: &str,
+    container_what: &str,
+) -> Result<bool, Error> {
+    match (container, needle) {
+        (Value::Array(items), _) => Ok(items.iter().any(|item| same(item, needle))),
+        (Value::Object(_), Value::Array(_) | Value::Object(_)) => {
+            Err(Error::Type(format!("{needle_what} is unhashable")))
+        }
+        (Value::Object(object), Value::String(key)) => Ok(object.get_text(key).is_some()),
+        (Value::Object(_), _) => Ok(false),
+        (Value::String(text), Value::String(part)) => {
+            let (text, part): (Vec<u32>, Vec<u32>) =
+                (text.code_points().collect(), part.code_points().collect());
+            Ok(part.is_empty() || text.windows(part.len()).any(|window| window == part))
+        }
+        (Value::String(_), _) => Err(Error::Type(
+            "'in <string>' requires string as left operand".into(),
+        )),
+        _ => Err(Error::Type(format!("{container_what} are not iterable"))),
+    }
 }
 
 /// The texts of the members [`listed`] gives for `value`, which `what` names in an error: an array's

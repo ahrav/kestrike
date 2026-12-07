@@ -13,7 +13,7 @@ use std::process::{Command, ExitStatus, Output};
 
 use sha2::{Digest, Sha256};
 
-use super::command::EXPECTED;
+use super::case::EXPECTED;
 use super::evidence::resolved;
 use super::refusal::{Error, lookup, member, open_file, read_json, tool_failure};
 use super::sources::{is_file, under_target, walk};
