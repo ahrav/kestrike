@@ -20,6 +20,6 @@ mod names_tests;
 mod recorded_tests;
 
 pub use case::{Case, CaseFields, Command, Depth, Expected, Refusal};
-pub use dispatch::{DISPATCH, Dispatch, Family, InputTexts};
+pub use dispatch::{DISPATCH, Dispatch, Family, InputTexts, LoadedCases};
 pub use projection::{Mutant, Mutants, Projection, projection_cases};
 pub use settings::{ProjectionSettings, Settings};

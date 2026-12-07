@@ -70,10 +70,13 @@ type Argv = fn(&Case, &OsStr, &Path, Option<u16>, Option<&str>) -> Result<Vec<Os
 
 /// Co-registered members of a group share one static module and its interleaved generator.
 pub(super) struct Module {
+    /// Source-relative UTF-8 model; the generator receives its text with normalized line endings.
     pub(super) witness_model: Option<&'static str>,
+    /// The join generator supplies projections; dispatch prepends the join typecheck.
     pub(super) cases: fn(Option<&str>) -> Result<Vec<Case>, Refusal>,
 }
 
+/// A case's owner supplies its input texts and argv, even when another module generated the case.
 pub struct Family {
     pub(super) constants: &'static [(&'static str, &'static str)],
     pub(super) module: &'static Module,
@@ -86,6 +89,40 @@ pub struct Family {
 pub struct Dispatch(pub(super) &'static [(&'static str, &'static Family)]);
 
 pub const DISPATCH: Dispatch = Dispatch(&[]);
+
+/// Ordered cases and the normalized witness texts from their load.
+pub struct LoadedCases<'d> {
+    dispatch: &'d Dispatch,
+    cases: Vec<Case>,
+    models: Vec<(&'static [&'static str], String)>,
+}
+
+impl LoadedCases<'_> {
+    pub fn cases(&self) -> &[Case] {
+        &self.cases
+    }
+
+    /// Uses the case owner's witness text from this load, even if the source has since changed.
+    pub fn command(
+        &self,
+        case: &Case,
+        quint: &OsStr,
+        directory: &Path,
+        port: Option<u16>,
+    ) -> Result<Vec<OsString>, Refusal> {
+        let model = self
+            .models
+            .iter()
+            .find(|(group, _)| group.contains(&case.fields().family.as_str()));
+        self.dispatch.command(
+            case,
+            quint,
+            directory,
+            port,
+            model.map(|(_, text)| text.as_str()),
+        )
+    }
+}
 
 impl Dispatch {
     fn registered(&self, name: &str) -> Option<&Family> {
@@ -157,8 +194,8 @@ impl Dispatch {
         (family.inputs)(case, source)
     }
 
-    /// The caller supplies the normalized witness text used for generation. For TLC the first
-    /// `--step` value determines whether the command selects the declared scheduler.
+    /// Pass the normalized witness text used for generation. TLC step and recipe checks compare
+    /// only the argument following the first `--step`.
     pub fn command(
         &self,
         case: &Case,
@@ -171,7 +208,8 @@ impl Dispatch {
         checked_argv(case, argv)
     }
 
-    /// The caller supplies the normalized witness text, or `None` for a model-free generator.
+    /// Lists the named family's cases from its own module using caller-supplied normalized text,
+    /// or `None` for a model-free generator. The bulk listing also includes cases from other modules.
     pub fn family_cases(&self, case: &Case, model: Option<&str>) -> Result<Vec<Case>, Refusal> {
         let family = self.family_checks(case)?;
         let name = &case.fields().family;
@@ -181,16 +219,22 @@ impl Dispatch {
             .collect())
     }
 
-    /// Every witness model must read as UTF-8 before the first generator runs.
+    /// List-only entry. Use [`Self::load_cases`] to build commands with the same witness texts.
+    /// Undeclared owners remain visible for selection and are refused on family lookup.
     pub fn cases(&self, source: &Path) -> Result<Vec<Case>, Refusal> {
-        self.cases_closing(source, crate::fixtures::close)
+        Ok(self.load_cases(source)?.cases)
     }
 
-    fn cases_closing(
+    /// All witness reads and closes precede generation. Keep the listing to build commands from those texts.
+    pub fn load_cases(&self, source: &Path) -> Result<LoadedCases<'_>, Refusal> {
+        self.load_closing(source, crate::fixtures::close)
+    }
+
+    fn load_closing(
         &self,
         source: &Path,
         mut close: impl FnMut(File) -> io::Result<()>,
-    ) -> Result<Vec<Case>, Refusal> {
+    ) -> Result<LoadedCases<'_>, Refusal> {
         let mut loaded = Vec::new();
         for &group in ORDER {
             if let Some((name, family)) = group
@@ -210,26 +254,35 @@ impl Dispatch {
                         read.map(|_| newlines(text)).map_err(failed)
                     })
                     .transpose()?;
-                loaded.push((name, family, model));
+                loaded.push((group, name, family, model));
             }
         }
         let mut cases = Vec::new();
-        for (name, family, model) in loaded {
+        let mut models = Vec::new();
+        for (group, name, family, model) in loaded {
             for case in module_cases(name, family, model.as_deref())? {
-                if self.registered(&case.fields().family).is_some() {
+                let owner = case.fields().family.as_str();
+                if self.registered(owner).is_some() || !family_names().any(|f| f == owner) {
                     cases.push(case);
                 }
             }
+            if let Some(text) = model {
+                models.push((group, text));
+            }
         }
-        Ok(cases)
+        Ok(LoadedCases {
+            dispatch: self,
+            cases,
+            models,
+        })
     }
 }
 
 fn module_cases(name: &str, family: &Family, model: Option<&str>) -> Result<Vec<Case>, Refusal> {
-    let mut cases = Vec::new();
-    if name == "join" {
-        cases.push(forms::typecheck(name)?);
+    if name != "join" {
+        return (family.module.cases)(model);
     }
+    let mut cases = vec![forms::typecheck(name)?];
     cases.extend((family.module.cases)(model)?);
     Ok(cases)
 }
