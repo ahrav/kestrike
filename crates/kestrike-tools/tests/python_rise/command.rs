@@ -227,7 +227,7 @@ fn a_git_error_of_two_lines_is_one_line_on_standard_error() {
             Some(2),
             "",
             format!(
-                "python-rise: git rev-list --first-parent --parents {head} --: fatal: \
+                "python-rise: git rev-list --first-parent --parents {head} ^{base} --: fatal: \
                  no\\nobject\n"
             )
         )

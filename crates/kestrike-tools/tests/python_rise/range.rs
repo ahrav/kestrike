@@ -1,5 +1,7 @@
 //! The verdict of a range of commits, read from a repository the case writes.
 
+use std::ffi::OsString;
+
 use super::history::{faults, judged, removed, row};
 use crate::scan_research_artifacts::Repo;
 
@@ -388,4 +390,50 @@ fn a_base_off_the_head_s_first_parent_line_is_refused() {
         "a base that descends from the head is off the line"
     );
     assert!(judged(&repo, &base, &head).is_ok());
+}
+
+/// Git bounds its walk of the base's ancestors by commit dates, so the listing for a base off
+/// the line can hold further rows. The read takes the listing only as a chain of first parents
+/// from the head to the base, whatever the dates.
+#[test]
+fn commit_dates_out_of_order_leave_a_base_on_or_off_the_line_as_the_parents_place_it() {
+    let mut repo = Repo::new("dated");
+    let dated = |repo: &mut Repo, year: &str| {
+        for name in ["GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE"] {
+            let date = OsString::from(format!("{year}-06-01T00:00:00Z"));
+            kestrike_tools::environ::set(&mut repo.env, name, date);
+        }
+    };
+    let root = repo.base.clone();
+    dated(&mut repo, "2030");
+    let fork = repo.commit(&[("crates/demo/src/lib.rs", "// fork\n")]);
+    repo.git(&["checkout", "-q", "-b", "side"]);
+    dated(&mut repo, "1990");
+    let side = repo.commit(&[("crates/demo/src/side.rs", "// side\n")]);
+    repo.git(&["checkout", "-q", "main"]);
+    dated(&mut repo, "1980");
+    let next = repo.commit(&[("crates/demo/src/lib.rs", "// next\n")]);
+    dated(&mut repo, "1975");
+    repo.git(&["merge", "-q", "--no-ff", "-m", "join the side", "side"]);
+    dated(&mut repo, "2035");
+    let head = repo.commit(&[("crates/demo/src/lib.rs", "// head\n")]);
+    for (base, commits) in [(&next, 2), (&fork, 3), (&root, 4)] {
+        let read = judged(&repo, base, &head).expect("the base is on the line");
+        assert_eq!(read.commits, commits, "{base}");
+    }
+    for (base, head) in [
+        (&side, &head),
+        (&head, &fork),
+        (&head, &next),
+        (&side, &next),
+    ] {
+        assert_eq!(
+            judged(&repo, base, head),
+            Err(format!(
+                "the base {base} is not on the first-parent line of the head {head}"
+            )),
+            "a base through a second parent, a base that descends from the head, and a base \
+             on another line are off the line"
+        );
+    }
 }

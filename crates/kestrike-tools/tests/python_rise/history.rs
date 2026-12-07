@@ -2,6 +2,7 @@
 //! [`started`] starts the built binary in it.
 
 use std::ffi::{OsStr, OsString};
+use std::path::Path;
 
 use kestrike_tools::environ::Environ;
 use kestrike_tools::tools::python_rise::{NAME, ROWS, Range, read};
@@ -14,20 +15,18 @@ pub fn row(python: &str) -> String {
     format!("{ROWS}{python}.lines")
 }
 
-/// `environ` is the environment of the repository's Git children with `GIT_DIR` and
-/// `GIT_WORK_TREE` naming the repository, so a Git child started in this process's working
-/// directory reads it.
-fn environ(repo: &Repo) -> Environ {
+/// `within` is the environment of the repository's Git children with `GIT_DIR` and
+/// `GIT_WORK_TREE` naming the repository at `top`, so a Git child started in this process's
+/// working directory reads it.
+pub fn within(repo: &Repo, top: &Path) -> Environ {
     let mut environ = repo.env.clone();
-    environ.push((
-        OsString::from("GIT_DIR"),
-        repo.repo.join(".git").into_os_string(),
-    ));
-    environ.push((
-        OsString::from("GIT_WORK_TREE"),
-        repo.repo.clone().into_os_string(),
-    ));
+    environ.push((OsString::from("GIT_DIR"), top.join(".git").into_os_string()));
+    environ.push((OsString::from("GIT_WORK_TREE"), top.as_os_str().to_owned()));
     environ
+}
+
+fn environ(repo: &Repo) -> Environ {
+    within(repo, &repo.repo)
 }
 
 /// `read_in` reads the range from `base` to `head` with every Git child started in `environ`,

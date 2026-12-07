@@ -100,19 +100,37 @@ fn commit(environ: &Environ, option: &str, rev: &OsStr) -> Result<String, Refusa
 }
 
 /// `line` returns the commits on the first-parent path from `head` down to but excluding `base`,
-/// oldest first, each as the pair of its first parent and itself.
+/// oldest first, each as the pair of its first parent and itself. A `head` that is `base` holds
+/// no commit. For any other `head`, `line` lists the first-parent path of `head` with `base`
+/// excluded, and takes the listing only as an unbroken chain: the first row's commit is `head`,
+/// each next row's commit is the first parent of the row before, and the last row's first parent
+/// is `base`. That chain is the first-parent path from `head` to `base` whatever rows Git's
+/// exclusion leaves in the listing for a `base` off the path.
 ///
 /// # Errors
 ///
-/// `line` refuses a `base` that the walk from `head` along first parents does not reach. It
-/// refuses a listing, read to its end, whose last line lacks its line feed, whose next commit is
-/// not the first parent of the one before, or that holds a word other than a full object id.
+/// `line` refuses a `base` that the walk from `head` along first parents does not reach: a
+/// listing that is empty, or whose last row's first parent is absent or another commit. It
+/// refuses a listing whose last line lacks its line feed, whose next commit is not the first
+/// parent of the one before, that lists `base`, or that holds a word other than a full object
+/// id.
 fn line(environ: &Environ, base: &str, head: &str) -> Result<Vec<(String, String)>, Refusal> {
-    let args = ["rev-list", "--first-parent", "--parents", head, "--"];
+    if base == head {
+        return Ok(Vec::new());
+    }
+    let excluded = format!("^{base}");
+    let args = [
+        "rev-list",
+        "--first-parent",
+        "--parents",
+        head,
+        &excluded,
+        "--",
+    ];
     let listed = git::git(environ, &args)?;
     let form = || {
         Refusal::Input(format!(
-            "git rev-list --first-parent --parents {head}: a line has another form"
+            "git rev-list --first-parent --parents {head} ^{base}: a line has another form"
         ))
     };
     let rows = match listed.strip_suffix('\n') {
@@ -122,20 +140,18 @@ fn line(environ: &Environ, base: &str, head: &str) -> Result<Vec<(String, String
     };
     let mut pairs = Vec::new();
     let mut next = Some(head);
-    let mut reached = false;
     for row in rows {
         let mut ids = row.split(' ');
         let commit = ids.next().unwrap_or_default();
-        if next != Some(commit) || !row.split(' ').all(is_object_id) {
+        if next != Some(commit) || commit == base || !row.split(' ').all(is_object_id) {
             return Err(form());
         }
-        reached |= commit == base;
         next = ids.next();
-        if let (false, Some(parent)) = (reached, next) {
+        if let Some(parent) = next {
             pairs.push((parent.to_owned(), commit.to_owned()));
         }
     }
-    if !reached {
+    if next != Some(base) {
         return Err(Refusal::Input(format!(
             "the base {base} is not on the first-parent line of the head {head}"
         )));
@@ -317,8 +333,10 @@ fn row(
 /// included, each against its first parent, with every Git child started in `environ`. It
 /// counts the lines of a commit only where the commit adds or changes a path ending in `.py`,
 /// and reads a row file only for a change that fails without it. Each child gets an empty
-/// `GIT_GRAFT_FILE`, a path that names no file, so Git reads each commit's stored parents, and
+/// `GIT_GRAFT_FILE` and an empty `GIT_SHALLOW_FILE`, each a path that names no file, so Git
+/// reads each commit's stored parents in a repository with grafts and in a shallow one, and
 /// `--` behind the revisions of each listing keeps a file named as a commit's id out of them.
+/// A commit of the range that a shallow repository lacks ends the read with Git's failure.
 ///
 /// # Errors
 ///
@@ -326,9 +344,11 @@ fn row(
 /// off the first-parent line of `head`, for a Git child that does not start or exits with a
 /// failure, and for a reply of another form than its reader takes.
 pub fn read(environ: &Environ, base: &OsStr, head: &OsStr) -> Result<Range, Refusal> {
-    let mut ungrafted = environ.clone();
-    crate::environ::set(&mut ungrafted, "GIT_GRAFT_FILE", OsString::new());
-    let environ = &ungrafted;
+    let mut stored = environ.clone();
+    for name in ["GIT_GRAFT_FILE", "GIT_SHALLOW_FILE"] {
+        crate::environ::set(&mut stored, name, OsString::new());
+    }
+    let environ = &stored;
     let base = commit(environ, "--base", base)?;
     let head = commit(environ, "--head", head)?;
     let pairs = line(environ, &base, &head)?;

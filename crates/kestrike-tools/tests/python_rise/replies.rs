@@ -91,17 +91,24 @@ fn a_first_parent_listing_or_a_commit_s_name_of_another_form_is_refused() {
         format!("{head} {base}\r\n{base}\r\n"),
         format!("{head} {base}\n{base}\nx\n"),
         format!("{head} {base}\n{base} {other}\n{base}\n"),
+        format!("{head} {base}\n{base}\n"),
+        format!("{head} {other}\n{other} {base}\n{base} {other}\n"),
     ] {
         let environ = stood_in(&repo, "rev-list", reply.as_bytes(), "", 0);
         assert_eq!(
             read_in(&environ, &base, &head),
             Err(format!(
-                "git rev-list --first-parent --parents {head}: a line has another form"
+                "git rev-list --first-parent --parents {head} ^{base}: a line has another form"
             )),
             "{reply:?}"
         );
     }
-    for reply in [String::new(), format!("{head}\n")] {
+    for reply in [
+        String::new(),
+        format!("{head}\n"),
+        format!("{head} {other}\n"),
+        format!("{head} {other}\n{other}\n"),
+    ] {
         let environ = stood_in(&repo, "rev-list", reply.as_bytes(), "", 0);
         assert_eq!(
             read_in(&environ, &base, &head),
@@ -126,6 +133,21 @@ fn a_first_parent_listing_or_a_commit_s_name_of_another_form_is_refused() {
             "{reply:?}"
         );
     }
+}
+
+#[test]
+fn a_head_that_is_the_base_holds_no_commit_and_starts_no_listing() {
+    let (repo, base, head) = rowed("same");
+    let environ = stood_in(&repo, "rev-list", b"", "fatal: no\n", 3);
+    let read = read_in(&environ, &head, &head).expect("the range has a verdict");
+    assert_eq!((read.commits, read.files, read.faults.len()), (0, 0, 0));
+    assert_eq!(
+        read_in(&environ, &base, &head),
+        Err(format!(
+            "git rev-list --first-parent --parents {head} ^{base} --: fatal: no"
+        )),
+        "the same stand-in refuses a range of one commit, which starts the listing"
+    );
 }
 
 #[test]
@@ -156,7 +178,7 @@ fn a_blob_git_does_not_read_and_a_git_child_that_fails_are_refused() {
         ),
         (
             "rev-list",
-            format!("rev-list --first-parent --parents {head} --"),
+            format!("rev-list --first-parent --parents {head} ^{base} --"),
         ),
         (
             "--raw",

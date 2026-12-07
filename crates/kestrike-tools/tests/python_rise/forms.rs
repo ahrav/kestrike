@@ -1,7 +1,9 @@
 //! The forms of entry, difference, revision and configuration that a repository can give the
 //! read.
 
-use super::history::{faults, judged, row};
+use std::ffi::{OsStr, OsString};
+
+use super::history::{faults, judged, read_in, row, within};
 use crate::scan_research_artifacts::Repo;
 
 const FILE: &str = "scripts/a.py";
@@ -246,6 +248,73 @@ fn a_graft_and_a_file_named_as_a_commit_leave_the_range_as_the_commits_store_it(
         faults(&repo, &base, &grown),
         plain,
         "a file of the work tree named as a commit's id stays out of the revisions"
+    );
+}
+
+/// A shallow repository lists a commit at its boundary with no parent. The read takes each
+/// commit's stored parents there too: a clone that holds every commit of the range gives the
+/// verdict of the full repository, and a clone that lacks one is refused with Git's failure.
+#[test]
+fn a_shallow_repository_is_read_by_its_commits_stored_parents() {
+    let (repo, _) = held("shallow");
+    repo.git(&["config", "uploadpack.allowAnySHA1InWant", "true"]);
+    let base = repo.commit(&[("crates/demo/src/lib.rs", "// one\n")]);
+    let grown = repo.commit(&[(FILE, "one\ntwo\nthree\nfour\n")]);
+    let head = repo.commit(&[("crates/demo/src/lib.rs", "// two\n")]);
+    let full = judged(&repo, &base, &head).expect("the range has a verdict");
+    assert_eq!((full.commits, full.files), (2, 1));
+    assert_eq!(
+        full.faults,
+        [format!(
+            "{grown} {FILE}: +1 -0 lines: the commit adds more lines than it removes"
+        )]
+    );
+    let mut source = OsString::from("file://");
+    source.push(&repo.repo);
+    let cloned = |name: &str, depth: &str| {
+        let top = repo.temp.join(name);
+        repo.git(&[
+            OsStr::new("clone"),
+            OsStr::new("-q"),
+            OsStr::new("--depth"),
+            OsStr::new(depth),
+            &source,
+            top.as_os_str(),
+        ]);
+        repo.git(&[
+            OsStr::new("-C"),
+            top.as_os_str(),
+            OsStr::new("fetch"),
+            OsStr::new("-q"),
+            OsStr::new("--depth"),
+            OsStr::new("1"),
+            OsStr::new("origin"),
+            OsStr::new(&base),
+        ]);
+        top
+    };
+    let between = cloned("between", "2");
+    assert_eq!(
+        repo.git(&[
+            OsStr::new("-C"),
+            between.as_os_str(),
+            OsStr::new("rev-list"),
+            OsStr::new("--first-parent"),
+            OsStr::new("--parents"),
+            OsStr::new(&head),
+        ]),
+        format!("{head} {grown}\n{grown}"),
+        "Git's own walk of the clone ends at the boundary {grown}, ahead of the base"
+    );
+    assert_eq!(read_in(&within(&repo, &between), &base, &head), Ok(full));
+    let lacking = cloned("lacking", "1");
+    let refusal = read_in(&within(&repo, &lacking), &base, &head)
+        .expect_err("the clone lacks the commit between the head and the base");
+    assert!(
+        refusal.starts_with(&format!(
+            "git rev-list --first-parent --parents {head} ^{base} --: "
+        )),
+        "{refusal}"
     );
 }
 
