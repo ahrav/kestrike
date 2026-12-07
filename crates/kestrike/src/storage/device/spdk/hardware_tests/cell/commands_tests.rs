@@ -1052,6 +1052,7 @@ fn a_record_whose_publication_fails_behind_its_rename_reads_failed_or_is_removed
         state::publish(dir, name, bytes)?;
         if calls == 1 { unsynced() } else { Ok(()) }
     };
+    tenured(dir, &base, 1);
     assert_eq!(end_published_by(&base, 1, Ended::Clean, &mut once), 1);
     assert_eq!(end_status(dir, 1, &base), Ok(Some(1)));
     started(dir, 1);
@@ -1067,6 +1068,7 @@ fn a_record_whose_publication_fails_behind_its_rename_reads_failed_or_is_removed
         state::publish(dir, name, bytes)?;
         unsynced()
     };
+    tenured(dir, &base, 2);
     assert_eq!(end_published_by(&base, 2, Ended::Clean, &mut always), 1);
     assert_eq!(end_status(dir, 2, &base), Ok(None));
     let warm = opened(Opened::Warm);
@@ -1137,6 +1139,7 @@ fn a_record_whose_publication_fails_behind_its_rename_reads_failed_or_is_removed
         let (dir, base) = (scratch.path(), super::exercise_tests::base(scratch.path()));
         started(dir, 1);
         state::publish(dir, &record_name("open", 1), open.as_bytes()).unwrap();
+        tenured(dir, &base, 1);
         let planned = (outcomes.iter())
             .filter(|(_, outcome)| matches!(outcome, Scripted::Errno(_)))
             .count();
@@ -1197,6 +1200,7 @@ fn a_record_whose_publication_fails_behind_its_rename_reads_failed_or_is_removed
             left = Some(tree(scratch.path()));
             Err(std::io::Error::other("the clean line"))
         };
+        tenured(dir, &base, 1);
         let exit = end_published_by(&base, 1, Ended::Clean, &mut failing);
         assert_eq!(exit, 1, "{what}");
         assert_eq!(calls, 2, "{what}: no spare behind the clean line");
@@ -1245,6 +1249,7 @@ fn a_clean_end_whose_confirmation_fails_over_other_text_attempts_its_failed_line
         let scratch = Scratch::new();
         let (dir, base) = (scratch.path(), super::exercise_tests::base(scratch.path()));
         state::publish(dir, &record_name("end", 1), another.as_bytes()).unwrap();
+        tenured(dir, &base, 2);
         let name = record_name("end", 2);
         let (mut calls, mut planted_tree) = (0, None);
         let mut planting = |dir: &Path, name: &str, bytes: &[u8]| {
@@ -1375,35 +1380,86 @@ fn a_clean_end_whose_confirmation_finds_no_record_attempts_its_failed_line() {
 }
 
 #[test]
-fn a_clean_end_whose_pending_record_does_not_read_back_is_refused_ahead_of_its_clean_line() {
-    for (what, planted) in [
-        ("other text at the name", Some("1\n")),
-        ("no record at the name", None),
+fn a_clean_end_whose_pending_record_is_disturbed_reaches_its_clean_line_and_its_confirmation() {
+    for (what, planted, refused, ends, stands) in [
+        ("the name removed", None, false, (0, 2), Ended::Clean),
+        (
+            "other text at the name",
+            Some("1\n"),
+            false,
+            (0, 2),
+            Ended::Clean,
+        ),
+        (
+            "the name removed, the clean line refused",
+            None,
+            true,
+            (1, 2),
+            Ended::Failed,
+        ),
+        (
+            "other text at the name, the clean line refused",
+            Some("1\n"),
+            true,
+            (1, 3),
+            Ended::Failed,
+        ),
     ] {
         let scratch = Scratch::new();
         let (dir, base) = (scratch.path(), super::exercise_tests::base(scratch.path()));
+        tenured(dir, &base, 1);
         let name = record_name("end", 1);
         let mut calls = 0;
-        let mut replacing = |dir: &Path, name: &str, bytes: &[u8]| {
+        let mut disturbing = |dir: &Path, name: &str, bytes: &[u8]| {
             calls += 1;
+            if calls == 2 && refused {
+                return Err(std::io::Error::other("the clean line"));
+            }
             state::publish(dir, name, bytes)?;
+            if calls != 1 {
+                return Ok(());
+            }
             std::fs::remove_file(dir.join(name))?;
             match planted {
                 Some(text) => super::owner_tests::put(&dir.join(name), text.as_bytes()),
                 None => Ok(()),
             }
         };
-        let ended = end_published_by(&base, 1, Ended::Clean, &mut replacing);
-        assert_eq!((ended, calls), (1, 1), "{what}");
+        let ended = end_published_by(&base, 1, Ended::Clean, &mut disturbing);
+        assert_eq!((ended, calls), ends, "{what}");
         let held = state::read(dir, &name).unwrap();
-        assert_eq!(
-            held.as_deref(),
-            planted,
-            "{what}: the name behind the owner"
-        );
-        let pending = pending_end_record(&base, 1);
-        let refused = held_beside(dir, (&name, &pending)).map(drop);
-        let told = format!("the state directory: {name} is not the owner's record");
+        let line = end_record(&base, 1, stands);
+        assert_eq!(held, Some(line), "{what}: the name behind the owner");
+        let status = end_status(dir, 1, &base);
+        assert_eq!(status, Ok(Some(i64::from(ended))), "{what}");
+    }
+}
+
+#[test]
+fn a_clean_end_whose_tenure_record_does_not_read_back_is_refused_ahead_of_any_publication() {
+    for (what, witness) in [
+        ("no tenure record", None),
+        ("other text at the tenure record", Some("1\n")),
+    ] {
+        let scratch = Scratch::new();
+        let (dir, base) = (scratch.path(), super::exercise_tests::base(scratch.path()));
+        let tenure = record_name("tenure", 1);
+        if let Some(text) = witness {
+            super::owner_tests::put(&dir.join(&tenure), text.as_bytes()).unwrap();
+        }
+        let before = tree(dir);
+        let mut calls = 0;
+        let mut publishing = |dir: &Path, name: &str, bytes: &[u8]| {
+            calls += 1;
+            state::publish(dir, name, bytes)
+        };
+        let ended = end_published_by(&base, 1, Ended::Clean, &mut publishing);
+        assert_eq!((ended, calls), (1, 0), "{what}");
+        assert_eq!(tree(dir), before, "{what}: no entry is written or removed");
+        assert_eq!(end_status(dir, 1, &base), Ok(None), "{what}");
+        let entry = super::exercise::tenure_record(&base, 1);
+        let refused = held_beside(dir, (&tenure, &entry)).map(drop);
+        let told = format!("the state directory: {tenure} is not the owner's record");
         assert_eq!(refused, Err(told), "{what}: the refusal's words");
     }
 }
@@ -1432,6 +1488,7 @@ fn a_clean_end_over_other_text_publishes_its_failed_line_ahead_of_a_stalled_diag
         let row = state::read(root, "row").unwrap().unwrap();
         let (_, arrives, ..) = rows[row.parse::<usize>().unwrap()];
         let base = super::exercise_tests::base(&dir);
+        tenured(&dir, &base, 1);
         let mut calls = 0;
         let mut planting = |dir: &Path, name: &str, bytes: &[u8]| {
             calls += 1;
@@ -3206,6 +3263,11 @@ fn started(dir: &std::path::Path, ordinal: u64) {
     state::publish(dir, &name, start.as_bytes()).unwrap();
 }
 
+fn tenured(dir: &Path, base: &super::inputs::Base, ordinal: u64) {
+    let entry = super::exercise::tenure_record(base, ordinal);
+    state::publish(dir, &record_name("tenure", ordinal), entry.as_bytes()).unwrap();
+}
+
 #[test]
 fn the_owner_of_the_last_start_enters_once() {
     let _quiet = super::binding::spawn_quiet();
@@ -4206,6 +4268,7 @@ fn an_owner_whose_error_stream_is_a_full_device_reaches_its_hold_behind_an_unpro
         let custody = (1, None, false);
         assert!(!yielded(dir, custody, unproven, lock, |_| Ok(()), hold));
         let base = base(dir);
+        tenured(dir, &base, 1);
         let unpublished = || Err(std::io::Error::other("a publication"));
         let mut refusing = |_: &Path, _: &str, _: &[u8]| unpublished();
         for ended in [Ended::Failed, Ended::Clean] {
@@ -6616,18 +6679,29 @@ fn a_ready_record_whose_confirmation_fails_over_other_text_attempts_its_removal_
     }
 }
 
+fn rewritten(path: &Path) {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+        .unwrap();
+    file.write_all(b"1\n").unwrap();
+}
+
 #[test]
-fn a_ready_owner_whose_open_record_does_not_read_back_is_refused_with_its_pending_record() {
+fn a_ready_owner_whose_open_record_does_not_read_back_is_refused_ahead_of_its_pending_record() {
     use super::binding::RecordStep;
     let cell = Cell::new(Opened::Warm).unannounced();
     let (base, dir) = (&cell.exercise.base, cell.dir());
     let name = record_name("open", 1);
-    let (open, mut renames) = (dir.join(&name), 0);
+    let (open, mut syncs) = (dir.join(&name), 0);
     let observe = Box::new(move |step: RecordStep| {
-        renames += usize::from(step == RecordStep::Rename);
-        if renames == 2 && step == RecordStep::Rename {
-            std::fs::remove_file(&open).unwrap();
-            super::owner_tests::put(&open, b"1\n").unwrap();
+        syncs += usize::from(step == RecordStep::DirectorySync);
+        if syncs == 1 && step == RecordStep::DirectorySync {
+            rewritten(&open);
         }
     });
     let announce = || announced(base, 1, &opened(Opened::Warm), &loaded_digest());
@@ -6635,15 +6709,14 @@ fn a_ready_owner_whose_open_record_does_not_read_back_is_refused_with_its_pendin
     let told = format!("the state directory: {name} is not the owner's record");
     let refused = Err(Some(super::commands::Unheld(told.clone())));
     assert_eq!(announced, refused, "{reached:?}");
-    let renames = reached.iter().filter(|(at, _)| *at == RecordStep::Rename);
+    let count = |step| reached.iter().filter(|(at, _)| *at == step).count();
     assert_eq!(
-        renames.count(),
-        2,
-        "the open record and the pending ready record: {reached:?}"
+        (count(RecordStep::Rename), count(RecordStep::Unlink)),
+        (1, 0),
+        "the open record's rename alone, and no removal: {reached:?}"
     );
-    let pending = pending_ready_record(base, 1, &loaded_digest());
     let ready = state::read(dir, "cell-ready.1").unwrap();
-    assert_eq!(ready, Some(pending), "the pending record stands");
+    assert_eq!(ready, None, "no ready name");
     let held = state::read(dir, &name).unwrap();
     assert_eq!(held.as_deref(), Some("1\n"), "the other text stays");
     let line = open_record(base, 1, &opened(Opened::Warm));
@@ -6660,27 +6733,51 @@ fn opened_to(dir: &Path) -> usize {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Rebind {
+    Pending,
+    Removal,
     Publication,
     ReadBack,
     Cleanup,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stood {
+    Pending,
+    Final,
+    Nothing,
 }
 
 #[test]
 fn a_ready_record_s_cleanup_behind_a_rebound_state_path_acts_in_the_held_directory_and_syncs_it() {
     use super::binding::{RecordStep, Scripted};
     let (rename, sync) = (RecordStep::Rename, RecordStep::DirectorySync);
-    let refused = vec![
-        (rename, Scripted::Pass),
-        (rename, Scripted::Pass),
-        (rename, Scripted::Errno(libc::EIO)),
-    ];
-    for (what, rebind, outcomes, own, serves) in [
+    let (pass, fail) = (Scripted::Pass, Scripted::Errno(libc::EIO));
+    let refused = vec![(rename, pass), (rename, pass), (rename, fail)];
+    let unsynced = vec![(sync, pass), (sync, fail)];
+    for (what, rebind, outcomes, own, serves, at_sync) in [
+        (
+            "ahead of the pending publication",
+            Rebind::Pending,
+            Vec::new(),
+            false,
+            true,
+            Stood::Pending,
+        ),
+        (
+            "ahead of the pending record's removal",
+            Rebind::Removal,
+            unsynced,
+            false,
+            false,
+            Stood::Pending,
+        ),
         (
             "ahead of the final publication",
             Rebind::Publication,
             Vec::new(),
             false,
             true,
+            Stood::Final,
         ),
         (
             "ahead of the read-back",
@@ -6688,6 +6785,7 @@ fn a_ready_record_s_cleanup_behind_a_rebound_state_path_acts_in_the_held_directo
             refused.clone(),
             true,
             false,
+            Stood::Nothing,
         ),
         (
             "ahead of the cleanup",
@@ -6695,6 +6793,7 @@ fn a_ready_record_s_cleanup_behind_a_rebound_state_path_acts_in_the_held_directo
             refused.clone(),
             false,
             false,
+            Stood::Nothing,
         ),
     ] {
         let cell = Cell::new(Opened::Warm).unannounced();
@@ -6705,6 +6804,7 @@ fn a_ready_record_s_cleanup_behind_a_rebound_state_path_acts_in_the_held_directo
         );
         super::owner_tests::private(&second);
         let line = ready_record(base, 1, &loaded_digest());
+        let pending = pending_ready_record(base, 1, &loaded_digest());
         let sentinel = match own {
             true => line.clone(),
             false => ready_record(base, 1, &"1".repeat(64)),
@@ -6718,16 +6818,20 @@ fn a_ready_record_s_cleanup_behind_a_rebound_state_path_acts_in_the_held_directo
             held_at.clone(),
             second,
         );
-        let (mut renames, mut stagings, mut rebound) = (0, 0, false);
+        let (mut renames, mut stagings, mut syncs, mut rebound) = (0, 0, 0, false);
         let observe = Box::new(move |step: RecordStep| {
             renames += usize::from(step == rename);
             stagings += usize::from(step == RecordStep::TemporaryUnlink);
+            syncs += usize::from(step == sync);
             let ready = at.join("cell-ready.1");
-            if rebind != Rebind::Publication && renames == 3 && step == rename {
+            let plants = matches!(rebind, Rebind::ReadBack | Rebind::Cleanup);
+            if plants && renames == 3 && step == rename {
                 std::fs::remove_file(&ready).unwrap();
                 super::owner_tests::put(&ready, another.as_bytes()).unwrap();
             }
             let due = match rebind {
+                Rebind::Pending => stagings == 2 && step == RecordStep::TemporaryUnlink,
+                Rebind::Removal => syncs == 2 && step == sync,
                 Rebind::Publication => stagings == 3 && step == RecordStep::TemporaryUnlink,
                 Rebind::ReadBack => renames == 3 && step == rename,
                 Rebind::Cleanup => step == RecordStep::Unlink,
@@ -6738,7 +6842,8 @@ fn a_ready_record_s_cleanup_behind_a_rebound_state_path_acts_in_the_held_directo
                 std::fs::rename(&from, &at).unwrap();
             }
             if rebound && step == sync && synced.borrow().is_none() {
-                *synced.borrow_mut() = Some((opened_to(&to), opened_to(&at)));
+                let stood = state::read(&to, "cell-ready.1").unwrap();
+                *synced.borrow_mut() = Some((opened_to(&to), opened_to(&at), stood));
             }
         });
         let announce = || announced(base, 1, &opened(Opened::Warm), &loaded_digest()).is_ok();
@@ -6753,16 +6858,21 @@ fn a_ready_record_s_cleanup_behind_a_rebound_state_path_acts_in_the_held_directo
         );
         assert_eq!(
             read(&held_at),
-            serves.then(|| line.into_bytes()),
+            serves.then(|| line.clone().into_bytes()),
             "{what}: the held directory holds the owner's final line or no ready record"
         );
         let open = state::read(&held_at, &record_name("open", 1)).unwrap();
         assert_eq!(open, Some(open_record(base, 1, &opened(Opened::Warm))));
-        let synced = *seen.borrow();
+        let stood = match at_sync {
+            Stood::Pending => Some(pending),
+            Stood::Final => Some(line),
+            Stood::Nothing => None,
+        };
+        let synced = seen.borrow().clone();
         assert_eq!(
             synced,
-            Some((2, 0)),
-            "{what}: the first sync behind the rebind opens the held directory: {reached:?}"
+            Some((2, 0, stood)),
+            "{what}: the first sync behind the rebind opens the held directory, which holds the record of that step: {reached:?}"
         );
     }
 }
@@ -6772,6 +6882,13 @@ fn a_clean_end_s_failed_line_behind_a_rebound_state_path_lands_in_the_held_direc
 {
     use super::binding::RecordStep;
     for (what, rebind, sentinel, stands, ends) in [
+        (
+            "ahead of the pending publication",
+            Rebind::Pending,
+            Ended::Failed,
+            Ended::Clean,
+            (0, 2),
+        ),
         (
             "ahead of the final publication",
             Rebind::Publication,
@@ -6805,10 +6922,12 @@ fn a_clean_end_s_failed_line_behind_a_rebound_state_path_lands_in_the_held_direc
             super::owner_tests::private(made);
         }
         let base = super::exercise_tests::base(&dir);
+        tenured(&dir, &base, 1);
         let name = record_name("end", 1);
         let sentinel = end_record(&base, 1, sentinel);
         state::publish(&second, &name, sentinel.as_bytes()).unwrap();
         let (at, to) = (dir.clone(), held_at.clone());
+        let first = std::cell::RefCell::new(None);
         let mut calls = 0;
         let mut rebinding = |dir: &Path, name: &str, bytes: &[u8]| {
             calls += 1;
@@ -6817,8 +6936,8 @@ fn a_clean_end_s_failed_line_behind_a_rebound_state_path_lands_in_the_held_direc
                 std::fs::rename(&second, &at).unwrap();
             };
             match (calls, rebind) {
-                (2, Rebind::Publication) | (3, Rebind::Cleanup) => rebound(),
-                (2, _) => {
+                (1, Rebind::Pending) | (2, Rebind::Publication) | (3, Rebind::Cleanup) => rebound(),
+                (2, Rebind::ReadBack | Rebind::Cleanup) => {
                     std::fs::remove_file(dir.join(name)).unwrap();
                     super::owner_tests::put(&dir.join(name), b"1\n").unwrap();
                     if rebind == Rebind::ReadBack {
@@ -6828,7 +6947,12 @@ fn a_clean_end_s_failed_line_behind_a_rebound_state_path_lands_in_the_held_direc
                 }
                 _ => {}
             }
-            state::publish(dir, name, bytes)
+            let published = state::publish(dir, name, bytes);
+            if calls == 1 {
+                let stands = if rebind == Rebind::Pending { &to } else { &at };
+                first.replace(state::read(stands, name).unwrap());
+            }
+            published
         };
         let seen = std::rc::Rc::new(std::cell::RefCell::new(None));
         let (synced, held, rebound, mut syncs) =
@@ -6842,6 +6966,12 @@ fn a_clean_end_s_failed_line_behind_a_rebound_state_path_lands_in_the_held_direc
         let end = || end_published_by(&base, 1, Ended::Clean, &mut rebinding);
         let (ended, reached) = super::owner_tests::scripted(Vec::new(), observe, end);
         assert_eq!((ended, calls), ends, "{what}: {reached:?}");
+        let pending = pending_end_record(&base, 1);
+        assert_eq!(
+            first.take(),
+            Some(pending),
+            "{what}: the pending record stands in the first directory"
+        );
         let read = |dir: &Path| state::read_bounded(dir, &name, state::TEXT_LIMIT).unwrap();
         assert_eq!(
             read(&dir),
@@ -6874,6 +7004,9 @@ fn a_clean_end_on_a_thread_with_a_descriptor_table_of_its_own_acts_in_the_direct
     let base = super::exercise_tests::base(&dir);
     let name = record_name("end", 1);
     let pending = pending_end_record(&base, 1);
+    for held in [&dir, &other] {
+        tenured(held, &base, 1);
+    }
     state::publish(&other, &name, pending.as_bytes()).unwrap();
     let witness = std::fs::File::open(&other).unwrap();
     let (number, at) = (witness.as_raw_fd(), base.clone());
@@ -7049,12 +7182,11 @@ fn a_refused_ready_hold_stops_the_driver_and_hands_back_ahead_of_a_stalled_diagn
         super::owner::zero(&mut rig, &owner, &shape, &mut || Ok(())).unwrap();
         let storages = super::owner::Storages::default();
         let (record, tenure) = super::owner_tests::opened(&mut rig, &owner, &storages);
-        let (open, mut renames) = (state.join(record_name("open", 1)), 0);
+        let (open, mut syncs) = (state.join(record_name("open", 1)), 0);
         let observe = Box::new(move |step: RecordStep| {
-            renames += usize::from(step == RecordStep::Rename);
-            if renames == 2 && step == RecordStep::Rename {
-                std::fs::remove_file(&open).unwrap();
-                super::owner_tests::put(&open, b"1\n").unwrap();
+            syncs += usize::from(step == RecordStep::DirectorySync);
+            if syncs == 1 && step == RecordStep::DirectorySync {
+                rewritten(&open);
             }
         });
         super::owner_tests::put(&root.join("held"), b"").unwrap();
@@ -7727,6 +7859,7 @@ fn start_reads_opened_only_for_a_warm_or_cold_open_whose_line_it_printed() {
 fn the_owner_exits_with_its_end_records_status_and_1_where_the_record_does_not_publish() {
     let scratch = Scratch::new();
     let (dir, base) = (scratch.path(), base(scratch.path()));
+    tenured(dir, &base, 1);
     assert_eq!(end_published(&base, 1, Ended::Clean), 0);
     assert_eq!(end_status(dir, 1, &base), Ok(Some(0)));
     assert_eq!(end_published(&base, 2, Ended::Failed), 1);
@@ -7736,6 +7869,7 @@ fn the_owner_exits_with_its_end_records_status_and_1_where_the_record_does_not_p
         assert_eq!(held, end_record(&base, ordinal, ended), "{ended:?}");
     }
     std::fs::create_dir(dir.join(record_name("end", 3))).unwrap();
+    tenured(dir, &base, 3);
     assert_eq!(
         end_published(&base, 3, Ended::Clean),
         1,

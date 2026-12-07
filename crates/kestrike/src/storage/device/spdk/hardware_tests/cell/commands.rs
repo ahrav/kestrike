@@ -1329,12 +1329,8 @@ pub(crate) fn end_published_by(
         return 1;
     }
     let pending = super::exercise::pending_end_record(base, ordinal);
-    if let Err(error) = published(dir, &name, (&pending, &spare), publish) {
-        told(format_args!("the end record: {:?}", error.kind()));
-        return 1;
-    }
-    let line = end_record(base, ordinal, Ended::Clean);
-    let held = match held_beside(dir, (&name, &pending)) {
+    let tenure = (record_name("tenure", ordinal), tenure_record(base, ordinal));
+    let held = match held_beside(dir, (&tenure.0, &tenure.1)) {
         Ok(held) => held,
         Err(why) => {
             told(format_args!("{why}"));
@@ -1342,6 +1338,11 @@ pub(crate) fn end_published_by(
         }
     };
     let within = within(&held);
+    if let Err(error) = published(&within, &name, (&pending, &spare), publish) {
+        told(format_args!("the end record: {:?}", error.kind()));
+        return 1;
+    }
+    let line = end_record(base, ordinal, Ended::Clean);
     let read = confirmed(&within, &name, (&pending, &line, Some(&spare)), publish);
     i32::from(read != Held::Confirmed)
 }
@@ -1486,13 +1487,13 @@ pub(crate) fn within(held: &std::fs::File) -> std::path::PathBuf {
 
 pub(crate) fn held_beside(dir: &Path, (name, line): (&str, &str)) -> Result<std::fs::File, String> {
     use std::os::unix::fs::OpenOptionsExt;
-    let unheld = |error: std::io::Error| format!("the state directory: {:?}", error.kind());
     let held = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
         .open(dir)
-        .map_err(unheld)?;
-    match state::read(&within(&held), name).map_err(unheld)? {
+        .map_err(|error| format!("the state directory, held for {name}: {:?}", error.kind()))?;
+    let unread = |error: std::io::Error| format!("the state directory: {name}: {:?}", error.kind());
+    match state::read(&within(&held), name).map_err(unread)? {
         Some(text) if text == line => Ok(held),
         _ => Err(format!(
             "the state directory: {name} is not the owner's record"
@@ -1911,9 +1912,15 @@ pub(crate) fn announced(
         return Err(None);
     }
     let (dir, name) = (&base.state, ready_name(ordinal));
+    let open = (
+        record_name("open", ordinal),
+        open_record(base, ordinal, record),
+    );
+    let held = held_beside(dir, (&open.0, &open.1)).map_err(|why| Some(Unheld(why)))?;
+    let within = within(&held);
     let pending = super::units::pending_ready_record(base, ordinal, workload_sha256);
-    if let Err(error) = state::publish(dir, &name, pending.as_bytes()) {
-        let removed = state::remove(dir, &name);
+    if let Err(error) = state::publish(&within, &name, pending.as_bytes()) {
+        let removed = state::remove(&within, &name);
         told(format_args!("the ready record: {:?}", error.kind()));
         if let Err(kept) = removed {
             told(format_args!(
@@ -1924,12 +1931,6 @@ pub(crate) fn announced(
         return Err(None);
     }
     let line = ready_record(base, ordinal, workload_sha256);
-    let open = (
-        record_name("open", ordinal),
-        open_record(base, ordinal, record),
-    );
-    let held = held_beside(dir, (&open.0, &open.1)).map_err(|why| Some(Unheld(why)))?;
-    let within = within(&held);
     let read = confirmed(&within, &name, (&pending, &line, None), &mut state::publish);
     match read {
         Held::Confirmed | Held::Unread(_) => Ok(()),
