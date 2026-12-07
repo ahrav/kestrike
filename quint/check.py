@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Check session, detector, route, tenure, prefix, coverage, capture, preserve, suffix, saturation, key-operation, fill, watchdog, burst, join, binder, creation, standbys and loss types, reachability, safety, controls and Rust replay.
+"""Check session, detector, route, tenure, prefix, coverage, capture, preserve, suffix, saturation, key-operation, fill, watchdog, burst, join, binder, creation, standbys and loss types, reachability, safety, controls and Rust replay, and run the overlap model's cases.
 
-Session cases import `session.qnt`; detector, route, tenure, prefix, coverage, capture, preserve, suffix, saturation, key-operation, fill, watchdog, burst, binder and standbys cases import
+Session cases import `session.qnt`; detector, route, tenure, prefix, coverage, capture, preserve, suffix, saturation, key-operation, fill, watchdog, burst, binder, standbys and overlap cases import
 their model, apply their mutations and may restrict the scheduler to a legal
 recipe. Join cases check composed projections of two of those models, each a module of `joins.qnt` that imports
 both as instances, stepped by its joint scheduler after a prefix of its actions; `projection_cases` states their
@@ -153,6 +153,12 @@ if _spec is None or _spec.loader is None:
     raise RuntimeError("cannot load binder_check.py")
 binder_checks = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(binder_checks)
+
+_spec = importlib.util.spec_from_file_location("overlap_checks", Path(__file__).resolve().parent / "overlap_check.py")
+if _spec is None or _spec.loader is None:
+    raise RuntimeError("cannot load overlap_check.py")
+overlap_checks = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(overlap_checks)
 
 
 _spec = importlib.util.spec_from_file_location("board_checks", Path(__file__).resolve().parent / "board_check.py")
@@ -511,6 +517,7 @@ def cases():
     for name, projection in join_checks.PROJECTIONS.items():
         yield from projection_cases("join", name, projection)
     yield from binder_checks.cases(Case)
+    yield from overlap_checks.cases(Case)
 
 
 def projection_cases(family, name, projection):
@@ -906,7 +913,7 @@ def constants(case):
 
 
 def family_checks(case):
-    """Return the module that declares the case's family: `binder_checks` for binder, `tenure_checks` for tenure, `prefix_checks` for prefix, `coverage_checks` for coverage, `capture_checks` for capture, `preserve_checks` for preserve, `suffix_checks` for suffix, `saturation_checks` for saturation, `keyops_checks` for keyops, `fill_checks` for fill, `watchdog_checks` for watchdog, `burst_checks` for burst, `creation_checks` for creation, `standbys_checks` for standbys, `loss_checks` for loss, `join_checks` for join, `detect_route_checks` for
+    """Return the module that declares the case's family: `binder_checks` for binder, `tenure_checks` for tenure, `prefix_checks` for prefix, `coverage_checks` for coverage, `capture_checks` for capture, `preserve_checks` for preserve, `suffix_checks` for suffix, `saturation_checks` for saturation, `keyops_checks` for keyops, `fill_checks` for fill, `watchdog_checks` for watchdog, `burst_checks` for burst, `creation_checks` for creation, `standbys_checks` for standbys, `loss_checks` for loss, `join_checks` for join, `overlap_checks` for overlap, `detect_route_checks` for
     detect and route, and None for session; any other family raises ValueError."""
     if case.family == "tenure":
         return tenure_checks
@@ -988,6 +995,8 @@ def family_checks(case):
         return join_checks
     if case.family == "binder":
         return binder_checks
+    if case.family == "overlap":
+        return overlap_checks
     if case.family in ("detect", "route"):
         return detect_route_checks
     if case.family == "session":
@@ -1123,7 +1132,8 @@ def main():
                            stdout=subprocess.PIPE, check=False).stdout.splitlines()
     record = {"date": datetime.now(timezone.utc).isoformat(), "revision": revision, "dirty": dirty, "quint": version,
               "runtime": runtime, "results": [], "complete": False, "failure": None,
-              "ci": {key: os.environ.get(key) for key in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT")}}
+              "ci": {key: os.environ.get(key) for key in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT")},
+              "host": {"QUINT_HOST_RUN": os.environ.get("QUINT_HOST_RUN")}}
     try:
         for case in selected:
             try:

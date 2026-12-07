@@ -6,6 +6,7 @@ use crate::failover::records::{
     ERA, EventKind, Host, MAX_ATTACHED, RecordedPair, ShardRecord, VolumeId, VolumeRecord,
     attachment_key,
 };
+use crate::failover::report::Gauge;
 use crate::failover::retire::Target;
 use crate::failover::sim::host;
 use crate::failover::standbys::{Census, Need};
@@ -1116,6 +1117,394 @@ fn a_listed_unenrolled_attach_is_ended_after_the_stuck_bound_from_a_new_loops_fi
     assert!(!again.iter().any(|(_, id)| *id == instance(stuck.get())));
     cell.run_until(60, |cell| cell.shard(1).standby.is_some());
     assert_ne!(cell.shard(1).standby, Some(stuck));
+    cell.clean();
+}
+
+/// A survey that reads no volume listing cannot tell whether a listed, unenrolled entry is still attached, so it
+/// keeps the entry's sighting: a new loop ends the entry `attach_stuck_us` after its first survey, which showed the
+/// instance, though a survey between them read no listing.
+#[test]
+fn a_survey_without_a_volume_listing_keeps_the_sighting_of_a_listed_unenrolled_entry() {
+    let mut config = config_of(8);
+    config.attach_stuck_us = 120 * S;
+    let stuck_us = config.attach_stuck_us;
+    let mut cell = Cell::with(6, 1, true, config.validate().unwrap());
+    cell.run_until(40, |cell| hosts_of(&cell.volume(1)).len() == 2);
+    let stuck = hosts_of(&cell.volume(1))[1];
+    cell.unenrolled.push(stuck.get());
+    let listed = instance(stuck.get()).as_str().to_owned();
+    cell.run_until(10, |cell| cell.listed(1).contains(&listed));
+    cell.restart();
+    let restarted = cell.now_us;
+    let mut seen = run(&mut cell, 10, |cell| cell.now_us - restarted == 40 * S);
+    let entry = (volume(1), cell.volume(1).live(stuck).unwrap());
+    assert!(cell.zone.sighted.contains_key(&entry));
+    cell.fixture.world.faults.volumes = true;
+    let at = cell.now_us;
+    let (survey, outcomes) = cell.tick();
+    cell.fixture.world.faults.volumes = false;
+    let view = survey.observation.zone.as_ref().unwrap();
+    assert!(view.listing(volume(1)).is_none());
+    assert!(view.shards[0].records.as_ref().is_ok_and(Option::is_some));
+    seen.extend(outcomes.into_iter().map(|outcome| (at, outcome)));
+    seen.extend(run(&mut cell, 100, |cell| cell.volume(1).ended(stuck)));
+    let ended = reclaims_of(&seen, stuck);
+    assert_eq!(kinds(&ended)[0], Reclaim::Ended);
+    assert_eq!(ended[0].0 - restarted, stuck_us, "{ended:?}");
+    cell.clean();
+}
+
+/// A census slot left at an earlier target than the record's is no slot the plan requests an attach on: the shard's
+/// start goes back to `choose` with the slot host as its one candidate, and a refusal there plans no attach. So a
+/// survey that finds the slot on the entry's host at that earlier target keeps the entry's sighting though its
+/// readable listing omits the instance. A new loop's first survey shows the unenrolled instance of a slot host that
+/// is no named standby, an owner bump moves the record's target past the slot's, the instance leaves the listing
+/// and every host is refused for recovery headroom: the entry is ended `attach_stuck_us` after that first survey
+/// with no attach request between them.
+#[test]
+fn a_slot_host_at_an_earlier_target_keeps_its_sighting_while_its_listing_omits_the_instance() {
+    let mut config = config_of(8);
+    config.attach_stuck_us = 120 * S;
+    let stuck_us = config.attach_stuck_us;
+    let mut cell = Cell::with(6, 1, true, config.validate().unwrap());
+    cell.run_until(40, |cell| hosts_of(&cell.volume(1)).len() == 2);
+    let stuck = hosts_of(&cell.volume(1))[1];
+    cell.unenrolled.push(stuck.get());
+    let listed = instance(stuck.get()).as_str().to_owned();
+    cell.run_until(10, |cell| cell.listed(1).contains(&listed));
+    cell.restart();
+    let restarted = cell.now_us;
+    let mut seen = run(&mut cell, 10, |cell| cell.now_us - restarted == 40 * S);
+    let entry = (volume(1), cell.volume(1).live(stuck).unwrap());
+    assert!(cell.zone.sighted.contains_key(&entry));
+
+    let mut client = owner(cell.store());
+    let read = client.read::<ShardRecord>(Key::Shard(shard(1))).unwrap();
+    client.bump(&read).unwrap();
+    let bumped = cell.shard(1);
+    assert_eq!(bumped.standby, None);
+    let slot = census_of(cell.store()).unwrap().slot(shard(1)).unwrap();
+    assert_eq!(slot.host, stuck);
+    assert_ne!(slot.target, Target::of(&bumped));
+    cell.fixture.world.detach(volume(1), instance(stuck.get()));
+    cell.fixture.headroom.recovery = Gauge::known(2, 2);
+    let calls = cell.attach_calls().len();
+
+    let refused = (ShardState::NoCandidate, Some(Blocker::Headroom));
+    for _ in 0..100 {
+        let at = cell.now_us;
+        let (survey, outcomes) = cell.tick();
+        let view = survey.observation.zone.as_ref().unwrap();
+        assert!(
+            view.listing(volume(1))
+                .is_some_and(|ids| !ids.contains(&listed))
+        );
+        let held = survey.plan.shards[0];
+        assert_eq!((held.state, held.blocker), refused, "{at}");
+        seen.extend(outcomes.into_iter().map(|outcome| (at, outcome)));
+        if cell.volume(1).ended(stuck) {
+            break;
+        }
+    }
+    let ended = reclaims_of(&seen, stuck);
+    assert_eq!(kinds(&ended).first(), Some(&Reclaim::Ended), "{seen:?}");
+    assert_eq!(ended[0].0 - restarted, stuck_us, "{ended:?}");
+    assert_eq!(cell.attach_calls().len(), calls);
+    assert!(!cell.zone.requests.contains_key(&entry));
+    cell.clean();
+}
+
+/// Replaces the instance that the live entry of `host` binds in shard 1's volume record with `to`. `None` gives
+/// the entry of a retained format-2 record, which binds no instance.
+pub(super) fn rebind(cell: &Cell, host: Host, to: Option<InstanceId>) {
+    plant_volume(cell, 1, |held| {
+        let attach = held.live(host).unwrap();
+        let event = held.events.iter_mut().find(|event| event.seq == attach);
+        event.unwrap().instance = to;
+    });
+}
+
+/// Takes the instance out of the live entry of shard 1's owner, so the volume record fails BIND-AT-ATTACH as a
+/// whole (`bindings_hold`) while every other entry binds its instance: the attach step then refuses every attach
+/// request for the volume.
+fn unbind_owner(cell: &Cell) {
+    let owner = cell.shard(1).owner;
+    rebind(cell, owner, None);
+}
+
+/// The scene of a slot host outside the record's roles whose entry can take no attach request. The loop records
+/// the candidate's attach on its census slot, `change` alters the volume record, and the census loses its
+/// entry for one survey, which starts the entry's sighting and reserves the candidate's slot again at the record's
+/// target. From then on the plan plans the entry's attach on every tick and the step alarms `Binding` with no
+/// request. Returns the cell behind that survey, the candidate, its entry and the survey's time.
+fn unrequestable_slot_host(change: impl FnOnce(&Cell, Host)) -> (Cell, Host, (VolumeId, u32), u64) {
+    let mut config = config_of(8);
+    config.attach_stuck_us = 120 * S;
+    let mut cell = Cell::with(6, 1, true, config.validate().unwrap());
+    cell.run_until(40, |cell| hosts_of(&cell.volume(1)).len() == 2);
+    let candidate = hosts_of(&cell.volume(1))[1];
+    assert_eq!(cell.shard(1).standby, None);
+    assert!(cell.attach_calls().is_empty());
+    change(&cell, candidate);
+    let entry = (volume(1), cell.volume(1).live(candidate).unwrap());
+    let mut census = reconciler_client(cell.store());
+    let read = census.read::<Census>(Key::Standbys(ZONE)).unwrap();
+    census.replace(&read, Census::empty(ZONE)).unwrap();
+    let sighted_us = cell.now_us;
+    cell.tick();
+    assert!(cell.zone.sighted.contains_key(&entry));
+    let slot = census_of(cell.store()).unwrap().slot(shard(1)).unwrap();
+    assert_eq!(
+        (slot.host, slot.target),
+        (candidate, Target::of(&cell.shard(1)))
+    );
+    (cell, candidate, entry, sighted_us)
+}
+
+/// A slot host's live entry that binds no instance, which a retained format-2 record can hold, keeps its sighting
+/// judged on its own slot at the record's target: no listing shows or omits an instance the entry does not name,
+/// the attach step refuses the entry and stamps no request, and `ZoneLoop::stuck` returns the entry
+/// `attach_stuck_us` after its sighting. The plan ends no entry that binds no instance (`end_ready`), so the
+/// entry's signal is the attach step's `Binding` alarm on every tick.
+#[test]
+fn a_slot_host_whose_entry_binds_no_instance_keeps_its_sighting_judged() {
+    let (mut cell, candidate, entry, sighted_us) =
+        unrequestable_slot_host(|cell, candidate| rebind(cell, candidate, None));
+    let stuck_us = cell.bounds.config().attach_stuck_us;
+    let mut alarms = 0;
+    while cell.now_us - sighted_us < stuck_us {
+        let at = cell.now_us;
+        let (survey, outcomes) = cell.tick();
+        let view = survey.observation.zone.as_ref().unwrap();
+        assert!(view.listing(volume(1)).is_some());
+        let stuck = cell.zone.stuck(&survey.observation, at);
+        assert!(!stuck.contains(&entry), "{at}");
+        let alarm = Verdict::Alarm(Reason::Binding);
+        alarms += usize::from(outcomes.iter().any(|outcome| outcome.verdict == alarm));
+    }
+    assert!(alarms > 0);
+    let survey = cell.survey();
+    let stuck = cell.zone.stuck(&survey.observation, cell.now_us);
+    assert!(stuck.contains(&entry), "{stuck:?}");
+    assert!(cell.attach_calls().is_empty());
+    assert!(!cell.zone.requests.contains_key(&entry));
+    assert!(cell.volume(1).live(candidate).is_some());
+}
+
+/// A slot host's live entry that binds another instance than the directory lists for its host takes no attach
+/// request, so a readable listing that omits the entry's instance does not end its sighting: the entry is ended
+/// `attach_stuck_us` after the survey that sighted it, with no attach request between them.
+#[test]
+fn a_slot_host_whose_entry_binds_another_instance_is_ended_attach_stuck_us_after_its_first_sighting()
+ {
+    let other = |cell: &Cell, candidate: Host| rebind(cell, candidate, Some(instance(99)));
+    unrequestable_slot_host_is_ended(unrequestable_slot_host(other));
+}
+
+/// A slot host whose own entry binds its instance takes no attach request while another live entry of the volume
+/// record binds none: the attach step requires BIND-AT-ATTACH of the whole record. A readable listing that omits
+/// the entry's instance does not end its sighting, and the entry is ended `attach_stuck_us` after the survey that
+/// sighted it.
+#[test]
+fn a_slot_host_of_a_record_whose_other_binding_fails_is_ended_attach_stuck_us_after_its_first_sighting()
+ {
+    unrequestable_slot_host_is_ended(unrequestable_slot_host(|cell, _| unbind_owner(cell)));
+}
+
+/// A slot host of a volume that accepts no census reservation takes no attach request: the plan reads the shard
+/// closed ahead of the slot, and the attach step refuses the record. A readable listing that omits the entry's
+/// instance does not end its sighting, and the entry is ended `attach_stuck_us` after the survey that sighted it.
+/// The volume loses its reservable state behind the reservation, by a lineage the provisioning path never writes.
+#[test]
+fn a_slot_host_of_a_volume_that_accepts_no_reservation_is_ended_attach_stuck_us_after_its_first_sighting()
+ {
+    let scene = unrequestable_slot_host(|_, _| ());
+    unreservable(&scene.0);
+    unrequestable_slot_host_is_ended(scene);
+}
+
+/// Gives shard 1's volume record a lineage, so `reconcile::reservable` refuses it.
+fn unreservable(cell: &Cell) {
+    use crate::failover::reconcile::reservable;
+    use crate::failover::records::Lineage;
+    plant_volume(cell, 1, |held| held.lineage = Lineage::Snapshot);
+    assert!(!reservable(&cell.volume(1)));
+}
+
+/// Every refusal of the attach step is a state in which no entry waits for its first attach request. Each case
+/// takes a sighted slot host whose record passes `requestable`, makes the record refuse by one [`Unrequestable`],
+/// checks that `requestable` reads that refusal, and surveys once under a readable listing that omits the
+/// instance. An entry the survey still finds live and unenrolled keeps its sighting, judged, where a waiting
+/// entry's sighting ends, as the control with no refusal shows; an entry it no longer finds so has no clock.
+/// `behind` matches the type with no wildcard arm, so a refusal added to the type does not compile here until it
+/// has a place in the chain, and its place asks for its scene in the second match. A precondition of a request
+/// therefore goes into `requestable` and never into the attach step beside it, which the control's last line
+/// holds: a step that refused a record the function passes would send no request there.
+#[test]
+fn every_refusal_of_the_attach_step_is_a_state_in_which_no_entry_waits_for_its_first_request() {
+    use crate::failover::zone_loop::actuate::{Unrequestable, requestable};
+
+    fn behind(refusal: Option<Unrequestable>) -> Option<Unrequestable> {
+        match refusal {
+            None => Some(Unrequestable::Unreservable),
+            Some(Unrequestable::Unreservable) => Some(Unrequestable::Unattached),
+            Some(Unrequestable::Unattached) => Some(Unrequestable::Rebound),
+            Some(Unrequestable::Rebound) => Some(Unrequestable::Enrolled),
+            Some(Unrequestable::Enrolled) => Some(Unrequestable::Unbound),
+            Some(Unrequestable::Unbound) => Some(Unrequestable::Bindings),
+            Some(Unrequestable::Bindings) => None,
+        }
+    }
+
+    // The control: with no refusal the entry waits, the survey ends its sighting and the tick's attach step
+    // sends the request. The last line holds the step to the one function: a refusal written into the step
+    // beside `requestable` sends no request on a record the function passes, and fails here.
+    let (mut cell, candidate, entry, _) = unrequestable_slot_host(|_, _| ());
+    let own = instance(candidate.get());
+    assert!(requestable(&cell.volume(1), candidate, own).is_ok());
+    cell.tick();
+    assert!(!cell.zone.sighted.contains_key(&entry));
+    assert_eq!(cell.attach_calls(), [(volume(1), own)]);
+
+    let mut refusal = behind(None);
+    let mut cases = 0;
+    while let Some(refused) = refusal {
+        let (mut cell, candidate, entry, _) = unrequestable_slot_host(|_, _| ());
+        assert!(requestable(&cell.volume(1), candidate, own).is_ok());
+        // Whether the survey still finds the entry live and unenrolled under the refusal.
+        let tracked = match refused {
+            Unrequestable::Unreservable => {
+                unreservable(&cell);
+                true
+            }
+            Unrequestable::Unattached => {
+                plant_volume(&cell, 1, |held| {
+                    let attach = held.live(candidate).unwrap();
+                    let event = held.events.iter_mut().find(|event| event.seq == attach);
+                    event.unwrap().kind = EventKind::Ended;
+                });
+                false
+            }
+            Unrequestable::Rebound => {
+                rebind(&cell, candidate, Some(instance(99)));
+                true
+            }
+            Unrequestable::Enrolled => {
+                let bounds = *cell.bounds.bounds();
+                plant_volume(&cell, 1, |held| {
+                    let pair = Pair {
+                        key: held.attach_key(candidate).unwrap(),
+                        ..crate::failover::evidence_tests::pair(9, 9, 9)
+                    };
+                    *held = held.enroll(candidate, pair, &bounds).unwrap().unwrap();
+                });
+                false
+            }
+            Unrequestable::Unbound => {
+                rebind(&cell, candidate, None);
+                true
+            }
+            Unrequestable::Bindings => {
+                unbind_owner(&cell);
+                true
+            }
+        };
+        assert_eq!(requestable(&cell.volume(1), candidate, own), Err(refused));
+        let (survey, _) = cell.tick();
+        let view = survey.observation.zone.as_ref().unwrap();
+        let listed = view.listing(volume(1)).expect("a readable listing");
+        assert!(!listed.iter().any(|id| id == own.as_str()));
+        let sighting = cell.zone.sighted.get(&entry);
+        let judged = sighting.map(|(_, _, unjudged)| !unjudged);
+        assert_eq!(judged, tracked.then_some(true), "{refused:?}");
+        cases += 1;
+        refusal = behind(refusal);
+    }
+    assert_eq!(cases, 6);
+}
+
+/// The end of the two tests above: the entry of [`unrequestable_slot_host`] is ended `attach_stuck_us` after its
+/// sighting, with no attach request between them.
+fn unrequestable_slot_host_is_ended(scene: (Cell, Host, (VolumeId, u32), u64)) {
+    let (mut cell, candidate, entry, sighted_us) = scene;
+    let stuck_us = cell.bounds.config().attach_stuck_us;
+    let seen = run(&mut cell, 100, |cell| cell.volume(1).ended(candidate));
+    let ended = reclaims_of(&seen, candidate);
+    assert_eq!(kinds(&ended)[0], Reclaim::Ended);
+    assert_eq!(ended[0].0 - sighted_us, stuck_us, "{ended:?}");
+    assert!(cell.attach_calls().is_empty());
+    assert!(!cell.zone.requests.contains_key(&entry));
+}
+
+/// A sighted entry of a slot host waits for its first attach request through the operator hold: one survey's row
+/// shows the candidate's instance, which starts the entry's sighting, the next readable listing omits it, which
+/// ends the sighting, and the hold stands for twice `attach_stuck_us`. The plan ends nothing under the hold, and
+/// the attach request goes out on the tick the hold ends.
+#[test]
+fn a_sighted_slot_entry_under_the_operator_hold_keeps_its_slot_and_attaches_after_it() {
+    let mut config = config_of(8);
+    config.attach_stuck_us = 120 * S;
+    let stuck_us = config.attach_stuck_us;
+    let mut cell = Cell::with(6, 1, true, config.validate().unwrap());
+    cell.run_until(40, |cell| hosts_of(&cell.volume(1)).len() == 2);
+    let candidate = hosts_of(&cell.volume(1))[1];
+    assert!(cell.attach_calls().is_empty());
+    let hold = |cell: &mut Cell, on: bool| {
+        let mut held = cell.fixture.listing.clone().unwrap();
+        held.version += 1;
+        held.zone_hold = on;
+        cell.fixture.listing = Some(held);
+    };
+    hold(&mut cell, true);
+    let held_at = cell.now_us;
+    let entry = (volume(1), cell.volume(1).live(candidate).unwrap());
+    cell.unenrolled.push(candidate.get());
+    (cell.fixture.world).attach(volume(1), instance(candidate.get()));
+    cell.tick();
+    (cell.fixture.world).detach(volume(1), instance(candidate.get()));
+    cell.unenrolled.clear();
+    assert!(cell.zone.sighted.contains_key(&entry));
+    let mut seen = Vec::new();
+    while cell.now_us - held_at < 2 * stuck_us {
+        let (_, outcomes) = cell.tick();
+        seen.extend(outcomes);
+    }
+    let ended = |outcome: &Outcome| outcome.reclaim == Some(Reclaim::Ended);
+    assert!(!seen.iter().any(ended), "{seen:?}");
+    assert!(cell.attach_calls().is_empty());
+    assert!(cell.volume(1).live(candidate).is_some());
+    hold(&mut cell, false);
+    cell.tick();
+    let requested = [(volume(1), instance(candidate.get()))];
+    assert_eq!(cell.attach_calls(), requested);
+    cell.clean();
+}
+
+/// A survey that reads no zone view touches no clock: the sighting of an entry outside the record's roles with no
+/// census slot keeps its age through a survey whose directory read fails, and the entry is ended `attach_stuck_us`
+/// after its first sighting all the same.
+#[test]
+fn a_survey_with_no_zone_view_keeps_every_clock() {
+    use crate::failover::zone_loop::sources::Unreachable;
+
+    let mut config = config_of(8);
+    config.attach_stuck_us = 120 * S;
+    let stuck_us = config.attach_stuck_us;
+    let mut cell = Cell::with(6, 1, true, config.validate().unwrap());
+    cell.run_until(40, |cell| cell.shard(1).standby.is_some());
+    let third = record_third(&cell);
+    let sighted = cell.now_us;
+    cell.tick();
+    let clocks = cell.zone.sighted.clone();
+    assert!(!clocks.is_empty());
+    let unread = (cell.zone).survey(Err(Unreachable), &mut cell.fixture.world, cell.now_us);
+    assert!(unread.observation.zone.is_err());
+    assert_eq!(cell.zone.sighted, clocks);
+    cell.now_us += 10 * S;
+    let seen = run(&mut cell, 100, |cell| cell.volume(1).ended(third));
+    let ended = reclaims_of(&seen, third);
+    assert_eq!(kinds(&ended)[0], Reclaim::Ended);
+    assert_eq!(ended[0].0 - sighted, stuck_us, "{ended:?}");
     cell.clean();
 }
 
@@ -2504,11 +2893,13 @@ fn a_refused_end_whose_reread_withdraws_the_client_raises_its_alarm() {
     assert!(cell.volume(1).live(third).is_some());
 }
 
-/// Ends the live attach of shard 1's named `standby`, drops its pair, detaches its instance and releases the entry,
-/// so the record names a standby whose entry of the active volume reads gone.
-fn release_named(cell: &mut Cell, standby: Host) {
+/// Ends the live attach of shard `number`'s named `standby`, drops its pair, detaches its instance and releases the
+/// entry, so the record names a standby whose entry of the active volume reads gone.
+pub(super) fn release_named(cell: &mut Cell, number: u32, standby: Host) {
     let mut client = owner(cell.store());
-    let read = client.read::<VolumeRecord>(Key::Volume(volume(1))).unwrap();
+    let read = client
+        .read::<VolumeRecord>(Key::Volume(volume(number)))
+        .unwrap();
     let mut ended = read.value().clone();
     let seq = ended.live(standby).unwrap();
     let entry = ended.events.iter_mut().find(|event| event.seq == seq);
@@ -2519,8 +2910,8 @@ fn release_named(cell: &mut Cell, standby: Host) {
     client.replace(&read, dropped).unwrap();
     cell.fixture
         .world
-        .detach(volume(1), instance(standby.get()));
-    let listed = cell.listed(1);
+        .detach(volume(number), instance(standby.get()));
+    let listed = cell.listed(number);
     let settle = cell.bounds.config().detach_settle_us;
     let clean = |at: u64| Listing {
         at,
@@ -2530,16 +2921,16 @@ fn release_named(cell: &mut Cell, standby: Host) {
     let gate = StandbyGate::qualified();
     let mut other = Reconciler::new(reconciler_client(cell.store()));
     let witness = other
-        .detachable(&cell.shard(1), volume(1), standby)
+        .detachable(&cell.shard(number), volume(number), standby)
         .unwrap();
     let timing = crate::failover::reconcile::Settle {
         requested: 0,
         settle,
     };
     other
-        .release_attach(&gate, &cell.shard(1), &witness, &two, timing)
+        .release_attach(&gate, &cell.shard(number), &witness, &two, timing)
         .unwrap();
-    assert!(gone(cell, 1, standby));
+    assert!(gone(cell, number, standby));
 }
 
 #[test]
@@ -2550,7 +2941,7 @@ fn a_named_standby_whose_new_attach_does_not_land_takes_requests_past_the_stuck_
     let mut cell = Cell::with(6, 1, true, config.validate().unwrap());
     cell.run_until(40, |cell| cell.shard(1).standby.is_some());
     let standby = cell.shard(1).standby.unwrap();
-    release_named(&mut cell, standby);
+    release_named(&mut cell, 1, standby);
 
     let unlanded = [AttachFault::Unlanded; 6];
     cell.fixture.world.faults.attach.extend(unlanded);
@@ -2597,7 +2988,7 @@ fn a_named_standby_whose_new_attach_does_not_land_returns_its_inflight_unit_at_t
     let mut cell = Cell::with(6, 1, true, config.validate().unwrap());
     cell.run_until(40, |cell| cell.shard(1).standby.is_some());
     let standby = cell.shard(1).standby.unwrap();
-    release_named(&mut cell, standby);
+    release_named(&mut cell, 1, standby);
 
     let unlanded = [AttachFault::Unlanded; 9];
     cell.fixture.world.faults.attach.extend(unlanded);
@@ -3285,6 +3676,394 @@ fn a_named_standby_without_a_census_entry_is_reserved_after_a_refusal_that_outla
     let (survey, _) = cell.tick();
     assert_eq!(survey.plan.shards[0].state, ShardState::Protected);
     cell.clean();
+}
+
+/// Two shards share one in-flight unit (`enroll_inflight_max = 1`). Each names a standby whose entry was released,
+/// shard 1 first. Shard 1's standby holds its next entry, live, unenrolled and never requested by this loop, the
+/// census loses both entries, and a refusal of every host for recovery headroom outlasts `attach_stuck_us`, so the
+/// sighting of that entry ages past the bound while neither shard starts. Once the refusal clears, shard 1's
+/// reservation takes the unit and keeps it on every tick until the standby enrolls, and the plan reserves no host
+/// for shard 2 before then: the survey that finds the census entry on the standby, with its attach open and its
+/// instance unlisted, ends the sighting, and the first attach request starts the entry's clock.
+#[test]
+fn a_named_standby_reserved_after_its_sighting_aged_keeps_its_inflight_unit_until_it_enrolls() {
+    let mut config = config_of(8);
+    config.attach_stuck_us = 120 * S;
+    config.enroll_inflight_max = 1;
+    let stuck_us = config.attach_stuck_us;
+    let mut cell = Cell::with(6, 2, true, config.validate().unwrap());
+    cell.run_until(80, Cell::designated);
+    let standby = cell.shard(1).standby.unwrap();
+    release_named(&mut cell, 1, standby);
+    let requests = |step: &Step| matches!(step, Step::Attach { host, .. } if *host == standby);
+    let reserves = |step: &Step| matches!(step, Step::Reserve { .. });
+    cell.planned(requests);
+    let entry = (volume(1), cell.volume(1).live(standby).unwrap());
+    assert!(!cell.zone.requests.contains_key(&entry));
+    let other = cell.shard(2).standby.unwrap();
+    release_named(&mut cell, 2, other);
+    let mut census = reconciler_client(cell.store());
+    let read = census.read::<Census>(Key::Standbys(ZONE)).unwrap();
+    census.replace(&read, Census::empty(ZONE)).unwrap();
+
+    let refused = (ShardState::NoCandidate, Some(Blocker::Headroom));
+    let roomy = cell.fixture.headroom;
+    cell.fixture.headroom.recovery = Gauge::known(2, 2);
+    let sighted_us = cell.now_us;
+    while cell.now_us - sighted_us < stuck_us {
+        let (survey, outcomes) = cell.tick();
+        for held in &survey.plan.shards {
+            assert_eq!((held.state, held.blocker), refused);
+        }
+        assert_eq!(survey.plan.inflight, 0);
+        assert!(outcomes.is_empty(), "{outcomes:?}");
+    }
+    cell.fixture.headroom = roomy;
+    let survey = cell.survey();
+    let stuck = cell.zone.stuck(&survey.observation, cell.now_us);
+    assert!(stuck.contains(&entry), "{stuck:?}");
+
+    // The standby's instance attaches at the first request, and the host enrolls three ticks after its reservation.
+    cell.unenrolled.push(standby.get());
+    let reserve = Step::Reserve {
+        shard: shard(1),
+        host: standby,
+        target: Target::of(&cell.shard(1)),
+    };
+    let calls = cell.attach_calls().len();
+    let mut units = Vec::new();
+    let mut reserved = None;
+    for tick in 0..60 {
+        let (survey, _) = cell.tick();
+        if reserved.is_none() && survey.plan.steps.contains(&reserve) {
+            reserved = Some(tick);
+        }
+        let started: Vec<_> = (survey.plan.steps.iter())
+            .filter(|step| reserves(step))
+            .map(Step::shard)
+            .collect();
+        units.push((tick, survey.plan.inflight, started));
+        assert!(survey.plan.inflight <= 1, "{reserved:?} {units:?}");
+        if reserved.is_some_and(|at| tick == at + 3) {
+            cell.unenrolled.clear();
+        }
+        if cell.volume(1).enrolled(standby).is_some() {
+            break;
+        }
+    }
+    assert!(cell.volume(1).enrolled(standby).is_some(), "{units:?}");
+    let waited = &units[reserved.unwrap()..];
+    assert_eq!(waited.len(), 5, "{units:?}");
+    assert_eq!(waited[0].2, [shard(1)], "{units:?}");
+    let held = |(_, unit, started): &(usize, usize, Vec<_>)| *unit == 1 && started.is_empty();
+    assert!(waited[1..].iter().all(held), "{units:?}");
+    let requested = [(volume(1), instance(standby.get()))];
+    assert_eq!(cell.attach_calls()[calls..], requested);
+
+    let protected = |survey: &Survey| {
+        let mut shards = survey.plan.shards.iter();
+        shards.all(|held| held.state == ShardState::Protected)
+    };
+    let mut last = cell.tick().0;
+    for _ in 0..60 {
+        if protected(&last) {
+            break;
+        }
+        assert!(last.plan.inflight <= 1, "{:?}", last.plan);
+        last = cell.tick().0;
+    }
+    assert!(protected(&last), "{:?}", last.plan);
+    assert_eq!(cell.shard(1).standby, Some(standby));
+    cell.clean();
+}
+
+/// The scene the tests of a named standby's aged sighting share. Two shards share one in-flight unit
+/// (`enroll_inflight_max = 1`) and each names a standby whose entry was released, shard 1's first. Shard 1's
+/// standby holds its next entry, live, unenrolled and never requested by this loop, and `change` runs once that
+/// entry stands. The census then loses both entries, and a refusal of every host for recovery headroom outlasts
+/// `attach_stuck_us` (120 s), so the entry's sighting ages past the bound while neither shard starts. Returns the
+/// cell with the refusal cleared and the entry in the stuck set, the standby and the entry.
+pub(super) fn aged_standby(change: impl FnOnce(&Cell, Host)) -> (Cell, Host, (VolumeId, u32)) {
+    let mut config = config_of(8);
+    config.attach_stuck_us = 120 * S;
+    config.enroll_inflight_max = 1;
+    let stuck_us = config.attach_stuck_us;
+    let mut cell = Cell::with(6, 2, true, config.validate().unwrap());
+    cell.run_until(80, Cell::designated);
+    let standby = cell.shard(1).standby.unwrap();
+    release_named(&mut cell, 1, standby);
+    cell.planned(|step| matches!(step, Step::Attach { host, .. } if *host == standby));
+    let entry = (volume(1), cell.volume(1).live(standby).unwrap());
+    change(&cell, standby);
+    let other = cell.shard(2).standby.unwrap();
+    release_named(&mut cell, 2, other);
+    let mut census = reconciler_client(cell.store());
+    let read = census.read::<Census>(Key::Standbys(ZONE)).unwrap();
+    census.replace(&read, Census::empty(ZONE)).unwrap();
+    let roomy = cell.fixture.headroom;
+    cell.fixture.headroom.recovery = Gauge::known(2, 2);
+    let sighted_us = cell.now_us;
+    while cell.now_us - sighted_us < stuck_us {
+        let (_, outcomes) = cell.tick();
+        assert!(outcomes.is_empty(), "{outcomes:?}");
+    }
+    cell.fixture.headroom = roomy;
+    let survey = cell.survey();
+    let stuck = cell.zone.stuck(&survey.observation, cell.now_us);
+    assert!(stuck.contains(&entry), "{stuck:?}");
+    (cell, standby, entry)
+}
+
+/// [`aged_standby`] with the entry as the loop recorded it, run on until the loop has reserved the standby's
+/// census slot again at the record's target.
+pub(super) fn reserved_aged_standby() -> (Cell, Host, (VolumeId, u32)) {
+    let (mut cell, standby, entry) = aged_standby(|_, _| ());
+    let reserve = Step::Reserve {
+        shard: shard(1),
+        host: standby,
+        target: Target::of(&cell.shard(1)),
+    };
+    let reserved = cell.run_until(5, |cell| {
+        let census = census_of(cell.store()).unwrap();
+        census.slot(shard(1)).is_some()
+    });
+    assert_eq!(reserved.last().map(|outcome| outcome.step), Some(reserve));
+    (cell, standby, entry)
+}
+
+/// The device-failure hold of a slot host withholds its attach request (`Zone::enroll`), and the survey that finds
+/// the host's entry on its own slot at the record's target, with its attach open and its instance unlisted, ends
+/// the entry's sighting all the same: the entry waits for its first attach request for the hold's length. Two
+/// shards share one in-flight unit, and shard 1's named standby holds a never-requested entry whose sighting aged
+/// past `attach_stuck_us` with no census entry, as in the test above. From the tick behind its reservation the
+/// standby reports the hold for twice the stuck bound: on every held tick the plan requests no attach, the entry
+/// has no sighting and no request time, the slot keeps its unit and no host is reserved for shard 2. The request
+/// goes out on the tick the hold ends, and the plan counts at most one unit until the standby enrolls. A sighting
+/// left to age under the hold would return the unit to shard 2, and the request behind the hold would take it
+/// back.
+#[test]
+fn a_named_standby_under_its_device_hold_loses_its_sighting_and_keeps_its_inflight_unit() {
+    use crate::failover::report::Phase as OwnerPhase;
+
+    let (mut cell, standby, entry) = reserved_aged_standby();
+    let stuck_us = cell.bounds.config().attach_stuck_us;
+    let requests = |step: &Step| matches!(step, Step::Attach { host, .. } if *host == standby);
+    let reserves = |step: &Step| matches!(step, Step::Reserve { .. });
+
+    // The owner reports its volume serving, so the plan reaches `Zone::enroll`, where the slot host's hold
+    // withholds the step, and not the guard that stops a shard whose owner's entry is unresolved.
+    let mut serving = super::observe::entry("vol-0a", 1, cell.shard(1).generation.get(), 1);
+    serving.volume = volume(1);
+    serving.phase = Some(OwnerPhase::Serving);
+    let mut hold = serving;
+    hold.phase = Some(OwnerPhase::Held);
+    let (owner, holder) = (cell.shard(1).owner.get(), standby.get());
+    let calls = cell.attach_calls().len();
+    let held_from = cell.now_us;
+    while cell.now_us - held_from < 2 * stuck_us {
+        let survey = cell.survey_of(|number| match number {
+            number if number == holder => vec![hold],
+            number if number == owner => vec![serving],
+            _ => Vec::new(),
+        });
+        let plan = &survey.plan;
+        let held = plan.shards[0];
+        assert!(
+            matches!(held.state, ShardState::Enrolling { host, .. } if host == standby),
+            "{held:?}"
+        );
+        assert_eq!(held.blocker, Some(Blocker::DeviceFailureHold));
+        assert!(!plan.steps.iter().any(requests), "{:?}", plan.steps);
+        assert!(!plan.steps.iter().any(reserves), "{:?}", plan.steps);
+        assert_eq!(plan.inflight, 1, "{:?}", plan.shards);
+        assert!(!cell.zone.sighted.contains_key(&entry));
+        assert!(!cell.zone.requests.contains_key(&entry));
+        cell.actuate(&survey);
+        cell.after_actuate();
+    }
+    assert_eq!(cell.attach_calls().len(), calls);
+
+    let (survey, _) = cell.tick();
+    assert!(survey.plan.steps.iter().any(requests), "{:?}", survey.plan);
+    assert_eq!(survey.plan.inflight, 1, "{:?}", survey.plan);
+    let requested = [(volume(1), instance(standby.get()))];
+    assert_eq!(cell.attach_calls()[calls..], requested);
+    for _ in 0..60 {
+        if cell.volume(1).enrolled(standby).is_some() {
+            break;
+        }
+        let (survey, _) = cell.tick();
+        assert!(survey.plan.inflight <= 1, "{:?}", survey.plan);
+    }
+    assert!(cell.volume(1).enrolled(standby).is_some());
+    cell.clean();
+}
+
+/// A listing that cannot tell whether a waiting entry's instance is attached keeps the entry's sighting and keeps
+/// the entry out of that survey's stuck set, so the slot holds its in-flight unit through the unread survey. Two
+/// shards share one in-flight unit, and shard 1's named standby holds a never-requested entry whose sighting aged
+/// past `attach_stuck_us` with no census entry, as in the tests above. On the tick behind its reservation the
+/// row of shard 1's volume holds an identifier that does not parse, so the volume's listing reads unknown and the
+/// plan requests no attach. The row reads again one tick later. The plan counts at most one unit on every tick and
+/// reserves no host for shard 2 before the standby enrolls; with the entry left in the stuck set of the unread
+/// survey, that tick reserves shard 2 and the next counts two units.
+#[test]
+fn a_named_standby_whose_listing_reads_unknown_behind_its_reservation_keeps_its_inflight_unit() {
+    unread_behind_reservation(false);
+}
+
+/// The scene of the test above with the standby's own instance in the unreadable row, beside the identifier that
+/// does not parse: a raw row shows the instance, and the listing, read whole as the plan reads it, still cannot
+/// tell. The survey leaves the sighting unjudged as in the test above, so the slot keeps its unit; with the raw row
+/// read as a show, the unread survey counts no unit and reserves shard 2, and the next counts two.
+#[test]
+fn a_named_standby_whose_instance_shows_beside_an_unreadable_identifier_behind_its_reservation_keeps_its_inflight_unit()
+ {
+    unread_behind_reservation(true);
+}
+
+/// The scene of the two tests above; with `beside`, the unreadable row also holds the standby's own instance.
+fn unread_behind_reservation(beside: bool) {
+    let (mut cell, standby, entry) = reserved_aged_standby();
+    let requests = |step: &Step| matches!(step, Step::Attach { host, .. } if *host == standby);
+    let reserves = |step: &Step| matches!(step, Step::Reserve { .. });
+
+    let own = instance(standby.get());
+    let unreadable = |cell: &mut Cell, listed: bool| {
+        let mut rows = cell.fixture.world.volumes.iter_mut();
+        let row = rows.find(|row| row.volume == volume(1)).unwrap();
+        (row.attachments).retain(|id| id != "i-unreadable" && !(beside && id == own.as_str()));
+        if listed {
+            row.attachments.push("i-unreadable".to_owned());
+        }
+        if listed && beside {
+            row.attachments.push(own.as_str().to_owned());
+        }
+    };
+    // The fixture enrolls a host whose instance a raw row shows; the second case holds that back for its tick.
+    if beside {
+        cell.unenrolled.push(standby.get());
+    }
+    unreadable(&mut cell, true);
+    let calls = cell.attach_calls().len();
+    let (survey, _) = cell.tick();
+    unreadable(&mut cell, false);
+    cell.unenrolled.clear();
+    let view = survey.observation.zone.as_ref().unwrap();
+    assert!(view.listing(volume(1)).is_none());
+    assert!(view.listing(volume(2)).is_some());
+    let plan = &survey.plan;
+    assert!(!plan.steps.iter().any(requests), "{:?}", plan.steps);
+    assert_eq!(plan.inflight, 1, "{beside}: {:?}", plan.shards);
+    assert!(!plan.steps.iter().any(reserves), "{:?}", plan.steps);
+    assert!(cell.zone.sighted.contains_key(&entry));
+    assert_eq!(cell.attach_calls().len(), calls);
+
+    let (survey, _) = cell.tick();
+    assert!(survey.plan.steps.iter().any(requests), "{:?}", survey.plan);
+    assert_eq!(survey.plan.inflight, 1, "{:?}", survey.plan);
+    assert!(!cell.zone.sighted.contains_key(&entry));
+    let requested = [(volume(1), instance(standby.get()))];
+    assert_eq!(cell.attach_calls()[calls..], requested);
+    for _ in 0..60 {
+        if cell.volume(1).enrolled(standby).is_some() {
+            break;
+        }
+        let (survey, _) = cell.tick();
+        assert!(survey.plan.inflight <= 1, "{:?}", survey.plan);
+    }
+    assert!(cell.volume(1).enrolled(standby).is_some());
+    cell.clean();
+}
+
+/// A named standby whose entry can take no attach request keeps its aged sighting judged on its own slot: with the
+/// volume record altered by `change` in the scene of [`aged_standby`], the survey behind the standby's reservation
+/// reads the entry stuck, so its slot counts no unit and shard 2 starts on that tick. No request goes out, so
+/// nothing takes the unit back: no tick counts two units, and shard 2 ends `Protected`. With `attached` false the
+/// listing omits the standby's own instance and the attach step alarms `Binding`; with `attached` true the listing
+/// shows that instance, and the plan reads the shard attached and plans no step for it.
+fn unrequestable_standby_returns_its_unit(change: impl FnOnce(&Cell, Host), attached: bool) {
+    let (mut cell, standby, entry) = aged_standby(change);
+    if attached {
+        (cell.fixture.world).attach(volume(1), instance(standby.get()));
+    }
+    let calls = cell.attach_calls().len();
+    let reserve = Step::Reserve {
+        shard: shard(1),
+        host: standby,
+        target: Target::of(&cell.shard(1)),
+    };
+    let starts =
+        |step: &Step| matches!(step, Step::Reserve { shard: started, .. } if *started == shard(2));
+    let mut reserved = None;
+    let mut units = Vec::new();
+    let mut protected = false;
+    for tick in 0..40 {
+        let (survey, _) = cell.tick();
+        let plan = &survey.plan;
+        units.push((tick, plan.inflight));
+        assert!(plan.inflight <= 1, "{units:?}");
+        match reserved {
+            None if plan.steps.contains(&reserve) => reserved = Some(tick),
+            Some(at) if tick == at + 1 => {
+                assert_eq!(plan.inflight, 0, "{:?}", plan.shards);
+                assert!(plan.steps.iter().any(starts), "{:?}", plan.steps);
+            }
+            _ => {}
+        }
+        protected = plan.shards[1].state == ShardState::Protected;
+        if protected {
+            break;
+        }
+    }
+    assert!(protected, "{reserved:?} {units:?}");
+    assert!(cell.zone.sighted.contains_key(&entry));
+    assert!(!cell.zone.requests.contains_key(&entry));
+    let requested = cell.attach_calls()[calls..].to_vec();
+    assert!(
+        requested.iter().all(|(listed, _)| *listed == volume(2)),
+        "{requested:?}"
+    );
+}
+
+/// A named standby's entry that binds no instance, which a retained format-2 record can hold, returns its slot's
+/// in-flight unit at the stuck bound: see [`unrequestable_standby_returns_its_unit`].
+#[test]
+fn a_named_standby_whose_entry_binds_no_instance_returns_its_inflight_unit_at_the_stuck_bound() {
+    unrequestable_standby_returns_its_unit(|cell, standby| rebind(cell, standby, None), false);
+}
+
+/// A named standby's entry that binds another instance than the directory lists for its host returns its slot's
+/// in-flight unit at the stuck bound, though a readable listing omits the entry's instance: see
+/// [`unrequestable_standby_returns_its_unit`].
+#[test]
+fn a_named_standby_whose_entry_binds_another_instance_returns_its_inflight_unit_at_the_stuck_bound()
+{
+    let other = |cell: &Cell, standby: Host| rebind(cell, standby, Some(instance(99)));
+    unrequestable_standby_returns_its_unit(other, false);
+}
+
+/// A named standby whose own entry binds its instance returns its slot's in-flight unit at the stuck bound while
+/// another live entry of the volume record binds none: the attach step requires BIND-AT-ATTACH of the whole
+/// record and alarms `Binding` with no request. See [`unrequestable_standby_returns_its_unit`].
+#[test]
+fn a_named_standby_of_a_record_whose_other_binding_fails_returns_its_inflight_unit_at_the_stuck_bound()
+ {
+    unrequestable_standby_returns_its_unit(|cell, _| unbind_owner(cell), false);
+}
+
+/// A named standby whose own instance the listing shows, under an entry that binds another instance or none,
+/// returns its slot's in-flight unit at the stuck bound. The plan reads the shard attached and plans no step, so no
+/// request and no alarm comes. Under an entry bound to another instance the host's enrollment is refused
+/// (`StandbyRefusal::Binding`), and under an entry that binds none the host has not enrolled yet: either way the
+/// aged sighting is read, as for any attached host that has not enrolled. See
+/// [`unrequestable_standby_returns_its_unit`].
+#[test]
+fn a_named_standby_attached_under_an_entry_bound_to_another_instance_or_none_returns_its_inflight_unit()
+ {
+    for to in [Some(instance(99)), None] {
+        unrequestable_standby_returns_its_unit(|cell, standby| rebind(cell, standby, to), true);
+    }
 }
 
 /// A named standby whose last attach request ages past `attach_stuck_us` under the operator hold takes its census

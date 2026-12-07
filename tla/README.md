@@ -48,7 +48,44 @@ an action that reaches its mutated definition; the runner refuses before TLC
 starts a kill case the definition reader cannot read or that no action
 reaches (see [the kill rules](#registry-counts-and-kill-rules)). A violation
 case that names the actions of its counterexample's last step (`ends`) needs
-the trace to end with a step of one of them. Re-run the
+the trace's last header candidate, the last line of the counterexample's
+block that holds the word `state` in any case of letters, inside a quoted
+string or outside one, to be one
+well-formed step of one of them; the runner and the judge refuse a trace whose
+last candidate is another action's step, a lasso's back edge, a header they
+cannot read, a line with an open string, a line that holds a header inside a
+string, or a line that holds two headers. The check that a kill takes a step
+of its mutated action reads no step from such a line either.
+A carriage return before a line's end comes off the line, so a trace with
+CR LF line ends reads as its LF form.
+The reader takes the last candidate of the counterexample's block, the lines
+behind the log's one trace heading up to the coverage report or the
+state-count summary, whichever comes first, refuses a
+log with a candidate behind that block, and cuts lines at LF alone, so a
+header behind another line break stays on the line before it; the check that
+a kill takes a step of its mutated action reads the same block. The checker
+prints a trace ahead of its final summary, and a log with a second trace
+heading has no block, so both checks refuse it. Behind the block a candidate
+is a line that holds `State` in either case before a number, a colon, a
+spaced mark other than a field's, a word and a colon, a glued mark other than
+an opening parenthesis, or the line's end, or TLC's `Back to state` marker;
+the coverage report's own header and span lines are no candidates. Inside the
+block every line that holds the word `state` is a candidate, so a step whose
+action, field or value names the word reads as no step; in the traces of the
+registered cases the word stands in state headers alone, and the self-test
+pins that no registered case names it in an identifier or a string. The
+checker numbers a
+trace's states from 1 with no gap: a block whose first header is another
+line than `State 1: <Initial predicate>`, whose steps do not carry 2, 3
+and so on in order, or that holds a header candidate that is no step, gives
+no step, and both checks refuse it. So does a block with a line that
+holds a double quote and is longer than 65,536 characters of the decoded
+log. A
+trace whose last header TLC never printed reads as the header before it; the
+rule establishes the action of the last header in the log, not that the
+trace is complete. A liveness case or a case whose
+outcome is a temporal-property violation declares no `ends`: its
+counterexample is a lasso, and the runner refuses such a declaration. Re-run the
 entire suite when the checker changes.
 
 TLC prints each coverage line of an action as `distinct:generated`: the
@@ -178,8 +215,10 @@ schedule and on manual dispatch, so only a lane run of a profile that holds a
 case compares that case's count, and a changed count surfaces after merge
 unless the author runs the lane. A lane that is skipped or does not complete
 earns no TLC credit. No time bound applies to a case beyond the lane's
-deadline on the whole profile run, which ends 105 minutes after the lane
-starts.
+deadline on the whole profile run, which ends when the lane's allowance has
+passed since the lane started: twice the seconds of the `scheduled`
+profile's longest run on the runner class the schedule uses, which
+`scripts/rust-lane.sh` declares as `TLC_MEASURED_SECONDS`.
 
 ### Unreached spans
 
@@ -602,7 +641,15 @@ configurations; `recovery-replacement`, `recovery-fence`, `NoVisibleSuccessor`,
 `successor-before-exclusion`, `ack-before-exclusion`, `NoReleasedProtection`
 and `reuse-protected-extent` run as checked cases
 without catalog credit, since they rest on the replacement and
-exclusion decisions and the qualified persistence profile. Exhausting the
+exclusion decisions and the qualified persistence profile. `XBeforeV` has
+an instance under the replacement configuration alone; the default, the
+two-invalidation and the fence configurations check it vacuously (no bound
+label with a different published root is reachable there, as a probe
+showed); the positive run `recovery-replacement` reaches the conjunct and
+passes `Safety`; the witness `NoVisibleSuccessor` fails its own witness
+property while `Safety` is checked; of the mutations, `successor-before-exclusion`
+alone is checked against `XBeforeV`. These three cases run without catalog credit until
+the replacement decision is accepted. Exhausting the
 generations halts the owner with its queued writes still queued.
 
 Three abstractions bound what the freshness, issue and reuse checks claim.
@@ -668,6 +715,13 @@ there (`crash-clears-exclusions` also breaks `AckAfterX`). `ServeFresh` has a
 second mutation, `feed-trims-acknowledged`, in which `FreshAck` drops the
 acknowledged entries from the feed: recovery then binds the invalidated
 record, and the ghost cursor catches it where the feed cannot.
+`ExcludedStayOut` has a second mutation, `exclude-keeps-binding`, in which
+`Exclude` keeps the excluded root's binding: it breaks the first part, that
+a bound root is not excluded, while `crash-clears-exclusions` breaks the
+second, that a bound root's exclusion was not acknowledged. The case
+declares `Exclude` as its counterexample's last step and fails before any
+crash, though `exclusions-survive-the-crash`, the record that cites it,
+speaks of a crash.
 
 Each action has one row in
 [the model links registry](../verification/models/links.json). A site row
@@ -693,7 +747,7 @@ mutation of the invariant it serves:
 | `PersistFence` | `recovery-fence` | none: at these bounds it reaches no state `Land` does not | none |
 | `Publish` | `recovery`, `recovery-replacement` | `NoLiveBinding`, `NoVisibleSuccessor` | `publish-without-evidence`, `successor-before-exclusion` |
 | `RequestExclude` | `recovery` | `NoObservedExclusion` | `live-invalidation-excludes` |
-| `Exclude` | `recovery` | `NoExclusionAcrossCrash` | `crash-clears-exclusions` |
+| `Exclude` | `recovery` | `NoExclusionAcrossCrash` | `crash-clears-exclusions`, `exclude-keeps-binding` |
 | `Ack` | `recovery` | `NoObservedExclusion` | `ack-before-exclusion` |
 | `Observe` | `recovery` | `NoObservedExclusion` | `ack-before-exclusion` |
 | `Lose` | `recovery` | `NoLostAcknowledgment` | `ack-before-exclusion` |
@@ -708,9 +762,9 @@ mutation of the invariant it serves:
 | `Reuse` | `recovery` | `NoReuse` | `reuse-beside-old-work` |
 | `Finished` | `recovery` | `NoWithheld`, `NoExhausted` | none |
 
-Every case runs in the `pr` tier: the 42 cases take about a minute together
+Every case runs in the `pr` tier: the 43 cases take about a minute together
 with eight workers, the positive cases about 6 to 10 seconds each, far inside
-the lane's 105 minutes.
+the lane's allowance.
 
 ## Device identity and generations
 
@@ -843,8 +897,9 @@ mutation removes one rule from its action and must violate its invariant or
 action property; a mutation case checks `TypeOK` and its named property
 alone. Each violation case, witness or mutation, declares in the `ends`
 field of its case in [check.py](check.py) the action that takes its
-counterexample's last step, and the runner refuses a counterexample that
-ends with another action. The parentheses above give each witness's action,
+counterexample's last step, and the runner and the judge refuse a
+counterexample that ends with another action or with a header they cannot
+read, as the suite's rule above states. The parentheses above give each witness's action,
 and the table's last column gives each mutation's:
 
 | Case | Rule removed | Violates | Last step |

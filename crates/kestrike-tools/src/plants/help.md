@@ -14,7 +14,10 @@ the patch restores no fixed defect),
 the head and fails on the plant), `expected` (the profiles the run sweeps for
 the plant, which the guide's rule selects) and `miss_cause` (null, or `cause`,
 one of `environment`, `workload`, `ordering` and `property`, with `evidence`,
-one sentence). `docs/agents/simulation.md` ("Score the planted defects") gives the
+one sentence). A record whose proof builds in a test target of `kestrike`
+other than the library's, as the unit tests of `failover` do in
+`failover_unit`, also holds `target`, that target's name; a record without
+it names a test of the library's target. `docs/agents/simulation.md` ("Score the planted defects") gives the
 rule for `expected` and the meaning of each cause. Plants stay patch files:
 the runner applies them only in its scratch worktrees.
 
@@ -44,7 +47,8 @@ head under `<work>/plants/<id>/` with Git hooks disabled, it:
    Git refuses (exit 1) is `does not apply` and no miss, and a check that
    fails otherwise leaves no verdict;
 2. reruns the plant's `proof` with `scripts/reproduce-test.py --package
-   kestrike --target lib --test PROOF --attempts 1` of the head, once on
+   kestrike --target lib --test PROOF --attempts 1` of the head, with the
+   record's `target` in the place of `lib` where it holds one, once on
    the head and once on the plant, in one more worktree of the head under
    `<work>/proof/` with the run's `Cargo.lock`, which Cargo resolves from
    (`CARGO_RESOLVER_LOCKFILE_PATH`) and which the run writes there or, where
@@ -79,7 +83,7 @@ head under `<work>/plants/<id>/` with Git hooks disabled, it:
    starts. A plant whose patch is then applied to a tree that such a rerun
    left without the run's `Cargo.lock` gets the no verdict of a patch that
    changes it, and its own rerun is skipped. A build failure on the head
-   gives every proof not yet rerun there that reason. A setup of the proof's
+   gives every proof of the same target not yet rerun there that reason. A setup of the proof's
    worktree or of the helper's check that fails, an apply or a reset there
    that fails, or a rerun whose check finds the `Cargo.lock` changed, leaves that plant
    and every later one with no verdict; a `Cargo.lock` that already stands in
@@ -187,7 +191,7 @@ sweep, the base archive's build digest, the SHA-256 of the `campaign` binary
 that judged the run, and the plants `--plant` selected (null for the whole
 store). A run with `--plant` writes a score over the selected plants alone.
 For each plant it holds `id`, `row`, `fix`, `files` and `proof` from its
-record, the result and its reason, the proof's exits on the head and on the
+record, and `target` where the record holds one, the result and its reason, the proof's exits on the head and on the
 plant, the planted commit and tree, the archive's
 build digest, the campaign, the profiles, the counts, each profile's runs,
 `next`, run range, passes and suspects, the root's control and history
@@ -213,7 +217,9 @@ which stays, or the help, with no score written. Exit 2:
 rejected input, found before any worktree: a plant whose record or patch is
 missing, no regular file or malformed, whose record or patch passes 1 MiB or
 differs from the regular file `HEAD` holds, whose id passes 245 bytes or is one `campaign` cannot take
-in `plant-<id>`, whose `proof` holds a NUL or is no UTF-8 text, that names a
+in `plant-<id>`, whose `proof` holds a NUL or is no UTF-8 text, whose `target`
+is `lib` or no name of letters, digits, `_` and `-` behind a first letter or
+digit, that names a
 profile `campaign` cannot take, or whose
 patch changes other paths than its `files` or renames, copies, deletes or changes a mode; a plant store that is
 a link, differs from `HEAD` (ignored files included) or cannot be read;

@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 use std::io::Write;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -12,7 +12,10 @@ use super::super::{CONFIG, PATIENCE, TICK, Unreachable, address};
 use super::binding::{Host, OwnerLock, Recorded, admitted_volume, attach, private_state_dir};
 use super::cap::Capped;
 use super::measure::{Untenured, marked};
-use super::owner::{CellRig, Cpus, Cut, ENGINE_BUDGET, Refused, Shape, drawn_behind_zero, variant};
+use super::owner::{
+    CellRig, Cpus, Cut, ENGINE_BUDGET, Refused, Shape, condemned, drawn_behind_zero,
+    state_admitted, variant,
+};
 use super::phases::{Bench, Runner, Stretch};
 use super::shape::Planner;
 use crate::native::{ArenaRegistration, DmaPolicy, EnvConfig, Environment, Watchdog};
@@ -155,17 +158,18 @@ pub(crate) fn io_shape(
     storage: &Storage<TestPlatform>,
     arena: &BufferArena<TestPlatform>,
     depth: u16,
-) -> Result<serde_json::Value, Refused> {
-    Ok(serde_json::json!({
+    reservation_commands: u32,
+) -> serde_json::Value {
+    serde_json::json!({
         "table_depth": depth,
         "queue_depth_requested": requested(depth).queue_depth,
         "read_ops": storage.read_ops,
         "read_commands": storage.read_commands,
         "read_ahead": storage.read_ahead,
         "metadata_commands": storage.metadata_commands,
-        "reservation_commands": limits()?.commands(),
+        "reservation_commands": reservation_commands,
         "buffer_bytes": arena.config().pool(PoolKind::ReadResponse).buffer_len,
-    }))
+    })
 }
 
 fn noted(step: &str, detail: &dyn std::fmt::Debug) {
@@ -185,8 +189,46 @@ pub(crate) fn no_iommu_allowed() -> bool {
 
 pub(crate) fn drawn(lock: &mut OwnerLock) -> Result<u64, Refused> {
     let drawn = authorities(lock, 1).pop_front();
-    let drawn = drawn.unwrap_or_else(|| Err(Refused::new("store")))?;
-    Ok(drawn.session().get())
+    let drawn = drawn.unwrap_or_else(|| Err(Refused::new("store")));
+    Ok(taken(lock, drawn)?.session().get())
+}
+
+/// A `store` refusal covers both a retirement marker naming the soak store and an error checking the marker.
+fn drawable(lock: &OwnerLock) -> Result<(), Refused> {
+    match condemned(lock.0.state_dir()) {
+        Ok(false) => Ok(()),
+        Ok(true) => {
+            noted("store", &"the retirement marker names the soak store");
+            Err(Refused::new("store"))
+        }
+        Err(cut) => {
+            noted("store", &cut.what);
+            Err(Refused::new("store"))
+        }
+    }
+}
+
+/// The authority of `drawn`, taken under `lock`. A refused draw, and a take that refuses, read `store`.
+fn taken(
+    lock: &OwnerLock,
+    drawn: Result<super::binding::Draw, Refused>,
+) -> Result<ServingAuthority, Refused> {
+    let drawn = drawn?;
+    drawable(lock)?;
+    let drawn = drawn.take(&lock.0).map_err(|error| {
+        noted("store", &error);
+        Refused::new("store")
+    })?;
+    Ok(drawn.authority)
+}
+
+/// The authorities of `count` sessions drawn under `lock`, each taken as it is drawn: the queue a simulated rig takes its opens' authorities from.
+pub(crate) fn taken_authorities(
+    lock: &mut OwnerLock,
+    count: usize,
+) -> VecDeque<Result<ServingAuthority, Refused>> {
+    let drawn = authorities(lock, count);
+    drawn.into_iter().map(|drawn| taken(lock, drawn)).collect()
 }
 
 pub(crate) fn bound(
@@ -213,7 +255,7 @@ pub(crate) fn unmarked<E>(
 ) -> Result<(OwnerLock, E), Untenured> {
     let refused = |refused: Refused| Untenured::refused(refused.code);
     let (lock, nvme) = attachable(host, state, binding).map_err(refused)?;
-    read(state, boot).map_err(Untenured::marked)?;
+    read(lock.0.state_dir(), boot).map_err(Untenured::marked)?;
     let env = start(&nvme).map_err(refused)?;
     Ok((lock, env))
 }
@@ -274,44 +316,78 @@ pub(crate) fn unbound(env: Environment) -> Result<(), String> {
         .map_err(|_| "the environment stayed unfinished".to_owned())
 }
 
-/// Draws `count` fixture authorities in session order; a draw the store refuses unwinds inside `tenure_authority` and reads `Refused` with the code `store`.
 pub(crate) fn authorities(
     lock: &mut OwnerLock,
     count: usize,
-) -> VecDeque<Result<ServingAuthority, Refused>> {
+) -> VecDeque<Result<super::binding::Draw, Refused>> {
+    let admitted = drawable(lock);
     (0..count)
         .map(|_| {
-            catch_unwind(AssertUnwindSafe(|| {
-                crate::soak::tenure_authority(&mut lock.0)
-            }))
-            .map_err(|_| Refused::new("store"))
+            admitted.clone()?;
+            let pair = crate::storage::gate_fixture::own();
+            catch_unwind(AssertUnwindSafe(|| super::binding::draw(&mut lock.0, pair)))
+                .map_err(|_| Refused::new("store"))
         })
         .collect()
 }
 
-/// The sessions of a run's opens, drawn from the soak store of `state` under the owner lock. A draw borrows the lock exclusively, so no driver holds a borrow of the lock while the draw runs.
+pub(crate) fn held_dir(lock: &OwnerLock, dir: &Path) -> Result<PathBuf, Cut> {
+    held_dir_with(lock, dir, || ())
+}
+
+/// `held_dir_with` returns `lock`'s state directory once `dir` resolves to it and [`state_admitted`] passes for `dir` and that directory. `resolved` runs between the resolution and `state_admitted`. Callers that use the returned path stay in the locked directory when an ancestor symlink in `dir` changes target.
+pub(crate) fn held_dir_with(
+    lock: &OwnerLock,
+    dir: &Path,
+    resolved: impl FnOnce(),
+) -> Result<PathBuf, Cut> {
+    let held = lock.0.state_dir();
+    match std::fs::canonicalize(dir) {
+        Ok(real) if real == held => {}
+        Ok(_) => return Err(Cut::new("state-directory: the owner lock holds another")),
+        Err(error) => return Err(Cut::new(format!("state-directory {:?}", error.kind()))),
+    }
+    resolved();
+    state_admitted(dir, held)?;
+    Ok(held.to_owned())
+}
+
+/// `Sessions` draws sessions for a run's opens from the soak store in the owner lock's state directory. Each draw requires exclusive access to the lock.
 pub(crate) struct Sessions<'b> {
     lock: &'b mut OwnerLock,
-    state: &'b Path,
-    pub(crate) drawn: VecDeque<Result<ServingAuthority, Refused>>,
+    pub(crate) drawn: VecDeque<Result<super::binding::Draw, Refused>>,
 }
 
 impl<'b> Sessions<'b> {
-    pub(crate) fn new(lock: &'b mut OwnerLock, state: &'b Path) -> Self {
+    pub(crate) fn new(lock: &'b mut OwnerLock) -> Self {
         Self {
             lock,
-            state,
             drawn: VecDeque::new(),
         }
     }
 
-    /// Drops every session of an earlier draw, then draws two for each of `opens` opens: the one an open attaches under and the one its cold fallback takes behind a refused warm load. The caller draws directly behind a zeroing that ran to its end; a refused draw is recovered as [`drawn_behind_zero`] states.
+    /// The returned directory contains the soak store that supplies sessions for the run's opens.
+    pub(crate) fn admits(&self, dir: &Path) -> Result<PathBuf, Cut> {
+        held_dir(self.lock, dir)
+    }
+
+    /// Each draw replaces the previous sessions and reserves two per open: one for attach and one for cold fallback if the warm load is refused. Call `draw` immediately after zeroing completes so [`drawn_behind_zero`] can remove the store in the lock's state directory and retry once if a session is refused.
     pub(crate) fn draw(&mut self, opens: usize) -> Result<(), Cut> {
         self.drawn.clear();
         let count = opens.checked_mul(2).ok_or_else(|| Cut::new("sessions"))?;
         let lock = &mut *self.lock;
-        self.drawn = drawn_behind_zero(self.state, || authorities(lock, count))?;
+        let dir = lock.0.state_dir().to_owned();
+        self.drawn = drawn_behind_zero(&dir, || authorities(lock, count))?;
         Ok(())
+    }
+
+    /// Takes every session of the last draw under the lock, in draw order, and returns their authorities.
+    pub(crate) fn take(&mut self) -> VecDeque<Result<ServingAuthority, Refused>> {
+        let drawn = std::mem::take(&mut self.drawn);
+        drawn
+            .into_iter()
+            .map(|drawn| taken(self.lock, drawn))
+            .collect()
     }
 }
 
@@ -353,6 +429,8 @@ impl<'a> Bench<'a> for Bound<'a, '_> {
             arena: self.arena,
             registration: None,
             authorities: std::mem::take(&mut self.sessions.drawn),
+            records: None,
+            failed: None,
             serial: self.serial.clone(),
             run: self.run.clone(),
             cycle: self.cycle,
@@ -375,6 +453,10 @@ impl<'a> Bench<'a> for Bound<'a, '_> {
         self.io = io.or(self.io.take());
         (self.sessions.drawn, self.started) = (authorities, started);
         ended
+    }
+
+    fn admits(&self, dir: &Path) -> Result<PathBuf, Cut> {
+        self.sessions.admits(dir)
     }
 
     fn draw(&mut self, opens: usize) -> Result<(), Cut> {
@@ -406,7 +488,9 @@ pub(crate) struct Spdk<'a, 'l> {
     pub(crate) env: &'a Environment,
     pub(crate) arena: &'a BufferArena<TestPlatform>,
     pub(crate) registration: Option<ArenaRegistration<'a>>,
-    pub(crate) authorities: VecDeque<Result<ServingAuthority, Refused>>,
+    pub(crate) authorities: VecDeque<Result<super::binding::Draw, Refused>>,
+    pub(crate) records: Option<super::binding::Records>,
+    pub(crate) failed: Option<String>,
     pub(crate) serial: String,
     pub(crate) run: String,
     pub(crate) cycle: u64,
@@ -444,7 +528,7 @@ impl<'a, 'l> Spdk<'a, 'l> {
             .unregister(&watchdog)
             .inspect_err(|retained| noted("unregister", &retained.error))
             .map_err(|_| Cut::new("unregister"))?;
-        disk.detach(&undone)
+        super::binding::detached(disk, &undone)
             .then_some(())
             .ok_or_else(|| Cut::new("detach"))
     }
@@ -454,12 +538,7 @@ impl<'a, 'l> Spdk<'a, 'l> {
             allow_no_iommu: no_iommu_allowed(),
         };
         let limits = limits()?;
-        let pair = crate::failover::evidence::Pair {
-            exhid: crate::failover::identity::Exhid::new([1; 16])
-                .map_err(|_| Refused::new("pair"))?,
-            key: crate::failover::identity::Key::decode((1 << 32) | 1)
-                .map_err(|_| Refused::new("pair"))?,
-        };
+        let pair = crate::storage::gate_fixture::own();
         let mut registration = ArenaRegistration::register(self.env, self.arena, policy)
             .inspect_err(|error| noted("register", error))
             .map_err(|_| Refused::new("registration"))?;
@@ -535,7 +614,19 @@ impl<'a, 'l> Rig<'a> for Spdk<'a, 'l> {
     }
 
     fn step(&mut self, volume: &mut RigVolume<'_, 'a, Self::Disk>, out: &mut Vec<ReadEvent<'a>>) {
+        if self.failed.is_none()
+            && let Some(records) = &mut self.records
+            && let Err(failure) = super::binding::read_step(volume, records)
+        {
+            noted("read-step", &failure);
+            self.failed = Some(format!("{failure:?}"));
+            let _ = volume.close();
+        }
         let _ = volume.poll_storage(0, out);
+    }
+
+    fn read_failure(&self) -> Option<String> {
+        self.failed.clone()
     }
 
     fn fault(&mut self, volume: RigVolume<'_, 'a, Self::Disk>, _: Captured) {
@@ -573,7 +664,19 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
     }
 
     fn authority(&mut self) -> Result<ServingAuthority, Refused> {
-        (self.authorities.pop_front()).unwrap_or_else(|| Err(Refused::new("store")))
+        let drawn = (self.authorities.pop_front()).unwrap_or_else(|| Err(Refused::new("store")))?;
+        let drawn = catch_unwind(AssertUnwindSafe(|| drawn.take(&self.lock.0)))
+            .map_err(|_| Refused::new("store"))?
+            .map_err(|error| {
+                noted("store", &error);
+                Refused::new("store")
+            })?;
+        self.records = drawn.records;
+        Ok(drawn.authority)
+    }
+
+    fn records(&mut self) -> Option<&mut super::binding::Records> {
+        self.records.as_mut()
     }
 
     fn try_attach<'s>(
@@ -582,7 +685,10 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
         authority: ServingAuthority,
     ) -> Result<RigVolume<'s, 'a, Self::Disk>, Refused> {
         let disk = self.start()?;
-        self.io = io_shape(storage, self.arena, self.depth).ok();
+        let reserved = disk
+            .reservation_limits()
+            .map_or(0, |limits| limits.commands());
+        self.io = Some(io_shape(storage, self.arena, self.depth, reserved));
         let clock = crate::storage::portable::scripted::ScriptedClock::trusted();
         let mut budget = EngineBudget::new(ENGINE_BUDGET);
         match Volume::attach(

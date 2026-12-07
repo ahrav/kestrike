@@ -188,7 +188,10 @@ pub(super) enum Ended {
 }
 
 /// `run_checks` adds a detached worktree of `tip`, runs each of `checks` in it in order, and returns the
-/// failed checks' commands. Each check starts in `environ` with the worktree as its working directory and
+/// failed checks' entries. A check whose command ended other than with status 0 gives its command,
+/// followed by `: ` and the sentence of [`advice`] where the check has one; a row refused before its
+/// `cargo` starts gives its command, `: ` and the refusal's reason.
+/// Each check starts in `environ` with the worktree as its working directory and
 /// the tool's three streams, leading a process group of its own, and fails on any status but 0.
 /// Where `base` is `Some`, `--base` and that commit follow the words of `Check::Admit`.
 ///
@@ -574,31 +577,27 @@ fn checks_in(
         } else {
             None
         };
-        // A check that holds the lock starts behind a hook, which searches the child's `PATH` itself.
-        let mut started = if unit.is_some() {
-            let mut locked = Command::new(program);
-            locked.env_clear();
-            crate::environ::give(&mut locked, environ);
-            locked
-        } else {
-            git::command(environ, program)
+        let set = |started: &mut Command| {
+            if row.image {
+                started.arg(tree);
+            }
+            started
+                .args(args)
+                .args(&based)
+                .current_dir(tree)
+                .process_group(0);
         };
-        if row.image {
-            started.arg(tree);
-        }
-        started
-            .args(args)
-            .args(&based)
-            .current_dir(tree)
-            .process_group(0);
         let passed = match unit {
             None if row.tools_target => {
                 unreachable!("run_checks takes the lock for each tip whose row placed holds for")
             }
             None => {
-                let mut child = git::ready(&mut started)
-                    .and_then(|check| check.spawn())
-                    .map_err(|error| Ended::Fault(format!("{program}: {error}")))?;
+                let started = git::spawned(environ, program, |check| {
+                    set(check);
+                    Ok(())
+                });
+                let mut child =
+                    started.map_err(|error| Ended::Fault(format!("{program}: {error}")))?;
                 cancel::wait(&mut child, || true).map(|status| status.success())
             }
             Some(unit) => {
@@ -626,6 +625,12 @@ fn checks_in(
                 }
                 copy_lock(top, tree)?;
                 configured(&place, tree, tip)?;
+                // A check that holds the lock starts behind a hook, which searches the child's
+                // `PATH` itself.
+                let mut started = Command::new(program);
+                started.env_clear();
+                crate::environ::give(&mut started, environ);
+                set(&mut started);
                 started
                     .env("CARGO_TARGET_DIR", place.build())
                     .env("CARGO_BUILD_BUILD_DIR", place.build())
@@ -639,7 +644,10 @@ fn checks_in(
             }
         };
         if !passed.map_err(|unwaited| ended(program, unwaited))? {
-            failures.push(command);
+            failures.push(match advice(*check) {
+                Some(advice) => format!("{command}: {advice}"),
+                None => command,
+            });
         }
     }
     Ok(failures)
@@ -691,12 +699,26 @@ fn unrunnable(check: Check, linux: bool) -> Option<&'static str> {
         Check::Suite => {
             Some("the suite tool's cases run on Linux alone, so this host runs none of them")
         }
+        Check::TlaCheck => Some(
+            "the hook runs the TLC runner library's cases on Linux alone, so this host runs none of them",
+        ),
         Check::Replay => {
             Some("the chaos receipt replay runs on Linux alone, so this host does not run it")
         }
         Check::Links => Some("the links check runs on Linux alone, so this host does not run it"),
         Check::LinksSelfTest => Some(
             "the links check's cases run on Linux alone, so this host runs none of them; the workspace job runs them with every case of the crate once its workflow is enabled, and no CI job runs them until then",
+        ),
+        _ => None,
+    }
+}
+
+/// `advice` is what a failed run of `check` asks of the writer. Where the check's command exits other
+/// than 0, the sentence follows the command in the push's list of failures.
+fn advice(check: Check) -> Option<&'static str> {
+    match check {
+        Check::TlaCheck => Some(
+            "a change of tla/check.py records each *_recorded.json under crates/kestrike-tools/src/tla_check/ again, with the recorder that document's head holds under command (python3 -I -B, from the top of a clean checkout); where a row's answer changes, the Rust module owes the same change in this pull request",
         ),
         _ => None,
     }
@@ -903,15 +925,15 @@ fn add(environ: &Environ, tree: &Path, tip: &Text) -> Result<(), Ended> {
         tree.as_os_str(),
         &tip,
     ];
-    let mut git = git::git_command(environ);
-    git.args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0);
-    let mut child = git::ready(&mut git)
-        .and_then(|git| git.spawn())
-        .map_err(|error| Ended::Fault(format!("git: {error}")))?;
+    let started = git::git_spawned(environ, |git| {
+        git.args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0);
+        Ok(())
+    });
+    let mut child = started.map_err(|error| Ended::Fault(format!("git: {error}")))?;
     let readers = drain(child.stdout.take())
         .and_then(|stdout| drain(child.stderr.take()).map(|stderr| (stdout, stderr)));
     let (stdout, stderr) = match readers {
@@ -979,7 +1001,7 @@ fn drained(reader: Reader) -> Result<Vec<u8>, Ended> {
 }
 
 /// `remove` runs `git worktree remove --force --force` on `tree` in its own process group. It returns
-/// whether `output()` returned `Ok` and, when the removal fails, the line
+/// whether Git started and the wait for its output returned and, when the removal fails, the line
 /// `pre-push: could not remove worktree <tree>: <reason>`.
 /// `remove` converts CRLF and CR in Git's standard error to LF; for an error starting or waiting for Git it
 /// formats `GitError::Start(error)`. It trims either reason.
@@ -991,8 +1013,15 @@ fn remove(environ: &Environ, tree: &Path) -> (bool, Option<String>) {
         "--force".as_ref(),
         tree.as_os_str(),
     ];
-    let ran = git::ready(git::git_command(environ).args(args).process_group(0))
-        .and_then(|git| git.output());
+    let started = git::git_spawned(environ, |git| {
+        git.args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0);
+        Ok(())
+    });
+    let ran = started.and_then(Child::wait_with_output);
     let (reason, started) = match ran {
         Ok(output) if output.status.success() => return (true, None),
         Ok(output) => (

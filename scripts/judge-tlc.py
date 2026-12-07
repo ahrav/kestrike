@@ -535,7 +535,9 @@ def pins(evidence):
 def case_logs(evidence, name, result):
     """The SANY and TLC logs the runner left for case `name` under the evidence's `tlc` directory, each read once and
     matched to the digest `result` records for it; a result without both digests, a missing log or a log whose
-    bytes differ is refused by name."""
+    bytes differ is refused by name. `tlc.log` is decoded as strict UTF-8, the text the runner checked, and a log
+    of other bytes is refused by name; `sany.log` keeps its reads on both sides, the runner's text capture and
+    this replacing decode."""
     logs = result.get("logs")
     if not (isinstance(logs, dict) and set(logs) == {"sany.log", "tlc.log"}):
         raise Refusal(TOOL_FAILURE, f"{name} records no per-case sany.log and tlc.log digests")
@@ -548,7 +550,13 @@ def case_logs(evidence, name, result):
             raise Refusal(TOOL_FAILURE, f"{name} has no {log}: {error}") from error
         if hashlib.sha256(data).hexdigest() != logs[log]:
             raise Refusal(TOOL_FAILURE, f"{name}'s {log} differs from the digest results.json records")
-        texts.append(data.decode(errors="replace"))
+        if log == "sany.log":
+            texts.append(data.decode(errors="replace"))
+            continue
+        try:
+            texts.append(data.decode("utf-8"))
+        except UnicodeDecodeError as error:
+            raise Refusal(TOOL_FAILURE, f"{name}'s tlc.log is not UTF-8: {error}") from error
     return texts
 
 

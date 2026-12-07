@@ -4,6 +4,7 @@
 //! `/bin/sh` stand-ins first on the child's `PATH`, and each such run sets the environment and scratch
 //! working directory on its own `Command`.
 
+mod controls;
 mod references;
 mod workflow;
 
@@ -24,8 +25,8 @@ use references::{
     LOCAL_ONLY_MARK, OUTSIDE_MARK, WORD, guidance_length, heading_anchors, unresolved,
 };
 use workflow::{
-    ACTION, BASE_SHA_EXPR, HEAD_SHA, HEAD_SHA_EXPR, NUMBER, REPO, RUNNER_TEMP, Workflow, read,
-    root, spaced,
+    ACTION, BASE_SHA_EXPR, HEAD_SHA, HEAD_SHA_EXPR, NUMBER, Quote, REPO, RUNNER_TEMP, Workflow,
+    read, root, spaced,
 };
 
 /// Kilo's review service loads at most this many characters of `REVIEW.md`.
@@ -234,11 +235,28 @@ fn linked_dir(path: &Path) -> Option<bool> {
 
 #[test]
 fn review_uses_the_isolated_runner_for_same_repository_prs() {
-    let workflow = Workflow::read();
+    isolated_runner(&Workflow::read());
+}
+
+fn isolated_runner(workflow: &Workflow) {
     assert!(workflow.text.contains("    runs-on: ubuntu-24.04\n"));
-    assert!(workflow.text.contains("    timeout-minutes: 30"));
-    assert_eq!(spaced(&workflow.block_after("if: >-")), CONDITION);
+    let limits = workflow.job().iter();
+    let limits = limits.filter(|line| workflow::rstrip(line) == "    timeout-minutes: 30");
+    assert_eq!(
+        (
+            limits.count(),
+            workflow.text.matches("timeout-minutes").count()
+        ),
+        (1, 1),
+        "one line of the job is `    timeout-minutes: 30`, and the workflow names no other timeout"
+    );
+    assert_eq!(workflow.condition(), CONDITION, "the job's condition");
     assert!(!workflow.text.contains("allowed_non_write_users:"));
+    let keys = workflow.input_keys();
+    assert!(
+        !keys.iter().any(|key| key == "allowed_non_write_users"),
+        "the action's inputs hold the key `allowed_non_write_users`: {keys:?}"
+    );
     let admitted = "          allowed_bots: kestrike-swarm";
     let named: Vec<&str> = workflow
         .lines
@@ -257,7 +275,13 @@ fn review_uses_the_isolated_runner_for_same_repository_prs() {
 
 #[test]
 fn review_runs_on_a_hosted_runner_without_a_shared_job_lock() {
-    let workflow = Workflow::read();
+    unlocked(&Workflow::read());
+}
+
+/// GitHub reads a quoted key as the name it spells, and the search below matches the bare spelling
+/// of `concurrency:` alone. [`Workflow::job`] compares the frame, which holds each key line of the job.
+fn unlocked(workflow: &Workflow) {
+    workflow.job();
     let (_, job) = workflow
         .text
         .split_once("\njobs:\n")
@@ -271,7 +295,10 @@ fn review_runs_on_a_hosted_runner_without_a_shared_job_lock() {
 /// default branch, and the token is a secret of an environment that admits the default branch.
 #[test]
 fn the_model_token_is_reachable_only_from_the_default_branchs_copy_of_the_workflow() {
-    let workflow = Workflow::read();
+    token_reach(&Workflow::read());
+}
+
+fn token_reach(workflow: &Workflow) {
     let text = &workflow.text;
     let header = text
         .split_once("\njobs:\n")
@@ -283,55 +310,167 @@ fn the_model_token_is_reachable_only_from_the_default_branchs_copy_of_the_workfl
     );
     assert!(text.contains("    environment: claude-review\n"));
     assert!(
-        text.contains(
+        workflow.condition().contains(
             "github.event.pull_request.base.ref == github.event.repository.default_branch"
-        )
+        ),
+        "the job's condition admits pull requests into the default branch alone"
     );
-    let action = workflow.step(ACTION);
-    assert!(
-        action.contains("claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}"),
-        "{action}"
+    let inputs = workflow.action_inputs();
+    let token = "          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}";
+    assert!(inputs.iter().any(|line| line == token), "{inputs:?}");
+    // The prompt is the block under the one line `prompt: |`, which the frame holds among the
+    // action's inputs.
+    assert_eq!(
+        text.matches("prompt: |").count(),
+        1,
+        "the text `prompt: |` stands once in the workflow"
     );
-    assert_eq!(text.matches("secrets.CLAUDE_CODE_OAUTH_TOKEN").count(), 1);
+    // GitHub evaluates an expression of the prompt and reads its other words as text, so a word
+    // `secrets` outside an expression is literal text.
+    let prompt = workflow.prompt_block();
+    let outside: Vec<&str> = (0..workflow.lines.len())
+        .filter(|at| !prompt.contains(at))
+        .map(|at| workflow.lines[at].as_str())
+        .collect();
+    let model_token = outside
+        .iter()
+        .map(|line| line.matches("secrets.CLAUDE_CODE_OAUTH_TOKEN").count());
+    assert_eq!(
+        model_token.sum::<usize>(),
+        1,
+        "the model token's name stands once outside the prompt"
+    );
     let named = compiled(&format!(r"secrets\.({WORD}+)"));
-    let secrets: HashSet<&str> = named
-        .captures_iter(text)
+    let secrets: HashSet<&str> = outside
+        .iter()
+        .flat_map(|line| named.captures_iter(line))
         .map(|found| found.get(1).expect("the group matched").as_str())
         .collect();
     assert_eq!(
         secrets,
-        HashSet::from(["GITHUB_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"])
+        HashSet::from(["GITHUB_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"]),
+        "the secrets that the lines outside the prompt name"
+    );
+    // `secrets['NAME']` and `toJSON(secrets)` reach a secret without the dotted form, and GitHub reads
+    // the context's name without regard to case.
+    let words = outside
+        .iter()
+        .map(|line| line.to_lowercase().matches("secrets").count());
+    let dotted = outside.iter().map(|line| named.find_iter(line).count());
+    assert_eq!(
+        words.sum::<usize>(),
+        dotted.sum::<usize>(),
+        "the workflow's lines outside the prompt name `secrets` in the form `secrets.<NAME>` alone"
+    );
+    // Each line outside the prompt that names a secret is an entry of a step's `env` or an input of
+    // the action.
+    let job_token = "          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}";
+    let naming: Vec<&str> = outside
+        .into_iter()
+        .filter(|line| line.to_lowercase().contains("secrets"))
+        .collect();
+    assert_eq!(
+        naming,
+        [
+            job_token,
+            job_token,
+            token,
+            "          github_token: ${{ secrets.GITHUB_TOKEN }}",
+            job_token
+        ],
+        "the lines outside the prompt that name a secret are the committed five, each whole"
+    );
+    // `github.token` and `toJSON(github)` both expose the job's token.
+    let rendered = workflow::render(&workflow.lines[prompt].join("\n"));
+    assert!(
+        !rendered.contains("${{"),
+        "the prompt holds an expression beside the ones the cases render: {rendered}"
     );
 }
 
 #[test]
 fn model_and_action_remain_pinned() {
-    let workflow = Workflow::read();
-    assert!(workflow.text.contains("--model claude-opus-5-5"));
-    assert!(workflow.text.contains("--effort xhigh"));
-    assert!(
-        workflow.text.contains(
-            "uses: anthropics/claude-code-action@2dca132ff0e0c4094ce6048b422c6915a071210b"
-        )
+    pinned(&Workflow::read());
+}
+
+fn pinned(workflow: &Workflow) {
+    let arguments = workflow.arguments();
+    assert_eq!(
+        arguments.value("--model"),
+        (Quote::Bare, "claude-opus-5-5"),
+        "the whole value of --model"
+    );
+    assert_eq!(
+        arguments.value("--effort"),
+        (Quote::Bare, "xhigh"),
+        "the whole value of --effort"
+    );
+    let action = workflow.step(ACTION);
+    assert_eq!(
+        action.split('\n').next(),
+        Some(
+            "      - uses: anthropics/claude-code-action@2dca132ff0e0c4094ce6048b422c6915a071210b"
+        ),
+        "the first line of the action's step, whole"
+    );
+    // Inputs such as `settings` or `additional_permissions` can expand the permissions set by
+    // `claude_args`. Changing `allowed_bots` can also grant access to additional bots.
+    assert_eq!(
+        workflow.action_inputs(),
+        [
+            "          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}",
+            "          github_token: ${{ secrets.GITHUB_TOKEN }}",
+            "          allowed_bots: kestrike-swarm",
+            "          classify_inline_comments: \"false\"",
+            "          prompt: |",
+            "          claude_args: |"
+        ],
+        "the key lines of the action's inputs, each whole"
     );
 }
+
+/// The action takes a list word that starts with `--` as a flag of its own and cuts a list at every
+/// comma, inside parentheses or outside, so the cases compare the list's whole text.
+const DENIED: (Quote, &str) = (Quote::Double, "Bash,Read(./.git/**),Read(//proc/**)");
 
 /// Claude Code permits its built-in read-only Bash commands by default, and the action leaves its token
 /// in `.git/config` and the job environment, so the workflow denies `Bash` to block shell access to the
 /// token.
 #[test]
 fn model_has_no_shell() {
-    let workflow = Workflow::read();
+    no_shell(&Workflow::read());
+}
+
+fn no_shell(workflow: &Workflow) {
+    let arguments = workflow.arguments();
     assert_eq!(
-        workflow.rules,
+        arguments.value("--allowedTools"),
+        (
+            Quote::Double,
+            "Read,Grep,Glob,mcp__github_inline_comment__create_inline_comment"
+        ),
+        "the whole value of --allowedTools"
+    );
+    assert_eq!(
+        workflow.rules(),
         [
             "Read",
             "Grep",
             "Glob",
             "mcp__github_inline_comment__create_inline_comment"
-        ]
+        ],
+        "the rules of --allowedTools"
     );
-    assert!(workflow.denied.iter().any(|rule| rule == "Bash"));
+    assert_eq!(
+        arguments.value("--disallowedTools"),
+        DENIED,
+        "the whole value of --disallowedTools"
+    );
+    let denied = workflow.denied();
+    assert!(
+        denied.iter().any(|rule| rule == "Bash"),
+        "--disallowedTools names `Bash`: {denied:?}"
+    );
     let shell = compiled(r"`(gh|git|cargo|rustup|rustfmt) ");
     // The workflow steps write the diff and comments to files for the model to read.
     assert!(!shell.is_match(&workflow.prompt), "{}", workflow.prompt);
@@ -341,48 +480,143 @@ fn model_has_no_shell() {
 /// so reads stop at the checkout plus the directory of inputs the workflow writes.
 #[test]
 fn file_reads_are_fenced_to_the_checkout_and_the_review_directory() {
-    let workflow = Workflow::read();
-    assert!(workflow.denied.iter().any(|rule| rule == "Read(./.git/**)"));
-    assert!(workflow.denied.iter().any(|rule| rule == "Read(//proc/**)"));
-    assert!(
-        workflow.text.contains(
-            r#"--settings '{"permissions":{"blockReadsOutsideWorkingDirectories":true}}'"#
-        )
+    fenced_reads(&Workflow::read());
+}
+
+fn fenced_reads(workflow: &Workflow) {
+    let arguments = workflow.arguments();
+    assert_eq!(
+        arguments.value("--disallowedTools"),
+        DENIED,
+        "the whole value of --disallowedTools"
     );
-    assert!(
-        workflow
-            .text
-            .contains("--add-dir ${{ runner.temp }}/review")
+    let denied = workflow.denied();
+    assert!(denied.iter().any(|rule| rule == "Read(./.git/**)"));
+    assert!(denied.iter().any(|rule| rule == "Read(//proc/**)"));
+    assert_eq!(
+        arguments.value("--settings"),
+        (
+            Quote::Single,
+            r#"{"permissions":{"blockReadsOutsideWorkingDirectories":true}}"#
+        ),
+        "the whole value of --settings"
+    );
+    assert_eq!(
+        arguments.value("--add-dir"),
+        (Quote::Bare, "${{ runner.temp }}/review"),
+        "the whole value of --add-dir"
     );
 }
 
-/// `after_run` returns the text between the first `run:` and the next `run:` or the end of `step`.
+/// `after_run` returns the body of `step`: the lines under the one line `run: |` among the step's keys,
+/// which stand two spaces deeper than the step's first line, up to the first nonblank line indented no
+/// deeper than the keys.
 ///
 /// # Panics
 ///
-/// `step` lacks `run:`.
-fn after_run(step: &str) -> &str {
-    step.split("run:").nth(1).expect("the step holds `run:`")
+/// The step's keys hold no line `run: |` or several.
+fn after_run(step: &str) -> String {
+    let lines = workflow::lines(step);
+    let keys = workflow::indent(&lines[0]) + 2;
+    let header = workflow::only(&lines, &format!("{}run: |", " ".repeat(keys)));
+    let body = lines[header + 1..]
+        .iter()
+        .take_while(|line| strip_str(line).is_empty() || workflow::indent(line) > keys);
+    body.cloned().collect::<Vec<String>>().join("\n")
+}
+
+/// The step's `env:` passes event values to the shell as data, keeping them separate from the shell
+/// text. `commands` panics if any `run: |` body line contains `${{`, even a comment line. `commands`
+/// keeps blank lines and every other body line except those it treats as shell comments. A body line
+/// whose first character after its indentation is `#` is a shell comment, and the full `step` can also
+/// match command text in a YAML comment among its keys.
+fn commands(step: &str) -> String {
+    let body = after_run(step);
+    assert!(
+        !body.contains("${{"),
+        "the body of the step holds an expression: {body}"
+    );
+    let run: Vec<&str> = body
+        .split('\n')
+        .filter(|line| !workflow::lstrip(line).starts_with('#'))
+        .collect();
+    run.join("\n")
+}
+
+const DIFF_BODY: &str = "9a88339ccbf8206ac11d2001702d94e94c86b5d0945a02783edacbf1bcee6ec5";
+const COMMENTS_BODY: &str = "00a5c8062076c2e242a448e72e1d7ab3a74ed9e994981d9d030b74b9ac6ba7bf";
+const FORMAT_BODY: &str = "b0f1801f1c207f8e62ae67a0c14059ead3bcc788b4f41435f1a8ff573faacd12";
+const SUMMARY_BODY: &str = "6d560c7e3926cc1ace138545a64f7d3857683e5290eaa18d9a35009011603df4";
+
+/// The command cases search a body for the texts they name, and a guard around a command or a further
+/// line keeps those texts. `held_bodies` compares the SHA-256 of each listed step's whole body, shell
+/// comments included, with the step's constant.
+#[test]
+fn each_run_body_has_the_digest_the_case_holds() {
+    held_bodies(&Workflow::read());
+}
+
+fn held_bodies(workflow: &Workflow) {
+    let steps = [
+        ("Diff of the reviewed commits", DIFF_BODY),
+        ("Existing review comments", COMMENTS_BODY),
+        ("Rust format check", FORMAT_BODY),
+        ("Post review summary", SUMMARY_BODY),
+    ];
+    for (name, digest) in steps {
+        let body = after_run(&workflow.step_named(name));
+        assert_eq!(
+            kestrike_tools::measure::sha256::hex(body.as_bytes()),
+            digest,
+            "the body of the step `{name}` changed; set its digest again in the same pull request as \
+             the workflow's edit"
+        );
+    }
+}
+
+const PROMPT: &str = "f040e78607038d219f1feb8911d63863761aa5cb7494e09da9f902198d3dc501";
+
+/// The prompt cases search the prompt for the texts they name, and a further sentence keeps those
+/// texts. `held_prompt` compares the SHA-256 of the lines under the action's `prompt: |`, as the
+/// workflow writes them, with its constant.
+#[test]
+fn the_prompt_has_the_digest_the_case_holds() {
+    held_prompt(&Workflow::read());
+}
+
+fn held_prompt(workflow: &Workflow) {
+    let written = &workflow.lines[workflow.prompt_block()];
+    assert_eq!(
+        kestrike_tools::measure::sha256::hex(written.join("\n").as_bytes()),
+        PROMPT,
+        "the prompt changed; set its digest again in the same pull request as the workflow's edit"
+    );
 }
 
 /// `gh pr diff` follows the live pull request and the API diff stops at 300 files, so a step of the
 /// workflow diffs the merge base against the event's head with git and fails on a failed command.
 #[test]
 fn diff_is_generated_by_the_workflow_from_the_event_commits() {
-    let workflow = Workflow::read();
+    generated_diff(&Workflow::read());
+}
+
+fn generated_diff(workflow: &Workflow) {
     let step = workflow.step_named("Diff of the reviewed commits");
     assert!(step.contains(&format!("BASE_SHA: {BASE_SHA_EXPR}")));
     assert!(step.contains(&format!("HEAD_SHA: {HEAD_SHA_EXPR}")));
-    assert!(!after_run(&step).contains("${{"));
-    assert!(step.contains(r#"compare/$BASE_SHA...$HEAD_SHA" --jq .merge_base_commit.sha"#));
+    let body = commands(&step);
+    assert!(body.contains(r#"compare/$BASE_SHA...$HEAD_SHA" --jq .merge_base_commit.sha"#));
     // `.git/info/attributes` outranks the checked-out `.gitattributes`, so `* !diff` keeps a `-diff`
     // attribute of the pull request from hiding source lines, while git still shows a binary as a marker.
     // An empty diff is a valid input, so the step's exit status alone judges it.
     let attributes = r#"printf '\* !diff\\n' > "\$\(git rev-parse --git-path info\)/attributes""#;
-    assert!(compiled(attributes).is_match(&step), "{step}");
+    assert!(compiled(attributes).is_match(&body), "{body}");
     let diff = r#"git diff "\$merge_base" "\$HEAD_SHA" > "\$RUNNER_TEMP/review/pr\.diff""#;
-    assert!(compiled(diff).is_match(&step), "{step}");
-    assert!(step.contains("set -euo pipefail"));
+    assert!(
+        compiled(diff).is_match(&body),
+        "the body diffs the merge base against the head: {body}"
+    );
+    assert!(body.contains("set -euo pipefail"));
     assert!(!step.contains("--text"));
     assert!(!step.contains("test -s"));
     assert!(
@@ -392,22 +626,23 @@ fn diff_is_generated_by_the_workflow_from_the_event_commits() {
     );
 }
 
-/// `diff_body` returns the lines in the step `Diff of the reviewed commits` after `        run: |` up to
-/// the first nonblank line indented by fewer than ten code points, each with its first ten code points
-/// cut.
 #[cfg(target_os = "linux")]
 fn diff_body(workflow: &Workflow) -> String {
-    let step = workflow::lines(&workflow.step_named("Diff of the reviewed commits"));
-    let start = step.iter().position(|line| line == "        run: |");
-    let start = start.expect("the step holds `        run: |`") + 1;
-    let mut body = Vec::new();
-    for line in &step[start..] {
-        if !strip_str(line).is_empty() && workflow::indent(line) < 10 {
-            break;
-        }
-        body.push(line.chars().skip(10).collect::<String>());
-    }
-    body.join("\n")
+    let body = after_run(&workflow.step_named("Diff of the reviewed commits"));
+    let cut: Vec<&str> = body
+        .split('\n')
+        .map(|line| {
+            let cut = line.strip_prefix("          ");
+            cut.unwrap_or_else(|| {
+                assert!(
+                    line.is_empty(),
+                    "the body's line {line:?} starts with ten spaces"
+                );
+                line
+            })
+        })
+        .collect();
+    cut.join("\n")
 }
 
 #[cfg(target_os = "linux")]
@@ -430,19 +665,62 @@ fn joined(call: &children::Call) -> Vec<u8> {
     call.argv.join(&b' ')
 }
 
+/// `diff_calls` returns the arguments of each `git` call that the diff step's body makes, in the
+/// body's order.
+#[cfg(target_os = "linux")]
+fn diff_calls(merge_base: &str, head: &str) -> Vec<Vec<String>> {
+    let calls = [
+        vec!["fetch", "--depth=1", "origin", merge_base],
+        vec!["rev-parse", "--git-path", "info"],
+        vec!["diff", "--stat", merge_base, head],
+        vec!["diff", merge_base, head],
+    ];
+    calls
+        .into_iter()
+        .map(|argv| argv.into_iter().map(str::to_owned).collect())
+        .collect()
+}
+
+/// `recorded` returns the arguments of each call with a byte outside UTF-8 read as U+FFFD, so an
+/// argument equals an ASCII text only where its bytes are that text.
+#[cfg(target_os = "linux")]
+fn recorded(calls: &[children::Call]) -> Vec<Vec<String>> {
+    let text = |word: &Vec<u8>| String::from_utf8_lossy(word).into_owned();
+    calls
+        .iter()
+        .map(|call| call.argv.iter().map(text).collect())
+        .collect()
+}
+
+/// The `gh` stand-in prints `MERGE_BASE`, a commit id other than the event's `BASE_SHA` and
+/// `HEAD_SHA`, so the body's `git` calls name the merge base only where they pass on the stand-in's
+/// output. A second run prefixes the body with a shell comment quoting the last `git diff` and
+/// substitutes `$BASE_SHA` for `$merge_base` in that command. Its record names `BASE_SHA` in the
+/// last call alone.
+///
 /// The control run starts a fixed script whose `git` calls and output carry the token and its header
 /// value and whose second call holds a `GIT_CONFIG_*` variable; its record and captured output show that
 /// each of the case's assertions of an absence can fail.
 #[cfg(target_os = "linux")]
 #[test]
 fn fetch_auth_is_environment_only_and_scoped_to_fetch() {
-    use children::{Call, fetch};
+    use children::{Call, MERGE_BASE, fetch};
+    assert!(
+        ![workflow::BASE_SHA, HEAD_SHA].contains(&MERGE_BASE),
+        "the merge base differs from the event's base and head"
+    );
     let token = "workflow-regression-token";
     let auth = &base64(format!("x-access-token:{token}").as_bytes());
     let body = diff_body(&Workflow::read());
     let (result, transcript) = fetch(&body, token);
     assert_eq!(result.code, Some(0), "{}", result.stderr);
     let calls = transcript.complete();
+    let expected = diff_calls(MERGE_BASE, HEAD_SHA);
+    assert_eq!(
+        recorded(&calls),
+        expected,
+        "the body's `git` calls, each with its arguments whole, in the body's order"
+    );
     let config = std::collections::BTreeMap::from([
         (bytes("GIT_CONFIG_COUNT"), bytes("1")),
         (
@@ -454,7 +732,7 @@ fn fetch_auth_is_environment_only_and_scoped_to_fetch() {
             bytes(&format!("AUTHORIZATION: basic {auth}")),
         ),
     ]);
-    let fetched = ["fetch", "--depth=1", "origin", workflow::BASE_SHA].map(bytes);
+    let fetched = ["fetch", "--depth=1", "origin", MERGE_BASE].map(bytes);
     assert_eq!(
         calls[0],
         Call {
@@ -473,6 +751,27 @@ fn fetch_auth_is_environment_only_and_scoped_to_fetch() {
     let streams = format!("{}{}", result.stdout, result.stderr);
     assert!(!streams.contains(token), "{streams}");
     assert!(!streams.contains(auth), "{streams}");
+
+    let diff = r#"git diff "$merge_base" "$HEAD_SHA" > "#;
+    let quoting = format!("# {diff}/dev/null\n{body}");
+    let live = quoting.split('\n').filter(|line| line.starts_with(diff));
+    assert_eq!(live.count(), 1, "one line starts with {diff:?}: {quoting}");
+    let made: Vec<String> = quoting
+        .split('\n')
+        .map(|line| match line.strip_prefix(diff) {
+            Some(rest) => format!(r#"git diff "$BASE_SHA" "$HEAD_SHA" > {rest}"#),
+            None => line.to_owned(),
+        })
+        .collect();
+    let (other, transcript) = fetch(&made.join("\n"), token);
+    assert_eq!(other.code, Some(0), "{}", other.stderr);
+    let mut moved = expected;
+    moved[3][1] = workflow::BASE_SHA.to_owned();
+    assert_eq!(
+        recorded(&transcript.complete()),
+        moved,
+        "the record of a body whose last call names the event's base"
+    );
 
     let shown = format!(
         "git log '{token}' '{auth}'\nGIT_CONFIG_COUNT=1 git status\nprintf '%s\\n' '{token}' '{auth}'\n"
@@ -635,18 +934,24 @@ fn a_stand_in_directory_that_holds_a_colon_stands_on_no_path() {
 /// run.
 #[test]
 fn existing_comments_are_listed_by_the_workflow_with_pagination() {
-    let workflow = Workflow::read();
+    listed_comments(&Workflow::read());
+}
+
+fn listed_comments(workflow: &Workflow) {
     let step = workflow.step_named("Existing review comments");
     let comments = format!("repos/{REPO}/pulls/{NUMBER}/comments");
-    assert!(step.contains(
-        r#"gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/comments" | jq "$trusted""#
-    ));
-    assert!(step.contains(
+    let body = commands(&step);
+    assert!(
+        body.contains(
+            r#"gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/comments" | jq "$trusted""#
+        ),
+        "the body lists the inline comments with pagination: {body}"
+    );
+    assert!(body.contains(
         r#"gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" | jq "$trusted""#
     ));
     assert!(step.contains("PR_NUMBER: ${{ github.event.pull_request.number }}"));
-    assert!(!after_run(&step).contains("${{"));
-    assert!(step.contains(
+    assert!(body.contains(
         r#"trusted='[.[][] | select(.user.type == "Bot" or (.author_association | IN("OWNER", "MEMBER", "COLLABORATOR")))]'"#
     ));
     let prompt = &workflow.prompt;
@@ -683,12 +988,19 @@ fn manifests(root: &Path) -> Vec<PathBuf> {
 /// the action, in an environment isolated from workflow secrets.
 #[test]
 fn rust_format_check_runs_rustfmt_alone_with_the_pinned_toolchain() {
-    let workflow = Workflow::read();
+    rustfmt_alone(&Workflow::read());
+}
+
+fn rustfmt_alone(workflow: &Workflow) {
     let step = workflow.step_named("Rust format check");
-    assert!(step.contains(r#"rustup run "$STABLE" rustfmt --check --edition 2024"#));
+    let body = commands(&step);
+    assert!(
+        body.contains(r#"rustup run "$STABLE" rustfmt --check --edition 2024"#),
+        "the body runs rustfmt with the pinned toolchain: {body}"
+    );
     // `git diff --name-only` quotes a path outside ASCII; `-z` with `xargs -0` passes it as it is.
-    assert!(step.contains("git diff -z --name-only"));
-    assert!(step.contains("xargs -0"));
+    assert!(body.contains("git diff -z --name-only"));
+    assert!(body.contains("xargs -0"));
     assert!(!step.contains("cargo"));
     assert!(!step.contains("secrets."));
     let lanes = read(&root().join(".github/workflows/agent-checks.yml"));
@@ -699,7 +1011,22 @@ fn rust_format_check_runs_rustfmt_alone_with_the_pinned_toolchain() {
     let pin = pin.captures(&lanes);
     let pin = pin.expect("rust lanes workflow lacks a STABLE pin");
     let env = workflow.job_env();
+    // The action's step hands variables of the job's environment on to the model's process.
+    assert_eq!(
+        env.keys().collect::<Vec<_>>(),
+        ["STABLE"],
+        "the job's environment holds `STABLE` alone"
+    );
     assert_eq!(env.get("STABLE"), Some(&format!("\"{}\"", &pin[1])));
+    // The job's entry, the install step and the format step each name `STABLE` once. A step's own
+    // `env` entry and an assignment in a body would name it again, and a line appended to the file
+    // `GITHUB_ENV` or `GITHUB_PATH` names sets a variable or a path for each later step.
+    let named = |name| workflow.text.matches(name).count();
+    assert_eq!(
+        (named("STABLE"), named("GITHUB_ENV"), named("GITHUB_PATH")),
+        (3, 0, 0),
+        "the workflow names `STABLE` three times and neither `GITHUB_ENV` nor `GITHUB_PATH`"
+    );
     let install = r#"rustup toolchain install "\$STABLE" --profile minimal --component rustfmt"#;
     assert!(compiled(install).is_match(&workflow.text));
     let manifests = manifests(&root());
@@ -750,44 +1077,67 @@ fn prompt_points_at_the_pr_copies_of_restored_configuration() {
 /// refuses a body that carries the job token.
 #[test]
 fn summary_is_structured_output_posted_by_the_workflow() {
-    let workflow = Workflow::read();
-    let schema = compiled(r"--json-schema '(\{.*\})'").captures(&workflow.text);
-    let schema = schema.expect("claude_args lacks --json-schema");
-    assert!(
-        schema[1]
-            .replace(' ', "")
-            .contains(r#""required":["summary"]"#)
+    posted_summary(&Workflow::read());
+}
+
+fn posted_summary(workflow: &Workflow) {
+    assert_eq!(
+        workflow.arguments().value("--json-schema"),
+        (
+            Quote::Single,
+            r#"{"type":"object","properties":{"summary":{"type":"string"}},"required":["summary"]}"#
+        ),
+        "the whole value of --json-schema"
     );
     assert!(workflow.prompt.contains("`summary` field"));
     assert!(workflow.step(ACTION).contains("id: review"));
     let post = workflow.step_named("Post review summary");
     assert!(post.contains("STRUCTURED_OUTPUT: ${{ steps.review.outputs.structured_output }}"));
     assert!(post.contains("PR_NUMBER: ${{ github.event.pull_request.number }}"));
-    assert!(!after_run(&post).contains("${{"));
+    let body = commands(&post);
     let refused = r#"if grep -qF -- "\$GH_TOKEN" "\$RUNNER_TEMP/review-summary\.md"; then"#;
-    assert!(compiled(refused).is_match(&post), "{post}");
-    assert!(post.contains("exit 1"));
+    assert!(compiled(refused).is_match(&body), "{body}");
+    assert!(body.contains("exit 1"));
     let comment = r#"gh pr comment "\$PR_NUMBER" --repo "\$GITHUB_REPOSITORY" --body-file "#;
-    assert!(compiled(comment).is_match(&post), "{post}");
+    assert!(
+        compiled(comment).is_match(&body),
+        "the body posts the summary from a file: {body}"
+    );
 }
 
-/// The action parses `claude_args` as shell words, so a double quote inside a rule closes the list's
-/// quoted argument. Each list ends at its first double quote, so this assertion holds on every workflow
-/// text.
+/// The action parses `claude_args` as shell words. Inside a double-quoted word its parser gives a
+/// meaning to three code points: `"` closes the word, `\` takes the next code point as written, and `$`
+/// starts a variable's name; GitHub writes an expression that starts with `$` into the word first. A
+/// list that holds none of the three is one word whose text is the text between the quotes.
 #[test]
 fn allowlist_contains_no_nested_quotes() {
-    let workflow = Workflow::read();
-    let joined = [workflow.rules.as_slice(), workflow.denied.as_slice()]
-        .concat()
-        .join(",");
-    assert!(!joined.contains('"'), "{joined}");
+    no_nested_quotes(&Workflow::read());
+}
+
+fn no_nested_quotes(workflow: &Workflow) {
+    let arguments = workflow.arguments();
+    for flag in ["--allowedTools", "--disallowedTools"] {
+        let (quote, list) = arguments.value(flag);
+        assert!(
+            quote == Quote::Double && !list.starts_with('-') && !list.contains(['"', '\\', '$']),
+            "the list of {flag} stands in double quotes, starts with no `-` and holds no double quote, \
+             backslash or dollar sign: {list}"
+        );
+    }
 }
 
 /// A newer pending run cancels an older pending run in its group even when its own job is skipped, so an
 /// edit that leaves the base unchanged runs in the group with the suffix `-noop`.
 #[test]
 fn draft_close_and_retarget_cancel_a_running_review() {
-    let workflow = Workflow::read();
+    superseded(&Workflow::read());
+}
+
+/// `superseded` reads the events of the `types:` line, the job's condition, and the group and the
+/// cancellation as text of the workflow. [`Workflow::condition`] takes the job's lines from
+/// [`Workflow::job`], which panics on a frame that differs from the committed one; the frame holds
+/// the line of `types:` and both entries of `concurrency:`.
+fn superseded(workflow: &Workflow) {
     let start = workflow
         .lines
         .iter()
@@ -798,7 +1148,7 @@ fn draft_close_and_retarget_cancel_a_running_review() {
     for event in ["converted_to_draft", "closed", "edited"] {
         assert!(types.contains(event), "{event} in {types}");
     }
-    let condition = spaced(&workflow.block_after("if: >-"));
+    let condition = workflow.condition();
     assert!(
         condition.contains(
             "github.event.action != 'closed' && \
@@ -816,10 +1166,16 @@ fn draft_close_and_retarget_cancel_a_running_review() {
 
 #[test]
 fn model_reachable_token_cannot_write_repository_contents() {
-    let workflow = Workflow::read();
-    let action = workflow.step(ACTION);
-    let token = compiled(r"github_token: \$\{\{ secrets\.GITHUB_TOKEN \}\}");
-    assert!(token.is_match(&action), "{action}");
+    token_writes(&Workflow::read());
+}
+
+fn token_writes(workflow: &Workflow) {
+    let inputs = workflow.action_inputs();
+    let token = "          github_token: ${{ secrets.GITHUB_TOKEN }}";
+    assert!(
+        inputs.iter().any(|line| line == token),
+        "the action's token is the job's own: {inputs:?}"
+    );
     let grants = workflow.job_permissions();
     assert!(!grants.contains_key("id-token"), "{grants:?}");
     let writes: HashSet<&str> = grants
@@ -827,8 +1183,26 @@ fn model_reachable_token_cannot_write_repository_contents() {
         .filter(|(_, level)| *level == "write")
         .map(|(scope, _)| scope.as_str())
         .collect();
-    assert_eq!(writes, HashSet::from(["pull-requests"]));
+    assert_eq!(
+        writes,
+        HashSet::from(["pull-requests"]),
+        "the scopes the job's token may write"
+    );
     assert_eq!(grants.get("contents").map(String::as_str), Some("read"));
+    let mut all: Vec<(&str, &str)> = grants
+        .iter()
+        .map(|(scope, level)| (scope.as_str(), level.as_str()))
+        .collect();
+    all.sort_unstable();
+    assert_eq!(
+        all,
+        [
+            ("contents", "read"),
+            ("issues", "read"),
+            ("pull-requests", "write")
+        ],
+        "the job's grants, whole"
+    );
 }
 
 #[test]
@@ -1430,9 +1804,29 @@ fn the_word_class_holds_the_letters_of_unicode_13_alone() {
     );
 }
 
-/// U+1ACE, a mark of Unicode 14.0, and U+1734 can have Cased or Case_Ignorable values that differ from
-/// those in Unicode 13.0, so `heading_anchors` panics and names the file and the heading when a title
-/// holds a capital sigma and either code point. U+A7CB, a capital of Unicode 16.0, lowercases to U+0264,
+/// The three assigned code points of `CASED_APART` come from two probes of each scalar value `c`,
+/// lowercased whole with Python 3.9.25, whose tables are Unicode 13.0.0, and with the toolchain:
+/// `AΣcA`, where the sigma is final only if `c` is uncased and ends the scan, and `cΣ`, where it is
+/// final only if `c` is cased and ends the scan. `CASED_APART` includes a code point when the sigma of
+/// either probe takes another form and Unicode 13.0 assigns the code point. The probes find a
+/// difference that changes a lowercase result; a code point that both tables skip shows none.
+#[test]
+fn the_casing_exceptions_stand_for_the_toolchains_unicode_version() {
+    assert_eq!(
+        char::UNICODE_VERSION,
+        (17, 0, 0),
+        "the toolchain's tables are of another Unicode version than the one `CASED_APART` was derived \
+         for: lowercase `AΣcA` and `cΣ` for each scalar value `c` with Python 3.9.25 (Unicode 13.0.0) \
+         and with this toolchain, write each code point of Unicode 13.0 beside which a sigma takes \
+         another form into `CASED_APART`, and give each a row in \
+         `heading_anchors_refuse_a_title_that_unicode_13_lowercases_apart`"
+    );
+}
+
+/// U+1ACE, a mark of Unicode 14.0, and U+1734, U+0295 and U+1171E can have Cased or Case_Ignorable
+/// values that differ from those in Unicode 13.0, so `heading_anchors` panics and names the file and the
+/// heading when a title holds a capital sigma and one of the four. U+A7CB, a capital of Unicode 16.0,
+/// lowercases to U+0264,
 /// a letter of Unicode 13.0, so `heading_anchors` refuses a title that holds U+A7CB. It drops U+1E290, a
 /// letter of Unicode 14.0 that lowercases to itself. For the Greek title of `plain.md`, the anchor takes
 /// the forms of sigma that Python 3.9.25's `str.lower` gives: `ΟΔΟΣ`, `ΣΟΦΟΣ` and `ΑΣ\u{301}` end
@@ -1449,6 +1843,16 @@ fn heading_anchors_refuse_a_title_that_unicode_13_lowercases_apart() {
         (
             "sign.md",
             "\u{391}\u{3a3}\u{1734}\u{392}",
+            "holds a capital sigma",
+        ),
+        (
+            "letter.md",
+            "\u{391}\u{3a3}\u{295}\u{392}",
+            "holds a capital sigma",
+        ),
+        (
+            "medial.md",
+            "\u{391}\u{3a3}\u{1171e}\u{392}",
             "holds a capital sigma",
         ),
         (
