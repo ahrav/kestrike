@@ -1,3 +1,5 @@
+//! Each recorded row supplies a case's expected fields, argument vector and input digests.
+
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::LazyLock;
@@ -95,11 +97,21 @@ fn rendered(case: &Case) -> BTreeMap<String, String> {
         .collect()
 }
 
+fn masked(name: &str, digest: String, with_model: bool) -> String {
+    if with_model || name != "loss.qnt" {
+        digest
+    } else {
+        "passed over".into()
+    }
+}
+
 fn digests(texts: &InputTexts, with_model: bool) -> Vec<(String, String)> {
     texts
         .iter()
-        .filter(|(name, _)| with_model || name != "loss.qnt")
-        .map(|(name, text)| (name.clone(), python::hexdigest(text.as_bytes())))
+        .map(|(name, text)| {
+            let digest = python::hexdigest(text.as_bytes());
+            (name.clone(), masked(name, digest, with_model))
+        })
         .collect()
 }
 
@@ -111,9 +123,15 @@ fn compare(rows: &[Value], cases: &[Case], with_model: bool) -> Result<(), Strin
     for (row, case) in rows.iter().zip(cases) {
         let r = object(row);
         let name = &case.fields().name;
-        let wanted = Case::try_from(recorded_fields(r.get("fields").unwrap()))
-            .map_err(|e| format!("{name}: the recorded fields refuse: {e}"))?;
-        if &wanted != case {
+        let fields = r.get("fields").unwrap();
+        let members = object(fields).iter().count();
+        if members != 16 {
+            return Err(format!(
+                "{name}: the recorded fields hold {members} members, not 16"
+            ));
+        }
+        let wanted = recorded_fields(fields);
+        if case.fields() != &wanted {
             return Err(format!("{name}: fields {case:?} differ from {wanted:?}"));
         }
         let argv: Vec<OsString> = array(r.get("argv").unwrap())
@@ -149,9 +167,9 @@ fn compare(rows: &[Value], cases: &[Case], with_model: bool) -> Result<(), Strin
                 let [file, digest] = array(pair) else {
                     panic!("expected a name and a digest: {pair:?}")
                 };
-                (text(file).into(), text(digest).into())
+                let file = text(file);
+                (file.into(), masked(file, text(digest).into(), with_model))
             })
-            .filter(|(file, _)| with_model || file != "loss.qnt")
             .collect();
         let own = inputs(case, &source).map_err(|e| e.to_string())?;
         let dispatched = DISPATCH.inputs(case, &source).map_err(|e| e.to_string())?;
@@ -187,8 +205,13 @@ fn the_cases_argv_and_instances_equal_the_recorded_rows_and_the_model_copies_whi
         (LOSS.module.cases)(Some("any witness text")).unwrap(),
         generated
     );
-    let all = DISPATCH.cases(&source()).unwrap();
-    assert_eq!(all, generated);
+    let listed: Vec<Case> = DISPATCH
+        .cases(&source())
+        .unwrap()
+        .into_iter()
+        .filter(|case| case.fields().family == "loss")
+        .collect();
+    assert_eq!(listed, generated);
 }
 
 #[test]
@@ -210,6 +233,22 @@ fn a_changed_row_or_a_recording_of_other_blobs_fails_the_comparison() {
         fields.insert("extra", Value::String("".into()));
     });
     assert!(error.starts_with("loss-safety-init: fields"), "{error}");
+    let error = changed(0, "fields", false, &|fields| {
+        let Value::Object(fields) = fields else {
+            panic!()
+        };
+        let mut kept = json::Object::new();
+        for (key, value) in fields.iter() {
+            if key.to_str() != Some("deadline") {
+                kept.insert(key.clone(), value.clone());
+            }
+        }
+        *fields = kept;
+    });
+    assert_eq!(
+        error,
+        "loss-typecheck: the recorded fields hold 15 members, not 16"
+    );
     let error = changed(3, "argv", false, &|argv| {
         let Value::Array(argv) = argv else { panic!() };
         argv.pop();
@@ -231,6 +270,38 @@ fn a_changed_row_or_a_recording_of_other_blobs_fails_the_comparison() {
             "{error}"
         );
     }
+    let names = |edit: &dyn Fn(&mut Vec<Value>)| {
+        changed(4, "inputs", false, &|inputs| {
+            let Value::Array(inputs) = inputs else {
+                panic!()
+            };
+            edit(inputs);
+        })
+    };
+    for error in [
+        names(&|inputs| {
+            inputs.remove(0);
+        }),
+        names(&|inputs| inputs.swap(0, 1)),
+        names(&|inputs| inputs.push(inputs[0].clone())),
+    ] {
+        assert!(
+            error.starts_with("loss-safety-issued: input digests"),
+            "{error}"
+        );
+    }
+    let mut rows = RECORDED.cases.clone();
+    let Value::Object(row) = &mut rows[4] else {
+        panic!()
+    };
+    let Some(Value::Array(inputs)) = row.get_mut("inputs") else {
+        panic!()
+    };
+    let Value::Array(pair) = &mut inputs[0] else {
+        panic!()
+    };
+    pair[1] = Value::String("0".repeat(64).as_str().into());
+    compare(&rows, &generated, false).unwrap();
     let mut rows = RECORDED.cases.clone();
     rows.pop();
     assert_eq!(
@@ -251,12 +322,17 @@ fn a_changed_row_or_a_recording_of_other_blobs_fails_the_comparison() {
             .unwrap()
             .starts_with("recorded.module is 0000")
     );
-    let runner = RECORDING.replacen(r#""blob": "8"#, r#""blob": "9"#, 1);
+    let head = r#""blob": ""#;
+    let at = RECORDING.find(head).unwrap() + head.len();
+    let blob = &RECORDING[at..at + 40];
+    let flipped = if blob.starts_with('0') { '1' } else { '0' };
+    let other = format!("{flipped}{}", &blob[1..]);
+    let runner = format!("{}{other}{}", &RECORDING[..at], &RECORDING[at + 40..]);
     assert!(
         recorded(&runner)
             .err()
             .unwrap()
-            .starts_with("recorded.blob is 9")
+            .starts_with(&format!("recorded.blob is {other}, expected {blob}"))
     );
 }
 
@@ -278,9 +354,23 @@ fn a_free_count_below_one_and_a_checkpoint_outside_its_run_or_recipe_refuse_with
             "free" => {
                 let mut made = roots();
                 let root = text(change.get("root").unwrap());
-                made.iter_mut().find(|r| r.name == root).unwrap().free =
-                    count(change.get("free").unwrap());
-                generate(&made, &checkpoints())
+                let free = count(change.get("free").unwrap());
+                let changed = made.iter_mut().find(|r| r.name == root).unwrap();
+                changed.free = free;
+                let bound = i64::try_from(changed.prefix.len()).unwrap() + free;
+                let result = generate(&made, &checkpoints());
+                if let Ok(cases) = &result {
+                    let safety = cases
+                        .iter()
+                        .find(|c| c.fields().name == format!("loss-safety-{root}"))
+                        .unwrap();
+                    assert_eq!(
+                        safety.fields().settings.entries(),
+                        [("BOUND".to_owned(), bound.to_string())]
+                    );
+                    assert_eq!(depth(safety), Some((bound + 1).to_string().as_str()));
+                }
+                result
             }
             "checkpoints" => {
                 let points: Vec<(&str, Vec<(i64, &str)>)> = change
@@ -374,6 +464,16 @@ fn a_verify_argv_needs_an_invariant_and_steps_under_the_recipe_or_the_cases_step
             ..CaseFields::new("bare")
         },
         CaseFields {
+            temporal: Some("live".into()),
+            ..CaseFields::new("bare")
+        },
+        CaseFields {
+            command: Command::Simulate,
+            invariant: Some(String::new()),
+            ..CaseFields::new("bare")
+        },
+        CaseFields {
+            invariant: Some(String::new()),
             temporal: Some("live".into()),
             ..CaseFields::new("bare")
         },
@@ -512,6 +612,17 @@ fn the_instance_imports_the_cases_bound_or_nine_and_each_mutation_needs_one_targ
         panic!("two mutations")
     };
     assert_eq!(texts[0].1, format!("{new_latch}\n{new_write}"));
+    let typecheck = &named["loss-typecheck"];
+    let short = DISPATCH.inputs(typecheck, &source()).unwrap();
+    let mut spelled = source().into_os_string();
+    for _ in 0..2100 {
+        spelled.push("/.");
+    }
+    assert!(spelled.len() > 4096);
+    assert_eq!(
+        DISPATCH.inputs(typecheck, Path::new(&spelled)).unwrap(),
+        short
+    );
     let run = &named["loss-run-host-loss"];
     let instance = &inputs(run, &root.0).unwrap()[1].1;
     assert!(
@@ -905,7 +1016,16 @@ fn a_checkpoint_outside_its_run_or_its_recipe_is_refused() {
         vec![(name, vec![(-1, "true")])],
         vec![(name, vec![(length + 1, "true")])],
     ] {
-        assert!(generate(&roots(), &points).is_err(), "{points:?}");
+        let at = points[0].1[0].0;
+        let sentence = if points[0].0 == name {
+            format!("{name}: checkpoint turn {at} lies outside its recipe")
+        } else {
+            "checkpoints name loss-run-nowhere, which is no directed run".into()
+        };
+        assert_eq!(
+            generate(&roots(), &points).unwrap_err().to_string(),
+            sentence
+        );
     }
     let cases = generate(&roots(), &[(name, vec![(1, "true"), (length, "true")])]).unwrap();
     let run = cases.iter().find(|c| c.fields().name == name).unwrap();
