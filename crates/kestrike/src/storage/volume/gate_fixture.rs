@@ -666,6 +666,10 @@ unsafe impl Disk for Reserving {
         self.inner.lost()
     }
 
+    fn loss_word(&self) -> Option<crate::storage::LossWord> {
+        self.inner.loss_word()
+    }
+
     fn check_reservation_report(
         &self,
         bytes: &[u8],

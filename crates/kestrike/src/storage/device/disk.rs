@@ -9,6 +9,8 @@
 //! - Only [`QuiesceStatus::Stopped`] proves that device access to host memory ended.
 
 use std::ptr::NonNull;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::geometry::{DeviceGeometry, DeviceRange};
 use super::identify::AttachFacts;
@@ -154,6 +156,31 @@ pub enum QuiesceStatus {
     Pending,
     /// The attempt failed, with the driver's code when it has one; nothing is proven.
     Failed(Option<i32>),
+}
+
+/// Read-only access to a driver's loss flag. When the driver latches a device loss it stores `true` with release, and the flag then stays `true` for the driver's life.
+/// A load reads `true` if the latch happens-before the load. A load concurrent with the latch can read either value.
+#[derive(Debug, Clone)]
+pub struct LossWord(Arc<AtomicBool>);
+
+/// [`latch`](Self::latch) stores `true` with release, and the flag then stays `true` for the latch's life.
+#[derive(Debug, Default)]
+pub struct LossLatch(Arc<AtomicBool>);
+
+impl LossLatch {
+    pub fn latch(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    pub fn word(&self) -> LossWord {
+        LossWord(Arc::clone(&self.0))
+    }
+}
+
+impl LossWord {
+    pub fn is_lost(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
 }
 
 /// A storage device driver.
@@ -337,6 +364,13 @@ pub unsafe trait Disk {
     /// `lost()` returns `true` while the driver runs with a latched device loss.
     fn lost(&self) -> bool {
         false
+    }
+
+    /// Other threads use the handle to observe the device loss the driver latched.
+    /// When the driver latches device loss, it sets the flag exposed by `loss_word`.
+    /// When a driver exposes a loss flag, it latches loss with a release store of `true`, and the flag stays `true` for the driver's lifetime.
+    fn loss_word(&self) -> Option<LossWord> {
+        None
     }
 
     /// The device and Identify data the driver established at attach, if it captured any; constant for the driver's life.
