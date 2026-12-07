@@ -3393,7 +3393,9 @@ require:
   `tla/check.py`, to
   one of the four base configurations the generated configurations start
   from (`tla/Device.cfg`, `tla/Identity.cfg`, `tla/Lifecycle.cfg`,
-  `tla/Recovery.cfg`) or to `verification/tlc/expected.json`, the checker's
+  `tla/Recovery.cfg`), to one of the eight model files named by
+  `crates/kestrike-tools/src/tla_check/definitions_recorded.json`, or to
+  `verification/tlc/expected.json`, the checker's
   declaration of its cases, runs them at a tip that holds
   `crates/kestrike-tools/src/tla_check/mod.rs`, so a branch cut before the
   module runs nothing for this row. Where the row's command exits other than

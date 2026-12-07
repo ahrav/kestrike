@@ -6,6 +6,7 @@
 
 mod case;
 mod configuration;
+mod definitions;
 mod device;
 mod error;
 mod identity;
@@ -23,6 +24,9 @@ pub use case::{
 pub use configuration::{
     CHECKED, CONFIG_KEYWORDS, Checked, PRUNING, Statement, checked, configuration, statements,
     unchecked, uncommented, words,
+};
+pub use definitions::{
+    Definition, Definitions, definitions, identifiers, names, reached, safety, unquoted,
 };
 pub use error::Error;
 pub use log::{
