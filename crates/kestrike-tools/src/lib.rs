@@ -82,3 +82,4 @@ pub mod test_run;
 pub mod text;
 pub mod tla_check;
 pub mod tools;
+pub mod verus;
