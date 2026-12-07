@@ -10,7 +10,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::decode::{decoded, unescape, unquote, unseen};
+use super::decode::{decoded, referenced, unquote, unseen};
 use super::marks::{
     DESTINATION, bare, inset, joined_tagged, spans, tagged, unled, unlinked, unspanned,
     unspanned_beside,
@@ -281,8 +281,9 @@ fn urlsplit(target: &str) -> Option<String> {
 }
 
 /// `spelled` processes escapes from left to right. A backslash ahead of one ASCII punctuation
-/// character consumes both and emits the punctuation; a character reference emits what [`unescape`]
-/// decodes it to. `spelled` resumes the scan after the input it consumed.
+/// character consumes both and emits the punctuation; a character reference emits what
+/// [`referenced`] decodes it to, and stays as written where [`referenced`] returns `None`. `spelled`
+/// resumes the scan after the input it consumed.
 fn spelled(target: &str) -> Result<Cow<'_, str>, Refusal> {
     if !target.contains(['\\', '&']) {
         return Ok(Cow::Borrowed(target));
@@ -294,7 +295,10 @@ fn spelled(target: &str) -> Result<Cow<'_, str>, Refusal> {
         if found.get(1).is_some() {
             read.push_str(&whole.as_str()[1..]);
         } else {
-            read.push_str(&unescape(whole.as_str())?);
+            match referenced(whole.as_str())? {
+                Some(text) => read.push_str(&text),
+                None => read.push_str(whole.as_str()),
+            }
         }
         from = whole.end();
     }
@@ -347,7 +351,7 @@ fn escaped(target: &str) -> Cow<'_, str> {
 ///
 /// # Errors
 ///
-/// `linked_source` propagates errors from [`unescape`].
+/// `linked_source` propagates the fault of [`referenced`].
 pub fn linked_source(target: &str, folder: &str) -> Result<Option<String>, Refusal> {
     let Some(path) = urlsplit(&escaped(&spelled(target)?)) else {
         return Ok(None);
@@ -990,9 +994,8 @@ fn built(
 /// `source_citations` resolves local links in `content` relative to `folder`, the document's
 /// directory. A citation found in text is a match of [`SOURCE`]: a path of two or more components that
 /// ends in `.rs` or `.py`. A local link that [`linked`] resolves gives the normalized path it names.
-/// [`named_sources`] treats a tracked link's path like a citation found in text, so a component `...`
-/// in it matches as a wildcard and the link can name several files or none; an untracked path goes to
-/// `links`.
+/// [`linked`] appends a tracked link's normalized path to `held` and inserts an untracked link's
+/// normalized path into `links`.
 /// A fence run enables fence handling; `<!--` or an inset fence run disables it. On a visible line
 /// containing `<`, fence handling requires [`tagged`] to accept the text left after removing code
 /// spans. `source_citations` checks both the written and decoded forms of fenced lines. Every other

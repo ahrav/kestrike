@@ -2,7 +2,8 @@
 //! references, [`unquote`] decodes percent escapes, and [`decoded`] applies both in that order and
 //! then drops each backslash, each control character but the line feed and each format character.
 //! Where `blanks` is set, [`decoded`] writes a space for each tab and form feed that stands between
-//! the two steps.
+//! the two steps. [`referenced`] reads one character reference of a link's destination as the page
+//! reads it there.
 //! The tables of named references, replaced numbers, dropped code points and format characters are
 //! recorded data of Python 3.9.25 with Unicode 13.0.0, and the first use parses them once. A decimal
 //! character reference of more than 4,300 digits, leading zeros counted, is a fault.
@@ -197,6 +198,58 @@ fn named(after: &str, decoded: &mut String) -> Option<usize> {
     decoded.push_str(replacement);
     decoded.push_str(&after[prefix..end]);
     Some(end)
+}
+
+/// The most digits of a decimal and of a hexadecimal character reference that the page decodes.
+const PAGE_DIGITS: (usize, usize) = (7, 6);
+
+/// `referenced` reads `reference` as the page reads a character reference in a link's destination,
+/// and returns its text, or `None` where the page keeps the reference as written. A reference is `&`,
+/// a body and `;`. A body that the named references' table holds with its `;` decodes to the table's
+/// text. A body of `#` and one to seven ASCII digits, or of `#x` or `#X` and one to six ASCII
+/// hexadecimal digits of either case, decodes to the character of that number, and to U+FFFD for the
+/// number 0, a surrogate and a number above U+10FFFF. `referenced` decodes `&#150;` to U+0096 and
+/// `&#1;` to U+0001. More than 4,300 leading decimal digits are a fault, with or without a letter
+/// behind them. Otherwise `referenced` returns `None` if the table lacks a named reference's body
+/// with its `;`, if the count of digits falls outside the range of its radix, or if a character
+/// after the numeric prefix (`#`, `#x` or `#X`) falls outside the digits of its radix.
+///
+/// # Errors
+///
+/// `referenced` returns [`Refusal::fault`] if a body of `#` leads with more than 4,300 decimal digits,
+/// leading zeros counted, which is the fault of [`unescape`] for the same reference.
+pub(super) fn referenced(reference: &str) -> Result<Option<String>, Refusal> {
+    let body = reference
+        .strip_prefix('&')
+        .and_then(|rest| rest.strip_suffix(';'));
+    let Some(body) = body else {
+        return Ok(None);
+    };
+    let Some(number) = body.strip_prefix('#') else {
+        return Ok(TABLES.named.get(&reference[1..]).cloned());
+    };
+    let (digits, radix, most) = match number.strip_prefix(['x', 'X']) {
+        Some(digits) => (digits, 16, PAGE_DIGITS.1),
+        None => (number, 10, PAGE_DIGITS.0),
+    };
+    let led = digits
+        .bytes()
+        .take_while(|byte| char::from(*byte).is_digit(radix))
+        .count();
+    if radix == 10 && led > DIGITS_LIMIT {
+        return Err(Refusal::fault(Text::from(format!(
+            "a decimal character reference of {led} digits passes the {DIGITS_LIMIT} digits that an integer's text holds"
+        ))));
+    }
+    if led < digits.len() || !(1..=most).contains(&led) {
+        return Ok(None);
+    }
+    let code = u32::from_str_radix(digits, radix).expect("at most seven digits fit 32 bits");
+    let read = match char::from_u32(code) {
+        Some(read) if code != 0 => read,
+        _ => '\u{FFFD}',
+    };
+    Ok(Some(read.to_string()))
 }
 
 /// `unquote` decodes the percent escapes in each longest run of ASCII characters of `text`: `%` and two

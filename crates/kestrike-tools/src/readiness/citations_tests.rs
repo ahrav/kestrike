@@ -557,15 +557,114 @@ fn stand_ins_under_a_name_with_an_apostrophe_and_a_space_start_and_log() {
     assert_eq!(starts(&refused.log)[twice.len()..], ["cargo", "lister"]);
 }
 
+/// A decimal reference of seven digits decodes. The page keeps a decimal reference of 8 to 4,300
+/// digits as written, so the `#` of a reference of 4,300 digits ends the path ahead of its suffix and
+/// the destination names no source. A reference of 4,301 digits is a fault.
 #[test]
 fn linked_source_passes_on_the_fault_of_a_decimal_reference_past_the_digits_limit() {
     let reference = |digits: usize| format!("x&#{}46;py", "0".repeat(digits - 2));
     assert_eq!(
-        linked_source(&reference(4300), FOLDER).expect("4,300 digits decode"),
+        linked_source(&reference(7), FOLDER).expect("seven digits decode"),
         Some(format!("{FOLDER}/x.py"))
+    );
+    assert_eq!(
+        linked_source(&reference(4300), FOLDER).expect("4,300 digits are read"),
+        None
     );
     let fault = linked_source(&reference(4301), FOLDER).expect_err("4,301 digits fault");
     assert_eq!(fault.kind(), Kind::Fault);
+}
+
+/// Each row holds a destination and the path it names from the folder, or `None` where it names no
+/// source. A decimal reference of one to seven digits and a hexadecimal one of one to six decode to
+/// their character, each with its `;`: U+FFFD for the number 0, a surrogate and a number above
+/// U+10FFFF, and for every other number its own character, so `&#150;` is U+0096, `&#1;` is U+0001
+/// and `&#xFDD0;` is U+FDD0. A decimal reference of eight digits, a hexadecimal reference of seven
+/// digits, and a reference with a letter outside its radix ahead of the `;` stay as written, and
+/// their `#` ends the path ahead of its suffix. A name decodes with its `;` where the table holds
+/// it; a name without its `;` and a name that only leads with a table's name stay as written.
+#[test]
+fn a_destination_reads_each_character_reference_by_the_page_s_rules() {
+    let rows: [(&str, Option<&str>); 26] = [
+        ("&#32x;notes.py", None),
+        ("x&#46py;", None),
+        ("x&#0000046;py", Some("x.py")),
+        ("x&#00000046;py", None),
+        ("&#00000032;notes.py", None),
+        ("x&#x00002E;py", Some("x.py")),
+        ("x&#X00002e;py", Some("x.py")),
+        ("x&#x000002E;py", None),
+        ("&#x0000020;notes.py", None),
+        ("a&#0;.py", Some("a\u{FFFD}.py")),
+        ("a&#x0;.py", Some("a\u{FFFD}.py")),
+        ("a&#xD800;.py", Some("a\u{FFFD}.py")),
+        ("a&#57343;.py", Some("a\u{FFFD}.py")),
+        ("a&#x10FFFF;.py", Some("a\u{10FFFF}.py")),
+        ("a&#x110000;.py", Some("a\u{FFFD}.py")),
+        ("a&#9999999;.py", Some("a\u{FFFD}.py")),
+        ("a&#150;.py", Some("a\u{96}.py")),
+        ("a&#x80;.py", Some("a\u{80}.py")),
+        ("a&#1;.py", Some("a\u{1}.py")),
+        ("a&#127;.py", Some("a\u{7f}.py")),
+        ("a&#xFDD0;.py", Some("a\u{FDD0}.py")),
+        ("a&copy;.py", Some("a\u{a9}.py")),
+        ("a&copy.py", Some("a&copy.py")),
+        ("a&copyx;.py", Some("a&copyx;.py")),
+        ("a&notit;.py", Some("a&notit;.py")),
+        ("a&ampx;.py", Some("a&ampx;.py")),
+    ];
+    for (destination, path) in rows {
+        assert_eq!(
+            linked_source(destination, FOLDER).expect("the destination is read"),
+            path.map(|path| format!("{FOLDER}/{path}")),
+            "{destination:?}"
+        );
+    }
+}
+
+/// The page decodes `&#1;` to U+0001 and keeps a decimal reference of nine digits as written. The
+/// first destination therefore names a path that Git does not track, which goes to `links`, and the
+/// second names no source: neither cites the tracked file whose name begins with a space. A
+/// reference of two digits and a percent escape each write that space, and each cites the file from
+/// the line of its definition.
+#[test]
+fn a_reference_the_page_reads_otherwise_cites_no_file_whose_name_begins_with_a_space() {
+    let scratch = Scratch::new("citations-references");
+    let (notes, helper) = (
+        format!("{FOLDER}/ notes.py"),
+        format!("{FOLDER}/ helper.py"),
+    );
+    let root = tree(&scratch, &[(&notes, ""), (&helper, "")]);
+    tracked_tree::tracked_tree(&root);
+    let tools = stand_ins(&scratch.0);
+    let mut sources = built(&root, &tools);
+    let cited = |path: &str| {
+        let found = BTreeMap::from([(path.to_owned(), (Text::from(path), vec![2]))]);
+        let citations = Citations {
+            found,
+            ..Citations::default()
+        };
+        (vec![path.to_owned()], citations)
+    };
+    let untracked = Citations {
+        links: vec![format!("{FOLDER}/\u{1} notes.py")],
+        ..Citations::default()
+    };
+    let rows = [
+        ("&#1;&#32;notes.py", (Vec::new(), untracked)),
+        ("&#000000032;helper.py", (Vec::new(), Citations::default())),
+        ("&#32;notes.py", cited(&notes)),
+        ("%20notes.py", cited(&notes)),
+        ("&#32;helper.py", cited(&helper)),
+        ("%20helper.py", cited(&helper)),
+    ];
+    for (destination, expected) in rows {
+        let content = format!("Read [r].\n\n[r]: {destination}\n");
+        let read = cited_readings(&content, &[], FOLDER, &mut sources)
+            .unwrap_or_else(|refusal| panic!("{content:?}: {refusal:?}"));
+        assert_eq!(read, [expected], "{destination:?}");
+    }
+    assert_eq!(starts(&tools.log), Vec::<String>::new());
 }
 
 fn bucket(name: &str, paths: &[&str]) -> BTreeMap<Text, Vec<Text>> {
