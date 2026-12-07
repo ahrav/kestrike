@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""Exercise fis-controller.py with a fake AWS CLI and a fake hardware lane."""
+"""Exercise fis-controller.py with a fake AWS CLI and a fake hardware lane.
+
+An episode that states the controller's logic runs the controller's `main` in the test's own process, where each
+call of the fake AWS is answered without a process of its own; the fake case is the controller's real child. A
+case whose subject is a process keeps it and says so: a signal to the controller, a call killed at its limit, an
+`--aws` command the case plants.
+"""
 
 import argparse
 import ast
@@ -45,11 +51,14 @@ AWS = textwrap.dedent('''\
         log.write(" ".join(args) + "\\n")
     with (state / "attempts.log").open("a") as log:
         log.write(args[1] + "=" + os.environ.get("AWS_MAX_ATTEMPTS", "-") + "\\n")
+    # The process that answers the call: the test's own for an episode whose controller runs in it.
+    with (state / "aws-pids.log").open("a") as log:
+        log.write(str(os.getpid()) + "\\n")
     service, verb = args[0], args[1]
     # `clock_skips` ends a window that is meant to pass at a request: the nth request of the episode that begins
-    # with `request` adds `seconds` to the clock of a controller that runs under `CLOCKED`. The window then ends with
-    # the event its episode needs and not after its length on the host's clock, while every call inside a window
-    # keeps the window's whole room.
+    # with `request` adds `seconds` to the clock of a controller whose clock reads `clock-skips`. The window then
+    # ends with the event its episode needs and not after its length on the host's clock, while every call inside a
+    # window keeps the window's whole room.
     if plan.get("clock_skips"):
         with (state / "episode-requests.log").open("a") as log:
             log.write(" ".join(args) + "\\n")
@@ -579,6 +588,10 @@ DISPOSABLE = [{"Key": "disposable", "Value": "true"}]
 # also for an episode that waits out no window. The window that is meant to pass ends at a request the episode's
 # plan names (`clock_skips`), so such an episode gives its calls ten seconds and does not wait ten seconds out.
 WINDOW_OF_CALLS = 10
+# A count of lost listings that stands for every listing of an episode. The listing of a deleted template's
+# experiments is polled through the effect timeout and one call allowance, 62 s at the defaults, which hold 1,240
+# polls of 0.05 s where an answer takes no time; no episode holds this many.
+EVERY = 10**6
 
 
 def script_module(name):
@@ -655,6 +668,103 @@ def recorded_waits(case):
     return waits
 
 
+# The fake AWS's program, compiled once for the controller that runs in the test's own process.
+AWS_PROGRAM = compile(AWS, "the fake AWS", "exec")
+
+
+class EpisodeHung(BaseException):
+    """An episode in the test's own process ran past the bound of a hang. It is no `Exception`, so no handler of
+    the controller holds it."""
+
+
+class SkippedClock:
+    """The clock of `CLOCKED` for a controller in the test's own process: the host's clock plus the seconds the
+    fake AWS wrote into the file `skips`."""
+
+    def __init__(self, skips):
+        self.skips = skips
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+    def skipped(self):
+        return sum(float(line) for line in self.skips.read_text().split()) if self.skips.exists() else 0.0
+
+    def monotonic(self):
+        return time.monotonic() + self.skipped()
+
+    def monotonic_ns(self):
+        return time.monotonic_ns() + int(self.skipped() * 10**9)
+
+
+class AnsweredHere:
+    """The `subprocess` of a controller module that runs in the test's own process. A `run` of the fake AWS's
+    command is answered here: the fake's program runs in this process on the call's arguments and environment,
+    and what it printed and the status it exited with come back as the completed process the controller reads, so
+    no answer waits for a process to start. The call's `timeout` holds as `subprocess.run` holds it: a sleep of the
+    fake that reaches it ends there with `TimeoutExpired`, and the fake does nothing after it. Every other name is
+    `subprocess`'s own, so the case the controller spawns, waits for and signals is a real child, and a command
+    that is not the fake AWS is a real process."""
+
+    def __init__(self, fake):
+        self.fake = fake
+
+    def __getattr__(self, name):
+        return getattr(subprocess, name)
+
+    def run(self, command, *, timeout, env=None, **options):
+        if command[0] != self.fake:
+            return subprocess.run(command, timeout=timeout, env=env, **options)
+        deadline, nap = time.monotonic() + timeout, time.sleep
+
+        def sleep(seconds):
+            left = deadline - time.monotonic()
+            nap(max(min(seconds, left), 0))
+            if seconds >= left:
+                raise subprocess.TimeoutExpired(command, timeout)
+
+        reply, status = io.StringIO(), 0
+        with unittest.mock.patch.object(sys, "argv", list(command)), \
+                unittest.mock.patch.dict(os.environ, {} if env is None else env, clear=env is not None), \
+                unittest.mock.patch.object(time, "sleep", sleep), contextlib.redirect_stdout(reply):
+            try:
+                exec(AWS_PROGRAM, {"__name__": "__main__"})
+            except SystemExit as stop:
+                status = stop.code or 0
+            except subprocess.TimeoutExpired:
+                raise
+            except Exception:
+                # An error ends the fake's process with status 1.
+                status = 1
+        return subprocess.CompletedProcess(command, status, reply.getvalue(), "")
+
+
+class SignalsNoted:
+    """The `signal` of a controller module that runs in the test's own process. The controller sets its handlers
+    and its mask as in a process of its own, and each `SIGTERM` and `SIGINT` it takes is noted in `taken`, also one
+    it sets to be ignored and so discards, since in this process the signal was the test runner's: the episode's
+    end raises each noted signal again for the runner. Where the controller gives a signal back to its default
+    action, the runner's handler of `runners` stands again, so a signal behind the controller's last word is the
+    runner's at once."""
+
+    def __init__(self, runners):
+        self.runners, self.taken = runners, []
+
+    def __getattr__(self, name):
+        return getattr(signal, name)
+
+    def signal(self, number, handler):
+        if handler == signal.SIG_DFL:
+            return signal.signal(number, self.runners.get(number, handler))
+
+        def noted(signum, frame):
+            self.taken.append(signum)
+            if handler != signal.SIG_IGN:
+                handler(signum, frame)
+
+        return signal.signal(number, noted)
+
+
 class Controller(unittest.TestCase):
     def setUp(self):
         self.host_custody_existed = Path("/var/tmp/kestrike-hardware-custody").exists()
@@ -686,8 +796,8 @@ class Controller(unittest.TestCase):
             (self.state / "lane.json").write_text(json.dumps(lane))
 
     def controller(self):
-        """The command that runs the controller: the script itself, or the script under `CLOCKED` where the fake
-        AWS's plan names a clock skip."""
+        """The command that runs the controller as a process of its own: the script itself, or the script under
+        `CLOCKED` where the fake AWS's plan names a clock skip."""
         clocked = [str(self.state / "clocked")] if self.clocked else []
         return [sys.executable, *clocked, str(SCRIPT)]
 
@@ -701,7 +811,7 @@ class Controller(unittest.TestCase):
         return path
 
     def run_episode(self, profile="fis-read-latency", command="episode", manifest=None, keep_observer=False,
-                    aws_seconds=None, episode="e1", keep_custody=False, extra=(), environ=None):
+                    aws_seconds=None, episode="e1", keep_custody=False, extra=(), environ=None, hang_seconds=120):
         if not keep_observer:
             shutil.rmtree(self.state / "observer", ignore_errors=True)
         if not keep_custody:
@@ -714,10 +824,10 @@ class Controller(unittest.TestCase):
                        "armed-text-at-create", "page-tokens.log", "page-times.log", "lane-ran", "waiting-describe",
                        "describe-phases.log", "describe-replies.log", "attempts.log", "launches.log",
                        "stopped-ids.log", "describe-holds.log", "setup-ended", "answered-after-timeout",
-                       "clock-skips", "episode-requests.log", "observer-at-start"):
+                       "clock-skips", "episode-requests.log", "observer-at-start", "aws-pids.log"):
             (self.state / marker).unlink(missing_ok=True)
         (self.state / "operator.json").write_text(json.dumps(self.operator))
-        argv = [*self.controller(), command, "--operator", str(self.state / "operator.json"),
+        argv = [command, "--operator", str(self.state / "operator.json"),
                 "--artifacts", str(self.state / "artifacts"), "--observer", str(self.state / "observer"),
                 "--episode", episode, "--aws", str(self.state / "aws"), "--lane", str(self.state / "lane"),
                 "--poll", "0.05", "--manifest", str(manifest or self.manifest(duration_seconds=1)),
@@ -727,11 +837,65 @@ class Controller(unittest.TestCase):
         argv += ["--profile", profile] if command == "episode" else ["--profiles", profile]
         env = dict(os.environ, FAKE_STATE=str(self.state), KESTRIKE_MAPPINGS=str(self.state / "mappings"),
                    LANE_SCRIPT=str(ROOT / "scripts/hardware-lane.py"), **(environ or {}))
-        done = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=120, check=False)
-        receipt = next((line.split(": ", 1)[1] for line in done.stderr.splitlines() if line.startswith("receipt: ")),
-                       None)
+        code, out, err = self.in_this_process(argv, env, hang_seconds)
+        # No call of the fake AWS started a process, unless the case names an `--aws` command of its own.
+        self.assertFalse("--aws" not in extra and set(self.logged("aws-pids.log")) - {str(os.getpid())},
+                         "a call of the fake AWS was answered by another process")
+        receipt = next((line.split(": ", 1)[1] for line in err.splitlines() if line.startswith("receipt: ")), None)
         section: dict = json.loads(Path(receipt).read_text())["fis"] if receipt else {}
-        return done.returncode, done.stdout + done.stderr, section
+        return code, out + err, section
+
+    def in_this_process(self, argv, env, seconds):
+        """Runs the controller's `main` on `argv` under the environment `env` in the test's own process and returns
+        its exit status and what it printed to each stream. The module is loaded anew from the script's file, as a
+        process loads it; its `subprocess` is an `AnsweredHere` over the fake AWS, and its `time` a `SkippedClock`
+        where the plan names a clock skip. What a process's end undoes is undone here: the handlers the controller
+        set for its signals, the mask it left and the host reservation it took are given back. What a process
+        leaves its parent is left to the test runner: a timer the runner armed is armed again with the seconds it
+        has left, and each `SIGTERM` and `SIGINT` the controller took is raised again for the runner once the
+        episode has ended. A timer bounds a hang: every `seconds` it raises `EpisodeHung` in the controller."""
+        module = script_module("fis-controller")
+        module.subprocess = AnsweredHere(str(self.state / "aws"))
+        if self.clocked:
+            module.time = SkippedClock(self.state / "clock-skips")
+        reserve, reservations = module.lane.reserve_host, []
+
+        def reserved(directory):
+            reservations.append(reserve(directory))
+            return reservations[-1]
+
+        def hung(_signum, _frame):
+            raise EpisodeHung(f"the controller ran {seconds} s more in the test's own process")
+
+        module.lane.reserve_host = reserved
+        handlers = {number: signal.getsignal(number) for number in (signal.SIGTERM, signal.SIGINT, signal.SIGALRM)}
+        mask = signal.pthread_sigmask(signal.SIG_BLOCK, ())
+        module.signal = noted = SignalsNoted(handlers)
+        out, err = io.StringIO(), io.StringIO()
+        signal.signal(signal.SIGALRM, hung)
+        begun = time.monotonic()
+        left, interval = signal.setitimer(signal.ITIMER_REAL, seconds, seconds)
+        try:
+            with unittest.mock.patch.dict(os.environ, env, clear=True), contextlib.redirect_stdout(out), \
+                    contextlib.redirect_stderr(err):
+                try:
+                    code = module.main(argv)
+                except SystemExit as stop:
+                    code = stop.code
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            for number, handler in handlers.items():
+                signal.signal(number, handler)
+            signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+            if left:
+                # A timer whose seconds ran out inside the episode fires now.
+                signal.setitimer(signal.ITIMER_REAL, max(left - (time.monotonic() - begun), 1e-6), interval)
+            for reservation in reservations:
+                if reservation is not None:
+                    os.close(reservation)
+            for number in noted.taken:
+                signal.raise_signal(number)
+        return code or 0, out.getvalue(), err.getvalue()
 
     def readiness_grade(self, rewrite=None, pinned=None):
         """The readiness judge's grade and reason for the episode receipt and the lane receipt the last run wrote,
@@ -1350,9 +1514,10 @@ class Controller(unittest.TestCase):
         self.assertTrue(section.get("fault_end_unconfirmed"), json.dumps(section, indent=1))
         self.assertEqual(section["start_unconfirmed"], "no experiment listed")
         self.assertIn("fis-pause: unrun; the previous fault's end is unconfirmed", out)
-        self.plan(aws={"volumes": [volume()], "start_lost": 1000, "list_failures": 1000})
+        self.plan(aws={"volumes": [volume()], "start_lost": 1000, "list_failures": EVERY})
         (self.state / "calls.log").unlink(missing_ok=True)
-        code, out, _ = self.run_episode(profile="fis-read-latency fis-pause", command="campaign")
+        # No listing answers, so each listing's window passes whole: the 2 s call allowance keeps it at 4 s.
+        code, out, _ = self.run_episode(profile="fis-read-latency fis-pause", command="campaign", aws_seconds=2)
         self.assertEqual(code, 1, out)
         self.assertEqual(self.calls().count("fis create-experiment-template"), 1, "no later profile was injected")
         self.assertIn("- fis-pause: unrun; the previous fault's end is unconfirmed", out)
@@ -1721,6 +1886,7 @@ class Controller(unittest.TestCase):
                 "--manifest", str(self.manifest(duration_seconds=1)), "--aws-seconds", "10"]
         env = dict(os.environ, FAKE_STATE=str(self.state), KESTRIKE_MAPPINGS=str(self.state / "mappings"),
                    LANE_SCRIPT=str(ROOT / "scripts/hardware-lane.py"))
+        # The controller is a process of its own here, and its fake AWS with it: the signal goes to that process.
         controller = subprocess.Popen(argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         begun = time.monotonic()
         while "fis start-experiment" not in self.calls():
@@ -1823,6 +1989,7 @@ class Controller(unittest.TestCase):
         self.plan(aws={"volumes": [volume()], "hang": {"describe-volume-status": 5}})
         self.manifest(duration_seconds=1)
         manifest = self.loaded
+        # The fake AWS is a process here: the call's limit ends it as it ends the AWS CLI.
         args = argparse.Namespace(hardware_manifest=str(self.hardware_manifest),
                                   aws=str(self.state / "aws"), aws_seconds=120.0, poll=0.05, episode="unit",
                                   observer=str(self.state / "observer"), artifacts=str(self.state / "artifacts"),
@@ -1846,6 +2013,149 @@ class Controller(unittest.TestCase):
             self.assertIsNone(run.aws("ec2", "describe-volume-status", "--volume-ids", VOLUME),
                               "a call past the run deadline is cut off")
         self.assertLessEqual(max(limits[1:], default=0.0), 0.5, "the call was given no more than the run had left")
+
+    def test_a_fake_aws_call_answered_in_the_test_s_own_process_reads_as_the_fake_s_process_reads(self):
+        """`AnsweredHere` gives the controller what `subprocess.run` of the fake AWS gives it: the reply and the
+        exit status, 1 for a program an error ends, the environment the call names for that call alone, and a call
+        cut at its limit with nothing done after it. Each call runs as a process and then in this process on one
+        plan, and the two read alike. An episode through `run_episode` then holds one answer of this process for
+        each call and leaves the process as a controller's exit leaves its parent, and a controller that does not
+        end is ended by the bound of a hang."""
+        fake = str(self.state / "aws")
+        here, options = AnsweredHere(fake), {"capture_output": True, "text": True, "check": False}
+        tail = ["--region", "us-east-1", "--output", "json"]
+        token = "start-" + "0" * 32
+        calls = {
+            "an answer": (["ec2", "describe-volumes", "--volume-ids", VOLUME], None, 0, "-"),
+            "a refusal": (["fis", "stop-experiment", "--id", "EXP1"], None, 254, "-"),
+            "a lost answer": (["fis", "list-experiments", "--experiment-template-id", "EXT1"], None, 255, "-"),
+            # No start was accepted, so the fake cannot read when the experiment began.
+            "a program an error ends": (["fis", "get-experiment", "--id", "EXP1"], None, 1, "-"),
+            "an environment of the call's own": (["fis", "start-experiment", "--experiment-template-id", "EXT1",
+                                                  "--client-token", token, "--tags", f"request={token}"],
+                                                 {"AWS_MAX_ATTEMPTS": "1"}, 0, "1"),
+        }
+        self.plan(aws={"volumes": [volume()], "stop_refused": True, "list_failures": EVERY})
+        parent = {name: value for name, value in os.environ.items() if name != "AWS_MAX_ATTEMPTS"}
+        with unittest.mock.patch.dict(os.environ, {**parent, "FAKE_STATE": str(self.state)}, clear=True):
+            for name, (argv, added, status, attempts) in calls.items():
+                with self.subTest(name):
+                    env = None if added is None else dict(os.environ, **added)
+                    process, answered = (run([fake, *argv, *tail], timeout=60, env=env, **options)
+                                         for run in (subprocess.run, here.run))
+                    self.assertEqual((answered.returncode, answered.stdout), (process.returncode, process.stdout))
+                    self.assertEqual(answered.returncode, status)
+                    self.assertEqual(self.logged("attempts.log")[-2:], [f"{argv[1]}={attempts}"] * 2)
+                    self.assertEqual(self.logged("aws-pids.log")[-1], str(os.getpid()), "answered in this process")
+                    self.assertNotEqual(self.logged("aws-pids.log")[-2], str(os.getpid()), "the process's answer")
+                    self.assertNotIn("AWS_MAX_ATTEMPTS", os.environ, "the call's environment ended with the call")
+            # The fake sleeps 5 s ahead of its answer and the call has a quarter of a second: each form ends with
+            # `TimeoutExpired`, the one sleep of this process is no longer than the call's limit, and the fake
+            # counted no sample, which it does after the sleep.
+            self.plan(aws={"volumes": [volume()], "hang": {"describe-volume-status": 5}})
+            status_call, slept = [fake, "ec2", "describe-volume-status", "--volume-ids", VOLUME, *tail], []
+            with self.assertRaises(subprocess.TimeoutExpired):
+                subprocess.run(status_call, timeout=0.25, **options)
+            with self.assertRaises(subprocess.TimeoutExpired), unittest.mock.patch.object(time, "sleep", slept.append):
+                here.run(status_call, timeout=0.25, **options)
+            self.assertEqual(len(slept), 1, slept)
+            self.assertLessEqual(slept[0], 0.25, "the sleep ends at the call's limit, not after the fake's 5 s")
+            self.assertFalse((self.state / "status-samples").exists(), "a call cut at its limit did nothing after it")
+        (self.state / "calls.log").unlink()
+        self.plan(aws={"volumes": [volume()]})
+        signals = (signal.SIGTERM, signal.SIGINT, signal.SIGALRM)
+        handlers = [signal.getsignal(number) for number in signals]
+        code, out, _ = self.run_episode()
+        self.assertEqual(code, 0, out)
+        self.assertGreater(len(self.calls()), 5, "the episode made its calls")
+        self.assertEqual(self.logged("aws-pids.log"), [str(os.getpid())] * len(self.calls()),
+                         "each call of the episode was answered once, by this process")
+        # The episode's end leaves this process as a controller's exit leaves its parent: the handlers of the
+        # signals as they were, and the host reservation free for the next episode.
+        self.assertEqual([signal.getsignal(number) for number in signals], handlers)
+        reservation = os.open(self.state / "custody" / "fis.lock", os.O_RDWR)
+        self.addCleanup(os.close, reservation)
+        fcntl.flock(reservation, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(reservation, fcntl.LOCK_UN)
+        # A controller that does not end is ended by the bound of a hang, here 2 s against a describe that sleeps
+        # 30 s under a 60 s allowance, and the episode's end still gives back what it holds. The 2 s are past the
+        # controller's start on a loaded host, so the bound ends the describe. The episode keeps the custody
+        # directory, so its controller reserves the file `reservation` names.
+        self.plan(aws={"volumes": [volume()], "hang": {"describe-volumes": 30}})
+        with self.assertRaises(EpisodeHung):
+            self.run_episode(aws_seconds=60, hang_seconds=2, keep_custody=True)
+        self.assertEqual(self.calls()[-1], "ec2 describe-volumes", "the bound ended the controller in its describe")
+        self.assertEqual([signal.getsignal(number) for number in signals], handlers)
+        fcntl.flock(reservation, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_an_episode_in_the_test_s_own_process_leaves_the_runner_its_timer_its_mask_and_its_signals(self):
+        """A controller's process ends with its own timer, signal mask and signals, and its parent keeps the
+        parent's. An episode in the test's own process leaves the test runner the same: a timer the runner armed
+        runs on through the episode, the signals the runner blocked are blocked behind it, and a `SIGTERM` or
+        `SIGINT` the controller took as its episode's interruption reaches the runner's handler once the episode
+        has ended."""
+        signals, got = {signal.SIGTERM, signal.SIGINT}, []
+        for number in (*signals, signal.SIGALRM):
+            self.addCleanup(signal.signal, number, signal.signal(number, lambda signum, _frame: got.append(signum)))
+        self.addCleanup(signal.setitimer, signal.ITIMER_REAL, 0)
+        self.addCleanup(signal.pthread_sigmask, signal.SIG_SETMASK, signal.pthread_sigmask(signal.SIG_BLOCK, ()))
+        # The runner's timer has an hour left and then repeats every 7 s, and the runner blocks both signals. The
+        # contract refuses the episode's target ahead of the case's spawn, so no child inherits the mask.
+        signal.setitimer(signal.ITIMER_REAL, 3600, 7)
+        signal.pthread_sigmask(signal.SIG_BLOCK, signals)
+        self.plan(aws={"volumes": [volume(Tags=[])]})
+        code, out, section = self.run_episode()
+        self.assertEqual((code, section["verdict"]), (2, "INVALID"), out)
+        self.assertEqual(signal.pthread_sigmask(signal.SIG_BLOCK, ()) & signals, signals,
+                         "the signals the runner blocked are blocked behind the episode")
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, signals)
+        left, interval = signal.getitimer(signal.ITIMER_REAL)
+        self.assertEqual(interval, 7, "the runner's timer repeats as the runner armed it")
+        self.assertGreater(left, 0, "the runner's timer is armed behind the episode")
+        # The bound of a hang ends this episode 2 s in, and the runner's timer ran on through them: it has those
+        # 2 s fewer, less a tenth for what the two readings of it round.
+        self.plan(aws={"volumes": [volume()], "hang": {"describe-volumes": 30}})
+        with self.assertRaises(EpisodeHung):
+            self.run_episode(aws_seconds=60, hang_seconds=2)
+        later, interval = signal.getitimer(signal.ITIMER_REAL)
+        self.assertEqual(interval, 7)
+        self.assertGreater(later, 0, "the runner's timer is armed behind an episode the bound of a hang ended")
+        self.assertLessEqual(later, left - 1.9, "the runner's timer ran on through the episode")
+        self.assertEqual(got, [], "no signal so far")
+        # The process gets the signal while the fake AWS answers the episode's first call. The controller takes it
+        # as its process does, and the episode ends with its receipt; then the runner's handler gets the signal.
+        answer = AnsweredHere.run
+        for number in sorted(signals):
+            with self.subTest(signal.Signals(number).name):
+                sent = []
+
+                def signalled(here, command, **options):
+                    if not sent:
+                        sent.append(number)
+                        os.kill(os.getpid(), number)
+                    return answer(here, command, **options)
+
+                del got[:]
+                self.plan(aws={"volumes": [volume()]})
+                with unittest.mock.patch.object(AnsweredHere, "run", signalled):
+                    code, out, section = self.run_episode()
+                self.assertEqual(section["status"], "CONTROLLER_LOST", out)
+                self.assertIn(f"interrupted by signal {int(number)}", section["first_failure"])
+                self.assertEqual(got, [number], "the runner's handler got the signal the controller took")
+        # A signal the controller discards while it commits its receipt is the runner's too. The controller's steps
+        # for it, on the module's `signal`: the signal is pending under the block, is set to be ignored, and the
+        # unblock discards it. Where the controller then sets the default action, the runner's handler stands again.
+        del got[:]
+        runner = signal.getsignal(signal.SIGTERM)
+        noted = SignalsNoted({signal.SIGTERM: runner})
+        signal.pthread_sigmask(signal.SIG_BLOCK, signals)
+        os.kill(os.getpid(), signal.SIGTERM)
+        self.assertEqual(noted.sigpending() & signals, {signal.SIGTERM})
+        noted.signal(signal.SIGTERM, signal.SIG_IGN)
+        noted.pthread_sigmask(signal.SIG_UNBLOCK, signals)
+        self.assertEqual((noted.taken, got), ([signal.SIGTERM], []), "the signal is noted and reaches no handler")
+        noted.signal(signal.SIGTERM, signal.SIG_DFL)
+        self.assertIs(signal.getsignal(signal.SIGTERM), runner, "the runner's handler stands for the default action")
 
     def test_a_start_retry_checks_the_targets_again(self):
         """The first start is accepted but its response lost; the volume loses its disposable tag before the
@@ -1932,13 +2242,14 @@ class Controller(unittest.TestCase):
         calls = self.calls()
         self.assertLess(calls.index("fis delete-experiment-template"), len(calls) - 1 - calls[::-1].index("fis list-experiments"),
                         "the listing follows the deletion, after which the template admits nothing")
-        for name, aws in {"unanswered": {"list_failures": 1000}, "without own": {"listed_without_own": True},
+        for name, aws in {"unanswered": {"list_failures": EVERY}, "without own": {"listed_without_own": True},
                           "retained": {"delete_failures": 1000}, "malformed": {"listed_malformed": True},
                           "ended twin": {"listed_twin_after_deletion": "completed"},
                           "discovered own": {"start_lost": 1000, "listed_twin_after_deletion": "completed"}}.items():
             with self.subTest(name):
                 self.plan(aws={"volumes": [volume()], **aws})
-                code, out, section = self.run_episode(episode=f"e-{name.replace(' ', '-')}")
+                # The `unanswered` listing's window passes whole: the 2 s call allowance keeps it at 4 s.
+                code, out, section = self.run_episode(episode=f"e-{name.replace(' ', '-')}", aws_seconds=2)
                 self.assertEqual((code, section["verdict"]), (1, "INCONCLUSIVE"), out)
                 self.assertTrue(section["fault_end_unconfirmed"], out)
                 self.assertTrue((self.state / "custody" / f"fis-e-{name.replace(' ', '-')}.json").exists(),
@@ -1973,10 +2284,11 @@ class Controller(unittest.TestCase):
         self.assertEqual(section["unconfirmed_experiments"], ["EXP0"], out)
         custody = json.loads((self.state / "custody" / "fis-e-unrestored-twin.json").read_text())["custody"]
         self.assertIn("EXP0", custody)
-        # A listing that fails after a DISPROVEN case leaves the contamination possible.
-        self.plan(aws={"volumes": [volume()], "list_failures": 1000},
+        # A listing that fails after a DISPROVEN case leaves the contamination possible. Its window passes whole,
+        # 4 s under the 2 s call allowance.
+        self.plan(aws={"volumes": [volume()], "list_failures": EVERY},
                   lane={"observe": ["timeout", "restored"], "credited": False, "failed": True, "exit": 1})
-        code, out, section = self.run_episode(episode="e-unlisted-after-disproof")
+        code, out, section = self.run_episode(episode="e-unlisted-after-disproof", aws_seconds=2)
         self.assertEqual((code, section["verdict"]), (1, "INCONCLUSIVE"), out)
         self.assertIn("not listed", section["first_failure"])
         self.assertIn("uncredited", section["diagnostic"])
@@ -2549,6 +2861,7 @@ class Controller(unittest.TestCase):
                 "--manifest", str(self.manifest(duration_seconds=1)), "--aws-seconds", "10"]
         env = dict(os.environ, FAKE_STATE=str(self.state), KESTRIKE_MAPPINGS=str(self.state / "mappings"),
                    LANE_SCRIPT=str(ROOT / "scripts/hardware-lane.py"))
+        # The controller is a process of its own here, and its fake AWS with it: the signal goes to that process.
         controller = subprocess.Popen(argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         begun = time.monotonic()
         while "fis create-experiment-template" not in self.calls():
@@ -2697,6 +3010,7 @@ class Controller(unittest.TestCase):
         self.plan(aws={"volumes": [volume()], "list_templates_lost": 1,
                        "hang": {"list-experiment-templates": 1.2, "delete-experiment-template": 1.4}})
         (self.state / "template.json").write_text(json.dumps({"tags": {"episode": "unit", "request": "tok"}}))
+        # The fake AWS is a process here: the call's limit ends it as it ends the AWS CLI.
         args = argparse.Namespace(hardware_manifest=str(self.hardware_manifest),
                                   aws=str(self.state / "aws"), aws_seconds=1.5, poll=0.05, episode="unit",
                                   observer=str(self.state / "observer"), artifacts=str(self.state / "artifacts"),
@@ -2962,6 +3276,7 @@ class Controller(unittest.TestCase):
                 planted.unlink(missing_ok=True)
                 (self.state / "calls.log").unlink(missing_ok=True)
                 self.plan(aws={"volumes": [self.multi_attach()]}, lane={"observe": ["timeout", "restored"]})
+                # The wrapper and the fake AWS behind it are processes here: the case plants an `--aws` command.
                 code, out, section = self.run_episode(profile="fis-read-latency-multi-attach",
                                                       extra=("--aws", str(wrapper)))
                 self.assertEqual((code, section["verdict"]), (0, "HELD"), out)
@@ -3000,6 +3315,7 @@ class Controller(unittest.TestCase):
                                    f'if args[1] == "{verb}":\n    {change}\nos.execv("{fake}", ["{fake}", *args])\n')
                 wrapper.chmod(0o755)
                 self.plan(aws={"volumes": [self.multi_attach()]}, lane={"observe": ["timeout", "restored"]})
+                # The wrapper and the fake AWS behind it are processes here: the case plants an `--aws` command.
                 code, out, section = self.run_episode(profile="fis-read-latency-multi-attach",
                                                       extra=("--aws", str(wrapper)))
                 self.assertEqual((code, section["verdict"]), (0, "HELD"), out)
@@ -3354,7 +3670,7 @@ class Controller(unittest.TestCase):
         listings = {"the controller's own start was never listed": {"listed_foreign_only": True},
                     "no experiment listed": {"discovery_pages": {"": {"experiments": []}},
                                              "experiment_pages": {"": {"experiments": []}}},
-                    "no listing answered": {"list_failures": 1000}}
+                    "no listing answered": {"list_failures": EVERY}}
         for unconfirmed, listing in listings.items():
             with self.subTest(unconfirmed):
                 self.plan(aws={"volumes": [self.multi_attach()], "volumes_in": {"started": [second]}, "start_lost": 1,
@@ -4570,6 +4886,7 @@ class Controller(unittest.TestCase):
                 "--aws-seconds", "10"]
         env = dict(os.environ, FAKE_STATE=str(self.state), KESTRIKE_MAPPINGS=str(self.state / "mappings"),
                    LANE_SCRIPT=str(ROOT / "scripts/hardware-lane.py"))
+        # The controller is a process of its own here, and its fake AWS with it: the signal goes to that process.
         controller = subprocess.Popen(argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         begun = time.monotonic()
         while "fis delete-experiment-template" not in self.calls():
@@ -4599,6 +4916,7 @@ class Controller(unittest.TestCase):
                 "--aws-seconds", "10"]
         env = dict(os.environ, FAKE_STATE=str(self.state), KESTRIKE_MAPPINGS=str(self.state / "mappings"),
                    LANE_SCRIPT=str(ROOT / "scripts/hardware-lane.py"))
+        # The controller is a process of its own here, and its fake AWS with it: the signal goes to that process.
         controller = subprocess.Popen(argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         begun = time.monotonic()
         while "fis create-experiment-template" not in self.calls():
@@ -4629,6 +4947,7 @@ class Controller(unittest.TestCase):
                 "--manifest", str(self.manifest(duration_seconds=1)), "--aws-seconds", "10"]
         env = dict(os.environ, FAKE_STATE=str(self.state), KESTRIKE_MAPPINGS=str(self.state / "mappings"),
                    LANE_SCRIPT=str(ROOT / "scripts/hardware-lane.py"))
+        # The controller is a process of its own here, and its fake AWS with it: the signal goes to that process.
         controller = subprocess.Popen(argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         begun = time.monotonic()
         while self.calls().count("ec2 describe-volume-status") < 1:
@@ -4658,6 +4977,7 @@ class Controller(unittest.TestCase):
                 "--manifest", str(self.manifest(duration_seconds=1)), "--aws-seconds", "10"]
         env = dict(os.environ, FAKE_STATE=str(self.state), KESTRIKE_MAPPINGS=str(self.state / "mappings"),
                    LANE_SCRIPT=str(ROOT / "scripts/hardware-lane.py"))
+        # The controller is a process of its own here, and its fake AWS with it: the signal goes to that process.
         controller = subprocess.Popen(argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         begun = time.monotonic()
         while "fis stop-experiment" not in self.calls():
@@ -4692,6 +5012,7 @@ class Controller(unittest.TestCase):
                 "--manifest", str(self.manifest(duration_seconds=1)), "--aws-seconds", "10"]
         env = dict(os.environ, FAKE_STATE=str(self.state), KESTRIKE_MAPPINGS=str(self.state / "mappings"),
                    LANE_SCRIPT=str(ROOT / "scripts/hardware-lane.py"))
+        # The controller is a process of its own here, and its fake AWS with it: the signal goes to that process.
         controller = subprocess.Popen(argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         # The signal follows the first sample the fake logs behind the stop request: the stop's reply was read and
         # the wait for the end, a second off, has begun, however long the host took over the request.
@@ -4724,6 +5045,7 @@ class Controller(unittest.TestCase):
                 "--profiles", "fis-read-latency fis-pause"]
         env = dict(os.environ, FAKE_STATE=str(self.state), KESTRIKE_MAPPINGS=str(self.state / "mappings"),
                    LANE_SCRIPT=str(ROOT / "scripts/hardware-lane.py"))
+        # The controller is a process of its own here, and its fake AWS with it: the signal goes to that process.
         controller = subprocess.Popen(argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         begun = time.monotonic()
         while "fis start-experiment" not in self.calls():
