@@ -38,8 +38,10 @@
 //! `128 + n` the first signal `n` that [`cancel`] records, regardless of its inherited disposition. The
 //! tool checks the signal record after reading the scratch directory's status, after reading standard
 //! input, after each Git read of a ref line's plan and of the guard, through the plan's probe, after each
-//! scan, after Git lists the worktrees for a tip that holds the row lock, after each line it prints,
-//! and while a check or `git worktree add` runs. After a Git read or scan returns, the tool honors the recorded signal
+//! scan, after each line it prints,
+//! and while a check, `git worktree add` or the `git worktree list` of a tip that holds the row lock
+//! runs. A `git worktree list` that exits nonzero gives that tip a worktree of a drawn name, and one
+//! that cannot start or be waited for is exit 1. After a Git read or scan returns, the tool honors the recorded signal
 //! regardless of the result and starts no further read, scan or check, and it then prints only a failed
 //! worktree removal, a check or `git worktree add` whose stop the tool reports as failed, with the line
 //! naming its retained worktree, a row's leader whose reap failed, and a row lock the tool failed to

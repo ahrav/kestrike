@@ -2,6 +2,7 @@
 //! the tool cannot show that using it is safe, the push runs its checks at a generated path.
 
 use std::fs::{self, File};
+use std::io::Write;
 use std::os::unix::fs::{MetadataExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -11,7 +12,8 @@ use kestrike_tools::text::Text;
 
 use super::chaos_checks::HOST_STOP_CASES;
 use super::push::{
-    Fixture, Run, Tool, directory, finished, signal, signal_tool, spawn_with_input, waited,
+    Fixture, Run, Tool, directory, finished, fresh, scratch_root, signal, signal_tool,
+    spawn_with_input, waited,
 };
 use super::row_place::{INPUT, ROW_TREE, entries, own, row, row_tree_at, set_mode, volumes};
 
@@ -349,6 +351,43 @@ fn a_worktree_with_a_file_no_newer_than_a_build_entry_gives_the_tip_a_drawn_name
 }
 
 #[test]
+fn a_line_on_a_drawn_name_that_cannot_be_written_ends_the_push_with_120_and_adds_no_worktree() {
+    let fx = Fixture::new();
+    let (held, head) = row(&fx);
+    at_row(&fx, &fx.push(&[(&head, &held)]));
+    directory(&row_tree(&fx), 0o700);
+    fx.wrap_git_around(&format!("if {LISTING}; then {}; fi", signal_tool()));
+    fx.clear();
+    let mut command = fx.tool();
+    let mut child = command
+        .current_dir(&fx.repo)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the tool starts");
+    let tool_input = Fixture::input(&[(&head, &held)]);
+    let mut stdin = child.stdin.take().expect("standard input is piped");
+    stdin
+        .write_all(tool_input.as_bytes())
+        .expect("the ref lines are written");
+    drop(stdin);
+    let errors = child.stderr.take();
+    let tool = Tool::from(child);
+    assert!(
+        waited(|| fx.logged(".reached").exists()),
+        "the listing starts behind the push's first line"
+    );
+    drop(errors);
+    fs::write(fx.logged(".signalled"), "").expect("the listing is let go on");
+    let run = finished(tool);
+    assert_eq!(run.code, Some(120), "{}", run.stderr);
+    assert_eq!(fx.ran(), Vec::<String>::new());
+    assert_eq!(entries(&own(&fx)), [ROW_TREE]);
+    assert_eq!(fx.worktrees(), 1);
+}
+
+#[test]
 fn a_row_path_that_cannot_be_made_ends_the_push_with_exit_1_and_its_path() {
     let fx = Fixture::new();
     let (held, head) = row(&fx);
@@ -369,4 +408,58 @@ fn a_row_path_that_cannot_be_made_ends_the_push_with_exit_1_and_its_path() {
     assert_eq!(run.stderr.lines().last(), Some(line.as_str()));
     assert_eq!(fx.ran(), Vec::<String>::new());
     assert_eq!(fx.worktrees(), 1);
+}
+
+/// The tool keeps the row's path only where every file of the worktree is newer than every build
+/// entry, since Cargo calls a unit fresh while each source it lists is at or before the unit's
+/// recorded time, whatever the source's bytes are. This case holds that rule of the Cargo that runs
+/// the test: a changed source with its earlier time is fresh, and the same source with a new time
+/// is built again.
+#[test]
+fn cargo_calls_a_unit_fresh_whose_changed_source_keeps_its_earlier_time() {
+    let cargo = std::env::var_os("CARGO").expect("Cargo names itself to a test");
+    let root = fresh(scratch_root(), "cargo-times-");
+    directory(&root.join("src"), 0o755);
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"times\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
+    )
+    .expect("the manifest is written");
+    let source = root.join("src/lib.rs");
+    let built = || {
+        let child = Command::new(&cargo)
+            .args(["build", "--offline", "--verbose"])
+            .current_dir(&root)
+            .env("CARGO_TARGET_DIR", root.join("target"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("cargo starts");
+        let run = finished(Tool::from(child));
+        assert_eq!(run.code, Some(0), "{}", run.stderr);
+        run.stderr
+    };
+    fs::write(&source, "pub fn one() -> u32 { 1 }\n").expect("the source is written");
+    let first = built();
+    assert!(first.contains("Compiling times v0.1.0"), "{first}");
+    let earlier = fs::metadata(&source)
+        .and_then(|found| found.modified())
+        .expect("the source's time reads");
+    fs::write(&source, "pub fn one() -> u32 { 2 }\n").expect("the source is changed");
+    let changed = File::options()
+        .write(true)
+        .open(&source)
+        .expect("the source opens");
+    changed
+        .set_modified(earlier)
+        .expect("the source's time is set back");
+    let second = built();
+    assert!(second.contains("Fresh times v0.1.0"), "{second}");
+    changed
+        .set_modified(SystemTime::now() + Duration::from_secs(60))
+        .expect("the source's time is set ahead");
+    let third = built();
+    assert!(third.contains("Compiling times v0.1.0"), "{third}");
+    fs::remove_dir_all(&root).expect("the package is removed");
 }
