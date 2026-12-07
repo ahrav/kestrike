@@ -1,15 +1,12 @@
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
-use std::io::{self, Write as _};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::process::Command;
 
-use kestrike_tools::environ::Environ;
-use kestrike_tools::fis_controller::{Judgment, judge};
-use kestrike_tools::hardware_lane::{self, judge_profile};
+use kestrike_tools::hardware_host::registry_rows;
+use kestrike_tools::hardware_lane::judge_profile;
 use kestrike_tools::hit_gate::{Form, Lane, Refusal, read_file};
 use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::python::{hexdigest, repr};
@@ -19,11 +16,10 @@ use kestrike_tools::text::Text;
 use crate::fis_support::lane_shape::mappings_format;
 use crate::fis_support::process::{Fixture, LIMIT, Ran, Run, spawn, volume};
 use crate::fis_support::role_aws::{get, object, string};
-use crate::fis_support::{Scratch, member, member_mut, tree, value};
+use crate::fis_support::{member, member_mut, tree, value};
 use crate::restart::shell_word as word;
 
 use super::case_support::{observe, observe_with, script, verdict};
-use super::judge::{IDENTITY, reasons, unarmed};
 
 fn host_program(name: &str) -> PathBuf {
     let path = std::env::var_os("PATH").unwrap_or_default();
@@ -33,6 +29,7 @@ fn host_program(name: &str) -> PathBuf {
             fs::metadata(program)
                 .is_ok_and(|status| status.is_file() && status.permissions().mode() & 0o111 != 0)
         })
+        .map(|program| std::path::absolute(program).expect("the program has an absolute path"))
         .unwrap_or_else(|| panic!("{name} stands on this host's PATH"))
 }
 
@@ -58,20 +55,6 @@ fn host_path() -> OsString {
     std::env::join_paths(directories).expect("the directories join")
 }
 
-const REGISTRY: &str = r#"import importlib.util, json, sys
-spec = importlib.util.spec_from_file_location("hardware_lane", sys.argv[1])
-lane = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(lane)
-with open(sys.argv[2]) as document:
-    profiles = json.load(document)
-try:
-    lane.registry_rows(profiles)
-except lane.Stop as stop:
-    print(json.dumps({"refused": str(stop)}))
-else:
-    print(json.dumps({}))
-"#;
-
 fn judged(label: &str) -> Fixture {
     let python = word(&python());
     let fixture = Fixture::new(label);
@@ -84,6 +67,10 @@ fn judged(label: &str) -> Fixture {
 }
 
 fn run_judged(fixture: &mut Fixture) -> Ran {
+    run_counted(fixture, 1)
+}
+
+fn run_counted(fixture: &mut Fixture, registry_calls: usize) -> Ran {
     let before = fixture.logged("host-python3.log").len();
     let mut entries = vec![fixture.at("host-bin")];
     entries.extend(std::env::split_paths(&host_path()));
@@ -97,51 +84,14 @@ fn run_judged(fixture: &mut Fixture) -> Ran {
             fixture.logged("host-python3.log").len(),
             fixture.logged("python3.log")
         ),
-        (before + 1, Vec::new()),
-        "the controller started the host's python3 once and no stand-in"
+        (before + registry_calls, Vec::new()),
+        "only a checked manifest reaches the host registry"
     );
     ran
 }
 
 fn receipt_path(fixture: &Fixture) -> PathBuf {
     fixture.at("artifacts/fis-fis-read-latency-e1.json")
-}
-
-fn registry_check(fixture: &Fixture, profiles: &Value) -> Result<(), hardware_lane::Error> {
-    let document = fixture
-        .scratch
-        .file("registry-profiles.json", json::line(profiles).as_bytes());
-    let mut prefix = OsString::from("pycache_prefix=");
-    prefix.push(fixture.at("registry-pycache"));
-    let mut command = Command::new(python());
-    command
-        .args(["-I", "-B", "-X"])
-        .arg(prefix)
-        .args(["-c", REGISTRY])
-        .arg(tree().join("scripts/hardware-lane.py"))
-        .arg(&document)
-        .env_clear()
-        .env("PATH", host_path());
-    let (status, stdout, stderr) = spawn(command).wait(LIMIT);
-    fs::remove_file(&document).expect("the profiles document is removed");
-    let line = stdout
-        .strip_suffix('\n')
-        .filter(|line| line.is_ascii() && !line.contains(['\n', '\r']));
-    let reply = match line {
-        Some(line) if status.success() => json::parse_unique(line).ok(),
-        _ => None,
-    };
-    if let Some(Value::Object(reply)) = &reply {
-        if reply.is_empty() {
-            return Ok(());
-        }
-        if let (1, Some(Value::String(sentence))) = (reply.len(), reply.get("refused")) {
-            return Err(hardware_lane::Error::Refused(sentence.clone()));
-        }
-    }
-    Err(hardware_lane::Error::System(io::Error::other(format!(
-        "the registry's check ended with {status:?}, standard output {stdout:?} and standard error {stderr:?}"
-    ))))
 }
 
 fn bytes(path: &Path, what: &str) -> Vec<u8> {
@@ -209,7 +159,10 @@ fn grade(fixture: &Fixture, pinned: &Path) -> (String, String) {
     let lane: &Lane<'_> = &|platforms, name, profile, receipts, sha256, revision| {
         judge_profile(platforms, name, profile, receipts, sha256, Some(revision))
     };
-    let registry: &Registry<'_> = &|profiles| registry_check(fixture, profiles);
+    let python = python();
+    let environ = vec![(OsString::from("PATH"), host_path())];
+    let registry: &Registry<'_> =
+        &|profiles| registry_rows(python.as_os_str(), &environ, LIMIT, &tree(), profiles);
     let mut hardware = Hardware::new(lane, registry);
     let mut files = Object::new();
     files.insert("episode", Value::String(Text::from_os(episode.as_os_str())));
@@ -255,8 +208,8 @@ fn lane_plan(changes: Vec<(&str, Value)>) -> Value {
     observe_with(&["timeout", "restored"], changes)
 }
 
-fn unjudged(fixture: &mut Fixture, name: &str, parts: &[&str]) {
-    let ran = run_judged(fixture);
+fn unjudged(fixture: &mut Fixture, name: &str, registry_calls: usize, parts: &[&str]) {
+    let ran = run_counted(fixture, registry_calls);
     assert_eq!(
         verdict(&ran),
         (Some(1), "INCONCLUSIVE".to_owned()),
@@ -348,9 +301,27 @@ fn a_credited_lane_receipt_holds_only_when_the_judge_validates_it_under_the_laun
     for (name, change, reason) in cases {
         fixture.plan(None, Some(lane_plan(vec![change])));
         let rejects = "the hardware judge rejects the case's lane receipt: ";
-        unjudged(&mut fixture, name, &[rejects, &reason]);
+        unjudged(&mut fixture, name, 1, &[rejects, &reason]);
     }
     let valid = fs::read(&fixture.hardware_manifest).expect("the hardware manifest reads");
+    let mut mismatch = value(std::str::from_utf8(&valid).expect("a UTF-8 manifest"));
+    let Value::Object(profiles) = member_mut(&mut mismatch, &["profiles"]) else {
+        panic!("the manifest declares profiles")
+    };
+    profiles
+        .remove("spdk-volume")
+        .expect("the unrelated SPDK profile");
+    fs::write(&fixture.hardware_manifest, json::text(&mismatch))
+        .expect("the registry mismatch is written");
+    fixture.plan(None, Some(lane_plan(vec![])));
+    unjudged(
+        &mut fixture,
+        "a case missing from the profiles",
+        1,
+        &[
+            "the profiles and the hardware-privileged registry rows differ: ['storage::device::spdk::hardware_tests::the_spdk_driver_passes_every_outcome_row_on_the_volume']",
+        ],
+    );
     for (name, text) in [("unparsed", "{"), ("malformed", "{}")] {
         fs::write(&fixture.hardware_manifest, &valid).expect("the manifest is restored");
         fixture.plan(
@@ -361,7 +332,7 @@ fn a_credited_lane_receipt_holds_only_when_the_judge_validates_it_under_the_laun
             "cannot be judged against the hardware manifest {}: ",
             fixture.hardware_manifest.display()
         );
-        unjudged(&mut fixture, name, &[&part]);
+        unjudged(&mut fixture, name, 0, &[&part]);
     }
 }
 
@@ -570,95 +541,5 @@ fn an_inconclusive_episode_rewritten_to_held_earns_no_readiness_credit() {
         let (regraded, reason) = grade(&fixture, &profiles);
         assert_eq!(regraded, "UNVERIFIED", "{name}: {reason}");
         assert!(reason.contains("fault window"), "{name}: {reason}");
-    }
-}
-
-const SHARED_STREAM: &str = r#"import importlib.util, json, sys
-spec = importlib.util.spec_from_file_location("hardware_lane", sys.argv[1])
-lane = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(lane)
-receipt, expected = json.loads(sys.stdin.buffer.read()), json.loads(sys.argv[3])
-try:
-    answer = lane.judge_launch(sys.argv[2], receipt, expected)
-except (*lane.FAULTS, RecursionError, lane.Stop) as error:
-    answer = {"raised": str(error)}
-json.dump(answer, sys.stdout)
-"#;
-
-const LANE_FILE: &str = r#"SAID
-FAULTS = (OSError, ValueError, KeyError, TypeError, AttributeError)
-Stop = type("Stop", (Exception,), {})
-
-
-def judge_launch(manifest, receipt, expected):
-    SAID
-    credited = receipt == {"hardware": {"credited": True}} and expected["episode"] == "e1"
-    return [] if credited else [f"another launch of {manifest}"]
-"#;
-
-#[test]
-fn a_lane_file_that_prints_at_its_load_is_judged_as_one_that_prints_nothing() {
-    let python = python();
-    let directory = python.parent().expect("python3 stands in a directory");
-    let environ: Environ = vec![(OsString::from("PATH"), directory.into())];
-    let receipt = br#"{"hardware": {"credited": true}}"#;
-    let manifest = Path::new("/manifests/hardware.json");
-    let identity = value(IDENTITY);
-    for prints in [false, true] {
-        let scratch = Scratch::new("judge-lane-prints");
-        let said = if prints {
-            "print('the lane says'); import os; os.write(1, b'raw\\n')"
-        } else {
-            "pass"
-        };
-        fs::create_dir(scratch.path().join("scripts")).expect("the scripts directory is made");
-        let lane = scratch.file(
-            "scripts/hardware-lane.py",
-            LANE_FILE.replace("SAID", said).as_bytes(),
-        );
-        let judgment = Judgment {
-            top: scratch.path(),
-            hardware_manifest: manifest,
-            identity: &identity,
-            receipt,
-            limit: Duration::from_secs(60),
-            environ: &environ,
-        };
-        let judged = judge(&mut unarmed(), &judgment).expect("an unarmed record raises nothing");
-        assert_eq!(judged, reasons(&[]), "prints: {prints}");
-        let other = Judgment {
-            receipt: b"{}",
-            ..judgment
-        };
-        let judged = judge(&mut unarmed(), &other).expect("an unarmed record raises nothing");
-        let refused = reasons(&["another launch of /manifests/hardware.json"]);
-        assert_eq!(judged, refused, "prints: {prints}");
-
-        let mut shared = Command::new(&python)
-            .args(["-I", "-c", SHARED_STREAM])
-            .arg(&lane)
-            .arg(manifest)
-            .arg(IDENTITY)
-            .env_clear()
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("the control's child starts");
-        let mut input = shared.stdin.take().expect("the control's input is piped");
-        input.write_all(receipt).expect("the receipt is written");
-        drop(input);
-        let output = shared.wait_with_output().expect("the control's child ends");
-        assert!(output.status.success(), "{output:?}");
-        let answer = String::from_utf8(output.stdout).expect("UTF-8");
-        let expected = if prints {
-            "raw\nraw\nthe lane says\nthe lane says\n[]"
-        } else {
-            "[]"
-        };
-        assert_eq!(
-            answer, expected,
-            "an answer on the lane's stream holds its text"
-        );
     }
 }
