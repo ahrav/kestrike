@@ -23,6 +23,7 @@ expansions-differ-non-ascii/in/all.h c66cd6fd0c870d3faaf8712c20f16455678c8078
 expansions-differ/in/all.h 706d52d42a8bce69ce9f0189a960a92c9f8655cc
 feed-echoed/in/all.h d95fc317e01806a7db8d38dd5fac844463fc0e77
 feed-full-echoed/in/all.h 3826849599ffcd898b32a25f81e6733a878ce20d
+hash-line-non-ascii/in/all.h 8360d3a560e09e4eb9603b28cf0f04f2b232fec3
 header-at-limit/in/all.h 61ebac9ccff9a36bc02f1a5ff1902d235aa6a645
 header-crlf/in/all.h 5a32fbe680ed52fc199c3515a9cd42c70193162a
 header-final-newline/in/all.h 68e952b73801d1184c8acf29726113f9e97fb982
