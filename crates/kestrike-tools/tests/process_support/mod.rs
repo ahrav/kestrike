@@ -145,7 +145,13 @@ pub(crate) struct Pinned {
 
 fn opened(pid: libc::pid_t) -> io::Result<OwnedFd> {
     // SAFETY: `pidfd_open` takes both `pid` and its flags by value.
-    let opened = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+    let opened = unsafe {
+        libc::syscall(
+            libc::SYS_pidfd_open,
+            libc::c_long::from(pid),
+            0 as libc::c_long,
+        )
+    };
     if opened < 0 {
         return Err(io::Error::last_os_error());
     }
@@ -272,10 +278,10 @@ impl Pinned {
         let sent = unsafe {
             libc::syscall(
                 libc::SYS_pidfd_send_signal,
-                self.held.as_raw_fd(),
-                signal,
+                libc::c_long::from(self.held.as_raw_fd()),
+                libc::c_long::from(signal),
                 std::ptr::null::<libc::siginfo_t>(),
-                0,
+                0 as libc::c_long,
             )
         };
         if sent == 0 {

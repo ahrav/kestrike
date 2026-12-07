@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use kestrike_tools::bounded_start::{Ended, REAP, REFUSED, report};
 
-use super::support::{Holders, Isolated, Scratch, started};
+use super::support::{Holders, Isolated, PIDFD_REFUSED, SIGNALLED, Scratch, started};
 
 /// The opening of a stand-in whose first argument names the holders' FIFO and whose second names a
 /// FIFO of its own: a descendant with both output streams on the null device writes the holders'
@@ -17,6 +17,16 @@ use super::support::{Holders, Isolated, Scratch, started};
 const HELD: &str = "exec 3>\"$1\"\n/bin/sh -c 'printf x >&3; : >\"$0\"; exec /bin/sleep 300' \"$2\" >/dev/null 2>&1 &\nread -r line <\"$2\"\n";
 
 const STALL: &str = "exec /bin/sleep 300\n";
+
+const REQUESTER: &str = "the requester's end of standard input closed or sent a byte";
+
+/// Tests of requester, signal and held-stream stops use `LONG`, so the collector's 120-second
+/// budget covers both the start's limit and the reap's bound.
+const LONG: u64 = 90;
+
+/// Early-stop tests require an elapsed time below `PROMPT`, which tells an early stop from expiry
+/// at [`LONG`].
+const PROMPT: Duration = Duration::from_secs(60);
 
 struct Staged {
     scratch: Scratch,
@@ -90,7 +100,8 @@ fn a_descendant_that_outlives_its_leader_ends_with_the_leader_s_group_at_the_lim
 
 /// A descendant that leads a session of its own stands outside the stop: after the leader's group
 /// is gone, the reader of the `apart` FIFO sees `WouldBlock` while the descendant holds the write
-/// end. The descendant runs until the case closes the release FIFO it reads.
+/// end. The case closes the requester once the `apart` FIFO holds the byte the descendant writes
+/// behind `setsid`, and the descendant runs until the case closes the release FIFO it reads.
 #[test]
 fn a_descendant_in_a_session_of_its_own_outlives_the_stop() {
     let mut staged = Staged::new();
@@ -105,22 +116,21 @@ fn a_descendant_in_a_session_of_its_own_outlives_the_stop() {
         "/usr/bin/setsid /bin/sh -c 'exec 5<\"$1\" 4>\"$0\"; printf x >&4; read -r line <&5' \"$3\" \"$4\" </dev/null >/dev/null 2>&1 3>&- &\n{STALL}"
     );
     let paths = [&alone, &freed].map(|path| path.to_str().expect("a UTF-8 path"));
-    let mut isolated = staged.isolated(&then, &paths, 1, 4096, Stdio::piped());
+    let mut isolated = staged.isolated(&then, &paths, LONG, 4096, Stdio::piped());
     let input = isolated.input();
-    let ended = isolated.ended();
+    assert!(staged.holders.started(), "the leader's group runs");
+    assert!(apart.started(), "the session of its own runs");
     drop(input);
-    assert_eq!(ended, stopped("the limit of 1 seconds passed"));
+    let ended = isolated.ended();
+    assert_eq!(ended, stopped(REQUESTER));
     assert!(staged.holders.ended(), "the leader's group is gone");
-    assert!(
-        apart.started() && apart.held(),
-        "the session of its own still runs"
-    );
+    assert!(apart.held(), "the session of its own still runs");
     drop(release);
     assert!(apart.ended(), "the released descendant ends by itself");
 }
 
 /// The leader redirects one stream ahead of its fork, so the descendant holds the other stream
-/// alone after the leader exits.
+/// alone after the leader exits. The start ends within [`PROMPT`], ahead of its limit.
 #[test]
 fn a_descendant_that_holds_a_stream_behind_the_leader_s_exit_ends_the_start() {
     let rows = [
@@ -133,40 +143,46 @@ fn a_descendant_that_holds_a_stream_behind_the_leader_s_exit_ends_the_start() {
         let body =
             format!("exec 3>\"$1\"\nprintf x >&3\nexec {redirect}\n/bin/sleep 300 &\nexit 0\n");
         let tool = scratch.stand_in("tool", &body);
-        let ended = started(&tool, &[fifo.to_str().expect("a UTF-8 path")], 30, 4096);
+        let args = [fifo.to_str().expect("a UTF-8 path")];
+        let mut isolated = Isolated::new(&tool, &args, LONG, 4096, Stdio::piped());
+        let input = isolated.input();
+        let (ended, elapsed) = isolated.timed();
+        drop(input);
         let reason = format!("the tool exited and a process it started holds its {name} open");
         assert_eq!(ended, Ended::Stopped(reason), "{redirect}");
+        assert!(elapsed < PROMPT, "{redirect}: the start took {elapsed:?}");
         assert!(holders.ended(), "the descendant that holds {name} is gone");
     }
 }
 
 /// Closing the requester's write end or sending a byte through it stops the stalled tool, also
-/// where the tool closed both of its output streams; the control keeps the write end open and
-/// idle, and the start runs to its limit.
+/// where the tool closed both of its output streams. The descendant writes `x` first; in the
+/// `closed` rows the leader writes `y` behind closing both streams, so the second byte of the
+/// holders' FIFO confirms the closing before the requester acts. The start ends within
+/// [`PROMPT`], ahead of its limit. The control, an open and idle requester that runs to the
+/// limit, is `a_descendant_that_outlives_its_leader_ends_with_the_leader_s_group_at_the_limit`.
 #[test]
 fn the_requester_s_close_or_byte_ends_a_stalled_tool_and_its_descendant() {
-    let requester = "the requester's end of standard input closed or sent a byte";
-    let closed = "exec >&- 2>&-\nexec /bin/sleep 300\n";
+    let closed = "exec >&- 2>&-\nprintf y >&3\nexec /bin/sleep 300\n";
     let rows = [
-        (Some(false), STALL, requester, 300),
-        (Some(true), STALL, requester, 300),
-        (Some(false), closed, requester, 300),
-        (Some(true), closed, requester, 300),
-        (None, STALL, "the limit of 2 seconds passed", 2),
+        (false, STALL, 1),
+        (true, STALL, 1),
+        (false, closed, 2),
+        (true, closed, 2),
     ];
-    for (sends, then, reason, limit) in rows {
+    for (sends, then, bytes) in rows {
         let mut staged = Staged::new();
-        let mut isolated = staged.isolated(then, &[], limit, 4096, Stdio::piped());
+        let mut isolated = staged.isolated(then, &[], LONG, 4096, Stdio::piped());
         let mut input = isolated.input();
-        assert!(staged.holders.started(), "the stand-in runs");
+        assert!(staged.holders.reached(bytes), "the stand-in runs");
         match (sends, input.as_mut()) {
-            (Some(true), Some(input)) => input.write_all(b"x").expect("the byte is sent"),
-            (Some(false), _) => drop(input.take()),
-            _ => {}
+            (true, Some(input)) => input.write_all(b"x").expect("the byte is sent"),
+            _ => drop(input.take()),
         }
-        let ended = isolated.ended();
+        let (ended, elapsed) = isolated.timed();
         drop(input);
-        assert_eq!(ended, stopped(reason), "{sends:?} {then}");
+        assert_eq!(ended, stopped(REQUESTER), "{sends:?} {then}");
+        assert!(elapsed < PROMPT, "{then}: the start took {elapsed:?}");
         assert!(
             staged.holders.ended(),
             "the stand-in and its descendant are gone"
@@ -189,13 +205,13 @@ fn a_requester_killed_by_its_id_ends_a_stalled_tool_and_its_descendant() {
             .stderr(Stdio::null());
         command.spawn().expect("the requesting process starts")
     };
-    let isolated = staged.isolated(STALL, &[], 300, 4096, Stdio::from(reader));
+    let isolated = staged.isolated(STALL, &[], LONG, 4096, Stdio::from(reader));
     assert!(staged.holders.started(), "the stand-in runs");
     requesting.kill().expect("the requesting process is killed");
     requesting.wait().expect("the requesting process is reaped");
-    let ended = isolated.ended();
-    let reason = "the requester's end of standard input closed or sent a byte";
-    assert_eq!(ended, stopped(reason));
+    let (ended, elapsed) = isolated.timed();
+    assert_eq!(ended, stopped(REQUESTER));
+    assert!(elapsed < PROMPT, "the start took {elapsed:?}");
     assert!(
         staged.holders.ended(),
         "the stand-in and its descendant are gone"
@@ -231,7 +247,7 @@ fn a_bound_passed_by_a_running_tool_or_a_tool_s_signal_stops_the_group() {
     ];
     for (then, bytes, reason) in rows {
         let mut staged = Staged::new();
-        let mut isolated = staged.isolated(then, &[], 300, bytes, Stdio::piped());
+        let mut isolated = staged.isolated(then, &[], LONG, bytes, Stdio::piped());
         let input = isolated.input();
         let ended = isolated.ended();
         drop(input);
@@ -390,8 +406,8 @@ fn a_program_that_names_no_file_is_refused_with_no_process_started() {
 }
 
 /// The stand-in is the start's direct child and writes its marker as its first command, so the
-/// missing marker shows that a requester on the null device starts no process. The control holds
-/// the requester's pipe open, and the marker stands.
+/// missing marker shows that no command of the stand-in ran. The control holds the requester's
+/// pipe open, and the marker stands.
 #[test]
 fn a_requester_at_its_end_ahead_of_the_start_starts_no_process() {
     let scratch = Scratch::new();
@@ -406,7 +422,12 @@ fn a_requester_at_its_end_ahead_of_the_start_starts_no_process() {
         drop(held);
         let read = crate::process_support::marker(&marker);
         if piped {
-            assert!(matches!(ended, Ended::Clean { code: 0, .. }), "{ended:?}");
+            let clean = Ended::Clean {
+                code: 0,
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+            };
+            assert_eq!(ended, clean);
             assert_eq!(read.expect("the marker reads"), b"ran");
         } else {
             let reason = "standard input is at its end or holds a byte";
@@ -450,4 +471,75 @@ fn the_started_process_leads_a_session_with_descriptors_0_1_and_2_alone_and_the_
         .expect("a line");
     let grep = "exec /usr/bin/grep '^Max address space' /proc/self/limits\n";
     assert_eq!(listed(grep), format!("{own}\n"));
+}
+
+/// The stand-in is the start's direct child and writes its marker as its first command. The rows
+/// differ from the control's in one setting of the role: a signal its record holds ahead of the
+/// start, or a filter that fails `pidfd_open`, which the group stop needs.
+#[test]
+fn a_recorded_signal_or_a_refused_process_descriptor_starts_no_stand_in() {
+    let scratch = Scratch::new();
+    let tool = scratch.stand_in("tool", "printf ran > \"$1\"\n");
+    let refused = io::Error::from_raw_os_error(libc::EPERM);
+    let descriptor = format!(
+        "a process descriptor cannot be opened, so no stop could signal the tool: {refused}"
+    );
+    let rows = [
+        ("control", None, None),
+        (
+            "signalled",
+            Some(SIGNALLED),
+            Some("took signal 15".to_owned()),
+        ),
+        ("refused", Some(PIDFD_REFUSED), Some(descriptor)),
+    ];
+    for (name, setting, reason) in rows {
+        let marker = scratch.path().join(name);
+        let args = [marker.to_str().expect("a UTF-8 path")];
+        let settings: Vec<&str> = setting.into_iter().collect();
+        let mut isolated = Isolated::with(&tool, &args, 30, 4096, Stdio::piped(), &settings);
+        let held = isolated.input();
+        let ended = isolated.ended();
+        drop(held);
+        let read = crate::process_support::marker(&marker);
+        match reason {
+            None => {
+                let clean = Ended::Clean {
+                    code: 0,
+                    stdout: Vec::new(),
+                    stderr: Vec::new(),
+                };
+                assert_eq!(ended, clean);
+                assert_eq!(read.expect("the marker reads"), b"ran");
+            }
+            Some(reason) => {
+                assert_eq!(ended, Ended::Refused(reason), "{name}");
+                let missing = read.map_err(|error| error.kind());
+                assert_eq!(missing, Err(io::ErrorKind::NotFound), "{name}");
+            }
+        }
+    }
+}
+
+/// 32 MiB pass the pipe in 512 fills of 64 KiB, so a start that reads one fill per 20 ms of the
+/// wait passes its limit of 5 seconds.
+#[test]
+fn output_of_many_pipe_fills_is_read_as_it_arrives_inside_the_limit() {
+    let size = 32 * 1024 * 1024;
+    let scratch = Scratch::new();
+    let body = format!("exec /usr/bin/head -c {size} /dev/zero\n");
+    let tool = scratch.stand_in("tool", &body);
+    let bytes = u64::try_from(size).expect("the size fits u64");
+    match started(&tool, &[], 5, bytes) {
+        Ended::Clean {
+            code: 0,
+            stdout,
+            stderr,
+        } => {
+            assert_eq!(stdout.len(), size);
+            assert!(stdout.iter().all(|&byte| byte == 0), "the output is zeros");
+            assert!(stderr.is_empty(), "{stderr:?}");
+        }
+        ended => panic!("{ended:?}"),
+    }
 }

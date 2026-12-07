@@ -102,7 +102,12 @@ fn a_start_signals_no_process_outside_the_leader_s_group() {
     }
     let clean = scratch.stand_in("clean", "printf out\nexit 0\n");
     let ended = started(&clean, &[], 30, 4096);
-    assert!(matches!(ended, Ended::Clean { code: 0, .. }), "{ended:?}");
+    let out = Ended::Clean {
+        code: 0,
+        stdout: b"out".to_vec(),
+        stderr: Vec::new(),
+    };
+    assert_eq!(ended, out);
     let stalls = scratch.stand_in("stalls", "/bin/sleep 300 &\nexec /bin/sleep 300\n");
     let ended = started(&stalls, &[], 1, 4096);
     assert_eq!(
@@ -113,11 +118,6 @@ fn a_start_signals_no_process_outside_the_leader_s_group() {
     let body = "exec 3>\"$1\"\nprintf x >&3\nprintf out\nexec >/dev/null 2>&1\n/bin/sleep 300 &\n";
     let stays = scratch.stand_in("stays", body);
     let ended = started(&stays, &[fifo.to_str().expect("a UTF-8 path")], 30, 4096);
-    let out = Ended::Clean {
-        code: 0,
-        stdout: b"out".to_vec(),
-        stderr: Vec::new(),
-    };
     assert_eq!(ended, out);
     assert!(
         holders.ended(),
@@ -151,5 +151,10 @@ fn a_start_signals_no_process_outside_the_leader_s_group() {
     }
     for recorder in recorders {
         recorder.ended();
+    }
+    for log in &logs {
+        let read = marker(log).expect("the log of a reaped recorder reads");
+        let lines = String::from_utf8(read).expect("the log is UTF-8");
+        assert_eq!(lines, "ready\nUSR1\n", "{} at its end", log.display());
     }
 }

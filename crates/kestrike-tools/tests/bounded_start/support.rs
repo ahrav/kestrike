@@ -135,6 +135,19 @@ impl Holders {
     pub(super) fn held(&mut self) -> bool {
         !self.read() && self.seen > 0
     }
+
+    /// `reached` waits up to [`PATIENCE`] for `count` bytes of the holders.
+    pub(super) fn reached(&mut self, count: usize) -> bool {
+        let begun = Instant::now();
+        while begun.elapsed() < PATIENCE {
+            let ended = self.read();
+            if self.seen >= count || ended {
+                return self.seen >= count;
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        false
+    }
 }
 
 pub(super) fn bounds(seconds: u64, bytes: u64) -> Bounds {
@@ -149,6 +162,10 @@ const PLANTED: &str = "exec 9</dev/null; exec \"$0\" \"$@\"";
 pub(super) const SCRATCH: &str = "BOUNDED_START_SCRATCH";
 
 const ROLE: &str = "bounded_start::support::a_started_role_supervises_the_start_its_request_names";
+
+pub(super) const SIGNALLED: &str = "signalled";
+
+pub(super) const PIDFD_REFUSED: &str = "pidfd-refused";
 
 /// The supervisor runs [`start`] in a separate test process, so only the supervisor's descendants
 /// inherit the start's pipes.
@@ -167,6 +184,20 @@ impl Isolated {
         bytes: u64,
         input: Stdio,
     ) -> Self {
+        Self::with(program, args, seconds, bytes, input, &[])
+    }
+
+    /// `with` is [`Isolated::new`] with `settings` for the role: [`SIGNALLED`] records SIGTERM in
+    /// the role's interrupt record ahead of the start, and [`PIDFD_REFUSED`] installs a seccomp
+    /// filter that fails `pidfd_open` with `EPERM` in the role's thread and its children.
+    pub(super) fn with(
+        program: &Path,
+        args: &[&str],
+        seconds: u64,
+        bytes: u64,
+        input: Stdio,
+        settings: &[&str],
+    ) -> Self {
         let mut command = Command::new("/bin/sh");
         command
             .args(["-c", PLANTED])
@@ -176,8 +207,17 @@ impl Isolated {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let start = Start::of(&mut command, PLACE);
-        let mut request = format!("{seconds}\n{bytes}\n{}\n", program.display());
+        let program = program
+            .to_str()
+            .filter(|program| !program.contains('\n'))
+            .expect("the program's path is UTF-8 with no line feed");
+        let settings = settings.join(" ");
+        let mut request = format!("{seconds}\n{bytes}\n{settings}\n{program}\n");
         for arg in args {
+            assert!(
+                !arg.contains('\n'),
+                "the argument {arg:?} holds no line feed"
+            );
             request.push_str(arg);
             request.push('\n');
         }
@@ -226,6 +266,62 @@ fn written(path: &Path, bytes: &[u8]) {
         .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
 }
 
+/// `assert_childless` asks the kernel for any child of the role, running or ended, without reaping
+/// one, and requires the answer `ECHILD`.
+fn assert_childless() {
+    // SAFETY: zero bytes are a valid `siginfo_t`, which `waitid` writes only during the call.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let flags = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+    // SAFETY: `info` outlives the call, and `P_ALL` reads no id.
+    let asked = unsafe { libc::waitid(libc::P_ALL, 0, &mut info, flags) };
+    let error = io::Error::last_os_error();
+    assert!(
+        asked == -1 && error.raw_os_error() == Some(libc::ECHILD),
+        "the role holds no child: {asked} {error}"
+    );
+}
+
+/// `pidfd_refused` installs a seccomp filter in the calling thread that fails `pidfd_open` with
+/// `EPERM` and allows every other call; the thread's children inherit it.
+fn pidfd_refused() {
+    let statement = |code: u32, jt: u8, jf: u8, k: u32| libc::sock_filter {
+        code: u16::try_from(code).expect("a filter code fits u16"),
+        jt,
+        jf,
+        k,
+    };
+    let call = u32::try_from(libc::SYS_pidfd_open).expect("a call number fits u32");
+    let errno = u32::try_from(libc::EPERM).expect("an errno fits u32");
+    let mut filter = [
+        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0, 0),
+        statement(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, 0, 1, call),
+        statement(
+            libc::BPF_RET | libc::BPF_K,
+            0,
+            0,
+            libc::SECCOMP_RET_ERRNO | errno,
+        ),
+        statement(libc::BPF_RET | libc::BPF_K, 0, 0, libc::SECCOMP_RET_ALLOW),
+    ];
+    let program = libc::sock_fprog {
+        len: 4,
+        filter: filter.as_mut_ptr(),
+    };
+    // SAFETY: `prctl` reads its integer arguments alone for `PR_SET_NO_NEW_PRIVS`.
+    let private = unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) };
+    assert_eq!(private, 0, "{}", io::Error::last_os_error());
+    // SAFETY: `program` points at `filter`, four initialized statements that outlive the call,
+    // which the kernel copies.
+    let filtered = unsafe {
+        libc::prctl(
+            libc::PR_SET_SECCOMP,
+            libc::SECCOMP_MODE_FILTER,
+            &raw const program,
+        )
+    };
+    assert_eq!(filtered, 0, "{}", io::Error::last_os_error());
+}
+
 /// `started` runs [`start`] in a role on `program` with `args` under a requester pipe whose write
 /// end this thread holds for the whole start.
 pub(super) fn started(program: &Path, args: &[&str], seconds: u64, bytes: u64) -> Ended {
@@ -253,6 +349,8 @@ fn a_started_role_supervises_the_start_its_request_names() {
             .expect("a number")
     };
     let (seconds, bytes) = (number(), number());
+    let settings = lines.next().expect("the settings");
+    let settings: Vec<&str> = settings.split_whitespace().collect();
     let program = PathBuf::from(lines.next().expect("a program"));
     let args: Vec<OsString> = lines.map(OsString::from).collect();
     assert!(
@@ -260,6 +358,12 @@ fn a_started_role_supervises_the_start_its_request_names() {
         "the role holds the planted descriptor 9"
     );
     let interrupt = Interrupt::new();
+    if settings.contains(&SIGNALLED) {
+        interrupt.record(libc::SIGTERM);
+    }
+    if settings.contains(&PIDFD_REFUSED) {
+        pidfd_refused();
+    }
     let stdin = io::stdin();
     let begun = Instant::now();
     let ended = start(
@@ -270,6 +374,7 @@ fn a_started_role_supervises_the_start_its_request_names() {
         &interrupt,
     );
     let elapsed = begun.elapsed().as_millis().to_string();
+    assert_childless();
     let (kind, reason, stdout, stderr) = match ended {
         Ended::Clean {
             code,

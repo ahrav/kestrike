@@ -1,9 +1,13 @@
 //! The tests run the built binary's `bounded-start` in a process of its own. The stand-in `git` that
 //! the tool `scan-research-artifacts` starts writes a marker that records its start.
 
-use std::fs::File;
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::process::ExitStatusExt;
 use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use super::support::{Scratch, supervisor, tool};
 use crate::pre_push_checks::push::{Run, Tool, finished};
@@ -86,32 +90,49 @@ fn an_unknown_tool_name_passes_the_binary_s_own_refusal_and_exit_2_on() {
         line.is_some_and(|line| line.ends_with('\n') && line.lines().count() == 1),
         "{run:?}"
     );
+    let direct = held(tool(&scratch, &[], &["no-such-tool"]));
+    assert_eq!(
+        (run.code, run.stdout, run.stderr),
+        (direct.code, direct.stdout, direct.stderr)
+    );
 }
 
-/// The stand-in `git` writes the words it is started with, so the marker shows that the words
-/// behind the tool's name reach the tool. Each start through the supervisor gives the exit and
-/// the streams of the same tool started directly.
+/// The stand-in `git` writes each word it is started with behind a `|`, so the marker shows that
+/// the words behind the tool's name reach the tool whole, a word with a space and an empty word
+/// among them.
 #[test]
 fn the_words_behind_the_tool_s_name_reach_the_tool_and_its_end_passes_through() {
     let scratch = Scratch::new();
-    let body = "printf '%s\\n' \"$*\" >> \"$BOUNDED_START_SCRATCH/ran\"\nexit 1\n";
+    let body = "printf '|%s' \"$@\" >> \"$BOUNDED_START_SCRATCH/ran\"\n\
+                printf '\\n' >> \"$BOUNDED_START_SCRATCH/ran\"\nexit 1\n";
     scratch.stand_in("git", body);
-    for words in [
-        &[SCAN, "--head", "some-revision"][..],
-        &[SCAN, "--help"][..],
-    ] {
+    let revisions = ["some-revision", "two words", ""];
+    let mut rows: Vec<Vec<&str>> = revisions
+        .iter()
+        .map(|rev| vec![SCAN, "--head", rev])
+        .collect();
+    rows.push(vec![SCAN, "--help"]);
+    for words in &rows {
         let direct = held(tool(&scratch, &[], words));
-        let args = [&["--seconds", "30", "--bytes", "4096", "--"], words].concat();
+        let args = [&["--seconds", "30", "--bytes", "4096", "--"][..], words].concat();
         let through = held(supervisor(&scratch, &[], &args));
         let ends = |run: &Run| (run.code, run.stdout.clone(), run.stderr.clone());
         assert_eq!(ends(&through), ends(&direct), "{words:?}");
     }
-    let asked = "--no-replace-objects rev-parse --verify --end-of-options some-revision^{commit}\n";
-    assert_eq!(ran(&scratch, "ran"), Some(asked.repeat(2)));
+    let asked: String = revisions
+        .iter()
+        .map(|rev| {
+            let line = format!(
+                "|--no-replace-objects|rev-parse|--verify|--end-of-options|{rev}^{{commit}}\n"
+            );
+            line.repeat(2)
+        })
+        .collect();
+    assert_eq!(ran(&scratch, "ran"), Some(asked));
 }
 
 /// The FIFO byte confirms that the stand-in's descendant has started before the test signals the
-/// supervisor.
+/// supervisor, whose start ends within 60 seconds, ahead of its limit of 90.
 #[test]
 fn a_signal_the_supervisor_takes_ends_the_tool_and_its_descendants() {
     let body = "exec 3>\"$BOUNDED_START_SCRATCH/holders\"\n\
@@ -120,7 +141,8 @@ fn a_signal_the_supervisor_takes_ends_the_tool_and_its_descendants() {
         let scratch = Scratch::new();
         let (mut holders, _) = scratch.holders("holders");
         scratch.stand_in("git", body);
-        let args = ["--seconds", "300", "--bytes", "4096", "--", SCAN];
+        let args = ["--seconds", "90", "--bytes", "4096", "--", SCAN];
+        let begun = Instant::now();
         let mut child = supervisor(&scratch, &DEFAULTS, &args)
             .stdin(Stdio::piped())
             .spawn()
@@ -131,8 +153,13 @@ fn a_signal_the_supervisor_takes_ends_the_tool_and_its_descendants() {
         assert!(pinned.signal(signal).expect("the signal is sent"));
         pinned.released();
         let run = finished(Tool::from(child));
+        let elapsed = begun.elapsed();
         drop(input);
         refused(&run, &format!("took signal {signal}"));
+        assert!(
+            elapsed < Duration::from_secs(60),
+            "the start took {elapsed:?}"
+        );
         assert!(holders.ended(), "the tool's group is gone");
     }
 }
@@ -356,4 +383,72 @@ fn a_write_past_the_file_size_limit_exits_125_with_the_supervisor_s_line() {
         &format!("a write of the tool's output failed: {large}"),
     );
     assert_eq!(ran(&scratch, "out").as_deref(), Some(""));
+}
+
+/// `caught` reads the `SigCgt` mask of the unreaped child `pid` and returns whether it holds any of
+/// SIGHUP, SIGINT and SIGTERM.
+fn caught(pid: u32) -> bool {
+    let status = fs::read_to_string(format!("/proc/{pid}/status")).expect("the status reads");
+    let mask = status
+        .lines()
+        .find_map(|line| line.strip_prefix("SigCgt:"))
+        .expect("the status holds SigCgt");
+    let mask = u64::from_str_radix(mask.trim(), 16).expect("a hexadecimal mask");
+    [libc::SIGHUP, libc::SIGINT, libc::SIGTERM]
+        .into_iter()
+        .any(|signal| mask & (1 << (signal - 1)) != 0)
+}
+
+fn waited_for(what: &str, mut holds: impl FnMut() -> bool) {
+    let begun = Instant::now();
+    while !holds() {
+        assert!(begun.elapsed() < Duration::from_secs(60), "{what}");
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// The supervisor's standard error is a pipe the case filled and does not read, so the clean end's
+/// write of the tool's line blocks. The stand-in `git` keeps the tool waiting until the case
+/// closes the release FIFO after observing one of SIGHUP, SIGINT and SIGTERM in `SigCgt`. The case
+/// sends SIGTERM once `SigCgt` holds none of the three, through the process descriptor of the
+/// child it holds unreaped; while one of them stays in `SigCgt`, the wait for the reset fails.
+#[test]
+fn a_signal_behind_the_reset_ends_a_supervisor_that_waits_in_its_report() {
+    let scratch = Scratch::new();
+    let (mut holders, _) = scratch.holders("holders");
+    let freed = scratch.fifo("release");
+    let release = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&freed)
+        .expect("the release FIFO opens");
+    let body = "exec 3>\"$BOUNDED_START_SCRATCH/holders\"\nprintf x >&3\nexec 3>&-\n\
+                read -r line <\"$BOUNDED_START_SCRATCH/release\"\nexit 1\n";
+    scratch.stand_in("git", body);
+    let (reader, mut writer) = io::pipe().expect("the report's pipe is made");
+    // SAFETY: `writer` is an open pipe end, and `F_GETPIPE_SZ` returns the capacity as an integer.
+    let capacity = unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_GETPIPE_SZ) };
+    let capacity = usize::try_from(capacity).expect("the pipe's capacity reads");
+    writer
+        .write_all(&vec![b'f'; capacity])
+        .expect("the pipe is filled");
+    let mut command = supervisor(&scratch, &DEFAULTS, &BOUNDED);
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(writer);
+    let mut child = command.spawn().expect("the supervisor starts");
+    drop(command);
+    let input = child.stdin.take();
+    let pinned = Pinned::child(&child);
+    assert!(holders.started(), "the stand-in runs");
+    assert!(caught(child.id()), "the supervisor's handlers stand");
+    drop(release);
+    waited_for("the supervisor resets its handlers", || !caught(child.id()));
+    assert!(pinned.signal(libc::SIGTERM).expect("SIGTERM is sent"));
+    waited_for("the supervisor ends", || pinned.ended());
+    pinned.released();
+    let status = child.wait().expect("the supervisor is reaped");
+    drop((input, reader));
+    assert_eq!(status.signal(), Some(libc::SIGTERM), "{status}");
 }
