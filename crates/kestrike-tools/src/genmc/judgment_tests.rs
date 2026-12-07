@@ -1492,6 +1492,62 @@ fn a_positive_case_s_graph_is_never_read_and_a_violation_s_is_released() {
     assert_eq!(bytes_state(&found, "pins.txt"), "read");
 }
 
+#[test]
+fn a_judgment_releases_the_bytes_of_a_case_output_that_is_a_fifo() {
+    let row = row("credited");
+    let (_scratch, top, places) = placed(row, None).expect("the credited row binds this process");
+    let environ = environ_of(row, &places);
+    let (toolchain, evidence) = (top.join("toolchain"), top.join("evidence"));
+    let output = evidence.join("genmc-sb_sc.txt");
+    let bytes = fs::read(&output).expect("the output reads");
+    fs::remove_file(&output).expect("the output is removed");
+    fifo_at(&output);
+    let lane = Lane {
+        top: &top,
+        profile: "pr".as_ref(),
+        toolchain: toolchain.as_os_str(),
+        evidence: evidence.as_os_str(),
+        environ: &environ,
+    };
+    let found = Evidence::new(lane.evidence).expect("the evidence lists");
+    let writer = Fed::new(&output, bytes);
+    let ended = derive(&lane, &found);
+    writer.ended();
+    let ended = ended.expect("the judgment ends");
+    assert_eq!(ended.code, 0, "{:?}", ended.reason);
+    assert_eq!(bytes_state(&found, "genmc-sb_sc.txt"), "released");
+    assert_eq!(bytes_state(&found, "pins.txt"), "read");
+}
+
+#[test]
+fn an_entry_that_a_later_case_leads_to_stays_held_across_the_cases_between() {
+    let scratch = Scratch::new("genmc-judgment-midpoint");
+    let evidence = private_directory(&scratch, "evidence");
+    for name in ["a", "b"] {
+        file_at(
+            &evidence.join(format!("genmc-{name}.txt")),
+            name.as_bytes(),
+            0o600,
+        );
+    }
+    fs::hard_link(evidence.join("genmc-a.txt"), evidence.join("genmc-c.txt"))
+        .expect("the hard link is made");
+    let found = Evidence::new(evidence.as_os_str()).expect("the evidence lists");
+    let last = found.schedule(&[Some("a"), Some("b"), Some("c")]);
+    let states = |found: &Evidence| {
+        ["a", "b", "c"].map(|name| bytes_state(found, &format!("genmc-{name}.txt")))
+    };
+    found.strict("genmc-a.txt").expect("the output reads");
+    found.judged(&last, 0, "a");
+    assert_eq!(states(&found), ["read", "unread", "read"]);
+    found.strict("genmc-b.txt").expect("the output reads");
+    found.judged(&last, 1, "b");
+    assert_eq!(states(&found), ["read", "released", "read"]);
+    assert_eq!(found.strict("genmc-c.txt").expect("the alias reads"), "a");
+    found.judged(&last, 2, "c");
+    assert_eq!(states(&found), ["released", "released", "released"]);
+}
+
 /// `fifo_at` makes a FIFO of mode 0600 at `path`.
 fn fifo_at(path: &Path) {
     let made = Command::new("/usr/bin/mkfifo")
@@ -1513,14 +1569,14 @@ struct Fed {
 }
 
 impl Fed {
-    fn new(fifo: &Path, bytes: &'static [u8]) -> Self {
+    fn new(fifo: &Path, bytes: Vec<u8>) -> Self {
         let path = fifo.to_owned();
         let writer = std::thread::spawn(move || {
             let mut file = fs::OpenOptions::new()
                 .write(true)
                 .open(&path)
                 .expect("the FIFO opens for writing");
-            std::io::Write::write_all(&mut file, bytes).expect("the FIFO is written");
+            std::io::Write::write_all(&mut file, &bytes).expect("the FIFO is written");
         });
         Self {
             fifo: fifo.to_owned(),
@@ -1548,7 +1604,7 @@ fn release_drops_the_bytes_of_a_fifo_and_a_later_read_is_refused() {
     let fifo = evidence.join("genmc-a.txt");
     fifo_at(&fifo);
     let found = Evidence::new(evidence.as_os_str()).expect("the evidence lists");
-    let writer = Fed::new(&fifo, b"once\n");
+    let writer = Fed::new(&fifo, b"once\n".to_vec());
     let read = found.with_bytes("genmc-a.txt", <[u8]>::to_vec);
     writer.ended();
     assert_eq!(read.expect("the FIFO reads"), b"once\n");
@@ -1676,7 +1732,7 @@ fn a_provisioned_record_at_a_fifo_of_the_evidence_shares_its_one_read() {
     let fifo = evidence.join("identity.json");
     fifo_at(&fifo);
     let found = Evidence::new(evidence.as_os_str()).expect("the evidence lists");
-    let writer = Fed::new(&fifo, b"{\"a\": 1}\n");
+    let writer = Fed::new(&fifo, b"{\"a\": 1}\n".to_vec());
     let record = found.record();
     writer.ended();
     let record = record.expect("the record parses");
