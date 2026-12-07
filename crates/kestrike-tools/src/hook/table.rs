@@ -393,15 +393,22 @@ const SUITE_READS: [&str; 4] = [
 /// documents they replay. A change at or under it runs the module's cases at any tip.
 const TLA_CHECK_OWN: [&str; 1] = ["crates/kestrike-tools/src/tla_check/"];
 
-/// The files of the tree the module's cases read: the runner script, whose blob id each recorded
-/// document names and the cases compare with the tree's, the four base configurations that the
-/// generated configurations start from, and the checker's declaration of its cases.
-const TLA_CHECK_READS: [&str; 6] = [
+/// The cases read the runner script, whose blob each recording names, the four base configurations,
+/// the eight models named by the definitions recording, and the checker's declaration of its cases.
+const TLA_CHECK_READS: [&str; 14] = [
     "tla/check.py",
     "tla/Device.cfg",
+    "tla/Device.tla",
+    "tla/DeviceMC.tla",
     "tla/Identity.cfg",
+    "tla/Identity.tla",
+    "tla/IdentityMC.tla",
     "tla/Lifecycle.cfg",
+    "tla/Lifecycle.tla",
+    "tla/LifecycleMC.tla",
     "tla/Recovery.cfg",
+    "tla/Recovery.tla",
+    "tla/RecoveryMC.tla",
     "verification/tlc/expected.json",
 ];
 
