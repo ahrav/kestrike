@@ -35,7 +35,7 @@ fn family_templates_declare_the_exact_cases_in_recipe_order() {
             ..f("f-reach-seen")
         }
     );
-    let recipe = ["seal", "drop", "seal"];
+    let recipe = ["seal", "drop", "check"];
     let cases = directed("f", "path", &recipe, "done").unwrap();
     let mut base = f("path");
     base.settings.insert("BOUND".into(), "3".into());
@@ -62,6 +62,8 @@ fn family_templates_declare_the_exact_cases_in_recipe_order() {
 
 #[test]
 fn an_instance_takes_its_main_name_bindings_and_scheduler_separately() {
+    assert_eq!(grouped(Some(&[])), "");
+    assert_eq!(turned(Some(&[])), "");
     let recipe = Some(["a", "b", "a"].as_slice());
     assert_eq!(
         grouped(recipe),
