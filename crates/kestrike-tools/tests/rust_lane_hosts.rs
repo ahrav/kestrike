@@ -1,8 +1,9 @@
 //! Cases of three host checks of `scripts/rust-lane.sh`: the litmus step's loop selection and
 //! line judgment, the ISA lanes' architecture and feature refusals, and the ASan step's refusal of
-//! a host other than x86-64. A litmus or ISA run starts a copy of the script in `root` of a run
-//! directory of its own inside the case's [`Lane`] scratch directory; the ASan lane starts the
-//! checkout's script in the checkout and writes its evidence into the scratch directory.
+//! a host other than x86-64. Each litmus or ISA run has a [`Lane`] of its own, whose `evidence`
+//! and `summary.md` the support names, and starts a copy of the script in `root` of that `Lane`'s
+//! scratch directory; the ASan lane starts the checkout's script in the checkout and writes its
+//! evidence into the scratch directory.
 //! [`lane_copy`], [`uname`], [`native_pins`] and [`AARCH64_CPUINFO`] serve other case modules of
 //! the crate too.
 
@@ -194,19 +195,19 @@ fn fed(run: &[u8]) -> Litmus<'_> {
     }
 }
 
-/// `litmus_lane` starts `bash scripts/rust-lane.sh litmus` in `root` of a new run directory
-/// inside `lane`'s scratch directory. It returns the step, the run's `evidence` directory and the
-/// text of the run's `cargo-calls`, empty where the stand-in Cargo made no call. The run's `bin/`
-/// stands ahead of the support's `PATH`; the lane's `HOME` holds a space, and its flag and profile
-/// variables hold values the lane clears or sets over. The lane starts through [`Lane::start`]
-/// because its wait decodes both streams with replacement, and a run whose output holds an
-/// invalid byte puts that byte on the lane's standard output.
+/// `litmus_lane` starts `bash scripts/rust-lane.sh litmus` in `root` of `lane`'s scratch
+/// directory, which serves one run. It returns the step, the lane's `evidence` directory and the
+/// text of the run's `cargo-calls`, empty where the stand-in Cargo made no call. The run's
+/// `run-bin/` stands ahead of the support's `PATH`; the lane's `HOME` holds a space, and its flag
+/// and profile variables hold values the lane clears or sets over. The lane starts through
+/// [`Lane::start`] because its wait decodes both streams with replacement, and a run whose output
+/// holds an invalid byte puts that byte on the lane's standard output.
 fn litmus_lane(lane: &Lane, options: &Litmus<'_>) -> (Run, PathBuf, String) {
-    let run_dir = fresh(lane.dir(), "run-");
+    let run_dir = lane.dir().to_path_buf();
     let (root, evidence, bin) = (
         run_dir.join("root"),
         run_dir.join("evidence"),
-        run_dir.join("bin"),
+        run_dir.join("run-bin"),
     );
     new_dir(&bin);
     native_pins(&run_dir, &bin);
@@ -265,8 +266,6 @@ fn litmus_lane(lane: &Lane, options: &Litmus<'_>) -> (Run, PathBuf, String) {
         .envs(options.locale.iter().copied())
         .env("PATH", path)
         .env("HOME", run_dir.join("home dir"))
-        .env("EVIDENCE", &evidence)
-        .env("GITHUB_STEP_SUMMARY", run_dir.join("summary.md"))
         .env("RUSTFLAGS", "--cfg ambient")
         .env("CARGO_ENCODED_RUSTFLAGS", "--cfg ambient")
         .env("CARGO_PROFILE_DEV_OPT_LEVEL", "3")
@@ -305,7 +304,6 @@ fn read_text(path: &Path) -> String {
 /// fails. `LC_ALL` selects the locale in one row and `LANG` alone in the other.
 #[test]
 fn the_litmus_step_judges_each_line_by_bytes_in_any_locale() {
-    let lane = Lane::new();
     let output = litmus_output(&[("grace", "GRACE")]);
     let (head, tail) = output.split_once("GRACE").expect("the output holds GRACE");
     let run = [
@@ -322,6 +320,7 @@ fn the_litmus_step_judges_each_line_by_bytes_in_any_locale() {
             locale: &locale,
             ..CLEAN
         };
+        let lane = Lane::new();
         let (step, evidence, _) = litmus_lane(&lane, &options);
         assert_eq!(
             step.code,
@@ -430,9 +429,9 @@ fn the_litmus_step_runs_each_loop_by_exact_id_and_reports_its_line() {
 /// a refused row comes from the refusal.
 #[test]
 fn the_litmus_step_refuses_another_host_before_building() {
-    let lane = Lane::new();
     for machine in ["x86_64", "arm64"] {
         let options = Litmus { machine, ..CLEAN };
+        let lane = Lane::new();
         let (step, evidence, calls) = litmus_lane(&lane, &options);
         assert_eq!(step.code, Some(1), "{machine}: {}", step.stderr);
         let reason = format!("the litmus loops need a native AArch64 host, not {machine}");
@@ -443,14 +442,14 @@ fn the_litmus_step_refuses_another_host_before_building() {
         let summary = read_text(&run_dir.join("summary.md"));
         assert_eq!(summary, format!("{CREDITS_NOTHING}- red: {reason}\n"));
     }
-    let (step, _, calls) = litmus_lane(&lane, &CLEAN);
+    let control = Lane::new();
+    let (step, _, calls) = litmus_lane(&control, &CLEAN);
     assert_eq!(step.code, Some(0), "{}{}", step.stdout, step.stderr);
     assert_ne!(calls, "");
 }
 
 #[test]
 fn the_litmus_step_fails_each_line_it_does_not_accept() {
-    let lane = Lane::new();
     let clean = clean("grace");
     let output = |line: &str| litmus_output(&[("grace", line)]).into_bytes();
     let missing = output("");
@@ -529,6 +528,7 @@ fn the_litmus_step_fails_each_line_it_does_not_accept() {
         ),
     ];
     for (name, options, message) in rows {
+        let lane = Lane::new();
         let (step, evidence, _) = litmus_lane(&lane, &options);
         assert_eq!(step.code, Some(1), "{name}: {}{}", step.stdout, step.stderr);
         let failure = read_text(&evidence.join("failure.txt"));
@@ -687,14 +687,13 @@ fn the_loops_print_the_line_the_lane_parses() {
     assert_eq!(reports, entries);
 }
 
-/// `isa_lane` starts `bash scripts/rust-lane.sh <name>` in `root` of a new run directory inside
-/// `lane`'s scratch directory, under a `uname -m` of `machine` in the support's `bin/`. The copy
+/// `isa_lane` starts `bash scripts/rust-lane.sh <name>` in `root` of `lane`'s scratch directory,
+/// which serves one run, under a `uname -m` of `machine` in the support's `bin/`. The copy
 /// of the script reads the run's `cpuinfo`, and its `qualified` writes `qualified <name>` to the
 /// evidence's `qualified.txt`, so the step's verdict rests on the host check alone.
 fn isa_lane(lane: &Lane, name: &str, cpuinfo: &str, machine: &str) -> (Run, PathBuf) {
-    let run = fresh(lane.dir(), "run-");
-    let (root, evidence) = (run.join("root"), run.join("evidence"));
-    let info = run.join("cpuinfo");
+    let (root, evidence) = (lane.path("root"), lane.path("evidence"));
+    let info = lane.path("cpuinfo");
     new_file(&info, cpuinfo.as_bytes());
     let info = shell_word(Path::new(utf8(&info)));
     let dispatch = "\ncase \"${1:-}\" in\n";
@@ -705,10 +704,7 @@ fn isa_lane(lane: &Lane, name: &str, cpuinfo: &str, machine: &str) -> (Run, Path
     let inventory = "scripts/test-inventory.json";
     symlink(top().join(inventory), root.join(inventory)).expect("the link is made");
     uname(&lane.bin(), machine);
-    let mut command = lane.lane(&root, Path::new(SCRIPT), &[name]);
-    command
-        .env("EVIDENCE", &evidence)
-        .env("GITHUB_STEP_SUMMARY", run.join("summary.md"));
+    let command = lane.lane(&root, Path::new(SCRIPT), &[name]);
     (lane.run_within(command, ISA_LIMIT), evidence)
 }
 
@@ -717,7 +713,6 @@ fn isa_lane(lane: &Lane, name: &str, cpuinfo: &str, machine: &str) -> (Run, Path
 /// its second record.
 #[test]
 fn an_isa_lane_refuses_another_architecture_or_a_missing_feature_before_building() {
-    let lane = Lane::new();
     let x86 = "flags\t\t: fpu sse4_2 pclmulqdq avx512f avx512bw vpclmulqdq\n";
     let arm = "Features\t: fp asimd aes pmull sha1 sha2 sha3 crc32 atomics\n";
     let one = |record: &str| format!("processor\t: 0\n{record}");
@@ -773,6 +768,7 @@ fn an_isa_lane_refuses_another_architecture_or_a_missing_feature_before_building
     ];
     for (name, cpuinfo, machine, refusal) in rows {
         let row = format!("{name} on {machine}, refusal {refusal:?}");
+        let lane = Lane::new();
         let (step, evidence) = isa_lane(&lane, name, &cpuinfo, machine);
         let qualified = evidence.join("qualified.txt");
         if let Some(refusal) = refusal {
