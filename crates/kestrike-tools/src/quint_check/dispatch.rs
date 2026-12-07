@@ -92,6 +92,7 @@ pub const DISPATCH: Dispatch = Dispatch(&[
     ("coverage", &super::coverage::FAMILY),
     ("join", &super::join::FAMILY),
     ("prefix", &super::prefix::FAMILY),
+    ("preserve", &super::preserve::FAMILY),
 ]);
 
 /// Ordered cases and the normalized witness texts from their load.

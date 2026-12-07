@@ -206,22 +206,6 @@ class Violation(unittest.TestCase):
                 check.judge(case, log, 1)
 
 
-class PreserveRuns(unittest.TestCase):
-    def test_a_run_check_outside_its_recipe_refuses(self):
-        runs = check.preserve_checks.RUNS
-        recipe = ["fill(0)", "capture"]
-        try:
-            for at in (1, len(recipe)):
-                runs["stray"] = (recipe, "true", {at: "true"})
-                self.assertIn("preserve-run-stray", [case.name for case in check.preserve_checks.cases(check.Case)])
-            for at in (0, -1, len(recipe) + 1):
-                runs["stray"] = (recipe, "true", {at: "true"})
-                with self.subTest(at=at), self.assertRaisesRegex(ValueError, "outside its recipe"):
-                    list(check.preserve_checks.cases(check.Case))
-        finally:
-            runs.pop("stray", None)
-
-
 class MintRuns(unittest.TestCase):
     def test_a_reached_run_trace_holds_the_whole_recipe_and_a_witness_trace_stays_inside_the_bound(self):
         for name, (recipe, *_) in check.mint_checks.RUNS.items():
@@ -870,15 +854,6 @@ class Dispatch(unittest.TestCase):
                                      ("dangling", dangling, "doc comment that no item follows")):
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, f"stray: .*{message}"):
                 check.tenure_checks.prune(model, {"step"}, "stray")
-
-    def test_a_preserve_mutation_target_absent_repeated_or_removed_refuses(self):
-        first = ("pure val END = true", "pure val END = false")
-        alone = check.Case("stray", command="tlc", invariant="safety", family="preserve", mutations=(first,))
-        self.assertIn("pure val END = false", check.inputs(alone, ROOT / "quint")["preserve.qnt"])
-        for mutations in ((("no such text", "x"),), (("st.srv", "x"),), (first, first)):
-            case = check.Case("stray", command="tlc", invariant="safety", family="preserve", mutations=mutations)
-            with self.subTest(mutations=mutations), self.assertRaisesRegex(ValueError, "mutation target is not unique"):
-                check.inputs(case, ROOT / "quint")
 
     def test_a_setting_that_names_no_constant_of_its_family_refuses(self):
         for family in ("session", "detect", "route", "tenure", "prefix", "coverage", "capture", "preserve", "suffix", "saturation", "keyops", "binder", "creation"):
