@@ -326,7 +326,8 @@ fn a_score_tallies_its_results_and_gives_the_exit_code() {
 }
 
 /// `RECORDED` holds the whole-store score at commit [`RECORDED_AT`], the value of `commit` in
-/// `src/plants/score_recorded.json`.
+/// `src/plants/score_recorded.json`. The runner recorded `proof_exits` as each plant's only member
+/// about its proof's reruns in that run.
 const RECORDED: &str = include_str!("../../src/plants/score_recorded.json");
 const RECORDED_AT: &str = "508b308de5ebcc5e87c8d02d69bc76af37ef3c2c";
 
