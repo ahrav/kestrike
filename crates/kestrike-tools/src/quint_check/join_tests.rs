@@ -8,12 +8,21 @@ use super::super::coverage::tests::{
 use super::super::{CaseFields, DISPATCH, Depth};
 use super::*;
 use crate::json::Value;
-use crate::measure::sha256::hex;
+use crate::python::hexdigest as hex;
 
 static RECORDED: LazyLock<Recorded> = LazyLock::new(|| {
     recorded(
         include_str!("join_recorded.json"),
         include_bytes!("../../../../quint/join_check.py"),
+        &[
+            "joins.qnt",
+            "capture.qnt",
+            "coverage.qnt",
+            "prefix.qnt",
+            "preserve.qnt",
+            "saturation.qnt",
+            "suffix.qnt",
+        ],
     )
 });
 
@@ -38,7 +47,7 @@ fn every_case_gives_the_recorded_fields_argv_and_texts_while_their_models_are_re
 fn a_command_without_its_invariant_or_step_refuses_where_the_script_leaves_a_hole() {
     assert_eq!(
         recorded_commands_give_the_scripts_argv_or_refuse(&RECORDED),
-        8
+        10
     );
 }
 

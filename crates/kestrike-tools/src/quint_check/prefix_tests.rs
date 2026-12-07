@@ -13,6 +13,7 @@ static RECORDED: LazyLock<Recorded> = LazyLock::new(|| {
     recorded(
         include_str!("prefix_recorded.json"),
         include_bytes!("../../../../quint/prefix_check.py"),
+        &["prefix.qnt"],
     )
 });
 
@@ -30,7 +31,7 @@ fn every_case_gives_the_recorded_fields_argv_and_instance_and_its_model_copy_whi
 fn a_command_without_its_invariant_refuses_where_the_script_leaves_a_hole() {
     assert_eq!(
         recorded_commands_give_the_scripts_argv_or_refuse(&RECORDED),
-        7
+        9
     );
 }
 
