@@ -147,8 +147,8 @@ fn checker_bin(lane: &Lane, version: Option<&str>, code: i32) -> PathBuf {
 fn stale(lane: &Lane) {
     let failure = lane.path("evidence/failure.txt");
     if !absent(&failure) {
-        fs::write(&failure, "stale\n")
-            .unwrap_or_else(|error| panic!("{}: {error}", failure.display()));
+        fs::remove_file(&failure).unwrap_or_else(|error| panic!("{}: {error}", failure.display()));
+        created(&failure, "stale\n");
     }
 }
 
@@ -173,7 +173,7 @@ fn provisioned_herdtools_is_verified_without_installing_anything() {
     let control = Lane::new();
     let step = checker_prerequisite(&control, None, 0, "herdtools");
     assert_eq!(step.code, Some(1), "{}", shown(&control, &step));
-    assert!(!absent(&control.path("evidence/failure.txt")));
+    assert!(kind(&control.path("evidence/failure.txt")).is_file());
     let lane_script = read(&top().join(SCRIPT));
     let opening = "\nherdtools() {\n";
     assert_eq!(
@@ -237,7 +237,7 @@ const DECLARATION: &str = "verification/tlc/expected.json";
 
 const TOKEN: &str = "lane-token";
 
-const TAR: &str = "#!/usr/bin/env bash\nprintf '%s\\n' \"$*\" >> \"$STUB_UNPACKS\"\nexit 0\n";
+const TAR: &str = "#!/usr/bin/env bash\nprintf '%s\\n' \"$@\" >> \"$STUB_UNPACKS\"\nexit 0\n";
 
 /// `CURL` records each start in `$STUB_FETCHES/<n>`, `n` the first number whose exclusive `mkdir`
 /// succeeds: `argv` holds the arguments one a line, and `header.<k>` the bytes of the `k`th file an
@@ -428,7 +428,7 @@ fn a_tlc_install_matching_its_declared_digests_is_cached() {
     assert!(kind(&entry.join("tla2tools.jar")).is_file());
     let name = entry.file_name().expect("the entry has a name");
     let staging = format!("../home/.cache/kestrike-tlc/{}.partial", name.display());
-    let unpack = format!("-xzf {staging}/jdk.tar.gz -C {staging}/jdk --strip-components=1\n");
+    let unpack = format!("-xzf\n{staging}/jdk.tar.gz\n-C\n{staging}/jdk\n--strip-components=1\n");
     assert_eq!(unpacks.as_deref(), Some(unpack.as_str()));
 }
 
@@ -505,7 +505,7 @@ fn a_tlc_install_without_a_token_refuses_the_jar_fetch() {
     } = tlc_install(&control, JavaDigest::Whole, Some(TOKEN));
     assert_eq!(step.code, Some(0), "{}", shown(&control, &step));
     assert_eq!(calls.len(), 2);
-    assert!(!absent(&entry));
+    assert!(kind(&entry).is_dir());
 }
 
 /// The install stops before extraction and leaves `<entry>.partial` in place. The control arm runs
@@ -543,6 +543,6 @@ fn a_malformed_tlc_digest_refuses_the_install() {
         ..
     } = tlc_install(&control, JavaDigest::Whole, Some(TOKEN));
     assert_eq!(step.code, Some(0), "{}", shown(&control, &step));
-    assert!(!absent(&entry));
+    assert!(kind(&entry).is_dir());
     assert!(unpacks.is_some());
 }
