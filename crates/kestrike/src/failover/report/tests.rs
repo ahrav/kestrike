@@ -91,6 +91,7 @@ pub(crate) fn bare(name: &str, role: RecordedRole) -> VolumeEntry {
         readiness: None,
         metadata: None,
         load_refusal: None,
+        load_cause: None,
         recovery: Recovery::UNAVAILABLE,
         phase: None,
         ended: None,
@@ -190,6 +191,7 @@ fn owner_serving() -> (HostState, Vec<VolumeEntry>) {
         readiness: Some(Readiness::Live),
         metadata: Some(Metadata::Open),
         load_refusal: None,
+        load_cause: None,
         recovery: Recovery {
             kind: Some(RecoveryKind::Takeover),
             outcome: Some(RecoveryOutcome::Completed),
@@ -310,6 +312,7 @@ fn fixed(host: Host, boot: [u8; 16], next: u64) -> Writer {
     Writer {
         key: ReportKey::derive(&KEY),
         envelope,
+        carried: Vec::new(),
     }
 }
 
@@ -323,11 +326,19 @@ pub(crate) fn writer_for(
     Writer {
         key: ReportKey::derive(host_key),
         envelope: Envelope::new(WriterId { host, boot }, period_us),
+        carried: Vec::new(),
     }
 }
 
 fn writer(next: u64) -> Writer {
     fixed(host(WRITER_HOST), BOOT, next)
+}
+
+pub(crate) fn carried(host: Host, entries: &[VolumeEntry]) -> Vec<Carried> {
+    let mut writer = writer_for(host, &KEY, BOOT, PERIOD);
+    let state = owner_serving().0;
+    writer.seal(&state, entries, SEALED, 0).expect("a report");
+    writer.carried().to_vec()
 }
 
 fn sealed(next: u64, host: &HostState, entries: &[VolumeEntry]) -> Vec<u8> {
@@ -555,6 +566,7 @@ fn entry_view(e: &VolumeEntry) -> Value {
         "readiness": e.readiness.map(kebab),
         "metadata": e.metadata.map(kebab),
         "load_refusal": e.load_refusal.map(kebab),
+        "load_cause": e.load_cause.map(kebab),
         "recovery": {
             "kind": r.kind.map(kebab), "outcome": r.outcome.map(kebab), "check": r.check.map(kebab),
             "next": r.next.map(kebab), "store": r.store.map(kebab), "attempts": r.attempts, "age_us": r.age_us,
@@ -674,11 +686,12 @@ fn contract() -> Value {
 
 /// Each label field of the contract with the offset of its byte in a report of one entry: the host part's health
 /// label, then the labels of the entry.
-const LABEL_BYTES: [(&str, usize); 22] = [
+const LABEL_BYTES: [(&str, usize); 23] = [
     ("health", HEALTH_AT),
     ("role", ENTRY + 26),
     ("volume_state", ENTRY + 35),
     ("serving", ENTRY + 36),
+    ("load_cause", ENTRY + 37),
     ("withdrawal", ENTRY + 38),
     ("refusal", ENTRY + 39),
     ("enumeration", ENTRY + 40),
@@ -724,6 +737,7 @@ fn label_of(report: &HostReport, field: &str) -> Option<String> {
         "readiness" => e.readiness.map(kebab),
         "metadata" => e.metadata.map(kebab),
         "load_refusal" => e.load_refusal.map(kebab),
+        "load_cause" => e.load_cause.map(kebab),
         "recovery.kind" => r.kind.map(kebab),
         "recovery.outcome" => r.outcome.map(kebab),
         "recovery.check" => r.check.map(kebab),
@@ -755,7 +769,16 @@ fn assert_labels_match(contract: &Value) {
         let first = contract["label_first_code"][field].as_u64().unwrap() as usize;
         for code in 0..=255u8 {
             let mut bytes = base.clone();
-            bytes[label_offset(field)] = code;
+            if field == "load_cause" {
+                // The cause stands in bits 3 and 4 of the flags byte beside a refusal.
+                if code > 7 {
+                    break;
+                }
+                bytes[ENTRY + 37] = bytes[ENTRY + 37] & 7 | code << 3;
+                bytes[label_offset("load_refusal")] = 1;
+            } else {
+                bytes[label_offset(field)] = code;
+            }
             if field == "exit" && code == 0 {
                 bytes[label_offset(field) + 1..][..16].fill(0);
             }
@@ -877,6 +900,11 @@ fn recovery_labelled(base: VolumeEntry) -> Vec<VolumeEntry> {
         load_refusal: Some(v),
         ..base
     }));
+    out.extend(LOAD_CAUSES.iter().map(|&v| VolumeEntry {
+        load_refusal: Some(LoadRefusal::Limits),
+        load_cause: Some(v),
+        ..base
+    }));
     out.extend(KINDS.iter().map(|&v| with(Recovery { kind: Some(v), ..r })));
     out.extend(OUTCOMES.iter().map(|&v| {
         with(Recovery {
@@ -986,7 +1014,21 @@ fn assert_wire_row(contract: &Value, row: &Value, bytes: &[u8], scope: &Value, e
         }
         "flags" => {
             let count = bits().count();
-            assert_eq!(bytes[0] >> count, 0, "{field}");
+            let label = &row["label"];
+            let rest = match label["field"].as_str() {
+                None => bytes[0] >> count,
+                Some(name) => {
+                    let table = label["table"].as_str().unwrap();
+                    let first = contract["label_first_code"][table].as_u64().unwrap() as usize;
+                    let code = usize::from(bytes[0] >> count & 3);
+                    let value = code
+                        .checked_sub(first)
+                        .map_or(Value::Null, |at| contract["labels"][table][at].clone());
+                    assert_eq!(at(name), Some(&value), "{name}");
+                    bytes[0] >> (count + 2)
+                }
+            };
+            assert_eq!(rest, 0, "{field}");
             for (bit, name) in bits().enumerate() {
                 assert_eq!(at(name), Some(&json!(bytes[0] >> bit & 1 == 1)), "{name}");
             }
@@ -1083,6 +1125,9 @@ fn assert_wire_table(contract: &Value) {
         named.insert(row["field"].as_str().unwrap().to_owned());
         for bit in row["bits"].as_array().into_iter().flatten() {
             named.insert(bit.as_str().unwrap().to_owned());
+        }
+        if let Some(label) = row["label"]["field"].as_str() {
+            named.insert(label.to_owned());
         }
     }
     for field in contract["fields"].as_array().unwrap() {
@@ -2063,8 +2108,12 @@ mod field_by_field {
         };
         let (volume_state, serving) = (optional(r, &STATES)?, optional(r, SERVING)?);
         let flags = Some(r.u8()?)
-            .filter(|flags| flags >> 3 == 0 && (serving.is_some() || *flags == 0))
+            .filter(|flags| flags >> 5 == 0 && (serving.is_some() || *flags & 7 == 0))
             .ok_or(ReportError::Flag)?;
+        let load_cause = match flags >> 3 {
+            0 => None,
+            code => Some(LOAD_CAUSES[usize::from(code) - 1]),
+        };
         let withdrawal = optional(r, WITHDRAWALS)?;
         let withdrawn = matches!(
             serving,
@@ -2103,6 +2152,9 @@ mod field_by_field {
         let readiness = optional(r, READINESS)?;
         let metadata = optional(r, METADATA)?;
         let load_refusal = optional(r, LOAD_REFUSALS)?;
+        if load_cause.is_some() && load_refusal.is_none() {
+            return Err(ReportError::Field);
+        }
         let (kind, outcome) = (optional(r, KINDS)?, optional(r, OUTCOMES)?);
         let (check, next, store) = (
             optional(r, CHECKS)?,
@@ -2251,6 +2303,7 @@ mod field_by_field {
             readiness,
             metadata,
             load_refusal,
+            load_cause,
             recovery,
             phase,
             ended,
@@ -2483,7 +2536,7 @@ fn mac_and_bounds() {
         move |b: &mut [u8]| b[at..at + 8].copy_from_slice(&value.to_be_bytes())
     };
     let (full, bare) = (&full[..], &bare[..]);
-    let rules: [(&[u8], Edit, ReportError); 40] = [
+    let rules: [(&[u8], Edit, ReportError); 43] = [
         (full, Box::new(|b| b[HEADER_LEN - 1] = 1), ReportError::Flag),
         (full, Box::new(u64_at(30, 0)), ReportError::Field),
         (full, Box::new(|b| b[52] = 2), ReportError::Flag),
@@ -2514,7 +2567,10 @@ fn mac_and_bounds() {
             Box::new(|b| b[ENTRY + 31..ENTRY + 35].fill(0xFF)),
             ReportError::Field,
         ),
-        (full, Box::new(|b| b[ENTRY + 37] = 0x08), ReportError::Flag),
+        (full, Box::new(|b| b[ENTRY + 37] = 0x20), ReportError::Flag),
+        (full, Box::new(|b| b[ENTRY + 37] = 0x40), ReportError::Flag),
+        (full, Box::new(|b| b[ENTRY + 37] = 0x80), ReportError::Flag),
+        (full, Box::new(|b| b[ENTRY + 37] = 0x08), ReportError::Field),
         (bare, Box::new(|b| b[ENTRY + 37] = 1), ReportError::Flag),
         (bare, Box::new(|b| b[ENTRY + 43] = 1), ReportError::Flag),
         (full, Box::new(|b| b[ENTRY + 51] = 2), ReportError::Flag),
@@ -3159,6 +3215,7 @@ fn largest(at: usize) -> VolumeEntry {
         readiness: last(READINESS),
         metadata: last(METADATA),
         load_refusal: last(LOAD_REFUSALS),
+        load_cause: last(LOAD_CAUSES),
         recovery: Recovery {
             kind: last(KINDS),
             outcome: last(OUTCOMES),
@@ -3729,7 +3786,17 @@ fn label_bytes_refuse_past_their_tables_and_identity_bytes() {
                 .filter(|&code| usize::from(code) >= past),
         );
         for code in codes {
-            let bytes = edited(&base, |bytes| bytes[label_offset(field)] = code);
+            let bytes = edited(&base, |bytes| match field.as_str() {
+                // The cause's two bits stand above the flags; the code past its table sets the bit above them.
+                "load_cause" => {
+                    bytes[label_offset(field)] |= code << 3;
+                    bytes[label_offset("load_refusal")] = 1;
+                }
+                _ => bytes[label_offset(field)] = code,
+            });
+            if field == "load_cause" && code > 7 {
+                continue;
+            }
             let refused = Reader::default().accept(&bytes, key_of);
             assert_eq!(refused, Err(ReportError::Flag), "{field} {code}");
         }
@@ -4856,5 +4923,36 @@ fn a_held_load_entry_is_one_closed_shape_the_codec_carries() {
     ];
     for (name, departed) in departures {
         assert!(!departed.held_load(), "{name}");
+    }
+}
+
+#[test]
+fn an_entry_with_no_cause_keeps_the_flags_byte_of_a_writer_of_the_base_and_decodes_to_itself() {
+    let (state, entries) = owner_serving();
+    let mut checked = 0;
+    for entry in recovery_labelled(entries[0]).into_iter().chain(entries) {
+        if entry.load_cause.is_some() {
+            continue;
+        }
+        let bytes = entry.encode().expect("the entry encodes");
+        assert_eq!(bytes[37] >> 3, 0, "{entry:?}");
+        assert_eq!(VolumeEntry::decode(&bytes), Ok(entry));
+        let sealed = sealed(1, &state, &[entry]);
+        let report = Reader::default().accept(&sealed, key_of).unwrap();
+        assert_eq!(report.entries, [entry]);
+        checked += 1;
+    }
+    assert!(checked > 50, "{checked}");
+    let contract = contract();
+    for (name, case) in contract["cases"].as_object().unwrap() {
+        let bytes = unhex(case["bytes"].as_str().unwrap());
+        let report = Reader::default().accept(&bytes, key_of).unwrap();
+        assert!(
+            report
+                .entries
+                .iter()
+                .all(|entry| entry.load_cause.is_none()),
+            "{name}"
+        );
     }
 }

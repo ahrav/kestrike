@@ -295,7 +295,7 @@ impl Restart<'_> {
         let attach = volume.pinned_attach(self.holder.host, own);
         let restarted = Restarted::complete(
             client,
-            (committed.read().value(), &volume),
+            (committed.read(), &volume),
             (session, fenced, volume.recorded_pairs(), attach),
             self.intervals,
         )

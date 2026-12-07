@@ -419,7 +419,10 @@ fn a_device_gone_refusal_loses_the_volume_and_ends_every_admitted_read_once() {
         // The device goes away just before the volume's two polls, so a
         // poll's submit meets the gone device.
         let mut poll = || {
-            control.set_gone();
+            let _ = control.try_refuse_next(SubmitRefusal {
+                reason: RefusalReason::DeviceGone,
+                code: None,
+            });
             let _ = volume.poll_storage(0, &mut out);
             let _ = volume.poll_storage(0, &mut out);
         };
@@ -504,7 +507,10 @@ fn a_device_gone_refusal_loses_the_volume_and_ends_every_admitted_read_once() {
         Err(ReadRefusal::Submit(Refusal::Device(invalid)))
     );
     assert!(!volume.is_lost());
-    control.set_gone();
+    control.refuse_next(SubmitRefusal {
+        reason: RefusalReason::DeviceGone,
+        code: None,
+    });
     assert_eq!(
         volume.read_raw(&short.read, u64::MAX),
         Err(ReadRefusal::Lost)
@@ -516,6 +522,52 @@ fn a_device_gone_refusal_loses_the_volume_and_ends_every_admitted_read_once() {
         volume.report().reads_refused,
     );
     assert_eq!(owned, (4, 0, 2), "each refused read owns nothing");
+}
+
+#[test]
+fn a_device_gone_with_no_poll_refuses_a_read_ahead_of_any_submit() {
+    use super::super::device::sim::Origin;
+    let short = record(0, 0, CHUNK, SESSION, 33);
+    let storage = super::volume_tests::storage(1);
+    let arena = super::volume_tests::arena();
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    place(&storage, &control, &short);
+    control.set_gone();
+    assert_eq!(
+        volume.read_raw(&short.read, u64::MAX),
+        Err(ReadRefusal::Lost)
+    );
+    assert_eq!(
+        (
+            control.refused(Origin::Model),
+            volume.report().reads_refused
+        ),
+        (0, 0),
+        "the read is refused ahead of any submit"
+    );
+    assert!(volume.is_lost());
+}
+
+#[test]
+fn a_fill_write_accepted_with_the_loss_latched_halts_the_volume_at_that_submit() {
+    let storage = storage(1);
+    let arena = arena();
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    let (_reservation, set) = write_set(&storage, &mut volume, 1);
+    let buffer = arena.acquire(PoolKind::ReceiveWrite).expect("free");
+    let before = volume.readiness();
+    control.latch_gone_at_accept();
+    let accepted = volume
+        .write_at(set, buffer, 0)
+        .map_err(|(_, refusal)| refusal);
+    assert_eq!(accepted, Ok(()), "the device accepts the write");
+    let halted = volume.readiness();
+    assert_ne!(before, halted, "premise: the readiness moved");
+    assert_eq!(
+        (halted, volume.is_lost()),
+        (super::super::readiness::State::Withheld, true),
+        "the accepted write's submit reads the loss"
+    );
 }
 
 /// `s4n-lost-refuses-closes` (unwind part), `s4n-done-once`: a driver call

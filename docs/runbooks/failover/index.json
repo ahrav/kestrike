@@ -205,6 +205,21 @@
      "path": "crates/kestrike/src/storage/portable/segment_v2.rs",
      "symbol": "pub struct SegmentV2",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/fallback.rs",
+     "symbol": "pub fn fall_back",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/store/watermark.rs",
+     "symbol": "struct Presence",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/volume/metadata.rs",
+     "symbol": "fn rooted",
+     "sha256": null
     }
    ],
    "alarms": [],

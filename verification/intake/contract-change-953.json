@@ -1,0 +1,12 @@
+{
+  "id": "contract-change-953",
+  "kind": "contract-change",
+  "pull_request": 953,
+  "changed": "The invariant of the obligation record recovery-records-v2-codec-and-successors gains one clause of the shard record's successor rule: a replacement names a first checkpoint over an activated record that names none only from the record's current session, and over a record at E = 0 that names none only from the record's generation. No other clause of the invariant changes. The changed sentences of each record, as the base branch has each and as the unit leaves it, each record's invariant split at '; '. recovery-records-v2-codec-and-successors: the base branch reads 'a successor keeps shard, B, C_page and namespace, changes (g, active, owner, E) and the standby only through the flip, the bump and the takeover, the flip and the takeover clearing the standby, and a replacement that names, clears or changes the standby refuses as Tenure, moves the checkpoint and cut only to a strictly later (session, capture) with a cut not lower, and drops only suffixes the new cut subsumes, so a chain at its cap refuses a fifth suffix and keeps the record', and the unit leaves it reading 'a successor keeps shard, B, C_page and namespace, changes (g, active, owner, E) and the standby only through the flip, the bump and the takeover, the flip and the takeover clearing the standby, and a replacement that names, clears or changes the standby refuses as Tenure, moves the checkpoint and cut only to a strictly later (session, capture) with a cut not lower, names a first checkpoint over an activated record that names none only from the record's current session and over a record at E = 0 that names none only from the record's generation, and drops only suffixes the new cut subsumes, so a chain at its cap refuses a fifth suffix and keeps the record'.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "recovery-records-v2-codec-and-successors",
+    "reason": "The drop of a refused warm load clears the named checkpoint, and a plain replace behind it could name the dropped checkpoint again over the record that names none. The two terms of ShardRecord::succeeds refuse that name before any store request, by the maintainers' rulings on the second unit's findings; the record's invariant states them so that its successor rules name every condition the code checks. A same-session or same-generation first name stays admitted."
+  }
+}
