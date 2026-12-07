@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 use std::ffi::{CString, OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path, PathBuf};
@@ -79,18 +79,11 @@ fn shown(top: &Path, below: &Path) -> PathBuf {
 fn read_below(top: &Path, below: &Path, bound: u64) -> Result<Vec<u8>, String> {
     let whole = shown(top, below);
     let system = |error: &io::Error| SystemError::of(error, &[&whole]).to_string();
-    let link =
-        |reached: &Path| format!("{} is a symbolic link", Text::from_os(reached.as_os_str()));
     let parts: Vec<&OsStr> = below.iter().collect();
     let Some((file, folders)) = parts.split_last() else {
         return Err(system(&io::Error::from_raw_os_error(libc::EINVAL)));
     };
-    let mut folder: OwnedFd = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_PATH | libc::O_DIRECTORY)
-        .open(shown(top, Path::new("")))
-        .map_err(|error| system(&error))?
-        .into();
+    let mut folder = opened_top(top).map_err(|error| system(&error))?;
     let mut reached = PathBuf::new();
     for part in folders {
         reached.push(part);
@@ -103,7 +96,7 @@ fn read_below(top: &Path, below: &Path, bound: u64) -> Result<Vec<u8>, String> {
             .map_err(|error| system(&error))?
             .file_type();
         if kind.is_symlink() {
-            return Err(link(&reached));
+            return Err(linked(&reached));
         }
         if !kind.is_dir() {
             return Err(system(&io::Error::from_raw_os_error(libc::ENOTDIR)));
@@ -111,9 +104,32 @@ fn read_below(top: &Path, below: &Path, bound: u64) -> Result<Vec<u8>, String> {
         folder = opened.into();
     }
     reached.push(file);
+    read_leaf(folder.as_fd(), file, &reached, &whole, bound)
+}
+
+fn opened_top(top: &Path) -> io::Result<OwnedFd> {
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH | libc::O_DIRECTORY)
+        .open(shown(top, Path::new("")))
+        .map(OwnedFd::from)
+}
+
+fn linked(reached: &Path) -> String {
+    format!("{} is a symbolic link", Text::from_os(reached.as_os_str()))
+}
+
+fn read_leaf(
+    folder: BorrowedFd<'_>,
+    name: &OsStr,
+    reached: &Path,
+    whole: &Path,
+    bound: u64,
+) -> Result<Vec<u8>, String> {
+    let system = |error: &io::Error| SystemError::of(error, &[whole]).to_string();
     let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY;
-    let opened = match retried(|| opened_at(folder.as_fd(), &named(file)?, flags)) {
-        Err(error) if error.raw_os_error() == Some(libc::ELOOP) => return Err(link(&reached)),
+    let opened = match retried(|| opened_at(folder, &named(name)?, flags)) {
+        Err(error) if error.raw_os_error() == Some(libc::ELOOP) => return Err(linked(reached)),
         Err(error) => return Err(system(&error)),
         Ok(opened) => File::from(opened),
     };
@@ -170,10 +186,12 @@ fn bounded(file: &File, bound: u64) -> io::Result<Option<Vec<u8>>> {
 /// to close that repeats one, sorted and each written as `repr` writes a text; for a link below the top
 /// `<path below the top> is a symbolic link`; for an entry that is neither a regular file nor a directory
 /// `<path below the top> is no regular file`; for a file past [`READ_BOUND`] `larger than <bound>
-/// bytes`; for a document that nests arrays and objects deeper than [`NESTING_BOUND`] `nesting deeper
-/// than the reader takes, 256 levels`; for a failed open the system's error as `[Errno N] <text>:
-/// '<path>'`, and for a failed read as `[Errno N] <text>`. Bytes that are no UTF-8 give `the bytes are not
-/// UTF-8 from byte <offset>`, and a text that [`json::parse_unique`] refuses gives that reader's words.
+/// bytes`; for a document that [`json::parse_unique`] takes and that nests arrays and objects deeper
+/// than [`NESTING_BOUND`] `nesting deeper than the reader takes, 256 levels`; for a failed open the
+/// system's error as `[Errno N] <text>: '<path>'`, and for a failed read as `[Errno N] <text>`. Bytes
+/// that are no UTF-8 give `the bytes are not UTF-8 from byte <offset>`, and a text that
+/// [`json::parse_unique`] refuses, one nested past [`json::MAX_DEPTH`] among them, gives that reader's
+/// words.
 /// `read_json` returns [`Error::Value`] when `below` is empty or holds a component other than a name.
 pub fn read_json(top: &Path, below: &Path) -> Result<(Value, String), Error> {
     read_bounded(top, below, READ_BOUND)
@@ -332,7 +350,7 @@ pub fn model_files(top: &Path) -> Result<Vec<PathBuf>, Error> {
 }
 
 /// `os_error` is an [`Error::Os`] of the kind of `error` whose text is Python's `str` of the `OSError`
-/// of a call on `path`, `[Errno N] <text>: '<path>'`.
+/// of a call on `path`, `[Errno N] <text>: '<path>'`. The returned error's `raw_os_error` is `None`.
 fn os_error(error: &io::Error, path: &Path) -> Error {
     Error::Os(io::Error::new(
         error.kind(),
@@ -342,22 +360,26 @@ fn os_error(error: &io::Error, path: &Path) -> Error {
 
 /// `model_names` returns the names that [`model_files`] joins to `folder`, sorted.
 fn model_names(folder: &Path) -> io::Result<Vec<OsString>> {
-    let mut names = match fs::metadata(folder) {
+    let names = match fs::metadata(folder) {
         Ok(status) if status.is_dir() => listed(folder)?,
         Ok(_) => Vec::new(),
-        Err(error)
-            if matches!(
-                error.raw_os_error(),
-                Some(libc::ENOENT | libc::ENOTDIR | libc::EBADF | libc::ELOOP)
-            ) =>
-        {
-            Vec::new()
-        }
+        Err(error) if missing(&error) => Vec::new(),
         Err(error) => return Err(error),
     };
+    Ok(with_runner(names))
+}
+
+fn missing(error: &io::Error) -> bool {
+    matches!(
+        error.raw_os_error(),
+        Some(libc::ENOENT | libc::ENOTDIR | libc::EBADF | libc::ELOOP)
+    )
+}
+
+fn with_runner(mut names: Vec<OsString>) -> Vec<OsString> {
     names.push(OsStr::new(RUNNER).to_owned());
     names.sort_by_key(|name| Text::from_os(name));
-    Ok(names)
+    names
 }
 
 /// `listed` returns the names in `folder` that end in `.tla` or `.cfg`, and none where the listing is
@@ -383,16 +405,18 @@ fn listed(folder: &Path) -> io::Result<Vec<OsString>> {
     Ok(names)
 }
 
-/// `model_digests` reads each file [`model_files`] lists, in that order, once through the walk of
-/// [`read_json`], and returns a [`Model`] for each file with its name, SHA-256 digest and bytes. It
-/// refuses a `tla` that is a symbolic link before it lists the folder.
+/// `model_digests` reads each file [`model_files`] lists, in that order, once, and returns a [`Model`]
+/// for each file with its name, SHA-256 digest and bytes. When `tla` opens as a directory,
+/// `model_digests` keeps its descriptor for the listing and the file reads, so the names and the bytes
+/// come from one folder. The listing reads `/proc/self/fd/<fd>`, where `<fd>` is that descriptor.
 ///
 /// # Errors
 ///
 /// `model_digests` reports `a committed model is unreadable: <words>`. `<words>` is `tla is a symbolic
 /// link` for a link at `tla`, the same reason as [`read_json`] for a failed read, a link, an entry that
-/// is no regular file or a file past [`READ_BOUND`], and the system's error naming `<top>/tla` for an
-/// [`Error::Os`] of [`model_files`].
+/// is no regular file or a file past [`READ_BOUND`]. An open of `tla` that fails as `missing` reads
+/// `tla/check.py` alone, and a listing that its permissions deny gives no names; another error of the
+/// open or the listing names `<top>/tla`.
 pub fn model_digests(top: &Path) -> Result<Vec<Model>, Error> {
     digests(top, READ_BOUND)
 }
@@ -400,25 +424,53 @@ pub fn model_digests(top: &Path) -> Result<Vec<Model>, Error> {
 fn digests(top: &Path, bound: u64) -> Result<Vec<Model>, Error> {
     let unreadable =
         |words: String| tool_failure(format!("a committed model is unreadable: {words}"));
-    let folder = top.join(MODELS);
-    if fs::symlink_metadata(&folder).is_ok_and(|status| status.file_type().is_symlink()) {
-        return Err(unreadable(format!("{MODELS} is a symbolic link")));
-    }
-    let names = model_names(&folder).map_err(|error| {
-        unreadable(SystemError::of(&error, &[&shown(top, Path::new(MODELS))]).to_string())
-    })?;
-    names
+    let folder = shown(top, Path::new(MODELS));
+    let system = |error: &io::Error| unreadable(SystemError::of(error, &[&folder]).to_string());
+    let opened = opened_top(top).and_then(|above| {
+        retried(|| opened_at(above.as_fd(), c"tla", libc::O_PATH | libc::O_NOFOLLOW))
+    });
+    let models = match opened {
+        Err(error) if missing(&error) => None,
+        Err(error) => return Err(system(&error)),
+        Ok(opened) => {
+            let models = File::from(opened);
+            let kind = models
+                .metadata()
+                .map_err(|error| system(&error))?
+                .file_type();
+            if kind.is_symlink() {
+                return Err(unreadable(linked(Path::new(MODELS))));
+            }
+            kind.is_dir().then_some(models)
+        }
+    };
+    let Some(models) = models else {
+        return with_runner(Vec::new())
+            .iter()
+            .map(|name| model(name, read_below(top, &Path::new(MODELS).join(name), bound)))
+            .collect::<Result<_, _>>()
+            .map_err(unreadable);
+    };
+    let names = listed(Path::new(&format!("/proc/self/fd/{}", models.as_raw_fd())))
+        .map_err(|error| system(&error))?;
+    with_runner(names)
         .iter()
         .map(|name| {
-            let bytes =
-                read_below(top, &Path::new(MODELS).join(name), bound).map_err(unreadable)?;
-            Ok(Model {
-                name: Text::from_os(name),
-                digest: python::hexdigest(&bytes),
-                bytes,
-            })
+            let below = Path::new(MODELS).join(name);
+            let bytes = read_leaf(models.as_fd(), name, &below, &shown(top, &below), bound);
+            model(name, bytes)
         })
-        .collect()
+        .collect::<Result<_, _>>()
+        .map_err(unreadable)
+}
+
+fn model(name: &OsStr, bytes: Result<Vec<u8>, String>) -> Result<Model, String> {
+    let bytes = bytes?;
+    Ok(Model {
+        name: Text::from_os(name),
+        digest: python::hexdigest(&bytes),
+        bytes,
+    })
 }
 
 /// `section` returns the member `name` of `registry` where it is a value of `kind`.
@@ -451,7 +503,9 @@ pub fn section<'r>(registry: &'r Object, name: &str, kind: Kind) -> Result<&'r V
 /// # Errors
 ///
 /// `entry` maps errors from [`tla_check::configuration`] and [`tla_check::checked`] through `runner`.
-/// [`tla_check::configuration`] reads the base by its path under `source`.
+/// [`tla_check::configuration`] reads the base by its path under `source`, and returns the error that
+/// `runner` maps to [`Error::Runtime`] for a setting's name or a nonempty invariant outside
+/// `[A-Za-z_][A-Za-z0-9_]*`, a name such as `Frag[s]` among them.
 pub fn entry(case: &Case, source: &Path, distinct: Option<Integer>) -> Result<Object, Error> {
     Ok(entry_of(case, &generated(case, source)?, distinct))
 }
@@ -503,7 +557,8 @@ fn runner(error: tla_check::Error) -> Error {
 /// # Errors
 ///
 /// `check_entries` returns [`Error::Key`] when `declared` lacks a case name. It propagates errors from
-/// [`entry`] and maps errors from [`tla_check::completes`] through `runner`. It prefixes the first tool
+/// [`entry`], the [`Error::Runtime`] of a setting's name outside `[A-Za-z_][A-Za-z0-9_]*` among them, and
+/// maps errors from [`tla_check::completes`] through `runner`. It prefixes the first tool
 /// failure with `<case>: `: `the registry's entry <repr> is no JSON object`; `the registry declares
 /// outcome <repr>, the runner <repr>`; `the registry pins a count on a violation` or `the registry pins
 /// no count on a case that completes`; `the registry pins the count <repr>, not a positive integer`;

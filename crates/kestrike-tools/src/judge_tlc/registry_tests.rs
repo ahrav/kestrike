@@ -104,19 +104,35 @@ fn below(top: &Path, path: &str) -> PathBuf {
     top.join(relative)
 }
 
-/// `build` creates the entries of `tree` that name a directory, a link or contents, then applies the
-/// modes in reverse tree order. It panics where an entry's path equals or descends from the path of an
-/// earlier link of `tree`.
+/// `build` checks every entry of `tree` before it writes any, then creates the entries that name a
+/// directory, a link or contents, and then applies the modes in reverse tree order. It panics where a
+/// path holds a component other than a name, where a path other than a link's own equals or descends
+/// from the path of a link of `tree`, and where a link carries a mode, so each write and each mode acts
+/// on a path joined to `top` that passes through no link of `tree`.
 fn build(top: &Path, tree: &[Value]) {
-    let mut links: Vec<&str> = Vec::new();
+    let links: Vec<&str> = tree
+        .iter()
+        .map(object)
+        .filter(|item| item.get("link").is_some())
+        .map(|item| string(get(item, "path")))
+        .collect();
     for item in tree.iter().map(object) {
         let name = string(get(item, "path"));
+        below(top, name);
+        let linked = item.get("link").is_some();
         assert!(
-            !links
-                .iter()
-                .any(|link| Path::new(name).starts_with(Path::new(link))),
+            !(linked && item.get("mode").is_some()),
+            "the link {name:?} carries a mode"
+        );
+        assert!(
+            !links.iter().any(|link| {
+                Path::new(name).starts_with(Path::new(link)) && !(linked && name == *link)
+            }),
             "{name:?} lies at or below a link of the tree"
         );
+    }
+    for item in tree.iter().map(object) {
+        let name = string(get(item, "path"));
         let path = below(top, name);
         if item.iter().all(|(key, _)| *key == "path" || *key == "mode") {
             continue;
@@ -134,7 +150,6 @@ fn build(top: &Path, tree: &[Value]) {
                 .expect("the directory is made");
         } else if let Some(target) = item.get("link") {
             symlink(string(target), &path).expect("the link is made");
-            links.push(name);
         } else {
             let bytes = contents(item);
             let mut file = OpenOptions::new()
@@ -375,6 +390,14 @@ fn sha256(bytes: &[u8]) -> String {
 /// named member of `declared`.
 fn call(row: &Object, scratch: &Path, top: &Path) -> Result<Value, Error> {
     let arguments = object(get(row, "arguments"));
+    assert!(
+        arguments.get("top").is_none()
+            || matches!(
+                function(row),
+                "read_json" | "registry" | "model_files" | "model_digests"
+            ),
+        "a row that writes its source files names no top"
+    );
     build(scratch, tree(row));
     let read_again =
         |below: &Path| sha256(&fs::read(top.join(below)).expect("the file reads again"));
@@ -507,8 +530,9 @@ fn placed(sentence: &str, top: &Path) -> String {
     let shown = Text::from_os(top.as_os_str());
     let mut written = String::new();
     let mut rest = sentence;
+    let bare = |piece: &str| piece.replace("<top>", &shown.to_string());
     while let Some(at) = rest.find("'<top>") {
-        written.push_str(&rest[..at]);
+        written.push_str(&bare(&rest[..at]));
         let after = &rest[at + "'<top>".len()..];
         let end = after.find('\'').expect("a quoted name closes");
         let mut name = shown.clone();
@@ -516,8 +540,8 @@ fn placed(sentence: &str, top: &Path) -> String {
         written.push_str(&name.repr());
         rest = &after[end + 1..];
     }
-    written.push_str(rest);
-    written.replace("<top>", &shown.to_string())
+    written.push_str(&bare(rest));
+    written
 }
 
 fn sentence(result: &Object) -> &str {
@@ -950,6 +974,37 @@ fn refusal(sentence: String) -> Object {
     found.insert("completion", text("tool failure"));
     found.insert("sentence", text(&sentence));
     found
+}
+
+/// The mode-0 target separates the refusal of the link at `tla` from a permission error of the target.
+#[test]
+fn a_link_at_tla_is_refused_before_its_target_is_read() {
+    let scratch = Scratch::new("judge-tlc");
+    build(
+        &scratch.0,
+        &[
+            json::parse(r#"{"path": "real/check.py", "text": "c\n"}"#).expect("an entry"),
+            json::parse(r#"{"path": "top/tla", "link": "../real"}"#).expect("an entry"),
+            json::parse(r#"{"path": "real", "mode": 0}"#).expect("an entry"),
+        ],
+    );
+    let linked = outcome(model_digests(&scratch.0.join("top")).map(|_| Value::Null));
+    fs::set_permissions(scratch.0.join("real"), Permissions::from_mode(0o700))
+        .expect("the mode is cleared");
+    assert_eq!(
+        linked,
+        refusal("a committed model is unreadable: tla is a symbolic link".to_owned())
+    );
+    fs::remove_file(scratch.0.join("top/tla")).expect("the link leaves");
+    fs::rename(scratch.0.join("real"), scratch.0.join("top/tla")).expect("the folder moves");
+    let named = model_digests(&scratch.0.join("top")).expect("the folder reads");
+    assert_eq!(
+        named
+            .iter()
+            .map(|model| model.name.to_string())
+            .collect::<Vec<_>>(),
+        ["check.py"]
+    );
 }
 
 /// `entry` reads a case's base through `tla_check::configuration`, by its path under the source
