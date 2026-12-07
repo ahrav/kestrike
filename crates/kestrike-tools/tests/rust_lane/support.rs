@@ -1,12 +1,20 @@
-use std::ffi::OsStr;
+//! Dropping a [`Lane`] kills a sleeper that carries its marker in a session of its own and leaves
+//! a sleeper of another `Lane`'s marker running, and panics where its directory cannot be removed
+//! outside an unwinding case; a lane's command carries the lane's environment, and [`Lane::run`]
+//! and [`Lane::start`] refuse a command of no `Lane` or of another.
+
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::os::unix::process::ExitStatusExt;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
-use std::process::{Child, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use super::{Lane, led_by, removed, scanned};
+use super::{Lane, carries, led_by, numbered, removed, scanned};
+use crate::pre_push_checks::push::signal;
 use crate::process_support::Stat;
+use crate::restart::waitable;
 
 /// A child the case holds unreaped. Its drop kills and reaps the child, so a case that fails an
 /// assertion leaves no sleeper running.
@@ -24,6 +32,7 @@ impl Drop for Held {
 /// is `sleep`. A process inside `execve` can briefly show an empty `environ`, so `sleeper` waits
 /// until `sleep` has replaced the process image of `setsid` in its own session.
 fn sleeper(lane: &Lane) -> Held {
+    waitable().unwrap_or_else(|reason| panic!("the sleeper's exit is read: {reason}"));
     let mut command = lane.command("/usr/bin/setsid");
     command
         .args(["/usr/bin/sleep", "30"])
@@ -44,28 +53,65 @@ fn sleeper(lane: &Lane) -> Held {
     while !settled() {
         assert!(
             begun.elapsed() < Duration::from_secs(10),
-            "the scan lists {pid}"
+            "within 10 s the sleeper {pid} leads its own group, runs sleep and is listed by the scan"
         );
         std::thread::sleep(Duration::from_millis(10));
     }
     held
 }
 
-/// The control is a sleeper under a second [`Lane`]'s marker, which outlives the first `Lane`'s
-/// drop.
+/// The control is a sleeper under a second [`Lane`]'s marker. The case sends it `SIGTERM` once the
+/// first `Lane` is dropped, so its exit status shows `SIGKILL` wherever the drop signalled it.
 #[test]
 fn a_dropped_lane_kills_a_process_of_its_marker_in_a_session_of_its_own() {
     let lane = Lane::new();
     let control = Lane::new();
     let mut marked = sleeper(&lane);
     let mut other = sleeper(&control);
+    let dir = lane.dir().to_path_buf();
     drop(lane);
-    let status = marked.0.wait().expect("the sleeper is reaped");
+    assert!(!dir.exists(), "{} is removed", dir.display());
+    let status = marked.0.try_wait().expect("the sleeper is polled");
+    let status = status.expect("the sleeper ended before the drop returned");
     assert_eq!(status.signal(), Some(libc::SIGKILL), "{status}");
-    let polled = other.0.try_wait().expect("the control is polled");
-    assert!(polled.is_none(), "the control ended: {polled:?}");
+    signal(other.0.id(), libc::SIGTERM);
+    let begun = Instant::now();
+    let status = loop {
+        if let Some(status) = other.0.try_wait().expect("the control is polled") {
+            break status;
+        }
+        assert!(
+            begun.elapsed() < Duration::from_secs(10),
+            "the control ends by SIGTERM"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!(status.signal(), Some(libc::SIGTERM), "{status}");
     drop(other);
     drop(control);
+}
+
+#[test]
+fn a_dropped_lane_panics_where_its_directory_is_gone_unless_its_case_unwinds() {
+    let lane = Lane::new();
+    let dir = lane.dir().to_path_buf();
+    fs::remove_dir_all(&dir).expect("the directory is removed");
+    let payload = catch_unwind(move || drop(lane)).expect_err("the drop panics");
+    let text = payload
+        .downcast_ref::<String>()
+        .expect("the panic holds a text");
+    assert!(text.contains(&dir.display().to_string()), "{text}");
+
+    let payload = catch_unwind(|| {
+        let lane = Lane::new();
+        fs::remove_dir_all(lane.dir()).expect("the directory is removed");
+        panic!("the case's own panic");
+    })
+    .expect_err("the case panics");
+    assert_eq!(
+        payload.downcast_ref::<&str>(),
+        Some(&"the case's own panic")
+    );
 }
 
 #[test]
@@ -85,19 +131,25 @@ fn removed_holds_for_the_stub_controls_exported_functions_and_target_runners() {
     }
 }
 
+fn set<'a>(command: &'a Command, name: &str) -> Option<Option<&'a OsStr>> {
+    command
+        .get_envs()
+        .find(|(key, _)| *key == OsStr::new(name))
+        .map(|(_, value)| value)
+}
+
 #[test]
 fn a_lane_command_sets_the_scratch_paths_and_the_marker_and_removes_the_fixed_names() {
     let lane = Lane::new();
     let command = lane.command("bash");
-    let envs: Vec<(&OsStr, Option<&OsStr>)> = command.get_envs().collect();
-    let value = |name: &str| {
-        envs.iter()
-            .find(|(key, _)| *key == OsStr::new(name))
-            .map(|(_, value)| *value)
-    };
+    let value = |name: &str| set(&command, name);
     for name in [
         "WEAKEN_BUILD_RECORD",
         "BASH_ENV",
+        "SHELLOPTS",
+        "BASHOPTS",
+        "BASH_XTRACEFD",
+        "POSIXLY_CORRECT",
         "PYTHONPYCACHEPREFIX",
         "COPY_PID",
     ] {
@@ -112,10 +164,67 @@ fn a_lane_command_sets_the_scratch_paths_and_the_marker_and_removes_the_fixed_na
         ("GITHUB_STEP_SUMMARY", "summary.md"),
         ("STUB_PIDS", "pids"),
         ("SPDK_PKG_CONFIG_PATH", "pkgconfig"),
+        ("TMPDIR", "tmp"),
     ] {
         let path = lane.path(file);
         assert_eq!(value(name), Some(Some(path.as_os_str())), "{name}");
     }
+    assert!(lane.path("tmp").is_dir());
+}
+
+#[test]
+fn a_lane_command_removes_the_inherited_names_of_the_removed_forms_ahead_of_its_own() {
+    let lane = Lane::new();
+    let inherited = [
+        "STUB_EXIT",
+        "STUB_PIDS",
+        "BASH_FUNC_cargo%%",
+        "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER",
+        "CARGO_TARGET_DIR",
+    ]
+    .map(OsString::from);
+    let command = lane.command_over("bash", inherited);
+    for name in [
+        "STUB_EXIT",
+        "BASH_FUNC_cargo%%",
+        "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER",
+    ] {
+        assert_eq!(set(&command, name), Some(None), "{name}");
+    }
+    let pids = lane.path("pids");
+    assert_eq!(set(&command, "STUB_PIDS"), Some(Some(pids.as_os_str())));
+    assert_eq!(set(&command, "CARGO_TARGET_DIR"), None);
+}
+
+/// The control is this `Lane`'s own command with `EVIDENCE` set to another directory, which a case
+/// may do. The control creates `ran`; its absence after `run` and `start` each reject both command
+/// cases shows that each was refused before it started.
+#[test]
+fn a_lane_refuses_a_command_of_no_lane_and_of_another_lane() {
+    let lane = Lane::new();
+    let other = Lane::new();
+    let ran = lane.path("ran");
+    let touch = |command: Command| {
+        let mut command = command;
+        command.arg(&ran);
+        command
+    };
+    for name in ["bare", "another lane's"] {
+        let command = || match name {
+            "bare" => touch(Command::new("/usr/bin/touch")),
+            _ => touch(other.command("/usr/bin/touch")),
+        };
+        let run = catch_unwind(AssertUnwindSafe(|| lane.run(command())));
+        assert!(run.is_err(), "run takes the {name} command");
+        let start = catch_unwind(AssertUnwindSafe(|| lane.start(command())));
+        assert!(start.is_err(), "start takes the {name} command");
+    }
+    assert!(!ran.exists(), "a refused command ran");
+    let mut own = touch(lane.command("/usr/bin/touch"));
+    own.env("EVIDENCE", other.path("evidence"));
+    let step = lane.run(own);
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    assert!(ran.exists(), "the lane's own command ran");
 }
 
 #[test]
@@ -132,4 +241,40 @@ fn scanned_refuses_an_empty_marker_and_lists_no_process_for_an_unused_one() {
     assert_eq!(empty.kind(), std::io::ErrorKind::InvalidInput);
     let lane = Lane::new();
     assert_eq!(scanned(lane.marker()).expect("/proc lists"), Vec::new());
+}
+
+#[test]
+fn numbered_takes_canonical_decimal_names_alone() {
+    for (name, pid) in [
+        ("1", Some(1)),
+        ("123", Some(123)),
+        ("0", None),
+        ("0123", None),
+        ("", None),
+        ("+12", None),
+        ("12a", None),
+        ("self", None),
+        ("99999999999", None),
+    ] {
+        assert_eq!(numbered(OsStr::new(name)), pid, "{name:?}");
+    }
+}
+
+#[test]
+fn carries_takes_the_whole_entry_alone() {
+    let token = b"RUNNER_TRACKING_ID=lane-test-ab";
+    for (environ, held) in [
+        (&b"RUNNER_TRACKING_ID=lane-test-ab\0PATH=/bin\0"[..], true),
+        (b"PATH=/bin\0RUNNER_TRACKING_ID=lane-test-ab", true),
+        (b"PATH=/bin\0RUNNER_TRACKING_ID=lane-test-abc\0", false),
+        (b"NOTE=RUNNER_TRACKING_ID=lane-test-ab\0", false),
+        (b"", false),
+    ] {
+        assert_eq!(
+            carries(environ, token),
+            held,
+            "{}",
+            String::from_utf8_lossy(environ)
+        );
+    }
 }
