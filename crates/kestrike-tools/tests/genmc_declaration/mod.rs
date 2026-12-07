@@ -164,7 +164,8 @@ pub(crate) fn transcription_files(declared: &Value) -> Vec<String> {
 }
 
 /// `Scratch::new` creates a mode-0700 directory under the canonical path of the scratch root, so the
-/// stored path is canonical. `Drop` attempts recursive removal and ignores cleanup errors.
+/// stored path is canonical. `Drop` removes the directory recursively and panics on a failed removal
+/// unless the thread is already panicking.
 pub(crate) struct Scratch(PathBuf);
 
 impl Scratch {
@@ -206,7 +207,10 @@ impl Scratch {
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        let removed = fs::remove_dir_all(&self.0);
+        if !std::thread::panicking() {
+            removed.unwrap_or_else(|error| panic!("{}: {error}", self.0.display()));
+        }
     }
 }
 
