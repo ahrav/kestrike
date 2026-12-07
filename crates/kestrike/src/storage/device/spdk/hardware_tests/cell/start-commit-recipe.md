@@ -626,6 +626,7 @@ a command of its own, with `kind` set to the kind's directory, `trees` to the pa
 (
 set -e -o pipefail
 test -n "$kind"; test -n "$trees"; test -n "$into"
+[[ "$trees" =~ ^[0-9a-f]{40}([0-9a-f]{24})?-[0-9a-f]{40}([0-9a-f]{24})?$ ]] || { echo "trees is not two object ids joined by -" >&2; false; }
 case "$into" in /*) ;; *) into="./$into" ;; esac
 test ! -L "$kind"; test -d "$kind"; test ! -L "$into"; test -d "$into"
 measure="measure-$trees" binder="bind-$trees" pair="pair-$trees.sha256"
@@ -668,7 +669,9 @@ either digest is not the value the pair file names. Behind that check and under 
 count file `$kind/measure-<T>-<H>.units` with one line, the digest the check verified for the measure copy and
 `codegen-units=1`: it ends, with a message and both copies removed, where the count file's bytes are not
 that line. A pair beside a count file that a failed rename left from another build ends there, and a pair
-that stands with no count file ends ahead of the copy. On a pass it prints that line, last. It takes `into` as
+that stands with no count file ends ahead of the copy. On a pass it prints that line, last. It takes `trees`
+as two object ids, each of 40 or 64 lowercase hexadecimal digits, joined by `-`, and ends with a message,
+ahead of any name it makes from the value, where `trees` has another form. It takes `into` as
 given: a relative value names a directory under the block's working directory, and the block puts `./` ahead
 of it, so that its checks, its copy, its `cd` for the digests and its cleanup name that one directory and `cd`
 searches no `CDPATH`. Behind the copy it sets both copies' mode to 0755, so they start under a caller's umask

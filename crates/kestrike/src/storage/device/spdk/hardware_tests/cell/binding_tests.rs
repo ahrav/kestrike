@@ -970,6 +970,17 @@ fn the_warm_load_names_the_install_tick_in_its_two_definitions_and_its_three_use
 }
 
 const VARIABLE: &str = "KESTRIKE_MEASURE_INSTALL_RUN";
+
+macro_rules! trees {
+    () => {
+        "a6887b8829ef52ac6262eb9e3ec8a1675a2bddf3-0a1b2c3d4e5f60718293a4b5c6d7e8f901a2b3c4"
+    };
+}
+const TREES: &str = trees!();
+const MEASURE: &str = concat!("measure-", trees!());
+const BINDER: &str = concat!("bind-", trees!());
+const PAIR: &str = concat!("pair-", trees!(), ".sha256");
+const COUNT: &str = concat!("measure-", trees!(), ".units");
 const FOUND: &str = "install_run found ";
 const FILTER: &str = "grep -v -x -F 'unit-test-attribute v0.1.0 (proc-macro) (crates/unit-test-attribute)' <<<\"$listed\" \\";
 const DEPENDS: [&str; 2] = [
@@ -1951,6 +1962,7 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         "(",
         "set -e -o pipefail",
         r#"test -n "$kind"; test -n "$trees"; test -n "$into""#,
+        r#"[[ "$trees" =~ ^[0-9a-f]{40}([0-9a-f]{24})?-[0-9a-f]{40}([0-9a-f]{24})?$ ]] || { echo "trees is not two object ids joined by -" >&2; false; }"#,
         r#"case "$into" in /*) ;; *) into="./$into" ;; esac"#,
         r#"test ! -L "$kind"; test -d "$kind"; test ! -L "$into"; test -d "$into""#,
         r#"measure="measure-$trees" binder="bind-$trees" pair="pair-$trees.sha256""#,
@@ -2059,14 +2071,14 @@ fn held_by(kind: &std::path::Path) -> Vec<(String, String)> {
 }
 
 fn verifies(kind: &std::path::Path) -> bool {
-    let Ok(pair) = std::fs::read_to_string(kind.join("pair-T-H.sha256")) else {
+    let Ok(pair) = std::fs::read_to_string(kind.join(PAIR)) else {
         return false;
     };
     let rows: Vec<(&str, &str)> = (pair.lines())
         .filter_map(|line| line.split_once("  "))
         .collect();
     let names: Vec<&str> = rows.iter().map(|(_, name)| *name).collect();
-    names == ["measure-T-H", "bind-T-H"]
+    names == [MEASURE, BINDER]
         && rows.iter().all(|(digest, name)| {
             (std::fs::read(kind.join(name))).is_ok_and(|bytes| sha256_of(&bytes) == *digest)
         })
@@ -2624,7 +2636,13 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     let locking = &later[from..to];
     let staging = concat!(
         "\ncd tree\n",
-        "copy=\"$kind/measure-T-H\" kept=\"$kind/bind-T-H\" pair=\"$kind/pair-T-H.sha256\"\n",
+        "copy=\"$kind/measure-",
+        trees!(),
+        "\" kept=\"$kind/bind-",
+        trees!(),
+        "\" pair=\"$kind/pair-",
+        trees!(),
+        ".sha256\"\n",
         "staged= paired= earlier= summed= counted=\ntrap undo EXIT\n",
         "staged=\"$(mktemp \"$kind/measure.XXXXXX\")\"\necho \"$BUILD-measure\" > \"$staged\"\n",
         "digest=\"$(sha256sum < \"$staged\")\"\n",
@@ -2660,7 +2678,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
             let found = held.iter().find(|(held, _)| held == name);
             found.map(|(_, text)| text.clone())
         };
-        (of("measure-T-H"), of("bind-T-H"), held_by(kind).len())
+        (of(MEASURE), of(BINDER), held_by(kind).len())
     };
     let pair = |build: &str| {
         (
@@ -2673,7 +2691,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         let digest = sha256_of(format!("{build}-measure\n").as_bytes());
         format!("{digest}  codegen-units=1\n")
     };
-    let count_file = kind.join("measure-T-H.units");
+    let count_file = kind.join(COUNT);
     let counted = |build: &str| std::fs::read_to_string(&count_file).unwrap() == count_line(build);
     let into = dir.join("into");
     let read = || {
@@ -2681,7 +2699,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         std::fs::create_dir(&into).unwrap();
         let set = [
             ("kind", kind.as_os_str()),
-            ("trees", os("T-H")),
+            ("trees", os(TREES)),
             ("into", into.as_os_str()),
         ];
         let (code, output) = ran(&renames, &[reader(), "\n"].concat(), &set);
@@ -2689,8 +2707,8 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     };
     let taken = |build: &str| {
         vec![
-            ("bind-T-H".to_owned(), format!("{build}-binder")),
-            ("measure-T-H".to_owned(), format!("{build}-measure")),
+            (BINDER.to_owned(), format!("{build}-binder")),
+            (MEASURE.to_owned(), format!("{build}-measure")),
         ]
     };
     let killed = "mv() { case \"$3\" in *bind.*) kill -KILL $$; sleep 0.2 ;; *) command mv \"$@\" ;; esac; }";
@@ -2734,13 +2752,13 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     assert_eq!((code, copies(&kind)), (Some(0), pair("first")), "{output}");
     assert!(counted("first"), "{output}");
     assert!(
-        verifies(&kind) && !output.contains("measure-T-H: OK"),
+        verifies(&kind) && !output.contains(concat!("measure-", trees!(), ": OK")),
         "{output}"
     );
     let (code, output) = published("second", ":", segment);
     assert_eq!((code, copies(&kind)), (Some(0), pair("second")), "{output}");
     assert!(
-        verifies(&kind) && output.contains("measure-T-H: OK"),
+        verifies(&kind) && output.contains(concat!("measure-", trees!(), ": OK")),
         "{output}"
     );
     let (code, output) = published("third", failing, segment);
@@ -2781,7 +2799,10 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     assert!(!verifies(&kind));
     let (code, taken_files, output) = read();
     assert_eq!((code, taken_files), (Some(1), Vec::new()), "{output}");
-    assert!(output.contains("measure-T-H: FAILED"), "{output}");
+    assert!(
+        output.contains(concat!("measure-", trees!(), ": FAILED")),
+        "{output}"
+    );
     let (code, output) = published("twelfth", ":", segment);
     let replaced = (pair("twelfth").0, pair("twelfth").1, 11);
     assert_eq!((code, copies(&kind)), (Some(0), replaced), "{output}");
@@ -2793,7 +2814,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     assert_eq!((code, taken_files), (Some(0), taken("twelfth")), "{output}");
 
     let own = count_line("twelfth");
-    let unread = "measure-T-H.units does not hold the digest of ";
+    let unread = concat!("measure-", trees!(), ".units does not hold the digest of ");
     for (row, text) in [
         ("no count file", None),
         ("another copy's digest", Some(count_line("tenth"))),
@@ -2814,8 +2835,8 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     assert_eq!((code, taken_files), (Some(0), taken("twelfth")), "{output}");
     assert!(output.ends_with(&own), "{output}");
 
-    let rows = std::fs::read_to_string(kind.join("pair-T-H.sha256")).unwrap();
-    let other = rows.replace("-T-H", "-X-H");
+    let rows = std::fs::read_to_string(kind.join(PAIR)).unwrap();
+    let other = rows.replace("-a6887b", "-b6887b");
     let third = format!("{rows}{}", rows.lines().next().unwrap());
     let spaced = rows.replacen("  ", " ", 1);
     let trailed = format!("{rows}\n\n");
@@ -2835,10 +2856,10 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         ),
         ("the pair as it was written", Some(&rows), true, true),
     ] {
-        let _ = std::fs::remove_file(kind.join("pair-T-H.sha256"));
+        let _ = std::fs::remove_file(kind.join(PAIR));
         let _ = std::fs::remove_file(kind.join(".publish.lock"));
         if let Some(text) = pair_file {
-            std::fs::write(kind.join("pair-T-H.sha256"), text).unwrap();
+            std::fs::write(kind.join(PAIR), text).unwrap();
         }
         if lock {
             std::fs::write(kind.join(".publish.lock"), "").unwrap();
@@ -2857,7 +2878,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         let text = [reader(), "\n"].concat();
         let set = [
             ("kind", kind.as_os_str()),
-            ("trees", os("T-H")),
+            ("trees", os(TREES)),
             ("into", into.as_os_str()),
             ("READER", os(&text)),
         ];
@@ -2870,60 +2891,66 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         (code, held_by(&into), output)
     };
     let no_file = " is no regular file\n";
-    let count_kept = "mv measure-T-H.units ../count.kept\n";
-    let count_back = "rm measure-T-H.units\nmv ../count.kept measure-T-H.units\n";
-    let pair_kept = "mv pair-T-H.sha256 ../pair.kept\n";
-    let pair_back = "rm pair-T-H.sha256\nmv ../pair.kept pair-T-H.sha256\n";
+    let named = [
+        ("MEASURE", os(MEASURE)),
+        ("BINDER", os(BINDER)),
+        ("PAIR", os(PAIR)),
+        ("COUNT", os(COUNT)),
+    ];
+    let count_kept = "mv \"$COUNT\" ../count.kept\n";
+    let count_back = "rm \"$COUNT\"\nmv ../count.kept \"$COUNT\"\n";
+    let pair_kept = "mv \"$PAIR\" ../pair.kept\n";
+    let pair_back = "rm \"$PAIR\"\nmv ../pair.kept \"$PAIR\"\n";
     for (row, keep, plant, back, told) in [
         (
             "a FIFO at the count file's name",
             count_kept,
-            "mkfifo measure-T-H.units\n",
+            "mkfifo \"$COUNT\"\n",
             count_back,
             unread,
         ),
         (
             "a link to a valid count file",
             count_kept,
-            "ln -s ../count.kept measure-T-H.units\n",
+            "ln -s ../count.kept \"$COUNT\"\n",
             count_back,
             unread,
         ),
         (
             "a FIFO at the pair file's name",
             pair_kept,
-            "mkfifo pair-T-H.sha256\n",
+            "mkfifo \"$PAIR\"\n",
             pair_back,
             no_file,
         ),
         (
             "a link to the pair file",
             pair_kept,
-            "ln -s ../pair.kept pair-T-H.sha256\n",
+            "ln -s ../pair.kept \"$PAIR\"\n",
             pair_back,
             no_file,
         ),
         (
             "a link to the measure copy",
-            "mv measure-T-H ../measure.kept\n",
-            "ln -s ../measure.kept measure-T-H\n",
-            "rm measure-T-H\nmv ../measure.kept measure-T-H\n",
+            "mv \"$MEASURE\" ../measure.kept\n",
+            "ln -s ../measure.kept \"$MEASURE\"\n",
+            "rm \"$MEASURE\"\nmv ../measure.kept \"$MEASURE\"\n",
             no_file,
         ),
         (
             "a link to the binder's copy",
-            "mv bind-T-H ../bind.kept\n",
-            "ln -s ../bind.kept bind-T-H\n",
-            "rm bind-T-H\nmv ../bind.kept bind-T-H\n",
+            "mv \"$BINDER\" ../bind.kept\n",
+            "ln -s ../bind.kept \"$BINDER\"\n",
+            "rm \"$BINDER\"\nmv ../bind.kept \"$BINDER\"\n",
             no_file,
         ),
     ] {
-        let planted = ran(&kind, &[strict, keep, plant].concat(), &[]);
+        let planted = ran(&kind, &[strict, keep, plant].concat(), &named);
         assert_eq!(planted.0, Some(0), "{row}: {}", planted.1);
         let (code, taken_files, output) = bounded(row);
         let found = (code, taken_files, output.contains(told));
         assert_eq!(found, (Some(1), Vec::new(), true), "{row}: {output}");
-        let restored = ran(&kind, &[strict, back].concat(), &[]);
+        let restored = ran(&kind, &[strict, back].concat(), &named);
         assert_eq!(restored.0, Some(0), "{row}: {}", restored.1);
         let (code, taken_files, output) = bounded(row);
         assert_eq!(
@@ -2932,13 +2959,17 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
             "{row}, put back: {output}"
         );
     }
-    let reached = "pair-T-H.sha256 reaches the bound of 4096 bytes\n";
+    let reached = concat!(
+        "pair-",
+        trees!(),
+        ".sha256 reaches the bound of 4096 bytes\n"
+    );
     for (row, size, admitted) in [
         ("a pair file one byte under the bound", 4095, true),
         ("a pair file at the bound", 4096, false),
     ] {
         let padded = format!("{rows}{}", "\n".repeat(size - rows.len()));
-        std::fs::write(kind.join("pair-T-H.sha256"), padded).unwrap();
+        std::fs::write(kind.join(PAIR), padded).unwrap();
         let (code, taken_files, output) = bounded(row);
         let wanted = match admitted {
             true => (Some(0), taken("twelfth"), false),
@@ -2947,16 +2978,16 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         let found = (code, taken_files, output.contains(reached));
         assert_eq!(found, wanted, "{row}: {output}");
     }
-    std::fs::write(kind.join("pair-T-H.sha256"), &rows).unwrap();
-    std::fs::write(into.join("measure-T-H"), "the reader's own\n").unwrap();
+    std::fs::write(kind.join(PAIR), &rows).unwrap();
+    std::fs::write(into.join(MEASURE), "the reader's own\n").unwrap();
     let set = [
         ("kind", kind.as_os_str()),
-        ("trees", os("T-H")),
+        ("trees", os(TREES)),
         ("into", into.as_os_str()),
     ];
     let (code, output) = ran(&renames, &[reader(), "\n"].concat(), &set);
     assert_eq!(code, Some(1), "{output}");
-    let kept = std::fs::read_to_string(into.join("measure-T-H")).unwrap();
+    let kept = std::fs::read_to_string(into.join(MEASURE)).unwrap();
     assert_eq!(kept, "the reader's own\n");
     let (local, decoy) = (dir.join("local"), dir.join("decoy"));
     for (row, wrong) in [
@@ -2967,21 +2998,21 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
             let _ = std::fs::remove_dir_all(&place);
             std::fs::create_dir_all(&place).unwrap();
         }
-        for name in ["measure-T-H", "bind-T-H"] {
+        for name in [MEASURE, BINDER] {
             std::fs::copy(kind.join(name), decoy.join("into").join(name)).unwrap();
         }
-        let measure = std::fs::read(kind.join("measure-T-H")).unwrap();
+        let measure = std::fs::read(kind.join(MEASURE)).unwrap();
         if wrong {
-            std::fs::write(kind.join("measure-T-H"), "other bytes\n").unwrap();
+            std::fs::write(kind.join(MEASURE), "other bytes\n").unwrap();
         }
         let set = [
             ("kind", kind.as_os_str()),
-            ("trees", os("T-H")),
+            ("trees", os(TREES)),
             ("into", os("into")),
             ("CDPATH", decoy.as_os_str()),
         ];
         let (code, output) = ran(&local, &[reader(), "\n"].concat(), &set);
-        std::fs::write(kind.join("measure-T-H"), measure).unwrap();
+        std::fs::write(kind.join(MEASURE), measure).unwrap();
         let wanted = match wrong {
             true => (Some(1), Vec::new()),
             false => (Some(0), taken("twelfth")),
@@ -2998,29 +3029,98 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     std::fs::create_dir(execs.join("into")).unwrap();
     let mut receipt = String::new();
     let starts = "#!/bin/sh\nexit 0\n";
-    for (name, text) in [("measure-T-H", starts), ("bind-T-H", "#!/bin/sh\ntrue\n")] {
+    for (name, text) in [(MEASURE, starts), (BINDER, "#!/bin/sh\ntrue\n")] {
         executable(&execs.join("kind").join(name), text);
         receipt += &format!("{}  {name}\n", sha256_of(text.as_bytes()));
     }
-    std::fs::write(execs.join("kind/pair-T-H.sha256"), receipt).unwrap();
+    std::fs::write(execs.join("kind").join(PAIR), receipt).unwrap();
     let count = format!("{}  codegen-units=1\n", sha256_of(starts.as_bytes()));
-    std::fs::write(execs.join("kind/measure-T-H.units"), count).unwrap();
+    std::fs::write(execs.join("kind").join(COUNT), count).unwrap();
     std::fs::write(execs.join("kind/.publish.lock"), "").unwrap();
     let stood = execs.join("kind");
     let given = [
         ("kind", stood.as_os_str()),
-        ("trees", os("T-H")),
+        ("trees", os(TREES)),
         ("into", os("into")),
     ];
     let masked = ["umask 0133\n", reader(), "\n"].concat();
     let (code, output) = ran(&execs, &masked, &given);
     assert_eq!(code, Some(0), "{output}");
-    for name in ["measure-T-H", "bind-T-H"] {
+    for name in [MEASURE, BINDER] {
         let copy = execs.join("into").join(name);
         let same = std::fs::read(&copy).ok() == std::fs::read(execs.join("kind").join(name)).ok();
         let launched = output_quiet(&mut std::process::Command::new(&copy));
         let started = launched.is_ok_and(|output| output.status.success());
         assert!(same && started, "{name}: {output}");
+    }
+    let malformed = "trees is not two object ids joined by -\n";
+    let slashed = dir.join("slashed");
+    let nested = slashed.join("kind");
+    for part in ["measure-x", "bind-x", "pair-x"] {
+        std::fs::create_dir_all(nested.join(part)).unwrap();
+    }
+    std::fs::create_dir(slashed.join("into")).unwrap();
+    let (measure, binder) = ("slashed-measure\n", "slashed-binder\n");
+    let digest = sha256_of(measure.as_bytes());
+    let receipt = format!(
+        "{digest}  measure-x/A-B\n{}  bind-x/A-B\n",
+        sha256_of(binder.as_bytes())
+    );
+    for (file, text) in [
+        ("measure-x/A-B", measure),
+        ("bind-x/A-B", binder),
+        ("pair-x/A-B.sha256", receipt.as_str()),
+        (
+            "measure-x/A-B.units",
+            format!("{digest}  codegen-units=1\n").as_str(),
+        ),
+        (".publish.lock", ""),
+    ] {
+        std::fs::write(nested.join(file), text).unwrap();
+    }
+    let own = "the reader's own\n";
+    std::fs::write(slashed.join("into/A-B"), own).unwrap();
+    let given = [
+        ("kind", nested.as_os_str()),
+        ("trees", os("x/A-B")),
+        ("into", os("into")),
+    ];
+    let (code, output) = ran(&slashed, &[reader(), "\n"].concat(), &given);
+    let stood = std::fs::read_to_string(slashed.join("into/A-B")).unwrap();
+    assert_eq!(
+        (code, stood.as_str(), output.as_str()),
+        (Some(1), own, malformed),
+        "a trees with a slash"
+    );
+    assert_eq!(
+        held_by(&slashed.join("into")).len(),
+        1,
+        "a trees with a slash"
+    );
+    let (start, head) = TREES.split_once('-').expect("two ids");
+    for (row, trees) in [
+        ("two short names", "T-H".to_owned()),
+        ("one id", start.to_owned()),
+        (
+            "a second id one digit short",
+            format!("{start}-{}", &head[1..]),
+        ),
+        ("a third part", format!("{TREES}-x")),
+        (
+            "an id in capitals",
+            format!("{}-{head}", start.to_uppercase()),
+        ),
+        ("a line behind the ids", format!("{TREES}\nx")),
+    ] {
+        let _ = std::fs::remove_dir_all(&into);
+        std::fs::create_dir(&into).unwrap();
+        let set = set.map(|(name, value)| match name == "trees" {
+            true => (name, os(&trees)),
+            false => (name, value),
+        });
+        let (code, output) = ran(&renames, &[reader(), "\n"].concat(), &set);
+        let found = (code, held_by(&into), output.as_str());
+        assert_eq!(found, (Some(1), Vec::new(), malformed), "{row}");
     }
     for unset in ["kind", "trees", "into"] {
         let _ = std::fs::remove_dir_all(&into);
@@ -3179,9 +3279,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
             ended,
             "{build}: the publisher held at its output outlived TERM by 2 seconds"
         );
-        let printed = one
-            .1
-            .contains(&kind.join("measure-T-H").display().to_string());
+        let printed = one.1.contains(&kind.join(MEASURE).display().to_string());
         assert_eq!((one.0, printed), (None, false), "{build}: {}", one.1);
         assert_eq!(copies(&kind), pair(build), "{build}: {}", one.1);
         assert!(verifies(&kind), "{build}: {}", one.1);
@@ -3322,10 +3420,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     assert_eq!(ran(dir, cloned, &[]).0, Some(0));
     let prior = dir.join("kestrike-kind");
     std::fs::create_dir(&prior).unwrap();
-    for (name, text) in [
-        ("measure-T-H", "old-measure\n"),
-        ("bind-T-H", "old-binder\n"),
-    ] {
+    for (name, text) in [(MEASURE, "old-measure\n"), (BINDER, "old-binder\n")] {
         std::fs::write(prior.join(name), text).unwrap();
     }
     let marker = "BUILD-MARKER";
