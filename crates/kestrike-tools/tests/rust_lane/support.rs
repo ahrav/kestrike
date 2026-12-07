@@ -196,8 +196,9 @@ fn a_lane_command_removes_the_inherited_names_of_the_removed_forms_ahead_of_its_
     assert_eq!(set(&command, "CARGO_TARGET_DIR"), None);
 }
 
-/// The same-lane control shows that `touch` creates `ran`, so an absent `ran` behind the refused
-/// commands shows that each was refused before it started.
+/// The control is this `Lane`'s own command with `EVIDENCE` set to another directory, which a case
+/// may do. The control creates `ran`; its absence after `run` and `start` each reject both command
+/// cases shows that each was refused before it started.
 #[test]
 fn a_lane_refuses_a_command_of_no_lane_and_of_another_lane() {
     let lane = Lane::new();
@@ -208,15 +209,9 @@ fn a_lane_refuses_a_command_of_no_lane_and_of_another_lane() {
         command.arg(&ran);
         command
     };
-    let elsewhere = other.path("evidence");
-    for name in ["bare", "another lane's", "redirected"] {
+    for name in ["bare", "another lane's"] {
         let command = || match name {
             "bare" => touch(Command::new("/usr/bin/touch")),
-            "redirected" => {
-                let mut command = touch(lane.command("/usr/bin/touch"));
-                command.env("EVIDENCE", &elsewhere);
-                command
-            }
             _ => touch(other.command("/usr/bin/touch")),
         };
         let run = catch_unwind(AssertUnwindSafe(|| lane.run(command())));
@@ -225,7 +220,9 @@ fn a_lane_refuses_a_command_of_no_lane_and_of_another_lane() {
         assert!(start.is_err(), "start takes the {name} command");
     }
     assert!(!ran.exists(), "a refused command ran");
-    let step = lane.run(touch(lane.command("/usr/bin/touch")));
+    let mut own = touch(lane.command("/usr/bin/touch"));
+    own.env("EVIDENCE", other.path("evidence"));
+    let step = lane.run(own);
     assert_eq!(step.code, Some(0), "{}", step.stderr);
     assert!(ran.exists(), "the lane's own command ran");
 }
