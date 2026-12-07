@@ -986,19 +986,21 @@ fn confirmed(
         return Held::Confirmed;
     };
     let read = held(dir, name, (pending, line));
-    let cleared = (read == Held::Other).then(|| match over {
-        Some(text) => publish(dir, name, text.as_bytes()),
-        None => state::remove(dir, name),
-    });
+    let cleared = match (&read, over) {
+        (Held::Other | Held::Absent, Some(text)) => {
+            Some(publish(dir, name, text.as_bytes()).map(|()| "holds the failed record"))
+        }
+        (Held::Other, None) => Some(state::remove(dir, name).map(|()| "is removed")),
+        _ => None,
+    };
     told(format_args!(
         "{name}'s confirmation: {:?}; {name} held {read:?}",
         error.kind()
     ));
-    match (cleared, over) {
-        (Some(Ok(())), Some(_)) => told(format_args!("{name} holds the failed record")),
-        (Some(Ok(())), None) => told(format_args!("{name} is removed")),
-        (Some(Err(kept)), _) => told(format_args!("{name}'s cleanup: {:?}", kept.kind())),
-        (None, _) => {}
+    match cleared {
+        Some(Ok(done)) => told(format_args!("{name} {done}")),
+        Some(Err(kept)) => told(format_args!("{name}'s cleanup: {:?}", kept.kind())),
+        None => {}
     }
     read
 }

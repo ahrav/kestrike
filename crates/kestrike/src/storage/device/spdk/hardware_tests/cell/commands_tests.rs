@@ -1149,8 +1149,9 @@ fn a_record_whose_publication_fails_behind_its_rename_reads_failed_or_is_removed
             failed, planned,
             "{what}: each planned failure fired: {reached:?}"
         );
-        let held = std::fs::read_to_string(dir.join(record_name("end", 1))).unwrap();
-        assert_eq!(&held, text, "{what}");
+        let held = state::read(dir, &record_name("end", 1));
+        let held = held.unwrap_or_else(|error| panic!("{what}: {error}"));
+        assert_eq!(held.as_deref(), Some(text.as_str()), "{what}");
         assert_eq!(
             end_status(dir, 1, &base),
             Ok(Some(i64::from(exit))),
@@ -1168,11 +1169,11 @@ fn a_record_whose_publication_fails_behind_its_rename_reads_failed_or_is_removed
         );
     }
 
-    let effects: [(&str, Effect); 4] = [
+    let effects: [(&str, Effect); 3] = [
         ("bytes of no text", |path| {
-            std::fs::write(path, b"\xff\n").unwrap()
+            std::fs::remove_file(path).unwrap();
+            super::owner_tests::put(path, b"\xff\n").unwrap();
         }),
-        ("no record", |path| std::fs::remove_file(path).unwrap()),
         ("a directory", |path| {
             std::fs::remove_file(path).unwrap();
             std::fs::create_dir(path).unwrap();
@@ -1203,7 +1204,7 @@ fn a_record_whose_publication_fails_behind_its_rename_reads_failed_or_is_removed
 }
 
 #[test]
-fn a_clean_end_whose_confirmation_fails_over_other_text_publishes_its_failed_line_and_keeps_its_own_clean_line()
+fn a_clean_end_whose_confirmation_fails_over_other_text_attempts_its_failed_line_and_keeps_its_own_clean_line()
  {
     let scratch = Scratch::new();
     let base = super::exercise_tests::base(scratch.path());
@@ -1229,7 +1230,7 @@ fn a_clean_end_whose_confirmation_fails_over_other_text_publishes_its_failed_lin
             false,
             1,
             "1\n",
-            refused.clone(),
+            refused,
         ),
         (
             "the owner's own clean line",
@@ -1284,6 +1285,71 @@ fn a_clean_end_whose_confirmation_fails_over_other_text_publishes_its_failed_lin
     }
 }
 
+#[test]
+fn a_clean_end_whose_confirmation_finds_no_record_attempts_its_failed_line() {
+    for (what, spare) in [
+        ("its failed line publishes", true),
+        ("its failed line is refused", false),
+    ] {
+        let cell = Cell::new(Opened::Warm);
+        let (base, dir) = (&cell.exercise.base, cell.dir());
+        let mut calls = 0;
+        let mut removing = |dir: &Path, name: &str, bytes: &[u8]| {
+            calls += 1;
+            match calls {
+                2 => std::fs::remove_file(dir.join(name)).unwrap(),
+                3 if !spare => return Err(std::io::Error::other("the failed line")),
+                _ => return state::publish(dir, name, bytes),
+            }
+            Err(std::io::Error::other("the clean line"))
+        };
+        let ended = end_published_by(base, 1, Ended::Clean, &mut removing);
+        assert_eq!((ended, calls), (1, 3), "{what}");
+        let held = state::read(dir, &record_name("end", 1)).unwrap();
+        let failed = end_record(base, 1, Ended::Failed);
+        assert_eq!(
+            held,
+            spare.then_some(failed),
+            "{what}: the name behind the owner"
+        );
+        let status = end_status(dir, 1, base);
+        assert_eq!(
+            status,
+            Ok(spare.then_some(1)),
+            "{what}: the end record's reader"
+        );
+        let mut units = Fake {
+            live: Vec::new(),
+            stopped: Vec::new(),
+            lingering: 0,
+        };
+        let waited = super::units::awaited((dir, base, 1), &mut units, (&mut counting(), 9));
+        let warm = matches!(&waited, Ok(Some((opening, _))) if opening.open == Opened::Warm);
+        assert!(
+            warm,
+            "{what}: start's wait reads the ready record: {waited:?}"
+        );
+        let mut released = None;
+        let release = |serial: &str, _| {
+            released = Some(serial.to_owned());
+            true
+        };
+        let exit = stop_run(
+            base,
+            &mut units,
+            &mut counting(),
+            release,
+            (Some(BOOT), false),
+        );
+        assert_eq!(exit, 1, "{what}: stop");
+        assert_eq!(
+            released.as_deref(),
+            Some("vol0simulated"),
+            "{what}: the release"
+        );
+    }
+}
+
 /// Readers can read the failed end record even while a full error stream blocks the owner's first diagnostic.
 #[test]
 fn a_clean_end_over_other_text_publishes_its_failed_line_ahead_of_a_stalled_diagnostic() {
@@ -1299,7 +1365,7 @@ fn a_clean_end_over_other_text_publishes_its_failed_line_ahead_of_a_stalled_diag
             }
             std::fs::remove_file(dir.join(name)).unwrap();
             super::owner_tests::put(&dir.join(name), b"1\n").unwrap();
-            Err(std::io::Error::other("the clean line"))
+            Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
         };
         super::owner_tests::put(&root.join("held"), b"").unwrap();
         let exit = end_published_by(&base, 1, Ended::Clean, &mut planting);
@@ -1321,11 +1387,11 @@ fn a_clean_end_over_other_text_publishes_its_failed_line_ahead_of_a_stalled_diag
         held => Err(std::io::Error::other(format!("{name} holds {held:?}"))),
     });
     let told = format!(
-        "cell: {name}'s confirmation: Other; {name} held Other\ncell: {name} holds the failed record\n"
+        "cell: {name}'s confirmation: PermissionDenied; {name} held Other\ncell: {name} holds the failed record\n"
     );
     assert_eq!(text, told);
-    let code = std::fs::read_to_string(root.join("ended"));
-    assert_eq!(code.as_deref().ok(), Some("1"), "the child's end: {ended}");
+    let code = state::read(root, "ended").unwrap();
+    assert_eq!(code.as_deref(), Some("1"), "the child's end: {ended}");
     assert!(ended.success(), "{ended}");
     assert_eq!(end_status(&state, 1, &base), Ok(Some(1)));
 }
@@ -5097,6 +5163,96 @@ fn check_and_fill_behind_an_ended_owner_exit_1_without_reaching_the_socket() {
 }
 
 #[test]
+fn fill_check_and_stop_read_the_owner_whose_failed_line_is_refused_over_other_text_as_ended() {
+    let rows = [false, true]
+        .into_iter()
+        .flat_map(|torn| [false, true].map(|another| (torn, another)));
+    for (torn, another) in rows {
+        let cell = Cell::new(Opened::Warm);
+        let (base, dir) = (&cell.exercise.base, cell.dir());
+        cell.pattern_published();
+        match torn {
+            true => torn_ledger(&cell),
+            false => {
+                let mut book = Book::create(dir, &cell.exercise.header()).unwrap();
+                book.append(Op::Fill, 0, 1, OWN).unwrap();
+            }
+        }
+        let planted = match another {
+            true => end_record(base, 2, Ended::Clean),
+            false => "1\n".to_owned(),
+        };
+        let what = format!("a torn ledger {torn}, the end name holds {planted:?}");
+        let mut calls = 0;
+        let mut planting = |dir: &Path, name: &str, bytes: &[u8]| {
+            calls += 1;
+            match calls {
+                1 => return state::publish(dir, name, bytes),
+                2 => {
+                    std::fs::remove_file(dir.join(name)).unwrap();
+                    super::owner_tests::put(&dir.join(name), planted.as_bytes()).unwrap();
+                }
+                _ => {}
+            }
+            Err(std::io::Error::other("the clean line or its failed line"))
+        };
+        let ended = end_published_by(base, 1, Ended::Clean, &mut planting);
+        assert_eq!((ended, calls), (1, 3), "{what}");
+        let held = state::read(dir, &record_name("end", 1)).unwrap();
+        assert_eq!(held.as_deref(), Some(planted.as_str()), "{what}");
+        let unread = Err("cell-end.1 is no record of this run, cycle and ordinal".to_owned());
+        assert_eq!(end_status(dir, 1, base), unread, "{what}");
+        let refused = |_: &Exercise, _: &Pattern, _: &Opening| -> Result<&mut Mem, String> {
+            panic!("a command connected behind an ended owner")
+        };
+        let probed = |_: &Path| -> Result<bool, String> { panic!("check probed the socket") };
+        let before = tree(dir);
+        assert_eq!(filled(&cell.exercise, refused), 1, "{what}: fill");
+        assert_eq!(tree(dir), before, "{what}: fill");
+        let (mut out, mut clock) = (Vec::new(), || Some(3_000_000));
+        let seen = seen("b1", true);
+        let exit = checked(
+            &cell.exercise,
+            &seen,
+            (probed, refused),
+            &mut clock,
+            &mut out,
+        );
+        assert_eq!((exit, out.as_slice()), (1, &b""[..]), "{what}: check");
+        assert_eq!(tree(dir), before, "{what}: check");
+        let mut units = Fake {
+            live: Vec::new(),
+            stopped: Vec::new(),
+            lingering: 0,
+        };
+        let mut released = None;
+        let release = |serial: &str, _| {
+            released = Some(serial.to_owned());
+            true
+        };
+        let exit = stop_run(
+            base,
+            &mut units,
+            &mut counting(),
+            release,
+            (Some(BOOT), false),
+        );
+        assert_eq!(exit, 1, "{what}: stop");
+        assert_eq!(
+            released.as_deref(),
+            Some("vol0simulated"),
+            "{what}: the release"
+        );
+        let held = state::read(dir, &record_name("end", 1)).unwrap();
+        assert_eq!(
+            held.as_deref(),
+            Some(planted.as_str()),
+            "{what}: behind stop"
+        );
+    }
+}
+
+#[test]
 fn a_state_directory_past_the_scan_budget_refuses_each_scan_and_one_at_it_reads_as_without_its_foreign_entries()
  {
     use super::exercise::{SCAN_ENTRIES, opening, ordinals};
@@ -6000,7 +6156,7 @@ fn a_ready_record_that_another_file_replaced_is_removed_and_start_reads_no_ready
     let observe = Box::new(move |at| {
         if at == RecordStep::Rename && staged.exists() {
             std::fs::remove_file(&staged).unwrap();
-            std::fs::write(&staged, &confirmed).unwrap();
+            super::owner_tests::put(&staged, confirmed.as_bytes()).unwrap();
         }
     });
     let announce = || announced(base, 1, &opened(Opened::Warm), &loaded_digest());
@@ -6160,8 +6316,9 @@ fn a_ready_record_whose_confirmation_fails_ends_the_owner_unless_the_confirmed_t
             ),
             false => (pending_ready_record(base, 1, &loaded_digest()), None),
         };
-        let held = std::fs::read_to_string(dir.join("cell-ready.1")).unwrap();
-        assert_eq!(held, text, "{reached:?}");
+        let held = state::read(dir, "cell-ready.1");
+        let held = held.unwrap_or_else(|error| panic!("{reached:?}: {error}"));
+        assert_eq!(held, Some(text), "{reached:?}");
         assert_eq!(ready_digest(dir, 1, base), Ok(digest));
     }
 
@@ -6174,7 +6331,7 @@ fn a_ready_record_whose_confirmation_fails_ends_the_owner_unless_the_confirmed_t
         ),
         (
             "bytes of no text",
-            |path| std::fs::write(path, b"\xff\n").unwrap(),
+            |path| super::owner_tests::put(path, b"\xff\n").unwrap(),
             true,
         ),
         (
@@ -6228,28 +6385,56 @@ fn a_ready_record_whose_confirmation_fails_ends_the_owner_unless_the_confirmed_t
 }
 
 #[test]
-fn a_ready_record_whose_confirmation_fails_over_other_text_is_removed_and_start_reads_no_ready_owner()
+fn a_ready_record_whose_confirmation_fails_over_other_text_attempts_its_removal_and_start_reads_what_remains()
  {
     use super::binding::{RecordStep, Scripted};
+    enum Plant {
+        Other,
+        AnotherWorkload,
+        Final,
+        Pending,
+    }
     let rename = RecordStep::Rename;
     let other_workload = "0".repeat(64);
     assert_ne!(other_workload, loaded_digest());
-    for (what, plant, refused_unlink) in [
-        ("other text", 0, false),
-        ("a ready record of another workload", 1, false),
-        ("other text, its removal refused", 0, true),
-        ("the owner's own final text", 2, false),
-        ("the owner's own pending record", 3, false),
+    let (unended, unready) = (
+        Some("left no ready record behind its open"),
+        Some("is no ready record"),
+    );
+    let limit = "a ready record of another workload, its removal refused: the stated limit, start's wait reads the warm open";
+    for (what, plant, refused_unlink, refusal) in [
+        ("other text", Plant::Other, false, unended),
+        (
+            "a ready record of another workload",
+            Plant::AnotherWorkload,
+            false,
+            unended,
+        ),
+        (
+            "other text, its removal refused",
+            Plant::Other,
+            true,
+            unready,
+        ),
+        (limit, Plant::AnotherWorkload, true, None),
+        ("the owner's own final text", Plant::Final, false, None),
+        (
+            "the owner's own pending record",
+            Plant::Pending,
+            false,
+            unended,
+        ),
     ] {
         let cell = Cell::new(Opened::Warm).unannounced();
         let (base, dir) = (&cell.exercise.base, cell.dir());
         let planted = match plant {
-            0 => "1\n".to_owned(),
-            1 => ready_record(base, 1, &other_workload),
-            2 => ready_record(base, 1, &loaded_digest()),
-            _ => pending_ready_record(base, 1, &loaded_digest()),
+            Plant::Other => "1\n".to_owned(),
+            Plant::AnotherWorkload => ready_record(base, 1, &other_workload),
+            Plant::Final => ready_record(base, 1, &loaded_digest()),
+            Plant::Pending => pending_ready_record(base, 1, &loaded_digest()),
         };
-        let (kept, serves) = (plant >= 2 || refused_unlink, plant == 2);
+        let serves = matches!(plant, Plant::Final);
+        let kept = serves || matches!(plant, Plant::Pending) || refused_unlink;
         let settled = |dir: &Path| -> Tree {
             let skipped = |path: &std::path::PathBuf| {
                 path.extension() == Some("tmp".as_ref()) || path.ends_with("cell-ready.1")
@@ -6305,23 +6490,117 @@ fn a_ready_record_whose_confirmation_fails_over_other_text_is_removed_and_start_
             lingering: 0,
         };
         let waited = super::units::awaited((dir, base, 1), &mut units, (&mut counting(), 9));
-        match (serves, refused_unlink) {
-            (true, _) => {
-                let (opening, _) = waited.unwrap().expect("start reads the ready owner");
-                assert_eq!(opening.open, Opened::Warm, "{what}");
+        match refusal {
+            None => {
+                let warm = matches!(&waited, Ok(Some((open, _))) if open.open == Opened::Warm);
+                assert!(warm, "{what}: start's wait reads the warm open: {waited:?}");
             }
-            (false, true) => {
+            Some(refusal) => {
                 let why = waited.expect_err("start reads no ready owner");
-                assert!(why.contains("is no ready record"), "{what}: {why}");
-            }
-            (false, false) => {
-                let why = waited.expect_err("start reads no ready owner");
-                assert!(
-                    why.contains("left no ready record behind its open"),
-                    "{what}: {why}"
-                );
+                assert!(why.contains(refusal), "{what}: {why}");
             }
         }
+    }
+}
+
+#[test]
+fn a_ready_record_s_removal_behind_a_failed_publish_precedes_a_stalled_diagnostic() {
+    use super::binding::{RecordStep, Scripted};
+    const ROOT: &str = "KESTRIKE_CELL_CASE_STALLED_READY";
+    let (rename, sync) = (RecordStep::Rename, RecordStep::DirectorySync);
+    let (pass, fail) = (Scripted::Pass, Scripted::Errno(libc::EIO));
+    let refused = vec![(rename, pass), (rename, pass), (rename, fail)];
+    let mut unsynced = refused.clone();
+    unsynced.extend([
+        (sync, pass),
+        (sync, pass),
+        (sync, Scripted::Errno(libc::ENOSPC)),
+    ]);
+    let confirmation =
+        "cell: cell-ready.1's confirmation: InputOutputError; cell-ready.1 held Other\n";
+    let rows = [
+        (
+            "the final confirmation over a ready record of another workload",
+            refused,
+            format!("{confirmation}cell: cell-ready.1 is removed\n"),
+        ),
+        (
+            "its removal's directory sync fails",
+            unsynced,
+            format!("{confirmation}cell: cell-ready.1's cleanup: StorageFull\n"),
+        ),
+        (
+            "the pending record's directory sync fails",
+            vec![(sync, pass), (sync, fail)],
+            "cell: the ready record: InputOutputError\n".to_owned(),
+        ),
+    ];
+    if let Some(root) = std::env::var_os(ROOT) {
+        let (root, dir) = (Path::new(&root), Path::new(&root).join("state"));
+        let row = state::read(root, "row").unwrap().unwrap();
+        let (pending, base) = (row == "2", super::exercise_tests::base(&dir));
+        let another = ready_record(&base, 1, &"0".repeat(64));
+        let (outcomes, marker) = (
+            rows[row.parse::<usize>().unwrap()].1.clone(),
+            root.join("held"),
+        );
+        let (mut renames, mut syncs) = (0, 0);
+        let observe = Box::new(move |step: RecordStep| {
+            (renames, syncs) = (
+                renames + usize::from(step == rename),
+                syncs + usize::from(step == sync),
+            );
+            let ready = dir.join("cell-ready.1");
+            if !pending && renames == 3 && step == rename {
+                std::fs::remove_file(&ready).unwrap();
+                super::owner_tests::put(&ready, another.as_bytes()).unwrap();
+            }
+            let occupied = (pending && syncs == 2 && step == sync)
+                || (!pending && renames == 3 && step == rename);
+            if occupied {
+                super::owner_tests::put(&marker, b"").unwrap();
+            }
+        });
+        let announce = || announced(&base, 1, &opened(Opened::Warm), &loaded_digest());
+        let (served, _) = super::owner_tests::scripted(outcomes, observe, announce);
+        super::owner_tests::put(&root.join("ended"), served.to_string().as_bytes()).unwrap();
+        return;
+    }
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::cell::commands_tests::",
+        "a_ready_record_s_removal_behind_a_failed_publish_precedes_a_stalled_diagnostic",
+    );
+    for (row, (what, _, told)) in rows.iter().enumerate() {
+        let scratch = Scratch::new();
+        let (root, state) = (scratch.path(), scratch.path().join("state"));
+        std::fs::create_dir(&state).unwrap();
+        super::owner_tests::put(&root.join("row"), row.to_string().as_bytes()).unwrap();
+        let base = super::exercise_tests::base(&state);
+        let (text, ended) = stalled(case, (ROOT, root), || {
+            match state::read(&state, "cell-ready.1")? {
+                None => Ok(()),
+                Some(held) => Err(std::io::Error::other(format!(
+                    "cell-ready.1 holds {held:?}"
+                ))),
+            }
+        });
+        assert_eq!(&text, told, "{what}");
+        let served = state::read(root, "ended").unwrap();
+        assert_eq!(
+            served.as_deref(),
+            Some("false"),
+            "{what}: the child's end: {ended}"
+        );
+        assert!(ended.success(), "{what}: {ended}");
+        let mut units = Fake {
+            live: Vec::new(),
+            stopped: Vec::new(),
+            lingering: 0,
+        };
+        let waited = super::units::awaited((&state, &base, 1), &mut units, (&mut counting(), 9));
+        let why = waited.expect_err("start reads no ready owner");
+        let unready = "left no ready record behind its open";
+        assert!(why.contains(unready), "{what}: {why}");
     }
 }
 
