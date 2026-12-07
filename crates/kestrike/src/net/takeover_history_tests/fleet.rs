@@ -3520,10 +3520,10 @@ struct Fleet<'c> {
     moved: std::rc::Rc<std::cell::RefCell<Option<(u32, u64, u64)>>>,
     /// What the write hook of the standby-across-flip case released, until `Fleet::crossed_back` takes it.
     crossing: reconcile::Released,
-    /// Reconciler 1's survey of the round, queued for the race inside reconciler 0's census read, and the steps of
-    /// the survey the race took.
+    /// Reconciler 1's survey of the round, queued for the race inside reconciler 0's census read, and what the tick
+    /// of the survey the race took logs of its plan.
     race_queue: Option<crate::failover::zone_loop::plan::Survey>,
-    race_steps: Option<Vec<crate::failover::zone_loop::plan::Step>>,
+    race_logged: Option<degraded::Logged>,
     volumes: volumes::VolumeLog,
     /// The cells whose stall cleared and whose named owner is due its restart.
     restarts: VecDeque<usize>,
@@ -3830,7 +3830,7 @@ impl<'c> Fleet<'c> {
             moved: Default::default(),
             crossing: Default::default(),
             race_queue: None,
-            race_steps: None,
+            race_logged: None,
             volumes: Default::default(),
             restarts: VecDeque::new(),
             host_lost: BTreeSet::new(),
