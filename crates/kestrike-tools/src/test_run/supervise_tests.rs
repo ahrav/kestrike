@@ -1012,8 +1012,6 @@ fn timed_in(
     )
 }
 
-/// The 600-second sleep keeps the leader running past the 200-ms limit. On expiry, `timed` terminates
-/// and reaps the leader before returning.
 #[test]
 fn a_timed_wait_that_reaches_its_limit_expires_and_reaps_the_leader() {
     let scratch = Scratch::new("test-run-expiry");
@@ -1022,7 +1020,7 @@ fn a_timed_wait_that_reaches_its_limit_expires_and_reaps_the_leader() {
     let outcome = timed_in(
         &scratch,
         &Interrupt::new(),
-        &words(&["/usr/bin/sleep", "600"]),
+        &words(&["/usr/bin/sleep", "60"]),
         Some(Duration::from_millis(200)),
         &mut |child| pinned = Some(Pinned::child(child)),
     );
@@ -1086,7 +1084,7 @@ fn a_signal_recorded_by_the_limit_refuses_ahead_of_expiry() {
         let outcome = timed_in(
             &scratch,
             &interrupt,
-            &words(&["/usr/bin/sleep", "600"]),
+            &words(&["/usr/bin/sleep", "60"]),
             Some(Duration::ZERO),
             &mut |_| (),
         );
