@@ -197,7 +197,7 @@ impl Shape {
         (self.record.as_ref()).map_or_else(|| Values::absent(self.concurrency), Record::values)
     }
 
-    fn largest(&self) -> Result<usize, String> {
+    pub(crate) fn largest(&self) -> Result<usize, String> {
         let sizes = (self.classes.iter()).map(|class| class.metadata.checked_add(class.body));
         let largest = sizes.collect::<Option<Vec<_>>>().ok_or("classes: a size")?;
         Ok(largest.into_iter().max().ok_or("classes: none")?)
@@ -234,7 +234,7 @@ impl Shape {
         prefix.ok_or_else(|| "bytes: the metadata prefix".to_owned())
     }
 
-    fn payload(&self, layout: &Layout) -> Result<usize, String> {
+    pub(crate) fn payload(&self, layout: &Layout) -> Result<usize, String> {
         if !self.bytes.is_multiple_of(IO_UNIT as u64) {
             return Err("bytes: off the unit".to_owned());
         }
@@ -259,7 +259,7 @@ impl Shape {
         Ok(slots.min(payload / EXTENT_PAYLOAD))
     }
 
-    pub(super) fn roots(&self) -> Result<usize, String> {
+    pub(crate) fn roots(&self) -> Result<usize, String> {
         let extents = (self.largest()? as u64).div_ceil(EXTENT_PAYLOAD).max(2);
         let block = block_bytes(block_order(extents));
         let roots = (self.large_objects()?.checked_mul(block))
@@ -319,7 +319,7 @@ impl Shape {
             .unwrap_or_else(|error| panic!("{error}"))
     }
 
-    pub(super) fn guard(&self) -> Result<Option<usize>, String> {
+    pub(crate) fn guard(&self) -> Result<Option<usize>, String> {
         let payload = self.payload(&self.layout()?)?;
         let slots = self.keys.checked_add(1).ok_or("keys: past u64")?;
         let words = slots.div_ceil(64) + (payload / IO_UNIT).div_ceil(64) as u64;
