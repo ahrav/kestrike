@@ -1358,7 +1358,7 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
     }
     let words = USAGE.split_whitespace().collect::<Vec<_>>().join(" ");
     let scan = format!(
-        "a scan of its records counts each of its entries and refuses past {}: start, fill and check then exit 2, and stop exits 1 behind the unit's end and the release",
+        "a scan of its records counts each of its entries but its two lock files, cell-lifecycle.lock and bind.lock, and refuses past {}: start, fill and check then exit 2, and stop exits 1 behind the unit's end and the release",
         super::exercise::SCAN_ENTRIES
     );
     assert!(words.contains(&scan), "{scan}");

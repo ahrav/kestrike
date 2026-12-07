@@ -41,7 +41,8 @@ Required variables:
                              its path spelled as its components, with no parent step, no final link
                              and no white space;
                              its path with /owner.sock fits a Unix socket address, 107 bytes at most;
-                             a scan of its records counts each of its entries and refuses past 16384:
+                             a scan of its records counts each of its entries but its two lock files,
+                             cell-lifecycle.lock and bind.lock, and refuses past 16384:
                              start, fill and check then exit 2, and stop exits 1 behind the unit's end
                              and the release; start, fill and check also exit 2, writing nothing, where
                              the entries and the command's reserve (64 for start, 8 for fill, 8 for
@@ -340,7 +341,7 @@ pub(crate) const OWNER_RESERVE: usize = 12;
 pub(crate) fn reserved(dir: &Path, command: &str, reserve: usize) -> Result<(), String> {
     let unread = |error: std::io::Error| format!("the state directory: {:?}", error.kind());
     let room = SCAN_ENTRIES.saturating_sub(reserve);
-    for entry in budgeted(std::fs::read_dir(dir).map_err(unread)?, room) {
+    for entry in budgeted(counted(std::fs::read_dir(dir).map_err(unread)?), room) {
         entry.map_err(|error| match error.kind() {
             std::io::ErrorKind::QuotaExceeded => format!(
                 "the state directory: QuotaExceeded; {command} reserves {reserve} of the scan's {SCAN_ENTRIES} entries"
@@ -360,7 +361,23 @@ pub(crate) fn reserved(dir: &Path, command: &str, reserve: usize) -> Result<(), 
 /// walk with `InvalidData`; an entry's own error ends it with that error. At entry `SCAN_ENTRIES + 1` the walk ends
 /// with `QuotaExceeded`, whose text names the budget.
 pub(crate) fn ordinals(dir: &Path, kind: &str) -> std::io::Result<Vec<u64>> {
-    numbered(budgeted(std::fs::read_dir(dir)?, SCAN_ENTRIES), kind)
+    numbered(
+        budgeted(counted(std::fs::read_dir(dir)?), SCAN_ENTRIES),
+        kind,
+    )
+}
+
+/// The owner lock's file name in the state directory.
+pub(crate) const OWNER_LOCK: &str = "bind.lock";
+
+/// `counted` leaves the state directory's two lock files out of a scan's entries. A command creates each where
+/// it is absent and removes neither, so a command at the budget stays within it behind its own lock files.
+fn counted(entries: std::fs::ReadDir) -> impl Iterator<Item = std::io::Result<std::fs::DirEntry>> {
+    let locks = [super::commands::LIFECYCLE, OWNER_LOCK];
+    entries.filter(move |entry| {
+        let lock = |entry: &std::fs::DirEntry| locks.iter().any(|lock| entry.file_name() == *lock);
+        !entry.as_ref().is_ok_and(lock)
+    })
 }
 
 /// Callers enforce the scan budget through `entries`.
