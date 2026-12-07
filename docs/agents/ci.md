@@ -91,12 +91,15 @@ Pull requests and pushes to `main` run, in dependency order:
    test takes `net_unit::` or `failover_unit::`. Those three
    and the simulation worker's target each compile the whole tree, so the
    lane builds the worker's in `build-worker`, `net_unit` in `build-net`,
-   `failover_unit` in `build-failover` and
+   `failover_unit` in `build-failover`, the library's test target in
+   `build-library` and
    the rest of the selection in `build`, one of the four compilers at a
-   time, ahead of the listings, which then compile nothing. Each build
+   time, ahead of the listings, which then compile nothing. `build` holds
+   the tools crate's two test targets and the workspace's other units.
+   Each build
    step's Cargo starts through `scripts/peak-rss.py`, which records the
    step's largest process in `<step>-peak.txt` in the evidence, and the
-   lane's output and its summary state the four figures. On two Cargo
+   lane's output and its summary state the five figures. On two Cargo
    workers, the workflow's
    count, the lane fails a step whose figure is above `COMPILER_PEAK_MIB`
    in `scripts/rust-lane.sh` (11264 MiB) or whose record holds no row; on
@@ -116,16 +119,51 @@ Pull requests and pushes to `main` run, in dependency order:
    name to the entry, and `scripts/test-select-tests.py` fails for a name
    that is missing.
 
-   Check and clippy link no test binary, so the lane's four build steps,
+   Check and clippy link no test binary, so the lane's five build steps,
    `cargo test --locked --workspace --no-run` with `--test sim_worker`, with
-   `--test net_unit`, with `--test failover_unit` and with none, are its
+   `--test net_unit`, with `--test failover_unit`, with `--lib` and eight
+   `--exclude` options, and with none, are its
    first commands that compile
    and link the test binaries, every one of them on a runner whose
-   target directory holds none. The steps have deadlines of 8, 15, 7 and 28
+   target directory holds none. The steps have deadlines of 8, 15, 7, 22
+   and 28
    minutes and write `build-worker.txt`, `build-net.txt`,
-   `build-failover.txt` and `build.txt`
+   `build-failover.txt`, `build-library.txt` and `build.txt`
    in the evidence. The two listings behind them name
-   the same selection, so Cargo compiles no crate in them. Each listing
+   the same selection, so Cargo compiles no crate in them.
+   Cargo names a library's test target by `--lib` alone, which takes
+   every member's, and a selection of one package gives the kernel
+   library's dependencies other features than `test --workspace` does. So
+   `build-library` names `--lib` under `--workspace` and excludes each
+   member whose absence leaves every unit of the selection a unit of
+   `test --workspace`: `campaign-supervisor`, `kept-threads`,
+   `kestrike-aws`, `kestrike-tools`, `sim-host`, `source-anchors`,
+   `spdk-sys` and `unit-test-attribute`. `campaign-monitor` and
+   `kestrike-reconciler` stay in the selection, since without either the
+   units the kernel library depends on take other features and another
+   hash; the step builds their library test targets too, under 1 GiB each
+   and inside its first minute. The list holds for the manifests as they
+   stand. A manifest change that makes an excluded member the only one
+   to enable a feature of a dependency the kernel library shares gives
+   the step's units other hashes, and `build` then compiles the library's
+   test target again, beside the tools crate's. On a runner with an empty
+   target directory `build.txt` shows it: the artifact message of the
+   library's test target then reads `"fresh":false`.
+   The lane exports `CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG` at the value
+   of `CARGO_PROFILE_DEV_DEBUG`. Under Cargo's default a unit that only
+   build scripts and procedural macros depend on takes the ordinary debug
+   level where the selection also holds it as an ordinary dependency, as
+   `test --workspace` holds `unicode-ident`, and level 0 elsewhere, as a
+   `--test NAME` selection does; the hashes of `proc-macro2`,
+   `serde_derive`, `serde` and each target that takes them follow, and
+   `build` compiled `sim_worker`, `net_unit` and `failover_unit` a second
+   time. With one level in every selection `build` finds them built.
+   Clippy runs on one Cargo job (`--jobs 1`): on two it checks two of the
+   kernel crate's four whole-tree targets at once, and the two checks
+   together pass a runner's memory, 12,443 MiB in a cgroup of 12,288 MiB
+   that the kernel then killed and 13,066 MiB outside one. A check
+   generates no code, so one job costs the step the seconds of checking
+   units in turn. Each listing
    still compiles the workspace's doctests: rustdoc builds them every
    time it lists them and keeps none, so no build step can do that ahead
    of a listing. In a hand run on an m8g.4xlarge aarch64 host (Neoverse
@@ -133,17 +171,19 @@ Pull requests and pushes to `main` run, in dependency order:
    doctests and 0.5 seconds without them, 5.3 seconds again pinned to
    one CPU, at a peak under 0.5 GiB resident. The listings have 2
    minutes each, 22 times that, so a listing that reaches its deadline
-   hung. Check has 6 minutes and clippy 14. In a run of the lane on such
-   a host at two Cargo jobs, from an empty target directory, in a cgroup
-   with a runner service's four-CPU quota and 12 GiB memory maximum,
-   check took 17 seconds and clippy 191. On an aarch64 host of 8 CPUs at
-   two Cargo jobs, from an empty target directory, the four build steps
-   took 219, 436, 185 and 817 seconds: each build step's deadline holds
-   twice its build. The lane's
+   hung. Check has 6 minutes and clippy 31. In a run of the lane's lints
+   and build steps on an aarch64 host of 32 CPUs at two Cargo jobs, from
+   an empty target directory, in a cgroup
+   with a runner service's four-CPU quota and 12 GiB memory maximum and
+   no swap, check took 37 seconds, clippy on its one job 451, and the
+   five build steps
+   200, 427, 200, 639 and 618 seconds: each build step's deadline holds
+   twice its build and at most three times it, and the deadlines of check
+   and clippy hold above four times theirs. The lane's
    deadlines, the
    60 seconds of the unheld case's step and the 30 seconds of the probe
-   of the suite's hold among them, sum to 163.5 minutes, and the
-   workflow's step for the lane, 170 minutes, holds them with five
+   of the suite's hold among them, sum to 202.5 minutes, and the
+   workflow's step for the lane, 210 minutes, holds them with five
    minutes of margin.
 
    The `build` step runs with `--message-format=json-render-diagnostics`,
@@ -187,22 +227,21 @@ Pull requests and pushes to `main` run, in dependency order:
 
    Each step of a lane writes one line to the lane's output behind its
    command: its name, the whole seconds the command took and the
-   deadline it ran under, as `build took 817 s of its 28m deadline`. A
+   deadline it ran under, as `build took 618 s of its 28m deadline`. A
    step's own output stays in its evidence file, so these lines are what
    a job's log holds of a step's time on the runner that ran it. In
    this lane only `step` writes the line. The suite runs from `judge`
    under its 60-minute watchdog, and the probe of the suite's hold runs
    in `suite_hold` under its 30 seconds, neither through `step`, so a
-   job's log holds no line for those 60.5 of the lane's 163.5 minutes
+   job's log holds no line for those 60.5 of the lane's 202.5 minutes
    of deadlines. The TLC run and a Kani batch are no steps either,
    since their exit statuses are the judges' to read, and their lanes
    write the same line behind each: `tlc` beside the limit the tool
    check and the identity left the run, and `kani-1`, `kani-2` and on
    beside the seconds the total left each batch, then `kani-run`, the
    seconds of all batches beside the total. Of the figures above, those
-   of check and clippy are an aarch64 host's under a runner service's
-   limits. Those of the four build steps are of an aarch64 host of 8
-   CPUs and 30 GiB under no quota and no memory maximum, and the
+   of check, clippy and the five build steps are an aarch64 host's under
+   a runner service's limits, and the
    listing's is of a hand run. Judge a step's
    deadline, and change one, against the lines of the runner class
    that runs the job: for this lane `kestrike-vm-build` on a push or a
@@ -4347,7 +4386,14 @@ four steps on 2026-12-04 on an aarch64 host (8 CPUs, 30 GiB, no swap), on two
 workers from an empty target directory, read 5228 MiB for the worker's
 target, 9029 MiB for `net_unit`, 6078 MiB for `failover_unit` and 9394 MiB
 for the library's test target, which read 10817 MiB on that host before the
-move. With
+move. With the library's test target in `build-library`, the lane's five
+steps on 2026-12-07 on an aarch64 host of 32 CPUs, on two workers from an
+empty target directory, in a cgroup with a 12 GiB memory maximum, no swap
+and a four-CPU quota, read 5781 MiB for the worker's target, 9486 MiB for
+`net_unit`, 7076 MiB for `failover_unit`, 12000 MiB for the library's test
+target and 5597 MiB for `build`, with no kill: the library's test target
+stood above the bound there, and the lane failed at that step's figure.
+With
 every unit test in the library's target no profile
 setting for debug info, codegen units, incremental state or LTO took off
 more than 0.4 GiB of that compiler's peak, because 11.2 GiB of it stand

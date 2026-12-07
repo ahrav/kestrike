@@ -575,34 +575,50 @@ compiler_bound() {
 
 workspace() {
   local built record
-  # Debug assertions and overflow checks keep their dev-profile defaults.
+  # Debug assertions and overflow checks keep their dev-profile defaults. The build override gives the units
+  # that build scripts and procedural macros depend on the debug level of the ordinary units. At Cargo's default
+  # such a unit takes the ordinary level only where the selection also holds it as an ordinary dependency, as
+  # `test --workspace` holds `unicode-ident`, and level 0 elsewhere, as in a `--test NAME` selection. The hashes
+  # of `proc-macro2`, `serde_derive`, `serde` and each target that takes them follow that unit's level, so with
+  # one level in every selection `build` finds the three targets of the steps ahead of it built.
   export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
+  export CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG=$CARGO_PROFILE_DEV_DEBUG
   pins
   printf '%s\n' "${PINS[@]}" > "$EVIDENCE/pins.txt"
   step fmt deadline 5m "${STABLE_CARGO[@]}" fmt --all -- --check
   step check deadline 6m "${STABLE_CARGO[@]}" check --locked --workspace
-  step clippy deadline 14m "${STABLE_CARGO[@]}" clippy --locked --workspace --all-targets -- -D warnings
+  step clippy deadline 31m "${STABLE_CARGO[@]}" clippy --locked --workspace --all-targets --jobs 1 -- -D warnings
   # `check` and `clippy` link no test binary, so the build steps are the lane's first commands that compile and
   # link the test binaries, all of them where the target directory holds none. The simulation worker, `net_unit`,
   # `failover_unit` and the library's test target each compile Kestrike's whole module tree, and two of
-  # those compilers at once pass a build runner's memory. The worker, `net_unit` and `failover_unit` therefore
-  # build in a step of their own each, alone but for the units they depend on, and `build` then holds the
-  # library's test target beside the workspace's small units. The four steps name the listing's selection,
-  # `test --workspace`, so they build the units the listings and the suite run, and Cargo compiles no crate in
-  # a listing. Each step's Cargo starts through the peak runner, which records the step's largest process, and
-  # `compiler_bound` holds that figure to the bound a runner's memory sets.
+  # those compilers at once pass a build runner's memory, as the library's does beside the compiler of the tools
+  # crate's library test target. Separate steps keep the four memory-heavy targets from compiling together, and
+  # `build` then compiles the tools crate's two test targets and the remaining workspace units. `clippy` checks
+  # the same four targets, two of them at once on two jobs, which passes that memory too: `clippy` uses one job
+  # to keep concurrent checks within runner memory.
+  # The build steps name the listing's selection, `test --workspace`, so they build the units the listings and
+  # the suite run. Listings reuse those artifacts. `--lib` selects the library test target of every member, so
+  # `build-library` excludes each member whose absence keeps every unit of the selection a unit of
+  # `test --workspace`. `campaign-monitor` and `kestrike-reconciler` stay in it: with either excluded, units
+  # the kernel library depends on take other features and another hash. `build-library` so also builds those
+  # two members' library test targets, under 1 GiB each, inside its first minute. A manifest change that makes
+  # an excluded member the only one to enable a feature of a dependency the kernel library shares moves the
+  # step's hashes, and `build` then compiles the library's test target again. Each step's Cargo starts through
+  # the peak runner, which records the step's largest process. `compiler_bound` enforces `COMPILER_PEAK_MIB`
+  # when `CARGO_BUILD_JOBS` is `2`; at other job counts it reports the result.
   # A listing still compiles the workspace's doctests: rustdoc builds a crate's doctests each time it lists
   # them and keeps none, so no earlier step can leave them built. That compile is most of a listing: with the
   # workspace's 168 doctests a listing took 5.3 s and without them 0.5 s on an m8g.4xlarge aarch64 host
   # (Neoverse V2, 16 CPUs), 5.3 s again pinned to one CPU, at a peak under 0.5 GiB resident. The listing's
   # deadline holds 22 times that and is a listing's: a listing that passes it hangs. On an aarch64 host
   # (Neoverse V2, 16 CPUs) at two Cargo jobs, the workflow's count for this lane's step, from an empty target
-  # directory, in a cgroup with a runner service's four-CPU quota and 12 GiB memory maximum, `check` took 17 s,
-  # `clippy` 191 s and each listing under 8 s. On an aarch64 host of 8 CPUs at two Cargo jobs, from an empty
-  # target directory, the four build steps took 219 s, 436 s, 185 s and 817 s. Each build step's deadline holds
-  # twice its build, and the deadlines of `check` and `clippy` hold above four times theirs. The lane's
+  # directory, in a cgroup with a runner service's four-CPU quota and 12 GiB memory maximum, each listing took
+  # under 8 s. On an aarch64 host of 32 CPUs at two Cargo jobs, from an empty target directory, in such a cgroup
+  # with no swap, `check` took 37 s, `clippy` on its one job 451 s and the five build steps 200 s, 427 s, 200 s,
+  # 639 s and 618 s. Each build step's deadline holds twice its build and at most three times it, and the
+  # deadlines of `check` and `clippy` hold above four times theirs. The lane's
   # deadlines, the 60 s of the unheld case's step and the 30 s of the probe of the suite's hold among them, sum
-  # to 163.5 minutes, and the workflow's step for the lane, 170 minutes, holds them with five minutes of margin.
+  # to 202.5 minutes, leaving 7.5 minutes in the workflow's 210-minute step.
   # The `build` step also prints Cargo's artifact messages, which name each unit's files whether the step compiled
   # the unit or found it built. The message of the kernel crate's library built outside `cfg(test)` names its
   # `.rlib`, and the dependency file rustc wrote for that unit stands beside it under the unit's name. The lookup
@@ -616,12 +632,15 @@ workspace() {
   # `build` step fails, the 40 lines `step` prints may hold message lines, and build.txt holds the compiler's errors.
   built=(python3 scripts/peak-rss.py run "${STABLE_CARGO[@]}" test --locked --workspace --no-run)
   rm -f "$EVIDENCE/build-worker-peak.txt" "$EVIDENCE/build-net-peak.txt" "$EVIDENCE/build-failover-peak.txt" \
-    "$EVIDENCE/build-peak.txt"
+    "$EVIDENCE/build-library-peak.txt" "$EVIDENCE/build-peak.txt"
   step build-worker deadline 8m env PEAK_RSS_RECORD="$EVIDENCE/build-worker-peak.txt" "${built[@]}" --test sim_worker
   step build-net deadline 15m env PEAK_RSS_RECORD="$EVIDENCE/build-net-peak.txt" "${built[@]}" --test net_unit
   step build-failover deadline 7m env PEAK_RSS_RECORD="$EVIDENCE/build-failover-peak.txt" "${built[@]}" --test failover_unit
+  step build-library deadline 22m env PEAK_RSS_RECORD="$EVIDENCE/build-library-peak.txt" "${built[@]}" --lib \
+    --exclude campaign-supervisor --exclude kept-threads --exclude kestrike-aws --exclude kestrike-tools \
+    --exclude sim-host --exclude source-anchors --exclude spdk-sys --exclude unit-test-attribute
   step build deadline 28m env PEAK_RSS_RECORD="$EVIDENCE/build-peak.txt" "${built[@]}" --message-format=json-render-diagnostics
-  compiler_bound build-worker build-net build-failover build
+  compiler_bound build-worker build-net build-failover build-library build
   record=$(python3 -c 'import json, sys
 from pathlib import Path
 found = []
