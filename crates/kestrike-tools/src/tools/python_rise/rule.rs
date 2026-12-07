@@ -1,0 +1,83 @@
+//! [`fault`] judges one Python file's change in one commit against the commit's first parent.
+//!
+//! A change fails where the commit adds the file, where Git counts more lines added than removed,
+//! and where Git reports no line counts for the difference. The commit's row file lifts a fault
+//! only where the commit sets it and its count equals the file's count of line feed bytes at the
+//! commit.
+
+use super::rows::ceiling;
+
+/// `Some((added, removed))` holds Git's line counts; `None` means Git omitted the counts, as it
+/// does for binary files.
+pub type Counts = Option<(u64, u64)>;
+
+/// The row file of a changed Python file, as the commit leaves it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Row {
+    /// The commit holds the row file's bytes as its first parent does, holds none, or deletes it.
+    Kept,
+    /// The commit sets the row file, and either path refers to a nonregular file at the commit.
+    Irregular,
+    /// The commit adds the row file or changes its bytes: `held` is the row file's bytes at the
+    /// commit, and `lines` the Python file's count of line feed bytes there.
+    Set { held: Vec<u8>, lines: u64 },
+}
+
+/// One path whose name ends in `.py` that a commit adds or changes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Change {
+    /// The path's bytes, from the top of the tree.
+    pub path: Vec<u8>,
+    /// Whether the first parent holds no entry at the path.
+    pub added: bool,
+    pub counts: Counts,
+    pub row: Row,
+}
+
+/// `shown` writes `bytes` as one line: UTF-8 as it stands, each other byte as `\udcXX`, and each
+/// nonprintable character as its escape.
+pub fn shown(bytes: &[u8]) -> String {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    crate::text::escaped(&crate::text::Text::from_os(OsStr::from_bytes(bytes)).to_string())
+}
+
+/// `fault` returns `None` if the change passes. Otherwise, it returns the diagnostic following the
+/// commit's id: the path, the counted lines and the fault, then the row file's state where
+/// `change.row` is `Row::Irregular` or `Row::Set` with an invalid or mismatched count.
+pub fn fault(change: &Change) -> Option<String> {
+    let reason = match (change.added, change.counts) {
+        (true, _) => "the commit adds the file",
+        (false, None) => "no count shows that the commit adds no more lines than it removes",
+        (false, Some((added, removed))) if added > removed => {
+            "the commit adds more lines than it removes"
+        }
+        (false, Some(_)) => return None,
+    };
+    let row = shown(&super::rows::row_path(&change.path));
+    let denied = match &change.row {
+        Row::Kept => String::new(),
+        Row::Irregular => {
+            format!("; the row file {row} or the Python file is no regular file at the commit")
+        }
+        Row::Set { held, lines } => match ceiling(held) {
+            Some(count) if count == *lines => return None,
+            Some(count) => format!(
+                "; the row file {row} holds {count} at the commit and the file {lines} lines"
+            ),
+            None => format!(
+                "; the row file {row} holds {:?} at the commit, which is not a count of lines, \
+                 decimal digits with no leading zero that fit 64 bits, and one line feed",
+                String::from_utf8_lossy(held)
+            ),
+        },
+    };
+    let counted = match change.counts {
+        Some((added, removed)) => format!("+{added} -{removed} lines"),
+        None => "lines not counted, Git reads the file as binary".to_owned(),
+    };
+    Some(format!(
+        "{}: {counted}: {reason}{denied}",
+        shown(&change.path)
+    ))
+}

@@ -1,0 +1,195 @@
+//! The fault of one Python file's change in one commit, from the change as data.
+
+use kestrike_tools::tools::python_rise::{Change, ROWS, Row, fault, row_path, shown};
+
+const ROW: &str = "crates/kestrike-tools/tests/python_lines/rows/scripts/a.py.lines";
+
+fn change(added: bool, counts: Option<(u64, u64)>, row: Row) -> Change {
+    Change {
+        path: b"scripts/a.py".to_vec(),
+        added,
+        counts,
+        row,
+    }
+}
+
+fn set(held: &str, lines: u64) -> Row {
+    Row::Set {
+        held: held.as_bytes().to_vec(),
+        lines,
+    }
+}
+
+/// The three changes that fail under a row file the commit keeps: an added file, a file with
+/// more lines added than removed, and a file Git counts no lines of.
+fn failing() -> [(bool, Option<(u64, u64)>); 3] {
+    [(true, Some((3, 0))), (false, Some((2, 1))), (false, None)]
+}
+
+#[test]
+fn a_change_that_adds_no_more_lines_than_it_removes_passes_under_any_row_file() {
+    for counts in [(0, 0), (1, 1), (0, 5), (3, 4), (u64::MAX, u64::MAX)] {
+        for row in [Row::Kept, Row::Irregular, set("7\n", 9), set("x", 9)] {
+            assert_eq!(
+                fault(&change(false, Some(counts), row.clone())),
+                None,
+                "{counts:?} {row:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_change_that_adds_more_lines_than_it_removes_is_named_with_its_counts() {
+    for (added, removed) in [(2, 1), (1, 0), (u64::MAX, u64::MAX - 1)] {
+        assert_eq!(
+            fault(&change(false, Some((added, removed)), Row::Kept)),
+            Some(format!(
+                "scripts/a.py: +{added} -{removed} lines: the commit adds more lines than it \
+                 removes"
+            ))
+        );
+    }
+}
+
+#[test]
+fn an_added_file_is_named_whatever_lines_it_holds() {
+    for (added, removed) in [(0, 0), (12, 0), (1, 1)] {
+        assert_eq!(
+            fault(&change(true, Some((added, removed)), Row::Kept)),
+            Some(format!(
+                "scripts/a.py: +{added} -{removed} lines: the commit adds the file"
+            )),
+            "an empty file is an added file too"
+        );
+    }
+    assert_eq!(
+        fault(&change(true, None, Row::Kept)),
+        Some(
+            "scripts/a.py: lines not counted, Git reads the file as binary: the commit adds the \
+             file"
+                .to_owned()
+        )
+    );
+}
+
+#[test]
+fn a_changed_file_whose_lines_git_does_not_count_is_named() {
+    assert_eq!(
+        fault(&change(false, None, Row::Kept)),
+        Some(
+            "scripts/a.py: lines not counted, Git reads the file as binary: no count shows that \
+             the commit adds no more lines than it removes"
+                .to_owned()
+        )
+    );
+}
+
+#[test]
+fn a_row_file_the_commit_sets_to_the_file_s_count_lifts_each_fault() {
+    for (added, counts) in failing() {
+        for (held, lines) in [("9\n", 9), ("0\n", 0), ("18446744073709551615\n", u64::MAX)] {
+            assert_eq!(
+                fault(&change(added, counts, set(held, lines))),
+                None,
+                "{added} {counts:?} {held:?}"
+            );
+        }
+        assert!(
+            fault(&change(added, counts, Row::Kept)).is_some(),
+            "{added} {counts:?} fails under a row file the commit keeps"
+        );
+    }
+}
+
+#[test]
+fn a_row_file_the_commit_sets_to_another_count_lifts_no_fault_and_is_named() {
+    for (held, count, lines) in [("7\n", 7, 9), ("10\n", 10, 9), ("0\n", 0, 1)] {
+        assert_eq!(
+            fault(&change(false, Some((2, 1)), set(held, lines))),
+            Some(format!(
+                "scripts/a.py: +2 -1 lines: the commit adds more lines than it removes; the row file {ROW} holds {count} at the commit and the file {lines} \
+                 lines"
+            ))
+        );
+    }
+    assert_eq!(
+        fault(&change(true, Some((9, 0)), set("8\n", 9))),
+        Some(format!(
+            "scripts/a.py: +9 -0 lines: the commit adds the file; the row file \
+             {ROW} holds 8 at the commit and the file 9 lines"
+        ))
+    );
+}
+
+#[test]
+fn a_row_file_of_another_form_lifts_no_fault_and_is_named() {
+    for held in [
+        "",
+        "\n",
+        "9",
+        "09\n",
+        "+9\n",
+        " 9\n",
+        "9 \n",
+        "9\r\n",
+        "9\n\n",
+        "9\n9\n",
+        "nine\n",
+        "18446744073709551616\n",
+    ] {
+        for (added, counts) in failing() {
+            let named = fault(&change(added, counts, set(held, 9))).expect("the change fails");
+            assert!(
+                named.ends_with(&format!(
+                    "; the row file {ROW} holds {held:?} at the commit, which is not a count of \
+                     lines, decimal digits with no leading zero that fit 64 bits, and one line \
+                     feed"
+                )),
+                "{held:?}: {named}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_row_file_or_a_python_path_that_is_no_regular_file_lifts_no_fault_and_is_named() {
+    assert_eq!(
+        fault(&change(true, Some((1, 0)), Row::Irregular)),
+        Some(format!(
+            "scripts/a.py: +1 -0 lines: the commit adds the file; the row file \
+             {ROW} or the Python file is no regular file at the commit"
+        ))
+    );
+}
+
+#[test]
+fn a_path_s_control_characters_and_stray_bytes_are_written_as_escapes() {
+    let named = fault(&Change {
+        path: b"scripts/a\nb\xff.py".to_vec(),
+        added: true,
+        counts: Some((1, 0)),
+        row: Row::Irregular,
+    })
+    .expect("the change fails");
+    assert_eq!(
+        named,
+        format!(
+            "scripts/a\\nb\\udcff.py: +1 -0 lines: the commit adds the file; the \
+             row file {ROWS}scripts/a\\nb\\udcff.py.lines or the Python file is no regular file \
+             at the commit"
+        )
+    );
+    assert_eq!(shown(b"a\tb\r\x1b.py"), "a\\tb\\r\\x1b.py");
+    assert_eq!(shown("scripts/\u{e9}.py".as_bytes()), "scripts/\u{e9}.py");
+}
+
+#[test]
+fn a_row_file_stands_under_the_rows_directory_at_the_python_path_with_lines_appended() {
+    assert_eq!(row_path(b"scripts/a.py"), ROW.as_bytes());
+    assert_eq!(row_path(b"a.py"), format!("{ROWS}a.py.lines").as_bytes());
+    assert_eq!(
+        row_path(b"x/\xff.py"),
+        [ROWS.as_bytes(), b"x/\xff.py.lines"].concat()
+    );
+}

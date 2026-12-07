@@ -13,7 +13,8 @@ bash scripts/tool.sh --fresh-build <directory> <tool> [argument ...]
 ```
 
 `<tool>` is the stem of the script the tool replaces. Where two ported scripts share a stem, the name is the
-script's directory, a hyphen and the stem. A caller that ran `python3 [-I] <path>/<stem>.py <arguments>`
+script's directory, a hyphen and the stem. A tool that replaces no script, as `python-rise`, is named in
+the stems' form, lower-case words joined by hyphens, for what it judges. A caller that ran `python3 [-I] <path>/<stem>.py <arguments>`
 runs `bash scripts/tool.sh <tool> <arguments>` and changes nothing else. The second form builds the binary
 for that one call in `<directory>`, as [A fresh build](#a-fresh-build) states.
 
@@ -341,6 +342,10 @@ the Python file at `<path>`, and touches no other row file. By the row files the
 `python_lines::checkout::each_tracked_python_file_has_a_row_and_holds_at_most_the_row_s_lines` holds each
 tracked Python file to a count of lines. A change that removes lines of a Python file that stays leaves
 the file's row file as it is; the row files are lowered to the tip's counts by a change of their own.
+Beside the case, the tool `python-rise` fails a range of commits in which a commit adds a Python file or
+adds more lines to one than it removes, unless that commit sets the file's row file to the file's count,
+so the room a shrunk file leaves under its row file takes no later lines;
+[The Python rise check](#the-python-rise-check) states its rule.
 `scripts/hit-gate.py` and its
 self-test stay, cut to the items that standing scripts load, until those scripts are ported; the rows
 of its removed rules leave with the cut, and the rows of the staying items stay until the file leaves.
@@ -778,6 +783,49 @@ variable, judges it; under the interpreter's default limit both give exit 2 at 4
   the path and the object id where the script names `<commit>:<path>`. The listing carries `-l`, so the
   line of a failed listing names `git ls-tree -r -z -l --full-tree`, and Git reads the size of every
   blob of the tree, which in a partial clone can fetch blobs the clone lacks.
+
+## The Python rise check
+
+```sh
+bash scripts/tool.sh python-rise --base BASE [--head HEAD]
+```
+
+The tool reads each commit on the first-parent line from `BASE`, not included, to `HEAD`, included, and
+compares it with its first parent. `HEAD` is the default head, each name is a full commit id or a name
+Git resolves to one commit, and a `BASE` that the walk from the head along first parents does not reach
+is refused. Git finds the repository from the caller's working directory and Git environment, and the
+tool reads commits alone, so the work tree and the index take no part. In a commit, a path whose name
+ends in `.py` fails in three cases:
+
+- The commit adds the path. The difference is read with renames turned off, so a renamed file is a
+  deleted path and an added one.
+- The commit adds more lines to the path than it removes, by the counts of
+  `git diff-tree --numstat` for the two blobs. Git counts a last line that has no line feed as a line.
+- Git counts no lines for the path, as for a file it reads as binary. No count then shows that the
+  commit adds no more lines than it removes.
+
+A commit that deletes a Python file or removes at least as many lines as it adds passes. The one
+exception is read from the commit's tree: a commit passes for the Python file at `<path>` where it also
+adds that file's row file, `<path>.lines` under `crates/kestrike-tools/tests/python_lines/rows/`, or
+changes its bytes, where the row file and the Python file are regular files at the commit, and where the
+row file holds the file's count of line feed bytes at the commit, in the form the case
+`python_lines::checkout::each_tracked_python_file_has_a_row_and_holds_at_most_the_row_s_lines` reads. A
+row file that another commit of the range sets, that holds another count or that has another form lifts
+no fault, and the fault's line names the last two. The entries of `docs/DECISIONS.md` on the row files
+state when a change may set one; the tool reads that the row file is set, and whether the decision
+that the change's entry names grants it is the reviewers' to read.
+
+| Exit | Cause | Output |
+| --- | --- | --- |
+| 0 | No commit of the range holds a fault | One line on standard output: `python-rise: BASE..HEAD: N commits read, M Python files changed`, with both full ids, the count of commits on the line and the count of distinct `.py` paths they add, change or delete |
+| 1 | A commit of the range holds a fault | One line on standard error for each failing file of each commit, oldest commit first and by path within a commit: `python-rise: COMMIT PATH: +A -R lines: FAULT`, with the commit's full id and, where the commit sets the row file without lifting the fault, the row file and what it holds |
+| 2 | `BASE` or `HEAD` names no single commit, `BASE` is off the head's first-parent line, Git does not start or exits with a failure, or a reply of Git has another form than the tool reads; a refused command line | One line on standard error, `python-rise: REASON`; for a refused command line the usage and `python-rise: error: REASON` |
+| 120 | A write to standard output or standard error fails | The error on standard error, where that stream takes it |
+
+Every fault of the range is named in one run. A path's control characters and bytes that are no UTF-8
+are written as escapes, so each line is one fault. The tool replaces no script and has no row in
+[Rules held twice](#rules-held-twice): `crates/kestrike-tools/src/tools/python_rise/rows.rs` holds the
+row files' place, their form and the line count once, and the case reads the checkout by them.
 
 ## The readiness word tables
 
