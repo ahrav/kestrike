@@ -4442,7 +4442,7 @@ fn an_impairment_that_stands_to_the_end_excuses_its_unserved_shard_and_each_clau
 /// `Kinds::ELEVEN`, the link drop, the timed impairment, the released volume loss, the reconciler crash and the
 /// restart with an unknown bump reply. A kind that joins `Kinds::DRAWN` leaves the tapes of roots 3 and 4 as they
 /// are.
-fn volume_cycles(root: u64) -> Config {
+pub(super) fn volume_cycles(root: u64) -> Config {
     use super::cycles::{Kind, Kinds};
     let drawn = Kinds::ELEVEN
         .with(Kind::LinkDrop)

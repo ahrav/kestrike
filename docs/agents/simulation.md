@@ -609,15 +609,17 @@ profile gives a catch. Classify each such suspect by
 over the production host agent, owner processes, serving duties and zone
 loop, with doubles for the store, the devices and the control plane. Every
 tenure's serving duties hold a capture policy and a roll cap, as a deployed
-owner's do (`Fleet::duties_of`); a case that needs an owner with neither
-names its cell in `Fleet::plain`. A
+owner's do (`Fleet::duties_of`); `Scenario::ColdFallback` names its faulted
+cell in `Fleet::plain`, and a case that needs an owner with neither names
+its cell there. A
 scenario is a fault script and the outcome it requires, and
 `fleet::catalog` lists, with that outcome, the scenarios `catalog::catalog`
 names and each cell of the crash, replacement, unknown-reply, restart,
 takeover and successive-owner cell tables. The other scenarios of
 `hosts::Scenario` run on their own tests: the drawn cycles, the deploy waves
 and their cases, the planned handoffs and their fault cells, `UnknownBump`,
-`Forged`, `ForeignAttach`, `RecordNamespace`, `SharedStall` and the two
+`Forged`, `ForeignAttach`, `RecordNamespace`, `SharedStall`, `EarlierFormat`,
+`ColdFallback` and the two
 reconciler-read scenarios. A legal scenario requires credit `pass`: every fleet check the
 scenario judges passes and every witness `hosts::expected` names is reached.
 A hostile scenario runs under a profile whose episodes break a premise of the

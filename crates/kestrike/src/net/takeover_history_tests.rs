@@ -82,8 +82,8 @@ use crate::failover::takeover::tests::{
 use crate::oracle::ownership::{self, Step};
 use crate::oracle::{
     Acceptance, BoundaryEvent, ClientId, CutId, Failure, Hypothesis, Inconclusive, KeyId, Label,
-    MAX_KEYS, NoInformation, Obligation, Outcome, Preserved, Recorder, Script, Tenure, Verdict,
-    check_clients, preserved,
+    LoadCause, MAX_KEYS, NoInformation, Obligation, Outcome, Preserved, Recorder, Script, Tenure,
+    Verdict, check_clients, preserved,
 };
 use crate::storage::device::sim::{Fault, ScriptReason, ScriptRefusal, SimControl, Stage};
 use crate::storage::gate_fixture::{
@@ -223,6 +223,12 @@ enum Event {
     VolumeLost,
     /// A successor's activation, from the cut or from none.
     Activate { tenure: Tenure, cut: Option<CutId> },
+    /// After a load refusal for `cause`, `tenure`'s write cleared the checkpoint for `cut` from the shard record.
+    Dropped {
+        tenure: Tenure,
+        cut: CutId,
+        cause: LoadCause,
+    },
     /// An object's label the successor's index holds from cut `cut`.
     Restore {
         n: u8,
@@ -251,13 +257,15 @@ impl Event {
             | Self::Evict { n, .. }
             | Self::Restore { n, .. }
             | Self::Read { n, .. } => Some(*n),
-            Self::Cut { .. } | Self::Damaged { .. } | Self::VolumeLost | Self::Activate { .. } => {
-                None
-            }
+            Self::Cut { .. }
+            | Self::Damaged { .. }
+            | Self::VolumeLost
+            | Self::Activate { .. }
+            | Self::Dropped { .. } => None,
         }
     }
 
-    fn record(&self, script: &mut Script) {
+    fn record(&self, script: &mut Script, unused: bool) {
         match self {
             Self::Publish { n, label, tenure } => {
                 script.in_tenure(*tenure);
@@ -286,6 +294,12 @@ impl Event {
             Self::VolumeLost => script.damaged(EVIDENCE, None),
             Self::Activate { tenure, cut } => {
                 script.activate(EVIDENCE, Some(*tenure), *cut);
+            }
+            Self::Dropped { tenure, cut, cause } => {
+                if !unused {
+                    script.without_information_next();
+                }
+                script.dropped(EVIDENCE, (*tenure, *cut), *cause);
             }
             Self::Restore {
                 n,
@@ -763,6 +777,14 @@ impl World {
         self.landings.push((cut, at.unwrap_or(version)));
     }
 
+    /// After a load refusal for `cause`, `tenure`'s write cleared checkpoint `named` from the shard record.
+    fn record_drop(&mut self, tenure: Tenure, named: NamedCheckpoint, cause: LoadCause) {
+        let cut = self.cut_of(named);
+        self.events.push(Event::Dropped { tenure, cut, cause });
+        let mut steps = self.steps.borrow_mut();
+        steps.list.push(Step::Dropped { tenure, cut, cause });
+    }
+
     /// The object whose key routes to the resident slot of `fingerprint` in `serving`'s storage.
     fn resident_object(&self, serving: &Serving<'_>, fingerprint: u64) -> &Object {
         let routed = |o: &&Object| {
@@ -1054,10 +1076,46 @@ impl World {
                 .object()
                 .is_none_or(|n| group.is_none_or(|group| group.contains(&n)))
             {
-                event.record(&mut script);
+                event.record(&mut script, self.unused(event));
             }
         }
         script.finish()
+    }
+
+    /// A qualifying event counts as use across key groups when its tenure matches the drop's tenure. An untagged
+    /// publication or invalidation counts as use in the most recently activated tenure, or in `Tenure::INITIAL`
+    /// before the first activation.
+    /// A durable eviction counts as use in the active tenure.
+    fn unused(&self, event: &Event) -> bool {
+        let Event::Dropped { tenure, cut, .. } = event else {
+            return true;
+        };
+        let mut active = Tenure::INITIAL;
+        for used in &self.events {
+            let by = match used {
+                Event::Activate { tenure, .. } => {
+                    active = *tenure;
+                    continue;
+                }
+                Event::Restore {
+                    tenure: by,
+                    cut: from,
+                    ..
+                } if from == cut => *by,
+                Event::Read {
+                    tenure: by, answer, ..
+                } if !matches!(answer, Answer::Refused) => *by,
+                Event::Publish { tenure: by, .. } | Event::Invalidate { tenure: by, .. } => {
+                    by.unwrap_or(active)
+                }
+                Event::Evict { durable: true, .. } => active,
+                _ => continue,
+            };
+            if by == *tenure {
+                return false;
+            }
+        }
+        true
     }
 
     /// Asserts the premise under which each group's judgment equals the whole history's: no damage row lies between
@@ -3179,6 +3237,146 @@ fn control_a_cold_start_after_host_loss_fails_though_every_lookup_misses() {
         violated(world.ownership()),
         (Obligation::Restart, recovered)
     );
+}
+
+#[test]
+fn a_drop_behind_a_restore_or_a_read_in_another_key_group_keeps_every_groups_retained_set() {
+    let lost = "a retained entry outside every damage set was lost on host loss";
+    let tenure = Tenure { g: 3, a: 10 };
+    let refused = || {
+        let mut world = World::new(4, false);
+        let cut = Some(CUT);
+        world.events.push(Event::Activate { tenure, cut });
+        world
+    };
+    let dropped = Event::Dropped {
+        tenure,
+        cut: CUT,
+        cause: LoadCause::Saved,
+    };
+    let mut unused = refused();
+    unused.events.push(Event::Read {
+        n: 1,
+        tenure,
+        high_water: Some(tenure),
+        accepted: true,
+        answer: Answer::Refused,
+    });
+    unused.events.push(dropped);
+    let accounts = unused.judged_history().expect("a counted drop");
+    assert_eq!(accounts.iter().map(|a| a.members).sum::<u32>(), 0);
+    let restore = Event::Restore {
+        n: 1,
+        label: first(1),
+        tenure,
+        cut: CUT,
+    };
+    let invalidated = Event::Invalidate {
+        n: 1,
+        tenure: Some(tenure),
+    };
+    // An untagged invalidation belongs to the tenure active when it runs, here the refusing tenure.
+    let untagged = Event::Invalidate { n: 1, tenure: None };
+    let published = |tenure| Event::Publish {
+        n: 200,
+        label: first(200),
+        tenure,
+    };
+    let uses = [
+        restore,
+        missed(1, tenure),
+        invalidated,
+        untagged,
+        published(Some(tenure)),
+        published(None),
+    ];
+    for used in uses {
+        let mut world = refused();
+        world.events.push(used);
+        world.events.push(Event::Dropped {
+            tenure,
+            cut: CUT,
+            cause: LoadCause::Saved,
+        });
+        for group in [[1, 2], [3, 4]] {
+            assert_eq!(
+                violated(world.judged_group(&group)),
+                (Obligation::Restart, lost),
+                "{group:?}"
+            );
+        }
+    }
+    // A durable eviction of object 1 by the refusing tenure is a use in every group. A nondurable eviction leaves
+    // the drop counted.
+    let stale = "a recovery-time stale refusal stood in for a recorded eviction";
+    for durable in [true, false] {
+        let mut world = refused();
+        world.events.push(Event::Evict {
+            n: 1,
+            label: first(1),
+            durable,
+        });
+        world.events.push(Event::Dropped {
+            tenure,
+            cut: CUT,
+            cause: LoadCause::Saved,
+        });
+        for (group, rule) in [([1, 2], stale), ([3, 4], lost)] {
+            let judged = world.judged_group(&group);
+            if durable {
+                assert_eq!(violated(judged), (Obligation::Restart, rule), "{group:?}");
+            } else {
+                let accounts = judged.expect("a counted drop");
+                assert_eq!(accounts.iter().map(|a| a.members).sum::<u32>(), 0);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_drop_behind_a_hit_on_an_uncaptured_key_of_another_group_fails_the_whole_history() {
+    let lost = "a retained entry outside every damage set was lost on host loss";
+    let tenure = Tenure { g: 3, a: 10 };
+    let next = Tenure { g: 3, a: 12 };
+    for cold in [false, true] {
+        let mut world = World::new(4, false);
+        let (n, label) = (200, first(200));
+        world.events.push(Event::Publish {
+            n,
+            label,
+            tenure: None,
+        });
+        world.objects.push(Object {
+            n,
+            units: None,
+            later: None,
+        });
+        let numbers: Vec<u8> = world.objects.iter().map(|object| object.n).collect();
+        assert_eq!(numbers.chunks(MAX_KEYS).last(), Some(&[n][..]));
+        let cut = Some(CUT);
+        world.events.push(Event::Activate { tenure, cut });
+        world.events.push(Event::Read {
+            n,
+            tenure,
+            high_water: Some(tenure),
+            accepted: true,
+            answer: Answer::Hit(label, content(n, label)),
+        });
+        world.events.push(Event::Dropped {
+            tenure,
+            cut: CUT,
+            cause: LoadCause::Saved,
+        });
+        if cold {
+            let (tenure, cut) = (next, None);
+            world.events.push(Event::Activate { tenure, cut });
+        }
+        assert_eq!(
+            violated(world.judged()),
+            (Obligation::Restart, lost),
+            "cold successor {cold}"
+        );
+    }
 }
 
 /// The seeded cut's record lets a group that holds none of its keys judge an activation of it. Before the host loss
