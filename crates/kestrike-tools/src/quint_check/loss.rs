@@ -1180,21 +1180,29 @@ fn bound(root: &Root) -> Result<Integer, Refusal> {
 }
 
 /// `runSafety` conjoins the run's checkpoint clauses in table order ahead of its outcome.
-fn checked(run: Case, points: &[&(i64, &str)], outcome: &str) -> Result<Case, Refusal> {
+fn checked(
+    name: &str,
+    recipe: &[String],
+    points: &[&(i64, &str)],
+    outcome: &str,
+) -> Result<[Case; 2], Refusal> {
+    let steps: Vec<&str> = recipe.iter().map(String::as_str).collect();
+    let [run, reached] = forms::directed("loss", name, &steps, outcome)?;
     if points.is_empty() {
-        return Ok(run);
+        return Ok([run, reached]);
     }
     let checks: String = points
         .iter()
         .map(|(at, state)| format!(" and (turn == {at} implies ({state}))"))
         .collect();
-    let len = run.fields().recipe.len();
-    Case::try_from(CaseFields {
+    let len = recipe.len();
+    let run = Case::try_from(CaseFields {
         extra: format!(
             "  val runSafety = safety{checks} and (turn == {len} implies ({outcome}))\n"
         ),
         ..run.fields().clone()
-    })
+    })?;
+    Ok([run, reached])
 }
 
 fn generate(
@@ -1257,14 +1265,12 @@ fn generate(
         }
     }
     for (name, recipe, outcome) in &runs {
-        let steps: Vec<&str> = recipe.iter().map(String::as_str).collect();
-        let [run, reached] = forms::directed("loss", name, &steps, outcome)?;
         let points: Vec<_> = checkpoints
             .iter()
             .filter(|(run, _)| run == name)
             .flat_map(|(_, points)| points)
             .collect();
-        cases.extend([checked(run, &points, outcome)?, reached]);
+        cases.extend(checked(name, recipe, &points, outcome)?);
     }
     for (name, statement, root, mutations) in mutants() {
         let stand = stand_of(root);
