@@ -376,24 +376,35 @@ struct Located {
 }
 
 /// `located` reads the command's id from the first line of the record `pids` in `lane`'s scratch
-/// directory, requires that the scan for `lane`'s marker lists that id and that the command's
+/// directory, waits until the scan for `lane`'s marker lists that id, requires that the command's
 /// parent, the shell, is `step` or a child of `step`, and waits until the shell sleeps and
-/// [`timer_among`] selects its timer.
+/// [`timer_among`] selects its timer. A command that replaces itself with another program shows
+/// an empty environment while the kernel builds the new image, and a scan made in that moment
+/// passes over it, so the listing is a wait inside `limit`.
 ///
 /// # Errors
 ///
 /// `located` returns `Err` with a diagnostic for a failed read, a failed requirement, a step that
-/// ended, or a wait that passed `limit`.
+/// ended, or a wait that passed `limit`. `located` propagates scan errors immediately. If the
+/// listing wait expires, `located` reports that the scan for the marker lists no such command.
 fn located(lane: &Lane, step: &mut Step, limit: Instant) -> Result<Located, String> {
     let pids = lane.path("pids");
     let name = "the command's record of its process ID";
     let command = awaited_of(step, limit, name, || recorded(&pids))?;
-    let listed = scanned(lane.marker()).map_err(|error| format!("/proc: {error}"))?;
-    if !listed.contains(&command) {
-        return Err(format!(
-            "the scan for the marker {} lists no command {command}",
-            lane.marker()
-        ));
+    let name = "the command among the processes of the lane's marker";
+    let listed = || {
+        let listed = scanned(lane.marker()).map_err(|error| format!("/proc: {error}"))?;
+        Ok(listed.contains(&command).then_some(()))
+    };
+    if let Err(error) = awaited_of(step, limit, name, listed) {
+        // The wait's own error at `limit` is the sentence `within` gives for `name`.
+        if within(limit, name).is_err_and(|passed| passed == error) {
+            return Err(format!(
+                "the scan for the marker {} lists no command {command}",
+                lane.marker()
+            ));
+        }
+        return Err(error);
     }
     let left = |pid: libc::pid_t| format!("the process {pid} left ahead of the trace");
     let started = record(command)?.ok_or_else(|| left(command))?;
