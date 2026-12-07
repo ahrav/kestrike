@@ -1,15 +1,12 @@
 //! Package discovery distinguishes directory enumeration order from returned scope order.
 
-use std::ffi::OsStr;
 use std::fs::{self, File, Permissions};
 use std::io::ErrorKind;
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{PermissionsExt, symlink};
-use std::path::Path;
+use std::os::unix::fs::PermissionsExt;
 
 use crate::paths::tests::Scratch;
 
-use super::{module_scopes, walk::select_packages};
+use super::module_scopes;
 
 #[test]
 fn selectors_distinguish_invalid_names_from_absent_packages() {
@@ -41,8 +38,16 @@ fn selectors_distinguish_invalid_names_from_absent_packages() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn discovery_classifies_before_sorting_and_stops_at_a_denied_package() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::symlink;
+    use std::path::Path;
+
+    use super::walk::select_packages;
+
     let scratch = Scratch::new("discovery-order");
     let crates = scratch.0.join("crates");
     fs::create_dir(&crates).unwrap();

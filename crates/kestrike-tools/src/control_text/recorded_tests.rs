@@ -490,6 +490,7 @@ fn a_denied_package_lookup_ends_wildcard_enumeration_in_directory_order() {
     assert_eq!(selected(), complete);
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn wildcard_package_names_can_select_a_single_package_again() {
     use std::ffi::OsStr;
