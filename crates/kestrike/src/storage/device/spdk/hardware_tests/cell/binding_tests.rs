@@ -1075,6 +1075,9 @@ fn defined<'a>(block: &'a str, name: &str) -> Result<&'a str, String> {
     if count != 1 {
         return Err(format!("the block holds {count} opening lines of {name}"));
     }
+    if let Some(refusal) = redefined(block) {
+        return Err(refusal);
+    }
     let from = block.find(&open).expect("one opening line") + 1;
     let end = block[from..].find("\n}\n");
     let end = end.ok_or_else(|| format!("{name} has no closing line"))?;
@@ -1085,31 +1088,51 @@ fn function<'a>(block: &'a str, name: &str) -> &'a str {
     defined(block, name).unwrap_or_else(|refusal| panic!("{refusal}"))
 }
 
+fn worded_as_a_name(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_'
+}
+
+fn opening(line: &str) -> Option<&str> {
+    let name = line.strip_suffix("() {")?;
+    let named = !name.is_empty() && name.bytes().all(worded_as_a_name);
+    named.then_some(name)
+}
+
 fn redefined(block: &str) -> Option<String> {
     let squeezed = |line: &str| -> String { line.split_whitespace().collect() };
-    if (block.lines()).any(|line| line.trim_start().starts_with("function ")) {
+    let keyword = |line: &str| {
+        (line.split(|c: char| !c.is_ascii() || !worded_as_a_name(c as u8)))
+            .any(|word| word == "function")
+    };
+    if block.lines().any(keyword) {
         return Some("the block holds the function keyword".to_owned());
     }
-    let names = (block.lines()).filter_map(|line| match line.starts_with(' ') {
-        true => None,
-        false => line.strip_suffix("() {"),
-    });
-    for name in names {
+    for name in block.lines().filter_map(opening) {
         let open = format!("{name}()");
-        let count = (block.lines())
-            .filter(|line| squeezed(line).starts_with(&open))
-            .count();
+        let defines = |line: &str| {
+            let line = squeezed(line);
+            let starts = line.match_indices(&open).filter(|(at, _)| {
+                let before = at.checked_sub(1).map(|at| line.as_bytes()[at]);
+                !before.is_some_and(worded_as_a_name)
+            });
+            starts.count()
+        };
+        let count: usize = block.lines().map(defines).sum();
         if count != 1 {
             return Some(format!("the block defines {name} {count} times"));
         }
     }
-    None
+    let loose = |line: &&str| opening(line).is_none() && squeezed(line).contains("()");
+    let found = block.lines().find(loose)?;
+    Some(format!(
+        "the block defines a function outside an opening line: {found}"
+    ))
 }
 
 fn commands(block: &str) -> Vec<&str> {
     let mut inside = false;
     let outside = |line: &&str| {
-        let opens = line.ends_with("() {") && !line.starts_with(' ');
+        let opens = opening(line).is_some();
         let kept = !inside && !opens;
         inside = (inside || opens) && *line != "}";
         kept
@@ -1130,6 +1153,40 @@ fn probe_id() -> String {
 fn sequenced(block: &str, first: bool) -> Result<(), String> {
     if let Some(refusal) = redefined(block) {
         return Err(refusal);
+    }
+    let named: &[&str] = match first {
+        true => &[
+            "built",
+            "units",
+            "bound",
+            "clean",
+            "overlaid",
+            "packages",
+            "adapted",
+            "listing",
+            "reads",
+            "plain",
+            "regular",
+            "undo",
+            "configured",
+        ],
+        false => &[
+            "built",
+            "units",
+            "bound",
+            "clean",
+            "reads",
+            "plain",
+            "regular",
+            "undo",
+            "depends",
+            "locked",
+            "configured",
+        ],
+    };
+    let names: Vec<&str> = block.lines().filter_map(opening).collect();
+    if names != named {
+        return Err(format!("the block defines the functions {names:?}"));
     }
     let lines = commands(block);
     let resolving = |line: &&str| line.contains("cargo metadata ");
@@ -1871,6 +1928,16 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
             defined(&second, "units"),
             Err("the block holds 2 opening lines of units".to_owned())
         );
+        let separated = "\n:; units() {\n  return 1\n}\nlane=\"$(";
+        let hidden = block.replacen(lane, separated, 1);
+        assert_ne!(hidden, block);
+        assert_eq!(
+            defined(&hidden, "units"),
+            Err("the block defines units 2 times".to_owned())
+        );
+        let shown = commands(&hidden);
+        let kept = [":; units() {", "  return 1", "}"].map(|line| shown.contains(&line));
+        assert_eq!(kept, [true; 3], "a definition behind a command separator");
         for (row, planted, refusal) in [
             (
                 "a second units ahead of the lane build",
@@ -1891,6 +1958,45 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
                 "a second units by the keyword",
                 "\nfunction units { cat; }\nlane=\"$(",
                 "the block holds the function keyword",
+            ),
+            (
+                "a second units by the keyword and a tab",
+                "\nfunction\tunits { cat; }\nlane=\"$(",
+                "the block holds the function keyword",
+            ),
+            (
+                "a second units by the keyword behind a command separator",
+                "\n:; function units { cat; }\nlane=\"$(",
+                "the block holds the function keyword",
+            ),
+            (
+                "a second units behind a command separator",
+                "\n:; units() { return 1; }\nlane=\"$(",
+                "the block defines units 2 times",
+            ),
+            (
+                "a second units behind a command separator on three lines",
+                separated,
+                "the block defines units 2 times",
+            ),
+            (
+                "a second units behind a brace",
+                "\n{ units() { return 1; }; }\nlane=\"$(",
+                "the block defines units 2 times",
+            ),
+            (
+                "a function of another name on one line",
+                "\ncargo() { true; }\nlane=\"$(",
+                "the block defines a function outside an opening line: cargo() { true; }",
+            ),
+            (
+                "a function of another name in the opening form",
+                "\ncargo() {\n  true\n}\nlane=\"$(",
+                if first {
+                    "the block defines the functions [\"built\", \"units\", \"bound\", \"clean\", \"overlaid\", \"packages\", \"adapted\", \"listing\", \"reads\", \"plain\", \"regular\", \"undo\", \"configured\", \"cargo\"]"
+                } else {
+                    "the block defines the functions [\"built\", \"units\", \"bound\", \"clean\", \"reads\", \"plain\", \"regular\", \"undo\", \"depends\", \"locked\", \"configured\", \"cargo\"]"
+                },
             ),
         ] {
             let changed = block.replacen(lane, planted, 1);
