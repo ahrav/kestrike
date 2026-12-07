@@ -1,0 +1,728 @@
+//! Each recorded case row stores the case's fields, the Git blob ID of each input, the full text of
+//! `case.qnt` and the argument vector; each scan row stores the model edits and the expected
+//! `check_model` result (`ok` or the error text).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+
+use super::super::case_tests::{array, fields, object, text};
+use super::super::{Command, DISPATCH, recorded_tests};
+use super::*;
+use crate::json::Value;
+use crate::red_green::tree::blob_id;
+
+const RECORD: &str = "overlap-former-owner-window-bounds-admission-model";
+
+fn blob(bytes: &[u8]) -> String {
+    blob_id::<sha1::Sha1>(bytes)
+}
+
+fn rows(member: &str) -> Vec<Value> {
+    let document = include_str!("overlap_recorded.json");
+    let blobs = [
+        (
+            "quint/overlap_check.py",
+            blob(include_bytes!("../../../../quint/overlap_check.py")),
+        ),
+        (
+            "quint/overlap.qnt",
+            blob(include_bytes!("../../../../quint/overlap.qnt")),
+        ),
+    ];
+    let head = crate::json::parse_unique(document).unwrap();
+    let recorded = object(object(&head).get("recorded").unwrap())
+        .get("blobs")
+        .unwrap();
+    for (path, id) in blobs {
+        assert_eq!(text(object(recorded).get(path).unwrap()), id, "{path}");
+    }
+    let check = blob(include_bytes!("../../../../quint/check.py"));
+    recorded_tests::rows(document, &check, member).unwrap()
+}
+
+fn source() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../quint")
+}
+
+fn model() -> String {
+    crate::text::newlines(include_str!("../../../../quint/overlap.qnt").into())
+}
+
+static CASES: LazyLock<Vec<Case>> = LazyLock::new(|| {
+    let cases: Vec<_> = DISPATCH
+        .cases(&source())
+        .unwrap()
+        .into_iter()
+        .filter(|c| c.fields().family == "overlap")
+        .collect();
+    assert_eq!(cases, super::cases(Some(&model())).unwrap());
+    cases
+});
+
+fn named(name: &str) -> &'static Case {
+    CASES.iter().find(|c| c.fields().name == name).unwrap()
+}
+
+#[test]
+fn every_case_with_its_input_texts_and_argv_is_the_recorded_one() {
+    let rows = rows("cases");
+    assert_eq!(CASES.len(), 61);
+    assert_eq!(rows.len(), CASES.len());
+    for (case, row) in CASES.iter().zip(&rows) {
+        let row = object(row);
+        let recorded = row.get("fields").unwrap();
+        assert_eq!(object(recorded).len(), 16);
+        assert_eq!(case.fields(), &fields(recorded));
+        let inputs = DISPATCH.inputs(case, &source()).unwrap();
+        let named: Vec<_> = inputs
+            .iter()
+            .map(|(name, contents)| vec![name.clone(), blob(contents.as_bytes())])
+            .collect();
+        let want: Vec<Vec<String>> = array(row.get("inputs").unwrap())
+            .iter()
+            .map(|pair| array(pair).iter().map(|v| text(v).to_owned()).collect())
+            .collect();
+        assert_eq!(named, want, "{}", case.fields().name);
+        assert_eq!(inputs[1].1, text(row.get("instance").unwrap()));
+        let argv = DISPATCH
+            .command(
+                case,
+                OsStr::new("quint"),
+                Path::new("/evidence"),
+                Some(9999),
+                None,
+            )
+            .unwrap();
+        let want: Vec<_> = array(row.get("argv").unwrap()).iter().map(text).collect();
+        assert_eq!(argv, want, "{}", case.fields().name);
+    }
+}
+
+fn edited(edits: &[(&str, &str)]) -> String {
+    let mut text = model();
+    for (old, new) in edits {
+        assert_eq!(text.matches(old).count(), 1, "{old}");
+        text = text.replace(old, new);
+    }
+    text
+}
+
+fn scan_rows(range: std::ops::Range<usize>) {
+    let rows = rows("scans");
+    assert_eq!(rows.len(), 38);
+    for row in &rows[range] {
+        let row = object(row);
+        let edits: Vec<(&str, &str)> = array(row.get("edits").unwrap())
+            .iter()
+            .map(|pair| {
+                let [old, new] = array(pair) else {
+                    panic!("an edit is a pair")
+                };
+                (text(old), text(new))
+            })
+            .collect();
+        let result =
+            check_model(&edited(&edits), &TABLES).map_or_else(|e| e.to_string(), |()| "ok".into());
+        assert_eq!(result, text(row.get("result").unwrap()), "{edits:?}");
+    }
+}
+
+#[test]
+fn a_string_that_holds_a_backslash_ends_at_its_next_double_quote() {
+    scan_rows(0..2);
+}
+
+#[test]
+fn blanks_or_a_comment_between_the_tokens_of_a_recorder_and_behind_val_are_read() {
+    scan_rows(2..4);
+}
+
+#[test]
+fn a_witness_with_a_type_annotation_stands_in_the_roster() {
+    scan_rows(4..5);
+}
+
+#[test]
+fn a_witness_stands_in_the_roster_wherever_its_line_holds_it_and_as_a_def() {
+    scan_rows(5..21);
+}
+
+#[test]
+fn a_string_is_inert_and_a_recorder_or_a_witness_keeps_its_place_in_another_form() {
+    scan_rows(21..28);
+}
+
+#[test]
+fn a_recorder_outside_the_code_or_in_a_form_the_scan_cannot_read_is_refused() {
+    scan_rows(28..38);
+}
+
+#[test]
+fn a_shortest_table_whose_keys_differ_from_the_reached_targets_refuses_the_model() {
+    let rows = rows("tables");
+    let [row] = &rows[..] else {
+        panic!("one made table")
+    };
+    let row = object(row);
+    let made: Vec<(&str, u64)> = object(row.get("shortest").unwrap())
+        .iter()
+        .map(|(key, v)| (key.to_str().unwrap(), python::repr(v).parse().unwrap()))
+        .collect();
+    let tables = Tables {
+        shortest: &made,
+        ..TABLES
+    };
+    let result = check_model(&model(), &tables).unwrap_err().to_string();
+    assert_eq!(result, text(row.get("result").unwrap()));
+    check_model(&model(), &TABLES).unwrap();
+}
+
+#[test]
+fn an_empty_or_unclosed_model_text_or_none_refuses_ahead_of_every_case() {
+    let refusal = |text: &str| check_model(text, &TABLES).unwrap_err().to_string();
+    assert_eq!(
+        refusal(""),
+        "overlap: the controls [] of the model differ from the declared ones"
+    );
+    for (text, line) in [("\"", 1), ("a\n\"b", 2), ("x /* y", 1), ("\n\n/*", 3)] {
+        assert_eq!(
+            refusal(text),
+            format!("overlap: line {line}: an unclosed string or comment")
+        );
+    }
+    let twice = "pure def rec(n: str): bool = true\npure def rec(n: str): bool = false\n";
+    assert_eq!(
+        refusal(twice),
+        "overlap: line 2: a second definition of rec"
+    );
+    assert!(super::cases(Some("")).is_err());
+    assert_eq!(
+        super::cases(None).unwrap_err().to_string(),
+        "overlap: the cases read the witnesses of overlap.qnt"
+    );
+    let root = crate::paths::tests::Scratch::new("overlap-entry");
+    let entry = DISPATCH.cases(&root.0).unwrap_err().to_string();
+    assert!(
+        entry.contains("overlap.qnt") || entry.contains("mint.qnt"),
+        "{entry}"
+    );
+    std::fs::copy(source().join("mint.qnt"), root.0.join("mint.qnt")).unwrap();
+    let entry = DISPATCH.cases(&root.0).unwrap_err().to_string();
+    assert!(
+        entry.starts_with(&format!("{}: ", root.0.join("overlap.qnt").display())),
+        "{entry}"
+    );
+    std::fs::write(root.0.join("overlap.qnt"), "\"").unwrap();
+    assert_eq!(
+        DISPATCH.cases(&root.0).unwrap_err().to_string(),
+        "overlap: line 1: an unclosed string or comment"
+    );
+}
+
+#[derive(Clone, Debug)]
+struct Record {
+    tests: Vec<String>,
+    controls: Vec<(String, String)>,
+}
+
+fn strings(v: Option<&Value>) -> Option<Vec<String>> {
+    let Value::Array(items) = v? else { return None };
+    items
+        .iter()
+        .map(|v| match v {
+            Value::String(t) => t.to_str().map(String::from),
+            _ => None,
+        })
+        .collect()
+}
+
+fn record(catalog: &Value) -> Result<Record, String> {
+    let Some(Value::Array(records)) = object(catalog).get("records") else {
+        return Err("the catalog holds no list of records".into());
+    };
+    let found: Vec<_> = records
+        .iter()
+        .filter_map(|v| match v {
+            Value::Object(o) if o.get("id") == Some(&Value::String(RECORD.into())) => Some(o),
+            _ => None,
+        })
+        .collect();
+    let [entry] = found[..] else {
+        return Err(format!("the catalog holds {RECORD} {} times", found.len()));
+    };
+    let tests = strings(entry.get("tests")).ok_or("its tests are no list of names")?;
+    let Some(Value::Array(listed)) = entry.get("controls") else {
+        return Err("its controls are no list".into());
+    };
+    let controls = listed
+        .iter()
+        .map(|v| match v {
+            Value::Object(o) => match (o.get("test"), o.get("violation")) {
+                (Some(Value::String(t)), Some(Value::String(w))) => {
+                    Some((t.to_str()?.into(), w.to_str()?.into()))
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()
+        .ok_or("a control is no test with its violation")?;
+    Ok(Record { tests, controls })
+}
+
+static CATALOG: LazyLock<Value> = LazyLock::new(|| {
+    crate::json::parse_unique(include_str!("../../../../verification/obligations.json")).unwrap()
+});
+
+fn checked(case: &Case) -> Option<(Option<String>, String)> {
+    let f = case.fields();
+    (f.command == Command::Tlc).then(|| (f.invariant.clone(), f.extra.clone()))
+}
+
+static IMPORT: LazyLock<regex::Regex> =
+    LazyLock::new(|| classes::compiled(r"import overlap\((.*?)\)\.\*"));
+
+fn instance(case: &Case) -> String {
+    let inputs = DISPATCH.inputs(case, &source()).unwrap();
+    IMPORT.captures(&inputs[1].1).unwrap()[1].to_owned()
+}
+
+fn misnamed(record: &Record, cases: &[Case]) -> Vec<String> {
+    let family: BTreeMap<&str, &Case> = cases
+        .iter()
+        .filter(|c| c.fields().family == "overlap")
+        .map(|c| (c.fields().name.as_str(), c))
+        .collect();
+    let controls: Vec<&str> = record
+        .controls
+        .iter()
+        .map(|(test, _)| test.as_str())
+        .collect();
+    let mut named: BTreeMap<&str, usize> = BTreeMap::new();
+    for name in record
+        .tests
+        .iter()
+        .map(String::as_str)
+        .chain(controls.iter().copied())
+    {
+        *named.entry(name).or_default() += 1;
+    }
+    let held: BTreeSet<_> = family
+        .values()
+        .filter(|c| c.fields().expected == Expected::Ok && c.fields().mutations.is_empty())
+        .filter_map(|c| checked(c))
+        .collect();
+    let owed: BTreeSet<&str> = family
+        .iter()
+        .filter(|(_, c)| {
+            c.fields().expected == Expected::Violation
+                && checked(c).is_some_and(|p| held.contains(&p))
+        })
+        .map(|(&name, _)| name)
+        .collect();
+    let names: BTreeSet<&str> = family.keys().copied().collect();
+    let listed: BTreeSet<&str> = named.keys().copied().collect();
+    let controls: BTreeSet<&str> = controls.into_iter().collect();
+    let mut wrong: BTreeSet<&str> = names.symmetric_difference(&listed).copied().collect();
+    wrong.extend(named.iter().filter(|(_, n)| **n > 1).map(|(&name, _)| name));
+    wrong.extend(owed.symmetric_difference(&controls));
+    wrong.into_iter().map(String::from).collect()
+}
+
+const CELLS: &[(&str, &str, &str)] = &[
+    ("L", "noH1", "H1"),
+    ("D", "noH1", "H1"),
+    ("U", "noH1", "H1"),
+    ("D", "noH2", "H2"),
+    ("U", "noH2", "H2"),
+];
+const SUPPORTING: &[(&str, u64, &str)] = &[("endBounded", 32, "H1"), ("withinBound", 33, "every")];
+
+fn predicate(case: &Case) -> String {
+    let invariant = case.fields().invariant.as_deref().unwrap_or("None");
+    format!("{invariant} at {}", instance(case))
+}
+
+fn gaps(record: &Record, cases: &[Case]) -> Vec<String> {
+    let family: BTreeMap<&str, &Case> = cases
+        .iter()
+        .filter(|c| c.fields().family == "overlap" && c.fields().command == Command::Tlc)
+        .map(|c| (c.fields().name.as_str(), c))
+        .collect();
+    let violated: Vec<&Case> = record
+        .controls
+        .iter()
+        .filter_map(|(test, _)| family.get(test.as_str()).copied())
+        .filter(|c| c.fields().expected == Expected::Violation)
+        .collect();
+    let passing: Vec<&Case> = family
+        .values()
+        .copied()
+        .filter(|c| c.fields().expected == Expected::Ok && c.fields().mutations.is_empty())
+        .collect();
+    let target = |c: &Case| {
+        let f = c.fields();
+        f.extra.is_empty() && matches!(f.invariant.as_deref(), Some("noH1" | "noH2"))
+    };
+    let searches: Vec<&Case> = passing.iter().copied().filter(|c| target(c)).collect();
+    let mut stated: Vec<(String, &str)> = CELLS
+        .iter()
+        .map(|(config, invariant, watch)| {
+            (
+                format!("{invariant} at BOUND = 32, CONFIG = \"{config}\", WATCH = \"{watch}\""),
+                "target search",
+            )
+        })
+        .collect();
+    for (invariant, bound, watch) in SUPPORTING {
+        for config in ["L", "D", "U"] {
+            stated.push((
+                format!(
+                    "{invariant} at BOUND = {bound}, CONFIG = \"{config}\", WATCH = \"{watch}\""
+                ),
+                "supporting check",
+            ));
+        }
+    }
+    let mut counted: BTreeMap<String, usize> = BTreeMap::new();
+    for c in passing.iter().filter(|c| c.fields().extra.is_empty()) {
+        *counted.entry(predicate(c)).or_default() += 1;
+    }
+    let count = |cell: &str| counted.get(cell).copied().unwrap_or_default();
+    let searched: BTreeSet<String> = searches.iter().map(|c| predicate(c)).collect();
+    let mut lacking: Vec<String> = Vec::new();
+    lacking.extend(
+        stated
+            .iter()
+            .filter(|(cell, _)| count(cell) == 0)
+            .map(|(cell, kind)| format!("{cell}: no {kind}")),
+    );
+    lacking.extend(
+        stated
+            .iter()
+            .filter(|(cell, _)| count(cell) > 1)
+            .map(|(cell, kind)| format!("{cell}: more than one {kind}")),
+    );
+    lacking.extend(
+        searched
+            .iter()
+            .filter(|cell| !stated.iter().any(|(s, _)| s == *cell))
+            .map(|cell| format!("{cell}: a target search outside the record's five")),
+    );
+    for c in &searches {
+        if !violated.iter().any(|v| {
+            !v.fields().mutations.is_empty()
+                && checked(v) == checked(c)
+                && instance(v) == instance(c)
+        }) {
+            lacking.push(format!(
+                "{}: no mutant control in its instance",
+                c.fields().name
+            ));
+        }
+    }
+    let within = (Some("withinBound".to_owned()), String::new());
+    let held: BTreeSet<_> = passing
+        .iter()
+        .filter_map(|c| checked(c))
+        .filter(|p| *p != within)
+        .collect();
+    let controlled: BTreeSet<_> = violated.iter().filter_map(|c| checked(c)).collect();
+    for (invariant, _) in held.difference(&controlled) {
+        lacking.push(format!(
+            "{}: no control",
+            invariant.as_deref().unwrap_or("None")
+        ));
+    }
+    lacking.extend(
+        passing
+            .iter()
+            .filter(|c| {
+                c.fields().invariant.as_deref() == Some("withinBound") && c.fields().depth.is_none()
+            })
+            .map(|c| format!("{}: no declared depth", c.fields().name)),
+    );
+    lacking.sort();
+    lacking
+}
+
+fn edit(case: &Case, change: impl FnOnce(&mut CaseFields)) -> Case {
+    let mut f = case.fields().clone();
+    change(&mut f);
+    Case::try_from(f).unwrap()
+}
+
+fn watch(case: &Case, name: &str, watched: &str) -> Case {
+    edit(case, |f| {
+        f.name = name.into();
+        f.settings.insert("WATCH".into(), format!("\"{watched}\""));
+    })
+}
+
+fn renamed(case: &Case, name: &str) -> Case {
+    edit(case, |f| f.name = name.into())
+}
+
+fn with(cases: &[Case], added: &[Case]) -> Vec<Case> {
+    cases.iter().chain(added).cloned().collect()
+}
+
+fn swapped(case: &Case, change: impl FnOnce(&mut CaseFields)) -> Vec<Case> {
+    let replaced = edit(case, change);
+    CASES
+        .iter()
+        .map(|c| {
+            if c.fields().name == case.fields().name {
+                replaced.clone()
+            } else {
+                c.clone()
+            }
+        })
+        .collect()
+}
+
+fn listed(record: &Record, tests: &[&str], controls: &[(&str, &str)]) -> Record {
+    let mut edited = record.clone();
+    edited.tests.extend(tests.iter().map(|&t| t.to_owned()));
+    edited
+        .controls
+        .extend(controls.iter().map(|&(t, v)| (t.to_owned(), v.to_owned())));
+    edited
+}
+
+fn without(record: &Record, names: &[&str]) -> (Record, Vec<Case>) {
+    let edited = Record {
+        tests: record
+            .tests
+            .iter()
+            .filter(|t| !names.contains(&t.as_str()))
+            .cloned()
+            .collect(),
+        controls: record
+            .controls
+            .iter()
+            .filter(|(t, _)| !names.contains(&t.as_str()))
+            .cloned()
+            .collect(),
+    };
+    let cases = CASES
+        .iter()
+        .filter(|c| !names.contains(&c.fields().name.as_str()))
+        .cloned()
+        .collect();
+    (edited, cases)
+}
+
+#[test]
+fn the_obligation_record_names_every_case_of_the_family_once_as_a_test_or_a_control() {
+    let record = record(&CATALOG).unwrap();
+    assert!(misnamed(&record, &CASES).is_empty());
+    assert_eq!(record.tests.len() + record.controls.len(), 61);
+    let (tests, controls) = (&record.tests, &record.controls);
+    let moved = controls[0].0.clone();
+    let reach = ("overlap-D-H3", "violation noH3");
+    let never = edit(named("overlap-L-reach-witnessHitInWindow"), |f| {
+        f.name = "overlap-L-never".into();
+        f.expected = Expected::Ok;
+        f.extra = "  val unreached = true\n".into();
+        f.after = None;
+    });
+    let stray = edit(named("overlap-D-H3"), |f| {
+        f.name = "overlap-D-H9".into();
+        f.invariant = Some("noH9".into());
+    });
+    let rows: Vec<(Vec<&str>, Record, Vec<Case>)> = vec![
+        (
+            vec!["overlap-L-H9"],
+            record.clone(),
+            with(&CASES, &[renamed(named("overlap-L-H1"), "overlap-L-H9")]),
+        ),
+        (
+            vec![&tests[0]],
+            Record {
+                tests: tests[1..].to_vec(),
+                ..record.clone()
+            },
+            CASES.clone(),
+        ),
+        (
+            vec![&tests[0]],
+            listed(&record, &[&tests[0]], &[]),
+            CASES.clone(),
+        ),
+        (
+            vec!["typecheck"],
+            listed(&record, &["typecheck"], &[]),
+            CASES.clone(),
+        ),
+        (
+            vec![&moved],
+            Record {
+                tests: listed(&record, &[&moved], &[]).tests,
+                controls: controls[1..].to_vec(),
+            },
+            CASES.clone(),
+        ),
+        (
+            vec![reach.0],
+            listed(&without(&record, &[reach.0]).0, &[], &[reach]),
+            CASES.clone(),
+        ),
+        (
+            vec![],
+            listed(&record, &["overlap-L-never"], &[]),
+            with(&CASES, &[never]),
+        ),
+        (
+            vec![],
+            listed(&record, &["overlap-D-H9"], &[]),
+            with(&CASES, &[stray]),
+        ),
+    ];
+    for (wrong, edited, among) in rows {
+        assert_eq!(
+            misnamed(&edited, &among),
+            wrong,
+            "{} tests, {} controls",
+            edited.tests.len(),
+            edited.controls.len()
+        );
+    }
+}
+
+type Edited = (Record, Vec<Case>);
+
+#[test]
+fn the_record_s_five_target_searches_stand_and_each_held_invariant_has_a_control() {
+    let record = record(&CATALOG).unwrap();
+    assert!(gaps(&record, &CASES).is_empty());
+    let h1 = named("overlap-L-H1");
+    let h2 = r#"noH2 at BOUND = 32, CONFIG = "U", WATCH = "H2""#;
+    let control = named("overlap-U-mutant-anyRecord-H2");
+    let h2_controls: Vec<&str> = record
+        .controls
+        .iter()
+        .filter(|(_, violation)| violation == "violation noH2")
+        .map(|(test, _)| test.as_str())
+        .collect();
+    let again = renamed(h1, "overlap-L-H1-again");
+    let end_again = renamed(named("overlap-L-end"), "overlap-L-end-again");
+    let elsewhere = watch(h1, "overlap-L-H1-watch-H2", "H2");
+    let elsewhere_control = watch(
+        named("overlap-L-mutant-answerTime-H1"),
+        "overlap-L-mutant-answerTime-H1-watch-H2",
+        "H2",
+    );
+    let rows: Vec<(Vec<String>, Edited)> = vec![
+        (
+            vec![
+                r#"noH1 at BOUND = 32, CONFIG = "L", WATCH = "H1": no target search"#.into(),
+                r#"noH1 at BOUND = 32, CONFIG = "L", WATCH = "witnessPastNaming": a target search outside the record's five"#.into(),
+                "overlap-L-H1: no mutant control in its instance".into(),
+            ],
+            (record.clone(), swapped(h1, |f| { f.settings.insert("WATCH".into(), "\"witnessPastNaming\"".into()); })),
+        ),
+        (vec![format!("{h2}: no target search")], without(&record, &["overlap-U-H2"])),
+        (
+            vec![r#"noH1 at BOUND = 32, CONFIG = "L", WATCH = "H1": more than one target search"#.into()],
+            (listed(&record, &["overlap-L-H1-again"], &[]), with(&CASES, &[again])),
+        ),
+        (
+            vec![r#"withinBound at BOUND = 33, CONFIG = "L", WATCH = "every": no supporting check"#.into()],
+            without(&record, &["overlap-L-bound"]),
+        ),
+        (
+            vec![r#"endBounded at BOUND = 32, CONFIG = "L", WATCH = "H1": no supporting check"#.into()],
+            (record.clone(), swapped(named("overlap-L-end"), |f| f.invariant = Some("lockExcludes".into()))),
+        ),
+        (
+            vec![
+                "noH2: no control".into(),
+                "overlap-D-H2: no mutant control in its instance".into(),
+                "overlap-U-H2: no mutant control in its instance".into(),
+            ],
+            without(&record, &h2_controls),
+        ),
+        (
+            vec!["overlap-U-H2: no mutant control in its instance".into()],
+            (record.clone(), swapped(control, |f| { f.settings.insert("WATCH".into(), "\"witnessPastCommit\"".into()); })),
+        ),
+        (
+            vec!["overlap-L-bound: no declared depth".into()],
+            (record.clone(), swapped(named("overlap-L-bound"), |f| f.depth = None)),
+        ),
+        (
+            vec![r#"endBounded at BOUND = 32, CONFIG = "L", WATCH = "H1": more than one supporting check"#.into()],
+            (listed(&record, &["overlap-L-end-again"], &[]), with(&CASES, &[end_again])),
+        ),
+        (
+            vec![r#"noH1 at BOUND = 32, CONFIG = "L", WATCH = "H2": a target search outside the record's five"#.into()],
+            (
+                listed(
+                    &record,
+                    &["overlap-L-H1-watch-H2"],
+                    &[("overlap-L-mutant-answerTime-H1-watch-H2", "violation noH1")],
+                ),
+                with(&CASES, &[elsewhere, elsewhere_control]),
+            ),
+        ),
+    ];
+    for (lacking, (edited, among)) in rows {
+        assert_eq!(gaps(&edited, &among), lacking);
+    }
+}
+
+#[test]
+fn a_record_held_twice_absent_or_with_a_list_of_another_shape_fails_the_rule() {
+    record(&CATALOG).unwrap();
+    let Value::Object(catalog) = &*CATALOG else {
+        panic!("the catalog is an object")
+    };
+    let Some(Value::Array(records)) = catalog.get("records") else {
+        panic!("the catalog holds records")
+    };
+    let entry = records
+        .iter()
+        .find(
+            |v| matches!(v, Value::Object(o) if o.get("id") == Some(&Value::String(RECORD.into()))),
+        )
+        .unwrap();
+    let made = |records: Vec<Value>| {
+        let text = format!(
+            r#"{{"records":{}}}"#,
+            crate::json::dump(&Value::Array(records))
+        );
+        record(&crate::json::parse_unique(&text).unwrap()).unwrap_err()
+    };
+    assert_eq!(made(vec![]), format!("the catalog holds {RECORD} 0 times"));
+    assert_eq!(
+        made(vec![entry.clone(), entry.clone()]),
+        format!("the catalog holds {RECORD} 2 times")
+    );
+    let Value::Object(fields) = entry else {
+        panic!("the record is an object")
+    };
+    for (key, value, reason) in [
+        (
+            "tests",
+            "\"overlap-typecheck\"",
+            "its tests are no list of names",
+        ),
+        ("tests", "[1]", "its tests are no list of names"),
+        ("controls", "{}", "its controls are no list"),
+        (
+            "controls",
+            r#"[{"test":"overlap-U-lock"}]"#,
+            "a control is no test with its violation",
+        ),
+    ] {
+        let mut edited = fields.clone();
+        edited.insert(
+            crate::text::Text::from(key),
+            crate::json::parse_unique(value).unwrap(),
+        );
+        assert_eq!(made(vec![Value::Object(edited)]), reason, "{key} {value}");
+    }
+}

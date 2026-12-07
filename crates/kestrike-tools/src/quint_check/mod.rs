@@ -8,6 +8,7 @@ mod case;
 mod dispatch;
 pub mod forms;
 mod mint;
+mod overlap;
 mod projection;
 mod settings;
 
