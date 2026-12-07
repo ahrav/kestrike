@@ -69,7 +69,7 @@ fn after_name<'a>(tail: &'a str, source: &str, name: &str) -> Option<&'a str> {
     matched(trimmed)
 }
 
-fn inline_spans(code: &str) -> Vec<Range<usize>> {
+pub(super) fn inline_spans(code: &str) -> Vec<Range<usize>> {
     let mut spans: Vec<Range<usize>> = Vec::new();
     let mut headers = INLINE.find_iter(code).peekable();
     if headers.peek().is_none() {
@@ -91,8 +91,14 @@ fn inline_spans(code: &str) -> Vec<Range<usize>> {
             _ => (),
         }
     }
-    // Attribute prefixes can overlap across blocks. Increasing ends retain the first enclosing
-    // span and discard both unfinished headers and bodies wholly inside an earlier span.
+    spans.retain(|s| s.end != 0);
+    spans
+}
+
+pub(super) fn declarations<'a>(source: &'a str, name: &str) -> Vec<Declaration<'a>> {
+    let code = rust_text::code(source);
+    let mut spans = inline_spans(&code);
+    // Enclosing lookup partitions by end offset, so only increasing ends belong in its index.
     let mut end = 0;
     spans.retain(|s| {
         if s.end <= end {
@@ -101,12 +107,6 @@ fn inline_spans(code: &str) -> Vec<Range<usize>> {
         end = s.end;
         true
     });
-    spans
-}
-
-pub(super) fn declarations<'a>(source: &'a str, name: &str) -> Vec<Declaration<'a>> {
-    let code = rust_text::code(source);
-    let spans = inline_spans(&code);
     let enclosing = |offset| {
         spans
             .get(spans.partition_point(|s| s.end <= offset))
