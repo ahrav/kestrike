@@ -1396,28 +1396,66 @@ fn every_peer_of_the_client_is_held_to_the_route() {
     );
 }
 
-/// A role named `toolchain` takes the identity's first entry.
-/// The admitted identity has two entries; `toolchain` maps to the role's hardware.
-#[test]
-fn a_role_named_toolchain_takes_the_toolchains_entry() {
-    let rename = |_: &mut Object, run: &Arranged| {
+const RECORDS_NAME: &str = " has the name of the gate's own record in a cell's identity";
+
+fn owner_named(name: &'static str) -> impl Fn(&mut Object, &Arranged) {
+    move |_, run| {
         run.edit_receipt(EPISODE, "owner", |hardware| {
-            as_object_mut(hardware).insert("role", text("toolchain"));
+            as_object_mut(hardware).insert("role", text(name));
         });
-    };
-    let admitted = check(
-        "a_role_named_toolchain_takes_the_toolchains_entry",
-        &Setup {
-            run: &rename,
+    }
+}
+
+/// The recorded row's `identity` holds the role's hardware under `toolchain`, and its `stated`
+/// holds the refusal `admit` returns for that role.
+#[test]
+fn a_role_named_toolchain_or_dependencies_is_refused_and_another_name_is_admitted() {
+    for name in ["toolchain", "dependencies"] {
+        let (result, _) = arranged(&Setup {
+            run: &owner_named(name),
             ..SETUP
-        },
-    )
-    .expect("the run is admitted");
-    assert_eq!(admitted.identity().len(), 2);
-    let entry = admitted
-        .identity_of(&text("toolchain"))
-        .expect("the identity holds the key");
-    assert_eq!(*at(entry, "instance"), text("i-owner"));
+        });
+        let refusal = result.expect_err(name);
+        assert_eq!(refusal.kind(), Kind::Refused, "{name}: {refusal}");
+        assert_eq!(
+            refusal.sentence().to_string(),
+            format!("run r0 role {name}{RECORDS_NAME}")
+        );
+    }
+    let row = recorded("a_role_named_toolchain_takes_the_toolchains_entry");
+    assert_eq!(
+        as_text(at(at(row, "stated"), "refused")),
+        format!("run r0 role toolchain{RECORDS_NAME}")
+    );
+    let Value::Array(entries) = at(row, "identity") else {
+        panic!("the recorded identity is a list");
+    };
+    assert_eq!(entries.len(), 2);
+    assert_eq!(
+        entries[0],
+        parsed(
+            r#"["toolchain", {"instance": "i-owner", "functions": [["0000:00:1o.0"]],
+                "volumes": ["vol-1"], "address": "10.0.1.5"}]"#
+        )
+    );
+    let (result, _) = arranged(&Setup {
+        run: &owner_named("standby"),
+        ..SETUP
+    });
+    let admitted = result.expect("a role named standby is admitted");
+    let keys: Vec<&Value> = admitted.identity().iter().map(|(key, _)| key).collect();
+    assert_eq!(
+        keys,
+        [&text("toolchain"), &text("standby"), &text("client")]
+    );
+    assert_eq!(
+        admitted.identity_of(&text("toolchain")),
+        Some(&parsed(r#"{"rustc": "1", "cargo": "1"}"#))
+    );
+    let standby = admitted
+        .identity_of(&text("standby"))
+        .expect("the identity holds the role");
+    assert_eq!(*at(standby, "instance"), text("i-owner"));
 }
 
 #[test]

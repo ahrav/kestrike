@@ -9,7 +9,8 @@
 //! turn, so a failure of an earlier receipt comes ahead of a later path that is no text. After
 //! `admit` reads and parses all receipts, it looks up the platforms and the qualification's profile
 //! before it calls the lane. The lane's error or its first reason comes next, then the keying of
-//! each receipt's hardware by its role, a section of another episode, the client's role, the binding
+//! each receipt's hardware by its role, a role's name that `unreserved` refuses, a section of
+//! another episode, the client's role, the binding
 //! of the samples by [`bound_samples`], the build environment, each role's host instance, volumes,
 //! mappings digests and ENI address, a role other than the client with no bound volume, a host
 //! instance or an ENI address that two roles share, and the routes between the client and each other
@@ -25,7 +26,7 @@ use std::collections::BTreeMap;
 use super::binding::{got, item, listed, object, read_named, under, within};
 use super::cell::{member, section};
 use super::statistics::{fault, grow, shown};
-use super::{DIGEST, Refusal, Sample, bound_samples, parse};
+use super::{DIGEST, Refusal, Sample, bound_samples, parse, unreserved};
 use crate::json::{Object, Value};
 use crate::python;
 use crate::text::{Text, text};
@@ -39,10 +40,9 @@ pub type Lane<'l> =
 /// `Admitted` holds the run's samples, the header's `source` and `previous`,
 /// the digest the cell printed as `file`, the digest of the sample lines as `lines`, the plan
 /// `(slots, source)`, the client's `dependencies`, null where its section holds none, and the
-/// identity. The first entry under `toolchain` holds the client's toolchain unless a role keyed
-/// `toolchain` replaces it with its hardware. Subsequent entries pair each remaining role's
-/// key with the role's host instance, PCI functions, volumes and ENI address, the roles in the order
-/// of their first receipts.
+/// identity, as `hardware_identity` builds it: `toolchain` with the client's toolchain, then each
+/// role's key with the role's host instance, PCI functions, volumes and ENI address, the roles in
+/// the order of their first receipts.
 #[derive(Debug)]
 pub struct Admitted {
     samples: Vec<Sample>,
@@ -332,8 +332,7 @@ fn strays(peer: &Value, address: &Text) -> Result<Option<String>, Refusal> {
 }
 
 /// `hardware_identity` pairs the text `toolchain` with `toolchain` and then each placement's key with
-/// its hardware. `keyed` gives each key one role, so `places` holds one placement a key, and the one
-/// pair a placement's key can meet is the first, whose value a role keyed `toolchain` takes.
+/// its hardware.
 fn hardware_identity(toolchain: &Value, places: Vec<Placed<'_>>) -> Vec<(Value, Value)> {
     let mut identity = vec![(Value::String(Text::from("toolchain")), toolchain.clone())];
     for place in places {
@@ -342,11 +341,7 @@ fn hardware_identity(toolchain: &Value, places: Vec<Placed<'_>>) -> Vec<(Value, 
         entry.insert("functions", Value::Array(place.functions));
         entry.insert("volumes", Value::Array(place.volumes));
         entry.insert("address", Value::String(place.address));
-        if python::same(&identity[0].0, place.key) {
-            identity[0].1 = Value::Object(entry);
-        } else {
-            identity.push((place.key.clone(), Value::Object(entry)));
-        }
+        identity.push((place.key.clone(), Value::Object(entry)));
     }
     identity
 }
@@ -412,6 +407,11 @@ pub fn admit(
         )));
     }
     let roles = keyed(&receipts)?;
+    for role in &roles {
+        if let Value::String(name) = role.key {
+            unreserved(text!("run ", id, " "), name)?;
+        }
+    }
     let episode = Value::String(id.clone());
     if roles
         .iter()

@@ -1,8 +1,9 @@
 //! Each recorded row of `recorded_binding.json` gives the gate's receipt, which a stand-in judgment
 //! returns, the admitted hosts, the manifest qualification edits, the optional manifest, the
 //! optional commit, and the reference. Each row records the result and bound runs, the refusal
-//! message, or the exception class. The cases that build their own inputs ensure they match the
-//! recorded inputs.
+//! message, or the exception class. When present, `stated.refused` holds the refusal the binding
+//! returns where the row records another outcome. The cases that build their own inputs ensure they
+//! match the recorded inputs.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -12,7 +13,7 @@ use std::sync::LazyLock;
 use super::*;
 use crate::hit_gate::Kind;
 use crate::hit_gate::run_support::{
-    Arranged, IDS, JUDGE, campaign_with, counts, episode, positions, stand_in,
+    Arranged, IDS, JUDGE, campaign_with, client_named, counts, episode, positions, stand_in,
 };
 use crate::hit_gate::test_support::{CAMPAIGN, CANDIDATE, DIGEST, MAIN, filled};
 use crate::json;
@@ -382,6 +383,23 @@ const STATED: [&str; 11] = [
     "no repeats, zero blocks",
 ];
 
+/// The rows whose interface names a role `toolchain` or `dependencies`: the binding refuses the
+/// name and the recorder met a result.
+const NAMED: [&str; 2] = [
+    "client role named toolchain",
+    "client role named dependencies",
+];
+
+fn holds_stated(row: &Object, found: &Result<(Value, Object), Refusal>) {
+    let label = string(at(row, "label"));
+    let stated = string(at(members(at(row, "stated")), "refused"));
+    let refusal = found
+        .as_ref()
+        .expect_err(&format!("{label}: the call is refused"));
+    assert_eq!(refusal.kind(), Kind::Refused, "{label}: {refusal}");
+    assert_eq!(refusal.sentence(), stated, "{label}");
+}
+
 fn built(label: &str, receipt: &Value, hosts: &Object) {
     let row = row(label);
     assert_eq!(receipt, at(row, "receipt"), "{label}: the receipt");
@@ -721,7 +739,10 @@ fn verdict_and_reasons(result: &Value) -> (String, Vec<String>) {
 }
 
 fn gate_campaign() -> (Arranged, Value, Value, Object) {
-    let arranged = Arranged::new();
+    gate_campaign_of(Arranged::new())
+}
+
+fn gate_campaign_of(arranged: Arranged) -> (Arranged, Value, Value, Object) {
     let campaign = campaign_with(&arranged, 800, None, None);
     let data = json::line(&campaign);
     let reference = file(arranged.dir(), "campaign.json", data.as_bytes());
@@ -802,6 +823,9 @@ fn each_row_holds(found: impl Fn(&Object) -> Result<(Value, Object), Refusal>) {
         let label = string(at(row, "label")).to_string();
         if label == QUOTED {
             holds_unescaped(row, &found(row));
+            held += 1;
+        } else if NAMED.contains(&label.as_str()) {
+            holds_stated(row, &found(row));
             held += 1;
         } else if !STATED.contains(&label.as_str()) {
             holds_recorded(row, &found(row));
@@ -1704,19 +1728,30 @@ fn an_outside_cell_under_a_declared_cells_key_binds_none_of_that_cells_runs() {
 
 /// Each row names its client role `client`, `toolchain` or `dependencies`, holds that role's
 /// instance `i-stranger`, and differs from the other two in that name alone. No host names
-/// `i-stranger`.
+/// `i-stranger`. The recorder bound four runs in each row the binding refuses.
 #[test]
-fn a_client_role_named_toolchain_or_dependencies_binds_on_an_instance_no_host_names() {
+fn a_client_role_named_toolchain_or_dependencies_is_refused_and_another_name_is_held_to_its_host() {
     for name in ["toolchain", "dependencies"] {
-        let (result, bound) = outcome(&format!("client role named {name}"));
+        let row = row(&format!("client role named {name}"));
+        let found = found(row);
+        holds_stated(row, &found);
         assert_eq!(
-            verdict_and_reasons(&result),
+            found.expect_err(name).to_string(),
+            format!(
+                "the interface's role {name} has the name of the gate's own record in a cell's \
+                 identity"
+            )
+        );
+        let recorded = members(at(row, "outcome"));
+        assert_eq!(
+            verdict_and_reasons(at(recorded, "result")),
             ("fail".into(), vec![]),
             "{name}"
         );
+        let bound = members(at(recorded, "bound"));
         assert_eq!(bound.len(), 4, "{name}");
         assert_eq!(
-            clients(&bound),
+            clients(bound),
             BTreeSet::from(["i-stranger".to_string()]),
             "{name}"
         );
@@ -1725,6 +1760,73 @@ fn a_client_role_named_toolchain_or_dependencies_binds_on_an_instance_no_host_na
     assert_eq!(
         reasons(&result),
         [admission_reason(CELL, "client", "i-stranger")]
+    );
+    assert!(bound.is_empty(), "{bound:?}");
+}
+
+#[test]
+fn a_role_of_either_name_behind_the_client_is_refused_and_another_name_binds() {
+    let taken = row("2057 fail");
+    let added = |name: &str| {
+        let path = ["interface", "roles", name].map(word).to_vec();
+        let edit = vec![Value::Array(path), Value::Array(Vec::new())];
+        let mut row = taken.clone();
+        row.insert("edits", Value::Array(vec![Value::Array(edit)]));
+        found(&row)
+    };
+    for name in ["toolchain", "dependencies"] {
+        let refusal = added(name).expect_err(name);
+        assert_eq!(refusal.kind(), Kind::Refused, "{name}: {refusal}");
+        assert_eq!(
+            refusal.to_string(),
+            format!(
+                "the interface's role {name} has the name of the gate's own record in a cell's \
+                 identity"
+            )
+        );
+    }
+    let (result, bound) = added("reader").expect("a role named reader");
+    assert_eq!((result, bound.clone()), outcome("2057 fail"));
+    assert_eq!(bound.len(), 4);
+}
+
+/// Each manifest names its client role `toolchain`, `dependencies` or `driver`, and the role runs
+/// on the instance `i-<name>`, which no host names.
+#[test]
+fn the_real_judgment_refuses_a_client_role_of_either_name_and_holds_another_name_to_its_host() {
+    let bind = |name: &str| {
+        let mut arranged = Arranged::new();
+        client_named(&mut arranged.document, name);
+        let (arranged, _, reference, hosts) = gate_campaign_of(arranged);
+        hit_gate(
+            Some(&reference),
+            &word(CANDIDATE),
+            &hosts,
+            &arranged.document,
+            &Text::from(DIGEST),
+            &IDS,
+            &stand_in,
+            &Text::from(JUDGE),
+        )
+    };
+    for name in ["toolchain", "dependencies"] {
+        let refusal = bind(name).expect_err(name);
+        assert_eq!(refusal.kind(), Kind::Refused, "{name}: {refusal}");
+        assert_eq!(
+            refusal.to_string(),
+            format!(
+                "malformed qualification: role {name} has the name of the gate's own record in a \
+                 cell's identity"
+            )
+        );
+    }
+    let (result, bound) = bind("driver").expect("a role named driver");
+    assert_eq!(
+        verdict_and_reasons(&result),
+        (
+            "inconclusive".into(),
+            vec![admission_reason(CELL, "driver", "i-driver")]
+        )
     );
     assert!(bound.is_empty(), "{bound:?}");
 }

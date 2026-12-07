@@ -67,6 +67,25 @@ fn need(holds: bool, message: impl Piece) -> Result<(), Refusal> {
     if holds { Ok(()) } else { Err(refuse(message)) }
 }
 
+/// A cell's identity holds the client's toolchain under `toolchain` and the revisions' dependency
+/// digests under `dependencies`, beside each role's hardware under the role's name.
+///
+/// # Errors
+///
+/// `unreserved` refuses a `role` named `toolchain` or `dependencies`, and opens the sentence with
+/// `whose`.
+pub(crate) fn unreserved(whose: impl Piece, role: &Text) -> Result<(), Refusal> {
+    if *role == "toolchain" || *role == "dependencies" {
+        return Err(Refusal::refused(text!(
+            whose,
+            "role ",
+            role,
+            " has the name of the gate's own record in a cell's identity"
+        )));
+    }
+    Ok(())
+}
+
 fn keys_are(object: &Object, keys: &[&str]) -> bool {
     object.len() == keys.len() && keys.iter().all(|key| object.get(key).is_some())
 }
@@ -124,6 +143,9 @@ pub fn check(document: &Value, ids: &ObligationIds) -> Result<Vec<Text>, Refusal
     let profile = profile(top, q)?;
     let roles_object = section(profile, "roles", "profile")?;
     let roles = roles(roles_object)?;
+    roles
+        .iter()
+        .try_for_each(|role| unreserved(PREFIX, role.name))?;
     let cell = field(q, "cell");
     need(
         roles

@@ -3,6 +3,7 @@ use std::sync::LazyLock;
 
 use super::super::statistics::tests::{case, member};
 use super::{check, declared_cells, revisions, undeclared};
+use crate::hit_gate::run_support::client_named;
 use crate::hit_gate::test_support::{CANDIDATE, MAIN, RATE, REQUESTS, document, filled, ids};
 use crate::hit_gate::{Form, Kind, ObligationIds, Refusal, obligation_ids};
 use crate::json::{self, Object, Value};
@@ -387,6 +388,72 @@ fn a_cell_that_is_no_case_of_the_profile_is_refused() {
     let name = "a_cell_that_is_no_case_of_the_profile_is_refused";
     let found = refused(name, |d| set(d, Q, "cell", r#""absent""#));
     assert_eq!(message(&found), "the cell is no case of the profile");
+}
+
+fn records_name(role: &str) -> String {
+    format!("role {role} has the name of the gate's own record in a cell's identity")
+}
+
+const DECLARED: &[&str] = &["profiles", "hit-gate", "roles"];
+const INTERFACE_ROLES: &[&str] = &["qualification", "interface", "roles"];
+
+#[test]
+fn a_client_role_named_toolchain_or_dependencies_is_refused_and_another_name_passes() {
+    for name in ["toolchain", "dependencies"] {
+        let refusal = check(&edited(|d| client_named(d, name)), &IDS).expect_err(name);
+        assert_eq!(refusal.kind(), Kind::Refused, "{name}");
+        assert_eq!(message(sentence(&refusal)), records_name(name));
+    }
+    let open = check(&filled(), &IDS).expect("the filled manifest passes");
+    for name in ["driver", "toolchains", "Dependencies"] {
+        let found = check(&edited(|d| client_named(d, name)), &IDS);
+        assert_eq!(found.as_ref(), Ok(&open), "{name}");
+    }
+}
+
+#[test]
+fn a_role_of_either_name_that_holds_no_case_is_refused_and_another_name_passes() {
+    let third = |name: &'static str| {
+        edited(|d| {
+            set(d, DECLARED, name, r#"{"cases": []}"#);
+            set(d, INTERFACE_ROLES, name, "[]");
+        })
+    };
+    for name in ["toolchain", "dependencies"] {
+        let refusal = check(&third(name), &IDS).expect_err(name);
+        assert_eq!(refusal.kind(), Kind::Refused, "{name}");
+        assert_eq!(message(sentence(&refusal)), records_name(name));
+    }
+    let open = check(&filled(), &IDS).expect("the filled manifest passes");
+    assert_eq!(check(&third("reader"), &IDS), Ok(open));
+}
+
+#[test]
+fn a_roles_name_is_read_from_the_profile_ahead_of_the_cell_and_the_interface() {
+    let refusal = check(
+        &edited(|d| {
+            let interface = node(d, INTERFACE_ROLES).clone();
+            client_named(d, "toolchain");
+            put(d, INTERFACE, "roles", interface);
+            set(d, Q, "cell", r#""absent""#);
+        }),
+        &IDS,
+    )
+    .expect_err("a role of the profile named toolchain");
+    assert_eq!(message(sentence(&refusal)), records_name("toolchain"));
+    let refusal = check(
+        &edited(|d| {
+            let declared = node(d, DECLARED).clone();
+            client_named(d, "toolchain");
+            put(d, &["profiles", "hit-gate"], "roles", declared);
+        }),
+        &IDS,
+    )
+    .expect_err("an interface that names another role than the profile");
+    assert_eq!(
+        message(sentence(&refusal)),
+        "interface roles differ from the profile's roles and cases"
+    );
 }
 
 #[test]
