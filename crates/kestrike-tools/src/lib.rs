@@ -88,3 +88,4 @@ pub mod text;
 pub mod tla_check;
 pub mod tools;
 pub mod verify_receipts;
+pub mod verus;
