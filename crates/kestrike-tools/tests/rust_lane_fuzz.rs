@@ -42,7 +42,7 @@ const NM: &str =
 
 /// The fuzz worker reads its plan from the directory `STUB_FUZZ_PLAN` names and exits 1 on every
 /// start where `STUB_FUZZ_PLAN` names no directory. `--seeds TARGET DIR` writes `DIR/one.input`
-/// and exits 1 where that write fails; the planted control prints its audit and the crash line and
+/// and exits 1 where `DIR` names no directory or that write fails; the planted control prints its audit and the crash line and
 /// exits 1; a timed run exits 1 where its last argument names no directory it can list, and
 /// otherwise prints the seed-corpus line with the count of that directory's entries, the run line
 /// and the plan's file named for the target; a seed pass prints a counts line that counts each
@@ -50,6 +50,7 @@ const NM: &str =
 const FUZZ_WORKER: &str = r#"#!/usr/bin/env bash
 [ -d "$STUB_FUZZ_PLAN" ] || exit 1
 if [ "$1" = --seeds ]; then
+  [ -d "$3" ] || exit 1
   printf %s one > "$3/one.input" || exit 1
   exit 0
 fi
@@ -66,7 +67,8 @@ for argument; do
   case $argument in
     -max_total_time=*)
       [ -d "${!#}" ] || exit 1
-      entries=$(find -H "${!#}" -mindepth 1 -maxdepth 1 -printf x) || exit 1
+      case ${!#} in /*) seeds=${!#} ;; *) seeds=./${!#} ;; esac
+      entries=$(find -H "$seeds" -mindepth 1 -maxdepth 1 -printf x) || exit 1
       echo "INFO: seed corpus: files: ${#entries} min: 1b max: 1b" >&2
       echo "Done 500 runs in 20 second(s)" >&2
       cat "$STUB_FUZZ_PLAN/$target" >&2 || exit 1
