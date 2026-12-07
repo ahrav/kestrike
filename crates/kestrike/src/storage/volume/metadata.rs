@@ -59,9 +59,6 @@ pub(super) struct Metadata<'a> {
     pub(super) wide_a: Option<u64>,
     /// `held` stores the longer slot A read deferred by a warm probe.
     pub(super) held: Option<Wide>,
-    pub(super) root_area: Option<Box<[u8]>>,
-    /// Bit `n` is set once a read returned piece `n` of [`UNIT_BYTES`] bytes of `root_area`.
-    pub(super) root_read: u64,
     /// The gate samples the serving clock before submitting its pending command and stores the reading here. Read this value only while `phase` is a gate with a pending command.
     pub(super) gate_since: u64,
     pub(super) outcome: MetadataOutcome,
@@ -88,8 +85,8 @@ pub(super) struct Metadata<'a> {
     pub(super) fenced: Option<Fenced>,
     /// The last checkpoint-unit command's result, until the capture takes it.
     pub(super) unit: Option<super::checkpoint::UnitDone>,
-    /// The bytes of the last checkpoint-unit read-back, held from attach so a read-back's terminal allocates nothing.
-    pub(super) unit_bytes: Box<[u8; super::super::recovery::checkpoint::UNIT_LEN]>,
+    /// `copies` holds the bytes of the last checkpoint-unit read-back, the root area's copy and its read marks. `Metadata::new` allocates it at attach.
+    pub(super) copies: Box<Copies>,
     /// `submit` raises this flag before the driver call of a checkpoint-unit command and lowers it after, so an
     /// unwound call leaves it raised.
     pub(super) unit_unwound: bool,
@@ -100,6 +97,15 @@ pub(super) struct Metadata<'a> {
     /// The earliest time the delta writer tries a sealed block it could not stage for want of a maintenance buffer
     /// or of the serving table's admission, and the failed writes of the block at the head of the queue.
     pub(super) delta_retry: (u64, u32),
+}
+
+/// `Copies` owns the boxed bytes from the last checkpoint-unit read-back, the root-area copy, and its read marks. Boxing `Copies` preserves the size of `Metadata` and the offsets of its other fields. The attach plan budgets `size_of::<Copies>()` (32 bytes) per attach.
+pub(super) struct Copies {
+    /// The bytes of the last checkpoint-unit read-back, held from attach so a read-back's terminal allocates nothing.
+    pub(super) unit_bytes: Box<[u8; super::super::recovery::checkpoint::UNIT_LEN]>,
+    pub(super) root_area: Option<Box<[u8]>>,
+    /// Bit `n` is set once a read returned piece `n` of [`UNIT_BYTES`] bytes of `root_area`.
+    pub(super) root_read: u64,
 }
 
 /// A metadata command: staged while it holds its buffer, outstanding once its submit was accepted.
@@ -257,8 +263,6 @@ impl<'a> Metadata<'a> {
             wider: None,
             wide_a: None,
             held: None,
-            root_area: (root_area > 0).then(|| vec![0; root_area].into_boxed_slice()),
-            root_read: 0,
             gate_since: 0,
             outcome: MetadataOutcome::Bootstrapping,
             format: None,
@@ -274,7 +278,11 @@ impl<'a> Metadata<'a> {
             attempts: 0,
             fenced: None,
             unit: None,
-            unit_bytes: Box::new([0; super::super::recovery::checkpoint::UNIT_LEN]),
+            copies: Box::new(Copies {
+                unit_bytes: Box::new([0; super::super::recovery::checkpoint::UNIT_LEN]),
+                root_area: (root_area > 0).then(|| vec![0; root_area].into_boxed_slice()),
+                root_read: 0,
+            }),
             unit_unwound: false,
             delta: None,
             delta_retry: (0, 0),
@@ -683,6 +691,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             }
             (Terminal::Read { done, .. }, Target::UnitRead { slot, unit }) => {
                 metadata
+                    .copies
                     .unit_bytes
                     .copy_from_slice(&done.bytes()[..super::super::recovery::checkpoint::UNIT_LEN]);
                 metadata.commands[cell] = None;
@@ -704,7 +713,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             (Terminal::Read { done, .. }, Target::Probe(slot)) => {
                 let unit = metadata.area.layout().unit as usize;
                 let block = &done.bytes()[..unit];
-                if let Some(read) = metadata.root_area.as_deref_mut() {
+                let copies = &mut *metadata.copies;
+                if let Some(read) = copies.root_area.as_deref_mut() {
                     let at = usize::try_from(recorded.block)
                         .ok()
                         .and_then(|block| block.checked_mul(unit));
@@ -714,9 +724,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                             into[..len].copy_from_slice(&block[..len]);
                             let piece = UNIT_BYTES as usize;
                             let pieces = at / piece..(at + len) / piece;
-                            metadata.root_read |= pieces.fold(0, |bits, n| bits | 1 << n);
+                            copies.root_read |= pieces.fold(0, |bits, n| bits | 1 << n);
                         }
-                        None => metadata.root_area = None,
+                        None => copies.root_area = None,
                     }
                 }
                 let step = match metadata.wider.take() {
@@ -885,7 +895,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     fn other_root(&self, pair: &(Probed, Probed), after: u64) -> Option<MetadataOutcome> {
         let unit = self.metadata.area.layout().unit as usize;
-        let Some(read) = self.metadata.root_area.as_deref() else {
+        let Some(read) = self.metadata.copies.root_area.as_deref() else {
             return Some(MetadataOutcome::SlotUnreadable { slot: Slot::B });
         };
         let last = usize::try_from(after).unwrap_or(usize::MAX);
@@ -906,7 +916,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     | Undecodable::Unsupported { .. }))
             )
         });
-        let read = (&read[..to], self.metadata.root_read);
+        let read = (&read[..to], self.metadata.copies.root_read);
         match elsewhere(self.crc, &self.metadata.area, read, from, framed) {
             Elsewhere::Clear => None,
             Elsewhere::Found(_, Ok(format)) if Some(format) == own => {

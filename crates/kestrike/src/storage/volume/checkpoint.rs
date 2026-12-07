@@ -364,7 +364,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     pub(crate) fn take_unit_for(&mut self, staged: &mut StagedCheckpoint) -> Option<UnitDone> {
         let done = self.metadata.unit.take()?;
         if let UnitDone::Read { slot, unit } = done {
-            staged.read_back((slot, unit), &self.metadata.unit_bytes);
+            staged.read_back((slot, unit), &self.metadata.copies.unit_bytes);
         }
         Some(done)
     }
